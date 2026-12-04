@@ -141,3 +141,9 @@ release's `SHA256SUMS`, `chmod +x` it and put it on your `PATH`. For example:
 - [Releasing](docs/releasing.md)
 - [Galerie takeover runbook](docs/runbooks/galerie-takeover.md)
 - [Follow-ups](docs/follow-ups.md)
+
+## Licence
+
+SheerGlass is licensed under the [Apache License, Version 2.0](LICENSE).
+Copyright 2026 Hamza J. Saied (The Sphynx). If you redistribute it, modified
+or not, keep the [NOTICE](NOTICE) file with it, as the licence requires.
