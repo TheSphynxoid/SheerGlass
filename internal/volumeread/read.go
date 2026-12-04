@@ -1,9 +1,11 @@
 // Package volumeread reads files out of an app's volume for copy-out. The
 // agent runs it as root over directories that app containers can write, so
 // nothing it does may leave the volume: every path is checked before it is
-// opened, every open goes through an os.Root on the volume directory, and a
-// symlink is never followed (a tar writes it as a symlink entry with its
-// literal target). FIFOs, sockets and devices are refused or skipped, and
+// opened, and every open goes through an os.Root on the volume directory,
+// so a symlink on the way to a path is followed only while it stays inside
+// the volume. A symlink named by the path is refused, and one inside a
+// copied directory is never followed (a tar writes it as a symlink entry
+// with its literal target). FIFOs, sockets and devices are refused or skipped, and
 // never opened for reading: on Linux a file is first opened O_PATH (which
 // opens nothing), checked to be regular, and only then reopened through
 // that descriptor (openRegular), so a container that swaps a device node

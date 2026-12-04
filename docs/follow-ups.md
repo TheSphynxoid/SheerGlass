@@ -231,9 +231,10 @@ listed.
   run's container up again after a restart and follows it, but what it
   printed in between is not replayed (it is marked
   `[output may be missing while the agent restarted]`).
-- **Jobs are scheduled for the owner's apps only.** The scheduler reads
-  the stored specs of the one org; scheduling for other orgs
-  (multi-tenant) needs per-org limits and a fair queue.
+- **Jobs have no per-org limits or fair queue.** The scheduler fires the
+  jobs of every org with stored specs, in one pass, with no per-org limit
+  on how many run and no fair queue between orgs (needed for
+  multi-tenant use).
 - **`TestBacksOffWhenPersistFails` is flaky under `-race`.** It counts
   polls within 300 ms, which a loaded machine (other packages testing in
   parallel) can push out of range. Fix: count from a fake clock or widen

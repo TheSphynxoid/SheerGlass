@@ -84,8 +84,12 @@ These come before everything else in this guide.
       env: {MODE: fast}               # extra env
   ```
 
-  `command` is passed to the container as is. `schedule` takes five fields
-  only: no seconds, no `@every`, no `CRON_TZ=` (use `timezone`). A run missed
+  `command` is passed to the container as is. `env` values are literal:
+  nothing is interpolated, so a value holding `${` is refused (put a secret
+  in `secrets:`, or the value in the service's `env`), and so is an `env`
+  name that is also one of the job's or the service's `secrets`. `schedule`
+  takes five fields only: no seconds, no `@every`, no `CRON_TZ=` (use
+  `timezone`). A run missed
   during downtime starts once if it is still within `starting_deadline`.
   `kind: job` on a service is refused; use `jobs:`.
 
@@ -101,7 +105,9 @@ These come before everything else in this guide.
   `0 * * * *` or `*/15 * * * *`) runs in both passes of it. When the clocks
   go forward, a time that is skipped (02:30 when 02:00 becomes 03:00) runs
   once, right after the change (03:00). While a run of the job
-  is queued or running, `forbid` records a `skipped` run, `replace` stops
+  is queued or running, `forbid` records a `skipped` run (one record for a
+  streak of skips with the same reason; a job keeps its last 10 skips apart
+  from its last 50 other runs), `replace` stops
   the old run (audited as `run.stop` by `system`) and starts a new one,
   `allow` starts another. A scheduled run uses the live image, has trigger
   `schedule` and actor `system`, and is audited only when it fails or times
@@ -457,8 +463,11 @@ sheerglass runs stop rn-1 --yes
 - Ctrl-C does not stop the run by itself. On a terminal it asks `stop the
   run? [y/N]`: `y` prints `stopping run <id>`; anything else, or no
   terminal, detaches and prints `the run goes on: sheerglass runs logs <id>
-  -f`. Both exit 130. A lost
+  -f`; a second Ctrl-C at the prompt counts as no. Both exit 130. A lost
   connection is retried for 2 minutes, then detaches the same way (exit 1).
+  If starting the run times out or loses the connection, the run may have
+  been queued anyway: `run` says `the run may have been queued: sheerglass
+  runs <app>` before the error, so check there before running it again.
 - `--build` needs the spec's service to have a `build`, a git repo, and the
   server's `registry` setting; it pushes `<registry>/<app>-<service>:<tag>`
   and runs it by digest. It reads `sheerglass.yaml` from `--dir` (default
@@ -490,9 +499,11 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
   directory. A directory arrives as a tar and is extracted into the local
   directory (made if missing). `cp` never overwrites an existing file; it
   stops instead.
-- On the node, nothing outside the volume is read: a symlink is never
-  followed (asking for one is refused; inside a directory it is copied as a
-  symlink), and FIFOs, sockets and devices are skipped. The volume is only
+- On the node, nothing outside the volume is read: a symlink named by the
+  path is refused, a symlink inside a copied directory is sent as a
+  symlink (never followed), a symlink on the way to the path is followed
+  only while it stays inside the volume, and FIFOs, sockets and devices
+  are skipped. The volume is only
   read, never written.
 - Locally, an archive entry that is absolute, holds `..` or would go
   through a symlink stops the copy; a symlink whose target leaves the

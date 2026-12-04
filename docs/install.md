@@ -287,7 +287,10 @@ apps and states, never a command's output or env.
 
 `sheerglass cp` is served by the agent as root, but reads only a `volume:`
 resource's directory (never a Postgres resource), and only read-only: each
-path component is resolved without following symlinks, a file is checked
+path is resolved through an `os.Root` on the volume, so a symlink on the
+way is followed only while it stays inside the volume, a symlink named by
+the path is refused, and a symlink inside a copied directory is sent as a
+symlink, never followed; a file is checked
 through an `O_PATH` descriptor before it is opened, a directory is opened
 with `O_DIRECTORY`, and FIFOs, sockets and devices are skipped. A run the
 node took but did not start within an hour is marked failed ("lost").
