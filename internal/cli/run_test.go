@@ -30,6 +30,16 @@ type fakeRun struct {
 	// client to go away instead of answering.
 	hang bool
 	hung atomic.Int32 // requests now waiting
+	// chunks, when set, are served one per output poll, whatever from is.
+	chunks   []string
+	polls    int
+	runFails int // GET /v1/runs/rn-1 answers 502 this many times first
+}
+
+func (fr *fakeRun) stops() int {
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	return fr.stopped
 }
 
 func intp(n int) *int { return &n }
@@ -57,6 +67,11 @@ func (h *harness) serveRuns(t *testing.T, fr *fakeRun) {
 	h.mux.HandleFunc("GET /v1/runs/rn-1", func(w http.ResponseWriter, r *http.Request) {
 		fr.mu.Lock()
 		defer fr.mu.Unlock()
+		if fr.runFails > 0 {
+			fr.runFails--
+			http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+			return
+		}
 		writeJSON(w, fr.info)
 	})
 	h.mux.HandleFunc("POST /v1/runs/rn-1/stop", func(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +83,18 @@ func (h *harness) serveRuns(t *testing.T, fr *fakeRun) {
 	h.mux.HandleFunc("GET /v1/runs/rn-1/output", func(w http.ResponseWriter, r *http.Request) {
 		from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
 		fr.mu.Lock()
+		if fr.chunks != nil {
+			i := min(fr.polls, len(fr.chunks)-1)
+			fr.polls++
+			off := fr.start
+			for _, c := range fr.chunks[:i] {
+				off += int64(len(c))
+			}
+			out := api.RunOutput{Data: []byte(fr.chunks[i]), Start: off, Total: off + int64(len(fr.chunks[i])), Done: i == len(fr.chunks)-1}
+			fr.mu.Unlock()
+			writeJSON(w, out)
+			return
+		}
 		total := fr.start + int64(len(fr.data))
 		hang, done := fr.hang, fr.done
 		out := api.RunOutput{Start: fr.start, Total: total, Done: done}
@@ -192,8 +219,11 @@ func TestRunCtrlCWithoutTerminalDetaches(t *testing.T) {
 	if !strings.Contains(h.stderr.String(), "the run goes on: sheerglass runs logs rn-1 -f") {
 		t.Errorf("stderr %q", h.stderr.String())
 	}
-	if fr.stopped != 0 {
+	if fr.stops() != 0 {
 		t.Error("the run was stopped without asking")
+	}
+	if h.stdout.String() != "partial\n" {
+		t.Errorf("stdout %q", h.stdout.String())
 	}
 }
 
@@ -217,13 +247,17 @@ func TestRunCtrlCYesStops(t *testing.T) {
 	if code != 130 {
 		t.Fatalf("exit %d, want 130; stderr %q", code, h.stderr.String())
 	}
-	fr.mu.Lock()
-	defer fr.mu.Unlock()
-	if fr.stopped != 1 {
-		t.Errorf("stops %d, want 1", fr.stopped)
+	if fr.stops() != 1 {
+		t.Errorf("stops %d, want 1", fr.stops())
 	}
-	if !strings.Contains(h.stdout.String(), "stop the run? [y/N]") {
-		t.Errorf("no prompt: %q", h.stdout.String())
+	if !strings.Contains(h.stderr.String(), "stop the run? [y/N]") || !strings.Contains(h.stderr.String(), "stopping run rn-1") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+	if strings.Contains(h.stderr.String(), "the run goes on") {
+		t.Errorf("a stopped run does not go on: %q", h.stderr.String())
+	}
+	if h.stdout.String() != "partial\n" {
+		t.Errorf("stdout %q", h.stdout.String())
 	}
 }
 
@@ -244,8 +278,8 @@ func TestRunCtrlCNoDetaches(t *testing.T) {
 		cancel()
 	}()
 	code := h.cli.Run(ctx, []string{"run", "shop", "api", "--", "sleep", "9"})
-	if code != 130 || fr.stopped != 0 {
-		t.Fatalf("exit %d stops %d", code, fr.stopped)
+	if code != 130 || fr.stops() != 0 {
+		t.Fatalf("exit %d stops %d", code, fr.stops())
 	}
 	if !strings.Contains(h.stderr.String(), "the run goes on") {
 		t.Errorf("stderr %q", h.stderr.String())
@@ -336,11 +370,11 @@ func TestRunsListShowLogsStop(t *testing.T) {
 		t.Fatalf("logs: exit %d out %q", code, h.stdout.String())
 	}
 	// stop asks unless --yes; without a terminal it does nothing.
-	if code := h.run("runs", "stop", "rn-1"); code != 1 || fr.stopped != 0 {
-		t.Errorf("stop without --yes: exit %d stops %d", code, fr.stopped)
+	if code := h.run("runs", "stop", "rn-1"); code != 1 || fr.stops() != 0 {
+		t.Errorf("stop without --yes: exit %d stops %d", code, fr.stops())
 	}
-	if code := h.run("runs", "stop", "rn-1", "--yes"); code != 0 || fr.stopped != 1 {
-		t.Errorf("stop --yes: exit %d stops %d", code, fr.stopped)
+	if code := h.run("runs", "stop", "rn-1", "--yes"); code != 0 || fr.stops() != 1 {
+		t.Errorf("stop --yes: exit %d stops %d", code, fr.stops())
 	}
 }
 
@@ -404,8 +438,11 @@ func TestRunEnvFlagParsing(t *testing.T) {
 	h := newHarness(t)
 	fr := &fakeRun{done: true, info: finished("succeeded", intp(0))}
 	h.serveRuns(t, fr)
-	if code := h.run("run", "shop", "api", "--env", "NOVALUE", "--", "x"); code != 1 {
+	if code := h.run("run", "shop", "api", "--env", "hunter2secret", "--", "x"); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(h.stderr.String(), "--env needs NAME=value") || strings.Contains(h.stderr.String(), "hunter2secret") {
+		t.Errorf("stderr %q", h.stderr.String())
 	}
 	if len(fr.started) != 0 {
 		t.Error("a run started with a bad --env")
@@ -435,5 +472,66 @@ func TestExitErrorIsNotPrinted(t *testing.T) {
 	c := &CLI{Stdout: h.stdout, Stderr: h.stderr}
 	if code := c.exitCode(ExitError{Code: 7}); code != 7 || h.stderr.Len() != 0 {
 		t.Errorf("code %d stderr %q", code, h.stderr.String())
+	}
+}
+
+func TestRunHungOutputCallTimesOutThenDetaches(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{hang: true, info: finished("running", nil)}
+	h.serveRuns(t, fr)
+	h.cli.RunCall, h.cli.RunRetry = 20*time.Millisecond, 100*time.Millisecond
+	done := make(chan int, 1)
+	go func() { done <- h.run("run", "shop", "api", "--", "x") }()
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Errorf("exit %d, want 1", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a hung output call was never given up on")
+	}
+	if fr.hung.Load() < 2 {
+		t.Errorf("hung calls %d: the timeout did not lead to a retry", fr.hung.Load())
+	}
+	if !strings.Contains(h.stderr.String(), "the run goes on: sheerglass runs logs rn-1 -f") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestRunOutputAcrossPollsWithStartNotePrintedOnce(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{chunks: []string{"aa", "bb", "cc"}, start: 1000, info: finished("succeeded", intp(0))})
+	if code := h.run("run", "shop", "api", "--", "x"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.stderr.String())
+	}
+	if got := h.stdout.String(); got != "[earlier output not kept]\naabbcc" {
+		t.Errorf("stdout %q", got)
+	}
+}
+
+func TestRunFinalRecordIsRetried(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{data: "x", done: true, runFails: 2, info: finished("failed", intp(5))})
+	if code := h.run("run", "shop", "api", "--", "x"); code != 5 {
+		t.Fatalf("exit %d, want 5; stderr %q", code, h.stderr.String())
+	}
+}
+
+func TestRunRefusesStrayWordsBeforeDashDash(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{}
+	h.serveRuns(t, fr)
+	if code := h.run("run", "shop", "api", "stray", "--", "x"); code != 1 || len(fr.started) != 0 {
+		t.Fatalf("exit %d, started %d", code, len(fr.started))
+	}
+}
+
+func TestRunDashDashAsFlagValueIsNotTheSeparator(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{done: true, info: finished("succeeded", intp(0))}
+	h.serveRuns(t, fr)
+	// "--" is --env's value (refused, not echoed); it must not start the command.
+	if code := h.run("run", "shop", "api", "--env", "--", "x"); code != 1 || len(fr.started) != 0 {
+		t.Fatalf("exit %d, started %d", code, len(fr.started))
 	}
 }

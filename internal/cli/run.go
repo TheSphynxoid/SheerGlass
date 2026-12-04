@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -34,20 +34,6 @@ const (
 	exitInterrupted = 130
 )
 
-// envFlags collects repeated --env NAME=value flags.
-type envFlags map[string]string
-
-func (m envFlags) String() string { return "" }
-
-func (m envFlags) Set(v string) error {
-	name, val, ok := strings.Cut(v, "=")
-	if !ok || name == "" {
-		return errors.New("want NAME=value")
-	}
-	m[name] = val
-	return nil
-}
-
 // listFlags collects a repeated string flag.
 type listFlags []string
 
@@ -69,27 +55,35 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	image := f.String("image", "", "image to run instead of the service's live one")
 	build := f.Bool("build", false, "build the service from "+SpecFile+" and run that image (nothing is deployed)")
 	dir := f.String("dir", ".", "with --build: directory holding "+SpecFile)
-	env := envFlags{}
-	f.Var(env, "env", "NAME=value: an env var for this run only (repeatable)")
+	var rawEnv listFlags // validated below: a flag error would quote the value
+	f.Var(&rawEnv, "env", "NAME=value: an env var for this run only (repeatable; shows in shell history and ps, use --secret for sensitive values)")
 	var secrets listFlags
 	f.Var(&secrets, "secret", "NAME: add one of the app's secrets (repeatable)")
 	timeout := f.String("timeout", "", "stop the run after this long (default 1h, at most 24h)")
 	detach := f.Bool("detach", false, "print the run id and leave it running")
 	job := f.String("job", "", "run a defined job now")
-	pos, err := f.parse(args)
+	pos, command, dashed, err := f.parseRun(args)
 	if err != nil {
 		return err
 	}
 	if *job != "" {
 		return errors.New("run --job is not available yet: run a command with sheerglass run <app> <service> -- <command>")
 	}
-	if len(pos) < 3 || !slices.Contains(args, "--") {
+	if len(pos) != 2 || !dashed || len(command) == 0 {
 		return f.usageError()
+	}
+	env := map[string]string{}
+	for _, kv := range rawEnv {
+		name, val, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			return errors.New("--env needs NAME=value")
+		}
+		env[name] = val
 	}
 	if *build && *image != "" {
 		return errors.New("--build and --image cannot be used together")
 	}
-	app, service, command := pos[0], pos[1], pos[2:]
+	app, service := pos[0], pos[1]
 	var d time.Duration
 	if *timeout != "" {
 		if d, err = time.ParseDuration(*timeout); err != nil || d <= 0 {
@@ -109,7 +103,11 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	if len(env) > 0 {
 		req.Env = env
 	}
-	info, err := cl.StartRun(ctx, app, req)
+	// Ctrl-C cannot cancel this: once the run exists its id must be shown.
+	base := context.WithoutCancel(ctx)
+	sctx, cancel := context.WithTimeout(base, c.runCall())
+	info, err := cl.StartRun(sctx, app, req)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -122,6 +120,87 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 
 // buildForRun builds service from the spec in dir, pushes it to the
 // server's registry and returns repo@digest. It deploys nothing.
+// parseRun is f.parse for `run`: it also returns the command after "--"
+// apart from the positionals before it, and whether a "--" was given. A
+// "--" that is the value of a flag (--env --) is not the separator.
+func (f *flags) parseRun(args []string) (pos, command []string, dashed bool, err error) {
+	for {
+		if err := f.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintf(f.out, "usage: sheerglass %s\n\nflags:\n", f.usage)
+				f.SetOutput(f.out)
+				f.PrintDefaults()
+				return nil, nil, false, errHelpShown
+			}
+			return nil, nil, false, err
+		}
+		rest := f.Args()
+		n := len(args) - len(rest)
+		if n > 0 && args[n-1] == "--" && !f.takesValue(args, n-1) {
+			return pos, rest, true, nil
+		}
+		if len(rest) == 0 {
+			return pos, nil, false, nil
+		}
+		pos, args = append(pos, rest[0]), rest[1:]
+	}
+}
+
+// takesValue reports whether args[i] was consumed as the value of the
+// flag before it.
+func (f *flags) takesValue(args []string, i int) bool {
+	if i == 0 || !strings.HasPrefix(args[i-1], "-") || strings.Contains(args[i-1], "=") {
+		return false
+	}
+	fl := f.Lookup(strings.TrimLeft(args[i-1], "-"))
+	if fl == nil {
+		return false
+	}
+	b, ok := fl.Value.(interface{ IsBoolFlag() bool })
+	return !(ok && b.IsBoolFlag())
+}
+
+func (c *CLI) runCall() time.Duration {
+	if c.RunCall > 0 {
+		return c.RunCall
+	}
+	return defaultRunCl
+}
+
+func (c *CLI) runRetry() time.Duration {
+	if c.RunRetry > 0 {
+		return c.RunRetry
+	}
+	return defaultRunRT
+}
+
+// getRun reads a run with each call bounded and a lost connection retried
+// for the retry window.
+func (c *CLI) getRun(ctx context.Context, cl *api.Client, id string) (api.RunInfo, error) {
+	every := c.PollInterval
+	if every <= 0 {
+		every = DefaultPollInterval
+	}
+	began := time.Now()
+	for {
+		cctx, cancel := context.WithTimeout(ctx, c.runCall())
+		info, err := cl.Run(cctx, id)
+		cancel()
+		if err == nil {
+			return info, nil
+		}
+		var ae *api.Error
+		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 &&
+			ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests {
+			return info, err
+		}
+		if time.Since(began) > c.runRetry() {
+			return info, err
+		}
+		time.Sleep(every)
+	}
+}
+
 func (c *CLI) buildForRun(ctx context.Context, cl *api.Client, dir, app, service string) (string, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
@@ -176,12 +255,17 @@ func (c *CLI) followRun(ctx context.Context, cl *api.Client, id string) error {
 	switch end {
 	case followInterrupted:
 		if stdinIsTerminal(c.Stdin) {
-			fmt.Fprint(c.Stdout, "stop the run? [y/N] ")
+			fmt.Fprint(c.Stderr, "stop the run? [y/N] ")
 			line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
 			if a := strings.ToLower(strings.TrimSpace(line)); a == "y" || a == "yes" {
-				if err := cl.StopRun(base, id); err != nil {
-					fmt.Fprintf(c.Stderr, "could not stop the run: %v\n", err)
+				sctx, cancel := context.WithTimeout(base, c.runCall())
+				err := cl.StopRun(sctx, id)
+				cancel()
+				if err == nil {
+					fmt.Fprintf(c.Stderr, "stopping run %s\n", id)
+					return ExitError{exitInterrupted}
 				}
+				fmt.Fprintf(c.Stderr, "could not stop the run: %v\n", err)
 			}
 		}
 		fmt.Fprintf(c.Stderr, "the run goes on: sheerglass runs logs %s -f\n", id)
@@ -190,7 +274,7 @@ func (c *CLI) followRun(ctx context.Context, cl *api.Client, id string) error {
 		fmt.Fprintf(c.Stderr, "lost the connection to the server; the run goes on: sheerglass runs logs %s -f\n", id)
 		return ExitError{1}
 	}
-	info, err := cl.Run(base, id)
+	info, err := c.getRun(base, cl, id)
 	if err != nil {
 		return err
 	}
@@ -235,13 +319,7 @@ const (
 // has its own timeout, so a hung connection counts as a lost one. A
 // refusal from the server (4xx) is returned.
 func (c *CLI) followOutput(ctx context.Context, intr <-chan struct{}, cl *api.Client, id string) (followEnd, error) {
-	retry, call, every := c.RunRetry, c.RunCall, c.PollInterval
-	if retry <= 0 {
-		retry = defaultRunRT
-	}
-	if call <= 0 {
-		call = defaultRunCl
-	}
+	retry, call, every := c.runRetry(), c.runCall(), c.PollInterval
 	if every <= 0 {
 		every = DefaultPollInterval
 	}
@@ -282,10 +360,10 @@ func (c *CLI) followOutput(ctx context.Context, intr <-chan struct{}, cl *api.Cl
 		out, err := cl.RunOutput(cctx, id, off, outputWait)
 		close(stop)
 		cancel()
-		if interrupted() {
-			return followInterrupted, nil
-		}
 		if err != nil {
+			if interrupted() {
+				return followInterrupted, nil
+			}
 			var ae *api.Error
 			if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 &&
 				ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests {
@@ -311,6 +389,9 @@ func (c *CLI) followOutput(ctx context.Context, intr <-chan struct{}, cl *api.Cl
 		off = max(off, out.Start+int64(len(out.Data)))
 		if out.Done {
 			return followDone, nil
+		}
+		if interrupted() { // after printing what the poll brought
+			return followInterrupted, nil
 		}
 		if len(out.Data) == 0 && time.Since(began) < every && !pause(every-time.Since(began)) {
 			return followInterrupted, nil
@@ -478,7 +559,9 @@ func (c *CLI) runsStop(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := cl.StopRun(ctx, pos[0]); err != nil {
+	sctx, cancel := context.WithTimeout(ctx, c.runCall())
+	defer cancel()
+	if err := cl.StopRun(sctx, pos[0]); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Stdout, "stopping run %s\n", pos[0])

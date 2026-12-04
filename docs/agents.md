@@ -394,9 +394,14 @@ sheerglass runs stop rn-1 --yes
   connection is retried for 2 minutes, then detaches the same way (exit 1).
 - `--build` needs the spec's service to have a `build`, a git repo, and the
   server's `registry` setting; it pushes `<registry>/<app>-<service>:<tag>`
-  and runs it by digest. `--build` and `--image` exclude each other.
+  and runs it by digest. It reads `sheerglass.yaml` from `--dir` (default
+  `.`). `--build` and `--image` exclude each other.
+- `--env` values appear in shell history and in `ps`; put anything
+  sensitive in the vault and pass it with `--secret`. A malformed `--env`
+  is refused without echoing it.
 - `runs logs` says `[earlier output not kept]` when only the last 256 KiB
-  remain. `runs stop` asks unless `--yes`; without a terminal it needs
+  remain; `runs logs -f` exits 0 when the run ends (use `runs show` for its
+  exit code). `runs stop` asks unless `--yes`; without a terminal it needs
   `--yes`.
 - `run <app> --job <name>` is not available yet.
 
