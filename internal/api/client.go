@@ -676,3 +676,68 @@ func (c *Client) FinishRun(ctx context.Context, nodeID, id string, f RunFinish) 
 	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/runs/"+seg(id)+"/finish", c.Token, f, nil)
 	return err
 }
+
+// CopyOut streams path (slash-separated, relative to the volume; "" for all
+// of it) of app's volume resource volume: the file as is (kind CopyFile) or
+// the directory as a tar stream (CopyTar), at most max bytes (0: 2 GiB).
+// The caller closes the body; a read error means the copy was cut short.
+func (c *Client) CopyOut(ctx context.Context, app, volume, path string, max int64) (io.ReadCloser, string, error) {
+	q := url.Values{"path": {path}}
+	if max != 0 {
+		q.Set("max", strconv.FormatInt(max, 10))
+	}
+	u := c.BaseURL + "/v1/apps/" + seg(app) + "/volumes/" + seg(volume) + "/files?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, "", responseError(resp)
+	}
+	kind := resp.Header.Get(HeaderCopyKind)
+	if kind != CopyFile && kind != CopyTar {
+		resp.Body.Close()
+		return nil, "", fmt.Errorf("sheerglassd: copy of unknown kind %q", kind)
+	}
+	return resp.Body, kind, nil
+}
+
+// AnswerCopy sends the node's answer to copy id: body, of kind CopyFile or
+// CopyTar, streamed as it is read. A read error from body cuts the upload.
+func (c *Client) AnswerCopy(ctx context.Context, nodeID, id, kind string, body io.Reader) error {
+	return c.answerCopy(ctx, nodeID, id, map[string]string{HeaderCopyKind: kind}, body)
+}
+
+// RefuseCopy answers copy id with the node's refusal msg (a short reason,
+// never file contents).
+func (c *Client) RefuseCopy(ctx context.Context, nodeID, id, msg string) error {
+	return c.answerCopy(ctx, nodeID, id, map[string]string{HeaderCopyError: copyRefusal(msg)}, nil)
+}
+
+func (c *Client) answerCopy(ctx context.Context, nodeID, id string, headers map[string]string, body io.Reader) error {
+	u := c.BaseURL + "/v1/nodes/" + seg(nodeID) + "/copies/" + seg(id)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return responseError(resp)
+	}
+	return nil
+}

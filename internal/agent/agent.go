@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -78,6 +79,10 @@ type Agent struct {
 	runs      *runWorker    // set by Run
 	runFlush  time.Duration // how often run output is sent (defaultRunFlush when 0)
 	heldByRun bool          // the last apply of current was refused: a run holds a network
+
+	copyMu  sync.Mutex
+	copying map[string]bool // copy-outs in progress, by id
+	copyWG  sync.WaitGroup  // their goroutines
 }
 
 // New returns an Agent with the production intervals.
@@ -118,6 +123,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.runBackups(ctx)()
 	a.runs = newRunWorker(a)
 	defer a.runs.wait()
+	defer a.copyWG.Wait()
 	a.adoptRuns(ctx)
 	backoff := a.Backoff
 	var reconcile *time.Ticker

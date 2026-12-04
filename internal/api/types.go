@@ -578,6 +578,19 @@ type RunOutput struct {
 type NodeRuns struct {
 	Runs  []NodeRun `json:"runs"`
 	Stops []string  `json:"stops"`
+	// Copies are the copy-outs the node must answer now, each handed out
+	// once (not capped by max).
+	Copies []NodeCopy `json:"copies,omitempty"`
+}
+
+// NodeCopy is one copy-out for the node: read Path (slash-separated,
+// relative to the volume, "." for all of it) from its volume Volume, at
+// most Max bytes, and answer with POST /v1/nodes/{id}/copies/{ID}.
+type NodeCopy struct {
+	ID     string           `json:"id"`
+	Volume model.VolumeSpec `json:"volume"`
+	Path   string           `json:"path"`
+	Max    int64            `json:"max"`
 }
 
 // NodeRun is one run for the node to start: its container, resolved when

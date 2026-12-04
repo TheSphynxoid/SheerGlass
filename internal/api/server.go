@@ -89,6 +89,8 @@ var routeTable = []route{
 	{"POST /v1/nodes/{id}/runs/{run}/started", nodeOnly, (*Server).handleRunStarted},
 	{"POST /v1/nodes/{id}/runs/{run}/output", nodeOnly, (*Server).handleRunOutputChunk},
 	{"POST /v1/nodes/{id}/runs/{run}/finish", nodeOnly, (*Server).handleRunFinish},
+	{"GET /v1/apps/{app}/volumes/{volume}/files", ownerOnly, (*Server).handleCopyOut},
+	{"POST /v1/nodes/{id}/copies/{copy}", nodeOnly, (*Server).handleCopyAnswer},
 	{"GET /v1/settings", ownerOnly, (*Server).handleSettings},
 	{"GET /v1/settings/{key}", ownerOnly, (*Server).handleSetting},
 	{"PUT /v1/settings", ownerOnly, (*Server).handlePutSettings},

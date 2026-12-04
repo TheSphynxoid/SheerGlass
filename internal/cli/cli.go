@@ -66,6 +66,8 @@ commands:
   runs show <id>
   runs logs <id> [-f]
   runs stop <id> [--yes]
+  cp <app>:<volume>/<path> <local path> [--max 2GiB]
+                                 (copy a file, or a directory as a tar, out of an app's volume)
   version
 
 Every command takes --server <url> and --token-file <path>. They override
@@ -196,6 +198,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.run(ctx, args)
 	case "runs":
 		return c.runs(ctx, args)
+	case "cp":
+		return c.cp(ctx, args)
 	case "version", "--version":
 		fmt.Fprintln(c.Stdout, c.version())
 		return nil

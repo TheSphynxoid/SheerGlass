@@ -406,6 +406,38 @@ sheerglass runs stop rn-1 --yes
   `--yes`.
 - `run <app> --job <name>` is not available yet.
 
+### Copy files out of a volume
+
+```sh
+sheerglass cp galerie:media/photos/a.jpg ./a.jpg     # one file
+sheerglass cp galerie:media/photos ./photos          # a directory: extracted into ./photos
+sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at most 500 MiB
+```
+
+- The source is `<app>:<volume>/<path>`: a `volume:` resource of the app's
+  spec (not a postgres resource) and a path inside it. Absolute paths and
+  `..` are refused.
+- A file is written to the local path, or inside it when it is an existing
+  directory. A directory arrives as a tar and is extracted into the local
+  directory (made if missing). `cp` never overwrites an existing file; it
+  stops instead.
+- On the node, nothing outside the volume is read: a symlink is never
+  followed (asking for one is refused; inside a directory it is copied as a
+  symlink), and FIFOs, sockets and devices are skipped. The volume is only
+  read, never written.
+- Locally, an archive entry that is absolute, holds `..` or would go
+  through a symlink stops the copy; a symlink whose target leaves the
+  destination is skipped with a warning; modes are 0755 or 0644.
+- `--max` (default and limit 2GiB) caps the bytes copied; a directory's
+  tar counts its headers too. A copy cut short (over `--max`, the node
+  failing, Ctrl-C) is an error, and a partial file is removed.
+- The read is audited as `volume.read` with the app, volume and path,
+  never the contents. If the node does not answer within 60 s the copy
+  fails (`is its agent running?`).
+- API: `GET /v1/apps/{app}/volumes/{volume}/files?path=&max=` answers the
+  raw bytes with `X-SheerGlass-Kind: file` or `tar`. Nothing is stored on
+  the server: the node's upload is piped into the response.
+
 ### Nodes and tokens
 
 ```sh

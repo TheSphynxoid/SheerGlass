@@ -187,7 +187,8 @@ func (w *runWorker) wait() { w.wg.Wait() }
 
 // syncRuns adopts the engine's run containers that have no goroutine, then
 // fetches the control plane's runs, at most as many as there are free
-// slots: it starts the new ones and stops those it is asked to. Adoption
+// slots: it starts the new ones and stops those it is asked to. It also
+// starts the copy-outs handed out with them (copy.go). Adoption
 // comes first, so a run whose container exists is never started a second
 // time.
 func (a *Agent) syncRuns(ctx context.Context) {
@@ -211,6 +212,7 @@ func (a *Agent) syncRuns(ctx context.Context) {
 	for _, id := range nr.Stops {
 		a.runs.stop(ctx, id, listed, onEngine)
 	}
+	a.startCopies(ctx, nr.Copies)
 }
 
 // adoptRuns lists the engine's run containers and adopts those without a

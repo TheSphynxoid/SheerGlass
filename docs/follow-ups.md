@@ -173,6 +173,14 @@ listed.
 - **Run permissions are owner-only.** `canRun`, `canRunWithSecrets` and
   `canReadRunOutput` each check for the owner today; milestone A maps
   roles onto them.
+- **Copy-out is one way and owner-only.** `sheerglass cp` copies out of a
+  volume only; there is no copy in, and `canReadVolume` checks for the
+  owner (milestone A maps roles onto it). Postgres resources cannot be
+  copied (use a backup).
+- **A copy-out waits only 60 s for its node.** The request lives in the
+  server's memory: a node busy applying a large assignment, or a server
+  restart, fails the copy and the owner runs it again. Sparse files are
+  sent whole, and a tar holds no owners (uid/gid) or hard links.
 
 ## UI
 
