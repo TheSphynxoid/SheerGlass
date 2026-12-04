@@ -64,14 +64,18 @@ func openDir(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
 	if !st.IsDir() {
 		return nil, nil, errNotDir
 	}
-	d, err := os.OpenFile("/proc/self/fd/"+strconv.Itoa(int(pf.Fd())),
-		os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open("/proc/self/fd/"+strconv.Itoa(int(pf.Fd())),
+		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOTDIR) {
 		return nil, nil, errNotDir
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}
+	// Name the file after its own descriptor, not pf's: ReadDir falls back
+	// to lstat(name + "/" + entry) on filesystems that do not report entry
+	// types, and pf is closed when this returns.
+	d := os.NewFile(uintptr(fd), "/proc/self/fd/"+strconv.Itoa(fd))
 	st2, err := d.Stat()
 	if err != nil || !st2.IsDir() || !os.SameFile(st, st2) {
 		d.Close()
