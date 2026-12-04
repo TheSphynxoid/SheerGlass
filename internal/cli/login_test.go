@@ -1,0 +1,311 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// fakeClock is the server's clock in the sign-in tests.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// totpCode is the RFC 6238 code of secret at now.
+func totpCode(secret []byte, now time.Time) string {
+	var msg [8]byte
+	binary.BigEndian.PutUint64(msg[:], uint64(now.Unix()/30))
+	mac := hmac.New(sha1.New, secret)
+	mac.Write(msg[:])
+	sum := mac.Sum(nil)
+	off := sum[len(sum)-1] & 0x0f
+	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[off:off+4])&0x7fffffff)%1000000)
+}
+
+// uriSecret is the secret of an otpauth URI.
+func uriSecret(t *testing.T, uri string) []byte {
+	t.Helper()
+	u, err := url.Parse(strings.TrimSpace(uri))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret"))
+	if err != nil || len(s) == 0 {
+		t.Fatalf("uri %q: no secret (%v)", uri, err)
+	}
+	return s
+}
+
+// signInServer is a real API server with a vault and a fake clock, and a
+// CLI configured for it whose token file does not exist yet.
+type signInServer struct {
+	h     *harness
+	svc   *api.Service
+	st    *store.Store
+	clock *fakeClock
+}
+
+func newSignInServer(t *testing.T) *signInServer {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	log := audit.New(st)
+	master := make([]byte, secrets.KeySize)
+	if _, err := rand.Read(master); err != nil {
+		t.Fatal(err)
+	}
+	clock := &fakeClock{t: time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)}
+	srv := api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(st, log, master), Now: clock.Now})
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	if _, err := st.EnsureOrg(ctx, api.DefaultOrg); err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := filepath.Join(dir, "token")
+	cfg := filepath.Join(dir, "cli.yaml")
+	if err := os.WriteFile(cfg, []byte("server: "+hs.URL+"\ntoken_file: "+tokenFile+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, runner: &fakeRunner{}, url: hs.URL, tokenFile: tokenFile}
+	h.cli = &CLI{Stdin: strings.NewReader(""), Stdout: h.stdout, Stderr: h.stderr, Runner: h.runner, ConfigPath: cfg, PollInterval: time.Millisecond}
+	return &signInServer{h: h, svc: srv.Service(), st: st, clock: clock}
+}
+
+const loginPassword = "correct horse battery staple"
+
+// account makes name a member of the default org with role, its TOTP
+// confirmed, and returns its secret. The clock then moves to the next
+// step.
+func (s *signInServer) account(t *testing.T, name string, role api.Role) []byte {
+	t.Helper()
+	ctx := context.Background()
+	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, uri, err := s.svc.AcceptInvite(ctx, code, name, loginPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := uriSecret(t, uri)
+	if err := s.svc.ConfirmTOTP(ctx, id, totpCode(secret, s.clock.Now())); err != nil {
+		t.Fatal(err)
+	}
+	s.clock.Add(30 * time.Second)
+	return secret
+}
+
+// tokenOrg is the organisation of the token in the token file.
+func (s *signInServer) tokenOrg(t *testing.T) api.Actor {
+	t.Helper()
+	b, err := os.ReadFile(s.h.tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.svc.Authenticate(context.Background(), strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("the token file's token: %v", err)
+	}
+	return a
+}
+
+// checkTokenFile fails unless the token file is private (on systems with
+// Unix modes).
+func checkTokenFile(t *testing.T, path string) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Errorf("token file mode = %v, want 0600", fi.Mode().Perm())
+	}
+}
+
+func TestLoginWritesToken(t *testing.T) {
+	s := newSignInServer(t)
+	secret := s.account(t, "dana", api.RoleDeployer)
+	if err := os.WriteFile(s.h.tokenFile, []byte("an older token\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A wrong password changes nothing.
+	s.h.cli.Stdin = strings.NewReader("dana\nnot the password\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("login"); code == 0 {
+		t.Fatal("login with a wrong password succeeded")
+	}
+	if !strings.Contains(s.h.stderr.String(), "sign-in refused") {
+		t.Errorf("stderr = %q", s.h.stderr)
+	}
+	if b, _ := os.ReadFile(s.h.tokenFile); string(b) != "an older token\n" {
+		t.Errorf("token file changed by a refused login: %q", b)
+	}
+	s.h.stderr.Reset()
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("login"); code != 0 {
+		t.Fatalf("exit %d: %s", code, s.h.stderr)
+	}
+	checkTokenFile(t, s.h.tokenFile)
+	a := s.tokenOrg(t)
+	if a.Name != "dana" || a.Org != api.DefaultOrg || a.Perms != api.RoleDeployer.Perms() {
+		t.Errorf("token acts as %+v", a)
+	}
+	tok, _ := os.ReadFile(s.h.tokenFile)
+	all := s.h.stdout.String() + s.h.stderr.String()
+	for _, secret := range []string{loginPassword, strings.TrimSpace(string(tok))} {
+		if strings.Contains(all, secret) {
+			t.Errorf("output carries a secret: %q", all)
+		}
+	}
+	if !strings.Contains(s.h.stdout.String(), "signed in as dana") {
+		t.Errorf("stdout = %q", s.h.stdout)
+	}
+	// The token works for the other commands.
+	s.h.stdout.Reset()
+	if code := s.h.run("members"); code != 0 || !strings.Contains(s.h.stdout.String(), "dana") {
+		t.Errorf("members: exit %d, %s %s", code, s.h.stdout, s.h.stderr)
+	}
+}
+
+func TestOrgUseSignsInToAnotherOrg(t *testing.T) {
+	s := newSignInServer(t)
+	ctx := context.Background()
+	secret := s.account(t, "dana", api.RoleDeployer)
+	acc, err := s.st.AccountByName(ctx, "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acme, err := s.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.SetMember(ctx, acme.ID, acc.ID, string(api.RoleAdmin)); err != nil {
+		t.Fatal(err)
+	}
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("org", "use", "acme"); code != 0 {
+		t.Fatalf("exit %d: %s", code, s.h.stderr)
+	}
+	if a := s.tokenOrg(t); a.Org != acme.ID || a.Perms != api.RoleAdmin.Perms() {
+		t.Errorf("token acts as %+v, want an admin of acme", a)
+	}
+	s.clock.Add(30 * time.Second)
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("login", "--org", "nowhere"); code == 0 || !strings.Contains(s.h.stderr.String(), "nowhere") {
+		t.Errorf("login --org nowhere: exit %d, %s", code, s.h.stderr)
+	}
+	if code := s.h.run("org", "use"); code == 0 {
+		t.Error("org use without a slug accepted")
+	}
+}
+
+// uriWatcher is a stdout that hands the first otpauth URI written to it
+// to a channel.
+type uriWatcher struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	uris chan string
+	sent bool
+}
+
+func (w *uriWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	if !w.sent {
+		for _, line := range strings.Split(w.buf.String(), "\n") {
+			if l := strings.TrimSpace(line); strings.HasPrefix(l, "otpauth://") {
+				w.uris <- l
+				w.sent = true
+				break
+			}
+		}
+	}
+	return len(p), nil
+}
+
+func (w *uriWatcher) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func TestAcceptInviteCommand(t *testing.T) {
+	s := newSignInServer(t)
+	ctx := context.Background()
+	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), api.RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Passwords that differ are refused before anything is sent.
+	s.h.cli.Stdin = strings.NewReader("vic\n" + loginPassword + "\nsomething else entirely\n")
+	if c := s.h.run("accept-invite", code); c == 0 || !strings.Contains(s.h.stderr.String(), "do not match") {
+		t.Fatalf("mismatched passwords: exit %d, %s", c, s.h.stderr)
+	}
+	pr, pw := io.Pipe()
+	out := &uriWatcher{uris: make(chan string, 1)}
+	s.h.cli.Stdin, s.h.cli.Stdout = pr, out
+	s.h.stderr.Reset()
+	go func() {
+		fmt.Fprint(pw, "vic\n"+loginPassword+"\n"+loginPassword+"\n")
+		uri := <-out.uris
+		fmt.Fprint(pw, "000000\n") // a wrong code first: asked again
+		fmt.Fprint(pw, totpCode(uriSecret(t, uri), s.clock.Now())+"\n")
+		pw.Close()
+	}()
+	if c := s.h.run("accept-invite", code); c != 0 {
+		t.Fatalf("exit %d: %s", c, s.h.stderr)
+	}
+	stdout := out.String()
+	if strings.Count(stdout, "otpauth://totp/SheerGlass:vic?") != 1 || !strings.Contains(stdout, "will not be shown again") {
+		t.Errorf("stdout = %q", stdout)
+	}
+	checkTokenFile(t, s.h.tokenFile)
+	if a := s.tokenOrg(t); a.Name != "vic" || a.Perms != api.RoleViewer.Perms() {
+		t.Errorf("token acts as %+v", a)
+	}
+	if strings.Contains(stdout+s.h.stderr.String(), loginPassword) {
+		t.Error("output carries the password")
+	}
+	acc, err := s.st.AccountByName(ctx, "vic")
+	if err != nil || acc.TOTP != 2 {
+		t.Errorf("account = %+v, %v", acc, err)
+	}
+}

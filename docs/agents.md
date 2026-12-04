@@ -27,6 +27,8 @@ These come before everything else in this guide.
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
    so don't run it unless the owner asks for that value to be shown.
+   `login`, `org use` and `accept-invite` ask for a person's password and
+   authenticator code: leave them to that person.
 3. **Touch only SheerGlass's own things.** On a box, SheerGlass's containers,
    networks and volumes carry the label `sheerglass.managed=true` and are
    named `sg-*`. Leave every other container alone, and treat other projects'
@@ -56,7 +58,8 @@ These come before everything else in this guide.
   jobs it should run), makes Docker match it, and reports back. Its config is
   `/etc/sheerglass/agent.yaml`.
 - **`sheerglass`, the CLI, on the owner's laptop.** It talks to the API with
-  the owner token. Its config is `sheerglass/cli.yaml` under the user config
+  the token in its token file: the one `sheerglass login` writes, or an
+  owner or integration token. Its config is `sheerglass/cli.yaml` under the user config
   directory (`~/.config` on Linux, `%AppData%` on Windows). Every command
   takes `--server <url>` and `--token-file <path>` to override it.
   Each API route needs a permission (read, deploy, write, secrets, or
@@ -529,6 +532,49 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
 - API: `GET /v1/apps/{app}/volumes/{volume}/files?path=&max=` answers the
   raw bytes with `X-SheerGlass-Kind: file` or `tar`. Nothing is stored on
   the server: the node's upload is piped into the response.
+
+### Signing in
+
+```sh
+sheerglass accept-invite <code>     # create your account from an invite; prints the authenticator URI once
+sheerglass login [--org acme]       # account, password and authenticator code; writes a 12-hour token
+sheerglass org use acme             # sign in again, for another of your organisations
+sheerglass login --confirm          # first sign-in when accept-invite did not confirm the code
+```
+
+- These ask for a person's password and authenticator code on the
+  terminal (without echo; off a terminal, one line each on stdin). The
+  person runs them, not an agent: never put a password or a code on a
+  command line or in a file.
+- `accept-invite` asks for an account name (a lowercase letter, then
+  lowercase letters, digits and dashes; `owner`, `sheerglass`, `system`,
+  `operator` and `root` are reserved) and a password of at least 12
+  characters, twice. It prints the `otpauth://` URI for an authenticator
+  app once, then asks for a code from it (up to three times), which
+  confirms it and signs in. Until a code is confirmed the account cannot
+  sign in otherwise; `login --confirm` does it later. An organisation
+  invite makes the account a member with the invite's role; a platform
+  invite makes an operator of no organisation, which cannot sign in until
+  an organisation invites it.
+- `login` writes a personal token named `signin <time>` to the configured
+  token file (replacing it, mode 0600). It acts in the organisation
+  `--org` names (default: your first by name) with every scope your role
+  there allows, and expires after 12 hours. `org use <slug>` is `login
+  --org <slug>`.
+- Every refusal reads the same (`sign-in refused`): a wrong name, password
+  or code, a code already used, a locked account or a limited address.
+  Five failures of an account within 15 minutes lock it for 15 minutes;
+  twenty from one address refuse that address for 15 minutes. Sign-ins
+  and refusals are audited in the `_platform` log (`signin`,
+  `signin.refuse`) with the name as typed and the address, never the
+  password or the code.
+- API (no token): `POST /v1/signin` (body
+  `{"account":"dana","password":"...","totp":"123456","org":"acme"}`),
+  `POST /v1/invites/accept` (body `{"code":"...","name":"dana","password":"..."}`,
+  answers `account_id` and `totp_uri`) and `POST /v1/account/totp` (the
+  sign-in body; confirms a new account's code). A refusal is 401 with one
+  body for every reason. Answers carrying a token or the URI are
+  `Cache-Control: no-store`.
 
 ### Organisations, members and tokens
 

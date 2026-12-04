@@ -20,9 +20,9 @@ type SignInProps struct {
 	Refused bool
 }
 
-// SignIn is the sign-in page: a centred glass card with the wordmark, the
+// SignInPage is the sign-in page: a centred glass card with the wordmark, the
 // owner-token field and the primary button.
-func SignIn(p SignInProps) templ.Component {
+func SignInPage(p SignInProps) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {

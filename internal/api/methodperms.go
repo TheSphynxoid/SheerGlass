@@ -12,6 +12,11 @@ package api
 var MethodPerms = map[string]Perm{
 	"Authenticate": 0,
 	"AuditRefusal": 0, // records a refusal of the caller itself
+	// Signing in and accepting an invite: the caller has no token yet.
+	// Each checks its own credential (password and code, invite code).
+	"AcceptInvite": 0,
+	"ConfirmTOTP":  0,
+	"SignIn":       0,
 
 	// Reads.
 	"App":                PermRead,
@@ -105,12 +110,14 @@ var MethodPerms = map[string]Perm{
 	"JobTick":              PermOperator,
 	// A join token (with replace, for a registered name) can take over a
 	// node, which then receives the registry, tunnel and backup secrets.
-	"MintJoinToken":    PermOperator,
-	"RecomposeStale":   PermOperator,
-	"RecordSelfBackup": PermOperator,
-	"RecordUpgrade":    PermOperator,
-	"RequestUpdate":    PermOperator,
-	"SelfBackupTarget": PermOperator,
+	"MintJoinToken": PermOperator,
+	// Whether the public hostname may be turned on (milestone D).
+	"PublicHostnameReady": PermOperator,
+	"RecomposeStale":      PermOperator,
+	"RecordSelfBackup":    PermOperator,
+	"RecordUpgrade":       PermOperator,
+	"RequestUpdate":       PermOperator,
+	"SelfBackupTarget":    PermOperator,
 }
 
 // memberOnly are the methods that will need membership of the org, not

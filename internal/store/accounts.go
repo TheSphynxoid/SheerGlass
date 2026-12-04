@@ -604,3 +604,80 @@ func (s *Store) ClearLoginFailures(ctx context.Context, key string) error {
 	_, err := s.q.ExecContext(ctx, `DELETE FROM login_attempts WHERE key=?`, key)
 	return err
 }
+
+// Accounts lists every account, by name.
+func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT `+accountCols+` FROM accounts ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Account
+	for rows.Next() {
+		a, err := scanAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// SetAccountTOTP sets an account's TOTP state (0 none, 1 pending, 2
+// confirmed); ErrNotFound if there is no such account.
+func (s *Store) SetAccountTOTP(ctx context.Context, id string, state int) error {
+	return s.updateAccount(ctx, `UPDATE accounts SET totp=? WHERE id=?`, state, id)
+}
+
+// UseTOTPStep records step as the account's last accepted TOTP step when
+// the account's TOTP state is from and step is above the last one, and
+// sets the state to 2 (confirmed). It reports whether it did: false means
+// the step was already used (or the state was not from), so the code must
+// be refused.
+func (s *Store) UseTOTPStep(ctx context.Context, id string, from int, step int64) (bool, error) {
+	res, err := s.q.ExecContext(ctx, `UPDATE accounts SET totp=2, totp_last_step=? WHERE id=? AND totp=? AND totp_last_step<?`,
+		step, id, from, step)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// LockAccount sets the time until which an account's sign-ins are refused
+// (the zero time unlocks it); ErrNotFound if there is no such account.
+func (s *Store) LockAccount(ctx context.Context, id string, until time.Time) error {
+	return s.updateAccount(ctx, `UPDATE accounts SET locked_until=? WHERE id=?`, ts(until), id)
+}
+
+func (s *Store) updateAccount(ctx context.Context, q string, args ...any) error {
+	res, err := s.q.ExecContext(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// LoginFailures is the count of failed sign-ins under key in the window
+// that began less than window before now; 0 when there is none.
+func (s *Store) LoginFailures(ctx context.Context, key string, now time.Time, window time.Duration) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT failures FROM login_attempts WHERE key=? AND window_start + ? > ?`,
+		key, int64(window), now.UnixNano()).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// RestartLoginWindow makes key's current window begin at now, keeping its
+// count: a key at its limit stays there for a whole window from now.
+func (s *Store) RestartLoginWindow(ctx context.Context, key string, now time.Time) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE login_attempts SET window_start=? WHERE key=?`, now.UnixNano(), key)
+	return err
+}

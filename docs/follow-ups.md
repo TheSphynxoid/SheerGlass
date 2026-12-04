@@ -158,6 +158,21 @@ listed.
   but its audit chain is append-only and is kept, under an org id no
   organisation has any more. Fix: decide on retention (export, then purge
   after a period) once there is an audit export.
+- **An operator of no organisation cannot sign in.** A platform invite
+  makes an operator account with no membership, and a sign-in's token
+  belongs to an organisation, so `sheerglass login` refuses it ("no
+  organisation") until an organisation invites it. Fix: a platform-only
+  token (operator routes only), or make the operator a member of the
+  default organisation where that is wanted.
+- **Refused sign-ins are audited without a bound.** Each refusal appends
+  `signin.refuse` to the `_platform` log, including from an address that is
+  already limited. Fix: coalesce refusals per address and window.
+- **Each sign-in attempt costs an argon2id hash (64 MiB).** Many attempts
+  at once, from many addresses, can use a lot of memory before the address
+  limit bites. Fix: bound concurrent password checks.
+- **An account with no TOTP cannot sign in.** Only confirmed (and, through
+  `POST /v1/account/totp`, pending) TOTP is accepted; an account whose
+  TOTP is reset has no way to set it up again yet (milestone A1, Task 8).
 
 ## Runs and jobs
 

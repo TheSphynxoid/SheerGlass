@@ -835,3 +835,28 @@ func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	_, err := c.do(ctx, http.MethodDelete, "/v1/tokens/"+seg(id), c.Token, nil, nil)
 	return err
 }
+
+// SignIn signs in with an account's password and TOTP code and returns a
+// token for body.Org (the first organisation by name when empty), shown
+// once. It needs no token.
+func (c *Client) SignIn(ctx context.Context, body SignInBody) (SignInResponse, error) {
+	var out SignInResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/signin", "", body, &out)
+	return out, err
+}
+
+// AcceptInvite creates account name from an invite code and returns its
+// TOTP URI, shown once. It needs no token.
+func (c *Client) AcceptInvite(ctx context.Context, code, name, password string) (AcceptInviteResponse, error) {
+	var out AcceptInviteResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/invites/accept", "", AcceptInviteBody{Code: code, Name: name, Password: password}, &out)
+	return out, err
+}
+
+// ConfirmTOTP confirms a new account's TOTP with a code and signs in, as
+// SignIn does. It needs no token.
+func (c *Client) ConfirmTOTP(ctx context.Context, body SignInBody) (SignInResponse, error) {
+	var out SignInResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/totp", "", body, &out)
+	return out, err
+}

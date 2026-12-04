@@ -311,3 +311,68 @@ func TestRevokeIntegrationTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginWindowRestart(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	if n, err := s.LoginFailures(ctx, "k", now, time.Minute); err != nil || n != 0 {
+		t.Fatalf("no failures = %d, %v", n, err)
+	}
+	for range 3 {
+		if _, err := s.RecordLoginFailure(ctx, "k", now, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := now.Add(50 * time.Second)
+	if err := s.RestartLoginWindow(ctx, "k", later); err != nil {
+		t.Fatal(err)
+	}
+	// The count holds for a whole window from the restart.
+	if n, _ := s.LoginFailures(ctx, "k", now.Add(100*time.Second), time.Minute); n != 3 {
+		t.Errorf("within the restarted window = %d, want 3", n)
+	}
+	if n, _ := s.LoginFailures(ctx, "k", later.Add(time.Minute), time.Minute); n != 0 {
+		t.Errorf("after the restarted window = %d, want 0", n)
+	}
+}
+
+func TestAccountTOTPAndLock(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	a, err := s.CreateAccount(ctx, "dana", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAccountTOTP(ctx, a.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.UseTOTPStep(ctx, a.ID, 2, 10); err != nil || ok {
+		t.Errorf("use from the wrong state = %v, %v", ok, err)
+	}
+	if ok, err := s.UseTOTPStep(ctx, a.ID, 1, 10); err != nil || !ok {
+		t.Fatalf("confirm = %v, %v", ok, err)
+	}
+	for _, step := range []int64{10, 9} {
+		if ok, _ := s.UseTOTPStep(ctx, a.ID, 2, step); ok {
+			t.Errorf("step %d accepted after 10", step)
+		}
+	}
+	if ok, _ := s.UseTOTPStep(ctx, a.ID, 2, 11); !ok {
+		t.Error("step 11 refused")
+	}
+	until := time.Now().Add(time.Hour).UTC()
+	if err := s.LockAccount(ctx, a.ID, until); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Account(ctx, a.ID)
+	if err != nil || got.TOTP != 2 || got.TOTPLastStep != 11 || !got.LockedUntil.Equal(until) {
+		t.Errorf("account = %+v, %v", got, err)
+	}
+	if err := s.LockAccount(ctx, "nope", until); !errors.Is(err, ErrNotFound) {
+		t.Errorf("lock unknown = %v", err)
+	}
+	if as, err := s.Accounts(ctx); err != nil || len(as) != 1 || as[0].Name != "dana" {
+		t.Errorf("accounts = %+v, %v", as, err)
+	}
+}

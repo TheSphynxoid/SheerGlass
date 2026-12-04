@@ -69,8 +69,10 @@ func routeHandlerName(h any) string {
 // reaches. Node routes are the agent's protocol: they act for no person
 // and hold no perm, so they are only checked to sit under /v1/nodes/ (the
 // reach is by name, and store methods share names with the service's).
-// The one tokenless route is node registration.
+// The tokenless routes are node registration, sign-in, accepting an invite
+// and confirming TOTP: each checks its own credential.
 func TestRoutePermCoversReachedMethods(t *testing.T) {
+	tokenless := []string{"POST /v1/nodes/register", "POST /v1/signin", "POST /v1/invites/accept", "POST /v1/account/totp"}
 	ix := apiIndex(t)
 	names := slices.Sorted(maps.Keys(MethodPerms))
 	for _, rt := range routeTable {
@@ -90,8 +92,8 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 			}
 			continue
 		case byNobody:
-			if rt.pattern != "POST /v1/nodes/register" {
-				t.Errorf("%s: tokenless; only node registration may be", rt.pattern)
+			if !slices.Contains(tokenless, rt.pattern) {
+				t.Errorf("%s: tokenless; only %v may be", rt.pattern, tokenless)
 			}
 			continue
 		default:

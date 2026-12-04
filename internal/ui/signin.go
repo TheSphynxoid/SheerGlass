@@ -30,7 +30,7 @@ func (u *UI) signInPage(w http.ResponseWriter, r *http.Request, _ *request) {
 			return
 		}
 	}
-	render(w, r, http.StatusOK, pages.SignIn(pages.SignInProps{Assets: u.assets, Version: u.version}))
+	render(w, r, http.StatusOK, pages.SignInPage(pages.SignInProps{Assets: u.assets, Version: u.version}))
 }
 
 // signIn checks the owner token (form field token) like the API does and
@@ -48,7 +48,7 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 	switch {
 	case api.IsUnauthenticated(err), errors.Is(err, errNotOwner):
 		log.Printf("sheerglassd: ui: refused a sign-in from %s", r.RemoteAddr)
-		render(w, r, http.StatusUnauthorized, pages.SignIn(pages.SignInProps{Assets: u.assets, Version: u.version, Refused: true}))
+		render(w, r, http.StatusUnauthorized, pages.SignInPage(pages.SignInProps{Assets: u.assets, Version: u.version, Refused: true}))
 		return
 	case err != nil:
 		internalError(w, err)

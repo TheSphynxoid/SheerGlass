@@ -11,9 +11,9 @@ type SignInProps struct {
 	Refused bool
 }
 
-// SignIn is the sign-in page: a centred glass card with the wordmark, the
+// SignInPage is the sign-in page: a centred glass card with the wordmark, the
 // owner-token field and the primary button.
-templ SignIn(p SignInProps) {
+templ SignInPage(p SignInProps) {
 	@components.Document("Sign in", p.Assets, "") {
 		<main class="signin">
 			<form method="post" action="/sign-in" class="panel signin-card">

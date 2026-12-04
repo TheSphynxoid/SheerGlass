@@ -57,6 +57,8 @@ type Options struct {
 	// UpdatePaths are the box-side update files; empty paths mean the
 	// server cannot ask its box to update.
 	UpdatePaths UpdatePaths
+	// Now is the clock of sign-in, lockout and TOTP; nil means time.Now.
+	Now func() time.Time
 }
 
 // Service is the control plane's operations over its dependencies.
@@ -76,10 +78,11 @@ type Service struct {
 	updateMu    sync.Mutex
 	poll        time.Duration
 	wake        *notifier
-	copies      *copyTable    // pending copy-outs (copy.go)
-	copyWait    time.Duration // how long a copy-out waits for its node (0: 60 s); tests shorten it
-	copyIdle    time.Duration // how long a copy's peer may stall (0: 2 min); tests shorten it
-	follow      followers     // agents' versions, and the one asked to follow
+	copies      *copyTable       // pending copy-outs (copy.go)
+	copyWait    time.Duration    // how long a copy-out waits for its node (0: 60 s); tests shorten it
+	copyIdle    time.Duration    // how long a copy's peer may stall (0: 2 min); tests shorten it
+	follow      followers        // agents' versions, and the one asked to follow
+	clock       func() time.Time // Options.Now; nil means time.Now (now)
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
@@ -104,7 +107,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths,
-		poll: opts.PollTimeout, wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {
