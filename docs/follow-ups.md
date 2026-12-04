@@ -11,10 +11,6 @@ listed.
 
 ## Upgrades and compatibility
 
-- **Signed releases are unproven on the owner's box until bootstrapped.**
-  Once the first box-side upgrade (`sheerglass upgrade`, no `--ssh`) has
-  succeeded on the owner's box, remove the SSH copy as the normal path (keep
-  `--ssh` only as recovery) and reword docs/install.md accordingly.
 - **Release images are not signed.** Only the binaries are. Fix: sign
   container images (cosign or similar) when SheerGlass ships any.
 - **There is one root key, held in one place.** Fix: a second root key kept

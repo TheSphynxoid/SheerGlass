@@ -388,21 +388,37 @@ Every setting is listed in the reference at the end of this page.
 
 ## Upgrading
 
-Releases are numbered `vMAJOR.MINOR.PATCH` (docs/releasing.md). From the
-laptop, after `sh build.sh`:
+Releases are numbered `vMAJOR.MINOR.PATCH` (docs/releasing.md), built and
+signed by GitHub Actions. A box upgrades itself to a signed release:
 
 ```sh
-sheerglass upgrade --ssh <user>@<tailscale-ip>
+sheerglass upgrade                 # the latest release the box knows; asks first
+sheerglass upgrade --to v1.2.3 --yes
 ```
 
-It copies the release's `sheerglassd` and `sheerglass-agent` (from
-`bin/linux-<arch>/` next to the CLI, matching the box's architecture) to a
-staging directory on the box. Then it runs `sheerglassd upgrade` there as
-root, in its own systemd unit (`sheerglass-upgrade`), so a dropped connection
-or Ctrl-C on the laptop does not stop it halfway. The SSH user needs `sudo`.
-If it asks for a password, `sheerglass upgrade` opens a terminal over SSH and
-`sudo` asks once, so run it from a terminal; if it does not (`NOPASSWD`, as
-for the default user on most cloud images), it runs without one. The upgrade:
+or the UI's Updates page, or `updates.auto_patch` for patch releases. The
+laptop sends nothing but the version: the box downloads the release,
+verifies its signatures and installs it (see "How a box upgrades itself"
+below). A box older than v0.5.0 has no update units yet and needs one SSH
+copy first (docs/releasing.md).
+
+**Recovery: the SSH copy.** When a box cannot upgrade itself (no network,
+update units off, a build of your own), copy a build over SSH:
+
+```sh
+sheerglass upgrade --ssh <user>@<tailscale-ip> [--from <dir>]
+```
+
+It copies `sheerglassd` and `sheerglass-agent` (from `bin/linux-<arch>/`
+next to the CLI, or `--from`, matching the box's architecture) to a staging
+directory on the box. Then it runs `sheerglassd upgrade` there as root, in
+its own systemd unit (`sheerglass-upgrade`), so a dropped connection or
+Ctrl-C on the laptop does not stop it halfway. The SSH user needs `sudo`. If
+it asks for a password, `sheerglass upgrade --ssh` opens a terminal over SSH
+and `sudo` asks once, so run it from a terminal; if it does not (`NOPASSWD`,
+as for the default user on most cloud images), it runs without one.
+
+Either way, the upgrade itself (`sheerglassd upgrade` on the box):
 
 1. Refuses a downgrade: a release older than the running one (unless
    `--allow-downgrade`), and always a database whose schema is newer than

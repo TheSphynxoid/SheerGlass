@@ -61,8 +61,10 @@ cover the features and miss the point.
   sections (overview, deployments, domains, env, resources, backups, logs,
   settings, audit) under a sidebar.
 - **Imports.** It takes over existing apps' Postgres databases and volumes.
-- **One-command upgrades.** `sheerglass upgrade --ssh user@box` upgrades
-  the box in place:
+- **Signed, box-side upgrades.** `sheerglass upgrade` (or the UI) asks the
+  box to install a release built and signed by GitHub Actions; the box
+  downloads it, verifies it and upgrades in place (`--ssh` copies a build
+  over SSH as a recovery path):
   - the server first, behind a systemd socket, so requests wait instead of
     failing;
   - then the agent;
@@ -70,7 +72,8 @@ cover the features and miss the point.
     database included;
   - every release is kept in its own directory, so a failed upgrade never
     touches the one before it;
-  - `sheerglass rollback --ssh user@box` goes back on demand.
+  - `sheerglass rollback --ssh user@box` (or `sudo sheerglassd rollback`
+    on the box) goes back on demand.
 
 An app spec, abridged from the first app SheerGlass hosts:
 
