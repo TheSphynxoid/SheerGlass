@@ -60,6 +60,12 @@ cover the features and miss the point.
 - **Web UI.** Server-rendered, over the same API as the CLI, with each app's
   sections (overview, deployments, domains, env, resources, backups, logs,
   settings, audit, runs) under a sidebar.
+- **Runs and scheduled jobs.** `sheerglass run` starts a command in a
+  throwaway container of one of an app's services, and `jobs:` in the spec
+  run commands on a cron schedule; the CLI and the UI's Runs section follow
+  their output, stop them and run a job now.
+- **Copy out of a volume.** `sheerglass cp app:volume/path ./` copies a file
+  or directory out of an app's volume, read only and audited.
 - **Imports.** It takes over existing apps' Postgres databases and volumes.
 - **Signed, box-side upgrades.** `sheerglass upgrade` (or the UI) asks the
   box to install a release built and signed by GitHub Actions; the box

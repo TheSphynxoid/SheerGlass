@@ -361,6 +361,45 @@ sheerglass resource import volume galerie/media --from-path /data/galerie
 - From Git Bash on Windows, set `MSYS_NO_PATHCONV=1`, or a box path such as
   `/data/x` is rewritten into a Windows path and refused.
 
+### Runs, jobs and copying files out
+
+Three tools cover work that is not a service. A **run** is one command in a
+throwaway container of a service, started by hand. A **job** is the same
+thing on a schedule, declared under `jobs:` in the spec. **`cp`** copies
+files out of an app's volume to the laptop. The details are in the three
+sections after this one; this is how they fit together.
+
+1. Run a one-off command, with the app's image, env, secrets and volumes:
+
+   ```sh
+   sheerglass run galerie api -- galerie seed --reset
+   sheerglass run galerie api --detach -- sleep 600   # then: sheerglass runs logs <id> -f
+   ```
+
+2. Make a command recurring: add it to `sheerglass.yaml` and deploy.
+
+   ```yaml
+   jobs:
+     cleanup:
+       service: api
+       command: ["galerie", "cleanup", "--older-than", "30d"]
+       schedule: "0 4 * * *"
+   ```
+
+   Try it before its first time with `sheerglass run galerie --job cleanup`.
+   In the web UI the app's Runs section lists every run, with Run now for a
+   job and Stop for a run that is queued or running.
+3. Read what happened: `sheerglass runs galerie`, `sheerglass runs logs
+   <id>`. A job that failed shows in `sheerglass status`.
+4. Take the result away: `sheerglass cp galerie:media/exports/latest.csv ./`.
+
+Runs and jobs never touch the running services, and a run holds the app's
+network while it lives. Their output is kept only as the last 256 KiB and
+can hold secrets the command prints. See [Runs (API)](#runs-api),
+[Runs (CLI)](#runs-cli), [Copy files out of a volume](#copy-files-out-of-a-volume),
+`jobs:` under [How it fits together](#how-it-fits-together), and the agent's
+side in [install.md](install.md#8-start-the-agent).
+
 ### Runs (API)
 
 A run is a command in a throwaway container of one service: the same
@@ -654,6 +693,13 @@ stalls before the upgrade starts, and the box keeps its old release.
 | An image will not pull | `registry` and `registry.pull_token` (`settings get`), the node's `docker login` |
 | A node looks silent | `status` (its last-seen time); on the box, `journalctl -u sheerglass-agent` |
 | The API does not answer | on the box, `systemctl status sheerglassd.socket sheerglassd` and `journalctl -u sheerglassd` |
+| A run is `failed` "lost" | Its node took it and did not start it within an hour, did not report within 10 minutes of its deadline, or none fetched it for a day: `sheerglass runs show <id>`, `journalctl -u sheerglass-agent` on the node. Start it again by hand (its `--env` is gone). |
+| A run is `timed_out` | It reached its `--timeout` (default 1h, 24h at most): `sheerglass runs logs <id>`; run again with a longer `--timeout` |
+| A run is refused | The message says why: no live image (deploy first), a secret not set, a service not in the spec, or a deploy-changed subnet held by a run (`sheerglass runs stop <id>`) |
+| A job did not run, or shows `skipped` | `sheerglass runs <app>` (the JOB column): `forbid` skips while the last run lives, a time missed past `starting_deadline` is skipped; a new or changed job waits for its next scheduled time |
+| `sheerglass status` warns `job <app>/<job> failed` | `sheerglass runs logs <id>` (the id is in the warning); it clears when the job's next run succeeds |
+| `cp` is refused | The source must be `<app>:<volume>/<path>` of a `volume:` resource, with no `..` and no symlink as the path; the local destination must not exist as a file |
+| `cp` stops partway | Over `--max`, the node did not answer in 60 s (`is its agent running?`) or stalled, or an entry was unsafe: a single file's partial copy is removed, a directory's stays (delete it and copy again) |
 | Who changed what | `sheerglass audit` |
 | An upgrade went wrong | `/root/sheerglass-backups/<UTC time>/upgrade.log` on the box, and the `upgrade.*` audit entries |
 | A node's agent does not follow the server | on the node, `journalctl -u sheerglass-agent` (no `release.yaml`, a version that rolled back there) and `journalctl -u sheerglass-agent-update` |

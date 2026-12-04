@@ -217,6 +217,23 @@ listed.
   make device nodes in its volume. Fix (defence in depth, root code in
   `internal/runtime/docker`, needs its own review): drop `MKNOD` from app
   and run containers' capabilities.
+- **No interactive runs.** `sheerglass run` has no `-it`: no TTY and no
+  stdin reach the command, so a shell or a REPL cannot be used. Fix: a
+  streamed, authenticated terminal session, with its own review.
+- **Files go out of a volume only.** There is no copy into a volume
+  (`sheerglass cp` in the other direction); put files in with a run that
+  fetches them, or a backup restore.
+- **Run output is not in the logs store.** A run's output is kept by the
+  control plane (the last 256 KiB), not sent to the logs store, so it is
+  not searchable there when telemetry is on and ages out with the run.
+  Fix: ship the full output to the logs store, labelled by run.
+- **Output printed while the agent restarts is lost.** The agent picks a
+  run's container up again after a restart and follows it, but what it
+  printed in between is not replayed (it is marked
+  `[output may be missing while the agent restarted]`).
+- **Jobs are scheduled for the owner's apps only.** The scheduler reads
+  the stored specs of the one org; scheduling for other orgs
+  (multi-tenant) needs per-org limits and a fair queue.
 - **`TestBacksOffWhenPersistFails` is flaky under `-race`.** It counts
   polls within 300 ms, which a loaded machine (other packages testing in
   parallel) can push out of range. Fix: count from a fake clock or widen
