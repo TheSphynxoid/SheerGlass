@@ -199,8 +199,10 @@ listed.
   was extracted so far. Fix if it bites: skip such entries with a warning
   and exit non-zero at the end.
 - **App containers keep CAP_MKNOD.** Copy-out never opens a device node
-  (it checks an O_PATH descriptor first), but a container can still make
-  one in its volume. Fix (defence in depth, root code in
+  for reading: a file is checked through an O_PATH descriptor before it is
+  reopened, and a directory is opened with O_DIRECTORY, which the kernel
+  refuses for anything else before a driver runs. A container can still
+  make device nodes in its volume. Fix (defence in depth, root code in
   `internal/runtime/docker`, needs its own review): drop `MKNOD` from app
   and run containers' capabilities.
 - **`TestBacksOffWhenPersistFails` is flaky under `-race`.** It counts

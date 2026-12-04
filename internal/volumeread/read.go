@@ -20,6 +20,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -183,43 +184,71 @@ func WriteTar(w io.Writer, root *os.Root, dir string, max int64) error {
 	}
 	cw := &capWriter{w: w, max: max}
 	tw := tar.NewWriter(cw)
-	err = fs.WalkDir(root.FS(), dir, func(name string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return describe(name, err)
+	if err := writeDir(tw, root, dir, ".", true); err != nil {
+		if errors.Is(err, errNotDir) {
+			return fmt.Errorf("%s is not a directory", dir)
 		}
-		if name == dir {
-			if !d.IsDir() {
-				return fmt.Errorf("%s is not a directory", name)
-			}
-			return nil
-		}
-		rel := name
-		if dir != "." {
-			rel = strings.TrimPrefix(name, dir+"/")
-		}
-		switch t := d.Type(); {
-		case t&fs.ModeSymlink != 0:
-			target, err := root.Readlink(filepath.FromSlash(name))
-			if err != nil {
-				return describe(name, err)
-			}
-			return tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: rel, Linkname: filepath.ToSlash(target), Mode: 0o777})
-		case t.IsDir():
-			info, err := d.Info()
-			if err != nil {
-				return describe(name, err)
-			}
-			return tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: rel + "/", Mode: int64(info.Mode().Perm()), ModTime: info.ModTime()})
-		case t.IsRegular():
-			return writeFile(tw, root, name, rel)
-		default:
-			return nil // devices, FIFOs, sockets: skipped
-		}
-	})
-	if err != nil {
 		return err
 	}
 	return tw.Close()
+}
+
+// errNotDir is openDir's refusal of anything but a directory.
+var errNotDir = errors.New("not a directory")
+
+// writeDir writes directory name (rel in the tar; "." and no header of its
+// own for the top) and everything under it. The directory is opened as a
+// directory only (openDir): a FIFO or device node standing where a
+// directory was listed is never opened for reading, and is skipped (or,
+// for the top, refused). Its entries are listed and the directory closed
+// before they are visited, so deep trees do not hold descriptors.
+func writeDir(tw *tar.Writer, root *os.Root, name, rel string, top bool) error {
+	d, st, err := openDir(root, filepath.FromSlash(name))
+	if !top && (errors.Is(err, errNotDir) || errors.Is(err, fs.ErrNotExist)) {
+		return nil // changed or removed since it was listed
+	}
+	if err != nil {
+		if errors.Is(err, errNotDir) {
+			return err
+		}
+		return describe(name, err)
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return describe(name, err)
+	}
+	if !top {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: rel + "/", Mode: int64(st.Mode().Perm()), ModTime: st.ModTime()}); err != nil {
+			return err
+		}
+	}
+	slices.SortFunc(ents, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	for _, e := range ents {
+		child, childRel := path.Join(name, e.Name()), path.Join(rel, e.Name())
+		var err error
+		switch t := e.Type(); {
+		case t&fs.ModeSymlink != 0:
+			target, rerr := root.Readlink(filepath.FromSlash(child))
+			if errors.Is(rerr, fs.ErrNotExist) {
+				continue
+			}
+			if rerr != nil {
+				return describe(child, rerr)
+			}
+			err = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: childRel, Linkname: filepath.ToSlash(target), Mode: 0o777})
+		case t.IsDir():
+			err = writeDir(tw, root, child, childRel, false)
+		case t.IsRegular():
+			err = writeFile(tw, root, child, childRel)
+		default:
+			continue // devices, FIFOs, sockets: skipped
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeFile writes regular file name (rel in the tar). A file that is no
