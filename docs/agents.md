@@ -61,10 +61,33 @@ These come before everything else in this guide.
   - its services (image or build), sizes and env;
   - secrets, by name only;
   - managed resources (PostgreSQL databases and volumes);
-  - the exposed domain, health checks and networks.
+  - the exposed domain, health checks and networks;
+  - scheduled commands, under `jobs:` (below).
 
   `sheerglass app <app>` explains every field of a deployed app's spec. An
   example is [`internal/spec/testdata/galerie.yaml`](../internal/spec/testdata/galerie.yaml).
+- **`jobs:` in `sheerglass.yaml`** declare commands that run on a schedule,
+  each in a fresh container made from one of the app's services (same image,
+  volumes, networks, env and secrets):
+
+  ```yaml
+  jobs:
+    prune:
+      service: api                    # required: must be a service of the app
+      command: ["/app/bin/prune", "--older-than", "30d"]   # required: an argument list, never a shell string
+      schedule: "0 4 * * *"           # required: five-field cron
+      timezone: Europe/Paris          # default UTC
+      timeout: 30m                    # default 1h, at most 24h
+      concurrency: forbid             # forbid (default) | replace | allow
+      starting_deadline: 1h           # default 1h, at most 24h
+      secrets: [REPORT_TOKEN]         # extra secrets, by name only
+      env: {MODE: fast}               # extra env
+  ```
+
+  `command` is passed to the container as is. `schedule` takes five fields
+  only: no seconds, no `@every`, no `CRON_TZ=` (use `timezone`). A run missed
+  during downtime starts once if it is still within `starting_deadline`.
+  `kind: job` on a service is refused; use `jobs:`.
 - **Containers are named `sg-<app>-<service>`**, a database
   `sg-<app>-<db>`. Volumes live under
   `/srv/sheerglass/volumes/default/<app>/<volume>`.

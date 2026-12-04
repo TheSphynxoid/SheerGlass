@@ -18,6 +18,7 @@ var refRe = regexp.MustCompile(`\$\{(resources|secrets|expose)\.([^.}]+)(?:\.([^
 var (
 	nameRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 	secretNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
 
 var postgresFields = []string{"url", "host", "port", "user", "database"}
@@ -69,7 +70,7 @@ func (a *App) Validate(sizes []string) error {
 		s := a.Services[sn]
 		if s.Kind != "" && s.Kind != KindService {
 			if s.Kind == "job" {
-				add("service %q: kind \"job\" is not supported yet", sn)
+				add("service %q: kind \"job\" is not supported; declare scheduled work under jobs:", sn)
 			} else {
 				add("service %q: kind %q must be \"service\"", sn, s.Kind)
 			}
@@ -168,6 +169,10 @@ func (a *App) Validate(sizes []string) error {
 				}
 			}
 		}
+	}
+
+	for _, jn := range sortedKeys(a.Jobs) {
+		a.validateJob(jn, a.Jobs[jn], add)
 	}
 
 	if c := a.dependencyCycle(); c != nil {

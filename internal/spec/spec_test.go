@@ -197,8 +197,9 @@ func TestBuildRejectsBoth(t *testing.T) {
 	wantErr(t, strings.Replace(strings.Replace(base, "    image: x:1", "    build: {context: ., dockerfile: D, dockerfile_inline: \"FROM x\"}", 1), "%s", "", 1), "dockerfile")
 }
 
-func TestRejectsJobKind(t *testing.T) {
-	wantErr(t, strings.Replace(base, "%s", "    kind: job", 1), `kind "job" is not supported yet`)
+func TestKindJobPointsToJobs(t *testing.T) {
+	wantErr(t, strings.Replace(strings.Replace(base, "api", "x", 1), "%s", "    kind: job", 1),
+		`service "x": kind "job" is not supported; declare scheduled work under jobs:`)
 }
 
 func TestHealthForms(t *testing.T) {
