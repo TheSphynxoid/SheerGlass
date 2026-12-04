@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -130,6 +133,30 @@ func TestNodeTokenCannotSignIn(t *testing.T) {
 	}
 	if strings.Contains(body(t, res), reg.NodeToken) {
 		t.Error("the response body echoes the node token")
+	}
+}
+
+// Until accounts sign in, only the legacy owner token opens a session: an
+// integration token, even one with admin scope, is refused like a wrong one.
+func TestIntegrationTokenCannotSignIn(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	tok := "integration-token-for-the-sign-in-test"
+	sum := sha256.Sum256([]byte(tok))
+	if _, err := f.st.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: fixtureOrg,
+		Kind: "integration", Name: "ci", Scopes: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := f.svc.Authenticate(ctx, tok); err != nil || a.Name != "token:ci" {
+		t.Fatalf("the token does authenticate: %+v, %v", a, err)
+	}
+	c := newClient(t)
+	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {tok}}, nil)
+	if res.StatusCode != http.StatusUnauthorized || sessionCookie(res) != nil {
+		t.Errorf("integration token: status %d, cookie set %v", res.StatusCode, sessionCookie(res) != nil)
+	}
+	if strings.Contains(body(t, res), tok) {
+		t.Error("the response body echoes the token")
 	}
 }
 

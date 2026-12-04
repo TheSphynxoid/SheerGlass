@@ -234,14 +234,15 @@ func (s *Service) Info(ctx context.Context, org string) (Info, error) {
 
 type handler func(w http.ResponseWriter, r *http.Request, p principal)
 
-// owner admits only owner tokens.
+// owner admits only a principal with every owner perm: the owner role or
+// the legacy owner token. (Task 5 replaces it with per-route perms.)
 func (s *Server) owner(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, ok := s.auth(w, r)
 		if !ok {
 			return
 		}
-		if !p.owner {
+		if p.kind == kindNode || !p.perms.Has(ownerPerms) {
 			writeError(w, http.StatusForbidden, "owner token required")
 			return
 		}
@@ -256,7 +257,7 @@ func (s *Server) node(h handler) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if p.owner || p.nodeID != r.PathValue("id") {
+		if p.kind != kindNode || p.nodeID != r.PathValue("id") {
 			writeError(w, http.StatusForbidden, "this node's token required")
 			return
 		}

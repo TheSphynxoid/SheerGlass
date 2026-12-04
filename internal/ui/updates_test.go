@@ -249,7 +249,7 @@ func TestUpdateStatusRefreshesAtTheEnd(t *testing.T) {
 func TestUpdatesNonDefaultOrg(t *testing.T) {
 	f := newUpdatesFixture(t)
 	f.latest(t, "v0.5.0")
-	tok, err := api.CreateOwnerToken(context.Background(), f.st, f.log, "other")
+	tok, err := api.CreateLegacyOwnerToken(context.Background(), f.st, f.log, "other")
 	if err != nil {
 		t.Fatal(err)
 	}

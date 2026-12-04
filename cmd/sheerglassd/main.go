@@ -134,7 +134,7 @@ func runInit(args []string, out io.Writer) error {
 	defer st.Close()
 	log := audit.New(st)
 	ctx := context.Background()
-	owner, err := api.CreateOwnerToken(ctx, st, log, cfg.OrgDefault)
+	owner, err := api.CreateLegacyOwnerToken(ctx, st, log, cfg.OrgDefault)
 	if err != nil {
 		return err
 	}

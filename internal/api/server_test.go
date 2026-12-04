@@ -149,7 +149,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 
-	ownerTok, err := CreateOwnerToken(ctx, st, log, org)
+	ownerTok, err := CreateLegacyOwnerToken(ctx, st, log, org)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"log"
 	"net/http"
 
@@ -33,14 +34,19 @@ func (u *UI) signInPage(w http.ResponseWriter, r *http.Request, _ *request) {
 }
 
 // signIn checks the owner token (form field token) like the API does and
-// starts a session. A refused token gets the form again with 401; the
-// token is never echoed. A session the browser already holds is ended
-// first, so a sign-in always replaces it.
+// starts a session in its org. Until accounts sign in here, only the
+// legacy owner token (linked to no account) is admitted; any other token
+// is refused like a wrong one. A refused token gets the form again with
+// 401; the token is never echoed. A session the browser already holds is
+// ended first, so a sign-in always replaces it.
 func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
-	org, err := u.svc.AuthenticateOwner(r.Context(), r.PostFormValue("token"))
+	actor, err := u.svc.Authenticate(r.Context(), r.PostFormValue("token"))
+	if err == nil && !legacyOwner(actor) {
+		err = errNotOwner
+	}
 	switch {
-	case api.IsUnauthenticated(err):
+	case api.IsUnauthenticated(err), errors.Is(err, errNotOwner):
 		log.Printf("sheerglassd: ui: refused a sign-in from %s", r.RemoteAddr)
 		render(w, r, http.StatusUnauthorized, pages.SignIn(pages.SignInProps{Assets: u.assets, Version: u.version, Refused: true}))
 		return
@@ -56,7 +62,7 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 			}
 		}
 	}
-	cookie, err := u.sessions.Create(r.Context(), org)
+	cookie, err := u.sessions.Create(r.Context(), actor.Org)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -64,6 +70,14 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 	setCookie(w, cookie, int(session.MaxAge.Seconds()))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
+
+// errNotOwner refuses a sign-in with a valid token that is not the legacy
+// owner token.
+var errNotOwner = errors.New("not the owner token")
+
+// legacyOwner reports whether a is the legacy owner: no account, the owner
+// actor name.
+func legacyOwner(a api.Actor) bool { return a.Account == "" && a.Name == api.ActorOwner }
 
 // signOut ends this browser's session.
 func (u *UI) signOut(w http.ResponseWriter, r *http.Request, q *request) {

@@ -86,7 +86,7 @@ func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Option
 	mux.Handle("/", f.ui.Handler())
 	f.hs = httptest.NewServer(mux)
 	t.Cleanup(f.hs.Close)
-	f.owner, err = api.CreateOwnerToken(ctx, st, log, fixtureOrg)
+	f.owner, err = api.CreateLegacyOwnerToken(ctx, st, log, fixtureOrg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -353,7 +353,7 @@ func errCode(err error) int { code, _ := ErrorStatus(err); return code }
 func TestUpdateRouteRefusesAnotherOrgsOwner(t *testing.T) {
 	ctx := context.Background()
 	u := newUpdateFixture(t, "v0.4.0", nil)
-	tok, err := CreateOwnerToken(ctx, u.st, u.log, "other")
+	tok, err := CreateLegacyOwnerToken(ctx, u.st, u.log, "other")
 	if err != nil {
 		t.Fatal(err)
 	}

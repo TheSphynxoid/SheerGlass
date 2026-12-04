@@ -130,3 +130,41 @@ func TestLoginFailures(t *testing.T) {
 		t.Errorf("after clear = %d, want 1", n)
 	}
 }
+
+func TestEnsureOrg(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	o, err := s.EnsureOrg(ctx, "default")
+	if err != nil || o.ID != "default" || o.Slug != "default" || o.Name != "default" || len(o.Prefix) != 6 {
+		t.Fatalf("ensure = %+v, %v", o, err)
+	}
+	again, err := s.EnsureOrg(ctx, "default")
+	if err != nil || again.Prefix != o.Prefix || !again.CreatedAt.Equal(o.CreatedAt) {
+		t.Errorf("second ensure = %+v, %v; want %+v", again, err, o)
+	}
+	err = s.Tx(ctx, func(tx *Store) error {
+		_, err := tx.EnsureOrg(ctx, "other")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Org(ctx, "other"); err != nil {
+		t.Errorf("org created in a transaction: %v", err)
+	}
+}
+
+func TestMember(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if err := s.SetMember(ctx, "o", "a", "deployer"); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Member(ctx, "o", "a")
+	if err != nil || m != (Member{OrgID: "o", AccountID: "a", Role: "deployer"}) {
+		t.Errorf("member = %+v, %v", m, err)
+	}
+	if _, err := s.Member(ctx, "p", "a"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("not a member: %v", err)
+	}
+}

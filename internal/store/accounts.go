@@ -170,6 +170,38 @@ func (s *Store) CreateOrg(ctx context.Context, slug, name string) (Org, error) {
 	return o, nil
 }
 
+// EnsureOrg returns the organisation with id, creating it (slug and name
+// id, a prefix allocated like CreateOrg's) when there is none. It makes the
+// row of an org that predates organisations (the configured default org).
+func (s *Store) EnsureOrg(ctx context.Context, id string) (Org, error) {
+	var o Org
+	err := s.Tx(ctx, func(tx *Store) error {
+		got, err := tx.Org(ctx, id)
+		if err == nil {
+			o = got
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		p, err := tx.allocPrefix(ctx)
+		if err != nil {
+			return err
+		}
+		o = Org{ID: id, Slug: id, Name: id, Prefix: p, CreatedAt: time.Now().UTC()}
+		_, err = tx.q.ExecContext(ctx, `INSERT INTO orgs(id,slug,name,prefix,created_at) VALUES(?,?,?,?,?)`,
+			o.ID, o.Slug, o.Name, o.Prefix, ts(o.CreatedAt))
+		return err
+	})
+	if isUnique(err) {
+		return Org{}, fmt.Errorf("%w: organisation %q", ErrExists, id)
+	}
+	if err != nil {
+		return Org{}, err
+	}
+	return o, nil
+}
+
 // Org returns an organisation by id; ErrNotFound if there is none.
 func (s *Store) Org(ctx context.Context, id string) (Org, error) {
 	o, err := scanOrg(s.q.QueryRowContext(ctx, `SELECT `+orgCols+` FROM orgs WHERE id=?`, id))
@@ -276,6 +308,20 @@ func (s *Store) members(ctx context.Context, where, arg string) ([]Member, error
 	return out, rows.Err()
 }
 
+// Member returns account's membership of org; ErrNotFound if it is not a
+// member.
+func (s *Store) Member(ctx context.Context, org, account string) (Member, error) {
+	m := Member{OrgID: org, AccountID: account}
+	err := s.q.QueryRowContext(ctx, `SELECT role FROM members WHERE org_id=? AND account_id=?`, org, account).Scan(&m.Role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Member{}, ErrNotFound
+	}
+	if err != nil {
+		return Member{}, err
+	}
+	return m, nil
+}
+
 // Members lists an organisation's members.
 func (s *Store) Members(ctx context.Context, org string) ([]Member, error) {
 	return s.members(ctx, "org_id=?", org)
@@ -375,6 +421,14 @@ func (s *Store) APIToken(ctx context.Context, hash string) (APIToken, error) {
 	}
 	t.ExpiresAt, t.CreatedAt, t.LastUsed = fromTS(exp), fromTS(created), fromTS(used)
 	return t, nil
+}
+
+// TouchAPIToken sets a token's last_used to now when it is older than
+// now-every, so a busy token is written at most once per every.
+func (s *Store) TouchAPIToken(ctx context.Context, hash string, now time.Time, every time.Duration) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE api_tokens SET last_used=? WHERE hash=? AND last_used<=?`,
+		now.UnixNano(), hash, now.Add(-every).UnixNano())
+	return err
 }
 
 // RevokeTokens deletes an account's tokens in one organisation and returns

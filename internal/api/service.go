@@ -184,14 +184,18 @@ const (
 )
 
 // Actor is who a service call acts as: the org it acts in, the audit
-// actor name and the audit source.
+// actor name, the account it acts for ("" for an integration token, a
+// node or the legacy owner), what it may do and the audit source.
 type Actor struct {
-	Org, Name, Source string
+	Org, Name, Account, Source string
+	Perms                      Perm
 }
 
-// OwnerActor is the org's owner acting through source.
+// OwnerActor is the org's legacy owner (today's owner token, linked to no
+// account) acting through source: every perm, PermOperator included, under
+// the actor name owner.
 func OwnerActor(org, source string) Actor {
-	return Actor{Org: org, Name: ActorOwner, Source: source}
+	return Actor{Org: org, Name: ActorOwner, Source: source, Perms: ownerPerms | PermOperator}
 }
 
 // ContextWithSource returns ctx carrying source (SourceUI, SourceCLI, ...)
@@ -264,19 +268,21 @@ func ErrorStatus(err error) (status int, message string) {
 	return http.StatusInternalServerError, "internal error"
 }
 
-// IsUnauthenticated reports whether err is AuthenticateOwner refusing the
-// token (any other error is internal).
+// IsUnauthenticated reports whether err is Authenticate refusing the token
+// (any other error is internal).
 func IsUnauthenticated(err error) bool { return errors.Is(err, errNoToken) }
 
-// AuthenticateOwner maps an owner token to its org. Any other token, or
-// none, is errNoToken (IsUnauthenticated).
-func (s *Service) AuthenticateOwner(ctx context.Context, token string) (org string, err error) {
+// Authenticate maps an API token (legacy owner, personal or integration) to
+// the actor it acts as, with the audit source on ctx. A node token, an
+// unknown, expired or revoked token, or none, is errNoToken
+// (IsUnauthenticated).
+func (s *Service) Authenticate(ctx context.Context, token string) (Actor, error) {
 	p, err := s.authenticate(ctx, token)
 	if err != nil {
-		return "", err
+		return Actor{}, err
 	}
-	if !p.owner {
-		return "", errNoToken
+	if p.kind == kindNode {
+		return Actor{}, errNoToken
 	}
-	return p.org, nil
+	return p.as(ctx), nil
 }

@@ -129,18 +129,18 @@ func TestErrorStatusHidesInternal(t *testing.T) {
 	}
 }
 
-func TestServiceAuthenticateOwner(t *testing.T) {
+func TestServiceAuthenticate(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	tok, err := CreateOwnerToken(ctx, f.st, f.log, org)
+	tok, err := CreateLegacyOwnerToken(ctx, f.st, f.log, org)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := f.srv.Service().AuthenticateOwner(ctx, tok); err != nil || got != org {
-		t.Errorf("owner token: %q, %v", got, err)
+	if got, err := f.srv.Service().Authenticate(ctx, tok); err != nil || got.Org != org || got.Name != ActorOwner {
+		t.Errorf("owner token: %+v, %v", got, err)
 	}
 	for _, bad := range []string{"", "not-a-token"} {
-		if _, err := f.srv.Service().AuthenticateOwner(ctx, bad); !errors.Is(err, errNoToken) || !IsUnauthenticated(err) {
+		if _, err := f.srv.Service().Authenticate(ctx, bad); !errors.Is(err, errNoToken) || !IsUnauthenticated(err) {
 			t.Errorf("token %q: err = %v", bad, err)
 		}
 	}
@@ -321,9 +321,9 @@ func TestErrorStatusHidesInternalKinds(t *testing.T) {
 	}
 }
 
-func TestServiceAuthenticateOwnerRefusesNodeToken(t *testing.T) {
+func TestServiceAuthenticateRefusesNodeToken(t *testing.T) {
 	f := newFixture(t, time.Second)
-	if _, err := f.srv.Service().AuthenticateOwner(context.Background(), f.node.Token); !IsUnauthenticated(err) {
+	if _, err := f.srv.Service().Authenticate(context.Background(), f.node.Token); !IsUnauthenticated(err) {
 		t.Errorf("node token: err = %v", err)
 	}
 }
