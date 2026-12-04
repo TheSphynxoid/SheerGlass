@@ -617,10 +617,10 @@ func scopeNeeds(sc Scope) Perm {
 // owner or admin. Either is refused, naming the scope, when a scope asks
 // for more than the caller's role or the calling token allows. The token
 // is returned only here; audited as token.create with its id, name, kind
-// and scopes. It needs PermWrite.
+// and scopes.
 func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (string, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermWrite); err != nil {
+	if err := needPerm(a, PermRead); err != nil {
 		return "", err
 	}
 	if err := checkName("token", req.Name, false); err != nil {

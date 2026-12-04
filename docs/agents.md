@@ -570,8 +570,7 @@ sheerglass tokens revoke <id>
   expires in 72 hours, and is not kept: only its hash is stored, and the
   audit entry (`invite.create`) names the role and the inviter, never the
   code. Platform invites are audited in the `_platform` log.
-- `tokens create` needs the write permission (owners and admins) and at
-  least one scope (`read`, `deploy`, `write`, `secrets`, `builds`, `admin`;
+- `tokens create` is open to every member and needs at least one scope (`read`, `deploy`, `write`, `secrets`, `builds`, `admin`;
   deploy, write and secrets imply read). A scope beyond your role, or
   beyond the token you call with, is refused with its name, not quietly cut
   down. A personal token acts as you, within your role, and has no expiry

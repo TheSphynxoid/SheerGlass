@@ -124,7 +124,7 @@ var routeTable = []route{
 	{"POST /v1/org/invites", needs(PermWrite), (*Server).handleInvite},
 	{"POST /v1/platform/invites", needs(PermOperator), (*Server).handlePlatformInvite},
 	{"GET /v1/tokens", needs(PermRead), (*Server).handleTokens},
-	{"POST /v1/tokens", needs(PermWrite), (*Server).handleCreateToken},
+	{"POST /v1/tokens", needs(PermRead), (*Server).handleCreateToken},
 	{"DELETE /v1/tokens/{id}", needs(PermRead), (*Server).handleRevokeToken},
 }
 

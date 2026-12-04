@@ -161,9 +161,12 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 	olive := memberActor(t, f.st, org, "olive", RoleOwner)
 	dee := memberActor(t, f.st, org, "dee", RoleDeployer)
 	adam := memberActor(t, f.st, org, "adam", RoleAdmin)
-	// Creating a token needs write: a deployer creates none.
-	_, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy}})
-	wantKind(t, "deployer creates", err, KindForbidden)
+	// A deployer creates its own tokens within its role.
+	if _, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy}}); err != nil {
+		t.Errorf("deployer creates deploy token: %v", err)
+	}
+	_, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "ci", Scopes: []Scope{ScopeSecrets}})
+	wantKind(t, "deployer asks secrets", err, KindForbidden)
 	// A scope beyond the calling token is refused, naming the scope.
 	narrow := adam
 	narrow.Perms = PermRead | PermWrite
@@ -206,7 +209,7 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 	// org, with who created it; no listing carries a token or hash.
 	deeTok := putToken(t, f.st, org, dee.Account, kindPersonal, "laptop", []string{"deploy"}, time.Time{})
 	dl, err := svc.Tokens(ctx, dee)
-	if err != nil || len(dl) != 1 || dl[0].Name != "laptop" {
+	if err != nil || len(dl) != 2 {
 		t.Errorf("dee's tokens = %+v, %v", dl, err)
 	}
 	for _, who := range []Actor{olive, adam} {
@@ -216,7 +219,7 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 			names[v.Name] = v
 		}
 		// The fixture's legacy owner token is the org's too.
-		if err != nil || len(al) != 4 || names["laptop"].ID == "" || names["mine"].ID == "" || names["deployer-bot"].CreatedBy != "adam" {
+		if err != nil || len(al) != 5 || names["laptop"].ID == "" || names["mine"].ID == "" || names["deployer-bot"].CreatedBy != "adam" {
 			t.Errorf("%s's tokens = %+v, %v", who.Name, al, err)
 		}
 		raw, _ := json.Marshal(al)
@@ -608,3 +611,27 @@ func TestOrgRoutesOverHTTP(t *testing.T) {
 
 // errOf drops a member change, keeping the error.
 func errOf(_ MemberChange, err error) error { return err }
+
+// A viewer creates its own read-scoped personal token, and no wider one.
+func TestViewerCreatesReadToken(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	vic := memberActor(t, f.st, org, "vic", RoleViewer)
+	vtok := putToken(t, f.st, org, vic.Account, kindPersonal, "t", []string{"read"}, time.Time{})
+	cl := NewClient(f.http.URL, vtok)
+	nt, err := cl.CreateToken(ctx, TokenRequest{Name: "ro", Scopes: []Scope{ScopeRead}})
+	if err != nil || nt == "" {
+		t.Fatalf("viewer read token = %q, %v", nt, err)
+	}
+	got, err := f.srv.Service().Authenticate(ctx, nt)
+	if err != nil || got.Name != "vic" || got.Perms != PermRead {
+		t.Errorf("new token actor = %+v, %v", got, err)
+	}
+	_, err = cl.CreateToken(ctx, TokenRequest{Name: "dep", Scopes: []Scope{ScopeDeploy}})
+	if err == nil || !strings.Contains(err.Error(), "deploy") {
+		t.Errorf("viewer deploy token: %v", err)
+	}
+	if code, _ := postAs(t, f, http.MethodPost, "/v1/tokens", vtok, `{"name":"dep","scopes":["deploy"]}`); code != http.StatusForbidden {
+		t.Errorf("viewer deploy token = %d, want 403", code)
+	}
+}

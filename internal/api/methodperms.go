@@ -57,6 +57,9 @@ var MethodPerms = map[string]Perm{
 	// RevokeToken refuses others' tokens to all but owners and admins.
 	"LeaveOrg":    PermRead,
 	"RevokeToken": PermRead,
+	// Any member may create its own tokens: CreateToken bounds each scope
+	// by the caller's role and the calling token's perms.
+	"CreateToken": PermRead,
 
 	// Deploying and running an org's apps.
 	"CheckBackup":  PermDeploy,
@@ -78,11 +81,9 @@ var MethodPerms = map[string]Perm{
 	"Import":             PermWrite,
 	// Owners and admins; an invite is at most the inviter's role.
 	"CreateInvite": PermWrite,
-	// A new organisation (its creator becomes owner) and tokens, within the
-	// creator's role and token.
-	"CreateOrg":   PermWrite,
-	"CreateToken": PermWrite,
-	"RenameOrg":   PermWrite,
+	// A new organisation; its creator becomes owner.
+	"CreateOrg": PermWrite,
+	"RenameOrg": PermWrite,
 	// Settings can repoint backup targets, which would send the org's data
 	// elsewhere: they need secrets too.
 	"SaveSettings": PermWrite | PermSecrets,
