@@ -26,7 +26,7 @@ var readRouteExempt = map[string]string{}
 var serviceReads = []string{
 	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "AuthenticateOwner", "BackupNights", "Backups",
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
-	"ListSecrets", "Logs", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "SecretApps",
+	"ListSecrets", "Logs", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
 	"SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
@@ -36,7 +36,7 @@ var serviceReads = []string{
 var serviceWrites = []string{
 	"CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
-	"SetSecret",
+	"SetSecret", "StartRun", "StopRun",
 }
 
 // handlerName is the method name of a route's handler, "" when it is not a

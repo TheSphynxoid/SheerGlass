@@ -339,6 +339,35 @@ sheerglass resource import volume galerie/media --from-path /data/galerie
 - From Git Bash on Windows, set `MSYS_NO_PATHCONV=1`, or a box path such as
   `/data/x` is rewritten into a Windows path and refused.
 
+### Runs (API)
+
+A run is a command in a throwaway container of one service: the same
+image (by default the live one, from the app's latest finished
+deployment), networks, volumes, env and secrets as the service, capped at
+its size, with no ports, ingress, health check or aliases. The owner's API
+routes:
+
+- `POST /v1/apps/{app}/runs` with `{"service", "command": [argv],
+  "image"?, "env"?: {NAME: value}, "secrets"?: [NAME], "timeout"?}` queues
+  one (timeout 1h by default, 24h at most) and answers the run (`rn-…`).
+  The command is an argument list, never a shell line. `env` values are
+  kept only until the node fetches the run; `secrets` are names of the
+  app's vault secrets. The run record and the audit entry (`run.started`)
+  hold names only.
+- `GET /v1/apps/{app}/runs?job=` lists the app's runs, newest first;
+  `GET /v1/runs/{id}` shows one (state `queued`, `running`, `succeeded`,
+  `failed`, `timed_out` or `stopped`, and the exit code).
+- `GET /v1/runs/{id}/output?from=&wait=` returns the output from byte
+  offset `from` (the last 256 KiB are kept), waiting up to `wait` (at most
+  25 s) for new bytes; `done` is true once the run has finished. The
+  output is what the command printed, so it can hold secrets if the
+  command prints them.
+- `POST /v1/runs/{id}/stop` stops it (audited as `run.stop`); a run not
+  yet on its node is stopped at once.
+
+A run left `running` more than 10 minutes past its deadline, or queued
+for a day with no node fetching it, is marked `failed` ("lost").
+
 ### Nodes and tokens
 
 ```sh
