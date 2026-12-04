@@ -1,0 +1,65 @@
+package api
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRolePerms(t *testing.T) {
+	all := []Perm{PermRead, PermDeploy, PermWrite, PermSecrets, PermMembers, PermDeleteOrg, PermOperator}
+	names := []string{"read", "deploy", "write", "secrets", "members", "deleteorg", "operator"}
+	want := map[Role][]bool{
+		RoleOwner:    {true, true, true, true, true, true, false},
+		RoleAdmin:    {true, true, true, true, false, false, false},
+		RoleDeployer: {true, true, false, false, false, false, false},
+		RoleViewer:   {true, false, false, false, false, false, false},
+	}
+	for r, exp := range want {
+		for i, p := range all {
+			if got := r.Perms().Has(p); got != exp[i] {
+				t.Errorf("%s has %s = %v, want %v", r, names[i], got, exp[i])
+			}
+		}
+	}
+	if Role("bogus").Perms() != 0 {
+		t.Error("unknown role must have no perms")
+	}
+}
+
+func TestScopesNeverExceedRole(t *testing.T) {
+	all := []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeBuilds, ScopeAdmin}
+	for _, r := range []Role{RoleOwner, RoleAdmin, RoleDeployer, RoleViewer} {
+		for mask := 0; mask < 1<<len(all); mask++ {
+			var sc []Scope
+			for i, s := range all {
+				if mask&(1<<i) != 0 {
+					sc = append(sc, s)
+				}
+			}
+			got := Clamp(r, sc)
+			if got != ScopePerms(sc)&r.Perms() {
+				t.Errorf("Clamp(%s,%v)=%v", r, sc, got)
+			}
+			if got&^r.Perms() != 0 || got.Has(PermOperator) {
+				t.Errorf("Clamp(%s,%v) exceeds role", r, sc)
+			}
+		}
+	}
+	if ScopePerms([]Scope{ScopeAdmin}).Has(PermMembers) {
+		t.Error("admin scope must not carry members")
+	}
+	if ScopePerms([]Scope{ScopeBuilds}) != 0 {
+		t.Error("builds scope maps to nothing yet")
+	}
+}
+
+func TestParseScopesUnknown(t *testing.T) {
+	_, err := ParseScopes([]string{"read", "root"})
+	if err == nil || !strings.Contains(err.Error(), "root") {
+		t.Fatalf("want error naming root, got %v", err)
+	}
+	sc, err := ParseScopes([]string{"read", "deploy"})
+	if err != nil || len(sc) != 2 {
+		t.Fatalf("got %v %v", sc, err)
+	}
+}
