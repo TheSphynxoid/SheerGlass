@@ -595,18 +595,24 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 		if err != nil || ready(out) {
 			return out, err
 		}
-		woken := s.wake.wait(runKey(org, id))
+		// The wake channel is released on every way out, so a follower
+		// that is answered without a notify leaves no entry behind.
+		woken, release := s.wake.hold(runKey(org, id))
 		if out, err = read(); err != nil || ready(out) {
+			release()
 			return out, err
 		}
 		select {
 		case <-woken:
+			release()
 		case <-timer.C:
+			release()
 			if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
 				return RunOutput{}, err
 			}
 			return read()
 		case <-ctx.Done():
+			release()
 			return RunOutput{}, ctx.Err()
 		}
 	}

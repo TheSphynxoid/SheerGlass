@@ -766,6 +766,63 @@ func TestRunOutputReader(t *testing.T) {
 	}
 }
 
+func TestWakeHoldLeavesNoEntry(t *testing.T) {
+	n := newNotifier()
+	// Answered without a notify (the second read was ready): no entry.
+	_, release := n.hold("k")
+	release()
+	release() // twice is harmless
+	if n.len() != 0 {
+		t.Fatalf("entries %d after release", n.len())
+	}
+	// A release does not drop a channel another waiter still holds.
+	a, releaseA := n.hold("k")
+	b, releaseB := n.hold("k")
+	releaseA()
+	n.notify("k")
+	select {
+	case <-b:
+	default:
+		t.Fatal("the other waiter was not woken")
+	}
+	if a != b {
+		t.Error("waiters of one key got different channels")
+	}
+	releaseB() // after the notify: must not drop a newer entry
+	c, releaseC := n.hold("k")
+	releaseB()
+	if n.len() != 1 {
+		t.Errorf("a stale release dropped a newer entry")
+	}
+	releaseC()
+	if n.len() != 0 {
+		t.Errorf("entries %d at the end", n.len())
+	}
+	select {
+	case <-c:
+		t.Error("an unnotified channel was closed")
+	default:
+	}
+}
+
+func TestRunOutputWaitLeavesNoEntry(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	id := fetchAndStart(t, f)
+	svc := f.srv.Service()
+	if out, err := svc.RunOutput(ctx, OwnerActor(org, "ui"), id, 0, 20*time.Millisecond); err != nil || out.Done {
+		t.Fatalf("output %+v %v", out, err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	if _, err := svc.RunOutput(cctx, OwnerActor(org, "ui"), id, 0, 10*time.Second); err == nil {
+		t.Fatal("a cancelled wait answered")
+	}
+	if n := svc.wake.len(); n != 0 {
+		t.Errorf("wake entries left: %d", n)
+	}
+}
+
 func TestRunOutputSweepsALostRun(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()

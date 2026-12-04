@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
@@ -74,7 +75,7 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return c.startAndFollow(ctx, *detach, func(ctx context.Context) (api.RunInfo, error) {
+		return c.startAndFollow(ctx, pos[0], *detach, func(ctx context.Context) (api.RunInfo, error) {
 			return cl.RunJob(ctx, pos[0], *job)
 		}, cl)
 	}
@@ -112,19 +113,24 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	if len(env) > 0 {
 		req.Env = env
 	}
-	return c.startAndFollow(ctx, *detach, func(ctx context.Context) (api.RunInfo, error) {
+	return c.startAndFollow(ctx, app, *detach, func(ctx context.Context) (api.RunInfo, error) {
 		return cl.StartRun(ctx, app, req)
 	}, cl)
 }
 
-// startAndFollow starts a run with start and, unless detach, follows it.
-func (c *CLI) startAndFollow(ctx context.Context, detach bool, start func(context.Context) (api.RunInfo, error), cl *api.Client) error {
+// startAndFollow starts a run of app with start and, unless detach,
+// follows it. A start that timed out or lost the connection may still
+// have queued the run, so it says where to look.
+func (c *CLI) startAndFollow(ctx context.Context, app string, detach bool, start func(context.Context) (api.RunInfo, error), cl *api.Client) error {
 	// Ctrl-C cannot cancel this: once the run exists its id must be shown.
 	base := context.WithoutCancel(ctx)
 	sctx, cancel := context.WithTimeout(base, c.runCall())
 	info, err := start(sctx)
 	cancel()
 	if err != nil {
+		if !refused(err) {
+			fmt.Fprintf(c.Stderr, "the run may have been queued: sheerglass runs %s\n", app)
+		}
 		return err
 	}
 	if detach {
@@ -203,9 +209,7 @@ func (c *CLI) getRun(ctx context.Context, cl *api.Client, id string) (api.RunInf
 		if err == nil {
 			return info, nil
 		}
-		var ae *api.Error
-		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 &&
-			ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests {
+		if refused(err) {
 			return info, err
 		}
 		if time.Since(began) > c.runRetry() {
@@ -213,6 +217,15 @@ func (c *CLI) getRun(ctx context.Context, cl *api.Client, id string) (api.RunInf
 		}
 		time.Sleep(every)
 	}
+}
+
+// refused reports whether err is the server's definite answer to a request
+// (a 4xx other than 408 or 429), not a timeout, a lost connection or a
+// server failure that may have done the work anyway.
+func refused(err error) bool {
+	var ae *api.Error
+	return errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 &&
+		ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests
 }
 
 // buildForRun builds service from the spec in dir, pushes it to the
@@ -271,8 +284,22 @@ func (c *CLI) followRun(ctx context.Context, cl *api.Client, id string) error {
 	switch end {
 	case followInterrupted:
 		if stdinIsTerminal(c.Stdin) {
+			// A second Ctrl-C at the prompt is "no": it detaches at once
+			// instead of being swallowed while the prompt waits.
+			intr, release := promptInterrupt()
 			fmt.Fprint(c.Stderr, "stop the run? [y/N] ")
-			line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
+			answer := make(chan string, 1)
+			go func() {
+				line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
+				answer <- line
+			}()
+			var line string
+			select {
+			case line = <-answer:
+			case <-intr:
+				fmt.Fprintln(c.Stderr)
+			}
+			release()
 			if a := strings.ToLower(strings.TrimSpace(line)); a == "y" || a == "yes" {
 				sctx, cancel := context.WithTimeout(base, c.runCall())
 				err := cl.StopRun(sctx, id)
@@ -295,6 +322,15 @@ func (c *CLI) followRun(ctx context.Context, cl *api.Client, id string) error {
 		return err
 	}
 	return c.runResult(info)
+}
+
+// promptInterrupt catches Ctrl-C while `run` asks whether to stop the run:
+// the channel gets a value on Ctrl-C, and release stops catching it. A
+// variable so tests can inject the interrupt.
+var promptInterrupt = func() (<-chan os.Signal, func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt)
+	return ch, func() { signal.Stop(ch) }
 }
 
 // runResult is the exit of a finished run: the command's own exit code, 124

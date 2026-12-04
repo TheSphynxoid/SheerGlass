@@ -179,6 +179,13 @@ func TestStopRunRequiresCSRFAndConfirm(t *testing.T) {
 	if b := body(t, res); res.StatusCode != http.StatusBadRequest || !strings.Contains(b, "Tick the confirmation") || stopped() {
 		t.Fatalf("no confirm: %d, stopped %v, %.300s", res.StatusCode, stopped(), b)
 	}
+	// Another app's page does not reach the run, confirmed or not.
+	for _, v := range []url.Values{nil, {"confirm": {"yes"}}} {
+		res = f.post(t, "/apps/other/runs/"+id+"/stop", v)
+		if b := body(t, res); res.StatusCode != http.StatusNotFound || stopped() {
+			t.Fatalf("another app's stop: %d, stopped %v, %.300s", res.StatusCode, stopped(), b)
+		}
+	}
 	res = f.post(t, path, url.Values{"confirm": {"yes"}})
 	if res.StatusCode != http.StatusSeeOther || !stopped() {
 		t.Fatalf("confirmed: %d, stopped %v", res.StatusCode, stopped())

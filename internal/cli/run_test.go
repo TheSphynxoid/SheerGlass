@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -283,6 +284,93 @@ func TestRunCtrlCNoDetaches(t *testing.T) {
 	}
 	if !strings.Contains(h.stderr.String(), "the run goes on") {
 		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestRunCtrlCAtThePromptDetaches(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{data: "partial\n", hang: true, info: finished("running", nil)}
+	h.serveRuns(t, fr)
+	old := stdinIsTerminal
+	stdinIsTerminal = func(io.Reader) bool { return true }
+	defer func() { stdinIsTerminal = old }()
+	stdin, w := io.Pipe() // nothing is ever typed
+	defer w.Close()
+	h.cli.Stdin = stdin
+	var released atomic.Bool
+	oldIntr := promptInterrupt
+	promptInterrupt = func() (<-chan os.Signal, func()) {
+		ch := make(chan os.Signal, 1)
+		ch <- os.Interrupt // the second Ctrl-C, at the prompt
+		return ch, func() { released.Store(true) }
+	}
+	defer func() { promptInterrupt = oldIntr }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for fr.hung.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	done := make(chan int, 1)
+	go func() { done <- h.cli.Run(ctx, []string{"run", "shop", "api", "--", "sleep", "9"}) }()
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a Ctrl-C at the prompt did not end run")
+	}
+	if code != 130 || fr.stops() != 0 {
+		t.Fatalf("exit %d stops %d, want 130 and no stop", code, fr.stops())
+	}
+	if !strings.Contains(h.stderr.String(), "stop the run? [y/N]") || !strings.Contains(h.stderr.String(), "the run goes on: sheerglass runs logs rn-1 -f") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+	if !released.Load() {
+		t.Error("the prompt kept catching Ctrl-C")
+	}
+}
+
+func TestRunStartThatMayHaveQueuedSaysWhereToLook(t *testing.T) {
+	const envValue = "start-env-plain-value"
+	for _, c := range []struct {
+		name   string
+		status int
+		hang   bool
+		hint   bool
+	}{
+		{"server failure", http.StatusBadGateway, false, true},
+		{"timeout", 0, true, true},
+		{"refused", http.StatusBadRequest, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.cli.RunCall = 100 * time.Millisecond
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) }) // before the server closes
+			h.mux.HandleFunc("POST /v1/apps/shop/runs", func(w http.ResponseWriter, r *http.Request) {
+				if c.hang {
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					}
+					return
+				}
+				http.Error(w, `{"error":"no"}`, c.status)
+			})
+			code := h.run("run", "shop", "api", "--env", "FOO="+envValue, "--", "true")
+			if code != 1 {
+				t.Fatalf("exit %d", code)
+			}
+			hint := strings.Contains(h.stderr.String(), "the run may have been queued: sheerglass runs shop")
+			if hint != c.hint {
+				t.Errorf("hint shown %v, want %v; stderr %q", hint, c.hint, h.stderr.String())
+			}
+			if strings.Contains(h.stderr.String(), envValue) || strings.Contains(h.stdout.String(), envValue) {
+				t.Errorf("an env value was printed: %q", h.stderr.String())
+			}
+		})
 	}
 }
 

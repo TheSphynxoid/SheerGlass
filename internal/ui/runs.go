@@ -124,6 +124,11 @@ func (u *UI) runJob(w http.ResponseWriter, r *http.Request, q *request) {
 // which also shows a refusal.
 func (u *UI) stopRun(w http.ResponseWriter, r *http.Request, q *request) {
 	app, id := r.PathValue("app"), r.PathValue("id")
+	// Another app's run is not found here, so its id cannot be stopped
+	// from this app's page.
+	if _, ok := u.ownRun(w, r, q, app, id); !ok {
+		return
+	}
 	var err error
 	if formValue(r, "confirm") == "" {
 		err = confirmRefusal("stop the run")
