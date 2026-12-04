@@ -430,7 +430,9 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
   destination is skipped with a warning; modes are 0755 or 0644.
 - `--max` (default and limit 2GiB) caps the bytes copied; a directory's
   tar counts its headers too. A copy cut short (over `--max`, the node
-  failing, Ctrl-C) is an error, and a partial file is removed.
+  failing, Ctrl-C, either side stalled for 2 minutes) is an error. A
+  single file's partial copy is removed; a directory's entries extracted
+  before the cut stay in place (delete the destination and copy again).
 - The read is audited as `volume.read` with the app, volume and path,
   never the contents. If the node does not answer within 60 s the copy
   fails (`is its agent running?`).

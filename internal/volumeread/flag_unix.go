@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && !linux
 
 package volumeread
 
@@ -7,7 +7,6 @@ import (
 	"syscall"
 )
 
-// readFlag opens files for reading without blocking: a FIFO swapped in
-// after the type check opens at once instead of waiting for a writer (and
-// is then refused as not regular).
-const readFlag = os.O_RDONLY | syscall.O_NONBLOCK
+// readFlag opens files for reading without blocking on a FIFO and without
+// taking a terminal as the controlling one.
+const readFlag = os.O_RDONLY | syscall.O_NONBLOCK | syscall.O_NOCTTY

@@ -327,3 +327,83 @@ func TestCopyRoutesHTTP(t *testing.T) {
 		}
 	}
 }
+
+// stalling sends head, then blocks until release is closed.
+type stalling struct {
+	head    []byte
+	release chan struct{}
+}
+
+func (s *stalling) Read(p []byte) (int, error) {
+	if len(s.head) > 0 {
+		n := copy(p, s.head)
+		s.head = s.head[n:]
+		return n, nil
+	}
+	<-s.release
+	return 0, io.EOF
+}
+
+func pendingCopies(f *fixture) int {
+	svc := f.srv.Service()
+	svc.copies.mu.Lock()
+	defer svc.copies.mu.Unlock()
+	return len(svc.copies.m)
+}
+
+// A node that stops sending is cut after the idle time: the owner's stream
+// fails and the node's upload is refused.
+func TestCopyOutStalledNodeTimesOut(t *testing.T) {
+	f := deployedGalerie(t)
+	f.srv.Service().copyIdle = 200 * time.Millisecond
+	ctx := context.Background()
+	ch := startCopy(ctx, f, "media", "big", 0)
+	c := nextCopy(t, f.node, f.nodeID)
+	body := &stalling{head: []byte("some bytes"), release: make(chan struct{})}
+	defer close(body.release)
+	done := make(chan error, 1)
+	go func() { done <- f.node.AnswerCopy(ctx, f.nodeID, c.ID, CopyFile, body) }()
+	if r := result(t, ch); r.err == nil {
+		t.Errorf("owner read %q with no error from a stalled node", r.body)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("the stalled upload succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stalled upload was never cut")
+	}
+}
+
+// The owner leaving ends CopyOut at once, even while the node sends
+// nothing.
+func TestCopyOutOwnerGoneWhileNodeIsSlow(t *testing.T) {
+	f := deployedGalerie(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	got := make(chan error, 1)
+	go func() {
+		rc, _, err := f.owner.CopyOut(ctx, "galerie", "media", "big", 0)
+		if err == nil {
+			buf := make([]byte, 4)
+			_, err = io.ReadFull(rc, buf)
+			rc.Close()
+		}
+		got <- err
+	}()
+	c := nextCopy(t, f.node, f.nodeID)
+	body := &stalling{head: []byte("head"), release: make(chan struct{})}
+	defer close(body.release)
+	go f.node.AnswerCopy(context.Background(), f.nodeID, c.ID, CopyFile, body)
+	if err := <-got; err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for pendingCopies(f) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("CopyOut still waiting on the node after the owner left")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
