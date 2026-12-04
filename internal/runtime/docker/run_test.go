@@ -1,0 +1,380 @@
+package docker
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+
+	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+)
+
+var runLabels = map[string]string{resolve.LabelManaged: "true", resolve.LabelRun: "rn-0a1b", resolve.LabelApp: "shop"}
+
+func TestStaleSkipsRunContainers(t *testing.T) {
+	cs := []container.Summary{
+		summary("sg-shop-web", managedLabels, container.StateRunning),
+		summary("sg-shop-old", managedLabels, container.StateExited),
+		summary("sg-shop_run_0a1b", runLabels, container.StateRunning),
+		summary("sg-shop_run_0a1c", runLabels, container.StateExited),
+	}
+	got := stale(cs, []model.Container{{Name: "sg-shop-web"}}, nil)
+	if len(got) != 1 || containerName(got[0]) != "sg-shop-old" {
+		t.Fatalf("stale = %v, want only sg-shop-old", got)
+	}
+	// An assignment with no containers at all still leaves runs alone.
+	for _, s := range stale(cs, nil, nil) {
+		if isRun(s.Labels) {
+			t.Fatalf("stale lists run container %s", containerName(s))
+		}
+	}
+}
+
+func TestNameConflictsIgnoresRunContainers(t *testing.T) {
+	a := &model.Assignment{Containers: []model.Container{{Name: "sg-shop-web"}}}
+	cs := []container.Summary{
+		summary("sg-shop-web", managedLabels, container.StateRunning),
+		summary("sg-shop_run_0a1b", runLabels, container.StateRunning),
+	}
+	if err := nameConflicts(a, cs, nil, nil); err != nil {
+		t.Fatalf("a run container beside the service is not a conflict: %v", err)
+	}
+	// A run container is never taken over as the service container of the
+	// same name: it is reported, not replaced.
+	cs = []container.Summary{summary("sg-shop-web", runLabels, container.StateRunning)}
+	err := nameConflicts(a, cs, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "sg-shop-web") {
+		t.Fatalf("err = %v, want a conflict naming sg-shop-web", err)
+	}
+}
+
+// fakeEngine answers the Engine API calls StartRun and dropNetwork make,
+// recording every call that changes something.
+type fakeEngine struct {
+	mu         sync.Mutex
+	containers []container.Summary
+	networks   []network.Inspect
+	images     bool
+	changes    []string // "METHOD path" of create, start, stop, kill, delete
+	created    []client.ContainerCreateOptions
+}
+
+var versioned = regexp.MustCompile(`^/v[0-9.]+`)
+
+func (f *fakeEngine) client(t *testing.T) *client.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		w.Header().Set("Api-Version", "1.52")
+		w.Header().Set("Content-Type", "application/json")
+		p := versioned.ReplaceAllString(r.URL.Path, "")
+		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+		notFound := func() {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"message":"no such object"}`))
+		}
+		switch {
+		case p == "/_ping":
+			w.Write([]byte("OK"))
+		case r.Method == http.MethodGet && p == "/containers/json":
+			write(f.containers)
+		case r.Method == http.MethodGet && p == "/networks":
+			var out []network.Summary
+			for _, n := range f.networks {
+				out = append(out, network.Summary{Network: n.Network})
+			}
+			write(out)
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
+			id := strings.TrimPrefix(p, "/networks/")
+			for _, n := range f.networks {
+				if n.ID == id || n.Name == id {
+					write(n)
+					return
+				}
+			}
+			notFound()
+		case r.Method == http.MethodGet && strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
+			if !f.images {
+				notFound()
+				return
+			}
+			write(map[string]string{"Id": "sha256:abc"})
+		case r.Method == http.MethodPost && p == "/containers/create":
+			var body struct {
+				container.Config
+				HostConfig       *container.HostConfig
+				NetworkingConfig *network.NetworkingConfig
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			cfg := body.Config
+			f.created = append(f.created, client.ContainerCreateOptions{Name: r.URL.Query().Get("name"),
+				Config: &cfg, HostConfig: body.HostConfig, NetworkingConfig: body.NetworkingConfig})
+			f.changes = append(f.changes, r.Method+" "+p)
+			w.WriteHeader(http.StatusCreated)
+			write(map[string]any{"Id": "cid", "Warnings": []string{}})
+		default:
+			f.changes = append(f.changes, r.Method+" "+p)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cli, err := client.New(client.WithHost("tcp://"+strings.TrimPrefix(srv.URL, "http://")), client.WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cli
+}
+
+func (f *fakeEngine) changed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.changes)
+}
+
+func TestDropNetworkLeavesRunContainers(t *testing.T) {
+	netLabels := map[string]string{resolve.LabelManaged: "true"}
+	n := network.Inspect{Network: network.Network{Name: "sg-shop-default", ID: "net1", Labels: netLabels},
+		Containers: map[string]network.EndpointResource{
+			"id-sg-shop-web":      {Name: "sg-shop-web"},
+			"id-sg-shop_run_0a1b": {Name: "sg-shop_run_0a1b"},
+		}}
+	f := &fakeEngine{
+		containers: []container.Summary{
+			summary("sg-shop-web", managedLabels, container.StateRunning),
+			summary("sg-shop_run_0a1b", runLabels, container.StateRunning),
+		},
+		networks: []network.Inspect{n},
+	}
+	d := newDriver(f.client(t), t.TempDir())
+	ctx := context.Background()
+
+	// Planning a subnet change refuses before anything changes.
+	_, err := d.planNetworks(ctx, []model.NetworkSpec{{Name: "sg-shop-default", IPv4Subnet: "10.9.0.0/24"}},
+		[]network.Summary{{Network: n.Network}})
+	if err == nil || !strings.Contains(err.Error(), "sg-shop_run_0a1b") {
+		t.Fatalf("planNetworks err = %v, want one naming the run container", err)
+	}
+	// So does dropNetwork, which looks again: a run may start in between.
+	managed := map[string]container.Summary{"sg-shop-web": f.containers[0]}
+	err = d.dropNetwork(ctx, &network.Summary{Network: n.Network}, managed, func(string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "sg-shop_run_0a1b") {
+		t.Fatalf("dropNetwork err = %v, want one naming the run container", err)
+	}
+	if c := f.changed(); len(c) != 0 {
+		t.Fatalf("dropNetwork changed %v; want nothing stopped or removed", c)
+	}
+}
+
+func runSpec(root string) runtime.RunSpec {
+	return runtime.RunSpec{
+		ID: "rn-0a1b2c",
+		Container: model.Container{
+			Name: "sg-shop-web", Image: "example.net/shop@sha256:" + strings.Repeat("a", 64),
+			Env:      map[string]string{"GREETING": "hello"},
+			Labels:   map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop", resolve.LabelService: "web", resolve.LabelConfigHash: "h1"},
+			Networks: []string{"sg-shop-default"},
+			Aliases:  []string{"web"},
+			Mounts:   []model.Mount{{Volume: "sg-shop-media", ContainerPath: "/data"}, {Volume: "sg-shop-cache", ContainerPath: "/cache", ReadOnly: true}},
+			CPUs:     0.5, MemoryMB: 128,
+			Ports:  []model.PortBinding{{HostPort: 8080, ContainerPort: 80}},
+			Health: &model.Health{Cmd: []string{"true"}},
+			IPv4:   map[string]string{"sg-shop-default": "10.9.0.5"},
+			Cmd:    []string{"rake", "db:migrate"},
+		},
+		Networks: []model.NetworkSpec{{Name: "sg-shop-default"}},
+		Volumes:  []model.VolumeSpec{{Name: "sg-shop-media"}, {Name: "sg-shop-cache", Path: "cache"}},
+		Deadline: time.Unix(1_900_000_000, 0),
+	}
+}
+
+func TestRunContainerConfig(t *testing.T) {
+	root := t.TempDir()
+	spec := runSpec(root)
+	opts, err := runCreateOptions(spec, root, map[string]string{"sheerglass.test": "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Name != "sg-shop_run_0a1b2c" {
+		t.Errorf("name = %q", opts.Name)
+	}
+	cfg, hc := opts.Config, opts.HostConfig
+	if hc.RestartPolicy.Name != container.RestartPolicyDisabled {
+		t.Errorf("restart policy = %q, want no", hc.RestartPolicy.Name)
+	}
+	if len(cfg.ExposedPorts) != 0 || len(hc.PortBindings) != 0 || hc.PublishAllPorts {
+		t.Errorf("ports: exposed %v, bound %v", cfg.ExposedPorts, hc.PortBindings)
+	}
+	if cfg.Healthcheck == nil || len(cfg.Healthcheck.Test) != 1 || cfg.Healthcheck.Test[0] != "NONE" {
+		t.Errorf("health check = %+v, want the image's disabled", cfg.Healthcheck)
+	}
+	if opts.NetworkingConfig == nil || len(opts.NetworkingConfig.EndpointsConfig) != 1 {
+		t.Fatalf("networking = %+v", opts.NetworkingConfig)
+	}
+	for n, es := range opts.NetworkingConfig.EndpointsConfig {
+		if n != "sg-shop-default" || len(es.Aliases) != 0 || es.IPAMConfig != nil {
+			t.Errorf("endpoint %s = %+v, want no aliases and no pinned address", n, es)
+		}
+	}
+	if hc.NetworkMode != "sg-shop-default" {
+		t.Errorf("network mode = %q", hc.NetworkMode)
+	}
+	want := map[string]string{
+		resolve.LabelManaged: "true", resolve.LabelApp: "shop", resolve.LabelService: "web",
+		resolve.LabelRun: "rn-0a1b2c", resolve.LabelRunDeadline: "1900000000", "sheerglass.test": "t1",
+	}
+	for k, v := range want {
+		if cfg.Labels[k] != v {
+			t.Errorf("label %s = %q, want %q", k, cfg.Labels[k], v)
+		}
+	}
+	if _, ok := cfg.Labels[resolve.LabelConfigHash]; ok {
+		t.Error("run container carries the service's config hash")
+	}
+	if hc.Memory != 128<<20 || hc.NanoCPUs != 5e8 {
+		t.Errorf("memory %d, nanocpus %d", hc.Memory, hc.NanoCPUs)
+	}
+	if !slices.Equal(cfg.Cmd, []string{"rake", "db:migrate"}) {
+		t.Errorf("cmd = %v", cfg.Cmd)
+	}
+	if !slices.Equal(cfg.Env, []string{"GREETING=hello"}) {
+		t.Errorf("env = %v", cfg.Env)
+	}
+	if cfg.Tty || cfg.OpenStdin {
+		t.Error("run container has a TTY or stdin")
+	}
+	if len(hc.Mounts) != 2 {
+		t.Fatalf("mounts = %+v", hc.Mounts)
+	}
+	for i, v := range spec.Volumes {
+		dir, _ := volume.Dir(root, v)
+		m := hc.Mounts[i]
+		if m.Type != "bind" || m.Source != dir || m.Target != spec.Container.Mounts[i].ContainerPath || m.ReadOnly != spec.Container.Mounts[i].ReadOnly {
+			t.Errorf("mount %d = %+v, want bind of %s", i, m, dir)
+		}
+	}
+
+	// What it cannot build a run from.
+	bad := map[string]func(*runtime.RunSpec){
+		"no command":       func(s *runtime.RunSpec) { s.Container.Cmd = nil },
+		"id not rn-hex":    func(s *runtime.RunSpec) { s.ID = "rn-../x" },
+		"no app label":     func(s *runtime.RunSpec) { delete(s.Container.Labels, resolve.LabelApp) },
+		"app not a name":   func(s *runtime.RunSpec) { s.Container.Labels[resolve.LabelApp] = "a/b" },
+		"no deadline":      func(s *runtime.RunSpec) { s.Deadline = time.Time{} },
+		"volume not given": func(s *runtime.RunSpec) { s.Volumes = s.Volumes[:1] },
+		"network not given": func(s *runtime.RunSpec) {
+			s.Networks = nil
+		},
+		"host path for an app": func(s *runtime.RunSpec) {
+			s.Container.Mounts = []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "/s", ReadOnly: true}}
+		},
+	}
+	for why, mutate := range bad {
+		s := runSpec(root)
+		mutate(&s)
+		if _, err := runCreateOptions(s, root, nil); err == nil {
+			t.Errorf("%s: accepted", why)
+		}
+	}
+}
+
+func TestStartRunRefusesMissingNetworkOrVolume(t *testing.T) {
+	setup := func(t *testing.T, withNet bool, vols ...string) (*Driver, *fakeEngine, runtime.RunSpec) {
+		root := t.TempDir()
+		f := &fakeEngine{images: true}
+		if withNet {
+			f.networks = []network.Inspect{{Network: network.Network{Name: "sg-shop-default", ID: "net1",
+				Labels: map[string]string{resolve.LabelManaged: "true"}}}}
+		}
+		spec := runSpec(root)
+		for _, v := range spec.Volumes {
+			if slices.Contains(vols, v.Name) {
+				dir, _ := volume.Dir(root, v)
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return newDriver(f.client(t), root), f, spec
+	}
+	ctx := context.Background()
+
+	d, f, spec := setup(t, true, "sg-shop-media", "sg-shop-cache")
+	if err := d.StartRun(ctx, spec); err != nil {
+		t.Fatalf("all present: %v", err)
+	}
+	if c := f.changed(); len(c) != 2 || c[0] != "POST /containers/create" || !strings.HasSuffix(c[1], "/start") {
+		t.Fatalf("changes = %v, want create then start", c)
+	}
+
+	d, f, spec = setup(t, false, "sg-shop-media", "sg-shop-cache")
+	if err := d.StartRun(ctx, spec); err == nil || !strings.Contains(err.Error(), "sg-shop-default") {
+		t.Errorf("missing network: err = %v", err)
+	}
+	if c := f.changed(); len(c) != 0 {
+		t.Errorf("missing network: changes %v, want none (no network created)", c)
+	}
+
+	// An unmanaged network of that name does not count.
+	d, f, spec = setup(t, false, "sg-shop-media", "sg-shop-cache")
+	f.networks = []network.Inspect{{Network: network.Network{Name: "sg-shop-default", ID: "net1"}}}
+	if err := d.StartRun(ctx, spec); err == nil {
+		t.Error("unmanaged network accepted")
+	}
+
+	d, f, spec = setup(t, true, "sg-shop-media")
+	err := d.StartRun(ctx, spec)
+	if err == nil || !strings.Contains(err.Error(), "sg-shop-cache") {
+		t.Errorf("missing volume: err = %v", err)
+	}
+	if c := f.changed(); len(c) != 0 {
+		t.Errorf("missing volume: changes %v, want none", c)
+	}
+	dir, _ := volume.Dir(d.DataRoot, spec.Volumes[1])
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("missing volume directory was created (stat err %v)", err)
+	}
+}
+
+func TestStartRunRefusesBadEnv(t *testing.T) {
+	const secret = "S3NTINEL-value"
+	for why, env := range map[string]map[string]string{
+		"= in name":     {"A=" + secret: "x"},
+		"NUL in value":  {"TOKEN": secret + "\x00"},
+		"empty name":    {"": secret},
+		"NUL in a name": {"A\x00" + secret: "x"},
+	} {
+		root := t.TempDir()
+		f := &fakeEngine{images: true, networks: []network.Inspect{{Network: network.Network{Name: "sg-shop-default", ID: "net1",
+			Labels: map[string]string{resolve.LabelManaged: "true"}}}}}
+		d := newDriver(f.client(t), root)
+		spec := runSpec(root)
+		spec.Container.Mounts, spec.Volumes = nil, nil
+		spec.Container.Env = env
+		err := d.StartRun(context.Background(), spec)
+		if err == nil {
+			t.Errorf("%s: accepted", why)
+			continue
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: error leaks the value: %v", why, err)
+		}
+		if c := f.changed(); len(c) != 0 {
+			t.Errorf("%s: changes %v, want none", why, c)
+		}
+	}
+}

@@ -60,6 +60,18 @@ func (f *fakeRuntime) ExecInput(_ context.Context, _ string, _ []string, stdin i
 
 func (f *fakeRuntime) ExportFrom(context.Context, string, []string, io.Writer) error { return nil }
 
+func (f *fakeRuntime) StartRun(context.Context, runtime.RunSpec) error { return nil }
+
+func (f *fakeRuntime) RunLogs(context.Context, string, time.Time, io.Writer) error { return nil }
+
+func (f *fakeRuntime) WaitRun(context.Context, string) (int, error) { return 0, nil }
+
+func (f *fakeRuntime) StopRun(context.Context, string) error { return nil }
+
+func (f *fakeRuntime) RemoveRun(context.Context, string) error { return nil }
+
+func (f *fakeRuntime) Runs(context.Context) ([]runtime.RunContainer, error) { return nil, nil }
+
 func (f *fakeRuntime) Running(context.Context) ([]runtime.Observed, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

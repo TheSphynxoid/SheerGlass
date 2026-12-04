@@ -78,7 +78,9 @@ func order(cs []model.Container) ([]model.Container, error) {
 
 // nameConflicts fails naming every container or network the assignment
 // wants that already exists without being managed: SheerGlass never takes
-// over, replaces or removes an object it does not own.
+// over, replaces or removes an object it does not own. A run container is
+// outside reconcile: it is no conflict under its own name and, under a
+// wanted name, is reported rather than replaced.
 func nameConflicts(a *model.Assignment, cs []container.Summary, ns []network.Summary, selector map[string]string) error {
 	byName := map[string]container.Summary{}
 	for _, c := range cs {
@@ -86,8 +88,13 @@ func nameConflicts(a *model.Assignment, cs []container.Summary, ns []network.Sum
 	}
 	var msgs []string
 	for _, c := range a.Containers {
-		if ex, ok := byName[c.Name]; ok && !isManaged(ex.Labels, selector) {
+		ex, ok := byName[c.Name]
+		switch {
+		case !ok:
+		case !isManaged(ex.Labels, selector):
 			msgs = append(msgs, fmt.Sprintf("container %s exists and is not managed by SheerGlass", c.Name))
+		case isRun(ex.Labels):
+			msgs = append(msgs, fmt.Sprintf("container %s exists and is a run container", c.Name))
 		}
 	}
 	for _, spec := range a.Networks {
@@ -145,6 +152,7 @@ func decide(c model.Container, ex *container.Summary, imageID string, force bool
 }
 
 // stale lists the managed containers that the assignment does not want.
+// Run containers are never stale: only the Run methods remove them.
 func stale(cs []container.Summary, want []model.Container, selector map[string]string) []container.Summary {
 	wanted := map[string]bool{}
 	for _, c := range want {
@@ -152,7 +160,7 @@ func stale(cs []container.Summary, want []model.Container, selector map[string]s
 	}
 	var out []container.Summary
 	for _, c := range cs {
-		if isManaged(c.Labels, selector) && !wanted[containerName(c)] {
+		if isManaged(c.Labels, selector) && !isRun(c.Labels) && !wanted[containerName(c)] {
 			out = append(out, c)
 		}
 	}
@@ -314,6 +322,23 @@ func unmanagedUsers(netName string, users []container.Summary, selector map[stri
 	}
 	if len(names) > 0 {
 		return fmt.Errorf("network %s must be recreated (subnet changed) but %s, which SheerGlass does not manage, uses it",
+			netName, strings.Join(names, ", "))
+	}
+	return nil
+}
+
+// runUsers fails naming every run container in users: a network a run
+// uses is not recreated under it (the run would lose its network or be
+// removed), so the change waits until the run ends or is stopped.
+func runUsers(netName string, users []container.Summary) error {
+	var names []string
+	for _, u := range users {
+		if isRun(u.Labels) {
+			names = append(names, containerName(u))
+		}
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("network %s must be recreated (subnet changed) but run container %s uses it; retry when the run ends",
 			netName, strings.Join(names, ", "))
 	}
 	return nil

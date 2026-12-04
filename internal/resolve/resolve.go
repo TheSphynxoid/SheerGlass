@@ -71,6 +71,11 @@ const (
 	LabelNetwork    = "sheerglass.network"
 	LabelDeployment = "sheerglass.deployment"
 	LabelConfigHash = "sheerglass.config-hash"
+	// LabelRun marks a throwaway run container with its run id; reconcile
+	// never stops, recreates or removes a container carrying it.
+	LabelRun = "sheerglass.run"
+	// LabelRunDeadline is a run container's deadline, in unix seconds.
+	LabelRunDeadline = "sheerglass.run.deadline"
 )
 
 // Env sources, lowest precedence first (resource and secret describe where a

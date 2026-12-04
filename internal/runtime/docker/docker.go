@@ -149,7 +149,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	managed := map[string]container.Summary{}
 	for _, c := range all {
-		if isManaged(c.Labels, d.Selector) {
+		if isManaged(c.Labels, d.Selector) && !isRun(c.Labels) { // runs are outside reconcile
 			managed[containerName(c)] = c
 		}
 	}
@@ -382,6 +382,9 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 			if err := unmanagedUsers(spec.Name, users, d.Selector); err != nil {
 				return nil, err
 			}
+			if err := runUsers(spec.Name, users); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, p)
 	}
@@ -423,8 +426,8 @@ func (d *Driver) networkUsers(ctx context.Context, n *network.Summary) ([]contai
 }
 
 // dropNetwork removes a managed network and the managed containers using
-// it (planNetworks made sure no other container does). Removed containers
-// leave managed, so they are created again.
+// it (planNetworks made sure no other container, and no run, does).
+// Removed containers leave managed, so they are created again.
 func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed map[string]container.Summary, event func(string, ...any)) error {
 	// Users are looked up again: one may have joined since planNetworks.
 	// Every one is checked before any is removed.
@@ -435,7 +438,13 @@ func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed ma
 	if err := unmanagedUsers(n.Name, users, d.Selector); err != nil {
 		return err
 	}
+	if err := runUsers(n.Name, users); err != nil {
+		return err
+	}
 	for _, u := range users {
+		if isRun(u.Labels) {
+			continue // refused above; never removed here
+		}
 		if err := d.remove(ctx, u.ID); err != nil {
 			return &containerErr{containerName(u), err}
 		}
