@@ -389,8 +389,9 @@ sheerglass runs stop rn-1 --yes
   the run timed out, 130 when it was stopped, 1 when it could not start (the
   reason is on stderr). `--detach` does not follow.
 - Ctrl-C does not stop the run by itself. On a terminal it asks `stop the
-  run? [y/N]`; without one it detaches. Either way it prints
-  `the run goes on: sheerglass runs logs <id> -f` and exits 130. A lost
+  run? [y/N]`: `y` prints `stopping run <id>`; anything else, or no
+  terminal, detaches and prints `the run goes on: sheerglass runs logs <id>
+  -f`. Both exit 130. A lost
   connection is retried for 2 minutes, then detaches the same way (exit 1).
 - `--build` needs the spec's service to have a `build`, a git repo, and the
   server's `registry` setting; it pushes `<registry>/<app>-<service>:<tag>`

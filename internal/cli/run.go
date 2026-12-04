@@ -118,8 +118,6 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	return c.followRun(ctx, cl, info.ID)
 }
 
-// buildForRun builds service from the spec in dir, pushes it to the
-// server's registry and returns repo@digest. It deploys nothing.
 // parseRun is f.parse for `run`: it also returns the command after "--"
 // apart from the positionals before it, and whether a "--" was given. A
 // "--" that is the value of a flag (--env --) is not the separator.
@@ -201,6 +199,8 @@ func (c *CLI) getRun(ctx context.Context, cl *api.Client, id string) (api.RunInf
 	}
 }
 
+// buildForRun builds service from the spec in dir, pushes it to the
+// server's registry and returns repo@digest. It deploys nothing.
 func (c *CLI) buildForRun(ctx context.Context, cl *api.Client, dir, app, service string) (string, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
