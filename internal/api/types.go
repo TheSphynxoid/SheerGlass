@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
@@ -280,7 +281,8 @@ type Status struct {
 	Nodes            []NodeStatus   `json:"nodes"`
 	Backups          []BackupStatus `json:"backups"`
 	// Warnings are what needs the owner's attention (WarnSelfBackup,
-	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey).
+	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable,
+	// WarnJobFailed).
 	Warnings []Warning `json:"warnings"`
 }
 
@@ -301,6 +303,9 @@ const (
 	// WarnUpdateAvailable: the box saw a SheerGlass release newer than the
 	// running one.
 	WarnUpdateAvailable = "update-available"
+	// WarnJobFailed: a job's latest finished run failed or timed out.
+	// Message names the job, when, the exit code and the run to read.
+	WarnJobFailed = "job-failed"
 )
 
 // Warning is one thing in Status that needs attention. Its message never
@@ -497,6 +502,21 @@ type AppDetail struct {
 	Containers  []AppContainer  `json:"containers"`
 	Deployments []Deployment    `json:"deployments"`
 	Resources   []string        `json:"resources"`
+	// Jobs are the spec's scheduled jobs, by name.
+	Jobs []JobInfo `json:"jobs,omitempty"`
+}
+
+// JobInfo is one scheduled job of the app's latest spec. Next is the next
+// time the schedule fires (shown as UTC); nil when the schedule cannot be
+// read.
+type JobInfo struct {
+	Name        string     `json:"name"`
+	Service     string     `json:"service"`
+	Command     []string   `json:"command"`
+	Schedule    string     `json:"schedule"`
+	Timezone    string     `json:"timezone"`
+	Concurrency string     `json:"concurrency"`
+	Next        *time.Time `json:"next,omitempty"`
 }
 
 // SecretInfo is a secret's name and when it was last set; never its value.
@@ -517,4 +537,103 @@ type JoinTokenRequest struct {
 // JoinTokenResponse answers POST /v1/join-tokens: the token, shown only here.
 type JoinTokenResponse struct {
 	Token string `json:"token"`
+}
+
+// RunRequest is the body of POST /v1/apps/{app}/runs: run Command in a
+// throwaway container of Service. Image empty means the service's live
+// image (its image in the app's latest finished deployment). Env values
+// are kept only until the node fetches the run; Secrets are vault names
+// of the app added to the service's own. Timeout is a Go duration, 1h when
+// empty, at most 24h.
+type RunRequest struct {
+	Service string            `json:"service"`
+	Image   string            `json:"image,omitempty"`
+	Command []string          `json:"command"`
+	Env     map[string]string `json:"env,omitempty"`
+	Secrets []string          `json:"secrets,omitempty"`
+	Timeout string            `json:"timeout,omitempty"`
+}
+
+// RunInfo is one run as the owner sees it: env and secret names only,
+// never their values.
+type RunInfo struct {
+	ID          string     `json:"id"`
+	App         string     `json:"app"`
+	Service     string     `json:"service"`
+	Job         string     `json:"job,omitempty"`
+	Trigger     string     `json:"trigger"`
+	Actor       string     `json:"actor"`
+	Image       string     `json:"image"`
+	Command     []string   `json:"command"`
+	EnvNames    []string   `json:"env_names"`
+	SecretNames []string   `json:"secret_names"`
+	State       string     `json:"state"`
+	ExitCode    *int       `json:"exit_code,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	OutputLen   int64      `json:"output_len"`
+}
+
+// RunsResponse answers GET /v1/apps/{app}/runs, newest first.
+type RunsResponse struct {
+	Runs []RunInfo `json:"runs"`
+}
+
+// RunOutput answers GET /v1/runs/{id}/output: the kept output from the
+// asked offset (or from the first kept byte, when older bytes were
+// dropped). Start is the offset of Data's first byte, Total every byte
+// written so far; Done is true once the run has finished.
+type RunOutput struct {
+	Data  []byte `json:"data"`
+	Start int64  `json:"start"`
+	Total int64  `json:"total"`
+	Done  bool   `json:"done"`
+}
+
+// NodeRuns answers GET /v1/nodes/{id}/runs: the runs the node must start
+// now, and the ids of its running runs it must stop.
+type NodeRuns struct {
+	Runs  []NodeRun `json:"runs"`
+	Stops []string  `json:"stops"`
+	// Copies are the copy-outs the node must answer now, each handed out
+	// once (not capped by max).
+	Copies []NodeCopy `json:"copies,omitempty"`
+}
+
+// NodeCopy is one copy-out for the node: read Path (slash-separated,
+// relative to the volume, "." for all of it) from its volume Volume, at
+// most Max bytes, and answer with POST /v1/nodes/{id}/copies/{ID}.
+type NodeCopy struct {
+	ID     string           `json:"id"`
+	Volume model.VolumeSpec `json:"volume"`
+	Path   string           `json:"path"`
+	Max    int64            `json:"max"`
+}
+
+// NodeRun is one run for the node to start: its container, resolved when
+// the node fetched it (Env holds real values, secrets included), the
+// networks and volumes it joins, and when it must be stopped.
+type NodeRun struct {
+	ID        string              `json:"id"`
+	Container model.Container     `json:"container"`
+	Networks  []model.NetworkSpec `json:"networks"`
+	Volumes   []model.VolumeSpec  `json:"volumes"`
+	Deadline  time.Time           `json:"deadline"`
+}
+
+// RunChunkResult answers POST /v1/nodes/{id}/runs/{run}/output: every byte
+// of the run's output accepted so far. A chunk is accepted only at that
+// offset; the node sends from Total again after a mismatch.
+type RunChunkResult struct {
+	Total int64 `json:"total"`
+}
+
+// RunFinish is the body of POST /v1/nodes/{id}/runs/{run}/finish. State is
+// succeeded, failed, timed_out or stopped.
+type RunFinish struct {
+	State    string `json:"state"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Error    string `json:"error,omitempty"`
 }

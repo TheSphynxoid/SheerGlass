@@ -17,6 +17,7 @@ CLI by a test. To change the code, read AGENTS.md.
 ## Operating
 
 - [Operating guide for agents](docs/agents.md): rules, workflows and commands
+- [Runs, jobs and copying files out](docs/agents.md#runs-jobs-and-copying-files-out): one-off commands, scheduled jobs and `sheerglass cp`
 - [DNS and domains](docs/agents.md#cloudflare-zones): managed Cloudflare zones, and changing an app's domain with `sheerglass domain set` (see [An app's domain](docs/agents.md#an-apps-domain)), and listing or deleting the DNS records SheerGlass created with `sheerglass dns list` and `sheerglass dns delete` (see [DNS records and tunnel routes](docs/agents.md#dns-records-and-tunnel-routes))
 - [Installing, upgrading, rolling back, settings reference](docs/install.md)
 - [Runbooks](docs/runbooks/): step-by-step operations, such as taking over an existing app

@@ -265,6 +265,36 @@ The last line turns on upgrades on request and the daily release check;
 leave it out (or `systemctl disable --now` them later) to upgrade only from
 the laptop.
 
+The agent never stops or removes a run's container (`sg-<app>_run_<hex>`)
+while reconciling. While a run is using an app's network, a deploy that
+changes that network's subnet fails and changes nothing. The error names
+the run and the command that stops it, `sheerglass runs stop <id>`. The
+agent applies the change again on its own once the run ends (within a
+poll, about 30 seconds); nothing else is changed meanwhile.
+
+A run's container carries `sheerglass.managed=true`, `sheerglass.run=<run id>`
+and `sheerglass.run.deadline`, and is left alone by deploys, rollbacks and
+reconciling. The control plane keeps the last 256 KiB of a run's output.
+
+The agent runs at most 8 runs at once per node; further runs stay queued
+on the control plane until a slot is free. It stops a run at its deadline (SIGTERM, then SIGKILL after 10
+seconds) and when asked to, and removes each run's container once its end
+is recorded. A run container the agent finds after a restart is picked
+up and reported started: its output is followed from then on, marked
+`[output may be missing while the agent restarted]`, and one that already
+exited is recorded from its exit code. The agent's own log names runs,
+apps and states, never a command's output or env.
+
+`sheerglass cp` is served by the agent as root, but reads only a `volume:`
+resource's directory (never a Postgres resource), and only read-only: each
+path is resolved through an `os.Root` on the volume, so a symlink on the
+way is followed only while it stays inside the volume, a symlink named by
+the path is refused, and a symlink inside a copied directory is sent as a
+symlink, never followed; a file is checked
+through an `O_PATH` descriptor before it is opened, a directory is opened
+with `O_DIRECTORY`, and FIFOs, sockets and devices are skipped. A run the
+node took but did not start within an hour is marked failed ("lost").
+
 ## 9. Verify from the laptop
 
 Copy the owner token from `/etc/sheerglass/owner.token` to a file only you

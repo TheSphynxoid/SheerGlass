@@ -76,7 +76,10 @@ type Service struct {
 	updateMu    sync.Mutex
 	poll        time.Duration
 	wake        *notifier
-	follow      followers // agents' versions, and the one asked to follow
+	copies      *copyTable    // pending copy-outs (copy.go)
+	copyWait    time.Duration // how long a copy-out waits for its node (0: 60 s); tests shorten it
+	copyIdle    time.Duration // how long a copy's peer may stall (0: 2 min); tests shorten it
+	follow      followers     // agents' versions, and the one asked to follow
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
@@ -101,7 +104,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths,
-		poll: opts.PollTimeout, wake: newNotifier(), clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {

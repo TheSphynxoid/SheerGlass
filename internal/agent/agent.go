@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -74,6 +75,14 @@ type Agent struct {
 	backups *backup.Scheduler // nil unless EnableBackups
 
 	persist func(dir string, a *model.Assignment) error // replaced in tests
+
+	runs      *runWorker    // set by Run
+	runFlush  time.Duration // how often run output is sent (defaultRunFlush when 0)
+	heldByRun bool          // the last apply of current was refused: a run holds a network
+
+	copyMu  sync.Mutex
+	copying map[string]bool // copy-outs in progress, by id
+	copyWG  sync.WaitGroup  // their goroutines
 }
 
 // New returns an Agent with the production intervals.
@@ -112,6 +121,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.apply(ctx, prev)
 	}
 	defer a.runBackups(ctx)()
+	a.runs = newRunWorker(a)
+	defer a.runs.wait()
+	defer a.copyWG.Wait()
+	a.adoptRuns(ctx)
 	backoff := a.Backoff
 	var reconcile *time.Ticker
 	defer func() {
@@ -154,6 +167,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		// After handle, so requests find the jobs of a new assignment.
 		a.fetchBackupRequests(ctx)
+		a.syncRuns(ctx)
+		a.afterRunEnded(ctx)
 		if handled {
 			backoff = a.Backoff
 			continue
@@ -190,7 +205,38 @@ func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time
 			if a.current != nil {
 				a.apply(ctx, a.current)
 			}
+		case <-a.runEnded():
+			a.reapplyHeld(ctx)
 		}
+	}
+}
+
+// runEnded fires when a run ends (never before Run starts the worker).
+func (a *Agent) runEnded() <-chan struct{} {
+	if a.runs == nil {
+		return nil
+	}
+	return a.runs.ended
+}
+
+// afterRunEnded re-applies the current assignment if a run ended since
+// the last check and that assignment was refused because a run held a
+// network.
+func (a *Agent) afterRunEnded(ctx context.Context) {
+	select {
+	case <-a.runEnded():
+		a.reapplyHeld(ctx)
+	default:
+	}
+}
+
+// reapplyHeld applies the current assignment again if its last apply was
+// refused because a run held a network: the change it holds back lands
+// once the run has ended.
+func (a *Agent) reapplyHeld(ctx context.Context) {
+	if a.heldByRun && a.current != nil {
+		a.logf("sheerglass-agent: a run ended; applying generation %d again", a.current.Generation)
+		a.apply(ctx, a.current)
 	}
 }
 
@@ -260,6 +306,7 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		a.event(EventRuntime, e)
 	}
 	states := toStates(rep.Containers)
+	a.heldByRun = err != nil && as == a.current && errors.Is(err, runtime.ErrRunHoldsNetwork)
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)
 		a.event(EventApplyFailed, fmt.Sprintf("generation %d: %v", as.Generation, err))

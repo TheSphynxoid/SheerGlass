@@ -65,6 +65,11 @@ type Driver struct {
 
 	probe *http.Client
 
+	// applyMu keeps StartRun and RemoveRun out of an Apply: between
+	// dropNetwork's check of a network's users and its removal, no run
+	// may join it, and a run never starts against half-applied state.
+	applyMu sync.Mutex
+
 	mu      sync.Mutex
 	checks  map[string]httpCheck // container -> HTTP health check, from the last Apply
 	volumes map[string]string    // volume -> directory, from the last Apply
@@ -123,7 +128,9 @@ type netPlan struct {
 // bad volumes, busy ports, missing images) runs before anything changes.
 func (d *Driver) Apply(ctx context.Context, a *model.Assignment) (runtime.Report, error) {
 	var rep runtime.Report
+	d.applyMu.Lock()
 	err := d.apply(ctx, a, &rep)
+	d.applyMu.Unlock()
 	d.observe(ctx, &rep, err)
 	return rep, err
 }
@@ -149,7 +156,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	managed := map[string]container.Summary{}
 	for _, c := range all {
-		if isManaged(c.Labels, d.Selector) {
+		if isManaged(c.Labels, d.Selector) && !isRun(c.Labels) { // runs are outside reconcile
 			managed[containerName(c)] = c
 		}
 	}
@@ -382,6 +389,9 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 			if err := unmanagedUsers(spec.Name, users, d.Selector); err != nil {
 				return nil, err
 			}
+			if err := runUsers(spec.Name, users); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, p)
 	}
@@ -423,8 +433,8 @@ func (d *Driver) networkUsers(ctx context.Context, n *network.Summary) ([]contai
 }
 
 // dropNetwork removes a managed network and the managed containers using
-// it (planNetworks made sure no other container does). Removed containers
-// leave managed, so they are created again.
+// it (planNetworks made sure no other container, and no run, does).
+// Removed containers leave managed, so they are created again.
 func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed map[string]container.Summary, event func(string, ...any)) error {
 	// Users are looked up again: one may have joined since planNetworks.
 	// Every one is checked before any is removed.
@@ -435,7 +445,13 @@ func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed ma
 	if err := unmanagedUsers(n.Name, users, d.Selector); err != nil {
 		return err
 	}
+	if err := runUsers(n.Name, users); err != nil {
+		return err
+	}
 	for _, u := range users {
+		if isRun(u.Labels) {
+			continue // refused above; never removed here
+		}
 		if err := d.remove(ctx, u.ID); err != nil {
 			return &containerErr{containerName(u), err}
 		}
@@ -721,7 +737,8 @@ func (d *Driver) ready(ctx context.Context, name string) (bool, string, error) {
 	return true, "running", nil
 }
 
-// Running lists the managed containers with their state and health.
+// Running lists the managed containers with their state and health. Run
+// containers are left out: Runs reports them.
 func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	f := make(client.Filters).Add("label", resolve.LabelManaged+"=true")
 	for k, v := range d.Selector {
@@ -736,7 +753,7 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	d.mu.Unlock()
 	var out []runtime.Observed
 	for _, c := range list.Items {
-		if !isManaged(c.Labels, d.Selector) {
+		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
 			continue
 		}
 		o := runtime.Observed{

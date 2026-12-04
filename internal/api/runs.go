@@ -1,0 +1,1011 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/redact"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Runs. The owner (or, later, the job scheduler) queues a run of a command
+// in a throwaway container of one service; the node holding the app fetches
+// it after its next poll (it is woken at once), and the server resolves the
+// container only then, so no secret value is ever stored with the run.
+// `--env` values wait in the run's pending_env until that fetch, then are
+// cleared. The node reports the start, posts the output in chunks at their
+// byte offset, and reports the end once. Owners follow the output by
+// offset with a long-poll. Run records, listings, audit entries and errors
+// carry env and secret names, never their values.
+
+const (
+	// maxRunChunk caps one output chunk the node posts.
+	maxRunChunk = 1 << 20
+	// maxRunWait caps how long RunOutput waits for new bytes.
+	maxRunWait = 25 * time.Second
+	// lostRunGrace is how long past its deadline a run may stay running
+	// before it is taken as lost.
+	lostRunGrace = 10 * time.Minute
+	// notStartedGrace is how long a fetched run may go without being
+	// started. The node posts started after StartRun, which includes the
+	// image pull, so this must outlast a slow pull of a large image.
+	notStartedGrace = time.Hour
+	// unfetchedRunTTL is how long a queued run may wait for its node.
+	unfetchedRunTTL = 24 * time.Hour
+)
+
+func newRunID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "rn-" + hex.EncodeToString(b), nil
+}
+
+// runKey is the wake key of a run's followers (distinct from nodeKey: run
+// ids start with "rn-" behind a "run" prefix no org or node id has).
+func runKey(org, id string) string { return "run\x00" + org + "\x00" + id }
+
+// runContainerName is the run's container name. Service names cannot hold
+// "_", so it cannot clash with a service's container.
+func runContainerName(app, id string) string {
+	return "sg-" + app + "_run_" + strings.TrimPrefix(id, "rn-")
+}
+
+// The permission checks of runs. Only owners act today; milestone A maps
+// roles onto these three.
+
+// canRun admits who may start or stop a run.
+func canRun(a Actor) error {
+	if a.Name != ActorOwner {
+		return serviceErr(KindForbidden, "only the owner may start or stop runs")
+	}
+	return nil
+}
+
+// canRunWithSecrets admits who may add secrets to a run.
+func canRunWithSecrets(a Actor) error {
+	if a.Name != ActorOwner {
+		return serviceErr(KindForbidden, "only the owner may give a run secrets")
+	}
+	return nil
+}
+
+// canReadRunOutput admits who may read a run's output (which may print
+// the run's env, secrets included).
+func canReadRunOutput(a Actor) error {
+	if a.Name != ActorOwner {
+		return serviceErr(KindForbidden, "only the owner may read a run's output")
+	}
+	return nil
+}
+
+// runOpts are what a queued run carries beyond the request: who or what
+// started it.
+type runOpts struct {
+	job, trigger string
+	at           time.Time // when it was queued; zero means now
+	// inTx, if set, runs in the transaction that stores the run (the
+	// scheduler saves the job's last fire there).
+	inTx func(*store.Store) error
+}
+
+// runInputs is what resolving a service of an app needs, read from the
+// store: the effective spec and the resolver's input (images from the
+// latest done deployment).
+type runInputs struct {
+	app  *spec.App
+	in   resolve.Input
+	live map[string]string // service -> live image; empty without a done deployment
+}
+
+// runInputs reads app's latest spec and what resolving one of its services
+// needs. KindNotFound for an app with no spec.
+func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, error) {
+	raw, _, err := s.st.LatestSpec(ctx, org, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, serviceErr(KindNotFound, "app %q has no spec", app)
+	}
+	if err != nil {
+		return nil, err
+	}
+	a, err := spec.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	ovr, err := s.st.Overrides(ctx, org, app)
+	if err != nil {
+		return nil, err
+	}
+	if a, err = effectiveApp(a, ovr); err != nil {
+		return nil, &ServiceError{Kind: KindConflict, Message: err.Error()}
+	}
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	deps, err := s.st.Deployments(ctx, org, app)
+	if err != nil {
+		return nil, err
+	}
+	live, err := s.liveImages(ctx, org, app, deps)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	return &runInputs{app: a, live: live, in: resolve.Input{
+		Org: org, App: a, Images: maps.Clone(live), Overrides: ovr, Nodes: nodes,
+		Sizes: snap.Sizes, Vault: s.vault, Data: s.data, PlatformEnv: platformEnv(snap, org, app),
+	}}, nil
+}
+
+// liveImages are the services' images in app's latest done deployment
+// (none without one): its built images, and for a service that builds
+// none the image of the spec that deployment deployed.
+func (s *Service) liveImages(ctx context.Context, org, app string, deps []store.Deployment) (map[string]string, error) {
+	live := map[string]string{}
+	i := slices.IndexFunc(deps, func(d store.Deployment) bool { return d.State == DeployDone })
+	if i < 0 {
+		return live, nil
+	}
+	d := deps[i]
+	maps.Copy(live, d.Images)
+	raw, err := s.st.Spec(ctx, org, app, d.SpecVersion)
+	if errors.Is(err, store.ErrNotFound) {
+		return live, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sp, err := spec.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("spec %d of %s: %w", d.SpecVersion, app, err)
+	}
+	for sn, svc := range sp.Services {
+		if live[sn] == "" && svc.Build == nil && svc.Image != "" {
+			live[sn] = svc.Image
+		}
+	}
+	return live, nil
+}
+
+// serviceSetup resolves service's container of app with image.
+func (ri *runInputs) serviceSetup(ctx context.Context, service, image string) (resolve.ServiceSetup, error) {
+	in := ri.in
+	in.Images = maps.Clone(ri.live)
+	in.Images[service] = image
+	return resolve.ServiceContainer(ctx, in, service)
+}
+
+// appNodeIDs are the nodes holding app's live fragments.
+func (s *Service) appNodeIDs(ctx context.Context, org, app string) ([]string, error) {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id FROM app_fragments WHERE org_id=? AND app=?`, org, app)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// handleStartRun answers POST /v1/apps/{app}/runs (Service.StartRun).
+func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request, p principal) {
+	app, ok := appName(w, r)
+	if !ok {
+		return
+	}
+	var req RunRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	info, err := s.StartRun(r.Context(), p.as(r.Context()), app, req)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+// StartRun queues a one-off run of req.Command in a container of
+// req.Service of app, audits run.started (names only) and wakes the node.
+// It refuses, in order: an unknown app or service (KindNotFound); no live
+// image and none given (KindConflict); an empty command or one with NUL
+// (KindInvalid); a bad env name, one the service lists as a secret, or a
+// value with NUL (KindInvalid); a bad secret name (KindInvalid) or one not
+// set for the app (KindNotFound); a bad timeout or one over 24h
+// (KindInvalid). A service that cannot be resolved, or whose placement no
+// longer matches the app's last deploy, is KindConflict.
+func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequest) (RunInfo, error) {
+	return s.startRun(ctx, a, app, req, runOpts{trigger: store.TriggerManual})
+}
+
+func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequest, o runOpts) (RunInfo, error) {
+	ctx = a.with(ctx)
+	if o.trigger != store.TriggerSchedule { // the scheduler acts for the spec's author
+		if err := canRun(a); err != nil {
+			return RunInfo{}, err
+		}
+		if len(req.Secrets) > 0 {
+			if err := canRunWithSecrets(a); err != nil {
+				return RunInfo{}, err
+			}
+		}
+	}
+	if err := checkApp(app); err != nil {
+		return RunInfo{}, err
+	}
+	// 1. The app and the service.
+	ri, err := s.runInputs(ctx, a.Org, app)
+	if err != nil {
+		return RunInfo{}, err
+	}
+	svc, ok := ri.app.Services[req.Service]
+	if !ok {
+		return RunInfo{}, serviceErr(KindNotFound, "app %q has no service %q", app, req.Service)
+	}
+	// 2. The image.
+	image := req.Image
+	if image == "" {
+		if image = ri.live[req.Service]; image == "" {
+			return RunInfo{}, serviceErr(KindConflict, "%s/%s has no live image (no finished deployment): deploy the app first or give an image", app, req.Service)
+		}
+	} else if strings.ContainsFunc(image, func(r rune) bool { return r <= ' ' || r == 0x7f }) || len(image) > 512 {
+		return RunInfo{}, serviceErr(KindInvalid, "image %q is not an image reference", image)
+	}
+	// 3. The command.
+	if len(req.Command) == 0 {
+		return RunInfo{}, serviceErr(KindInvalid, "command is empty")
+	}
+	for i, arg := range req.Command {
+		if strings.IndexByte(arg, 0) >= 0 {
+			return RunInfo{}, serviceErr(KindInvalid, "command argument %d holds a NUL byte", i)
+		}
+	}
+	// 4. The env: names only in errors.
+	envNames := slices.Sorted(maps.Keys(req.Env))
+	for _, k := range envNames {
+		switch {
+		case !spec.EnvNameRe.MatchString(k):
+			return RunInfo{}, serviceErr(KindInvalid, "env name %q must match %s", k, spec.EnvNameRe)
+		case slices.Contains(svc.Secrets, k):
+			return RunInfo{}, serviceErr(KindInvalid, "env %s is a secret of %s/%s: set it with sheerglass secret set", k, app, req.Service)
+		case slices.Contains(req.Secrets, k):
+			return RunInfo{}, serviceErr(KindInvalid, "env %s is also asked for as a secret", k)
+		case strings.IndexByte(req.Env[k], 0) >= 0:
+			return RunInfo{}, serviceErr(KindInvalid, "env %s: the value holds a NUL byte", k)
+		}
+	}
+	// 5. The secrets, checked through the vault; the values are discarded.
+	secretNames := slices.Clone(req.Secrets)
+	slices.Sort(secretNames)
+	secretNames = slices.Compact(secretNames)
+	for _, n := range secretNames {
+		if err := checkSecretName(n); err != nil {
+			return RunInfo{}, err
+		}
+		if _, err := s.vault.Resolve(ctx, a.Org, app, n); errors.Is(err, store.ErrNotFound) {
+			return RunInfo{}, serviceErr(KindNotFound, "secret %s is not set for %s", n, app)
+		} else if err != nil {
+			return RunInfo{}, fmt.Errorf("run: secret %s of %s: %w", n, app, err)
+		}
+	}
+	// 6. The timeout.
+	timeout := spec.DefaultJobTimeout
+	if req.Timeout != "" {
+		d, err := time.ParseDuration(req.Timeout)
+		if err != nil || d <= 0 {
+			return RunInfo{}, serviceErr(KindInvalid, "timeout %q must be a positive duration like 30m or 2h", req.Timeout)
+		}
+		timeout = d
+	}
+	if timeout > spec.MaxRunTimeout {
+		return RunInfo{}, serviceErr(KindInvalid, "timeout %s is over the maximum of 24h", timeout)
+	}
+
+	// The service's node, as it resolves now and as it was last deployed.
+	setup, err := ri.serviceSetup(ctx, req.Service, image)
+	if err != nil {
+		return RunInfo{}, &ServiceError{Kind: KindConflict, Message: err.Error()}
+	}
+	held, err := s.appNodeIDs(ctx, a.Org, app)
+	if err != nil {
+		return RunInfo{}, err
+	}
+	if len(held) == 0 {
+		return RunInfo{}, serviceErr(KindConflict, "app %q is not deployed on any node: deploy it first", app)
+	}
+	if !slices.Contains(held, setup.NodeID) {
+		return RunInfo{}, serviceErr(KindConflict, "the app's placement changed since its last deploy; redeploy first")
+	}
+
+	id, err := newRunID()
+	if err != nil {
+		return RunInfo{}, err
+	}
+	run := store.Run{
+		Org: a.Org, ID: id, App: app, Service: req.Service, Job: o.job, Trigger: o.trigger, Actor: a.Name,
+		NodeID: setup.NodeID, Image: image, Command: slices.Clone(req.Command), EnvNames: envNames,
+		SecretNames: secretNames, PendingEnv: maps.Clone(req.Env), Timeout: timeout, State: store.RunQueued,
+		CreatedAt: o.at,
+	}
+	if run.CreatedAt.IsZero() {
+		run.CreatedAt = time.Now()
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := tx.InsertRun(ctx, run); err != nil {
+			return err
+		}
+		if o.inTx != nil {
+			if err := o.inTx(tx); err != nil {
+				return err
+			}
+		}
+		if o.trigger == store.TriggerSchedule {
+			return nil // audited only if it fails (finishRun)
+		}
+		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": image, "command": run.Command,
+			"env": nonNil(envNames), "secrets": nonNil(secretNames), "timeout": timeout.String(), "trigger": o.trigger,
+			"node": setup.NodeID}
+		if o.job != "" {
+			data["job"] = o.job
+		}
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "run.started",
+			Target: app + "/" + req.Service, Data: data})
+		return err
+	})
+	if err != nil {
+		return RunInfo{}, err
+	}
+	s.wake.notify(nodeKey(a.Org, setup.NodeID)) // the node fetches it now, not at its next poll
+	return runInfo(run), nil
+}
+
+func nonNil(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+// runInfo is r as the owner sees it: never its pending env.
+func runInfo(r store.Run) RunInfo {
+	return RunInfo{
+		ID: r.ID, App: r.App, Service: r.Service, Job: r.Job, Trigger: r.Trigger, Actor: r.Actor, Image: r.Image,
+		Command: nonNil(r.Command), EnvNames: nonNil(r.EnvNames), SecretNames: nonNil(r.SecretNames),
+		State: r.State, ExitCode: r.ExitCode, Error: r.Error,
+		CreatedAt: timePtr(r.CreatedAt), StartedAt: timePtr(r.StartedAt), FinishedAt: timePtr(r.FinishedAt),
+		OutputLen: r.OutputLen,
+	}
+}
+
+// runFinished reports whether state is an end state.
+func runFinished(state string) bool {
+	return state != store.RunQueued && state != store.RunRunning
+}
+
+// sweepLostRuns finishes as failed the org's runs that will never be
+// reported: fetched and not started within notStartedGrace, running more than
+// lostRunGrace past their deadline, or queued and unfetched for
+// unfetchedRunTTL, all judged at now (the scheduler's clock in JobTick,
+// the real time elsewhere). It writes no audit entry (Runs and RunInfo,
+// which call it, are reads).
+func (s *Service) sweepLostRuns(ctx context.Context, org string, now time.Time) error {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT id, created_at, COALESCE(fetched_at,0), COALESCE(started_at,0), timeout_ns
+		FROM runs WHERE org_id=? AND state IN ('queued','running')`, org)
+	if err != nil {
+		return err
+	}
+	type lost struct{ id, why string }
+	var found []lost
+	for rows.Next() {
+		var id string
+		var created, fetched, started, timeout int64
+		if err := rows.Scan(&id, &created, &fetched, &started, &timeout); err != nil {
+			rows.Close()
+			return err
+		}
+		from := fetched
+		if from == 0 {
+			from = started
+		}
+		switch {
+		case fetched != 0 && started == 0 && now.After(time.Unix(0, fetched).Add(notStartedGrace)):
+			found = append(found, lost{id, "lost: the node took the run but never started it"})
+		case from != 0 && now.After(time.Unix(0, from).Add(time.Duration(timeout)+lostRunGrace)):
+			found = append(found, lost{id, "lost: the node did not report the run's end by its deadline"})
+		case from == 0 && now.After(time.Unix(0, created).Add(unfetchedRunTTL)):
+			found = append(found, lost{id, "lost: no node fetched the run within 24h"})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, l := range found {
+		err := s.st.FinishRun(ctx, org, l.id, store.RunFailed, nil, l.why, now)
+		if err != nil && !errors.Is(err, store.ErrRunFinished) && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		s.wake.notify(runKey(org, l.id))
+	}
+	return nil
+}
+
+// handleRuns answers GET /v1/apps/{app}/runs?job= (Service.Runs).
+func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request, p principal) {
+	app, ok := appName(w, r)
+	if !ok {
+		return
+	}
+	runs, err := s.Runs(r.Context(), p.org, app, r.URL.Query().Get("job"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, RunsResponse{Runs: runs})
+}
+
+// Runs lists app's runs, newest first; a non-empty job keeps that job's.
+// Lost runs are marked failed first.
+func (s *Service) Runs(ctx context.Context, org, app, job string) ([]RunInfo, error) {
+	if err := checkApp(app); err != nil {
+		return nil, err
+	}
+	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+		return nil, err
+	}
+	rs, err := s.st.Runs(ctx, org, app, job, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RunInfo, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, runInfo(r))
+	}
+	return out, nil
+}
+
+// handleRunInfo answers GET /v1/runs/{id} (Service.RunInfo).
+func (s *Server) handleRunInfo(w http.ResponseWriter, r *http.Request, p principal) {
+	info, err := s.RunInfo(r.Context(), p.org, r.PathValue("id"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+// RunInfo returns one run; an unknown id is KindNotFound.
+func (s *Service) RunInfo(ctx context.Context, org, id string) (RunInfo, error) {
+	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+		return RunInfo{}, err
+	}
+	r, err := s.st.Run(ctx, org, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return RunInfo{}, serviceErr(KindNotFound, "no such run")
+	}
+	if err != nil {
+		return RunInfo{}, err
+	}
+	return runInfo(r), nil
+}
+
+// handleRunOutput answers GET /v1/runs/{id}/output?from=&wait=
+// (Service.RunOutput).
+func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p principal) {
+	q := r.URL.Query()
+	var from int64
+	if v := q.Get("from"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "from must be a byte offset (0 or more)")
+			return
+		}
+		from = n
+	}
+	var wait time.Duration
+	if v := q.Get("wait"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			writeError(w, http.StatusBadRequest, "wait must be a duration like 25s")
+			return
+		}
+		wait = d
+	}
+	out, err := s.RunOutput(r.Context(), p.as(r.Context()), r.PathValue("id"), from, wait)
+	if err != nil {
+		if ctxErr := r.Context().Err(); ctxErr != nil {
+			return // the follower left
+		}
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// RunOutput returns a run's kept output from offset from. It waits, up to
+// wait (capped at 25 s), until there are bytes past from or the run has
+// finished; a wait that runs out sweeps lost runs first, so a follower of a
+// lost run sees it done. An unknown id is KindNotFound.
+func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64, wait time.Duration) (RunOutput, error) {
+	if err := canReadRunOutput(a); err != nil {
+		return RunOutput{}, err
+	}
+	org := a.Org
+	read := func() (RunOutput, error) {
+		r, err := s.st.Run(ctx, org, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return RunOutput{}, serviceErr(KindNotFound, "no such run")
+		}
+		if err != nil {
+			return RunOutput{}, err
+		}
+		data, start, total, err := s.st.RunOutput(ctx, org, id, from)
+		if err != nil {
+			return RunOutput{}, err
+		}
+		if data == nil {
+			data = []byte{}
+		}
+		return RunOutput{Data: data, Start: start, Total: total, Done: runFinished(r.State)}, nil
+	}
+	ready := func(o RunOutput) bool { return len(o.Data) > 0 || o.Done }
+	wait = min(max(wait, 0), maxRunWait)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		// Read before taking the wake channel, so an unknown or finished
+		// run leaves no entry behind; read again after taking it, so a
+		// write in between is not missed.
+		out, err := read()
+		if err != nil || ready(out) {
+			return out, err
+		}
+		// The wake channel is released on every way out, so a follower
+		// that is answered without a notify leaves no entry behind.
+		woken, release := s.wake.hold(runKey(org, id))
+		if out, err = read(); err != nil || ready(out) {
+			release()
+			return out, err
+		}
+		select {
+		case <-woken:
+			release()
+		case <-timer.C:
+			release()
+			if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+				return RunOutput{}, err
+			}
+			return read()
+		case <-ctx.Done():
+			release()
+			return RunOutput{}, ctx.Err()
+		}
+	}
+}
+
+// handleStopRun answers POST /v1/runs/{id}/stop (Service.StopRun).
+func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request, p principal) {
+	if err := s.StopRun(r.Context(), p.as(r.Context()), r.PathValue("id")); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// StopRun asks for a run to be stopped and audits run.stop. A run no node
+// has fetched yet is finished as stopped at once; otherwise its node is
+// woken and stops it (SIGTERM, then SIGKILL after 10 s). An unknown run is
+// KindNotFound, a finished one KindConflict.
+func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
+	ctx = a.with(ctx)
+	if err := canRun(a); err != nil {
+		return err
+	}
+	r, err := s.st.Run(ctx, a.Org, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return serviceErr(KindNotFound, "no such run")
+	}
+	if err != nil {
+		return err
+	}
+	if runFinished(r.State) {
+		return serviceErr(KindConflict, "run %s already finished (%s)", id, r.State)
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := requestRunStop(ctx, tx, r, time.Now()); err != nil {
+			return err
+		}
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "run.stop",
+			Target: r.App + "/" + r.Service, Data: map[string]any{"run": id, "state": r.State}})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.wake.notify(runKey(a.Org, id))
+	s.wake.notify(nodeKey(a.Org, r.NodeID))
+	return nil
+}
+
+// requestRunStop asks in tx for r to be stopped; a run no node has fetched
+// yet is finished as stopped at once. The caller wakes r's followers and
+// node once tx commits.
+func requestRunStop(ctx context.Context, tx *store.Store, r store.Run, now time.Time) error {
+	if err := tx.RequestStop(ctx, r.Org, r.ID); err != nil {
+		return err
+	}
+	if r.State == store.RunQueued && r.FetchedAt.IsZero() {
+		if err := tx.FinishRun(ctx, r.Org, r.ID, store.RunStopped, nil, "stopped before it started", now); err != nil &&
+			!errors.Is(err, store.ErrRunFinished) {
+			return err
+		}
+	}
+	return nil
+}
+
+// Node side. A node sees and changes only its own runs; another node's run
+// is answered as unknown.
+
+// nodeRun returns the node's run id; KindNotFound when it is unknown or
+// another node's.
+func (s *Service) nodeRun(ctx context.Context, org, nodeID, id string) (store.Run, error) {
+	r, err := s.st.Run(ctx, org, id)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && r.NodeID != nodeID) {
+		return store.Run{}, serviceErr(KindNotFound, "no such run")
+	}
+	return r, err
+}
+
+// handleNodeRuns answers GET /v1/nodes/{id}/runs?max= (Service.nodeRuns).
+// Without max, every queued run is handed out.
+func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p principal) {
+	limit := -1
+	if v := r.URL.Query().Get("max"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "max must be a number of runs (0 or more)")
+			return
+		}
+		limit = n
+	}
+	out, err := s.nodeRuns(r.Context(), p.org, p.nodeID, limit)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// nodeRuns hands the node its queued runs, oldest first and at most limit
+// of them (limit is the node's free slots; negative means no limit), each resolved
+// now (its pending env applied, then cleared from the row) and claimed so
+// it is delivered once; the others stay queued for a later fetch. It also
+// lists the ids of its running runs to stop, and hands out its pending
+// copy-outs (copy.go), which max does not cap. A queued run whose stop
+// was asked for is finished as stopped instead; one that no longer
+// resolves is finished as failed, its error naming names only.
+func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (NodeRuns, error) {
+	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+		return NodeRuns{}, err
+	}
+	pending, err := s.st.PendingRuns(ctx, org, nodeID)
+	if err != nil {
+		return NodeRuns{}, err
+	}
+	out := NodeRuns{Runs: []NodeRun{}, Stops: []string{}}
+	inputs := map[string]*runInputs{}
+	for _, r := range pending {
+		switch {
+		case r.State == store.RunRunning:
+			out.Stops = append(out.Stops, r.ID)
+			continue
+		case r.StopRequested:
+			if err := s.endRun(ctx, org, r.ID, store.RunStopped, "stopped before it started"); err != nil {
+				log.Printf("sheerglassd: run %s: stop before start: %v", r.ID, err)
+			}
+			continue
+		case !r.FetchedAt.IsZero():
+			continue // delivered already; the node reports it
+		case limit >= 0 && len(out.Runs) >= limit:
+			continue // no free slot: stays queued
+		}
+		// A failure from here on is this run's alone: it is logged (store
+		// errors carry no values) and the run skipped, and the runs
+		// already claimed are still handed over. An unclaimed run is
+		// offered again at the next fetch; a claimed one that is not
+		// handed over is swept as lost.
+		now := time.Now()
+		claimed, err := s.st.ClaimRun(ctx, org, r.ID, now)
+		if err != nil {
+			log.Printf("sheerglassd: run %s: claim: %v", r.ID, err)
+			continue
+		}
+		if !claimed {
+			continue
+		}
+		nr, why, err := s.prepareRun(ctx, inputs, r, now)
+		if err != nil {
+			log.Printf("sheerglassd: run %s: prepare: %v", r.ID, err)
+			why = "could not prepare the run: internal error"
+		}
+		if why != "" {
+			if err := s.endRun(ctx, org, r.ID, store.RunFailed, why); err != nil {
+				log.Printf("sheerglassd: run %s: fail: %v", r.ID, err)
+			}
+			continue
+		}
+		out.Runs = append(out.Runs, nr)
+	}
+	out.Copies = s.copies.take(org, nodeID) // last: a failure above loses none
+	return out, nil
+}
+
+// endRun finishes a run the node never got and wakes its followers.
+func (s *Service) endRun(ctx context.Context, org, id, state, why string) error {
+	err := s.st.FinishRun(ctx, org, id, state, nil, why, time.Now())
+	if err != nil && !errors.Is(err, store.ErrRunFinished) {
+		return err
+	}
+	s.wake.notify(runKey(org, id))
+	return nil
+}
+
+// prepareRun resolves r's container. why is set (names only, never a
+// value) when the run cannot be prepared; err is for store failures.
+func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, r store.Run, now time.Time) (NodeRun, string, error) {
+	ri, ok := inputs[r.App]
+	if !ok {
+		var err error
+		if ri, err = s.runInputs(ctx, r.Org, r.App); err != nil {
+			var se *ServiceError
+			if errors.As(err, &se) {
+				return NodeRun{}, "could not prepare the run: " + se.Message, nil
+			}
+			log.Printf("sheerglassd: run %s: %v", r.ID, err)
+			return NodeRun{}, "could not prepare the run: internal error", nil
+		}
+		inputs[r.App] = ri
+	}
+	svc, ok := ri.app.Services[r.Service]
+	if !ok {
+		return NodeRun{}, fmt.Sprintf("could not prepare the run: service %q is no longer in the app", r.Service), nil
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.PendingEnv)) {
+		if slices.Contains(svc.Secrets, k) {
+			return NodeRun{}, fmt.Sprintf("could not prepare the run: env %s is now a secret of %s/%s; start the run again without it", k, r.App, r.Service), nil
+		}
+	}
+	setup, err := ri.serviceSetup(ctx, r.Service, r.Image)
+	if err != nil {
+		return NodeRun{}, "could not prepare the run: " + redact.Env(err.Error(), r.PendingEnv), nil
+	}
+	if setup.NodeID != r.NodeID {
+		return NodeRun{}, "could not prepare the run: the app's placement changed since its last deploy; redeploy first", nil
+	}
+	c := setup.Container
+	env := maps.Clone(c.Env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	maps.Copy(env, r.PendingEnv)
+	for _, n := range r.SecretNames {
+		v, err := s.vault.Resolve(ctx, r.Org, r.App, n)
+		if errors.Is(err, store.ErrNotFound) {
+			return NodeRun{}, fmt.Sprintf("could not prepare the run: secret %s is not set for %s", n, r.App), nil
+		}
+		if err != nil {
+			return NodeRun{}, fmt.Sprintf("could not prepare the run: secret %s could not be read", n), nil
+		}
+		env[n] = v
+	}
+	deadline := now.Add(r.Timeout)
+	run := model.Container{
+		Name:     runContainerName(r.App, r.ID),
+		Image:    c.Image,
+		Env:      env,
+		Mounts:   c.Mounts,
+		Networks: c.Networks,
+		Labels: map[string]string{
+			resolve.LabelManaged: "true", resolve.LabelOrg: r.Org, resolve.LabelApp: r.App,
+			resolve.LabelRun: r.ID, resolve.LabelRunDeadline: strconv.FormatInt(deadline.Unix(), 10),
+		},
+		CPUs:     c.CPUs,
+		MemoryMB: c.MemoryMB,
+		Cmd:      slices.Clone(r.Command),
+	}
+	return NodeRun{ID: r.ID, Container: run, Networks: setup.Networks, Volumes: setup.Volumes, Deadline: deadline.UTC()}, "", nil
+}
+
+// handleRunStarted answers POST /v1/nodes/{id}/runs/{run}/started
+// (Service.startedRun).
+func (s *Server) handleRunStarted(w http.ResponseWriter, r *http.Request, p principal) {
+	if err := s.startedRun(r.Context(), p.org, p.nodeID, r.PathValue("run")); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// startedRun records that the node started its run. It is idempotent: a
+// run already running on the node is accepted again (an agent that
+// restarted reports the runs it adopts), and a run fetched long ago is
+// accepted late as long as it has not finished. A finished (or stopped)
+// run is KindConflict: the node must stop its container.
+func (s *Service) startedRun(ctx context.Context, org, nodeID, id string) error {
+	r, err := s.nodeRun(ctx, org, nodeID, id)
+	if err != nil {
+		return err
+	}
+	if r.State == store.RunRunning {
+		return nil
+	}
+	err = s.st.StartRun(ctx, org, id, time.Now())
+	if errors.Is(err, store.ErrRunFinished) {
+		// Lost a race with another report of the start, finished, or
+		// never fetched (it cannot be running before its node took it).
+		r, rerr := s.st.Run(ctx, org, id)
+		if rerr == nil && r.State == store.RunRunning {
+			return nil
+		}
+		if rerr == nil && r.State == store.RunQueued && r.FetchedAt.IsZero() {
+			return serviceErr(KindConflict, "run %s was not handed to the node yet", id)
+		}
+		return serviceErr(KindConflict, "run %s already finished", id)
+	}
+	if err != nil {
+		return err
+	}
+	s.wake.notify(runKey(org, id))
+	return nil
+}
+
+// handleRunOutputChunk answers POST /v1/nodes/{id}/runs/{run}/output?offset=
+// (Service.appendRunOutput): a raw body of at most 1 MiB.
+func (s *Server) handleRunOutputChunk(w http.ResponseWriter, r *http.Request, p principal) {
+	offset, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+	if err != nil || offset < 0 {
+		writeError(w, http.StatusBadRequest, "offset must be a byte offset (0 or more)")
+		return
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRunChunk))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "an output chunk is at most 1 MiB")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "could not read the chunk")
+		return
+	}
+	total, err := s.appendRunOutput(r.Context(), p.org, p.nodeID, r.PathValue("run"), offset, b)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, RunChunkResult{Total: total})
+}
+
+// appendRunOutput appends the node's chunk b at offset to its run's
+// output (only at the current end; a resent or early chunk changes
+// nothing) and returns the bytes accepted so far. Chunks after the finish
+// are still kept: the last ones may arrive after it.
+func (s *Service) appendRunOutput(ctx context.Context, org, nodeID, id string, offset int64, b []byte) (int64, error) {
+	if _, err := s.nodeRun(ctx, org, nodeID, id); err != nil {
+		return 0, err
+	}
+	total, err := s.st.AppendRunOutput(ctx, org, id, offset, b)
+	if err != nil {
+		return 0, err
+	}
+	s.wake.notify(runKey(org, id))
+	return total, nil
+}
+
+// handleRunFinish answers POST /v1/nodes/{id}/runs/{run}/finish
+// (Service.finishRun).
+func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p principal) {
+	var f RunFinish
+	if !readJSON(w, r, &f) {
+		return
+	}
+	if err := s.finishRun(r.Context(), p.as(r.Context()), p.nodeID, r.PathValue("run"), f); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// finishRun records how the node's run ended, once (KindConflict after
+// that). It audits run.finished for runs an owner started (one-off or a
+// job run now) and for scheduled runs that failed or timed out.
+func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f RunFinish) error {
+	ctx = a.with(ctx)
+	org := a.Org
+	switch f.State {
+	case store.RunSucceeded, store.RunFailed, store.RunTimedOut, store.RunStopped:
+	default:
+		return serviceErr(KindInvalid, "state %q must be succeeded, failed, timed_out or stopped", f.State)
+	}
+	f.Error = truncateText(f.Error, maxRunError)
+	r, err := s.nodeRun(ctx, org, nodeID, id)
+	if err != nil {
+		return err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := tx.FinishRun(ctx, org, id, f.State, f.ExitCode, f.Error, time.Now()); err != nil {
+			return err
+		}
+		failed := f.State == store.RunFailed || f.State == store.RunTimedOut
+		if r.Trigger == store.TriggerSchedule && !failed {
+			return nil
+		}
+		data := map[string]any{"run": id, "state": f.State, "trigger": r.Trigger}
+		if f.ExitCode != nil {
+			data["exit_code"] = *f.ExitCode
+		}
+		if r.Job != "" {
+			data["job"] = r.Job
+		}
+		if f.Error != "" {
+			data["error"] = f.Error
+		}
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "run.finished",
+			Target: r.App + "/" + r.Service, Data: data})
+		return err
+	})
+	if errors.Is(err, store.ErrRunFinished) {
+		return serviceErr(KindConflict, "run %s was already finished", id)
+	}
+	if err != nil {
+		return err
+	}
+	s.wake.notify(runKey(org, id))
+	return nil
+}
+
+// truncateText cuts s to at most n bytes on a rune boundary, marking the
+// cut with "...".
+func truncateText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
+}

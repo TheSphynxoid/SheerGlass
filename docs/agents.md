@@ -61,10 +61,61 @@ These come before everything else in this guide.
   - its services (image or build), sizes and env;
   - secrets, by name only;
   - managed resources (PostgreSQL databases and volumes);
-  - the exposed domain, health checks and networks.
+  - the exposed domain, health checks and networks;
+  - scheduled commands, under `jobs:` (below).
 
   `sheerglass app <app>` explains every field of a deployed app's spec. An
   example is [`internal/spec/testdata/galerie.yaml`](../internal/spec/testdata/galerie.yaml).
+- **`jobs:` in `sheerglass.yaml`** declare commands that run on a schedule,
+  each in a fresh container made from one of the app's services (same image,
+  volumes, networks, env and secrets):
+
+  ```yaml
+  jobs:
+    prune:
+      service: api                    # required: must be a service of the app
+      command: ["/app/bin/prune", "--older-than", "30d"]   # required: an argument list, never a shell string
+      schedule: "0 4 * * *"           # required: five-field cron
+      timezone: Europe/Paris          # default UTC
+      timeout: 30m                    # default 1h, at most 24h
+      concurrency: forbid             # forbid (default) | replace | allow
+      starting_deadline: 1h           # default 1h, at most 24h
+      secrets: [REPORT_TOKEN]         # extra secrets, by name only
+      env: {MODE: fast}               # extra env
+  ```
+
+  `command` is passed to the container as is. `env` values are literal:
+  nothing is interpolated, so a value holding `${` is refused (put a secret
+  in `secrets:`, or the value in the service's `env`), and so is an `env`
+  name that is also one of the job's or the service's `secrets`. `schedule`
+  takes five fields only: no seconds, no `@every`, no `CRON_TZ=` (use
+  `timezone`). A run missed
+  during downtime starts once if it is still within `starting_deadline`.
+  `kind: job` on a service is refused; use `jobs:`.
+
+  The server checks the jobs of each app's latest spec every 30 seconds. A
+  new job waits for its first scheduled time, and so does a job whose
+  `schedule` or `timezone` changed, or that was removed and added again.
+  After downtime a job runs at most once, for its latest missed time, and
+  only within `starting_deadline`; a time missed by more is recorded as a
+  `skipped` run ("missed its starting deadline"). Across a DST change a job
+  behaves like cron. When the clocks go back, a fixed-time job (one whose
+  hour field names some hours, like `30 2 * * *`) runs once in the
+  repeated hour; a job that runs every hour or more often (hour `*`, like
+  `0 * * * *` or `*/15 * * * *`) runs in both passes of it. When the clocks
+  go forward, a time that is skipped (02:30 when 02:00 becomes 03:00) runs
+  once, right after the change (03:00). Skips with the same reason in a
+  row (missed deadlines, or `forbid` below) make one `skipped` record,
+  dated at the first; a job keeps its last 10 skips apart from its last 50
+  other runs. While a run of the job is queued or running, `forbid`
+  records a skip, `replace` stops the old run (audited as `run.stop` by `system`) and starts a new one,
+  `allow` starts another. A scheduled run uses the live image, has trigger
+  `schedule` and actor `system`, and is audited only when it fails or times
+  out (`run.finished`); a run that cannot start (no live image, a secret
+  not set) is recorded as `failed` ("could not start: …"). A job whose
+  latest finished run failed or timed out shows in `sheerglass status` as
+  `job <app>/<job> failed at <time> (exit <code>): sheerglass runs logs
+  <id>`. Removing a job from the spec stops it.
 - **Containers are named `sg-<app>-<service>`**, a database
   `sg-<app>-<db>`. Volumes live under
   `/srv/sheerglass/volumes/default/<app>/<volume>`.
@@ -316,6 +367,159 @@ sheerglass resource import volume galerie/media --from-path /data/galerie
 - From Git Bash on Windows, set `MSYS_NO_PATHCONV=1`, or a box path such as
   `/data/x` is rewritten into a Windows path and refused.
 
+### Runs, jobs and copying files out
+
+Three tools cover work that is not a service. A **run** is one command in a
+throwaway container of a service, started by hand. A **job** is the same
+thing on a schedule, declared under `jobs:` in the spec. **`cp`** copies
+files out of an app's volume to the laptop. The details are in the three
+sections after this one; this is how they fit together.
+
+1. Run a one-off command, with the app's image, env, secrets and volumes:
+
+   ```sh
+   sheerglass run galerie api -- galerie seed --reset
+   sheerglass run galerie api --detach -- sleep 600   # then: sheerglass runs logs <id> -f
+   ```
+
+2. Make a command recurring: add it to `sheerglass.yaml` and deploy.
+
+   ```yaml
+   jobs:
+     cleanup:
+       service: api
+       command: ["galerie", "cleanup", "--older-than", "30d"]
+       schedule: "0 4 * * *"
+   ```
+
+   Try it before its first time with `sheerglass run galerie --job cleanup`.
+   In the web UI the app's Runs section lists every run, with Run now for a
+   job and Stop for a run that is queued or running.
+3. Read what happened: `sheerglass runs galerie`, `sheerglass runs logs
+   <id>`. A job that failed shows in `sheerglass status`.
+4. Take the result away: `sheerglass cp galerie:media/exports/latest.csv ./`.
+
+Runs and jobs never touch the running services, and a run holds the app's
+network while it lives. Their output is kept only as the last 256 KiB and
+can hold secrets the command prints. See [Runs (API)](#runs-api),
+[Runs (CLI)](#runs-cli), [Copy files out of a volume](#copy-files-out-of-a-volume),
+`jobs:` under [How it fits together](#how-it-fits-together), and the agent's
+side in [install.md](install.md#8-start-the-agent).
+
+### Runs (API)
+
+A run is a command in a throwaway container of one service: the same
+image (by default the live one, from the app's latest finished
+deployment), networks, volumes, env and secrets as the service, capped at
+its size, with no ports, ingress, health check or aliases. The owner's API
+routes:
+
+- `POST /v1/apps/{app}/runs` with `{"service", "command": [argv],
+  "image"?, "env"?: {NAME: value}, "secrets"?: [NAME], "timeout"?}` queues
+  one (timeout 1h by default, 24h at most) and answers the run (`rn-…`).
+  The command is an argument list, never a shell line. `env` values are
+  kept only until the node fetches the run; `secrets` are names of the
+  app's vault secrets. The run record and the audit entry (`run.started`)
+  hold names only.
+- `POST /v1/apps/{app}/jobs/{job}/run` runs a job of the app's latest spec
+  now, with its service, command, env, secrets and timeout (trigger `job`,
+  audited as `run.started` and, when it ends, `run.finished`). It ignores
+  the job's `concurrency` and leaves its schedule alone.
+- `GET /v1/apps/{app}/runs?job=` lists the app's runs, newest first;
+  `GET /v1/runs/{id}` shows one (state `queued`, `running`, `succeeded`,
+  `failed`, `timed_out`, `stopped` or `skipped`, and the exit code).
+- `GET /v1/runs/{id}/output?from=&wait=` returns the output from byte
+  offset `from` (the last 256 KiB are kept), waiting up to `wait` (at most
+  25 s) for new bytes; `done` is true once the run has finished. The
+  output is what the command printed, so it can hold secrets if the
+  command prints them.
+- `POST /v1/runs/{id}/stop` stops it (audited as `run.stop`); a run not
+  yet on its node is stopped at once.
+
+A run left `running` more than 10 minutes past its deadline, taken by its
+node but not started within an hour, or queued for a day with no node
+fetching it, is marked `failed` ("lost").
+
+### Runs (CLI)
+
+```sh
+sheerglass run galerie api -- python manage.py migrate
+sheerglass run galerie api --env DEBUG=1 --secret SMTP_PASSWORD --timeout 30m -- ./task --flag
+sheerglass run galerie api --build -- ./migrate     # builds the service from ./sheerglass.yaml, runs that image, deploys nothing
+sheerglass run galerie api --detach -- sleep 600    # prints the run id and how to follow it
+sheerglass run galerie --job prune                  # runs a job of jobs: now, as its spec defines it
+sheerglass runs galerie                             # ID STATE EXIT SERVICE JOB TRIGGER STARTED DURATION
+sheerglass runs show rn-1                           # the record: env and secret names, never values
+sheerglass runs logs rn-1 -f                        # the kept output; -f follows until the run ends
+sheerglass runs stop rn-1 --yes
+```
+
+- Everything after `--` is the command, as an argument list: its flags
+  belong to it, and nothing reaches a shell. `--env NAME=value` needs the
+  `=`; `--secret NAME` names one of the app's vault secrets.
+- `run` follows the output and exits with the command's exit code: 124 when
+  the run timed out, 130 when it was stopped, 1 when it could not start (the
+  reason is on stderr). `--detach` does not follow.
+- Ctrl-C does not stop the run by itself. On a terminal it asks `stop the
+  run? [y/N]`: `y` prints `stopping run <id>`; anything else, or no
+  terminal, detaches and prints `the run goes on: sheerglass runs logs <id>
+  -f`; a second Ctrl-C at the prompt counts as no. Both exit 130. A lost
+  connection is retried for 2 minutes, then detaches the same way (exit 1).
+  If starting the run times out or loses the connection, the run may have
+  been queued anyway: `run` says `the run may have been queued: sheerglass
+  runs <app>` before the error, so check there before running it again.
+- `--build` needs the spec's service to have a `build`, a git repo, and the
+  server's `registry` setting; it pushes `<registry>/<app>-<service>:<tag>`
+  and runs it by digest. It reads `sheerglass.yaml` from `--dir` (default
+  `.`). `--build` and `--image` exclude each other.
+- `--env` values appear in shell history and in `ps`; put anything
+  sensitive in the vault and pass it with `--secret`. A malformed `--env`
+  is refused without echoing it.
+- `runs logs` says `[earlier output not kept]` when only the last 256 KiB
+  remain; `runs logs -f` exits 0 when the run ends (use `runs show` for its
+  exit code). `runs stop` asks unless `--yes`; without a terminal it needs
+  `--yes`.
+- `run <app> --job <name> [--detach]` runs a job of `jobs:` now and follows
+  it like any run. The job's service, command, env, secrets and timeout
+  come from the spec, so a service, `--`, `--env`, `--secret`, `--timeout`,
+  `--image` or `--build` with `--job` is refused.
+
+### Copy files out of a volume
+
+```sh
+sheerglass cp galerie:media/photos/a.jpg ./a.jpg     # one file
+sheerglass cp galerie:media/photos ./photos          # a directory: extracted into ./photos
+sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at most 500 MiB
+```
+
+- The source is `<app>:<volume>/<path>`: a `volume:` resource of the app's
+  spec (not a postgres resource) and a path inside it. Absolute paths and
+  `..` are refused.
+- A file is written to the local path, or inside it when it is an existing
+  directory. A directory arrives as a tar and is extracted into the local
+  directory (made if missing). `cp` never overwrites an existing file; it
+  stops instead.
+- On the node, nothing outside the volume is read: a symlink named by the
+  path is refused, a symlink inside a copied directory is sent as a
+  symlink (never followed), a symlink on the way to the path is followed
+  only while it stays inside the volume, and FIFOs, sockets and devices
+  are skipped. The volume is only
+  read, never written.
+- Locally, an archive entry that is absolute, holds `..` or would go
+  through a symlink stops the copy; a symlink whose target leaves the
+  destination is skipped with a warning; modes are 0755 or 0644.
+- `--max` (default and limit 2GiB) caps the bytes copied; a directory's
+  tar counts its headers too. A copy cut short (over `--max`, the node
+  failing, Ctrl-C, either side stalled for 2 minutes) is an error. A
+  single file's partial copy is removed; a directory's entries extracted
+  before the cut stay in place (delete the destination and copy again).
+- The read is audited as `volume.read` with the app, volume and path,
+  never the contents. If the node does not answer within 60 s the copy
+  fails (`is its agent running?`).
+- API: `GET /v1/apps/{app}/volumes/{volume}/files?path=&max=` answers the
+  raw bytes with `X-SheerGlass-Kind: file` or `tar`. Nothing is stored on
+  the server: the node's upload is piped into the response.
+
 ### Nodes and tokens
 
 ```sh
@@ -500,6 +704,13 @@ stalls before the upgrade starts, and the box keeps its old release.
 | An image will not pull | `registry` and `registry.pull_token` (`settings get`), the node's `docker login` |
 | A node looks silent | `status` (its last-seen time); on the box, `journalctl -u sheerglass-agent` |
 | The API does not answer | on the box, `systemctl status sheerglassd.socket sheerglassd` and `journalctl -u sheerglassd` |
+| A run is `failed` "lost" | Its node took it and did not start it within an hour, did not report within 10 minutes of its deadline, or none fetched it for a day: `sheerglass runs show <id>`, `journalctl -u sheerglass-agent` on the node. Start it again by hand (its `--env` is gone). |
+| A run is `timed_out` | It reached its `--timeout` (default 1h, 24h at most): `sheerglass runs logs <id>`; run again with a longer `--timeout` |
+| A run is refused | The message says why: no live image (deploy first), a secret not set, a service not in the spec, or a deploy-changed subnet held by a run (`sheerglass runs stop <id>`) |
+| A job did not run, or shows `skipped` | `sheerglass runs <app>` (the JOB column): `forbid` skips while the last run lives, a time missed past `starting_deadline` is skipped; a new or changed job waits for its next scheduled time |
+| `sheerglass status` warns `job <app>/<job> failed` | `sheerglass runs logs <id>` (the id is in the warning); it clears when the job's next run succeeds |
+| `cp` is refused | The source must be `<app>:<volume>/<path>` of a `volume:` resource, with no `..` and no symlink as the path; the local destination must not exist as a file |
+| `cp` stops partway | Over `--max`, the node did not answer in 60 s (`is its agent running?`) or stalled, or an entry was unsafe: a single file's partial copy is removed, a directory's stays (delete it and copy again) |
 | Who changed what | `sheerglass audit` |
 | An upgrade went wrong | `/root/sheerglass-backups/<UTC time>/upgrade.log` on the box, and the `upgrade.*` audit entries |
 | A node's agent does not follow the server | on the node, `journalctl -u sheerglass-agent` (no `release.yaml`, a version that rolled back there) and `journalctl -u sheerglass-agent-update` |

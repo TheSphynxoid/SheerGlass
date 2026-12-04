@@ -344,8 +344,8 @@ func TestActionsNeedCSRF(t *testing.T) {
 	before := f.auditCount(t)
 	routes := 0
 	defer func() {
-		if routes != 10 {
-			t.Errorf("covered %d app action routes, want 10", routes)
+		if routes != 12 {
+			t.Errorf("covered %d app action routes, want 12", routes)
 		}
 	}()
 	for _, row := range parity {

@@ -191,6 +191,16 @@ func (s *Store) LatestSpec(ctx context.Context, org, app string) ([]byte, int, e
 	return raw, v, err
 }
 
+// Spec returns one version of an app's spec; ErrNotFound if there is none.
+func (s *Store) Spec(ctx context.Context, org, app string, version int) ([]byte, error) {
+	var raw []byte
+	err := s.q.QueryRowContext(ctx, `SELECT raw FROM specs WHERE org_id=? AND app=? AND version=?`, org, app, version).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return raw, err
+}
+
 // Override is a per-app value that takes precedence over the spec file.
 type Override struct {
 	Path, Value, Actor string

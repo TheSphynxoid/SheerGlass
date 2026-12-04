@@ -18,25 +18,31 @@ import (
 // the parity, CSRF, session and no-secrets checks unseen.
 
 // readRouteExempt are GET routes the no-secrets sweep does not read, each
-// with the reason. Empty today: every GET route is in readRoutes.
-var readRouteExempt = map[string]string{}
+// with the reason. The others are in readRoutes.
+var readRouteExempt = map[string]string{
+	"GET /apps/{app}/runs/{id}/output": "run output is the command's own output; owner-only, like logs",
+}
 
 // serviceReads are the *api.Service methods that change nothing: no row,
-// no audit entry, no vault write. A GET handler may call only these.
+// no audit entry, no vault write. A GET handler may call only these. One
+// exception, like ImportStatus's lazy expiry but stored: Runs, RunInfo and
+// RunOutput mark lost runs failed (no audit entry) before they read.
 var serviceReads = []string{
 	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "AuthenticateOwner", "BackupNights", "Backups",
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
-	"ListSecrets", "Logs", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "SecretApps",
+	"ListSecrets", "Logs", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
 	"SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
 // serviceWrites are the *api.Service methods that change state or write an
 // audit entry (RevealSecret audits the reveal; PlanRedeploy audits a
-// refused plan). A GET handler must never reach one.
+// refused plan; CopyOut audits volume.read; JobTick queues and records
+// scheduled runs). A GET handler must never
+// reach one.
 var serviceWrites = []string{
 	"CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
-	"SetSecret",
+	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
 }
 
 // handlerName is the method name of a route's handler, "" when it is not a
@@ -296,5 +302,22 @@ func TestSignedOutSweep(t *testing.T) {
 	}
 	if n := f.auditCount(t) - before; n != 0 {
 		t.Errorf("signed-out requests wrote %d audit entries", n)
+	}
+}
+
+// Every exemption names a UI route, so a renamed route cannot leave a stale
+// one behind.
+func TestReadRouteExemptNamesRoutes(t *testing.T) {
+	have := map[string]bool{}
+	for _, rt := range routes {
+		have[routeKey(rt.Route)] = true
+	}
+	for key := range readRouteExempt {
+		if !have[key] {
+			t.Errorf("readRouteExempt %s: not a UI route", key)
+		}
+		if _, dup := readRoutes[key]; dup {
+			t.Errorf("readRouteExempt %s: also in readRoutes", key)
+		}
 	}
 }

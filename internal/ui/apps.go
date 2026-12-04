@@ -242,6 +242,10 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 				p.SpecOverrides["services."+x.Service+".expose.domain"] = x.Domain
 			}
 		}
+	case pages.SecRuns:
+		if err := u.runsProps(r, q, &p, d); err != nil {
+			return p, err
+		}
 	case pages.SecAudit:
 		es, err := u.svc.Audit(ctx, org, api.AuditQuery{App: app, Newest: true, Limit: appAuditEntries})
 		if err != nil {

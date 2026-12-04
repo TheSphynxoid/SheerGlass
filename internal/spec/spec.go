@@ -23,6 +23,7 @@ type App struct {
 	Services  map[string]Service  `yaml:"services"`
 	Resources map[string]Resource `yaml:"resources"`
 	Networks  map[string]Network  `yaml:"networks"`
+	Jobs      map[string]Job      `yaml:"jobs"`
 	Source    string              `yaml:"source"` // "file" (default) | "dashboard-only"
 }
 
@@ -104,6 +105,9 @@ type BackupPolicy struct {
 // Parse decodes a sheerglass.yaml strictly (unknown fields are errors) and
 // applies defaults. It does not validate; call Validate.
 func Parse(b []byte) (*App, error) {
+	if err := checkJobDurations(b); err != nil {
+		return nil, err
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	var a App
@@ -127,6 +131,10 @@ func Parse(b []byte) (*App, error) {
 			s.Build.Platforms = []string{"linux/amd64", "linux/arm64"}
 		}
 		a.Services[n] = s
+	}
+	for n, j := range a.Jobs {
+		j.applyDefaults()
+		a.Jobs[n] = j
 	}
 	for n, r := range a.Resources {
 		if r.Backup == nil {

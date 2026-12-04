@@ -5,7 +5,9 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"io"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -39,6 +41,56 @@ type Runtime interface {
 	ExportFrom(ctx context.Context, container string, cmd []string, stdout io.Writer) error
 	// Running lists the managed (sheerglass.managed=true) containers only.
 	Running(ctx context.Context) ([]Observed, error)
+
+	// StartRun creates and starts a throwaway run container for spec. It
+	// pulls the image if needed but never creates a network or a volume
+	// directory: a missing one fails the run. Run containers carry
+	// resolve.LabelRun, and Apply never stops, recreates or removes them.
+	StartRun(ctx context.Context, spec RunSpec) error
+	// RunLogs copies run id's stdout and stderr, interleaved as they
+	// arrive and from since (zero: the start), to w until the container
+	// exits or ctx ends.
+	RunLogs(ctx context.Context, id string, since time.Time, w io.Writer) error
+	// WaitRun waits for run id's container to stop and returns its exit
+	// code.
+	WaitRun(ctx context.Context, id string) (exitCode int, err error)
+	// StopRun sends run id's container SIGTERM, then SIGKILL after 10 s.
+	StopRun(ctx context.Context, id string) error
+	// RemoveRun removes run id's container, killing it if it still runs.
+	RemoveRun(ctx context.Context, id string) error
+	// Runs lists the managed run containers, running or not.
+	Runs(ctx context.Context) ([]RunContainer, error)
+}
+
+// ErrRunHoldsNetwork is wrapped by an Apply refused because a network it
+// must recreate (subnet changed) is used by a run container. Nothing was
+// changed; applying the same assignment after the run ends succeeds.
+var ErrRunHoldsNetwork = errors.New("a run container uses the network")
+
+// ErrNoRunContainer is wrapped by the Run methods when the run has no
+// container (it was removed, or never created).
+var ErrNoRunContainer = errors.New("no such run container")
+
+// RunSpec is one run to start: the service's container adjusted by the
+// control plane (Cmd set; ports, health, aliases and files cleared), the
+// networks and volumes it uses, and when it must end. The container's
+// sheerglass.app label names its app. Container.Env carries secret
+// values: it goes to the engine and nowhere else.
+type RunSpec struct {
+	ID        string // "rn-<hex>"
+	Container model.Container
+	Networks  []model.NetworkSpec
+	Volumes   []model.VolumeSpec
+	Deadline  time.Time
+}
+
+// RunContainer is one run container as the engine sees it.
+type RunContainer struct {
+	ID        string // the run id (resolve.LabelRun)
+	Running   bool
+	ExitCode  int
+	Deadline  time.Time
+	StartedAt time.Time
 }
 
 // Observed is one managed container as the engine sees it. Error is built

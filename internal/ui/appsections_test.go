@@ -27,6 +27,7 @@ var appSections = map[string]string{
 	"/logs":        `id="logs-h"`,
 	"/settings":    `id="spec-h"`,
 	"/audit":       `id="app-audit-h"`,
+	"/runs":        `id="runs-panel"`,
 }
 
 // sidebarOf is the page's sidebar.

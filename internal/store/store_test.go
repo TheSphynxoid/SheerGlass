@@ -37,6 +37,15 @@ func TestSpecVersionsIncrease(t *testing.T) {
 	if err != nil || string(raw) != "b" || v != 2 {
 		t.Fatalf("latest = %q %d %v", raw, v, err)
 	}
+	if raw, err := s.Spec(ctx, "default", "galerie", 1); err != nil || string(raw) != "a" {
+		t.Fatalf("spec 1 = %q %v", raw, err)
+	}
+	if _, err := s.Spec(ctx, "default", "galerie", 3); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("spec 3: %v", err)
+	}
+	if _, err := s.Spec(ctx, "other", "galerie", 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other org's spec: %v", err)
+	}
 }
 
 func TestOrgIsolation(t *testing.T) {

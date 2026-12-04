@@ -586,3 +586,166 @@ func (c *Client) JoinToken(ctx context.Context, replace string) (string, error) 
 	}
 	return out.Token, nil
 }
+
+// StartRun queues a run of a command in a throwaway container of one of
+// app's services; follow it with Run and RunOutput.
+func (c *Client) StartRun(ctx context.Context, app string, req RunRequest) (RunInfo, error) {
+	var out RunInfo
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/runs", c.Token, req, &out)
+	return out, err
+}
+
+// RunJob runs app's job now, as its spec defines it; follow it with Run
+// and RunOutput.
+func (c *Client) RunJob(ctx context.Context, app, job string) (RunInfo, error) {
+	var out RunInfo
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/jobs/"+seg(job)+"/run", c.Token, nil, &out)
+	return out, err
+}
+
+// Runs lists app's runs, newest first; a non-empty job keeps that job's.
+func (c *Client) Runs(ctx context.Context, app, job string) ([]RunInfo, error) {
+	path := "/v1/apps/" + seg(app) + "/runs"
+	if job != "" {
+		path += "?" + url.Values{"job": {job}}.Encode()
+	}
+	var out RunsResponse
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Runs, nil
+}
+
+// Run returns one run.
+func (c *Client) Run(ctx context.Context, id string) (RunInfo, error) {
+	var out RunInfo
+	_, err := c.do(ctx, http.MethodGet, "/v1/runs/"+seg(id), c.Token, nil, &out)
+	return out, err
+}
+
+// RunOutput returns a run's output from offset from, waiting up to wait
+// (the server caps it at 25 s) for new bytes or the run's end.
+func (c *Client) RunOutput(ctx context.Context, id string, from int64, wait time.Duration) (RunOutput, error) {
+	q := url.Values{"from": {strconv.FormatInt(from, 10)}, "wait": {wait.String()}}
+	var out RunOutput
+	_, err := c.do(ctx, http.MethodGet, "/v1/runs/"+seg(id)+"/output?"+q.Encode(), c.Token, nil, &out)
+	return out, err
+}
+
+// StopRun asks for a run to be stopped.
+func (c *Client) StopRun(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/runs/"+seg(id)+"/stop", c.Token, nil, nil)
+	return err
+}
+
+// NodeRuns returns at most max runs the node must start (oldest first; the
+// rest stay queued) and those it must stop.
+func (c *Client) NodeRuns(ctx context.Context, nodeID string, max int) (NodeRuns, error) {
+	var out NodeRuns
+	q := url.Values{"max": {strconv.Itoa(max)}}
+	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/runs?"+q.Encode(), c.Token, nil, &out)
+	return out, err
+}
+
+// RunStarted reports that the node started (or adopted) a run's
+// container; reporting it again is accepted until the run finishes.
+func (c *Client) RunStarted(ctx context.Context, nodeID, id string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/runs/"+seg(id)+"/started", c.Token, nil, nil)
+	return err
+}
+
+// AppendRunOutput sends a chunk of a run's output written at offset (at
+// most 1 MiB); it returns every byte the server has accepted so far.
+func (c *Client) AppendRunOutput(ctx context.Context, nodeID, id string, offset int64, b []byte) (int64, error) {
+	u := c.BaseURL + "/v1/nodes/" + seg(nodeID) + "/runs/" + seg(id) + "/output?offset=" + strconv.FormatInt(offset, 10)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(b))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, responseError(resp)
+	}
+	var out RunChunkResult
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return 0, fmt.Errorf("sheerglassd: decode run output answer: %w", err)
+	}
+	return out.Total, nil
+}
+
+// FinishRun reports how a run ended.
+func (c *Client) FinishRun(ctx context.Context, nodeID, id string, f RunFinish) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/runs/"+seg(id)+"/finish", c.Token, f, nil)
+	return err
+}
+
+// CopyOut streams path (slash-separated, relative to the volume; "" for all
+// of it) of app's volume resource volume: the file as is (kind CopyFile) or
+// the directory as a tar stream (CopyTar), at most max bytes (0: 2 GiB).
+// The caller closes the body; a read error means the copy was cut short.
+func (c *Client) CopyOut(ctx context.Context, app, volume, path string, max int64) (io.ReadCloser, string, error) {
+	q := url.Values{"path": {path}}
+	if max != 0 {
+		q.Set("max", strconv.FormatInt(max, 10))
+	}
+	u := c.BaseURL + "/v1/apps/" + seg(app) + "/volumes/" + seg(volume) + "/files?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, "", responseError(resp)
+	}
+	kind := resp.Header.Get(HeaderCopyKind)
+	if kind != CopyFile && kind != CopyTar {
+		resp.Body.Close()
+		return nil, "", fmt.Errorf("sheerglassd: copy of unknown kind %q", kind)
+	}
+	return resp.Body, kind, nil
+}
+
+// AnswerCopy sends the node's answer to copy id: body, of kind CopyFile or
+// CopyTar, streamed as it is read. A read error from body cuts the upload.
+func (c *Client) AnswerCopy(ctx context.Context, nodeID, id, kind string, body io.Reader) error {
+	return c.answerCopy(ctx, nodeID, id, map[string]string{HeaderCopyKind: kind}, body)
+}
+
+// RefuseCopy answers copy id with the node's refusal msg (a short reason,
+// never file contents).
+func (c *Client) RefuseCopy(ctx context.Context, nodeID, id, msg string) error {
+	return c.answerCopy(ctx, nodeID, id, map[string]string{HeaderCopyError: copyRefusal(msg)}, nil)
+}
+
+func (c *Client) answerCopy(ctx context.Context, nodeID, id string, headers map[string]string, body io.Reader) error {
+	u := c.BaseURL + "/v1/nodes/" + seg(nodeID) + "/copies/" + seg(id)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return responseError(resp)
+	}
+	return nil
+}

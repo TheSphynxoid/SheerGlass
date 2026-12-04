@@ -6,7 +6,7 @@ package components
 // used: layout-grid, box, archive, chart-line, lock, server, settings,
 // file-text, check, triangle-alert, x, circle-dot, minus, info, log-out,
 // copy, inbox, chevron-down, arrow-right, arrow-left, globe, history,
-// database. An unknown name renders minus.
+// database, play. An unknown name renders minus.
 templ Icon(name string) {
 	<svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
 		switch name {
@@ -19,6 +19,8 @@ templ Icon(name string) {
 				<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path>
 				<path d="m3.3 7 8.7 5 8.7-5"></path>
 				<path d="M12 22V12"></path>
+			case "play":
+				<polygon points="6 3 20 12 6 21 6 3"></polygon>
 			case "archive":
 				<rect width="20" height="5" x="2" y="3"></rect>
 				<path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path>

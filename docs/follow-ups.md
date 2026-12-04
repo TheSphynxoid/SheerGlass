@@ -151,6 +151,102 @@ listed.
   - `?source` and `WithSource` values aren't validated.
   - LIKE and prefix matching differ in case handling.
 
+## Runs and jobs
+
+- **A run is delivered once.** If the agent takes a run and dies before it
+  starts it, the run is not offered again: it is marked failed ("lost")
+  an hour later (the hour leaves room for a slow image pull). Its `--env` values are already gone (they are cleared
+  when it is taken), so it is started again by hand.
+- **A stopped scheduled run is not audited.** `run.finished` is written for
+  every manual run and for scheduled runs that failed or timed out, not
+  for ones the owner stopped (the `run.stop` entry records the stop).
+- **A run the owner stopped reads as failed if the agent restarts first.**
+  The agent remembers why it stopped a run in memory only. If it restarts
+  between the stop and reporting the end, the exited container is
+  reported from its exit code: failed (143 or 137), or timed out when
+  that is after the run's deadline. Fix: a small note in the state
+  directory per stopped run.
+- **A held network change waits for the next poll.** When a run's end
+  frees a network whose subnet change was refused, the agent applies the
+  assignment again after its current long-poll returns (up to about 30
+  seconds), not at once.
+- **Run permissions are owner-only.** `canRun`, `canRunWithSecrets` and
+  `canReadRunOutput` each check for the owner today; milestone A maps
+  roles onto them.
+- **A failed job only raises a status warning.** `WarnJobFailed` shows in
+  `sheerglass status` and on the overview; nothing is sent anywhere,
+  because SheerGlass has no notifications yet. Fix: route it through
+  notifications once they exist.
+- **The UI's Runs section reads more than it needs.** Its GET pages (list,
+  run, output) mark lost runs failed before they read (idempotent, no audit
+  entry), and the run page also loads the app's run list for the sidebar
+  section. Fix: a narrower read for the run page, and the sweep off the GET
+  path.
+- **A dropped output stream may repeat text in the UI.** The browser
+  resumes with `Last-Event-ID`, so a reconnect repeats nothing; but when
+  htmx-ext-sse has to open a new connection (the old one closed for good),
+  it restarts from the page's offset. Fix: update the extension or resume
+  from the last id in `app.js`.
+- **A job that cannot start is not retried.** A scheduled time whose run
+  is refused (no live image, a secret unset, placement changed) is
+  recorded as a failed run, and the job waits for its next time.
+- **Job ticks are not taken across servers.** The scheduler assumes one
+  control plane per database; two servers on one database would both fire.
+- **`replace` can overlap the old run briefly.** The new run is queued as
+  soon as the old one is asked to stop, so it may start while the old one
+  is still in its SIGTERM grace (up to 10 s). `replace` also stops a run of
+  the job the owner started with `run --job` (the stop is audited). Fix if
+  it matters: queue the new run only once the old one has ended.
+- **Copy-out is one way and owner-only.** `sheerglass cp` copies out of a
+  volume only; there is no copy in, and `canReadVolume` checks for the
+  owner (milestone A maps roles onto it). Postgres resources cannot be
+  copied (use a backup).
+- **A copy-out waits only 60 s for its node.** The request lives in the
+  server's memory: a node busy applying a large assignment, or a server
+  restart, fails the copy and the owner runs it again. Sparse files are
+  sent whole, and a tar holds no owners (uid/gid) or hard links.
+- **One bad name stops a directory copy.** A tar entry the CLI refuses
+  (absolute, `..`, a backslash, a name this system cannot hold), or a name
+  the node cannot write into a tar, aborts the whole copy, leaving what
+  was extracted so far. Fix if it bites: skip such entries with a warning
+  and exit non-zero at the end.
+- **App containers keep CAP_MKNOD.** Copy-out never opens a device node
+  for reading: a file is checked through an O_PATH descriptor before it is
+  reopened, and a directory is opened with O_DIRECTORY, which the kernel
+  refuses for anything else before a driver runs. A container can still
+  make device nodes in its volume. Fix (defence in depth, root code in
+  `internal/runtime/docker`, needs its own review): drop `MKNOD` from app
+  and run containers' capabilities.
+- **No interactive runs.** `sheerglass run` has no `-it`: no TTY and no
+  stdin reach the command, so a shell or a REPL cannot be used. Fix: a
+  streamed, authenticated terminal session, with its own review.
+- **Files go out of a volume only.** There is no copy into a volume
+  (`sheerglass cp` in the other direction); put files in with a run that
+  fetches them, or a backup restore.
+- **Run output is not in the logs store.** A run's output is kept by the
+  control plane (the last 256 KiB), not sent to the logs store, so it is
+  not searchable there when telemetry is on and ages out with the run.
+  Fix: ship the full output to the logs store, labelled by run.
+- **Output printed while the agent restarts is lost.** The agent picks a
+  run's container up again after a restart and follows it, but what it
+  printed in between is not replayed (it is marked
+  `[output may be missing while the agent restarted]`).
+- **Jobs have no per-org limits or fair queue.** The scheduler fires the
+  jobs of every org with stored specs, in one pass, with no per-org limit
+  on how many run and no fair queue between orgs (needed for
+  multi-tenant use).
+- **`TestBacksOffWhenPersistFails` is flaky under `-race`.** It counts
+  polls within 300 ms, which a loaded machine (other packages testing in
+  parallel) can push out of range. Fix: count from a fake clock or widen
+  the bounds.
+- **A streak of skips is one record, dated at its first skip.** Skips
+  from separate outages with no run between them merge, and `runs` does
+  not say how long a streak lasted. Fix: keep a count and the last time on
+  the skip record.
+- **`run` prints "the run may have been queued" for any transport error,**
+  including a refused connection or a DNS failure, where nothing can have
+  been queued. Fix: tell connection errors from timeouts.
+
 ## UI
 
 - **Failed htmx requests without a retarget show nothing.** Fix: a

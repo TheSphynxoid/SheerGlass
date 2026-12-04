@@ -1,0 +1,43 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+type fakeTicker chan time.Time
+
+func (f fakeTicker) JobTick(_ context.Context, now time.Time) error {
+	f <- now
+	return errors.New("one app failed")
+}
+
+func TestJobSchedulerTicksUntilCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	f := make(fakeTicker, 8)
+	done := make(chan struct{})
+	go func() {
+		runJobScheduler(ctx, f, 10*time.Millisecond)
+		close(done)
+	}()
+	var last time.Time
+	for i := 0; i < 3; i++ { // an error does not stop the loop
+		select {
+		case now := <-f:
+			if now.IsZero() || now.Before(last) {
+				t.Fatalf("tick at %v after %v", now, last)
+			}
+			last = now
+		case <-time.After(5 * time.Second):
+			t.Fatal("the scheduler did not tick")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scheduler did not stop")
+	}
+}
