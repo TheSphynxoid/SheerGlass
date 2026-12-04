@@ -304,9 +304,11 @@ func (s *Store) RunOutput(ctx context.Context, org, id string, from int64) (data
 	return kept[from-first:], from, total, nil
 }
 
-// StartRun moves a queued run to running.
+// StartRun moves a queued run its node has fetched to running; a run never
+// fetched cannot be running (ErrRunFinished, like a run not queued).
 func (s *Store) StartRun(ctx context.Context, org, id string, at time.Time) error {
-	res, err := s.q.ExecContext(ctx, `UPDATE runs SET state='running', started_at=? WHERE org_id=? AND id=? AND state='queued'`, ts(at), org, id)
+	res, err := s.q.ExecContext(ctx, `UPDATE runs SET state='running', started_at=?
+		WHERE org_id=? AND id=? AND state='queued' AND fetched_at IS NOT NULL`, ts(at), org, id)
 	return s.runChanged(ctx, res, err, org, id)
 }
 

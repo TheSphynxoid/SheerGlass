@@ -282,6 +282,7 @@ func (w *runWorker) reportStarted(ctx context.Context, t *runTask, deadline time
 		return true
 	}
 	a.logf("sheerglass-agent: %s: the control plane refused its start (%d); stopping and removing it", t, status)
+	w.forgetReason(t.id)
 	if err := a.Runtime.StopRun(ctx, t.id); err != nil && ctx.Err() == nil {
 		a.logf("sheerglass-agent: %s: stop: %s", t, t.redact(err))
 	}
@@ -425,7 +426,11 @@ func (w *runWorker) follow(ctx context.Context, t *runTask, deadline, since time
 		return
 	}
 	var f api.RunFinish
-	switch r := reason(); {
+	r := reason()
+	if r == "" {
+		r = w.reason(t.id) // stopped by an earlier goroutine of this agent (a re-adopted run)
+	}
+	switch {
 	case errors.Is(werr, runtime.ErrNoRunContainer):
 		f = api.RunFinish{State: runFailed, Error: "the run's container disappeared"}
 		if r != "" {
@@ -476,6 +481,7 @@ func (w *runWorker) finishAndRemove(ctx context.Context, t *runTask, f api.RunFi
 	}
 	if status == http.StatusNotFound && time.Now().Before(deadline.Add(runUnknownGrace)) {
 		w.a.logf("sheerglass-agent: %s: unknown to the control plane; container kept until 10 minutes past its deadline", t)
+		w.forgetReason(t.id)
 		return
 	}
 	if err != nil {

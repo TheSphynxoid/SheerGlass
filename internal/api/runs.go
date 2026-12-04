@@ -681,7 +681,7 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 }
 
 // nodeRuns hands the node its queued runs, oldest first and at most limit
-// of them (no limit when negative: the node's free slots), each resolved
+// of them (limit is the node's free slots; negative means no limit), each resolved
 // now (its pending env applied, then cleared from the row) and claimed so
 // it is delivered once; the others stay queued for a later fetch. It also
 // lists the ids of its running runs to stop, and hands out its pending
@@ -845,9 +845,14 @@ func (s *Service) startedRun(ctx context.Context, org, nodeID, id string) error 
 	}
 	err = s.st.StartRun(ctx, org, id, time.Now())
 	if errors.Is(err, store.ErrRunFinished) {
-		// Lost a race with another report of the start, or it finished.
-		if r, rerr := s.st.Run(ctx, org, id); rerr == nil && r.State == store.RunRunning {
+		// Lost a race with another report of the start, finished, or
+		// never fetched (it cannot be running before its node took it).
+		r, rerr := s.st.Run(ctx, org, id)
+		if rerr == nil && r.State == store.RunRunning {
 			return nil
+		}
+		if rerr == nil && r.State == store.RunQueued && r.FetchedAt.IsZero() {
+			return serviceErr(KindConflict, "run %s was not handed to the node yet", id)
 		}
 		return serviceErr(KindConflict, "run %s already finished", id)
 	}

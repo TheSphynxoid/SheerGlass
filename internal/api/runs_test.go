@@ -935,6 +935,11 @@ func TestRunStartedIsIdempotentAndLate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Not fetched yet: it cannot be running.
+	wantStatus(t, f.node.RunStarted(ctx, f.nodeID, info.ID), http.StatusConflict)
+	if row, _ := f.st.Run(ctx, org, info.ID); row.State != store.RunQueued || !row.StartedAt.IsZero() {
+		t.Fatalf("unfetched run after started: %+v", row)
+	}
 	if _, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil {
 		t.Fatal(err)
 	}

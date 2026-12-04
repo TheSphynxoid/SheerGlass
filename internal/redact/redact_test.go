@@ -29,3 +29,20 @@ func TestEnvOverlappingValues(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// Values that overlap without one containing the other are removed whole.
+func TestValuesOverlapping(t *testing.T) {
+	env := map[string]string{"A": "abc", "B": "bcdefgh"}
+	for range 20 {
+		if got := Env("abcdefgh", env); got != Marker {
+			t.Fatalf("got %q, want %q", got, Marker)
+		}
+		if got := Env("x abcdefgh y bcdefgh z abc", env); got != "x "+Marker+" y "+Marker+" z "+Marker {
+			t.Fatalf("got %q", got)
+		}
+	}
+	// Repeated, self-overlapping occurrences.
+	if got := Values("aaaa-aa", "aa"); got != Marker+"-"+Marker {
+		t.Errorf("got %q", got)
+	}
+}

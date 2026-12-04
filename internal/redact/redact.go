@@ -3,44 +3,63 @@
 package redact
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 )
 
-// Marker replaces each value.
+// Marker replaces each redacted span.
 const Marker = "[redacted]"
 
-// Env replaces every non-empty value of env in s with Marker, in one pass
-// that tries the longest values first, so a value that contains another
-// is replaced whole and no part of it is left behind.
+// Env replaces every non-empty value of env in s; see Values.
 func Env(s string, env map[string]string) string {
 	vals := make([]string, 0, len(env))
 	for _, v := range env {
-		if v != "" {
-			vals = append(vals, v)
-		}
+		vals = append(vals, v)
 	}
 	return Values(s, vals...)
 }
 
-// Values is Env for a list of values.
+// Values finds every occurrence of every non-empty value in s (overlapping
+// ones included), merges occurrences that overlap or touch into spans, and
+// replaces each span with one Marker: no byte of any value is left, even
+// where two values overlap.
 func Values(s string, values ...string) string {
-	vals := slices.Clone(values)
-	vals = slices.DeleteFunc(vals, func(v string) bool { return v == "" })
-	if len(vals) == 0 {
+	type span struct{ from, to int }
+	var spans []span
+	for _, v := range values {
+		if v == "" {
+			continue
+		}
+		for i := 0; i+len(v) <= len(s); {
+			j := strings.Index(s[i:], v)
+			if j < 0 {
+				break
+			}
+			spans = append(spans, span{i + j, i + j + len(v)})
+			i += j + 1
+		}
+	}
+	if len(spans) == 0 {
 		return s
 	}
-	slices.SortFunc(vals, func(a, b string) int {
-		if c := cmp.Compare(len(b), len(a)); c != 0 {
-			return c
-		}
-		return strings.Compare(a, b)
-	})
-	vals = slices.Compact(vals)
-	pairs := make([]string, 0, 2*len(vals))
-	for _, v := range vals {
-		pairs = append(pairs, v, Marker)
+	slices.SortFunc(spans, func(a, b span) int { return a.from - b.from })
+	var b strings.Builder
+	at := 0
+	cur := spans[0]
+	flush := func() {
+		b.WriteString(s[at:cur.from])
+		b.WriteString(Marker)
+		at = cur.to
 	}
-	return strings.NewReplacer(pairs...).Replace(s)
+	for _, sp := range spans[1:] {
+		if sp.from <= cur.to {
+			cur.to = max(cur.to, sp.to)
+			continue
+		}
+		flush()
+		cur = sp
+	}
+	flush()
+	b.WriteString(s[at:])
+	return b.String()
 }

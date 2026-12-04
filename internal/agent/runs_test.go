@@ -950,3 +950,55 @@ func TestExitedFinish(t *testing.T) {
 		}
 	}
 }
+
+// A run this agent stopped and then re-adopted is reported with the reason
+// it was stopped for; reasons are forgotten once a run is given up.
+func TestRunWorkerStopReasons(t *testing.T) {
+	s := newRunServer(t)
+	rt := newRunRuntime()
+	a, _ := newRunAgent(t, s, rt)
+	w := newRunWorker(a)
+	a.runs = w
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); w.wait() }()
+	waitFor := func(cond func() bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("condition not reached")
+			}
+		}
+	}
+	gone := func(id string) func() bool { return func() bool { return w.reason(id) == "" } }
+
+	// Re-adopted running run, stopped earlier for its deadline: it exits 0
+	// and is still reported timed_out.
+	rt.adopt(&fakeRun{id: "rn-70", running: true, startedAt: time.Now(), deadline: time.Now().Add(time.Hour)})
+	w.setReason("rn-70", runTimedOut)
+	w.adopt(ctx, runtime.RunContainer{ID: "rn-70", Running: true, StartedAt: time.Now(), Deadline: time.Now().Add(time.Hour)})
+	waitFor(func() bool { return s.state("rn-70").started })
+	rt.exit("rn-70", 0)
+	waitFor(finished(s, "rn-70"))
+	if f := s.state("rn-70").finish; f.State != runTimedOut {
+		t.Errorf("rn-70 finish = %+v, want timed_out", f)
+	}
+	waitFor(gone("rn-70"))
+
+	// Refused start: forgotten.
+	s.refuse["rn-71"] = true
+	rt.adopt(&fakeRun{id: "rn-71", running: true, startedAt: time.Now(), deadline: time.Now().Add(time.Hour)})
+	w.setReason("rn-71", runStopped)
+	w.adopt(ctx, runtime.RunContainer{ID: "rn-71", Running: true, StartedAt: time.Now(), Deadline: time.Now().Add(time.Hour)})
+	waitFor(removed(rt, "rn-71"))
+	waitFor(gone("rn-71"))
+
+	// Unknown, kept within the grace: forgotten too.
+	s.unknown["rn-72"] = true
+	rt.adopt(&fakeRun{id: "rn-72", startedAt: time.Now(), deadline: time.Now().Add(time.Hour)})
+	w.setReason("rn-72", runStopped)
+	w.adopt(ctx, runtime.RunContainer{ID: "rn-72", StartedAt: time.Now(), Deadline: time.Now().Add(time.Hour)})
+	waitFor(gone("rn-72"))
+	if removed(rt, "rn-72")() {
+		t.Error("rn-72 removed within the grace")
+	}
+}

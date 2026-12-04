@@ -82,6 +82,13 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 	if err := s.DB().QueryRow(`SELECT pending_env IS NULL FROM runs WHERE id='r2'`).Scan(&isNull); err != nil || !isNull {
 		t.Fatalf("empty pending_env not NULL")
 	}
+	// A run never fetched cannot start.
+	if err := s.StartRun(ctx, "default", "r2", at); !errors.Is(err, ErrRunFinished) {
+		t.Fatalf("unfetched run started: %v", err)
+	}
+	if ok, err := s.ClaimRun(ctx, "default", "r2", at); err != nil || !ok {
+		t.Fatalf("claim r2: %v %v", ok, err)
+	}
 	// Running with stop requested is pending; running without is not.
 	if err := s.StartRun(ctx, "default", "r1", at); err != nil {
 		t.Fatal(err)
@@ -185,6 +192,9 @@ func TestFinishRunOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC()
+	if _, err := s.ClaimRun(ctx, "default", "r1", at); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.StartRun(ctx, "default", "r1", at); err != nil {
 		t.Fatal(err)
 	}
