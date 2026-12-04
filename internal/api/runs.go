@@ -68,30 +68,30 @@ func runContainerName(app, id string) string {
 	return "sg-" + app + "_run_" + strings.TrimPrefix(id, "rn-")
 }
 
-// The permission checks of runs. Only owners act today; milestone A maps
-// roles onto these three.
+// The permission checks of runs, by the actor's perms.
 
-// canRun admits who may start or stop a run.
+// canRun admits who may start or stop a run: PermDeploy.
 func canRun(a Actor) error {
-	if a.Name != ActorOwner {
-		return serviceErr(KindForbidden, "only the owner may start or stop runs")
+	if !a.Perms.Has(PermDeploy) {
+		return serviceErr(KindForbidden, "starting or stopping a run needs the %s permission", PermDeploy)
 	}
 	return nil
 }
 
-// canRunWithSecrets admits who may add secrets to a run.
+// canRunWithSecrets admits who may add secrets to a run: PermSecrets too.
 func canRunWithSecrets(a Actor) error {
-	if a.Name != ActorOwner {
-		return serviceErr(KindForbidden, "only the owner may give a run secrets")
+	if !a.Perms.Has(PermSecrets) {
+		return serviceErr(KindForbidden, "giving a run secrets needs the %s permission", PermSecrets)
 	}
 	return nil
 }
 
 // canReadRunOutput admits who may read a run's output (which may print
-// the run's env, secrets included).
+// the run's env, secrets included): PermRead. Membership of the org is
+// checked on top of it once operators who are not members exist.
 func canReadRunOutput(a Actor) error {
-	if a.Name != ActorOwner {
-		return serviceErr(KindForbidden, "only the owner may read a run's output")
+	if !a.Perms.Has(PermRead) {
+		return serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
 	}
 	return nil
 }

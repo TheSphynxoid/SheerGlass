@@ -328,21 +328,29 @@ func TestServiceAuthenticateRefusesNodeToken(t *testing.T) {
 	}
 }
 
-// An unknown access level is a programming error: guarding with it panics
-// rather than serving the route unauthenticated.
+// An unknown access kind, or a perm route that needs no perm, is a
+// programming error: guarding with it panics rather than serving the route
+// unauthenticated.
 func TestUnknownAccessPanics(t *testing.T) {
 	f := newFixture(t, time.Second)
 	for _, rt := range routeTable {
-		if rt.access != ownerOnly && rt.access != nodeOnly && rt.access != anyone {
-			t.Errorf("%s has access %d", rt.pattern, rt.access)
+		switch {
+		case rt.access.kind == byPerm && rt.access.need != 0:
+		case rt.access == nodeOnly, rt.access == anyone:
+		default:
+			t.Errorf("%s has access %+v", rt.pattern, rt.access)
 		}
 	}
-	defer func() {
-		if recover() == nil {
-			t.Error("no panic")
-		}
-	}()
-	f.srv.guard(access(99), func(http.ResponseWriter, *http.Request, principal) {})
+	for _, a := range []access{{kind: 99}, {kind: byPerm}} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("access %+v: no panic", a)
+				}
+			}()
+			f.srv.guard("GET /x", a, func(http.ResponseWriter, *http.Request, principal) {})
+		}()
+	}
 }
 
 func TestContextWithSource(t *testing.T) {

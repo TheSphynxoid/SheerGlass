@@ -580,6 +580,9 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 // so the owner can set them; revealing them is refused (RevealSecret).
 func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value string) error {
 	ctx = a.with(ctx)
+	if err := needSecrets(a); err != nil {
+		return err
+	}
 	if app != backup.PlatformApp {
 		if err := checkApp(app); err != nil {
 			return err
@@ -614,6 +617,9 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request, p principa
 // Platform secrets are never revealed.
 func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (string, error) {
 	ctx = a.with(ctx)
+	if err := needSecrets(a); err != nil {
+		return "", err
+	}
 	if app == backup.PlatformApp {
 		return "", s.refusePlatformReveal(ctx, a, name)
 	}
@@ -631,6 +637,16 @@ func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (
 		return "", err
 	}
 	return v, nil
+}
+
+// needSecrets refuses an actor without PermSecrets. The routes already
+// need it; the service checks again so that no other caller can set or
+// reveal a secret without it.
+func needSecrets(a Actor) error {
+	if !a.Perms.Has(PermSecrets) {
+		return serviceErr(KindForbidden, "forbidden: this needs the %s permission", PermSecrets)
+	}
+	return nil
 }
 
 // refusePlatformReveal refuses to reveal a platform secret (tunnel token,

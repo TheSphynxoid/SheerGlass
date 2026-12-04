@@ -29,75 +29,91 @@ type route struct {
 	h       func(*Server, http.ResponseWriter, *http.Request, principal)
 }
 
-// access is who a route admits.
-type access int
+// access is who a route admits: an API token holding the perm need
+// (byPerm), the token of the node named in the path (nodeOnly) or anyone
+// (no token: the handler authenticates itself).
+type access struct {
+	kind accessKind
+	need Perm
+}
+
+type accessKind int
 
 const (
-	ownerOnly access = iota // owner tokens
-	nodeOnly                // the token of the node named in the path
-	anyone                  // no token (the handler authenticates itself)
+	byPerm accessKind = iota + 1
+	byNode
+	byNobody
+)
+
+// needs admits an API token whose perms include need and PermRead: every
+// route acts in an org it reads. A route needs at least the perms of every
+// *Service method its handler reaches (MethodPerms;
+// TestRoutePermCoversReachedMethods).
+func needs(need Perm) access { return access{kind: byPerm, need: PermRead | need} }
+
+var (
+	nodeOnly = access{kind: byNode}
+	anyone   = access{kind: byNobody}
 )
 
 // routeTable is every API route. NewServer registers it and Routes lists it,
 // so the two cannot drift apart.
 var routeTable = []route{
-	{"GET /v1/info", ownerOnly, (*Server).handleInfo},
-	{"POST /v1/apps/{app}/deploy", ownerOnly, (*Server).handleDeploy},
-	{"POST /v1/apps/{app}/redeploy", ownerOnly, (*Server).handleRedeploy},
-	{"GET /v1/deployments/{id}", ownerOnly, (*Server).handleDeployment},
-	{"GET /v1/apps", ownerOnly, (*Server).handleApps},
-	{"GET /v1/apps/{app}", ownerOnly, (*Server).handleApp},
-	{"GET /v1/apps/{app}/deployments", ownerOnly, (*Server).handleDeployments},
-	{"GET /v1/apps/{app}/secrets", ownerOnly, (*Server).handleSecrets},
-	{"GET /v1/apps/{app}/env", ownerOnly, (*Server).handleEnv},
-	{"PUT /v1/apps/{app}/env/{name}", ownerOnly, (*Server).handleSetEnv},
-	{"DELETE /v1/apps/{app}/env/{name}", ownerOnly, (*Server).handleResetEnv},
-	{"PUT /v1/apps/{app}/domains/{service}", ownerOnly, (*Server).handleDomain},
-	{"DELETE /v1/apps/{app}/domains/{service}", ownerOnly, (*Server).handleDomain},
-	{"PUT /v1/apps/{app}/secrets/{name}", ownerOnly, (*Server).handleSetSecret},
-	{"POST /v1/apps/{app}/secrets/{name}/reveal", ownerOnly, (*Server).handleReveal},
-	{"GET /v1/apps/{app}/logs", ownerOnly, (*Server).handleLogs},
-	{"GET /v1/apps/{app}/metrics", ownerOnly, (*Server).handleMetrics},
-	{"GET /v1/status", ownerOnly, (*Server).handleStatus},
-	{"GET /v1/audit", ownerOnly, (*Server).handleAudit},
-	{"GET /v1/audit/verify", ownerOnly, (*Server).handleAuditVerify},
-	{"POST /v1/recovery-key/confirm", ownerOnly, (*Server).handleConfirmRecoveryKey},
-	{"POST /v1/upgrades", ownerOnly, (*Server).handleRecordUpgrade},
-	{"GET /v1/update", ownerOnly, (*Server).handleUpdateInfo},
-	{"POST /v1/update", ownerOnly, (*Server).handleRequestUpdate},
-	{"POST /v1/join-tokens", ownerOnly, (*Server).handleJoinToken},
-	{"POST /v1/nodes/register", anyone, func(s *Server, w http.ResponseWriter, r *http.Request, _ principal) {
-		s.handleRegister(w, r)
-	}},
+	{"GET /v1/info", needs(PermRead), (*Server).handleInfo},
+	{"POST /v1/apps/{app}/deploy", needs(PermDeploy), (*Server).handleDeploy},
+	{"POST /v1/apps/{app}/redeploy", needs(PermDeploy), (*Server).handleRedeploy},
+	{"GET /v1/deployments/{id}", needs(PermRead), (*Server).handleDeployment},
+	{"GET /v1/apps", needs(PermRead), (*Server).handleApps},
+	{"GET /v1/apps/{app}", needs(PermRead), (*Server).handleApp},
+	{"GET /v1/apps/{app}/deployments", needs(PermRead), (*Server).handleDeployments},
+	{"GET /v1/apps/{app}/secrets", needs(PermRead), (*Server).handleSecrets},
+	{"GET /v1/apps/{app}/env", needs(PermRead), (*Server).handleEnv},
+	{"PUT /v1/apps/{app}/env/{name}", needs(PermDeploy), (*Server).handleSetEnv},
+	{"DELETE /v1/apps/{app}/env/{name}", needs(PermDeploy), (*Server).handleResetEnv},
+	{"PUT /v1/apps/{app}/domains/{service}", needs(PermDeploy), (*Server).handleDomain},
+	{"DELETE /v1/apps/{app}/domains/{service}", needs(PermDeploy), (*Server).handleDomain},
+	{"PUT /v1/apps/{app}/secrets/{name}", needs(PermSecrets), (*Server).handleSetSecret},
+	{"POST /v1/apps/{app}/secrets/{name}/reveal", needs(PermSecrets), (*Server).handleReveal},
+	{"GET /v1/apps/{app}/logs", needs(PermRead), (*Server).handleLogs},
+	{"GET /v1/apps/{app}/metrics", needs(PermRead), (*Server).handleMetrics},
+	{"GET /v1/status", needs(PermRead), (*Server).handleStatus},
+	{"GET /v1/audit", needs(PermRead), (*Server).handleAudit},
+	{"GET /v1/audit/verify", needs(PermRead), (*Server).handleAuditVerify},
+	{"POST /v1/recovery-key/confirm", needs(PermWrite), (*Server).handleConfirmRecoveryKey},
+	{"POST /v1/upgrades", needs(PermOperator), (*Server).handleRecordUpgrade},
+	{"GET /v1/update", needs(PermRead), (*Server).handleUpdateInfo},
+	{"POST /v1/update", needs(PermOperator), (*Server).handleRequestUpdate},
+	{"POST /v1/join-tokens", needs(PermWrite), (*Server).handleJoinToken},
+	{"POST /v1/nodes/register", anyone, (*Server).handleRegister},
 	{"GET /v1/nodes/{id}/assignment", nodeOnly, (*Server).handleAssignment},
 	{"GET /v1/nodes/{id}/registry-login", nodeOnly, (*Server).handleRegistryLogin},
 	{"POST /v1/nodes/{id}/report", nodeOnly, (*Server).handleReport},
-	{"GET /v1/backups", ownerOnly, (*Server).handleBackups},
-	{"POST /v1/backups/run", ownerOnly, (*Server).handleBackupRun},
-	{"POST /v1/backups/check", ownerOnly, (*Server).handleBackupCheck},
+	{"GET /v1/backups", needs(PermRead), (*Server).handleBackups},
+	{"POST /v1/backups/run", needs(PermDeploy), (*Server).handleBackupRun},
+	{"POST /v1/backups/check", needs(PermDeploy), (*Server).handleBackupCheck},
 	{"GET /v1/nodes/{id}/backup-requests", nodeOnly, (*Server).handleBackupRequests},
 	{"POST /v1/nodes/{id}/backups", nodeOnly, (*Server).handleBackupResult},
-	{"POST /v1/apps/{app}/resources/{resource}/import", ownerOnly, (*Server).handleImport},
-	{"GET /v1/imports/{id}", ownerOnly, (*Server).handleImportStatus},
+	{"POST /v1/apps/{app}/resources/{resource}/import", needs(PermWrite), (*Server).handleImport},
+	{"GET /v1/imports/{id}", needs(PermRead), (*Server).handleImportStatus},
 	{"POST /v1/nodes/{id}/imports", nodeOnly, (*Server).handleImportResult},
-	{"POST /v1/apps/{app}/runs", ownerOnly, (*Server).handleStartRun},
-	{"POST /v1/apps/{app}/jobs/{job}/run", ownerOnly, (*Server).handleRunJob},
-	{"GET /v1/apps/{app}/runs", ownerOnly, (*Server).handleRuns},
-	{"GET /v1/runs/{id}", ownerOnly, (*Server).handleRunInfo},
-	{"GET /v1/runs/{id}/output", ownerOnly, (*Server).handleRunOutput},
-	{"POST /v1/runs/{id}/stop", ownerOnly, (*Server).handleStopRun},
+	{"POST /v1/apps/{app}/runs", needs(PermDeploy), (*Server).handleStartRun},
+	{"POST /v1/apps/{app}/jobs/{job}/run", needs(PermDeploy), (*Server).handleRunJob},
+	{"GET /v1/apps/{app}/runs", needs(PermRead), (*Server).handleRuns},
+	{"GET /v1/runs/{id}", needs(PermRead), (*Server).handleRunInfo},
+	{"GET /v1/runs/{id}/output", needs(PermRead), (*Server).handleRunOutput},
+	{"POST /v1/runs/{id}/stop", needs(PermDeploy), (*Server).handleStopRun},
 	{"GET /v1/nodes/{id}/runs", nodeOnly, (*Server).handleNodeRuns},
 	{"POST /v1/nodes/{id}/runs/{run}/started", nodeOnly, (*Server).handleRunStarted},
 	{"POST /v1/nodes/{id}/runs/{run}/output", nodeOnly, (*Server).handleRunOutputChunk},
 	{"POST /v1/nodes/{id}/runs/{run}/finish", nodeOnly, (*Server).handleRunFinish},
-	{"GET /v1/apps/{app}/volumes/{volume}/files", ownerOnly, (*Server).handleCopyOut},
+	{"GET /v1/apps/{app}/volumes/{volume}/files", needs(PermRead), (*Server).handleCopyOut},
 	{"POST /v1/nodes/{id}/copies/{copy}", nodeOnly, (*Server).handleCopyAnswer},
-	{"GET /v1/settings", ownerOnly, (*Server).handleSettings},
-	{"GET /v1/settings/{key}", ownerOnly, (*Server).handleSetting},
-	{"PUT /v1/settings", ownerOnly, (*Server).handlePutSettings},
-	{"GET /v1/zones", ownerOnly, (*Server).handleZones},
-	{"GET /v1/dns", ownerOnly, (*Server).handleDNS},
-	{"DELETE /v1/dns/{zone}/{id}", ownerOnly, (*Server).handleDeleteDNS},
+	{"GET /v1/settings", needs(PermRead), (*Server).handleSettings},
+	{"GET /v1/settings/{key}", needs(PermRead), (*Server).handleSetting},
+	{"PUT /v1/settings", needs(PermWrite), (*Server).handlePutSettings},
+	{"GET /v1/zones", needs(PermRead), (*Server).handleZones},
+	{"GET /v1/dns", needs(PermRead), (*Server).handleDNS},
+	{"DELETE /v1/dns/{zone}/{id}", needs(PermWrite), (*Server).handleDeleteDNS},
 }
 
 // Routes lists every API route as "METHOD /pattern".
@@ -127,7 +143,7 @@ func NewServer(svc *Service) *Server {
 	s := &Server{service: svc}
 	m := http.NewServeMux()
 	for _, rt := range routeTable {
-		m.HandleFunc(rt.pattern, s.guard(rt.access, func(w http.ResponseWriter, r *http.Request, p principal) { rt.h(s, w, r, p) }))
+		m.HandleFunc(rt.pattern, s.guard(rt.pattern, rt.access, func(w http.ResponseWriter, r *http.Request, p principal) { rt.h(s, w, r, p) }))
 	}
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
@@ -136,19 +152,19 @@ func NewServer(svc *Service) *Server {
 	return s
 }
 
-// guard wraps h in the authentication its access level asks for. An
-// unknown level panics: a route must never be served unauthenticated by
-// mistake.
-func (s *Server) guard(a access, h handler) http.HandlerFunc {
-	switch a {
-	case ownerOnly:
-		return s.owner(h)
-	case nodeOnly:
+// guard wraps h, the handler of route pattern, in the authentication its
+// access asks for. An unknown kind, or a perm route that needs no perm,
+// panics: a route must never be served unauthenticated by mistake.
+func (s *Server) guard(pattern string, a access, h handler) http.HandlerFunc {
+	switch {
+	case a.kind == byPerm && a.need != 0:
+		return s.perm(pattern, a.need, h)
+	case a.kind == byNode:
 		return s.node(h)
-	case anyone:
+	case a.kind == byNobody:
 		return func(w http.ResponseWriter, r *http.Request) { h(w, r, principal{}) }
 	default:
-		panic(fmt.Sprintf("api: unknown route access %d", a))
+		panic(fmt.Sprintf("api: route %s: bad access %+v", pattern, a))
 	}
 }
 
@@ -234,19 +250,28 @@ func (s *Service) Info(ctx context.Context, org string) (Info, error) {
 
 type handler func(w http.ResponseWriter, r *http.Request, p principal)
 
-// owner admits only a principal with every owner perm: the owner role or
-// the legacy owner token. (Task 5 replaces it with per-route perms.)
-func (s *Server) owner(h handler) http.HandlerFunc {
+// perm admits an API token whose perms include need; a node token holds
+// none. Any other is refused with 403 before h runs. A refused write (a
+// route needing more than PermRead) is audited as auth.refuse, naming the
+// route and the actor; a refused read is not.
+func (s *Server) perm(pattern string, need Perm, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, ok := s.auth(w, r)
 		if !ok {
 			return
 		}
-		if p.kind == kindNode || !p.perms.Has(ownerPerms) {
-			writeError(w, http.StatusForbidden, "owner token required")
+		ctx := audit.WithSource(r.Context(), audit.SourceCLI)
+		if !p.perms.Has(need) {
+			if need != PermRead {
+				if err := s.auditRefusal(ctx, p.org, p.actor(), pattern, need); err != nil {
+					internalError(w, err)
+					return
+				}
+			}
+			writeError(w, http.StatusForbidden, refusal(need))
 			return
 		}
-		h(w, r.WithContext(audit.WithSource(r.Context(), audit.SourceCLI)), p)
+		h(w, r.WithContext(ctx), p)
 	}
 }
 

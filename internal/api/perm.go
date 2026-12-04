@@ -1,6 +1,9 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Perm is a set of permission bits.
 type Perm uint32
@@ -17,8 +20,31 @@ const (
 	PermOperator
 )
 
+// AllPerms is every perm: the legacy owner's, which is also the operator.
+const AllPerms = ownerPerms | PermOperator
+
 // Has reports whether p includes every bit of q.
 func (p Perm) Has(q Perm) bool { return p&q == q }
+
+// permNames name the perm bits, in bit order.
+var permNames = []string{"read", "deploy", "write", "secrets", "members", "deleteorg", "operator"}
+
+// String names p's bits joined by "+" ("none" for zero), e.g. read+deploy.
+func (p Perm) String() string {
+	var out []string
+	for i, n := range permNames {
+		if p&(1<<i) != 0 {
+			out = append(out, n)
+		}
+	}
+	if rest := p &^ (1<<len(permNames) - 1); rest != 0 {
+		out = append(out, fmt.Sprintf("%#x", uint32(rest)))
+	}
+	if len(out) == 0 {
+		return "none"
+	}
+	return strings.Join(out, "+")
+}
 
 // Role is a member's role in an organisation.
 type Role string
@@ -92,7 +118,9 @@ func ScopePerms(sc []Scope) Perm {
 		case ScopeSecrets:
 			p |= PermSecrets
 		case ScopeAdmin:
-			p |= adminPerms
+			// An owner's perms; the creator's role clamps them (Clamp),
+			// so an admin's admin-scoped token still lacks members.
+			p |= ownerPerms
 		}
 	}
 	return p

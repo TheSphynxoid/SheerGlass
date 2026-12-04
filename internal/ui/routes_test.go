@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"go/ast"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -40,7 +40,7 @@ var serviceReads = []string{
 // scheduled runs). A GET handler must never
 // reach one.
 var serviceWrites = []string{
-	"CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
+	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
 	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
 }
@@ -112,93 +112,10 @@ func TestRouteTableGuards(t *testing.T) {
 	}
 }
 
-// uiFuncs indexes the ui package's functions: "UI.name" for methods of
-// *UI, the bare name for package functions.
-func uiFuncs(files []*ast.File) map[string]*ast.FuncDecl {
-	out := map[string]*ast.FuncDecl{}
-	for _, f := range files {
-		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Body == nil {
-				continue
-			}
-			if fd.Recv == nil {
-				out[fd.Name.Name] = fd
-				continue
-			}
-			if star, ok := fd.Recv.List[0].Type.(*ast.StarExpr); ok {
-				if id, ok := star.X.(*ast.Ident); ok && id.Name == "UI" {
-					out["UI."+fd.Name.Name] = fd
-				}
-			}
-		}
-	}
-	return out
-}
-
-// reachesCall reports the first callee name in names that the function
-// start reaches, following calls to the package's own functions and *UI
-// methods (by name: an over-approximation, never an under one). path is
-// how it got there.
-func reachesCall(funcs map[string]*ast.FuncDecl, start string, names []string) (hit string, path []string) {
-	seen := map[string]bool{}
-	var walk func(key string, trail []string) bool
-	walk = func(key string, trail []string) bool {
-		if seen[key] {
-			return false
-		}
-		seen[key] = true
-		fd := funcs[key]
-		if fd == nil {
-			return false
-		}
-		trail = append(trail, key)
-		found := false
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			if found {
-				return false
-			}
-			c, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			switch fn := c.Fun.(type) {
-			case *ast.SelectorExpr:
-				if slices.Contains(names, fn.Sel.Name) {
-					hit, path, found = fn.Sel.Name, trail, true
-					return false
-				}
-				if walk("UI."+fn.Sel.Name, trail) {
-					found = true
-				}
-			case *ast.Ident:
-				if walk(fn.Name, trail) {
-					found = true
-				}
-			}
-			return !found
-		})
-		// Method values passed as arguments (u.render, (*UI).x) are
-		// followed too.
-		if !found {
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				if found {
-					return false
-				}
-				if sel, ok := n.(*ast.SelectorExpr); ok {
-					if slices.Contains(names, sel.Sel.Name) {
-						hit, path, found = sel.Sel.Name, trail, true
-					} else if walk("UI."+sel.Sel.Name, trail) {
-						found = true
-					}
-				}
-				return !found
-			})
-		}
-		return found
-	}
-	walk(start, nil)
-	return hit, path
+// uiIndex indexes the ui package's functions and *UI methods.
+func uiIndex(t *testing.T) *astcheck.Index {
+	t.Helper()
+	return astcheck.NewIndex(parsePackage(t, "."), "UI")
 }
 
 // GET handlers never reach a state-changing service method.
@@ -206,32 +123,19 @@ func TestGetHandlersOnlyRead(t *testing.T) {
 	apiFiles := parsePackage(t, filepath.Join("..", "api"))
 	// Every exported *api.Service method is classified, so a new one must
 	// be put on a side.
-	for _, f := range apiFiles {
-		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Recv == nil || !fd.Name.IsExported() {
-				continue
-			}
-			star, ok := fd.Recv.List[0].Type.(*ast.StarExpr)
-			if !ok {
-				continue
-			}
-			if id, ok := star.X.(*ast.Ident); !ok || id.Name != "Service" {
-				continue
-			}
-			r, w := slices.Contains(serviceReads, fd.Name.Name), slices.Contains(serviceWrites, fd.Name.Name)
-			if r == w {
-				t.Errorf("(*api.Service).%s must be in exactly one of serviceReads and serviceWrites", fd.Name.Name)
-			}
+	for _, m := range astcheck.ExportedMethods(apiFiles, "Service") {
+		r, w := slices.Contains(serviceReads, m), slices.Contains(serviceWrites, m)
+		if r == w {
+			t.Errorf("(*api.Service).%s must be in exactly one of serviceReads and serviceWrites", m)
 		}
 	}
-	funcs := uiFuncs(parsePackage(t, "."))
+	ix := uiIndex(t)
 	for _, rt := range routes {
 		if rt.Method != http.MethodGet {
 			continue
 		}
 		name := handlerName(rt.h)
-		if hit, path := reachesCall(funcs, "UI."+name, serviceWrites); hit != "" {
+		if hit, path := ix.Reaches("UI."+name, serviceWrites); hit != "" {
 			t.Errorf("%s reaches (*api.Service).%s through %s", routeKey(rt.Route), hit, strings.Join(path, " → "))
 		}
 	}
@@ -239,11 +143,11 @@ func TestGetHandlersOnlyRead(t *testing.T) {
 
 // The checker is not blind: it sees a write reached through a helper.
 func TestReachesCallSeesHelpers(t *testing.T) {
-	funcs := uiFuncs(parsePackage(t, "."))
-	if hit, _ := reachesCall(funcs, "UI.settingsSave", serviceWrites); hit != "SaveSettings" {
+	ix := uiIndex(t)
+	if hit, _ := ix.Reaches("UI.settingsSave", serviceWrites); hit != "SaveSettings" {
 		t.Errorf("settingsSave reaches %q, want SaveSettings", hit)
 	}
-	if hit, _ := reachesCall(funcs, "UI.mintJoinToken", serviceWrites); hit != "MintJoinToken" {
+	if hit, _ := ix.Reaches("UI.mintJoinToken", serviceWrites); hit != "MintJoinToken" {
 		t.Errorf("mintJoinToken reaches %q, want MintJoinToken", hit)
 	}
 }

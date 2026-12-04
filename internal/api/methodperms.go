@@ -1,0 +1,103 @@
+package api
+
+// MethodPerms is the permission each exported *Service method needs. A
+// route (API or UI) must need at least the perms of every method its
+// handler reaches; TestRoutePermCoversReachedMethods (here and in
+// internal/ui) checks it from the source. Zero means the method needs no
+// perm (Authenticate, which establishes them).
+//
+// Methods no route reaches (the scheduler, the box's own upgrade and self
+// backup, the auto-updater) need PermOperator: only SheerGlass itself and
+// the operator act through them.
+var MethodPerms = map[string]Perm{
+	"Authenticate": 0,
+	"AuditRefusal": 0, // records a refusal of the caller itself
+
+	// Reads.
+	"App":                PermRead,
+	"AppContainerStates": PermRead,
+	"AppDomains":         PermRead,
+	"Apps":               PermRead,
+	"Audit":              PermRead,
+	"BackupNights":       PermRead,
+	"Backups":            PermRead,
+	"Checklist":          PermRead,
+	"CopyOut":            PermRead,
+	"DataVolumes":        PermRead,
+	"Deployment":         PermRead,
+	"Deployments":        PermRead,
+	"DNS":                PermRead,
+	"Env":                PermRead,
+	"IgnoredKeys":        PermRead,
+	"ImportStatus":       PermRead,
+	"Info":               PermRead,
+	"ListSecrets":        PermRead, // names and masked values only
+	"Logs":               PermRead,
+	"Metrics":            PermRead,
+	"MetricsSeries":      PermRead,
+	"Nodes":              PermRead,
+	"PlanDomainChange":   PermRead,
+	"ReportedContainers": PermRead,
+	"RunInfo":            PermRead,
+	"RunOutput":          PermRead,
+	"Runs":               PermRead,
+	"SecretApps":         PermRead,
+	"Setting":            PermRead,
+	"Settings":           PermRead,
+	"Status":             PermRead,
+	"TelemetryOn":        PermRead,
+	"UpdateAvailable":    PermRead,
+	"UpdateInfo":         PermRead,
+	"UpdatesOrg":         PermRead,
+	"VerifyAudit":        PermRead,
+	"Zones":              PermRead,
+
+	// Deploying and running an org's apps.
+	"CheckBackup":  PermDeploy,
+	"Deploy":       PermDeploy,
+	"PlanRedeploy": PermDeploy,
+	"Redeploy":     PermDeploy,
+	"ResetDomain":  PermDeploy,
+	"ResetEnv":     PermDeploy,
+	"RunBackup":    PermDeploy,
+	"RunJob":       PermDeploy,
+	"SetDomain":    PermDeploy,
+	"SetEnv":       PermDeploy,
+	"StartRun":     PermDeploy,
+	"StopRun":      PermDeploy,
+
+	// Changing the org's settings, data and infrastructure.
+	"ConfirmRecoveryKey": PermWrite,
+	"DeleteDNS":          PermWrite,
+	"Import":             PermWrite,
+	"MintJoinToken":      PermWrite,
+	"SaveSettings":       PermWrite,
+
+	// Secret values.
+	"RevealSecret": PermSecrets,
+	"SetSecret":    PermSecrets,
+
+	// The platform: upgrades and what SheerGlass does on its own.
+	"AutoUpdate":       PermOperator,
+	"JobTick":          PermOperator,
+	"RecomposeStale":   PermOperator,
+	"RecordSelfBackup": PermOperator,
+	"RecordUpgrade":    PermOperator,
+	"RequestUpdate":    PermOperator,
+	"SelfBackupTarget": PermOperator,
+}
+
+// memberOnly are the methods that will need membership of the org, not
+// only the perm (an operator who is not a member is refused them): what
+// they return may carry an app's secrets or its users' data. Task 8 of
+// milestone A1 enforces it; until then only its test reads it.
+var memberOnly = map[string]bool{
+	"Audit":        true,
+	"CopyOut":      true,
+	"Env":          true,
+	"ListSecrets":  true,
+	"Logs":         true,
+	"RevealSecret": true,
+	"RunOutput":    true,
+	"Settings":     true,
+}

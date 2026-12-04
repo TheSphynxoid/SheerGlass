@@ -50,6 +50,10 @@ type UI struct {
 	verify           verifyCache
 	// zonesTimeout bounds the zone picker's Cloudflare calls.
 	zonesTimeout time.Duration
+	// actorOf is who a session acts as. Until sessions carry an account,
+	// every session is its org's legacy owner (sessionActor); tests swap
+	// it before serving.
+	actorOf func(session.Session) api.Actor
 }
 
 // Route is one UI route: an HTTP method and a ServeMux pattern.
@@ -77,76 +81,90 @@ const (
 	action
 )
 
+// What a route needs of the session's actor. Every route behind a session
+// reads the org, so each need includes PermRead. A route needs at least
+// the perms of every *api.Service method its handler reaches
+// (api.MethodPerms; TestRoutePermCoversReachedMethods).
+const (
+	needNone     api.Perm = 0 // public and sameOrigin routes: no session
+	needRead              = api.PermRead
+	needDeploy            = api.PermRead | api.PermDeploy
+	needWrite             = api.PermRead | api.PermWrite
+	needSecrets           = api.PermRead | api.PermSecrets
+	needOperator          = api.PermRead | api.PermOperator
+)
+
 // routes is the UI's one route table: New registers it and Routes lists
 // it, so they cannot drift.
 var routes = []struct {
 	Route
 	guard guard
+	need  api.Perm
 	h     func(*UI, http.ResponseWriter, *http.Request, *request)
 }{
-	{Route{http.MethodGet, "/sign-in"}, public, (*UI).signInPage},
-	{Route{http.MethodPost, "/sign-in"}, sameOrigin, (*UI).signIn},
-	{Route{http.MethodPost, "/sign-out"}, action, (*UI).signOut},
-	{Route{http.MethodPost, "/sign-out-everywhere"}, action, (*UI).signOutEverywhere},
-	{Route{http.MethodGet, "/{$}"}, page, (*UI).overview},
-	{Route{http.MethodGet, "/events/overview"}, stream, (*UI).overviewEvents},
-	{Route{http.MethodGet, "/apps"}, page, (*UI).appsPage},
-	{Route{http.MethodGet, "/apps/{app}"}, page, (*UI).appPage},
-	{Route{http.MethodGet, "/apps/{app}/deployments"}, page, (*UI).appDeploymentsPage},
-	{Route{http.MethodGet, "/apps/{app}/domains"}, page, (*UI).appDomainsPage},
-	{Route{http.MethodGet, "/apps/{app}/env"}, page, (*UI).appEnvPage},
-	{Route{http.MethodGet, "/apps/{app}/resources"}, page, (*UI).appResourcesPage},
-	{Route{http.MethodGet, "/apps/{app}/backups"}, page, (*UI).appBackupsPage},
-	{Route{http.MethodGet, "/apps/{app}/logs"}, page, (*UI).appLogsPage},
-	{Route{http.MethodGet, "/apps/{app}/settings"}, page, (*UI).appSettingsPage},
-	{Route{http.MethodGet, "/apps/{app}/audit"}, page, (*UI).appAuditPage},
-	{Route{http.MethodGet, "/apps/{app}/runs"}, page, (*UI).appRunsPage},
-	{Route{http.MethodGet, "/apps/{app}/runs/{id}"}, page, (*UI).appRunPage},
-	{Route{http.MethodGet, "/apps/{app}/runs/{id}/output"}, stream, (*UI).runOutput},
-	{Route{http.MethodGet, "/apps/{app}/events"}, stream, (*UI).appEvents},
-	{Route{http.MethodGet, "/apps/{app}/logs/stream"}, stream, (*UI).logStream},
-	{Route{http.MethodGet, "/apps/{app}/metrics.json"}, page, (*UI).appMetrics},
-	{Route{http.MethodGet, "/audit"}, page, (*UI).auditPage},
-	{Route{http.MethodGet, "/logs"}, page, (*UI).logsPage},
-	{Route{http.MethodGet, "/logs/stream"}, stream, (*UI).logsStream},
-	{Route{http.MethodGet, "/logs/metrics.json"}, page, (*UI).logsMetrics},
-	{Route{http.MethodPost, "/apps/{app}/env"}, action, (*UI).setEnv},
-	{Route{http.MethodPost, "/apps/{app}/env/reset"}, action, (*UI).resetEnv},
-	{Route{http.MethodPost, "/apps/{app}/secrets"}, action, (*UI).setSecret},
-	{Route{http.MethodPost, "/apps/{app}/backups/run"}, action, (*UI).backupRun},
-	{Route{http.MethodPost, "/apps/{app}/backups/check"}, action, (*UI).backupCheck},
-	{Route{http.MethodPost, "/apps/{app}/redeploy/preview"}, action, (*UI).redeployPreview},
-	{Route{http.MethodPost, "/apps/{app}/redeploy"}, action, (*UI).redeploy},
-	{Route{http.MethodPost, "/apps/{app}/domains/preview"}, action, (*UI).domainPreview},
-	{Route{http.MethodPost, "/apps/{app}/domains"}, action, (*UI).setDomain},
-	{Route{http.MethodPost, "/apps/{app}/domains/reset"}, action, (*UI).resetDomain},
-	{Route{http.MethodPost, "/apps/{app}/jobs/{job}/run"}, action, (*UI).runJob},
-	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop"}, action, (*UI).stopRun},
-	{Route{http.MethodPost, "/checklist/{item}/dismiss"}, action, (*UI).dismissChecklist},
-	{Route{http.MethodPost, "/checklist/{item}/restore"}, action, (*UI).restoreChecklist},
-	{Route{http.MethodPost, "/recovery-key/confirm"}, action, (*UI).confirmRecoveryKey},
-	{Route{http.MethodGet, "/nodes"}, page, (*UI).nodesPage},
-	{Route{http.MethodPost, "/nodes/join-token"}, action, (*UI).mintJoinToken},
-	{Route{http.MethodGet, "/backups"}, page, (*UI).backupsPage},
-	{Route{http.MethodPost, "/backups/run"}, action, (*UI).backupsRun},
-	{Route{http.MethodPost, "/backups/check"}, action, (*UI).backupsCheck},
-	{Route{http.MethodGet, "/dns"}, page, (*UI).dnsPage},
-	{Route{http.MethodPost, "/dns/delete"}, action, (*UI).dnsDelete},
-	{Route{http.MethodGet, "/secrets"}, page, (*UI).secretsPage},
-	{Route{http.MethodPost, "/secrets/{app}"}, action, (*UI).setSecretPage},
-	{Route{http.MethodGet, "/settings"}, page, (*UI).settingsFirst},
-	{Route{http.MethodGet, "/settings/updates"}, page, (*UI).updatesPage},
-	{Route{http.MethodGet, "/settings/updates/status"}, page, (*UI).updatesStatus},
-	{Route{http.MethodPost, "/settings/updates"}, action, (*UI).updatesUpgrade},
-	{Route{http.MethodGet, "/settings/{group}"}, page, (*UI).settingsGroup},
-	{Route{http.MethodPost, "/settings/{group}/preview"}, action, (*UI).settingsPreview},
-	{Route{http.MethodPost, "/settings/{group}"}, action, (*UI).settingsSave},
+	{Route{http.MethodGet, "/sign-in"}, public, needNone, (*UI).signInPage},
+	{Route{http.MethodPost, "/sign-in"}, sameOrigin, needNone, (*UI).signIn},
+	{Route{http.MethodPost, "/sign-out"}, action, needRead, (*UI).signOut},
+	{Route{http.MethodPost, "/sign-out-everywhere"}, action, needRead, (*UI).signOutEverywhere},
+	{Route{http.MethodGet, "/{$}"}, page, needRead, (*UI).overview},
+	{Route{http.MethodGet, "/events/overview"}, stream, needRead, (*UI).overviewEvents},
+	{Route{http.MethodGet, "/apps"}, page, needRead, (*UI).appsPage},
+	{Route{http.MethodGet, "/apps/{app}"}, page, needRead, (*UI).appPage},
+	{Route{http.MethodGet, "/apps/{app}/deployments"}, page, needRead, (*UI).appDeploymentsPage},
+	{Route{http.MethodGet, "/apps/{app}/domains"}, page, needRead, (*UI).appDomainsPage},
+	{Route{http.MethodGet, "/apps/{app}/env"}, page, needRead, (*UI).appEnvPage},
+	{Route{http.MethodGet, "/apps/{app}/resources"}, page, needRead, (*UI).appResourcesPage},
+	{Route{http.MethodGet, "/apps/{app}/backups"}, page, needRead, (*UI).appBackupsPage},
+	{Route{http.MethodGet, "/apps/{app}/logs"}, page, needRead, (*UI).appLogsPage},
+	{Route{http.MethodGet, "/apps/{app}/settings"}, page, needRead, (*UI).appSettingsPage},
+	{Route{http.MethodGet, "/apps/{app}/audit"}, page, needRead, (*UI).appAuditPage},
+	{Route{http.MethodGet, "/apps/{app}/runs"}, page, needRead, (*UI).appRunsPage},
+	{Route{http.MethodGet, "/apps/{app}/runs/{id}"}, page, needRead, (*UI).appRunPage},
+	{Route{http.MethodGet, "/apps/{app}/runs/{id}/output"}, stream, needRead, (*UI).runOutput},
+	{Route{http.MethodGet, "/apps/{app}/events"}, stream, needRead, (*UI).appEvents},
+	{Route{http.MethodGet, "/apps/{app}/logs/stream"}, stream, needRead, (*UI).logStream},
+	{Route{http.MethodGet, "/apps/{app}/metrics.json"}, page, needRead, (*UI).appMetrics},
+	{Route{http.MethodGet, "/audit"}, page, needRead, (*UI).auditPage},
+	{Route{http.MethodGet, "/logs"}, page, needRead, (*UI).logsPage},
+	{Route{http.MethodGet, "/logs/stream"}, stream, needRead, (*UI).logsStream},
+	{Route{http.MethodGet, "/logs/metrics.json"}, page, needRead, (*UI).logsMetrics},
+	{Route{http.MethodPost, "/apps/{app}/env"}, action, needDeploy, (*UI).setEnv},
+	{Route{http.MethodPost, "/apps/{app}/env/reset"}, action, needDeploy, (*UI).resetEnv},
+	{Route{http.MethodPost, "/apps/{app}/secrets"}, action, needSecrets, (*UI).setSecret},
+	{Route{http.MethodPost, "/apps/{app}/backups/run"}, action, needDeploy, (*UI).backupRun},
+	{Route{http.MethodPost, "/apps/{app}/backups/check"}, action, needDeploy, (*UI).backupCheck},
+	{Route{http.MethodPost, "/apps/{app}/redeploy/preview"}, action, needDeploy, (*UI).redeployPreview},
+	{Route{http.MethodPost, "/apps/{app}/redeploy"}, action, needDeploy, (*UI).redeploy},
+	{Route{http.MethodPost, "/apps/{app}/domains/preview"}, action, needRead, (*UI).domainPreview},
+	{Route{http.MethodPost, "/apps/{app}/domains"}, action, needDeploy, (*UI).setDomain},
+	{Route{http.MethodPost, "/apps/{app}/domains/reset"}, action, needDeploy, (*UI).resetDomain},
+	{Route{http.MethodPost, "/apps/{app}/jobs/{job}/run"}, action, needDeploy, (*UI).runJob},
+	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop"}, action, needDeploy, (*UI).stopRun},
+	{Route{http.MethodPost, "/checklist/{item}/dismiss"}, action, needWrite, (*UI).dismissChecklist},
+	{Route{http.MethodPost, "/checklist/{item}/restore"}, action, needWrite, (*UI).restoreChecklist},
+	{Route{http.MethodPost, "/recovery-key/confirm"}, action, needWrite, (*UI).confirmRecoveryKey},
+	{Route{http.MethodGet, "/nodes"}, page, needRead, (*UI).nodesPage},
+	{Route{http.MethodPost, "/nodes/join-token"}, action, needWrite, (*UI).mintJoinToken},
+	{Route{http.MethodGet, "/backups"}, page, needRead, (*UI).backupsPage},
+	{Route{http.MethodPost, "/backups/run"}, action, needDeploy, (*UI).backupsRun},
+	{Route{http.MethodPost, "/backups/check"}, action, needDeploy, (*UI).backupsCheck},
+	{Route{http.MethodGet, "/dns"}, page, needRead, (*UI).dnsPage},
+	{Route{http.MethodPost, "/dns/delete"}, action, needWrite, (*UI).dnsDelete},
+	{Route{http.MethodGet, "/secrets"}, page, needRead, (*UI).secretsPage},
+	{Route{http.MethodPost, "/secrets/{app}"}, action, needSecrets, (*UI).setSecretPage},
+	{Route{http.MethodGet, "/settings"}, page, needRead, (*UI).settingsFirst},
+	{Route{http.MethodGet, "/settings/updates"}, page, needRead, (*UI).updatesPage},
+	{Route{http.MethodGet, "/settings/updates/status"}, page, needRead, (*UI).updatesStatus},
+	{Route{http.MethodPost, "/settings/updates"}, action, needOperator, (*UI).updatesUpgrade},
+	{Route{http.MethodGet, "/settings/{group}"}, page, needRead, (*UI).settingsGroup},
+	{Route{http.MethodPost, "/settings/{group}/preview"}, action, needWrite, (*UI).settingsPreview},
+	{Route{http.MethodPost, "/settings/{group}"}, action, needWrite, (*UI).settingsSave},
 }
 
 // New builds the UI over o.
 func New(o Options) *UI {
 	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(),
-		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout}
+		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, actorOf: sessionActor}
 	if o.Shutdown != nil {
 		u.shutdown = o.Shutdown.Done()
 	}
@@ -160,7 +178,7 @@ func New(o Options) *UI {
 		u.zonesTimeout = defaultZonesTimeout
 	}
 	for _, rt := range routes {
-		u.mux.Handle(rt.Method+" "+rt.Pattern, u.wrap(rt.guard, rt.h))
+		u.mux.Handle(rt.Method+" "+rt.Pattern, u.wrap(rt.Route, rt.guard, rt.need, rt.h))
 	}
 	return u
 }

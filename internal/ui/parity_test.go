@@ -8,7 +8,6 @@ import (
 	"go/token"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/cli"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
@@ -143,18 +143,9 @@ func isMutation(method string) bool {
 // parsePackage parses the non-test files of dir.
 func parsePackage(t *testing.T, dir string) []*ast.File {
 	t.Helper()
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, 0)
+	files, err := astcheck.ParseDir(dir)
 	if err != nil {
 		t.Fatal(err)
-	}
-	var files []*ast.File
-	for _, p := range pkgs {
-		for _, f := range p.Files {
-			files = append(files, f)
-		}
 	}
 	return files
 }

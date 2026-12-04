@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -92,9 +93,12 @@ func TestPersonalTokenClampedToRole(t *testing.T) {
 	if a.Perms != PermRead|PermDeploy || a.Name != "dee" || a.Account != acc.ID || a.Org != org {
 		t.Errorf("actor = %+v, want dee with read|deploy", a)
 	}
-	// A deployer is not the owner: owner routes refuse it.
-	if _, err := NewClient(f.http.URL, tok).Apps(ctx); err == nil {
-		t.Error("deployer token reached an owner route")
+	// A deployer reads, but may not change settings.
+	if _, err := NewClient(f.http.URL, tok).Apps(ctx); err != nil {
+		t.Errorf("deployer token refused a read: %v", err)
+	}
+	if code, msg := postAs(t, f, http.MethodPut, "/v1/settings", tok, `{}`); code != http.StatusForbidden {
+		t.Errorf("deployer PUT /v1/settings = %d %q, want 403", code, msg)
 	}
 }
 

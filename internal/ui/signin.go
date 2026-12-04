@@ -75,9 +75,11 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 // owner token.
 var errNotOwner = errors.New("not the owner token")
 
-// legacyOwner reports whether a is the legacy owner: no account, the owner
-// actor name.
-func legacyOwner(a api.Actor) bool { return a.Account == "" && a.Name == api.ActorOwner }
+// legacyOwner reports whether a is the legacy owner: no account, and
+// every perm (an integration token, the other kind without an account,
+// never holds PermOperator). A UI session acts with every perm until it
+// carries an account, so only such a token may start one.
+func legacyOwner(a api.Actor) bool { return a.Account == "" && a.Perms.Has(api.AllPerms) }
 
 // signOut ends this browser's session.
 func (u *UI) signOut(w http.ResponseWriter, r *http.Request, q *request) {

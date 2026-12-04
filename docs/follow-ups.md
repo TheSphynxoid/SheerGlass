@@ -170,9 +170,16 @@ listed.
   frees a network whose subnet change was refused, the agent applies the
   assignment again after its current long-poll returns (up to about 30
   seconds), not at once.
-- **Run permissions are owner-only.** `canRun`, `canRunWithSecrets` and
-  `canReadRunOutput` each check for the owner today; milestone A maps
-  roles onto them.
+- **Member-only reads are not enforced yet.** Run output, logs, env,
+  copy-out, secrets listing, settings and the audit log need only the read
+  permission (`memberOnly` in `internal/api/methodperms.go`); an operator
+  who is not a member of the org will be refused them once such operators
+  exist.
+- **The route permission check reads names, not types.** It follows a
+  handler's calls by name, so a struct field named like a service method
+  counts as a call (listed with a reason in `notServiceCalls` in the UI's
+  test), and node routes are only checked to sit under `/v1/nodes/{id}/`:
+  their handlers share names with store methods.
 - **A failed job only raises a status warning.** `WarnJobFailed` shows in
   `sheerglass status` and on the overview; nothing is sent anywhere,
   because SheerGlass has no notifications yet. Fix: route it through
@@ -197,10 +204,8 @@ listed.
   is still in its SIGTERM grace (up to 10 s). `replace` also stops a run of
   the job the owner started with `run --job` (the stop is audited). Fix if
   it matters: queue the new run only once the old one has ended.
-- **Copy-out is one way and owner-only.** `sheerglass cp` copies out of a
-  volume only; there is no copy in, and `canReadVolume` checks for the
-  owner (milestone A maps roles onto it). Postgres resources cannot be
-  copied (use a backup).
+- **Copy-out is one way.** `sheerglass cp` copies out of a volume only;
+  there is no copy in. Postgres resources cannot be copied (use a backup).
 - **A copy-out waits only 60 s for its node.** The request lives in the
   server's memory: a node busy applying a large assignment, or a server
   restart, fails the copy and the owner runs it again. Sparse files are

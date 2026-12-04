@@ -124,11 +124,11 @@ func (t *copyTable) claim(org, node, id string, a copyAnswer) *pendingCopy {
 	return pc
 }
 
-// canReadVolume admits who may copy files out of a volume. Only owners act
-// today; milestone A maps roles onto it.
+// canReadVolume admits who may copy files out of a volume: an actor who
+// may read the org.
 func canReadVolume(a Actor) error {
-	if a.Name != ActorOwner {
-		return serviceErr(KindForbidden, "only the owner may copy files out of a volume")
+	if !a.Perms.Has(PermRead) {
+		return serviceErr(KindForbidden, "copying files out of a volume needs the %s permission", PermRead)
 	}
 	return nil
 }

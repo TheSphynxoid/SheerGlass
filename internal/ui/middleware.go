@@ -33,8 +33,13 @@ func securityHeaders(h http.Header) {
 // request is what the guards established about a request.
 type request struct {
 	sess   session.Session
-	cookie string // the session cookie value; never rendered except as its CSRF token
+	cookie string    // the session cookie value; never rendered except as its CSRF token
+	actor  api.Actor // who the session acts as; zero without a session
 }
+
+// sessionActor is who sess acts as: its org's legacy owner, with every
+// perm, until sessions carry an account.
+func sessionActor(sess session.Session) api.Actor { return api.OwnerActor(sess.Org, api.SourceUI) }
 
 // csrf is the request's CSRF token, for forms and htmx headers.
 func (q *request) csrf() string { return session.CSRFToken(q.cookie) }
@@ -105,9 +110,17 @@ func internalError(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-// wrap applies g's checks before h. Every refusal happens before h runs,
-// so a refused request changes nothing.
-func (u *UI) wrap(g guard, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
+// wrap applies g's checks, then the perm check, before h, the handler of
+// rt. A session's actor without need is refused with 403; a refused write
+// (need beyond PermRead) is audited as auth.refuse naming the route and
+// the actor, a refused read is not. Every refusal happens before h runs,
+// so a refused request changes nothing else.
+func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
+	switch {
+	case (g == public || g == sameOrigin) && need != 0,
+		(g == page || g == stream || g == action) && !need.Has(api.PermRead):
+		panic("ui: route " + rt.Method + " " + rt.Pattern + ": need does not fit its guard")
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(api.ContextWithSource(r.Context(), api.SourceUI))
 		q := &request{}
@@ -136,9 +149,19 @@ func (u *UI) wrap(g guard, h func(*UI, http.ResponseWriter, *http.Request, *requ
 				internalError(w, err)
 				return
 			}
-			q.sess, q.cookie = sess, cookie
+			q.sess, q.cookie, q.actor = sess, cookie, u.actorOf(sess)
 			if g == action && !u.csrfOK(w, r, q) {
 				http.Error(w, "forbidden: missing or invalid CSRF token or Origin", http.StatusForbidden)
+				return
+			}
+			if !q.actor.Perms.Has(need) {
+				if need != api.PermRead {
+					if err := u.svc.AuditRefusal(r.Context(), q.actor, rt.Method+" "+rt.Pattern, need); err != nil {
+						internalError(w, err)
+						return
+					}
+				}
+				http.Error(w, "forbidden: this needs the "+need.String()+" permission", http.StatusForbidden)
 				return
 			}
 		default:

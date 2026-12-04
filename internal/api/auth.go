@@ -379,3 +379,29 @@ func putNodeToken(ctx context.Context, tx *store.Store, org, nodeID string) (str
 	}
 	return tok, nil
 }
+
+// refusal is the message of a 403 for a missing perm need. It names the
+// perm, never the token.
+func refusal(need Perm) string {
+	return fmt.Sprintf("forbidden: this needs the %s permission", need)
+}
+
+// AuditRefusal records that a refused route was a write: auth.refuse in
+// a's org, naming the route (its pattern) and a's name, and the perm it
+// lacked. It never records a token or a request body. Both the API and the
+// UI call it before answering 403; a refused read is not recorded.
+func (s *Service) AuditRefusal(ctx context.Context, a Actor, route string, need Perm) error {
+	return s.auditRefusal(a.with(ctx), a.Org, a.Name, route, need)
+}
+
+func (s *Service) auditRefusal(ctx context.Context, org, actor, route string, need Perm) error {
+	if org == "" {
+		return errors.New("api: audit refusal: org required")
+	}
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "auth.refuse", Target: route,
+		Data: map[string]any{"need": need.String()}})
+	if err != nil {
+		return fmt.Errorf("api: audit refusal: %w", err)
+	}
+	return nil
+}

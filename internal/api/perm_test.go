@@ -45,8 +45,16 @@ func TestScopesNeverExceedRole(t *testing.T) {
 			}
 		}
 	}
-	if ScopePerms([]Scope{ScopeAdmin}).Has(PermMembers) {
-		t.Error("admin scope must not carry members")
+	// The admin scope is an owner's perms, never the operator's; the role
+	// clamps it, so an admin's admin-scoped token still lacks members.
+	if got := ScopePerms([]Scope{ScopeAdmin}); got != ownerPerms {
+		t.Errorf("admin scope = %v, want the owner's perms", got)
+	}
+	if Clamp(RoleOwner, []Scope{ScopeAdmin}) != ownerPerms {
+		t.Error("an owner's admin-scoped token must manage members")
+	}
+	if Clamp(RoleAdmin, []Scope{ScopeAdmin}).Has(PermMembers) || Clamp(RoleAdmin, []Scope{ScopeAdmin}).Has(PermDeleteOrg) {
+		t.Error("an admin's admin-scoped token must not manage members or delete the org")
 	}
 	if ScopePerms([]Scope{ScopeBuilds}) != 0 {
 		t.Error("builds scope maps to nothing yet")

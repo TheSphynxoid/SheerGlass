@@ -87,8 +87,8 @@ func (u *UI) confirmRecoveryKey(w http.ResponseWriter, r *http.Request, q *reque
 	u.answer(w, r, q, nil, err)
 }
 
-// actor is the signed-in owner, acting through the UI.
-func (u *UI) actor(q *request) api.Actor { return api.OwnerActor(q.sess.Org, api.SourceUI) }
+// actor is who the request's session acts as (wrap sets it), through the UI.
+func (u *UI) actor(q *request) api.Actor { return q.actor }
 
 // dismissedWith is the dismissed items with id added (dismiss) or removed;
 // an id that is not a checklist item is a 404.
