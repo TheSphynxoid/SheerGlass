@@ -22,7 +22,11 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
+
+// sweepRunID is the run the secrets fixture stores, for the run page's sample.
+const sweepRunID = "rn-00000000000000f0"
 
 // readRoutes lists every GET route of the UI with a sample path, for the
 // no-secrets sweep. A task that adds a GET route adds its entry;
@@ -41,6 +45,7 @@ var readRoutes = map[string]string{
 	"GET /apps/{app}/settings":     "/apps/galerie/settings",
 	"GET /apps/{app}/audit":        "/apps/galerie/audit",
 	"GET /apps/{app}/runs":         "/apps/galerie/runs",
+	"GET /apps/{app}/runs/{id}":    "/apps/galerie/runs/" + sweepRunID,
 	"GET /apps/{app}/events":       "/apps/galerie/events",
 	"GET /apps/{app}/logs/stream":  "/apps/galerie/logs/stream?service=api&since=1h",
 	"GET /apps/{app}/metrics.json": "/apps/galerie/metrics.json?range=1h",
@@ -175,6 +180,13 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 		t.Fatalf("the generated db password: %q, %v", pw, err)
 	}
 	s.secretValues["database password"] = pw
+	// A finished run whose record names a secret, for the sweeps of the run page.
+	now := time.Now()
+	if err := f.st.InsertRun(ctx, store.Run{Org: fixtureOrg, ID: sweepRunID, App: "galerie", Service: "api", Trigger: store.TriggerManual,
+		Actor: "owner", NodeID: "n1", Image: "img", Command: []string{"rake", "x"}, EnvNames: []string{"MODE"}, SecretNames: []string{"SESSION_SECRET"},
+		Timeout: time.Hour, State: store.RunSucceeded, CreatedAt: now, FetchedAt: now, StartedAt: now, FinishedAt: now}); err != nil {
+		t.Fatal(err)
+	}
 	f.signIn(t)
 	return s
 }

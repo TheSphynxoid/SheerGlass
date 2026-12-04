@@ -173,7 +173,7 @@ templ RunPanel(p AppProps) {
 			</tbody>
 		</table>
 		if p.Run.Running {
-			<form class="action-form" method="post" action={ templ.SafeURL(runPath(p.Name, p.Run.ID, "/stop")) }>
+			<form class="action-form" method="post" action={ templ.SafeURL(runPath(p.Name, p.Run.ID, "/stop")) } { actionPost(runPath(p.Name, p.Run.ID, "/stop"), "#run-panel")... }>
 				<input type="hidden" name="csrf" value={ p.CSRF }/>
 				<label class="check">
 					<input type="checkbox" name="confirm" value="yes" required/>

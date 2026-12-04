@@ -20,7 +20,6 @@ import (
 // readRouteExempt are GET routes the no-secrets sweep does not read, each
 // with the reason. The others are in readRoutes.
 var readRouteExempt = map[string]string{
-	"GET /apps/{app}/runs/{id}":        "run output is the command's own output; owner-only, like logs",
 	"GET /apps/{app}/runs/{id}/output": "run output is the command's own output; owner-only, like logs",
 }
 
@@ -303,5 +302,22 @@ func TestSignedOutSweep(t *testing.T) {
 	}
 	if n := f.auditCount(t) - before; n != 0 {
 		t.Errorf("signed-out requests wrote %d audit entries", n)
+	}
+}
+
+// Every exemption names a UI route, so a renamed route cannot leave a stale
+// one behind.
+func TestReadRouteExemptNamesRoutes(t *testing.T) {
+	have := map[string]bool{}
+	for _, rt := range routes {
+		have[routeKey(rt.Route)] = true
+	}
+	for key := range readRouteExempt {
+		if !have[key] {
+			t.Errorf("readRouteExempt %s: not a UI route", key)
+		}
+		if _, dup := readRoutes[key]; dup {
+			t.Errorf("readRouteExempt %s: also in readRoutes", key)
+		}
 	}
 }

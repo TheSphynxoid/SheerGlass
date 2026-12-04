@@ -177,9 +177,16 @@ listed.
   `sheerglass status` and on the overview; nothing is sent anywhere,
   because SheerGlass has no notifications yet. Fix: route it through
   notifications once they exist.
-- **The UI has no jobs page.** Jobs are run now with `sheerglass run <app>
-  --job <name>` and listed with `sheerglass runs <app> --job <name>`; the
-  UI shows the failure warning only.
+- **The UI's Runs section reads more than it needs.** Its GET pages (list,
+  run, output) mark lost runs failed before they read (idempotent, no audit
+  entry), and the run page also loads the app's run list for the sidebar
+  section. Fix: a narrower read for the run page, and the sweep off the GET
+  path.
+- **A dropped output stream may repeat text in the UI.** The browser
+  resumes with `Last-Event-ID`, so a reconnect repeats nothing; but when
+  htmx-ext-sse has to open a new connection (the old one closed for good),
+  it restarts from the page's offset. Fix: update the extension or resume
+  from the last id in `app.js`.
 - **A job that cannot start is not retried.** A scheduled time whose run
   is refused (no live image, a secret unset, placement changed) is
   recorded as a failed run, and the job waits for its next time.

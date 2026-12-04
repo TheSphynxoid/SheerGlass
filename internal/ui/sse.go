@@ -66,3 +66,15 @@ func (s *sseStream) write(p string) error {
 	s.fl.Flush()
 	return nil
 }
+
+// eventID is event with an id field: the browser sends the last id it saw
+// as Last-Event-ID when it reconnects.
+func (s *sseStream) eventID(name, id, data string) error {
+	if strings.ContainsAny(id, "\r\n") {
+		return fmt.Errorf("sse: bad event id")
+	}
+	if err := s.write("id: " + id + "\n"); err != nil {
+		return err
+	}
+	return s.event(name, data)
+}
