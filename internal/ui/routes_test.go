@@ -22,7 +22,9 @@ import (
 var readRouteExempt = map[string]string{}
 
 // serviceReads are the *api.Service methods that change nothing: no row,
-// no audit entry, no vault write. A GET handler may call only these.
+// no audit entry, no vault write. A GET handler may call only these. One
+// exception, like ImportStatus's lazy expiry but stored: Runs, RunInfo and
+// RunOutput mark lost runs failed (no audit entry) before they read.
 var serviceReads = []string{
 	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "AuthenticateOwner", "BackupNights", "Backups",
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",

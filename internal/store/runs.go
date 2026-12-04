@@ -241,17 +241,17 @@ func (s *Store) runChanged(ctx context.Context, res sql.Result, err error, org, 
 	return ErrRunFinished
 }
 
-// MarkRunFetched records that the agent fetched the run and clears its
-// pending env.
-func (s *Store) MarkRunFetched(ctx context.Context, org, id string, at time.Time) error {
-	res, err := s.q.ExecContext(ctx, `UPDATE runs SET pending_env=NULL, fetched_at=? WHERE org_id=? AND id=?`, ts(at), org, id)
+// ClaimRun records that the agent fetched a queued run and clears its
+// pending env. It is false when the run is not queued or was already
+// fetched (another fetch claimed it first), so a run is delivered once.
+func (s *Store) ClaimRun(ctx context.Context, org, id string, at time.Time) (bool, error) {
+	res, err := s.q.ExecContext(ctx, `UPDATE runs SET pending_env=NULL, fetched_at=?
+		WHERE org_id=? AND id=? AND state='queued' AND fetched_at IS NULL`, ts(at), org, id)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // AppendRunOutput appends b when offset equals the output length so far;

@@ -3,11 +3,13 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -663,5 +665,216 @@ func TestRunRoutesHTTP(t *testing.T) {
 		if got := rawCall(t, f, c.method, c.path, c.token, c.body); got != c.code {
 			t.Errorf("%s %s: %d, want %d", c.method, c.path, got, c.code)
 		}
+	}
+}
+
+func TestNodeRunsKeepsClaimedRunsOnALaterError(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	first, err := f.owner.StartRun(ctx, "galerie", migrateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond) // created_at orders the two
+	second, err := f.owner.StartRun(ctx, "galerie", migrateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The store fails to claim the second run.
+	if _, err := f.st.DB().ExecContext(ctx, `CREATE TRIGGER fail_claim BEFORE UPDATE OF fetched_at ON runs
+		WHEN NEW.id='`+second.ID+`' BEGIN SELECT RAISE(ABORT, 'claim failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nr.Runs) != 1 || nr.Runs[0].ID != first.ID {
+		t.Fatalf("node runs %+v", nr)
+	}
+	if row, _ := f.st.Run(ctx, org, second.ID); row.State != store.RunQueued || !row.FetchedAt.IsZero() || row.PendingEnv == nil {
+		t.Errorf("second run %+v", row)
+	}
+	if _, err := f.st.DB().ExecContext(ctx, `DROP TRIGGER fail_claim`); err != nil {
+		t.Fatal(err)
+	}
+	if nr, err = f.node.NodeRuns(ctx, f.nodeID); err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != second.ID {
+		t.Errorf("next fetch %+v %v", nr, err)
+	}
+}
+
+func TestLiveImageIsTheDoneDeployments(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "blog")
+	// A later deploy changed the image and failed.
+	if _, err := f.owner.Deploy(ctx, "blog", strings.Replace(blogSpec, "nginx:1.27", "nginx:1.28", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	deps, _ := f.st.Deployments(ctx, org, "blog")
+	d := deps[0]
+	d.State = DeployFailed
+	if err := f.st.PutDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.owner.StartRun(ctx, "blog", RunRequest{Service: "site", Command: []string{"nginx", "-t"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Image != "nginx:1.27" {
+		t.Errorf("image %q, want the done deployment's", info.Image)
+	}
+	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	if err != nil || len(nr.Runs) != 1 || nr.Runs[0].Container.Image != "nginx:1.27" {
+		t.Errorf("node runs %+v %v", nr, err)
+	}
+}
+
+func TestRunOutputReader(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	id := fetchAndStart(t, f)
+	svc := f.srv.Service()
+	_, err := svc.RunOutput(ctx, Actor{Org: org, Name: "node:box"}, id, 0, 0)
+	var se *ServiceError
+	if !errors.As(err, &se) || se.Kind != KindForbidden {
+		t.Errorf("a node read the output: %v", err)
+	}
+	if _, err := svc.RunOutput(ctx, OwnerActor(org, "ui"), id, 0, 0); err != nil {
+		t.Errorf("owner: %v", err)
+	}
+
+	// No wake entry is left for an unknown or finished run.
+	if _, err := svc.RunOutput(ctx, OwnerActor(org, "ui"), "rn-0000000000000000", 0, time.Second); err == nil {
+		t.Error("unknown run read")
+	}
+	if err := f.node.FinishRun(ctx, f.nodeID, id, RunFinish{State: store.RunSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := svc.RunOutput(ctx, OwnerActor(org, "ui"), id, 0, time.Second); err != nil || !out.Done {
+		t.Errorf("finished: %+v %v", out, err)
+	}
+	svc.wake.mu.Lock()
+	_, unknown := svc.wake.ch[runKey(org, "rn-0000000000000000")]
+	_, finished := svc.wake.ch[runKey(org, id)]
+	svc.wake.mu.Unlock()
+	if unknown || finished {
+		t.Errorf("wake entries left: unknown %v, finished %v", unknown, finished)
+	}
+}
+
+func TestRunOutputSweepsALostRun(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	at := time.Now().Add(-2 * time.Hour)
+	if err := f.st.InsertRun(ctx, store.Run{Org: org, ID: "rn-00000000000000c1", App: "galerie", Service: "api",
+		Trigger: store.TriggerManual, Actor: "owner", NodeID: f.nodeID, Image: "img", Command: []string{"true"},
+		Timeout: time.Hour, State: store.RunRunning, CreatedAt: at, FetchedAt: at, StartedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	// Inserted behind the sweep's back: the follower's wait ends in a sweep.
+	out, err := f.owner.RunOutput(ctx, "rn-00000000000000c1", 0, 100*time.Millisecond)
+	if err != nil || !out.Done {
+		t.Errorf("output %+v %v", out, err)
+	}
+}
+
+func TestFetchedRunNeverStartedIsLost(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	for id, ago := range map[string]time.Duration{"rn-00000000000000d1": 11 * time.Minute, "rn-00000000000000d2": time.Minute} {
+		at := time.Now().Add(-ago)
+		if err := f.st.InsertRun(ctx, store.Run{Org: org, ID: id, App: "galerie", Service: "api",
+			Trigger: store.TriggerManual, Actor: "owner", NodeID: f.nodeID, Image: "img", Command: []string{"true"},
+			Timeout: time.Hour, State: store.RunQueued, CreatedAt: at, FetchedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := f.owner.Run(ctx, "rn-00000000000000d1"); got.State != store.RunFailed || !strings.Contains(got.Error, "never started") {
+		t.Errorf("fetched 11 minutes ago: %+v", got)
+	}
+	if got, _ := f.owner.Run(ctx, "rn-00000000000000d2"); got.State != store.RunQueued {
+		t.Errorf("fetched a minute ago: %+v", got)
+	}
+}
+
+// failAtFetch queues a run, breaks it with breakIt, has the node fetch,
+// and checks the run failed with an error saying want and no value leaked.
+func failAtFetch(t *testing.T, breakIt func(f *fixture), want string) {
+	t.Helper()
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	info, err := f.owner.StartRun(ctx, "galerie", migrateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	breakIt(f)
+	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nr.Runs) != 0 {
+		t.Errorf("delivered %+v", nr)
+	}
+	got, err := f.owner.Run(ctx, info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != store.RunFailed || !strings.Contains(got.Error, want) {
+		t.Errorf("run %+v, want an error saying %q", got, want)
+	}
+	list, _ := f.owner.Runs(ctx, "galerie", "")
+	out, _ := f.owner.RunOutput(ctx, info.ID, 0, 0)
+	row, _ := f.st.Run(ctx, org, info.ID)
+	if row.PendingEnv != nil {
+		t.Error("failed run kept its env")
+	}
+	noRunSecretsIn(t, f, nr, got, list, out, row.Error)
+}
+
+func TestFetchFailsWhenTheServiceNoLongerResolves(t *testing.T) {
+	failAtFetch(t, func(f *fixture) {
+		if _, err := f.st.DB().ExecContext(context.Background(), `DELETE FROM secrets WHERE org_id=? AND app=? AND name=?`,
+			org, "galerie", "SESSION_SECRET"); err != nil {
+			t.Fatal(err)
+		}
+	}, "SESSION_SECRET")
+}
+
+func TestFetchFailsWhenTheSpecCannotBeRead(t *testing.T) {
+	failAtFetch(t, func(f *fixture) {
+		if _, err := f.st.PutSpec(context.Background(), org, "galerie", []byte("name: galerie\nservices: [\n"), "broken"); err != nil {
+			t.Fatal(err)
+		}
+	}, "could not prepare the run")
+}
+
+func TestFetchFailsWhenAnEnvNameBecameASecret(t *testing.T) {
+	failAtFetch(t, func(f *fixture) {
+		ctx := context.Background()
+		if err := f.vault.Set(ctx, org, "galerie", "FOO", runExtraSecret, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		raw := strings.Replace(galerieSpec(t), "secrets: [SESSION_SECRET]", "secrets: [SESSION_SECRET, FOO]", 1)
+		if _, err := f.st.PutSpec(ctx, org, "galerie", []byte(raw), "foo"); err != nil {
+			t.Fatal(err)
+		}
+	}, "FOO")
+}
+
+func TestFinishErrorTruncatedOnARune(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	id := fetchAndStart(t, f)
+	msg := strings.Repeat("a", maxRunError-1) + "ééé"
+	if err := f.node.FinishRun(ctx, f.nodeID, id, RunFinish{State: store.RunFailed, Error: msg}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.owner.Run(ctx, id)
+	if !utf8.ValidString(got.Error) || !strings.HasSuffix(got.Error, "...") || len(got.Error) > maxRunError+3 {
+		t.Errorf("error %q", got.Error[len(got.Error)-10:])
 	}
 }

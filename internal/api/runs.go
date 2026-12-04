@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -82,11 +83,10 @@ func canRunWithSecrets(a Actor) error {
 }
 
 // canReadRunOutput admits who may read a run's output (which may print
-// the run's env, secrets included). Every caller of RunOutput today is the
-// org's owner: the API route is owner-only and the UI has owner sessions.
-func canReadRunOutput(org string) error {
-	if org == "" {
-		return serviceErr(KindForbidden, "no org")
+// the run's env, secrets included).
+func canReadRunOutput(a Actor) error {
+	if a.Name != ActorOwner {
+		return serviceErr(KindForbidden, "only the owner may read a run's output")
 	}
 	return nil
 }
@@ -135,19 +135,9 @@ func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, e
 	if err != nil {
 		return nil, err
 	}
-	live := map[string]string{}
-	for _, d := range deps {
-		if d.State != DeployDone {
-			continue
-		}
-		for sn, svc := range a.Services {
-			if img := d.Images[sn]; img != "" {
-				live[sn] = img
-			} else if svc.Build == nil && svc.Image != "" {
-				live[sn] = svc.Image
-			}
-		}
-		break
+	live, err := s.liveImages(ctx, org, app, deps)
+	if err != nil {
+		return nil, err
 	}
 	snap, err := s.snapshot(ctx, org)
 	if err != nil {
@@ -157,6 +147,36 @@ func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, e
 		Org: org, App: a, Images: maps.Clone(live), Overrides: ovr, Nodes: nodes,
 		Sizes: snap.Sizes, Vault: s.vault, Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	}}, nil
+}
+
+// liveImages are the services' images in app's latest done deployment
+// (none without one): its built images, and for a service that builds
+// none the image of the spec that deployment deployed.
+func (s *Service) liveImages(ctx context.Context, org, app string, deps []store.Deployment) (map[string]string, error) {
+	live := map[string]string{}
+	i := slices.IndexFunc(deps, func(d store.Deployment) bool { return d.State == DeployDone })
+	if i < 0 {
+		return live, nil
+	}
+	d := deps[i]
+	maps.Copy(live, d.Images)
+	raw, err := s.st.Spec(ctx, org, app, d.SpecVersion)
+	if errors.Is(err, store.ErrNotFound) {
+		return live, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sp, err := spec.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("spec %d of %s: %w", d.SpecVersion, app, err)
+	}
+	for sn, svc := range sp.Services {
+		if live[sn] == "" && svc.Build == nil && svc.Image != "" {
+			live[sn] = svc.Image
+		}
+	}
+	return live, nil
 }
 
 // serviceSetup resolves service's container of app with image.
@@ -378,8 +398,9 @@ func runFinished(state string) bool {
 }
 
 // sweepLostRuns finishes as failed the org's runs that will never be
-// reported: running (or fetched and not started) more than lostRunGrace
-// past their deadline, or queued and unfetched for unfetchedRunTTL. It
+// reported: fetched and not started within lostRunGrace, running more than
+// lostRunGrace past their deadline, or queued and unfetched for
+// unfetchedRunTTL. It
 // writes no audit entry (Runs and RunInfo, which call it, are reads).
 func (s *Service) sweepLostRuns(ctx context.Context, org string) error {
 	now := time.Now()
@@ -402,6 +423,8 @@ func (s *Service) sweepLostRuns(ctx context.Context, org string) error {
 			from = started
 		}
 		switch {
+		case fetched != 0 && started == 0 && now.After(time.Unix(0, fetched).Add(lostRunGrace)):
+			found = append(found, lost{id, "lost: the node took the run but never started it"})
 		case from != 0 && now.After(time.Unix(0, from).Add(time.Duration(timeout)+lostRunGrace)):
 			found = append(found, lost{id, "lost: the node did not report the run's end by its deadline"})
 		case from == 0 && now.After(time.Unix(0, created).Add(unfetchedRunTTL)):
@@ -503,7 +526,7 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p princ
 		}
 		wait = d
 	}
-	out, err := s.RunOutput(r.Context(), p.org, r.PathValue("id"), from, wait)
+	out, err := s.RunOutput(r.Context(), p.as(r.Context()), r.PathValue("id"), from, wait)
 	if err != nil {
 		if ctxErr := r.Context().Err(); ctxErr != nil {
 			return // the follower left
@@ -516,16 +539,14 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p princ
 
 // RunOutput returns a run's kept output from offset from. It waits, up to
 // wait (capped at 25 s), until there are bytes past from or the run has
-// finished. An unknown id is KindNotFound.
-func (s *Service) RunOutput(ctx context.Context, org, id string, from int64, wait time.Duration) (RunOutput, error) {
-	if err := canReadRunOutput(org); err != nil {
+// finished; a wait that runs out sweeps lost runs first, so a follower of a
+// lost run sees it done. An unknown id is KindNotFound.
+func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64, wait time.Duration) (RunOutput, error) {
+	if err := canReadRunOutput(a); err != nil {
 		return RunOutput{}, err
 	}
-	wait = min(max(wait, 0), maxRunWait)
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	for {
-		woken := s.wake.wait(runKey(org, id)) // before reading, so a write in between is not missed
+	org := a.Org
+	read := func() (RunOutput, error) {
 		r, err := s.st.Run(ctx, org, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return RunOutput{}, serviceErr(KindNotFound, "no such run")
@@ -537,17 +558,34 @@ func (s *Service) RunOutput(ctx context.Context, org, id string, from int64, wai
 		if err != nil {
 			return RunOutput{}, err
 		}
-		out := RunOutput{Data: data, Start: start, Total: total, Done: runFinished(r.State)}
-		if out.Data == nil {
-			out.Data = []byte{}
+		if data == nil {
+			data = []byte{}
 		}
-		if len(data) > 0 || out.Done {
-			return out, nil
+		return RunOutput{Data: data, Start: start, Total: total, Done: runFinished(r.State)}, nil
+	}
+	ready := func(o RunOutput) bool { return len(o.Data) > 0 || o.Done }
+	wait = min(max(wait, 0), maxRunWait)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		// Read before taking the wake channel, so an unknown or finished
+		// run leaves no entry behind; read again after taking it, so a
+		// write in between is not missed.
+		out, err := read()
+		if err != nil || ready(out) {
+			return out, err
+		}
+		woken := s.wake.wait(runKey(org, id))
+		if out, err = read(); err != nil || ready(out) {
+			return out, err
 		}
 		select {
 		case <-woken:
 		case <-timer.C:
-			return out, nil
+			if err := s.sweepLostRuns(ctx, org); err != nil {
+				return RunOutput{}, err
+			}
+			return read()
 		case <-ctx.Done():
 			return RunOutput{}, ctx.Err()
 		}
@@ -649,45 +687,40 @@ func (s *Service) nodeRuns(ctx context.Context, org, nodeID string) (NodeRuns, e
 			continue
 		case r.StopRequested:
 			if err := s.endRun(ctx, org, r.ID, store.RunStopped, "stopped before it started"); err != nil {
-				return NodeRuns{}, err
+				log.Printf("sheerglassd: run %s: stop before start: %v", r.ID, err)
 			}
 			continue
 		case !r.FetchedAt.IsZero():
 			continue // delivered already; the node reports it
 		}
+		// A failure from here on is this run's alone: it is logged (store
+		// errors carry no values) and the run skipped, and the runs
+		// already claimed are still handed over. An unclaimed run is
+		// offered again at the next fetch; a claimed one that is not
+		// handed over is swept as lost.
 		now := time.Now()
-		claimed, err := s.claimRun(ctx, org, r.ID, now)
+		claimed, err := s.st.ClaimRun(ctx, org, r.ID, now)
 		if err != nil {
-			return NodeRuns{}, err
+			log.Printf("sheerglassd: run %s: claim: %v", r.ID, err)
+			continue
 		}
 		if !claimed {
 			continue
 		}
 		nr, why, err := s.prepareRun(ctx, inputs, r, now)
 		if err != nil {
-			return NodeRuns{}, err
+			log.Printf("sheerglassd: run %s: prepare: %v", r.ID, err)
+			why = "could not prepare the run: internal error"
 		}
 		if why != "" {
 			if err := s.endRun(ctx, org, r.ID, store.RunFailed, why); err != nil {
-				return NodeRuns{}, err
+				log.Printf("sheerglassd: run %s: fail: %v", r.ID, err)
 			}
 			continue
 		}
 		out.Runs = append(out.Runs, nr)
 	}
 	return out, nil
-}
-
-// claimRun marks a queued, unfetched run fetched and clears its pending
-// env; false when another fetch claimed it first.
-func (s *Service) claimRun(ctx context.Context, org, id string, now time.Time) (bool, error) {
-	res, err := s.st.Q().ExecContext(ctx, `UPDATE runs SET pending_env=NULL, fetched_at=?
-		WHERE org_id=? AND id=? AND state='queued' AND fetched_at IS NULL`, now.UnixNano(), org, id)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
 }
 
 // endRun finishes a run the node never got and wakes its followers.
@@ -716,8 +749,14 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 		}
 		inputs[r.App] = ri
 	}
-	if _, ok := ri.app.Services[r.Service]; !ok {
+	svc, ok := ri.app.Services[r.Service]
+	if !ok {
 		return NodeRun{}, fmt.Sprintf("could not prepare the run: service %q is no longer in the app", r.Service), nil
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.PendingEnv)) {
+		if slices.Contains(svc.Secrets, k) {
+			return NodeRun{}, fmt.Sprintf("could not prepare the run: env %s is now a secret of %s/%s; start the run again without it", k, r.App, r.Service), nil
+		}
 	}
 	setup, err := ri.serviceSetup(ctx, r.Service, r.Image)
 	if err != nil {
@@ -865,9 +904,7 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f R
 	default:
 		return serviceErr(KindInvalid, "state %q must be succeeded, failed, timed_out or stopped", f.State)
 	}
-	if len(f.Error) > maxRunError {
-		f.Error = f.Error[:maxRunError] + "..."
-	}
+	f.Error = truncateText(f.Error, maxRunError)
 	r, err := s.nodeRun(ctx, org, nodeID, id)
 	if err != nil {
 		return err
@@ -902,4 +939,16 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f R
 	}
 	s.wake.notify(runKey(org, id))
 	return nil
+}
+
+// truncateText cuts s to at most n bytes on a rune boundary, marking the
+// cut with "...".
+func truncateText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
 }

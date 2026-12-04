@@ -56,8 +56,14 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 		t.Fatalf("other node saw %d", len(other))
 	}
 	at := time.Now().UTC()
-	if err := s.MarkRunFetched(ctx, "default", "r1", at); err != nil {
-		t.Fatal(err)
+	if ok, err := s.ClaimRun(ctx, "default", "r1", at); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if ok, err := s.ClaimRun(ctx, "default", "r1", at); err != nil || ok {
+		t.Fatalf("second claim: %v %v", ok, err)
+	}
+	if ok, err := s.ClaimRun(ctx, "default", "nope", at); err != nil || ok {
+		t.Fatalf("unknown claim: %v %v", ok, err)
 	}
 	got, _ := s.Run(ctx, "default", "r1")
 	if got.PendingEnv != nil || got.FetchedAt.IsZero() {
