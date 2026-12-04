@@ -193,6 +193,20 @@ listed.
   server's memory: a node busy applying a large assignment, or a server
   restart, fails the copy and the owner runs it again. Sparse files are
   sent whole, and a tar holds no owners (uid/gid) or hard links.
+- **One bad name stops a directory copy.** A tar entry the CLI refuses
+  (absolute, `..`, a backslash, a name this system cannot hold), or a name
+  the node cannot write into a tar, aborts the whole copy, leaving what
+  was extracted so far. Fix if it bites: skip such entries with a warning
+  and exit non-zero at the end.
+- **App containers keep CAP_MKNOD.** Copy-out never opens a device node
+  (it checks an O_PATH descriptor first), but a container can still make
+  one in its volume. Fix (defence in depth, root code in
+  `internal/runtime/docker`, needs its own review): drop `MKNOD` from app
+  and run containers' capabilities.
+- **`TestBacksOffWhenPersistFails` is flaky under `-race`.** It counts
+  polls within 300 ms, which a loaded machine (other packages testing in
+  parallel) can push out of range. Fix: count from a fake clock or widen
+  the bounds.
 
 ## UI
 
