@@ -92,6 +92,7 @@ const (
 	needWrite             = api.PermRead | api.PermWrite
 	needSecrets           = api.PermRead | api.PermSecrets
 	needOperator          = api.PermRead | api.PermOperator
+	needSettings          = api.PermRead | api.PermWrite | api.PermSecrets // SaveSettings can repoint backup targets
 )
 
 // routes is the UI's one route table: New registers it and Routes lists
@@ -140,11 +141,11 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/domains/reset"}, action, needDeploy, (*UI).resetDomain},
 	{Route{http.MethodPost, "/apps/{app}/jobs/{job}/run"}, action, needDeploy, (*UI).runJob},
 	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop"}, action, needDeploy, (*UI).stopRun},
-	{Route{http.MethodPost, "/checklist/{item}/dismiss"}, action, needWrite, (*UI).dismissChecklist},
-	{Route{http.MethodPost, "/checklist/{item}/restore"}, action, needWrite, (*UI).restoreChecklist},
+	{Route{http.MethodPost, "/checklist/{item}/dismiss"}, action, needSettings, (*UI).dismissChecklist},
+	{Route{http.MethodPost, "/checklist/{item}/restore"}, action, needSettings, (*UI).restoreChecklist},
 	{Route{http.MethodPost, "/recovery-key/confirm"}, action, needWrite, (*UI).confirmRecoveryKey},
 	{Route{http.MethodGet, "/nodes"}, page, needRead, (*UI).nodesPage},
-	{Route{http.MethodPost, "/nodes/join-token"}, action, needWrite, (*UI).mintJoinToken},
+	{Route{http.MethodPost, "/nodes/join-token"}, action, needOperator, (*UI).mintJoinToken},
 	{Route{http.MethodGet, "/backups"}, page, needRead, (*UI).backupsPage},
 	{Route{http.MethodPost, "/backups/run"}, action, needDeploy, (*UI).backupsRun},
 	{Route{http.MethodPost, "/backups/check"}, action, needDeploy, (*UI).backupsCheck},
@@ -157,8 +158,8 @@ var routes = []struct {
 	{Route{http.MethodGet, "/settings/updates/status"}, page, needRead, (*UI).updatesStatus},
 	{Route{http.MethodPost, "/settings/updates"}, action, needOperator, (*UI).updatesUpgrade},
 	{Route{http.MethodGet, "/settings/{group}"}, page, needRead, (*UI).settingsGroup},
-	{Route{http.MethodPost, "/settings/{group}/preview"}, action, needWrite, (*UI).settingsPreview},
-	{Route{http.MethodPost, "/settings/{group}"}, action, needWrite, (*UI).settingsSave},
+	{Route{http.MethodPost, "/settings/{group}/preview"}, action, needSettings, (*UI).settingsPreview},
+	{Route{http.MethodPost, "/settings/{group}"}, action, needSettings, (*UI).settingsSave},
 }
 
 // New builds the UI over o.

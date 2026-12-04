@@ -200,6 +200,10 @@ func TestUpdateRoutesNeedOperator(t *testing.T) {
 			t.Errorf("%s needs %v, want operator", rt.pattern, rt.access.need)
 		}
 	}
+	// The legacy owner token is the operator: not refused.
+	if code, msg := postAs(t, f, http.MethodPost, "/v1/upgrades", f.owner.Token, `{}`); code == http.StatusForbidden {
+		t.Errorf("legacy owner POST /v1/upgrades = %d %q, want not 403", code, msg)
+	}
 	// The owner's token holds members (admin scope, owner role).
 	a, err := f.srv.Service().Authenticate(context.Background(), tok)
 	if err != nil || !a.Perms.Has(PermMembers|PermDeleteOrg) {
@@ -220,5 +224,41 @@ func TestSecretsNeedPermSecretsInTheService(t *testing.T) {
 		if code, _ := ErrorStatus(err); code != http.StatusForbidden {
 			t.Errorf("%s without PermSecrets: %v, want 403", name, err)
 		}
+	}
+}
+
+// Minting a join token needs the operator: an owner's admin-scoped token
+// is refused, the legacy owner token is not.
+func TestJoinTokenNeedsOperator(t *testing.T) {
+	f := newFixture(t, time.Second)
+	acc := putMember(t, f.st, org, "ada", RoleOwner, false)
+	tok := putToken(t, f.st, org, acc.ID, kindPersonal, "t", []string{"admin"}, time.Time{})
+	if code, msg := postAs(t, f, http.MethodPost, "/v1/join-tokens", tok, `{}`); code != http.StatusForbidden {
+		t.Errorf("owner (not operator) POST /v1/join-tokens = %d %q, want 403", code, msg)
+	}
+	if code, msg := postAs(t, f, http.MethodPost, "/v1/join-tokens", f.owner.Token, `{}`); code == http.StatusForbidden {
+		t.Errorf("legacy owner POST /v1/join-tokens = %d %q, want not 403", code, msg)
+	}
+}
+
+// Saving settings needs secrets as well as write: a token with write but
+// not secrets is refused.
+func TestSaveSettingsNeedsSecrets(t *testing.T) {
+	f := newFixture(t, time.Second)
+	tok := putToken(t, f.st, org, "", kindIntegration, "ci", []string{"read", "write"}, time.Time{})
+	if code, msg := postAs(t, f, http.MethodPut, "/v1/settings", tok, `{}`); code != http.StatusForbidden {
+		t.Errorf("write-only PUT /v1/settings = %d %q, want 403", code, msg)
+	}
+}
+
+// A token scoped only deploy, on a deployer, can deploy: the deploy scope
+// implies read.
+func TestDeployOnlyTokenCanDeploy(t *testing.T) {
+	f := newFixture(t, time.Second)
+	acc := putMember(t, f.st, org, "dee", RoleDeployer, false)
+	tok := putToken(t, f.st, org, acc.ID, kindPersonal, "ci", []string{"deploy"}, time.Time{})
+	code, msg := postAs(t, f, http.MethodPost, "/v1/apps/x/deploy", tok, `{}`)
+	if code == http.StatusForbidden || code == http.StatusUnauthorized {
+		t.Errorf("deploy-only token POST deploy = %d %q, want past the guard", code, msg)
 	}
 }

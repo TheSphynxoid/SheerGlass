@@ -58,8 +58,10 @@ These come before everything else in this guide.
   directory (`~/.config` on Linux, `%AppData%` on Windows). Every command
   takes `--server <url>` and `--token-file <path>` to override it.
   Each API route needs a permission (read, deploy, write, secrets, or
-  operator for `POST /v1/update` and `POST /v1/upgrades`); the owner token
-  holds them all. A token without one gets 403 naming the permission, and a
+  operator for `POST /v1/update`, `POST /v1/upgrades` and
+  `POST /v1/join-tokens`; settings changes and copy-out need secrets too,
+  and so does the output of a run given secrets); the owner token holds
+  them all. A token without one gets 403 naming the permission, and a
   refused change (anything beyond read) is audited as `auth.refuse` with
   the route and the actor.
 - **An app is described by `sheerglass.yaml`** at the root of its repo:

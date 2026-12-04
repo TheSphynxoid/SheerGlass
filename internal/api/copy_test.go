@@ -407,3 +407,19 @@ func TestCopyOutOwnerGoneWhileNodeIsSlow(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// Copying out of a volume needs PermSecrets: a read-only actor is refused
+// in the service, and a read-only token at the route.
+func TestCopyOutNeedsSecrets(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	reader := Actor{Org: org, Name: "vera", Perms: PermRead}
+	err := f.srv.Service().CopyOut(ctx, reader, "galerie", "media", "a.txt", 0, io.Discard, func(string) {})
+	if code, _ := ErrorStatus(err); code != http.StatusForbidden {
+		t.Errorf("read-only CopyOut: %v, want 403", err)
+	}
+	tok := putToken(t, f.st, org, "", kindIntegration, "ci", []string{"read"}, time.Time{})
+	if code, msg := postAs(t, f, http.MethodGet, "/v1/apps/galerie/volumes/media/files?path=a.txt", tok, ""); code != http.StatusForbidden {
+		t.Errorf("read-only token GET files = %d %q, want 403", code, msg)
+	}
+}

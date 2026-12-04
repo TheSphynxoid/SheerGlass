@@ -180,6 +180,15 @@ listed.
   counts as a call (listed with a reason in `notServiceCalls` in the UI's
   test), and node routes are only checked to sit under `/v1/nodes/{id}/`:
   their handlers share names with store methods.
+- **The route check sees only service calls.** A handler that reads or
+  writes through `s.st`, `s.vault` or `s.log` directly is not seen by the
+  static permission check; only calls to exported `*Service` methods are.
+  Fix: keep handlers thin, or extend the check to those fields.
+- **Refused writes are audited without a bound.** Every refused write
+  appends an `auth.refuse` entry, so a token hammering a route it lacks
+  grows the audit log without limit. Fix: rate-limit or coalesce them.
+- **Viewers read app logs.** Logs need only the read permission; an app
+  that logs secrets exposes them to viewers.
 - **A failed job only raises a status warning.** `WarnJobFailed` shows in
   `sheerglass status` and on the overview; nothing is sent anywhere,
   because SheerGlass has no notifications yet. Fix: route it through

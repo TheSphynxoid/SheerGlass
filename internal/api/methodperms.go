@@ -22,7 +22,6 @@ var MethodPerms = map[string]Perm{
 	"BackupNights":       PermRead,
 	"Backups":            PermRead,
 	"Checklist":          PermRead,
-	"CopyOut":            PermRead,
 	"DataVolumes":        PermRead,
 	"Deployment":         PermRead,
 	"Deployments":        PermRead,
@@ -70,16 +69,21 @@ var MethodPerms = map[string]Perm{
 	"ConfirmRecoveryKey": PermWrite,
 	"DeleteDNS":          PermWrite,
 	"Import":             PermWrite,
-	"MintJoinToken":      PermWrite,
-	"SaveSettings":       PermWrite,
+	// Settings can repoint backup targets, which would send the org's data
+	// elsewhere: they need secrets too.
+	"SaveSettings": PermWrite | PermSecrets,
 
-	// Secret values.
+	// Secret values, and what may hold them.
+	"CopyOut":      PermSecrets, // a volume may hold keys and credentials
 	"RevealSecret": PermSecrets,
 	"SetSecret":    PermSecrets,
 
 	// The platform: upgrades and what SheerGlass does on its own.
-	"AutoUpdate":       PermOperator,
-	"JobTick":          PermOperator,
+	"AutoUpdate": PermOperator,
+	"JobTick":    PermOperator,
+	// A join token (with replace, for a registered name) can take over a
+	// node, which then receives the registry, tunnel and backup secrets.
+	"MintJoinToken":    PermOperator,
 	"RecomposeStale":   PermOperator,
 	"RecordSelfBackup": PermOperator,
 	"RecordUpgrade":    PermOperator,

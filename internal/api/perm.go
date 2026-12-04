@@ -109,14 +109,16 @@ func ScopePerms(sc []Scope) Perm {
 	var p Perm
 	for _, s := range sc {
 		switch s {
+		// deploy, write and secrets each imply read: every route reads
+		// the org it acts in.
 		case ScopeRead:
 			p |= PermRead
 		case ScopeDeploy:
-			p |= PermDeploy
+			p |= PermRead | PermDeploy
 		case ScopeWrite:
-			p |= PermWrite
+			p |= PermRead | PermWrite
 		case ScopeSecrets:
-			p |= PermSecrets
+			p |= PermRead | PermSecrets
 		case ScopeAdmin:
 			// An owner's perms; the creator's role clamps them (Clamp),
 			// so an admin's admin-scoped token still lacks members.

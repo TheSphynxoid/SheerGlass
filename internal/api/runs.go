@@ -86,12 +86,16 @@ func canRunWithSecrets(a Actor) error {
 	return nil
 }
 
-// canReadRunOutput admits who may read a run's output (which may print
-// the run's env, secrets included): PermRead. Membership of the org is
-// checked on top of it once operators who are not members exist.
-func canReadRunOutput(a Actor) error {
+// canReadRunOutput admits who may read run r's output (which may print the
+// run's env): PermRead, and PermSecrets too when r was given secrets.
+// Membership of the org is checked on top of it by Task 8's member-only
+// rule (memberOnly), once operators who are not members exist.
+func canReadRunOutput(a Actor, r store.Run) error {
 	if !a.Perms.Has(PermRead) {
 		return serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
+	}
+	if len(r.SecretNames) > 0 && !a.Perms.Has(PermSecrets) {
+		return serviceErr(KindForbidden, "this run was given secrets: reading its output needs the %s permission", PermSecrets)
 	}
 	return nil
 }
@@ -562,8 +566,8 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p princ
 // finished; a wait that runs out sweeps lost runs first, so a follower of a
 // lost run sees it done. An unknown id is KindNotFound.
 func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64, wait time.Duration) (RunOutput, error) {
-	if err := canReadRunOutput(a); err != nil {
-		return RunOutput{}, err
+	if !a.Perms.Has(PermRead) {
+		return RunOutput{}, serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
 	}
 	org := a.Org
 	read := func() (RunOutput, error) {
@@ -572,6 +576,9 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 			return RunOutput{}, serviceErr(KindNotFound, "no such run")
 		}
 		if err != nil {
+			return RunOutput{}, err
+		}
+		if err := canReadRunOutput(a, r); err != nil {
 			return RunOutput{}, err
 		}
 		data, start, total, err := s.st.RunOutput(ctx, org, id, from)

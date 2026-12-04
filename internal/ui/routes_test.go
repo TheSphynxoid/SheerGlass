@@ -20,7 +20,7 @@ import (
 // readRouteExempt are GET routes the no-secrets sweep does not read, each
 // with the reason. The others are in readRoutes.
 var readRouteExempt = map[string]string{
-	"GET /apps/{app}/runs/{id}/output": "run output is the command's own output; owner-only, like logs",
+	"GET /apps/{app}/runs/{id}/output": "run output is the command's own output, like logs; a run given secrets needs the secrets permission",
 }
 
 // serviceReads are the *api.Service methods that change nothing: no row,

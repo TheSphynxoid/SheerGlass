@@ -56,6 +56,15 @@ func TestScopesNeverExceedRole(t *testing.T) {
 	if Clamp(RoleAdmin, []Scope{ScopeAdmin}).Has(PermMembers) || Clamp(RoleAdmin, []Scope{ScopeAdmin}).Has(PermDeleteOrg) {
 		t.Error("an admin's admin-scoped token must not manage members or delete the org")
 	}
+	// deploy, write and secrets each imply read.
+	for sc, want := range map[Scope]Perm{
+		ScopeRead: PermRead, ScopeDeploy: PermRead | PermDeploy,
+		ScopeWrite: PermRead | PermWrite, ScopeSecrets: PermRead | PermSecrets,
+	} {
+		if got := ScopePerms([]Scope{sc}); got != want {
+			t.Errorf("scope %s = %v, want %v", sc, got, want)
+		}
+	}
 	if ScopePerms([]Scope{ScopeBuilds}) != 0 {
 		t.Error("builds scope maps to nothing yet")
 	}
