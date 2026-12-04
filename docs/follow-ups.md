@@ -239,6 +239,13 @@ listed.
   polls within 300 ms, which a loaded machine (other packages testing in
   parallel) can push out of range. Fix: count from a fake clock or widen
   the bounds.
+- **A streak of skips is one record, dated at its first skip.** Skips
+  from separate outages with no run between them merge, and `runs` does
+  not say how long a streak lasted. Fix: keep a count and the last time on
+  the skip record.
+- **`run` prints "the run may have been queued" for any transport error,**
+  including a refused connection or a DNS failure, where nothing can have
+  been queued. Fix: tell connection errors from timeouts.
 
 ## UI
 

@@ -104,11 +104,11 @@ These come before everything else in this guide.
   repeated hour; a job that runs every hour or more often (hour `*`, like
   `0 * * * *` or `*/15 * * * *`) runs in both passes of it. When the clocks
   go forward, a time that is skipped (02:30 when 02:00 becomes 03:00) runs
-  once, right after the change (03:00). While a run of the job
-  is queued or running, `forbid` records a `skipped` run (one record for a
-  streak of skips with the same reason; a job keeps its last 10 skips apart
-  from its last 50 other runs), `replace` stops
-  the old run (audited as `run.stop` by `system`) and starts a new one,
+  once, right after the change (03:00). Skips with the same reason in a
+  row (missed deadlines, or `forbid` below) make one `skipped` record,
+  dated at the first; a job keeps its last 10 skips apart from its last 50
+  other runs. While a run of the job is queued or running, `forbid`
+  records a skip, `replace` stops the old run (audited as `run.stop` by `system`) and starts a new one,
   `allow` starts another. A scheduled run uses the live image, has trigger
   `schedule` and actor `system`, and is audited only when it fails or times
   out (`run.finished`); a run that cannot start (no live image, a secret
