@@ -312,28 +312,60 @@ func TestRevokeIntegrationTokens(t *testing.T) {
 	}
 }
 
-func TestLoginWindowRestart(t *testing.T) {
+func TestReserveLoginAttempt(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	now := time.Now()
-	if n, err := s.LoginFailures(ctx, "k", now, time.Minute); err != nil || n != 0 {
-		t.Fatalf("no failures = %d, %v", n, err)
-	}
-	for range 3 {
-		if _, err := s.RecordLoginFailure(ctx, "k", now, time.Minute); err != nil {
-			t.Fatal(err)
+	for want := 1; want <= 4; want++ {
+		if n, err := s.ReserveLoginAttempt(ctx, "k", now, time.Minute, 3); err != nil || n != want {
+			t.Fatalf("attempt %d: %d, %v", want, n, err)
 		}
 	}
+	// The third attempt (the limit) restarted the window at its time.
 	later := now.Add(50 * time.Second)
-	if err := s.RestartLoginWindow(ctx, "k", later); err != nil {
+	if n, _ := s.ReserveLoginAttempt(ctx, "k", later, time.Minute, 3); n != 5 {
+		t.Errorf("within the window = %d, want 5", n)
+	}
+	if n, _ := s.ReserveLoginAttempt(ctx, "k", now.Add(time.Minute), time.Minute, 3); n != 1 {
+		t.Errorf("after the window = %d, want 1", n)
+	}
+	if err := s.ReleaseLoginAttempt(ctx, "k"); err != nil {
 		t.Fatal(err)
 	}
-	// The count holds for a whole window from the restart.
-	if n, _ := s.LoginFailures(ctx, "k", now.Add(100*time.Second), time.Minute); n != 3 {
-		t.Errorf("within the restarted window = %d, want 3", n)
+	if n, _ := s.ReserveLoginAttempt(ctx, "k", now.Add(time.Minute), time.Minute, 3); n != 1 {
+		t.Errorf("after a release = %d, want 1", n)
 	}
-	if n, _ := s.LoginFailures(ctx, "k", later.Add(time.Minute), time.Minute); n != 0 {
-		t.Errorf("after the restarted window = %d, want 0", n)
+	// The attempt reaching the limit restarts the window: a key limited
+	// late in a window stays limited for a whole window from then.
+	for _, d := range []time.Duration{0, 0, 50 * time.Second} {
+		_, _ = s.ReserveLoginAttempt(ctx, "r", now.Add(d), time.Minute, 3)
+	}
+	if n, _ := s.ReserveLoginAttempt(ctx, "r", now.Add(70*time.Second), time.Minute, 3); n != 4 {
+		t.Errorf("after the first window, within the restarted one = %d, want 4", n)
+	}
+}
+
+func TestPeekInvite(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	if err := s.PutInvite(ctx, Invite{Hash: "h", OrgID: "o", Role: "viewer", ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PeekInvite(ctx, "h", now); err != nil {
+		t.Fatalf("peek = %v", err)
+	}
+	if err := s.PeekInvite(ctx, "h", now.Add(2*time.Hour)); !errors.Is(err, ErrInviteExpired) {
+		t.Errorf("expired = %v", err)
+	}
+	if err := s.PeekInvite(ctx, "nope", now); !errors.Is(err, ErrInviteInvalid) {
+		t.Errorf("unknown = %v", err)
+	}
+	if _, err := s.TakeInvite(ctx, "h", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PeekInvite(ctx, "h", now); !errors.Is(err, ErrInviteUsed) {
+		t.Errorf("used = %v", err)
 	}
 }
 

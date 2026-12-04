@@ -92,7 +92,7 @@ func newSignInServer(t *testing.T) *signInServer {
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	clock := &fakeClock{t: time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)}
+	clock := &fakeClock{t: time.Now().UTC().Truncate(time.Second)} // tokens expire by the real clock
 	srv := api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(st, log, master), Now: clock.Now})
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -121,7 +121,7 @@ func (s *signInServer) account(t *testing.T, name string, role api.Role) []byte 
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, uri, err := s.svc.AcceptInvite(ctx, code, name, loginPassword)
+	id, uri, err := s.svc.AcceptInvite(ctx, code, name, loginPassword, "")
 	if err != nil {
 		t.Fatal(err)
 	}

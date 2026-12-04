@@ -663,21 +663,49 @@ func (s *Store) updateAccount(ctx context.Context, q string, args ...any) error 
 	return nil
 }
 
-// LoginFailures is the count of failed sign-ins under key in the window
-// that began less than window before now; 0 when there is none.
-func (s *Store) LoginFailures(ctx context.Context, key string, now time.Time, window time.Duration) (int, error) {
+// ReserveLoginAttempt counts one attempt under key at now, atomically, and
+// reports the count in the current window including it: the attempt may be
+// evaluated only when the count is at most limit. The attempt is the
+// failure record; a success clears or releases it. A window that began
+// window or more before now starts again at 1. The attempt that reaches
+// limit restarts the window at now, so a key at its limit is refused for a
+// whole window from then; later refused attempts do not extend it.
+func (s *Store) ReserveLoginAttempt(ctx context.Context, key string, now time.Time, window time.Duration, limit int) (int, error) {
 	var n int
-	err := s.q.QueryRowContext(ctx, `SELECT failures FROM login_attempts WHERE key=? AND window_start + ? > ?`,
-		key, int64(window), now.UnixNano()).Scan(&n)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
+	t, w := now.UnixNano(), int64(window)
+	err := s.q.QueryRowContext(ctx, `INSERT INTO login_attempts(key,failures,window_start) VALUES(?,1,?)
+		ON CONFLICT(key) DO UPDATE SET
+			failures = CASE WHEN login_attempts.window_start + ? > ? THEN login_attempts.failures + 1 ELSE 1 END,
+			window_start = CASE
+				WHEN login_attempts.window_start + ? <= ? THEN excluded.window_start
+				WHEN login_attempts.failures + 1 = ? THEN excluded.window_start
+				ELSE login_attempts.window_start END
+		RETURNING failures`, key, t, w, t, w, t, limit).Scan(&n)
 	return n, err
 }
 
-// RestartLoginWindow makes key's current window begin at now, keeping its
-// count: a key at its limit stays there for a whole window from now.
-func (s *Store) RestartLoginWindow(ctx context.Context, key string, now time.Time) error {
-	_, err := s.q.ExecContext(ctx, `UPDATE login_attempts SET window_start=? WHERE key=?`, now.UnixNano(), key)
+// ReleaseLoginAttempt takes back one attempt counted under key (a success
+// that should not count against the key).
+func (s *Store) ReleaseLoginAttempt(ctx context.Context, key string) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE login_attempts SET failures = failures - 1 WHERE key=? AND failures > 0`, key)
 	return err
+}
+
+// PeekInvite checks, without taking it, that the invite with hash exists,
+// is unused and has not expired at now: ErrInviteInvalid, ErrInviteUsed or
+// ErrInviteExpired otherwise. TakeInvite stays the authority.
+func (s *Store) PeekInvite(ctx context.Context, hash string, now time.Time) error {
+	var exp, used int64
+	err := s.q.QueryRowContext(ctx, `SELECT expires_at, used_at FROM invites WHERE hash=?`, hash).Scan(&exp, &used)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrInviteInvalid
+	case err != nil:
+		return err
+	case used != 0:
+		return ErrInviteUsed
+	case exp != 0 && exp <= now.UnixNano():
+		return ErrInviteExpired
+	}
+	return nil
 }

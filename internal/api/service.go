@@ -83,6 +83,9 @@ type Service struct {
 	copyIdle    time.Duration    // how long a copy's peer may stall (0: 2 min); tests shorten it
 	follow      followers        // agents' versions, and the one asked to follow
 	clock       func() time.Time // Options.Now; nil means time.Now (now)
+	hashSem     chan struct{}    // argon2id slots (signin.go)
+	// Counts of password checks and hashes, for tests.
+	pwChecks, pwHashes atomic.Int64
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
@@ -107,7 +110,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths,
-		poll: opts.PollTimeout, clock: opts.Now, wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {

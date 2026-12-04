@@ -167,9 +167,16 @@ listed.
 - **Refused sign-ins are audited without a bound.** Each refusal appends
   `signin.refuse` to the `_platform` log, including from an address that is
   already limited. Fix: coalesce refusals per address and window.
-- **Each sign-in attempt costs an argon2id hash (64 MiB).** Many attempts
-  at once, from many addresses, can use a lot of memory before the address
-  limit bites. Fix: bound concurrent password checks.
+- **Password checks queue behind four slots.** At most four argon2id
+  hashes (64 MiB each) run at once; a flood of attempts from many
+  addresses makes honest sign-ins wait (until their request is cancelled)
+  rather than exhausting memory. Fix: a cheap per-address pre-filter
+  ahead of the queue.
+- **The address limit sees the peer address only.** Behind a reverse
+  proxy every request has the proxy's address, so all sign-ins share one
+  limit of twenty; and an IPv6 client can rotate through its /64 (each
+  /128 is its own key). Fix: trust a configured proxy's forwarded header,
+  and key IPv6 addresses by /64.
 - **An account with no TOTP cannot sign in.** Only confirmed (and, through
   `POST /v1/account/totp`, pending) TOTP is accepted; an account whose
   TOTP is reset has no way to set it up again yet (milestone A1, Task 8).

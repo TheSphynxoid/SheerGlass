@@ -37,6 +37,14 @@ const maxPasswordLen = 1024
 // TOTP_<account id, upper case>.
 const accountsApp = "_accounts"
 
+// maxConcurrentHashes bounds the argon2id computations (64 MiB each) that
+// sign-ins and invites run at once, server-wide.
+const maxConcurrentHashes = 4
+
+// errBadInvite is every refusal of an invite code: unknown, used, expired,
+// or tried from an address over its limit.
+var errBadInvite = &ServiceError{Kind: KindInvalid, Message: "invalid invite: it is unknown, used or expired (or this address tried too many)"}
+
 // TOTP states, as accounts.totp stores them.
 const (
 	totpNone      = 0
@@ -145,10 +153,15 @@ func checkPassword(pw string) error {
 // (ConfirmTOTP). An organisation invite makes it a member with the
 // invite's role; a platform invite makes it an operator of no
 // organisation. It returns the account's id and the TOTP URI, which is
-// shown only here. Everything happens in one transaction: a refused name
-// leaves the invite unused. Audited as account.create in the platform log
-// and member.join in the organisation's.
-func (s *Service) AcceptInvite(ctx context.Context, code, name, password string) (string, string, error) {
+// shown only here. addr is the caller's network address: every code
+// tried counts under it, with sign-in's limit (twenty in 15 minutes), and
+// a code that is unknown, used or expired, or tried from a limited address,
+// is the one errBadInvite. The code is checked before the password is
+// hashed. Everything happens in one transaction, where TakeInvite is the
+// authority: a refused name leaves the invite unused. Audited as
+// account.create in the platform log and member.join in the
+// organisation's.
+func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr string) (string, string, error) {
 	if s.vault == nil {
 		return "", "", errors.New("api: accept invite: no vault for TOTP seeds")
 	}
@@ -158,10 +171,29 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password string)
 	if err := checkPassword(password); err != nil {
 		return "", "", err
 	}
-	if code == "" {
-		return "", "", serviceErr(KindNotFound, "no such invite")
+	now := s.now()
+	key := "addr:" + addr
+	n, err := s.st.ReserveLoginAttempt(ctx, key, now, loginWindow, addressLimitAfter)
+	if err != nil {
+		return "", "", fmt.Errorf("api: accept invite: %w", err)
 	}
-	hash, err := identity.HashPassword(password)
+	if n > addressLimitAfter {
+		return "", "", errBadInvite
+	}
+	if err := s.st.PeekInvite(ctx, hashToken(code), now); err != nil {
+		if errors.Is(err, store.ErrInviteInvalid) || errors.Is(err, store.ErrInviteUsed) || errors.Is(err, store.ErrInviteExpired) {
+			return "", "", errBadInvite
+		}
+		return "", "", fmt.Errorf("api: accept invite: %w", err)
+	}
+	// A good code does not count against the address.
+	if err := s.st.ReleaseLoginAttempt(ctx, key); err != nil {
+		return "", "", fmt.Errorf("api: accept invite: %w", err)
+	}
+	var hash string
+	if err := s.hashing(ctx, func() { s.pwHashes.Add(1); hash, err = identity.HashPassword(password) }); err != nil {
+		return "", "", err
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -171,7 +203,7 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password string)
 	}
 	var id string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		inv, err := tx.TakeInvite(ctx, hashToken(code), s.now())
+		inv, err := tx.TakeInvite(ctx, hashToken(code), now)
 		if err != nil {
 			return err
 		}
@@ -211,12 +243,8 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password string)
 		return id, identity.TOTPURI(name, secret), nil
 	case errors.As(err, &se):
 		return "", "", err
-	case errors.Is(err, store.ErrInviteInvalid):
-		return "", "", serviceErr(KindNotFound, "no such invite")
-	case errors.Is(err, store.ErrInviteUsed):
-		return "", "", serviceErr(KindConflict, "this invite has already been used")
-	case errors.Is(err, store.ErrInviteExpired):
-		return "", "", serviceErr(KindConflict, "this invite has expired; ask for a new one")
+	case errors.Is(err, store.ErrInviteInvalid), errors.Is(err, store.ErrInviteUsed), errors.Is(err, store.ErrInviteExpired):
+		return "", "", errBadInvite
 	case errors.Is(err, store.ErrExists):
 		return "", "", serviceErr(KindConflict, "the account name %q is taken", name)
 	}
@@ -232,137 +260,160 @@ func (s *Service) totpSecret(ctx context.Context, accountID string) ([]byte, err
 	return base64.RawStdEncoding.DecodeString(v)
 }
 
-// countAccountFailure counts a failed sign-in of acc; the
-// accountLockAfter-th in a window locks it for loginWindow.
-func (s *Service) countAccountFailure(ctx context.Context, acc store.Account, now time.Time) error {
-	key := "account:" + acc.ID
-	n, err := s.st.RecordLoginFailure(ctx, key, now, loginWindow)
+// reserve counts one attempt under key before it is evaluated (the
+// attempt is its own failure record) and returns the count with it, and
+// whether the attempt may be evaluated: not once limit attempts are
+// counted in the window.
+func (s *Service) reserve(ctx context.Context, key string, now time.Time, limit int) (int, bool, error) {
+	n, err := s.st.ReserveLoginAttempt(ctx, key, now, loginWindow, limit)
 	if err != nil {
-		return err
+		return 0, false, fmt.Errorf("api: sign in: %w", err)
 	}
+	return n, n <= limit, nil
+}
+
+// failed records that the n-th evaluated attempt on acc in the window
+// failed: the accountLockAfter-th sets accounts.locked_until, which shows
+// the lock (listings, unlock). The lock itself is the reservation's count.
+func (s *Service) failed(ctx context.Context, acc store.Account, n int, now time.Time) error {
 	if n < accountLockAfter {
 		return nil
 	}
-	if err := s.st.LockAccount(ctx, acc.ID, now.Add(loginWindow)); err != nil {
-		return err
-	}
-	return s.st.ClearLoginFailures(ctx, key)
+	return s.st.LockAccount(ctx, acc.ID, now.Add(loginWindow))
 }
 
-// countAddressFailure counts a failed sign-in from addr; the
-// addressLimitAfter-th in a window refuses it for a whole loginWindow.
-func (s *Service) countAddressFailure(ctx context.Context, addr string, now time.Time) error {
-	key := "addr:" + addr
-	n, err := s.st.RecordLoginFailure(ctx, key, now, loginWindow)
-	if err != nil {
-		return err
+// hashing runs fn, an argon2id computation, in one of maxConcurrentHashes
+// slots shared by every sign-in and invite; waiting for a slot ends with
+// ctx.
+func (s *Service) hashing(ctx context.Context, fn func()) error {
+	select {
+	case s.hashSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	if n >= addressLimitAfter {
-		return s.st.RestartLoginWindow(ctx, key, now)
-	}
+	defer func() { <-s.hashSem }()
+	fn()
 	return nil
 }
 
-// auditSignIn records a sign-in (refused: why) in the platform log with
-// the name as typed and the address, never the password or the code.
-func (s *Service) auditSignIn(ctx context.Context, name, addr, action, reason string) error {
-	actor := "anonymous"
-	data := map[string]any{"addr": addr}
-	if reason == "" {
-		actor = name
-	} else {
-		data["reason"] = reason
+// checkPasswordOf reports whether pw is hash's password (a malformed hash
+// is a wrong password), in a hashing slot.
+func (s *Service) checkPasswordOf(ctx context.Context, hash, pw string) (bool, error) {
+	var ok bool
+	err := s.hashing(ctx, func() {
+		s.pwChecks.Add(1)
+		ok, _ = identity.CheckPassword(hash, pw)
+	})
+	return ok, err
+}
+
+// auditSignInRefusal records a refused sign-in in the platform log: the name as
+// typed when it is a valid account name (else "(invalid name)"), the
+// address and why; never the password or the code.
+func (s *Service) auditSignInRefusal(ctx context.Context, name, addr, action, reason string) error {
+	target := "(invalid name)"
+	if identity.ValidSlug(name) {
+		target = name
 	}
-	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: action, Target: typedName(name), Data: data})
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: "anonymous", Action: action, Target: target,
+		Data: map[string]any{"addr": addr, "reason": reason}})
 	return err
+}
+
+// signinEntry is the platform log's record of a successful sign-in.
+func signinEntry(name, addr string) audit.Entry {
+	return audit.Entry{OrgID: platformOrg, Actor: name, Action: "signin", Target: name, Data: map[string]any{"addr": addr}}
 }
 
 // SignIn checks an account's password and TOTP code. Any refusal (unknown
 // account, wrong password or code, a replayed code, TOTP not confirmed, a
 // locked account, a limited address) is errNoToken, the same for all.
-// Five failures of an account in 15 minutes lock it for 15 minutes; twenty
-// from an address refuse that address for 15 minutes. A success clears the
-// account's failures. Both are audited in the platform log, by the name as
-// typed and the address.
+// Each attempt is counted before it is evaluated, atomically, under the
+// address and (for an existing account) the account: twenty in 15 minutes
+// refuse the address for 15 minutes, five lock the account for 15 minutes,
+// however many arrive at once. A success clears the account's count and
+// takes the attempt back from the address's. Refusals are audited
+// (signin.refuse) in the platform log, and so is the success (signin):
+// this method's callers issue no token. The token routes record the
+// success when the token is issued.
 func (s *Service) SignIn(ctx context.Context, req SignInRequest) (SignInResult, error) {
-	return s.signIn(ctx, req, false)
-}
-
-// signIn is SignIn; with confirm it accepts only an account whose TOTP is
-// pending, and confirms it.
-func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (SignInResult, error) {
-	now := s.now()
-	action := "signin"
-	reason, err := s.checkSignIn(ctx, req, confirm, now)
+	res, name, err := s.signIn(ctx, req, false)
 	if err != nil {
 		return SignInResult{}, err
 	}
-	if reason != "" {
-		if err := s.auditSignIn(ctx, req.Account, req.Addr, action+".refuse", reason); err != nil {
-			return SignInResult{}, fmt.Errorf("api: sign in: %w", err)
-		}
-		return SignInResult{}, errNoToken
-	}
-	acc, err := s.st.AccountByName(ctx, req.Account)
-	if err != nil {
+	if _, err := s.log.Append(ctx, signinEntry(name, req.Addr)); err != nil {
 		return SignInResult{}, fmt.Errorf("api: sign in: %w", err)
+	}
+	return res, nil
+}
+
+// signIn is SignIn without the success's audit entry; it also returns the
+// account's name. With confirm it accepts only an account whose TOTP is
+// pending, and confirms it (audited as account.totp.confirm).
+func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (SignInResult, string, error) {
+	now := s.now()
+	action := "signin"
+	acc, reason, err := s.checkSignIn(ctx, req, confirm, now)
+	if err != nil {
+		return SignInResult{}, "", err
+	}
+	if reason != "" {
+		if err := s.auditSignInRefusal(ctx, req.Account, req.Addr, action+".refuse", reason); err != nil {
+			return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
+		}
+		return SignInResult{}, "", errNoToken
 	}
 	if confirm {
 		if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.confirm",
 			Target: acc.Name}); err != nil {
-			return SignInResult{}, fmt.Errorf("api: sign in: %w", err)
+			return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
 		}
-	}
-	if err := s.auditSignIn(ctx, acc.Name, req.Addr, action, ""); err != nil {
-		return SignInResult{}, fmt.Errorf("api: sign in: %w", err)
 	}
 	orgs, err := s.accountOrgs(ctx, acc.ID)
 	if err != nil {
-		return SignInResult{}, fmt.Errorf("api: sign in: %w", err)
+		return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	return SignInResult{AccountID: acc.ID, Orgs: orgs}, nil
+	return SignInResult{AccountID: acc.ID, Orgs: orgs}, acc.Name, nil
 }
 
-// checkSignIn checks req at now and returns why it is refused ("" when it
-// is not). It counts the failures, and on success records the code's step
-// and clears the account's failures. An error is internal.
-func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bool, now time.Time) (string, error) {
-	limited, err := s.st.LoginFailures(ctx, "addr:"+req.Addr, now, loginWindow)
-	if err != nil {
-		return "", fmt.Errorf("api: sign in: %w", err)
-	}
-	if limited >= addressLimitAfter {
-		return "address limited", nil
-	}
-	fail := func(acc *store.Account, reason string) (string, error) {
-		if err := s.countAddressFailure(ctx, req.Addr, now); err != nil {
-			return "", fmt.Errorf("api: sign in: %w", err)
-		}
-		if acc != nil {
-			if err := s.countAccountFailure(ctx, *acc, now); err != nil {
-				return "", fmt.Errorf("api: sign in: %w", err)
-			}
-		}
-		return reason, nil
+// checkSignIn checks req at now and returns the account and why it is
+// refused ("" when it is not). The attempt is reserved first under the
+// address, then under the account; a refused reservation evaluates
+// nothing. On success it records the code's step, clears the account's
+// count and takes the attempt back from the address. An error is internal.
+func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bool, now time.Time) (store.Account, string, error) {
+	addrKey := "addr:" + req.Addr
+	_, ok, err := s.reserve(ctx, addrKey, now, addressLimitAfter)
+	if err != nil || !ok {
+		return store.Account{}, "address limited", err
 	}
 	if len(req.Password) > maxPasswordLen {
-		return fail(nil, "credentials")
+		return store.Account{}, "credentials", nil
 	}
 	acc, err := s.st.AccountByName(ctx, req.Account)
 	if errors.Is(err, store.ErrNotFound) {
-		_, _ = identity.CheckPassword(dummyHash, req.Password)
-		return fail(nil, "credentials")
+		if _, err := s.checkPasswordOf(ctx, dummyHash, req.Password); err != nil {
+			return store.Account{}, "", err
+		}
+		return store.Account{}, "credentials", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("api: sign in: %w", err)
+		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	// A malformed stored hash is a wrong password.
-	pwOK, _ := identity.CheckPassword(acc.Password, req.Password)
-	if acc.LockedUntil.After(now) {
-		return fail(nil, "locked")
+	accKey := "account:" + acc.ID
+	n, ok, err := s.reserve(ctx, accKey, now, accountLockAfter)
+	if err != nil || !ok {
+		return store.Account{}, "locked", err
+	}
+	refuse := func(reason string) (store.Account, string, error) {
+		return store.Account{}, reason, s.failed(ctx, acc, n, now)
+	}
+	pwOK, err := s.checkPasswordOf(ctx, acc.Password, req.Password)
+	if err != nil {
+		return store.Account{}, "", err
 	}
 	if !pwOK {
-		return fail(&acc, "credentials")
+		return refuse("credentials")
 	}
 	want := totpConfirmed
 	if confirm {
@@ -370,42 +421,51 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	}
 	if acc.TOTP != want {
 		if acc.TOTP == totpPending {
-			return fail(nil, "totp not confirmed")
+			return refuse("totp not confirmed")
 		}
-		return fail(nil, "totp not set up")
+		return refuse("totp not set up")
 	}
-	return s.useCode(ctx, acc, req.TOTP, now, func() (string, error) { return fail(&acc, "credentials") })
+	if ok, err := s.useCode(ctx, acc, req.TOTP, now); err != nil || !ok {
+		if err != nil {
+			return store.Account{}, "", err
+		}
+		return refuse("credentials")
+	}
+	if err := s.st.ReleaseLoginAttempt(ctx, addrKey); err != nil {
+		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
+	}
+	return acc, "", nil
 }
 
 // useCode checks code against acc's seed at now and records its step, so
-// it is never accepted again; it clears acc's failures. A wrong or used
-// code answers refuse().
-func (s *Service) useCode(ctx context.Context, acc store.Account, code string, now time.Time, refuse func() (string, error)) (string, error) {
+// it is never accepted again, then clears acc's count. It reports whether
+// the code was accepted.
+func (s *Service) useCode(ctx context.Context, acc store.Account, code string, now time.Time) (bool, error) {
 	secret, err := s.totpSecret(ctx, acc.ID)
 	if err != nil {
-		return "", fmt.Errorf("api: sign in: TOTP seed of account %s: %w", acc.ID, err)
+		return false, fmt.Errorf("api: sign in: TOTP seed of account %s: %w", acc.ID, err)
 	}
 	step, ok := identity.CheckTOTP(secret, code, now, acc.TOTPLastStep)
 	if !ok {
-		return refuse()
+		return false, nil
 	}
 	used, err := s.st.UseTOTPStep(ctx, acc.ID, acc.TOTP, step)
-	if err != nil {
-		return "", fmt.Errorf("api: sign in: %w", err)
-	}
-	if !used {
-		return refuse()
+	if err != nil || !used {
+		return false, err
 	}
 	if err := s.st.ClearLoginFailures(ctx, "account:"+acc.ID); err != nil {
-		return "", fmt.Errorf("api: sign in: %w", err)
+		return false, fmt.Errorf("api: sign in: %w", err)
 	}
-	return "", nil
+	return true, nil
 }
 
 // ConfirmTOTP confirms the pending TOTP seed of accountID with a code from
-// it (the web UI, right after AcceptInvite). A wrong code counts as a
-// failed sign-in of the account; any refusal is errNoToken. Audited as
-// account.totp.confirm in the platform log.
+// it (the web UI, right after AcceptInvite). Precondition: the caller has
+// already proved the account's password in this same flow (AcceptInvite
+// just ran with it); no route may call ConfirmTOTP with an account and a
+// code alone, or the code would be the only factor. Each attempt counts
+// under the account as a sign-in's does; any refusal is errNoToken.
+// Audited as account.totp.confirm in the platform log.
 func (s *Service) ConfirmTOTP(ctx context.Context, accountID, code string) error {
 	now := s.now()
 	acc, err := s.st.Account(ctx, accountID)
@@ -415,19 +475,24 @@ func (s *Service) ConfirmTOTP(ctx context.Context, accountID, code string) error
 	if err != nil {
 		return fmt.Errorf("api: confirm TOTP: %w", err)
 	}
-	if acc.TOTP != totpPending || acc.LockedUntil.After(now) {
+	n, ok, err := s.reserve(ctx, "account:"+acc.ID, now, accountLockAfter)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return errNoToken
 	}
-	reason, err := s.useCode(ctx, acc, code, now, func() (string, error) {
-		if err := s.countAccountFailure(ctx, acc, now); err != nil {
-			return "", err
-		}
-		return "credentials", nil
-	})
+	if acc.TOTP != totpPending {
+		return errNoToken
+	}
+	ok, err = s.useCode(ctx, acc, code, now)
 	if err != nil {
 		return fmt.Errorf("api: confirm TOTP: %w", err)
 	}
-	if reason != "" {
+	if !ok {
+		if err := s.failed(ctx, acc, n, now); err != nil {
+			return fmt.Errorf("api: confirm TOTP: %w", err)
+		}
 		return errNoToken
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.confirm",
@@ -480,8 +545,9 @@ func roleScopes(r Role) []string {
 // signInToken issues the token of a sign-in: a personal token of the
 // account in the organisation slug (one of res.Orgs; "" for the first),
 // with every scope its role allows, for SignInTokenTTL. Audited as
-// token.create in that organisation's log.
-func (s *Service) signInToken(ctx context.Context, res SignInResult, slug string) (SignInResponse, error) {
+// token.create in that organisation's log and, in the same transaction,
+// signin (from addr) in the platform log.
+func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr string) (SignInResponse, error) {
 	if len(res.Orgs) == 0 {
 		return SignInResponse{}, serviceErr(KindInvalid,
 			"no organisation: this account is a member of none; ask an organisation's owner or admin for an invite")
@@ -519,8 +585,13 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug string
 		if err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: o.ID, Actor: acc.Name, Action: "token.create", Target: name,
-			Data: map[string]any{"id": put.ID, "kind": kindPersonal, "scopes": strings.Join(scopes, ","), "signin": true}})
+		log := s.log.In(tx)
+		if _, err := log.Append(ctx, audit.Entry{OrgID: o.ID, Actor: acc.Name, Action: "token.create", Target: name,
+			Data: map[string]any{"id": put.ID, "kind": kindPersonal, "scopes": strings.Join(scopes, ","), "signin": true}}); err != nil {
+			return err
+		}
+		// The sign-in is recorded with the token it issued.
+		_, err = log.Append(ctx, signinEntry(acc.Name, addr))
 		return err
 	})
 	if err != nil {
@@ -582,6 +653,7 @@ func signInRequest(r *http.Request, body SignInBody) SignInRequest {
 // answerSignIn answers a sign-in: 401 for any refusal, otherwise a token
 // for body.Org, uncached.
 func (s *Server) answerSignIn(w http.ResponseWriter, r *http.Request, res SignInResult, err error, org string) {
+	addr := remoteIP(r)
 	if errors.Is(err, errNoToken) {
 		writeError(w, http.StatusUnauthorized, errNoToken.Error())
 		return
@@ -590,7 +662,7 @@ func (s *Server) answerSignIn(w http.ResponseWriter, r *http.Request, res SignIn
 		serviceError(w, err)
 		return
 	}
-	out, err := s.signInToken(r.Context(), res, org)
+	out, err := s.signInToken(r.Context(), res, org, addr)
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -605,7 +677,7 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request, _ principa
 		return
 	}
 	ctx := audit.WithSource(r.Context(), audit.SourceCLI)
-	res, err := s.SignIn(ctx, signInRequest(r, body))
+	res, _, err := s.signIn(ctx, signInRequest(r, body), false)
 	s.answerSignIn(w, r.WithContext(ctx), res, err, body.Org)
 }
 
@@ -617,7 +689,7 @@ func (s *Server) handleConfirmTOTP(w http.ResponseWriter, r *http.Request, _ pri
 		return
 	}
 	ctx := audit.WithSource(r.Context(), audit.SourceCLI)
-	res, err := s.signIn(ctx, signInRequest(r, body), true)
+	res, _, err := s.signIn(ctx, signInRequest(r, body), true)
 	s.answerSignIn(w, r.WithContext(ctx), res, err, body.Org)
 }
 
@@ -629,7 +701,7 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request, _ pr
 		return
 	}
 	ctx := audit.WithSource(r.Context(), audit.SourceCLI)
-	id, uri, err := s.AcceptInvite(ctx, body.Code, body.Name, body.Password)
+	id, uri, err := s.AcceptInvite(ctx, body.Code, body.Name, body.Password, remoteIP(r))
 	if err != nil {
 		serviceError(w, err)
 		return

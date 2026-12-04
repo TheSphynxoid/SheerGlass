@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/identity"
 )
 
 // testClock is a settable clock for Options.Now.
@@ -44,7 +45,7 @@ func (c *testClock) Add(d time.Duration) {
 // signInFixture is a fixture whose service reads clock.
 func signInFixture(t *testing.T) (*fixture, *testClock) {
 	t.Helper()
-	clock := &testClock{t: time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)}
+	clock := &testClock{t: time.Now().UTC().Truncate(time.Second)} // tokens expire by the real clock
 	f := newFixtureWith(t, time.Second, func(c *fixtureConf) { c.Now = clock.Now })
 	return f, clock
 }
@@ -86,7 +87,7 @@ func newAccount(t *testing.T, f *fixture, clock *testClock, name, password strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, uri, err := svc.AcceptInvite(ctx, code, name, password)
+	id, uri, err := svc.AcceptInvite(ctx, code, name, password, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +201,7 @@ func TestSignInRefusalIsUniform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, pendingURI, err := svc.AcceptInvite(ctx, code, "pete", danaPassword)
+	_, pendingURI, err := svc.AcceptInvite(ctx, code, "pete", danaPassword, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,17 +308,17 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 	}
 	// Refused names and passwords leave the invite unused.
 	for _, name := range []string{"owner", "sheerglass", "system", "operator", "root", "Dana", "9lives", ""} {
-		if _, _, err := svc.AcceptInvite(ctx, code, name, danaPassword); kindOf(err) != KindInvalid {
+		if _, _, err := svc.AcceptInvite(ctx, code, name, danaPassword, ""); kindOf(err) != KindInvalid {
 			t.Errorf("name %q: err = %v, want invalid", name, err)
 		}
 	}
-	if _, _, err := svc.AcceptInvite(ctx, code, "dana", "short"); kindOf(err) != KindInvalid {
+	if _, _, err := svc.AcceptInvite(ctx, code, "dana", "short", ""); kindOf(err) != KindInvalid {
 		t.Errorf("short password: err = %v, want invalid", err)
 	}
-	if _, _, err := svc.AcceptInvite(ctx, "not-a-code", "dana", danaPassword); err == nil {
+	if _, _, err := svc.AcceptInvite(ctx, "not-a-code", "dana", danaPassword, ""); err == nil {
 		t.Error("unknown invite accepted")
 	}
-	id, uri, err := svc.AcceptInvite(ctx, code, "dana", danaPassword)
+	id, uri, err := svc.AcceptInvite(ctx, code, "dana", danaPassword, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,7 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 		t.Errorf("uri = %q", uri)
 	}
 	secret := uriSecret(t, uri)
-	if _, _, err := svc.AcceptInvite(ctx, code, "dora", danaPassword); err == nil {
+	if _, _, err := svc.AcceptInvite(ctx, code, "dora", danaPassword, ""); err == nil {
 		t.Error("invite used twice")
 	}
 	acc, err := f.st.Account(ctx, id)
@@ -415,10 +416,15 @@ func TestAcceptInviteAndConfirmOverHTTP(t *testing.T) {
 	if _, err := cl.ConfirmTOTP(ctx, SignInBody{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now())}); err == nil {
 		t.Error("confirmed twice")
 	}
+	signins := len(auditEntries(t, f, platformOrg, "signin"))
 	_, err = cl.SignIn(ctx, SignInBody{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Org: "elsewhere"})
 	var ae *Error
 	if !errors.As(err, &ae) || ae.Status != http.StatusNotFound {
 		t.Errorf("other org: %v", err)
+	}
+	// No token was issued, so no sign-in is recorded.
+	if n := len(auditEntries(t, f, platformOrg, "signin")); n != signins {
+		t.Errorf("signin entries %d -> %d after a refused token", signins, n)
 	}
 }
 
@@ -432,7 +438,7 @@ func TestPlatformInviteMakesOperator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, uri, err := svc.AcceptInvite(ctx, code, "opal", danaPassword)
+	id, uri, err := svc.AcceptInvite(ctx, code, "opal", danaPassword, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,5 +475,114 @@ func TestPublicHostnameReady(t *testing.T) {
 	ok, missing := svc.PublicHostnameReady(ctx)
 	if ok || strings.Join(missing, ",") != "adam,opal" {
 		t.Errorf("ready = %v, missing %v; want adam and opal", ok, missing)
+	}
+}
+
+// Concurrent attempts are reserved before they are evaluated: ten at once
+// against one account evaluate at most five passwords, and the account is
+// then locked.
+func TestSignInConcurrentAttemptsAreBounded(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
+	before := svc.pwChecks.Load()
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: fmt.Sprintf("wrong password %d", i),
+				TOTP: "000000", Addr: fmt.Sprintf("192.0.2.%d", i)})
+			if !errors.Is(err, errNoToken) {
+				t.Errorf("attempt %d: %v", i, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := svc.pwChecks.Load() - before; n > accountLockAfter {
+		t.Errorf("%d passwords evaluated, want at most %d", n, accountLockAfter)
+	}
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); !errors.Is(err, errNoToken) {
+		t.Fatalf("right password after the burst: %v, want locked", err)
+	}
+	if acc, _ := f.st.AccountByName(ctx, "dana"); !acc.LockedUntil.After(clock.Now()) {
+		t.Errorf("locked_until = %v, want a lock", acc.LockedUntil)
+	}
+}
+
+// A burst of bad invite codes from one address is limited, and a bad code
+// costs no password hash.
+func TestAcceptInviteBadCodesLimited(t *testing.T) {
+	f, _ := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first error
+	for i := range addressLimitAfter {
+		_, _, err := svc.AcceptInvite(ctx, fmt.Sprintf("bad-code-%d", i), "dana", danaPassword, addrA)
+		if kindOf(err) != KindInvalid {
+			t.Fatalf("bad code %d: %v", i, err)
+		}
+		if first == nil {
+			first = err
+		} else if err.Error() != first.Error() {
+			t.Errorf("refusals differ: %q, %q", err, first)
+		}
+	}
+	if n := svc.pwHashes.Load(); n != 0 {
+		t.Errorf("%d password hashes for bad codes, want 0", n)
+	}
+	// Limited: even the right code is refused from that address, the same way.
+	if _, _, err := svc.AcceptInvite(ctx, code, "dana", danaPassword, addrA); err == nil || err.Error() != first.Error() {
+		t.Fatalf("right code from a limited address: %v", err)
+	}
+	if _, _, err := svc.AcceptInvite(ctx, code, "dana", danaPassword, addrB); err != nil {
+		t.Fatalf("right code from another address: %v", err)
+	}
+}
+
+// Waiting for the password-hashing slots respects the request's context.
+func TestPasswordHashingIsBounded(t *testing.T) {
+	f, _ := signInFixture(t)
+	svc := f.srv.Service()
+	if cap(svc.hashSem) != maxConcurrentHashes || maxConcurrentHashes != 4 {
+		t.Fatalf("hash slots = %d, want 4", cap(svc.hashSem))
+	}
+	for range cap(svc.hashSem) {
+		svc.hashSem <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for range cap(svc.hashSem) {
+			<-svc.hashSem
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := svc.SignIn(ctx, SignInRequest{Account: "nobody", Password: "whatever it is", Addr: addrA})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("sign-in with every slot taken: %v, want the context's error", err)
+	}
+}
+
+func TestDummyHashIsWellFormed(t *testing.T) {
+	if ok, err := identity.CheckPassword(dummyHash, "x"); err != nil || ok {
+		t.Errorf("CheckPassword(dummyHash) = %v, %v; want false, nil", ok, err)
+	}
+}
+
+// A refusal records the typed name only when it is a valid name.
+func TestSignInRefusalTarget(t *testing.T) {
+	f, _ := signInFixture(t)
+	svc := f.srv.Service()
+	for _, name := range []string{"nobody", "Not A Name!"} {
+		_, _ = svc.SignIn(context.Background(), SignInRequest{Account: name, Password: "whatever it is", Addr: addrA})
+	}
+	es := auditEntries(t, f, platformOrg, "signin.refuse")
+	if len(es) != 2 || es[0].Target != "nobody" || es[1].Target != "(invalid name)" {
+		t.Errorf("targets: %+v", es)
 	}
 }

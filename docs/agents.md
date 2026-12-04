@@ -563,11 +563,16 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   --org <slug>`.
 - Every refusal reads the same (`sign-in refused`): a wrong name, password
   or code, a code already used, a locked account or a limited address.
-  Five failures of an account within 15 minutes lock it for 15 minutes;
-  twenty from one address refuse that address for 15 minutes. Sign-ins
-  and refusals are audited in the `_platform` log (`signin`,
-  `signin.refuse`) with the name as typed and the address, never the
-  password or the code.
+  Every attempt is counted before it is checked, so attempts sent at once
+  count too: five failures of an account within 15 minutes lock it for 15
+  minutes; twenty attempts from one address (a success is taken back)
+  refuse that address for 15 minutes. Invite codes tried with
+  `accept-invite` count under the address the same way, and a code that is
+  unknown, used or expired gets one answer (`invalid invite`). The server
+  checks at most four passwords at a time. Sign-ins are audited in the
+  `_platform` log as `signin` once the token is issued, refusals as
+  `signin.refuse` with the name as typed (or `(invalid name)`) and the
+  address, never the password or the code.
 - API (no token): `POST /v1/signin` (body
   `{"account":"dana","password":"...","totp":"123456","org":"acme"}`),
   `POST /v1/invites/accept` (body `{"code":"...","name":"dana","password":"..."}`,
