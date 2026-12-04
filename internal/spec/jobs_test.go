@@ -102,6 +102,46 @@ func TestJobsValidate(t *testing.T) {
 	}
 }
 
+func TestJobsEnvIsLiteral(t *testing.T) {
+	const svcSecret = `
+name: x
+services:
+  api:
+    image: x:1
+    secrets: [DB_URL]
+jobs:
+  prune:
+    service: api
+    command: [a]
+    schedule: "0 4 * * *"
+    env: {DB_URL: plain}
+`
+	cases := []struct {
+		name, yaml string
+		want       []string
+	}{
+		{"interpolation", jobYAML("prune", okJob+"    env: {TOKEN: \"pre-${HIDDEN_VALUE}\"}\n"),
+			[]string{`job "prune"`, "TOKEN", "does not interpolate", "secrets:"}},
+		{"job secret", jobYAML("prune", okJob+"    secrets: [TOKEN]\n    env: {TOKEN: plain}\n"),
+			[]string{`job "prune"`, "TOKEN", "secrets"}},
+		{"service secret", svcSecret, []string{`job "prune"`, "DB_URL", `service "api"`, "secrets"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			wantErr(t, c.yaml, c.want...)
+			a := mustParse(t, c.yaml)
+			if err := a.Validate(sizes); err != nil && (strings.Contains(err.Error(), "HIDDEN_VALUE") || strings.Contains(err.Error(), "plain")) {
+				t.Errorf("error shows the env value: %v", err)
+			}
+		})
+	}
+	// A dollar sign alone is a literal value.
+	a := mustParse(t, jobYAML("prune", okJob+"    env: {PRICE: \"$5\"}\n"))
+	if err := a.Validate(sizes); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestJobsExplicitZeroDurationIsAParseError(t *testing.T) {
 	for _, f := range []string{"timeout", "starting_deadline"} {
 		for _, v := range []string{"0s", "-5m"} {

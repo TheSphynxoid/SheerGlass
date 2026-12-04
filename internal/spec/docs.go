@@ -76,7 +76,7 @@ func FieldDocs() map[string]string {
 		"jobs.*.starting_deadline": "How late a run missed during downtime may still start, like 1h; a run missed by longer is dropped.",
 		"jobs.*.secrets":           "The names of extra secrets the job receives as environment variables, besides the service's own; their values are never shown.",
 		"jobs.*.env.*":             "One extra environment variable of the job and its value.",
-		"jobs.*.env":               "Extra environment variables for the job, besides the service's own.",
+		"jobs.*.env":               "Extra environment variables for the job, besides the service's own. Values are used as written, never interpolated: a value with ${ is refused (use secrets: or the service's env), and so is a name that is also one of the job's or the service's secrets.",
 
 		"networks":               "Private networks that services use to talk to each other.",
 		"networks.*":             "One private network.",

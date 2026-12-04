@@ -2,6 +2,7 @@ package spec
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -184,9 +185,20 @@ func (a *App) validateJob(name string, j Job, add func(string, ...any)) {
 			add("job %q: secret name %q must match %s", name, sec, secretNameRe)
 		}
 	}
+	svc := a.Services[j.Service]
 	for _, k := range sortedKeys(j.Env) {
 		if !EnvNameRe.MatchString(k) {
 			add("job %q: env name %q must match %s", name, k, EnvNameRe)
+		}
+		// The value is never named: it may be a secret pasted by mistake.
+		if strings.Contains(j.Env[k], "${") {
+			add("job %q: env %q: job env does not interpolate; use secrets: or the service's env", name, k)
+		}
+		switch {
+		case slices.Contains(j.Secrets, k):
+			add("job %q: env %q is also one of the job's secrets", name, k)
+		case slices.Contains(svc.Secrets, k):
+			add("job %q: env %q is one of service %q's secrets", name, k, j.Service)
 		}
 	}
 }
