@@ -137,26 +137,8 @@ func (r *resolver) run() (map[string]*model.Assignment, map[string][]EnvVar, err
 	if err := r.parseOverrides(); err != nil {
 		return nil, nil, err
 	}
-	for _, sn := range sortedKeys(app.Services) {
-		n, err := Place(app.Services[sn].Placement, r.in.Nodes)
-		if err != nil {
-			return nil, nil, fmt.Errorf("service %q: %w", sn, err)
-		}
-		r.svcNode[sn] = n
-	}
-	if err := r.singleNode(); err != nil {
-		return nil, nil, err
-	}
-	// Resources run with their consumers; unconsumed ones with the services.
-	consumers := r.consumers()
-	for _, rn := range sortedKeys(app.Resources) {
-		node, err := r.placeResource(rn, consumers[rn])
-		if err != nil {
-			return nil, nil, err
-		}
-		r.resNode[rn] = node
-	}
-	if err := r.singleNode(); err != nil {
+	consumers, err := r.place()
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -169,44 +151,8 @@ func (r *resolver) run() (map[string]*model.Assignment, map[string][]EnvVar, err
 	}
 
 	for _, rn := range sortedKeys(app.Resources) {
-		res := app.Resources[rn]
-		a := assignment(r.resNode[rn])
-		switch {
-		case res.Volume != nil:
-			capBytes, err := ParseBytes(res.Volume.Size)
-			if err != nil {
-				return nil, nil, fmt.Errorf("resource %q: size: %w", rn, err)
-			}
-			a.Volumes = append(a.Volumes, model.VolumeSpec{
-				Name: r.prefix + rn, Path: r.in.Org + "/" + app.Name + "/" + rn,
-				Owner: res.Volume.Owner, CapBytes: capBytes,
-			})
-		case res.Postgres != "":
-			if r.in.Data == nil {
-				return nil, nil, fmt.Errorf("resource %q: no data driver", rn)
-			}
-			cs, vols, err := r.in.Data.Containers(r.ctx, r.in.Org, app.Name, rn, res)
-			if err != nil {
-				return nil, nil, fmt.Errorf("resource %q: %w", rn, err)
-			}
-			outs, err := r.in.Data.Outputs(r.ctx, r.in.Org, app.Name, rn, res)
-			if err != nil {
-				return nil, nil, fmt.Errorf("resource %q: outputs: %w", rn, err)
-			}
-			r.outputs[rn] = outs
-			nets := r.resourceNetworks(consumers[rn])
-			for _, c := range cs {
-				c.Labels = r.labels(c.Labels, LabelResource, rn)
-				if len(c.Networks) == 0 {
-					c.Networks = nets
-				}
-				if len(c.Aliases) == 0 {
-					c.Aliases = []string{rn}
-				}
-				a.Containers = append(a.Containers, c)
-				r.resCont[rn] = append(r.resCont[rn], c.Name)
-			}
-			a.Volumes = append(a.Volumes, vols...)
+		if err := r.prepareResource(rn, assignment(r.resNode[rn]), consumers[rn]); err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -236,6 +182,149 @@ func (r *resolver) run() (map[string]*model.Assignment, map[string][]EnvVar, err
 		sort.Slice(a.Volumes, func(i, j int) bool { return a.Volumes[i].Name < a.Volumes[j].Name })
 	}
 	return as, envs, nil
+}
+
+// place decides every service's and resource's machine. It needs no secrets,
+// so ServiceContainer uses it too.
+func (r *resolver) place() (map[string][]string, error) {
+	app := r.in.App
+	for _, sn := range sortedKeys(app.Services) {
+		n, err := Place(app.Services[sn].Placement, r.in.Nodes)
+		if err != nil {
+			return nil, fmt.Errorf("service %q: %w", sn, err)
+		}
+		r.svcNode[sn] = n
+	}
+	if err := r.singleNode(); err != nil {
+		return nil, err
+	}
+	// Resources run with their consumers; unconsumed ones with the services.
+	consumers := r.consumers()
+	for _, rn := range sortedKeys(app.Resources) {
+		node, err := r.placeResource(rn, consumers[rn])
+		if err != nil {
+			return nil, err
+		}
+		r.resNode[rn] = node
+	}
+	if err := r.singleNode(); err != nil {
+		return nil, err
+	}
+	return consumers, nil
+}
+
+// prepareResource adds one resource's volume or containers to a, and records
+// its outputs and container names for services that reference it.
+func (r *resolver) prepareResource(rn string, a *model.Assignment, users []string) error {
+	app := r.in.App
+	res := app.Resources[rn]
+	switch {
+	case res.Volume != nil:
+		capBytes, err := ParseBytes(res.Volume.Size)
+		if err != nil {
+			return fmt.Errorf("resource %q: size: %w", rn, err)
+		}
+		a.Volumes = append(a.Volumes, model.VolumeSpec{
+			Name: r.prefix + rn, Path: r.in.Org + "/" + app.Name + "/" + rn,
+			Owner: res.Volume.Owner, CapBytes: capBytes,
+		})
+	case res.Postgres != "":
+		if r.in.Data == nil {
+			return fmt.Errorf("resource %q: no data driver", rn)
+		}
+		cs, vols, err := r.in.Data.Containers(r.ctx, r.in.Org, app.Name, rn, res)
+		if err != nil {
+			return fmt.Errorf("resource %q: %w", rn, err)
+		}
+		outs, err := r.in.Data.Outputs(r.ctx, r.in.Org, app.Name, rn, res)
+		if err != nil {
+			return fmt.Errorf("resource %q: outputs: %w", rn, err)
+		}
+		r.outputs[rn] = outs
+		nets := r.resourceNetworks(users)
+		for _, c := range cs {
+			c.Labels = r.labels(c.Labels, LabelResource, rn)
+			if len(c.Networks) == 0 {
+				c.Networks = nets
+			}
+			if len(c.Aliases) == 0 {
+				c.Aliases = []string{rn}
+			}
+			a.Containers = append(a.Containers, c)
+			r.resCont[rn] = append(r.resCont[rn], c.Name)
+		}
+		a.Volumes = append(a.Volumes, vols...)
+	}
+	return nil
+}
+
+// ServiceSetup is one service's container with the networks and volumes it
+// needs, on the machine it is placed on.
+type ServiceSetup struct {
+	NodeID    string
+	Container model.Container
+	Networks  []model.NetworkSpec
+	Volumes   []model.VolumeSpec
+}
+
+// ServiceContainer resolves one service's container exactly as Resolve does,
+// but fetches only that service's secrets and the resources it mounts or
+// references, so another service's missing secret does not fail it.
+func ServiceContainer(ctx context.Context, in Input, service string) (ServiceSetup, error) {
+	if in.App == nil {
+		return ServiceSetup{}, errors.New("resolve: no app")
+	}
+	if _, ok := in.App.Services[service]; !ok {
+		return ServiceSetup{}, fmt.Errorf("resolve %s: unknown service %q", in.App.Name, service)
+	}
+	r := &resolver{
+		ctx: ctx, in: in, prefix: "sg-" + in.App.Name + "-",
+		outputs: map[string]map[string]data.Output{},
+		svcNode: map[string]store.Node{}, resNode: map[string]store.Node{},
+		resCont: map[string][]string{},
+	}
+	setup, err := r.serviceSetup(service)
+	if err != nil {
+		return ServiceSetup{}, fmt.Errorf("resolve %s: service %q: %w", in.App.Name, service, err)
+	}
+	return setup, nil
+}
+
+func (r *resolver) serviceSetup(sn string) (ServiceSetup, error) {
+	if err := r.parseOverrides(); err != nil {
+		return ServiceSetup{}, err
+	}
+	consumers, err := r.place()
+	if err != nil {
+		return ServiceSetup{}, err
+	}
+	var scratch model.Assignment
+	var mounted []string
+	for _, rn := range sortedKeys(r.in.App.Resources) {
+		if slices.Contains(consumers[rn], sn) {
+			if err := r.prepareResource(rn, &scratch, consumers[rn]); err != nil {
+				return ServiceSetup{}, err
+			}
+		}
+	}
+	for _, rn := range r.in.App.Services[sn].Mounts {
+		mounted = append(mounted, r.prefix+rn)
+	}
+	c, _, err := r.service(sn)
+	if err != nil {
+		return ServiceSetup{}, err
+	}
+	if err := SetConfigHash(&c); err != nil {
+		return ServiceSetup{}, err
+	}
+	setup := ServiceSetup{NodeID: r.svcNode[sn].ID, Container: c, Networks: r.networks([]model.Container{c})}
+	for _, v := range scratch.Volumes {
+		if slices.Contains(mounted, v.Name) {
+			setup.Volumes = append(setup.Volumes, v)
+		}
+	}
+	sort.Slice(setup.Volumes, func(i, j int) bool { return setup.Volumes[i].Name < setup.Volumes[j].Name })
+	return setup, nil
 }
 
 // parseOverrides reads "<service>.env.<NAME>" overrides, and notes

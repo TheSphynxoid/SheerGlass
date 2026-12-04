@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -527,5 +528,80 @@ func TestExposeRefWithTwoExposedServicesIsRefused(t *testing.T) {
 	in.App.Services["api"].Env["PUBLIC_BASE_URL"] = "${expose.host}"
 	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "0 exposed services") {
 		t.Fatalf("no exposed service err = %v", err)
+	}
+}
+
+func TestServiceContainerMatchesResolve(t *testing.T) {
+	in := input(t)
+	as, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sn := range []string{"api", "web", "caddy"} {
+		got, err := ServiceContainer(context.Background(), in, sn)
+		if err != nil {
+			t.Fatalf("%s: %v", sn, err)
+		}
+		want := container(t, as["n1"], "sg-galerie-"+sn)
+		gj, _ := json.Marshal(got.Container)
+		wj, _ := json.Marshal(want)
+		if string(gj) != string(wj) {
+			t.Errorf("%s: container differs\n got %s\nwant %s", sn, gj, wj)
+		}
+		if got.NodeID != "n1" {
+			t.Errorf("%s: node %q", sn, got.NodeID)
+		}
+		if !reflect.DeepEqual(got.Networks, as["n1"].Networks) {
+			t.Errorf("%s: networks %+v", sn, got.Networks)
+		}
+	}
+	api, _ := ServiceContainer(context.Background(), in, "api")
+	if len(api.Volumes) != 1 || api.Volumes[0].Name != "sg-galerie-media" || api.Volumes[0].Path != "default/galerie/media" {
+		t.Errorf("api volumes: %+v", api.Volumes)
+	}
+	web, _ := ServiceContainer(context.Background(), in, "web")
+	if len(web.Volumes) != 0 {
+		t.Errorf("web volumes: %+v", web.Volumes)
+	}
+}
+
+func TestServiceContainerIgnoresOtherServicesSecrets(t *testing.T) {
+	in := input(t)
+	in.App.Services["web"] = func() spec.Service {
+		s := in.App.Services["web"]
+		s.Secrets = []string{"WEB_ONLY"}
+		return s
+	}()
+	if _, err := ServiceContainer(context.Background(), in, "api"); err != nil {
+		t.Fatalf("api must not need web's secret: %v", err)
+	}
+	if _, err := ServiceContainer(context.Background(), in, "web"); err == nil {
+		t.Fatal("web itself must fail")
+	}
+}
+
+func TestServiceContainerUnknownService(t *testing.T) {
+	_, err := ServiceContainer(context.Background(), input(t), "nope")
+	if err == nil || !strings.Contains(err.Error(), `"nope"`) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestServiceContainerMissingOwnSecretNamesOnlyTheName(t *testing.T) {
+	in := input(t)
+	in.Vault = fakeVault{}
+	_, err := ServiceContainer(context.Background(), in, "api")
+	if err == nil {
+		t.Fatal("want error")
+	}
+	for _, want := range []string{"SESSION_SECRET", `"api"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %s", err, want)
+		}
+	}
+	for _, leak := range []string{sessionSecret, dbPassword} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("error leaks a value: %v", err)
+		}
 	}
 }
