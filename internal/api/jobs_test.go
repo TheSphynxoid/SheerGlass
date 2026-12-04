@@ -365,6 +365,84 @@ func TestJobForbidAgainstAQueuedRun(t *testing.T) {
 	}
 }
 
+func TestJobSkipsDoNotHideAFailedRun(t *testing.T) {
+	ctx := context.Background()
+	f := jobsGalerie(t, `jobs:
+  minutely:
+    service: api
+    command: [sleep, "1000"]
+    schedule: "* * * * *"
+    timeout: 2h
+`)
+	b := baseTime()
+	f.tick(t, b.Add(5*time.Second))
+	f.tick(t, b.Add(time.Minute+5*time.Second))
+	rs := f.jobRuns(t, "minutely")
+	if len(rs) != 1 {
+		t.Fatalf("runs %+v, want one", rs)
+	}
+	hung := rs[0].ID
+	if _, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.node.RunStarted(ctx, f.nodeID, hung); err != nil {
+		t.Fatal(err)
+	}
+	// The run hangs through 60 ticks: one skipped record stands for them.
+	f.tickEvery(t, b.Add(2*time.Minute+5*time.Second), b.Add(61*time.Minute+5*time.Second), time.Minute)
+	rs = f.jobRuns(t, "minutely")
+	if len(rs) != 2 || rs[0].State != store.RunSkipped || rs[1].ID != hung {
+		t.Fatalf("runs %+v, want one skipped record and the hung run", rs)
+	}
+	if last := f.lastFire(t, "minutely"); !last.Equal(b.Add(61 * time.Minute)) {
+		t.Errorf("last fire %v", last)
+	}
+	if err := f.node.FinishRun(ctx, f.nodeID, hung, RunFinish{State: store.RunTimedOut}); err != nil {
+		t.Fatal(err)
+	}
+	f.tick(t, b.Add(62*time.Minute+5*time.Second)) // fires anew, pruning as it inserts
+	rs = f.jobRuns(t, "minutely")
+	if i := slices.IndexFunc(rs, func(r store.Run) bool { return r.ID == hung }); i < 0 || rs[i].State != store.RunTimedOut {
+		t.Fatalf("runs %+v, want the timed out run kept", rs)
+	}
+	if ws := jobWarnings(t, f); len(ws) != 1 || !strings.Contains(ws[0].Message, hung) {
+		t.Errorf("warnings %+v, want the timed out run", ws)
+	}
+}
+
+func TestJobReplaceDoesNotStopTwice(t *testing.T) {
+	ctx := context.Background()
+	f := jobsGalerie(t, `jobs:
+  replace:
+    service: api
+    command: [sleep, "1000"]
+    schedule: "*/10 * * * *"
+    timeout: 24h
+    concurrency: replace
+`)
+	b := baseTime()
+	f.tick(t, b.Add(30*time.Second))
+	f.tick(t, b.Add(10*time.Minute+5*time.Second))
+	first := f.jobRuns(t, "replace")[0].ID
+	if _, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.node.RunStarted(ctx, f.nodeID, first); err != nil {
+		t.Fatal(err)
+	}
+	f.tick(t, b.Add(20*time.Minute+5*time.Second)) // asks first to stop
+	f.tick(t, b.Add(30*time.Minute+5*time.Second)) // first still running, already asked
+	n := 0
+	for _, e := range f.auditActions(t) {
+		if e.Action == "run.stop" && e.Data["run"] == first {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("run.stop for the first run audited %d times, want 1", n)
+	}
+}
+
 func TestJobThatCannotStartIsRecordedFailed(t *testing.T) {
 	f := newFixture(t, time.Second)
 	// Deployed but never done: there is no live image to run.

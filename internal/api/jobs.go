@@ -104,7 +104,9 @@ func jobRequest(j spec.Job) RunRequest {
 // if now is within the job's starting_deadline of it, and is otherwise
 // recorded as a skipped run. While a run of the job is queued or running,
 // concurrency forbid records a skipped run, replace asks for the old runs
-// to stop (audited as run.stop by system) and fires, allow fires. A run
+// not yet asked to stop to stop (audited as run.stop by system) and fires,
+// allow fires. A skip is not recorded when the job's newest run is already
+// a skip for the same reason: one record stands for the streak. A run
 // that cannot be started is recorded as failed. The job's new last fire is
 // saved in the same transaction as the run or record. A failure in one app
 // does not stop the others; the failures are returned together, each
@@ -305,25 +307,38 @@ func (s *Service) tickJob(ctx context.Context, org, app, name string, j spec.Job
 	if due.IsZero() {
 		return s.st.Tx(ctx, save) // a repeated clock time: already fired
 	}
-	if now.Sub(due) > j.StartingDeadline.D() {
-		return s.recordJobRun(ctx, org, app, name, j, store.RunSkipped, skipDeadline, now, save)
-	}
 	runs, err := s.st.Runs(ctx, org, app, name, 0)
 	if err != nil {
 		return err
 	}
-	var active []store.Run
+	skip := func(why string) error {
+		// A skip right behind another for the same reason adds nothing:
+		// one record stands for the streak, so skips do not crowd out the
+		// job's history.
+		if len(runs) > 0 && runs[0].State == store.RunSkipped && runs[0].Error == why {
+			return s.st.Tx(ctx, save)
+		}
+		return s.recordJobRun(ctx, org, app, name, j, store.RunSkipped, why, now, save)
+	}
+	if now.Sub(due) > j.StartingDeadline.D() {
+		return skip(skipDeadline)
+	}
+	var active, toStop []store.Run
 	for _, r := range runs {
 		if !runFinished(r.State) {
 			active = append(active, r)
+			if !r.StopRequested {
+				toStop = append(toStop, r)
+			}
 		}
 	}
 	if len(active) > 0 {
 		switch j.Concurrency {
 		case spec.ConcurrencyForbid:
-			return s.recordJobRun(ctx, org, app, name, j, store.RunSkipped, skipForbid, now, save)
+			return skip(skipForbid)
 		case spec.ConcurrencyReplace:
-			if err := s.stopJobRuns(ctx, name, active, now); err != nil {
+			// A run already asked to stop is not asked (or audited) again.
+			if err := s.stopJobRuns(ctx, name, toStop, now); err != nil {
 				return err
 			}
 		}

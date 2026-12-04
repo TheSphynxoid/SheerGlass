@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,9 +31,13 @@ const (
 // MaxRunOutput is how many trailing bytes of a run's output are kept.
 const MaxRunOutput = 256 << 10
 
-// runHistory is how many finished runs are kept per job (or per service for
-// one-off runs).
+// runHistory is how many finished runs, skipped ones aside, are kept per
+// job (or per service for one-off runs).
 const runHistory = 50
+
+// skipHistory is how many skipped runs are kept per job, apart from
+// runHistory, so that skips do not push failed runs out of a job's history.
+const skipHistory = 10
 
 // ErrRunFinished is returned when a run is already finished (or not in a
 // state that allows the change).
@@ -117,7 +122,8 @@ func nullTS(t time.Time) any {
 }
 
 // InsertRun stores a run and, in the same transaction, prunes finished runs
-// beyond the newest 50 of its job (or, for a one-off, of its service).
+// beyond the newest 50 of its job (or, for a one-off, of its service), and
+// skipped runs beyond the newest 10, counted apart.
 // Queued and running runs are never pruned.
 func (s *Store) InsertRun(ctx context.Context, r Run) error {
 	cmd, err := jsonStrings(r.Command)
@@ -152,19 +158,27 @@ func (s *Store) InsertRun(ctx context.Context, r Run) error {
 		if err != nil {
 			return err
 		}
-		const finished = `state NOT IN ('queued','running')`
-		if r.Job != "" {
-			_, err = tx.q.ExecContext(ctx, `DELETE FROM runs WHERE org_id=? AND app=? AND job=? AND `+finished+`
-				AND id NOT IN (SELECT id FROM runs WHERE org_id=? AND app=? AND job=? AND `+finished+`
-					ORDER BY created_at DESC, id DESC LIMIT ?)`,
-				r.Org, r.App, r.Job, r.Org, r.App, r.Job, runHistory)
-		} else {
-			_, err = tx.q.ExecContext(ctx, `DELETE FROM runs WHERE org_id=? AND app=? AND service=? AND job='' AND `+finished+`
-				AND id NOT IN (SELECT id FROM runs WHERE org_id=? AND app=? AND service=? AND job='' AND `+finished+`
-					ORDER BY created_at DESC, id DESC LIMIT ?)`,
-				r.Org, r.App, r.Service, r.Org, r.App, r.Service, runHistory)
+		// Skipped runs are pruned apart from the others, so a run of skips
+		// does not push a failed run out of the history.
+		const finished = `state NOT IN ('queued','running','skipped')`
+		const skipped = `state='skipped'`
+		scope, args := `org_id=? AND app=? AND job=?`, []any{r.Org, r.App, r.Job}
+		if r.Job == "" {
+			scope, args = `org_id=? AND app=? AND service=? AND job=''`, []any{r.Org, r.App, r.Service}
 		}
-		return err
+		for _, k := range []struct {
+			where string
+			keep  int
+		}{{finished, runHistory}, {skipped, skipHistory}} {
+			q := `DELETE FROM runs WHERE ` + scope + ` AND ` + k.where + `
+				AND id NOT IN (SELECT id FROM runs WHERE ` + scope + ` AND ` + k.where + `
+					ORDER BY created_at DESC, id DESC LIMIT ?)`
+			a := append(append(slices.Clone(args), args...), k.keep)
+			if _, err = tx.q.ExecContext(ctx, q, a...); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

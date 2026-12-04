@@ -232,6 +232,37 @@ func TestFinishRunOnce(t *testing.T) {
 	}
 }
 
+func TestInsertRunPrunesSkippedApart(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	base := time.Now().UTC().Add(-time.Hour)
+	mk := func(id string, i int, state string) Run {
+		r := sampleRun(id)
+		r.Service, r.Job, r.State = "web", "nightly", state
+		r.CreatedAt = base.Add(time.Duration(i) * time.Second)
+		return r
+	}
+	if err := s.InsertRun(ctx, mk("failed", 0, RunFailed)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 60; i++ {
+		if err := s.InsertRun(ctx, mk(fmt.Sprintf("s%02d", i), i, RunSkipped)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := s.Runs(ctx, "default", "shop", "nightly", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 11 || rs[0].ID != "s60" || rs[9].ID != "s51" || rs[10].ID != "failed" {
+		ids := make([]string, len(rs))
+		for i, r := range rs {
+			ids[i] = r.ID
+		}
+		t.Fatalf("runs %v, want the newest 10 skips and the failed run", ids)
+	}
+}
+
 func TestInsertRunPrunesHistory(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
