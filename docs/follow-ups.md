@@ -160,12 +160,12 @@ listed.
 - **A stopped scheduled run is not audited.** `run.finished` is written for
   every manual run and for scheduled runs that failed or timed out, not
   for ones the owner stopped (the `run.stop` entry records the stop).
-- **Runs past the 8-at-once cap wait on the node, not the server.**
-  Fetching a run claims it, so the agent holds the ones beyond its 8 slots
-  in memory and starts them as slots free. One that waits more than 10
-  minutes is marked lost by the server, and an agent restart loses the
-  held ones. Fix: let the agent fetch only as many runs as it has free
-  slots (a `max` on `GET /v1/nodes/{id}/runs`).
+- **A run the owner stopped reads as failed if the agent restarts first.**
+  The agent remembers why it stopped a run in memory only. If it restarts
+  between the stop and reporting the end, the exited container is
+  reported from its exit code: failed (143 or 137), or timed out when
+  that is after the run's deadline. Fix: a small note in the state
+  directory per stopped run.
 - **A held network change waits for the next poll.** When a run's end
   frees a network whose subnet change was refused, the agent applies the
   assignment again after its current long-poll returns (up to about 30

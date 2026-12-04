@@ -211,7 +211,7 @@ func TestNodeRunsResolvesAtFetchAndClearsPendingEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := time.Now()
-	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestNodeRunsResolvesAtFetchAndClearsPendingEnv(t *testing.T) {
 		t.Errorf("row after fetch %+v", row)
 	}
 	// Delivered once.
-	if nr, err := f.node.NodeRuns(ctx, f.nodeID); err != nil || len(nr.Runs) != 0 {
+	if nr, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil || len(nr.Runs) != 0 {
 		t.Errorf("second fetch %+v %v", nr, err)
 	}
 	got, _ := f.owner.Run(ctx, info.ID)
@@ -293,12 +293,12 @@ func TestNodeRunsOnlyOwnNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := NewClient(f.http.URL, reg.NodeToken)
-	if nr, err := other.NodeRuns(ctx, reg.NodeID); err != nil || len(nr.Runs) != 0 {
+	if nr, err := other.NodeRuns(ctx, reg.NodeID, 8); err != nil || len(nr.Runs) != 0 {
 		t.Errorf("other node's runs %+v %v", nr, err)
 	}
-	_, err = other.NodeRuns(ctx, f.nodeID)
+	_, err = other.NodeRuns(ctx, f.nodeID, 8)
 	wantStatus(t, err, http.StatusForbidden)
-	_, err = f.owner.NodeRuns(ctx, f.nodeID)
+	_, err = f.owner.NodeRuns(ctx, f.nodeID, 8)
 	wantStatus(t, err, http.StatusForbidden)
 	wantStatus(t, other.RunStarted(ctx, reg.NodeID, info.ID), http.StatusNotFound)
 	_, err = other.AppendRunOutput(ctx, reg.NodeID, info.ID, 0, []byte("x"))
@@ -318,7 +318,7 @@ func fetchAndStart(t *testing.T, f *fixture) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.node.NodeRuns(ctx, f.nodeID); err != nil {
+	if _, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.node.RunStarted(ctx, f.nodeID, info.ID); err != nil {
@@ -481,7 +481,7 @@ func TestStopRunDeliveredAsStop(t *testing.T) {
 	if err := f.owner.StopRun(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
 	if err != nil || len(nr.Runs) != 0 || !slices.Equal(nr.Stops, []string{id}) {
 		t.Errorf("node runs %+v %v", nr, err)
 	}
@@ -493,7 +493,7 @@ func TestStopRunDeliveredAsStop(t *testing.T) {
 	}
 	// Finished: nothing more to stop.
 	wantStatus(t, f.owner.StopRun(ctx, id), http.StatusConflict)
-	if nr, _ := f.node.NodeRuns(ctx, f.nodeID); len(nr.Stops) != 0 {
+	if nr, _ := f.node.NodeRuns(ctx, f.nodeID, 8); len(nr.Stops) != 0 {
 		t.Errorf("stops after the finish %+v", nr)
 	}
 
@@ -505,7 +505,7 @@ func TestStopRunDeliveredAsStop(t *testing.T) {
 	if err := f.owner.StopRun(ctx, info.ID); err != nil {
 		t.Fatal(err)
 	}
-	if nr, _ := f.node.NodeRuns(ctx, f.nodeID); len(nr.Runs) != 0 {
+	if nr, _ := f.node.NodeRuns(ctx, f.nodeID, 8); len(nr.Runs) != 0 {
 		t.Errorf("stopped queued run delivered: %+v", nr)
 	}
 	if got, _ := f.owner.Run(ctx, info.ID); got.State != store.RunStopped {
@@ -519,7 +519,7 @@ func TestStopRunDeliveredAsStop(t *testing.T) {
 	if err := f.st.RequestStop(ctx, org, info.ID); err != nil {
 		t.Fatal(err)
 	}
-	if nr, _ := f.node.NodeRuns(ctx, f.nodeID); len(nr.Runs) != 0 {
+	if nr, _ := f.node.NodeRuns(ctx, f.nodeID, 8); len(nr.Runs) != 0 {
 		t.Errorf("stop-requested queued run delivered: %+v", nr)
 	}
 	if row, _ := f.st.Run(ctx, org, info.ID); row.State != store.RunStopped || row.PendingEnv != nil {
@@ -583,7 +583,7 @@ func TestNoSecretInRunsListingOrErrors(t *testing.T) {
 	if _, err := f.st.DB().ExecContext(ctx, `DELETE FROM secrets WHERE org_id=? AND app=? AND name=?`, org, "galerie", "EXTRA"); err != nil {
 		t.Fatal(err)
 	}
-	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,7 +685,7 @@ func TestNodeRunsKeepsClaimedRunsOnALaterError(t *testing.T) {
 		WHEN NEW.id='`+second.ID+`' BEGIN SELECT RAISE(ABORT, 'claim failed'); END`); err != nil {
 		t.Fatal(err)
 	}
-	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +698,7 @@ func TestNodeRunsKeepsClaimedRunsOnALaterError(t *testing.T) {
 	if _, err := f.st.DB().ExecContext(ctx, `DROP TRIGGER fail_claim`); err != nil {
 		t.Fatal(err)
 	}
-	if nr, err = f.node.NodeRuns(ctx, f.nodeID); err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != second.ID {
+	if nr, err = f.node.NodeRuns(ctx, f.nodeID, 8); err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != second.ID {
 		t.Errorf("next fetch %+v %v", nr, err)
 	}
 }
@@ -727,7 +727,7 @@ func TestLiveImageIsTheDoneDeployments(t *testing.T) {
 	if info.Image != "nginx:1.27" {
 		t.Errorf("image %q, want the done deployment's", info.Image)
 	}
-	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
 	if err != nil || len(nr.Runs) != 1 || nr.Runs[0].Container.Image != "nginx:1.27" {
 		t.Errorf("node runs %+v %v", nr, err)
 	}
@@ -812,7 +812,7 @@ func failAtFetch(t *testing.T, breakIt func(f *fixture), want string) {
 		t.Fatal(err)
 	}
 	breakIt(f)
-	nr, err := f.node.NodeRuns(ctx, f.nodeID)
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -877,4 +877,86 @@ func TestFinishErrorTruncatedOnARune(t *testing.T) {
 	if !utf8.ValidString(got.Error) || !strings.HasSuffix(got.Error, "...") || len(got.Error) > maxRunError+3 {
 		t.Errorf("error %q", got.Error[len(got.Error)-10:])
 	}
+}
+
+// The node takes at most max runs, oldest first; the rest stay queued for
+// its next fetch, and stops are listed whatever max is.
+func TestNodeRunsHandsOutAtMostMax(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	running := fetchAndStart(t, f)
+	if err := f.owner.StopRun(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for range 3 {
+		info, err := f.owner.StartRun(ctx, "galerie", migrateReq())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, info.ID)
+		time.Sleep(2 * time.Millisecond) // distinct created_at
+	}
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 0)
+	if err != nil || len(nr.Runs) != 0 || !slices.Equal(nr.Stops, []string{running}) {
+		t.Fatalf("max 0: %+v %v", nr, err)
+	}
+	nr, err = f.node.NodeRuns(ctx, f.nodeID, 2)
+	if err != nil || len(nr.Runs) != 2 || nr.Runs[0].ID != ids[0] || nr.Runs[1].ID != ids[1] {
+		t.Fatalf("max 2: %+v %v", nr, err)
+	}
+	if row, _ := f.st.Run(ctx, org, ids[2]); !row.FetchedAt.IsZero() || row.PendingEnv == nil {
+		t.Errorf("the run past max was claimed: %+v", row)
+	}
+	nr, err = f.node.NodeRuns(ctx, f.nodeID, 2)
+	if err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != ids[2] {
+		t.Fatalf("next fetch: %+v %v", nr, err)
+	}
+	// A bad max is refused.
+	req, _ := http.NewRequest(http.MethodGet, f.http.URL+"/v1/nodes/"+f.nodeID+"/runs?max=-1", nil)
+	req.Header.Set("Authorization", "Bearer "+f.node.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("max=-1: %d", resp.StatusCode)
+	}
+}
+
+// An agent that restarted between starting a run's container and reporting
+// it reports it on adoption: accepted late, again when already running,
+// and refused only once the run finished. A stop then reaches the node.
+func TestRunStartedIsIdempotentAndLate(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	info, err := f.owner.StartRun(ctx, "galerie", migrateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil {
+		t.Fatal(err)
+	}
+	// The agent restarts here; the adoption reports the start.
+	if err := f.node.RunStarted(ctx, f.nodeID, info.ID); err != nil {
+		t.Fatalf("late started: %v", err)
+	}
+	if err := f.node.RunStarted(ctx, f.nodeID, info.ID); err != nil {
+		t.Fatalf("started again: %v", err)
+	}
+	if row, _ := f.st.Run(ctx, org, info.ID); row.State != store.RunRunning {
+		t.Fatalf("row %+v", row)
+	}
+	if err := f.owner.StopRun(ctx, info.ID); err != nil {
+		t.Fatal(err)
+	}
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
+	if err != nil || !slices.Equal(nr.Stops, []string{info.ID}) {
+		t.Fatalf("stops %+v %v", nr, err)
+	}
+	if err := f.node.FinishRun(ctx, f.nodeID, info.ID, RunFinish{State: store.RunStopped}); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, f.node.RunStarted(ctx, f.nodeID, info.ID), http.StatusConflict)
 }

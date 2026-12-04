@@ -630,14 +630,17 @@ func (c *Client) StopRun(ctx context.Context, id string) error {
 	return err
 }
 
-// NodeRuns returns the runs the node must start and those it must stop.
-func (c *Client) NodeRuns(ctx context.Context, nodeID string) (NodeRuns, error) {
+// NodeRuns returns at most max runs the node must start (oldest first; the
+// rest stay queued) and those it must stop.
+func (c *Client) NodeRuns(ctx context.Context, nodeID string, max int) (NodeRuns, error) {
 	var out NodeRuns
-	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/runs", c.Token, nil, &out)
+	q := url.Values{"max": {strconv.Itoa(max)}}
+	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/runs?"+q.Encode(), c.Token, nil, &out)
 	return out, err
 }
 
-// RunStarted reports that the node started a run's container.
+// RunStarted reports that the node started (or adopted) a run's
+// container; reporting it again is accepted until the run finishes.
 func (c *Client) RunStarted(ctx context.Context, nodeID, id string) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/runs/"+seg(id)+"/started", c.Token, nil, nil)
 	return err

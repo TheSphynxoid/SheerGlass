@@ -221,7 +221,7 @@ func (d *Driver) runFilters(id string) client.Filters {
 }
 
 // errNoRun is returned for a run id without a managed run container.
-var errNoRun = errors.New("no such run container")
+var errNoRun = runtime.ErrNoRunContainer
 
 // findRun returns run id's container, which must be managed and carry
 // LabelRun=id: nothing else is ever touched by the Run methods.
@@ -290,6 +290,9 @@ func (d *Driver) WaitRun(ctx context.Context, id string) (int, error) {
 		}
 		return int(r.StatusCode), nil
 	case err := <-res.Error:
+		if cerrdefs.IsNotFound(err) {
+			return 0, fmt.Errorf("run %s: wait: %w", id, errNoRun)
+		}
 		return 0, fmt.Errorf("run %s: wait: %w", id, err)
 	}
 }

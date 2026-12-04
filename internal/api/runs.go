@@ -18,6 +18,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/redact"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -659,9 +660,19 @@ func (s *Service) nodeRun(ctx context.Context, org, nodeID, id string) (store.Ru
 	return r, err
 }
 
-// handleNodeRuns answers GET /v1/nodes/{id}/runs (Service.nodeRuns).
+// handleNodeRuns answers GET /v1/nodes/{id}/runs?max= (Service.nodeRuns).
+// Without max, every queued run is handed out.
 func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.nodeRuns(r.Context(), p.org, p.nodeID)
+	limit := -1
+	if v := r.URL.Query().Get("max"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "max must be a number of runs (0 or more)")
+			return
+		}
+		limit = n
+	}
+	out, err := s.nodeRuns(r.Context(), p.org, p.nodeID, limit)
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -669,12 +680,14 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 	writeJSON(w, http.StatusOK, out)
 }
 
-// nodeRuns hands the node its queued runs, each resolved now (its pending
-// env applied, then cleared from the row) and claimed so it is delivered
-// once, and the ids of its running runs to stop. A queued run whose stop
+// nodeRuns hands the node its queued runs, oldest first and at most limit
+// of them (no limit when negative: the node's free slots), each resolved
+// now (its pending env applied, then cleared from the row) and claimed so
+// it is delivered once; the others stay queued for a later fetch. It also
+// lists the ids of its running runs to stop. A queued run whose stop
 // was asked for is finished as stopped instead; one that no longer
 // resolves is finished as failed, its error naming names only.
-func (s *Service) nodeRuns(ctx context.Context, org, nodeID string) (NodeRuns, error) {
+func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (NodeRuns, error) {
 	if err := s.sweepLostRuns(ctx, org); err != nil {
 		return NodeRuns{}, err
 	}
@@ -696,6 +709,8 @@ func (s *Service) nodeRuns(ctx context.Context, org, nodeID string) (NodeRuns, e
 			continue
 		case !r.FetchedAt.IsZero():
 			continue // delivered already; the node reports it
+		case limit >= 0 && len(out.Runs) >= limit:
+			continue // no free slot: stays queued
 		}
 		// A failure from here on is this run's alone: it is logged (store
 		// errors carry no values) and the run skipped, and the runs
@@ -764,7 +779,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	}
 	setup, err := ri.serviceSetup(ctx, r.Service, r.Image)
 	if err != nil {
-		return NodeRun{}, "could not prepare the run: " + redact(err.Error(), r.PendingEnv), nil
+		return NodeRun{}, "could not prepare the run: " + redact.Env(err.Error(), r.PendingEnv), nil
 	}
 	if setup.NodeID != r.NodeID {
 		return NodeRun{}, "could not prepare the run: the app's placement changed since its last deploy; redeploy first", nil
@@ -803,17 +818,6 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	return NodeRun{ID: r.ID, Container: run, Networks: setup.Networks, Volumes: setup.Volumes, Deadline: deadline.UTC()}, "", nil
 }
 
-// redact replaces every value of env in s (an error that should name only
-// names; this is a second guard).
-func redact(s string, env map[string]string) string {
-	for _, v := range env {
-		if v != "" {
-			s = strings.ReplaceAll(s, v, "[redacted]")
-		}
-	}
-	return s
-}
-
 // handleRunStarted answers POST /v1/nodes/{id}/runs/{run}/started
 // (Service.startedRun).
 func (s *Server) handleRunStarted(w http.ResponseWriter, r *http.Request, p principal) {
@@ -824,15 +828,26 @@ func (s *Server) handleRunStarted(w http.ResponseWriter, r *http.Request, p prin
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// startedRun records that the node started its run. A finished (or
-// stopped) run is KindConflict: the node must stop its container.
+// startedRun records that the node started its run. It is idempotent: a
+// run already running on the node is accepted again (an agent that
+// restarted reports the runs it adopts), and a run fetched long ago is
+// accepted late as long as it has not finished. A finished (or stopped)
+// run is KindConflict: the node must stop its container.
 func (s *Service) startedRun(ctx context.Context, org, nodeID, id string) error {
-	if _, err := s.nodeRun(ctx, org, nodeID, id); err != nil {
+	r, err := s.nodeRun(ctx, org, nodeID, id)
+	if err != nil {
 		return err
 	}
-	err := s.st.StartRun(ctx, org, id, time.Now())
+	if r.State == store.RunRunning {
+		return nil
+	}
+	err = s.st.StartRun(ctx, org, id, time.Now())
 	if errors.Is(err, store.ErrRunFinished) {
-		return serviceErr(KindConflict, "run %s is not queued (finished or already started)", id)
+		// Lost a race with another report of the start, or it finished.
+		if r, rerr := s.st.Run(ctx, org, id); rerr == nil && r.State == store.RunRunning {
+			return nil
+		}
+		return serviceErr(KindConflict, "run %s already finished", id)
 	}
 	if err != nil {
 		return err

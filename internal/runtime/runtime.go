@@ -67,6 +67,10 @@ type Runtime interface {
 // changed; applying the same assignment after the run ends succeeds.
 var ErrRunHoldsNetwork = errors.New("a run container uses the network")
 
+// ErrNoRunContainer is wrapped by the Run methods when the run has no
+// container (it was removed, or never created).
+var ErrNoRunContainer = errors.New("no such run container")
+
 // RunSpec is one run to start: the service's container adjusted by the
 // control plane (Cmd set; ports, health, aliases and files cleared), the
 // networks and volumes it uses, and when it must end. The container's

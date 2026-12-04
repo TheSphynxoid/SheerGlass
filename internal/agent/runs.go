@@ -4,32 +4,34 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/redact"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
 
 // Runs. After each poll the agent adopts the run containers it finds with
-// no worker (Runtime.Runs) and then fetches its runs from the control
-// plane: new ones to start and running ones to stop. Each run has its own
-// goroutine: start the container, report it started, stream its output in
-// chunks at their byte offset, wait for its exit, report how it ended, then
-// remove it. Deadlines and stop requests use StopRun, which never waits for
-// an Apply. The agent's own log names runs, apps and states only: never a
-// command's output or env.
+// no worker (Runtime.Runs) and then fetches from the control plane at most
+// as many new runs as it has free slots, and the running ones to stop. Each
+// run has its own goroutine: start the container, report it started,
+// stream its output in chunks at their byte offset, wait for its exit,
+// report how it ended, then remove it. Deadlines and stop requests use
+// StopRun, which never waits for an Apply. When the agent stops, its runs
+// go on; the next agent adopts them. The agent's own log names runs, apps
+// and states only: never a command's output or env.
 
 const (
-	// maxActiveRuns is how many runs a node runs at once; runs fetched
-	// beyond it wait in the agent, in order, for a free slot.
+	// maxActiveRuns is how many runs a node runs at once; the others stay
+	// queued on the control plane until a slot is free.
 	maxActiveRuns = 8
 	// runChunk caps one output POST.
 	runChunk = 64 << 10
-	// runBufferCap caps the output a run keeps in memory while the
-	// control plane cannot take it; older bytes are dropped first.
+	// runBufferCap caps the output a run keeps in memory, the chunk in
+	// flight included, while the control plane cannot take it; older
+	// bytes are dropped first.
 	runBufferCap = 1 << 20
 	// defaultRunFlush is how often buffered output is sent.
 	defaultRunFlush = time.Second
@@ -54,17 +56,18 @@ const (
 
 // runWorker tracks the node's runs. Its methods are safe for concurrent use.
 type runWorker struct {
-	a      *Agent
-	mu     sync.Mutex
-	active map[string]*runTask // runs with a goroutine
-	held   []api.NodeRun       // fetched, waiting for a free slot
-	wg     sync.WaitGroup
-	ended  chan struct{} // a run's goroutine ended (cap 1)
+	a       *Agent
+	mu      sync.Mutex
+	active  map[string]*runTask // runs with a goroutine
+	reasons map[string]string   // why this agent stopped a run (timed_out, stopped), until its end is reported
+	wg      sync.WaitGroup
+	ended   chan struct{} // a run's goroutine ended (cap 1)
 }
 
 // runTask is one run's goroutine.
 type runTask struct {
 	id, app  string
+	env      map[string]string // the run's env values, to keep them out of logs; nil when adopted
 	stopOnce sync.Once
 	stop     chan struct{} // closed when the control plane asks for a stop
 }
@@ -76,30 +79,31 @@ func (t *runTask) String() string {
 	return "run " + t.id + " (" + t.app + ")"
 }
 
+// redact removes the run's env values from an engine or server error.
+func (t *runTask) redact(err error) string { return redact.Env(err.Error(), t.env) }
+
 func (t *runTask) requestStop() { t.stopOnce.Do(func() { close(t.stop) }) }
 
 func newRunWorker(a *Agent) *runWorker {
-	return &runWorker{a: a, active: map[string]*runTask{}, ended: make(chan struct{}, 1)}
+	return &runWorker{a: a, active: map[string]*runTask{}, reasons: map[string]string{}, ended: make(chan struct{}, 1)}
 }
 
-// claim registers a goroutine for id; false if it has one already.
+// claimLocked registers a goroutine for id; false if it has one already.
 // Callers hold w.mu.
-func (w *runWorker) claimLocked(id, app string) (*runTask, bool) {
+func (w *runWorker) claimLocked(id, app string, env map[string]string) (*runTask, bool) {
 	if _, ok := w.active[id]; ok {
 		return nil, false
 	}
-	t := &runTask{id: id, app: app, stop: make(chan struct{})}
+	t := &runTask{id: id, app: app, env: env, stop: make(chan struct{})}
 	w.active[id] = t
 	w.wg.Add(1)
 	return t, true
 }
 
-// done releases t, starts the next held run if a slot is free, and
-// signals that a run ended.
-func (w *runWorker) done(ctx context.Context, t *runTask) {
+// done releases t and signals that a run ended.
+func (w *runWorker) done(t *runTask) {
 	w.mu.Lock()
 	delete(w.active, t.id)
-	w.startHeldLocked(ctx)
 	w.mu.Unlock()
 	select {
 	case w.ended <- struct{}{}:
@@ -108,34 +112,25 @@ func (w *runWorker) done(ctx context.Context, t *runTask) {
 	w.wg.Done()
 }
 
-// startHeldLocked starts held runs while slots are free; none once ctx
-// has ended.
-func (w *runWorker) startHeldLocked(ctx context.Context) {
-	for ctx.Err() == nil && len(w.held) > 0 && len(w.active) < maxActiveRuns {
-		nr := w.held[0]
-		w.held = w.held[1:]
-		if t, ok := w.claimLocked(nr.ID, nr.Container.Labels[resolve.LabelApp]); ok {
-			go w.runNew(ctx, t, nr)
-		}
-	}
+// free is how many more runs the node may take now.
+func (w *runWorker) free() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return max(0, maxActiveRuns-len(w.active))
 }
 
-// add takes a run the control plane handed out: started now if a slot is
-// free, else held. An id with a goroutine (an adopted container) or
-// already held is never started again.
+// add starts a run the control plane handed out, unless its id has a
+// goroutine (an adopted container): a run is never started twice. The
+// control plane hands out no more than the free slots asked for.
 func (w *runWorker) add(ctx context.Context, nr api.NodeRun) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, ok := w.active[nr.ID]; ok {
+	if ctx.Err() != nil {
 		return
 	}
-	for _, h := range w.held {
-		if h.ID == nr.ID {
-			return
-		}
+	if t, ok := w.claimLocked(nr.ID, nr.Container.Labels[resolve.LabelApp], nr.Container.Env); ok {
+		go w.runNew(ctx, t, nr)
 	}
-	w.held = append(w.held, nr)
-	w.startHeldLocked(ctx)
 }
 
 // adopt gives a run container found on the engine a goroutine, unless it
@@ -143,7 +138,10 @@ func (w *runWorker) add(ctx context.Context, nr api.NodeRun) {
 func (w *runWorker) adopt(ctx context.Context, rc runtime.RunContainer) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if t, ok := w.claimLocked(rc.ID, ""); ok {
+	if ctx.Err() != nil {
+		return
+	}
+	if t, ok := w.claimLocked(rc.ID, "", nil); ok {
 		go w.runAdopted(ctx, t, rc)
 	}
 }
@@ -158,30 +156,40 @@ func (w *runWorker) stop(ctx context.Context, id string, listed bool, onEngine m
 		t.requestStop()
 		return
 	}
-	for i, h := range w.held {
-		if h.ID == id {
-			w.held = append(w.held[:i:i], w.held[i+1:]...)
-			if t, ok := w.claimLocked(id, h.Container.Labels[resolve.LabelApp]); ok {
-				go w.finishOnly(ctx, t, api.RunFinish{State: runStopped, Error: "stopped before it started"})
-			}
-			return
-		}
-	}
-	if !listed || onEngine[id] {
+	if !listed || onEngine[id] || ctx.Err() != nil {
 		return
 	}
-	if t, ok := w.claimLocked(id, ""); ok {
+	if t, ok := w.claimLocked(id, "", nil); ok {
 		go w.finishOnly(ctx, t, api.RunFinish{State: runStopped, Error: "the run's container was not found on the node"})
 	}
+}
+
+func (w *runWorker) setReason(id, r string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.reasons[id] = r
+}
+
+func (w *runWorker) reason(id string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.reasons[id]
+}
+
+func (w *runWorker) forgetReason(id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.reasons, id)
 }
 
 // wait waits for every run goroutine to return (after ctx ended).
 func (w *runWorker) wait() { w.wg.Wait() }
 
 // syncRuns adopts the engine's run containers that have no goroutine, then
-// fetches the control plane's runs: it starts the new ones and stops those
-// it is asked to. Adoption comes first, so a run whose container exists is
-// never started a second time.
+// fetches the control plane's runs, at most as many as there are free
+// slots: it starts the new ones and stops those it is asked to. Adoption
+// comes first, so a run whose container exists is never started a second
+// time.
 func (a *Agent) syncRuns(ctx context.Context) {
 	onEngine, listed := a.adoptRuns(ctx)
 	fctx := ctx
@@ -190,7 +198,7 @@ func (a *Agent) syncRuns(ctx context.Context) {
 		fctx, cancel = context.WithTimeout(ctx, a.ReportTimeout)
 		defer cancel()
 	}
-	nr, err := a.Client.NodeRuns(fctx, a.NodeID)
+	nr, err := a.Client.NodeRuns(fctx, a.NodeID, a.runs.free())
 	if err != nil {
 		if ctx.Err() == nil {
 			a.logf("sheerglass-agent: fetch runs: %v", err)
@@ -225,7 +233,7 @@ func (a *Agent) adoptRuns(ctx context.Context) (onEngine map[string]bool, listed
 
 // runNew starts a fetched run and sees it through.
 func (w *runWorker) runNew(ctx context.Context, t *runTask, nr api.NodeRun) {
-	defer w.done(ctx, t)
+	defer w.done(t)
 	a := w.a
 	if !time.Now().Before(nr.Deadline) {
 		a.logf("sheerglass-agent: %s: timed_out before it started", t)
@@ -237,61 +245,92 @@ func (w *runWorker) runNew(ctx context.Context, t *runTask, nr api.NodeRun) {
 		if ctx.Err() != nil {
 			return
 		}
-		msg := "could not start the container: " + redact(err.Error(), nr.Container.Env)
+		msg := "could not start the container: " + t.redact(err)
 		a.logf("sheerglass-agent: %s: failed: %s", t, msg)
 		w.finishAndRemove(ctx, t, api.RunFinish{State: runFailed, Error: msg}, nr.Deadline)
 		return
 	}
 	a.logf("sheerglass-agent: %s: started", t)
-	stopped, reason := w.watch(ctx, t, nr.Deadline)
+	exited, reason := w.watch(ctx, t, nr.Deadline)
+	if !w.reportStarted(ctx, t, nr.Deadline, false) {
+		close(exited)
+		return
+	}
+	w.follow(ctx, t, nr.Deadline, time.Time{}, newRunOutput(true), exited, reason)
+}
+
+// reportStarted reports t's start, retrying. It returns false when t must
+// not be followed: ctx ended, or the control plane refused the start (the
+// run finished meanwhile, or it does not know the run), and the container
+// was then stopped and removed. An adopted run (adopted) the control plane
+// does not know is kept, and followed, until its deadline plus
+// runUnknownGrace.
+func (w *runWorker) reportStarted(ctx context.Context, t *runTask, deadline time.Time, adopted bool) bool {
+	a := w.a
 	status, err := w.post(ctx, t, "report the start", func(c context.Context) error {
 		return a.Client.RunStarted(c, a.NodeID, t.id)
 	})
-	if err != nil && status == 0 { // ctx ended
-		close(stopped)
-		return
+	switch {
+	case err == nil:
+		return true
+	case status == 0: // ctx ended
+		return false
+	case adopted && status == http.StatusNotFound && time.Now().Before(deadline.Add(runUnknownGrace)):
+		a.logf("sheerglass-agent: %s: unknown to the control plane; followed until 10 minutes past its deadline", t)
+		return true
 	}
-	if err != nil {
-		// Refused: the run was stopped (or is unknown) meanwhile.
-		a.logf("sheerglass-agent: %s: the control plane refused its start (%d); stopping and removing it", t, status)
-		close(stopped)
-		if err := a.Runtime.StopRun(ctx, t.id); err != nil && ctx.Err() == nil {
-			a.logf("sheerglass-agent: %s: stop: %v", t, redact(err.Error(), nr.Container.Env))
-		}
-		w.remove(ctx, t)
-		return
+	a.logf("sheerglass-agent: %s: the control plane refused its start (%d); stopping and removing it", t, status)
+	if err := a.Runtime.StopRun(ctx, t.id); err != nil && ctx.Err() == nil {
+		a.logf("sheerglass-agent: %s: stop: %s", t, t.redact(err))
 	}
-	w.follow(ctx, t, nr.Deadline, time.Time{}, newRunOutput(true), stopped, reason)
+	w.remove(ctx, t)
+	return false
 }
 
 // runAdopted sees through a run container this agent did not start (it
 // restarted, or a worker gave the container up). An exited one is finished
-// from its exit code; a running one is followed from now.
+// from its exit code; a running one is reported started and followed from
+// now.
 func (w *runWorker) runAdopted(ctx context.Context, t *runTask, rc runtime.RunContainer) {
-	defer w.done(ctx, t)
+	defer w.done(t)
 	a := w.a
 	if !rc.Running {
-		f := api.RunFinish{State: runSucceeded}
-		switch {
-		case rc.StartedAt.IsZero():
-			f = api.RunFinish{State: runFailed, Error: "the container never started"}
-		case rc.ExitCode != 0:
-			f.State = runFailed
-		}
-		if !rc.StartedAt.IsZero() {
-			code := rc.ExitCode
-			f.ExitCode = &code
-		}
+		f := exitedFinish(rc, w.reason(rc.ID), time.Now())
 		a.logf("sheerglass-agent: %s: found exited; %s", t, f.State)
 		w.finishAndRemove(ctx, t, f, rc.Deadline)
 		return
 	}
 	a.logf("sheerglass-agent: %s: adopted", t)
 	since := time.Now()
+	exited, reason := w.watch(ctx, t, rc.Deadline)
+	if !w.reportStarted(ctx, t, rc.Deadline, true) {
+		close(exited)
+		return
+	}
 	out := newRunOutput(false)
 	_, _ = out.Write([]byte(runMissingNote))
-	stopped, reason := w.watch(ctx, t, rc.Deadline)
-	w.follow(ctx, t, rc.Deadline, since, out, stopped, reason)
+	w.follow(ctx, t, rc.Deadline, since, out, exited, reason)
+}
+
+// exitedFinish is how an exited run container ended: from why this agent
+// stopped it (reason, if it did), else from its exit code. A container
+// killed (137) or terminated (143) after its deadline timed out: the agent
+// stopped it before a restart. One that never started failed.
+func exitedFinish(rc runtime.RunContainer, reason string, now time.Time) api.RunFinish {
+	if rc.StartedAt.IsZero() {
+		return api.RunFinish{State: runFailed, Error: "the container never started"}
+	}
+	code := rc.ExitCode
+	f := api.RunFinish{State: runSucceeded, ExitCode: &code}
+	switch {
+	case reason != "":
+		f.State = reason
+	case (code == 137 || code == 143) && !now.Before(rc.Deadline):
+		f.State = runTimedOut
+	case code != 0:
+		f.State = runFailed
+	}
+	return f
 }
 
 // watch stops t's container at deadline or when the control plane asks,
@@ -318,15 +357,16 @@ func (w *runWorker) watch(ctx context.Context, t *runTask, deadline time.Time) (
 		mu.Lock()
 		why = r
 		mu.Unlock()
+		w.setReason(t.id, r)
 		w.a.logf("sheerglass-agent: %s: stopping (%s)", t, r)
 		backoff := w.backoff()
 		for {
 			err := w.a.Runtime.StopRun(ctx, t.id)
-			if err == nil {
+			if err == nil || errors.Is(err, runtime.ErrNoRunContainer) {
 				return
 			}
 			if ctx.Err() == nil {
-				w.a.logf("sheerglass-agent: %s: stop: %v (retrying)", t, err)
+				w.a.logf("sheerglass-agent: %s: stop: %s (retrying)", t, t.redact(err))
 			}
 			select {
 			case <-exited:
@@ -347,8 +387,8 @@ func (w *runWorker) watch(ctx context.Context, t *runTask, deadline time.Time) (
 
 // follow streams t's output into out from since, waits for its exit,
 // sends every byte, then reports the end and removes the container. When
-// ctx ends first, nothing is reported or removed: the next agent adopts it.
-// It closes exited.
+// ctx ends first, nothing is reported, stopped or removed: the run goes on
+// and the next agent adopts it. It closes exited.
 func (w *runWorker) follow(ctx context.Context, t *runTask, deadline, since time.Time, out *runOutput, exited chan struct{}, reason func() string) {
 	a := w.a
 	sent := make(chan struct{})
@@ -361,12 +401,16 @@ func (w *runWorker) follow(ctx context.Context, t *runTask, deadline, since time
 	logsDone := make(chan struct{})
 	go func() {
 		defer close(logsDone)
-		if err := a.Runtime.RunLogs(lctx, t.id, since, out); err != nil && lctx.Err() == nil {
-			a.logf("sheerglass-agent: %s: reading output: %v", t, err)
+		err := a.Runtime.RunLogs(lctx, t.id, since, out)
+		if err != nil && lctx.Err() == nil && !errors.Is(err, runtime.ErrNoRunContainer) {
+			a.logf("sheerglass-agent: %s: reading output: %s", t, t.redact(err))
 		}
 	}()
 	code, werr := a.Runtime.WaitRun(ctx, t.id)
 	close(exited)
+	if werr != nil {
+		stopLogs() // gone, or left for the next adoption: no more output here
+	}
 	select {
 	case <-logsDone:
 	case <-time.After(runLogsGrace):
@@ -378,26 +422,38 @@ func (w *runWorker) follow(ctx context.Context, t *runTask, deadline, since time
 	if ctx.Err() != nil {
 		return
 	}
-	if werr != nil {
+	var f api.RunFinish
+	switch r := reason(); {
+	case errors.Is(werr, runtime.ErrNoRunContainer):
+		f = api.RunFinish{State: runFailed, Error: "the run's container disappeared"}
+		if r != "" {
+			f.State = r
+		}
+	case werr != nil:
 		// Unknown whether it still runs: leave it for the next adoption
 		// rather than kill it.
-		a.logf("sheerglass-agent: %s: wait: %v; left for the next check", t, werr)
+		a.logf("sheerglass-agent: %s: wait: %s; left for the next check", t, t.redact(werr))
 		return
+	default:
+		f = api.RunFinish{State: runSucceeded, ExitCode: &code}
+		switch {
+		case r != "":
+			f.State = r
+		case code != 0:
+			f.State = runFailed
+		}
 	}
-	f := api.RunFinish{State: runSucceeded, ExitCode: &code}
-	switch r := reason(); {
-	case r != "":
-		f.State = r
-	case code != 0:
-		f.State = runFailed
+	if f.ExitCode != nil {
+		a.logf("sheerglass-agent: %s: %s (exit code %d)", t, f.State, *f.ExitCode)
+	} else {
+		a.logf("sheerglass-agent: %s: %s", t, f.State)
 	}
-	a.logf("sheerglass-agent: %s: %s (exit code %d)", t, f.State, code)
 	w.finishAndRemove(ctx, t, f, deadline)
 }
 
 // finishOnly reports how a run with no container ended.
 func (w *runWorker) finishOnly(ctx context.Context, t *runTask, f api.RunFinish) {
-	defer w.done(ctx, t)
+	defer w.done(t)
 	w.a.logf("sheerglass-agent: %s: %s", t, f.State)
 	_, _ = w.post(ctx, t, "report the end", func(c context.Context) error {
 		return w.a.Client.FinishRun(c, w.a.NodeID, t.id, f)
@@ -423,6 +479,7 @@ func (w *runWorker) finishAndRemove(ctx context.Context, t *runTask, f api.RunFi
 	if err != nil {
 		w.a.logf("sheerglass-agent: %s: the control plane refused its end (%d); removing it", t, status)
 	}
+	w.forgetReason(t.id)
 	w.remove(ctx, t)
 }
 
@@ -430,7 +487,7 @@ func (w *runWorker) finishAndRemove(ctx context.Context, t *runTask, f api.RunFi
 // finds the container and finishes it again.
 func (w *runWorker) remove(ctx context.Context, t *runTask) {
 	if err := w.a.Runtime.RemoveRun(ctx, t.id); err != nil && ctx.Err() == nil {
-		w.a.logf("sheerglass-agent: %s: remove: %v", t, err)
+		w.a.logf("sheerglass-agent: %s: remove: %s", t, t.redact(err))
 	}
 }
 
@@ -456,7 +513,7 @@ func (w *runWorker) post(ctx context.Context, t *runTask, what string, fn func(c
 			return s, err
 		}
 		if !logged {
-			w.a.logf("sheerglass-agent: %s: %s: %v (retrying)", t, what, err)
+			w.a.logf("sheerglass-agent: %s: %s: %s (retrying)", t, what, t.redact(err))
 			logged = true
 		}
 		select {
@@ -528,7 +585,7 @@ func (w *runWorker) sendOutput(ctx context.Context, t *runTask, out *runOutput) 
 		}
 		for {
 			if chunk == nil {
-				chunk = out.take(runChunk)
+				chunk = out.take()
 			}
 			if len(chunk) == 0 {
 				chunk = nil
@@ -553,7 +610,7 @@ func (w *runWorker) sendOutput(ctx context.Context, t *runTask, out *runOutput) 
 					out.refuse()
 					return
 				}
-				a.logf("sheerglass-agent: %s: send output: %v (retrying)", t, err)
+				a.logf("sheerglass-agent: %s: send output: %s (retrying)", t, t.redact(err))
 				select {
 				case <-ctx.Done():
 					return
@@ -568,6 +625,7 @@ func (w *runWorker) sendOutput(ctx context.Context, t *runTask, out *runOutput) 
 				base, known = total, true
 			case total == base+int64(len(chunk)):
 				base, chunk = total, nil
+				out.acked()
 			default:
 				base = total // resend the chunk where the control plane is
 			}
@@ -576,17 +634,21 @@ func (w *runWorker) sendOutput(ctx context.Context, t *runTask, out *runOutput) 
 }
 
 // runOutput buffers a run's output between the engine and the control
-// plane. Writes never block or fail, so the engine's stream is always
-// drained; past runBufferCap the oldest unsent bytes are dropped and
-// replaced by one note.
+// plane, in segments of at most runChunk bytes (a segment is sent as one
+// chunk). Writes never block or fail, so the engine's stream is always
+// drained. The buffer and the chunk in flight together never pass
+// runBufferCap: the oldest unsent bytes are dropped first, and one note
+// takes their place.
 type runOutput struct {
-	synced  bool          // the control plane's total is known (0 for a new run)
-	kick    chan struct{} // a full chunk is waiting, or the output ended
-	mu      sync.Mutex
-	buf     []byte
-	noted   bool // buf starts with runDroppedNote, unsent
-	closed  bool
-	refused bool
+	synced   bool          // the control plane's total is known (0 for a new run)
+	kick     chan struct{} // a full chunk is waiting, or the output ended
+	mu       sync.Mutex
+	segs     [][]byte // unsent, oldest first
+	size     int      // bytes in segs
+	inflight int      // bytes taken and not yet acknowledged
+	noted    bool     // segs[0] is runDroppedNote, unsent
+	closed   bool
+	refused  bool
 }
 
 func newRunOutput(synced bool) *runOutput {
@@ -596,27 +658,48 @@ func newRunOutput(synced bool) *runOutput {
 func (o *runOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	n := len(p)
 	if o.refused {
-		return len(p), nil
+		return n, nil
 	}
-	o.buf = append(o.buf, p...)
-	if over := len(o.buf) - runBufferCap; over > 0 {
-		keep := 0
-		if o.noted {
-			keep = len(runDroppedNote)
-		} else {
-			over += len(runDroppedNote)
+	for len(p) > 0 {
+		o.makeRoomLocked(min(len(p), runChunk))
+		last := len(o.segs) - 1
+		if last < 0 || len(o.segs[last]) >= runChunk || (o.noted && last == 0) {
+			o.segs = append(o.segs, make([]byte, 0, runChunk))
+			last++
 		}
-		rest := o.buf[min(keep+over, len(o.buf)):]
-		nb := make([]byte, 0, runBufferCap)
-		nb = append(nb, runDroppedNote...)
-		o.buf = append(nb, rest...)
-		o.noted = true
+		k := min(runChunk-len(o.segs[last]), len(p))
+		o.segs[last] = append(o.segs[last], p[:k]...)
+		o.size += k
+		p = p[k:]
 	}
-	if len(o.buf) >= runChunk {
+	if o.size >= runChunk {
 		o.signal()
 	}
-	return len(p), nil
+	return n, nil
+}
+
+// makeRoomLocked drops the oldest unsent bytes (after the note, which it
+// adds first) until k more bytes fit within runBufferCap.
+func (o *runOutput) makeRoomLocked(k int) {
+	for o.inflight+o.size+k > runBufferCap {
+		if !o.noted {
+			o.segs = append([][]byte{[]byte(runDroppedNote)}, o.segs...)
+			o.size += len(runDroppedNote)
+			o.noted = true
+			continue
+		}
+		if len(o.segs) < 2 {
+			return // only the note is left; cannot happen with runChunk << runBufferCap
+		}
+		d := min(o.inflight+o.size+k-runBufferCap, len(o.segs[1]))
+		o.segs[1] = o.segs[1][d:]
+		o.size -= d
+		if len(o.segs[1]) == 0 {
+			o.segs = append(o.segs[:1], o.segs[2:]...)
+		}
+	}
 }
 
 func (o *runOutput) signal() {
@@ -626,18 +709,28 @@ func (o *runOutput) signal() {
 	}
 }
 
-// take removes and returns up to n buffered bytes.
-func (o *runOutput) take(n int) []byte {
+// take removes and returns the oldest segment (nil if none); it stays
+// counted against the cap until acked.
+func (o *runOutput) take() []byte {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	n = min(n, len(o.buf))
-	if n == 0 {
+	if len(o.segs) == 0 {
 		return nil
 	}
-	b := append([]byte(nil), o.buf[:n]...)
-	o.buf = o.buf[n:]
+	b := o.segs[0]
+	o.segs[0] = nil
+	o.segs = o.segs[1:]
+	o.size -= len(b)
+	o.inflight = len(b)
 	o.noted = false
 	return b
+}
+
+// acked marks the chunk last taken as stored.
+func (o *runOutput) acked() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.inflight = 0
 }
 
 // close marks the end of the output.
@@ -658,16 +751,5 @@ func (o *runOutput) isClosed() bool {
 func (o *runOutput) refuse() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.refused, o.buf = true, nil
-}
-
-// redact replaces every env value in s: errors from the engine should name
-// keys only, and this is a second guard.
-func redact(s string, env map[string]string) string {
-	for _, v := range env {
-		if v != "" {
-			s = strings.ReplaceAll(s, v, "[redacted]")
-		}
-	}
-	return s
+	o.refused, o.segs, o.size, o.inflight = true, nil, 0, 0
 }

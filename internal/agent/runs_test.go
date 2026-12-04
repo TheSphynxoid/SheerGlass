@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,10 +44,13 @@ type runRuntime struct {
 	stops    []string
 	removes  []string
 	startErr error
-	cur, max int // running containers now, at most
+	waitErr  map[string]error // returned once by WaitRun
+	cur, max int              // running containers now, at most
 }
 
-func newRunRuntime() *runRuntime { return &runRuntime{runs: map[string]*fakeRun{}} }
+func newRunRuntime() *runRuntime {
+	return &runRuntime{runs: map[string]*fakeRun{}, waitErr: map[string]error{}}
+}
 
 func (f *runRuntime) StartRun(_ context.Context, s runtime.RunSpec) error {
 	f.mu.Lock()
@@ -125,6 +129,17 @@ func (f *runRuntime) RunLogs(ctx context.Context, id string, _ time.Time, w io.W
 }
 
 func (f *runRuntime) WaitRun(ctx context.Context, id string) (int, error) {
+	f.mu.Lock()
+	werr, ok := f.waitErr[id]
+	delete(f.waitErr, id)
+	if r, found := f.runs[id]; ok && found && errors.Is(werr, runtime.ErrNoRunContainer) {
+		f.exitLocked(r, 137) // gone
+		delete(f.runs, id)
+	}
+	f.mu.Unlock()
+	if ok {
+		return 0, werr
+	}
 	r, ok := f.get(id)
 	if !ok {
 		return 0, fmt.Errorf("run %s: no such run container", id)
@@ -205,6 +220,7 @@ type runServer struct {
 	// 502, as if the answer was lost.
 	lose       map[string]bool
 	assignment *model.Assignment // served once
+	maxes      []int             // the max of every fetch
 }
 
 func newRunServer(t *testing.T) *runServer {
@@ -247,8 +263,14 @@ func (s *runServer) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case p == "/runs" && r.Method == http.MethodGet:
 		s.mu.Lock()
-		out := api.NodeRuns{Runs: s.queue, Stops: []string{}}
-		s.queue = nil
+		n := len(s.queue)
+		if v := r.URL.Query().Get("max"); v != "" {
+			m, _ := strconv.Atoi(v)
+			s.maxes = append(s.maxes, m)
+			n = min(n, m)
+		}
+		out := api.NodeRuns{Runs: s.queue[:n:n], Stops: []string{}}
+		s.queue = s.queue[n:]
 		for id := range s.stops {
 			if rr, ok := s.runs[id]; !ok || rr.finish == nil {
 				out.Stops = append(out.Stops, id)
@@ -278,7 +300,7 @@ func (s *runServer) handle(w http.ResponseWriter, r *http.Request) {
 		rr := s.run(id)
 		switch what {
 		case "started":
-			if s.refuse[id] || rr.started {
+			if s.refuse[id] || rr.finish != nil {
 				w.WriteHeader(http.StatusConflict)
 				w.Write([]byte(`{"error":"run is not queued"}`))
 				return
@@ -584,8 +606,9 @@ func TestRunWorkerRemovesUnknownExpired(t *testing.T) {
 	rt.adopt(&fakeRun{id: "rn-0c", startedAt: time.Now().Add(-time.Minute), deadline: time.Now().Add(time.Hour)})
 	a, _ := newRunAgent(t, s, rt)
 	runFor(t, a, both(removed(rt, "rn-0a"), removed(rt, "rn-0b")))
-	if _, stops, _ := rt.calls(); len(stops) != 1 || stops[0] != "rn-0b" {
-		t.Errorf("stops = %v, want [rn-0b]", stops)
+	// Stopped by its deadline and by the refused start: rn-0b only.
+	if _, stops, _ := rt.calls(); len(stops) == 0 || slices.ContainsFunc(stops, func(id string) bool { return id != "rn-0b" }) {
+		t.Errorf("stops = %v, want rn-0b only", stops)
 	}
 	if removed(rt, "rn-0c")() {
 		t.Error("an unknown run before its deadline plus 10 minutes was removed")
@@ -630,6 +653,11 @@ func TestRunWorkerConcurrencyCap(t *testing.T) {
 	if p := rt.peak(); p != 8 {
 		t.Errorf("at most %d runs at once, want 8", p)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.maxes) == 0 || s.maxes[0] != 8 || !slices.Contains(s.maxes, 0) {
+		t.Errorf("fetches asked for %v: want 8 first and 0 while full", s.maxes)
+	}
 }
 
 // A chunk the server stored but whose answer was lost is not stored
@@ -659,7 +687,7 @@ func TestRunOutputDropsOldestWithANote(t *testing.T) {
 	o.Write([]byte("FIRST"))
 	o.Write([]byte(strings.Repeat("y", runBufferCap)))
 	o.Write([]byte("new"))
-	b := o.take(runBufferCap * 2)
+	b := drain(o)
 	if len(b) > runBufferCap {
 		t.Errorf("kept %d bytes, want at most %d", len(b), runBufferCap)
 	}
@@ -747,5 +775,178 @@ func TestRunEndDoesNotReapply(t *testing.T) {
 	})
 	if g := rt.appliedGens(); len(g) != 1 {
 		t.Errorf("applied generations %v, want one apply", g)
+	}
+}
+
+// drain takes every buffered byte, acknowledging each chunk.
+func drain(o *runOutput) []byte {
+	var b []byte
+	for {
+		c := o.take()
+		if c == nil {
+			return b
+		}
+		if len(c) > runChunk {
+			panic("a chunk over runChunk")
+		}
+		b = append(b, c...)
+		o.acked()
+	}
+}
+
+// The chunk in flight counts against the cap, and Writes stay bounded.
+func TestRunOutputBoundIncludesChunkInFlight(t *testing.T) {
+	o := newRunOutput(true)
+	o.Write([]byte(strings.Repeat("a", runChunk)))
+	inflight := o.take() // not acknowledged: the server cannot be reached
+	for range 40 {
+		o.Write([]byte(strings.Repeat("b", 100<<10)))
+		o.mu.Lock()
+		used := o.size + o.inflight
+		o.mu.Unlock()
+		if used > runBufferCap {
+			t.Fatalf("%d bytes held, cap %d", used, runBufferCap)
+		}
+	}
+	o.Write([]byte("tail"))
+	if len(inflight) != runChunk {
+		t.Fatalf("chunk in flight %d bytes", len(inflight))
+	}
+	o.acked()
+	rest := drain(o)
+	if len(rest)+len(inflight) > runBufferCap || !strings.HasPrefix(string(rest), runDroppedNote) ||
+		!strings.HasSuffix(string(rest), "tail") {
+		t.Errorf("rest %d bytes, starts %q", len(rest), rest[:min(len(rest), 70)])
+	}
+}
+
+// When the agent stops mid-run, the run goes on: nothing is stopped,
+// removed or finished.
+func TestRunWorkerAgentStopLeavesRunsRunning(t *testing.T) {
+	s := newRunServer(t)
+	rt := newRunRuntime()
+	s.add(nodeRun("rn-60", "sleep"))
+	a, _ := newRunAgent(t, s, rt)
+	runFor(t, a, func() bool { return s.state("rn-60").started })
+	_, stops, removes := rt.calls()
+	if len(stops) != 0 || len(removes) != 0 {
+		t.Errorf("stops %v removes %v", stops, removes)
+	}
+	if r, ok := rt.get("rn-60"); !ok || !r.running {
+		t.Error("the run did not outlive the agent")
+	}
+	if st := s.state("rn-60"); st.finishes != 0 {
+		t.Errorf("finish posted %d times", st.finishes)
+	}
+}
+
+// A run whose container disappears is finished as failed; a wait that
+// fails otherwise leaves the container for the next adoption.
+func TestRunWorkerWaitErrors(t *testing.T) {
+	s := newRunServer(t)
+	rt := newRunRuntime()
+	rt.waitErr["rn-61"] = fmt.Errorf("run rn-61: wait: %w", runtime.ErrNoRunContainer)
+	rt.waitErr["rn-62"] = errors.New("run rn-62: wait: engine unavailable")
+	s.add(nodeRun("rn-61", "sleep"), nodeRun("rn-62", "sleep"))
+	a, _ := newRunAgent(t, s, rt)
+	go func() {
+		// rn-62 is re-adopted after its failed wait; then it ends.
+		for s.state("rn-62").finishes == 0 && !strings.Contains(string(s.state("rn-62").output), "may be missing") {
+			time.Sleep(time.Millisecond)
+		}
+		rt.exit("rn-62", 0)
+	}()
+	runFor(t, a, both(finished(s, "rn-61"), finished(s, "rn-62")))
+	if f := s.state("rn-61").finish; f.State != "failed" || f.Error != "the run's container disappeared" {
+		t.Errorf("rn-61 finish = %+v", f)
+	}
+	st := s.state("rn-62")
+	if st.finish.State != "succeeded" || st.finishes != 1 {
+		t.Errorf("rn-62 finish = %+v (%d)", st.finish, st.finishes)
+	}
+	if starts, _, _ := rt.calls(); len(starts) != 2 {
+		t.Errorf("starts %v", starts)
+	}
+}
+
+// A stop for a run the node has no container for finishes it as stopped.
+func TestRunWorkerStopForARunNotOnTheNode(t *testing.T) {
+	s := newRunServer(t)
+	rt := newRunRuntime()
+	s.stop("rn-63")
+	a, _ := newRunAgent(t, s, rt)
+	runFor(t, a, finished(s, "rn-63"))
+	if f := s.state("rn-63").finish; f.State != "stopped" || !strings.Contains(f.Error, "not found") {
+		t.Errorf("finish = %+v", f)
+	}
+}
+
+// When the server holds a different total than the agent expects, the
+// chunk is sent again at the server's total.
+func TestRunWorkerResendsAtServerTotal(t *testing.T) {
+	s := newRunServer(t)
+	rt := newRunRuntime()
+	s.setOutput("rn-64", []byte("12345"))
+	s.add(nodeRun("rn-64", "print", "hello\n", "0"))
+	a, _ := newRunAgent(t, s, rt)
+	runFor(t, a, finished(s, "rn-64"))
+	st := s.state("rn-64")
+	if string(st.output) != "12345hello\n" {
+		t.Errorf("output %q", st.output)
+	}
+	if len(st.offsets) < 2 || st.offsets[0] != 0 || st.offsets[1] != 5 {
+		t.Errorf("offsets %v, want 0 then 5", st.offsets)
+	}
+}
+
+// An adopted run is reported started, so a stop asked for afterwards
+// reaches it; a refusal of that start stops and removes it.
+func TestRunWorkerAdoptedRunReportsStarted(t *testing.T) {
+	s := newRunServer(t)
+	rt := newRunRuntime()
+	rt.adopt(&fakeRun{id: "rn-65", running: true, startedAt: time.Now(), deadline: time.Now().Add(time.Hour)})
+	rt.adopt(&fakeRun{id: "rn-66", running: true, startedAt: time.Now(), deadline: time.Now().Add(time.Hour)})
+	s.refuse["rn-66"] = true
+	a, _ := newRunAgent(t, s, rt)
+	go func() {
+		for !s.state("rn-65").started {
+			time.Sleep(time.Millisecond)
+		}
+		s.stop("rn-65")
+	}()
+	runFor(t, a, both(finished(s, "rn-65"), removed(rt, "rn-65"), removed(rt, "rn-66")))
+	if f := s.state("rn-65").finish; f.State != "stopped" {
+		t.Errorf("rn-65 finish = %+v", f)
+	}
+	if st := s.state("rn-66"); st.finishes != 0 {
+		t.Errorf("rn-66 finished %d times", st.finishes)
+	}
+	_, stops, _ := rt.calls()
+	if !slices.Contains(stops, "rn-66") {
+		t.Errorf("stops %v: the refused adopted run was not stopped", stops)
+	}
+}
+
+func TestExitedFinish(t *testing.T) {
+	now := time.Now()
+	past, future := now.Add(-time.Minute), now.Add(time.Hour)
+	for _, c := range []struct {
+		code     int
+		deadline time.Time
+		reason   string
+		want     string
+	}{
+		{0, future, "", "succeeded"},
+		{2, future, "", "failed"},
+		{143, future, "", "failed"},
+		{143, past, "", "timed_out"},
+		{137, past, "", "timed_out"},
+		{1, past, "", "failed"},
+		{143, future, "stopped", "stopped"},
+	} {
+		f := exitedFinish(runtime.RunContainer{ID: "rn-1", ExitCode: c.code, StartedAt: past, Deadline: c.deadline}, c.reason, now)
+		if f.State != c.want || f.ExitCode == nil || *f.ExitCode != c.code {
+			t.Errorf("%+v: %+v", c, f)
+		}
 	}
 }
