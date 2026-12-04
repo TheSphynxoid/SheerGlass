@@ -369,6 +369,37 @@ A run left `running` more than 10 minutes past its deadline, taken by its
 node but not started within an hour, or queued for a day with no node
 fetching it, is marked `failed` ("lost").
 
+### Runs (CLI)
+
+```sh
+sheerglass run galerie api -- python manage.py migrate
+sheerglass run galerie api --env DEBUG=1 --secret SMTP_PASSWORD --timeout 30m -- ./task --flag
+sheerglass run galerie api --build -- ./migrate     # builds the service from ./sheerglass.yaml, runs that image, deploys nothing
+sheerglass run galerie api --detach -- sleep 600    # prints the run id and how to follow it
+sheerglass runs galerie                             # ID STATE EXIT SERVICE JOB TRIGGER STARTED DURATION
+sheerglass runs show rn-1                           # the record: env and secret names, never values
+sheerglass runs logs rn-1 -f                        # the kept output; -f follows until the run ends
+sheerglass runs stop rn-1 --yes
+```
+
+- Everything after `--` is the command, as an argument list: its flags
+  belong to it, and nothing reaches a shell. `--env NAME=value` needs the
+  `=`; `--secret NAME` names one of the app's vault secrets.
+- `run` follows the output and exits with the command's exit code: 124 when
+  the run timed out, 130 when it was stopped, 1 when it could not start (the
+  reason is on stderr). `--detach` does not follow.
+- Ctrl-C does not stop the run by itself. On a terminal it asks `stop the
+  run? [y/N]`; without one it detaches. Either way it prints
+  `the run goes on: sheerglass runs logs <id> -f` and exits 130. A lost
+  connection is retried for 2 minutes, then detaches the same way (exit 1).
+- `--build` needs the spec's service to have a `build`, a git repo, and the
+  server's `registry` setting; it pushes `<registry>/<app>-<service>:<tag>`
+  and runs it by digest. `--build` and `--image` exclude each other.
+- `runs logs` says `[earlier output not kept]` when only the last 256 KiB
+  remain. `runs stop` asks unless `--yes`; without a terminal it needs
+  `--yes`.
+- `run <app> --job <name>` is not available yet.
+
 ### Nodes and tokens
 
 ```sh

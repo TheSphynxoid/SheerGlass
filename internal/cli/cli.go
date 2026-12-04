@@ -59,6 +59,13 @@ commands:
                                  (recovery: copy this build over SSH, as before)
   rollback --ssh <user@host> [--server-only|--agent-only] [--backup <UTC time>] [--yes]
                                  (put back the release an upgrade replaced, database included)
+  run <app> <service> [--image ref | --build] [--env NAME=value]... [--secret NAME]... [--timeout 1h] [--detach] -- <command> [args...]
+                                 (a command in a throwaway container of the service; exits with its exit code)
+  run <app> --job <name> [--detach]
+  runs <app> [--job name]
+  runs show <id>
+  runs logs <id> [-f]
+  runs stop <id> [--yes]
   version
 
 Every command takes --server <url> and --token-file <path>. They override
@@ -86,6 +93,9 @@ type CLI struct {
 	// UpgradeCall bounds one poll (0: 15 s); UpgradeStall is how long a
 	// request may stay unstarted and unpending (0: 3 minutes).
 	UpgradeCall, UpgradeStall time.Duration
+	// RunRetry is how long `run` and `runs logs -f` retry a lost connection
+	// (0: 2 minutes); RunCall bounds one output long-poll (0: 40 s).
+	RunRetry, RunCall time.Duration
 	// Version is this build's version ("" prints "dev").
 	Version string
 }
@@ -112,10 +122,25 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		fmt.Fprint(c.Stderr, usage)
 		return 1
 	}
-	err := c.dispatch(ctx, args[0], args[1:])
+	return c.exitCode(c.dispatch(ctx, args[0], args[1:]))
+}
+
+// ExitError ends the command with exit code Code and prints nothing: the
+// command already said what it had to. `run` uses it to pass on the exit
+// code of the command it ran.
+type ExitError struct{ Code int }
+
+func (e ExitError) Error() string { return fmt.Sprintf("exit code %d", e.Code) }
+
+// exitCode is the process exit code for err, printing it unless it is nil,
+// a shown help or an ExitError.
+func (c *CLI) exitCode(err error) int {
+	var ee ExitError
 	switch {
 	case err == nil, errors.Is(err, errHelpShown):
 		return 0
+	case errors.As(err, &ee):
+		return ee.Code
 	default:
 		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", err)
 		return 1
@@ -167,6 +192,10 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.upgrade(ctx, args)
 	case "rollback":
 		return c.rollback(ctx, args)
+	case "run":
+		return c.run(ctx, args)
+	case "runs":
+		return c.runs(ctx, args)
 	case "version", "--version":
 		fmt.Fprintln(c.Stdout, c.version())
 		return nil

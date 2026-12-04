@@ -1,0 +1,439 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+)
+
+// fakeRun is a run the fake server serves: its output, final record and
+// the requests it received.
+type fakeRun struct {
+	mu      sync.Mutex
+	started []api.RunRequest
+	stopped int
+	data    string // the output kept
+	start   int64  // offset of data[0]
+	done    bool
+	info    api.RunInfo
+	// hang makes an output request for from >= len(data) wait for the
+	// client to go away instead of answering.
+	hang bool
+	hung atomic.Int32 // requests now waiting
+}
+
+func intp(n int) *int { return &n }
+
+func (h *harness) serveRuns(t *testing.T, fr *fakeRun) {
+	t.Helper()
+	h.mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.Info{Registry: "registry.test/me", Domain: "example.test", Version: "test"})
+	})
+	h.mux.HandleFunc("POST /v1/apps/shop/runs", func(w http.ResponseWriter, r *http.Request) {
+		var req api.RunRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		fr.mu.Lock()
+		fr.started = append(fr.started, req)
+		fr.mu.Unlock()
+		writeJSON(w, api.RunInfo{ID: "rn-1", App: "shop", Service: req.Service, State: "queued"})
+	})
+	h.mux.HandleFunc("GET /v1/apps/shop/runs", func(w http.ResponseWriter, r *http.Request) {
+		fr.mu.Lock()
+		defer fr.mu.Unlock()
+		writeJSON(w, api.RunsResponse{Runs: []api.RunInfo{fr.info}})
+	})
+	h.mux.HandleFunc("GET /v1/runs/rn-1", func(w http.ResponseWriter, r *http.Request) {
+		fr.mu.Lock()
+		defer fr.mu.Unlock()
+		writeJSON(w, fr.info)
+	})
+	h.mux.HandleFunc("POST /v1/runs/rn-1/stop", func(w http.ResponseWriter, r *http.Request) {
+		fr.mu.Lock()
+		fr.stopped++
+		fr.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	h.mux.HandleFunc("GET /v1/runs/rn-1/output", func(w http.ResponseWriter, r *http.Request) {
+		from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
+		fr.mu.Lock()
+		total := fr.start + int64(len(fr.data))
+		hang, done := fr.hang, fr.done
+		out := api.RunOutput{Start: fr.start, Total: total, Done: done}
+		if from < total {
+			out.Start = max(from, fr.start)
+			out.Data = []byte(fr.data[out.Start-fr.start:])
+		} else {
+			out.Start = total
+		}
+		fr.mu.Unlock()
+		if hang && from >= total {
+			fr.hung.Add(1)
+			<-r.Context().Done()
+			return
+		}
+		writeJSON(w, out)
+	})
+}
+
+func finished(state string, code *int) api.RunInfo {
+	return api.RunInfo{ID: "rn-1", App: "shop", Service: "api", State: state, ExitCode: code, Trigger: "manual"}
+}
+
+func TestRunFollowsAndExitsWithCode(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{data: "hello\nworld\n", done: true, info: finished("failed", intp(3))}
+	h.serveRuns(t, fr)
+	code := h.run("run", "shop", "api", "--env", "A=b", "--secret", "TOKEN", "--timeout", "30m", "--", "ls", "-la")
+	if code != 3 {
+		t.Fatalf("exit %d, want 3; stderr %q", code, h.stderr.String())
+	}
+	if h.stdout.String() != "hello\nworld\n" {
+		t.Errorf("stdout %q", h.stdout.String())
+	}
+	if strings.Contains(h.stderr.String(), "sheerglass:") {
+		t.Errorf("an exit code is not an error message: %q", h.stderr.String())
+	}
+	got := fr.started[0]
+	want := api.RunRequest{Service: "api", Command: []string{"ls", "-la"}, Env: map[string]string{"A": "b"},
+		Secrets: []string{"TOKEN"}, Timeout: "30m"}
+	if !slices.Equal(got.Command, want.Command) || got.Service != "api" || got.Env["A"] != "b" ||
+		!slices.Equal(got.Secrets, want.Secrets) || got.Timeout != "30m" || got.Image != "" {
+		t.Errorf("request %+v, want %+v", got, want)
+	}
+}
+
+func TestRunSucceededExitsZero(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{data: "ok\n", done: true, info: finished("succeeded", intp(0))})
+	if code := h.run("run", "shop", "api", "--", "true"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.stderr.String())
+	}
+}
+
+func TestRunDetach(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{info: finished("running", nil)}
+	h.serveRuns(t, fr)
+	if code := h.run("run", "shop", "api", "--detach", "--", "sleep", "100"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.stderr.String())
+	}
+	out := h.stdout.String()
+	if !strings.Contains(out, "rn-1") || !strings.Contains(out, "sheerglass runs logs rn-1 -f") {
+		t.Errorf("stdout %q", out)
+	}
+	for _, r := range h.sent() {
+		if strings.Contains(r, "/output") {
+			t.Errorf("detach followed output: %s", r)
+		}
+	}
+}
+
+func TestRunBuildSendsDigestWithoutDeploy(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{data: "x", done: true, info: finished("succeeded", intp(0))}
+	h.serveRuns(t, fr)
+	h.runner.head, h.runner.digests = testSHA, map[string]string{"registry.test/me/shop-api:abc1234": "sha256:feed"}
+	dir := writeSpec(t, shopSpec)
+	if code := h.run("run", "shop", "api", "--build", "--dir", dir, "--", "migrate"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.stderr.String())
+	}
+	if len(h.runner.builds) != 1 {
+		t.Fatalf("builds %d, want 1 (only the run's service)", len(h.runner.builds))
+	}
+	if got := fr.started[0].Image; got != "registry.test/me/shop-api@sha256:feed" {
+		t.Errorf("image %q", got)
+	}
+	for _, r := range h.sent() {
+		if strings.Contains(r, "/deploy") {
+			t.Errorf("run --build deployed: %s", r)
+		}
+	}
+}
+
+func TestRunBuildAndImageExclusive(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{})
+	if code := h.run("run", "shop", "api", "--build", "--image", "x:1", "--", "true"); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(h.stderr.String(), "--build") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestRunCtrlCWithoutTerminalDetaches(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{data: "partial\n", hang: true, info: finished("running", nil)}
+	h.serveRuns(t, fr)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for fr.hung.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	code := h.cli.Run(ctx, []string{"run", "shop", "api", "--", "sleep", "9"})
+	if code != 130 {
+		t.Fatalf("exit %d, want 130; stderr %q", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "the run goes on: sheerglass runs logs rn-1 -f") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+	if fr.stopped != 0 {
+		t.Error("the run was stopped without asking")
+	}
+}
+
+func TestRunCtrlCYesStops(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{data: "partial\n", hang: true, info: finished("running", nil)}
+	h.serveRuns(t, fr)
+	old := stdinIsTerminal
+	stdinIsTerminal = func(io.Reader) bool { return true }
+	defer func() { stdinIsTerminal = old }()
+	h.cli.Stdin = strings.NewReader("y\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for fr.hung.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	code := h.cli.Run(ctx, []string{"run", "shop", "api", "--", "sleep", "9"})
+	if code != 130 {
+		t.Fatalf("exit %d, want 130; stderr %q", code, h.stderr.String())
+	}
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	if fr.stopped != 1 {
+		t.Errorf("stops %d, want 1", fr.stopped)
+	}
+	if !strings.Contains(h.stdout.String(), "stop the run? [y/N]") {
+		t.Errorf("no prompt: %q", h.stdout.String())
+	}
+}
+
+func TestRunCtrlCNoDetaches(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{data: "partial\n", hang: true, info: finished("running", nil)}
+	h.serveRuns(t, fr)
+	old := stdinIsTerminal
+	stdinIsTerminal = func(io.Reader) bool { return true }
+	defer func() { stdinIsTerminal = old }()
+	h.cli.Stdin = strings.NewReader("n\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for fr.hung.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	code := h.cli.Run(ctx, []string{"run", "shop", "api", "--", "sleep", "9"})
+	if code != 130 || fr.stopped != 0 {
+		t.Fatalf("exit %d stops %d", code, fr.stopped)
+	}
+	if !strings.Contains(h.stderr.String(), "the run goes on") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestRunLostConnectionDetaches(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{info: finished("running", nil)})
+	h.cli.RunRetry = 50 * time.Millisecond
+	h.mux = http.NewServeMux() // every later request is a 502
+	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			writeJSON(w, api.RunInfo{ID: "rn-1", State: "queued"})
+			return
+		}
+		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+	})
+	code := h.run("run", "shop", "api", "--", "true")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1; stderr %q", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "the run goes on: sheerglass runs logs rn-1 -f") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestRunTimedOutExits124(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{data: "slow\n", done: true, info: finished("timed_out", nil)})
+	if code := h.run("run", "shop", "api", "--", "sleep", "9"); code != 124 {
+		t.Fatalf("exit %d, want 124", code)
+	}
+}
+
+func TestRunStoppedExits130(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{done: true, info: finished("stopped", nil)})
+	if code := h.run("run", "shop", "api", "--", "sleep", "9"); code != 130 {
+		t.Fatalf("exit %d, want 130", code)
+	}
+}
+
+func TestRunFailedStartExits1(t *testing.T) {
+	h := newHarness(t)
+	info := finished("failed", nil)
+	info.Error = "image not found"
+	h.serveRuns(t, &fakeRun{done: true, info: info})
+	if code := h.run("run", "shop", "api", "--", "x"); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(h.stderr.String(), "image not found") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestRunsListShowLogsStop(t *testing.T) {
+	h := newHarness(t)
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	end := now.Add(90 * time.Second)
+	info := finished("failed", intp(2))
+	info.Job, info.Trigger = "nightly", "schedule"
+	info.StartedAt, info.FinishedAt = &now, &end
+	info.EnvNames, info.SecretNames = []string{"A"}, []string{"TOKEN"}
+	info.Command = []string{"echo", "hi"}
+	fr := &fakeRun{data: "line\n", done: true, info: info}
+	h.serveRuns(t, fr)
+
+	if code := h.run("runs", "shop"); code != 0 {
+		t.Fatalf("runs: exit %d; stderr %q", code, h.stderr.String())
+	}
+	for _, want := range []string{"ID", "STATE", "EXIT", "SERVICE", "JOB", "TRIGGER", "STARTED", "DURATION", "rn-1", "failed", "nightly", "schedule", "1m30s"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("runs output lacks %q: %q", want, h.stdout.String())
+		}
+	}
+	h.stdout.Reset()
+	if code := h.run("runs", "show", "rn-1"); code != 0 {
+		t.Fatalf("show: exit %d; stderr %q", code, h.stderr.String())
+	}
+	for _, want := range []string{"rn-1", "A", "TOKEN", "echo hi"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("show lacks %q: %q", want, h.stdout.String())
+		}
+	}
+	h.stdout.Reset()
+	if code := h.run("runs", "logs", "rn-1"); code != 0 || h.stdout.String() != "line\n" {
+		t.Fatalf("logs: exit %d out %q", code, h.stdout.String())
+	}
+	// stop asks unless --yes; without a terminal it does nothing.
+	if code := h.run("runs", "stop", "rn-1"); code != 1 || fr.stopped != 0 {
+		t.Errorf("stop without --yes: exit %d stops %d", code, fr.stopped)
+	}
+	if code := h.run("runs", "stop", "rn-1", "--yes"); code != 0 || fr.stopped != 1 {
+		t.Errorf("stop --yes: exit %d stops %d", code, fr.stopped)
+	}
+}
+
+func TestRunsListJobFilter(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{info: finished("succeeded", intp(0))})
+	if code := h.run("runs", "shop", "--job", "nightly"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if !slices.Contains(h.sent(), "GET /v1/apps/shop/runs?job=nightly") {
+		t.Errorf("sent %v", h.sent())
+	}
+}
+
+func TestRunsLogsTruncatedNote(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{data: "tail\n", start: 1000, done: true, info: finished("succeeded", intp(0))})
+	if code := h.run("runs", "logs", "rn-1"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if got := h.stdout.String(); got != "[earlier output not kept]\ntail\n" {
+		t.Errorf("stdout %q", got)
+	}
+}
+
+func TestRunsLogsFollow(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{data: "all\n", done: true, info: finished("failed", intp(4))})
+	if code := h.run("runs", "logs", "rn-1", "-f"); code != 0 {
+		t.Fatalf("exit %d, want 0 (logs reports no exit code)", code)
+	}
+	if h.stdout.String() != "all\n" {
+		t.Errorf("stdout %q", h.stdout.String())
+	}
+}
+
+func TestRunArgsAfterDashDash(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{done: true, info: finished("succeeded", intp(0))}
+	h.serveRuns(t, fr)
+	if code := h.run("run", "shop", "api", "--detach", "--", "tool", "--detach", "--env", "X=1", "-f"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.stderr.String())
+	}
+	if got := fr.started[0]; !slices.Equal(got.Command, []string{"tool", "--detach", "--env", "X=1", "-f"}) || len(got.Env) != 0 {
+		t.Errorf("request %+v", got)
+	}
+}
+
+func TestRunNeedsDashDash(t *testing.T) {
+	h := newHarness(t)
+	h.serveRuns(t, &fakeRun{})
+	if code := h.run("run", "shop", "api", "ls"); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(h.stderr.String(), "usage: sheerglass run") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestRunEnvFlagParsing(t *testing.T) {
+	h := newHarness(t)
+	fr := &fakeRun{done: true, info: finished("succeeded", intp(0))}
+	h.serveRuns(t, fr)
+	if code := h.run("run", "shop", "api", "--env", "NOVALUE", "--", "x"); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if len(fr.started) != 0 {
+		t.Error("a run started with a bad --env")
+	}
+	h.stderr.Reset()
+	if code := h.run("run", "shop", "api", "--env", "A=x=y", "--env", "E=", "--", "x"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.stderr.String())
+	}
+	if got := fr.started[0].Env; got["A"] != "x=y" || got["E"] != "" || len(got) != 2 {
+		t.Errorf("env %v", got)
+	}
+}
+
+func TestRunJobNotAvailableYet(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("run", "shop", "--job", "nightly"); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(h.stderr.String(), "not available yet") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestExitErrorIsNotPrinted(t *testing.T) {
+	h := newHarness(t)
+	h.cli.Stderr = h.stderr
+	c := &CLI{Stdout: h.stdout, Stderr: h.stderr}
+	if code := c.exitCode(ExitError{Code: 7}); code != 7 || h.stderr.Len() != 0 {
+		t.Errorf("code %d stderr %q", code, h.stderr.String())
+	}
+}
