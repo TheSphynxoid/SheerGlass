@@ -81,6 +81,7 @@ var routeTable = []route{
 	{"GET /v1/imports/{id}", ownerOnly, (*Server).handleImportStatus},
 	{"POST /v1/nodes/{id}/imports", nodeOnly, (*Server).handleImportResult},
 	{"POST /v1/apps/{app}/runs", ownerOnly, (*Server).handleStartRun},
+	{"POST /v1/apps/{app}/jobs/{job}/run", ownerOnly, (*Server).handleRunJob},
 	{"GET /v1/apps/{app}/runs", ownerOnly, (*Server).handleRuns},
 	{"GET /v1/runs/{id}", ownerOnly, (*Server).handleRunInfo},
 	{"GET /v1/runs/{id}/output", ownerOnly, (*Server).handleRunOutput},

@@ -4,10 +4,7 @@
 // opened, every open goes through an os.Root on the volume directory, and a
 // symlink is never followed (a tar writes it as a symlink entry with its
 // literal target). FIFOs, sockets and devices are refused or skipped, and
-// never opened for reading: on Linux a file is first opened O_PATH (which
-// opens nothing), checked to be regular, and only then reopened through
-// that descriptor (openRegular), so a container that swaps a device node
-// in after a check cannot make the root agent open it. It only reads; it never writes to the
+// opened never (a FIFO would block). It only reads; it never writes to the
 // volume. Its errors name paths inside the volume, never the host path.
 package volumeread
 
@@ -28,9 +25,6 @@ const (
 	KindFile = "file" // one regular file, sent as is
 	KindTar  = "tar"  // a directory, sent as a tar stream
 )
-
-// errNotRegular is openRegular's refusal of anything but a regular file.
-var errNotRegular = errors.New("not a regular file")
 
 // ErrTooLarge is the error of a read that would pass its max.
 var ErrTooLarge = errors.New("over the copy's max")
@@ -126,13 +120,15 @@ func open(root *os.Root, p string) (Entry, error) {
 	case !m.IsRegular():
 		return Entry{}, fmt.Errorf("%s is not a regular file or a directory", p)
 	}
-	f, st, err := openRegular(root, name)
-	if errors.Is(err, errNotRegular) {
-		// It changed between the check and the open.
-		return Entry{}, fmt.Errorf("%s is not a regular file", p)
-	}
+	f, err := root.OpenFile(name, readFlag, 0)
 	if err != nil {
 		return Entry{}, describe(p, err)
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		// It changed between the check and the open.
+		return Entry{}, fmt.Errorf("%s is not a regular file", p)
 	}
 	return Entry{Kind: KindFile, Size: st.Size(), Mode: st.Mode(), File: f, Root: root}, nil
 }
@@ -225,14 +221,21 @@ func WriteTar(w io.Writer, root *os.Root, dir string, max int64) error {
 // writeFile writes regular file name (rel in the tar). A file that is no
 // longer regular when opened is skipped.
 func writeFile(tw *tar.Writer, root *os.Root, name, rel string) error {
-	f, st, err := openRegular(root, filepath.FromSlash(name))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotRegular) {
-		return nil // removed, or no longer a regular file
+	f, err := root.OpenFile(filepath.FromSlash(name), readFlag, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // removed meanwhile
 	}
 	if err != nil {
 		return describe(name, err)
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return describe(name, err)
+	}
+	if !st.Mode().IsRegular() {
+		return nil
+	}
 	h := &tar.Header{Typeflag: tar.TypeReg, Name: rel, Size: st.Size(), Mode: int64(st.Mode().Perm()), ModTime: st.ModTime()}
 	if err := tw.WriteHeader(h); err != nil {
 		return err

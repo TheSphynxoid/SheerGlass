@@ -456,13 +456,53 @@ func TestRunEnvFlagParsing(t *testing.T) {
 	}
 }
 
-func TestRunJobNotAvailableYet(t *testing.T) {
+func TestRunJobFlag(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("run", "shop", "--job", "nightly"); code != 1 {
-		t.Fatalf("exit %d, want 1", code)
+	fr := &fakeRun{data: "nightly done\n", done: true, info: finished("failed", intp(4))}
+	h.serveRuns(t, fr)
+	var jobs atomic.Int32
+	h.mux.HandleFunc("POST /v1/apps/shop/jobs/nightly/run", func(w http.ResponseWriter, r *http.Request) {
+		jobs.Add(1)
+		writeJSON(w, api.RunInfo{ID: "rn-1", App: "shop", Service: "api", Job: "nightly", Trigger: "job", State: "queued"})
+	})
+	// It follows the run and exits with its code.
+	if code := h.run("run", "shop", "--job", "nightly"); code != 4 {
+		t.Fatalf("exit %d, want 4; stderr %q", code, h.stderr.String())
 	}
-	if !strings.Contains(h.stderr.String(), "not available yet") {
-		t.Errorf("stderr %q", h.stderr.String())
+	if h.stdout.String() != "nightly done\n" || jobs.Load() != 1 || len(fr.started) != 0 {
+		t.Errorf("stdout %q, job runs %d, plain runs %d", h.stdout.String(), jobs.Load(), len(fr.started))
+	}
+
+	// --detach prints the id and leaves it.
+	h = newHarness(t)
+	h.serveRuns(t, &fakeRun{info: finished("running", nil)})
+	h.mux.HandleFunc("POST /v1/apps/shop/jobs/nightly/run", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.RunInfo{ID: "rn-1", App: "shop", Service: "api", Job: "nightly", State: "queued"})
+	})
+	if code := h.run("run", "shop", "--job", "nightly", "--detach"); code != 0 {
+		t.Fatalf("detach: exit %d; stderr %q", code, h.stderr.String())
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "rn-1") || !strings.Contains(out, "sheerglass runs logs rn-1 -f") {
+		t.Errorf("detach stdout %q", out)
+	}
+
+	// A job takes its command, env, secrets and timeout from the spec.
+	for _, args := range [][]string{
+		{"run", "shop", "--job", "nightly", "--", "ls"},
+		{"run", "shop", "api", "--job", "nightly"},
+		{"run", "shop", "--job", "nightly", "--env", "A=b"},
+		{"run", "shop", "--job", "nightly", "--secret", "T"},
+		{"run", "shop", "--job", "nightly", "--timeout", "1m"},
+		{"run", "shop", "--job", "nightly", "--image", "x"},
+		{"run", "shop", "--job", "nightly", "--build"},
+	} {
+		h := newHarness(t)
+		if code := h.run(args...); code != 1 && code != 2 {
+			t.Errorf("%v: exit %d", args, code)
+		}
+		if len(h.sent()) != 0 {
+			t.Errorf("%v: sent %v", args, h.sent())
+		}
 	}
 }
 

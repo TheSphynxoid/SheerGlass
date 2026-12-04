@@ -173,6 +173,18 @@ listed.
 - **Run permissions are owner-only.** `canRun`, `canRunWithSecrets` and
   `canReadRunOutput` each check for the owner today; milestone A maps
   roles onto them.
+- **A failed job only raises a status warning.** `WarnJobFailed` shows in
+  `sheerglass status` and on the overview; nothing is sent anywhere,
+  because SheerGlass has no notifications yet. Fix: route it through
+  notifications once they exist.
+- **The UI has no jobs page.** Jobs are run now with `sheerglass run <app>
+  --job <name>` and listed with `sheerglass runs <app> --job <name>`; the
+  UI shows the failure warning only.
+- **A job that cannot start is not retried.** A scheduled time whose run
+  is refused (no live image, a secret unset, placement changed) is
+  recorded as a failed run, and the job waits for its next time.
+- **Job ticks are not taken across servers.** The scheduler assumes one
+  control plane per database; two servers on one database would both fire.
 - **Copy-out is one way and owner-only.** `sheerglass cp` copies out of a
   volume only; there is no copy in, and `canReadVolume` checks for the
   owner (milestone A maps roles onto it). Postgres resources cannot be
@@ -181,20 +193,6 @@ listed.
   server's memory: a node busy applying a large assignment, or a server
   restart, fails the copy and the owner runs it again. Sparse files are
   sent whole, and a tar holds no owners (uid/gid) or hard links.
-- **One bad name stops a directory copy.** A tar entry the CLI refuses
-  (absolute, `..`, a backslash, a name this system cannot hold), or a name
-  the node cannot write into a tar, aborts the whole copy, leaving what
-  was extracted so far. Fix if it bites: skip such entries with a warning
-  and exit non-zero at the end.
-- **App containers keep CAP_MKNOD.** Copy-out never opens a device node
-  (it checks an O_PATH descriptor first), but a container can still make
-  one in its volume. Fix (defence in depth, root code in
-  `internal/runtime/docker`, needs its own review): drop `MKNOD` from app
-  and run containers' capabilities.
-- **`TestBacksOffWhenPersistFails` is flaky under `-race`.** It counts
-  polls within 300 ms, which a loaded machine (other packages testing in
-  parallel) can push out of range. Fix: count from a fake clock or widen
-  the bounds.
 
 ## UI
 

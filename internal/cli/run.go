@@ -67,7 +67,16 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 		return err
 	}
 	if *job != "" {
-		return errors.New("run --job is not available yet: run a command with sheerglass run <app> <service> -- <command>")
+		if len(pos) != 1 || dashed || len(rawEnv) > 0 || len(secrets) > 0 || *timeout != "" || *image != "" || *build {
+			return fmt.Errorf("usage: sheerglass %s (a job's service, command, env, secrets and timeout come from its spec)", runJobUsage)
+		}
+		cl, err := c.client(f)
+		if err != nil {
+			return err
+		}
+		return c.startAndFollow(ctx, *detach, func(ctx context.Context) (api.RunInfo, error) {
+			return cl.RunJob(ctx, pos[0], *job)
+		}, cl)
 	}
 	if len(pos) != 2 || !dashed || len(command) == 0 {
 		return f.usageError()
@@ -103,15 +112,22 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	if len(env) > 0 {
 		req.Env = env
 	}
+	return c.startAndFollow(ctx, *detach, func(ctx context.Context) (api.RunInfo, error) {
+		return cl.StartRun(ctx, app, req)
+	}, cl)
+}
+
+// startAndFollow starts a run with start and, unless detach, follows it.
+func (c *CLI) startAndFollow(ctx context.Context, detach bool, start func(context.Context) (api.RunInfo, error), cl *api.Client) error {
 	// Ctrl-C cannot cancel this: once the run exists its id must be shown.
 	base := context.WithoutCancel(ctx)
 	sctx, cancel := context.WithTimeout(base, c.runCall())
-	info, err := cl.StartRun(sctx, app, req)
+	info, err := start(sctx)
 	cancel()
 	if err != nil {
 		return err
 	}
-	if *detach {
+	if detach {
 		fmt.Fprintf(c.Stdout, "run %s started\nfollow it: sheerglass runs logs %s -f\n", info.ID, info.ID)
 		return nil
 	}

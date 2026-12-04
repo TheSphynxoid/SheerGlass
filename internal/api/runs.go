@@ -100,6 +100,7 @@ func canReadRunOutput(a Actor) error {
 // started it.
 type runOpts struct {
 	job, trigger string
+	at           time.Time // when it was queued; zero means now
 }
 
 // runInputs is what resolving a service of an app needs, read from the
@@ -243,7 +244,7 @@ func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequ
 
 func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequest, o runOpts) (RunInfo, error) {
 	ctx = a.with(ctx)
-	if o.trigger == store.TriggerManual {
+	if o.trigger != store.TriggerSchedule { // the scheduler acts for the spec's author
 		if err := canRun(a); err != nil {
 			return RunInfo{}, err
 		}
@@ -348,11 +349,17 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		Org: a.Org, ID: id, App: app, Service: req.Service, Job: o.job, Trigger: o.trigger, Actor: a.Name,
 		NodeID: setup.NodeID, Image: image, Command: slices.Clone(req.Command), EnvNames: envNames,
 		SecretNames: secretNames, PendingEnv: maps.Clone(req.Env), Timeout: timeout, State: store.RunQueued,
-		CreatedAt: time.Now(),
+		CreatedAt: o.at,
+	}
+	if run.CreatedAt.IsZero() {
+		run.CreatedAt = time.Now()
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := tx.InsertRun(ctx, run); err != nil {
 			return err
+		}
+		if o.trigger == store.TriggerSchedule {
+			return nil // audited only if it fails (finishRun)
 		}
 		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": image, "command": run.Command,
 			"env": nonNil(envNames), "secrets": nonNil(secretNames), "timeout": timeout.String(), "trigger": o.trigger,
@@ -626,14 +633,8 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 		return serviceErr(KindConflict, "run %s already finished (%s)", id, r.State)
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.RequestStop(ctx, a.Org, id); err != nil {
+		if err := requestRunStop(ctx, tx, r, time.Now()); err != nil {
 			return err
-		}
-		if r.State == store.RunQueued && r.FetchedAt.IsZero() {
-			if err := tx.FinishRun(ctx, a.Org, id, store.RunStopped, nil, "stopped before it started", time.Now()); err != nil &&
-				!errors.Is(err, store.ErrRunFinished) {
-				return err
-			}
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "run.stop",
 			Target: r.App + "/" + r.Service, Data: map[string]any{"run": id, "state": r.State}})
@@ -644,6 +645,22 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 	}
 	s.wake.notify(runKey(a.Org, id))
 	s.wake.notify(nodeKey(a.Org, r.NodeID))
+	return nil
+}
+
+// requestRunStop asks in tx for r to be stopped; a run no node has fetched
+// yet is finished as stopped at once. The caller wakes r's followers and
+// node once tx commits.
+func requestRunStop(ctx context.Context, tx *store.Store, r store.Run, now time.Time) error {
+	if err := tx.RequestStop(ctx, r.Org, r.ID); err != nil {
+		return err
+	}
+	if r.State == store.RunQueued && r.FetchedAt.IsZero() {
+		if err := tx.FinishRun(ctx, r.Org, r.ID, store.RunStopped, nil, "stopped before it started", now); err != nil &&
+			!errors.Is(err, store.ErrRunFinished) {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -920,8 +937,8 @@ func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // finishRun records how the node's run ended, once (KindConflict after
-// that). It audits run.finished for manual runs and for scheduled runs
-// that failed or timed out.
+// that). It audits run.finished for runs an owner started (one-off or a
+// job run now) and for scheduled runs that failed or timed out.
 func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f RunFinish) error {
 	ctx = a.with(ctx)
 	org := a.Org
@@ -940,7 +957,7 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f R
 			return err
 		}
 		failed := f.State == store.RunFailed || f.State == store.RunTimedOut
-		if r.Trigger != store.TriggerManual && !failed {
+		if r.Trigger == store.TriggerSchedule && !failed {
 			return nil
 		}
 		data := map[string]any{"run": id, "state": f.State, "trigger": r.Trigger}

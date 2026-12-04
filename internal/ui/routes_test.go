@@ -34,12 +34,13 @@ var serviceReads = []string{
 
 // serviceWrites are the *api.Service methods that change state or write an
 // audit entry (RevealSecret audits the reveal; PlanRedeploy audits a
-// refused plan; CopyOut audits volume.read). A GET handler must never
+// refused plan; CopyOut audits volume.read; JobTick queues and records
+// scheduled runs). A GET handler must never
 // reach one.
 var serviceWrites = []string{
 	"CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
-	"SetSecret", "StartRun", "StopRun", "CopyOut",
+	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
 }
 
 // handlerName is the method name of a route's handler, "" when it is not a

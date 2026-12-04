@@ -595,6 +595,14 @@ func (c *Client) StartRun(ctx context.Context, app string, req RunRequest) (RunI
 	return out, err
 }
 
+// RunJob runs app's job now, as its spec defines it; follow it with Run
+// and RunOutput.
+func (c *Client) RunJob(ctx context.Context, app, job string) (RunInfo, error) {
+	var out RunInfo
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/jobs/"+seg(job)+"/run", c.Token, nil, &out)
+	return out, err
+}
+
 // Runs lists app's runs, newest first; a non-empty job keeps that job's.
 func (c *Client) Runs(ctx context.Context, app, job string) ([]RunInfo, error) {
 	path := "/v1/apps/" + seg(app) + "/runs"

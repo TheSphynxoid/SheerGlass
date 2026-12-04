@@ -88,6 +88,19 @@ These come before everything else in this guide.
   only: no seconds, no `@every`, no `CRON_TZ=` (use `timezone`). A run missed
   during downtime starts once if it is still within `starting_deadline`.
   `kind: job` on a service is refused; use `jobs:`.
+
+  The server checks the jobs of each app's latest spec every 30 seconds. A
+  new job waits for its first scheduled time. After downtime a job runs at
+  most once, for its latest missed time, and only within
+  `starting_deadline`; a time missed by more is recorded as a `skipped` run
+  ("missed its starting deadline"). While a run of the job is queued or
+  running, `forbid` records a `skipped` run, `replace` stops the old run and
+  starts a new one, `allow` starts another. A scheduled run uses the live
+  image, has trigger `schedule` and actor `system`, and is audited only
+  when it fails or times out (`run.finished`). A job whose latest finished
+  run failed or timed out shows in `sheerglass status` as `job <app>/<job>
+  failed at <time> (exit <code>): sheerglass runs logs <id>`. Removing a
+  job from the spec stops it.
 - **Containers are named `sg-<app>-<service>`**, a database
   `sg-<app>-<db>`. Volumes live under
   `/srv/sheerglass/volumes/default/<app>/<volume>`.
@@ -354,9 +367,13 @@ routes:
   kept only until the node fetches the run; `secrets` are names of the
   app's vault secrets. The run record and the audit entry (`run.started`)
   hold names only.
+- `POST /v1/apps/{app}/jobs/{job}/run` runs a job of the app's latest spec
+  now, with its service, command, env, secrets and timeout (trigger `job`,
+  audited as `run.started`). It ignores the job's `concurrency` and leaves
+  its schedule alone.
 - `GET /v1/apps/{app}/runs?job=` lists the app's runs, newest first;
   `GET /v1/runs/{id}` shows one (state `queued`, `running`, `succeeded`,
-  `failed`, `timed_out` or `stopped`, and the exit code).
+  `failed`, `timed_out`, `stopped` or `skipped`, and the exit code).
 - `GET /v1/runs/{id}/output?from=&wait=` returns the output from byte
   offset `from` (the last 256 KiB are kept), waiting up to `wait` (at most
   25 s) for new bytes; `done` is true once the run has finished. The
@@ -376,6 +393,7 @@ sheerglass run galerie api -- python manage.py migrate
 sheerglass run galerie api --env DEBUG=1 --secret SMTP_PASSWORD --timeout 30m -- ./task --flag
 sheerglass run galerie api --build -- ./migrate     # builds the service from ./sheerglass.yaml, runs that image, deploys nothing
 sheerglass run galerie api --detach -- sleep 600    # prints the run id and how to follow it
+sheerglass run galerie --job prune                  # runs a job of jobs: now, as its spec defines it
 sheerglass runs galerie                             # ID STATE EXIT SERVICE JOB TRIGGER STARTED DURATION
 sheerglass runs show rn-1                           # the record: env and secret names, never values
 sheerglass runs logs rn-1 -f                        # the kept output; -f follows until the run ends
@@ -404,7 +422,10 @@ sheerglass runs stop rn-1 --yes
   remain; `runs logs -f` exits 0 when the run ends (use `runs show` for its
   exit code). `runs stop` asks unless `--yes`; without a terminal it needs
   `--yes`.
-- `run <app> --job <name>` is not available yet.
+- `run <app> --job <name> [--detach]` runs a job of `jobs:` now and follows
+  it like any run. The job's service, command, env, secrets and timeout
+  come from the spec, so a service, `--`, `--env`, `--secret`, `--timeout`,
+  `--image` or `--build` with `--job` is refused.
 
 ### Copy files out of a volume
 
@@ -430,9 +451,7 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
   destination is skipped with a warning; modes are 0755 or 0644.
 - `--max` (default and limit 2GiB) caps the bytes copied; a directory's
   tar counts its headers too. A copy cut short (over `--max`, the node
-  failing, Ctrl-C, either side stalled for 2 minutes) is an error. A
-  single file's partial copy is removed; a directory's entries extracted
-  before the cut stay in place (delete the destination and copy again).
+  failing, Ctrl-C) is an error, and a partial file is removed.
 - The read is audited as `volume.read` with the app, volume and path,
   never the contents. If the node does not answer within 60 s the copy
   fails (`is its agent running?`).

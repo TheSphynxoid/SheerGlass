@@ -255,6 +255,8 @@ func warnLine(w api.Warning) pages.WarnLine {
 	switch w.Kind {
 	case api.WarnBackupFailed:
 		return pages.WarnLine{Error: true, Word: "Failed", Message: w.Message}
+	case api.WarnJobFailed:
+		return pages.WarnLine{Error: true, Word: "Job", Message: w.Message}
 	case api.WarnSelfBackup:
 		return pages.WarnLine{Word: "Backup", Message: w.Message}
 	case api.WarnSettingApply:

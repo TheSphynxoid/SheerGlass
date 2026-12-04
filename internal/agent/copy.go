@@ -44,7 +44,7 @@ func (a *Agent) startCopies(ctx context.Context, cs []api.NodeCopy) {
 		a.copyMu.Unlock()
 		dir, err := a.copyDir(c.Volume.Name)
 		if busy {
-			err = fmt.Errorf("the node is already sending %d copies; try again shortly", maxActiveCopies)
+			err = errors.New("the node is already sending 4 copies; try again shortly")
 		}
 		a.copyWG.Add(1)
 		go func() {

@@ -257,6 +257,7 @@ func runServe(args []string) error {
 	}
 	go loop.Run(ctx)
 	go runAutoUpdates(ctx, srv.Service(), s.cfg.OrgDefault, 5*time.Minute, time.Hour)
+	go runJobScheduler(ctx, srv.Service(), 30*time.Second)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on http://%s\n", s.cfg.Listen)
 	return api.Serve(ctx, s.cfg.Listen, h)
 }

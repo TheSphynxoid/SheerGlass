@@ -281,7 +281,8 @@ type Status struct {
 	Nodes            []NodeStatus   `json:"nodes"`
 	Backups          []BackupStatus `json:"backups"`
 	// Warnings are what needs the owner's attention (WarnSelfBackup,
-	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey).
+	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable,
+	// WarnJobFailed).
 	Warnings []Warning `json:"warnings"`
 }
 
@@ -302,6 +303,9 @@ const (
 	// WarnUpdateAvailable: the box saw a SheerGlass release newer than the
 	// running one.
 	WarnUpdateAvailable = "update-available"
+	// WarnJobFailed: a job's latest finished run failed or timed out.
+	// Message names the job, when, the exit code and the run to read.
+	WarnJobFailed = "job-failed"
 )
 
 // Warning is one thing in Status that needs attention. Its message never
