@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -71,6 +72,12 @@ type fakeEngine struct {
 	images     bool
 	changes    []string // "METHOD path" of create, start, stop, kill, delete
 	created    []client.ContainerCreateOptions
+	// startStatus, if set, answers container starts; netRemoveStatus
+	// network removals.
+	startStatus, netRemoveStatus int
+	// listEntered, if set, is closed by the first container list, which
+	// then waits for release to be closed.
+	listEntered, release chan struct{}
 }
 
 var versioned = regexp.MustCompile(`^/v[0-9.]+`)
@@ -78,11 +85,21 @@ var versioned = regexp.MustCompile(`^/v[0-9.]+`)
 func (f *fakeEngine) client(t *testing.T) *client.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := versioned.ReplaceAllString(r.URL.Path, "")
+		if r.Method == http.MethodGet && p == "/containers/json" {
+			f.mu.Lock()
+			entered := f.listEntered
+			f.listEntered = nil
+			f.mu.Unlock()
+			if entered != nil {
+				close(entered)
+				<-f.release
+			}
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		w.Header().Set("Api-Version", "1.52")
 		w.Header().Set("Content-Type", "application/json")
-		p := versioned.ReplaceAllString(r.URL.Path, "")
 		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		notFound := func() {
 			w.WriteHeader(http.StatusNotFound)
@@ -127,6 +144,14 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			f.changes = append(f.changes, r.Method+" "+p)
 			w.WriteHeader(http.StatusCreated)
 			write(map[string]any{"Id": "cid", "Warnings": []string{}})
+		case r.Method == http.MethodPost && strings.HasSuffix(p, "/start") && f.startStatus != 0:
+			f.changes = append(f.changes, r.Method+" "+p)
+			w.WriteHeader(f.startStatus)
+			w.Write([]byte(`{"message":"start failed"}`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/networks/") && f.netRemoveStatus != 0:
+			f.changes = append(f.changes, r.Method+" "+p)
+			w.WriteHeader(f.netRemoveStatus)
+			w.Write([]byte(`{"message":"error while removing network: network has active endpoints"}`))
 		default:
 			f.changes = append(f.changes, r.Method+" "+p)
 			w.WriteHeader(http.StatusNoContent)
@@ -146,7 +171,7 @@ func (f *fakeEngine) changed() []string {
 	return slices.Clone(f.changes)
 }
 
-func TestDropNetworkLeavesRunContainers(t *testing.T) {
+func TestSubnetChangeRefusedWhileARunUsesTheNetwork(t *testing.T) {
 	netLabels := map[string]string{resolve.LabelManaged: "true"}
 	n := network.Inspect{Network: network.Network{Name: "sg-shop-default", ID: "net1", Labels: netLabels},
 		Containers: map[string]network.EndpointResource{
@@ -166,14 +191,15 @@ func TestDropNetworkLeavesRunContainers(t *testing.T) {
 	// Planning a subnet change refuses before anything changes.
 	_, err := d.planNetworks(ctx, []model.NetworkSpec{{Name: "sg-shop-default", IPv4Subnet: "10.9.0.0/24"}},
 		[]network.Summary{{Network: n.Network}})
-	if err == nil || !strings.Contains(err.Error(), "sg-shop_run_0a1b") {
-		t.Fatalf("planNetworks err = %v, want one naming the run container", err)
+	if err == nil || !errors.Is(err, runtime.ErrRunHoldsNetwork) ||
+		!strings.Contains(err.Error(), "run rn-0a1b uses it") || !strings.Contains(err.Error(), "sheerglass runs stop rn-0a1b") {
+		t.Fatalf("planNetworks err = %v, want one naming run rn-0a1b and how to stop it", err)
 	}
 	// So does dropNetwork, which looks again: a run may start in between.
 	managed := map[string]container.Summary{"sg-shop-web": f.containers[0]}
 	err = d.dropNetwork(ctx, &network.Summary{Network: n.Network}, managed, func(string, ...any) {})
-	if err == nil || !strings.Contains(err.Error(), "sg-shop_run_0a1b") {
-		t.Fatalf("dropNetwork err = %v, want one naming the run container", err)
+	if err == nil || !errors.Is(err, runtime.ErrRunHoldsNetwork) || !strings.Contains(err.Error(), "rn-0a1b") {
+		t.Fatalf("dropNetwork err = %v, want one naming run rn-0a1b", err)
 	}
 	if c := f.changed(); len(c) != 0 {
 		t.Fatalf("dropNetwork changed %v; want nothing stopped or removed", c)
@@ -205,7 +231,7 @@ func runSpec(root string) runtime.RunSpec {
 func TestRunContainerConfig(t *testing.T) {
 	root := t.TempDir()
 	spec := runSpec(root)
-	opts, err := runCreateOptions(spec, root, map[string]string{"sheerglass.test": "t1"})
+	opts, dirs, err := runCreateOptions(spec, root, map[string]string{"sheerglass.test": "t1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +239,9 @@ func TestRunContainerConfig(t *testing.T) {
 		t.Errorf("name = %q", opts.Name)
 	}
 	cfg, hc := opts.Config, opts.HostConfig
+	if hc.LogConfig.Type != "json-file" || hc.LogConfig.Config["max-size"] != "20m" || hc.LogConfig.Config["max-file"] != "2" {
+		t.Errorf("log config = %+v, want json-file capped at 2 x 20m", hc.LogConfig)
+	}
 	if hc.RestartPolicy.Name != container.RestartPolicyDisabled {
 		t.Errorf("restart policy = %q, want no", hc.RestartPolicy.Name)
 	}
@@ -262,6 +291,9 @@ func TestRunContainerConfig(t *testing.T) {
 	}
 	for i, v := range spec.Volumes {
 		dir, _ := volume.Dir(root, v)
+		if dirs[v.Name] != dir {
+			t.Errorf("dirs[%s] = %q, want %q", v.Name, dirs[v.Name], dir)
+		}
 		m := hc.Mounts[i]
 		if m.Type != "bind" || m.Source != dir || m.Target != spec.Container.Mounts[i].ContainerPath || m.ReadOnly != spec.Container.Mounts[i].ReadOnly {
 			t.Errorf("mount %d = %+v, want bind of %s", i, m, dir)
@@ -274,6 +306,8 @@ func TestRunContainerConfig(t *testing.T) {
 		"id not rn-hex":    func(s *runtime.RunSpec) { s.ID = "rn-../x" },
 		"no app label":     func(s *runtime.RunSpec) { delete(s.Container.Labels, resolve.LabelApp) },
 		"app not a name":   func(s *runtime.RunSpec) { s.Container.Labels[resolve.LabelApp] = "a/b" },
+		"app upper case":   func(s *runtime.RunSpec) { s.Container.Labels[resolve.LabelApp] = "Shop" },
+		"app too long":     func(s *runtime.RunSpec) { s.Container.Labels[resolve.LabelApp] = "a" + strings.Repeat("b", 31) },
 		"no deadline":      func(s *runtime.RunSpec) { s.Deadline = time.Time{} },
 		"volume not given": func(s *runtime.RunSpec) { s.Volumes = s.Volumes[:1] },
 		"network not given": func(s *runtime.RunSpec) {
@@ -286,7 +320,7 @@ func TestRunContainerConfig(t *testing.T) {
 	for why, mutate := range bad {
 		s := runSpec(root)
 		mutate(&s)
-		if _, err := runCreateOptions(s, root, nil); err == nil {
+		if _, _, err := runCreateOptions(s, root, nil); err == nil {
 			t.Errorf("%s: accepted", why)
 		}
 	}
@@ -375,6 +409,128 @@ func TestStartRunRefusesBadEnv(t *testing.T) {
 		}
 		if c := f.changed(); len(c) != 0 {
 			t.Errorf("%s: changes %v, want none", why, c)
+		}
+	}
+}
+
+func managedNet() []network.Inspect {
+	return []network.Inspect{{Network: network.Network{Name: "sg-shop-default", ID: "net1",
+		Labels: map[string]string{resolve.LabelManaged: "true"}}}}
+}
+
+func TestStartRunRemovesAContainerThatFailsToStart(t *testing.T) {
+	root := t.TempDir()
+	f := &fakeEngine{images: true, networks: managedNet(), startStatus: http.StatusInternalServerError}
+	d := newDriver(f.client(t), root)
+	spec := runSpec(root)
+	spec.Container.Mounts, spec.Volumes = nil, nil
+	if err := d.StartRun(context.Background(), spec); err == nil {
+		t.Fatal("a failed start reported success")
+	}
+	want := []string{"POST /containers/create", "POST /containers/cid/start", "DELETE /containers/cid"}
+	if c := f.changed(); !slices.Equal(c, want) {
+		t.Fatalf("changes = %v, want %v", c, want)
+	}
+}
+
+// StartRun waits for an Apply in progress: between dropNetwork's check of
+// a network's users and its removal, no run may join it.
+func TestStartRunWaitsForApply(t *testing.T) {
+	root := t.TempDir()
+	f := &fakeEngine{images: true, networks: managedNet(), listEntered: make(chan struct{}), release: make(chan struct{})}
+	d := newDriver(f.client(t), root)
+	ctx := context.Background()
+	entered := f.listEntered
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(f.release) }) }
+	t.Cleanup(unblock) // a failing test must not leave the fake hanging
+	applied := make(chan error, 1)
+	go func() {
+		_, err := d.Apply(ctx, &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-shop-default"}}})
+		applied <- err
+	}()
+	<-entered // Apply holds the lock, blocked in its container list
+	started := make(chan error, 1)
+	spec := runSpec(root)
+	spec.Container.Mounts, spec.Volumes = nil, nil
+	go func() { started <- d.StartRun(ctx, spec) }()
+	select {
+	case err := <-started:
+		t.Fatalf("StartRun returned (%v) during Apply", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if slices.Contains(f.changed(), "POST /containers/create") {
+		t.Fatal("run container created during Apply")
+	}
+	unblock()
+	if err := <-applied; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(f.changed(), "POST /containers/create") {
+		t.Fatal("run container not created after Apply")
+	}
+}
+
+// An Apply that no longer wants a network a run is attached to leaves the
+// run alone; the network stays, with an event, as for any busy network.
+func TestApplyLeavesARunOnAnUnassignedNetwork(t *testing.T) {
+	f := &fakeEngine{
+		containers:      []container.Summary{summary("sg-shop_run_0a1b", runLabels, container.StateRunning)},
+		networks:        managedNet(),
+		netRemoveStatus: http.StatusForbidden,
+	}
+	d := newDriver(f.client(t), t.TempDir())
+	rep, err := d.Apply(context.Background(), &model.Assignment{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := f.changed(); !slices.Equal(c, []string{"DELETE /networks/net1"}) {
+		t.Fatalf("changes = %v, want only the refused network removal", c)
+	}
+	if !slices.ContainsFunc(rep.Events, func(e string) bool {
+		return strings.Contains(e, "sg-shop-default") && strings.Contains(e, "not removed")
+	}) {
+		t.Errorf("events = %v, want the network reported as not removed", rep.Events)
+	}
+	if len(rep.Containers) != 0 {
+		t.Errorf("report containers = %+v, want no run container", rep.Containers)
+	}
+}
+
+func TestRunningLeavesOutRunContainers(t *testing.T) {
+	f := &fakeEngine{containers: []container.Summary{
+		summary("sg-shop-web", managedLabels, container.StateRunning),
+		summary("sg-shop_run_0a1b", runLabels, container.StateRunning),
+	}}
+	obs, err := newDriver(f.client(t), t.TempDir()).Running(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs) != 1 || obs[0].Name != "sg-shop-web" {
+		t.Fatalf("Running = %+v, want only sg-shop-web", obs)
+	}
+}
+
+func TestRunDeadlineIsNeverZero(t *testing.T) {
+	started := time.Unix(1_800_000_000, 0)
+	created := started.Add(-time.Minute)
+	for _, tc := range []struct {
+		label   string
+		started time.Time
+		want    time.Time
+	}{
+		{"1900000000", started, time.Unix(1_900_000_000, 0)},
+		{"", started, started.Add(24 * time.Hour)},
+		{"soon", started, started.Add(24 * time.Hour)},
+		{"0", started, started.Add(24 * time.Hour)},
+		{"-5", time.Time{}, created.Add(24 * time.Hour)},
+		{"", time.Time{}, created.Add(24 * time.Hour)},
+	} {
+		if got := runDeadline(tc.label, tc.started, created); !got.Equal(tc.want) {
+			t.Errorf("runDeadline(%q, %v) = %v, want %v", tc.label, tc.started, got, tc.want)
 		}
 	}
 }

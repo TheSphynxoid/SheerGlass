@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -34,9 +35,16 @@ import (
 // runStopGrace is how long StopRun waits after SIGTERM before SIGKILL.
 const runStopGrace = 10 // seconds
 
+// runMaxLife is the deadline Runs assumes for a run container whose
+// deadline label is missing or unreadable: the longest a run may last.
+const runMaxLife = 24 * time.Hour
+
+// runLog caps a run container's own log; docker logs reads it.
+var runLog = container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "20m", "max-file": "2"}}
+
 var (
 	runID   = regexp.MustCompile(`^rn-[0-9a-f]{1,64}$`)
-	appName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	appName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`) // spec's name rule
 )
 
 // isRun reports whether labels mark a run container.
@@ -77,15 +85,17 @@ func runVolumeDirs(spec runtime.RunSpec, dataRoot string) (map[string]string, er
 	return dirs, nil
 }
 
-// runCreateOptions builds the run container for spec, refusing what it
-// cannot build one from. Errors name keys and names only, never env values.
-func runCreateOptions(spec runtime.RunSpec, dataRoot string, selector map[string]string) (client.ContainerCreateOptions, error) {
+// runCreateOptions builds the run container for spec and returns it with
+// the directories of the volumes it mounts (volume -> directory), refusing
+// what it cannot build one from. Errors name keys and names only, never env
+// values.
+func runCreateOptions(spec runtime.RunSpec, dataRoot string, selector map[string]string) (client.ContainerCreateOptions, map[string]string, error) {
 	c := spec.Container
 	if err := checkRunID(spec.ID); err != nil {
-		return client.ContainerCreateOptions{}, err
+		return client.ContainerCreateOptions{}, nil, err
 	}
-	fail := func(format string, args ...any) (client.ContainerCreateOptions, error) {
-		return client.ContainerCreateOptions{}, fmt.Errorf("run %s: "+format, append([]any{spec.ID}, args...)...)
+	fail := func(format string, args ...any) (client.ContainerCreateOptions, map[string]string, error) {
+		return client.ContainerCreateOptions{}, nil, fmt.Errorf("run %s: "+format, append([]any{spec.ID}, args...)...)
 	}
 	app := c.Labels[resolve.LabelApp]
 	if !appName.MatchString(app) {
@@ -125,9 +135,10 @@ func runCreateOptions(spec runtime.RunSpec, dataRoot string, selector map[string
 		// Disables a HEALTHCHECK the image may declare.
 		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}},
 	}
-	// The log driver is left at the daemon's default: the agent reads
-	// the output with docker logs.
+	// Not the service's log driver: the agent reads the output with docker
+	// logs, which json-file always serves.
 	hc := &container.HostConfig{
+		LogConfig:     container.LogConfig{Type: runLog.Type, Config: maps.Clone(runLog.Config)},
 		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyDisabled},
 		Resources:     container.Resources{Memory: int64(c.MemoryMB) << 20, NanoCPUs: int64(c.CPUs * 1e9)},
 	}
@@ -150,25 +161,28 @@ func runCreateOptions(spec runtime.RunSpec, dataRoot string, selector map[string
 		}
 	}
 	name := "sg-" + app + "_run_" + strings.TrimPrefix(spec.ID, "rn-")
-	return client.ContainerCreateOptions{Name: name, Config: cfg, HostConfig: hc, NetworkingConfig: nc}, nil
+	return client.ContainerCreateOptions{Name: name, Config: cfg, HostConfig: hc, NetworkingConfig: nc}, dirs, nil
 }
 
 // StartRun creates and starts spec's run container. Every check runs before
 // anything changes; it never creates a network or a volume directory.
 func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
-	opts, err := runCreateOptions(spec, d.DataRoot, d.Selector)
+	opts, dirs, err := runCreateOptions(spec, d.DataRoot, d.Selector)
 	if err != nil {
 		return err
-	}
-	dirs, err := runVolumeDirs(spec, d.DataRoot)
-	if err != nil {
-		return fmt.Errorf("run %s: %w", spec.ID, err)
 	}
 	for name, dir := range dirs {
 		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 			return fmt.Errorf("run %s: volume %s has no directory at %s", spec.ID, name, dir)
 		}
 	}
+	// The image is pulled outside the lock: a slow pull must not hold up
+	// an Apply. Everything from the network check on is inside it.
+	if _, err := d.ensureImage(ctx, spec.Container.Image); err != nil {
+		return fmt.Errorf("run %s: %w", spec.ID, err)
+	}
+	d.applyMu.Lock()
+	defer d.applyMu.Unlock()
 	if len(spec.Container.Networks) > 0 {
 		nets, err := d.cli.NetworkList(ctx, client.NetworkListOptions{})
 		if err != nil {
@@ -179,9 +193,6 @@ func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
 				return fmt.Errorf("run %s: network %s does not exist", spec.ID, n)
 			}
 		}
-	}
-	if _, err := d.ensureImage(ctx, spec.Container.Image); err != nil {
-		return fmt.Errorf("run %s: %w", spec.ID, err)
 	}
 	r, err := d.cli.ContainerCreate(ctx, opts)
 	if err != nil {
@@ -299,6 +310,8 @@ func (d *Driver) StopRun(ctx context.Context, id string) error {
 // RemoveRun removes the run's container, killing it if it still runs. A
 // run with no container left is already removed.
 func (d *Driver) RemoveRun(ctx context.Context, id string) error {
+	d.applyMu.Lock()
+	defer d.applyMu.Unlock()
 	c, err := d.findRun(ctx, id)
 	if errors.Is(err, errNoRun) {
 		return nil
@@ -324,9 +337,6 @@ func (d *Driver) Runs(ctx context.Context) ([]runtime.RunContainer, error) {
 			continue
 		}
 		r := runtime.RunContainer{ID: c.Labels[resolve.LabelRun]}
-		if s, err := strconv.ParseInt(c.Labels[resolve.LabelRunDeadline], 10, 64); err == nil {
-			r.Deadline = time.Unix(s, 0)
-		}
 		ins, err := d.cli.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
 		if cerrdefs.IsNotFound(err) {
 			continue // removed since the list
@@ -340,7 +350,22 @@ func (d *Driver) Runs(ctx context.Context) ([]runtime.RunContainer, error) {
 				r.StartedAt = t
 			}
 		}
+		r.Deadline = runDeadline(c.Labels[resolve.LabelRunDeadline], r.StartedAt, time.Unix(c.Created, 0))
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// runDeadline is the deadline in label (unix seconds). Missing or
+// unreadable, it is runMaxLife after the run started (after the container
+// was created, if it never started): never zero, so a run with a damaged
+// label is still ended.
+func runDeadline(label string, started, created time.Time) time.Time {
+	if s, err := strconv.ParseInt(label, 10, 64); err == nil && s > 0 {
+		return time.Unix(s, 0)
+	}
+	if !started.IsZero() {
+		return started.Add(runMaxLife)
+	}
+	return created.Add(runMaxLife)
 }

@@ -265,6 +265,13 @@ The last line turns on upgrades on request and the daily release check;
 leave it out (or `systemctl disable --now` them later) to upgrade only from
 the laptop.
 
+The agent never stops or removes a run's container (`sg-<app>_run_<hex>`)
+while reconciling. While a run is using an app's network, a deploy that
+changes that network's subnet fails and changes nothing. The error names
+the run and the command that stops it, `sheerglass runs stop <id>`. After
+the run ends, deploy again (or restart the agent) and the change goes
+through.
+
 ## 9. Verify from the laptop
 
 Copy the owner token from `/etc/sheerglass/owner.token` to a file only you

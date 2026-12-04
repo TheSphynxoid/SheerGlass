@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 )
@@ -327,21 +328,27 @@ func unmanagedUsers(netName string, users []container.Summary, selector map[stri
 	return nil
 }
 
-// runUsers fails naming every run container in users: a network a run
-// uses is not recreated under it (the run would lose its network or be
-// removed), so the change waits until the run ends or is stopped.
+// runUsers fails naming the run of every run container in users: a
+// network a run uses is not recreated under it (the run would lose its
+// network or be removed), so the change waits until the run ends or is
+// stopped. The error wraps runtime.ErrRunHoldsNetwork.
 func runUsers(netName string, users []container.Summary) error {
-	var names []string
+	var ids []string
 	for _, u := range users {
 		if isRun(u.Labels) {
-			names = append(names, containerName(u))
+			ids = append(ids, u.Labels[resolve.LabelRun])
 		}
 	}
-	if len(names) > 0 {
-		return fmt.Errorf("network %s must be recreated (subnet changed) but run container %s uses it; retry when the run ends",
-			netName, strings.Join(names, ", "))
+	if len(ids) == 0 {
+		return nil
 	}
-	return nil
+	stop := make([]string, len(ids))
+	for i, id := range ids {
+		stop[i] = "sheerglass runs stop " + id
+	}
+	return fmt.Errorf("network %s must be recreated (subnet changed) but run %s uses it; %s stops it, "+
+		"and the change can be applied once the run ends: %w",
+		netName, strings.Join(ids, ", "), strings.Join(stop, "; "), runtime.ErrRunHoldsNetwork)
 }
 
 // checkPortSpecs validates every port binding of the assignment and refuses

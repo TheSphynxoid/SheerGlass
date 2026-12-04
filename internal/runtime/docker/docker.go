@@ -65,6 +65,11 @@ type Driver struct {
 
 	probe *http.Client
 
+	// applyMu keeps StartRun and RemoveRun out of an Apply: between
+	// dropNetwork's check of a network's users and its removal, no run
+	// may join it, and a run never starts against half-applied state.
+	applyMu sync.Mutex
+
 	mu      sync.Mutex
 	checks  map[string]httpCheck // container -> HTTP health check, from the last Apply
 	volumes map[string]string    // volume -> directory, from the last Apply
@@ -123,7 +128,9 @@ type netPlan struct {
 // bad volumes, busy ports, missing images) runs before anything changes.
 func (d *Driver) Apply(ctx context.Context, a *model.Assignment) (runtime.Report, error) {
 	var rep runtime.Report
+	d.applyMu.Lock()
 	err := d.apply(ctx, a, &rep)
+	d.applyMu.Unlock()
 	d.observe(ctx, &rep, err)
 	return rep, err
 }
@@ -730,7 +737,8 @@ func (d *Driver) ready(ctx context.Context, name string) (bool, string, error) {
 	return true, "running", nil
 }
 
-// Running lists the managed containers with their state and health.
+// Running lists the managed containers with their state and health. Run
+// containers are left out: Runs reports them.
 func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	f := make(client.Filters).Add("label", resolve.LabelManaged+"=true")
 	for k, v := range d.Selector {
@@ -745,7 +753,7 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	d.mu.Unlock()
 	var out []runtime.Observed
 	for _, c := range list.Items {
-		if !isManaged(c.Labels, d.Selector) {
+		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
 			continue
 		}
 		o := runtime.Observed{

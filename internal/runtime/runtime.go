@@ -5,6 +5,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -60,6 +61,11 @@ type Runtime interface {
 	// Runs lists the managed run containers, running or not.
 	Runs(ctx context.Context) ([]RunContainer, error)
 }
+
+// ErrRunHoldsNetwork is wrapped by an Apply refused because a network it
+// must recreate (subnet changed) is used by a run container. Nothing was
+// changed; applying the same assignment after the run ends succeeds.
+var ErrRunHoldsNetwork = errors.New("a run container uses the network")
 
 // RunSpec is one run to start: the service's container adjusted by the
 // control plane (Cmd set; ports, health, aliases and files cleared), the
