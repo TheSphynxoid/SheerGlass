@@ -84,8 +84,9 @@ type Service struct {
 	follow      followers        // agents' versions, and the one asked to follow
 	clock       func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem     chan struct{}    // argon2id slots (signin.go)
-	// Counts of password checks and hashes, for tests.
-	pwChecks, pwHashes atomic.Int64
+	// Counts, for tests: password checks (dummy ones included), checks of
+	// an account's own password, and password hashes.
+	pwChecks, pwEvaluated, pwHashes atomic.Int64
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex

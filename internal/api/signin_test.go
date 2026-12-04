@@ -486,7 +486,7 @@ func TestSignInConcurrentAttemptsAreBounded(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
-	before := svc.pwChecks.Load()
+	before := svc.pwEvaluated.Load()
 	var wg sync.WaitGroup
 	for i := range 10 {
 		wg.Add(1)
@@ -500,7 +500,7 @@ func TestSignInConcurrentAttemptsAreBounded(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if n := svc.pwChecks.Load() - before; n > accountLockAfter {
+	if n := svc.pwEvaluated.Load() - before; n > accountLockAfter {
 		t.Errorf("%d passwords evaluated, want at most %d", n, accountLockAfter)
 	}
 	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); !errors.Is(err, errNoToken) {
@@ -584,5 +584,58 @@ func TestSignInRefusalTarget(t *testing.T) {
 	es := auditEntries(t, f, platformOrg, "signin.refuse")
 	if len(es) != 2 || es[0].Target != "nobody" || es[1].Target != "(invalid name)" {
 		t.Errorf("targets: %+v", es)
+	}
+}
+
+// A locked account costs one password check, like an unknown name, so the
+// time of a refusal does not tell whether the account exists.
+func TestLockedAccountCostsAPasswordCheck(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
+	for range accountLockAfter {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "wrong password", Addr: addrA})
+	}
+	for _, name := range []string{"dana", "nobody"} {
+		before := svc.pwChecks.Load()
+		if _, err := svc.SignIn(ctx, SignInRequest{Account: name, Password: "wrong password", Addr: addrB}); !errors.Is(err, errNoToken) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if n := svc.pwChecks.Load() - before; n != 1 {
+			t.Errorf("%s: %d password checks, want 1", name, n)
+		}
+	}
+}
+
+// A valid invite code whose transaction fails (a taken name) keeps its
+// attempt against the address: it cannot be replayed for free hashes.
+func TestAcceptInviteFailedTxCountsAgainstAddress(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range addressLimitAfter {
+		if _, _, err := svc.AcceptInvite(ctx, code, "dana", danaPassword, addrA); kindOf(err) != KindConflict {
+			t.Fatalf("taken name %d: %v", i, err)
+		}
+	}
+	hashes := svc.pwHashes.Load()
+	if _, _, err := svc.AcceptInvite(ctx, code, "dana", danaPassword, addrA); !errors.Is(err, errBadInvite) {
+		t.Fatalf("after %d failed transactions: %v, want the address limited", addressLimitAfter, err)
+	}
+	if svc.pwHashes.Load() != hashes {
+		t.Error("a limited address hashed a password")
+	}
+	// A committed acceptance does not count.
+	if _, _, err := svc.AcceptInvite(ctx, code, "dora", danaPassword, addrB); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := f.st.ReserveLoginAttempt(ctx, "addr:"+addrB, clock.Now(), loginWindow, addressLimitAfter); n != 1 {
+		t.Errorf("address count after a success = %d, want 1 (this probe)", n)
 	}
 }

@@ -186,10 +186,6 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 		}
 		return "", "", fmt.Errorf("api: accept invite: %w", err)
 	}
-	// A good code does not count against the address.
-	if err := s.st.ReleaseLoginAttempt(ctx, key); err != nil {
-		return "", "", fmt.Errorf("api: accept invite: %w", err)
-	}
 	var hash string
 	if err := s.hashing(ctx, func() { s.pwHashes.Add(1); hash, err = identity.HashPassword(password) }); err != nil {
 		return "", "", err
@@ -240,6 +236,12 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 	var se *ServiceError
 	switch {
 	case err == nil:
+		// An accepted invite does not count against the address; a failed
+		// transaction (a taken name) does, so a valid code cannot be
+		// replayed for free password hashes.
+		if err := s.st.ReleaseLoginAttempt(ctx, key); err != nil {
+			return "", "", fmt.Errorf("api: accept invite: %w", err)
+		}
 		return id, identity.TOTPURI(name, secret), nil
 	case errors.As(err, &se):
 		return "", "", err
@@ -378,9 +380,14 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 
 // checkSignIn checks req at now and returns the account and why it is
 // refused ("" when it is not). The attempt is reserved first under the
-// address, then under the account; a refused reservation evaluates
-// nothing. On success it records the code's step, clears the account's
-// count and takes the attempt back from the address. An error is internal.
+// address, then under the account. A refused address reservation
+// evaluates nothing (it applies to known and unknown names alike); a
+// refused account reservation checks the password against dummyHash only,
+// as an unknown name does. Every reserved account attempt counts toward
+// the lock unless it succeeds: a correct password on an account whose
+// TOTP is pending (on /v1/signin) or unset counts too. On success it
+// records the code's step, clears the account's count and takes the
+// attempt back from the address. An error is internal.
 func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bool, now time.Time) (store.Account, string, error) {
 	addrKey := "addr:" + req.Addr
 	_, ok, err := s.reserve(ctx, addrKey, now, addressLimitAfter)
@@ -402,12 +409,21 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	}
 	accKey := "account:" + acc.ID
 	n, ok, err := s.reserve(ctx, accKey, now, accountLockAfter)
-	if err != nil || !ok {
-		return store.Account{}, "locked", err
+	if err != nil {
+		return store.Account{}, "", err
+	}
+	if !ok {
+		// As long as an unknown name's check: the refusal's timing must not
+		// tell that the account exists.
+		if _, err := s.checkPasswordOf(ctx, dummyHash, req.Password); err != nil {
+			return store.Account{}, "", err
+		}
+		return store.Account{}, "locked", nil
 	}
 	refuse := func(reason string) (store.Account, string, error) {
 		return store.Account{}, reason, s.failed(ctx, acc, n, now)
 	}
+	s.pwEvaluated.Add(1)
 	pwOK, err := s.checkPasswordOf(ctx, acc.Password, req.Password)
 	if err != nil {
 		return store.Account{}, "", err
@@ -475,14 +491,14 @@ func (s *Service) ConfirmTOTP(ctx context.Context, accountID, code string) error
 	if err != nil {
 		return fmt.Errorf("api: confirm TOTP: %w", err)
 	}
+	if acc.TOTP != totpPending {
+		return errNoToken
+	}
 	n, ok, err := s.reserve(ctx, "account:"+acc.ID, now, accountLockAfter)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return errNoToken
-	}
-	if acc.TOTP != totpPending {
 		return errNoToken
 	}
 	ok, err = s.useCode(ctx, acc, code, now)
