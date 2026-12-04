@@ -38,8 +38,8 @@ const (
 )
 
 // jobSearchWindow bounds how far back a tick looks for scheduled times: a
-// time older than this is past any starting_deadline (at most 24h).
-const jobSearchWindow = 2 * spec.MaxRunTimeout
+// time older than this is past any starting_deadline.
+const jobSearchWindow = 2 * spec.MaxStartingDeadline
 
 // handleRunJob answers POST /v1/apps/{app}/jobs/{job}/run (Service.RunJob).
 func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request, p principal) {
@@ -95,16 +95,20 @@ func jobRequest(j spec.Job) RunRequest {
 
 // JobTick fires the jobs that are due at now, in every org with a stored
 // spec and every app whose latest spec has jobs; it first marks each
-// org's lost runs failed. A job with no record of firing is recorded as
-// fired at now without firing, so a new job waits for its first time. A
-// job's most recent scheduled time after it last fired and at or before
-// now (in the job's timezone) is due: it fires if now is within the job's
-// starting_deadline of it, and is otherwise recorded as a skipped run.
-// While a run of the job is queued or running, concurrency forbid records
-// a skipped run, replace asks for the old run to stop and fires, allow
-// fires. A run that cannot be started is recorded as failed. A failure in
-// one app does not stop the others; the failures are returned together,
-// each naming its org, app and job (never an env or secret value).
+// org's lost runs failed, judged at now. The state of a job no longer in
+// its app's spec is forgotten, so a job added again starts afresh. A job
+// with no state, or whose schedule or timezone changed since, is recorded
+// as fired at now without firing, so it waits for its next time. A job's
+// most recent scheduled time after it last fired and at or before now (in
+// the job's timezone, like cron across DST: see nextFire) is due: it fires
+// if now is within the job's starting_deadline of it, and is otherwise
+// recorded as a skipped run. While a run of the job is queued or running,
+// concurrency forbid records a skipped run, replace asks for the old runs
+// to stop (audited as run.stop by system) and fires, allow fires. A run
+// that cannot be started is recorded as failed. The job's new last fire is
+// saved in the same transaction as the run or record. A failure in one app
+// does not stop the others; the failures are returned together, each
+// naming its org, app and job (never an env or secret value).
 func (s *Service) JobTick(ctx context.Context, now time.Time) error {
 	orgs, err := s.distinct(ctx, `SELECT DISTINCT org_id FROM specs ORDER BY org_id`)
 	if err != nil {
@@ -113,7 +117,7 @@ func (s *Service) JobTick(ctx context.Context, now time.Time) error {
 	var errs []error
 	fail := func(err error) { errs = append(errs, err) }
 	for _, org := range orgs {
-		if err := s.sweepLostRuns(ctx, org); err != nil {
+		if err := s.sweepLostRuns(ctx, org, now); err != nil {
 			fail(fmt.Errorf("jobs: org %s: lost runs: %w", org, err))
 		}
 		apps, err := s.distinct(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=? ORDER BY app`, org)
@@ -133,7 +137,12 @@ func (s *Service) JobTick(ctx context.Context, now time.Time) error {
 			if sp == nil {
 				continue
 			}
-			for _, name := range slices.Sorted(maps.Keys(sp.Jobs)) {
+			names := slices.Sorted(maps.Keys(sp.Jobs))
+			if err := s.st.DeleteJobStates(ctx, org, app, names); err != nil {
+				fail(fmt.Errorf("jobs: %s/%s: %w", org, app, err))
+				continue
+			}
+			for _, name := range names {
 				if err := s.tickJob(ctx, org, app, name, sp.Jobs[name], now); err != nil {
 					fail(fmt.Errorf("jobs: %s/%s job %s: %w", org, app, name, err))
 				}
@@ -161,24 +170,96 @@ func (s *Service) distinct(ctx context.Context, q string, args ...any) ([]string
 	return out, rows.Err()
 }
 
-// dueTime is sched's most recent time after last and at or before now, and
-// whether there is one. Only the last jobSearchWindow before now is
-// walked; a time before that is reported as the window's start, which is
-// past any starting deadline and, like the real time, leaves no scheduled
-// time between it and now.
-func dueTime(sched cron.Schedule, last, now time.Time) (time.Time, bool) {
+// jobScheduleKey is what a job's last fire is counted under: a change to
+// either starts the job afresh.
+func jobScheduleKey(j spec.Job) string { return j.Schedule + " " + j.Timezone }
+
+// wallClock is t's minute on the clock of loc.
+func wallClock(t time.Time, loc *time.Location) string { return t.In(loc).Format("2006-01-02 15:04") }
+
+// zoneChange is a change of loc's UTC offset at instant at, from before to
+// after (seconds east of UTC).
+type zoneChange struct {
+	at            time.Time
+	before, after int
+}
+
+// zoneChanges are loc's offset changes in (from, to], found a day at a time
+// and then to the second.
+func zoneChanges(loc *time.Location, from, to time.Time) []zoneChange {
+	var out []zoneChange
+	_, off := from.In(loc).Zone()
+	for cur := from; cur.Before(to); {
+		next := cur.Add(24 * time.Hour)
+		if next.After(to) {
+			next = to
+		}
+		if _, o := next.In(loc).Zone(); o != off {
+			lo, hi := cur, next // off at lo, o at hi
+			for hi.Sub(lo) > time.Second {
+				mid := lo.Add(hi.Sub(lo) / 2)
+				if _, m := mid.In(loc).Zone(); m == off {
+					lo = mid
+				} else {
+					hi = mid
+				}
+			}
+			out = append(out, zoneChange{at: hi.Truncate(time.Second), before: off, after: o})
+			off = o
+		}
+		cur = next
+	}
+	return out
+}
+
+// nextFire is sched's next time after t, like cron across DST: a time that
+// a spring-forward skips (02:30 when 02:00 becomes 03:00) fires once, at
+// the change. (A time that a fall-back repeats is seen twice here; tickJob
+// fires it once, by its wall-clock time.)
+func nextFire(sched cron.Schedule, t time.Time) time.Time {
+	n := sched.Next(t)
+	ss, ok := sched.(*cron.SpecSchedule)
+	if n.IsZero() || !ok || ss.Location == nil {
+		return n
+	}
+	for _, c := range zoneChanges(ss.Location, t, n) {
+		gap := time.Duration(c.after-c.before) * time.Second
+		if gap <= 0 {
+			continue
+		}
+		// The skipped clock times, as instants of the offset before the change.
+		before := *ss
+		before.Location = time.FixedZone("", c.before)
+		if x := before.Next(c.at.Add(-time.Second)); !x.IsZero() && x.Before(c.at.Add(gap)) {
+			return c.at
+		}
+	}
+	return n
+}
+
+// dueTime looks at sched's times after last and at or before now. latest
+// is the most recent of them (zero if none). due is the most recent whose
+// wall clock in loc differs from last's, so the second pass of a clock
+// time a fall-back repeats does not fire again; zero if none. Only the last
+// jobSearchWindow before now is walked: times before it are reported as
+// the window's start, which is past any starting deadline and, like the
+// real time, leaves no scheduled time between it and now.
+func dueTime(sched cron.Schedule, loc *time.Location, last, now time.Time) (due, latest time.Time) {
 	from := last
-	var due time.Time
 	if floor := now.Add(-jobSearchWindow); from.Before(floor) {
-		if t := sched.Next(from); !t.IsZero() && !t.After(floor) {
-			due = floor
+		if t := nextFire(sched, from); !t.IsZero() && !t.After(floor) {
+			due, latest = floor, floor
 		}
 		from = floor
 	}
-	for t := sched.Next(from); !t.IsZero() && !t.After(now); t = sched.Next(t) {
-		due = t
+	lastWall := wallClock(last, loc)
+	for t := nextFire(sched, from); !t.IsZero() && !t.After(now); t = nextFire(sched, t) {
+		latest = t
+		if wallClock(t, loc) != lastWall {
+			due = t
+		}
 	}
-	return due, !due.IsZero()
+	return due, latest
 }
 
 // tickJob fires or skips job name of app if it is due at now.
@@ -187,22 +268,29 @@ func (s *Service) tickJob(ctx context.Context, org, app, name string, j spec.Job
 	if err != nil {
 		return err
 	}
-	last, ok, err := s.st.JobLastFire(ctx, org, app, name)
+	loc, err := j.Location()
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return s.st.SetJobLastFire(ctx, org, app, name, now)
+	key := jobScheduleKey(j)
+	st, ok, err := s.st.JobState(ctx, org, app, name)
+	if err != nil {
+		return err
 	}
-	due, ok := dueTime(sched, last, now)
-	if !ok {
+	if !ok || st.Schedule != key {
+		return s.st.SetJobState(ctx, org, app, name, store.JobState{LastFire: now, Schedule: key})
+	}
+	due, latest := dueTime(sched, loc, st.LastFire, now)
+	if latest.IsZero() {
 		return nil
 	}
+	fired := store.JobState{LastFire: latest, Schedule: key}
+	save := func(tx *store.Store) error { return tx.SetJobState(ctx, org, app, name, fired) }
+	if due.IsZero() {
+		return s.st.Tx(ctx, save) // a repeated clock time: already fired
+	}
 	if now.Sub(due) > j.StartingDeadline.D() {
-		if err := s.recordJobRun(ctx, org, app, name, j, store.RunSkipped, skipDeadline, now); err != nil {
-			return err
-		}
-		return s.st.SetJobLastFire(ctx, org, app, name, due)
+		return s.recordJobRun(ctx, org, app, name, j, store.RunSkipped, skipDeadline, now, save)
 	}
 	runs, err := s.st.Runs(ctx, org, app, name, 0)
 	if err != nil {
@@ -217,37 +305,37 @@ func (s *Service) tickJob(ctx context.Context, org, app, name string, j spec.Job
 	if len(active) > 0 {
 		switch j.Concurrency {
 		case spec.ConcurrencyForbid:
-			if err := s.recordJobRun(ctx, org, app, name, j, store.RunSkipped, skipForbid, now); err != nil {
-				return err
-			}
-			return s.st.SetJobLastFire(ctx, org, app, name, due)
+			return s.recordJobRun(ctx, org, app, name, j, store.RunSkipped, skipForbid, now, save)
 		case spec.ConcurrencyReplace:
-			if err := s.stopJobRuns(ctx, active, now); err != nil {
+			if err := s.stopJobRuns(ctx, name, active, now); err != nil {
 				return err
 			}
 		}
 	}
 	sys := Actor{Org: org, Name: ActorSystem, Source: audit.SourceSystem}
-	_, err = s.startRun(ctx, sys, app, jobRequest(j), runOpts{job: name, trigger: store.TriggerSchedule, at: now})
+	_, err = s.startRun(ctx, sys, app, jobRequest(j), runOpts{job: name, trigger: store.TriggerSchedule, at: now, inTx: save})
 	var se *ServiceError
-	switch {
-	case errors.As(err, &se):
+	if errors.As(err, &se) {
 		// The run cannot start (no live image, a missing secret, ...): it
 		// is recorded as failed, so Status warns, and not retried.
-		if err := s.recordJobRun(ctx, org, app, name, j, store.RunFailed, "could not start: "+se.Message, now); err != nil {
-			return err
-		}
-	case err != nil:
-		return err // retried at the next tick, while within the deadline
+		return s.recordJobRun(ctx, org, app, name, j, store.RunFailed, "could not start: "+se.Message, now, save)
 	}
-	return s.st.SetJobLastFire(ctx, org, app, name, due)
+	return err // another failure saved nothing: retried at the next tick, within the deadline
 }
 
-// stopJobRuns asks for the runs to stop (concurrency replace).
-func (s *Service) stopJobRuns(ctx context.Context, runs []store.Run, now time.Time) error {
+// stopJobRuns asks for job's runs to stop (concurrency replace) and audits
+// each stop as run.stop by system.
+func (s *Service) stopJobRuns(ctx context.Context, job string, runs []store.Run, now time.Time) error {
+	ctx = audit.WithSource(ctx, audit.SourceSystem)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		for _, r := range runs {
 			if err := requestRunStop(ctx, tx, r, now); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: r.Org, Actor: ActorSystem, Action: "run.stop",
+				Target: r.App + "/" + r.Service, Data: map[string]any{"run": r.ID, "state": r.State, "job": job,
+					"reason": "replaced by a new run (concurrency replace)"}})
+			if err != nil {
 				return err
 			}
 		}
@@ -264,9 +352,11 @@ func (s *Service) stopJobRuns(ctx context.Context, runs []store.Run, now time.Ti
 }
 
 // recordJobRun records a scheduled run of job name that never reached a
-// node, finished at once in state with error why. A skipped run is not
-// audited; a failed one is, as run.finished.
-func (s *Service) recordJobRun(ctx context.Context, org, app, name string, j spec.Job, state, why string, now time.Time) error {
+// node, finished at once in state with error why, and calls inTx in the
+// same transaction. A skipped run is not audited; a failed one is, as
+// run.finished.
+func (s *Service) recordJobRun(ctx context.Context, org, app, name string, j spec.Job, state, why string, now time.Time,
+	inTx func(*store.Store) error) error {
 	id, err := newRunID()
 	if err != nil {
 		return err
@@ -281,6 +371,9 @@ func (s *Service) recordJobRun(ctx context.Context, org, app, name string, j spe
 	ctx = audit.WithSource(ctx, audit.SourceSystem)
 	return s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := tx.InsertRun(ctx, r); err != nil {
+			return err
+		}
+		if err := inTx(tx); err != nil {
 			return err
 		}
 		if state == store.RunSkipped {

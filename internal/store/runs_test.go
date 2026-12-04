@@ -313,26 +313,77 @@ func TestInsertRunPrunesHistory(t *testing.T) {
 	}
 }
 
-func TestJobLastFire(t *testing.T) {
+func TestJobState(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, ok, err := s.JobLastFire(ctx, "default", "shop", "nightly"); err != nil || ok {
+	if _, ok, err := s.JobState(ctx, "default", "shop", "nightly"); err != nil || ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 	at := time.Now().UTC().Truncate(time.Second)
-	if err := s.SetJobLastFire(ctx, "default", "shop", "nightly", at); err != nil {
+	if err := s.SetJobState(ctx, "default", "shop", "nightly", JobState{LastFire: at, Schedule: "0 4 * * * UTC"}); err != nil {
 		t.Fatal(err)
 	}
 	later := at.Add(time.Hour)
-	if err := s.SetJobLastFire(ctx, "default", "shop", "nightly", later); err != nil {
+	if err := s.SetJobState(ctx, "default", "shop", "nightly", JobState{LastFire: later, Schedule: "0 5 * * * UTC"}); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := s.JobLastFire(ctx, "default", "shop", "nightly")
-	if err != nil || !ok || !got.Equal(later) {
-		t.Fatalf("got %v %v %v", got, ok, err)
+	got, ok, err := s.JobState(ctx, "default", "shop", "nightly")
+	if err != nil || !ok || !got.LastFire.Equal(later) || got.Schedule != "0 5 * * * UTC" {
+		t.Fatalf("got %+v %v %v", got, ok, err)
 	}
-	if _, ok, _ := s.JobLastFire(ctx, "other", "shop", "nightly"); ok {
+	if _, ok, _ := s.JobState(ctx, "other", "shop", "nightly"); ok {
 		t.Fatal("leaked across orgs")
+	}
+
+	// DeleteJobStates forgets the app's jobs not kept, and nothing else.
+	for _, k := range []struct{ org, app, job string }{{"default", "shop", "weekly"}, {"default", "blog", "nightly"}, {"other", "shop", "weekly"}} {
+		if err := s.SetJobState(ctx, k.org, k.app, k.job, JobState{LastFire: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteJobStates(ctx, "default", "shop", []string{"nightly"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		org, app, job string
+		want          bool
+	}{{"default", "shop", "nightly", true}, {"default", "shop", "weekly", false}, {"default", "blog", "nightly", true}, {"other", "shop", "weekly", true}} {
+		if _, ok, err := s.JobState(ctx, c.org, c.app, c.job); err != nil || ok != c.want {
+			t.Errorf("%+v: ok=%v err=%v", c, ok, err)
+		}
+	}
+	if err := s.DeleteJobStates(ctx, "default", "shop", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.JobState(ctx, "default", "shop", "nightly"); ok {
+		t.Error("an app with no jobs kept its job state")
+	}
+}
+
+func TestMigration0016OnExistingDB(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rewind to the state before 0016: job_state without schedule, holding a row.
+	for _, q := range []string{`DROP TABLE job_state`, `CREATE TABLE job_state (
+		org_id TEXT NOT NULL, app TEXT NOT NULL, job TEXT NOT NULL, last_fire INTEGER NOT NULL,
+		PRIMARY KEY (org_id, app, job))`, `INSERT INTO job_state VALUES('default','a','j',5)`,
+		`DELETE FROM schema_migrations WHERE version=16`} {
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	s, err = Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, ok, err := s.JobState(context.Background(), "default", "a", "j")
+	if err != nil || !ok || got.LastFire.UnixNano() != 5 || got.Schedule != "" {
+		t.Fatalf("state %+v %v %v", got, ok, err)
 	}
 }
 
@@ -346,7 +397,7 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Rewind to the state before 0015: no tables, migration forgotten.
-	for _, q := range []string{`DROP TABLE runs`, `DROP TABLE job_state`, `DELETE FROM schema_migrations WHERE version=15`} {
+	for _, q := range []string{`DROP TABLE runs`, `DROP TABLE job_state`, `DELETE FROM schema_migrations WHERE version IN (15,16)`} {
 		if _, err := s.DB().Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -363,7 +414,7 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 	if err := s.InsertRun(context.Background(), sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetJobLastFire(context.Background(), "default", "a", "j", time.Now()); err != nil {
+	if err := s.SetJobState(context.Background(), "default", "a", "j", JobState{LastFire: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	var n int

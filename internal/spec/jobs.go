@@ -17,6 +17,7 @@ const (
 	DefaultJobTimeout       = time.Hour
 	MaxRunTimeout           = 24 * time.Hour
 	DefaultStartingDeadline = time.Hour
+	MaxStartingDeadline     = 24 * time.Hour
 )
 
 // cronParser reads the standard five-field form only: no seconds, no
@@ -175,8 +176,8 @@ func (a *App) validateJob(name string, j Job, add func(string, ...any)) {
 	default:
 		add("job %q: concurrency %q must be %s, %s or %s", name, j.Concurrency, ConcurrencyForbid, ConcurrencyReplace, ConcurrencyAllow)
 	}
-	if j.StartingDeadline.D() <= 0 || j.StartingDeadline.D() > MaxRunTimeout {
-		add("job %q: starting_deadline must be more than 0 and at most %s", name, MaxRunTimeout)
+	if j.StartingDeadline.D() <= 0 || j.StartingDeadline.D() > MaxStartingDeadline {
+		add("job %q: starting_deadline must be more than 0 and at most %s", name, MaxStartingDeadline)
 	}
 	for _, sec := range j.Secrets {
 		if !secretNameRe.MatchString(sec) {

@@ -497,8 +497,8 @@ func TestRunJobFlag(t *testing.T) {
 		{"run", "shop", "--job", "nightly", "--build"},
 	} {
 		h := newHarness(t)
-		if code := h.run(args...); code != 1 && code != 2 {
-			t.Errorf("%v: exit %d", args, code)
+		if code := h.run(args...); code != 1 || !strings.Contains(h.stderr.String(), "come from its spec") {
+			t.Errorf("%v: exit %d, stderr %q", args, code, h.stderr.String())
 		}
 		if len(h.sent()) != 0 {
 			t.Errorf("%v: sent %v", args, h.sent())

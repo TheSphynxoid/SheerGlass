@@ -101,6 +101,9 @@ func canReadRunOutput(a Actor) error {
 type runOpts struct {
 	job, trigger string
 	at           time.Time // when it was queued; zero means now
+	// inTx, if set, runs in the transaction that stores the run (the
+	// scheduler saves the job's last fire there).
+	inTx func(*store.Store) error
 }
 
 // runInputs is what resolving a service of an app needs, read from the
@@ -358,6 +361,11 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		if err := tx.InsertRun(ctx, run); err != nil {
 			return err
 		}
+		if o.inTx != nil {
+			if err := o.inTx(tx); err != nil {
+				return err
+			}
+		}
 		if o.trigger == store.TriggerSchedule {
 			return nil // audited only if it fails (finishRun)
 		}
@@ -412,10 +420,10 @@ func runFinished(state string) bool {
 // sweepLostRuns finishes as failed the org's runs that will never be
 // reported: fetched and not started within notStartedGrace, running more than
 // lostRunGrace past their deadline, or queued and unfetched for
-// unfetchedRunTTL. It
-// writes no audit entry (Runs and RunInfo, which call it, are reads).
-func (s *Service) sweepLostRuns(ctx context.Context, org string) error {
-	now := time.Now()
+// unfetchedRunTTL, all judged at now (the scheduler's clock in JobTick,
+// the real time elsewhere). It writes no audit entry (Runs and RunInfo,
+// which call it, are reads).
+func (s *Service) sweepLostRuns(ctx context.Context, org string, now time.Time) error {
 	rows, err := s.st.Q().QueryContext(ctx, `SELECT id, created_at, COALESCE(fetched_at,0), COALESCE(started_at,0), timeout_ns
 		FROM runs WHERE org_id=? AND state IN ('queued','running')`, org)
 	if err != nil {
@@ -477,7 +485,7 @@ func (s *Service) Runs(ctx context.Context, org, app, job string) ([]RunInfo, er
 	if err := checkApp(app); err != nil {
 		return nil, err
 	}
-	if err := s.sweepLostRuns(ctx, org); err != nil {
+	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
 		return nil, err
 	}
 	rs, err := s.st.Runs(ctx, org, app, job, 0)
@@ -503,7 +511,7 @@ func (s *Server) handleRunInfo(w http.ResponseWriter, r *http.Request, p princip
 
 // RunInfo returns one run; an unknown id is KindNotFound.
 func (s *Service) RunInfo(ctx context.Context, org, id string) (RunInfo, error) {
-	if err := s.sweepLostRuns(ctx, org); err != nil {
+	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
 		return RunInfo{}, err
 	}
 	r, err := s.st.Run(ctx, org, id)
@@ -594,7 +602,7 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 		select {
 		case <-woken:
 		case <-timer.C:
-			if err := s.sweepLostRuns(ctx, org); err != nil {
+			if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
 				return RunOutput{}, err
 			}
 			return read()
@@ -706,7 +714,7 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 // was asked for is finished as stopped instead; one that no longer
 // resolves is finished as failed, its error naming names only.
 func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (NodeRuns, error) {
-	if err := s.sweepLostRuns(ctx, org); err != nil {
+	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
 		return NodeRuns{}, err
 	}
 	pending, err := s.st.PendingRuns(ctx, org, nodeID)

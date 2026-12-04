@@ -90,17 +90,23 @@ These come before everything else in this guide.
   `kind: job` on a service is refused; use `jobs:`.
 
   The server checks the jobs of each app's latest spec every 30 seconds. A
-  new job waits for its first scheduled time. After downtime a job runs at
-  most once, for its latest missed time, and only within
-  `starting_deadline`; a time missed by more is recorded as a `skipped` run
-  ("missed its starting deadline"). While a run of the job is queued or
-  running, `forbid` records a `skipped` run, `replace` stops the old run and
-  starts a new one, `allow` starts another. A scheduled run uses the live
-  image, has trigger `schedule` and actor `system`, and is audited only
-  when it fails or times out (`run.finished`). A job whose latest finished
-  run failed or timed out shows in `sheerglass status` as `job <app>/<job>
-  failed at <time> (exit <code>): sheerglass runs logs <id>`. Removing a
-  job from the spec stops it.
+  new job waits for its first scheduled time, and so does a job whose
+  `schedule` or `timezone` changed, or that was removed and added again.
+  After downtime a job runs at most once, for its latest missed time, and
+  only within `starting_deadline`; a time missed by more is recorded as a
+  `skipped` run ("missed its starting deadline"). Across a DST change a job
+  behaves like cron: a clock time the fall-back repeats (02:30 twice) runs
+  once, and a clock time the spring-forward skips (02:30 when 02:00 becomes
+  03:00) runs once, right after the change (03:00). While a run of the job
+  is queued or running, `forbid` records a `skipped` run, `replace` stops
+  the old run (audited as `run.stop` by `system`) and starts a new one,
+  `allow` starts another. A scheduled run uses the live image, has trigger
+  `schedule` and actor `system`, and is audited only when it fails or times
+  out (`run.finished`); a run that cannot start (no live image, a secret
+  not set) is recorded as `failed` ("could not start: …"). A job whose
+  latest finished run failed or timed out shows in `sheerglass status` as
+  `job <app>/<job> failed at <time> (exit <code>): sheerglass runs logs
+  <id>`. Removing a job from the spec stops it.
 - **Containers are named `sg-<app>-<service>`**, a database
   `sg-<app>-<db>`. Volumes live under
   `/srv/sheerglass/volumes/default/<app>/<volume>`.
@@ -369,8 +375,8 @@ routes:
   hold names only.
 - `POST /v1/apps/{app}/jobs/{job}/run` runs a job of the app's latest spec
   now, with its service, command, env, secrets and timeout (trigger `job`,
-  audited as `run.started`). It ignores the job's `concurrency` and leaves
-  its schedule alone.
+  audited as `run.started` and, when it ends, `run.finished`). It ignores
+  the job's `concurrency` and leaves its schedule alone.
 - `GET /v1/apps/{app}/runs?job=` lists the app's runs, newest first;
   `GET /v1/runs/{id}` shows one (state `queued`, `running`, `succeeded`,
   `failed`, `timed_out`, `stopped` or `skipped`, and the exit code).

@@ -185,6 +185,11 @@ listed.
   recorded as a failed run, and the job waits for its next time.
 - **Job ticks are not taken across servers.** The scheduler assumes one
   control plane per database; two servers on one database would both fire.
+- **`replace` can overlap the old run briefly.** The new run is queued as
+  soon as the old one is asked to stop, so it may start while the old one
+  is still in its SIGTERM grace (up to 10 s). `replace` also stops a run of
+  the job the owner started with `run --job` (the stop is audited). Fix if
+  it matters: queue the new run only once the old one has ended.
 - **Copy-out is one way and owner-only.** `sheerglass cp` copies out of a
   volume only; there is no copy in, and `canReadVolume` checks for the
   owner (milestone A maps roles onto it). Postgres resources cannot be

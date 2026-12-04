@@ -18,15 +18,25 @@ const jobEnvValue = "job-env-plain-value"
 func jobsGalerie(t *testing.T, jobsYAML string) *fixture {
 	t.Helper()
 	f := newFixture(t, time.Second)
-	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t)+"\n"+jobsYAML, galerieImages); err != nil {
-		t.Fatal(err)
-	}
-	markDone(t, f, "galerie")
+	f.deployJobs(t, jobsYAML)
 	if err := f.vault.Set(context.Background(), org, "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
 }
+
+// deployJobs deploys galerie with jobsYAML and marks the deployment done.
+func (f *fixture) deployJobs(t *testing.T, jobsYAML string) {
+	t.Helper()
+	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t)+"\n"+jobsYAML, galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "galerie")
+}
+
+// baseTime is the next full hour. The scheduler's clock in most tests is
+// near the real one, because the read paths judge lost runs by real time.
+func baseTime() time.Time { return time.Now().UTC().Truncate(time.Hour).Add(time.Hour) }
 
 func utc(s string) time.Time {
 	t, err := time.Parse(time.RFC3339, s)
@@ -36,14 +46,22 @@ func utc(s string) time.Time {
 	return t
 }
 
-func (f *fixture) tick(t *testing.T, now string) {
+func (f *fixture) tick(t *testing.T, now time.Time) {
 	t.Helper()
-	if err := f.srv.JobTick(context.Background(), utc(now)); err != nil {
+	if err := f.srv.JobTick(context.Background(), now); err != nil {
 		t.Fatalf("tick %s: %v", now, err)
 	}
 }
 
-// jobRuns are job's runs, newest first.
+// tickEvery ticks from from to to (inclusive) every step.
+func (f *fixture) tickEvery(t *testing.T, from, to time.Time, step time.Duration) {
+	t.Helper()
+	for now := from; !now.After(to); now = now.Add(step) {
+		f.tick(t, now)
+	}
+}
+
+// jobRuns are job's runs, newest first, read from the store (no sweep).
 func (f *fixture) jobRuns(t *testing.T, job string) []store.Run {
 	t.Helper()
 	rs, err := f.st.Runs(context.Background(), org, "galerie", job, 0)
@@ -51,6 +69,15 @@ func (f *fixture) jobRuns(t *testing.T, job string) []store.Run {
 		t.Fatal(err)
 	}
 	return rs
+}
+
+func (f *fixture) lastFire(t *testing.T, job string) time.Time {
+	t.Helper()
+	st, ok, err := f.st.JobState(context.Background(), org, "galerie", job)
+	if err != nil || !ok {
+		t.Fatalf("job state %v %v", ok, err)
+	}
+	return st.LastFire
 }
 
 func countState(rs []store.Run, state string) int {
@@ -75,13 +102,14 @@ const hourlyJob = `jobs:
 
 func TestJobTickFiresOnSchedule(t *testing.T) {
 	f := jobsGalerie(t, hourlyJob)
-	f.tick(t, "2027-01-10T10:30:00Z")
-	f.tick(t, "2027-01-10T10:59:59Z")
+	b := baseTime()
+	f.tick(t, b.Add(-30*time.Minute))
+	f.tick(t, b.Add(-time.Second))
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
 		t.Fatalf("fired before its time: %+v", rs)
 	}
-	f.tick(t, "2027-01-10T11:00:20Z")
-	f.tick(t, "2027-01-10T11:00:50Z")
+	f.tick(t, b.Add(20*time.Second))
+	f.tick(t, b.Add(50*time.Second))
 	rs := f.jobRuns(t, "nightly")
 	if len(rs) != 1 {
 		t.Fatalf("runs %+v, want one", rs)
@@ -92,9 +120,8 @@ func TestJobTickFiresOnSchedule(t *testing.T) {
 		!slices.Equal(r.EnvNames, []string{"FOO"}) || !slices.Equal(r.SecretNames, []string{"EXTRA"}) || r.Timeout != time.Hour {
 		t.Errorf("run %+v", r)
 	}
-	last, ok, err := f.st.JobLastFire(context.Background(), org, "galerie", "nightly")
-	if err != nil || !ok || !last.Equal(utc("2027-01-10T11:00:00Z")) {
-		t.Errorf("last fire %v %v %v", last, ok, err)
+	if last := f.lastFire(t, "nightly"); !last.Equal(b) {
+		t.Errorf("last fire %v, want %v", last, b)
 	}
 	// The node gets the job's env and secrets.
 	nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 8)
@@ -102,13 +129,7 @@ func TestJobTickFiresOnSchedule(t *testing.T) {
 		t.Fatalf("node runs %+v %v", nr, err)
 	}
 	if env := nr.Runs[0].Container.Env; env["FOO"] != jobEnvValue || env["EXTRA"] != runExtraSecret {
-		t.Errorf("run env names %v", slices.Sorted(func(yield func(string) bool) {
-			for k := range env {
-				if !yield(k) {
-					return
-				}
-			}
-		}))
+		t.Error("the run lacks the job's env or secret")
 	}
 	noRunSecretsIn(t, f, f.jobRuns(t, "nightly"))
 }
@@ -121,26 +142,64 @@ func TestJobTickTimezone(t *testing.T) {
     schedule: "0 4 * * *"
     timezone: Europe/Paris
 `)
-	f.tick(t, "2027-01-10T02:00:00Z")
-	f.tick(t, "2027-01-10T02:59:59Z")
+	f.tick(t, utc("2027-01-10T02:00:00Z"))
+	f.tick(t, utc("2027-01-10T02:59:59Z"))
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
 		t.Fatalf("fired early: %+v", rs)
 	}
-	f.tick(t, "2027-01-10T03:00:05Z") // 04:00:05 in Paris, winter
+	f.tick(t, utc("2027-01-10T03:00:05Z")) // 04:00:05 in Paris, winter
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 1 {
 		t.Fatalf("runs %+v, want one at 03:00 UTC", rs)
 	}
 }
 
+const dstJob = `jobs:
+  dst:
+    service: api
+    command: [rake, dst]
+    schedule: "30 2 * * *"
+    timezone: Europe/Paris
+    concurrency: allow
+`
+
+func TestJobTickDSTFallBackFiresOnce(t *testing.T) {
+	f := jobsGalerie(t, dstJob)
+	// 02:30 happens twice in Paris on 2027-10-31 (CEST, then CET).
+	f.tickEvery(t, utc("2027-10-30T20:00:00Z"), utc("2027-10-31T20:00:00Z"), 10*time.Minute)
+	rs := f.jobRuns(t, "dst")
+	if len(rs) != 1 || !rs[0].CreatedAt.Equal(utc("2027-10-31T00:30:00Z")) {
+		t.Fatalf("runs %+v, want one at 02:30 CEST", rs)
+	}
+	f.tickEvery(t, utc("2027-10-31T20:10:00Z"), utc("2027-11-01T02:00:00Z"), 10*time.Minute)
+	if rs := f.jobRuns(t, "dst"); len(rs) != 2 || !rs[0].CreatedAt.Equal(utc("2027-11-01T01:30:00Z")) {
+		t.Fatalf("runs %+v, want the next day's at 02:30 CET", rs)
+	}
+}
+
+func TestJobTickDSTSpringForwardFiresAtTheChange(t *testing.T) {
+	f := jobsGalerie(t, dstJob)
+	// 02:30 does not exist in Paris on 2027-03-28: 02:00 CET becomes 03:00 CEST.
+	f.tickEvery(t, utc("2027-03-27T20:00:00Z"), utc("2027-03-28T20:00:00Z"), 10*time.Minute)
+	rs := f.jobRuns(t, "dst")
+	if len(rs) != 1 || !rs[0].CreatedAt.Equal(utc("2027-03-28T01:00:00Z")) {
+		t.Fatalf("runs %+v, want one at 03:00 CEST", rs)
+	}
+	f.tickEvery(t, utc("2027-03-28T20:10:00Z"), utc("2027-03-29T01:00:00Z"), 10*time.Minute)
+	if rs := f.jobRuns(t, "dst"); len(rs) != 2 || !rs[0].CreatedAt.Equal(utc("2027-03-29T00:30:00Z")) {
+		t.Fatalf("runs %+v, want the next day's at 02:30 CEST", rs)
+	}
+}
+
 func TestJobTickNewJobWaits(t *testing.T) {
 	f := jobsGalerie(t, hourlyJob)
+	b := baseTime()
 	// The first tick ever falls just after a scheduled time: it does not fire.
-	f.tick(t, "2027-01-10T11:00:30Z")
-	f.tick(t, "2027-01-10T11:30:00Z")
+	f.tick(t, b.Add(30*time.Second))
+	f.tick(t, b.Add(30*time.Minute))
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
 		t.Fatalf("a new job fired at once: %+v", rs)
 	}
-	f.tick(t, "2027-01-10T12:00:10Z")
+	f.tick(t, b.Add(time.Hour+10*time.Second))
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 1 {
 		t.Fatalf("runs %+v, want one at its first time", rs)
 	}
@@ -153,16 +212,16 @@ func TestJobTickCatchUpOnceWithinDeadline(t *testing.T) {
     command: [rake, often]
     schedule: "*/10 * * * *"
 `)
-	f.tick(t, "2027-01-10T10:00:30Z")
-	// Down through 10:10, 10:20 and 10:30; back at 10:35, within the 1h deadline.
-	f.tick(t, "2027-01-10T10:35:00Z")
-	f.tick(t, "2027-01-10T10:36:00Z")
+	b := baseTime()
+	f.tick(t, b.Add(30*time.Second))
+	// Down through :10, :20 and :30; back at :35, within the 1h deadline.
+	f.tick(t, b.Add(35*time.Minute))
+	f.tick(t, b.Add(36*time.Minute))
 	rs := f.jobRuns(t, "often")
 	if len(rs) != 1 || rs[0].State != store.RunQueued {
 		t.Fatalf("runs %+v, want exactly one", rs)
 	}
-	last, _, _ := f.st.JobLastFire(context.Background(), org, "galerie", "often")
-	if !last.Equal(utc("2027-01-10T10:30:00Z")) {
+	if last := f.lastFire(t, "often"); !last.Equal(b.Add(30 * time.Minute)) {
 		t.Errorf("last fire %v", last)
 	}
 }
@@ -175,17 +234,17 @@ func TestJobTickNoBurstPastDeadline(t *testing.T) {
     schedule: "0 * * * *"
     starting_deadline: 30m
 `)
-	f.tick(t, "2027-01-10T10:00:30Z")
-	// Down through 11:00, 12:00 and 13:00; back at 13:45, past the 30m deadline.
-	f.tick(t, "2027-01-10T13:45:00Z")
-	f.tick(t, "2027-01-10T13:50:00Z")
+	b := baseTime()
+	f.tick(t, b.Add(30*time.Second))
+	// Down through three hours; back 45m after the last one, past the 30m deadline.
+	f.tick(t, b.Add(3*time.Hour+45*time.Minute))
+	f.tick(t, b.Add(3*time.Hour+50*time.Minute))
 	rs := f.jobRuns(t, "hourly")
 	if len(rs) != 1 || rs[0].State != store.RunSkipped || rs[0].Error != "missed its starting deadline" ||
 		rs[0].Trigger != store.TriggerSchedule || rs[0].Actor != "system" {
 		t.Fatalf("runs %+v, want one skipped record", rs)
 	}
-	last, _, _ := f.st.JobLastFire(context.Background(), org, "galerie", "hourly")
-	if !last.Equal(utc("2027-01-10T13:00:00Z")) {
+	if last := f.lastFire(t, "hourly"); !last.Equal(b.Add(3 * time.Hour)) {
 		t.Errorf("last fire %v", last)
 	}
 	if _, ok := findEntry(f.auditActions(t), "run.started"); ok {
@@ -195,7 +254,7 @@ func TestJobTickNoBurstPastDeadline(t *testing.T) {
 		t.Errorf("a skipped run reached the node: %+v", nr)
 	}
 	// The next time fires as usual.
-	f.tick(t, "2027-01-10T14:00:10Z")
+	f.tick(t, b.Add(4*time.Hour+10*time.Second))
 	if rs := f.jobRuns(t, "hourly"); countState(rs, store.RunQueued) != 1 {
 		t.Errorf("runs after the next time %+v", rs)
 	}
@@ -208,19 +267,23 @@ func TestJobConcurrencyForbidReplaceAllow(t *testing.T) {
     service: api
     command: [sleep, "1000"]
     schedule: "*/10 * * * *"
+    timeout: 24h
   replace:
     service: api
     command: [sleep, "1000"]
     schedule: "*/10 * * * *"
+    timeout: 24h
     concurrency: replace
   allow:
     service: api
     command: [sleep, "1000"]
     schedule: "*/10 * * * *"
+    timeout: 24h
     concurrency: allow
 `)
-	f.tick(t, "2027-01-10T10:00:30Z")
-	f.tick(t, "2027-01-10T10:10:05Z")
+	b := baseTime()
+	f.tick(t, b.Add(30*time.Second))
+	f.tick(t, b.Add(10*time.Minute+5*time.Second))
 	// The node takes and starts the three runs.
 	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
 	if err != nil || len(nr.Runs) != 3 {
@@ -235,7 +298,7 @@ func TestJobConcurrencyForbidReplaceAllow(t *testing.T) {
 	for _, j := range []string{"forbid", "replace", "allow"} {
 		first[j] = f.jobRuns(t, j)[0].ID
 	}
-	f.tick(t, "2027-01-10T10:20:05Z")
+	f.tick(t, b.Add(20*time.Minute+5*time.Second))
 
 	forbid := f.jobRuns(t, "forbid")
 	if len(forbid) != 2 || forbid[0].State != store.RunSkipped || forbid[0].Error == "" ||
@@ -245,6 +308,10 @@ func TestJobConcurrencyForbidReplaceAllow(t *testing.T) {
 	replace := f.jobRuns(t, "replace")
 	if len(replace) != 2 || replace[0].State != store.RunQueued || replace[1].ID != first["replace"] || !replace[1].StopRequested {
 		t.Errorf("replace runs %+v", replace)
+	}
+	if e, ok := findEntry(f.auditActions(t), "run.stop"); !ok || e.Actor != ActorSystem || e.Data["run"] != first["replace"] ||
+		e.Data["job"] != "replace" {
+		t.Errorf("run.stop = %+v", e)
 	}
 	allow := f.jobRuns(t, "allow")
 	if len(allow) != 2 || allow[0].State != store.RunQueued || allow[1].State != store.RunRunning || allow[1].StopRequested {
@@ -256,16 +323,118 @@ func TestJobConcurrencyForbidReplaceAllow(t *testing.T) {
 	}
 }
 
+func TestJobForbidAgainstAQueuedRun(t *testing.T) {
+	f := jobsGalerie(t, `jobs:
+  often:
+    service: api
+    command: [rake, often]
+    schedule: "*/10 * * * *"
+`)
+	b := baseTime()
+	f.tick(t, b.Add(30*time.Second))
+	f.tick(t, b.Add(10*time.Minute+5*time.Second))
+	f.tick(t, b.Add(20*time.Minute+5*time.Second)) // the first run is still queued
+	rs := f.jobRuns(t, "often")
+	if len(rs) != 2 || rs[0].State != store.RunSkipped || rs[1].State != store.RunQueued {
+		t.Fatalf("runs %+v, want a skipped record behind the queued run", rs)
+	}
+}
+
+func TestJobThatCannotStartIsRecordedFailed(t *testing.T) {
+	f := newFixture(t, time.Second)
+	// Deployed but never done: there is no live image to run.
+	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t)+"\n"+`jobs:
+  nightly:
+    service: api
+    command: [rake, nightly]
+    schedule: "0 * * * *"
+`, galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	b := baseTime()
+	f.tick(t, b.Add(-30*time.Minute))
+	f.tick(t, b.Add(20*time.Second))
+	f.tick(t, b.Add(50*time.Second))
+	rs := f.jobRuns(t, "nightly")
+	if len(rs) != 1 || rs[0].State != store.RunFailed || !strings.HasPrefix(rs[0].Error, "could not start: ") ||
+		!strings.Contains(rs[0].Error, "live image") || rs[0].Actor != ActorSystem {
+		t.Fatalf("runs %+v, want one failed record", rs)
+	}
+	if last := f.lastFire(t, "nightly"); !last.Equal(b) {
+		t.Errorf("last fire %v", last)
+	}
+	if e, ok := findEntry(f.auditActions(t), "run.finished"); !ok || e.Actor != ActorSystem || e.Data["run"] != rs[0].ID ||
+		e.Data["state"] != store.RunFailed {
+		t.Errorf("run.finished = %+v", e)
+	}
+	if ws := jobWarnings(t, f); len(ws) != 1 || !strings.Contains(ws[0].Message, "(did not run)") {
+		t.Errorf("warnings %+v", ws)
+	}
+}
+
+func TestJobLastFireSavedWithTheRun(t *testing.T) {
+	ctx := context.Background()
+	f := jobsGalerie(t, hourlyJob)
+	b := baseTime()
+	f.tick(t, b.Add(-30*time.Minute))
+	// Saving the job's state fails: the run must not be kept either.
+	if _, err := f.st.DB().ExecContext(ctx, `CREATE TRIGGER block_job_state BEFORE UPDATE ON job_state
+		BEGIN SELECT RAISE(ABORT, 'job_state blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.JobTick(ctx, b.Add(20*time.Second)); err == nil {
+		t.Fatal("the failed save was not reported")
+	}
+	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
+		t.Fatalf("a run was kept without its last fire: %+v", rs)
+	}
+	if _, err := f.st.DB().ExecContext(ctx, `DROP TRIGGER block_job_state`); err != nil {
+		t.Fatal(err)
+	}
+	f.tick(t, b.Add(30*time.Second))
+	f.tick(t, b.Add(40*time.Second))
+	if rs := f.jobRuns(t, "nightly"); len(rs) != 1 {
+		t.Fatalf("runs %+v, want one", rs)
+	}
+}
+
+func TestJobScheduleChangeStartsAfresh(t *testing.T) {
+	f := jobsGalerie(t, hourlyJob)
+	b := baseTime()
+	f.tick(t, b.Add(-30*time.Minute))
+	// Every 5 minutes now: counted from the old last fire, :35 to :00 would be due.
+	f.deployJobs(t, strings.Replace(hourlyJob, `"0 * * * *"`, `"*/5 * * * *"`, 1))
+	f.tick(t, b.Add(20*time.Second))
+	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
+		t.Fatalf("a changed schedule fired for its old last fire: %+v", rs)
+	}
+	f.tick(t, b.Add(5*time.Minute+10*time.Second))
+	if rs := f.jobRuns(t, "nightly"); len(rs) != 1 {
+		t.Fatalf("runs %+v, want one at the new schedule's first time", rs)
+	}
+}
+
 func TestRemovedJobStops(t *testing.T) {
 	f := jobsGalerie(t, hourlyJob)
-	f.tick(t, "2027-01-10T10:30:00Z")
+	b := baseTime()
+	f.tick(t, b.Add(-30*time.Minute))
 	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
 		t.Fatal(err)
 	}
 	markDone(t, f, "galerie")
-	f.tick(t, "2027-01-10T11:00:20Z")
+	f.tick(t, b.Add(20*time.Second))
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
 		t.Fatalf("a removed job fired: %+v", rs)
+	}
+	// Added again, it waits for its next time like a new job.
+	f.deployJobs(t, hourlyJob)
+	f.tick(t, b.Add(30*time.Second))
+	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
+		t.Fatalf("a re-added job fired at once: %+v", rs)
+	}
+	f.tick(t, b.Add(time.Hour+10*time.Second))
+	if rs := f.jobRuns(t, "nightly"); len(rs) != 1 {
+		t.Fatalf("runs %+v, want one", rs)
 	}
 }
 
@@ -288,6 +457,12 @@ func TestRunJobManual(t *testing.T) {
 	noRunSecretsIn(t, f, info)
 	if strings.Contains(toJSON(t, f.auditActions(t)), jobEnvValue) {
 		t.Error("the job's env value is in the audit log")
+	}
+	// Its end is audited even when it succeeds.
+	zero := 0
+	finishJobRun(t, f, info.ID, store.RunSucceeded, &zero)
+	if e, ok := findEntry(f.auditActions(t), "run.finished"); !ok || e.Data["run"] != info.ID || e.Data["state"] != store.RunSucceeded {
+		t.Errorf("run.finished = %+v", e)
 	}
 
 	_, err = f.owner.RunJob(ctx, "galerie", "nope")
@@ -377,9 +552,10 @@ func TestWarnJobFailed(t *testing.T) {
 
 func TestScheduledSuccessNotAudited(t *testing.T) {
 	f := jobsGalerie(t, hourlyJob)
+	b := baseTime()
 	before := len(f.auditActions(t))
-	f.tick(t, "2027-01-10T10:30:00Z")
-	f.tick(t, "2027-01-10T11:00:10Z")
+	f.tick(t, b.Add(-30*time.Minute))
+	f.tick(t, b.Add(10*time.Second))
 	rs := f.jobRuns(t, "nightly")
 	if len(rs) != 1 {
 		t.Fatalf("runs %+v", rs)
@@ -390,7 +566,7 @@ func TestScheduledSuccessNotAudited(t *testing.T) {
 		t.Errorf("a successful scheduled run was audited: %+v", es[before:])
 	}
 	// A failed one is audited when it finishes, and only then.
-	f.tick(t, "2027-01-10T12:00:10Z")
+	f.tick(t, b.Add(time.Hour+10*time.Second))
 	rs = f.jobRuns(t, "nightly")
 	one := 1
 	finishJobRun(t, f, rs[0].ID, store.RunFailed, &one)
@@ -407,8 +583,9 @@ func TestJobTickSkipsABrokenApp(t *testing.T) {
 	if _, err := f.st.PutSpec(ctx, org, "broken", []byte("name: broken\nnot-a-field: 1\n"), "sha256:x"); err != nil {
 		t.Fatal(err)
 	}
-	_ = f.srv.JobTick(ctx, utc("2027-01-10T10:30:00Z"))
-	if err := f.srv.JobTick(ctx, utc("2027-01-10T11:00:10Z")); err == nil {
+	b := baseTime()
+	_ = f.srv.JobTick(ctx, b.Add(-30*time.Minute))
+	if err := f.srv.JobTick(ctx, b.Add(10*time.Second)); err == nil {
 		t.Error("the broken app's error was not reported")
 	}
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 1 {

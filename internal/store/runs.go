@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -335,22 +336,48 @@ func (s *Store) RequestStop(ctx context.Context, org, id string) error {
 	return nil
 }
 
-// JobLastFire returns when a job last fired; ok is false if it never has.
-func (s *Store) JobLastFire(ctx context.Context, org, app, job string) (time.Time, bool, error) {
-	var n int64
-	err := s.q.QueryRowContext(ctx, `SELECT last_fire FROM job_state WHERE org_id=? AND app=? AND job=?`, org, app, job).Scan(&n)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	return fromTS(n), true, nil
+// JobState is what the scheduler keeps per job: when it last fired (or was
+// first seen) and the schedule that was counted under.
+type JobState struct {
+	LastFire time.Time
+	Schedule string
 }
 
-// SetJobLastFire records when a job last fired.
-func (s *Store) SetJobLastFire(ctx context.Context, org, app, job string, at time.Time) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO job_state(org_id,app,job,last_fire) VALUES(?,?,?,?)
-		ON CONFLICT(org_id,app,job) DO UPDATE SET last_fire=excluded.last_fire`, org, app, job, at.UnixNano())
+// JobState returns a job's state; ok is false if there is none.
+func (s *Store) JobState(ctx context.Context, org, app, job string) (JobState, bool, error) {
+	var n int64
+	var st JobState
+	err := s.q.QueryRowContext(ctx, `SELECT last_fire, schedule FROM job_state WHERE org_id=? AND app=? AND job=?`,
+		org, app, job).Scan(&n, &st.Schedule)
+	if errors.Is(err, sql.ErrNoRows) {
+		return JobState{}, false, nil
+	}
+	if err != nil {
+		return JobState{}, false, err
+	}
+	st.LastFire = fromTS(n)
+	return st, true, nil
+}
+
+// SetJobState records a job's state.
+func (s *Store) SetJobState(ctx context.Context, org, app, job string, st JobState) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO job_state(org_id,app,job,last_fire,schedule) VALUES(?,?,?,?,?)
+		ON CONFLICT(org_id,app,job) DO UPDATE SET last_fire=excluded.last_fire, schedule=excluded.schedule`,
+		org, app, job, st.LastFire.UnixNano(), st.Schedule)
+	return err
+}
+
+// DeleteJobStates forgets the state of app's jobs other than keep, so a
+// job removed and added again starts afresh.
+func (s *Store) DeleteJobStates(ctx context.Context, org, app string, keep []string) error {
+	q := `DELETE FROM job_state WHERE org_id=? AND app=?`
+	args := []any{org, app}
+	if len(keep) > 0 {
+		q += ` AND job NOT IN (?` + strings.Repeat(`,?`, len(keep)-1) + `)`
+		for _, k := range keep {
+			args = append(args, k)
+		}
+	}
+	_, err := s.q.ExecContext(ctx, q, args...)
 	return err
 }
