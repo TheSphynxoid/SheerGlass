@@ -785,7 +785,7 @@ func TestRunOutputSweepsALostRun(t *testing.T) {
 func TestFetchedRunNeverStartedIsLost(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
-	for id, ago := range map[string]time.Duration{"rn-00000000000000d1": 11 * time.Minute, "rn-00000000000000d2": time.Minute} {
+	for id, ago := range map[string]time.Duration{"rn-00000000000000d1": 61 * time.Minute, "rn-00000000000000d2": 30 * time.Minute} {
 		at := time.Now().Add(-ago)
 		if err := f.st.InsertRun(ctx, store.Run{Org: org, ID: id, App: "galerie", Service: "api",
 			Trigger: store.TriggerManual, Actor: "owner", NodeID: f.nodeID, Image: "img", Command: []string{"true"},
@@ -794,10 +794,10 @@ func TestFetchedRunNeverStartedIsLost(t *testing.T) {
 		}
 	}
 	if got, _ := f.owner.Run(ctx, "rn-00000000000000d1"); got.State != store.RunFailed || !strings.Contains(got.Error, "never started") {
-		t.Errorf("fetched 11 minutes ago: %+v", got)
+		t.Errorf("fetched 61 minutes ago: %+v", got)
 	}
 	if got, _ := f.owner.Run(ctx, "rn-00000000000000d2"); got.State != store.RunQueued {
-		t.Errorf("fetched a minute ago: %+v", got)
+		t.Errorf("fetched 30 minutes ago (a slow pull): %+v", got)
 	}
 }
 

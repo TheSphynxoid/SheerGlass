@@ -39,8 +39,12 @@ const (
 	// maxRunWait caps how long RunOutput waits for new bytes.
 	maxRunWait = 25 * time.Second
 	// lostRunGrace is how long past its deadline a run may stay running
-	// (or fetched but not started) before it is taken as lost.
+	// before it is taken as lost.
 	lostRunGrace = 10 * time.Minute
+	// notStartedGrace is how long a fetched run may go without being
+	// started. The node posts started after StartRun, which includes the
+	// image pull, so this must outlast a slow pull of a large image.
+	notStartedGrace = time.Hour
 	// unfetchedRunTTL is how long a queued run may wait for its node.
 	unfetchedRunTTL = 24 * time.Hour
 )
@@ -398,7 +402,7 @@ func runFinished(state string) bool {
 }
 
 // sweepLostRuns finishes as failed the org's runs that will never be
-// reported: fetched and not started within lostRunGrace, running more than
+// reported: fetched and not started within notStartedGrace, running more than
 // lostRunGrace past their deadline, or queued and unfetched for
 // unfetchedRunTTL. It
 // writes no audit entry (Runs and RunInfo, which call it, are reads).
@@ -423,7 +427,7 @@ func (s *Service) sweepLostRuns(ctx context.Context, org string) error {
 			from = started
 		}
 		switch {
-		case fetched != 0 && started == 0 && now.After(time.Unix(0, fetched).Add(lostRunGrace)):
+		case fetched != 0 && started == 0 && now.After(time.Unix(0, fetched).Add(notStartedGrace)):
 			found = append(found, lost{id, "lost: the node took the run but never started it"})
 		case from != 0 && now.After(time.Unix(0, from).Add(time.Duration(timeout)+lostRunGrace)):
 			found = append(found, lost{id, "lost: the node did not report the run's end by its deadline"})
