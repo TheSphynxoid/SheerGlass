@@ -51,6 +51,9 @@ const (
 	copySlack = 1 << 20
 	// defaultCopyWait is how long the owner waits for the node to answer.
 	defaultCopyWait = 60 * time.Second
+	// defaultCopyIdle is how long either side of a copy may go without
+	// moving a byte (the node sending, the owner taking) before it is cut.
+	defaultCopyIdle = 2 * time.Minute
 	// maxCopyError caps a node's refusal message.
 	maxCopyError = 300
 )
@@ -148,6 +151,7 @@ func (s *Server) handleCopyOut(w http.ResponseWriter, r *http.Request, p princip
 		max = n
 	}
 	rc := http.NewResponseController(w)
+	defer rc.SetWriteDeadline(time.Time{}) // a kept-alive connection serves on without it
 	started := false
 	setKind := func(kind string) {
 		w.Header().Set(HeaderCopyKind, kind)
@@ -157,7 +161,7 @@ func (s *Server) handleCopyOut(w http.ResponseWriter, r *http.Request, p princip
 		started = true
 	}
 	err := s.CopyOut(r.Context(), p.as(r.Context()), app, r.PathValue("volume"), q.Get("path"), max,
-		flushWriter{w: w, rc: rc}, setKind)
+		flushWriter{w: w, rc: rc, idle: s.idle()}, setKind)
 	switch {
 	case err == nil:
 	case started:
@@ -172,13 +176,15 @@ func (s *Server) handleCopyOut(w http.ResponseWriter, r *http.Request, p princip
 }
 
 // flushWriter flushes after every write, so the owner gets each chunk as
-// it arrives.
+// it arrives; an owner that takes nothing for idle fails the write.
 type flushWriter struct {
-	w  io.Writer
-	rc *http.ResponseController
+	w    io.Writer
+	rc   *http.ResponseController
+	idle time.Duration
 }
 
 func (f flushWriter) Write(p []byte) (int, error) {
+	_ = f.rc.SetWriteDeadline(time.Now().Add(f.idle))
 	n, err := f.w.Write(p)
 	if err == nil {
 		err = f.rc.Flush()
@@ -245,6 +251,9 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 		s.copies.mu.Unlock()
 		pr.CloseWithError(errCopyOwnerGone) // the node's upload, if any, fails now
 	}()
+	// The owner leaving wakes a read blocked on a slow node at once.
+	stopAfter := context.AfterFunc(ctx, func() { pr.CloseWithError(errCopyOwnerGone) })
+	defer stopAfter()
 	s.wake.notify(nodeKey(a.Org, node))
 
 	wait := s.copyWait
@@ -359,7 +368,8 @@ func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p prin
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	body := http.MaxBytesReader(w, r.Body, pc.nc.Max+copySlack)
+	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
+	body := &idleReader{r: http.MaxBytesReader(w, r.Body, pc.nc.Max+copySlack), rc: http.NewResponseController(w), idle: s.idle()}
 	_, err := io.Copy(pc.pw, body)
 	var tooBig *http.MaxBytesError
 	switch {
@@ -373,7 +383,7 @@ func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p prin
 		writeError(w, http.StatusRequestEntityTooLarge, "the copy is over its max")
 	default:
 		pc.pw.CloseWithError(err)
-		writeError(w, http.StatusBadRequest, "could not read the copy")
+		writeError(w, http.StatusBadRequest, "could not read the copy (stalled, or cut short)")
 	}
 }
 
@@ -387,4 +397,26 @@ func copyRefusal(msg string) string {
 		return r
 	}, msg)
 	return truncateText(strings.TrimSpace(msg), maxCopyError)
+}
+
+// idle is how long a copy's peer may stall (defaultCopyIdle unless a test
+// set copyIdle).
+func (s *Service) idle() time.Duration {
+	if s.copyIdle > 0 {
+		return s.copyIdle
+	}
+	return defaultCopyIdle
+}
+
+// idleReader reads a node's upload, failing a read that waits more than
+// idle for a byte: a stalled node does not hold the owner forever.
+type idleReader struct {
+	r    io.Reader
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	_ = i.rc.SetReadDeadline(time.Now().Add(i.idle))
+	return i.r.Read(p)
 }

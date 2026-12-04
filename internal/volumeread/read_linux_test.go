@@ -4,6 +4,7 @@ package volumeread
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,4 +94,54 @@ func TestVolumeReadTarSkipsSpecialFiles(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Open of a FIFO blocked")
 	}
+}
+
+// openRegular refuses anything but a regular file from its O_PATH
+// descriptor, without opening it: a FIFO with no writer would block a real
+// open (even here, where O_NONBLOCK is not asked for the probe), and a
+// device node would reach its driver.
+func TestOpenRegularNeverOpensSpecialFiles(t *testing.T) {
+	vol := volume(t, map[string]string{"f.txt": "data"})
+	if err := syscall.Mkfifo(filepath.Join(vol, "fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("f.txt", filepath.Join(vol, "link")); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"fifo", "link"}
+	// A char device (like /dev/null) when this test may make one (root
+	// with CAP_MKNOD, as in a container).
+	if err := syscall.Mknod(filepath.Join(vol, "dev"), syscall.S_IFCHR|0o644, 1<<8|3); err == nil {
+		names = append(names, "dev")
+	} else {
+		t.Logf("no device node (%v); checking the FIFO and the symlink", err)
+	}
+	root, err := os.OpenRoot(vol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, n := range names {
+		done := make(chan error, 1)
+		go func() {
+			f, _, err := openRegular(root, n)
+			if err == nil {
+				f.Close()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, errNotRegular) {
+				t.Errorf("%s: %v, want errNotRegular", n, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: openRegular blocked: it opened the file", n)
+		}
+	}
+	f, st, err := openRegular(root, "f.txt")
+	if err != nil || st.Size() != 4 {
+		t.Fatalf("regular file: %v %v", st, err)
+	}
+	f.Close()
 }

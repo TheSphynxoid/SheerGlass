@@ -78,6 +78,7 @@ type Service struct {
 	wake        *notifier
 	copies      *copyTable    // pending copy-outs (copy.go)
 	copyWait    time.Duration // how long a copy-out waits for its node (0: 60 s); tests shorten it
+	copyIdle    time.Duration // how long a copy's peer may stall (0: 2 min); tests shorten it
 	follow      followers     // agents' versions, and the one asked to follow
 
 	// Clients built from each org's snapshot, kept until it changes.
