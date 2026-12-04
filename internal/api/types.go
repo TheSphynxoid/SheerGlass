@@ -502,6 +502,21 @@ type AppDetail struct {
 	Containers  []AppContainer  `json:"containers"`
 	Deployments []Deployment    `json:"deployments"`
 	Resources   []string        `json:"resources"`
+	// Jobs are the spec's scheduled jobs, by name.
+	Jobs []JobInfo `json:"jobs,omitempty"`
+}
+
+// JobInfo is one scheduled job of the app's latest spec. Next is the next
+// time the schedule fires (shown as UTC); nil when the schedule cannot be
+// read.
+type JobInfo struct {
+	Name        string     `json:"name"`
+	Service     string     `json:"service"`
+	Command     []string   `json:"command"`
+	Schedule    string     `json:"schedule"`
+	Timezone    string     `json:"timezone"`
+	Concurrency string     `json:"concurrency"`
+	Next        *time.Time `json:"next,omitempty"`
 }
 
 // SecretInfo is a secret's name and when it was last set; never its value.

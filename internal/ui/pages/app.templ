@@ -147,6 +147,10 @@ type AppProps struct {
 	// Audit: the app's newest entries, and the Audit page filtered to it.
 	Audit     []AuditRow
 	AuditHref string
+	// Runs: the app's jobs and runs, and one run when the page is its.
+	Jobs []JobRow
+	Runs []RunRow
+	Run  *RunView
 }
 
 // The app's sections, each at /apps/{app}/<key> (the overview at
@@ -161,6 +165,7 @@ const (
 	SecLogs        = "logs"
 	SecSettings    = "settings"
 	SecAudit       = "audit"
+	SecRuns        = "runs"
 )
 
 // appSections are the sections in the sidebar's order.
@@ -171,6 +176,7 @@ var appSections = []components.NavItem{
 	{Key: SecEnv, Label: "Env and secrets", Icon: "lock"},
 	{Key: SecResources, Label: "Resources", Icon: "database"},
 	{Key: SecBackups, Label: "Backups", Icon: "archive"},
+	{Key: SecRuns, Label: "Runs", Icon: "play"},
 	{Key: SecLogs, Label: "Logs and metrics", Icon: "chart-line"},
 	{Key: SecSettings, Label: "Settings", Icon: "settings"},
 	{Key: SecAudit, Label: "Audit", Icon: "file-text"},
@@ -256,6 +262,12 @@ templ App(p AppProps) {
 				@ResourcesPanel(p)
 			case SecBackups:
 				@BackupsPanel(p)
+			case SecRuns:
+				if p.Run != nil {
+					@RunPanel(p)
+				} else {
+					@RunsPanel(p)
+				}
 			case SecLogs:
 				@MetricsPanel(p)
 				@LogsPanel(p)

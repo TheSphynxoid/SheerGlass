@@ -1,0 +1,196 @@
+package pages
+
+import (
+	"net/url"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// JobRow is one scheduled job of the app's spec: its command, schedule,
+// next time and last run (none: LastWord is "").
+type JobRow struct {
+	Name, Service, Command, Schedule, Timezone, Concurrency, Next string
+	LastWord, LastHref, LastAt                                    string
+	LastKind                                                      components.BadgeKind
+}
+
+// RunRow is one run in the history.
+type RunRow struct {
+	ID, Href, Job, Trigger, Actor, Service string
+	Kind                                   components.BadgeKind
+	Word                                   string
+	Started, Took, Exit, Error             string
+	// Running is whether a stop can still be asked for.
+	Running bool
+}
+
+// RunView is one run's record and output. Output is the text read when the
+// page was made; a run that is not finished is followed from Offset
+// through OutputURL.
+type RunView struct {
+	RunRow
+	Command, Image         string
+	EnvNames, SecretNames  []string
+	Output                 string
+	Offset                 int64
+	OutputURL              string
+	Live                   bool
+}
+
+func runPath(app, id, rest string) string {
+	return appPath(app, "/runs/"+url.PathEscape(id)+rest)
+}
+
+func jobRunPath(app, job string) string {
+	return appPath(app, "/jobs/"+url.PathEscape(job)+"/run")
+}
+
+// RunsPanel is the app's jobs, with a Run now action each, and the run
+// history. There is no command box: a run is a job of the spec file.
+templ RunsPanel(p AppProps) {
+	<section id="runs-panel" class="panel" aria-labelledby="runs-h">
+		<h2 id="runs-h" class="section-title">Jobs</h2>
+		@SectionNotice(p.Notice, "runs")
+		if len(p.Jobs) == 0 {
+			<p class="panel-note">This app's spec has no jobs. Add a jobs section to sheerglass.yaml to schedule commands.</p>
+		} else {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Job</th>
+						<th scope="col">Command</th>
+						<th scope="col">Schedule</th>
+						<th scope="col">Next</th>
+						<th scope="col">Last run</th>
+						<th scope="col"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, j := range p.Jobs {
+						<tr>
+							<td><b>{ j.Name }</b><div class="cell-muted cell-sub">{ j.Service }, { j.Concurrency }</div></td>
+							<td><code>{ j.Command }</code></td>
+							<td><code>{ j.Schedule }</code> <span class="cell-muted">{ j.Timezone }</span></td>
+							<td class="cell-muted whitespace-nowrap">{ j.Next }</td>
+							<td>
+								if j.LastWord != "" {
+									<a class="link" href={ templ.SafeURL(j.LastHref) }>
+										@components.Badge(j.LastKind, j.LastWord)
+									</a>
+									<div class="cell-muted cell-sub">{ j.LastAt }</div>
+								} else {
+									<span class="cell-muted">never</span>
+								}
+							</td>
+							<td class="cell-end">
+								<form class="inline-form" method="post" action={ templ.SafeURL(jobRunPath(p.Name, j.Name)) } { actionPost(jobRunPath(p.Name, j.Name), "#runs-panel")... }>
+									<input type="hidden" name="csrf" value={ p.CSRF }/>
+									<label class="check">
+										<input type="checkbox" name="confirm" value="yes" required/>
+										<span>Run { j.Name } now</span>
+									</label>
+									<button type="submit" id={ actionID(jobRunPath(p.Name, j.Name)) } class="btn" aria-label={ "Run " + j.Name + " now" }>Run now</button>
+								</form>
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+		<h2 id="run-history-h" class="section-title">Runs</h2>
+		if len(p.Runs) == 0 {
+			<p class="panel-note">No runs yet.</p>
+		} else {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Run</th>
+						<th scope="col">Job</th>
+						<th scope="col">State</th>
+						<th scope="col">Started</th>
+						<th scope="col">Took</th>
+						<th scope="col">By</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, r := range p.Runs {
+						<tr>
+							<td><a class="link" href={ templ.SafeURL(r.Href) }><code>{ r.ID }</code></a></td>
+							<td>
+								if r.Job != "" {
+									{ r.Job }
+								} else {
+									<span class="cell-muted">{ r.Service }</span>
+								}
+							</td>
+							<td>
+								@components.Badge(r.Kind, r.Word)
+								if r.Error != "" {
+									<div class="cell-muted cell-sub">{ r.Error }</div>
+								}
+							</td>
+							<td class="cell-muted whitespace-nowrap">{ r.Started }</td>
+							<td class="cell-muted whitespace-nowrap">{ r.Took }</td>
+							<td class="cell-muted">{ r.Trigger }, { r.Actor }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	</section>
+}
+
+// RunPanel is one run: its record, a Stop action while it runs, and its
+// output (escaped text; followed live until the run ends).
+templ RunPanel(p AppProps) {
+	<section id="run-panel" class="panel" aria-labelledby="run-h">
+		<h2 id="run-h" class="section-title">Run { p.Run.ID }</h2>
+		@SectionNotice(p.Notice, "runs")
+		<p class="panel-note">
+			@components.Badge(p.Run.Kind, p.Run.Word)
+			if p.Run.Job != "" {
+				<span>job { p.Run.Job },</span>
+			}
+			<span>service { p.Run.Service }, { p.Run.Trigger } by { p.Run.Actor }</span>
+		</p>
+		<table class="tbl">
+			<tbody>
+				<tr><th scope="row">Command</th><td><code>{ p.Run.Command }</code></td></tr>
+				<tr><th scope="row">Image</th><td><code>{ p.Run.Image }</code></td></tr>
+				<tr><th scope="row">Started</th><td>{ p.Run.Started }</td></tr>
+				<tr><th scope="row">Took</th><td>{ p.Run.Took }</td></tr>
+				<tr><th scope="row">Exit code</th><td>{ p.Run.Exit }</td></tr>
+				if len(p.Run.EnvNames) > 0 {
+					<tr><th scope="row">Env names</th><td>{ strings.Join(p.Run.EnvNames, ", ") }</td></tr>
+				}
+				if len(p.Run.SecretNames) > 0 {
+					<tr><th scope="row">Secret names</th><td>{ strings.Join(p.Run.SecretNames, ", ") }</td></tr>
+				}
+				if p.Run.Error != "" {
+					<tr><th scope="row">Error</th><td>{ p.Run.Error }</td></tr>
+				}
+			</tbody>
+		</table>
+		if p.Run.Running {
+			<form class="action-form" method="post" action={ templ.SafeURL(runPath(p.Name, p.Run.ID, "/stop")) }>
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="check">
+					<input type="checkbox" name="confirm" value="yes" required/>
+					<span>Stop this run (SIGTERM, then SIGKILL after 10 s)</span>
+				</label>
+				<button type="submit" id="run-stop" class="btn">Stop</button>
+			</form>
+		}
+		<h3 id="run-output-h" class="section-title">Output</h3>
+		if p.Run.Live {
+			<div id="run-output" class="sg-log sg-log-line" role="log" aria-labelledby="run-output-h" tabindex="0" hx-ext="sse" sse-connect={ p.Run.OutputURL } sse-swap="chunk" sse-close="ended" hx-swap="beforeend">{ p.Run.Output }</div>
+		} else {
+			<div id="run-output" class="sg-log sg-log-line" role="log" aria-labelledby="run-output-h" tabindex="0">{ p.Run.Output }</div>
+		}
+		<p class="panel-note">
+			The last 256 KiB of output are kept.
+			<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecRuns)) }>All runs</a>
+		</p>
+	</section>
+}

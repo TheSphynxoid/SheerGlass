@@ -136,6 +136,8 @@ func section(p pages.AppProps, sec string) templ.Component {
 		return pages.SecretsPanel(p)
 	case secBackups:
 		return pages.BackupsPanel(p)
+	case secRuns:
+		return pages.RunsPanel(p)
 	}
 	return pages.DeploymentsPanel(p)
 }

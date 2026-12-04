@@ -78,6 +78,10 @@ var parity = []parityRow{
 		APIRoute: "PUT /v1/apps/{app}/domains/{service}", APIHandler: "handleDomain", CLI: "domain set"},
 	{UIRoute: "POST /apps/{app}/domains/reset", UIHandler: "resetDomain", ServiceMethod: "ResetDomain",
 		APIRoute: "DELETE /v1/apps/{app}/domains/{service}", APIHandler: "handleDomain", CLI: "domain reset"},
+	{UIRoute: "POST /apps/{app}/jobs/{job}/run", UIHandler: "runJob", ServiceMethod: "RunJob",
+		APIRoute: "POST /v1/apps/{app}/jobs/{job}/run", APIHandler: "handleRunJob", CLI: "run"},
+	{UIRoute: "POST /apps/{app}/runs/{id}/stop", UIHandler: "stopRun", ServiceMethod: "StopRun",
+		APIRoute: "POST /v1/runs/{id}/stop", APIHandler: "handleStopRun", CLI: "runs stop"},
 }
 
 // parityExempt are the state-changing UI routes that are not service
@@ -108,6 +112,8 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/domains/preview": {"service": {"caddy"}, "name": {"live"}, "zone": {"example.com"}},
 	"POST /apps/{app}/domains":         {"service": {"caddy"}, "host": {"live.example.com"}, "confirm": {"yes"}},
 	"POST /apps/{app}/domains/reset":   {"service": {"caddy"}, "confirm": {"yes"}},
+	"POST /apps/{app}/jobs/{job}/run":  {"confirm": {"yes"}},
+	"POST /apps/{app}/runs/{id}/stop":  {"confirm": {"yes"}},
 }
 
 // samplePath fills a route pattern's wildcards with sample values.

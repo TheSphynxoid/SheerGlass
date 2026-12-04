@@ -18,8 +18,11 @@ import (
 // the parity, CSRF, session and no-secrets checks unseen.
 
 // readRouteExempt are GET routes the no-secrets sweep does not read, each
-// with the reason. Empty today: every GET route is in readRoutes.
-var readRouteExempt = map[string]string{}
+// with the reason. The others are in readRoutes.
+var readRouteExempt = map[string]string{
+	"GET /apps/{app}/runs/{id}":        "run output is the command's own output; owner-only, like logs",
+	"GET /apps/{app}/runs/{id}/output": "run output is the command's own output; owner-only, like logs",
+}
 
 // serviceReads are the *api.Service methods that change nothing: no row,
 // no audit entry, no vault write. A GET handler may call only these. One

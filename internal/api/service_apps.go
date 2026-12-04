@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -202,6 +203,15 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 			d.Resources = append(d.Resources, rn)
 		}
 		sort.Strings(d.Resources)
+		for _, jn := range slices.Sorted(maps.Keys(a.Jobs)) {
+			j := a.Jobs[jn]
+			info := JobInfo{Name: jn, Service: j.Service, Command: nonNil(j.Command), Schedule: j.Schedule,
+				Timezone: j.Timezone, Concurrency: j.Concurrency}
+			if sched, err := j.Cron(); err == nil {
+				info.Next = timePtr(nextFire(sched, time.Now()))
+			}
+			d.Jobs = append(d.Jobs, info)
+		}
 	}
 	cs, err := s.ReportedContainers(ctx, org)
 	if err != nil {

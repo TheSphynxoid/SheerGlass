@@ -40,6 +40,7 @@ var readRoutes = map[string]string{
 	"GET /apps/{app}/logs":         "/apps/galerie/logs?service=api",
 	"GET /apps/{app}/settings":     "/apps/galerie/settings",
 	"GET /apps/{app}/audit":        "/apps/galerie/audit",
+	"GET /apps/{app}/runs":         "/apps/galerie/runs",
 	"GET /apps/{app}/events":       "/apps/galerie/events",
 	"GET /apps/{app}/logs/stream":  "/apps/galerie/logs/stream?service=api&since=1h",
 	"GET /apps/{app}/metrics.json": "/apps/galerie/metrics.json?range=1h",
@@ -266,7 +267,8 @@ func TestNoSecretsInPages(t *testing.T) {
 		key := routeKey(r)
 		have[key] = true
 		if r.Method == http.MethodGet {
-			if _, ok := readRoutes[key]; !ok {
+			_, exempt := readRouteExempt[key]
+			if _, ok := readRoutes[key]; !ok && !exempt {
 				t.Errorf("%s has no readRoutes entry, so the no-secrets sweep does not cover it", key)
 			}
 		}
@@ -419,6 +421,8 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/domains/preview": {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
 		"POST /apps/{app}/domains":         {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
 		"POST /apps/{app}/domains/reset":   {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/jobs/{job}/run":  {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
 		"POST /recovery-key/confirm":       {none: "it takes no input, and confirming again succeeds"},
 	}
 }

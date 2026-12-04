@@ -59,7 +59,7 @@ cover the features and miss the point.
   `sheerglass audit --verify` checks it.
 - **Web UI.** Server-rendered, over the same API as the CLI, with each app's
   sections (overview, deployments, domains, env, resources, backups, logs,
-  settings, audit) under a sidebar.
+  settings, audit, runs) under a sidebar.
 - **Imports.** It takes over existing apps' Postgres databases and volumes.
 - **Signed, box-side upgrades.** `sheerglass upgrade` (or the UI) asks the
   box to install a release built and signed by GitHub Actions; the box
