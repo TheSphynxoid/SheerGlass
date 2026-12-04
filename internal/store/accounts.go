@@ -1,0 +1,408 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/identity"
+)
+
+// ErrExists is returned when a unique name (slug, account name) is taken.
+var ErrExists = errors.New("store: already exists")
+
+// Invite errors. None of them names the invite code or its hash.
+var (
+	ErrInviteInvalid = errors.New("store: invite not found")
+	ErrInviteUsed    = errors.New("store: invite already used")
+	ErrInviteExpired = errors.New("store: invite expired")
+)
+
+// newPrefix makes organisation prefixes; tests replace it.
+var newPrefix = identity.NewPrefix
+
+const maxPrefixTries = 100
+
+// Org is an organisation. Prefix is "" until FillOrgPrefixes has run.
+type Org struct {
+	ID, Slug, Name, Prefix string
+	CreatedAt              time.Time
+}
+
+// Account is a person. Password is the stored hash. TOTP is 0 (none), 1
+// (pending) or 2 (confirmed).
+type Account struct {
+	ID, Name, Password string
+	TOTP               int
+	TOTPLastStep       int64
+	Operator           bool
+	Failures           int
+	LockedUntil        time.Time
+	CreatedAt          time.Time
+}
+
+// Member is an account's role in an organisation.
+type Member struct {
+	OrgID, AccountID, Role string
+}
+
+// Invite is a single-use invitation. Hash is the sha256 of the code. OrgID is
+// "" for an operator (platform) invite.
+type Invite struct {
+	Hash, OrgID, Role, CreatedBy string
+	Operator                     bool
+	ExpiresAt, UsedAt            time.Time
+}
+
+// APIToken is a stored token. ID is what listings and revocation use; Hash
+// is the sha256 of the token. Kind is personal, integration or legacy-owner.
+type APIToken struct {
+	ID, Hash, OrgID, AccountID, Kind, Name, CreatedBy string
+	Scopes                                            []string
+	ExpiresAt, CreatedAt, LastUsed                    time.Time
+}
+
+func randHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("store: random id: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func isUnique(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// allocPrefix picks a prefix no other organisation and no app uses.
+func (s *Store) allocPrefix(ctx context.Context) (string, error) {
+	for range maxPrefixTries {
+		p, err := newPrefix()
+		if err != nil {
+			return "", err
+		}
+		var n int
+		err = s.q.QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM orgs WHERE prefix=?) + (SELECT COUNT(*) FROM specs WHERE app=?)`, p, p).Scan(&n)
+		if err != nil {
+			return "", err
+		}
+		if n == 0 {
+			return p, nil
+		}
+	}
+	return "", errors.New("store: could not find a free organisation prefix")
+}
+
+// FillOrgPrefixes gives every organisation without a prefix a random one
+// that no other organisation and no app uses.
+func (s *Store) FillOrgPrefixes(ctx context.Context) error {
+	return s.Tx(ctx, func(tx *Store) error {
+		rows, err := tx.q.QueryContext(ctx, `SELECT id FROM orgs WHERE prefix IS NULL ORDER BY id`)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			p, err := tx.allocPrefix(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.q.ExecContext(ctx, `UPDATE orgs SET prefix=? WHERE id=?`, p, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+const orgCols = `id,slug,name,COALESCE(prefix,''),created_at`
+
+func scanOrg(r rowScanner) (Org, error) {
+	var o Org
+	var at int64
+	err := r.Scan(&o.ID, &o.Slug, &o.Name, &o.Prefix, &at)
+	o.CreatedAt = fromTS(at)
+	return o, err
+}
+
+// CreateOrg creates an organisation with a random id and prefix. A taken
+// slug is ErrExists.
+func (s *Store) CreateOrg(ctx context.Context, slug, name string) (Org, error) {
+	id, err := randHex(8)
+	if err != nil {
+		return Org{}, err
+	}
+	var o Org
+	err = s.Tx(ctx, func(tx *Store) error {
+		p, err := tx.allocPrefix(ctx)
+		if err != nil {
+			return err
+		}
+		o = Org{ID: id, Slug: slug, Name: name, Prefix: p, CreatedAt: time.Now().UTC()}
+		_, err = tx.q.ExecContext(ctx, `INSERT INTO orgs(id,slug,name,prefix,created_at) VALUES(?,?,?,?,?)`,
+			o.ID, o.Slug, o.Name, o.Prefix, ts(o.CreatedAt))
+		return err
+	})
+	if isUnique(err) {
+		return Org{}, fmt.Errorf("%w: organisation %q", ErrExists, slug)
+	}
+	if err != nil {
+		return Org{}, err
+	}
+	return o, nil
+}
+
+// Org returns an organisation by id; ErrNotFound if there is none.
+func (s *Store) Org(ctx context.Context, id string) (Org, error) {
+	o, err := scanOrg(s.q.QueryRowContext(ctx, `SELECT `+orgCols+` FROM orgs WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Org{}, ErrNotFound
+	}
+	return o, err
+}
+
+// OrgBySlug returns an organisation by slug; ErrNotFound if there is none.
+func (s *Store) OrgBySlug(ctx context.Context, slug string) (Org, error) {
+	o, err := scanOrg(s.q.QueryRowContext(ctx, `SELECT `+orgCols+` FROM orgs WHERE slug=?`, slug))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Org{}, ErrNotFound
+	}
+	return o, err
+}
+
+// CreateAccount creates an account with a random id. password is the
+// already-hashed password. A taken name is ErrExists.
+func (s *Store) CreateAccount(ctx context.Context, name, password string, operator bool) (Account, error) {
+	id, err := randHex(8)
+	if err != nil {
+		return Account{}, err
+	}
+	a := Account{ID: id, Name: name, Password: password, Operator: operator, CreatedAt: time.Now().UTC()}
+	_, err = s.q.ExecContext(ctx, `INSERT INTO accounts(id,name,password,operator,created_at) VALUES(?,?,?,?,?)`,
+		a.ID, a.Name, a.Password, boolInt(operator), ts(a.CreatedAt))
+	if isUnique(err) {
+		return Account{}, fmt.Errorf("%w: account %q", ErrExists, name)
+	}
+	if err != nil {
+		return Account{}, err
+	}
+	return a, nil
+}
+
+const accountCols = `id,name,password,totp,totp_last_step,operator,failures,locked_until,created_at`
+
+func scanAccount(r rowScanner) (Account, error) {
+	var a Account
+	var op int
+	var locked, at int64
+	err := r.Scan(&a.ID, &a.Name, &a.Password, &a.TOTP, &a.TOTPLastStep, &op, &a.Failures, &locked, &at)
+	a.Operator = op != 0
+	a.LockedUntil, a.CreatedAt = fromTS(locked), fromTS(at)
+	return a, err
+}
+
+// Account returns an account by id; ErrNotFound if there is none.
+func (s *Store) Account(ctx context.Context, id string) (Account, error) {
+	a, err := scanAccount(s.q.QueryRowContext(ctx, `SELECT `+accountCols+` FROM accounts WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Account{}, ErrNotFound
+	}
+	return a, err
+}
+
+// AccountByName returns an account by name; ErrNotFound if there is none.
+func (s *Store) AccountByName(ctx context.Context, name string) (Account, error) {
+	a, err := scanAccount(s.q.QueryRowContext(ctx, `SELECT `+accountCols+` FROM accounts WHERE name=?`, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Account{}, ErrNotFound
+	}
+	return a, err
+}
+
+// SetMember adds an account to an organisation or changes its role.
+func (s *Store) SetMember(ctx context.Context, org, account, role string) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO members(org_id,account_id,role) VALUES(?,?,?)
+		ON CONFLICT(org_id,account_id) DO UPDATE SET role=excluded.role`, org, account, role)
+	return err
+}
+
+// RemoveMember removes an account from an organisation; ErrNotFound if it
+// was not a member.
+func (s *Store) RemoveMember(ctx context.Context, org, account string) error {
+	res, err := s.q.ExecContext(ctx, `DELETE FROM members WHERE org_id=? AND account_id=?`, org, account)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) members(ctx context.Context, where, arg string) ([]Member, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT org_id,account_id,role FROM members WHERE `+where+` ORDER BY org_id,account_id`, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Member
+	for rows.Next() {
+		var m Member
+		if err := rows.Scan(&m.OrgID, &m.AccountID, &m.Role); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// Members lists an organisation's members.
+func (s *Store) Members(ctx context.Context, org string) ([]Member, error) {
+	return s.members(ctx, "org_id=?", org)
+}
+
+// Memberships lists the organisations an account belongs to.
+func (s *Store) Memberships(ctx context.Context, account string) ([]Member, error) {
+	return s.members(ctx, "account_id=?", account)
+}
+
+// PutInvite stores an invite (by hash; the code itself is never stored).
+func (s *Store) PutInvite(ctx context.Context, inv Invite) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO invites(hash,org_id,role,operator,created_by,expires_at,used_at)
+		VALUES(?,?,?,?,?,?,0)`, inv.Hash, inv.OrgID, inv.Role, boolInt(inv.Operator), inv.CreatedBy, ts(inv.ExpiresAt))
+	return err
+}
+
+// TakeInvite marks an invite used and returns it, in one transaction. An
+// unknown invite is ErrInviteInvalid, a used one ErrInviteUsed and one
+// expired at now ErrInviteExpired (and stays unused). An invite with no
+// expiry never expires.
+func (s *Store) TakeInvite(ctx context.Context, hash string, now time.Time) (Invite, error) {
+	var inv Invite
+	err := s.Tx(ctx, func(tx *Store) error {
+		var op int
+		var exp, used int64
+		err := tx.q.QueryRowContext(ctx, `SELECT hash,org_id,role,operator,created_by,expires_at,used_at FROM invites WHERE hash=?`,
+			hash).Scan(&inv.Hash, &inv.OrgID, &inv.Role, &op, &inv.CreatedBy, &exp, &used)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInviteInvalid
+		}
+		if err != nil {
+			return err
+		}
+		if used != 0 {
+			return ErrInviteUsed
+		}
+		if exp != 0 && exp <= now.UnixNano() {
+			return ErrInviteExpired
+		}
+		res, err := tx.q.ExecContext(ctx, `UPDATE invites SET used_at=? WHERE hash=? AND used_at=0`, now.UnixNano(), hash)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrInviteUsed
+		}
+		inv.Operator, inv.ExpiresAt, inv.UsedAt = op != 0, fromTS(exp), now.UTC()
+		return nil
+	})
+	if err != nil {
+		return Invite{}, err
+	}
+	return inv, nil
+}
+
+// PutAPIToken stores a token and returns it with its id and creation time
+// filled in when they were empty.
+func (s *Store) PutAPIToken(ctx context.Context, t APIToken) (APIToken, error) {
+	if t.ID == "" {
+		id, err := randHex(8)
+		if err != nil {
+			return APIToken{}, err
+		}
+		t.ID = id
+	}
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = time.Now().UTC()
+	}
+	_, err := s.q.ExecContext(ctx, `INSERT INTO api_tokens(hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, t.Hash, t.ID, t.OrgID, t.AccountID, t.Kind, t.Name,
+		strings.Join(t.Scopes, ","), ts(t.ExpiresAt), t.CreatedBy, ts(t.CreatedAt), ts(t.LastUsed))
+	if err != nil {
+		return APIToken{}, fmt.Errorf("store: put api token: %w", err)
+	}
+	return t, nil
+}
+
+// APIToken returns a token by its hash; ErrNotFound if there is none.
+func (s *Store) APIToken(ctx context.Context, hash string) (APIToken, error) {
+	var t APIToken
+	var scopes string
+	var exp, created, used int64
+	err := s.q.QueryRowContext(ctx, `SELECT hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used
+		FROM api_tokens WHERE hash=?`, hash).Scan(&t.Hash, &t.ID, &t.OrgID, &t.AccountID, &t.Kind, &t.Name,
+		&scopes, &exp, &t.CreatedBy, &created, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return APIToken{}, ErrNotFound
+	}
+	if err != nil {
+		return APIToken{}, err
+	}
+	if scopes != "" {
+		t.Scopes = strings.Split(scopes, ",")
+	}
+	t.ExpiresAt, t.CreatedAt, t.LastUsed = fromTS(exp), fromTS(created), fromTS(used)
+	return t, nil
+}
+
+// RevokeTokens deletes an account's tokens in one organisation and returns
+// how many there were. Its tokens in other organisations stay.
+func (s *Store) RevokeTokens(ctx context.Context, org, account string) (int, error) {
+	res, err := s.q.ExecContext(ctx, `DELETE FROM api_tokens WHERE org_id=? AND account_id=?`, org, account)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// RecordLoginFailure counts a failed sign-in under key and returns the
+// count in the current window. A failure more than window after the window
+// began starts a new window.
+func (s *Store) RecordLoginFailure(ctx context.Context, key string, now time.Time, window time.Duration) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `INSERT INTO login_attempts(key,failures,window_start) VALUES(?,1,?)
+		ON CONFLICT(key) DO UPDATE SET
+			failures = CASE WHEN login_attempts.window_start + ? > ? THEN login_attempts.failures + 1 ELSE 1 END,
+			window_start = CASE WHEN login_attempts.window_start + ? > ? THEN login_attempts.window_start ELSE excluded.window_start END
+		RETURNING failures`, key, now.UnixNano(), int64(window), now.UnixNano(), int64(window), now.UnixNano()).Scan(&n)
+	return n, err
+}
+
+// ClearLoginFailures forgets the failures counted under key.
+func (s *Store) ClearLoginFailures(ctx context.Context, key string) error {
+	_, err := s.q.ExecContext(ctx, `DELETE FROM login_attempts WHERE key=?`, key)
+	return err
+}

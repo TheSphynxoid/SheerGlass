@@ -657,7 +657,7 @@ func TestRegisterConsumesJoinToken(t *testing.T) {
 		t.Errorf("node.register = %+v (found %v)", e, ok)
 	}
 	// Tokens are stored hashed.
-	for _, tbl := range []string{"owner_tokens", "node_tokens", "join_tokens"} {
+	for _, tbl := range []string{"api_tokens", "node_tokens", "join_tokens"} {
 		rows, err := f.st.DB().Query(`SELECT hash FROM ` + tbl)
 		if err != nil {
 			t.Fatal(err)

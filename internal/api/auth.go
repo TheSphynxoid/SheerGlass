@@ -102,7 +102,25 @@ func bearer(r *http.Request) string {
 // CreateOwnerToken issues a new owner token for org, stores its hash and
 // audits token.owner.create. The token is returned only here.
 func CreateOwnerToken(ctx context.Context, st *store.Store, log *audit.Log, org string) (string, error) {
-	return createToken(ctx, st, log, org, systemActor, "owner_tokens", "token.owner.create")
+	if org == "" {
+		return "", errors.New("api: org required")
+	}
+	tok, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	err = st.Tx(ctx, func(tx *store.Store) error {
+		if _, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, Kind: "legacy-owner", Name: "owner",
+			Scopes: []string{"read", "deploy", "write", "secrets", "builds", "admin"}}); err != nil {
+			return err
+		}
+		_, err := log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: systemActor, Action: "token.owner.create", Target: org})
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("api: create token: %w", err)
+	}
+	return tok, nil
 }
 
 // CreateJoinToken issues a single-use join token for org, stores its hash and
@@ -179,7 +197,7 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 	h := hashToken(tok)
 	var found principal
 	ok := false
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT org_id, hash, '' FROM owner_tokens
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT org_id, hash, '' FROM api_tokens WHERE kind='legacy-owner'
 		UNION ALL SELECT org_id, hash, node_id FROM node_tokens`)
 	if err != nil {
 		return principal{}, err
