@@ -16,8 +16,11 @@ CREATE TABLE runs (
 );
 CREATE INDEX runs_node ON runs(org_id, node_id, state);
 CREATE INDEX runs_app ON runs(org_id, app, created_at);
+-- schedule is the schedule and timezone last_fire was counted under: a
+-- job whose schedule changes starts afresh.
 CREATE TABLE job_state (
     org_id TEXT NOT NULL, app TEXT NOT NULL, job TEXT NOT NULL,
     last_fire INTEGER NOT NULL,
+    schedule TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (org_id, app, job)
 );

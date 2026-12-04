@@ -95,9 +95,12 @@ These come before everything else in this guide.
   After downtime a job runs at most once, for its latest missed time, and
   only within `starting_deadline`; a time missed by more is recorded as a
   `skipped` run ("missed its starting deadline"). Across a DST change a job
-  behaves like cron: a clock time the fall-back repeats (02:30 twice) runs
-  once, and a clock time the spring-forward skips (02:30 when 02:00 becomes
-  03:00) runs once, right after the change (03:00). While a run of the job
+  behaves like cron. When the clocks go back, a fixed-time job (one whose
+  hour field names some hours, like `30 2 * * *`) runs once in the
+  repeated hour; a job that runs every hour or more often (hour `*`, like
+  `0 * * * *` or `*/15 * * * *`) runs in both passes of it. When the clocks
+  go forward, a time that is skipped (02:30 when 02:00 becomes 03:00) runs
+  once, right after the change (03:00). While a run of the job
   is queued or running, `forbid` records a `skipped` run, `replace` stops
   the old run (audited as `run.stop` by `system`) and starts a new one,
   `allow` starts another. A scheduled run uses the live image, has trigger

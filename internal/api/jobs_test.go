@@ -176,6 +176,31 @@ func TestJobTickDSTFallBackFiresOnce(t *testing.T) {
 	}
 }
 
+// A job that runs every hour or more often runs in both passes of the
+// hour a fall-back repeats; only fixed-time jobs are run once.
+func TestJobTickDSTFallBackHourlyKeepsTheRepeatedHour(t *testing.T) {
+	for _, c := range []struct {
+		schedule string
+		want     []string
+	}{
+		{"0 * * * *", []string{"2027-10-31T00:00:00Z", "2027-10-31T01:00:00Z", "2027-10-31T02:00:00Z"}}, // 02:00 CEST, 02:00 CET, 03:00 CET
+		{"*/15 * * * *", []string{"2027-10-31T00:00:00Z", "2027-10-31T00:15:00Z", "2027-10-31T00:30:00Z", "2027-10-31T00:45:00Z",
+			"2027-10-31T01:00:00Z", "2027-10-31T01:15:00Z", "2027-10-31T01:30:00Z", "2027-10-31T01:45:00Z", "2027-10-31T02:00:00Z"}},
+	} {
+		f := jobsGalerie(t, strings.Replace(dstJob, `"30 2 * * *"`, `"`+c.schedule+`"`, 1))
+		f.tick(t, utc("2027-10-30T23:50:00Z"))
+		f.tickEvery(t, utc("2027-10-30T23:55:00Z"), utc("2027-10-31T02:00:00Z"), 5*time.Minute)
+		var got []string
+		for _, r := range f.jobRuns(t, "dst") {
+			got = append(got, r.CreatedAt.UTC().Format(time.RFC3339))
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: runs at %v, want %v", c.schedule, got, c.want)
+		}
+	}
+}
+
 func TestJobTickDSTSpringForwardFiresAtTheChange(t *testing.T) {
 	f := jobsGalerie(t, dstJob)
 	// 02:30 does not exist in Paris on 2027-03-28: 02:00 CET becomes 03:00 CEST.

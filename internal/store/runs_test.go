@@ -360,33 +360,6 @@ func TestJobState(t *testing.T) {
 	}
 }
 
-func TestMigration0016OnExistingDB(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "state.db")
-	s, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Rewind to the state before 0016: job_state without schedule, holding a row.
-	for _, q := range []string{`DROP TABLE job_state`, `CREATE TABLE job_state (
-		org_id TEXT NOT NULL, app TEXT NOT NULL, job TEXT NOT NULL, last_fire INTEGER NOT NULL,
-		PRIMARY KEY (org_id, app, job))`, `INSERT INTO job_state VALUES('default','a','j',5)`,
-		`DELETE FROM schema_migrations WHERE version=16`} {
-		if _, err := s.DB().Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s.Close()
-	s, err = Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	got, ok, err := s.JobState(context.Background(), "default", "a", "j")
-	if err != nil || !ok || got.LastFire.UnixNano() != 5 || got.Schedule != "" {
-		t.Fatalf("state %+v %v %v", got, ok, err)
-	}
-}
-
 func TestMigration0015OnExistingDB(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "state.db")
 	s, err := Open(p)
@@ -397,7 +370,7 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Rewind to the state before 0015: no tables, migration forgotten.
-	for _, q := range []string{`DROP TABLE runs`, `DROP TABLE job_state`, `DELETE FROM schema_migrations WHERE version IN (15,16)`} {
+	for _, q := range []string{`DROP TABLE runs`, `DROP TABLE job_state`, `DELETE FROM schema_migrations WHERE version=15`} {
 		if _, err := s.DB().Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -414,8 +387,11 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 	if err := s.InsertRun(context.Background(), sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetJobState(context.Background(), "default", "a", "j", JobState{LastFire: time.Now()}); err != nil {
+	if err := s.SetJobState(context.Background(), "default", "a", "j", JobState{LastFire: time.Now(), Schedule: "0 4 * * * UTC"}); err != nil {
 		t.Fatal(err)
+	}
+	if st, ok, err := s.JobState(context.Background(), "default", "a", "j"); err != nil || !ok || st.Schedule != "0 4 * * * UTC" {
+		t.Fatalf("job state %+v %v %v", st, ok, err)
 	}
 	var n int
 	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=15`).Scan(&n); err != nil || n != 1 {

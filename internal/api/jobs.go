@@ -214,8 +214,8 @@ func zoneChanges(loc *time.Location, from, to time.Time) []zoneChange {
 
 // nextFire is sched's next time after t, like cron across DST: a time that
 // a spring-forward skips (02:30 when 02:00 becomes 03:00) fires once, at
-// the change. (A time that a fall-back repeats is seen twice here; tickJob
-// fires it once, by its wall-clock time.)
+// the change. (A time that a fall-back repeats is seen twice here; dueTime
+// fires it once for a fixed-hour job, by its wall-clock time.)
 func nextFire(sched cron.Schedule, t time.Time) time.Time {
 	n := sched.Next(t)
 	ss, ok := sched.(*cron.SpecSchedule)
@@ -237,13 +237,28 @@ func nextFire(sched cron.Schedule, t time.Time) time.Time {
 	return n
 }
 
+// fixedHour reports whether sched runs only at some hours of the day (its
+// hour field is neither * nor every hour). Like cron, only such a job runs
+// once in the hour a fall-back repeats; a job that runs every hour or more
+// often runs in both passes.
+func fixedHour(sched cron.Schedule) bool {
+	ss, ok := sched.(*cron.SpecSchedule)
+	if !ok {
+		return false
+	}
+	const starBit = 1 << 63 // robfig/cron's mark of a * field
+	const allHours = 1<<24 - 1
+	return ss.Hour&starBit == 0 && ss.Hour&allHours != allHours
+}
+
 // dueTime looks at sched's times after last and at or before now. latest
-// is the most recent of them (zero if none). due is the most recent whose
-// wall clock in loc differs from last's, so the second pass of a clock
-// time a fall-back repeats does not fire again; zero if none. Only the last
-// jobSearchWindow before now is walked: times before it are reported as
-// the window's start, which is past any starting deadline and, like the
-// real time, leaves no scheduled time between it and now.
+// is the most recent of them (zero if none). due is the most recent that
+// fires (zero if none): for a fixed-hour job (fixedHour) one whose wall
+// clock in loc differs from last's, so the second pass of a clock time a
+// fall-back repeats does not fire again; for any other job, latest. Only
+// the last jobSearchWindow before now is walked: times before it are
+// reported as the window's start, which is past any starting deadline
+// and, like the real time, leaves no scheduled time between it and now.
 func dueTime(sched cron.Schedule, loc *time.Location, last, now time.Time) (due, latest time.Time) {
 	from := last
 	if floor := now.Add(-jobSearchWindow); from.Before(floor) {
@@ -252,10 +267,11 @@ func dueTime(sched cron.Schedule, loc *time.Location, last, now time.Time) (due,
 		}
 		from = floor
 	}
+	dedupe := fixedHour(sched)
 	lastWall := wallClock(last, loc)
 	for t := nextFire(sched, from); !t.IsZero() && !t.After(now); t = nextFire(sched, t) {
 		latest = t
-		if wallClock(t, loc) != lastWall {
+		if !dedupe || wallClock(t, loc) != lastWall {
 			due = t
 		}
 	}
