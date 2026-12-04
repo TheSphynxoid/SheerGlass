@@ -29,7 +29,6 @@ import (
 var (
 	appNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 	secretRe  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
 
 // Deployment states.
@@ -497,7 +496,7 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 		return err
 	}
 	svc, env, found := strings.Cut(name, ".")
-	if !found || !appNameRe.MatchString(svc) || !envNameRe.MatchString(env) {
+	if !found || !appNameRe.MatchString(svc) || !spec.EnvNameRe.MatchString(env) {
 		return serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
 	}
 	raw, _, err := s.st.LatestSpec(ctx, a.Org, app)
@@ -545,7 +544,7 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 		return err
 	}
 	svc, env, found := strings.Cut(name, ".")
-	if !found || !appNameRe.MatchString(svc) || !envNameRe.MatchString(env) {
+	if !found || !appNameRe.MatchString(svc) || !spec.EnvNameRe.MatchString(env) {
 		return serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
 	}
 	err := s.st.Tx(ctx, func(tx *store.Store) error {

@@ -105,6 +105,9 @@ type BackupPolicy struct {
 // Parse decodes a sheerglass.yaml strictly (unknown fields are errors) and
 // applies defaults. It does not validate; call Validate.
 func Parse(b []byte) (*App, error) {
+	if err := checkJobDurations(b); err != nil {
+		return nil, err
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	var a App

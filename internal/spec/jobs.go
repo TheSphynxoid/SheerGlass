@@ -33,9 +33,7 @@ func (d Duration) String() string { return time.Duration(d).String() }
 
 func (d Duration) MarshalYAML() (any, error) { return d.String(), nil }
 
-// UnmarshalYAML reads a duration string. An explicit zero is stored as -1ns
-// so that Parse can tell it from a field left out (which gets the default)
-// and Validate can refuse it.
+// UnmarshalYAML reads a duration string.
 func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	var s string
 	if err := n.Decode(&s); err != nil {
@@ -44,9 +42,6 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	v, err := time.ParseDuration(s)
 	if err != nil {
 		return fmt.Errorf("line %d: %q is not a duration like 90m or 1h30m", n.Line, s)
-	}
-	if v == 0 {
-		v = -1
 	}
 	*d = Duration(v)
 	return nil
@@ -63,6 +58,31 @@ type Job struct {
 	StartingDeadline Duration          `yaml:"starting_deadline"`
 	Secrets          []string          `yaml:"secrets"`
 	Env              map[string]string `yaml:"env"`
+}
+
+// checkJobDurations refuses an explicit zero or negative timeout or
+// starting_deadline, so no parsed spec carries one (an omitted field gets
+// its default, and 0 would be indistinguishable from omitted afterwards).
+func checkJobDurations(b []byte) error {
+	var raw struct {
+		Jobs map[string]map[string]yaml.Node `yaml:"jobs"`
+	}
+	if yaml.Unmarshal(b, &raw) != nil {
+		return nil // the strict decode reports it
+	}
+	for _, name := range sortedKeys(raw.Jobs) {
+		for _, f := range []string{"timeout", "starting_deadline"} {
+			n, ok := raw.Jobs[name][f]
+			if !ok {
+				continue
+			}
+			var d Duration
+			if n.Decode(&d) == nil && d <= 0 {
+				return fmt.Errorf("spec: job %q: %s must be more than 0 (leave it out for the default)", name, f)
+			}
+		}
+	}
+	return nil
 }
 
 func (j *Job) applyDefaults() {
@@ -82,11 +102,10 @@ func (j *Job) applyDefaults() {
 
 // Location is the job's timezone.
 func (j Job) Location() (*time.Location, error) {
-	tz := j.Timezone
-	if tz == "" {
-		tz = "UTC"
+	if j.Timezone == "" || j.Timezone == "Local" {
+		return nil, fmt.Errorf("timezone %q must name a zone", j.Timezone)
 	}
-	return time.LoadLocation(tz)
+	return time.LoadLocation(j.Timezone)
 }
 
 // Cron parses the schedule, evaluated in the job's location.
@@ -143,7 +162,9 @@ func (a *App) validateJob(name string, j Job, add func(string, ...any)) {
 	} else if _, err := cronParser.Parse(j.Schedule); err != nil {
 		add("job %q: schedule %q is not a five-field cron expression like %q: %v", name, j.Schedule, "0 4 * * *", err)
 	}
-	if _, err := j.Location(); err != nil {
+	if j.Timezone == "" || j.Timezone == "Local" {
+		add("job %q: timezone %q must name a zone like UTC or Europe/Paris, not the server's own", name, j.Timezone)
+	} else if _, err := j.Location(); err != nil {
 		add("job %q: timezone %q is not a known timezone like UTC or Europe/Paris", name, j.Timezone)
 	}
 	if j.Timeout.D() <= 0 || j.Timeout.D() > MaxRunTimeout {
@@ -163,8 +184,8 @@ func (a *App) validateJob(name string, j Job, add func(string, ...any)) {
 		}
 	}
 	for _, k := range sortedKeys(j.Env) {
-		if !envNameRe.MatchString(k) {
-			add("job %q: env name %q must match %s", name, k, envNameRe)
+		if !EnvNameRe.MatchString(k) {
+			add("job %q: env name %q must match %s", name, k, EnvNameRe)
 		}
 	}
 }

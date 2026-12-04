@@ -2,6 +2,7 @@ package spec
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -99,4 +100,23 @@ func TestJobsValidate(t *testing.T) {
 			wantErr(t, jobYAML(c.job, c.body), c.want...)
 		})
 	}
+}
+
+func TestJobsExplicitZeroDurationIsAParseError(t *testing.T) {
+	for _, f := range []string{"timeout", "starting_deadline"} {
+		for _, v := range []string{"0s", "-5m"} {
+			_, err := Parse([]byte(jobYAML("prune", okJob+"    "+f+": "+v+"\n")))
+			if err == nil || !strings.Contains(err.Error(), `job "prune"`) || !strings.Contains(err.Error(), f) {
+				t.Errorf("%s: %s: err = %v", f, v, err)
+			}
+		}
+	}
+	a := mustParse(t, jobYAML("prune", okJob))
+	if a.Jobs["prune"].Timeout.D() != time.Hour {
+		t.Error("omitted timeout lost its default")
+	}
+}
+
+func TestJobsRefuseLocalTimezone(t *testing.T) {
+	wantErr(t, jobYAML("prune", okJob+"    timezone: Local\n"), `job "prune"`, "timezone")
 }

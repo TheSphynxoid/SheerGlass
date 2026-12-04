@@ -18,7 +18,7 @@ var refRe = regexp.MustCompile(`\$\{(resources|secrets|expose)\.([^.}]+)(?:\.([^
 var (
 	nameRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 	secretNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	EnvNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
 
 var postgresFields = []string{"url", "host", "port", "user", "database"}
