@@ -1,0 +1,366 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	"golang.org/x/mod/semver"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
+)
+
+// UpdatePaths are the files a box-side update uses: the request sheerglassd
+// writes (watched by a root path unit), and the status and latest-release
+// files the root side writes. Empty when this server does not run on a box
+// set up for updates.
+type UpdatePaths struct {
+	Request, Status, Latest, Skipped string
+}
+
+// UpdateInfo answers GET /v1/update: what runs, the newest release the box
+// saw, the request waiting for the root side, and the last request's
+// progress. Fields the box has no file for are empty.
+type UpdateInfo struct {
+	Running   string           `json:"running"`
+	Latest    string           `json:"latest"`
+	CheckedAt time.Time        `json:"checked_at"`
+	Pending   *upgrade.Request `json:"pending"`
+	// Stuck: a request file has waited longer than UpdateStuckAfter, so
+	// the box's update units no longer pick requests up (most likely
+	// systemd's start limit); UpdateStuckHint says how to revive them.
+	Stuck     bool            `json:"stuck"`
+	Last      *upgrade.Status `json:"last"`
+	AutoPatch bool            `json:"auto_patch"`
+}
+
+// UpdateStuckAfter is how long a request file may wait before it counts as
+// stuck. sheerglass-update.service removes it within seconds of its
+// writing; one still there after this was not picked up.
+const UpdateStuckAfter = 2 * time.Minute
+
+// UpdateResetCommand revives the box's update units after systemd's start
+// limit stopped them; UpdateStuckHint says when to run it.
+const UpdateResetCommand = "sudo systemctl reset-failed sheerglass-update.path sheerglass-update.service && sudo systemctl start sheerglass-update.path"
+
+// UpdateStuckHint is what the API, the UI and the CLI say about a stuck
+// request.
+const UpdateStuckHint = "the box has not picked up the update request for over 2 minutes: its update units have likely stopped (systemd's start limit, after repeated failures). On the box, run `" +
+	UpdateResetCommand + "`; journalctl -u sheerglass-update says what failed"
+
+// UpdateRequest is the body of POST /v1/update.
+type UpdateRequest struct {
+	Version string `json:"version"`
+}
+
+var (
+	loggedMu sync.Mutex
+	logged   = map[string]time.Time{}
+)
+
+// logOnce logs msg unless the same message was logged within the hour, so
+// an unreadable file does not fill the log with every page view.
+func logOnce(msg string) {
+	loggedMu.Lock()
+	defer loggedMu.Unlock()
+	if t, ok := logged[msg]; ok && time.Since(t) < time.Hour {
+		return
+	}
+	logged[msg] = time.Now()
+	log.Print(msg)
+}
+
+// UpdatesOrg is whether org owns the box's updates (the default org): the
+// others have no Updates page to speak of.
+func (s *Service) UpdatesOrg(org string) bool { return org == s.settings.DefaultOrg() }
+
+// readOptional reads a state file; a missing file or an empty path is
+// (nil, false); an unreadable one is logged without its contents.
+func readOptional[T any](path string, read func(string) (*T, error)) *T {
+	if path == "" {
+		return nil
+	}
+	v, err := read(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			logOnce("sheerglassd: update: " + path + " is unreadable and ignored")
+		}
+		return nil
+	}
+	return v
+}
+
+// UpdateInfo reports the running version, the latest release seen, a pending
+// request, the last request's status and the automatic patch setting of org.
+// Unreadable files are logged and left out; they never fail it.
+func (s *Service) UpdateInfo(ctx context.Context, org string) (*UpdateInfo, error) {
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	out := &UpdateInfo{Running: s.version, AutoPatch: snap.AutoPatchUpdates}
+	if org != s.settings.DefaultOrg() {
+		return &UpdateInfo{Running: s.version}, nil // updates belong to the default org
+	}
+	if l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest); l != nil {
+		out.Latest, out.CheckedAt = l.Version, l.CheckedAt
+	}
+	out.Last = readOptional(s.updatePaths.Status, upgrade.ReadStatus)
+	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
+	if _, stuck, err := s.requestState(time.Now()); err == nil {
+		out.Stuck = stuck
+	}
+	return out, nil
+}
+
+// requestPending is true when a request file waits (valid or not).
+func (s *Service) requestPending() (bool, error) {
+	pending, _, err := s.requestState(time.Now())
+	return pending, err
+}
+
+// requestState says whether a request file waits (valid or not) and
+// whether it is stuck: older than UpdateStuckAfter at now.
+func (s *Service) requestState(now time.Time) (pending, stuck bool, err error) {
+	fi, err := os.Lstat(s.updatePaths.Request)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, now.Sub(fi.ModTime()) > UpdateStuckAfter, nil
+}
+
+// writeUpdateRequest checks and writes a request for version, and audits
+// it. The caller has checked the version.
+func (s *Service) writeUpdateRequest(ctx context.Context, a Actor, version string, auto bool) error {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	pending, stuck, err := s.requestState(time.Now())
+	if err != nil {
+		return err
+	}
+	if pending && (!stuck || auto) {
+		// The automatic updater never replaces a request, stuck or not.
+		return serviceErr(KindConflict, "an update request is already waiting")
+	}
+	if stuck {
+		// Replace the stuck request only when it is a plain file: anything
+		// else at the path is the root side's to deal with.
+		if fi, err := os.Lstat(s.updatePaths.Request); err != nil || !fi.Mode().IsRegular() {
+			return serviceErr(KindConflict, "%s", UpdateStuckHint)
+		}
+	}
+	if upgrade.Running(readOptional(s.updatePaths.Status, upgrade.ReadStatus), time.Now()) {
+		return serviceErr(KindConflict, "an update is already running")
+	}
+	by := a.Name
+	if auto {
+		by = "auto"
+	}
+	data := map[string]any{"version": version, "from": s.version, "auto": auto}
+	if stuck {
+		data["replaced_stuck"] = true
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "upgrade.requested", Target: "sheerglass",
+		Data: data}); err != nil {
+		return err
+	}
+	if err := upgrade.WriteRequest(s.updatePaths.Request, upgrade.Request{Version: version, Auto: auto, By: by}); err != nil {
+		return err
+	}
+	if stuck {
+		// The request is in place for when the units run again, but
+		// nothing will pick it up before the owner revives them.
+		return serviceErr(KindConflict, "%s. The waiting request now names %s and runs once they are revived", UpdateStuckHint, version)
+	}
+	return nil
+}
+
+// RequestUpdate asks the box to install release version: it writes the
+// request file the root side acts on. It refuses a version that is not
+// vMAJOR.MINOR.PATCH or not newer than the running one, a build without a
+// release version, and a request while one is pending or an update runs. A
+// stuck request (older than UpdateStuckAfter) is replaced, but the call
+// still fails with UpdateStuckHint: nothing acts on the new request until
+// the owner revives the box's update units.
+func (s *Service) RequestUpdate(ctx context.Context, a Actor, version string) error {
+	if a.Org != s.settings.DefaultOrg() {
+		return serviceErr(KindForbidden, "updates belong to the default org")
+	}
+	if s.updatePaths.Request == "" {
+		return serviceErr(KindUnavailable, "box-side updates need state_dir /var/lib/sheerglassd; set it in sheerglassd.yaml and run sheerglassd install-units")
+	}
+	if !release.ValidVersion(s.version) {
+		return serviceErr(KindConflict, "this build has no release version, so it cannot tell what is newer; install a tagged release first")
+	}
+	if !release.ValidVersion(version) {
+		return serviceErr(KindInvalid, "version must look like v1.2.3")
+	}
+	if semver.Compare(version, s.version) <= 0 {
+		return serviceErr(KindInvalid, "%s is not newer than the running %s; use sheerglassd rollback to go back", version, s.version)
+	}
+	return s.writeUpdateRequest(ctx, a, version, false)
+}
+
+// autoPatchDecision says which version the automatic updater should
+// request: latest, when enabled and it is a newer patch of running's
+// major.minor, not in skipped, and nothing is pending or running. It does
+// not repeat a finished attempt (completed, failed or rolled back) that
+// concerns latest in its From or To, so a manual rollback sticks, except a
+// failure to install latest that changed nothing (no backup: a refusal, a
+// download that failed), which it retries once autoRetryAfter has passed
+// since it. It never acts on a completed upgrade to something newer than
+// running (the box has not restarted into it yet).
+// autoRetryAfter is how long the automatic updater waits before it asks
+// again for a release whose last request failed before changing anything.
+const autoRetryAfter = 24 * time.Hour
+
+func autoPatchDecision(running, latest string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
+	if !enabled || pending || !release.ValidVersion(running) || !release.ValidVersion(latest) {
+		return "", false
+	}
+	if semver.MajorMinor(running) != semver.MajorMinor(latest) || semver.Compare(latest, running) <= 0 {
+		return "", false
+	}
+	if skipped[latest] {
+		return "", false
+	}
+	if last != nil {
+		if upgrade.Running(last, now) {
+			return "", false
+		}
+		switch last.State {
+		case upgrade.StateCompleted, upgrade.StateFailed, upgrade.StateRolledBack:
+			retry := last.State == upgrade.StateFailed && last.Backup == "" && last.To == latest && last.From != latest &&
+				now.Sub(last.At) >= autoRetryAfter
+			if (last.From == latest || last.To == latest) && !retry {
+				return "", false
+			}
+			if last.State == upgrade.StateCompleted && release.ValidVersion(last.To) && semver.Compare(last.To, running) > 0 {
+				return "", false
+			}
+		}
+	}
+	return latest, true
+}
+
+// AutoUpdate requests the newest patch release when org has automatic patch
+// updates on and autoPatchDecision allows it; the request and its audit
+// entry are made by the system. It returns the version requested, or "".
+func (s *Service) AutoUpdate(ctx context.Context, org string) (string, error) {
+	if s.updatePaths.Request == "" || org != s.settings.DefaultOrg() {
+		return "", nil
+	}
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return "", err
+	}
+	var latest string
+	if l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest); l != nil {
+		latest = l.Version
+	}
+	pending, err := s.requestPending()
+	if err != nil {
+		return "", err
+	}
+	skipped, err := s.skippedSet()
+	if err != nil {
+		return "", err
+	}
+	v, ok := autoPatchDecision(s.version, latest, readOptional(s.updatePaths.Status, upgrade.ReadStatus), pending, snap.AutoPatchUpdates, time.Now(), skipped)
+	if !ok {
+		return "", nil
+	}
+	err = s.writeUpdateRequest(audit.WithSource(ctx, audit.SourceSystem), Actor{Org: org, Name: "system", Source: audit.SourceSystem}, v, true)
+	var se *ServiceError
+	if errors.As(err, &se) && se.Kind == KindConflict {
+		return "", nil // raced with another request; the next run looks again
+	}
+	if err != nil {
+		return "", err
+	}
+	return v, nil
+}
+
+// UpdateAvailable is the release the box saw that is newer than the running
+// one, "" when there is none (or org is not the default org). It is what
+// Status's update warning names, for the UI's notice.
+func (s *Service) UpdateAvailable(org string) string {
+	if org != s.settings.DefaultOrg() {
+		return ""
+	}
+	l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest)
+	if l == nil || !release.ValidVersion(s.version) || semver.Compare(l.Version, s.version) <= 0 {
+		return ""
+	}
+	return l.Version
+}
+
+// updateWarning is Status's warning when the box saw a release newer than
+// the running one.
+func (s *Service) updateWarning(org string) []Warning {
+	v := s.UpdateAvailable(org)
+	if v == "" {
+		return nil
+	}
+	return []Warning{{Kind: WarnUpdateAvailable, Message: "SheerGlass " + v + " is available (running " + s.version + ")"}}
+}
+
+func (s *Server) handleUpdateInfo(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.UpdateInfo(r.Context(), p.org)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleRequestUpdate(w http.ResponseWriter, r *http.Request, p principal) {
+	var req UpdateRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := s.RequestUpdate(r.Context(), p.as(r.Context()), req.Version); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// Update returns the box's update state (GET /v1/update).
+func (c *Client) Update(ctx context.Context) (*UpdateInfo, error) {
+	var out UpdateInfo
+	if _, err := c.do(ctx, http.MethodGet, "/v1/update", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RequestUpdate asks the box to install release version (POST /v1/update).
+func (c *Client) RequestUpdate(ctx context.Context, version string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/update", c.Token, UpdateRequest{Version: version}, nil)
+	return err
+}
+
+// skippedSet is the versions automatic updates must not install; an
+// missing list is empty; an unreadable one is an error (logged), so the
+// automatic updater fails closed.
+func (s *Service) skippedSet() (map[string]bool, error) {
+	if s.updatePaths.Skipped == "" {
+		return nil, nil
+	}
+	set, err := upgrade.SkippedSet(s.updatePaths.Skipped)
+	if err != nil {
+		log.Printf("sheerglassd: update: %s is unreadable; automatic updates are paused until it is fixed or removed", s.updatePaths.Skipped)
+		return nil, errors.New("the skipped-versions list is unreadable; automatic updates are paused")
+	}
+	return set, nil
+}

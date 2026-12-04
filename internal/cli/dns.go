@@ -1,0 +1,158 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+)
+
+// dns lists what SheerGlass created in Cloudflare (DNS records and tunnel
+// routes) and deletes an unused DNS record.
+func (c *CLI) dns(ctx context.Context, args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "list":
+			return c.dnsList(ctx, args[1:])
+		case "delete":
+			return c.dnsDelete(ctx, args[1:])
+		}
+	}
+	return errors.New("usage: sheerglass dns list [--json] | dns delete <host> [--yes]")
+}
+
+// dnsState is how a record is shown: in use, unused, or not managed.
+func dnsState(r api.DNSRow) string {
+	switch {
+	case !r.Managed:
+		return "not managed"
+	case r.InUse:
+		return "in use"
+	}
+	return "unused"
+}
+
+func (c *CLI) dnsList(ctx context.Context, args []string) error {
+	f := c.newFlags("dns list", "dns list [--json]")
+	jsonOut := f.Bool("json", false, "print JSON")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	v, err := cl.DNS(ctx)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return printJSON(c.Stdout, v)
+	}
+	if len(v.Records) == 0 {
+		fmt.Fprintln(c.Stdout, "no DNS records (no managed zone, or none holds a SheerGlass record)")
+	} else {
+		t := newTable(c.Stdout)
+		fmt.Fprintln(t, "ZONE\tHOST\tTYPE\tTARGET\tSTATE\tAPP\tDEPLOYMENT\tCREATED\tUPDATED")
+		for _, r := range v.Records {
+			fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Zone, r.Host, r.Type, r.Target, dnsState(r),
+				orDash(r.App), orDash(r.Deployment), when(r.Created), when(r.Modified))
+		}
+		if err := t.Flush(); err != nil {
+			return err
+		}
+	}
+	if len(v.Routes) > 0 {
+		fmt.Fprintln(c.Stdout)
+		t := newTable(c.Stdout)
+		fmt.Fprintln(t, "ROUTES\tSTATE\tAPP")
+		for _, r := range v.Routes {
+			state := "unused"
+			if r.InUse {
+				state = "in use"
+			}
+			fmt.Fprintf(t, "%s\t%s\t%s\n", r.Host, state, orDash(r.App))
+		}
+		if err := t.Flush(); err != nil {
+			return err
+		}
+	}
+	for _, w := range v.Warnings {
+		fmt.Fprintf(c.Stdout, "warning: %s\n", w)
+	}
+	return nil
+}
+
+// dnsDelete deletes the one tagged record of a host. Without --yes it
+// shows the record and asks; without a terminal to ask on, it shows it and
+// changes nothing.
+func (c *CLI) dnsDelete(ctx context.Context, args []string) error {
+	f := c.newFlags("dns delete", "dns delete <host> [--yes]")
+	yes := f.Bool("yes", false, "delete without asking")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] == "" {
+		return f.usageError()
+	}
+	host := strings.TrimSuffix(strings.ToLower(pos[0]), ".")
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	v, err := cl.DNS(ctx)
+	if err != nil {
+		return err
+	}
+	var tagged, other []api.DNSRow
+	for _, r := range v.Records {
+		switch {
+		case r.Host != host:
+		case r.Managed:
+			tagged = append(tagged, r)
+		default:
+			other = append(other, r)
+		}
+	}
+	switch {
+	case len(tagged) == 0 && len(other) > 0:
+		return fmt.Errorf("the records of %s are not managed by SheerGlass: delete them in the Cloudflare dashboard if you mean to", host)
+	case len(tagged) == 0:
+		return fmt.Errorf("no record of %s that SheerGlass manages (see `sheerglass dns list`)", host)
+	case len(tagged) > 1:
+		var ids []string
+		for _, r := range tagged {
+			ids = append(ids, fmt.Sprintf("%s %s (id %s)", r.Type, r.Target, r.ID))
+		}
+		return fmt.Errorf("%s has %d records managed by SheerGlass, so none is deleted: %s", host, len(tagged), strings.Join(ids, "; "))
+	}
+	r := tagged[0]
+	if r.InUse {
+		return fmt.Errorf("%s is in use by app %s: change the app's domain first (sheerglass domain set), then delete the record", host, r.App)
+	}
+	fmt.Fprintf(c.Stdout, "delete the %s record of %s in zone %s (target %s)\n", r.Type, r.Host, r.Zone, r.Target)
+	if !*yes {
+		if !stdinIsTerminal(c.Stdin) {
+			fmt.Fprintln(c.Stdout, "nothing changed: pass --yes to delete")
+			return nil
+		}
+		fmt.Fprint(c.Stdout, "Delete? [y/N] ")
+		line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+			return errors.New("record not deleted")
+		}
+	}
+	if err := cl.DeleteDNS(ctx, r.ZoneID, r.ID); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "deleted the %s record of %s\n", r.Type, r.Host)
+	return nil
+}

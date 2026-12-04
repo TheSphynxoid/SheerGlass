@@ -1,0 +1,583 @@
+package settings
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// PlatformApp is the vault app that holds secret settings, under each
+// entry's VaultName.
+const PlatformApp = "_platform"
+
+// Audit actions of the settings store.
+const (
+	ActionChange   = "settings.change"
+	ActionImported = "settings.imported"
+	// ActionRecoveryKeyConfirm is the audit action of SaveReadOnly for the
+	// recovery key's confirmation.
+	ActionRecoveryKeyConfirm = "recovery_key.confirm"
+)
+
+// Errors of a refused save. Each is wrapped with the keys or groups at fault.
+// Every error of a save refused for its values (as opposed to a store
+// failure) also matches ErrInvalid; its message names keys, never a secret
+// value.
+var (
+	ErrInvalid  = errors.New("invalid settings")
+	ErrGroups   = errors.New("one save may change only one group")
+	ErrReadOnly = errors.New("read-only")
+	ErrSetOnly  = errors.New("set-only")
+)
+
+// Row is a stored setting.
+type Row struct {
+	Value     json.RawMessage
+	UpdatedAt time.Time
+	UpdatedBy string
+}
+
+// Change is one key a save changes. Old and New are nil when the key is
+// unset (its default); for a secret both are always nil.
+type Change struct {
+	Key      string
+	Old, New json.RawMessage
+	Secret   bool
+}
+
+// Store keeps each org's settings in the settings table and its secret
+// settings in the vault (app PlatformApp). It never stores a secret value
+// in the table.
+//
+// Saves are serialised per org by a lock in the Store. Commit takes it;
+// Save takes it and also publishes the result to a Holder (and runs the
+// caller's apply step) before releasing it, so two concurrent saves can
+// never leave the holder on the older snapshot. Every writer that
+// publishes to a Holder must go through Save.
+type Store struct {
+	st    *store.Store
+	vault *secrets.Vault
+	log   *audit.Log
+
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+// NewStore returns a Store over st, writing secret settings to vault and
+// audit entries to log.
+func NewStore(st *store.Store, vault *secrets.Vault, log *audit.Log) *Store {
+	return &Store{st: st, vault: vault, log: log, locks: map[string]*sync.Mutex{}}
+}
+
+// lock takes org's save lock and returns its release.
+func (s *Store) lock(org string) func() {
+	s.mu.Lock()
+	m := s.locks[org]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.locks[org] = m
+	}
+	s.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+// Load returns org's snapshot and its stored rows, by key. Secret settings
+// have no row; the snapshot says whether they are set.
+func (s *Store) Load(ctx context.Context, org string) (*Snapshot, map[string]Row, error) {
+	rows, err := readRows(ctx, s.st, org)
+	if err != nil {
+		return nil, nil, err
+	}
+	set, err := secretsSet(ctx, s.vault, org)
+	if err != nil {
+		return nil, nil, err
+	}
+	values := make(map[string]json.RawMessage, len(rows))
+	for k, r := range rows {
+		values[k] = r.Value
+	}
+	snap, err := Build(values, set)
+	if err != nil {
+		return nil, nil, fmt.Errorf("settings: stored settings of org %q: %w", org, err)
+	}
+	return snap, rows, nil
+}
+
+// Snapshot returns org's snapshot as stored. It is the load function a
+// Holder takes.
+func (s *Store) Snapshot(ctx context.Context, org string) (*Snapshot, error) {
+	snap, _, err := s.Load(ctx, org)
+	return snap, err
+}
+
+// Propose validates a save of values (setting key to JSON; null resets a
+// key to its default) and returns the snapshot and changes it would make,
+// writing nothing.
+func (s *Store) Propose(ctx context.Context, org string, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
+	p, err := plan(ctx, s.st, s.vault, org, values, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p.snap, p.changes, nil
+}
+
+// Commit validates and saves values in one transaction: the rows, the vault
+// writes for secret keys and one settings.change audit entry (whose source
+// comes from ctx). A secret key also gets the vault's own secret.set entry,
+// which names the secret only. All keys must belong to one group (else
+// ErrGroups); a ReadOnly key is refused (ErrReadOnly), and so is null for a
+// secret key (ErrSetOnly). A save that changes nothing writes nothing. On
+// any error nothing is written.
+//
+// Commit does not publish the snapshot: a caller holding a Holder uses Save.
+func (s *Store) Commit(ctx context.Context, actor, org string, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
+	defer s.lock(org)()
+	return s.commit(ctx, actor, org, values)
+}
+
+// Save is Commit followed, under the same per-org lock, by h.Set(org, snap)
+// (when h is not nil) and then(old, snap, changes) (when then is not nil).
+// old is the snapshot the save replaces, read under the lock before the
+// commit (from h, or from the store when h is nil), so then always sees
+// the predecessor of snap, never an older one. It is how a settings save
+// reaches the running server (SaveSettings in the api package):
+//
+//	snap, changes, err := store.Save(ctx, actor, org, values, holder,
+//		func(old, snap *settings.Snapshot, changes []settings.Change) {
+//			// apply once per group, from old to snap: recompose,
+//			// reschedule, reconnect; record effects and warnings in
+//			// variables of the caller.
+//		})
+//
+// Because commit, swap and apply run under one lock, concurrent saves of an
+// org publish their snapshots in commit order and the holder always ends on
+// what the database holds. A dry run uses Propose and takes no lock. then
+// must not save settings of the same org (it would deadlock). Neither the
+// swap nor then runs when the commit fails or changes nothing.
+func (s *Store) Save(ctx context.Context, actor, org string, values map[string]json.RawMessage,
+	h *Holder, then func(old, snap *Snapshot, changes []Change)) (*Snapshot, []Change, error) {
+	defer s.lock(org)()
+	var old *Snapshot
+	var err error
+	if h != nil {
+		old, err = h.For(ctx, org)
+	} else {
+		old, err = s.Snapshot(ctx, org)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	snap, changes, err := s.commit(ctx, actor, org, values)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(changes) == 0 {
+		return snap, changes, nil
+	}
+	if h != nil {
+		h.Set(org, snap)
+	}
+	if then != nil {
+		then(old, snap, changes)
+	}
+	return snap, changes, nil
+}
+
+// SaveReadOnly is the one write path of a ReadOnly key: it stores value for
+// key, which must be ReadOnly, in one transaction with one audit entry named
+// auditAction (not settings.change), and, under the same per-org lock Save takes,
+// swaps the snapshot into h (when not nil). It does not touch the apply
+// state of the key's group. A value the key already holds changes nothing:
+// no write, no audit entry, no swap, and changed is false. Errors name the
+// key, never a secret value.
+func (s *Store) SaveReadOnly(ctx context.Context, actor, org, key string, value json.RawMessage, auditAction string, h *Holder) (snap *Snapshot, changed bool, err error) {
+	e, ok := Lookup(key)
+	switch {
+	case !ok:
+		return nil, false, invalid(fmt.Errorf("settings: %s: unknown setting", key))
+	case !e.ReadOnly:
+		return nil, false, invalid(fmt.Errorf("settings: %s: is not read-only; save it with a settings save", key))
+	case auditAction == "":
+		return nil, false, errors.New("settings: a read-only save needs an audit action")
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, value); err != nil {
+		return nil, false, invalid(fmt.Errorf("%s: not valid JSON", key))
+	}
+	defer s.lock(org)()
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		changed = false
+		v := s.vault.In(tx)
+		rows, err := readRows(ctx, tx, org)
+		if err != nil {
+			return err
+		}
+		set, err := secretsSet(ctx, v, org)
+		if err != nil {
+			return err
+		}
+		values := make(map[string]json.RawMessage, len(rows)+1)
+		for k, r := range rows {
+			values[k] = r.Value
+		}
+		var old json.RawMessage
+		if r, ok := rows[key]; ok {
+			old = r.Value
+		}
+		values[key] = compact.Bytes()
+		if snap, err = Build(values, set); err != nil {
+			return invalid(err)
+		}
+		if sameJSON(old, compact.Bytes()) {
+			return nil
+		}
+		changed = true
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by)
+			VALUES(?,?,?,?,?)
+			ON CONFLICT(org_id, key) DO UPDATE SET
+				value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+			org, key, compact.String(), time.Now().UnixNano(), actor); err != nil {
+			return fmt.Errorf("settings: save %s: %w", key, err)
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{
+			OrgID: org, Actor: actor, Action: auditAction, Target: key,
+			Data: map[string]any{"key": key, "old": jsonOrNull(old), "new": json.RawMessage(compact.Bytes())},
+		})
+		if err != nil {
+			return fmt.Errorf("settings: audit %s: %w", auditAction, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if changed && h != nil {
+		h.Set(org, snap)
+	}
+	return snap, changed, nil
+}
+
+// actionText is how a refusal names e's own action.
+func actionText(e Entry) string {
+	if e.Action == "" {
+		return "its own action"
+	}
+	return "`" + e.Action + "`"
+}
+
+func (s *Store) commit(ctx context.Context, actor, org string, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
+	var p *saveplan
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		v := s.vault.In(tx)
+		var err error
+		if p, err = plan(ctx, tx, v, org, values, false); err != nil {
+			return err
+		}
+		if len(p.changes) == 0 {
+			return nil
+		}
+		logged, err := write(ctx, tx, v, actor, org, p)
+		if err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{
+			OrgID: org, Actor: actor, Action: ActionChange, Target: string(p.group),
+			Data: map[string]any{"group": string(p.group), "changes": logged},
+		})
+		if err != nil {
+			return fmt.Errorf("settings: audit the %s save: %w", p.group, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return p.snap, p.changes, nil
+}
+
+// write stores p's changes through tx and v (bound to tx): rows, resets and
+// vault writes. It returns the changes as an audit entry lists them.
+func write(ctx context.Context, tx *store.Store, v *secrets.Vault, actor, org string, p *saveplan) ([]map[string]any, error) {
+	now := time.Now().UnixNano()
+	logged := make([]map[string]any, 0, len(p.changes))
+	for _, c := range p.changes {
+		e, _ := Lookup(c.Key)
+		switch {
+		case c.Secret:
+			if err := v.Set(ctx, org, PlatformApp, e.VaultName, p.secrets[c.Key], actor); err != nil {
+				return nil, fmt.Errorf("settings: save %s to the vault: %w", c.Key, err)
+			}
+			logged = append(logged, map[string]any{"key": c.Key, "secret": true})
+			continue
+		case c.New == nil:
+			if _, err := tx.Q().ExecContext(ctx, `DELETE FROM settings WHERE org_id=? AND key=?`, org, c.Key); err != nil {
+				return nil, fmt.Errorf("settings: reset %s: %w", c.Key, err)
+			}
+		default:
+			if _, err := tx.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by)
+				VALUES(?,?,?,?,?)
+				ON CONFLICT(org_id, key) DO UPDATE SET
+					value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+				org, c.Key, string(c.New), now, actor); err != nil {
+				return nil, fmt.Errorf("settings: save %s: %w", c.Key, err)
+			}
+		}
+		// Repository passwords in backup targets are logged masked.
+		logged = append(logged, map[string]any{"key": c.Key, "old": jsonOrNull(Mask(c.Key, c.Old)), "new": jsonOrNull(Mask(c.Key, c.New))})
+	}
+	return logged, nil
+}
+
+// Empty reports whether org has no stored setting rows. It is not a marker
+// of anything: resetting every key, or setting only secret keys, leaves the
+// table empty. The YAML import (Import) gates on Imported, never on
+// Empty.
+func (s *Store) Empty(ctx context.Context, org string) (bool, error) {
+	var n int
+	if err := s.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM settings WHERE org_id=?`, org).Scan(&n); err != nil {
+		return false, fmt.Errorf("settings: count rows of org %q: %w", org, err)
+	}
+	return n == 0, nil
+}
+
+// Imported reports whether org's audit log holds a settings.imported entry:
+// the durable marker that the YAML import has run for org.
+func (s *Store) Imported(ctx context.Context, org string) (bool, error) {
+	es, err := s.log.List(ctx, org, audit.Filter{Action: ActionImported, Limit: 1})
+	if err != nil {
+		return false, fmt.Errorf("settings: read the import marker of org %q: %w", org, err)
+	}
+	return len(es) > 0, nil
+}
+
+// saveplan is a validated save.
+type saveplan struct {
+	group   Group
+	snap    *Snapshot
+	changes []Change
+	secrets map[string]string // setting key to value, for secret keys
+}
+
+// invalidError marks a save refused for its values: it matches ErrInvalid
+// and keeps its message.
+type invalidError struct{ err error }
+
+func (e invalidError) Error() string   { return e.err.Error() }
+func (e invalidError) Unwrap() []error { return []error{e.err, ErrInvalid} }
+
+func invalid(err error) error {
+	if err == nil {
+		return nil
+	}
+	return invalidError{err}
+}
+
+// plan validates values against org's stored settings, read through q and
+// v (bound to the same store or transaction). Errors name keys, never a
+// secret value; those about the values match ErrInvalid. Only the import
+// (multiGroup) may span groups; its plan's group is meaningless.
+func plan(ctx context.Context, q *store.Store, v *secrets.Vault, org string, values map[string]json.RawMessage, multiGroup bool) (*saveplan, error) {
+	if len(values) == 0 {
+		return nil, invalid(errors.New("settings: nothing to save"))
+	}
+	keys := sortedKeys(values)
+	var errs []error
+	groups := map[Group]bool{}
+	for _, k := range keys {
+		e, ok := Lookup(k)
+		if !ok {
+			errs = append(errs, fmt.Errorf("settings: %s: unknown setting", k))
+			continue
+		}
+		groups[e.Group] = true
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, invalid(err)
+	}
+	if len(groups) > 1 && !multiGroup {
+		var titles []string
+		for _, g := range Groups() {
+			if groups[g] {
+				titles = append(titles, g.Title())
+			}
+		}
+		return nil, invalid(fmt.Errorf("settings: %w; these keys are in %s", ErrGroups, joinAnd(titles)))
+	}
+	// Registry order, so changes and audit entries read like the page.
+	slices.SortFunc(keys, func(a, b string) int { return index[a] - index[b] })
+	for _, k := range keys {
+		e, _ := Lookup(k)
+		switch {
+		case e.ReadOnly:
+			errs = append(errs, fmt.Errorf("settings: %s: %w: it is changed by %s, not by a save", k, ErrReadOnly, actionText(e)))
+		case e.Secret && isNull(values[k]):
+			errs = append(errs, fmt.Errorf("settings: %s: %w: a secret can be replaced but not cleared", k, ErrSetOnly))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, invalid(err)
+	}
+
+	rows, err := readRows(ctx, q, org)
+	if err != nil {
+		return nil, err
+	}
+	set, err := secretsSet(ctx, v, org)
+	if err != nil {
+		return nil, err
+	}
+	merged := make(map[string]json.RawMessage, len(rows)+len(values))
+	for k, r := range rows {
+		merged[k] = r.Value
+	}
+	p := &saveplan{secrets: map[string]string{}}
+	newVals := map[string]json.RawMessage{}
+	for _, k := range keys {
+		e, _ := Lookup(k)
+		p.group = e.Group
+		r := values[k]
+		if k == "backup.targets" && !isNull(r) {
+			// The views show repository passwords masked; a value sent
+			// back that way keeps the stored passwords.
+			u, err := unmaskTargets(r, rows[k].Value)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			r = u
+		}
+		switch {
+		case e.Secret:
+			merged[k] = r // validated by Build, never kept
+		case isNull(r):
+			delete(merged, k)
+		default:
+			var buf bytes.Buffer
+			if err := json.Compact(&buf, r); err != nil {
+				errs = append(errs, fmt.Errorf("%s: not valid JSON", k))
+				continue
+			}
+			merged[k] = buf.Bytes()
+			newVals[k] = buf.Bytes()
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, invalid(err)
+	}
+	if p.snap, err = Build(merged, set); err != nil {
+		return nil, invalid(err)
+	}
+	for _, k := range keys {
+		e, _ := Lookup(k)
+		if e.Secret {
+			var val string
+			if err := json.Unmarshal(values[k], &val); err != nil {
+				return nil, invalid(fmt.Errorf("%s: must be a string", k))
+			}
+			p.secrets[k] = val
+			p.changes = append(p.changes, Change{Key: k, Secret: true})
+			continue
+		}
+		var old json.RawMessage
+		if r, ok := rows[k]; ok {
+			old = r.Value
+		}
+		if sameJSON(old, newVals[k]) {
+			continue
+		}
+		p.changes = append(p.changes, Change{Key: k, Old: old, New: newVals[k]})
+	}
+	return p, nil
+}
+
+// readRows returns org's stored rows. Rows of keys no longer in the
+// registry, and any secret key, are skipped.
+func readRows(ctx context.Context, q *store.Store, org string) (map[string]Row, error) {
+	rs, err := q.Q().QueryContext(ctx, `SELECT key, value, updated_at, updated_by FROM settings WHERE org_id=?`, org)
+	if err != nil {
+		return nil, fmt.Errorf("settings: read org %q: %w", org, err)
+	}
+	defer rs.Close()
+	out := map[string]Row{}
+	for rs.Next() {
+		var k, v string
+		var at int64
+		var r Row
+		if err := rs.Scan(&k, &v, &at, &r.UpdatedBy); err != nil {
+			return nil, fmt.Errorf("settings: read org %q: %w", org, err)
+		}
+		if e, ok := Lookup(k); !ok || e.Secret {
+			continue
+		}
+		r.Value = json.RawMessage(v)
+		r.UpdatedAt = time.Unix(0, at).UTC()
+		out[k] = r
+	}
+	if err := rs.Err(); err != nil {
+		return nil, fmt.Errorf("settings: read org %q: %w", org, err)
+	}
+	return out, nil
+}
+
+// secretsSet says, by setting key, which secret settings org has in the
+// vault.
+func secretsSet(ctx context.Context, v *secrets.Vault, org string) (map[string]bool, error) {
+	ms, err := v.List(ctx, org, PlatformApp)
+	if err != nil {
+		return nil, fmt.Errorf("settings: list secret settings of org %q: %w", org, err)
+	}
+	names := map[string]bool{}
+	for _, m := range ms {
+		names[m.Name] = true
+	}
+	set := map[string]bool{}
+	for _, e := range registry {
+		if e.Secret && names[e.VaultName] {
+			set[e.Key] = true
+		}
+	}
+	return set, nil
+}
+
+// sameJSON reports whether a and b (nil meaning unset) hold the same value.
+func sameJSON(a, b json.RawMessage) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if bytes.Equal(a, b) {
+		return true
+	}
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	cx, err1 := json.Marshal(x)
+	cy, err2 := json.Marshal(y)
+	return err1 == nil && err2 == nil && bytes.Equal(cx, cy)
+}
+
+func jsonOrNull(r json.RawMessage) json.RawMessage {
+	if r == nil {
+		return json.RawMessage("null")
+	}
+	return r
+}
+
+// joinAnd joins words as "a, b and c".
+func joinAnd(ws []string) string {
+	if len(ws) <= 1 {
+		return strings.Join(ws, "")
+	}
+	return strings.Join(ws[:len(ws)-1], ", ") + " and " + ws[len(ws)-1]
+}

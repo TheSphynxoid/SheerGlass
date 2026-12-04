@@ -1,0 +1,8 @@
+.superpowers/
+bin/
+bin/
+*.test
+dist/
+release-notes.md
+# Internal plans and design specs: a checkout of the private SheerGlass-internal repo
+docs/superpowers/

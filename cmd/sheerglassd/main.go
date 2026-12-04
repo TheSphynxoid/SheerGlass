@@ -1,0 +1,531 @@
+// Command sheerglassd is the SheerGlass control plane: it holds desired state
+// and serves the API on the tailnet.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/robfig/cron/v3"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
+	"github.com/TheSphynxoid/sheerglass/internal/docs"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/ui"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
+)
+
+const usage = `usage: sheerglassd <subcommand> [flags]
+
+subcommands:
+  init                         create the state database, master key, owner token and a join token
+  join-token [--replace NODE]  mint a single-use join token for sheerglass-agent join;
+                               --replace lets it re-register the existing node NODE
+  serve                        serve the API and the web UI on the configured (Tailscale) address
+  install-units                write the systemd units (the server's socket from listen, the update
+                               units) and reload systemd
+  release-config [--path FILE] write release.yaml (repo, API, this build's root keys) if it is absent
+  upgrade [--server-only|--agent-only]
+                               upgrade this box to the release staged next to this binary, as root;
+                               run by ` + "`sheerglass upgrade`" + ` from the laptop
+  upgrade --request            fetch, verify and install the release asked for in
+                               /var/lib/sheerglassd/upgrade-request.json, as root; run by
+                               sheerglass-update.service
+  upgrade --check              record the latest published release in
+                               /var/lib/sheerglass-update/latest.json; run by
+                               sheerglass-update-check.service
+  rollback [--backup DIR] [--yes]
+                               put back the release an upgrade replaced, database included, as root
+  version                      print the build's version
+`
+
+const (
+	defaultConfig     = "/etc/sheerglass/sheerglassd.yaml"
+	defaultOwnerToken = "/etc/sheerglass/owner.token"
+	stateDB           = "state.db"
+	masterKeyFile     = "master.key"
+)
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "sheerglassd: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, out io.Writer) error {
+	if len(args) < 1 {
+		return errors.New("no subcommand\n" + usage)
+	}
+	switch args[0] {
+	case "init":
+		return runInit(args[1:], out)
+	case "join-token":
+		return runJoinToken(args[1:], out)
+	case "serve":
+		return runServe(args[1:])
+	case "install-units":
+		return runInstallUnits(args[1:], out)
+	case "release-config":
+		return runReleaseConfig(args[1:], out)
+	case "upgrade":
+		return runUpgrade(args[1:], out)
+	case "rollback":
+		return runRollback(args[1:], out)
+	case "version", "--version":
+		return runVersion(out)
+	default:
+		return fmt.Errorf("unknown subcommand %q\n%s", args[0], usage)
+	}
+}
+
+func runInit(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "server config file")
+	tokPath := fs.String("owner-token-file", defaultOwnerToken, "where to write the owner token")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.LoadServer(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if cfg.StateDir == "" {
+		return errors.New("server config: state_dir is required")
+	}
+	if _, err := os.Stat(*tokPath); err == nil {
+		return fmt.Errorf("owner token file %s already exists; already initialised", *tokPath)
+	}
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return err
+	}
+	recovery, err := secrets.InitMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	log := audit.New(st)
+	ctx := context.Background()
+	owner, err := api.CreateOwnerToken(ctx, st, log, cfg.OrgDefault)
+	if err != nil {
+		return err
+	}
+	if err := writeSecretFile(*tokPath, owner+"\n"); err != nil {
+		return err
+	}
+	join, err := api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, `SheerGlass initialised in %s.
+
+Recovery key (shown once; store it OUTSIDE this box, e.g. in a password manager.
+It is the only way to decrypt the secret vault and backups if this machine is lost):
+
+    %s
+
+The master key alone does not protect secrets: the state database
+(%s) also holds resolved secret values in plaintext, in its app fragments
+and node assignments. Treat it and every copy of it as secret: keep it mode
+0600, readable only by the sheerglass user (chown -R sheerglass:sheerglass
+and chmod -R go= the state directory now), and back it up only to restic
+repositories, which encrypt.
+
+Owner token (shown once; also written to %s, mode 0600):
+
+    %s
+
+Join token (%s; give it to the agent with `+"`sheerglass-agent join`"+`):
+
+    %s
+`, cfg.StateDir, recovery, filepath.Join(cfg.StateDir, stateDB), *tokPath, owner, api.JoinTokenValidity, join)
+	return nil
+}
+
+// runJoinToken mints a join token over the state in the config's state_dir
+// and prints it once. Run it as the user sheerglassd runs as, so files the
+// database creates keep that owner.
+func runJoinToken(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("join-token", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "server config file")
+	replace := fs.String("replace", "", "let the token re-register this existing node name (its old node token stops working)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("join-token: unexpected argument %q\n%s", fs.Arg(0), usage)
+	}
+	cfg, err := config.LoadServer(*cfgPath)
+	if err != nil {
+		return err
+	}
+	dbPath := filepath.Join(cfg.StateDir, stateDB)
+	if _, err := os.Stat(dbPath); err != nil {
+		return fmt.Errorf("no state database (run `sheerglassd init` first): %w", err)
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	log := audit.New(st)
+	var tok string
+	if *replace == "" {
+		tok, err = api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass")
+	} else {
+		tok, err = api.CreateReplaceJoinToken(ctx, st, log, cfg.OrgDefault, *replace, "sheerglass")
+	}
+	if err != nil {
+		return err
+	}
+	what := "registers a new node name"
+	if *replace != "" {
+		what = fmt.Sprintf("re-registers node %s; its old node token stops working", *replace)
+	}
+	fmt.Fprintf(out, "Join token (shown once; %s; %s).\nOn the machine, run: sheerglass-agent join --token <token>\n\n    %s\n",
+		api.JoinTokenValidity, what, tok)
+	return nil
+}
+
+// writeSecretFile creates path with mode 0600, refusing to overwrite.
+func writeSecretFile(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	return f.Close()
+}
+
+func runServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "server config file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	s, err := openServer(ctx, *cfgPath, os.Stderr)
+	if err != nil {
+		return err
+	}
+	s.shutdown = ctx
+	defer s.st.Close()
+	srv, loop, err := s.start(ctx, os.Stderr)
+	if err != nil {
+		return err
+	}
+	h, err := s.handler(srv)
+	if err != nil {
+		return err
+	}
+	go loop.Run(ctx)
+	go runAutoUpdates(ctx, srv.Service(), s.cfg.OrgDefault, 5*time.Minute, time.Hour)
+	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on http://%s\n", s.cfg.Listen)
+	return api.Serve(ctx, s.cfg.Listen, h)
+}
+
+// handler is everything serve answers on its one listener: the API under
+// /v1/, the UI's assets under /assets/, the shipped docs (llms.txt and the
+// files it links, at their repository paths, no sign-in) and the UI at /.
+func (s *server) handler(srv *api.Server) (http.Handler, error) {
+	assets, err := ui.LoadAssets()
+	if err != nil {
+		return nil, err
+	}
+	u := ui.New(ui.Options{
+		Service:  srv.Service(),
+		Sessions: session.New(s.st, s.opts.Audit),
+		Assets:   assets,
+		Version:  version,
+		Listen:   s.cfg.Listen,
+		Shutdown: s.shutdown,
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/v1/", srv.Handler())
+	mux.Handle("/assets/", u.AssetHandler())
+	for _, m := range docs.Mounts {
+		mux.Handle(m, docs.Handler())
+	}
+	mux.Handle("/", u.Handler())
+	return mux, nil
+}
+
+// start builds the API over s and the control plane's self-backup loop,
+// which a save of the Backups settings restarts, then recomposes each node
+// whose assignment no longer matches the settings (a save whose apply a
+// crash cut short), logging what changed to logw. A failed recompose is
+// logged and shown in Status; serve still starts, so the owner can fix the
+// setting. The caller runs the loop.
+// Self-backup runs are recorded under the default org: the control plane's
+// state belongs to no app.
+func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfBackupLoop, error) {
+	org := s.cfg.OrgDefault
+	snap, err := s.holder.For(ctx, org)
+	if err != nil {
+		return nil, nil, err
+	}
+	var srv *api.Server
+	self := &backup.Self{
+		Store:   s.st,
+		Restic:  &backup.Restic{Runner: backup.ExecRunner{Path: s.cfg.ResticPath}, DataRoot: s.cfg.StateDir},
+		TempDir: s.cfg.StateDir,
+		Org:     org,
+		Target: func(ctx context.Context) (*model.BackupTarget, error) {
+			return srv.SelfBackupTarget(ctx, org)
+		},
+		Record: func(ctx context.Context, r backup.Result) error { return srv.RecordSelfBackup(ctx, org, r) },
+		Logf:   log.Printf,
+	}
+	loop, err := newSelfBackupLoop(snap.Backup.Schedule, func(ctx context.Context) string {
+		snap, err := s.holder.For(ctx, org)
+		if err != nil {
+			log.Printf("sheerglassd: state backup: read the settings: %v", err)
+			return ""
+		}
+		t, _ := backup.SelfTargetConf(snap.Backup)
+		return t.Name
+	}, func(ctx context.Context, target string) {
+		self.TargetName = target
+		if _, ran := self.Once(ctx); !ran {
+			log.Printf("sheerglassd: %s (set backup.self_target to an off-box target)", backup.NoSelfBackup)
+		}
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, ok := backup.SelfTargetConf(snap.Backup); !ok {
+		fmt.Fprintf(logw, "sheerglassd: %s (set backup.self_target to an off-box target)\n", backup.NoSelfBackup)
+	}
+	opts := s.opts
+	opts.Reschedule = func(o, schedule string) error {
+		if o != org {
+			return nil // the control plane's state belongs to the default org
+		}
+		return loop.Restart(schedule)
+	}
+	svc := api.NewService(opts)
+	srv = api.NewServer(svc)
+	// Only the default org is recomposed: the server-scoped groups
+	// (Ingress, Telemetry) are saved by it alone, and in practice it is the
+	// only org with nodes. Another org's lost Backups recompose waits for
+	// its next deploy or save.
+	effects, err := svc.RecomposeStale(ctx, org)
+	if err != nil {
+		fmt.Fprintf(logw, "sheerglassd: recompose at start failed (Status warns of it): %v\n", err)
+	}
+	for _, e := range effects {
+		fmt.Fprintf(logw, "sheerglassd: recomposed at start: %s\n", e.Text())
+	}
+	return srv, loop, nil
+}
+
+// server is what serve runs: the bootstrap config, the open state database,
+// the settings holder and the API's options.
+type server struct {
+	cfg    *config.Server
+	st     *store.Store
+	holder *settings.Holder
+	opts   api.Options
+	// shutdown is cancelled when serve is told to stop; it ends the UI's
+	// event streams (nil in tests).
+	shutdown context.Context
+}
+
+// openServer loads the bootstrap config at cfgPath, opens the state,
+// imports the file's legacy settings once (an invalid one stops it) and
+// builds the API options over a settings holder, which the API reads at
+// each use. It logs to logw.
+// The caller closes s.st.
+func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, error) {
+	cfg, err := config.LoadServer(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := api.CheckListen(cfg.Listen); err != nil {
+		return nil, err
+	}
+	legacy, err := config.LoadLegacy(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	master, err := secrets.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB))
+	if err != nil {
+		return nil, err
+	}
+	s, err := newServer(ctx, cfg, st, master, legacy, logw)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master []byte, legacy *config.Legacy, logw io.Writer) (*server, error) {
+	log := audit.New(st)
+	vault := secrets.New(st, log, master)
+	ss := settings.NewStore(st, vault, log)
+	res, err := settings.Import(ctx, ss, cfg.OrgDefault, legacy, os.ReadFile)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(logw, "sheerglassd: %s\n", w)
+	}
+	// Every key the file sets is ignored from now on, except those this start
+	// imported (they match the database until someone changes them).
+	var ignored []string
+	for _, k := range settings.IgnoredKeys(legacy) {
+		if !slices.Contains(res.Keys, k) {
+			ignored = append(ignored, config.LegacyPath(k))
+		}
+	}
+	if len(ignored) > 0 {
+		fmt.Fprintf(logw, "sheerglassd: values in sheerglassd.yaml are ignored; remove them: %s\n", strings.Join(ignored, ", "))
+	}
+	holder := settings.NewHolder(cfg.OrgDefault, ss.Snapshot)
+	// Load the default org's settings now, so stored settings that no
+	// longer validate stop serve instead of the first request.
+	if _, err := holder.For(ctx, cfg.OrgDefault); err != nil {
+		return nil, err
+	}
+	opts := api.Options{
+		Store: st, Audit: log, Vault: vault, Data: newDataDriver(vault, holder),
+		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
+		UpdatePaths: serverUpdatePaths(cfg.StateDir),
+		NewCloudflare: func(cf settings.Cloudflare, org string) ingress.Cloudflare {
+			// The token is read from the org's vault on every call.
+			e, _ := settings.Lookup("cloudflare.api_token")
+			return ingress.NewCloudflare(cf.AccountID, func(ctx context.Context) (string, error) {
+				return vault.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
+			}, log, org)
+		},
+	}
+	return &server{cfg: cfg, st: st, holder: holder, opts: opts}, nil
+}
+
+// newDataDriver runs managed PostgreSQL with the limits of the org's
+// "small" size, read from its settings at each deploy (an error when sizes
+// has no small entry), keeping passwords in vault.
+func newDataDriver(vault *secrets.Vault, holder *settings.Holder) *postgres.Driver {
+	return postgres.New(vault, postgres.Options{Size: func(ctx context.Context, org string) (config.Size, error) {
+		snap, err := holder.For(ctx, org)
+		if err != nil {
+			return config.Size{}, err
+		}
+		small, ok := snap.Sizes["small"]
+		if !ok {
+			return config.Size{}, errors.New("setting sizes has no small entry: managed Postgres uses it")
+		}
+		return small, nil
+	}})
+}
+
+// selfBackupLoop runs the control plane's state backup on a cron schedule
+// (local time) that Restart replaces while it runs. The self target is read
+// at each run, so a saved backup.self_target needs no restart either.
+type selfBackupLoop struct {
+	target func(ctx context.Context) string         // the self target's name, "" if none
+	run    func(ctx context.Context, target string) // one backup now
+	now    func() time.Time
+
+	mu       sync.Mutex
+	schedule string
+	sched    cron.Schedule
+	changed  chan struct{} // a Restart the loop has not read yet
+}
+
+// newSelfBackupLoop returns a loop on schedule that, when due, reads the
+// self target with target and backs up with run.
+func newSelfBackupLoop(schedule string, target func(context.Context) string, run func(context.Context, string)) (*selfBackupLoop, error) {
+	l := &selfBackupLoop{target: target, run: run, now: time.Now, changed: make(chan struct{}, 1)}
+	if err := l.Restart(schedule); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// Restart makes schedule the loop's schedule from now on. An invalid cron
+// expression is refused and the running schedule kept. A backup in
+// progress is not interrupted.
+func (l *selfBackupLoop) Restart(schedule string) error {
+	sched, err := cron.ParseStandard(schedule)
+	if err != nil {
+		return fmt.Errorf("backup schedule %q: %w", schedule, err)
+	}
+	l.mu.Lock()
+	l.schedule, l.sched = schedule, sched
+	l.mu.Unlock()
+	select {
+	case l.changed <- struct{}{}:
+	default: // a change is already pending; the loop reads the latest
+	}
+	return nil
+}
+
+// Schedule is the loop's current schedule.
+func (l *selfBackupLoop) Schedule() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.schedule
+}
+
+// Run backs up on the schedule until ctx ends.
+func (l *selfBackupLoop) Run(ctx context.Context) {
+	for {
+		l.mu.Lock()
+		next := l.sched.Next(l.now())
+		l.mu.Unlock()
+		t := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-l.changed:
+			t.Stop()
+			continue
+		case <-t.C:
+		}
+		l.run(ctx, l.target(ctx))
+	}
+}

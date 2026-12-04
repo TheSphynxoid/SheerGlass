@@ -1,0 +1,21 @@
+package components
+
+// Table is a glass panel holding a table: monospace column heads, then
+// the rows (children: <tr> elements). Cells can use the classes
+// cell-muted (secondary, monospace) and cell-end (right-aligned).
+templ Table(headers []string) {
+	<div class="panel table-wrap">
+		<table class="tbl">
+			<thead>
+				<tr>
+					for _, h := range headers {
+						<th scope="col">{ h }</th>
+					}
+				</tr>
+			</thead>
+			<tbody>
+				{ children... }
+			</tbody>
+		</table>
+	</div>
+}

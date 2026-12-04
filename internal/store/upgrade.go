@@ -1,0 +1,80 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// LatestMigration is the newest schema version this build knows: the
+// highest-numbered file in migrations/.
+func LatestMigration() (int, error) {
+	entries, err := migrationFS.ReadDir("migrations")
+	if err != nil {
+		return 0, err
+	}
+	latest := 0
+	for _, e := range entries {
+		num, _, ok := strings.Cut(e.Name(), "_")
+		v, err := strconv.Atoi(num)
+		if ok && err == nil && strings.HasSuffix(e.Name(), ".sql") && v > latest {
+			latest = v
+		}
+	}
+	return latest, nil
+}
+
+// openReadOnly opens path without creating it or applying migrations.
+func openReadOnly(path string) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
+	q := url.Values{}
+	q.Add("mode", "ro")
+	q.Add("_pragma", "busy_timeout(5000)")
+	u.RawQuery = q.Encode()
+	return sql.Open("sqlite", u.String())
+}
+
+// SchemaVersion is the newest migration applied to the database at path,
+// read without changing it: 0 for a database no release has opened.
+func SchemaVersion(ctx context.Context, path string) (int, error) {
+	db, err := openReadOnly(path)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var exists int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'`).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if exists == 0 {
+		return 0, nil
+	}
+	var v sql.NullInt64
+	if err := db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil {
+		return 0, err
+	}
+	return int(v.Int64), nil
+}
+
+// Snapshot writes a consistent copy of the database at path to destPath
+// (which must not exist), read-only, while another process may be using it.
+func Snapshot(ctx context.Context, path, destPath string) error {
+	if destPath == "" {
+		return errors.New("store: snapshot needs a destination")
+	}
+	db, err := openReadOnly(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, destPath)
+	return err
+}

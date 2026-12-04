@@ -1,0 +1,9 @@
+//go:build !linux
+
+package upgrade
+
+// LockFile is held while an upgrade runs (Linux only).
+const LockFile = "/run/sheerglass-upgrade.lock"
+
+// Lock is a no-op off Linux, where upgrades refuse to run anyway.
+func Lock() (func(), error) { return func() {}, nil }

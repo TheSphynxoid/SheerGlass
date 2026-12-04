@@ -1,0 +1,400 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/cli"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
+)
+
+// parityRow ties one state-changing UI route to the one service method it
+// calls, the API route that calls the same method, and the CLI command
+// that does too: whatever the UI can change, the API and the CLI can.
+type parityRow struct {
+	UIRoute       string // "POST /apps/{app}/deploy"
+	UIHandler     string // method of *UI
+	ServiceMethod string // method of *api.Service
+	APIRoute      string // "POST /v1/apps/{app}/deploy", in api.Routes()
+	APIHandler    string // method of *api.Server
+	CLI           string // a command in the CLI usage text, e.g. "backup run"
+}
+
+// parity lists the state-changing UI routes with a service method. A task
+// that adds one adds its row; TestParity fails without it.
+var parity = []parityRow{
+	{UIRoute: "POST /checklist/{item}/dismiss", UIHandler: "dismissChecklist", ServiceMethod: "SaveSettings",
+		APIRoute: "PUT /v1/settings", APIHandler: "handlePutSettings", CLI: "settings set"},
+	{UIRoute: "POST /checklist/{item}/restore", UIHandler: "restoreChecklist", ServiceMethod: "SaveSettings",
+		APIRoute: "PUT /v1/settings", APIHandler: "handlePutSettings", CLI: "settings set"},
+	{UIRoute: "POST /settings/{group}/preview", UIHandler: "settingsPreview", ServiceMethod: "SaveSettings",
+		APIRoute: "PUT /v1/settings", APIHandler: "handlePutSettings", CLI: "settings set"},
+	{UIRoute: "POST /settings/{group}", UIHandler: "settingsSave", ServiceMethod: "SaveSettings",
+		APIRoute: "PUT /v1/settings", APIHandler: "handlePutSettings", CLI: "settings set"},
+	{UIRoute: "POST /settings/updates", UIHandler: "updatesUpgrade", ServiceMethod: "RequestUpdate",
+		APIRoute: "POST /v1/update", APIHandler: "handleRequestUpdate", CLI: "upgrade"},
+	{UIRoute: "POST /recovery-key/confirm", UIHandler: "confirmRecoveryKey", ServiceMethod: "ConfirmRecoveryKey",
+		APIRoute: "POST /v1/recovery-key/confirm", APIHandler: "handleConfirmRecoveryKey", CLI: "recovery-key confirm"},
+	{UIRoute: "POST /apps/{app}/env", UIHandler: "setEnv", ServiceMethod: "SetEnv",
+		APIRoute: "PUT /v1/apps/{app}/env/{name}", APIHandler: "handleSetEnv", CLI: "env set"},
+	{UIRoute: "POST /apps/{app}/env/reset", UIHandler: "resetEnv", ServiceMethod: "ResetEnv",
+		APIRoute: "DELETE /v1/apps/{app}/env/{name}", APIHandler: "handleResetEnv", CLI: "env reset"},
+	{UIRoute: "POST /apps/{app}/secrets", UIHandler: "setSecret", ServiceMethod: "SetSecret",
+		APIRoute: "PUT /v1/apps/{app}/secrets/{name}", APIHandler: "handleSetSecret", CLI: "secret set"},
+	{UIRoute: "POST /secrets/{app}", UIHandler: "setSecretPage", ServiceMethod: "SetSecret",
+		APIRoute: "PUT /v1/apps/{app}/secrets/{name}", APIHandler: "handleSetSecret", CLI: "secret set"},
+	{UIRoute: "POST /nodes/join-token", UIHandler: "mintJoinToken", ServiceMethod: "MintJoinToken",
+		APIRoute: "POST /v1/join-tokens", APIHandler: "handleJoinToken", CLI: "join-token"},
+	{UIRoute: "POST /apps/{app}/backups/run", UIHandler: "backupRun", ServiceMethod: "RunBackup",
+		APIRoute: "POST /v1/backups/run", APIHandler: "handleBackupRun", CLI: "backup run"},
+	{UIRoute: "POST /apps/{app}/backups/check", UIHandler: "backupCheck", ServiceMethod: "CheckBackup",
+		APIRoute: "POST /v1/backups/check", APIHandler: "handleBackupCheck", CLI: "backup check"},
+	{UIRoute: "POST /backups/run", UIHandler: "backupsRun", ServiceMethod: "RunBackup",
+		APIRoute: "POST /v1/backups/run", APIHandler: "handleBackupRun", CLI: "backup run"},
+	{UIRoute: "POST /backups/check", UIHandler: "backupsCheck", ServiceMethod: "CheckBackup",
+		APIRoute: "POST /v1/backups/check", APIHandler: "handleBackupCheck", CLI: "backup check"},
+	{UIRoute: "POST /apps/{app}/redeploy/preview", UIHandler: "redeployPreview", ServiceMethod: "PlanRedeploy",
+		APIRoute: "POST /v1/apps/{app}/redeploy", APIHandler: "handleRedeploy", CLI: "redeploy"},
+	{UIRoute: "POST /apps/{app}/redeploy", UIHandler: "redeploy", ServiceMethod: "Redeploy",
+		APIRoute: "POST /v1/apps/{app}/redeploy", APIHandler: "handleRedeploy", CLI: "redeploy"},
+	{UIRoute: "POST /dns/delete", UIHandler: "dnsDelete", ServiceMethod: "DeleteDNS",
+		APIRoute: "DELETE /v1/dns/{zone}/{id}", APIHandler: "handleDeleteDNS", CLI: "dns delete"},
+	{UIRoute: "POST /apps/{app}/domains/preview", UIHandler: "domainPreview", ServiceMethod: "PlanDomainChange",
+		APIRoute: "PUT /v1/apps/{app}/domains/{service}", APIHandler: "handleDomain", CLI: "domain set"},
+	{UIRoute: "POST /apps/{app}/domains", UIHandler: "setDomain", ServiceMethod: "SetDomain",
+		APIRoute: "PUT /v1/apps/{app}/domains/{service}", APIHandler: "handleDomain", CLI: "domain set"},
+	{UIRoute: "POST /apps/{app}/domains/reset", UIHandler: "resetDomain", ServiceMethod: "ResetDomain",
+		APIRoute: "DELETE /v1/apps/{app}/domains/{service}", APIHandler: "handleDomain", CLI: "domain reset"},
+}
+
+// parityExempt are the state-changing UI routes that are not service
+// operations, each with the reason: they manage the browser's own session.
+var parityExempt = map[string]string{
+	"POST /sign-in":             "starts a browser session from the owner token; the API and CLI send the token itself",
+	"POST /sign-out":            "ends this browser's session; the API and CLI have no session",
+	"POST /sign-out-everywhere": "ends every browser session; the API and CLI have no session",
+}
+
+// parityForm is the valid input of a parity route for the no-secrets
+// sweep (UI route to form fields); a route without an entry posts nothing.
+var parityForm = map[string]url.Values{
+	"POST /settings/{group}/preview": {"v.domain": {"example.org"}},
+	"POST /settings/{group}":         {"v.domain": {"example.org"}, "v.cloudflare.api_token": {"x"}},
+	"POST /nodes/join-token":         {"replace": {""}},
+	"POST /settings/updates":         {"version": {"v9.9.9"}},
+	"POST /apps/{app}/env":           {"service": {"web"}, "name": {"NOTE"}, "value": {"hello"}},
+	"POST /apps/{app}/env/reset":     {"name": {"web.NOTE"}},
+	// The app secret the no-secrets sweep knows: the answer must not echo it.
+	"POST /apps/{app}/secrets":         {"name": {"SESSION_SECRET"}, "value": {"app-s3cret-v4lue-0001"}},
+	"POST /secrets/{app}":              {"name": {"SESSION_SECRET"}, "value": {"app-s3cret-v4lue-0001"}},
+	"POST /apps/{app}/backups/run":     {"resource": {"db"}},
+	"POST /apps/{app}/backups/check":   {"resource": {"db"}},
+	"POST /backups/run":                {"app": {"galerie"}, "resource": {"db"}},
+	"POST /backups/check":              {"app": {"galerie"}, "resource": {"db"}, "full": {"true"}},
+	"POST /dns/delete":                 {"zone": {"no-such-zone"}, "id": {"x"}, "confirm": {"yes"}},
+	"POST /apps/{app}/domains/preview": {"service": {"caddy"}, "name": {"live"}, "zone": {"example.com"}},
+	"POST /apps/{app}/domains":         {"service": {"caddy"}, "host": {"live.example.com"}, "confirm": {"yes"}},
+	"POST /apps/{app}/domains/reset":   {"service": {"caddy"}, "confirm": {"yes"}},
+}
+
+// samplePath fills a route pattern's wildcards with sample values.
+func samplePath(pattern string) string {
+	pattern = strings.ReplaceAll(pattern, "{$}", "")
+	return regexp.MustCompile(`\{[^}]+\}`).ReplaceAllStringFunc(pattern, func(w string) string {
+		switch w {
+		case "{item}": // a checklist item
+			return "telemetry"
+		case "{group}": // a settings group
+			return "general"
+		}
+		return "galerie"
+	})
+}
+
+func routeKey(r Route) string { return r.Method + " " + r.Pattern }
+
+func isMutation(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// parsePackage parses the non-test files of dir.
+func parsePackage(t *testing.T, dir string) []*ast.File {
+	t.Helper()
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool {
+		return !strings.HasSuffix(fi.Name(), "_test.go")
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []*ast.File
+	for _, p := range pkgs {
+		for _, f := range p.Files {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+// callsMethod reports whether the method recv.name declared in files has
+// a call to .callee( in its body; found is false if there is no such
+// method. That is all it checks: a call exists, not that it is reached or
+// what it is given.
+func callsMethod(files []*ast.File, recv, name, callee string) (calls, found bool) {
+	for _, f := range files {
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Recv == nil || fd.Name.Name != name || len(fd.Recv.List) != 1 || fd.Body == nil {
+				continue
+			}
+			star, ok := fd.Recv.List[0].Type.(*ast.StarExpr)
+			if !ok {
+				continue
+			}
+			if id, ok := star.X.(*ast.Ident); !ok || id.Name != recv {
+				continue
+			}
+			found = true
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == callee {
+						calls = true
+					}
+				}
+				return !calls
+			})
+			return calls, found
+		}
+	}
+	return false, false
+}
+
+func TestCallsMethod(t *testing.T) {
+	src := "package p\ntype S struct{}\nfunc (s *S) a() { s.svc.Do(1) }\nfunc (s *S) b() { s.svc.Other() }\nfunc (s S) c() { s.Do() }\n"
+	f, err := parser.ParseFile(token.NewFileSet(), "x.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []*ast.File{f}
+	for _, c := range []struct {
+		name         string
+		calls, found bool
+	}{{"a", true, true}, {"b", false, true}, {"c", false, false}, {"d", false, false}} {
+		if calls, found := callsMethod(files, "S", c.name, "Do"); calls != c.calls || found != c.found {
+			t.Errorf("%s: calls %v found %v, want %v %v", c.name, calls, found, c.calls, c.found)
+		}
+	}
+}
+
+// cliUsage is the CLI's usage text.
+func cliUsage(t *testing.T) string {
+	t.Helper()
+	var out bytes.Buffer
+	c := cli.New()
+	c.Stdout, c.Stderr = &out, &out
+	if code := c.Run(context.Background(), []string{"help"}); code != 0 {
+		t.Fatalf("sheerglass help: exit %d", code)
+	}
+	return out.String()
+}
+
+// inUsage reports whether command is one of the commands usage lists.
+func inUsage(usage, command string) bool {
+	if command == "" {
+		return false
+	}
+	for _, line := range strings.Split(usage, "\n") {
+		line = strings.TrimPrefix(line, "  ")
+		if line == command || strings.HasPrefix(line, command+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestParity(t *testing.T) {
+	f := newUIFixture(t)
+	uiRoutes := f.ui.Routes()
+	apiRoutes := api.Routes()
+	uiFiles := parsePackage(t, ".")
+	apiFiles := parsePackage(t, filepath.Join("..", "api"))
+	usage := cliUsage(t)
+
+	have := map[string]bool{}
+	for _, r := range uiRoutes {
+		have[routeKey(r)] = true
+	}
+	inParity := map[string]bool{}
+	for _, row := range parity {
+		if inParity[row.UIRoute] {
+			t.Errorf("parity: %s has two rows", row.UIRoute)
+		}
+		inParity[row.UIRoute] = true
+		if !have[row.UIRoute] {
+			t.Errorf("parity row %s: not a UI route", row.UIRoute)
+		}
+		if _, ok := parityExempt[row.UIRoute]; ok {
+			t.Errorf("parity: %s is both a row and exempt", row.UIRoute)
+		}
+	}
+	for e := range parityExempt {
+		if !have[e] {
+			t.Errorf("parityExempt %s: not a UI route", e)
+		}
+	}
+
+	// Every state-changing UI route has a row or is exempt.
+	for _, r := range uiRoutes {
+		if !isMutation(r.Method) {
+			continue
+		}
+		if _, exempt := parityExempt[routeKey(r)]; !inParity[routeKey(r)] && !exempt {
+			k := routeKey(r)
+			t.Errorf("%s changes state but has no parity row and is not in parityExempt", k)
+		}
+	}
+
+	for _, row := range parity {
+		if !slices.Contains(apiRoutes, row.APIRoute) {
+			t.Errorf("%s: API route %q is not in api.Routes()", row.UIRoute, row.APIRoute)
+		}
+		if calls, found := callsMethod(uiFiles, "UI", row.UIHandler, row.ServiceMethod); !found {
+			t.Errorf("%s: no method (*UI).%s", row.UIRoute, row.UIHandler)
+		} else if !calls {
+			t.Errorf("%s: (*UI).%s does not call .%s(", row.UIRoute, row.UIHandler, row.ServiceMethod)
+		}
+		if calls, found := callsMethod(apiFiles, "Server", row.APIHandler, row.ServiceMethod); !found {
+			t.Errorf("%s: no method (*api.Server).%s", row.UIRoute, row.APIHandler)
+		} else if !calls {
+			t.Errorf("%s: (*api.Server).%s does not call .%s(", row.UIRoute, row.APIHandler, row.ServiceMethod)
+		}
+		if !inUsage(usage, row.CLI) {
+			t.Errorf("%s: CLI command %q is not in the CLI usage text", row.UIRoute, row.CLI)
+		}
+	}
+}
+
+// mutationRoutes are the parity and exempt routes, as Routes.
+func mutationRoutes(t *testing.T, u *UI) []Route {
+	t.Helper()
+	var out []Route
+	for _, r := range u.Routes() {
+		if isMutation(r.Method) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// auditCount is how many audit entries the org has.
+func (f *uiFixture) auditCount(t *testing.T) int {
+	t.Helper()
+	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(es)
+}
+
+// Without the CSRF token every state-changing route refuses with 403 and
+// changes nothing, whatever its Origin; a null, empty or missing Origin is
+// refused even with the token. POST /sign-in has no session, so only its
+// Origin is checked.
+func TestCSRFSweep(t *testing.T) {
+	f := newUIFixture(t)
+	c := f.signIn(t)
+	token := session.CSRFToken(f.cookie)
+	before := f.auditCount(t)
+
+	for _, r := range mutationRoutes(t, f.ui) {
+		key := routeKey(r)
+		path := samplePath(r.Pattern)
+		var form url.Values
+		if v, ok := parityForm[key]; ok {
+			form = v
+		}
+		withToken := url.Values{"csrf": {token}}
+		for k, v := range form {
+			withToken[k] = v
+		}
+		if key != "POST /sign-in" {
+			noToken := url.Values{}
+			for k, v := range form {
+				noToken[k] = v
+			}
+			if res := f.postForm(t, c, path, f.origin(), noToken, nil); res.StatusCode != http.StatusForbidden {
+				t.Errorf("%s without a CSRF token: status %d, want 403", key, res.StatusCode)
+			}
+			if res := f.postForm(t, c, path, f.origin(), noToken, map[string]string{"X-CSRF-Token": "wrong"}); res.StatusCode != http.StatusForbidden {
+				t.Errorf("%s with a wrong CSRF token: status %d, want 403", key, res.StatusCode)
+			}
+		}
+		for _, origin := range []string{"null", "", "http://elsewhere.example"} {
+			if res := f.postForm(t, c, path, origin, withToken, nil); res.StatusCode != http.StatusForbidden {
+				t.Errorf("%s with Origin %q: status %d, want 403", key, origin, res.StatusCode)
+			}
+		}
+	}
+
+	if !f.signedIn(t, c) {
+		t.Error("the sweep ended the session")
+	}
+	if got := f.auditCount(t); got != before {
+		t.Errorf("the sweep wrote %d audit entries, want none", got-before)
+	}
+}
+
+// A failed sign-in leaves the browser's existing valid session intact.
+func TestFailedSignInKeepsSession(t *testing.T) {
+	f := newUIFixture(t)
+	c := f.signIn(t)
+	cookie := f.cookie
+	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {"wrong-" + strings.Repeat("q", 37)}}, nil)
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong token: status %d, want 401", res.StatusCode)
+	}
+	if sc := sessionCookie(res); sc != nil && sc.MaxAge < 0 {
+		t.Error("the failed sign-in cleared the session cookie")
+	}
+	if !f.signedIn(t, c) {
+		t.Error("the failed sign-in ended the existing session")
+	}
+	if _, err := f.sessions.Lookup(context.Background(), cookie); err != nil {
+		t.Errorf("the existing session is gone: %v", err)
+	}
+}
+
+// The row checks work against the real tree, not only a snippet.
+func TestRowChecksAgainstRealTree(t *testing.T) {
+	apiFiles := parsePackage(t, filepath.Join("..", "api"))
+	if calls, found := callsMethod(apiFiles, "Server", "handleBackupRun", "RunBackup"); !found || !calls {
+		t.Errorf("handleBackupRun calling RunBackup: found %v, calls %v", found, calls)
+	}
+	if calls, _ := callsMethod(apiFiles, "Server", "handleBackupRun", "Deploy"); calls {
+		t.Error("handleBackupRun reported calling Deploy")
+	}
+	usage := cliUsage(t)
+	if !inUsage(usage, "settings set") {
+		t.Error(`"settings set" is not in the usage text`)
+	}
+	if inUsage(usage, "set") {
+		t.Error(`"set" alone matched the usage text`)
+	}
+}

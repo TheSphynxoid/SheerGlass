@@ -1,0 +1,263 @@
+// Package cli is the sheerglass command line. It talks to sheerglassd with
+// the owner token and builds images with docker buildx. Its output and
+// errors never carry secret values; only `secret reveal` prints one.
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+)
+
+const usage = `usage: sheerglass <command> [flags] [args]
+
+commands:
+  deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
+  redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
+  apps [--json]
+  app <app> [--json]
+  status [--json]
+  env <app> [--json]
+  env set <app> <service>.<NAME>=<value>
+  env reset <app> <service>.<NAME>
+  domain set <app> <service> <host> [--yes] [--no-wait]
+                                 (override an exposed service's domain and redeploy its current images)
+  domain reset <app> <service> [--yes] [--no-wait]
+                                 (go back to the domain in sheerglass.yaml)
+  dns list [--json]              (the DNS records and tunnel routes SheerGlass created)
+  dns delete <host> [--yes]      (delete an unused DNS record SheerGlass created)
+  zones [--json]                 (the Cloudflare zones the API token sees, and which are managed)
+  docs [<topic>]                 (the shipped docs, offline: the operating guide, install, runbooks)
+  secret set <app> <NAME>       (the value is read from stdin)
+  secret list <app>
+  secret reveal <app> <NAME>
+  settings list [--json]
+  settings get <key> [--json]
+  settings set [--dry-run] <key>=<value>... | <secret-key>   (a secret's value is read from stdin)
+  settings reset <key>...
+  settings explain <key>
+  logs <app> [service] [-f] [--since 1h]
+  metrics <app>
+  audit [--verify]
+  recovery-key confirm           (after storing the recovery key off this box)
+  join-token [--replace <node>]  (mint a node join token, shown once)
+  backup list [--json]
+  backup run <app>/<resource>
+  backup check [--full] <app>/<resource>
+  resource import postgres <app>/<db> --from-container <name> --database <name> --user <user> [--replace]
+  resource import volume <app>/<volume> --from-path <dir> [--replace]
+  upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)
+  upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--from <dir>]
+                                 (recovery: copy this build over SSH, as before)
+  rollback --ssh <user@host> [--server-only|--agent-only] [--backup <UTC time>] [--yes]
+                                 (put back the release an upgrade replaced, database included)
+  version
+
+Every command takes --server <url> and --token-file <path>. They override
+server and token_file in sheerglass/cli.yaml under the user config directory
+(~/.config on Linux, %AppData% on Windows).
+`
+
+// DefaultPollInterval is how often deploy and resource import poll.
+const DefaultPollInterval = 2 * time.Second
+
+// CLI runs sheerglass commands.
+type CLI struct {
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+	// Runner runs git and docker.
+	Runner Runner
+	// ConfigPath is the config file; "" means DefaultConfigPath().
+	ConfigPath string
+	// PollInterval is how often deploy and resource import poll; 0 means
+	// DefaultPollInterval.
+	PollInterval time.Duration
+	// UpgradeTimeout is how long `upgrade` follows the box (0: 30 minutes);
+	// UpgradeRetry how long in a row it may be unreachable (0: 2 minutes).
+	UpgradeTimeout, UpgradeRetry time.Duration
+	// UpgradeCall bounds one poll (0: 15 s); UpgradeStall is how long a
+	// request may stay unstarted and unpending (0: 3 minutes).
+	UpgradeCall, UpgradeStall time.Duration
+	// Version is this build's version ("" prints "dev").
+	Version string
+}
+
+func (c *CLI) version() string {
+	if c.Version == "" {
+		return "dev"
+	}
+	return c.Version
+}
+
+// New returns a CLI on the process's standard streams.
+func New() *CLI {
+	return &CLI{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Runner: ExecRunner{}}
+}
+
+// errHelpShown ends a command whose help was asked for.
+var errHelpShown = errors.New("help shown")
+
+// Run runs the command in args and returns the process exit code: errors
+// are printed to stderr as "sheerglass: <message>" with exit code 1.
+func (c *CLI) Run(ctx context.Context, args []string) int {
+	if len(args) == 0 {
+		fmt.Fprint(c.Stderr, usage)
+		return 1
+	}
+	err := c.dispatch(ctx, args[0], args[1:])
+	switch {
+	case err == nil, errors.Is(err, errHelpShown):
+		return 0
+	default:
+		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", err)
+		return 1
+	}
+}
+
+func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
+	switch name {
+	case "help", "-h", "-help", "--help":
+		fmt.Fprint(c.Stdout, usage)
+		return nil
+	case "deploy":
+		return c.deploy(ctx, args)
+	case "redeploy":
+		return c.redeploy(ctx, args)
+	case "apps":
+		return c.apps(ctx, args)
+	case "app":
+		return c.app(ctx, args)
+	case "status":
+		return c.status(ctx, args)
+	case "env":
+		return c.env(ctx, args)
+	case "domain":
+		return c.domain(ctx, args)
+	case "dns":
+		return c.dns(ctx, args)
+	case "zones":
+		return c.zones(ctx, args)
+	case "docs":
+		return c.docsCmd(ctx, args)
+	case "secret":
+		return c.secret(ctx, args)
+	case "settings":
+		return c.settings(ctx, args)
+	case "logs":
+		return c.logs(ctx, args)
+	case "metrics":
+		return c.metrics(ctx, args)
+	case "audit":
+		return c.audit(ctx, args)
+	case "backup":
+		return c.backup(ctx, args)
+	case "join-token":
+		return c.joinToken(ctx, args)
+	case "recovery-key":
+		return c.recoveryKey(ctx, args)
+	case "upgrade":
+		return c.upgrade(ctx, args)
+	case "rollback":
+		return c.rollback(ctx, args)
+	case "version", "--version":
+		fmt.Fprintln(c.Stdout, c.version())
+		return nil
+	case "resource":
+		return c.resource(ctx, args)
+	}
+	return fmt.Errorf("unknown command %q; run sheerglass help", name)
+}
+
+// flags is one command's flag set, with the connection flags every
+// command takes.
+type flags struct {
+	*flag.FlagSet
+	usage             string
+	out               io.Writer
+	server, tokenFile string
+}
+
+// newFlags returns the flags of the command used as usage ("deploy [--dir
+// .]").
+func (c *CLI) newFlags(name, usage string) *flags {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	f := &flags{FlagSet: fs, usage: usage, out: c.Stdout}
+	fs.StringVar(&f.server, "server", "", "control plane URL (overrides the config file)")
+	fs.StringVar(&f.tokenFile, "token-file", "", "owner token file (overrides the config file)")
+	return f
+}
+
+// parse parses flags anywhere among args and returns the other arguments;
+// everything after "--" is an argument.
+func (f *flags) parse(args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := f.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintf(f.out, "usage: sheerglass %s\n\nflags:\n", f.usage)
+				f.SetOutput(f.out)
+				f.PrintDefaults()
+				return nil, errHelpShown
+			}
+			return nil, err
+		}
+		rest := f.Args()
+		if len(rest) == 0 {
+			return pos, nil
+		}
+		if n := len(args) - len(rest); n > 0 && args[n-1] == "--" {
+			return append(pos, rest...), nil
+		}
+		pos, args = append(pos, rest[0]), rest[1:]
+	}
+}
+
+// usageError is the error of a command given the wrong arguments.
+func (f *flags) usageError() error { return fmt.Errorf("usage: sheerglass %s", f.usage) }
+
+// client returns an API client from the flags and the config file.
+func (c *CLI) client(f *flags) (*api.Client, error) {
+	path := c.ConfigPath
+	if path == "" {
+		var err error
+		if path, err = DefaultConfigPath(); err != nil {
+			return nil, err
+		}
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	if f.server != "" {
+		cfg.Server = f.server
+	}
+	if f.tokenFile != "" {
+		cfg.TokenFile = f.tokenFile
+	}
+	if cfg.Server == "" {
+		return nil, fmt.Errorf("no server: set server in %s or pass --server", path)
+	}
+	if cfg.TokenFile == "" {
+		return nil, fmt.Errorf("no owner token: set token_file in %s or pass --token-file", path)
+	}
+	token, err := readToken(cfg.TokenFile)
+	if err != nil {
+		return nil, err
+	}
+	return api.NewClient(cfg.Server, token), nil
+}
+
+// isTerminal reports whether r is an interactive terminal.
+func isTerminal(r io.Reader) (*os.File, bool) {
+	f, ok := r.(*os.File)
+	return f, ok && term.IsTerminal(int(f.Fd()))
+}

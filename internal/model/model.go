@@ -1,0 +1,170 @@
+// Package model holds the assignment types shared by the resolver, data
+// drivers, runtime, agent and ingress, so none of them import each other.
+// The JSON form (snake_case) is the wire and storage format.
+package model
+
+import "time"
+
+// Assignment is everything one node must run for the deployment.
+// Generation is assigned by the store; the resolver leaves it 0.
+type Assignment struct {
+	Generation       int64         `json:"generation"`
+	NodeID           string        `json:"node_id"`
+	Containers       []Container   `json:"containers"` // dependencies before dependents
+	Networks         []NetworkSpec `json:"networks"`
+	Volumes          []VolumeSpec  `json:"volumes"`
+	ConfirmRemoveAll bool          `json:"confirm_remove_all"`
+	// Backups are the node's backup jobs. Their targets carry restic
+	// passwords, so like Env they are never shown, logged or reported.
+	Backups []BackupJob `json:"backups,omitempty"`
+}
+
+// RegistryAuth is a registry login: Host is the registry host (ghcr.io).
+// Agents fetch it for each pull and never store it; like Env it is never
+// shown, logged or reported.
+type RegistryAuth struct {
+	Host     string `json:"host"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// RefusesRemoveAll reports whether an agent must refuse a while it runs any
+// container: a runs none and does not confirm removing them all.
+func (a *Assignment) RefusesRemoveAll() bool {
+	return len(a.Containers) == 0 && !a.ConfirmRemoveAll
+}
+
+// Backup job kinds.
+const (
+	BackupPostgres = "postgres"
+	BackupVolume   = "volume"
+)
+
+// BackupJob is one resource's backup, run by the agent of the node that
+// holds the resource. A postgres job dumps Database as User inside
+// Container; a volume job backs up Path (relative like VolumeSpec.Path,
+// resolved with volume.Dir). Schedule is a standard cron expression in the
+// node's local time. An Off job runs nothing and has no targets.
+type BackupJob struct {
+	Org       string         `json:"org"`
+	App       string         `json:"app"`
+	Resource  string         `json:"resource"`
+	Kind      string         `json:"kind"`
+	Container string         `json:"container,omitempty"`
+	Path      string         `json:"path,omitempty"`
+	Owner     string         `json:"owner,omitempty"` // a volume's VolumeSpec.Owner
+	User      string         `json:"user,omitempty"`
+	Database  string         `json:"database,omitempty"`
+	Schedule  string         `json:"schedule"`
+	Off       bool           `json:"off,omitempty"`
+	Targets   []BackupTarget `json:"targets,omitempty"`
+}
+
+// BackupTarget is a restic repository. Repo is a restic repository URL or
+// path; a relative path lies under the agent's data root. Password reaches
+// restic only through its environment (RESTIC_PASSWORD).
+type BackupTarget struct {
+	Name     string `json:"name"`
+	Repo     string `json:"repo"`
+	Password string `json:"password"`
+	Offbox   bool   `json:"offbox"`
+}
+
+// Container is one container to run. Env holds resolved values, including
+// secret values; it is never shown to users (see resolve.EnvView).
+type Container struct {
+	Name       string            `json:"name"`
+	Image      string            `json:"image"` // by digest for built images
+	Env        map[string]string `json:"env"`
+	Mounts     []Mount           `json:"mounts"`
+	Networks   []string          `json:"networks"`
+	Aliases    []string          `json:"aliases"` // DNS names on every network in Networks, e.g. "api", "db"
+	Labels     map[string]string `json:"labels"`
+	CPUs       float64           `json:"cpus"`
+	MemoryMB   int               `json:"memory_mb"`
+	Ports      []PortBinding     `json:"ports"`
+	Health     *Health           `json:"health"`
+	DependsOn  []string          `json:"depends_on"`  // container names
+	ConfigHash string            `json:"config_hash"` // also stored as label sheerglass.config-hash
+	// Cmd replaces the image's command when set. Files are written by the
+	// runtime and mounted read-only. IPv4 pins the container's address on a
+	// network (network -> address); the network must pin an IPv4 subnet and
+	// the address must lie outside its dynamic range. All three are omitted
+	// from JSON when empty so containers without them keep their config hash.
+	Cmd   []string          `json:"cmd,omitempty"`
+	Files []File            `json:"files,omitempty"`
+	IPv4  map[string]string `json:"ipv4,omitempty"`
+	// Log is the container's Docker log driver; nil keeps the daemon's
+	// default (json-file). Omitted from JSON when nil, like the above.
+	Log *LogConfig `json:"log,omitempty"`
+}
+
+// LogConfig is a Docker log driver and its options. It is part of the
+// config hash; options never hold secret values.
+type LogConfig struct {
+	Driver string            `json:"driver"`
+	Opts   map[string]string `json:"opts,omitempty"`
+}
+
+// File is a config file the runtime writes under
+// <DataRoot>/platform/<container>/ and bind-mounts read-only at the file's
+// parent directory. All of a container's files share one parent directory.
+// A Reload file's content is left out of the config hash (its path and
+// mode, which shape the mount, are not): changing the content rewrites the
+// file in place (atomically) without recreating the container, for programs
+// that watch their config.
+//
+// A File must never hold a secret value: its directory is world-readable
+// (0755) and the file gets its declared Mode (0644 when unset), so that
+// containers running as a non-root user can read it. Secrets go in
+// Container.Env.
+type File struct {
+	Path    string `json:"path"` // absolute path inside the container
+	Content []byte `json:"content"`
+	Mode    uint32 `json:"mode"` // permission bits; 0 means 0644
+	Reload  bool   `json:"reload"`
+}
+
+type NetworkSpec struct {
+	Name       string `json:"name"`
+	IPv4Subnet string `json:"ipv4_subnet"`
+	// IPv4Range, inside IPv4Subnet, is where Docker allocates addresses;
+	// the rest of the subnet is left for pinned addresses (Container.IPv4).
+	IPv4Range  string            `json:"ipv4_range,omitempty"`
+	IPv6Subnet string            `json:"ipv6_subnet"`
+	Labels     map[string]string `json:"labels"`
+}
+
+type VolumeSpec struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Owner    string `json:"owner"`
+	CapBytes int64  `json:"cap_bytes"` // 0 = grows
+}
+
+// Mount binds a volume of the assignment, or (HostPath, platform
+// containers only) an allowlisted host path, at ContainerPath. Exactly one
+// of Volume and HostPath is set; the runtime enforces the HostPath rules.
+type Mount struct {
+	Volume        string `json:"volume"`
+	HostPath      string `json:"host_path,omitempty"`
+	ContainerPath string `json:"container_path"`
+	ReadOnly      bool   `json:"read_only"`
+}
+
+type PortBinding struct {
+	HostIP        string `json:"host_ip"`
+	HostPort      int    `json:"host_port"`
+	ContainerPort int    `json:"container_port"`
+}
+
+// Health is a container health check. Exactly one of Cmd and HTTPPath is set;
+// HTTPPath is probed on Port. Durations are nanoseconds on the wire.
+type Health struct {
+	Cmd      []string      `json:"cmd"`
+	HTTPPath string        `json:"http_path"`
+	Port     int           `json:"port"`
+	Interval time.Duration `json:"interval"`
+	Timeout  time.Duration `json:"timeout"`
+	Retries  int           `json:"retries"`
+}

@@ -1,0 +1,500 @@
+package docker
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+)
+
+func names(cs []model.Container) []string {
+	var out []string
+	for _, c := range cs {
+		out = append(out, c.Name)
+	}
+	return out
+}
+
+func TestOrderPutsDependenciesFirst(t *testing.T) {
+	cs := []model.Container{
+		{Name: "sg-a-web", DependsOn: []string{"sg-a-api"}},
+		{Name: "sg-a-api", DependsOn: []string{"sg-a-db", "sg-other-node"}},
+		{Name: "sg-a-db"},
+	}
+	got, err := order(cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"sg-a-db", "sg-a-api", "sg-a-web"}; !slices.Equal(names(got), want) {
+		t.Fatalf("order = %v, want %v", names(got), want)
+	}
+}
+
+func TestOrderRejectsCycle(t *testing.T) {
+	_, err := order([]model.Container{
+		{Name: "sg-a-x", DependsOn: []string{"sg-a-y"}},
+		{Name: "sg-a-y", DependsOn: []string{"sg-a-x"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("err = %v, want a dependency cycle error", err)
+	}
+}
+
+func summary(name string, labels map[string]string, state container.ContainerState) container.Summary {
+	return container.Summary{ID: "id-" + name, Names: []string{"/" + name}, Labels: labels, State: state}
+}
+
+var managedLabels = map[string]string{resolve.LabelManaged: "true"}
+
+func TestManagedNeedsLabelAndSelector(t *testing.T) {
+	sel := map[string]string{"sheerglass.test": "t1"}
+	cases := []struct {
+		labels map[string]string
+		sel    map[string]string
+		want   bool
+	}{
+		{nil, nil, false},
+		{map[string]string{resolve.LabelManaged: "false"}, nil, false},
+		{managedLabels, nil, true},
+		{managedLabels, sel, false},
+		{map[string]string{resolve.LabelManaged: "true", "sheerglass.test": "t1"}, sel, true},
+		{map[string]string{"sheerglass.test": "t1"}, sel, false},
+	}
+	for i, c := range cases {
+		if got := isManaged(c.labels, c.sel); got != c.want {
+			t.Errorf("case %d: isManaged(%v, %v) = %v, want %v", i, c.labels, c.sel, got, c.want)
+		}
+	}
+}
+
+func TestNameConflictsNameUnlabeledObjects(t *testing.T) {
+	a := &model.Assignment{
+		Containers: []model.Container{{Name: "sg-a-web"}, {Name: "sg-a-db"}},
+		Networks:   []model.NetworkSpec{{Name: "sg-a-default"}},
+	}
+	cs := []container.Summary{
+		summary("sg-a-web", nil, container.StateRunning),          // unlabeled, same name
+		summary("sg-a-db", managedLabels, container.StateRunning), // ours
+		summary("sg-zz-unrelated", nil, container.StateRunning),   // not in the assignment
+		summary("hand-run", map[string]string{"x": "y"}, container.StateRunning),
+	}
+	ns := []network.Summary{{Network: network.Network{Name: "sg-a-default", Labels: map[string]string{"other": "1"}}}}
+	err := nameConflicts(a, cs, ns, nil)
+	if err == nil {
+		t.Fatal("no error for unlabeled objects named like assignment objects")
+	}
+	for _, want := range []string{"sg-a-web", "sg-a-default"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %s", err, want)
+		}
+	}
+	for _, not := range []string{"sg-a-db", "sg-zz-unrelated", "hand-run"} {
+		if strings.Contains(err.Error(), not) {
+			t.Errorf("error %q names %s, which is not a conflict", err, not)
+		}
+	}
+	if err := nameConflicts(a, cs[1:], nil, nil); err != nil {
+		t.Fatalf("managed same-name objects are not conflicts: %v", err)
+	}
+}
+
+func TestDecide(t *testing.T) {
+	c := model.Container{Name: "sg-a-web", ConfigHash: "h1"}
+	ex := func(hash, image string, st container.ContainerState) *container.Summary {
+		s := summary("sg-a-web", map[string]string{resolve.LabelManaged: "true", resolve.LabelConfigHash: hash}, st)
+		s.ImageID = image
+		return &s
+	}
+	cases := []struct {
+		name  string
+		ex    *container.Summary
+		force bool
+		want  action
+	}{
+		{"absent", nil, false, actCreate},
+		{"same running", ex("h1", "sha256:i1", container.StateRunning), false, actKeep},
+		{"same exited", ex("h1", "sha256:i1", container.StateExited), false, actStart},
+		{"same created", ex("h1", "sha256:i1", container.StateCreated), false, actStart},
+		{"hash differs", ex("h0", "sha256:i1", container.StateRunning), false, actRecreate},
+		{"image differs", ex("h1", "sha256:i0", container.StateRunning), false, actRecreate},
+		{"forced", ex("h1", "sha256:i1", container.StateRunning), true, actRecreate},
+	}
+	for _, tc := range cases {
+		if got, _ := decide(c, tc.ex, "sha256:i1", tc.force); got != tc.want {
+			t.Errorf("%s: decide = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestStaleListsOnlyManagedContainersNotWanted(t *testing.T) {
+	sel := map[string]string{"sheerglass.test": "t1"}
+	lab := map[string]string{resolve.LabelManaged: "true", "sheerglass.test": "t1"}
+	cs := []container.Summary{
+		summary("sg-a-web", lab, container.StateRunning),
+		summary("sg-a-old", lab, container.StateExited),
+		summary("sg-a-hand", nil, container.StateRunning),
+		summary("sg-b-other-test", managedLabels, container.StateRunning),
+	}
+	got := stale(cs, []model.Container{{Name: "sg-a-web"}}, sel)
+	if len(got) != 1 || containerName(got[0]) != "sg-a-old" {
+		t.Fatalf("stale = %v, want only sg-a-old", got)
+	}
+}
+
+func TestNetworkMatchesComparesOnlyPinnedConfig(t *testing.T) {
+	v4 := netip.MustParsePrefix("172.28.5.0/24")
+	v6 := netip.MustParsePrefix("fd00:28:5::/64")
+	n := network.Network{
+		EnableIPv6: true,
+		IPAM:       network.IPAM{Config: []network.IPAMConfig{{Subnet: v4}, {Subnet: v6}}},
+		Labels:     map[string]string{resolve.LabelDeployment: "old"},
+	}
+	cases := []struct {
+		spec model.NetworkSpec
+		want bool
+	}{
+		{model.NetworkSpec{IPv4Subnet: "172.28.5.0/24", IPv6Subnet: "fd00:28:5::/64",
+			Labels: map[string]string{resolve.LabelDeployment: "new"}}, true}, // labels never matter
+		{model.NetworkSpec{}, true},
+		{model.NetworkSpec{IPv4Subnet: "172.28.6.0/24"}, false},
+		{model.NetworkSpec{IPv6Subnet: "fd00:28:6::/64"}, false},
+	}
+	for i, c := range cases {
+		if got := networkMatches(c.spec, n); got != c.want {
+			t.Errorf("case %d: networkMatches = %v, want %v", i, got, c.want)
+		}
+	}
+	noV6 := n
+	noV6.EnableIPv6 = false
+	if networkMatches(model.NetworkSpec{IPv6Subnet: "fd00:28:5::/64"}, noV6) {
+		t.Error("IPv6 subnet pinned but IPv6 disabled: want mismatch")
+	}
+}
+
+func TestParseOwner(t *testing.T) {
+	for in, want := range map[string][2]int{"1000:1000": {1000, 1000}, "70:0": {70, 0}, "33": {33, 33}} {
+		u, g, err := parseOwner(in)
+		if err != nil || u != want[0] || g != want[1] {
+			t.Errorf("parseOwner(%q) = %d, %d, %v", in, u, g, err)
+		}
+	}
+	for _, bad := range []string{"www-data", "1:x", "-1:0", ":"} {
+		if _, _, err := parseOwner(bad); err == nil {
+			t.Errorf("parseOwner(%q): no error", bad)
+		}
+	}
+}
+
+func TestHealthConfig(t *testing.T) {
+	if healthConfig(nil) != nil {
+		t.Error("nil health: want no healthcheck")
+	}
+	if healthConfig(&model.Health{HTTPPath: "/healthz", Port: 8080}) != nil {
+		t.Error("http health is probed by the agent, not Docker")
+	}
+	h := healthConfig(&model.Health{Cmd: []string{"pg_isready", "-U", "app"}, Retries: 3})
+	if h == nil || !slices.Equal(h.Test, []string{"CMD", "pg_isready", "-U", "app"}) || h.Retries != 3 {
+		t.Errorf("exec form: %+v", h)
+	}
+	h = healthConfig(&model.Health{Cmd: []string{"CMD-SHELL", "curl -f localhost"}})
+	if h == nil || !slices.Equal(h.Test, []string{"CMD-SHELL", "curl -f localhost"}) {
+		t.Errorf("explicit form: %+v", h)
+	}
+}
+
+func TestEnvListIsSorted(t *testing.T) {
+	got := envList(map[string]string{"B": "2", "A": "1"})
+	if !slices.Equal(got, []string{"A=1", "B=2"}) {
+		t.Fatalf("envList = %v", got)
+	}
+}
+
+func publish(s container.Summary, ip string, port uint16) container.Summary {
+	var a netip.Addr
+	if ip != "" {
+		a = netip.MustParseAddr(ip)
+	}
+	s.Ports = append(s.Ports, container.PortSummary{IP: a, PrivatePort: 80, PublicPort: port, Type: "tcp"})
+	return s
+}
+
+func TestPortsToCheckSkipsPortsHeldBySameManagedContainer(t *testing.T) {
+	existing := map[string]container.Summary{
+		"sg-a-web": publish(summary("sg-a-web", managedLabels, container.StateRunning), "0.0.0.0", 8080),
+	}
+	cs := []model.Container{
+		{Name: "sg-a-web", Ports: []model.PortBinding{{HostPort: 8080, ContainerPort: 80}, {HostPort: 8443, ContainerPort: 443}}},
+		{Name: "sg-a-api", Ports: []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 9000, ContainerPort: 9000}, {HostPort: 0, ContainerPort: 1}}},
+	}
+	got := portsToCheck(cs, existing)
+	want := []model.PortBinding{{HostPort: 8443, ContainerPort: 443}, {HostIP: "127.0.0.1", HostPort: 9000, ContainerPort: 9000}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("portsToCheck = %+v, want %+v", got, want)
+	}
+}
+
+func TestPortHolder(t *testing.T) {
+	running := []container.Summary{
+		publish(summary("hand-nginx", nil, container.StateRunning), "0.0.0.0", 8080),
+		publish(summary("loopback-only", nil, container.StateRunning), "127.0.0.1", 9000),
+		publish(summary("stopped", nil, container.StateExited), "0.0.0.0", 7000),
+	}
+	cases := []struct {
+		p    model.PortBinding
+		want string
+	}{
+		{model.PortBinding{HostPort: 8080}, "hand-nginx"},
+		{model.PortBinding{HostIP: "100.64.0.1", HostPort: 8080}, "hand-nginx"}, // wildcard holder
+		{model.PortBinding{HostPort: 9000}, "loopback-only"},                    // wildcard wanted
+		{model.PortBinding{HostIP: "127.0.0.1", HostPort: 9000}, "loopback-only"},
+		{model.PortBinding{HostIP: "100.64.0.1", HostPort: 9000}, ""},
+		{model.PortBinding{HostPort: 7000}, ""},
+		{model.PortBinding{HostPort: 1234}, ""},
+	}
+	for _, c := range cases {
+		if got := portHolder(c.p, running); got != c.want {
+			t.Errorf("portHolder(%+v) = %q, want %q", c.p, got, c.want)
+		}
+	}
+}
+
+func TestCheckPortsNamesHolders(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	busy := l.Addr().(*net.TCPAddr).Port
+	free := freePort(t)
+	running := []container.Summary{publish(summary("hand-nginx", nil, container.StateRunning), "0.0.0.0", 18080)}
+
+	err = checkPorts(context.Background(), running, []model.PortBinding{
+		{HostPort: 18080},
+		{HostIP: "127.0.0.1", HostPort: busy},
+		{HostIP: "127.0.0.1", HostPort: free},
+	})
+	if err == nil {
+		t.Fatal("no error for ports in use")
+	}
+	msg := err.Error()
+	for _, want := range []string{"18080", "hand-nginx", strconv.Itoa(busy), "a host process"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, strconv.Itoa(free)) {
+		t.Errorf("error %q names free port %d", msg, free)
+	}
+	if err := checkPorts(context.Background(), running, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: free}}); err != nil {
+		t.Fatalf("free port: %v", err)
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	return p
+}
+
+func TestProbeHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			w.WriteHeader(http.StatusNoContent)
+		case "/redirect":
+			http.Redirect(w, r, "/broken", http.StatusFound) // 3xx counts; not followed
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	hc := probeClient()
+	for path, want := range map[string]string{"/ok": "healthy", "/redirect": "healthy", "/broken": "unhealthy"} {
+		if got := probeHTTP(ctx, hc, srv.URL+path); got != want {
+			t.Errorf("probe %s = %q, want %q", path, got, want)
+		}
+	}
+	if got := probeHTTP(ctx, hc, "http://127.0.0.1:"+strconv.Itoa(freePort(t))+"/"); got != "unhealthy" {
+		t.Errorf("probe of closed port = %q, want unhealthy", got)
+	}
+}
+
+func TestCheckEnvNamesKeysOnly(t *testing.T) {
+	const secret = "hunter2-sentinel"
+	if err := checkEnv(map[string]string{"A": secret, "B_2": ""}); err != nil {
+		t.Fatalf("valid env: %v", err)
+	}
+	for _, env := range []map[string]string{
+		{"": secret},
+		{"A=B": secret},
+		{"A": "x\x00" + secret},
+	} {
+		err := checkEnv(env)
+		if err == nil {
+			t.Errorf("checkEnv(%q): no error", env)
+			continue
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error %q contains the value", err)
+		}
+	}
+}
+
+func TestUnmanagedUsersRefusesBeforeAnyRemoval(t *testing.T) {
+	sel := map[string]string{"sheerglass.test": "t1"}
+	lab := map[string]string{resolve.LabelManaged: "true", "sheerglass.test": "t1"}
+	ours := summary("sg-a-web", lab, container.StateRunning)
+	hand := summary("hand-run", nil, container.StateRunning)
+	otherTest := summary("sg-b-web", managedLabels, container.StateRunning) // managed, other selector
+	if err := unmanagedUsers("sg-a-net", []container.Summary{ours}, sel); err != nil {
+		t.Fatalf("only managed users: %v", err)
+	}
+	for _, users := range [][]container.Summary{
+		{ours, hand},
+		{hand, ours},
+		{ours, otherTest},
+	} {
+		err := unmanagedUsers("sg-a-net", users, sel)
+		if err == nil {
+			t.Fatalf("users %v: no error", users)
+		}
+		for _, u := range users {
+			if !isManaged(u.Labels, sel) && !strings.Contains(err.Error(), containerName(u)) {
+				t.Errorf("error %q does not name %s", err, containerName(u))
+			}
+		}
+		if !strings.Contains(err.Error(), "sg-a-net") {
+			t.Errorf("error %q does not name the network", err)
+		}
+	}
+}
+
+func TestCheckPortSpecs(t *testing.T) {
+	ok := []model.Container{
+		{Name: "a", Ports: []model.PortBinding{{HostPort: 80, ContainerPort: 80}, {HostIP: "127.0.0.1", HostPort: 9000, ContainerPort: 9000}}},
+		{Name: "b", Ports: []model.PortBinding{{HostIP: "100.64.0.1", HostPort: 9000, ContainerPort: 1}, {HostPort: 0, ContainerPort: 2}, {HostPort: 0, ContainerPort: 3}}},
+	}
+	if err := checkPortSpecs(ok); err != nil {
+		t.Fatalf("valid ports: %v", err)
+	}
+	bad := map[string][]model.Container{
+		"container port 0":   {{Name: "a", Ports: []model.PortBinding{{HostPort: 80}}}},
+		"container port big": {{Name: "a", Ports: []model.PortBinding{{HostPort: 80, ContainerPort: 70000}}}},
+		"host port negative": {{Name: "a", Ports: []model.PortBinding{{HostPort: -1, ContainerPort: 80}}}},
+		"host port big":      {{Name: "a", Ports: []model.PortBinding{{HostPort: 65536, ContainerPort: 80}}}},
+		"host ip":            {{Name: "a", Ports: []model.PortBinding{{HostIP: "not-an-ip", HostPort: 80, ContainerPort: 80}}}},
+		"dup across": {
+			{Name: "a", Ports: []model.PortBinding{{HostPort: 8080, ContainerPort: 80}}},
+			{Name: "b", Ports: []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 8080, ContainerPort: 80}}},
+		},
+		"dup within": {{Name: "a", Ports: []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 8080, ContainerPort: 80}, {HostIP: "127.0.0.1", HostPort: 8080, ContainerPort: 81}}}},
+	}
+	for name, cs := range bad {
+		err := checkPortSpecs(cs)
+		if err == nil {
+			t.Errorf("%s: no error", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "container a") && !strings.Contains(err.Error(), "container b") {
+			t.Errorf("%s: error %q names no container", name, err)
+		}
+	}
+}
+
+func TestNetworkMatchesComparesPinnedRange(t *testing.T) {
+	n := network.Network{IPAM: network.IPAM{Config: []network.IPAMConfig{{
+		Subnet: netip.MustParsePrefix("10.254.254.0/24"), IPRange: netip.MustParsePrefix("10.254.254.128/25")}}}}
+	if !networkMatches(model.NetworkSpec{IPv4Subnet: "10.254.254.0/24", IPv4Range: "10.254.254.128/25"}, n) {
+		t.Error("same subnet and range: want match")
+	}
+	if networkMatches(model.NetworkSpec{IPv4Subnet: "10.254.254.0/24", IPv4Range: "10.254.254.192/26"}, n) {
+		t.Error("other range: want mismatch")
+	}
+	noRange := network.Network{IPAM: network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix("10.254.254.0/24")}}}}
+	if networkMatches(model.NetworkSpec{IPv4Subnet: "10.254.254.0/24", IPv4Range: "10.254.254.128/25"}, noRange) {
+		t.Error("range pinned but network has none: want mismatch")
+	}
+}
+
+func TestCheckStaticIPs(t *testing.T) {
+	nets := []model.NetworkSpec{
+		{Name: "edge", IPv4Subnet: "10.254.254.0/24", IPv4Range: "10.254.254.128/25"},
+		{Name: "loose"},
+	}
+	ok := model.Container{Name: "cfd", Networks: []string{"edge"}, IPv4: map[string]string{"edge": "10.254.254.2"}}
+	if err := checkStaticIPs([]model.Container{ok, {Name: "other", Networks: []string{"edge"}}}, nets); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		c    model.Container
+		want string
+	}{
+		{model.Container{Name: "a", Networks: []string{"edge"}, IPv4: map[string]string{"loose": "10.0.0.2"}}, "does not join"},
+		{model.Container{Name: "a", Networks: []string{"loose"}, IPv4: map[string]string{"loose": "10.0.0.2"}}, "no pinned IPv4 subnet"},
+		{model.Container{Name: "a", Networks: []string{"edge"}, IPv4: map[string]string{"edge": "10.9.9.2"}}, "not in"},
+		{model.Container{Name: "a", Networks: []string{"edge"}, IPv4: map[string]string{"edge": "nope"}}, "not an IPv4"},
+		{model.Container{Name: "a", Networks: []string{"edge"}, IPv4: map[string]string{"edge": "fd00::2"}}, "not an IPv4"},
+		{model.Container{Name: "a", Networks: []string{"edge"}, IPv4: map[string]string{"edge": "10.254.254.0"}}, "network address"},
+		{model.Container{Name: "a", Networks: []string{"edge"}, IPv4: map[string]string{"edge": "10.254.254.200"}}, "dynamic range"},
+	} {
+		err := checkStaticIPs([]model.Container{tc.c}, nets)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: err = %v, want %q", tc.c.IPv4, err, tc.want)
+		}
+	}
+	if err := checkStaticIPs([]model.Container{ok, {Name: "twin", Networks: []string{"edge"}, IPv4: ok.IPv4}}, nets); err == nil ||
+		!strings.Contains(err.Error(), "also") {
+		t.Errorf("same address twice: err = %v", err)
+	}
+}
+
+func TestCheckMounts(t *testing.T) {
+	platform := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: resolve.PlatformApp}
+	app := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop"}
+	sock := model.Mount{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock", ReadOnly: true}
+	ok := []model.Container{
+		{Name: "sg-otel", Labels: platform, Mounts: []model.Mount{sock}},
+		{Name: "sg-shop-web", Labels: app, Mounts: []model.Mount{{Volume: "sg-shop-media", ContainerPath: "/data"}}},
+	}
+	for _, c := range ok {
+		if err := checkMounts(c); err != nil {
+			t.Errorf("%s: %v", c.Name, err)
+		}
+	}
+	bad := map[string]model.Container{
+		"app container":   {Name: "sg-shop-web", Labels: app, Mounts: []model.Mount{sock}},
+		"unlabelled":      {Name: "sg-x", Mounts: []model.Mount{sock}},
+		"not allowlisted": {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{HostPath: "/etc", ContainerPath: "/etc", ReadOnly: true}}},
+		"unclean path":    {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/../run/docker.sock", ContainerPath: "/s", ReadOnly: true}}},
+		"writable":        {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "/s"}}},
+		"both":            {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{Volume: "v", HostPath: "/var/run/docker.sock", ContainerPath: "/s", ReadOnly: true}}},
+		"neither":         {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{ContainerPath: "/s"}}},
+		"relative target": {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "s", ReadOnly: true}}},
+	}
+	for why, c := range bad {
+		err := checkMounts(c)
+		if err == nil {
+			t.Errorf("%s: accepted", why)
+			continue
+		}
+		if !strings.Contains(err.Error(), c.Name) {
+			t.Errorf("%s: err %q does not name the container", why, err)
+		}
+	}
+}

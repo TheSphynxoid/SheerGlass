@@ -1,0 +1,16 @@
+package components
+
+// Empty is an empty state in a glass panel: an icon, a title, a line of
+// text and optional actions (children).
+templ Empty(icon, title, text string) {
+	<section class="panel empty">
+		<span class="empty-icon">
+			@Icon(icon)
+		</span>
+		<h2>{ title }</h2>
+		if text != "" {
+			<p>{ text }</p>
+		}
+		{ children... }
+	</section>
+}

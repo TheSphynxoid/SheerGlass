@@ -1,0 +1,98 @@
+exporters:
+  nop: {}
+  otlphttp/victorialogs:
+    logs_endpoint: http://sg-victorialogs:9428/insert/opentelemetry/v1/logs
+  prometheusremotewrite:
+    add_metric_suffixes: false
+    endpoint: http://sg-victoriametrics:8428/api/v1/write
+    resource_to_telemetry_conversion:
+      enabled: true
+processors:
+  batch: {}
+  filter/managed:
+    error_mode: ignore
+    metrics:
+      metric:
+        - resource.attributes["sheerglass.managed"] != "true"
+  filter/managed_logs:
+    error_mode: ignore
+    logs:
+      log_record:
+        - resource.attributes["sheerglass.app"] == nil
+  groupbyattrs/labels:
+    keys:
+      - sheerglass.org
+      - sheerglass.app
+      - sheerglass.service
+      - sheerglass.deployment
+  resource/node:
+    attributes:
+      - action: upsert
+        key: host.name
+        value: box
+receivers:
+  docker_stats:
+    api_version: "1.44"
+    collection_interval: 30s
+    container_labels_to_metric_labels:
+      sheerglass.app: sheerglass.app
+      sheerglass.deployment: sheerglass.deployment
+      sheerglass.managed: sheerglass.managed
+      sheerglass.org: sheerglass.org
+      sheerglass.resource: sheerglass.resource
+      sheerglass.service: sheerglass.service
+    endpoint: unix:///var/run/docker.sock
+    metrics:
+      container.restarts:
+        enabled: true
+  fluentforward:
+    endpoint: 0.0.0.0:24224
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+service:
+  pipelines:
+    logs/apps:
+      exporters:
+        - otlphttp/victorialogs
+      processors:
+        - resource/node
+        - batch
+      receivers:
+        - otlp
+    logs/containers:
+      exporters:
+        - otlphttp/victorialogs
+      processors:
+        - groupbyattrs/labels
+        - filter/managed_logs
+        - resource/node
+        - batch
+      receivers:
+        - fluentforward
+    metrics/apps:
+      exporters:
+        - prometheusremotewrite
+      processors:
+        - resource/node
+        - batch
+      receivers:
+        - otlp
+    metrics/containers:
+      exporters:
+        - prometheusremotewrite
+      processors:
+        - filter/managed
+        - resource/node
+        - batch
+      receivers:
+        - docker_stats
+    traces/apps:
+      exporters:
+        - nop
+      processors: []
+      receivers:
+        - otlp

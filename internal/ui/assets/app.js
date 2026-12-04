@@ -1,0 +1,388 @@
+// SheerGlass UI: the little plain JS the pages need. No inline handlers;
+// behaviour is wired through data- attributes.
+(function () {
+  "use strict";
+
+  // Menus are <details data-menu>: close them on Escape or a click outside.
+  function closeMenus(except) {
+    document.querySelectorAll("details[data-menu][open]").forEach(function (d) {
+      if (d !== except) d.removeAttribute("open");
+    });
+  }
+  document.addEventListener("click", function (e) {
+    closeMenus(e.target.closest("details[data-menu]"));
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") closeMenus(null);
+  });
+
+  // Modals are <dialog>: data-open-dialog="id" opens one, data-close-dialog
+  // closes the dialog it sits in.
+  document.addEventListener("click", function (e) {
+    var opener = e.target.closest("[data-open-dialog]");
+    if (opener) {
+      var d = document.getElementById(opener.getAttribute("data-open-dialog"));
+      if (d && typeof d.showModal === "function") d.showModal();
+      return;
+    }
+    var closer = e.target.closest("[data-close-dialog]");
+    if (closer) {
+      var dlg = closer.closest("dialog");
+      e.preventDefault();
+      if (dlg) dlg.close();
+    }
+  });
+
+  // The element that sent the last htmx request from outside a dialog, so a
+  // dialog its answer opens can hand focus back when it closes (hx-disabled-elt
+  // blurs the button, so the native return target is lost).
+  var submitter = null;
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var el = e.detail && e.detail.elt;
+    if (!el || (el.closest && el.closest("dialog"))) return;
+    var a = document.activeElement;
+    submitter = a && a !== document.body && el.contains(a) ? a : (el.querySelector ? el.querySelector("button") : null) || el;
+  });
+
+  // Focus after an action: htmx gives focus back to the element with the
+  // focused one's id after a swap, but hx-disabled-elt disables (and so
+  // blurs) the button while the request runs. Remember the focused
+  // element's id when the request starts, and once the answer has settled,
+  // give focus back to the element with that id if focus fell to the page.
+  // Every action button in a swapped panel has a stable id.
+  var refocusID = null;
+  document.addEventListener("htmx:beforeRequest", function () {
+    var a = document.activeElement;
+    refocusID = a && a !== document.body && a.id ? a.id : null;
+  });
+  document.addEventListener("htmx:afterSettle", function (e) {
+    // Only the answer to a request: a live (stream) swap may land while
+    // the request runs.
+    if (!e.detail || !e.detail.xhr) return;
+    var id = refocusID;
+    refocusID = null;
+    if (!id) return;
+    var a = document.activeElement;
+    if (a && a !== document.body) return;
+    var el = document.getElementById(id);
+    if (el && !el.disabled && !el.closest("dialog:not([open])")) el.focus();
+  });
+
+  // A <details data-keep-open id> (the checklist's Dismissed list) keeps
+  // its open state when a live refresh or an action swaps it for a new,
+  // closed one.
+  var keepOpen = {};
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    if (d && d.matches && d.matches("details[data-keep-open][id]")) keepOpen[d.id] = d.open;
+  }, true);
+  function restoreOpen() {
+    document.querySelectorAll("details[data-keep-open][id]").forEach(function (d) {
+      if (Object.prototype.hasOwnProperty.call(keepOpen, d.id) && d.open !== keepOpen[d.id]) d.open = keepOpen[d.id];
+    });
+  }
+  document.addEventListener("htmx:load", restoreOpen);
+  document.addEventListener("htmx:afterSettle", restoreOpen);
+  document.addEventListener("htmx:sseMessage", restoreOpen);
+
+  // Event streams hold a connection each, and a browser allows about six
+  // per server over plain HTTP, shared by every tab: a few open tabs would
+  // leave none for page loads and actions. A hidden tab closes its streams
+  // and reopens them when it is shown again (the server sends the current
+  // state at once; a log tail is cleared first, as its stream replays the
+  // window). Streams that ended on their own (sse-close) stay closed.
+  var streams = new Map(); // the sse-connect element -> its EventSource
+  var paused = [];
+  function pause(el, src) {
+    if (src.readyState !== EventSource.CLOSED) {
+      src.close();
+      if (paused.indexOf(el) < 0) paused.push(el);
+    }
+    streams.delete(el);
+  }
+  function track(e) {
+    var src = e.detail && e.detail.source;
+    if (!src || !e.target) return;
+    if (document.hidden) pause(e.target, src); // a reconnect while hidden
+    else streams.set(e.target, src);
+  }
+  document.addEventListener("htmx:sseOpen", track);
+  // An error while hidden is left alone: closing that source here would
+  // let the extension's own retry open a second, untracked stream when
+  // the tab is shown. The retry's sseOpen pauses it instead.
+  document.addEventListener("htmx:sseError", function (e) {
+    if (!document.hidden) track(e);
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      streams.forEach(function (src, el) { pause(el, src); });
+      return;
+    }
+    var els = paused;
+    paused = [];
+    els.forEach(function (el) {
+      if (!document.contains(el)) return;
+      el.querySelectorAll("[data-log]").forEach(function (l) { l.replaceChildren(); });
+      if (el.matches("[data-log]")) el.replaceChildren();
+      // A changed attribute makes htmx initialise the element again, and
+      // the sse extension opens a new stream for it.
+      el.setAttribute("data-sse-resumed", String(Date.now()));
+      htmx.process(el);
+    });
+  });
+
+  // A dialog marked data-auto-open (the redeploy preview) opens as modal
+  // when it is swapped in or the page loads with it.
+  function openDialogs(root) {
+    if (!root || !root.querySelectorAll) return;
+    var list = Array.prototype.slice.call(root.querySelectorAll("dialog[data-auto-open]"));
+    if (root.matches && root.matches("dialog[data-auto-open]")) list.push(root);
+    list.forEach(function (d) {
+      if (typeof d.showModal !== "function") return;
+      if (d.open) d.close();
+      var back = submitter;
+      d.addEventListener("close", function () {
+        if (back && document.contains(back)) back.focus();
+      }, { once: true });
+      d.showModal();
+    });
+  }
+  document.addEventListener("htmx:load", function (e) { openDialogs(e.detail && e.detail.elt); });
+
+  // htmx requests carry the session's CSRF token as X-CSRF-Token. The page
+  // hands it over in <meta name="csrf-token">: the CSP forbids inline
+  // script, and htmx only sends requests to this origin.
+  document.addEventListener("htmx:configRequest", function (e) {
+    var m = document.querySelector('meta[name="csrf-token"]');
+    if (m && e.detail && e.detail.headers) {
+      e.detail.headers["X-CSRF-Token"] = m.getAttribute("content");
+    }
+  });
+
+  // A refused action answers with its status and HX-Retarget, and htmx
+  // swaps an error answer only when told: swap the ones that name where.
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var x = e.detail && e.detail.xhr;
+    if (x && x.status >= 400 && x.getResponseHeader("HX-Retarget")) {
+      e.detail.shouldSwap = true;
+      e.detail.isError = false;
+    }
+  });
+
+  // After htmx swaps something in, a block marked data-autofocus (a
+  // preview to confirm, a saved notice) takes focus, so a keyboard or
+  // screen reader user lands on it.
+  document.addEventListener("htmx:afterSwap", function (e) {
+    var t = e.detail && e.detail.target;
+    var el = t && t.querySelector("[data-autofocus]");
+    if (el) el.focus();
+  });
+
+  // Editing a settings form makes its preview stale: clear it, so Confirm
+  // always matches what is in the fields.
+  document.addEventListener("input", function (e) {
+    var form = e.target.closest && e.target.closest("form.settings-form");
+    var slot = form && form.querySelector(".settings-preview");
+    if (slot && slot.firstChild) slot.replaceChildren();
+  });
+
+  // Copy box: a button with data-copy="text" copies the text and says
+  // Copied for a moment. The Clipboard API needs a secure context, which
+  // plain HTTP on the tailnet is not, so fall back to a hidden textarea.
+  function copyText(text, btn) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.className = "copy-scratch";
+      // Inside a modal <dialog> everything outside it is inert, so select and
+      // copy fail on a textarea in the body: put it in the open dialog.
+      var host = (btn && btn.closest("dialog")) || document.body;
+      host.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (err) {
+        ok = false;
+      }
+      host.removeChild(ta);
+      if (btn) btn.focus();
+      if (ok) resolve();
+      else reject(new Error("copy failed"));
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-copy]");
+    if (!btn) return;
+    var label = btn.querySelector("[data-copy-label]") || btn;
+    var was = label.textContent;
+    copyText(btn.getAttribute("data-copy"), btn).then(
+      function () { label.textContent = "Copied"; },
+      function () { label.textContent = "Copy failed"; }
+    ).then(function () {
+      setTimeout(function () { label.textContent = was; }, 1500);
+    });
+  });
+
+  // Live indicator: Live while the server answers, Offline (cross, filled
+  // error colours) when the browser is offline or a request fails.
+  function setLive(on) {
+    document.querySelectorAll("[data-live]").forEach(function (el) {
+      el.classList.toggle("badge-ok", on);
+      el.classList.toggle("badge-err", !on);
+      var dot = el.querySelector("[data-live-on]");
+      var off = el.querySelector("[data-live-off]");
+      var word = el.querySelector("[data-live-word]");
+      if (dot) dot.hidden = !on;
+      if (off) off.hidden = on;
+      if (word) word.textContent = on ? "Live" : "Offline";
+    });
+  }
+  window.addEventListener("online", function () { setLive(true); });
+  window.addEventListener("offline", function () { setLive(false); });
+  document.addEventListener("htmx:sendError", function () { setLive(false); });
+  document.addEventListener("htmx:sseError", function () { setLive(false); });
+  document.addEventListener("htmx:sseOpen", function () { setLive(true); });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    if (e.detail && e.detail.xhr && e.detail.xhr.status > 0) setLive(true);
+  });
+
+  // Bars: <i data-width="41.5"> gets that percentage as its width. Set
+  // through the CSSOM, which the CSP allows (style attributes it does not).
+  function sizeBar(el) {
+    var v = parseFloat(el.getAttribute("data-width"));
+    if (isFinite(v)) el.style.width = Math.max(0, Math.min(100, v)) + "%";
+  }
+  function sizeBars(root) {
+    root = root || document;
+    if (root.matches && root.matches("[data-width]")) sizeBar(root);
+    root.querySelectorAll("[data-width]").forEach(sizeBar);
+  }
+  document.addEventListener("htmx:load", function (e) { sizeBars(e.detail && e.detail.elt); });
+
+  // Charts: <div data-metrics="/apps/x/metrics.json?range=1h"> is drawn
+  // with uPlot from that URL's [times, series...] columns. uPlot styles
+  // its own elements through the CSSOM, which the CSP allows. CPU (percent)
+  // takes the left axis and memory (bytes) the right; gaps are null.
+  // The chart takes its colours, grid and fonts from the design tokens
+  // (CSS custom properties), read when it is drawn.
+  var chartTokens = ["--color-accent", "--color-series-blue", "--color-series-violet", "--color-ok", "--color-warn", "--color-err"];
+  function token(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#a3a3a3";
+  }
+  function bytesText(v) {
+    var units = ["B", "KB", "MB", "GB", "TB"];
+    var i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return (v >= 10 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + " " + units[i];
+  }
+  function chartNote(el, text) {
+    var p = document.createElement("p");
+    p.className = "chart-empty";
+    p.textContent = text;
+    el.replaceChildren(p);
+  }
+  function drawChart(el, doc) {
+    var cols = doc.data || [];
+    var has = cols.slice(1).some(function (c) { return c.some(function (v) { return v !== null; }); });
+    if (!has) { chartNote(el, "No samples in this window yet."); return; }
+    var kinds = doc.kinds || [];
+    var hasCPU = kinds.indexOf("cpu") >= 0, hasMem = kinds.indexOf("memory") >= 0;
+    var muted = token("--color-muted"), grid = token("--color-edge"), mono = token("--font-mono");
+    var colors = chartTokens.map(token);
+    var series = [{}];
+    (doc.labels || []).forEach(function (label, i) {
+      var mem = kinds[i] === "memory";
+      series.push({
+        label: label, scale: mem ? "mem" : "cpu", stroke: colors[i % colors.length],
+        width: 1.5, dash: mem ? [5, 4] : undefined, spanGaps: false,
+        value: function (u, v) { return v == null ? "—" : mem ? bytesText(v) : v.toFixed(1) + "%"; }
+      });
+    });
+    var axis = { stroke: muted, font: "11px " + mono, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid, width: 1 } };
+    var width = function () { return Math.max(240, el.clientWidth - 32); };
+    el.replaceChildren();
+    var u = new uPlot({
+      width: width(), height: 220, series: series,
+      scales: {
+        x: { time: true },
+        cpu: { range: function (u, min, max) { return [0, Math.max(max || 0, 5)]; } },
+        mem: { range: function (u, min, max) { return [0, Math.max(max || 0, 1)]; } }
+      },
+      axes: [
+        Object.assign({}, axis),
+        Object.assign({ scale: "cpu", show: hasCPU, size: 56, values: function (u, t) { return t.map(function (v) { return v + "%"; }); } }, axis),
+        Object.assign({ scale: "mem", show: hasMem, side: 1, size: 70, values: function (u, t) { return t.map(bytesText); } }, axis, { grid: { show: false } })
+      ]
+    }, cols, el);
+    el._plot = u;
+    if (typeof ResizeObserver === "function") {
+      el._resize = new ResizeObserver(function () { u.setSize({ width: width(), height: 220 }); });
+      el._resize.observe(el);
+    }
+  }
+  function initCharts(root) {
+    root = root || document;
+    var els = [];
+    if (root.matches && root.matches("[data-metrics]")) els.push(root);
+    root.querySelectorAll("[data-metrics]").forEach(function (e) { els.push(e); });
+    els.forEach(function (el) {
+      if (el.hasAttribute("data-drawn") || typeof uPlot === "undefined") return;
+      el.setAttribute("data-drawn", "");
+      fetch(el.getAttribute("data-metrics"), { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { if (!r.ok) throw new Error("metrics " + r.status); return r.json(); })
+        .then(function (doc) { drawChart(el, doc); })
+        .catch(function () { chartNote(el, "The metrics could not be loaded."); });
+    });
+  }
+  document.addEventListener("htmx:load", function (e) { initCharts(e.detail && e.detail.elt); });
+  // A chart leaving the page releases its plot and observer.
+  document.addEventListener("htmx:beforeCleanupElement", function (e) {
+    var el = e.detail && e.detail.elt;
+    if (!el || !el.hasAttribute || !el.hasAttribute("data-metrics")) return;
+    if (el._resize) { el._resize.disconnect(); el._resize = null; }
+    if (el._plot) { el._plot.destroy(); el._plot = null; }
+  });
+
+  // Log tail: <div data-log> receives one line per event (htmx-ext-sse
+  // appends it). Keep the last 500 lines, and follow the tail unless the
+  // reader scrolled up.
+  var logMax = 500;
+  function watchLog(el) {
+    if (el._watched) return;
+    el._watched = true;
+    // follow is whether the reader is at the bottom, kept from scroll
+    // events: measuring after a line is appended would see the new line's
+    // height as "scrolled up".
+    var follow = true;
+    el.addEventListener("scroll", function () {
+      follow = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+    });
+    new MutationObserver(function () {
+      while (el.childElementCount > logMax) el.removeChild(el.firstElementChild);
+      if (follow) el.scrollTop = el.scrollHeight;
+    }).observe(el, { childList: true });
+  }
+  function initLogs(root) {
+    root = root || document;
+    if (root.matches && root.matches("[data-log]")) watchLog(root);
+    root.querySelectorAll("[data-log]").forEach(watchLog);
+  }
+  document.addEventListener("htmx:load", function (e) { initLogs(e.detail && e.detail.elt); });
+
+  function ready() {
+    sizeBars(document);
+    initCharts(document);
+    initLogs(document);
+    if (navigator.onLine === false) setLive(false);
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", ready);
+  } else {
+    ready();
+  }
+})();

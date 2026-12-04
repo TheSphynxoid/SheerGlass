@@ -1,0 +1,40 @@
+# SheerGlass upgrade on request. Installed by `sheerglassd install-units` and
+# by `sheerglassd upgrade` (docs/install.md, Upgrading).
+# Started by sheerglass-update.path when sheerglassd writes an upgrade
+# request; never enabled on its own. It runs as root: it reads the request
+# (a version, nothing else is trusted), downloads that release, verifies it
+# against the root keys in /etc/sheerglass/release.yaml and runs the same
+# upgrade as `sudo sheerglassd upgrade`. That upgrade writes /usr/local/bin,
+# /usr/local/lib/sheerglass, /etc/systemd/system, the state directory and
+# /root/sheerglass-backups, and drives systemctl, so the sandbox below stays
+# minimal: no ProtectSystem or ProtectHome. Its status is in
+# /var/lib/sheerglass-update/status.json.
+[Unit]
+Description=SheerGlass upgrade on request
+After=network-online.target
+Wants=network-online.target
+# sheerglass-update.path starts this again for as long as a request file
+# exists. The service removes the request before anything else, but should
+# that ever fail, this stops the loop: after 10 starts in 10 minutes systemd
+# refuses more and the path unit fails (docs/install.md says how to reset).
+# The limit counts every start, so it stays well above what an owner
+# retrying refused requests (a bad release.yaml, a missing token) reaches.
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/sheerglassd upgrade --request
+StateDirectory=sheerglass-update
+StateDirectoryMode=0755
+# The fetch alone may take 15 minutes; the database snapshot, the health
+# checks and the agent's report come on top. Killed mid-swap, the box would
+# be left between releases, so the margin is generous.
+TimeoutStartSec=60min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

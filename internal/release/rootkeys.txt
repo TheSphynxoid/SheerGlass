@@ -1,0 +1,6 @@
+# The default root public keys, one per line (standard base64 of the 32-byte
+# ed25519 key). A box with no /etc/sheerglass/release.yaml trusts these roots
+# to sign the release signing keys. The matching private keys are kept offline
+# by the owner. Filled in at the key ceremony (docs/releasing.md); never put a
+# test key here.
+mX8iNARPds2Kb0JRhCNAF1FYTaLgajhIeNLehVPNS/U=

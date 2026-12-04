@@ -1,0 +1,274 @@
+package pages
+
+import (
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// NodeCard is one node on the Overview: its health, and its data volume.
+type NodeCard struct {
+	Name     string
+	Arch     string
+	Location string
+	Online   bool
+	Seen     string // when it was last seen, for the offline badge
+	// The data volume: Used of Size. HasSize is false when the node never
+	// told its disk size.
+	Used, Size string
+	HasSize    bool
+	Pct        float64
+}
+
+// Containers is the count of containers by state.
+type Containers struct {
+	Running, Restarting, Failed int
+}
+
+// NightCell is one night of the backup strip.
+type NightCell struct {
+	Date  string // YYYY-MM-DD, the key
+	Day   string // "Thu 3"
+	State string // "ok", "partial", "failed", "pending" or "none"
+	Text  string // "2/2"
+	Title string
+}
+
+// WarnLine is one warning: a banner (or, when Error, an error line).
+type WarnLine struct {
+	Error   bool
+	Word    string
+	Message string
+}
+
+// Spark is a server-rendered sparkline: the polyline's points in a
+// 100 x 24 box, and what the chart says for a screen reader.
+type Spark struct {
+	Points string
+	Label  string
+	Now    string
+}
+
+// AppRow is one app in the table.
+type AppRow struct {
+	Name       string
+	StatusKind components.BadgeKind
+	Status     string
+	Domain     string
+	CPU        *Spark // nil: no samples
+	Memory     string
+	LastBackup string
+	Href       string
+}
+
+// OverviewBody is what the live part of the Overview shows: the page
+// renders it and so does every event of the stream.
+type OverviewBody struct {
+	Nodes      []NodeCard
+	Containers Containers
+	Nights     []NightCell
+	Warnings   []WarnLine
+	Apps       []AppRow
+	// Telemetry is whether metrics exist: without it the CPU and memory
+	// columns are left out.
+	Telemetry bool
+	// Checklist fills the checklist slot; nil leaves it empty.
+	Checklist templ.Component
+}
+
+// OverviewProps is the whole page. Notices are what the last action
+// answered with (a refusal, a warning).
+type OverviewProps struct {
+	Layout  components.LayoutProps
+	Body    OverviewBody
+	Notices []WarnLine
+}
+
+// Overview is the landing page. Its body is replaced by each event of
+// /events/overview (htmx-ext-sse swaps it in place). An action's notices
+// sit outside it, in #overview-notice, so the next event cannot wipe them.
+templ Overview(p OverviewProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Overview", "")
+		<div id="overview-notice" class="overview-notice" aria-live="polite">
+			@OverviewNotices(p.Notices)
+		</div>
+		<div id="overview" class="overview" hx-ext="sse" sse-connect="/events/overview" sse-swap="overview">
+			@OverviewContent(p.Body)
+		</div>
+	}
+}
+
+// OverviewNotices are an action's answers, as banners: the content of
+// #overview-notice.
+templ OverviewNotices(ws []WarnLine) {
+	for _, w := range ws {
+		if w.Error {
+			@components.Banner(components.BannerErr, w.Word, nil) {
+				{ w.Message }
+			}
+		} else {
+			@components.Banner(components.BannerWarn, w.Word, nil) {
+				{ w.Message }
+			}
+		}
+	}
+}
+
+// OverviewNoticesOOB replaces the content of #overview-notice from an
+// answer swapped elsewhere (an out-of-band swap); no notices clears it.
+templ OverviewNoticesOOB(ws []WarnLine) {
+	<div id="overview-notice" hx-swap-oob="innerHTML">
+		@OverviewNotices(ws)
+	</div>
+}
+
+func nightIcon(state string) string {
+	switch state {
+	case "ok":
+		return "check"
+	case "partial":
+		return "triangle-alert"
+	case "failed":
+		return "x"
+	}
+	return "minus"
+}
+
+func pctText(p float64) string { return strconv.FormatFloat(p, 'f', 0, 64) + "%" }
+
+// OverviewContent is the Overview's body without the page around it: the
+// fragment each event carries.
+templ OverviewContent(b OverviewBody) {
+	for _, w := range b.Warnings {
+		if w.Error {
+			@components.Banner(components.BannerErr, w.Word, nil) {
+				{ w.Message }
+			}
+		} else {
+			@components.Banner(components.BannerWarn, w.Word, nil) {
+				{ w.Message }
+			}
+		}
+	}
+	<div id="checklist-slot" class="checklist-slot">
+		if b.Checklist != nil {
+			@b.Checklist
+		}
+	</div>
+	if len(b.Nodes) == 0 {
+		@components.Empty("server", "No node has joined", "Install the agent on a machine with a join token; it appears here once it connects.")
+	} else {
+		@components.Stats() {
+			for _, n := range b.Nodes {
+				@components.Stat("Node", n.Name, "") {
+					<div class="stat-note">
+						if n.Online {
+							@components.Badge(components.BadgeOK, "Online")
+						} else {
+							@components.Badge(components.BadgeErr, "Offline")
+						}
+						<span class="cell-muted">{ n.Arch } · { n.Location }</span>
+					</div>
+					if !n.Online && n.Seen != "" {
+						<div class="stat-sub">Last seen { n.Seen }</div>
+					}
+				}
+			}
+			for _, n := range b.Nodes {
+				@components.Stat(dataLabel(n, len(b.Nodes)), n.Used, dataUnit(n)) {
+					if n.HasSize {
+						@components.Bar(n.Pct)
+						<div class="stat-sub">{ pctText(n.Pct) } of the data disk</div>
+					} else {
+						<div class="stat-sub">Disk size not reported</div>
+					}
+				}
+			}
+			@components.Stat("Containers", strconv.Itoa(b.Containers.Running), "running") {
+				<div class="stat-note">
+					if b.Containers.Restarting > 0 {
+						@components.Badge(components.BadgeWarn, strconv.Itoa(b.Containers.Restarting)+" restarting")
+					} else {
+						@components.Badge(components.BadgeNeutral, "0 restarting")
+					}
+					if b.Containers.Failed > 0 {
+						@components.Badge(components.BadgeErr, strconv.Itoa(b.Containers.Failed)+" failed")
+					} else {
+						@components.Badge(components.BadgeNeutral, "0 failed")
+					}
+				</div>
+			}
+		}
+	}
+	<section class="panel nights-panel" aria-labelledby="nights-h">
+		<h2 id="nights-h" class="section-title">Backups, last seven nights</h2>
+		<ol class="nights">
+			for _, n := range b.Nights {
+				<li class={ "night night-" + n.State } data-night={ n.Date } title={ n.Title }>
+					<span class="night-day">{ n.Day }</span>
+					<span class="night-mark">
+						@components.Icon(nightIcon(n.State))
+						<span>{ n.Text }</span>
+					</span>
+				</li>
+			}
+		</ol>
+	</section>
+	if len(b.Apps) == 0 {
+		@components.Empty("box", "No apps yet", "Deploy one with sheerglass deploy; it shows up here.")
+	} else {
+		@components.Table(appHeaders(b.Telemetry)) {
+			for _, a := range b.Apps {
+				<tr>
+					<td><b>{ a.Name }</b></td>
+					<td>@components.Badge(a.StatusKind, a.Status)</td>
+					<td class="cell-muted">{ a.Domain }</td>
+					if b.Telemetry {
+						<td>
+							if a.CPU != nil {
+								<span class="spark-cell">
+									<svg class="spark" viewBox="0 0 100 24" preserveAspectRatio="none" role="img" aria-label={ a.CPU.Label }>
+										<polyline points={ a.CPU.Points } fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"></polyline>
+									</svg>
+									<span class="cell-muted">{ a.CPU.Now }</span>
+								</span>
+							} else {
+								<span class="cell-muted">—</span>
+							}
+						</td>
+						<td class="cell-muted whitespace-nowrap">{ a.Memory }</td>
+					}
+					<td class="cell-muted whitespace-nowrap">{ a.LastBackup }</td>
+					<td class="cell-end">
+						<a id={ "app-" + a.Name + "-open" } class="link" href={ templ.SafeURL(a.Href) }>
+							<span>Open</span>
+							@components.Icon("arrow-right")
+						</a>
+					</td>
+				</tr>
+			}
+		}
+	}
+}
+
+func appHeaders(telemetry bool) []string {
+	if telemetry {
+		return []string{"App", "Status", "Domain", "CPU", "Memory", "Last backup", "Details"}
+	}
+	return []string{"App", "Status", "Domain", "Last backup", "Details"}
+}
+
+func dataLabel(n NodeCard, nodes int) string {
+	if nodes > 1 {
+		return "Data volume · " + n.Name
+	}
+	return "Data volume"
+}
+
+func dataUnit(n NodeCard) string {
+	if n.HasSize {
+		return "of " + n.Size
+	}
+	return ""
+}

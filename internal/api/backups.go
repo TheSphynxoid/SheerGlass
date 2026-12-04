@@ -1,0 +1,422 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Backup runs and requests. Agents report each run of a job in their
+// assignment; the control plane records the run, audits it and derives
+// each resource's status from the runs. The owner asks for on-demand runs,
+// which the node holding the resource fetches on its next poll.
+
+// maxRunError bounds the stored error text of a run.
+const maxRunError = 2000
+
+// requestTTL is how long an on-demand request waits for its node.
+const requestTTL = 24 * time.Hour
+
+// auditSelfActor is the actor of the control plane's own state backups.
+const auditSelfActor = "sheerglass"
+
+// recordRun stores r (reported by nodeID, "" for the control plane) and
+// audits it: backup.failed for any failed run, else backup.ok for backups
+// and backup.check for checks. An on-demand request named by r is marked
+// done.
+func (s *Service) recordRun(ctx context.Context, org, nodeID, actor string, r BackupResult) error {
+	if len(r.Error) > maxRunError {
+		r.Error = r.Error[:maxRunError] + "..."
+	}
+	if r.At.IsZero() {
+		r.At = time.Now()
+	}
+	return s.st.Tx(ctx, func(tx *store.Store) error {
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
+			VALUES(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM backup_runs WHERE org_id=?), ?,?,?,?,?,?,?,?,?)`,
+			org, org, nodeID, r.App, r.Resource, r.Target, r.Kind, r.OK, r.Error, r.SizeBytes, r.At.UnixNano()); err != nil {
+			return err
+		}
+		if r.RequestID != "" {
+			if _, err := tx.Q().ExecContext(ctx, `UPDATE backup_requests SET done_at=? WHERE org_id=? AND id=? AND node_id=? AND done_at=0`,
+				time.Now().UnixNano(), org, r.RequestID, nodeID); err != nil {
+				return err
+			}
+		}
+		action := "backup.failed" // any failed run, checks included
+		switch {
+		case r.OK && r.Kind == backup.KindBackup:
+			action = "backup.ok"
+		case r.OK:
+			action = "backup.check"
+		}
+		data := map[string]any{"target": r.Target, "kind": r.Kind, "ok": r.OK, "size_bytes": r.SizeBytes}
+		if r.Error != "" {
+			data["error"] = r.Error
+		}
+		if r.RequestID != "" {
+			data["request"] = r.RequestID
+		}
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: action,
+			Target: r.App + "/" + r.Resource, Data: data})
+		return err
+	})
+}
+
+// handleBackupResult records one run the node reports. The node may report
+// only jobs and targets of its current assignment.
+func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p principal) {
+	ctx := r.Context()
+	var res BackupResult
+	if !readJSON(w, r, &res) {
+		return
+	}
+	switch res.Kind {
+	case backup.KindBackup, backup.KindCheck, backup.KindCheckFull:
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("kind %q must be %s, %s or %s", res.Kind,
+			backup.KindBackup, backup.KindCheck, backup.KindCheckFull))
+		return
+	}
+	a, err := s.assignment(ctx, p.org, p.nodeID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	var job *model.BackupJob
+	if a != nil {
+		for i := range a.Backups {
+			if a.Backups[i].App == res.App && a.Backups[i].Resource == res.Resource {
+				job = &a.Backups[i]
+			}
+		}
+	}
+	if job == nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("this node has no backup job for %s/%s", res.App, res.Resource))
+		return
+	}
+	if !slices.ContainsFunc(job.Targets, func(t model.BackupTarget) bool { return t.Name == res.Target }) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%s/%s has no backup target %q", res.App, res.Resource, res.Target))
+		return
+	}
+	if err := s.recordRun(ctx, p.org, p.nodeID, p.actor(), res); err != nil {
+		internalError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// RecordSelfBackup stores and audits a run of the control plane's own
+// state backup.
+func (s *Service) RecordSelfBackup(ctx context.Context, org string, r backup.Result) error {
+	return s.recordRun(ctx, org, "", auditSelfActor, r)
+}
+
+// SelfBackupTarget returns the off-box target the control plane's state
+// is backed up to, with its password; nil, nil when backup.self_target
+// names no off-box target. Errors name the secret, never its value.
+func (s *Service) SelfBackupTarget(ctx context.Context, org string) (*model.BackupTarget, error) {
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	t, ok := backup.SelfTargetConf(snap.Backup)
+	if !ok {
+		return nil, nil
+	}
+	pw, err := s.vault.Resolve(ctx, org, backup.PlatformApp, t.PasswordSecret)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("backup target %q has no password: set the secret %s/%s", t.Name, backup.PlatformApp, t.PasswordSecret)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("backup target %q: password %s: %w", t.Name, t.PasswordSecret, err)
+	}
+	return &model.BackupTarget{Name: t.Name, Repo: t.Repo, Password: pw, Offbox: t.Offbox}, nil
+}
+
+// runs returns app/resource's runs, oldest first.
+func (s *Service) runs(ctx context.Context, org, app, resource string) ([]backup.Result, error) {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT target, kind, ok, error, size_bytes, at FROM backup_runs
+		WHERE org_id=? AND app=? AND resource=? ORDER BY at, seq`, org, app, resource)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []backup.Result
+	for rows.Next() {
+		r := backup.Result{App: app, Resource: resource}
+		var at int64
+		if err := rows.Scan(&r.Target, &r.Kind, &r.OK, &r.Error, &r.SizeBytes, &at); err != nil {
+			return nil, err
+		}
+		r.At = time.Unix(0, at).UTC()
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// backupStatuses computes the status of every backup job in the org's
+// assignments, sorted by resource.
+func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatus, error) {
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	out := []BackupStatus{}
+	for _, n := range nodes {
+		a, err := s.assignment(ctx, org, n.ID)
+		if err != nil {
+			return nil, err
+		}
+		if a == nil {
+			continue
+		}
+		for _, j := range a.Backups {
+			var targets []backup.TargetInfo
+			for _, t := range j.Targets {
+				ti := backup.TargetInfo{Name: t.Name, Offbox: t.Offbox}
+				if c, ok := targetConf(snap, t.Name); ok {
+					ti.PricePerGBMonth = c.PricePerGBMonth
+				}
+				targets = append(targets, ti)
+			}
+			runs, err := s.runs(ctx, org, j.App, j.Resource)
+			if err != nil {
+				return nil, err
+			}
+			st := backup.Compute(j.App+"/"+j.Resource, j.Off, targets, runs, now)
+			for _, t := range targets {
+				st.Targets = append(st.Targets, t.Name)
+			}
+			out = append(out, st)
+		}
+	}
+	slices.SortFunc(out, func(a, b BackupStatus) int { return strings.Compare(a.Resource, b.Resource) })
+	return out, nil
+}
+
+// selfBackupStatus is the status line of the control plane's own backup,
+// its state (backup.SelfState, from the same inputs as the line), and its
+// off-box target's name ("" when none). The state is not backed up off-box
+// unless the state is backup.SelfProtected.
+func (s *Service) selfBackupStatus(ctx context.Context, org string) (line, state, target string, err error) {
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return "", "", "", err
+	}
+	t, ok := backup.SelfTargetConf(snap.Backup)
+	if !ok {
+		return backup.NoSelfBackup, backup.SelfNone, "", nil
+	}
+	runs, err := s.runs(ctx, org, backup.SelfApp, backup.SelfResource)
+	if err != nil {
+		return "", "", "", err
+	}
+	var last *backup.Result
+	for i := range runs {
+		if runs[i].Target == t.Name && runs[i].Kind == backup.KindBackup {
+			last = &runs[i]
+		}
+	}
+	now := time.Now()
+	return backup.SelfStatus(t.Name, last, now), backup.SelfState(t.Name, last, now), t.Name, nil
+}
+
+// backupWarnings are the warnings of org's backups: the state not backed
+// up off-box (its line, selfLine), then each failed job.
+func backupWarnings(selfLine string, notBackedUp bool, bs []BackupStatus) []Warning {
+	var out []Warning
+	if notBackedUp {
+		out = append(out, Warning{Kind: WarnSelfBackup, Message: selfLine})
+	}
+	for _, b := range bs {
+		if b.State != backup.StateFailed {
+			continue
+		}
+		msg := "backup of " + b.Resource + " failed"
+		if b.LastError != "" {
+			msg += ": " + b.LastError
+		}
+		out = append(out, Warning{Kind: WarnBackupFailed, Message: msg})
+	}
+	return out
+}
+
+// handleBackups answers GET /v1/backups (Service.Backups).
+func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.Backups(r.Context(), p.org)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// Backups lists every resource's backup status, sorted by resource.
+func (s *Service) Backups(ctx context.Context, org string) ([]BackupStatus, error) {
+	return s.backupStatuses(ctx, org)
+}
+
+// handleBackupRun answers POST /v1/backups/run (Service.RunBackup).
+func (s *Server) handleBackupRun(w http.ResponseWriter, r *http.Request, p principal) {
+	var req BackupRunRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	res, err := s.RunBackup(r.Context(), p.as(r.Context()), req)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// handleBackupCheck answers POST /v1/backups/check (Service.CheckBackup).
+func (s *Server) handleBackupCheck(w http.ResponseWriter, r *http.Request, p principal) {
+	var req BackupRunRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	res, err := s.CheckBackup(r.Context(), p.as(r.Context()), req)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func newBackupRequestID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "br-" + hex.EncodeToString(b), nil
+}
+
+// RunBackup queues an on-demand backup of req's resource for the node
+// holding it and audits backup.request. Full is KindInvalid (it applies to
+// checks only); no job for the resource is KindNotFound, backups off in
+// its spec KindConflict.
+func (s *Service) RunBackup(ctx context.Context, a Actor, req BackupRunRequest) (BackupRunResponse, error) {
+	if req.Full {
+		return BackupRunResponse{}, serviceErr(KindInvalid, "full applies to checks only")
+	}
+	return s.queueBackup(a.with(ctx), a, req, backup.KindBackup)
+}
+
+// CheckBackup queues an on-demand check (a full one with req.Full) of req's
+// resource, as RunBackup does.
+func (s *Service) CheckBackup(ctx context.Context, a Actor, req BackupRunRequest) (BackupRunResponse, error) {
+	kind := backup.KindCheck
+	if req.Full {
+		kind = backup.KindCheckFull
+	}
+	return s.queueBackup(a.with(ctx), a, req, kind)
+}
+
+// queueBackup queues an on-demand run of kind for the node holding the
+// resource, audits backup.request and wakes the node.
+func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest, kind string) (BackupRunResponse, error) {
+	nodeID, job, err := s.findJob(ctx, a.Org, req.App, req.Resource)
+	if err != nil {
+		return BackupRunResponse{}, err
+	}
+	switch {
+	case job == nil:
+		return BackupRunResponse{}, serviceErr(KindNotFound, "no backup job for %s/%s on any node", req.App, req.Resource)
+	case job.Off:
+		return BackupRunResponse{}, serviceErr(KindConflict, "backups of %s/%s are off in its spec", req.App, req.Resource)
+	}
+	id, err := newBackupRequestID()
+	if err != nil {
+		return BackupRunResponse{}, err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
+			VALUES(?,?,?,?,?,?,?,?)`, a.Org, id, nodeID, req.App, req.Resource, kind, a.Name, time.Now().UnixNano()); err != nil {
+			return err
+		}
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "backup.request",
+			Target: req.App + "/" + req.Resource, Data: map[string]any{"request": id, "kind": kind, "node": nodeID}})
+		return err
+	})
+	if err != nil {
+		return BackupRunResponse{}, err
+	}
+	s.wake.notify(nodeKey(a.Org, nodeID)) // the node fetches it now, not at its next poll
+	return BackupRunResponse{RequestID: id}, nil
+}
+
+// findJob returns the node whose assignment has app/resource's backup job,
+// and the job; a nil job when none has.
+func (s *Service) findJob(ctx context.Context, org, app, resource string) (string, *model.BackupJob, error) {
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, n := range nodes {
+		a, err := s.assignment(ctx, org, n.ID)
+		if err != nil {
+			return "", nil, err
+		}
+		if a == nil {
+			continue
+		}
+		for i, j := range a.Backups {
+			if j.App == app && j.Resource == resource {
+				return n.ID, &a.Backups[i], nil
+			}
+		}
+	}
+	return "", nil, nil
+}
+
+// handleBackupRequests lists the node's pending on-demand runs (at most
+// requestTTL old), oldest first, then its pending imports.
+func (s *Server) handleBackupRequests(w http.ResponseWriter, r *http.Request, p principal) {
+	ctx := r.Context()
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT id, app, resource, kind FROM backup_requests
+		WHERE org_id=? AND node_id=? AND done_at=0 AND created_at>? ORDER BY created_at, rowid`,
+		p.org, p.nodeID, time.Now().Add(-requestTTL).UnixNano())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	defer rows.Close()
+	out := BackupRequestsResponse{Requests: []BackupRequest{}}
+	for rows.Next() {
+		var q BackupRequest
+		if err := rows.Scan(&q.ID, &q.App, &q.Resource, &q.Kind); err != nil {
+			internalError(w, err)
+			return
+		}
+		out.Requests = append(out.Requests, q)
+	}
+	if err := rows.Err(); err != nil {
+		internalError(w, err)
+		return
+	}
+	imports, err := s.pendingImports(ctx, p.org, p.nodeID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	out.Requests = append(out.Requests, imports...)
+	writeJSON(w, http.StatusOK, out)
+}

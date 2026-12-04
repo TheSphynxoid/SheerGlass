@@ -1,0 +1,397 @@
+// Package agent is the core of sheerglass-agent: it long-polls its node's
+// assignment from the control plane, guards it, persists it, applies it
+// through a Runtime and reports. When the control plane is unreachable it
+// keeps reconciling the last persisted assignment.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/registry"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+)
+
+// Event kinds the agent reports.
+const (
+	EventRejected    = "assignment.rejected"
+	EventApplyFailed = "apply.failed"
+	EventRuntime     = "runtime"
+)
+
+// Agent runs one node. Set the interval fields before Run; New fills them
+// with the production values.
+type Agent struct {
+	Client   *api.Client
+	NodeID   string
+	StateDir string
+	DataRoot string // volumes live under <DataRoot>/volumes
+	Runtime  runtime.Runtime
+
+	Backoff        time.Duration // first wait after a failed poll; doubles
+	MaxBackoff     time.Duration // cap on that wait
+	ReconcileEvery time.Duration // re-apply period while the server is unreachable
+	PollTimeout    time.Duration // upper bound on one long-poll request
+	ReportTimeout  time.Duration // upper bound on one report request
+	VolumeInterval time.Duration // least time between volume measurements
+	VolumeTimeout  time.Duration // upper bound on one volume measurement
+	Logf           func(format string, args ...any)
+	// RsyncPath is the host rsync volume imports run (DefaultRsyncPath
+	// when empty); Rsync, when set, replaces it (tests).
+	RsyncPath string
+	Rsync     backup.Runner
+	// ImportRoots are the host directories volume imports may read
+	// (agent.yaml import_roots); none refuses volume imports.
+	ImportRoots []string
+	// RegistryAuthFile is the Docker config.json whose auths hostnames each
+	// report carries (agent.yaml registry_auth_file); unset reports none.
+	RegistryAuthFile string
+	// Version is this agent's version, sent with each poll and written to
+	// LastReportFile.
+	Version string
+	// Follower, when set, acts on the version a poll's answer asks the
+	// agent to follow; nil ignores it.
+	Follower *Follower
+
+	current *model.Assignment // last applied (or attempted) assignment
+	applied int64             // its generation
+	seen    int64             // highest generation received, applied or rejected
+	pending []api.Event       // events not yet delivered
+
+	volumes     []api.VolumeUsage // last measured use of current's volumes
+	measuredAt  time.Time
+	measuredGen int64 // generation whose volumes were measured
+
+	backups *backup.Scheduler // nil unless EnableBackups
+
+	persist func(dir string, a *model.Assignment) error // replaced in tests
+}
+
+// New returns an Agent with the production intervals.
+func New(c *api.Client, nodeID, stateDir string, rt runtime.Runtime) *Agent {
+	return &Agent{
+		Client: c, NodeID: nodeID, StateDir: stateDir, Runtime: rt,
+		Backoff: time.Second, MaxBackoff: 30 * time.Second, ReconcileEvery: 30 * time.Second,
+		PollTimeout: 2 * time.Minute, ReportTimeout: 15 * time.Second, VolumeInterval: 5 * time.Minute,
+		VolumeTimeout: 30 * time.Second, Logf: log.Printf, persist: persist,
+	}
+}
+
+func (a *Agent) logf(format string, args ...any) {
+	if a.Logf != nil {
+		a.Logf(format, args...)
+	}
+}
+
+// Run loops until ctx ends: long-poll for an assignment newer than the last
+// one seen, guard it, persist it, apply it and report. It first applies the
+// persisted assignment, so a crash between persisting and applying is
+// finished on the next start.
+func (a *Agent) Run(ctx context.Context) error {
+	prev, err := loadPersisted(a.StateDir)
+	if err != nil {
+		return err
+	}
+	if prev != nil {
+		a.current, a.applied, a.seen = prev, prev.Generation, prev.Generation
+		a.setBackupJobs(prev)
+	}
+	// One line so a control plane that lost state (it never answers above
+	// after) is easy to spot.
+	a.logf("sheerglass-agent: starting with persisted generation %d; first poll after=%d", a.applied, a.seen)
+	if prev != nil {
+		a.apply(ctx, prev)
+	}
+	defer a.runBackups(ctx)()
+	backoff := a.Backoff
+	var reconcile *time.Ticker
+	defer func() {
+		if reconcile != nil {
+			reconcile.Stop()
+		}
+	}()
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		next, target, err := a.poll(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			a.logf("sheerglass-agent: poll: %v (retrying in %s)", err, backoff)
+			if reconcile == nil {
+				reconcile = time.NewTicker(a.ReconcileEvery)
+			}
+			if err := a.wait(ctx, backoff, reconcile.C); err != nil {
+				return err
+			}
+			backoff = min(backoff*2, a.MaxBackoff)
+			continue
+		}
+		if reconcile != nil {
+			reconcile.Stop()
+			reconcile = nil
+		}
+		a.lastReport()
+		// A self-upgrade's outcome is reported at the first poll after
+		// it (report sends it).
+		if res, _ := a.upgradeOutcome(); res != nil {
+			a.report(ctx, nil)
+		}
+		handled := next == nil || a.handle(ctx, next)
+		if a.Follower != nil && target != "" {
+			a.Follower.Follow(ctx, target)
+		}
+		// After handle, so requests find the jobs of a new assignment.
+		a.fetchBackupRequests(ctx)
+		if handled {
+			backoff = a.Backoff
+			continue
+		}
+		// The assignment could not be handled now (runtime or disk
+		// trouble). The server will answer at once with it again, so wait.
+		if err := a.wait(ctx, backoff, nil); err != nil {
+			return err
+		}
+		backoff = min(backoff*2, a.MaxBackoff)
+	}
+}
+
+// poll long-polls for an assignment newer than seen; it also returns the
+// version the server asks the agent to follow ("" for none).
+func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
+	pctx, cancel := context.WithTimeout(ctx, a.PollTimeout)
+	defer cancel()
+	ans, err := a.Client.Poll(pctx, a.NodeID, a.seen, a.Version)
+	return ans.Assignment, ans.TargetVersion, err
+}
+
+// wait sleeps d, re-applying the current assignment on every reconcile tick.
+func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		case <-tick:
+			if a.current != nil {
+				a.apply(ctx, a.current)
+			}
+		}
+	}
+}
+
+// handle guards, persists, applies and reports one received assignment. It
+// returns false when the assignment must be fetched again after a back-off
+// because the runtime or the disk failed.
+func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
+	if next.Generation <= a.applied {
+		a.reject(ctx, fmt.Sprintf("generation %d is not newer than applied generation %d", next.Generation, a.applied))
+		return true
+	}
+	if next.RefusesRemoveAll() {
+		running, err := a.Runtime.Running(ctx)
+		if err != nil {
+			// Unknown: do not apply. seen is not advanced, so the next
+			// poll fetches it again.
+			a.logf("sheerglass-agent: list running containers: %v", err)
+			a.event(EventRuntime, "cannot list running containers: "+err.Error())
+			a.report(ctx, nil)
+			return false
+		}
+		if len(running) > 0 {
+			a.seen = max(a.seen, next.Generation)
+			a.reject(ctx, fmt.Sprintf("generation %d would remove all %d running containers; redeploy with confirm_remove_all to allow it",
+				next.Generation, len(running)))
+			return true
+		}
+	}
+	if err := a.persist(a.StateDir, next); err != nil {
+		// Applying an assignment that would not survive a restart could
+		// leave the node running something it later forgets; keep the old.
+		a.logf("sheerglass-agent: persist assignment: %v", err)
+		a.event(EventApplyFailed, fmt.Sprintf("generation %d not applied: cannot persist it: %v", next.Generation, err))
+		a.report(ctx, nil)
+		return false
+	}
+	a.current, a.applied, a.seen = next, next.Generation, max(a.seen, next.Generation)
+	a.setBackupJobs(next)
+	a.apply(ctx, next)
+	return true
+}
+
+// reject reports a refused assignment; the last applied one stays.
+func (a *Agent) reject(ctx context.Context, msg string) {
+	a.logf("sheerglass-agent: rejected assignment: %s", msg)
+	a.event(EventRejected, msg)
+	a.report(ctx, nil)
+}
+
+// maxPending bounds undelivered events during a long outage; the oldest go.
+const maxPending = 100
+
+func (a *Agent) event(kind, msg string) {
+	a.pending = append(a.pending, api.Event{At: time.Now().UTC(), Kind: kind, Message: msg})
+	if n := len(a.pending) - maxPending; n > 0 {
+		a.pending = append([]api.Event(nil), a.pending[n:]...)
+	}
+}
+
+// apply runs the runtime on as and reports the outcome.
+func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
+	rep, err := a.Runtime.Apply(ctx, as)
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		return
+	}
+	for _, e := range rep.Events {
+		a.event(EventRuntime, e)
+	}
+	states := toStates(rep.Containers)
+	if err != nil {
+		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)
+		a.event(EventApplyFailed, fmt.Sprintf("generation %d: %v", as.Generation, err))
+		states = markFailed(states, as, err)
+	}
+	a.report(ctx, states)
+}
+
+// report sends states (nil: what the runtime observes now; when it cannot
+// tell, the report says containers_unknown), the pending events and the
+// volume usage, within ReportTimeout. Failure keeps the events for the next
+// report.
+func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
+	r := api.Report{Generation: a.applied, Seen: a.seen, Containers: states, Events: a.pending,
+		Volumes: a.volumeUsage(ctx)}
+	r.RegistryHosts = a.registryHosts()
+	outcome, outcomeFile := a.upgradeOutcome()
+	if outcome != nil {
+		rec := outcome.UpgradeRecord
+		r.Upgrade = &rec
+	}
+	if states == nil {
+		obs, err := a.Runtime.Running(ctx)
+		if err != nil {
+			a.logf("sheerglass-agent: list running containers: %v", err)
+			r.ContainersUnknown = true
+		} else {
+			r.Containers = toStates(obs)
+		}
+	}
+	if r.Events == nil {
+		r.Events = []api.Event{}
+	}
+	if a.ReportTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, a.ReportTimeout)
+		defer cancel()
+	}
+	err := a.Client.Report(ctx, a.NodeID, r)
+	var ae *api.Error
+	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest {
+		// The outcome must never block reports: send the same report
+		// without it at once, and offer the outcome again at the next poll,
+		// up to maxOutcomeRefusals times or outcomeMaxAge. A server older
+		// than the field refuses it for good (strict decoding).
+		outcome.Refused++
+		if strings.Contains(ae.Message, `unknown field "upgrade"`) || outcome.Refused >= maxOutcomeRefusals ||
+			time.Since(outcome.At) > outcomeMaxAge {
+			a.logf("sheerglass-agent: the server refused the self-upgrade outcome (%s %s); it stays in %s only", outcome.Event, outcome.To, outcomeFile)
+			outcome.Reported = true
+		} else {
+			a.logf("sheerglass-agent: the server refused the self-upgrade outcome (%s %s); offering it again at the next poll", outcome.Event, outcome.To)
+		}
+		if werr := WriteUpgradeResult(outcomeFile, *outcome); werr != nil {
+			a.logf("sheerglass-agent: writing %s: %v", outcomeFile, werr)
+		}
+		outcome = nil
+		r.Upgrade = nil
+		err = a.Client.Report(ctx, a.NodeID, r)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			a.logf("sheerglass-agent: report: %v", err)
+		}
+		return
+	}
+	a.pending = nil
+	a.lastReport()
+	if outcome != nil {
+		outcome.Reported = true
+		if err := WriteUpgradeResult(outcomeFile, *outcome); err != nil {
+			a.logf("sheerglass-agent: writing %s: %v", outcomeFile, err)
+		}
+	}
+}
+
+// registryHosts lists the registries the node is logged in to: empty, not
+// nil, when there are none; nil (left out of the report) when unset or when
+// the file cannot be read, which is logged without its contents.
+func (a *Agent) registryHosts() []string {
+	if a.RegistryAuthFile == "" {
+		return nil
+	}
+	hosts, err := registry.AuthHosts(a.RegistryAuthFile)
+	if err != nil {
+		a.logf("sheerglass-agent: %v", err)
+		return nil
+	}
+	if hosts == nil {
+		hosts = []string{}
+	}
+	return hosts
+}
+
+// toStates converts observed containers. It copies only names, states and
+// engine messages: nothing from a model.Container's Env reaches a report.
+func toStates(obs []runtime.Observed) []api.ContainerState {
+	out := make([]api.ContainerState, 0, len(obs))
+	for _, o := range obs {
+		out = append(out, api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error})
+	}
+	return out
+}
+
+// markFailed gives every container of as that has no reported error the
+// apply error, so the server can fail the deployment instead of waiting.
+func markFailed(states []api.ContainerState, as *model.Assignment, err error) []api.ContainerState {
+	idx := map[string]int{}
+	for i, s := range states {
+		idx[s.Name] = i
+	}
+	for _, c := range as.Containers {
+		i, ok := idx[c.Name]
+		if !ok {
+			states = append(states, api.ContainerState{Name: c.Name, Error: err.Error()})
+			continue
+		}
+		if states[i].Error == "" && states[i].State != api.StateRunning {
+			states[i].Error = err.Error()
+		}
+	}
+	return states
+}
+
+// HTTPClient is the agent's HTTP client: a blackholed or half-open server
+// fails fast (5 s dial and TLS handshake), while the response-header wait
+// outlasts the server's long-poll. It has no overall timeout; each request
+// is bounded by PollTimeout or ReportTimeout through its context.
+func HTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	tr.TLSHandshakeTimeout = 5 * time.Second
+	tr.ResponseHeaderTimeout = api.DefaultPollTimeout + 30*time.Second
+	return &http.Client{Transport: tr}
+}

@@ -1,0 +1,17 @@
+# SheerGlass upgrade requests. Installed by `sheerglassd install-units` and
+# by `sheerglassd upgrade` (docs/install.md, Upgrading).
+# sheerglassd, which runs unprivileged, asks for an upgrade by writing a
+# version to the request file; this starts sheerglass-update.service, which
+# runs as root, downloads and verifies that release itself, and upgrades.
+# PathExists, not PathChanged: a request already there when this unit starts
+# (at boot, after it was disabled, after a restart) is still acted on. The
+# service removes the request first; its start limit bounds the retries.
+[Unit]
+Description=SheerGlass upgrade requests (watches /var/lib/sheerglassd/upgrade-request.json)
+
+[Path]
+PathExists=/var/lib/sheerglassd/upgrade-request.json
+Unit=sheerglass-update.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,141 @@
+// Package spec defines the sheerglass.yaml app spec: types, parsing and
+// validation. The spec describes intent, never Compose or Kubernetes fields.
+package spec
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	SourceFile          = "file"
+	SourceDashboardOnly = "dashboard-only"
+	KindService         = "service"
+	DefaultBackupCron   = "0 3 * * *"
+)
+
+type App struct {
+	Name      string              `yaml:"name"`
+	Services  map[string]Service  `yaml:"services"`
+	Resources map[string]Resource `yaml:"resources"`
+	Networks  map[string]Network  `yaml:"networks"`
+	Source    string              `yaml:"source"` // "file" (default) | "dashboard-only"
+}
+
+type Service struct {
+	Kind      string            `yaml:"kind"` // default "service"
+	Image     string            `yaml:"image"`
+	Build     *Build            `yaml:"build"`
+	Size      string            `yaml:"size"`
+	Limits    *SizeOverride     `yaml:"limits"`
+	Env       map[string]string `yaml:"env"`
+	Secrets   []string          `yaml:"secrets"`
+	Mounts    map[string]string `yaml:"mounts"` // container path -> resource name
+	Expose    *Expose           `yaml:"expose"`
+	Health    *Health           `yaml:"health"`
+	DependsOn []string          `yaml:"depends_on"`
+	Placement Placement         `yaml:"placement"`
+	Network   string            `yaml:"network"`
+}
+
+// Build builds an image from the app's repo. Exactly one of Dockerfile and
+// DockerfileInline is set; the inline form needs no Dockerfile in the repo.
+type Build struct {
+	Context          string   `yaml:"context"`
+	Dockerfile       string   `yaml:"dockerfile"`
+	DockerfileInline string   `yaml:"dockerfile_inline"`
+	Platforms        []string `yaml:"platforms"`
+}
+
+// SizeOverride overrides the limits of a named size for one service.
+type SizeOverride struct {
+	CPUs     float64 `yaml:"cpus"`
+	MemoryMB int     `yaml:"memory_mb"`
+}
+
+type Health struct {
+	Cmd      []string `yaml:"cmd"`
+	Path     string   `yaml:"path"`
+	Port     int      `yaml:"port"`
+	Interval string   `yaml:"interval"`
+	Timeout  string   `yaml:"timeout"`
+	Retries  int      `yaml:"retries"`
+}
+
+type Resource struct {
+	Postgres string        `yaml:"postgres"` // version, e.g. "17"
+	Volume   *Volume       `yaml:"volume"`
+	Backup   *BackupPolicy `yaml:"backup"`
+}
+
+type Volume struct {
+	Size  string `yaml:"size"`  // "" = grows
+	Owner string `yaml:"owner"` // "uid:gid"
+}
+
+type Expose struct {
+	Port     int    `yaml:"port"`
+	Domain   string `yaml:"domain"`
+	LogPaths bool   `yaml:"log_paths"`
+}
+
+type Placement struct {
+	Node     string   `yaml:"node"`
+	Arch     string   `yaml:"arch"`
+	Needs    []string `yaml:"needs"`
+	Location string   `yaml:"location"`
+}
+
+type Network struct {
+	IPv4Subnet string `yaml:"ipv4_subnet"`
+	IPv6Subnet string `yaml:"ipv6_subnet"`
+}
+
+type BackupPolicy struct {
+	Schedule string `yaml:"schedule"` // cron
+	Off      bool   `yaml:"off"`
+	Offbox   string `yaml:"offbox"` // target name
+}
+
+// Parse decodes a sheerglass.yaml strictly (unknown fields are errors) and
+// applies defaults. It does not validate; call Validate.
+func Parse(b []byte) (*App, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	var a App
+	if err := dec.Decode(&a); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("spec: empty file")
+		}
+		return nil, fmt.Errorf("spec: %w", err)
+	}
+	if a.Source == "" {
+		a.Source = SourceFile
+	}
+	for n, s := range a.Services {
+		if s.Kind == "" {
+			s.Kind = KindService
+		}
+		if s.Build != nil && s.Build.Dockerfile == "" && s.Build.DockerfileInline == "" {
+			s.Build.Dockerfile = "Dockerfile"
+		}
+		if s.Build != nil && len(s.Build.Platforms) == 0 {
+			s.Build.Platforms = []string{"linux/amd64", "linux/arm64"}
+		}
+		a.Services[n] = s
+	}
+	for n, r := range a.Resources {
+		if r.Backup == nil {
+			r.Backup = &BackupPolicy{}
+		}
+		if r.Backup.Schedule == "" {
+			r.Backup.Schedule = DefaultBackupCron
+		}
+		a.Resources[n] = r
+	}
+	return &a, nil
+}

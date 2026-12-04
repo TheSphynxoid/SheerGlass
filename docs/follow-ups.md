@@ -1,0 +1,307 @@
+# Follow-ups
+
+Known gaps left open on purpose, so they are not lost. Each line says what is
+wrong and, where it is known, the fix. Items are grouped by area and listed
+roughly in order of importance within each group. Delete a line when it is
+fixed.
+
+Source: the UI milestone (December 2026), from its per-task reviews and its
+final whole-branch review. Items that were fixed before the merge are not
+listed.
+
+## Upgrades and compatibility
+
+- **Signed releases are unproven on the owner's box until bootstrapped.**
+  Once the first box-side upgrade (`sheerglass upgrade`, no `--ssh`) has
+  succeeded on the owner's box, remove the SSH copy as the normal path (keep
+  `--ssh` only as recovery) and reword docs/install.md accordingly.
+- **Release images are not signed.** Only the binaries are. Fix: sign
+  container images (cosign or similar) when SheerGlass ships any.
+- **There is one root key, held in one place.** Fix: a second root key kept
+  in another place (see docs/releasing.md, "Keys"), so losing one does not
+  strand every box on a pinned key.
+- **The CLI does not update itself.** Download a new one from the release
+  (`gh release download` while the repository is private) and replace it.
+  Fix: `sheerglass self-update`, verified like the box side.
+- **Agents following the server are untested on a real node.** The tests
+  fake systemd, the clock and the release source. Unverified on a box:
+  `systemd-run` from inside `sheerglass-agent.service`'s sandbox
+  (`ProtectSystem=strict`, `NoNewPrivileges`), and the whole swap on a node
+  whose `/usr/local/bin/sheerglass-agent` is a plain file. Fix: one
+  supervised run on a second node before relying on it.
+- **Each node's agent version is only in the server's memory.** It is
+  refilled by the next polls after a restart, but `status` and the UI do not
+  show it. Fix: store it with the node and show it on the Nodes page.
+- **A node's failure record can be lost in a race.** The agent rewrites
+  `upgrade-result.json` (marking an outcome reported) while a root
+  `self-upgrade --to` may be writing a new failure; the later write wins, so
+  one failure count (and its back-off) can be lost. Rare (needs a report in
+  the same instant) and harmless beyond one extra fetch. Fix if needed: keep
+  the back-off in a file only the root side writes. In rare cases the same
+  race can drop a `rolled_back` record, losing the marker that stops the
+  node from ever retrying that version.
+- **The server's timed-out list is in memory.** A restart forgets it, so a
+  stuck node can be asked again at once; the agent's own back-off still
+  stops it fetching.
+
+- **A new CLI against an M1 server gives misleading answers.** Unknown routes
+  come back as a plain 404. Fix: give the catch-all 404 a distinct code (or
+  compare the `/v1/info` version) and say "this server does not support
+  <command>; upgrade sheerglassd".
+- **A new agent against an M1 server is refused.** `registry_hosts` is sent as
+  `null`, and the old server's strict decoding answers 400. The documented
+  rule is to upgrade the server first. Fix if needed: `*[]string` with
+  `omitempty`.
+- **A failure to enable the update units is not audited.** The upgrade
+  succeeds and the warning reaches `upgrade.log` and `manifest.json`
+  (`warnings`), but `upgrade.completed` in the audit log does not carry it.
+  Fix: a `warnings` field in the upgrade record (API and audit).
+- **A refusal while an upgrade runs is only in the journal.** It keeps the
+  running upgrade's `status.json`, so the UI does not see the refusal. Fix:
+  a separate field (or file) for the last refused request.
+- **A non-empty directory at the request path turns self-upgrade off.**
+  `upgrade --request` cannot remove it, exits non-zero, and after 10 starts
+  in 10 minutes the path unit fails; nothing upgrades until the directory is
+  removed and `sudo systemctl reset-failed sheerglass-update.path
+  sheerglass-update.service && sudo systemctl start sheerglass-update.path`.
+  sheerglassd reports such a request as stuck after 2 minutes but does not
+  replace it (only a plain file is replaced). Only something writing as the
+  sheerglass user can cause it. Fix: rename the directory aside instead of
+  failing.
+- **A stuck update request is told only by its age.** sheerglassd cannot
+  see systemd's state, so a request file older than 2 minutes counts as
+  stuck (the path unit failed, most likely at its start limit), and the
+  owner revives the units by hand. Fix: the root side could record the path
+  unit's state in `status.json`, or reset the start limit itself on a
+  later successful run.
+- **Replacing a stuck request answers 409 although the file was written,**
+  and the new file's age restarts, so for 2 minutes a retry hears "already
+  waiting" without the reset hint. Fix: answer 202 with a `stuck` warning,
+  keep the old file's time, and have `sheerglass upgrade` show the stuck
+  hint before it asks. A stuck file that is not a plain file shows no hint
+  in the UI or CLI (the API alone says stuck).
+- **An automatic update retries a pre-change failure daily even when it is
+  permanent** (schema mismatch, no build for this architecture, a failing
+  preflight): one download and one `failed` status a day. Fix: record the
+  refusal's kind and skip permanent ones until the release changes.
+- **The "agent was rolled back" status message names the server's previous
+  version** as the agent's; after an earlier `--agent-only` upgrade they can
+  differ. Fix: take it from the backup manifest's agent part.
+- **`sheerglassd rollback` refusing an older server backup** (a newer
+  agent-only upgrade changed the same agent) says "roll back the newest
+  upgrade first" without naming `--agent-only`.
+- **The register refusal names only the box-side command.** Also name
+  `sheerglass join-token --replace <node>` and the Nodes page.
+
+## Settings
+
+- **Bad stored settings stop sheerglassd from starting.** If stored settings
+  ever stop validating (for example after a stricter validator in a future
+  release), `serve` refuses to start and nothing offline can fix them. Fix:
+  an offline `sheerglassd settings reset <key>`, or start with the bad key
+  reset to its default plus a warning.
+- **Setting the Cloudflare token as a secret bypasses settings.**
+  `secret set _platform CLOUDFLARE_API_TOKEN` writes no `settings.change`
+  entry, and the token shows as unset until the next save or restart. Fix:
+  refuse settings-managed names in `SetSecret` and point to
+  `settings set cloudflare.api_token`.
+- **The legacy import isn't strictly once.** It writes no marker when the
+  YAML has no legacy keys, so keys added to the YAML later are imported on
+  the next start (into unset keys only). Fix: write the marker on the first
+  start regardless.
+- **The Settings form diffs against the current value, not the value it
+  loaded.** With two admins this can write a stale value. Fix: send the
+  loaded value per field.
+- **Small settings gaps:**
+  - A refused htmx save clears a typed secret.
+  - A save without JavaScript drops the effects panel.
+  - The Settings tabs' "Not applied" badge stays stale after an htmx save
+    (fix: out-of-band swap of the tab bar).
+- **Server-scope saves recompose only the default org's nodes.** The
+  per-org lock map is never pruned. Both are fine while there is one org.
+- **Validation and formatting nits:**
+  - An uppercase domain is rejected instead of normalised.
+  - The node-name rule is stricter than the agent's.
+  - Fields format poorly: comma-joined lists, an inline Dockerfile in the
+    CLI table, dotted map keys.
+
+## Backups
+
+- **A target password changed during a deploy can compose the old
+  password.** The deploy's retry compares target settings, not resolved
+  passwords. It heals at the next deploy.
+- **Shutdown doesn't wait for the self-backup loop before closing the
+  store.** This causes log noise only, with no corruption, and predates the
+  milestone. Fix: wait on a `done` channel, bounded.
+
+## API, service and telemetry
+
+- **Redeploy plan conflicts are detected by message text.** Fix: a sentinel
+  error or a `Code` on `ServiceError`.
+- **Metrics can drop points.** When the range isn't a multiple of the step,
+  `MetricsSeries` can drop points. Fix: round the range down to a multiple
+  of the step.
+- **Metrics series keys can collide.** A service and a resource with the
+  same name share a key. ±Inf values are untested.
+- **The registry-hosts report is unbounded.** It has no size cap (agent or
+  server), and the report body is read in full per node.
+- **Join tokens can't be listed or revoked.** They now expire after 24h.
+- **Sign-in has no rate limit.** The outer-mux redirects also lack the
+  security headers.
+- **The data-root disk heuristic is weak.** It takes the last disk; revisit
+  it with agent disk tagging.
+- **Audit filter nits:**
+  - `?app` also matches node-named targets.
+  - `?source` and `WithSource` values aren't validated.
+  - LIKE and prefix matching differ in case handling.
+
+## UI
+
+- **Failed htmx requests without a retarget show nothing.** Fix: a
+  `htmx:responseError` handler that shows a generic banner; on 403, ask the
+  user to reload.
+- **Streams retry forever after sign-out or a 409.** They back off to 64s.
+  Fix: on `sseError`, check for a redirect to `/sign-in` and stop after N
+  failures.
+- **A stream reconnect after a network blip replays the log window.** Lines
+  are duplicated, capped at 500. Fix: an `id:` per line and honour
+  `Last-Event-ID`.
+- **`?since=` accepts negative and zero durations.** Refuse `d <= 0` in
+  `logSince`.
+- **Streams have no write deadline and no per-session cap.**
+- **The Host check rejects a listen address on port 80.** Browsers omit
+  `:80`. Normalise the port or document that port 80 is unsupported.
+- **The import guard test checks only the root `internal/ui` package.**
+  Extend it to `pages` and `components`.
+- **The `TestParity` call check accepts any call in the handler body.** This
+  is a limit of the guard.
+- **Badge words disagree across screens.** Use "Deploying" in the timeline
+  and "Protected off-box" for the self row.
+- **Reduced transparency misses some surfaces.** `.tab`, `.night`, `.sg-log`
+  and `.checklist-dismissed` stay translucent.
+- **The dismiss and restore race on the checklist** is cosmetic and heals
+  itself.
+- **Multi-line env values can't be entered in the UI.** The CLI can.
+- **Accessibility polish:**
+  - Escape doesn't return focus from menus.
+  - `--dim` contrast on small text is low.
+  - The bar chart has no aria-label.
+- **The stream code depends on vendored htmx and sse-extension internals.**
+  The hidden-tab pause and focus restore rely on htmx 2.0.11 and sse 2.2.4.
+  Re-check them on any upgrade.
+
+## `sheerglass upgrade` (m3/upgrade review leftovers)
+
+- No way to skip the check of the running release, so a server that is
+  already down cannot be fixed forward with `sheerglass upgrade` (restore by
+  hand, or install by hand, then upgrade).
+- A manual agent rollback (`sheerglass rollback --agent-only`) restarts the
+  previous agent but does not wait for the node to report, as the upgrade
+  does.
+- `sheerglass rollback` runs the rollback with `/usr/local/bin/sheerglassd`,
+  the release being left; if that binary cannot start, run the newest
+  `releases/*/sheerglassd rollback` on the box instead.
+- `sheerglass rollback` confirms the plan, then the box re-plans for `--yes`:
+  an upgrade run in between would be the one rolled back. The CLI should pin
+  the backup it showed.
+- `--server-only` upgrades and rollbacks can pair an older server with a
+  newer agent, which may send reports the server refuses.
+- If `stop` fails during the first move onto the socket, the new units stay
+  on disk; the old binary then fails on its next restart.
+- Not yet rehearsed: a reboot on a box with tailscaled (the socket no longer
+  orders after it; FreeBind covers the address), and the agent tier live.
+
+## Registry pull login (registry.pull_token)
+
+- The token is not bound to the registry host it was set for: an owner who
+  points `registry` at another host gets it sent there at the next pull.
+  Store the host with the token and stop serving it when `registry` changes.
+- Superseded by the image repository on the box (to be designed).
+- The "registry login" checklist item counts a set pull token as every node
+  logged in, even for a node on an agent older than v0.3.1 (which never
+  fetches it) and without checking that the token works.
+
+## Domains milestone leftovers
+
+- **The DNS page reads a secret.** It takes the tunnel id from the tunnel's
+  connector token in the vault (its `t` field). The `tunnel.change` audit
+  entries or the CNAME targets would do without reading a secret for a
+  read-only page. With no token yet there are no routes to list.
+- **Some refusals are not audited.** A `dns delete` for an unknown record, an
+  unmanaged zone or a missing token leaves no `dns.delete` entry.
+- **A domain change is not atomic.** It stores the override, then redeploys.
+  A recompose in between can see the new route briefly if the redeploy is
+  refused (the override is then put back).
+- **The UI's domain form has rough edges.**
+  - A full host typed into the name field is doubled with the zone.
+  - A refused plain-form preview drops the input.
+  - The Gap text points to the CLI command.
+- **`GET /v1/zones` has no deadline.** Only the UI picker is bounded (6s).
+- **The migration does not check the stored zone id.** It copies
+  `cloudflare.zone_id` without checking the new 32-hex format, so a
+  non-conforming stored id would stop sheerglassd.
+- **Env overrides do not flag a changed file value.** Only domain overrides
+  warn a deploy whose file value changed under them; for env, the override
+  shows "overrides file" and the deploy says nothing.
+- **DNS:Edit is never detected.** Cloudflare's token verify endpoint returns
+  no scopes, so the Cloudflare settings page can report a missing Zone:Read
+  but not a missing DNS:Edit; that shows only when a deploy's record write
+  fails.
+- **Managed zone ids and names are not checked against `ListZones`.** A
+  `cloudflare.zones` value saved from the form or as JSON pairs each id with
+  a name as given; a mismatched pair is stored as is.
+- **The DNS page's 6s bound covers every zone's paginated listing.** A large
+  zone (many pages of records) may not list in time and shows as "could not
+  be listed".
+- **`VerifyToken` drops the account endpoint's error.** When both verify
+  endpoints refuse a token, the user endpoint's error is returned, so an
+  invalid token surfaces as a 502 rather than a 400.
+- **Each overridden domain's row looks up Cloudflare.** The Domains section
+  plans each reset to show its gap and whether the old record can be
+  deleted; with Cloudflare on that is up to two DNS look-ups (8s each) per
+  overridden service on every page view.
+- **The DNS page cannot delete a tunnel route.** Every deploy rewrites the
+  tunnel's ingress from the deployed apps, so a stale route goes at the next
+  deploy. A route delete would be needed only to clean up with no deploy to
+  follow.
+- **"Last written by" is only as old as this release.** It comes from `app`
+  and `deployment` in `dns.change` entries, which deploys write from v0.4.0
+  on. A record written earlier shows the app that uses it now, if any, and
+  no deployment.
+- **The DNS page has room to grow.** Certificates and the ingress Caddy's
+  sites are not listed.
+- **Only apps have the contextual sidebar** (`components.NavContext`,
+  `/apps/<app>/<section>`). A node (`/nodes/<node>`) and a settings group
+  could use the same pattern.
+- **Every app section reads the whole app** (env, secrets, backups) to fill
+  the page, though each shows only part of it. Split the reads per section if
+  a page gets slow.
+
+## Instances ("SaaSify"): to design
+
+Host an app once and give each person their own instance of it (for
+example a Claude Code instance per friend), without a full app entry per
+instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
+
+- Every instance gets its own container, volume, secrets and subdomain
+  (under a managed zone), its own backups, logs and metrics. Upgrades roll
+  to all instances of the app: one first, then the rest.
+- Three levels, about resources (data is always per instance):
+  - **Shared:** compute (CPU, memory) comes from one pool and each
+    instance's use is counted against it, so usage can later map onto
+    pricing. Other resources, mainly storage (and later API features), are
+    shared too unless the owner opts in to "unsharing" them for an
+    instance.
+  - **Isolated:** each instance has its own reserved resources, on the same
+    node or another.
+  - **Dedicated:** a node reserved for one instance.
+- Moving up a level is a restart with reserved limits (Shared to Isolated)
+  or a move to a reserved node (to Dedicated).
+- Apps that run commands (Claude Code) need the container to be the
+  security boundary: no Docker socket or host mounts, tight limits, no
+  route to other apps or SheerGlass's network, and a login per instance
+  (e.g. Cloudflare Access per subdomain).
+- Open: who starts an instance (the owner only, or the app itself through a
+  scoped API token), and how many instances one box should carry.
+- Not this: more replicas of one multi-tenant app's API behind one domain.
+  That is scaling, and belongs with zero-downtime deploys.

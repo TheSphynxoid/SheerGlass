@@ -1,0 +1,266 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/data"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// sentinel is the generated password; no error may contain it.
+const sentinel = "S3NT1NEL-pa$$w/rd"
+
+// sentinelInURL is sentinel escaped as URL userinfo.
+const sentinelInURL = "S3NT1NEL-pa$$w%2Frd"
+
+// fakeSecrets stores values in memory like *secrets.Vault.
+type fakeSecrets struct {
+	vals       map[string]string
+	generated  int
+	resolveErr error
+	genErr     error
+}
+
+func newFake() *fakeSecrets { return &fakeSecrets{vals: map[string]string{}} }
+
+func key(org, app, name string) string { return org + "/" + app + "/" + name }
+
+func (f *fakeSecrets) Resolve(_ context.Context, org, app, name string) (string, error) {
+	if f.resolveErr != nil {
+		return "", f.resolveErr
+	}
+	v, ok := f.vals[key(org, app, name)]
+	if !ok {
+		return "", fmt.Errorf("fake: %s: %w", key(org, app, name), store.ErrNotFound)
+	}
+	return v, nil
+}
+
+func (f *fakeSecrets) Generate(_ context.Context, org, app, name string, n int) (string, error) {
+	if f.genErr != nil {
+		return "", f.genErr
+	}
+	if n != 32 {
+		return "", fmt.Errorf("fake: generate %d bytes, want 32", n)
+	}
+	f.generated++
+	f.vals[key(org, app, name)] = sentinel
+	return sentinel, nil
+}
+
+var res17 = spec.Resource{Postgres: "17"}
+
+func TestPostgresOutputsURLIsSecret(t *testing.T) {
+	d := New(newFake(), Options{})
+	outs, err := d.Outputs(context.Background(), "default", "galerie", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]data.Output{
+		"url":      {Value: "postgres://galerie:" + sentinelInURL + "@sg-galerie-db:5432/galerie?sslmode=disable", Secret: true},
+		"host":     {Value: "sg-galerie-db"},
+		"port":     {Value: "5432"},
+		"user":     {Value: "galerie"},
+		"database": {Value: "galerie"},
+	}
+	for k, w := range want {
+		if outs[k] != w {
+			t.Errorf("%s = %+v, want %+v", k, outs[k], w)
+		}
+	}
+	if len(outs) != len(want) {
+		t.Errorf("outputs = %v", outs)
+	}
+	u, err := url.Parse(outs["url"].Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pw, _ := u.User.Password(); pw != sentinel {
+		t.Errorf("url password does not round-trip")
+	}
+}
+
+func TestPasswordGeneratedOnceThenStable(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	d := New(f, Options{})
+	cs, _, err := d.Containers(ctx, "default", "galerie", "main-db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outs, err := d.Outputs(ctx, "default", "galerie", "main-db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs2, _, err := d.Containers(ctx, "default", "galerie", "main-db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.generated != 1 {
+		t.Errorf("Generate called %d times, want 1", f.generated)
+	}
+	if _, ok := f.vals[key("default", "galerie", "MAIN_DB_PASSWORD")]; !ok {
+		t.Errorf("secret names = %v, want MAIN_DB_PASSWORD", f.vals)
+	}
+	if cs[0].Env["POSTGRES_PASSWORD"] != sentinel || cs2[0].Env["POSTGRES_PASSWORD"] != sentinel {
+		t.Errorf("container passwords differ from the stored one")
+	}
+	if !strings.Contains(outs["url"].Value, sentinelInURL) {
+		t.Errorf("url does not carry the stored password")
+	}
+}
+
+func TestPostgresContainer(t *testing.T) {
+	d := New(newFake(), Options{Size: fixedSize(config.Size{CPUs: 0.5, MemoryMB: 512})})
+	cs, vols, err := d.Containers(context.Background(), "acme", "galerie", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 1 {
+		t.Fatalf("containers = %d", len(cs))
+	}
+	c := cs[0]
+	if c.Name != "sg-galerie-db" || c.Image != "postgres:17-alpine" || c.CPUs != 0.5 || c.MemoryMB != 512 {
+		t.Errorf("container = %+v", c)
+	}
+	if c.Env["POSTGRES_USER"] != "galerie" || c.Env["POSTGRES_DB"] != "galerie" || len(c.Env) != 3 {
+		t.Errorf("env keys = %v", slices.Sorted(maps.Keys(c.Env)))
+	}
+	wantHealth := model.Health{Cmd: []string{"pg_isready", "-U", "galerie", "-d", "galerie"},
+		Interval: 5 * time.Second, Timeout: 3 * time.Second, Retries: 10}
+	if c.Health == nil || !slices.Equal(c.Health.Cmd, wantHealth.Cmd) || c.Health.Interval != wantHealth.Interval ||
+		c.Health.Timeout != wantHealth.Timeout || c.Health.Retries != wantHealth.Retries {
+		t.Errorf("health = %+v", c.Health)
+	}
+	wantVol := model.VolumeSpec{Name: "sg-galerie-db-pgdata", Path: "acme/galerie/db-pgdata", Owner: "70:70"}
+	if len(vols) != 1 || vols[0] != wantVol {
+		t.Errorf("volumes = %+v", vols)
+	}
+	wantMount := model.Mount{Volume: "sg-galerie-db-pgdata", ContainerPath: "/var/lib/postgresql/data"}
+	if len(c.Mounts) != 1 || c.Mounts[0] != wantMount {
+		t.Errorf("mounts = %+v", c.Mounts)
+	}
+	if _, ok := c.Env["PGDATA"]; ok {
+		t.Error("PGDATA is set")
+	}
+}
+
+func TestPostgresMountByMajorVersion(t *testing.T) {
+	for _, tc := range []struct{ version, image, path string }{
+		{"16", "postgres:16-alpine", "/var/lib/postgresql/data"},
+		{"17.2", "postgres:17.2-alpine", "/var/lib/postgresql/data"},
+		{"18", "postgres:18-alpine", "/var/lib/postgresql"},
+	} {
+		cs, _, err := New(newFake(), Options{}).Containers(context.Background(), "default", "a", "db",
+			spec.Resource{Postgres: tc.version})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.version, err)
+		}
+		if cs[0].Image != tc.image || cs[0].Mounts[0].ContainerPath != tc.path {
+			t.Errorf("%s: image %s mount %s", tc.version, cs[0].Image, cs[0].Mounts[0].ContainerPath)
+		}
+	}
+}
+
+func TestBadVersionIsAnError(t *testing.T) {
+	f := newFake()
+	d := New(f, Options{})
+	for _, v := range []string{"latest", "17-alpine", "", "1 7"} {
+		_, _, err := d.Containers(context.Background(), "default", "a", "maindb", spec.Resource{Postgres: v})
+		if err == nil || !strings.Contains(err.Error(), "maindb") {
+			t.Errorf("version %q: err = %v", v, err)
+		}
+	}
+}
+
+func TestErrorsNeverContainPassword(t *testing.T) {
+	ctx := context.Background()
+	check := func(what string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: no error", what)
+			return
+		}
+		if strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), sentinelInURL) {
+			t.Errorf("%s: error contains the password: %v", what, err)
+		}
+	}
+	// The password exists; a bad version still fails without it.
+	f := newFake()
+	f.vals[key("default", "a", "DB_PASSWORD")] = sentinel
+	d := New(f, Options{})
+	_, _, err := d.Containers(ctx, "default", "a", "db", spec.Resource{Postgres: "x"})
+	check("bad version containers", err)
+	_, err = d.Outputs(ctx, "default", "a", "db", spec.Resource{Postgres: "x"})
+	check("bad version outputs", err)
+
+	// A store failure other than not-found is returned, not hidden by Generate.
+	f = newFake()
+	f.resolveErr = errors.New("disk on fire")
+	d = New(f, Options{})
+	_, err = d.Outputs(ctx, "default", "a", "db", res17)
+	check("resolve failure", err)
+	if f.generated != 0 {
+		t.Error("Generate called after a resolve failure")
+	}
+	if err != nil && !strings.Contains(err.Error(), "disk on fire") {
+		t.Errorf("resolve failure not wrapped: %v", err)
+	}
+
+	f = newFake()
+	f.genErr = errors.New("no entropy")
+	_, _, err = New(f, Options{}).Containers(ctx, "default", "a", "db", res17)
+	check("generate failure", err)
+}
+
+func fixedSize(sz config.Size) func(context.Context, string) (config.Size, error) {
+	return func(context.Context, string) (config.Size, error) { return sz, nil }
+}
+
+// The small size is read at each Containers call, so a saved sizes setting
+// reaches the next deploy without a restart.
+func TestPostgresReadsSizePerDeploy(t *testing.T) {
+	cur := config.Size{CPUs: 0.5, MemoryMB: 512}
+	var orgs []string
+	d := New(newFake(), Options{Size: func(_ context.Context, org string) (config.Size, error) {
+		orgs = append(orgs, org)
+		return cur, nil
+	}})
+	ctx := context.Background()
+	cs, _, err := d.Containers(ctx, "acme", "galerie", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs[0].MemoryMB != 512 || cs[0].CPUs != 0.5 {
+		t.Fatalf("first = %v CPUs, %d MB", cs[0].CPUs, cs[0].MemoryMB)
+	}
+	cur = config.Size{CPUs: 1, MemoryMB: 768}
+	cs, _, err = d.Containers(ctx, "acme", "galerie", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs[0].MemoryMB != 768 || cs[0].CPUs != 1 {
+		t.Errorf("after the change = %v CPUs, %d MB, want 1 and 768", cs[0].CPUs, cs[0].MemoryMB)
+	}
+	if !slices.Equal(orgs, []string{"acme", "acme"}) {
+		t.Errorf("Size asked for orgs %v, want acme twice", orgs)
+	}
+
+	d = New(newFake(), Options{Size: func(context.Context, string) (config.Size, error) {
+		return config.Size{}, errors.New("settings unavailable")
+	}})
+	if _, _, err := d.Containers(ctx, "acme", "galerie", "db", res17); err == nil || !strings.Contains(err.Error(), "settings unavailable") {
+		t.Errorf("err = %v, want the size error", err)
+	}
+}

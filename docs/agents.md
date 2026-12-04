@@ -1,0 +1,514 @@
+# Operating SheerGlass: a guide for agents
+
+This guide is for agents that **operate** SheerGlass: deploying apps, setting
+env and secrets, importing data, backing up, upgrading and rolling back a
+box. You should not need to read the code to do any of that. Agents that
+**change the code** should read [`AGENTS.md`](../AGENTS.md) as well.
+
+**Where to read it.** Every box serves this guide and the docs it links,
+for the release it runs, at `http://<box>:7700/llms.txt` and
+`http://<box>:7700/docs/agents.md` (no sign-in; the server listens only on
+the tailnet). `sheerglass docs` prints the same offline: `sheerglass docs`
+lists the topics, and `sheerglass docs agents` prints this guide.
+
+A test keeps this guide in step with the CLI. Every `sheerglass` and
+`sheerglassd` command must be named here, or `go test ./...` fails.
+
+## The rules
+
+These come before everything else in this guide.
+
+1. **Ask before changing a box.** Each change needs the owner's approval in
+   the session, and an approval covers only what it named. Read-only commands
+   are fine without asking: `status`, `apps`, `app`, `env`, `secret list`,
+   `settings list|get|explain`, `logs`, `metrics`, `audit`, `backup list`,
+   `dns list`, `zones`, `docs`.
+2. **Never print a secret.** Secret values go in on stdin
+   (`secret set`, `settings set <secret-key>`) and are never put on a command
+   line, in a file you keep, or in your output. `secret reveal` prints one,
+   so don't run it unless the owner asks for that value to be shown.
+3. **Touch only SheerGlass's own things.** On a box, SheerGlass's containers,
+   networks and volumes carry the label `sheerglass.managed=true` and are
+   named `sg-*`. Leave every other container alone, and treat other projects'
+   files (their `.env` files included) as read-only unless the owner says
+   otherwise.
+4. **Destructive flags need an explicit yes:** `--replace` on imports,
+   `rollback`, `--allow-downgrade`, `join-token --replace`, changes to
+   `expose.domain`, and `dns delete` (it changes Cloudflare, outside the box).
+5. **Don't guess at failures.** Every command fails with a reason. Read it,
+   check with `status` or `audit`, and report it to the owner before trying
+   anything else.
+
+## How it fits together
+
+- **`sheerglassd`, the control plane.** It runs on a box as the user
+  `sheerglass`, behind `sheerglassd.socket`, and listens only on the box's
+  Tailscale IP, port 7700. It keeps:
+  - the desired state, settings and secrets vault in SQLite under
+    `/var/lib/sheerglassd`;
+  - a hash-chained audit log of every change.
+
+  It serves the API and the web UI.
+- **`sheerglass-agent`, one per machine, as root.** It long-polls the control
+  plane for its **assignment** (the containers, networks, volumes and backup
+  jobs it should run), makes Docker match it, and reports back. Its config is
+  `/etc/sheerglass/agent.yaml`.
+- **`sheerglass`, the CLI, on the owner's laptop.** It talks to the API with
+  the owner token. Its config is `sheerglass/cli.yaml` under the user config
+  directory (`~/.config` on Linux, `%AppData%` on Windows). Every command
+  takes `--server <url>` and `--token-file <path>` to override it.
+- **An app is described by `sheerglass.yaml`** at the root of its repo:
+  - its services (image or build), sizes and env;
+  - secrets, by name only;
+  - managed resources (PostgreSQL databases and volumes);
+  - the exposed domain, health checks and networks.
+
+  `sheerglass app <app>` explains every field of a deployed app's spec. An
+  example is [`internal/spec/testdata/galerie.yaml`](../internal/spec/testdata/galerie.yaml).
+- **Containers are named `sg-<app>-<service>`**, a database
+  `sg-<app>-<db>`. Volumes live under
+  `/srv/sheerglass/volumes/default/<app>/<volume>`.
+- **The settings** (domain, image registry, Cloudflare, ingress, backups,
+  telemetry, sizes) live in the database. They are edited with
+  `sheerglass settings` or on the UI's Settings pages.
+  `sheerglass settings explain <key>` says what each one does. The full
+  reference is in [install.md](install.md#settings-reference).
+
+## Workflows
+
+### Look around (read only)
+
+```sh
+sheerglass status                 # nodes, apps, last deployments, backups, warnings
+sheerglass apps
+sheerglass app galerie            # one app: state, domains, resources, spec explained, live commit
+sheerglass env galerie            # every env value with its source; secrets masked
+sheerglass secret list galerie
+sheerglass logs galerie api --since 1h     # add -f to follow
+sheerglass metrics galerie
+sheerglass audit                  # the audit log
+sheerglass audit --verify         # also checks the hash chain
+sheerglass settings list
+sheerglass settings get registry
+sheerglass settings explain backup.schedule
+sheerglass version
+```
+
+Most read commands take `--json`.
+
+The web UI shows the same. Inside an app the sidebar lists the app's
+sections, each at its own URL: `/apps/<app>` (overview: status, containers,
+latest deployment), `/apps/<app>/deployments` (history, redeploy),
+`/apps/<app>/domains`, `/apps/<app>/env` (env and secrets),
+`/apps/<app>/resources`, `/apps/<app>/backups`, `/apps/<app>/logs` (logs
+and metrics), `/apps/<app>/settings` (the spec explained, with the
+dashboard's domain overrides marked) and `/apps/<app>/audit` (the audit log
+filtered to the app). "← All apps" goes back to `/apps`.
+
+### Deploy an app
+
+```sh
+sheerglass deploy --dir <app-repo>
+```
+
+This reads `<app-repo>/sheerglass.yaml`, builds each service that has a
+`build:` with `docker buildx build --push` on the machine running the CLI,
+pushes the images to the `registry` setting, then rolls the app out and waits.
+
+- Services with a prebuilt image: `--image service=ref` (repeatable).
+- Builds default to `linux/amd64` and `linux/arm64`. Set
+  `build.platforms: [linux/amd64]` in the spec when the builder cannot
+  emulate arm64.
+- The first push of an image uploads every layer, which is slow on a home
+  connection. Later deploys push only the changed layers.
+- `--no-wait` returns once the deploy is queued; `--timeout` bounds the wait
+  (10m by default).
+- `sheerglass redeploy <app>` rolls the app out again with the latest
+  deployment's images, and `--deployment <id>` with an earlier one's (a
+  quick way back to a known-good build). `--dry-run` prints the image
+  changes and changes nothing.
+
+Nodes pull the images using the `registry.pull_token` setting (and
+`registry.username`, needed on any registry but ghcr.io). If neither is set,
+they use a `docker login` on the node.
+
+### Env and secrets
+
+```sh
+sheerglass env set galerie api.LOG_LEVEL=debug     # a dashboard override of the spec's value
+sheerglass env reset galerie api.LOG_LEVEL         # back to the spec's value
+printf '%s' "$VALUE" | sheerglass secret set galerie SESSION_SECRET
+sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the owner asks
+```
+
+A service gets a secret only if the spec lists it under `secrets:`. To copy a
+secret from another machine without it passing through your output, pipe it
+straight into `secret set`, as in runbook step 2
+([galerie-takeover.md](runbooks/galerie-takeover.md)).
+
+### Settings
+
+```sh
+sheerglass settings set --dry-run domain=example.com   # show the effect, change nothing
+sheerglass settings set domain=example.com ingress.node=box
+sheerglass settings set cloudflare.api_token < token.txt   # a secret key: value from stdin
+sheerglass settings reset ingress.local_port
+```
+
+Each setting says when it takes effect: live, at a reconnect, at a
+recompose, at a reschedule, or at the next deploy. `settings set` reports what
+it changed. The UI has the same settings.
+
+### Cloudflare zones
+
+SheerGlass writes DNS records only in the zones listed in
+`cloudflare.zones`. Zones are opt-in: a zone the API token can see is left
+alone until it is listed. Cloudflare cannot be on with no zone, and the
+`domain` setting must be one of the listed zones while it is on. A box
+upgraded from the single `cloudflare.zone_id` setting has that zone listed,
+named by `domain`.
+
+To add a zone, tick it on the UI's Settings, Cloudflare page (it lists the
+zones the token can see, and says which permission the token lacks if it
+cannot). Or set the whole list; each entry is the zone's id and its name:
+
+```sh
+sheerglass zones                                 # the zones the API token sees, and which are managed
+sheerglass settings get cloudflare.zones          # the zones listed now
+sheerglass settings set --dry-run 'cloudflare.zones=[{"id": "<zone id>", "name": "example.com"}, {"id": "<zone id>", "name": "example.org"}]'
+```
+
+`settings set` replaces the list, so keep the zones already in it. The zone
+id is on the zone's overview page in the Cloudflare dashboard.
+
+With Cloudflare on, every domain an app exposes must be the name of a listed
+zone or a host under one (the longest matching zone holds the record). A
+deploy whose domain is in no listed zone is refused before anything is
+stored, with an error such as `x.other.org is in no managed Cloudflare zone;
+SheerGlass writes DNS only in example.com, example.org`. Add the zone to
+`cloudflare.zones`, or use another host. With Cloudflare off the deploy goes
+through with a warning that no DNS was set.
+
+### An app's domain
+
+An exposed service's domain comes from `expose.domain` in
+`sheerglass.yaml`. The owner can change it without a commit in the app's
+repo: the new domain is stored as a dashboard override (at
+`<service>.expose.domain`) and the app is redeployed with its current images.
+Changing a domain needs the owner's explicit yes (rule 4).
+
+```sh
+sheerglass domain set galerie caddy live.example.com     # shows the plan; asks, or changes nothing without a terminal
+sheerglass domain set galerie caddy live.example.com --yes
+sheerglass domain set galerie caddy live.example.com --delete-old --yes   # also delete the old host's DNS record
+sheerglass domain reset galerie caddy --yes             # back to the domain in sheerglass.yaml
+```
+
+- **The plan comes first.** It names the old and new host and the zones that
+  hold them. Without `--yes` and without a terminal to ask on, the command
+  prints the plan, changes nothing and exits 0. Show the plan to the owner
+  before running it again with `--yes`.
+- **The old host's DNS record is kept unless `--delete-old` is given.** The
+  old host stops answering once the tunnel route moves. With `--delete-old`
+  (on `set` or `reset`), once the redeploy is accepted the old host's record
+  is deleted as `sheerglass dns delete` would: only a record SheerGlass
+  manages, only if no app uses the host, audited as `dns.delete`. If it
+  cannot be deleted, the command prints a warning and the domain change
+  stands; delete the record later with `sheerglass dns delete`. The plan says
+  whether there is a record to delete (`old_record_managed` in the API's
+  plan); with Cloudflare off, or an old host in no listed zone, there is
+  none.
+- **The app must have been deployed once** (there must be images to
+  redeploy), and with Cloudflare on the new host must be in a listed zone.
+  A host another app or service already exposes is refused.
+- **A new host with a record SheerGlass does not manage is refused** (409),
+  in the plan and in the change, before anything is stored: such as a
+  hand-made A or CNAME record. Moving there would take the route off the old
+  host without pointing the new one at the tunnel. Remove that record in the
+  Cloudflare dashboard first. If Cloudflare cannot be asked about the new
+  host's records (within 8 seconds), the change is refused too (502); try
+  again. A record SheerGlass manages on the new host is fine: it is updated.
+- **A later deploy from the repo keeps the override.** If the file's
+  `expose.domain` changed since the last deploy, the deploy says so in a
+  warning, such as `caddy.expose.domain is overridden in the dashboard
+  (live.example.com); the file now says new.example.com`. If the file drops
+  `expose` for that service, the deploy is refused until the override is
+  reset.
+- **Env can follow the domain:** `${expose.url}` (`https://<host>`) and
+  `${expose.host}` in a service's env resolve to the effective domain. They
+  work only when the app exposes exactly one service. `sheerglass env`
+  shows such values with the source `expose`.
+- `override.set` and `override.reset` in the audit log record each change,
+  followed by the redeploy's `deploy.start`. If the redeploy is refused, the
+  previous override is put back (an entry with `reverted: true`).
+- **The UI does the same on `/apps/<app>/domains`.** It shows each exposed
+  service's domain, marked "overridden in dashboard" next to the file's
+  value. A new host is a name under one of the managed zones (the `domain`
+  setting's zone is preselected); "Preview the change" shows the plan, and
+  the change needs its confirmation box ticked. "Reset to file" needs it too.
+  When the old host has a record SheerGlass manages, the confirmation also
+  offers "Also delete the old DNS record", unticked. The answer names the
+  redeploy and, when the old record is kept, links to the DNS page, where it
+  can be deleted once nothing uses it. `sheerglass app <app> --json`
+  lists the same domains under `exposed`.
+
+### DNS records and tunnel routes
+
+SheerGlass writes DNS records (tagged with the comment
+`managed-by: sheerglass`) and tunnel routes in Cloudflare. `sheerglass dns
+list` shows them, and the dashboard's DNS page shows the same.
+
+```sh
+sheerglass dns list [--json]
+sheerglass dns delete old.example.com           # shows the record; asks, or changes nothing without a terminal
+sheerglass dns delete old.example.com --yes
+```
+
+- **What is listed:** the tagged records in the managed zones, with the app
+  and deployment that last wrote each and whether a deployed app still
+  routes that host ("in use" or "unused"; domain overrides count). Other
+  records for the same hosts are shown as "not managed", read-only. The
+  tunnel's routes follow, read-only.
+- **Deleting needs the owner's yes** (rule 4), and only an unused, tagged
+  record in a managed zone can go. A record in use is refused, naming the
+  app: change the app's domain first. An untagged record is refused; leave
+  it to the Cloudflare dashboard. A host with several tagged records is
+  refused and they are listed.
+- **Routes are not deleted by hand.** Every deploy rewrites the tunnel's
+  routes from the deployed apps, so a stale route does not persist.
+- If Cloudflare cannot be reached or a zone cannot be listed, `dns list`
+  prints a warning for it and shows the rest.
+- `dns.delete` in the audit log records each delete, and a refusal or
+  failure once a record is found, with the host, the zone and the outcome
+  (`done`, `refused`, `failed`). A refusal for an unknown host, an
+  unmanaged zone or a missing token is not recorded.
+
+### Backups
+
+```sh
+sheerglass backup list
+sheerglass backup run galerie/db
+sheerglass backup check galerie/db          # quick check
+sheerglass backup check --full galerie/db   # restores into a scratch database (postgres) or reads every file (volumes)
+```
+
+Runs and checks are queued on the node, and `backup list` shows their
+outcome. The state `on-box-only` means it was verified but there is no
+off-box target yet (`backup.targets`, `backup.self_target`).
+
+### Import an existing app's data
+
+```sh
+sheerglass resource import postgres galerie/db --from-container galerie-postgres-1 --database galerie --user galerie
+sheerglass resource import volume galerie/media --from-path /data/galerie
+```
+
+- Both commands only read from the source, and both verify the result:
+  - the database import compares every table's row count;
+  - the volume import compares the file count and total size.
+- A target that already has data is refused. `--replace` imports over it:
+  `pg_restore --clean` for a database, `rsync --delete` inside the volume
+  for a volume. A freshly deployed app has often created its schema or files
+  already, so a first import usually needs `--replace`, which needs the
+  owner's yes.
+- Volume imports read only paths under `import_roots` in the node's
+  `agent.yaml`. Changing that is a box change: edit it and restart the agent.
+- From Git Bash on Windows, set `MSYS_NO_PATHCONV=1`, or a box path such as
+  `/data/x` is rewritten into a Windows path and refused.
+
+### Nodes and tokens
+
+```sh
+sheerglass join-token                  # a single-use token for `sheerglass-agent join`, shown once
+sheerglass join-token --replace box    # re-register an existing node (destructive for that node's identity)
+sheerglass recovery-key confirm        # after the owner stored the recovery key off the box
+```
+
+On the box itself, the same commands exist as `sheerglassd`, run as the
+`sheerglass` user or root:
+
+- `sheerglassd init` sets up a new box: the state database, master key,
+  owner token and a join token.
+- `sheerglassd join-token` mints a join token.
+- `sheerglassd serve` is what the systemd unit runs.
+- `sheerglassd install-units` writes the systemd units, the update units
+  (`sheerglass-update.path`/`.service`, `sheerglass-update-check.timer`/`.service`)
+  included. It enables none of them.
+- `sheerglassd release-config [--path FILE]` writes
+  `/etc/sheerglass/release.yaml` (the release repository, the API and the
+  root keys built into the binary) if it is absent; it never overwrites it.
+  `sheerglassd upgrade` does the same before it upgrades.
+- `sheerglassd upgrade --request` is what `sheerglass-update.service` runs
+  (as root) when sheerglassd wrote an upgrade request: it removes the
+  request, refuses anything but a newer version (automatic: a newer patch
+  with the same database schema), downloads and verifies the signed release,
+  and hands over to its `sheerglassd upgrade`. Progress and the outcome are
+  in `/var/lib/sheerglass-update/status.json`; the log in
+  `journalctl -u sheerglass-update`.
+- `sheerglassd upgrade --check` is what `sheerglass-update-check.service`
+  runs daily: it records the latest published release in
+  `/var/lib/sheerglass-update/latest.json`.
+- The control plane asks for an update with `POST /v1/update` (body
+  `{"version":"v1.2.3"}`, owner token, 202; refused when the version is not
+  newer than the running one, or a request or update is already under way)
+  and reports with `GET /v1/update`: running and latest version, the pending
+  request (`stuck: true` once it has waited more than 2 minutes: the box's
+  update units stopped, most likely at systemd's start limit) and the last
+  request's status. A request over a stuck one replaces it but answers 409
+  with the command to run on the box: `sudo systemctl reset-failed
+  sheerglass-update.path sheerglass-update.service && sudo systemctl start
+  sheerglass-update.path`. `/v1/status` warns when a newer
+  release is out. It works only when `state_dir` is `/var/lib/sheerglassd`.
+  The setting `updates.auto_patch` (default off) makes the server request a
+  newer patch release of the running major.minor itself, hourly, and never retries a
+  version listed in `/var/lib/sheerglass-update/skipped.json`: one whose
+  upgrade failed or was rolled back after it began changing the box (it
+  has a backup), or that `sheerglassd rollback` rolled back from. Nor does
+  it ask again for the version the last `status.json` names when that
+  attempt completed, failed or rolled back, except a failure before
+  anything changed (no `backup`), which it asks for again 24 hours after
+  it. A manual upgrade can still install it. Only the default org may request updates.
+- `sheerglassd version` prints the build's version.
+
+On every node, `sheerglass-agent` runs as root:
+
+- `sheerglass-agent join --token T` registers the node; `sheerglass-agent run`
+  is what `sheerglass-agent.service` runs; `sheerglass-agent version` prints
+  the build's version.
+- `sheerglass-agent release-config [--path FILE]` writes
+  `/etc/sheerglass/release.yaml` if it is absent, like `sheerglassd
+  release-config`. A node without it never follows the server's version.
+- `sheerglass-agent self-upgrade` is not for you: the agent starts it (see
+  "Agents follow the server" below).
+
+Installing a new box follows [install.md](install.md) step by step.
+
+### Upgrade and roll back a box
+
+```sh
+sheerglass upgrade                             # ask the box to install the latest signed release, and follow it
+sheerglass upgrade --to v1.2.3 --yes           # a named release, without the question
+sheerglass rollback --ssh ubuntu@box           # shows the plan, then asks
+```
+
+**`upgrade`** asks the box to install a release built and signed by CI; the
+laptop sends no binaries. It first prints the box's last upgrade status
+(state, from -> to, when, message, backup), then reads what the box runs and
+the newest release it knows (`sheerglass status` says `update available: vX
+(running vY)`). With nothing newer it says so and exits 0 (the box checks
+daily). Otherwise it shows `running -> target`, asks for `y` (`--yes` skips the question; without
+a terminal `--yes` is required), requests the update and follows it:
+`requested`, `fetching`, `verified`, `upgrading`, then `completed`, `failed`
+or `rolled_back`. The last two exit non-zero and print the reason and the
+backup directory. A request the box refuses (not newer, another under
+way, wrong org, a stuck request) exits non-zero at once with the reason. It
+prints `requested` once while the request waits for the box. If the request
+is still waiting after 3 minutes, the CLI stops with the command that
+revives the box's update units (`sudo systemctl reset-failed
+sheerglass-update.path sheerglass-update.service && sudo systemctl start
+sheerglass-update.path`); if the box took it but has not started it, it
+stops and points at the journal. The box restarts during the upgrade; the CLI retries quietly
+(each call bounded to 15 seconds) for up to 2 minutes and gives up after 30
+minutes in all. If it
+stops following, the upgrade may still run: `sheerglass upgrade` shows the last
+request's status before it asks, and `journalctl -u sheerglass-update` on the
+box has the log.
+
+The web UI does the same: when the box saw a newer release every page shows
+"SheerGlass vX is available — Update", linking to `/settings/updates`. That page
+shows the running and latest release, the last attempt (state, message,
+backup directory) and the `updates.auto_patch` setting, and an "Upgrade to vX"
+button (confirm dialog, then it follows the state every 2 seconds). Only the
+default org sees more than the running version. The deployments list shows
+each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
+- `--to vX.Y.Z` names the release (default: the latest). The box refuses one
+  that is not newer, or while another request or upgrade is under way.
+- `--no-wait` returns once the box has the request.
+- Only the default org may do it, and only on a box set up under
+  `/var/lib/sheerglassd`.
+
+**The upgrade itself** (the same for both ways in):
+1. The box has the release (fetched and verified, or copied over SSH) and
+   runs `sheerglassd upgrade`, in a transient systemd unit.
+2. Backs up the units, binaries, database and master key to
+   `/root/sheerglass-backups/<UTC time>/`.
+3. Installs the release into `/usr/local/lib/sheerglass/releases/<version>/`
+   and switches the links in `/usr/local/bin`.
+4. Health-checks each part, and rolls a failed part back on its own,
+   database included.
+5. Records `upgrade.started`, then `upgrade.completed` or `upgrade.failed`,
+   in the audit log.
+
+**Agents follow the server.** Nothing to run: once the server runs a
+release, the agents on the other nodes upgrade to it themselves, one node at
+a time. Each agent sends its version with every poll; the server asks one
+node whose agent is an older release (the one seen longest ago first) to
+follow, and the next once that node reports the new version or 15 minutes
+pass (a node that timed out waits 6 hours before it is asked again, unless
+its version changes). The agent then starts `sheerglass-agent self-upgrade` as root (unit
+`sheerglass-agent-update`): it fetches and verifies the release's agent
+like the box's own updates, installs it the way `sheerglassd upgrade`
+installs an agent (backup, release directory, link), restarts the agent and
+waits up to 2 minutes for it to reach the server, else swaps back. The
+outcome is audited as `upgrade.completed`, `upgrade.rolled_back` or
+`upgrade.failed`, with the node id as target. A node follows only with
+`/etc/sheerglass/release.yaml` (`sheerglass-agent release-config`), only
+from an agent that is itself a release (not `dev`) and sends its version
+(this release on), and never to a version whose self-upgrade rolled back
+there. A self-upgrade that failed before changing anything (say, a download
+that does not verify) is retried after 1 hour, then 6, then every 24. On the server's own box the update units upgrade the agent first;
+the agent never overlaps them. The log is `journalctl -u
+sheerglass-agent-update` on the node.
+
+**Recovery: copy this build over SSH.** For a box that cannot fetch a
+release (no network, update units off), or to install a build of your own:
+
+```sh
+sh build.sh                                    # binaries in bin/<os>-<arch>/, stamped with the git tag
+sheerglass upgrade --ssh ubuntu@box            # server first, then agent
+```
+
+It copies this build's Linux binaries to the box and runs the upgrade there.
+Flags:
+- `--server-only` and `--agent-only` limit it to one part.
+- `--from <dir>` picks another build directory.
+- A downgrade is refused unless `--allow-downgrade` is given.
+- `--to`, `--yes` and `--no-wait` do not go with `--ssh`.
+
+**`rollback`:**
+- It undoes the newest upgrade, one at a time, **including the database
+  snapshot**. Anything done after that upgrade is lost, audit entries
+  included. Without `--agent-only` or `--backup` it takes the newest
+  upgrade that changed the server, even if an agent upgraded itself since;
+  `--agent-only` takes the newest agent upgrade.
+- It shows its plan first. `--yes` skips the question, and
+  `--backup <UTC time>` names a backup.
+- On the box, the same is `sudo sheerglassd rollback [--backup DIR] [--yes]`.
+  Without `--yes` it only prints the plan.
+
+Run `upgrade --ssh` in the foreground with a terminal, or with stdin closed
+(`< /dev/null`). A copy that is suspended because it lost its terminal
+stalls before the upgrade starts, and the box keeps its old release.
+
+## Where to look when something is wrong
+
+| Symptom | Look at |
+|---|---|
+| Which commit is live | `sheerglass app <app>` prints `commit: <short sha>` (`-dirty` when the work tree had changes) and a COMMIT column per deployment. A redeploy or rollback keeps the commit of the deployment it re-runs. None is recorded when the deploy ran outside a git repository. |
+| A deploy fails or hangs | `sheerglass status`, `sheerglass app <app>`, `sheerglass logs <app> <service>` |
+| A container keeps restarting | `sheerglass logs <app> <service> --since 10m` |
+| An image will not pull | `registry` and `registry.pull_token` (`settings get`), the node's `docker login` |
+| A node looks silent | `status` (its last-seen time); on the box, `journalctl -u sheerglass-agent` |
+| The API does not answer | on the box, `systemctl status sheerglassd.socket sheerglassd` and `journalctl -u sheerglassd` |
+| Who changed what | `sheerglass audit` |
+| An upgrade went wrong | `/root/sheerglass-backups/<UTC time>/upgrade.log` on the box, and the `upgrade.*` audit entries |
+| A node's agent does not follow the server | on the node, `journalctl -u sheerglass-agent` (no `release.yaml`, a version that rolled back there) and `journalctl -u sheerglass-agent-update` |
+
+## More
+
+- [install.md](install.md): installing a box, upgrading, rolling back, and
+  every setting.
+- [runbooks/](runbooks/): step-by-step operations, such as taking over an
+  existing app.
+- [releasing.md](releasing.md): versions and tags.
+- [follow-ups.md](follow-ups.md): known gaps.

@@ -1,0 +1,143 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"golang.org/x/term"
+)
+
+// maxSecret caps a secret value read from stdin.
+const maxSecret = 1 << 20
+
+// errSecretArgv is the rule secret set enforces; it never echoes a value.
+var errSecretArgv = errors.New("secret set reads the value from stdin, never from arguments: sheerglass secret set <app> <NAME> < file")
+
+func (c *CLI) secret(ctx context.Context, args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "set":
+			return c.secretSet(ctx, args[1:])
+		case "list":
+			return c.secretList(ctx, args[1:])
+		case "reveal":
+			return c.secretReveal(ctx, args[1:])
+		}
+	}
+	return errors.New("usage: sheerglass secret set|reveal|list <app> [<NAME>]")
+}
+
+// secretSet stores a secret read from stdin (without echo on a terminal).
+// Any argument that could carry the value is refused before anything is
+// sent, and the refusal does not repeat it.
+func (c *CLI) secretSet(ctx context.Context, args []string) error {
+	f := c.newFlags("secret set", "secret set <app> <NAME> (value on stdin)")
+	pos, err := f.parse(args)
+	if errors.Is(err, errHelpShown) {
+		return err
+	}
+	if err != nil || len(pos) > 2 || (len(pos) == 2 && strings.Contains(pos[1], "=")) {
+		return errSecretArgv
+	}
+	if len(pos) != 2 {
+		return f.usageError()
+	}
+	app, name := pos[0], pos[1]
+	value, err := c.readSecret(name)
+	if err != nil {
+		return err
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	if err := cl.SetSecret(ctx, app, name, value); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "secret %s of %s set\n", name, app)
+	return nil
+}
+
+// readSecret reads a value from stdin: from a terminal without echo,
+// otherwise all of it less one trailing newline.
+func (c *CLI) readSecret(name string) (string, error) {
+	var value string
+	if f, ok := isTerminal(c.Stdin); ok {
+		fmt.Fprintf(c.Stderr, "value of %s: ", name)
+		b, err := term.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(c.Stderr)
+		if err != nil {
+			return "", fmt.Errorf("read the value of %s: %w", name, err)
+		}
+		value = string(b)
+	} else {
+		b, err := io.ReadAll(io.LimitReader(c.Stdin, maxSecret+1))
+		if err != nil {
+			return "", fmt.Errorf("read the value of %s from stdin: %w", name, err)
+		}
+		if len(b) > maxSecret {
+			return "", fmt.Errorf("the value of %s on stdin is over %d bytes", name, maxSecret)
+		}
+		value = strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
+	}
+	if value == "" {
+		return "", fmt.Errorf("no value for %s on stdin", name)
+	}
+	return value, nil
+}
+
+// secretReveal prints a secret's value and nothing else.
+func (c *CLI) secretReveal(ctx context.Context, args []string) error {
+	f := c.newFlags("secret reveal", "secret reveal <app> <NAME>")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	value, err := cl.RevealSecret(ctx, pos[0], pos[1])
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Stdout, value)
+	return nil
+}
+
+// secretList prints an app's secret names and when each was last set;
+// values are never listed.
+func (c *CLI) secretList(ctx context.Context, args []string) error {
+	f := c.newFlags("secret list", "secret list <app>")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	ss, err := cl.Secrets(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	if len(ss) == 0 {
+		fmt.Fprintln(c.Stdout, "no secrets")
+		return nil
+	}
+	t := newTable(c.Stdout)
+	fmt.Fprintln(t, "NAME\tUPDATED")
+	for _, s := range ss {
+		fmt.Fprintf(t, "%s\t%s\n", s.Name, when(s.UpdatedAt))
+	}
+	return t.Flush()
+}

@@ -1,0 +1,353 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Public ingress in deploys. One node (setting ingress.node) holds it; its
+// assignment always ends with the platform containers (sg-caddy, and
+// sg-cloudflared once a tunnel token exists), routing every exposed domain
+// of the apps on it. Cloudflare's tunnel routes and DNS records are changed
+// after the deploy is stored; failures there are warnings, never rollbacks.
+
+// platform is what compose needs to add the platform containers.
+type platform struct {
+	conf       config.IngressConf
+	nodeID     string // the ingress node; "" when there is none
+	deployment string
+	token      string // tunnel token; "" means no cloudflared yet
+	// telemetry places the telemetry containers; nil without telemetry.
+	telemetry *telemetryPlatform
+}
+
+// ingressNodeID is the id of snap's ingress node, "" when none is set or
+// it is not registered.
+func ingressNodeID(snap *settings.Snapshot, nodes []store.Node) string {
+	if snap.Ingress.Node == "" {
+		return ""
+	}
+	for _, n := range nodes {
+		if n.Name == snap.Ingress.Node {
+			return n.ID
+		}
+	}
+	return ""
+}
+
+// hostedRoute is a route with the app that owns it and the network its
+// upstream container is on.
+type hostedRoute struct {
+	app     string
+	route   ingress.Route
+	network string
+}
+
+// nodeRoutes lists the routes of every app with a fragment on nodeID, from
+// each app's latest spec (sorted by app, then domain), skipping app skip.
+func nodeRoutes(ctx context.Context, q *store.Store, org, nodeID, skip string) ([]hostedRoute, error) {
+	rows, err := q.Q().QueryContext(ctx, `SELECT app, fragment FROM app_fragments WHERE org_id=? AND node_id=? ORDER BY app`, org, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	frags := map[string]model.Assignment{}
+	var apps []string
+	for rows.Next() {
+		var app, raw string
+		if err := rows.Scan(&app, &raw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, err)
+		}
+		frags[app] = f
+		apps = append(apps, app)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []hostedRoute
+	for _, app := range apps {
+		if app == skip {
+			continue
+		}
+		raw, _, err := q.LatestSpec(ctx, org, app)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		a, err := effectiveSpec(ctx, q, org, app, raw)
+		if err != nil {
+			return nil, fmt.Errorf("spec of %s: %w", app, err)
+		}
+		f := frags[app]
+		for _, e := range ingress.Exposures(a) {
+			name := ingress.ContainerName(app, e.Service)
+			i := slices.IndexFunc(f.Containers, func(c model.Container) bool { return c.Name == name })
+			if i < 0 || len(f.Containers[i].Networks) == 0 {
+				continue // not on this node (refused at deploy)
+			}
+			out = append(out, hostedRoute{app: app, route: e.Route, network: f.Containers[i].Networks[0]})
+		}
+	}
+	return out, nil
+}
+
+// add appends the platform containers and network to a, the composed
+// assignment of the ingress node.
+func (p *platform) add(ctx context.Context, q *store.Store, org string, a *model.Assignment) error {
+	hosted, err := nodeRoutes(ctx, q, org, p.nodeID, "")
+	if err != nil {
+		return err
+	}
+	var routes []ingress.Route
+	var nets []string
+	for _, h := range hosted {
+		routes = append(routes, h.route)
+		nets = append(nets, h.network)
+	}
+	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token)
+	if err != nil {
+		return err
+	}
+	a.Containers = append(a.Containers, cs...)
+	a.Networks = append(a.Networks, ns...)
+	return nil
+}
+
+// checkExposed returns why a's domains cannot be routed under snap ("" if
+// they can): no ingress node, a service exposed on another node, or a
+// domain another app on the ingress node already has. It reads the other
+// apps' routes through q (the store, or a deploy's transaction).
+func checkExposed(ctx context.Context, q *store.Store, org string, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
+	exps := ingress.Exposures(a)
+	if len(exps) == 0 {
+		return "", nil
+	}
+	ing := snap.Ingress.Node
+	if ing == "" {
+		return fmt.Sprintf("app %s exposes %s but no ingress node is set: sheerglass settings set ingress.node=<node>, or Settings › Ingress",
+			a.Name, exps[0].Route.Domain), nil
+	}
+	ingID := ingressNodeID(snap, nodes)
+	if ingID == "" {
+		return fmt.Sprintf("app %s exposes %s but the ingress node %s is not registered", a.Name, exps[0].Route.Domain, ing), nil
+	}
+	names := map[string]string{}
+	for _, n := range nodes {
+		names[n.ID] = n.Name
+	}
+	for _, e := range exps {
+		name := ingress.ContainerName(a.Name, e.Service)
+		for nodeID, f := range frags {
+			if nodeID == ingID {
+				continue
+			}
+			if slices.ContainsFunc(f.Containers, func(c model.Container) bool { return c.Name == name }) {
+				return fmt.Sprintf("service %q exposes %s but is placed on %s; public ingress is on %s in this release",
+					e.Service, e.Route.Domain, names[nodeID], ing), nil
+			}
+		}
+	}
+	others, err := nodeRoutes(ctx, q, org, ingID, a.Name)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range exps {
+		for _, o := range others {
+			if o.route.Domain == e.Route.Domain {
+				return fmt.Sprintf("domain %s is already exposed by app %s", e.Route.Domain, o.app), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// tunnel is the tunnel a deploy publishes through; id is "" when it could
+// not be ensured (warnings say why).
+type tunnel struct {
+	id       string
+	warnings []string
+}
+
+// prepareTunnel ensures the tunnel of snap's ingress node through cf (nil
+// when Cloudflare is off) when the app has (or had) domains, storing a new
+// token in the vault. It returns the tunnel (nil if not attempted) and the
+// token compose gives cloudflared (from the vault; "" if there is none).
+// Cloudflare failures become warnings; only vault errors are returned.
+func (s *Service) prepareTunnel(ctx context.Context, org string, snap *settings.Snapshot, cf ingress.Cloudflare, domains bool) (*tunnel, string, error) {
+	var t *tunnel
+	if domains && cf != nil {
+		t = &tunnel{}
+		name := ingress.TunnelName(snap.Ingress.Node)
+		id, token, err := cf.EnsureTunnel(ctx, name)
+		if err != nil {
+			t.warnings = append(t.warnings, fmt.Sprintf("tunnel %s: %v", name, err))
+			if aerr := s.auditSystem(ctx, org, "tunnel.change", name, map[string]any{
+				"tunnel": name, "action": "ensure", "outcome": "failed", "error": err.Error()}); aerr != nil {
+				return nil, "", aerr
+			}
+		} else {
+			t.id = id
+			cur, err := s.vault.Resolve(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, "", err
+			}
+			if token != "" && token != cur {
+				if err := s.vault.Set(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret, token, auditSystemActor); err != nil {
+					return nil, "", err
+				}
+			}
+		}
+	}
+	token, err := s.tunnelToken(ctx, org)
+	if err != nil {
+		return nil, "", err
+	}
+	return t, token, nil
+}
+
+// tunnelToken is the stored tunnel token, "" when there is none.
+func (s *Service) tunnelToken(ctx context.Context, org string) (string, error) {
+	token, err := s.vault.Resolve(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	return token, err
+}
+
+// auditSystemActor is the actor of tunnel and DNS entries.
+const auditSystemActor = "sheerglass"
+
+func (s *Service) auditSystem(ctx context.Context, org, action, target string, data map[string]any) error {
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: auditSystemActor, Action: action, Target: target, Data: data})
+	return err
+}
+
+// publish routes the ingress node's hosts through the tunnel and points
+// each of domains at it, in the managed zone that holds the host. It runs after the deploy is stored, so it never
+// fails: what goes wrong (audited with outcome "refused" or "failed") is
+// returned as warnings, and internal errors are logged and reported as a
+// warning without their detail.
+func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string, zones []config.ZoneConf, ingID string, t *tunnel, domains []string) []string {
+	var warnings []string
+	internal := func(what string, err error) {
+		log.Printf("sheerglassd: api: %s: %v", what, err)
+		warnings = append(warnings, what+": internal error (see the server log)")
+	}
+	audit := func(action, target string, data map[string]any) {
+		if err := s.auditSystem(ctx, org, action, target, data); err != nil {
+			internal("audit "+action+" "+target, err)
+		}
+	}
+	hosted, err := nodeRoutes(ctx, s.st, org, ingID, "")
+	if err != nil {
+		internal("tunnel routes", err)
+	} else {
+		var hosts []string
+		for _, h := range hosted {
+			hosts = append(hosts, h.route.Domain)
+		}
+		if err := cf.PutTunnelIngress(ctx, t.id, hosts, ingress.CaddyService); err != nil {
+			warnings = append(warnings, fmt.Sprintf("tunnel routes: %v", err))
+			audit("tunnel.change", t.id, map[string]any{
+				"tunnel": t.id, "action": "ingress", "outcome": "failed", "error": err.Error()})
+		}
+	}
+	for _, d := range domains {
+		z, ok := zoneFor(zones, d)
+		if !ok {
+			// Only if the zones changed since the deploy was checked.
+			warnings = append(warnings, fmt.Sprintf("dns %s: no managed zone holds this host (cloudflare.zones); no record was written", d))
+			audit("dns.change", d, map[string]any{"host": d, "action": "ensure", "outcome": "refused",
+				"error": "no managed zone holds this host"})
+			continue
+		}
+		err := cf.EnsureCNAME(ctx, z.ID, d, t.id+".cfargotunnel.com")
+		if err == nil {
+			continue
+		}
+		outcome := "failed"
+		msg := fmt.Sprintf("dns %s: %v", d, err)
+		if errors.Is(err, ingress.ErrNotOurs) {
+			outcome = "refused"
+			msg = fmt.Sprintf("dns %s: a record exists that is not managed by SheerGlass; it was left unchanged", d)
+		}
+		warnings = append(warnings, msg)
+		audit("dns.change", d, map[string]any{"host": d, "action": "ensure", "outcome": outcome, "error": err.Error()})
+	}
+	return warnings
+}
+
+// domains lists a's exposed domains.
+func domains(a *spec.App) []string {
+	var out []string
+	for _, e := range ingress.Exposures(a) {
+		out = append(out, e.Route.Domain)
+	}
+	return out
+}
+
+// hostsOutsideZones lists the hosts of ds that no managed zone holds.
+func hostsOutsideZones(zones []config.ZoneConf, ds []string) []string {
+	var out []string
+	for _, d := range ds {
+		if _, ok := zoneFor(zones, d); !ok {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// unconfiguredWarning is the one warning of app's domains ds deployed with
+// Cloudflare off; it names every domain.
+func unconfiguredWarning(app string, ds []string) string {
+	return fmt.Sprintf("app %s exposes %s but Cloudflare is off: tunnel routes and DNS were not set "+
+		"(set cloudflare.enabled, cloudflare.account_id, cloudflare.zones and cloudflare.api_token)",
+		app, strings.Join(ds, ", "))
+}
+
+// storedApp is app's latest stored spec (the file, without overrides), nil
+// if it has none.
+func (s *Service) storedApp(ctx context.Context, org, app string) (*spec.App, error) {
+	raw, _, err := s.st.LatestSpec(ctx, org, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return spec.Parse(raw)
+}
+
+// hadDomains reports whether the stored spec prev (nil if none), with the
+// domain overrides ovr, exposes a domain, so a deploy that removes its last
+// domain still updates the tunnel's routes.
+func hadDomains(prev *spec.App, ovr []store.Override) bool {
+	if prev == nil {
+		return false
+	}
+	if eff, err := effectiveApp(prev, ovr); err == nil {
+		prev = eff
+	}
+	return len(domains(prev)) > 0
+}

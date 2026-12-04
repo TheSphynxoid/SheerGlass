@@ -1,0 +1,34 @@
+package components
+
+// BannerKind is a banner's severity.
+type BannerKind int
+
+const (
+	// BannerWarn is a yellow-tinted glass banner with a warning badge.
+	BannerWarn BannerKind = iota
+	// BannerErr is the error line: pink-red tinted, with a thick left edge
+	// and a filled error badge, so it cuts through the orange light.
+	BannerErr
+)
+
+// Banner is a one-line notice: a badge carrying word, the message
+// (children) and an optional action on the right.
+templ Banner(kind BannerKind, word string, action templ.Component) {
+	if kind == BannerErr {
+		<div class="banner banner-err" role="alert">
+			@Badge(BadgeErr, word)
+			<div class="banner-text">{ children... }</div>
+			if action != nil {
+				@action
+			}
+		</div>
+	} else {
+		<div class="banner banner-warn" role="status">
+			@Badge(BadgeWarn, word)
+			<div class="banner-text">{ children... }</div>
+			if action != nil {
+				@action
+			}
+		</div>
+	}
+}

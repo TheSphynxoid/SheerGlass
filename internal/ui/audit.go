@@ -1,0 +1,179 @@
+package ui
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
+)
+
+// The Audit page: the org's audit chain, newest first, filterable, paged by
+// a seq cursor ("Older than #seq"), with a badge saying whether the whole
+// chain verifies.
+
+// auditPageSize is how many entries one page lists.
+const auditPageSize = 50
+
+// auditDataMax caps one entry's data text on the page (bytes).
+const auditDataMax = 4096
+
+// auditVerifyTTL bounds how long a verification result is reused for an
+// unchanged head. A new entry (a new head) always re-verifies at once; the
+// bound only limits how long a silent edit of an older row can go unseen by
+// the page. /v1/audit/verify and `sheerglass audit --verify` never cache.
+const auditVerifyTTL = 5 * time.Minute
+
+// verifyCache remembers each org's chain verification, keyed by the head's
+// seq and hash. It is safe for concurrent use.
+type verifyCache struct {
+	mu sync.Mutex
+	m  map[string]verified // by org
+}
+
+type verified struct {
+	seq      int64
+	hash     string
+	firstBad int64
+	at       time.Time
+}
+
+// get returns the cached firstBad for org's head, if it is still current.
+func (c *verifyCache) get(org string, seq int64, hash string, now time.Time) (int64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.m[org]
+	if !ok || v.seq != seq || v.hash != hash || now.Sub(v.at) > auditVerifyTTL {
+		return 0, false
+	}
+	return v.firstBad, true
+}
+
+func (c *verifyCache) put(org string, v verified) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]verified{}
+	}
+	c.m[org] = v
+}
+
+// chainState is the badge of the page: 0 means verified, else the first bad
+// seq. The result is reused while the head (seq and hash) is the same.
+func (u *UI) chainState(r *http.Request, org string) (int64, error) {
+	ctx := r.Context()
+	head, err := u.svc.Audit(ctx, org, api.AuditQuery{Newest: true, Limit: 1})
+	if err != nil {
+		return 0, err
+	}
+	var seq int64
+	var hash string
+	if len(head) > 0 {
+		seq, hash = head[0].Seq, head[0].Hash
+	}
+	if bad, ok := u.verify.get(org, seq, hash, time.Now()); ok {
+		return bad, nil
+	}
+	bad, err := u.svc.VerifyAudit(ctx, org)
+	if err != nil {
+		return 0, err
+	}
+	u.verify.put(org, verified{seq: seq, hash: hash, firstBad: bad, at: time.Now()})
+	return bad, nil
+}
+
+// auditHref is the page's own link for the filters and a cursor.
+func auditHref(f pages.AuditFilters, before int64) string {
+	v := url.Values{}
+	for k, s := range map[string]string{"app": f.App, "actor": f.Actor, "source": f.Source, "action": f.Action} {
+		if s != "" {
+			v.Set(k, s)
+		}
+	}
+	if before > 0 {
+		v.Set("before", strconv.FormatInt(before, 10))
+	}
+	if len(v) == 0 {
+		return "/audit"
+	}
+	return "/audit?" + v.Encode()
+}
+
+// auditPage is the page, for ?app=&actor=&source=&action=&before=.
+func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
+	qs := r.URL.Query()
+	f := pages.AuditFilters{App: qs.Get("app"), Actor: qs.Get("actor"), Source: qs.Get("source"), Action: qs.Get("action")}
+	var before int64
+	if v := qs.Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			http.Error(w, "before must be a non-negative number", http.StatusBadRequest)
+			return
+		}
+		before = n
+	}
+	// One more than a page tells whether an older page exists.
+	es, err := u.svc.Audit(r.Context(), q.sess.Org, api.AuditQuery{App: f.App, Actor: f.Actor, Source: f.Source,
+		Action: f.Action, Newest: true, Before: before, Limit: auditPageSize + 1})
+	if err != nil {
+		var se *api.ServiceError
+		if errors.As(err, &se) && se.Kind == api.KindInvalid {
+			http.Error(w, se.Message, http.StatusBadRequest)
+			return
+		}
+		internalError(w, err)
+		return
+	}
+	bad, err := u.chainState(r, q.sess.Org)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	p := pages.AuditProps{Layout: u.shell(r, q, "Audit", "audit"), Filters: f, Before: before}
+	if bad == 0 {
+		p.ChainKind, p.ChainWord = components.BadgeOK, "Chain verified"
+	} else {
+		p.ChainKind, p.ChainWord = components.BadgeErr, "Chain broken at #"+strconv.FormatInt(bad, 10)
+	}
+	if len(es) > auditPageSize {
+		es = es[:auditPageSize]
+		p.OlderHref = auditHref(f, es[len(es)-1].Seq)
+		p.OlderSeq = es[len(es)-1].Seq
+	}
+	if before > 0 {
+		p.NewestHref = auditHref(f, 0)
+	}
+	p.Rows = auditRows(es)
+	render(w, r, http.StatusOK, pages.Audit(p))
+}
+
+// auditRows are es as the page's rows, each entry's data as readable JSON
+// capped at auditDataMax.
+func auditRows(es []api.AuditEntry) []pages.AuditRow {
+	var rows []pages.AuditRow
+	for _, e := range es {
+		row := pages.AuditRow{Seq: e.Seq, At: e.At.UTC().Format("2006-01-02 15:04:05"), Actor: e.Actor, Source: e.Source,
+			Action: e.Action, Target: e.Target}
+		if len(e.Data) > 0 {
+			// Readable JSON; templ escapes it for the page.
+			var sb strings.Builder
+			enc := json.NewEncoder(&sb)
+			enc.SetEscapeHTML(false)
+			if enc.Encode(e.Data) == nil {
+				row.Data = strings.TrimSpace(sb.String())
+				if len(row.Data) > auditDataMax {
+					row.Data = strings.ToValidUTF8(row.Data[:auditDataMax], "") + "\u2026"
+				}
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}

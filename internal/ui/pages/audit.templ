@@ -1,0 +1,140 @@
+package pages
+
+import (
+	"slices"
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+func i64(n int64) string { return strconv.FormatInt(n, 10) }
+
+// AuditFilters are the page's filters.
+type AuditFilters struct {
+	App, Actor, Source, Action string
+}
+
+// AuditRow is one audit entry. Data is its JSON, "" when it has none.
+type AuditRow struct {
+	Seq                               int64
+	At, Actor, Source, Action, Target string
+	Data                              string
+}
+
+// AuditProps is the Audit page. OlderHref is "" on the last page and
+// NewestHref is "" on the first.
+type AuditProps struct {
+	Layout     components.LayoutProps
+	Filters    AuditFilters
+	Before     int64
+	ChainKind  components.BadgeKind
+	ChainWord  string
+	Rows       []AuditRow
+	OlderHref  string
+	OlderSeq   int64
+	NewestHref string
+}
+
+var auditSources = []string{"cli", "ui", "agent", "system"}
+
+// auditSourceOptions is the known sources, plus cur when the URL names another.
+func auditSourceOptions(cur string) []string {
+	if cur == "" || slices.Contains(auditSources, cur) {
+		return auditSources
+	}
+	return append(slices.Clone(auditSources), cur)
+}
+
+// Audit lists the audit chain, newest first.
+templ Audit(p AuditProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Audit", "")
+		<section class="panel" aria-labelledby="audit-chain-h">
+			<h2 id="audit-chain-h" class="section-title">Hash chain</h2>
+			<p class="panel-note">
+				@components.Badge(p.ChainKind, p.ChainWord)
+			</p>
+			<p class="panel-note">Every entry is hashed with the one before it, so an edited or removed entry breaks the chain from that point on.</p>
+		</section>
+		<section class="panel" aria-labelledby="audit-filter-h">
+			<h2 id="audit-filter-h" class="section-title">Filter</h2>
+			<form class="action-form" method="get" action="/audit">
+				<label class="field">
+					<span class="label">App</span>
+					<input class="input" type="text" name="app" value={ p.Filters.App } autocomplete="off" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Actor</span>
+					<input class="input" type="text" name="actor" value={ p.Filters.Actor } autocomplete="off" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Source</span>
+					<select class="input" name="source">
+						<option value="">Any source</option>
+						for _, s := range auditSourceOptions(p.Filters.Source) {
+							<option value={ s } selected?={ s == p.Filters.Source }>{ s }</option>
+						}
+					</select>
+				</label>
+				<label class="field">
+					<span class="label">Action</span>
+					<input class="input" type="text" name="action" value={ p.Filters.Action } autocomplete="off" spellcheck="false"/>
+				</label>
+				<button type="submit" class="btn btn-primary">
+					@components.Icon("arrow-right")
+					<span>Filter</span>
+				</button>
+			</form>
+		</section>
+		<section class="panel" aria-labelledby="audit-h">
+			<h2 id="audit-h" class="section-title">Entries</h2>
+			@AuditEntries(p.Rows)
+			<nav class="log-filters" aria-label="Pages">
+				if p.NewestHref != "" {
+					<a class="log-filter" href={ templ.SafeURL(p.NewestHref) }>Newest</a>
+				}
+				if p.OlderHref != "" {
+					<a class="log-filter" href={ templ.SafeURL(p.OlderHref) }>Older than #{ i64(p.OlderSeq) }</a>
+				}
+			</nav>
+		</section>
+	}
+}
+
+// AuditEntries is a table of audit entries, newest first.
+templ AuditEntries(rows []AuditRow) {
+	if len(rows) == 0 {
+		<p class="panel-note">No entries match.</p>
+	} else {
+		<table class="tbl">
+			<thead>
+				<tr>
+					<th scope="col">#</th>
+					<th scope="col">Time (UTC)</th>
+					<th scope="col">Actor</th>
+					<th scope="col">Source</th>
+					<th scope="col">Action</th>
+					<th scope="col">Target</th>
+					<th scope="col">Data</th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, e := range rows {
+					<tr>
+						<td class="cell-muted">{ i64(e.Seq) }</td>
+						<td class="cell-muted">{ e.At }</td>
+						<td>{ e.Actor }</td>
+						<td>{ e.Source }</td>
+						<td><code>{ e.Action }</code></td>
+						<td>{ e.Target }</td>
+						<td>
+							if e.Data != "" {
+								<pre class="audit-data">{ e.Data }</pre>
+							}
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	}
+}

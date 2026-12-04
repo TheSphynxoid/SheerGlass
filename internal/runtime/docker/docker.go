@@ -1,0 +1,899 @@
+// Package docker is the Docker Engine runtime: it makes a machine's managed
+// containers, networks and volume directories match an assignment.
+//
+// It lists, changes and removes only objects labelled
+// sheerglass.managed=true. Anything else on the machine, even with a name
+// the assignment wants, is never touched: Apply then fails naming it.
+// Errors and events are built from names, states and Docker's error text;
+// container env (which carries secret values) is never formatted.
+package docker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+
+	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime/readonly"
+)
+
+// DefaultHealthWait bounds how long a dependent waits for its dependencies
+// to be running and healthy.
+const DefaultHealthWait = 120 * time.Second
+
+// Driver is the Docker runtime.
+type Driver struct {
+	cli *client.Client
+	// DataRoot holds volume directories under <DataRoot>/volumes and
+	// container files under <DataRoot>/platform.
+	DataRoot string
+	// Selector narrows what the driver considers its own to objects that also
+	// carry these labels, and labels what it creates with them. Production
+	// leaves it empty; tests use it to stay inside their own objects.
+	Selector map[string]string
+	// HealthWait bounds the wait for a dependency (DefaultHealthWait).
+	HealthWait time.Duration
+	// PollEvery is the dependency readiness poll interval.
+	PollEvery time.Duration
+	// AuthFile is a docker config.json whose auths entry for an image's
+	// registry authenticates its pull, read at pull time. Unset, missing or
+	// without an entry: the pull is anonymous.
+	AuthFile string
+	// PullLogin, when set, is asked for a login before each pull (the
+	// control plane's registry pull login). Nil, an error, or a pull it
+	// cannot authorise fall back to AuthFile.
+	PullLogin func(ctx context.Context, ref string) (*model.RegistryAuth, error)
+
+	probe *http.Client
+
+	mu      sync.Mutex
+	checks  map[string]httpCheck // container -> HTTP health check, from the last Apply
+	volumes map[string]string    // volume -> directory, from the last Apply
+}
+
+// httpCheck is an HTTP health check the agent probes itself.
+type httpCheck struct {
+	network string // the container's first network
+	path    string
+	port    int
+}
+
+var _ runtime.Runtime = (*Driver)(nil)
+
+// New connects to the Docker daemon from the environment (DOCKER_HOST,
+// default socket), negotiating the API version on first use. Pulls use
+// DefaultRegistryAuthFile unless AuthFile is changed.
+func New(dataRoot string) (*Driver, error) {
+	cli, err := client.New(client.FromEnv)
+	if err != nil {
+		return nil, fmt.Errorf("docker client: %w", err)
+	}
+	d := newDriver(cli, dataRoot)
+	d.AuthFile = DefaultRegistryAuthFile
+	return d, nil
+}
+
+func newDriver(cli *client.Client, dataRoot string) *Driver {
+	return &Driver{
+		cli: cli, DataRoot: dataRoot, HealthWait: DefaultHealthWait, PollEvery: 500 * time.Millisecond,
+		probe: probeClient(), checks: map[string]httpCheck{}, volumes: map[string]string{},
+	}
+}
+
+// Close releases the client's connections.
+func (d *Driver) Close() error { return d.cli.Close() }
+
+// containerErr is an apply failure tied to one container.
+type containerErr struct {
+	name string
+	err  error
+}
+
+func (e *containerErr) Error() string { return "container " + e.name + ": " + e.err.Error() }
+func (e *containerErr) Unwrap() error { return e.err }
+
+// netPlan is what Apply does to one wanted network.
+type netPlan struct {
+	spec     model.NetworkSpec
+	existing *network.Summary // managed network of that name, if any
+	recreate bool
+}
+
+// Apply makes the managed objects match a. Every check that can refuse the
+// assignment (cycles, unmanaged name clashes, unsafe network recreation,
+// bad volumes, busy ports, missing images) runs before anything changes.
+func (d *Driver) Apply(ctx context.Context, a *model.Assignment) (runtime.Report, error) {
+	var rep runtime.Report
+	err := d.apply(ctx, a, &rep)
+	d.observe(ctx, &rep, err)
+	return rep, err
+}
+
+func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Report) error {
+	event := func(format string, args ...any) { rep.Events = append(rep.Events, fmt.Sprintf(format, args...)) }
+
+	cs, err := order(a.Containers)
+	if err != nil {
+		return err
+	}
+	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return fmt.Errorf("list containers: %w", err)
+	}
+	all := list.Items
+	nets, err := d.cli.NetworkList(ctx, client.NetworkListOptions{})
+	if err != nil {
+		return fmt.Errorf("list networks: %w", err)
+	}
+	if err := nameConflicts(a, all, nets.Items, d.Selector); err != nil {
+		return err
+	}
+	managed := map[string]container.Summary{}
+	for _, c := range all {
+		if isManaged(c.Labels, d.Selector) {
+			managed[containerName(c)] = c
+		}
+	}
+
+	plans, err := d.planNetworks(ctx, a.Networks, nets.Items)
+	if err != nil {
+		return err
+	}
+	dirs, err := d.planVolumes(a.Volumes)
+	if err != nil {
+		return err
+	}
+	files, err := planFiles(d.DataRoot, cs)
+	if err != nil {
+		return err
+	}
+	wantNet := map[string]bool{}
+	for _, n := range a.Networks {
+		wantNet[n.Name] = true
+	}
+	for _, c := range cs {
+		if err := checkEnv(c.Env); err != nil {
+			return &containerErr{c.Name, err}
+		}
+		if err := checkMounts(c); err != nil {
+			return err
+		}
+		for _, m := range c.Mounts {
+			if m.HostPath != "" {
+				continue
+			}
+			if _, ok := dirs[m.Volume]; !ok {
+				return &containerErr{c.Name, fmt.Errorf("mounts volume %s, which is not in the assignment", m.Volume)}
+			}
+		}
+		for _, n := range c.Networks {
+			if !wantNet[n] {
+				return &containerErr{c.Name, fmt.Errorf("joins network %s, which is not in the assignment", n)}
+			}
+		}
+	}
+	if err := checkPortSpecs(cs); err != nil {
+		return err
+	}
+	if err := checkStaticIPs(cs, a.Networks); err != nil {
+		return err
+	}
+	if err := checkPorts(ctx, all, portsToCheck(cs, managed)); err != nil {
+		return err
+	}
+	images := map[string]string{}
+	for _, c := range cs {
+		if _, ok := images[c.Image]; ok {
+			continue
+		}
+		id, err := d.ensureImage(ctx, c.Image)
+		if err != nil {
+			return &containerErr{c.Name, err}
+		}
+		images[c.Image] = id
+	}
+
+	// Changes start here.
+	forced := map[string]bool{} // networks recreated: their containers are too
+	for _, p := range plans {
+		if p.recreate {
+			if err := d.dropNetwork(ctx, p.existing, managed, event); err != nil {
+				return err
+			}
+			forced[p.spec.Name] = true
+		}
+		if p.existing == nil || p.recreate {
+			if err := d.createNetwork(ctx, p.spec); err != nil {
+				return err
+			}
+			if p.recreate {
+				event("recreated network %s (subnet changed)", p.spec.Name)
+			} else {
+				event("created network %s", p.spec.Name)
+			}
+		}
+	}
+	for _, v := range a.Volumes {
+		created, err := d.ensureVolume(dirs[v.Name], v)
+		if err != nil {
+			return err
+		}
+		if created {
+			event("created volume directory %s for %s", dirs[v.Name], v.Name)
+		}
+	}
+	// Files are written before containers start; a changed Reload file of a
+	// kept container is picked up by the program watching it.
+	for _, c := range cs {
+		fset, ok := files[c.Name]
+		if !ok {
+			continue
+		}
+		changed, err := writeFiles(c, fset)
+		if err != nil {
+			return &containerErr{c.Name, err}
+		}
+		for _, p := range changed {
+			event("wrote file %s of container %s", p, c.Name)
+		}
+	}
+
+	checks := map[string]httpCheck{}
+	for _, c := range cs {
+		if h := c.Health; h != nil && h.HTTPPath != "" && len(h.Cmd) == 0 && len(c.Networks) > 0 {
+			checks[c.Name] = httpCheck{network: c.Networks[0], path: h.HTTPPath, port: h.Port}
+		}
+	}
+	d.mu.Lock()
+	d.checks = checks
+	d.mu.Unlock()
+
+	inAssignment := map[string]bool{}
+	for _, c := range cs {
+		inAssignment[c.Name] = true
+	}
+	for _, c := range cs {
+		var ex *container.Summary
+		if s, ok := managed[c.Name]; ok {
+			ex = &s
+		}
+		force := false
+		for _, n := range c.Networks {
+			force = force || forced[n]
+		}
+		act, why := decide(c, ex, images[c.Image], force)
+		if act == actKeep {
+			continue
+		}
+		var deps []string
+		for _, dep := range c.DependsOn {
+			if inAssignment[dep] {
+				deps = append(deps, dep)
+			}
+		}
+		if err := d.waitReady(ctx, c.Name, deps); err != nil {
+			return &containerErr{c.Name, err}
+		}
+		switch act {
+		case actStart:
+			if _, err := d.cli.ContainerStart(ctx, ex.ID, client.ContainerStartOptions{}); err != nil {
+				return &containerErr{c.Name, fmt.Errorf("start: %w", err)}
+			}
+			event("started container %s (was %s)", c.Name, ex.State)
+		case actRecreate:
+			if err := d.remove(ctx, ex.ID); err != nil {
+				return &containerErr{c.Name, err}
+			}
+			fallthrough
+		case actCreate:
+			if err := d.create(ctx, c, dirs, files[c.Name]); err != nil {
+				return &containerErr{c.Name, err}
+			}
+			if act == actRecreate {
+				event("recreated container %s (%s)", c.Name, why)
+			} else {
+				event("created container %s", c.Name)
+			}
+		}
+	}
+
+	// The new containers are up: retire what the assignment no longer has.
+	for _, s := range stale(all, cs, d.Selector) {
+		if err := d.remove(ctx, s.ID); err != nil {
+			if cerrdefs.IsNotFound(err) {
+				continue // removed with a recreated network
+			}
+			return &containerErr{containerName(s), err}
+		}
+		event("removed container %s (not in the assignment)", containerName(s))
+	}
+	for _, n := range nets.Items {
+		if isManaged(n.Labels, d.Selector) && !wantNet[n.Name] {
+			if _, err := d.cli.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{}); err != nil {
+				event("network %s is not in the assignment but was not removed: %v", n.Name, err)
+				continue
+			}
+			event("removed network %s (not in the assignment)", n.Name)
+		}
+	}
+	d.mu.Lock()
+	for name, dir := range d.volumes {
+		if _, ok := dirs[name]; !ok {
+			event("volume %s is no longer assigned; its data is kept at %s", name, dir)
+		}
+	}
+	d.volumes = dirs
+	d.mu.Unlock()
+	return nil
+}
+
+// planNetworks decides which wanted networks to create or recreate. A
+// managed network is recreated only when its pinned subnets or IPv6 setting
+// differ, and never while a container SheerGlass does not manage uses it.
+func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, nets []network.Summary) ([]netPlan, error) {
+	var out []netPlan
+	for _, spec := range specs {
+		for _, s := range []string{spec.IPv4Subnet, spec.IPv6Subnet} {
+			if s == "" {
+				continue
+			}
+			if _, err := netip.ParsePrefix(s); err != nil {
+				return nil, fmt.Errorf("network %s: subnet %q: %w", spec.Name, s, err)
+			}
+		}
+		if spec.IPv4Range != "" {
+			r, err := netip.ParsePrefix(spec.IPv4Range)
+			sub, serr := netip.ParsePrefix(spec.IPv4Subnet)
+			if err != nil || serr != nil || !sub.Masked().Contains(r.Addr()) || r.Bits() < sub.Bits() {
+				return nil, fmt.Errorf("network %s: range %q must lie inside its pinned IPv4 subnet", spec.Name, spec.IPv4Range)
+			}
+		}
+		p := netPlan{spec: spec}
+		for i := range nets {
+			if nets[i].Name == spec.Name && isManaged(nets[i].Labels, d.Selector) {
+				p.existing = &nets[i]
+			}
+		}
+		if p.existing != nil && !networkMatches(spec, p.existing.Network) {
+			p.recreate = true
+			users, err := d.networkUsers(ctx, p.existing)
+			if err != nil {
+				return nil, err
+			}
+			if err := unmanagedUsers(spec.Name, users, d.Selector); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// networkUsers lists, as of now, the containers attached to n (running) or
+// configured to join it (any state). It lists containers itself rather than
+// trusting an earlier list, and an attached endpoint it cannot match to a
+// listed container is returned without labels, so it counts as unmanaged.
+func (d *Driver) networkUsers(ctx context.Context, n *network.Summary) ([]container.Summary, error) {
+	ins, err := d.cli.NetworkInspect(ctx, n.ID, client.NetworkInspectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("inspect network %s: %w", n.Name, err)
+	}
+	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	var out []container.Summary
+	seen := map[string]bool{}
+	for _, c := range list.Items {
+		_, attached := ins.Network.Containers[c.ID]
+		joins := false
+		if c.NetworkSettings != nil {
+			_, joins = c.NetworkSettings.Networks[n.Name]
+		}
+		if attached || joins {
+			out = append(out, c)
+			seen[c.ID] = true
+		}
+	}
+	for id, ep := range ins.Network.Containers {
+		if !seen[id] {
+			out = append(out, container.Summary{ID: id, Names: []string{"/" + ep.Name}})
+		}
+	}
+	return out, nil
+}
+
+// dropNetwork removes a managed network and the managed containers using
+// it (planNetworks made sure no other container does). Removed containers
+// leave managed, so they are created again.
+func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed map[string]container.Summary, event func(string, ...any)) error {
+	// Users are looked up again: one may have joined since planNetworks.
+	// Every one is checked before any is removed.
+	users, err := d.networkUsers(ctx, n)
+	if err != nil {
+		return err
+	}
+	if err := unmanagedUsers(n.Name, users, d.Selector); err != nil {
+		return err
+	}
+	for _, u := range users {
+		if err := d.remove(ctx, u.ID); err != nil {
+			return &containerErr{containerName(u), err}
+		}
+		delete(managed, containerName(u))
+		event("removed container %s to recreate network %s", containerName(u), n.Name)
+	}
+	if _, err := d.cli.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{}); err != nil {
+		return fmt.Errorf("remove network %s: %w", n.Name, err)
+	}
+	return nil
+}
+
+func (d *Driver) createNetwork(ctx context.Context, spec model.NetworkSpec) error {
+	opts := client.NetworkCreateOptions{Driver: "bridge", Labels: withLabels(spec.Labels, d.Selector)}
+	ipam := &network.IPAM{}
+	for _, s := range []string{spec.IPv4Subnet, spec.IPv6Subnet} {
+		if s != "" {
+			ipam.Config = append(ipam.Config, network.IPAMConfig{Subnet: netip.MustParsePrefix(s).Masked()})
+		}
+	}
+	if spec.IPv4Range != "" && spec.IPv4Subnet != "" {
+		ipam.Config[0].IPRange = netip.MustParsePrefix(spec.IPv4Range).Masked()
+	}
+	if len(ipam.Config) > 0 {
+		opts.IPAM = ipam
+	}
+	if spec.IPv6Subnet != "" {
+		on := true
+		opts.EnableIPv6 = &on
+	}
+	if _, err := d.cli.NetworkCreate(ctx, spec.Name, opts); err != nil {
+		return fmt.Errorf("create network %s: %w", spec.Name, err)
+	}
+	return nil
+}
+
+// planVolumes resolves and validates every volume directory and owner
+// before anything is created.
+func (d *Driver) planVolumes(vs []model.VolumeSpec) (map[string]string, error) {
+	dirs := map[string]string{}
+	for _, v := range vs {
+		dir, err := volume.Dir(d.DataRoot, v)
+		if err != nil {
+			return nil, err
+		}
+		if v.Owner != "" {
+			if _, _, err := parseOwner(v.Owner); err != nil {
+				return nil, fmt.Errorf("volume %s: %w", v.Name, err)
+			}
+		}
+		dirs[v.Name] = dir
+	}
+	return dirs, nil
+}
+
+// ensureVolume creates dir (0750) and gives it to v.Owner. It never deletes
+// or empties a directory.
+func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err error) {
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		created = true
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return false, fmt.Errorf("volume %s: %w", v.Name, err)
+	}
+	// MkdirAll's mode is masked by the umask (the agent runs with
+	// UMask=0077), so a new directory is set to 0750 explicitly. An
+	// existing directory keeps the mode its owner gave it.
+	if created {
+		if err := os.Chmod(dir, 0o750); err != nil {
+			return created, fmt.Errorf("volume %s: %w", v.Name, err)
+		}
+	}
+	if v.Owner != "" {
+		uid, gid, _ := parseOwner(v.Owner)
+		if err := chown(dir, uid, gid); err != nil {
+			return created, fmt.Errorf("volume %s: chown %s: %w", v.Name, v.Owner, err)
+		}
+	}
+	return created, nil
+}
+
+// ensureImage returns the local id of ref, pulling it when it is missing.
+// Present images are not pulled again; a new digest arrives as a new ref.
+func (d *Driver) ensureImage(ctx context.Context, ref string) (string, error) {
+	if r, err := d.cli.ImageInspect(ctx, ref); err == nil {
+		return r.ID, nil
+	} else if !cerrdefs.IsNotFound(err) {
+		return "", fmt.Errorf("inspect image %s: %w", ref, err)
+	}
+	var served string
+	if d.PullLogin != nil {
+		if l, lerr := d.PullLogin(ctx, ref); lerr == nil {
+			served, _ = assignedAuth(l, ref)
+		}
+	}
+	var err error
+	if served != "" {
+		// The node's own login is read only if the control plane's fails,
+		// so a broken auth file does not stop a pull that needs none.
+		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil {
+			if fileAuth, ferr := registryAuth(d.AuthFile, ref); ferr == nil && fileAuth != served && d.pull(ctx, ref, fileAuth) == nil {
+				err = nil
+			}
+		}
+	} else {
+		fileAuth, ferr := registryAuth(d.AuthFile, ref)
+		if ferr != nil {
+			return "", fmt.Errorf("pull image %s: %w", ref, ferr)
+		}
+		err = d.pull(ctx, ref, fileAuth)
+	}
+	if err != nil {
+		return "", fmt.Errorf("pull image %s: %w", ref, err)
+	}
+	r, err := d.cli.ImageInspect(ctx, ref)
+	if err != nil {
+		return "", fmt.Errorf("inspect image %s: %w", ref, err)
+	}
+	return r.ID, nil
+}
+
+// pull pulls ref with the X-Registry-Auth value auth ("" is anonymous).
+func (d *Driver) pull(ctx context.Context, ref, auth string) error {
+	resp, err := d.cli.ImagePull(ctx, ref, client.ImagePullOptions{RegistryAuth: auth})
+	if err != nil {
+		return err
+	}
+	err = resp.Wait(ctx)
+	resp.Close()
+	return err
+}
+
+// create creates and starts c, mounting its files directory (if it has
+// files) read-only. Its env goes to Docker and nowhere else.
+func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]string, files fileSet) error {
+	labels := withLabels(c.Labels, d.Selector)
+	if h := wantHash(c); h != "" {
+		labels[resolve.LabelConfigHash] = h
+	}
+	cfg := &container.Config{
+		Image: c.Image, Cmd: c.Cmd, Env: envList(c.Env), Labels: labels,
+		Healthcheck: healthConfig(c.Health), ExposedPorts: network.PortSet{},
+	}
+	hc := &container.HostConfig{
+		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+		PortBindings:  network.PortMap{},
+		Resources:     container.Resources{Memory: int64(c.MemoryMB) << 20, NanoCPUs: int64(c.CPUs * 1e9)},
+	}
+	for _, p := range c.Ports {
+		cp, ok := network.PortFrom(uint16(p.ContainerPort), network.TCP)
+		if !ok || p.ContainerPort <= 0 || p.ContainerPort > 65535 || p.HostPort < 0 || p.HostPort > 65535 {
+			return fmt.Errorf("invalid port binding %d->%d", p.HostPort, p.ContainerPort)
+		}
+		b := network.PortBinding{HostPort: strconv.Itoa(p.HostPort)}
+		if p.HostIP != "" {
+			ip, err := netip.ParseAddr(p.HostIP)
+			if err != nil {
+				return fmt.Errorf("port %d: host ip %q: %w", p.HostPort, p.HostIP, err)
+			}
+			b.HostIP = ip
+		}
+		cfg.ExposedPorts[cp] = struct{}{}
+		hc.PortBindings[cp] = append(hc.PortBindings[cp], b)
+	}
+	for _, m := range c.Mounts {
+		if m.HostPath != "" { // allowlisted and read-only (checkMounts)
+			hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeBind, Source: m.HostPath, Target: m.ContainerPath, ReadOnly: true})
+			if gid, ok := fileGroup(m.HostPath); ok {
+				hc.GroupAdd = append(hc.GroupAdd, strconv.Itoa(gid))
+			}
+			continue
+		}
+		hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeBind, Source: dirs[m.Volume], Target: m.ContainerPath, ReadOnly: m.ReadOnly})
+	}
+	if c.Log != nil {
+		hc.LogConfig = container.LogConfig{Type: c.Log.Driver, Config: maps.Clone(c.Log.Opts)}
+	}
+	if files.dir != "" {
+		hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeBind, Source: files.dir, Target: files.mountAt, ReadOnly: true})
+	}
+	var nc *network.NetworkingConfig
+	if len(c.Networks) > 0 {
+		hc.NetworkMode = container.NetworkMode(c.Networks[0])
+		nc = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{}}
+		for _, n := range c.Networks {
+			es := &network.EndpointSettings{Aliases: append([]string(nil), c.Aliases...)}
+			if addr, ok := c.IPv4[n]; ok {
+				ip, err := netip.ParseAddr(addr)
+				if err != nil {
+					return fmt.Errorf("network %s: address %q: %w", n, addr, err)
+				}
+				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
+			}
+			nc.EndpointsConfig[n] = es
+		}
+	}
+	r, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Name: c.Name, Config: cfg, HostConfig: hc, NetworkingConfig: nc})
+	if err != nil {
+		return fmt.Errorf("create: %w", err)
+	}
+	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+	return nil
+}
+
+// remove stops (gracefully) and removes a managed container by id.
+func (d *Driver) remove(ctx context.Context, id string) error {
+	if _, err := d.cli.ContainerStop(ctx, id, client.ContainerStopOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("stop: %w", err)
+	}
+	if _, err := d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("remove: %w", err)
+	}
+	return nil
+}
+
+// waitReady waits, up to HealthWait, until each dependency is running and,
+// when it has a health check, healthy.
+func (d *Driver) waitReady(ctx context.Context, name string, deps []string) error {
+	if len(deps) == 0 {
+		return nil
+	}
+	wait := d.HealthWait
+	if wait <= 0 {
+		wait = DefaultHealthWait
+	}
+	poll := d.PollEvery
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	deadline := time.Now().Add(wait)
+	for _, dep := range deps {
+		for {
+			ok, state, err := d.ready(ctx, dep)
+			if err != nil {
+				return fmt.Errorf("dependency %s: %w", dep, err)
+			}
+			if ok {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("dependency %s not ready after %v (%s)", dep, wait, state)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(poll):
+			}
+		}
+	}
+	return nil
+}
+
+// ready reports whether container name is running and, if it has a health
+// check, healthy; state describes it otherwise.
+func (d *Driver) ready(ctx context.Context, name string) (bool, string, error) {
+	r, err := d.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if err != nil {
+		return false, "", fmt.Errorf("inspect: %w", err)
+	}
+	st := r.Container.State
+	if st == nil || !st.Running {
+		return false, "not running", nil
+	}
+	if st.Health != nil && st.Health.Status != container.NoHealthcheck {
+		return st.Health.Status == container.Healthy, "health " + string(st.Health.Status), nil
+	}
+	d.mu.Lock()
+	chk, ok := d.checks[name]
+	d.mu.Unlock()
+	if ok {
+		var ip netip.Addr
+		if ns := r.Container.NetworkSettings; ns != nil && ns.Networks[chk.network] != nil {
+			ip = ns.Networks[chk.network].IPAddress
+		}
+		h := d.probeContainer(ctx, chk, ip)
+		return h == runtime.HealthOK, "health " + h, nil
+	}
+	return true, "running", nil
+}
+
+// Running lists the managed containers with their state and health.
+func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
+	f := make(client.Filters).Add("label", resolve.LabelManaged+"=true")
+	for k, v := range d.Selector {
+		f.Add("label", k+"="+v)
+	}
+	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	d.mu.Lock()
+	checks := maps.Clone(d.checks)
+	d.mu.Unlock()
+	var out []runtime.Observed
+	for _, c := range list.Items {
+		if !isManaged(c.Labels, d.Selector) {
+			continue
+		}
+		o := runtime.Observed{
+			Name: containerName(c), State: string(c.State),
+			ConfigHash: c.Labels[resolve.LabelConfigHash], Labels: maps.Clone(c.Labels),
+		}
+		if c.Health != nil && c.Health.Status != container.NoHealthcheck {
+			o.Health = string(c.Health.Status)
+		} else if chk, ok := checks[o.Name]; ok && c.State == container.StateRunning {
+			var ip netip.Addr
+			if ns := c.NetworkSettings; ns != nil && ns.Networks[chk.network] != nil {
+				ip = ns.Networks[chk.network].IPAddress
+			}
+			o.Health = d.probeContainer(ctx, chk, ip)
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+// observe fills rep.Containers with what runs now and ties err to the
+// container it concerns.
+func (d *Driver) observe(ctx context.Context, rep *runtime.Report, err error) {
+	obs, lerr := d.Running(ctx)
+	if lerr == nil {
+		rep.Containers = obs
+	}
+	var ce *containerErr
+	if !errors.As(err, &ce) {
+		return
+	}
+	for i := range rep.Containers {
+		if rep.Containers[i].Name == ce.name {
+			rep.Containers[i].Error = ce.err.Error()
+			return
+		}
+	}
+	rep.Containers = append(rep.Containers, runtime.Observed{Name: ce.name, Error: ce.err.Error()})
+}
+
+// Exec runs cmd in a managed container and copies its stdout to stdout.
+// Stderr is discarded: it may echo env values.
+func (d *Driver) Exec(ctx context.Context, name string, cmd []string, stdout io.Writer) error {
+	return d.exec(ctx, name, cmd, nil, stdout)
+}
+
+// ExecInput is Exec with stdin copied to cmd's standard input, which is
+// closed when stdin ends. It returns when cmd exits or ctx ends, even if
+// stdin is still being read.
+func (d *Driver) ExecInput(ctx context.Context, name string, cmd []string, stdin io.Reader, stdout io.Writer) error {
+	if stdin == nil {
+		return errors.New("exec: no input")
+	}
+	return d.exec(ctx, name, cmd, stdin, stdout)
+}
+
+func (d *Driver) exec(ctx context.Context, name string, cmd []string, stdin io.Reader, stdout io.Writer) error {
+	if len(cmd) == 0 {
+		return errors.New("exec: empty command")
+	}
+	r, err := d.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("exec in %s: %w", name, err)
+	}
+	if r.Container.Config == nil || !isManaged(r.Container.Config.Labels, d.Selector) {
+		return fmt.Errorf("exec in %s: container is not managed by SheerGlass", name)
+	}
+	return d.run(ctx, r.Container.ID, name, cmd, nil, stdin, stdout)
+}
+
+// ExportFrom runs an allowed read-only command (readonly.CheckCommand)
+// in a running container SheerGlass does not manage; see
+// runtime.Runtime.ExportFrom. The source is refused when its name (asked
+// for or actual) starts with "sg-", when it carries the managed label
+// (whatever its value or the selector) or when it is not running; it is
+// never started, stopped or changed. Stderr is discarded.
+func (d *Driver) ExportFrom(ctx context.Context, name string, cmd []string, stdout io.Writer) error {
+	if err := readonly.CheckSource(name); err != nil {
+		return fmt.Errorf("export from %s: %w", name, err)
+	}
+	if err := readonly.CheckCommand(cmd); err != nil {
+		return fmt.Errorf("export from %s: %w", name, err)
+	}
+	r, err := d.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("export from %s: %w", name, err)
+	}
+	c := r.Container
+	if strings.HasPrefix(strings.TrimPrefix(c.Name, "/"), readonly.ManagedPrefix) {
+		return fmt.Errorf("export from %s: container %s is managed by SheerGlass", name, strings.TrimPrefix(c.Name, "/"))
+	}
+	if c.Config == nil {
+		return fmt.Errorf("export from %s: container has no config", name)
+	}
+	if _, ok := c.Config.Labels[resolve.LabelManaged]; ok {
+		return fmt.Errorf("export from %s: container is managed by SheerGlass (label %s)", name, resolve.LabelManaged)
+	}
+	if c.State == nil || !c.State.Running || c.State.Paused {
+		return fmt.Errorf("export from %s: container is not running (SheerGlass never starts or unpauses a source)", name)
+	}
+	return d.run(ctx, c.ID, name, cmd, []string{readonly.PGOptions}, nil, stdout)
+}
+
+// run runs cmd in container id (called name in errors) with env added,
+// feeding stdin when set, copying stdout and discarding stderr (it may
+// echo env values). Errors name the command and its exit code only.
+func (d *Driver) run(ctx context.Context, id, name string, cmd, env []string, stdin io.Reader, stdout io.Writer) error {
+	ex, err := d.cli.ExecCreate(ctx, id, client.ExecCreateOptions{Cmd: cmd, Env: env,
+		AttachStdin: stdin != nil, AttachStdout: true, AttachStderr: true})
+	if err != nil {
+		return fmt.Errorf("exec in %s: %w", name, err)
+	}
+	att, err := d.cli.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return fmt.Errorf("exec in %s: %w", name, err)
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() { // a cancelled ctx ends the stream
+		select {
+		case <-ctx.Done():
+			att.Close()
+		case <-done:
+		}
+	}()
+	if stdin != nil {
+		go func() {
+			_, _ = io.Copy(att.Conn, stdin)
+			_ = att.CloseWrite()
+		}()
+	}
+	_, err = stdcopy.StdCopy(stdout, io.Discard, att.Reader)
+	att.Close()
+	if ctx.Err() != nil {
+		return fmt.Errorf("exec in %s: %w", name, ctx.Err())
+	}
+	if err != nil {
+		return fmt.Errorf("exec in %s: read output: %w", name, err)
+	}
+	st, err := d.cli.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("exec in %s: %w", name, err)
+	}
+	if st.ExitCode != 0 {
+		return fmt.Errorf("exec in %s: %s exited with code %d", name, cmd[0], st.ExitCode)
+	}
+	return nil
+}
+
+// probeContainer runs an HTTP check against the container's IP.
+func (d *Driver) probeContainer(ctx context.Context, chk httpCheck, ip netip.Addr) string {
+	if !ip.IsValid() || chk.port <= 0 {
+		return "unhealthy"
+	}
+	path := chk.path
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return probeHTTP(ctx, d.probe, "http://"+netip.AddrPortFrom(ip, uint16(chk.port)).String()+path)
+}

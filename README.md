@@ -1,0 +1,143 @@
+# SheerGlass
+
+A self-hosted platform for running my own projects on my own machines. It
+deploys apps from a spec, manages their data, routes traffic to them, keeps
+their environment variables and secrets in one visible place, collects their
+logs and metrics, and records every change in a tamper-evident audit log.
+
+It is built rather than bought on purpose: every layer can be read,
+overridden and eventually replaced. Coolify, Dokploy, Kamal or Dokku would
+cover the features and miss the point.
+
+**Status:** v0.6.0, pre-1.0, in daily use on one box. See
+[releases](docs/releasing.md).
+
+## How it fits together
+
+```
+ laptop                              box (on the tailnet)
+┌─────────────┐   HTTPS over      ┌──────────────────────────────────┐
+│ sheerglass  │──Tailscale──────▶ │ sheerglassd   control plane: API, │
+│ (CLI)       │                   │               web UI, SQLite,     │
+└─────────────┘                   │               audit log, vault    │
+ browser ────────────────────────▶│      ▲ long-poll                  │
+                                  │ sheerglass-agent  Docker, volumes,│
+                                  │               Postgres, backups,  │
+                                  │               ingress (Caddy)     │
+                                  └──────────────────────────────────┘
+```
+
+- **`sheerglassd`** is the control plane: desired state, the secrets vault,
+  the hash-chained audit log, the settings and the web UI. It runs as an
+  unprivileged user, listens only on the Tailscale address, and needs no
+  Docker access.
+- **`sheerglass-agent`** runs on each machine as root. It polls the control
+  plane for what should run, makes it so with Docker, and reports back.
+- **`sheerglass`** is the CLI: deploy, inspect, set env and secrets, read logs
+  and metrics, verify the audit log, back up, and upgrade a box.
+
+## What it does today
+
+- **Deploy from a spec.** A `sheerglass.yaml` in the app's repo names its
+  services (an image or a build), sizes, env vars, secrets by reference,
+  managed resources (PostgreSQL, volumes), health checks and the public
+  domain. `sheerglass deploy` builds, pushes to the registry and rolls it out.
+- **Env and secrets in one view.** Every value an app runs with is shown with
+  where it came from. Secrets are encrypted at rest, masked, and revealing one
+  is audited.
+- **Routing.** One ingress Caddy per box, with Cloudflare tunnels and DNS.
+- **Domains.** Cloudflare zones are listed from the token and opted into, and
+  DNS is written by zone. An app's domain can be changed from the UI or
+  `sheerglass domain set` without a commit, and `${expose.url}` follows it.
+  A DNS and routes page (and `sheerglass dns list|delete`) shows what
+  SheerGlass created and removes what nothing uses.
+- **Backups.** restic for volumes and Postgres dumps, verified by
+  `backup check` (a full check restores into a scratch database), plus
+  backups of SheerGlass's own state.
+- **Logs and metrics** per app, in the CLI and the UI.
+- **Audit log.** Every change, deploy, reveal and upgrade, hash-chained;
+  `sheerglass audit --verify` checks it.
+- **Web UI.** Server-rendered, over the same API as the CLI, with each app's
+  sections (overview, deployments, domains, env, resources, backups, logs,
+  settings, audit) under a sidebar.
+- **Imports.** It takes over existing apps' Postgres databases and volumes.
+- **One-command upgrades.** `sheerglass upgrade --ssh user@box` upgrades
+  the box in place:
+  - the server first, behind a systemd socket, so requests wait instead of
+    failing;
+  - then the agent;
+  - each part is health-checked and rolled back on its own if it fails,
+    database included;
+  - every release is kept in its own directory, so a failed upgrade never
+    touches the one before it;
+  - `sheerglass rollback --ssh user@box` goes back on demand.
+
+An app spec, abridged from the first app SheerGlass hosts:
+
+```yaml
+name: galerie
+services:
+  api:
+    build: { context: ., dockerfile: api/Dockerfile }
+    size: small
+    env:
+      DATABASE_URL: ${resources.db.url}
+    secrets: [SESSION_SECRET]
+    mounts: { /data: media }
+  web:
+    build: { context: ./web }
+    expose: { port: 3000, domain: galerie.example.net }
+resources:
+  db: { postgres: "17" }
+  media: { volume: {} }
+```
+
+## Getting started
+
+Requirements: Go (see `go.mod`), and on the box Linux with systemd, Docker
+and Tailscale.
+
+```sh
+sh build.sh          # binaries in bin/<os>-<arch>/, stamped with the version
+go test ./...        # or: make test
+```
+
+To set up a box, follow [docs/install.md](docs/install.md):
+- it starts with a reviewed plan for the data volume;
+- then it creates the users and configs, installs the units, runs `init`
+  and joins the agent.
+
+Upgrades after that are `sheerglass upgrade`: the box downloads the release
+that GitHub Actions built and signed, verifies it, and installs it; nothing is
+copied from your laptop. See [releasing](docs/releasing.md).
+
+The CLI for Linux, macOS and Windows is an asset of each
+[GitHub Release](https://github.com/TheSphynxoid/SheerGlass/releases/latest):
+`sheerglass-<os>-<arch>` (`.exe` on Windows). Download it, check it against the
+release's `SHA256SUMS`, `chmod +x` it and put it on your `PATH`. For example:
+`gh release download --repo TheSphynxoid/SheerGlass --pattern 'sheerglass-linux-amd64'`.
+
+## Repository
+
+| Path | What |
+|------|------|
+| `cmd/` | The three binaries |
+| `internal/api` | The API, its service layer and client |
+| `internal/agent`, `internal/runtime` | The agent and its Docker runtime |
+| `internal/ui` | The web UI (templ, htmx, Tailwind) |
+| `internal/spec`, `internal/resolve` | App specs and how they resolve |
+| `internal/audit`, `internal/secrets`, `internal/store` | Audit log, vault, SQLite |
+| `internal/backup`, `internal/ingress`, `internal/telemetry` | Backups, routing, logs and metrics |
+| `internal/upgrade`, `internal/units` | Box upgrades and the systemd units |
+| `deploy/` | Example configs and the host-setup plan |
+| `docs/` | Install guide, operating guide, releasing, runbooks |
+
+## Docs
+
+- [Operating guide for agents](docs/agents.md) (also: [llms.txt](llms.txt),
+  [AGENTS.md](AGENTS.md) for coding agents)
+- [Installing on a box](docs/install.md), which also covers upgrading,
+  rolling back and every setting.
+- [Releasing](docs/releasing.md)
+- [Galerie takeover runbook](docs/runbooks/galerie-takeover.md)
+- [Follow-ups](docs/follow-ups.md)

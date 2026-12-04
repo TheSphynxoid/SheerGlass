@@ -1,0 +1,30 @@
+# SheerGlass release check. Installed by `sheerglassd install-units` and by
+# `sheerglassd upgrade` (docs/install.md, Upgrading).
+# Started by sheerglass-update-check.timer; never enabled on its own. It
+# runs as root (it may read the root-only /etc/sheerglass/release.token),
+# asks GitHub for the latest release and records it in
+# /var/lib/sheerglass-update/latest.json. It only reads and writes that
+# file, so it is sandboxed strictly: the rest of the system is read-only.
+[Unit]
+Description=SheerGlass release check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/sheerglassd upgrade --check
+StateDirectory=sheerglass-update
+StateDirectoryMode=0755
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sheerglass-update
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

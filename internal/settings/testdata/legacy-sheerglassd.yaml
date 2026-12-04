@@ -1,0 +1,43 @@
+# A sheerglassd.yaml from before settings moved into the database: every key
+# of the old example set, to example.test-style values (none of them the
+# default, so an import that drops one shows).
+org_default: default
+listen: "127.0.0.1:7700"
+state_dir: /var/lib/sheerglassd
+domain: example.test
+registry: registry.example.test/team
+restic_path: restic
+cloudflare:
+  account_id: 0123456789abcdef0123456789abcdef
+  zone_id: fedcba9876543210fedcba9876543210
+  api_token_file: testdata/cloudflare.token
+ingress:
+  node: box
+  edge_subnet: 10.9.9.0/24
+  local_port: 18081
+  caddy_image: "caddy:2.9"
+  cloudflared_image: "cloudflare/cloudflared:2025.1.0"
+telemetry:
+  node: box
+  images:
+    otel: "otel/opentelemetry-collector-contrib:0.120.0"
+    victoriametrics: "victoriametrics/victoria-metrics:v1.110.0"
+    victorialogs: "victoriametrics/victoria-logs:v1.10.0"
+  metrics_retention: 90d
+  logs_retention: 4w
+  vm_port: 28428
+  vl_port: 29428
+backup:
+  schedule: "30 2 * * *"
+  self_target: offsite
+  targets:
+    - name: offsite
+      repo: "sftp:backup@backup.example.test:/srv/restic"
+      password_secret: RESTIC_OFFSITE_PASSWORD
+      offbox: true
+      price_per_gb_month: 0.006
+sizes:
+  small:
+    memory_mb: 768
+  large:
+    cpus: 4

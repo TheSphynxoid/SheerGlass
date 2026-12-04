@@ -1,0 +1,201 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
+)
+
+const (
+	// defaultUpgradeTimeout bounds how long `upgrade` follows the box.
+	defaultUpgradeTimeout = 30 * time.Minute
+	// defaultUpgradeRetry is how long in a row the box may be unreachable
+	// (it restarts during an upgrade) before `upgrade` gives up following.
+	defaultUpgradeRetry = 2 * time.Minute
+	// defaultUpgradeCall bounds one poll, so a connection held open while
+	// the server restarts falls into the quiet retry.
+	defaultUpgradeCall = 15 * time.Second
+	// defaultUpgradeStall is how long the box may leave a request unstarted
+	// (still pending, or taken but with no status) before the CLI stops
+	// waiting.
+	defaultUpgradeStall = 3 * time.Minute
+)
+
+var updateWarnRe = regexp.MustCompile(`^SheerGlass (\S+) is available \(running (\S+)\)$`)
+
+func parseUpdateWarning(msg string) (version, running string, ok bool) {
+	m := updateWarnRe.FindStringSubmatch(msg)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// upgradeRequest asks the box to install a signed release and, unless
+// noWait, follows the upgrade to its end.
+func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWait bool) error {
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	info, err := cl.Update(ctx)
+	if err != nil {
+		return err
+	}
+	c.printLastUpgrade(info.Last)
+	target := to
+	if target == "" {
+		if info.Latest == "" || semver.Compare(info.Latest, info.Running) <= 0 {
+			fmt.Fprintln(c.Stdout, "no newer release is known; the box checks daily")
+			return nil
+		}
+		target = info.Latest
+	}
+	fmt.Fprintf(c.Stdout, "%s -> %s\n", orDash(info.Running), target)
+	if !yes {
+		if !stdinIsTerminal(c.Stdin) {
+			return errors.New("pass --yes to upgrade without being asked")
+		}
+		fmt.Fprint(c.Stdout, "Upgrade? [y/N] ")
+		line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+			return errors.New("not upgraded")
+		}
+	}
+	var prevAt time.Time
+	if info.Last != nil {
+		prevAt = info.Last.At
+	}
+	if err := cl.RequestUpdate(ctx, target); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "asked the box to install %s\n", target)
+	if noWait {
+		return nil
+	}
+	return c.followUpgrade(ctx, cl, target, prevAt)
+}
+
+// printLastUpgrade shows the last upgrade request's status, if there is one.
+func (c *CLI) printLastUpgrade(l *upgrade.Status) {
+	if l == nil {
+		return
+	}
+	fmt.Fprintf(c.Stdout, "last upgrade request: %s, %s -> %s, %s", l.State, orDash(l.From), orDash(l.To), l.At.Format(time.RFC3339))
+	if l.Message != "" {
+		fmt.Fprintf(c.Stdout, ": %s", l.Message)
+	}
+	if l.Backup != "" {
+		fmt.Fprintf(c.Stdout, " (backup: %s)", l.Backup)
+	}
+	fmt.Fprintln(c.Stdout)
+}
+
+// followUpgrade polls the box until the upgrade to target ends.
+func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, prevAt time.Time) error {
+	timeout, retry := c.UpgradeTimeout, c.UpgradeRetry
+	if timeout <= 0 {
+		timeout = defaultUpgradeTimeout
+	}
+	if retry <= 0 {
+		retry = defaultUpgradeRetry
+	}
+	call, stall := c.UpgradeCall, c.UpgradeStall
+	if call <= 0 {
+		call = defaultUpgradeCall
+	}
+	if stall <= 0 {
+		stall = defaultUpgradeStall
+	}
+	var lastState, lastMsg string
+	var downSince time.Time
+	var final *upgrade.Status
+	asked := time.Now()
+	err := c.await(ctx, timeout, func() error {
+		return fmt.Errorf("stopped following after %s; the upgrade to %s may still be running: run sheerglass upgrade to see its last status, or journalctl -u sheerglass-update on the box", timeout, target)
+	}, func(ctx context.Context) (bool, error) {
+		pctx, cancel := context.WithTimeout(ctx, call)
+		defer cancel()
+		info, err := cl.Update(pctx)
+		if err != nil {
+			var ae *api.Error
+			if errors.As(err, &ae) && ae.Status < 500 {
+				return false, err
+			}
+			if ctx.Err() != nil {
+				return false, err
+			}
+			if downSince.IsZero() {
+				downSince = time.Now()
+			}
+			if time.Since(downSince) > retry {
+				return false, fmt.Errorf("the box has not answered for %s (%v); the upgrade may still be running: run sheerglass upgrade again to see its last status, or journalctl -u sheerglass-update on the box", retry, err)
+			}
+			return false, nil
+		}
+		downSince = time.Time{}
+		s := info.Last
+		// This request's status: newer than the one before the request, for
+		// this target, or a refusal (failed, no target) of a request the
+		// root side could not even read.
+		mine := s != nil && s.At.After(prevAt) && (s.To == target || (s.To == "" && s.State == upgrade.StateFailed))
+		if !mine {
+			pending := info.Pending != nil && info.Pending.Version == target
+			if pending && lastState == "" {
+				// The request waits for the root side: say so once.
+				lastState = upgrade.StateRequested
+				fmt.Fprintln(c.Stdout, upgrade.StateRequested)
+			}
+			if time.Since(asked) > stall {
+				if info.Pending != nil {
+					return false, fmt.Errorf("the box has not picked up the request within %s: its update units have likely stopped "+
+						"(systemd's start limit, after repeated failures). On the box, run `%s`; journalctl -u sheerglass-update says what failed",
+						stall, api.UpdateResetCommand)
+				}
+				return false, fmt.Errorf("the box took the request but did not start it within %s: look at journalctl -u sheerglass-update on the box", stall)
+			}
+			return false, nil
+		}
+		terminalBad := s.State == upgrade.StateFailed || s.State == upgrade.StateRolledBack
+		if !terminalBad && (s.State != lastState || s.Message != lastMsg) {
+			lastState, lastMsg = s.State, s.Message
+			if s.Message != "" {
+				fmt.Fprintf(c.Stdout, "%s: %s\n", s.State, s.Message)
+			} else {
+				fmt.Fprintln(c.Stdout, s.State)
+			}
+		}
+		switch s.State {
+		case upgrade.StateCompleted, upgrade.StateFailed, upgrade.StateRolledBack:
+			final = s
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		return err
+	}
+	switch final.State {
+	case upgrade.StateCompleted:
+		fmt.Fprintf(c.Stdout, "the box runs %s\n", target)
+		return nil
+	}
+	// The failure is printed once, here.
+	msg := fmt.Sprintf("the upgrade to %s %s", target, strings.ReplaceAll(final.State, "_", " "))
+	if final.Message != "" {
+		msg += ": " + final.Message
+	}
+	if final.Backup != "" {
+		msg += " (backup: " + final.Backup + ")"
+	}
+	return errors.New(msg)
+}

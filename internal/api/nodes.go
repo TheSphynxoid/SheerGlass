@@ -1,0 +1,420 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	sgregistry "github.com/TheSphynxoid/sheerglass/internal/registry"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+func newNodeID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "n-" + hex.EncodeToString(b), nil
+}
+
+func toStoreNode(id string, n NodeInfo, seen time.Time) store.Node {
+	out := store.Node{ID: id, Name: n.Name, Arch: n.Arch, Location: n.Location, Availability: n.Availability,
+		CPUs: n.CPUs, MemoryMB: n.MemoryMB, LastSeen: seen}
+	for _, d := range n.Disks {
+		out.Disks = append(out.Disks, store.Disk{Mount: d.Mount, SizeBytes: d.SizeBytes, FreeBytes: d.FreeBytes})
+	}
+	for _, g := range n.GPUs {
+		out.GPUs = append(out.GPUs, store.GPU{Model: g.Model, MemoryMB: g.MemoryMB})
+	}
+	return out
+}
+
+func fromStoreNode(n store.Node) NodeStatus {
+	out := NodeStatus{ID: n.ID, LastSeen: n.LastSeen, NodeInfo: NodeInfo{Name: n.Name, Arch: n.Arch,
+		Location: n.Location, Availability: n.Availability, CPUs: n.CPUs, MemoryMB: n.MemoryMB,
+		Disks: []Disk{}, GPUs: []GPU{}}}
+	for _, d := range n.Disks {
+		out.Disks = append(out.Disks, Disk{Mount: d.Mount, SizeBytes: d.SizeBytes, FreeBytes: d.FreeBytes})
+	}
+	for _, g := range n.GPUs {
+		out.GPUs = append(out.GPUs, GPU{Model: g.Model, MemoryMB: g.MemoryMB})
+	}
+	return out
+}
+
+// nodeStatuses converts nodes and sets each one's RegistryLogin from its
+// latest stored report and the live registry setting registry (host/namespace).
+// The login stays nil with no registry set or no report with registry_hosts.
+func (s *Service) nodeStatuses(ctx context.Context, org, registry string, nodes []store.Node) ([]NodeStatus, error) {
+	out := make([]NodeStatus, 0, len(nodes))
+	for _, n := range nodes {
+		out = append(out, fromStoreNode(n))
+	}
+	if registry == "" || len(out) == 0 {
+		return out, nil
+	}
+	want, err := sgregistry.Host(registry)
+	if err != nil {
+		return out, nil // not a repository: nothing to compare
+	}
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, body FROM node_reports WHERE org_id=?`, org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	hosts := map[string][]string{}
+	for rows.Next() {
+		var id, body string
+		if err := rows.Scan(&id, &body); err != nil {
+			return nil, err
+		}
+		var rep struct {
+			RegistryHosts []string `json:"registry_hosts"`
+		}
+		if json.Unmarshal([]byte(body), &rep) == nil && rep.RegistryHosts != nil {
+			hosts[id] = rep.RegistryHosts
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if hs, ok := hosts[out[i].ID]; ok {
+			login := slices.Contains(hs, want)
+			out[i].RegistryLogin = &login
+		}
+	}
+	return out, nil
+}
+
+// errNameTaken refuses a join token for a registered node name it was not
+// minted to replace.
+type errNameTaken struct{ msg string }
+
+func (e errNameTaken) Error() string { return e.msg }
+
+// handleRegister consumes a join token (Authorization: Bearer) and issues a
+// node token. Only a token minted to replace a registered name (sheerglassd
+// join-token --replace) may register under it: the node keeps its id (and its
+// assignment) and its previous token stops working. A refused token stays
+// unused.
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var req RegisterRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if !appNameRe.MatchString(req.Node.Name) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("node name %q must match %s", req.Node.Name, appNameRe))
+		return
+	}
+	if req.Node.Arch == "" {
+		writeError(w, http.StatusBadRequest, "node arch is required")
+		return
+	}
+	newID, err := newNodeID()
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	var resp RegisterResponse
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		org, replace, err := consumeJoinToken(ctx, tx, bearer(r))
+		if err != nil {
+			return err
+		}
+		if replace != "" && replace != req.Node.Name {
+			return errNameTaken{fmt.Sprintf("this join token may only re-register node %q, not %q", replace, req.Node.Name)}
+		}
+		id := newID
+		err = tx.Q().QueryRowContext(ctx, `SELECT id FROM nodes WHERE org_id=? AND name=? ORDER BY id LIMIT 1`,
+			org, req.Node.Name).Scan(&id)
+		switch {
+		case err == nil && replace != req.Node.Name:
+			return errNameTaken{fmt.Sprintf("node %q is already registered; to replace it, mint a token with "+
+				"`sheerglassd join-token --replace %s`", req.Node.Name, req.Node.Name)}
+		case err != nil && !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		if _, err := tx.Q().ExecContext(ctx, `UPDATE join_tokens SET node_id=? WHERE org_id=? AND hash=?`,
+			id, org, hashToken(bearer(r))); err != nil {
+			return err
+		}
+		if err := tx.UpsertNode(ctx, org, toStoreNode(id, req.Node, time.Now())); err != nil {
+			return err
+		}
+		tok, err := putNodeToken(ctx, tx, org, id)
+		if err != nil {
+			return err
+		}
+		resp = RegisterResponse{NodeID: id, NodeToken: tok}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: "node:" + req.Node.Name,
+			Action: "node.register", Target: id,
+			Data: map[string]any{"name": req.Node.Name, "arch": req.Node.Arch, "location": req.Node.Location}})
+		return err
+	})
+	if errors.Is(err, errNoToken) {
+		writeError(w, http.StatusUnauthorized, "missing, invalid or used join token")
+		return
+	}
+	if errors.Is(err, errJoinTokenExpired) {
+		writeError(w, http.StatusUnauthorized, joinTokenExpiredMessage)
+		return
+	}
+	var taken errNameTaken
+	if errors.As(err, &taken) {
+		writeError(w, http.StatusConflict, taken.msg)
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) touch(ctx context.Context, org, nodeID string) error {
+	_, err := s.st.Q().ExecContext(ctx, `UPDATE nodes SET last_seen=? WHERE org_id=? AND id=?`,
+		time.Now().UnixNano(), org, nodeID)
+	return err
+}
+
+// assignment returns the node's assignment with its stored generation, or
+// nil if it has none.
+func (s *Service) assignment(ctx context.Context, org, nodeID string) (*model.Assignment, error) {
+	body, g, err := s.st.Assignment(ctx, org, nodeID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var a model.Assignment
+	if err := json.Unmarshal(body, &a); err != nil {
+		return nil, err
+	}
+	a.Generation = g
+	return &a, nil
+}
+
+// registryLogin returns the org's registry pull login (registry,
+// registry.username, registry.pull_token) for pulling image, or nil when
+// there is none for it: no token set, image on another registry, or no user
+// for a registry other than ghcr.io (which takes any user with a token).
+func (s *Service) registryLogin(ctx context.Context, org, image string) (*model.RegistryAuth, error) {
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	if !snap.RegistryTokenSet || snap.Registry == "" {
+		return nil, nil
+	}
+	host, err := sgregistry.Host(snap.Registry)
+	if err != nil {
+		return nil, err
+	}
+	if h, err := sgregistry.Host(image); err != nil || h != host {
+		return nil, nil
+	}
+	user := snap.RegistryUser
+	if user == "" {
+		if host != "ghcr.io" {
+			return nil, nil
+		}
+		user = DefaultRegistryUser
+	}
+	token, err := s.vault.Resolve(ctx, org, backup.PlatformApp, settings.RegistryPullTokenVault)
+	if err != nil {
+		return nil, fmt.Errorf("registry pull token: %w", err)
+	}
+	return &model.RegistryAuth{Host: host, Username: user, Password: token}, nil
+}
+
+// DefaultRegistryUser is the pull login's user on ghcr.io when
+// registry.username is empty.
+const DefaultRegistryUser = "sheerglass"
+
+// handleRegistryLogin answers a node's pull login for ?image (204: none).
+// The agent asks for it at each pull and falls back to its own docker login.
+func (s *Server) handleRegistryLogin(w http.ResponseWriter, r *http.Request, p principal) {
+	image := r.URL.Query().Get("image")
+	if image == "" || len(image) > 512 {
+		writeError(w, http.StatusBadRequest, "image is required")
+		return
+	}
+	l, err := s.registryLogin(r.Context(), p.org, image)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if l == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+// handleAssignment long-polls: it answers at once if the stored generation is
+// above ?after, else waits for a change up to the poll timeout and answers
+// 204 No Content. A wake without a newer generation (a backup, check or
+// import request queued for the node) also answers 204 at once, so the
+// agent fetches the request now instead of at the end of the poll.
+// ?version is the agent's version; either answer may ask the agent to
+// follow the server's (TargetVersionHeader, follow.go).
+func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p principal) {
+	ctx := r.Context()
+	var after int64
+	if v := r.URL.Query().Get("after"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "after must be a generation number")
+			return
+		}
+		after = n
+	}
+	if err := s.touch(ctx, p.org, p.nodeID); err != nil {
+		internalError(w, err)
+		return
+	}
+	key := nodeKey(p.org, p.nodeID)
+	s.follow.seen(key, r.URL.Query().Get("version"), time.Now())
+	timeout := time.NewTimer(s.poll)
+	defer timeout.Stop()
+	for woken := false; ; woken = true {
+		changed := s.wake.wait(key)
+		a, err := s.assignment(ctx, p.org, p.nodeID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if a != nil && a.Generation > after {
+			s.setTarget(w, key)
+			writeJSON(w, http.StatusOK, a)
+			return
+		}
+		if woken {
+			s.setTarget(w, key)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		select {
+		case <-changed:
+		case <-timeout.C:
+			s.setTarget(w, key)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// maxGenerationRaise is the most one report may raise a node's assignment
+// generation above the stored one. A restored control plane is behind the
+// agent by the deploys made since its backup, far fewer than this; a forged
+// report cannot bring the counter near overflow (2^63 / 2^20 reports).
+const maxGenerationRaise = 1 << 20
+
+// handleReport stores the node's actual state and volume usage, audits its
+// events and advances the deployments it completes or fails.
+func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principal) {
+	ctx := r.Context()
+	var rep Report
+	if !readJSON(w, r, &rep) {
+		return
+	}
+	// A self-upgrade's outcome is audited, not stored with the report. One
+	// that does not check out is dropped: refusing the report for it would
+	// hold back the node's state.
+	var upgradeAudit map[string]any
+	up := rep.Upgrade
+	rep.Upgrade = nil
+	if up != nil {
+		// A node speaks only for its agent, under its own id.
+		up.Node, up.Server = p.nodeID, ""
+		d, err := upgradeData(up)
+		switch {
+		case err != nil:
+			// Not the record's contents: they came from the node.
+			log.Printf("sheerglassd: node %s: invalid upgrade outcome dropped", p.nodeID)
+		case up.Event != "started": // started is the box's own record
+			upgradeAudit = d
+		}
+	}
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		// A node may raise its counter (a control plane restored from an
+		// old backup meets an agent that is ahead), but only by a bounded
+		// step per report: a node token cannot push the counter to the
+		// int64 limit, where the next assignment would overflow. The
+		// clamped values are what is stored, audited and tracked.
+		var stored int64
+		if err := tx.Q().QueryRowContext(ctx, `SELECT generation FROM assignments WHERE org_id=? AND node_id=?`,
+			p.org, p.nodeID).Scan(&stored); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		ceiling := stored + maxGenerationRaise
+		rep.Generation = min(rep.Generation, ceiling)
+		rep.Seen = min(rep.Seen, ceiling)
+		body, err := json.Marshal(rep)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		if _, err := tx.Q().ExecContext(ctx, `UPDATE nodes SET last_seen=? WHERE org_id=? AND id=?`,
+			now.UnixNano(), p.org, p.nodeID); err != nil {
+			return err
+		}
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,?)
+			ON CONFLICT(org_id, node_id) DO UPDATE SET body=excluded.body, at=excluded.at`,
+			p.org, p.nodeID, string(body), now.UnixNano()); err != nil {
+			return err
+		}
+		if err := putVolumeUsage(ctx, tx, p.org, p.nodeID, rep.Volumes, now); err != nil {
+			return err
+		}
+		log := s.log.In(tx)
+		top := max(rep.Generation, rep.Seen)
+		prev, raised, err := tx.RaiseGeneration(ctx, p.org, p.nodeID, top)
+		if err != nil {
+			return err
+		}
+		if raised {
+			if _, err := log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "node.generation_raised",
+				Target: p.nodeID, Data: map[string]any{"old": prev, "new": top}}); err != nil {
+				return err
+			}
+		}
+		if upgradeAudit != nil {
+			if _, err := log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "upgrade." + up.Event,
+				Target: p.nodeID, Data: upgradeAudit}); err != nil {
+				return err
+			}
+		}
+		for _, ev := range rep.Events {
+			if _, err := log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "node.event",
+				Target: p.nodeID, Data: map[string]any{"kind": ev.Kind, "message": ev.Message, "generation": rep.Generation}}); err != nil {
+				return err
+			}
+		}
+		return s.track(ctx, tx, p, rep)
+	})
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

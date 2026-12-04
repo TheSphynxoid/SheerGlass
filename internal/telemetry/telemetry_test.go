@@ -1,0 +1,582 @@
+package telemetry
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+var update = flag.Bool("update", false, "rewrite golden files")
+
+// sourcePath resolves rel against this package's source directory.
+func sourcePath(t *testing.T, rel string) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("no caller information")
+	}
+	return filepath.Join(filepath.Dir(file), filepath.FromSlash(rel))
+}
+
+const (
+	vmURL = "http://sg-victoriametrics:8428"
+	vlURL = "http://sg-victorialogs:9428"
+)
+
+func TestCollectorGolden(t *testing.T) {
+	got, err := CollectorConfig("box", vmURL, vlURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := sourcePath(t, "testdata/collector.golden.yaml")
+	if *update {
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("collector config differs from %s (run with -update after checking):\n%s", golden, got)
+	}
+}
+
+// collector parses the generated config.
+type collector struct {
+	Receivers  map[string]map[string]any `yaml:"receivers"`
+	Processors map[string]map[string]any `yaml:"processors"`
+	Exporters  map[string]map[string]any `yaml:"exporters"`
+	Service    struct {
+		Pipelines map[string]struct {
+			Receivers  []string `yaml:"receivers"`
+			Processors []string `yaml:"processors"`
+			Exporters  []string `yaml:"exporters"`
+		} `yaml:"pipelines"`
+	} `yaml:"service"`
+}
+
+func parseCollector(t *testing.T) collector {
+	t.Helper()
+	b, err := CollectorConfig("box", vmURL, vlURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c collector
+	if err := yaml.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestCollectorFiltersManagedOnly(t *testing.T) {
+	c := parseCollector(t)
+	// Logs come from the fluentd log driver of managed containers only;
+	// nothing reads Docker's json logs of every container.
+	for name := range c.Receivers {
+		if strings.HasPrefix(name, "filelog") {
+			t.Errorf("receiver %s reads container log files", name)
+		}
+	}
+	if ff := c.Receivers["fluentforward"]; ff["endpoint"] != "0.0.0.0:24224" {
+		t.Errorf("fluentforward = %v", ff)
+	}
+	// docker_stats sees every container: its metrics keep the managed
+	// label as an attribute and a filter drops the rest.
+	ds := c.Receivers["docker_stats"]
+	labels, _ := ds["container_labels_to_metric_labels"].(map[string]any)
+	for _, l := range []string{resolve.LabelManaged, resolve.LabelOrg, resolve.LabelApp, resolve.LabelService, resolve.LabelDeployment} {
+		if labels[l] != l {
+			t.Errorf("docker_stats does not map label %s: %v", l, labels)
+		}
+	}
+	var dockerPipes int
+	for name, p := range c.Service.Pipelines {
+		if !slices.Contains(p.Receivers, "docker_stats") {
+			continue
+		}
+		dockerPipes++
+		if len(p.Receivers) != 1 {
+			t.Errorf("pipeline %s mixes docker_stats with %v: the filter would drop their data", name, p.Receivers)
+		}
+		if len(p.Processors) == 0 || p.Processors[0] != "filter/managed" {
+			t.Errorf("pipeline %s processors = %v, want filter/managed first", name, p.Processors)
+		}
+	}
+	if dockerPipes != 1 {
+		t.Errorf("%d pipelines read docker_stats, want 1", dockerPipes)
+	}
+	f := c.Processors["filter/managed"]
+	metrics, _ := f["metrics"].(map[string]any)
+	conds, _ := metrics["metric"].([]any)
+	if len(conds) != 1 || conds[0] != `resource.attributes["sheerglass.managed"] != "true"` {
+		t.Errorf("filter/managed = %v", f)
+	}
+	// Traces have no store yet: accepted and dropped, never refused.
+	if p := c.Service.Pipelines["traces/apps"]; !slices.Equal(p.Receivers, []string{"otlp"}) || !slices.Equal(p.Exporters, []string{"nop"}) {
+		t.Errorf("traces pipeline = %+v, want otlp -> nop", p)
+	}
+	// Every stored pipeline stamps the node name.
+	for name, p := range c.Service.Pipelines {
+		if !slices.Equal(p.Exporters, []string{"nop"}) && !slices.Contains(p.Processors, "resource/node") {
+			t.Errorf("pipeline %s does not set host.name", name)
+		}
+	}
+	if got := c.Exporters["prometheusremotewrite"]["endpoint"]; got != vmURL+"/api/v1/write" {
+		t.Errorf("metrics exporter endpoint = %v", got)
+	}
+	if got := c.Exporters["otlphttp/victorialogs"]["logs_endpoint"]; got != vlURL+"/insert/opentelemetry/v1/logs" {
+		t.Errorf("logs exporter endpoint = %v", got)
+	}
+}
+
+func TestCollectorRejectsBadInput(t *testing.T) {
+	for _, in := range [][3]string{{"", vmURL, vlURL}, {"box", "", vlURL}, {"box", vmURL, "sg-victorialogs:9428"}} {
+		if _, err := CollectorConfig(in[0], in[1], in[2]); err == nil {
+			t.Errorf("CollectorConfig%q accepted", in)
+		}
+	}
+}
+
+const shopSpec = `name: shop
+services:
+  web:
+    image: nginx:1.27
+    env:
+      OTEL_SERVICE_NAME: storefront
+  worker:
+    image: busybox:1
+`
+
+func TestPlatformEnvInEnvView(t *testing.T) {
+	a, err := spec.Parse([]byte(shopSpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := resolve.Input{
+		Org: "default", Deployment: "d-1", App: a,
+		Nodes: []store.Node{{ID: "n1", Name: "box", Arch: "amd64", Location: "datacenter", CPUs: 4, MemoryMB: 8192}},
+		Sizes: map[string]config.Size{"small": {CPUs: 0.5, MemoryMB: 512}},
+		Overrides: []store.Override{
+			{Path: "worker.env.OTEL_EXPORTER_OTLP_ENDPOINT", Value: "http://collector.example:4318", Actor: "owner"},
+		},
+		PlatformEnv: func(service string, _ store.Node) map[string]string { return PlatformEnv("default", "shop", service) },
+	}
+	view, err := resolve.EnvView(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(svc, name string) resolve.EnvVar {
+		t.Helper()
+		for _, v := range view[svc] {
+			if v.Name == name {
+				return v
+			}
+		}
+		t.Fatalf("%s has no %s: %+v", svc, name, view[svc])
+		return resolve.EnvVar{}
+	}
+	want := resolve.EnvVar{Name: "OTEL_RESOURCE_ATTRIBUTES", Source: resolve.SourcePlatform,
+		Value: "sheerglass.org=default,sheerglass.app=shop,sheerglass.service=worker"}
+	if v := get("worker", "OTEL_RESOURCE_ATTRIBUTES"); v != want {
+		t.Errorf("OTEL_RESOURCE_ATTRIBUTES = %+v, want %+v", v, want)
+	}
+	if v := get("worker", "OTEL_SERVICE_NAME"); v.Value != "shop-worker" || v.Source != resolve.SourcePlatform {
+		t.Errorf("worker OTEL_SERVICE_NAME = %+v", v)
+	}
+	if v := get("web", "OTEL_EXPORTER_OTLP_ENDPOINT"); v.Value != "http://sg-otel:4318" || v.Source != resolve.SourcePlatform {
+		t.Errorf("web OTEL_EXPORTER_OTLP_ENDPOINT = %+v", v)
+	}
+	// The file and the dashboard override platform values.
+	if v := get("web", "OTEL_SERVICE_NAME"); v.Value != "storefront" || v.Source != resolve.SourceFile {
+		t.Errorf("web OTEL_SERVICE_NAME = %+v, want the file's value", v)
+	}
+	if v := get("worker", "OTEL_EXPORTER_OTLP_ENDPOINT"); v.Value != "http://collector.example:4318" ||
+		v.Source != resolve.SourceDashboard || !v.Overridden {
+		t.Errorf("worker OTEL_EXPORTER_OTLP_ENDPOINT = %+v, want the override", v)
+	}
+}
+
+var telConf = config.TelemetryConf{
+	Node: "box",
+	Images: map[string]string{"otel": "otel/opentelemetry-collector-contrib:0.1",
+		"victoriametrics": "victoriametrics/victoria-metrics:v1", "victorialogs": "victoriametrics/victoria-logs:v1"},
+	MetricsRetention: "30d", LogsRetention: "14d", VMPort: 18428, VLPort: 19428,
+}
+
+func byName(cs []model.Container, name string) model.Container {
+	for _, c := range cs {
+		if c.Name == name {
+			return c
+		}
+	}
+	return model.Container{}
+}
+
+func TestPlatform(t *testing.T) {
+	cs, nets, vols, err := Platform(telConf, "default", "d-1", "box", []string{"sg-shop-default", "sg-galerie-default", "sg-shop-default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range cs {
+		names = append(names, c.Name)
+		if c.Labels[resolve.LabelManaged] != "true" || c.Labels[resolve.LabelApp] != resolve.PlatformApp ||
+			c.Labels[resolve.LabelOrg] != "default" || c.Labels[resolve.LabelDeployment] != "d-1" ||
+			c.ConfigHash == "" || c.Labels[resolve.LabelConfigHash] != c.ConfigHash {
+			t.Errorf("%s labels = %v", c.Name, c.Labels)
+		}
+		if c.Log != nil {
+			t.Errorf("%s ships its own logs to itself: %+v", c.Name, c.Log)
+		}
+		for _, p := range c.Ports {
+			if p.HostIP != "127.0.0.1" {
+				t.Errorf("%s publishes on %q, want 127.0.0.1 only", c.Name, p.HostIP)
+			}
+		}
+	}
+	if !slices.Equal(names, []string{VMName, VLName, OtelName}) {
+		t.Fatalf("containers = %v", names)
+	}
+
+	vm := byName(cs, VMName)
+	if vm.Image != "victoriametrics/victoria-metrics:v1" || vm.Labels[resolve.LabelService] != "victoriametrics" ||
+		!slices.Contains(vm.Cmd, "-retentionPeriod=30d") ||
+		!slices.Equal(vm.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 18428, ContainerPort: 8428}}) ||
+		!slices.Equal(vm.Networks, []string{Network}) {
+		t.Errorf("sg-victoriametrics = %+v", vm)
+	}
+	vl := byName(cs, VLName)
+	if vl.Image != "victoriametrics/victoria-logs:v1" || vl.Labels[resolve.LabelService] != "victorialogs" ||
+		!slices.Contains(vl.Cmd, "-retentionPeriod=14d") ||
+		!slices.Equal(vl.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 19428, ContainerPort: 9428}}) {
+		t.Errorf("sg-victorialogs = %+v", vl)
+	}
+	wantVols := []model.VolumeSpec{
+		{Name: VMName, Path: "default/_platform/victoriametrics"},
+		{Name: VLName, Path: "default/_platform/victorialogs"},
+	}
+	if !slices.Equal(vols, wantVols) {
+		t.Errorf("volumes = %+v", vols)
+	}
+	for _, c := range []model.Container{vm, vl} {
+		if len(c.Mounts) != 1 || c.Mounts[0].Volume != c.Name || c.Mounts[0].HostPath != "" {
+			t.Errorf("%s mounts = %+v", c.Name, c.Mounts)
+		}
+	}
+
+	otel := byName(cs, OtelName)
+	if otel.Image != "otel/opentelemetry-collector-contrib:0.1" || otel.Labels[resolve.LabelService] != "otel" ||
+		!slices.Equal(otel.Cmd, []string{"--config=" + ConfigPath}) {
+		t.Errorf("sg-otel = %+v", otel)
+	}
+	if !slices.Equal(otel.Networks, []string{Network, "sg-galerie-default", "sg-shop-default"}) ||
+		!slices.Equal(otel.Aliases, []string{OtelName}) {
+		t.Errorf("sg-otel networks %v aliases %v", otel.Networks, otel.Aliases)
+	}
+	if !slices.Equal(otel.Mounts, []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock", ReadOnly: true}}) {
+		t.Errorf("sg-otel mounts = %+v", otel.Mounts)
+	}
+	if !slices.Equal(otel.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 24224, ContainerPort: 24224}}) {
+		t.Errorf("sg-otel ports = %+v", otel.Ports)
+	}
+	want, _ := CollectorConfig("box", vmURL, vlURL)
+	if len(otel.Files) != 1 || otel.Files[0].Path != ConfigPath || otel.Files[0].Reload || !bytes.Equal(otel.Files[0].Content, want) {
+		t.Errorf("sg-otel files = %+v", otel.Files)
+	}
+	if !slices.Equal(otel.DependsOn, []string{VMName, VLName}) {
+		t.Errorf("sg-otel depends on %v", otel.DependsOn)
+	}
+	if len(nets) != 1 || nets[0].Name != Network || nets[0].Labels[resolve.LabelApp] != resolve.PlatformApp ||
+		nets[0].Labels[resolve.LabelManaged] != "true" {
+		t.Errorf("networks = %+v", nets)
+	}
+
+	// Another deployment changes no config hash.
+	cs2, _, _, err := Platform(telConf, "default", "d-2", "box", []string{"sg-galerie-default", "sg-shop-default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range cs {
+		if cs[i].ConfigHash != cs2[i].ConfigHash {
+			t.Errorf("%s hash changed with the deployment", cs[i].Name)
+		}
+	}
+	bad := telConf
+	bad.Images = map[string]string{"otel": "o"}
+	if _, _, _, err := Platform(bad, "default", "d-1", "box", nil); err == nil {
+		t.Error("Platform accepted missing images")
+	}
+}
+
+func TestShipLogs(t *testing.T) {
+	c := model.Container{Name: "sg-shop-web", Image: "nginx", Labels: map[string]string{resolve.LabelManaged: "true"}}
+	if err := resolve.SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	before := c.ConfigHash
+	if err := ShipLogs(&c); err != nil {
+		t.Fatal(err)
+	}
+	want := &model.LogConfig{Driver: "fluentd", Opts: map[string]string{
+		"fluentd-address": "127.0.0.1:24224",
+		"fluentd-async":   "true",
+		"tag":             "{{.Name}}",
+		"labels":          "sheerglass.org,sheerglass.app,sheerglass.service,sheerglass.deployment",
+	}}
+	if c.Log == nil || c.Log.Driver != want.Driver || !mapsEqual(c.Log.Opts, want.Opts) {
+		t.Errorf("Log = %+v, want %+v", c.Log, want)
+	}
+	if c.ConfigHash == before || c.Labels[resolve.LabelConfigHash] != c.ConfigHash {
+		t.Errorf("hash %s -> %s (label %s): shipping logs must be part of the hash", before, c.ConfigHash, c.Labels[resolve.LabelConfigHash])
+	}
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+// fakeVL serves VictoriaLogs' query and tail endpoints, recording queries.
+func fakeVL(t *testing.T, lines []string) (*httptest.Server, *[]*http.Request) {
+	t.Helper()
+	var reqs []*http.Request
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs = append(reqs, r.Clone(context.Background()))
+		switch r.URL.Path {
+		case "/select/logsql/query", "/select/logsql/tail":
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		for _, l := range lines {
+			io.WriteString(w, l+"\n")
+			w.(http.Flusher).Flush()
+		}
+	}))
+	t.Cleanup(hs.Close)
+	return hs, &reqs
+}
+
+func TestLogs(t *testing.T) {
+	hs, reqs := fakeVL(t, []string{
+		`{"_time":"2026-12-02T10:00:00Z","_msg":"started","sheerglass.service":"web","sheerglass.app":"shop"}`,
+		`{"_time":"2026-12-02T10:00:01Z","_msg":"ready","container_name":"/sg-shop-db"}`,
+	})
+	q := &Query{LogsURL: hs.URL, HTTP: hs.Client()}
+	rc, err := q.Logs(context.Background(), "default", "shop", "web", 90*time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(rc)
+	rc.Close()
+	want := "2026-12-02T10:00:00Z web started\n2026-12-02T10:00:01Z sg-shop-db ready\n"
+	if string(got) != want {
+		t.Errorf("logs = %q, want %q", got, want)
+	}
+	r := (*reqs)[0]
+	if r.URL.Path != "/select/logsql/query" {
+		t.Errorf("path = %s", r.URL.Path)
+	}
+	query := r.FormValue("query")
+	for _, part := range []string{`"sheerglass.org":="default"`, `"sheerglass.app":="shop"`, `"sheerglass.service":="web"`, "_time:5400s", "sort by (_time)"} {
+		if !strings.Contains(query, part) {
+			t.Errorf("query %q lacks %s", query, part)
+		}
+	}
+
+	// Follow tails from since ago; no service means the whole app.
+	if _, err := q.Logs(context.Background(), "default", "shop", "", time.Hour, true); err != nil {
+		t.Fatal(err)
+	}
+	r = (*reqs)[1]
+	if r.URL.Path != "/select/logsql/tail" || r.FormValue("start_offset") != "3600s" {
+		t.Errorf("tail request %s %v", r.URL.Path, r.URL.Query())
+	}
+	if query := r.FormValue("query"); strings.Contains(query, "sheerglass.service") || strings.Contains(query, "_time") {
+		t.Errorf("tail query = %q", query)
+	}
+}
+
+func TestLogsErrorHidesBody(t *testing.T) {
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom: internal detail", http.StatusBadRequest)
+	}))
+	defer hs.Close()
+	q := &Query{LogsURL: hs.URL, HTTP: hs.Client()}
+	_, err := q.Logs(context.Background(), "default", "shop", "", time.Hour, false)
+	if err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	var queries []string
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/query" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.FormValue("query")
+		queries = append(queries, q)
+		var res []map[string]any
+		sample := func(svc, res0, v string) map[string]any {
+			m := map[string]string{}
+			if svc != "" {
+				m["sheerglass_service"] = svc
+			}
+			if res0 != "" {
+				m["sheerglass_resource"] = res0
+			}
+			return map[string]any{"metric": m, "value": []any{1.7e9, v}}
+		}
+		switch {
+		case strings.Contains(q, "container_cpu_utilization"):
+			res = append(res, sample("web", "", "12.5"), sample("", "db", "3"))
+		case strings.Contains(q, "container_memory_usage_total"):
+			res = append(res, sample("web", "", "1048576"), sample("", "db", "2097152"))
+		case strings.Contains(q, "container_restarts"):
+			res = append(res, sample("web", "", "2"))
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "success",
+			"data": map[string]any{"resultType": "vector", "result": res}})
+	}))
+	defer hs.Close()
+	q := &Query{MetricsURL: hs.URL, HTTP: hs.Client()}
+	s, err := q.Metrics(context.Background(), "default", "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Summary{App: "shop", Services: []ServiceMetrics{
+		{Resource: "db", CPUPercent: 3, MemoryBytes: 2097152},
+		{Service: "web", CPUPercent: 12.5, MemoryBytes: 1048576, Restarts1h: 2},
+	}}
+	if s.App != want.App || !slices.Equal(s.Services, want.Services) {
+		t.Errorf("summary = %+v, want %+v", s, want)
+	}
+	if len(queries) != 3 {
+		t.Fatalf("queries = %q", queries)
+	}
+	for _, q := range queries {
+		if !strings.Contains(q, `sheerglass_org="default"`) || !strings.Contains(q, `sheerglass_app="shop"`) {
+			t.Errorf("query %q does not select the app", q)
+		}
+	}
+	if !strings.Contains(queries[2], "[1h]") {
+		t.Errorf("restarts query %q is not over 1h", queries[2])
+	}
+}
+
+func TestNewQueryUsesLoopbackPorts(t *testing.T) {
+	q := NewQuery(telConf)
+	if q.MetricsURL != "http://127.0.0.1:18428" || q.LogsURL != "http://127.0.0.1:19428" {
+		t.Errorf("query = %+v", q)
+	}
+}
+
+func TestSeries(t *testing.T) {
+	var got url.Values
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/query_range" {
+			http.NotFound(w, r)
+			return
+		}
+		r.ParseForm()
+		q := r.FormValue("query")
+		if !strings.Contains(q, `sheerglass_org="default"`) || !strings.Contains(q, `sheerglass_app="shop"`) {
+			t.Errorf("query %q does not select the app", q)
+		}
+		start, _ := strconv.ParseInt(r.FormValue("start"), 10, 64)
+		pt := func(i int, v string) []any { return []any{float64(start + int64(i)*60), v} }
+		var res []map[string]any
+		switch {
+		case strings.Contains(q, "container_cpu_utilization"):
+			got = r.Form
+			// web has a gap at index 1; db is a resource.
+			res = append(res,
+				map[string]any{"metric": map[string]string{"sheerglass_service": "web"}, "values": []any{pt(0, "10"), pt(2, "30")}},
+				map[string]any{"metric": map[string]string{"sheerglass_resource": "db"}, "values": []any{pt(0, "1")}})
+		case strings.Contains(q, "container_memory_usage_total"):
+			res = append(res, map[string]any{"metric": map[string]string{"sheerglass_service": "web"}, "values": []any{pt(0, "1024")}})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "success",
+			"data": map[string]any{"resultType": "matrix", "result": res}})
+	}))
+	defer hs.Close()
+	q := &Query{MetricsURL: hs.URL, HTTP: hs.Client()}
+	s, err := q.Series(context.Background(), "default", "shop", 3*time.Minute, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := strconv.ParseInt(got.Get("start"), 10, 64)
+	end, _ := strconv.ParseInt(got.Get("end"), 10, 64)
+	if end-start != 180 || got.Get("step") != "60" || end%60 != 0 {
+		t.Errorf("start=%d end=%d step=%s", start, end, got.Get("step"))
+	}
+	if s.App != "shop" || s.Step != 60 || !slices.Equal(s.Times, []int64{start, start + 60, start + 120, start + 180}) {
+		t.Fatalf("series = %+v", s)
+	}
+	web := s.CPU["web"]
+	if len(web) != 4 || web[0] != 10 || !math.IsNaN(web[1]) || web[2] != 30 || !math.IsNaN(web[3]) {
+		t.Errorf("web cpu = %v", web)
+	}
+	if db := s.CPU["db"]; len(db) != 4 || db[0] != 1 || !math.IsNaN(db[1]) {
+		t.Errorf("db cpu = %v", db)
+	}
+	if m := s.Memory["web"]; len(m) != 4 || m[0] != 1024 {
+		t.Errorf("web memory = %v", m)
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"web":[10,null,30,null]`) {
+		t.Errorf("json = %s", b)
+	}
+	var back Series
+	if err := json.Unmarshal(b, &back); err != nil || !math.IsNaN(back.CPU["web"][1]) || back.CPU["web"][2] != 30 {
+		t.Errorf("round trip: %v %+v", err, back)
+	}
+}
+
+func TestSeriesErrorHidesBody(t *testing.T) {
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom: internal detail", http.StatusBadRequest)
+	}))
+	defer hs.Close()
+	q := &Query{MetricsURL: hs.URL, HTTP: hs.Client()}
+	_, err := q.Series(context.Background(), "default", "shop", time.Hour, time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "400") || strings.Contains(err.Error(), "internal detail") {
+		t.Fatalf("err = %v", err)
+	}
+}

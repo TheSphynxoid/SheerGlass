@@ -1,0 +1,225 @@
+// Package session keeps the web UI's sign-in sessions. A session is a random
+// cookie value; only its sha256 is stored. Session ids, cookie values and
+// CSRF tokens never appear in errors, logs or audit entries.
+package session
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// CookieName is the session cookie.
+const CookieName = "sg_session"
+
+// A session ends after IdleTimeout without a request, and MaxAge after it
+// was created however active it is.
+const (
+	IdleTimeout = 12 * time.Hour
+	MaxAge      = 7 * 24 * time.Hour
+)
+
+// touchEvery bounds last_seen writes: a lookup within this long of the
+// stored last_seen does not write it. So the stored last_seen can lag the
+// last request by up to touchEvery, and a session's effective idle window
+// is between IdleTimeout - touchEvery and IdleTimeout after its last
+// request (11h59m to 12h), never longer.
+const touchEvery = time.Minute
+
+// actor is the audit actor of session changes: only the owner signs in.
+const actor = "owner"
+
+var (
+	// ErrNoSession is a cookie that names no session.
+	ErrNoSession = errors.New("session: no such session")
+	// ErrExpired is a session past IdleTimeout or MaxAge; Lookup deletes it.
+	ErrExpired = errors.New("session: expired")
+)
+
+// Session is one signed-in browser.
+type Session struct {
+	Org, IDHash         string
+	CreatedAt, LastSeen time.Time
+}
+
+// Store keeps sessions in the state database and audits sign-in and
+// sign-out with source ui.
+type Store struct {
+	st  *store.Store
+	log *audit.Log
+	// Now is the clock; tests replace it.
+	Now func() time.Time
+}
+
+// New returns a session store over st, auditing to log.
+func New(st *store.Store, log *audit.Log) *Store {
+	return &Store{st: st, log: log, Now: time.Now}
+}
+
+func hashID(cookie string) string {
+	sum := sha256.Sum256([]byte(cookie))
+	return hex.EncodeToString(sum[:])
+}
+
+// uiCtx is ctx with the audit source ui: every session change comes from
+// the UI.
+func uiCtx(ctx context.Context) context.Context { return audit.WithSource(ctx, audit.SourceUI) }
+
+// Create starts a session for org, audits ui.sign_in and returns the
+// cookie value: 32 random bytes, base64url. It first deletes every session
+// (of any org) past IdleTimeout or MaxAge, so abandoned rows do not pile
+// up.
+func (s *Store) Create(ctx context.Context, org string) (string, error) {
+	if org == "" {
+		return "", errors.New("session: org required")
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("session: generate id: %w", err)
+	}
+	cookie := base64.RawURLEncoding.EncodeToString(b)
+	now := s.Now()
+	ctx = uiCtx(ctx)
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE last_seen < ? OR created_at < ?`,
+			now.Add(-IdleTimeout).UnixNano(), now.Add(-MaxAge).UnixNano()); err != nil {
+			return err
+		}
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
+			org, hashID(cookie), now.UnixNano(), now.UnixNano()); err != nil {
+			return err
+		}
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "ui.sign_in", Target: org})
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("session: create: %w", err)
+	}
+	return cookie, nil
+}
+
+// expired reports whether a session created at created and last seen at
+// seen has ended by now.
+func expired(now, created, seen time.Time) bool {
+	return now.Sub(seen) > IdleTimeout || now.Sub(created) > MaxAge
+}
+
+// Lookup returns the session cookie names. An unknown cookie is
+// ErrNoSession; an expired session is deleted and ErrExpired. last_seen is
+// written at most once a minute.
+func (s *Store) Lookup(ctx context.Context, cookie string) (Session, error) {
+	return s.lookup(ctx, cookie, true)
+}
+
+// Valid is Lookup without the touch: it never writes last_seen, so a
+// stream that checks its session every few seconds does not keep an idle
+// session alive. An expired session is still deleted.
+func (s *Store) Valid(ctx context.Context, cookie string) (Session, error) {
+	return s.lookup(ctx, cookie, false)
+}
+
+func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session, error) {
+	if cookie == "" {
+		return Session{}, ErrNoSession
+	}
+	h := hashID(cookie)
+	var org string
+	var created, seen int64
+	err := s.st.Q().QueryRowContext(ctx, `SELECT org_id, created_at, last_seen FROM sessions WHERE id_hash=?`, h).
+		Scan(&org, &created, &seen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrNoSession
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("session: lookup: %w", err)
+	}
+	now := s.Now()
+	sess := Session{Org: org, IDHash: h, CreatedAt: time.Unix(0, created), LastSeen: time.Unix(0, seen)}
+	if expired(now, sess.CreatedAt, sess.LastSeen) {
+		if _, err := s.st.Q().ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
+			return Session{}, fmt.Errorf("session: delete expired: %w", err)
+		}
+		return Session{}, ErrExpired
+	}
+	if touch && now.Sub(sess.LastSeen) >= touchEvery {
+		if _, err := s.st.Q().ExecContext(ctx, `UPDATE sessions SET last_seen=? WHERE id_hash=?`, now.UnixNano(), h); err != nil {
+			return Session{}, fmt.Errorf("session: touch: %w", err)
+		}
+		sess.LastSeen = time.Unix(0, now.UnixNano())
+	}
+	return sess, nil
+}
+
+// Delete ends the session cookie names and audits ui.sign_out. An unknown
+// cookie is not an error.
+func (s *Store) Delete(ctx context.Context, cookie string) error {
+	if cookie == "" {
+		return nil
+	}
+	h := hashID(cookie)
+	ctx = uiCtx(ctx)
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		var org string
+		err := tx.Q().QueryRowContext(ctx, `SELECT org_id FROM sessions WHERE id_hash=?`, h).Scan(&org)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "ui.sign_out", Target: org})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("session: delete: %w", err)
+	}
+	return nil
+}
+
+// DeleteAll ends every session of org and audits ui.sign_out_all with the
+// number ended.
+func (s *Store) DeleteAll(ctx context.Context, org string) error {
+	if org == "" {
+		return errors.New("session: org required")
+	}
+	ctx = uiCtx(ctx)
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		res, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE org_id=?`, org)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "ui.sign_out_all", Target: org,
+			Data: map[string]any{"sessions": n}})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("session: delete all: %w", err)
+	}
+	return nil
+}
+
+// CSRFToken is the CSRF token of the session cookie names: HMAC-SHA256
+// keyed by the cookie value over "sheerglass-csrf", base64url. It changes
+// with the session and needs no storage.
+func CSRFToken(cookie string) string {
+	m := hmac.New(sha256.New, []byte(cookie))
+	m.Write([]byte("sheerglass-csrf"))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}

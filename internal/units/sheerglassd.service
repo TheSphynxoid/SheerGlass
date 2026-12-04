@@ -1,0 +1,37 @@
+# SheerGlass control plane. Installed by `sheerglassd install-units`
+# (docs/install.md).
+# Runs as the unprivileged user sheerglass; it does not need Docker.
+# sheerglassd.socket holds the listen address, so a restart or an upgrade
+# makes requests wait instead of refusing them.
+[Unit]
+Description=SheerGlass control plane (sheerglassd)
+After=network-online.target tailscaled.service sheerglassd.socket
+Wants=network-online.target tailscaled.service
+Requires=sheerglassd.socket
+
+[Service]
+Type=simple
+User=sheerglass
+Group=sheerglass
+ExecStart=/usr/local/bin/sheerglassd serve --config /etc/sheerglass/sheerglassd.yaml
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+StateDirectory=sheerglassd
+StateDirectoryMode=0700
+CacheDirectory=sheerglassd
+Environment=RESTIC_CACHE_DIR=/var/cache/sheerglassd/restic
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sheerglassd
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+# SheerGlass agent. Installed by `sheerglassd install-units` (docs/install.md).
+# Runs as root: it talks to the Docker socket, chowns volume directories
+# and runs restic over the data root.
+[Unit]
+Description=SheerGlass agent (sheerglass-agent)
+After=network-online.target tailscaled.service docker.service
+Wants=network-online.target tailscaled.service
+# The data root is its own volume (deploy/host-setup-plan.sh): never run
+# with it unmounted.
+RequiresMountsFor=/srv/sheerglass
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sheerglass-agent run --config /etc/sheerglass/agent.yaml
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+StateDirectory=sheerglass
+StateDirectoryMode=0700
+CacheDirectory=sheerglass-agent
+Environment=RESTIC_CACHE_DIR=/var/cache/sheerglass-agent/restic
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sheerglass /srv/sheerglass
+# Read-only: /root/.docker/config.json (registry_auth_file) and /root/.ssh
+# (sftp backup targets).
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

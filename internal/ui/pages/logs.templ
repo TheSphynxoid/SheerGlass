@@ -1,0 +1,62 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// LogsProps is the Logs & metrics page. Apps, Services and Windows are the
+// filter rows (links that reload the page); MetricsURL and LogsURL are
+// empty without telemetry, or without an app.
+type LogsProps struct {
+	Layout     components.LayoutProps
+	Telemetry  bool
+	App        string // "" when the org has no apps
+	Apps       []LogFilter
+	Services   []LogFilter
+	Windows    []LogFilter
+	MetricsURL string
+	LogsURL    string
+	Window     string // the window of both: 15m, 1h, 6h or 24h
+}
+
+// Logs reads one app's logs live and charts its CPU and memory.
+templ Logs(p LogsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Logs & metrics", "")
+		if !p.Telemetry {
+			<section class="panel" aria-labelledby="logs-off-h">
+				<h2 id="logs-off-h" class="section-title">Logs and metrics</h2>
+				@telemetryOff("Logs and metrics")
+			</section>
+		} else if p.App == "" {
+			<section class="panel" aria-labelledby="logs-none-h">
+				<h2 id="logs-none-h" class="section-title">Logs and metrics</h2>
+				<p class="panel-note">There are no apps yet, so there are no logs or metrics to read.</p>
+			</section>
+		} else {
+			<section class="panel" aria-labelledby="logs-filter-h">
+				<h2 id="logs-filter-h" class="section-title">Show</h2>
+				@logFilterRow("Log app", p.Apps)
+				@logFilterRow("Log service", p.Services)
+				@logFilterRow("Log window", p.Windows)
+			</section>
+			<section class="panel" aria-labelledby="metrics-h">
+				<h2 id="metrics-h" class="section-title">Metrics, last { p.Window }</h2>
+				<div class="chart" data-metrics={ p.MetricsURL } role="img" aria-label={ "CPU and memory of the app over the last " + p.Window }></div>
+			</section>
+			<section class="panel" aria-labelledby="logs-h">
+				<h2 id="logs-h" class="section-title">Logs</h2>
+				<div class="sg-log" data-log role="log" aria-label="Live log tail" tabindex="0" hx-ext="sse" sse-connect={ p.LogsURL } sse-swap="line" sse-close="ended" hx-swap="beforeend"></div>
+			</section>
+		}
+	}
+}
+
+// logFilterRow is one row of filter links.
+templ logFilterRow(label string, fs []LogFilter) {
+	if len(fs) > 0 {
+		<nav class="log-filters" aria-label={ label }>
+			for _, f := range fs {
+				<a class={ "log-filter", templ.KV("log-filter-on", f.Active) } href={ templ.SafeURL(f.Href) } aria-current={ currentIf(f.Active) }>{ f.Name }</a>
+			}
+		</nav>
+	}
+}

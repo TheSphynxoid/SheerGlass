@@ -1,0 +1,105 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// SelfBackupRow is the control plane's own state backup. Its runs are made
+// by the control plane on its schedule, so it has no run or check button.
+type SelfBackupRow struct {
+	Kind     components.BadgeKind
+	Word     string
+	Line     string
+	Target   string // the off-box target, "" when none
+	Schedule string
+}
+
+// BackupsProps is the Backups page.
+type BackupsProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	Self   SelfBackupRow
+	Rows   []BackupRow
+	Notice *Notice
+}
+
+// Backups lists the control plane's own backup, then every backup job.
+templ Backups(p BackupsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Backups", "")
+		@BackupsTable(p)
+	}
+}
+
+// BackupsTable is the page's one section, the unit an action re-renders.
+templ BackupsTable(p BackupsProps) {
+	<section id="backups-panel" class="panel" aria-labelledby="backups-h">
+		<h2 id="backups-h" class="section-title">Backup jobs</h2>
+		@SectionNotice(p.Notice, "backups")
+		<table class="tbl">
+			<thead>
+				<tr>
+					<th scope="col">Job</th>
+					<th scope="col">State</th>
+					<th scope="col">Last backup</th>
+					<th scope="col">Last check</th>
+					<th scope="col">Targets</th>
+					<th scope="col">Size</th>
+					<th scope="col">Est. monthly cost</th>
+					<th scope="col"><span class="sr-only">Actions</span></th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr>
+					<td><b>SheerGlass state</b></td>
+					<td>
+						@components.Badge(p.Self.Kind, p.Self.Word)
+						<div class="cell-muted cell-sub">{ p.Self.Line }</div>
+					</td>
+					<td class="cell-muted" colspan="2">
+						if p.Self.Schedule != "" {
+							Runs by itself on <code>{ p.Self.Schedule }</code>
+						} else {
+							Runs by itself on the backup.schedule setting
+						}
+					</td>
+					<td class="cell-muted">
+						if p.Self.Target != "" {
+							{ p.Self.Target }
+						} else {
+							—
+						}
+					</td>
+					<td class="cell-muted" colspan="3"></td>
+				</tr>
+				for _, b := range p.Rows {
+					<tr>
+						<td><b>{ b.Resource }</b></td>
+						<td>
+							@components.Badge(b.Kind, b.Word)
+							if b.Error != "" {
+								<div class="cell-muted cell-sub">{ b.Error }</div>
+							}
+						</td>
+						<td class="cell-muted">{ b.LastOK }</td>
+						<td class="cell-muted">{ b.LastCheck }</td>
+						<td class="cell-muted">{ b.Targets }</td>
+						<td class="cell-muted whitespace-nowrap">{ b.Size }</td>
+						<td class="cell-muted whitespace-nowrap">
+							if b.Cost != "" {
+								{ b.Cost }
+							} else {
+								—
+							}
+						</td>
+						<td class="cell-end whitespace-nowrap">
+							@BackupButtons(BackupForms{RunAction: "/backups/run", CheckAction: "/backups/check", Target: "#backups-panel",
+								CSRF: p.CSRF, App: b.App, Resource: b.Name, Label: b.Resource, Full: true})
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+		if len(p.Rows) == 0 {
+			<p class="panel-note">No backup job yet. Jobs appear once an app with data is deployed.</p>
+		}
+	</section>
+}

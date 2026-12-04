@@ -1,0 +1,217 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+func toDeployment(d store.Deployment) *Deployment {
+	return &Deployment{ID: d.ID, App: d.App, SpecVersion: d.SpecVersion, Images: d.Images, State: d.State,
+		Error: d.Error, Actor: d.Actor, Commit: d.Commit, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt}
+}
+
+// recoveryKeyWarning is Status's warning until the recovery key is confirmed.
+const recoveryKeyWarning = "Recovery key not confirmed as stored off this box"
+
+// recoveryKeySetting is the read-only setting ConfirmRecoveryKey sets.
+const recoveryKeySetting = "backup.recovery_key_confirmed"
+
+// handleStatus answers GET /v1/status (Service.Status).
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.Status(r.Context(), p.org)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// Status lists apps with their latest deployment and volume use, nodes
+// with last seen, every resource's backup state and, first, the state of
+// the control plane's own off-box backup; then the warnings: the state not
+// backed up off-box, each failed backup job, each settings group whose
+// latest apply failed and, until ConfirmRecoveryKey, the recovery key not
+// confirmed.
+func (s *Service) Status(ctx context.Context, org string) (Status, error) {
+	out := Status{Apps: []AppStatus{}, Nodes: []NodeStatus{}, Warnings: []Warning{}}
+	var err error
+	if out.SelfBackup, out.SelfBackupState, out.SelfBackupTarget, err = s.selfBackupStatus(ctx, org); err != nil {
+		return Status{}, err
+	}
+	notBackedUp := out.SelfBackupState != backup.SelfProtected
+	if out.Backups, err = s.backupStatuses(ctx, org); err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, backupWarnings(out.SelfBackup, notBackedUp, out.Backups)...)
+	out.Warnings = append(out.Warnings, s.applyWarnings(org)...)
+	out.Warnings = append(out.Warnings, s.updateWarning(org)...)
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return Status{}, err
+	}
+	if !snap.RecoveryKeyConfirmed {
+		out.Warnings = append(out.Warnings, Warning{Kind: WarnRecoveryKey, Message: recoveryKeyWarning,
+			Key: recoveryKeySetting})
+	}
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, MAX(version) FROM specs WHERE org_id=? GROUP BY app ORDER BY app`, org)
+	if err != nil {
+		return Status{}, err
+	}
+	for rows.Next() {
+		var a AppStatus
+		if err := rows.Scan(&a.Name, &a.SpecVersion); err != nil {
+			rows.Close()
+			return Status{}, err
+		}
+		out.Apps = append(out.Apps, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Status{}, err
+	}
+	for i := range out.Apps {
+		ds, err := s.st.Deployments(ctx, org, out.Apps[i].Name)
+		if err != nil {
+			return Status{}, err
+		}
+		if len(ds) > 0 {
+			out.Apps[i].LatestDeployment = toDeployment(ds[0])
+		}
+		if out.Apps[i].Volumes, err = s.appVolumes(ctx, org, out.Apps[i].Name); err != nil {
+			return Status{}, err
+		}
+	}
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return Status{}, err
+	}
+	if out.Nodes, err = s.nodeStatuses(ctx, org, snap.Registry, nodes); err != nil {
+		return Status{}, err
+	}
+	return out, nil
+}
+
+// checkAuditApp checks an audit query's app filter.
+func checkAuditApp(app string) error {
+	if app != "" && !appNameRe.MatchString(app) {
+		return serviceErr(KindInvalid, "app is not a valid app name")
+	}
+	return nil
+}
+
+// handleAudit answers GET /v1/audit (Service.Audit, Service.VerifyAudit),
+// filtered by ?action, ?target, ?actor, ?source, ?app and ?limit;
+// ?order=desc lists newest first and ?before=<seq> keeps only older
+// entries; ?verify=1 also checks the chain.
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	aq := AuditQuery{Action: q.Get("action"), Target: q.Get("target"), Actor: q.Get("actor"),
+		Source: q.Get("source"), App: q.Get("app")}
+	if err := checkAuditApp(aq.App); err != nil {
+		serviceError(w, err)
+		return
+	}
+	switch q.Get("order") {
+	case "", "asc":
+	case "desc":
+		aq.Newest = true
+	default:
+		writeError(w, http.StatusBadRequest, "order must be asc or desc")
+		return
+	}
+	if v := q.Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "before must be a non-negative number")
+			return
+		}
+		aq.Before = n
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a non-negative number")
+			return
+		}
+		aq.Limit = n
+	}
+	es, err := s.Audit(ctx, p.org, aq)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	out := AuditResponse{Entries: es}
+	if v := q.Get("verify"); v == "1" || v == "true" {
+		bad, err := s.VerifyAudit(ctx, p.org)
+		if err != nil {
+			serviceError(w, err)
+			return
+		}
+		ok := bad == 0
+		out.Verified, out.FirstBad = &ok, bad
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleAuditVerify answers GET /v1/audit/verify. It walks the whole chain on
+// every call and caches nothing: an edit to an old row leaves the head's seq
+// and hash unchanged, so no cheap fingerprint could tell it from a clean chain.
+func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p principal) {
+	bad, err := s.VerifyAudit(r.Context(), p.org)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, AuditVerifyResponse{Verified: bad == 0, FirstBad: bad})
+}
+
+// Audit lists the org's audit chain filtered by q (q.Verify is ignored:
+// see VerifyAudit). A malformed app, a negative limit or before is
+// KindInvalid.
+func (s *Service) Audit(ctx context.Context, org string, q AuditQuery) ([]AuditEntry, error) {
+	if err := checkAuditApp(q.App); err != nil {
+		return nil, err
+	}
+	if q.Before < 0 {
+		return nil, serviceErr(KindInvalid, "before must be a non-negative number")
+	}
+	if q.Limit < 0 {
+		return nil, serviceErr(KindInvalid, "limit must be a non-negative number")
+	}
+	es, err := s.log.List(ctx, org, audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
+		Source: q.Source, App: q.App, Newest: q.Newest, Before: q.Before, Limit: q.Limit})
+	if err != nil {
+		return nil, err
+	}
+	out := []AuditEntry{}
+	for _, e := range es {
+		out = append(out, AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
+			Data: e.Data, At: e.At, PrevHash: e.PrevHash, Hash: e.Hash})
+	}
+	return out, nil
+}
+
+// VerifyAudit checks the org's hash chain: firstBad is the seq of the first
+// entry that does not verify, 0 when the chain is intact.
+func (s *Service) VerifyAudit(ctx context.Context, org string) (firstBad int64, err error) {
+	return s.log.Verify(ctx, org)
+}
+
+// Nodes lists the org's nodes ordered by ID, without the rest of Status.
+func (s *Service) Nodes(ctx context.Context, org string) ([]NodeStatus, error) {
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	return s.nodeStatuses(ctx, org, snap.Registry, nodes)
+}

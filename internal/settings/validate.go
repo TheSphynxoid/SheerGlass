@@ -1,0 +1,310 @@
+package settings
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/robfig/cron/v3"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+)
+
+// The per-key rules, the only copy: internal/config no longer validates
+// platform settings. The messages name values, and Build adds the key in
+// front.
+
+var (
+	// targetNameRe also names sizes, as config and spec do.
+	targetNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	secretNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	// retentionRe matches retention periods both VictoriaMetrics and
+	// VictoriaLogs accept, like "30d" or "4w".
+	retentionRe = regexp.MustCompile(`^[1-9][0-9]*[hdwy]$`)
+	// dnsLabelRe is one lowercase DNS label.
+	dnsLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// registryHostRe is a registry host with an optional port.
+	registryHostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+	// registryPathRe is one repository path component (OCI distribution).
+	registryPathRe = regexp.MustCompile(`^[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*$`)
+	// nodeNameRe is lenient: any hostname-like agent node_name.
+	nodeNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+	// imageRe is an image reference without spaces.
+	imageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$`)
+	// cloudflareIDRe covers Cloudflare's 32-hex-digit account and zone ids.
+	cloudflareIDRe = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
+	// zoneIDRe is a zone id as Cloudflare's API returns it.
+	zoneIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
+
+// decodeAs turns v into a T: v may be a T, JSON (json.RawMessage or
+// []byte) or any value that marshals to JSON of T's shape. Decoding is
+// strict: unknown object fields and trailing data are errors. desc names
+// the expected shape in the error ("a whole number").
+func decodeAs[T any](v any, desc string) (T, error) {
+	var zero T
+	if t, ok := v.(T); ok {
+		return t, nil
+	}
+	var b []byte
+	switch x := v.(type) {
+	case json.RawMessage:
+		b = x
+	case []byte:
+		b = x
+	default:
+		var err error
+		if b, err = json.Marshal(v); err != nil {
+			return zero, fmt.Errorf("must be %s", desc)
+		}
+	}
+	if isNull(b) {
+		return zero, errors.New("needs a value (null resets a setting to its default)")
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var t T
+	if err := dec.Decode(&t); err != nil {
+		var ute *json.UnmarshalTypeError
+		if errors.As(err, &ute) || errors.Is(err, io.EOF) {
+			return zero, fmt.Errorf("must be %s", desc)
+		}
+		return zero, fmt.Errorf("must be %s (%s)", desc, strings.TrimPrefix(err.Error(), "json: "))
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return zero, fmt.Errorf("must be %s (extra data after the value)", desc)
+	}
+	return t, nil
+}
+
+func isNull(b []byte) bool {
+	return bytes.Equal(bytes.TrimSpace(b), []byte("null"))
+}
+
+func validDomain(s string) error {
+	if s == "" {
+		return errors.New("is required")
+	}
+	if len(s) > 253 || !strings.Contains(s, ".") {
+		return fmt.Errorf("%q must be a domain name such as example.com", s)
+	}
+	for _, l := range strings.Split(s, ".") {
+		if !dnsLabelRe.MatchString(l) {
+			return fmt.Errorf("%q must be a lowercase domain name such as example.com (no scheme, port or path)", s)
+		}
+	}
+	return nil
+}
+
+func validRegistry(s string) error {
+	if s == "" {
+		return errors.New("is required")
+	}
+	const like = "like ghcr.io/example or registry.example.com:5000/team (lowercase, no scheme, tag or trailing slash)"
+	host, path, ok := strings.Cut(s, "/")
+	if !ok || path == "" || !registryHostRe.MatchString(host) {
+		return fmt.Errorf("%q must be a registry host and namespace, %s", s, like)
+	}
+	// As Docker does: the first component is a host if it has a dot or a
+	// port, or is localhost (so nas:5000/team is a LAN registry).
+	h, port, hasPort := strings.Cut(host, ":")
+	if !hasPort && !strings.Contains(h, ".") && h != "localhost" {
+		return fmt.Errorf("%q must start with a registry host (a name with a dot or a port, or localhost), %s", s, like)
+	}
+	if hasPort {
+		if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+			return fmt.Errorf("%q: registry port %s is out of range (1-65535)", s, port)
+		}
+	}
+	for _, c := range strings.Split(path, "/") {
+		if !registryPathRe.MatchString(c) {
+			return fmt.Errorf("%q must be a registry host and namespace, %s", s, like)
+		}
+	}
+	return nil
+}
+
+func validDismissed(ids []string) error {
+	seen := map[string]bool{}
+	for _, id := range ids {
+		switch {
+		case !slices.Contains(ChecklistIDs, id):
+			return fmt.Errorf("%q is not a checklist item (items: %s)", id, strings.Join(ChecklistIDs, ", "))
+		case !ChecklistDismissable(id):
+			return fmt.Errorf("checklist item %q cannot be dismissed", id)
+		case seen[id]:
+			return fmt.Errorf("checklist item %q is listed twice", id)
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
+func anyBool(bool) error { return nil }
+
+func validCloudflareID(s string) error {
+	if s != "" && !cloudflareIDRe.MatchString(s) {
+		return fmt.Errorf("%q must be the id Cloudflare's dashboard shows (letters and digits)", s)
+	}
+	return nil
+}
+
+func validZones(zs []config.ZoneConf) error {
+	seen := map[string]bool{}
+	for _, z := range zs {
+		switch {
+		case z.ID == "":
+			return fmt.Errorf("zone %q: id is required", z.Name)
+		case !zoneIDRe.MatchString(z.ID):
+			return fmt.Errorf("zone %q: id %q must be the zone's id, 32 lowercase hex digits", z.Name, z.ID)
+		case z.Name == "":
+			return fmt.Errorf("zone %s: name is required (the zone's domain, such as example.com)", z.ID)
+		case seen[z.ID]:
+			return fmt.Errorf("zone %s is listed twice", z.ID)
+		}
+		if err := validDomain(z.Name); err != nil {
+			return fmt.Errorf("zone %s: name %w", z.ID, err)
+		}
+		seen[z.ID] = true
+	}
+	return nil
+}
+
+func validSecret(s string) error {
+	if s == "" {
+		return errors.New("must not be empty")
+	}
+	return nil
+}
+
+// RegistryPullTokenVault is the platform vault name of registry.pull_token.
+const RegistryPullTokenVault = "REGISTRY_PULL_TOKEN"
+
+func validRegistryUser(s string) error {
+	if len(s) > 100 || strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r == ':' || r == 0x7f }) {
+		return fmt.Errorf("%q must be a registry user name (no spaces or colons, at most 100 characters)", s)
+	}
+	return nil
+}
+
+func validNode(s string) error {
+	if s != "" && !nodeNameRe.MatchString(s) {
+		return fmt.Errorf("%q must be a node name (the agent's node_name)", s)
+	}
+	return nil
+}
+
+func validEdgeSubnet(s string) error {
+	// /29 or larger: cloudflared is pinned at .2, Docker allocates from the
+	// upper half.
+	if p, err := netip.ParsePrefix(s); err != nil || !p.Addr().Is4() || p.Bits() > 29 {
+		return fmt.Errorf("%q must be an IPv4 subnet of /29 or larger, like %s", s, config.DefaultEdgeSubnet)
+	}
+	return nil
+}
+
+func validPort(p int) error {
+	if p < 1 || p > 65535 {
+		return fmt.Errorf("%d is out of range (1-65535)", p)
+	}
+	return nil
+}
+
+func validImage(s string) error {
+	if !imageRe.MatchString(s) {
+		return fmt.Errorf("%q must be an image reference, like caddy:2", s)
+	}
+	return nil
+}
+
+func validSchedule(s string) error {
+	if s == "" {
+		return errors.New("must be a cron schedule, like 0 3 * * *")
+	}
+	if _, err := cron.ParseStandard(s); err != nil {
+		return fmt.Errorf("%q: %w", s, err)
+	}
+	return nil
+}
+
+func validTargets(ts []config.TargetConf) error {
+	seen := map[string]bool{}
+	for _, t := range ts {
+		switch {
+		case !targetNameRe.MatchString(t.Name):
+			return fmt.Errorf("target name %q must match %s", t.Name, targetNameRe)
+		case t.Name == config.LocalBackupTarget:
+			return fmt.Errorf("target name %q is the implicit on-node target", t.Name)
+		case seen[t.Name]:
+			return fmt.Errorf("target %q is configured twice", t.Name)
+		case t.Repo == "":
+			return fmt.Errorf("target %q: repo is required", t.Name)
+		case !secretNameRe.MatchString(t.PasswordSecret):
+			return fmt.Errorf("target %q: password_secret %q must be a secret name matching %s", t.Name, t.PasswordSecret, secretNameRe)
+		case t.PricePerGBMonth < 0:
+			return fmt.Errorf("target %q: price_per_gb_month must not be negative", t.Name)
+		}
+		seen[t.Name] = true
+	}
+	return nil
+}
+
+func validSelfTarget(s string) error {
+	if s != "" && !targetNameRe.MatchString(s) {
+		return fmt.Errorf("%q must be a target name matching %s", s, targetNameRe)
+	}
+	return nil
+}
+
+func validImages(m map[string]string) error {
+	for _, k := range sortedKeys(m) {
+		if !slices.Contains(config.TelemetryImageKeys, k) {
+			return fmt.Errorf("%q is not a telemetry image (images: %s)", k, strings.Join(config.TelemetryImageKeys, ", "))
+		}
+		if err := validImage(m[k]); err != nil {
+			return fmt.Errorf("%s: %w", k, err)
+		}
+	}
+	return nil
+}
+
+func validRetention(s string) error {
+	if !retentionRe.MatchString(s) {
+		return fmt.Errorf("%q must be a period like 30d (h, d, w or y)", s)
+	}
+	return nil
+}
+
+func validSizes(m map[string]config.Size) error {
+	if _, ok := m["small"]; !ok {
+		return errors.New("must have a small size (managed Postgres uses it)")
+	}
+	for _, name := range sortedKeys(m) {
+		sz := m[name]
+		switch {
+		case !targetNameRe.MatchString(name):
+			return fmt.Errorf("size name %q must match %s", name, targetNameRe)
+		case sz.CPUs <= 0:
+			return fmt.Errorf("size %q: cpus must be more than 0", name)
+		case sz.MemoryMB <= 0:
+			return fmt.Errorf("size %q: memory_mb must be more than 0", name)
+		}
+	}
+	return nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	slices.Sort(ks)
+	return ks
+}

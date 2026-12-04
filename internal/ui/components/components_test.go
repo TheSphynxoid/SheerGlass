@@ -1,0 +1,186 @@
+package components
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/a-h/templ"
+)
+
+// fakeAssets names every asset by a fixed path.
+type fakeAssets struct{}
+
+func (fakeAssets) Path(name string) string { return "/assets/" + name }
+
+func renderString(t *testing.T, c templ.Component) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := c.Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func TestBadgeHasIconAndWord(t *testing.T) {
+	for _, tc := range []struct {
+		kind  BadgeKind
+		word  string
+		class string
+	}{
+		{BadgeOK, "Running", "badge-ok"},
+		{BadgeWarn, "On-box only", "badge-warn"},
+		{BadgeErr, "Failed", "badge-err"},
+		{BadgeAccent, "Deploying", "badge-accent"},
+		{BadgeNeutral, "Stopped", "badge-neutral"},
+	} {
+		out := renderString(t, Badge(tc.kind, tc.word))
+		if !strings.Contains(out, "<svg") {
+			t.Errorf("%s badge has no icon: %s", tc.word, out)
+		}
+		if !strings.Contains(out, `aria-hidden="true"`) {
+			t.Errorf("%s badge icon is not aria-hidden: %s", tc.word, out)
+		}
+		if !strings.Contains(out, ">"+tc.word+"<") {
+			t.Errorf("%s badge lacks its word: %s", tc.word, out)
+		}
+		if !strings.Contains(out, tc.class) {
+			t.Errorf("%s badge lacks class %s: %s", tc.word, tc.class, out)
+		}
+	}
+}
+
+var navLink = regexp.MustCompile(`<a [^>]*href="([^"]*)"[^>]*>`)
+
+func layoutProps(active string) LayoutProps {
+	return LayoutProps{
+		Title: "Overview", Active: active, Org: "default", Node: "box",
+		CSRF: "tok", Assets: fakeAssets{}, Version: "v0.1.0",
+	}
+}
+
+func TestLayoutSidebar(t *testing.T) {
+	want := []struct{ href, label, key string }{
+		{"/", "Overview", "overview"},
+		{"/apps", "Apps", "apps"},
+		{"/backups", "Backups", "backups"},
+		{"/logs", "Logs &amp; metrics", "logs"},
+		{"/secrets", "Secrets", "secrets"},
+		{"/nodes", "Nodes", "nodes"},
+		{"/dns", "DNS", "dns"},
+		{"/settings", "Settings", "settings"},
+		{"/audit", "Audit", "audit"},
+	}
+	for _, active := range want {
+		out := renderString(t, Layout(layoutProps(active.key)))
+		start := strings.Index(out, "<nav")
+		end := strings.Index(out, "</nav>")
+		if start < 0 || end < start {
+			t.Fatalf("no <nav> in the layout")
+		}
+		nav := out[start:end]
+		links := navLink.FindAllStringSubmatch(nav, -1)
+		if len(links) != len(want) {
+			t.Fatalf("active %s: %d nav links, want %d", active.key, len(links), len(want))
+		}
+		pos := 0
+		for i, w := range want {
+			if links[i][1] != w.href {
+				t.Errorf("nav link %d: href %q, want %q", i, links[i][1], w.href)
+			}
+			j := strings.Index(nav[pos:], w.label)
+			if j < 0 {
+				t.Errorf("nav item %q missing or out of order", w.label)
+				continue
+			}
+			pos += j
+			current := strings.Contains(links[i][0], `aria-current="page"`)
+			if current != (w.key == active.key) {
+				t.Errorf("active %s: %s aria-current=%v", active.key, w.href, current)
+			}
+		}
+	}
+}
+
+func TestLayoutTopBar(t *testing.T) {
+	out := renderString(t, Layout(layoutProps("overview")))
+	for _, s := range []string{
+		"default", "box", // breadcrumb
+		"data-live", ">Live<", // live indicator
+		`action="/sign-out"`, `action="/sign-out-everywhere"`,
+		`name="csrf" value="tok"`,
+		`name="csrf-token" content="tok"`,
+	} {
+		if !strings.Contains(out, s) {
+			t.Errorf("layout lacks %q", s)
+		}
+	}
+}
+
+var (
+	scriptTag = regexp.MustCompile(`<script[^>]*>`)
+	onAttr    = regexp.MustCompile(` on[a-z]+=`)
+)
+
+func TestNoInlineScriptOrStyle(t *testing.T) {
+	everything := templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
+		for _, c := range []templ.Component{
+			Badge(BadgeOK, "Running"), Badge(BadgeWarn, "Warn"), Badge(BadgeErr, "Failed"),
+			Badge(BadgeAccent, "Deploying"), Badge(BadgeNeutral, "Stopped"),
+			Button(ButtonProps{Label: "Deploy", Kind: ButtonPrimary}),
+			Button(ButtonProps{Label: "Open", Attrs: templ.Attributes{"data-open-dialog": "d"}}),
+			LinkButton(ButtonDefault, "Apps", "/apps"),
+			PostButton(ButtonDefault, "Run", "/x", "tok"),
+			PageHeader("Overview", "1 node"),
+			Panel(),
+			Banner(BannerWarn, "On-box only", nil),
+			Banner(BannerErr, "Deploy failed", Button(ButtonProps{Label: "View log"})),
+			Table([]string{"App", "Status"}),
+			SettingRow(SettingProps{Title: "Backup schedule", Help: "When.", Key: "backup.schedule", Default: "0 3 * * *"}),
+			Empty("inbox", "Nothing here", "No apps yet."),
+			CopyBox("copy-me"),
+			Bar(41.5),
+		} {
+			if err := c.Render(ctx, w); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	out := renderString(t, Layout(layoutProps("apps")))
+	ctx := templ.WithChildren(context.Background(), everything)
+	var b bytes.Buffer
+	if err := Layout(layoutProps("apps")).Render(ctx, &b); err != nil {
+		t.Fatal(err)
+	}
+	for _, page := range []string{out, b.String(), renderString(t, Document("Sign in", fakeAssets{}, ""))} {
+		for _, tag := range scriptTag.FindAllString(page, -1) {
+			if !strings.Contains(tag, " src=") {
+				t.Errorf("inline script: %s", tag)
+			}
+		}
+		if strings.Contains(page, " style=") {
+			t.Error("a style= attribute")
+		}
+		if strings.Contains(page, "<style") {
+			t.Error("a <style> element")
+		}
+		if m := onAttr.FindString(page); m != "" {
+			t.Errorf("an inline handler %q", m)
+		}
+		if strings.Contains(page, "hx-on") {
+			t.Error("an hx-on attribute")
+		}
+		if strings.Contains(page, "http://") || strings.Contains(page, "https://") {
+			t.Error("an absolute URL (third-party origin or SVG namespace)")
+		}
+	}
+	for _, s := range []string{"copy-me", `data-width="41.5"`, "badge-neutral", "banner-err", "<table"} {
+		if !strings.Contains(b.String(), s) {
+			t.Errorf("components render lacks %q", s)
+		}
+	}
+}

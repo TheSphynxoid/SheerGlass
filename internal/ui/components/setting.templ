@@ -1,0 +1,40 @@
+package components
+
+// SettingProps describes one setting: its title, what it does, its key
+// and default.
+type SettingProps struct {
+	Title, Help, Key, Default string
+}
+
+// settingIDs names the title and the explanation of a setting by its key,
+// so its control can point at them (aria-labelledby, aria-describedby).
+func settingIDs(prefix, key string) templ.Attributes {
+	if key == "" {
+		return nil
+	}
+	return templ.Attributes{"id": prefix + key}
+}
+
+// SettingRow is one setting in a glass panel: the description on the left,
+// the control (children: a field, a hint, the actions) on the right.
+templ SettingRow(p SettingProps) {
+	<section class="panel setting">
+		<div class="setting-desc">
+			<h2 { settingIDs("t-", p.Key)... }>{ p.Title }</h2>
+			if p.Help != "" {
+				<p { settingIDs("d-", p.Key)... }>{ p.Help }</p>
+			}
+			if p.Key != "" {
+				<div class="setting-key">
+					{ p.Key }
+					if p.Default != "" {
+						{ " · default " + p.Default }
+					}
+				</div>
+			}
+		</div>
+		<div class="setting-control">
+			{ children... }
+		</div>
+	</section>
+}

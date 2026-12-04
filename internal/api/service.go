@@ -1,0 +1,279 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/data"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+)
+
+// The service layer. Service holds the control plane's dependencies and
+// its operations: typed inputs, typed results and *ServiceError for what
+// the caller did wrong. Validation and audit happen here, never in the
+// transports; the JSON API (Server) and the UI are thin handlers over it.
+
+// Options are the service's dependencies.
+type Options struct {
+	Store       *store.Store
+	Audit       *audit.Log
+	Vault       *secrets.Vault
+	Data        data.Driver
+	PollTimeout time.Duration // 0 = DefaultPollTimeout
+	// Settings holds each org's current settings: deploys, info, logs and
+	// metrics read it at use, so a saved setting needs no restart. nil
+	// means every org has the default settings (nothing stored).
+	Settings *settings.Holder
+	// SettingsStore stores the settings SaveSettings saves; nil refuses
+	// saves.
+	SettingsStore *settings.Store
+	// NewCloudflare builds the Cloudflare client of an org's Cloudflare
+	// settings (enabled ones only); nil means Cloudflare is never used.
+	NewCloudflare func(cf settings.Cloudflare, org string) ingress.Cloudflare
+	// Cloudflare, when set, is used for every org whatever its settings
+	// (a test override of NewCloudflare).
+	Cloudflare ingress.Cloudflare
+	// Reschedule restarts the control plane's backup on schedule after a
+	// save of the default org's Backups group (the self target is read at
+	// each run); nil skips it. Its error must not carry a secret value.
+	Reschedule func(org, schedule string) error
+	// IgnoredKeys are the sheerglassd.yaml keys the server ignores (they
+	// now live in the settings), as the file names them.
+	IgnoredKeys []string
+	// Version is served by GET /v1/info.
+	Version string
+	// UpdatePaths are the box-side update files; empty paths mean the
+	// server cannot ask its box to update.
+	UpdatePaths UpdatePaths
+}
+
+// Service is the control plane's operations over its dependencies.
+type Service struct {
+	st          *store.Store
+	log         *audit.Log
+	vault       *secrets.Vault
+	data        data.Driver
+	settings    *settings.Holder
+	ss          *settings.Store
+	newCF       func(settings.Cloudflare, string) ingress.Cloudflare
+	cfOverride  ingress.Cloudflare
+	reschedule  func(org, schedule string) error
+	ignored     []string
+	version     string
+	updatePaths UpdatePaths
+	updateMu    sync.Mutex
+	poll        time.Duration
+	wake        *notifier
+	follow      followers // agents' versions, and the one asked to follow
+
+	// Clients built from each org's snapshot, kept until it changes.
+	mu      sync.Mutex
+	clients map[string]*orgClients
+
+	// The latest failed apply of each org's settings groups.
+	applyFailed applyFailures
+
+	// Test hooks. beforeDeployTx runs in Deploy after its inputs are read
+	// and before its transaction; beforeSettingsSave runs in SaveSettings
+	// after its dry run and before the save takes the org's lock;
+	// afterSettingsCommit runs in SaveSettings after the save commits and
+	// before the group is applied.
+	beforeDeployTx      atomic.Pointer[func()]
+	beforeSettingsSave  atomic.Pointer[func()]
+	afterSettingsCommit atomic.Pointer[func()]
+}
+
+// NewService returns a Service over opts.
+func NewService(opts Options) *Service {
+	s := &Service{
+		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
+		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
+		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths,
+		poll: opts.PollTimeout, wake: newNotifier(), clients: map[string]*orgClients{},
+	}
+	if s.settings == nil {
+		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {
+			return settings.Build(nil, nil)
+		})
+	}
+	if s.poll <= 0 {
+		s.poll = DefaultPollTimeout
+	}
+	return s
+}
+
+// IgnoredKeys lists the sheerglassd.yaml keys the server ignores (they now
+// live in the settings), as the file names them.
+func (s *Service) IgnoredKeys() []string { return slices.Clone(s.ignored) }
+
+// DefaultOrg is the org of a server whose Options carry no settings holder.
+const DefaultOrg = "default"
+
+// snapshot returns org's current settings.
+func (s *Service) snapshot(ctx context.Context, org string) (*settings.Snapshot, error) {
+	snap, err := s.settings.For(ctx, org)
+	if err != nil {
+		return nil, fmt.Errorf("settings of org %q: %w", org, err)
+	}
+	return snap, nil
+}
+
+// orgClients are the clients built from one snapshot of an org.
+type orgClients struct {
+	snap *settings.Snapshot
+	telq *telemetry.Query   // nil without telemetry
+	cf   ingress.Cloudflare // nil with Cloudflare off
+}
+
+// clientsFor returns the clients of org's snapshot snap, building them when
+// the snapshot changed: turning telemetry or Cloudflare on (or changing
+// their settings) needs no restart.
+func (s *Service) clientsFor(org string, snap *settings.Snapshot) *orgClients {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.clients[org]; c != nil && c.snap == snap {
+		return c
+	}
+	c := &orgClients{snap: snap}
+	if snap.Telemetry.Node != "" {
+		c.telq = telemetry.NewQuery(snap.Telemetry)
+	}
+	if s.newCF != nil && snap.Cloudflare.Enabled {
+		c.cf = s.newCF(snap.Cloudflare, org)
+	}
+	s.clients[org] = c
+	return c
+}
+
+// telemetryQuery returns the query client of snap's telemetry, nil when
+// telemetry is off.
+func (s *Service) telemetryQuery(org string, snap *settings.Snapshot) *telemetry.Query {
+	return s.clientsFor(org, snap).telq
+}
+
+// cloudflare returns the Cloudflare client of org's settings snap, nil when
+// Cloudflare is off. Options.Cloudflare, when set, overrides it.
+func (s *Service) cloudflare(org string, snap *settings.Snapshot) ingress.Cloudflare {
+	if s.cfOverride != nil {
+		return s.cfOverride
+	}
+	return s.clientsFor(org, snap).cf
+}
+
+// Audit sources, re-exported so transports need not import audit.
+const (
+	SourceCLI    = audit.SourceCLI
+	SourceUI     = audit.SourceUI
+	SourceAgent  = audit.SourceAgent
+	SourceSystem = audit.SourceSystem
+)
+
+// Actor is who a service call acts as: the org it acts in, the audit
+// actor name and the audit source.
+type Actor struct {
+	Org, Name, Source string
+}
+
+// OwnerActor is the org's owner acting through source.
+func OwnerActor(org, source string) Actor {
+	return Actor{Org: org, Name: ActorOwner, Source: source}
+}
+
+// ContextWithSource returns ctx carrying source (SourceUI, SourceCLI, ...)
+// as its audit source, for callers outside this package whose service calls
+// take no Actor (Env) but may write incidental audit entries.
+func ContextWithSource(ctx context.Context, source string) context.Context {
+	return audit.WithSource(ctx, source)
+}
+
+// with returns ctx carrying a's audit source.
+func (a Actor) with(ctx context.Context) context.Context {
+	return audit.WithSource(ctx, a.Source)
+}
+
+// Kind classifies a ServiceError.
+type Kind int
+
+// Error kinds. Each maps to one HTTP status (ErrorStatus).
+const (
+	KindInvalid     Kind = iota + 1 // 400
+	KindNotFound                    // 404
+	KindConflict                    // 409
+	KindForbidden                   // 403
+	KindUnavailable                 // 502
+)
+
+func (k Kind) status() int {
+	switch k {
+	case KindInvalid:
+		return http.StatusBadRequest
+	case KindNotFound:
+		return http.StatusNotFound
+	case KindConflict:
+		return http.StatusConflict
+	case KindForbidden:
+		return http.StatusForbidden
+	case KindUnavailable:
+		return http.StatusBadGateway
+	}
+	return http.StatusInternalServerError
+}
+
+// ServiceError is an error the caller can act on; its message is safe to
+// show (it never carries a secret value). Any other error a service
+// method returns is internal.
+type ServiceError struct {
+	Kind    Kind
+	Message string
+}
+
+func (e *ServiceError) Error() string { return e.Message }
+
+func serviceErr(k Kind, format string, args ...any) error {
+	return &ServiceError{Kind: k, Message: fmt.Sprintf(format, args...)}
+}
+
+// ErrorStatus maps err to an HTTP status and a message for the client: a
+// *ServiceError gives its kind's status and its message; any other error,
+// and a *ServiceError whose kind maps to 500 (the zero Kind included), is
+// logged and gives 500 "internal error", so internal details never reach
+// the client.
+func ErrorStatus(err error) (status int, message string) {
+	var se *ServiceError
+	if errors.As(err, &se) {
+		if code := se.Kind.status(); code != http.StatusInternalServerError {
+			return code, se.Message
+		}
+	}
+	log.Printf("sheerglassd: api: %v", err)
+	return http.StatusInternalServerError, "internal error"
+}
+
+// IsUnauthenticated reports whether err is AuthenticateOwner refusing the
+// token (any other error is internal).
+func IsUnauthenticated(err error) bool { return errors.Is(err, errNoToken) }
+
+// AuthenticateOwner maps an owner token to its org. Any other token, or
+// none, is errNoToken (IsUnauthenticated).
+func (s *Service) AuthenticateOwner(ctx context.Context, token string) (org string, err error) {
+	p, err := s.authenticate(ctx, token)
+	if err != nil {
+		return "", err
+	}
+	if !p.owner {
+		return "", errNoToken
+	}
+	return p.org, nil
+}

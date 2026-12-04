@@ -1,0 +1,124 @@
+{
+  "admin": {
+    "listen": "localhost:2019"
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "sheerglass": {
+          "automatic_https": {
+            "disable": true
+          },
+          "client_ip_headers": [
+            "CF-Connecting-IP"
+          ],
+          "idle_timeout": "5m",
+          "listen": [
+            ":80"
+          ],
+          "logs": {},
+          "read_header_timeout": "1m",
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "headers",
+                  "request": {
+                    "delete": [
+                      "CF-Connecting-IP"
+                    ]
+                  }
+                }
+              ],
+              "match": [
+                {
+                  "not": [
+                    {
+                      "remote_ip": {
+                        "ranges": [
+                          "10.254.254.2/32"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "handle": [
+                {
+                  "flush_interval": -1,
+                  "handler": "reverse_proxy",
+                  "headers": {
+                    "request": {
+                      "delete": [
+                        "True-Client-IP",
+                        "Forwarded",
+                        "X-Client-IP"
+                      ],
+                      "set": {
+                        "X-Forwarded-For": [
+                          "{http.vars.client_ip}"
+                        ],
+                        "X-Real-IP": [
+                          "{http.vars.client_ip}"
+                        ]
+                      }
+                    }
+                  },
+                  "upstreams": [
+                    {
+                      "dial": "sg-galerie-caddy:80"
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "galerie.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 404
+                }
+              ]
+            }
+          ],
+          "trusted_proxies": {
+            "ranges": [
+              "10.254.254.2/32"
+            ],
+            "source": "static"
+          }
+        }
+      }
+    }
+  },
+  "logging": {
+    "logs": {
+      "default": {
+        "encoder": {
+          "fields": {
+            "request>headers>Referer": {
+              "filter": "delete"
+            },
+            "request>uri": {
+              "filter": "delete"
+            }
+          },
+          "format": "filter",
+          "wrap": {
+            "format": "json"
+          }
+        }
+      }
+    }
+  }
+}

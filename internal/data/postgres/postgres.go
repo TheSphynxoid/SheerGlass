@@ -1,0 +1,162 @@
+// Package postgres runs a managed PostgreSQL resource: one container per
+// resource with its data in a SheerGlass volume and a password generated
+// once and kept in the secret store. Errors never contain the password.
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/data"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Port is the port PostgreSQL listens on inside the app's network.
+const Port = "5432"
+
+// passwordBytes is the random length of a generated password.
+const passwordBytes = 32
+
+// owner is the postgres user's uid:gid in the alpine images.
+const owner = "70:70"
+
+var (
+	versionRe = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+	secretRe  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+)
+
+// Secrets stores the generated passwords; *secrets.Vault satisfies it.
+// Resolve returns an error wrapping store.ErrNotFound when a secret is absent.
+type Secrets interface {
+	Resolve(ctx context.Context, org, app, name string) (string, error)
+	Generate(ctx context.Context, org, app, name string, n int) (string, error)
+}
+
+// Options are the driver's settings.
+type Options struct {
+	// Size returns the container limits for org (the "small" size of its
+	// settings); a zero field means no limit. It is called at each
+	// Containers call, so a saved size reaches the next deploy. nil means
+	// no limits.
+	Size func(ctx context.Context, org string) (config.Size, error)
+}
+
+// Driver is the PostgreSQL data.Driver.
+type Driver struct {
+	secrets Secrets
+	opts    Options
+}
+
+var _ data.Driver = (*Driver)(nil)
+
+// New returns a Driver keeping passwords in secrets.
+func New(secrets Secrets, opts Options) *Driver {
+	return &Driver{secrets: secrets, opts: opts}
+}
+
+// Containers returns the resource's container and its data volume.
+func (d *Driver) Containers(ctx context.Context, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+	dataDir, err := dataDir(name, r.Postgres)
+	if err != nil {
+		return nil, nil, err
+	}
+	var size config.Size
+	if d.opts.Size != nil {
+		if size, err = d.opts.Size(ctx, org); err != nil {
+			return nil, nil, fmt.Errorf("postgres %s: size: %w", name, err)
+		}
+	}
+	pw, err := d.password(ctx, org, app, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	vol := model.VolumeSpec{
+		Name: host(app, name) + "-pgdata", Path: org + "/" + app + "/" + name + "-pgdata", Owner: owner,
+	}
+	c := model.Container{
+		Name:  host(app, name),
+		Image: "postgres:" + r.Postgres + "-alpine",
+		Env: map[string]string{
+			"POSTGRES_USER":     app,
+			"POSTGRES_DB":       app,
+			"POSTGRES_PASSWORD": pw,
+		},
+		Mounts:   []model.Mount{{Volume: vol.Name, ContainerPath: dataDir}},
+		CPUs:     size.CPUs,
+		MemoryMB: size.MemoryMB,
+		Health: &model.Health{
+			Cmd:      []string{"pg_isready", "-U", app, "-d", app},
+			Interval: 5 * time.Second, Timeout: 3 * time.Second, Retries: 10,
+		},
+	}
+	return []model.Container{c}, []model.VolumeSpec{vol}, nil
+}
+
+// Outputs returns url (secret: it embeds the password), host, port, user
+// and database.
+func (d *Driver) Outputs(ctx context.Context, org, app, name string, r spec.Resource) (map[string]data.Output, error) {
+	if _, err := dataDir(name, r.Postgres); err != nil {
+		return nil, err
+	}
+	pw, err := d.password(ctx, org, app, name)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{
+		Scheme: "postgres", User: url.UserPassword(app, pw), Host: host(app, name) + ":" + Port,
+		Path: "/" + app, RawQuery: "sslmode=disable",
+	}
+	return map[string]data.Output{
+		"url":      {Value: u.String(), Secret: true},
+		"host":     {Value: host(app, name)},
+		"port":     {Value: Port},
+		"user":     {Value: app},
+		"database": {Value: app},
+	}, nil
+}
+
+// host is the container name, which is also its DNS name on the network.
+func host(app, name string) string { return "sg-" + app + "-" + name }
+
+// dataDir is where the image keeps its data: the 18+ images declare
+// /var/lib/postgresql as the volume and use a versioned PGDATA under it.
+func dataDir(name, version string) (string, error) {
+	if !versionRe.MatchString(version) {
+		return "", fmt.Errorf("resource %q: postgres version %q must be a number like 17 or 17.2", name, version)
+	}
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return "", fmt.Errorf("resource %q: postgres version %q must be a number like 17 or 17.2", name, version)
+	}
+	if n >= 18 {
+		return "/var/lib/postgresql", nil
+	}
+	return "/var/lib/postgresql/data", nil
+}
+
+// password returns the resource's stored password, generating it the first
+// time. Only a missing secret leads to Generate; other errors are returned.
+func (d *Driver) password(ctx context.Context, org, app, name string) (string, error) {
+	sn := strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_PASSWORD"
+	if !secretRe.MatchString(sn) {
+		return "", fmt.Errorf("resource %q: password secret name %q must match %s", name, sn, secretRe)
+	}
+	pw, err := d.secrets.Resolve(ctx, org, app, sn)
+	if errors.Is(err, store.ErrNotFound) {
+		pw, err = d.secrets.Generate(ctx, org, app, sn, passwordBytes)
+	}
+	if err != nil {
+		return "", fmt.Errorf("resource %q: password %s: %w", name, sn, err)
+	}
+	return pw, nil
+}

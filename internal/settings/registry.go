@@ -1,0 +1,386 @@
+// Package settings declares every platform setting once (its type,
+// default, validation, explanation, group, scope and how a change applies)
+// and builds the immutable Snapshot the rest of sheerglassd reads. The API,
+// the UI forms, the CLI help and the docs are all generated from this
+// registry.
+package settings
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+)
+
+// Group is a settings page: the keys saved together, atomically.
+type Group string
+
+// The groups, in the order the UI and the docs show them. (The names carry
+// a Group prefix because Cloudflare is also the snapshot's struct.)
+const (
+	GroupGeneral    Group = "general"
+	GroupCloudflare Group = "cloudflare"
+	GroupIngress    Group = "ingress"
+	GroupBackups    Group = "backups"
+	GroupTelemetry  Group = "telemetry"
+	GroupSizes      Group = "sizes"
+)
+
+var groupTitles = map[Group]string{
+	GroupGeneral:    "General",
+	GroupCloudflare: "Cloudflare",
+	GroupIngress:    "Ingress",
+	GroupBackups:    "Backups",
+	GroupTelemetry:  "Telemetry",
+	GroupSizes:      "Sizes",
+}
+
+// Title is the group's display name, such as "Backups".
+func (g Group) Title() string { return groupTitles[g] }
+
+// Scope says where a setting's value lives.
+type Scope string
+
+const (
+	// ScopeOrg: each org has its own value.
+	ScopeOrg Scope = "org"
+	// ScopeServer: one value for the whole server, read from the default
+	// org (platform containers run once per box).
+	ScopeServer Scope = "server"
+)
+
+// Apply says how a saved change takes effect.
+type Apply string
+
+const (
+	ApplyLive       Apply = "live"        // read per request
+	ApplyNextDeploy Apply = "next-deploy" // used by deploys from then on
+	ApplyRecompose  Apply = "recompose"   // platform containers recomputed
+	ApplyReschedule Apply = "reschedule"  // backup scheduling replanned
+	ApplyReconnect  Apply = "reconnect"   // the client is rebuilt
+)
+
+// recoveryKeyCommand is the command that confirms the recovery key; the
+// setting's Action and its Explain both name it.
+const recoveryKeyCommand = "sheerglass recovery-key confirm"
+
+// Entry declares one setting.
+type Entry struct {
+	Key   string
+	Title string // short label shown above the setting, such as "Edge subnet"
+	Group Group
+	Scope Scope
+	Apply Apply
+	// Type is one of string, int, bool, list, map, secret.
+	Type string
+	// Default is the value used while the setting is unset: nil when
+	// Required, "" for secrets. Shared with the registry: never modify it.
+	Default  any
+	Required bool
+	// Secret settings live in the vault (app _platform, VaultName), are
+	// set-only, and are never stored in the settings table.
+	Secret bool
+	// ReadOnly settings are changed by their own action, not a save.
+	// Action is the command that does it; a save's refusal names it.
+	ReadOnly  bool
+	Action    string
+	VaultName string
+	Explain   string // plain language, a sentence or two
+	Example   string
+	// Validate checks one value on its own. It takes the decoded Go value,
+	// any value that marshals to the right JSON, or the JSON itself
+	// (json.RawMessage). Cross-key rules are in Snapshot.Check.
+	Validate func(v any) error
+
+	// parse decodes and validates a value; set stores it in a snapshot.
+	parse func(v any) (any, error)
+	set   func(s *Snapshot, v any)
+}
+
+// typeDesc names each Type's expected shape for decode errors.
+var typeDesc = map[string]string{
+	"string": "a string",
+	"int":    "a whole number",
+	"bool":   "true or false",
+	"secret": "a string",
+}
+
+// def completes e for a value of Go type T: check validates a decoded
+// value, set stores it.
+func def[T any](e Entry, desc string, check func(T) error, set func(*Snapshot, T)) Entry {
+	if desc == "" {
+		desc = typeDesc[e.Type]
+	}
+	e.parse = func(v any) (any, error) {
+		t, err := decodeAs[T](v, desc)
+		if err != nil {
+			if e.Secret {
+				// Decode errors can quote the value: never for a secret.
+				return nil, fmt.Errorf("must be %s", desc)
+			}
+			return nil, err
+		}
+		return t, check(t)
+	}
+	e.Validate = func(v any) error {
+		_, err := e.parse(v)
+		return err
+	}
+	e.set = func(s *Snapshot, v any) { set(s, v.(T)) }
+	return e
+}
+
+// Checklist item ids (spec §6.2), in the order the Overview lists them.
+const (
+	ChecklistDomainRegistry = "domain-registry"
+	ChecklistRecoveryKey    = "recovery-key"
+	ChecklistCloudflare     = "cloudflare"
+	ChecklistOffboxBackup   = "offbox-backup"
+	ChecklistTelemetry      = "telemetry"
+	ChecklistRegistryLogin  = "registry-login"
+	ChecklistFirstApp       = "first-app"
+)
+
+// ChecklistIDs are the first-run checklist items. ui.checklist.dismissed
+// may list any of them but ChecklistDomainRegistry.
+var ChecklistIDs = []string{
+	ChecklistDomainRegistry,
+	ChecklistRecoveryKey,
+	ChecklistCloudflare,
+	ChecklistOffboxBackup,
+	ChecklistTelemetry,
+	ChecklistRegistryLogin,
+	ChecklistFirstApp,
+}
+
+// ChecklistDismissable reports whether the owner may dismiss item id.
+func ChecklistDismissable(id string) bool {
+	return id != ChecklistDomainRegistry && slices.Contains(ChecklistIDs, id)
+}
+
+var registry = []Entry{
+	// General.
+	def(Entry{
+		Key: "domain", Title: "Domain", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
+		Type: "string", Required: true, Example: "example.com",
+		Explain: "The default zone: the one preselected for new domains; must be one of cloudflare.zones when Cloudflare is on.",
+	}, "", validDomain, func(s *Snapshot, v string) { s.Domain = v }),
+	def(Entry{
+		Key: "registry", Title: "Image registry", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
+		Type: "string", Required: true, Example: "ghcr.io/example",
+		Explain: "Where `sheerglass deploy` pushes the images it builds, as host/namespace; " +
+			"each service's image is <registry>/<app>-<service>. Deploys are refused until it is set.",
+	}, "", validRegistry, func(s *Snapshot, v string) { s.Registry = v }),
+	def(Entry{
+		Key: "registry.username", Title: "Registry user", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
+		Type: "string", Default: "", Example: "octocat",
+		Explain: "The user nodes log in to the registry as to pull your images, with the pull token below. " +
+			"Empty works on ghcr.io only (which takes any user with a token); other registries need it.",
+	}, "", validRegistryUser, func(s *Snapshot, v string) { s.RegistryUser = v }),
+	def(Entry{
+		Key: "registry.pull_token", Title: "Registry pull token", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
+		Type: "secret", Secret: true, Default: "", VaultName: RegistryPullTokenVault,
+		Explain: "A token that may read your images (for ghcr.io, a GitHub token with read:packages). " +
+			"Nodes fetch it from the control plane at each pull, so a new token is used at once; a node's own docker " +
+			"login is still tried when this one fails. " +
+			"It is kept in the vault and can be replaced but never shown.",
+	}, "", validSecret, func(s *Snapshot, v string) { s.RegistryTokenSet = true }),
+	def(Entry{
+		Key: "ui.checklist.dismissed", Title: "Dismissed checklist items", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
+		Type: "list", Default: []string{}, Example: `["telemetry"]`,
+		Explain: "First-run checklist items you chose to skip, so the Overview stops listing them. " +
+			"Related status warnings still show; the domain and registry item cannot be dismissed.",
+	}, "a list of checklist item ids", validDismissed, func(s *Snapshot, v []string) { s.ChecklistDismissed = v }),
+
+	def(Entry{
+		Key: "updates.auto_patch", Title: "Automatic patch updates", Group: GroupGeneral, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "bool", Default: false, Example: "true",
+		Explain: "Install newer patch releases of the running version automatically.",
+	}, "", anyBool, func(s *Snapshot, v bool) { s.AutoPatchUpdates = v }),
+
+	// Cloudflare.
+	def(Entry{
+		Key: "cloudflare.enabled", Title: "Use Cloudflare", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
+		Type: "bool", Default: false, Example: "true",
+		Explain: "Turns on Cloudflare: deploys then create tunnel routes and DNS records for exposed domains. " +
+			"When it is off, exposed domains still deploy, with a warning that routes and DNS were not set.",
+	}, "", anyBool, func(s *Snapshot, v bool) { s.Cloudflare.Enabled = v }),
+	def(Entry{
+		Key: "cloudflare.account_id", Title: "Account ID", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
+		Type: "string", Default: "", Example: "0123456789abcdef0123456789abcdef",
+		Explain: "The Cloudflare account that owns the tunnel. It is shown on the account's overview page in the Cloudflare dashboard.",
+	}, "", validCloudflareID, func(s *Snapshot, v string) { s.Cloudflare.AccountID = v }),
+	def(Entry{
+		Key: "cloudflare.zones", Title: "Managed zones", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
+		Type: "list", Default: []config.ZoneConf{},
+		Example: `[{"id": "0123456789abcdef0123456789abcdef", "name": "example.com"}]`,
+		Explain: "The Cloudflare zones (your domains) SheerGlass may write DNS records in, each as its id and name. " +
+			"Zones are opt-in: a zone the token can see is left alone until it is listed here. " +
+			"Cloudflare needs at least one to be on.",
+	}, "a list of zones, each {id, name}", validZones, func(s *Snapshot, v []config.ZoneConf) { s.Cloudflare.Zones = v }),
+	def(Entry{
+		Key: "cloudflare.api_token", Title: "API token", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
+		Type: "secret", Secret: true, Default: "", VaultName: "CLOUDFLARE_API_TOKEN",
+		Explain: "A Cloudflare API token allowed to read the account's zones (Zone:Read), edit DNS in the managed zones " +
+			"(DNS:Edit) and edit the account's Cloudflare Tunnel. " +
+			"It is kept in the vault and can be replaced but never shown or cleared; turn Cloudflare off instead.",
+	}, "", validSecret, func(s *Snapshot, v string) { s.Cloudflare.TokenSet = true }),
+
+	// Ingress.
+	def(Entry{
+		Key: "ingress.node", Title: "Ingress node", Group: GroupIngress, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: "", Example: "box",
+		Explain: "The node that runs public ingress (Caddy and cloudflared). " +
+			"Empty means no ingress, and deploying an app that exposes a domain fails.",
+	}, "", validNode, func(s *Snapshot, v string) { s.Ingress.Node = v }),
+	def(Entry{
+		Key: "ingress.edge_subnet", Title: "Edge subnet", Group: GroupIngress, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: config.DefaultEdgeSubnet, Example: config.DefaultEdgeSubnet,
+		Explain: "The private IPv4 subnet of the Docker network between cloudflared, Caddy and your apps; /29 or larger. " +
+			"It must not overlap any other Docker network on the ingress node.",
+	}, "", validEdgeSubnet, func(s *Snapshot, v string) { s.Ingress.EdgeSubnet = v }),
+	def(Entry{
+		Key: "ingress.local_port", Title: "Local port", Group: GroupIngress, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "int", Default: config.DefaultIngressLocalPort, Example: "18080",
+		Explain: "The port Caddy listens on at 127.0.0.1 on the ingress node, for checking routes from the box itself. " +
+			"It is never reachable from outside.",
+	}, "", validPort, func(s *Snapshot, v int) { s.Ingress.LocalPort = v }),
+	def(Entry{
+		Key: "ingress.caddy_image", Title: "Caddy image", Group: GroupIngress, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: config.DefaultCaddyImage, Example: config.DefaultCaddyImage,
+		Explain: "The container image for Caddy, the web server that routes each domain to its app.",
+	}, "", validImage, func(s *Snapshot, v string) { s.Ingress.CaddyImage = v }),
+	def(Entry{
+		Key: "ingress.cloudflared_image", Title: "cloudflared image", Group: GroupIngress, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: config.DefaultCloudflaredImage, Example: config.DefaultCloudflaredImage,
+		Explain: "The container image for cloudflared, which connects the ingress node to Cloudflare's tunnel.",
+	}, "", validImage, func(s *Snapshot, v string) { s.Ingress.CloudflaredImage = v }),
+
+	// Backups.
+	def(Entry{
+		Key: "backup.schedule", Title: "Control plane backup schedule", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
+		Type: "string", Default: config.DefaultBackupSchedule, Example: "30 2 * * *",
+		Explain: "When the control plane backs up its own state, as a cron schedule in the box's local time. " +
+			"It schedules only that backup: apps' volumes and databases follow the schedule in each app's spec.",
+	}, "", validSchedule, func(s *Snapshot, v string) { s.Backup.Schedule = v }),
+	def(Entry{
+		Key: "backup.targets", Title: "Backup targets", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
+		Type: "list", Default: []config.TargetConf{},
+		Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`,
+		Explain: "Restic repositories backups can go to, besides each node's own \"local\" target. " +
+			"Each names the _platform secret holding its password; mark the ones off the box with offbox.",
+	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
+	def(Entry{
+		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
+		Type: "string", Default: "", Example: "offsite",
+		Explain: "The backup target the control plane's own state goes to; it must be one of the targets above. " +
+			"While it is empty, the status warns that the state is not backed up off the box.",
+	}, "", validSelfTarget, func(s *Snapshot, v string) { s.Backup.SelfTarget = v }),
+	def(Entry{
+		Key: "backup.recovery_key_confirmed", Title: "Recovery key stored", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyLive,
+		Type: "bool", Default: false, ReadOnly: true, Action: recoveryKeyCommand,
+		Explain: "Whether you confirmed that the recovery key is stored somewhere off the box. " +
+			"Set it with `" + recoveryKeyCommand + "` or the confirm button on the Overview checklist.",
+	}, "", anyBool, func(s *Snapshot, v bool) { s.RecoveryKeyConfirmed = v }),
+
+	// Telemetry.
+	def(Entry{
+		Key: "telemetry.enabled", Title: "Collect telemetry", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "bool", Default: false, Example: "true",
+		Explain: "Turns on logs and metrics: a collector and two stores run on the telemetry node. " +
+			"It needs all three images pinned below.",
+	}, "", anyBool, func(s *Snapshot, v bool) { s.TelemetryEnabled = v }),
+	def(Entry{
+		Key: "telemetry.node", Title: "Telemetry node", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: "", Example: "box",
+		Explain: "The node that runs the telemetry containers. Empty means the ingress node. " +
+			"It must be the node sheerglassd runs on, which reads the stores on 127.0.0.1.",
+	}, "", validNode, func(s *Snapshot, v string) { s.Telemetry.Node = v }),
+	def(Entry{
+		Key: "telemetry.images", Title: "Telemetry images", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "map", Default: map[string]string{},
+		Example: `{"otel": "otel/opentelemetry-collector-contrib:<version>", "victoriametrics": "victoriametrics/victoria-metrics:<version>", "victorialogs": "victoriametrics/victoria-logs:<version>"}`,
+		Explain: "The pinned container images for otel, victoriametrics and victorialogs. " +
+			"SheerGlass never picks versions for you, so all three are needed to turn telemetry on.",
+	}, "a map of image names to images", validImages, func(s *Snapshot, v map[string]string) { s.Telemetry.Images = v }),
+	def(Entry{
+		Key: "telemetry.metrics_retention", Title: "Metrics retention", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: config.DefaultMetricsRetention, Example: "90d",
+		Explain: "How long metrics are kept, as a number and a unit: h, d, w or y (30d is thirty days).",
+	}, "", validRetention, func(s *Snapshot, v string) { s.Telemetry.MetricsRetention = v }),
+	def(Entry{
+		Key: "telemetry.logs_retention", Title: "Logs retention", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: config.DefaultLogsRetention, Example: "4w",
+		Explain: "How long logs are kept, as a number and a unit: h, d, w or y (14d is two weeks).",
+	}, "", validRetention, func(s *Snapshot, v string) { s.Telemetry.LogsRetention = v }),
+	def(Entry{
+		Key: "telemetry.vm_port", Title: "Metrics store port", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "int", Default: config.DefaultVMPort, Example: "18428",
+		Explain: "The port VictoriaMetrics, the metrics store, listens on at 127.0.0.1 on the telemetry node. " +
+			"Change it only if another program already uses it.",
+	}, "", validPort, func(s *Snapshot, v int) { s.Telemetry.VMPort = v }),
+	def(Entry{
+		Key: "telemetry.vl_port", Title: "Logs store port", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "int", Default: config.DefaultVLPort, Example: "19428",
+		Explain: "The port VictoriaLogs, the logs store, listens on at 127.0.0.1 on the telemetry node. " +
+			"It must differ from the metrics store port.",
+	}, "", validPort, func(s *Snapshot, v int) { s.Telemetry.VLPort = v }),
+
+	// Sizes.
+	def(Entry{
+		Key: "sizes", Title: "Service sizes", Group: GroupSizes, Scope: ScopeOrg, Apply: ApplyNextDeploy,
+		Type: "map", Default: config.DefaultSizes(),
+		Example: `{"small": {"cpus": 0.5, "memory_mb": 512}, "medium": {"cpus": 1, "memory_mb": 1024}}`,
+		Explain: "The CPU and memory limits each `size:` in an app spec stands for. Saving replaces the whole list, " +
+			"and it must keep small, which managed Postgres uses. Changes apply from each app's next deploy; " +
+			"if you remove a size an app uses, its next deploy will fail validation.",
+	}, "a map of size names to {cpus, memory_mb}", validSizes, func(s *Snapshot, v map[string]config.Size) { s.Sizes = v }),
+}
+
+// index maps each key to its position in registry.
+var index = func() map[string]int {
+	m := make(map[string]int, len(registry))
+	for i, e := range registry {
+		m[e.Key] = i
+	}
+	return m
+}()
+
+// All returns every entry, grouped and in display order.
+func All() []Entry { return slices.Clone(registry) }
+
+// Lookup returns the entry for key.
+func Lookup(key string) (Entry, bool) {
+	i, ok := index[key]
+	if !ok {
+		return Entry{}, false
+	}
+	return registry[i], true
+}
+
+// GroupKeys returns g's keys in display order.
+func GroupKeys(g Group) []string {
+	var keys []string
+	for _, e := range registry {
+		if e.Group == g {
+			keys = append(keys, e.Key)
+		}
+	}
+	return keys
+}
+
+// Groups returns every group in display order.
+func Groups() []Group {
+	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupBackups, GroupTelemetry, GroupSizes}
+}
+
+// defaultJSON is e's default as JSON, decoded afresh for each snapshot so
+// no snapshot shares a map or slice with the registry.
+func (e Entry) defaultJSON() json.RawMessage {
+	b, err := json.Marshal(e.Default)
+	if err != nil {
+		panic("settings: default of " + e.Key + ": " + err.Error())
+	}
+	return b
+}

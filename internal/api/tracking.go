@@ -1,0 +1,153 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Deployment completion. Each fragment row remembers the deployment that
+// wrote it and the node generation it was written at. A report at that
+// generation or later settles the row:
+//   - any of the fragment's containers reported with an error fails the
+//     deployment (deploy.failed);
+//   - every container running, and reported "healthy" if its fragment
+//     container has a check (no reported health is not yet healthy), settles
+//     the row;
+//     when no row of the deployment is left unsettled it is done (deploy.done).
+
+type pendingFragment struct {
+	app, deployment string
+	generation      int64
+	frag            model.Assignment
+}
+
+// track advances the deployments rep completes or fails. It runs inside the
+// report's transaction.
+func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Report) error {
+	if rep.ContainersUnknown {
+		return nil // no information: neither fails nor completes anything
+	}
+	pending, err := unsettled(ctx, tx, p.org, p.nodeID)
+	if err != nil {
+		return err
+	}
+	states := map[string]ContainerState{}
+	for _, c := range rep.Containers {
+		states[c.Name] = c
+	}
+	for _, pf := range pending {
+		if rep.Generation < pf.generation {
+			continue
+		}
+		d, err := deploymentByID(ctx, tx, p.org, pf.app, pf.deployment)
+		if err != nil {
+			return err
+		}
+		if d == nil || d.State != DeployRunning {
+			if err := settle(ctx, tx, p.org, p.nodeID, pf); err != nil {
+				return err
+			}
+			continue
+		}
+		var errs []string
+		up := true
+		for _, c := range pf.frag.Containers {
+			st, ok := states[c.Name]
+			if ok && st.Error != "" {
+				errs = append(errs, c.Name+": "+st.Error)
+			}
+			if !ok || st.State != StateRunning || (c.Health != nil && st.Health != HealthOK) {
+				up = false
+			}
+		}
+		switch {
+		case len(errs) > 0:
+			if err := settle(ctx, tx, p.org, p.nodeID, pf); err != nil {
+				return err
+			}
+			msg := strings.Join(errs, "; ")
+			if err := s.finish(ctx, tx, p, *d, DeployFailed, msg); err != nil {
+				return err
+			}
+		case up:
+			if err := settle(ctx, tx, p.org, p.nodeID, pf); err != nil {
+				return err
+			}
+			var left int
+			if err := tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_fragments
+				WHERE org_id=? AND deployment=? AND settled=0`, p.org, pf.deployment).Scan(&left); err != nil {
+				return err
+			}
+			if left == 0 {
+				if err := s.finish(ctx, tx, p, *d, DeployDone, ""); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// finish records a deployment's final state and audits deploy.done or
+// deploy.failed.
+func (s *Server) finish(ctx context.Context, tx *store.Store, p principal, d store.Deployment, state, msg string) error {
+	d.State, d.Error, d.FinishedAt = state, msg, time.Now()
+	if err := tx.PutDeployment(ctx, d); err != nil {
+		return err
+	}
+	data := map[string]any{"deployment": d.ID, "node": p.nodeID}
+	if msg != "" {
+		data["error"] = msg
+	}
+	_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "deploy." + state,
+		Target: d.App, Data: data})
+	return err
+}
+
+func unsettled(ctx context.Context, tx *store.Store, org, nodeID string) ([]pendingFragment, error) {
+	rows, err := tx.Q().QueryContext(ctx, `SELECT app, deployment, generation, fragment FROM app_fragments
+		WHERE org_id=? AND node_id=? AND settled=0 ORDER BY app`, org, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pendingFragment
+	for rows.Next() {
+		var pf pendingFragment
+		var raw string
+		if err := rows.Scan(&pf.app, &pf.deployment, &pf.generation, &raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(raw), &pf.frag); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", pf.app, nodeID, err)
+		}
+		out = append(out, pf)
+	}
+	return out, rows.Err()
+}
+
+func settle(ctx context.Context, tx *store.Store, org, nodeID string, pf pendingFragment) error {
+	_, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET settled=1 WHERE org_id=? AND app=? AND node_id=?
+		AND deployment=?`, org, pf.app, nodeID, pf.deployment)
+	return err
+}
+
+func deploymentByID(ctx context.Context, tx *store.Store, org, app, id string) (*store.Deployment, error) {
+	ds, err := tx.Deployments(ctx, org, app)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range ds {
+		if d.ID == id {
+			return &d, nil
+		}
+	}
+	return nil, nil
+}

@@ -1,0 +1,207 @@
+# Releasing
+
+SheerGlass versions follow [semantic versioning](https://semver.org):
+`vMAJOR.MINOR.PATCH`. Before 1.0, a MINOR release may change how things work
+(a milestone), and a PATCH release only fixes.
+
+A release is an annotated git tag on main:
+
+```sh
+git tag -a v0.3.0 -m "v0.3.0: one-command upgrade"
+git push origin v0.3.0
+```
+
+`sh build.sh` stamps the version into every binary (`scripts/version.sh`):
+
+- on a clean checkout of a tag, the tag itself: `v0.3.0`;
+- otherwise the newest tag with build metadata: `v0.3.0+4.gabc1234` is 4
+  commits after `v0.3.0`, at commit `abc1234`, with `.dirty` added when the
+  tree has uncommitted changes. Semver orders build metadata equal to its
+  tag, so such a build is never taken for a downgrade of `v0.3.0`, nor for
+  `v0.3.1`;
+- with no tag at all: `v0.0.0+g<commit>`.
+
+`sheerglass version`, `sheerglassd version` and `sheerglass-agent version`
+print it, and so does the UI and `GET /v1/info`. `sheerglass upgrade --ssh`
+(the SSH copy) refuses binaries older than the release running unless
+`--allow-downgrade`; a database the newer release already migrated is
+refused regardless. `sheerglass upgrade` without `--ssh` (the box upgrades
+itself) has no such flag: it only installs a release newer than the
+running one, and going back is `sheerglass rollback`.
+
+Released so far:
+
+| Version | What |
+|---------|------|
+| v0.1.0  | Milestone 1: Galerie end to end from a spec and the CLI |
+| v0.2.0  | The UI; settings in the database |
+| v0.2.1  | One Save changes button per settings group |
+| v0.3.0  | `sheerglass upgrade` and `sheerglass rollback`: socket-held restarts, release directories, audited upgrades |
+| v0.3.1  | Registry pull login set in the UI (`registry.username`, `registry.pull_token`), fetched by agents at each pull |
+| v0.4.0  | Domains: Cloudflare zones listed from the token and opted into (`cloudflare.zones`), DNS by zone, domain overrides from the UI and `sheerglass domain set` and `reset` with `${expose.url}` and `${expose.host}`, the DNS and routes page (`sheerglass dns list` and `delete`), and the app sections under a sidebar |
+| v0.4.1  | `sheerglass zones`; every box serves `llms.txt` and the docs it links (no sign-in, tailnet only), and `sheerglass docs` prints them offline |
+
+## How a release is built
+
+Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. It vets and
+tests the code, then in a build job (no secrets, read-only) runs
+`sh scripts/release.sh build <tag>`: every binary, `release.json` and an
+unsigned `SHA256SUMS`. A second job, the only one that sees the signing key,
+signs `SHA256SUMS`, checks the whole signature chain against the built-in root
+keys (`releasesign verify`), and publishes the GitHub Release (`gh release
+create`; notes from the tag's row in the table above, or "Release <tag>" if
+there is none). The script refuses a checkout that is not clean and exactly at
+the tag, and one where the build changed a tracked file.
+
+`sh scripts/release.sh <tag>` with `RELEASE_SIGNING_KEY` set builds and signs
+into `dist/` on your own machine; it does not publish.
+
+The release holds these assets:
+
+- `sheerglassd-linux-amd64`, `sheerglassd-linux-arm64`
+- `sheerglass-agent-linux-amd64`, `sheerglass-agent-linux-arm64`
+- `sheerglass-linux-amd64`, `sheerglass-linux-arm64`, `sheerglass-darwin-amd64`,
+  `sheerglass-darwin-arm64`, `sheerglass-windows-amd64.exe` (the CLI)
+- `release.json`: the version, the git commit and the database schema number
+- `SHA256SUMS` and `SHA256SUMS.sig`
+- `signing-keys.pub` and `signing-keys.pub.sig`
+
+### The patch rule
+
+A patch release (`vX.Y.Z` with Z above 0) may not carry a database migration:
+`releasesign patch-rule` fails the build if `internal/store/migrations`
+differs from `vX.Y.0`. A change that needs a migration is a minor release.
+
+### Keys
+
+- The **root key** is kept offline by the owner. It signs the signing-key
+  bundle, never a release. Its public key is built into the binaries
+  (`internal/release/rootkeys.txt`, one key per line, so a second root key
+  fits beside the first) and can be pinned per box (`root_keys`) in
+  `/etc/sheerglass/release.yaml`.
+- The **signing key** lives only in the `release` GitHub Environment, as the
+  secret `RELEASE_SIGNING_KEY` (base64 private key), not as a repository
+  secret. The environment is limited to tags matching `v*` and needs approval
+  from a required reviewer (the owner), so a workflow on another branch cannot
+  read the key and no tag is signed without approval. It signs `SHA256SUMS`. Its
+  public key is in `release/signing-keys.pub`, signed by the root key in
+  `release/signing-keys.pub.sig`.
+
+To rotate the signing key:
+
+1. `go run ./tools/releasesign keygen <prefix>`, with a prefix outside the
+   checkout (so the private key can never be committed), makes `<prefix>.pub` and
+   `<prefix>.key`.
+2. Put the new public key in `release/signing-keys.pub` (keep the old line
+   too until boxes have moved to a release signed by the new key).
+3. Sign the bundle with the root key, on the owner's machine:
+   `go run ./tools/releasesign sign-keys --root-key <root.key> release/signing-keys.pub`
+   (writes `release/signing-keys.pub.sig`).
+4. Set the new private key as the `RELEASE_SIGNING_KEY` secret of the `release` environment, delete the
+   local `<prefix>.key`, and commit `release/signing-keys.pub` and
+   `release/signing-keys.pub.sig`.
+
+To rotate the root key (rare; do it before the old one is lost or suspected):
+add the new root public key as a second line of `internal/release/rootkeys.txt`
+and ship a release (a box trusts either root while both are listed), sign the
+bundle with the new root key, wait until the boxes have upgraded, then remove
+the old line. A box that pins `root_keys` in `release.yaml` needs that
+file edited by hand. A lost root key with no second root means every box needs
+its pinned key changed by hand (see the follow-ups).
+
+### Boxes older than v0.5.0
+
+A box before v0.5.0 has no update units, so it cannot upgrade itself. Upgrade
+it once by the old way, the SSH copy, with the v0.5.0 release's own verified
+binaries. Not a local build: one built from anything but a clean checkout of
+the tag is stamped `v0.5.0+N.g<commit>`, and a box running such a version
+refuses every update request ("this build has no release version").
+
+From a checkout of this repository (the verify tool uses the root keys built
+into it), with `<arch>` the box's (`amd64` for x86_64, `arm64` for aarch64):
+
+```sh
+d=$(mktemp -d)                                   # the release, as published
+gh release download v0.5.0 --repo TheSphynxoid/SheerGlass --dir "$d"
+go run ./tools/releasesign verify --dir "$d" --version v0.5.0
+s=$(mktemp -d)                                   # the two binaries, under the names the upgrade copies
+cp "$d/sheerglassd-linux-<arch>" "$s/sheerglassd"
+cp "$d/sheerglass-agent-linux-<arch>" "$s/sheerglass-agent"
+sheerglass upgrade --ssh <user>@<box> --from "$s"
+ssh <user>@<box> sheerglassd version              # must print exactly v0.5.0
+```
+
+`verify` checks the whole signature chain and that every file in the
+directory is listed in `SHA256SUMS` with the right digest, which is why the
+renamed copies go into a second directory rather than beside the originals.
+Use a v0.5.0 CLI for the `upgrade` (the release's `sheerglass-<os>-<arch>`
+from the same directory will do). If `sheerglassd version` prints anything
+other than `v0.5.0`, stop: the box will refuse update requests.
+
+That upgrade installs the update units and writes `/etc/sheerglass/release.yaml`
+(with the built-in root keys, only when the file is absent). While the
+repository is private, turn the token on next, as below. Every upgrade after
+that is `sheerglass upgrade` (or the UI's Updates page, or
+`updates.auto_patch` for patches), with nothing copied from the laptop.
+`--ssh` stays as the recovery path when the box cannot upgrade itself.
+
+### The box's token while the repository is private
+
+While the GitHub repository is private, the box needs a read-only token
+(a fine-grained token with read access to the repository's contents) to list
+and download releases. In this order:
+
+1. Before the SSH-copy upgrade above, or any time: put the token in
+   `/etc/sheerglass/release.token`, root-owned, mode 0600
+   (`sudo install -m 0600 -o root -g root /dev/null /etc/sheerglass/release.token`,
+   then `sudo $EDITOR /etc/sheerglass/release.token`). Do not make
+   `release.yaml` by hand: one without `root_keys` is refused.
+2. After the upgrade wrote `release.yaml`: its last line is the comment
+   `# token_file: /etc/sheerglass/release.token`. Uncomment it:
+
+   ```sh
+   sudo sed -i 's|^# token_file: /etc/sheerglass/release.token$|token_file: /etc/sheerglass/release.token|' /etc/sheerglass/release.yaml
+   sudo grep -n '^token_file:' /etc/sheerglass/release.yaml
+   ```
+
+3. `sudo systemctl start sheerglass-update-check.service`, then
+   `cat /var/lib/sheerglass-update/latest.json` names the newest release
+   (`journalctl -u sheerglass-update-check` says why if it does not).
+
+Keep the token file under `/etc/sheerglass`: the check service runs with
+`ProtectHome=yes`, so a file under `/home` or `/root` cannot be read. A
+token file not owned by root, or readable by anyone but its owner, is still
+used, with a warning in the journal. See [docs/install.md](install.md). The
+token is only ever sent to the GitHub API host, never to the storage host a
+download redirects to, and never appears in logs, status files or audit
+entries. Delete both the file and the `token_file` line when the repository
+is public.
+
+## v0.4.0: still to do after the release
+
+The owner released v0.4.0 on 2026-12-04 without the rehearsal; the box
+kept its zone through the migration. These remain:
+
+- Cloudflare API token: checked after the upgrade, it lists zones and is
+  active. For more domains, give it Zone:Read
+  on them and DNS:Edit on the ones to manage.
+- Rehearse against a spare Cloudflare zone on a throwaway SheerGlass (not
+  the box). Not run yet. The scenarios:
+  - migrate a database with `cloudflare.zone_id` set (as the box has) and
+    check the first managed zone;
+  - list the zones and opt in a second zone, and deploy into it;
+  - override the domain and move it;
+  - move onto a host that already has an untagged record (a hand-made A or
+    CNAME): it must be refused, with nothing stored and no redeploy;
+  - move with "delete the old record" (`--delete-old`) and check the record
+    is gone and `dns.delete` audited;
+  - use a token without Zone:Read and check whether `GET /zones` answers 401
+    or 403, or 200 with an empty list (the settings page relies on the
+    former to report the missing permission);
+  - reset a domain to a file with no `expose.domain` and check the old
+    host's tunnel route is removed;
+  - clean up.
+- The migration turns `cloudflare.zone_id` into the first managed zone,
+  named by `domain`. A box whose `domain` is a subdomain of its zone must
+  tick its zone again once after upgrading.
+- Done 2026-12-04: merged, tagged `v0.4.0`, pushed, and the box upgraded.

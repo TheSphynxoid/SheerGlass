@@ -1,0 +1,27 @@
+# /etc/sheerglass/sheerglassd.yaml: the SheerGlass control plane's bootstrap
+# config, what sheerglassd needs before it can open its database. Install it
+# root:sheerglass, mode 0640. Every <angle-bracket> value is a placeholder:
+# replace it. Lines marked "default" show the value used when the key is
+# left out.
+#
+# Everything else (the domain, the image registry, Cloudflare, ingress,
+# backups, telemetry and service sizes) is a platform setting kept in the
+# database: change it with `sheerglass settings` or on the Settings pages of
+# the UI. A sheerglassd.yaml from an older release that still sets those
+# keys is imported once, on the first start; after that its values are
+# ignored and sheerglassd asks you to remove them.
+
+# The organisation records belong to. (default: default)
+org_default: default
+
+# The box's Tailscale address and port. Never 0.0.0.0 or an empty host:
+# sheerglassd refuses to listen on all interfaces.
+listen: "<tailscale-ip>:7700"
+
+# State database and master key (mode 0700, owned by sheerglass). Required.
+# The state database holds resolved secret values: keep it 0600 and readable
+# only by the sheerglass user (docs/install.md step 5).
+state_dir: /var/lib/sheerglassd
+
+# The host restic binary for the control plane's own backup. (default: restic)
+restic_path: restic

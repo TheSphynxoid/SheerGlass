@@ -1,0 +1,165 @@
+package ui
+
+import (
+	"crypto/hmac"
+	"errors"
+	"log"
+	"net/http"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
+)
+
+// csp allows only this origin: no inline script or style, no third-party
+// origins, no framing.
+const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+// maxForm bounds a form body.
+const maxForm = 64 << 10
+
+const signInPath = "/sign-in"
+
+// securityHeaders sets the headers every UI and asset response carries.
+func securityHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", csp)
+	h.Set("X-Content-Type-Options", "nosniff")
+	// same-origin, not no-referrer: under no-referrer the Fetch spec has
+	// browsers send "Origin: null" on non-CORS POSTs (every plain form
+	// submission), which the Origin check must refuse. same-origin still
+	// sends nothing to other origins.
+	h.Set("Referrer-Policy", "same-origin")
+}
+
+// request is what the guards established about a request.
+type request struct {
+	sess   session.Session
+	cookie string // the session cookie value; never rendered except as its CSRF token
+}
+
+// csrf is the request's CSRF token, for forms and htmx headers.
+func (q *request) csrf() string { return session.CSRFToken(q.cookie) }
+
+// isHTMX reports whether htmx sent r.
+func isHTMX(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
+
+// redirect sends the browser to path: a 303, or for htmx a 200 with
+// HX-Redirect (htmx does not follow a redirect into a full page).
+func redirect(w http.ResponseWriter, r *http.Request, path string) {
+	if isHTMX(r) {
+		w.Header().Set("HX-Redirect", path)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	http.Redirect(w, r, path, http.StatusSeeOther)
+}
+
+// toSignIn answers a request without a valid session: pages redirect to
+// the sign-in page; htmx gets 401 with HX-Redirect.
+func toSignIn(w http.ResponseWriter, r *http.Request) {
+	if isHTMX(r) {
+		w.Header().Set("HX-Redirect", signInPath)
+		http.Error(w, "sign in again", http.StatusUnauthorized)
+		return
+	}
+	http.Redirect(w, r, signInPath, http.StatusSeeOther)
+}
+
+// sameOriginRequest reports whether r's Origin is this server, as the
+// browser reached it (plain HTTP on the tailnet). A missing or "null"
+// Origin fails. When the listen address is configured, the Host must be it
+// too: a DNS-rebound name sends a Host and Origin that agree with each
+// other but not with the address sheerglassd listens on.
+func (u *UI) sameOriginRequest(r *http.Request) bool {
+	if u.listen != "" && r.Host != u.listen {
+		return false
+	}
+	o := r.Header.Get("Origin")
+	return o != "" && o == "http://"+r.Host
+}
+
+// setCookie sets the session cookie: HttpOnly, SameSite=Strict, Path=/,
+// not Secure (the tailnet is plain HTTP; WireGuard encrypts it).
+func setCookie(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: session.CookieName, Value: value, Path: "/",
+		MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// clearCookie removes the session cookie from the browser.
+func clearCookie(w http.ResponseWriter) { setCookie(w, "", -1) }
+
+// cookieValue is r's session cookie value, "" if none.
+func cookieValue(r *http.Request) string {
+	c, err := r.Cookie(session.CookieName)
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+// internalError logs err (which never carries a cookie or token) and
+// answers 500.
+func internalError(w http.ResponseWriter, err error) {
+	log.Printf("sheerglassd: ui: %v", err)
+	http.Error(w, "internal error", http.StatusInternalServerError)
+}
+
+// wrap applies g's checks before h. Every refusal happens before h runs,
+// so a refused request changes nothing.
+func (u *UI) wrap(g guard, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(api.ContextWithSource(r.Context(), api.SourceUI))
+		q := &request{}
+		switch g {
+		case public:
+		case sameOrigin:
+			if !u.sameOriginRequest(r) {
+				http.Error(w, "forbidden: cross-origin request", http.StatusForbidden)
+				return
+			}
+		case page, stream, action:
+			cookie := cookieValue(r)
+			lookup := u.sessions.Lookup
+			if g == stream {
+				lookup = u.sessions.Valid
+			}
+			sess, err := lookup(r.Context(), cookie)
+			switch {
+			case errors.Is(err, session.ErrNoSession), errors.Is(err, session.ErrExpired):
+				if cookie != "" {
+					clearCookie(w)
+				}
+				toSignIn(w, r)
+				return
+			case err != nil:
+				internalError(w, err)
+				return
+			}
+			q.sess, q.cookie = sess, cookie
+			if g == action && !u.csrfOK(w, r, q) {
+				http.Error(w, "forbidden: missing or invalid CSRF token or Origin", http.StatusForbidden)
+				return
+			}
+		default:
+			panic("ui: unknown route guard")
+		}
+		h(u, w, r, q)
+	})
+}
+
+// csrfOK checks a state-changing request: its Origin is this server and it
+// carries the session's CSRF token, in X-CSRF-Token (htmx) or the csrf
+// form field.
+func (u *UI) csrfOK(w http.ResponseWriter, r *http.Request, q *request) bool {
+	if !u.sameOriginRequest(r) {
+		return false
+	}
+	// Every action's body is bounded here, whichever way the token comes.
+	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+	tok := r.Header.Get("X-CSRF-Token")
+	if tok == "" {
+		tok = r.PostFormValue("csrf")
+	}
+	return tok != "" && hmac.Equal([]byte(tok), []byte(q.csrf()))
+}

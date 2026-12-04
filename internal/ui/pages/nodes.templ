@@ -1,0 +1,157 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// NodeRow is one node of the Nodes page.
+type NodeRow struct {
+	Name, ID, Arch, Location, Availability string
+	Online                                 bool
+	Seen                                   string
+	// Login is the registry login: "yes", "no" or "unknown".
+	Login string
+	// The data volume: Used of Size; HasSize is false when the node never
+	// told its disk size.
+	Used, Size string
+	HasSize    bool
+	Pct        float64
+}
+
+// MintedToken is a join token just minted, shown once.
+type MintedToken struct {
+	Token string
+	// What says what the token does.
+	What string
+	// Validity says how long it works: "single use; expires 24 hours after
+	// it is minted".
+	Validity string
+}
+
+// NodesProps is the Nodes page. Token is set only on the answer to a mint:
+// no other page ever carries one.
+type NodesProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	Rows   []NodeRow
+	Token  *MintedToken
+	Notice *Notice
+}
+
+func loginBadge(login string) components.BadgeKind {
+	switch login {
+	case "yes":
+		return components.BadgeOK
+	case "no":
+		return components.BadgeWarn
+	}
+	return components.BadgeNeutral
+}
+
+func loginWord(login string) string {
+	switch login {
+	case "yes":
+		return "Logged in"
+	case "no":
+		return "Not logged in"
+	}
+	return "Unknown"
+}
+
+// Nodes lists the nodes with their health, registry login and data volume,
+// and mints join tokens.
+templ Nodes(p NodesProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Nodes", "")
+		if len(p.Rows) == 0 {
+			@components.Empty("server", "No node has joined", "Mint a join token below and give it to the agent on a machine; the node appears here once it connects.")
+		} else {
+			<section class="panel" aria-labelledby="nodes-h">
+				<h2 id="nodes-h" class="section-title">Nodes</h2>
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Node</th>
+							<th scope="col">Health</th>
+							<th scope="col">Arch</th>
+							<th scope="col">Location</th>
+							<th scope="col">Availability</th>
+							<th scope="col">Last seen</th>
+							<th scope="col">Registry login</th>
+							<th scope="col">Data volume</th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, n := range p.Rows {
+							<tr>
+								<td>
+									<b>{ n.Name }</b>
+									<div class="cell-muted">{ n.ID }</div>
+								</td>
+								<td>
+									if n.Online {
+										@components.Badge(components.BadgeOK, "Online")
+									} else {
+										@components.Badge(components.BadgeErr, "Offline")
+									}
+								</td>
+								<td>{ n.Arch }</td>
+								<td>{ n.Location }</td>
+								<td>{ n.Availability }</td>
+								<td class="cell-muted">{ n.Seen }</td>
+								<td>@components.Badge(loginBadge(n.Login), loginWord(n.Login))</td>
+								<td>
+									{ n.Used }
+									if n.HasSize {
+										<span class="cell-muted">of { n.Size }</span>
+										@components.Bar(n.Pct)
+									} else {
+										<span class="cell-muted">disk size not reported</span>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</section>
+		}
+		@JoinTokenPanel(p)
+	}
+}
+
+// JoinTokenPanel is the mint form and the place the token appears.
+templ JoinTokenPanel(p NodesProps) {
+	<section id="join-token" class="panel" aria-labelledby="join-token-h">
+		<h2 id="join-token-h" class="section-title">Add a node</h2>
+		<p class="panel-note">A join token is single use, expires 24 hours after it is minted, and is shown once, here. Give it to the agent with <code>sheerglass-agent join --token</code>.</p>
+		@SectionNotice(p.Notice, "mint")
+		<form class="action-form" method="post" action="/nodes/join-token" hx-post="/nodes/join-token" hx-target="#mint-result" hx-swap="innerHTML" hx-disabled-elt="find button">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<label class="field">
+				<span class="label">For</span>
+				<select class="input" name="replace">
+					<option value="">A new node</option>
+					for _, n := range p.Rows {
+						<option value={ n.Name }>Replace { n.Name } (its old token stops working)</option>
+					}
+				</select>
+			</label>
+			<button type="submit" class="btn btn-primary">
+				@components.Icon("server")
+				<span>Mint join token</span>
+			</button>
+		</form>
+		<div id="mint-result" aria-live="polite">
+			if p.Token != nil {
+				@TokenResult(*p.Token)
+			}
+		</div>
+	</section>
+}
+
+// TokenResult is a freshly minted token in a copy box: the one place it is
+// ever shown.
+templ TokenResult(t MintedToken) {
+	<div class="token-result">
+		<p class="panel-note" role="status">Join token minted. Copy it now: it is not shown again. It is { t.Validity }, and it { t.What }.</p>
+		@components.CopyBox(t.Token)
+	</div>
+}

@@ -1,0 +1,275 @@
+package ingress
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+)
+
+var update = flag.Bool("update", false, "rewrite golden files")
+
+const edge = "10.254.254.0/24"
+
+func galerieRoutes(t *testing.T) []Route {
+	t.Helper()
+	b, err := os.ReadFile(sourcePath(t, "../spec/testdata/galerie.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := spec.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routes []Route
+	for _, e := range Exposures(a) {
+		routes = append(routes, e.Route)
+	}
+	if len(routes) != 1 || routes[0] != (Route{Domain: "galerie.example.net", Upstream: "sg-galerie-caddy:80"}) {
+		t.Fatalf("galerie routes = %+v", routes)
+	}
+	return routes
+}
+
+func TestCaddyGolden(t *testing.T) {
+	got, err := CaddyConfig(galerieRoutes(t), edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := sourcePath(t, "testdata/caddy_galerie.golden.json")
+	if *update {
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("caddy config differs from %s (run with -update after checking):\n%s", golden, got)
+	}
+}
+
+// walk calls fn for every object key and value in v.
+func walk(v any, path string, fn func(path, key string, val any)) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			fn(path, k, val)
+			walk(val, path+"."+k, fn)
+		}
+	case []any:
+		for _, val := range x {
+			walk(val, path+"[]", fn)
+		}
+	}
+}
+
+func decode(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestNoTimeoutsAndNoBuffering(t *testing.T) {
+	routes := append(galerieRoutes(t), Route{Domain: "b.example.test", Upstream: "sg-b-web:8080", LogPaths: true})
+	b, err := CaddyConfig(routes, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The only timeouts are explicit, bounded ones that never apply while
+	// a body is in flight: waiting for request headers, and an idle
+	// keep-alive connection between requests.
+	allowed := map[string]any{
+		".apps.http.servers." + serverName + ".read_header_timeout": "1m",
+		".apps.http.servers." + serverName + ".idle_timeout":        "5m",
+	}
+	proxies := 0
+	walk(decode(t, b), "", func(path, key string, val any) {
+		if strings.Contains(strings.ToLower(key), "timeout") {
+			if want, ok := allowed[path+"."+key]; !ok || val != want {
+				t.Errorf("%s.%s = %v: timeout key not allowed", path, key, val)
+			}
+			delete(allowed, path+"."+key)
+		}
+		if key == "handler" && val == "reverse_proxy" {
+			proxies++
+		}
+		if key == "buffer_requests" || key == "buffer_responses" || key == "max_buffer_size" ||
+			key == "request_buffers" || key == "response_buffers" {
+			t.Errorf("%s.%s: buffering key present", path, key)
+		}
+	})
+	if proxies != 2 {
+		t.Fatalf("reverse_proxy handlers = %d, want 2", proxies)
+	}
+	if len(allowed) != 0 {
+		t.Errorf("explicit timeouts missing: %v", allowed)
+	}
+	flushes := 0
+	walk(decode(t, b), "", func(path, key string, val any) {
+		if key == "flush_interval" {
+			flushes++
+			if val != float64(-1) {
+				t.Errorf("%s.flush_interval = %v, want -1", path, val)
+			}
+		}
+	})
+	if flushes != proxies {
+		t.Errorf("flush_interval set on %d of %d proxies", flushes, proxies)
+	}
+}
+
+// accessLogs returns, for each log in the config, its include list and
+// whether its encoder deletes request>uri.
+func uriDeleted(t *testing.T, logs map[string]any, name string) bool {
+	t.Helper()
+	l, ok := logs[name].(map[string]any)
+	if !ok {
+		t.Fatalf("no log %q in %v", name, logs)
+	}
+	enc, _ := l["encoder"].(map[string]any)
+	fields, _ := enc["fields"].(map[string]any)
+	f, _ := fields["request>uri"].(map[string]any)
+	return enc["format"] == "filter" && f["filter"] == "delete"
+}
+
+func TestNoURIInLogsByDefault(t *testing.T) {
+	routes := []Route{
+		{Domain: "quiet.example.test", Upstream: "sg-q-web:80"},
+		{Domain: "loud.example.test", Upstream: "sg-l-web:80", LogPaths: true},
+	}
+	b, err := CaddyConfig(routes, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := decode(t, b)
+	logs := m["logging"].(map[string]any)["logs"].(map[string]any)
+	// Every log except the paths log deletes the URI (and so the query).
+	for name := range logs {
+		if name != pathsLog && !uriDeleted(t, logs, name) {
+			t.Errorf("log %q keeps request>uri", name)
+		}
+	}
+	if uriDeleted(t, logs, pathsLog) {
+		t.Error("paths log deletes request>uri; LogPaths routes should keep it")
+	}
+	if inc := logs[pathsLog].(map[string]any)["include"]; !jsonEq(inc, []any{"http.log.access." + pathsLog}) {
+		t.Errorf("paths log include = %v", inc)
+	}
+	srv := m["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
+	names := srv["logs"].(map[string]any)["logger_names"].(map[string]any)
+	if _, ok := names["quiet.example.test"]; ok || names["loud.example.test"] != pathsLog {
+		t.Errorf("logger_names = %v, want only loud.example.test -> %s", names, pathsLog)
+	}
+
+	// Without LogPaths routes there is no paths log at all.
+	b, err = CaddyConfig(routes[:1], edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs = decode(t, b)["logging"].(map[string]any)["logs"].(map[string]any)
+	if _, ok := logs[pathsLog]; ok {
+		t.Error("paths log present without LogPaths routes")
+	}
+	for name := range logs {
+		if !uriDeleted(t, logs, name) {
+			t.Errorf("log %q keeps request>uri", name)
+		}
+	}
+}
+
+func jsonEq(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
+}
+
+func TestCaddyPins(t *testing.T) {
+	b, err := CaddyConfig(galerieRoutes(t), edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := decode(t, b)
+	if a := m["admin"].(map[string]any)["listen"]; a != "localhost:2019" {
+		t.Errorf("admin listen = %v, want container loopback only", a)
+	}
+	srv := m["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
+	if !jsonEq(srv["listen"], []any{":80"}) {
+		t.Errorf("listen = %v", srv["listen"])
+	}
+	// Only cloudflared is trusted, never the rest of sg-edge (its gateway
+	// carries host traffic).
+	cfd := []any{"10.254.254.2/32"}
+	if !jsonEq(srv["trusted_proxies"], map[string]any{"source": "static", "ranges": cfd}) {
+		t.Errorf("trusted_proxies = %v", srv["trusted_proxies"])
+	}
+	if !jsonEq(srv["client_ip_headers"], []any{"CF-Connecting-IP"}) {
+		t.Errorf("client_ip_headers = %v", srv["client_ip_headers"])
+	}
+	// First, CF-Connecting-IP is deleted unless the peer is cloudflared.
+	strip := srv["routes"].([]any)[0].(map[string]any)
+	wantStrip := map[string]any{
+		"match":  []any{map[string]any{"not": []any{map[string]any{"remote_ip": map[string]any{"ranges": cfd}}}}},
+		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{"delete": []any{"CF-Connecting-IP"}}}},
+	}
+	if !jsonEq(strip, wantStrip) {
+		t.Errorf("first route = %v, want %v", strip, wantStrip)
+	}
+	route := srv["routes"].([]any)[1].(map[string]any)
+	if !jsonEq(route["match"], []any{map[string]any{"host": []any{"galerie.example.net"}}}) {
+		t.Errorf("match = %v", route["match"])
+	}
+	h := route["handle"].([]any)[0].(map[string]any)
+	if !jsonEq(h["upstreams"], []any{map[string]any{"dial": "sg-galerie-caddy:80"}}) {
+		t.Errorf("upstreams = %v", h["upstreams"])
+	}
+	set := h["headers"].(map[string]any)["request"].(map[string]any)["set"].(map[string]any)
+	if _, ok := set["CF-Connecting-IP"]; ok {
+		t.Error("CF-Connecting-IP is rewritten; it must pass through unchanged")
+	}
+	if !jsonEq(set["X-Forwarded-For"], []any{"{http.vars.client_ip}"}) {
+		t.Errorf("X-Forwarded-For = %v", set["X-Forwarded-For"])
+	}
+	if !jsonEq(set["X-Real-IP"], []any{"{http.vars.client_ip}"}) {
+		t.Errorf("X-Real-IP = %v", set["X-Real-IP"])
+	}
+	// Other client-address headers are deleted for every peer, on every
+	// route (not only in the non-cloudflared first route).
+	for _, rt := range srv["routes"].([]any)[1:] {
+		hs := rt.(map[string]any)["handle"].([]any)[0].(map[string]any)
+		if hs["handler"] != "reverse_proxy" {
+			continue
+		}
+		del := hs["headers"].(map[string]any)["request"].(map[string]any)["delete"]
+		if !jsonEq(del, []any{"True-Client-IP", "Forwarded", "X-Client-IP"}) {
+			t.Errorf("route %v deletes %v", rt.(map[string]any)["match"], del)
+		}
+	}
+}
+
+func TestCaddyConfigRefusesBadInput(t *testing.T) {
+	for _, tc := range []struct {
+		routes []Route
+		edge   string
+	}{
+		{[]Route{{Domain: "a.test", Upstream: "x:80"}}, "not-a-subnet"},
+		{[]Route{{Domain: "a.test", Upstream: "x:80"}}, "10.0.0.0/30"},
+		{[]Route{{Domain: "a.test", Upstream: "x:80"}}, "fd00::/64"},
+		{[]Route{{Domain: "", Upstream: "x:80"}}, edge},
+		{[]Route{{Domain: "a.test", Upstream: "x"}}, edge},
+		{[]Route{{Domain: "a.test", Upstream: "x:80"}, {Domain: "a.test", Upstream: "y:80"}}, edge},
+	} {
+		if _, err := CaddyConfig(tc.routes, tc.edge); err == nil {
+			t.Errorf("CaddyConfig(%+v, %q) succeeded", tc.routes, tc.edge)
+		}
+	}
+}

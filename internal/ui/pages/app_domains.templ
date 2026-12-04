@@ -1,0 +1,214 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// DomainRow is one exposed service's domain: Host is the one it answers
+// on, FileHost the spec file's. ResetGap, for an overridden one, says what
+// going back to the file's domain does; ResetOldRecord is the host whose
+// DNS record (one SheerGlass manages) the reset can delete, "" if none.
+type DomainRow struct {
+	Service, Host, FileHost string
+	Overridden              bool
+	ResetGap                string
+	ResetOldRecord          string
+}
+
+// DomainForm is the domain picker's input: the service, and either a name
+// under a managed zone (Name, Zone; Name "" is the zone itself) or, with
+// no managed zone, a whole Host.
+type DomainForm struct {
+	Service, Name, Zone, Host string
+}
+
+// DomainPlanView is a previewed domain change: what it does, before its
+// confirmation, which posts Service and Host. OldRecordManaged: From has a
+// record SheerGlass manages, so the confirmation offers to delete it.
+type DomainPlanView struct {
+	Service, Host              string
+	From, To, ZoneFrom, ZoneTo string
+	OldRecordKept              bool
+	OldRecordManaged           bool
+	Gap                        string
+}
+
+// orDash is s, or a dash when it is empty.
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
+// inZone is "host (zone z)", or host alone when no managed zone holds it.
+func inZone(host, zone string) string {
+	if host == "" {
+		return "no domain"
+	}
+	if zone == "" {
+		return host + " (in no managed zone)"
+	}
+	return host + " (zone " + zone + ")"
+}
+
+// zoneSelected is the zone the picker selects: the one last posted, else
+// the default.
+func zoneSelected(p AppProps) string {
+	if p.DomainForm.Zone != "" {
+		return p.DomainForm.Zone
+	}
+	return p.DefaultZone
+}
+
+// DomainsPanel is the app's Domains section: each exposed service's
+// domain (the dashboard's override marked), the picker that previews a
+// change, the preview with its confirmation, and the reset to the file.
+templ DomainsPanel(p AppProps) {
+	<section id="domains-panel" class="panel" aria-labelledby="domains-h">
+		<h2 id="domains-h" class="section-title">Domains</h2>
+		@SectionNotice(p.Notice, SecDomains)
+		if len(p.Domains) == 0 {
+			<p class="panel-note">No service of this app is exposed, so it has no domain. A service gets one with <code>expose:</code> in sheerglass.yaml.</p>
+		} else {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Service</th>
+						<th scope="col">Answers on</th>
+						<th scope="col">In the spec file</th>
+						<th scope="col"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, d := range p.Domains {
+						<tr>
+							<td><b>{ d.Service }</b></td>
+							<td>
+								<code>{ orDash(d.Host) }</code>
+								if d.Overridden {
+									<div class="cell-muted cell-sub">overridden in dashboard</div>
+								}
+							</td>
+							<td><code>{ orDash(d.FileHost) }</code></td>
+							<td class="cell-end">
+								if d.Overridden {
+									<form class="action-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/domains/reset")) } { actionPost(appPath(p.Name, "/domains/reset"), "#domains-panel")... }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<input type="hidden" name="service" value={ d.Service }/>
+										if d.ResetGap != "" {
+											<p class="cell-muted cell-sub">{ d.ResetGap }</p>
+										}
+										<label class="check">
+											<input type="checkbox" name="confirm" value="yes" required/>
+											<span>Move { d.Service } back to { orDash(d.FileHost) }</span>
+										</label>
+										if d.ResetOldRecord != "" {
+											<label class="check">
+												<input type="checkbox" name="delete_old" value="yes"/>
+												<span>Also delete the old DNS record ({ d.ResetOldRecord })</span>
+											</label>
+										}
+										<button type="submit" id={ "domain-reset-" + d.Service } class="btn">Reset to file</button>
+									</form>
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+			<h3 class="sub-title">Change a domain</h3>
+			<form class="action-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/domains/preview")) } { actionPost(appPath(p.Name, "/domains/preview"), "#domains-panel")... }>
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="field">
+					<span class="label">Service</span>
+					<select class="input" name="service">
+						for _, d := range p.Domains {
+							<option value={ d.Service } selected?={ d.Service == p.DomainForm.Service }>{ d.Service }</option>
+						}
+					</select>
+				</label>
+				if len(p.Zones) > 0 {
+					<label class="field">
+						<span class="label">Name</span>
+						<input class="input" type="text" name="name" value={ p.DomainForm.Name } placeholder="www" autocomplete="off" spellcheck="false" aria-describedby="domain-name-help"/>
+					</label>
+					<label class="field">
+						<span class="label">Zone</span>
+						<select class="input" name="zone">
+							for _, z := range p.Zones {
+								<option value={ z } selected?={ z == zoneSelected(p) }>{ z }</option>
+							}
+						</select>
+					</label>
+				} else {
+					<label class="field field-grow">
+						<span class="label">Host</span>
+						<input class="input" type="text" name="host" value={ p.DomainForm.Host } placeholder="app.example.com" autocomplete="off" spellcheck="false" required/>
+					</label>
+				}
+				<button type="submit" id="domain-preview" class="btn btn-primary">
+					@components.Icon("arrow-right")
+					<span>Preview the change</span>
+				</button>
+			</form>
+			if len(p.Zones) > 0 {
+				<p id="domain-name-help" class="panel-note">The host is the name under the zone: <code>www</code> and <code>example.com</code> make www.example.com. Leave the name empty for the zone itself. Only the zones SheerGlass manages are offered (Settings, Cloudflare).</p>
+			}
+			if p.Plan != nil {
+				@DomainPlanBox(p.Name, p.CSRF, *p.Plan)
+			}
+			<p class="panel-note">A change is stored as an override on top of sheerglass.yaml, kept by later deploys, and applied at once by redeploying the app's current images.</p>
+		}
+	</section>
+}
+
+// DomainPlanBox is a previewed domain change and its confirmation.
+templ DomainPlanBox(app, csrf string, v DomainPlanView) {
+	<div class="domain-plan" role="region" aria-labelledby="domain-plan-h">
+		<h3 id="domain-plan-h" class="sub-title">Before you change { v.Service }'s domain</h3>
+		<table class="tbl">
+			<tbody>
+				<tr>
+					<th scope="row">Now</th>
+					<td><code>{ inZone(v.From, v.ZoneFrom) }</code></td>
+				</tr>
+				<tr>
+					<th scope="row">After</th>
+					<td><code>{ inZone(v.To, v.ZoneTo) }</code></td>
+				</tr>
+				<tr>
+					<th scope="row">Old DNS record</th>
+					<td>
+						if v.OldRecordManaged {
+							kept, unless you tick below to delete it; or delete it later on the <a class="link" href="/dns">DNS page</a> once nothing uses it
+						} else if v.OldRecordKept {
+							kept (SheerGlass manages no record for it): see the <a class="link" href="/dns">DNS page</a>
+						} else {
+							none
+						}
+					</td>
+				</tr>
+			</tbody>
+		</table>
+		<p class="panel-note">{ v.Gap }</p>
+		<form class="action-form" method="post" action={ templ.SafeURL(appPath(app, "/domains")) } { actionPost(appPath(app, "/domains"), "#domains-panel")... }>
+			<input type="hidden" name="csrf" value={ csrf }/>
+			<input type="hidden" name="service" value={ v.Service }/>
+			<input type="hidden" name="host" value={ v.Host }/>
+			<label class="check">
+				<input type="checkbox" name="confirm" value="yes" required/>
+				<span>Move { v.Service } to { v.Host }</span>
+			</label>
+			if v.OldRecordManaged {
+				<label class="check">
+					<input type="checkbox" name="delete_old" value="yes"/>
+					<span>Also delete the old DNS record ({ v.From })</span>
+				</label>
+			}
+			<a class="btn" href={ templ.SafeURL(appPath(app, "/domains")) }>Cancel</a>
+			<button type="submit" id="domain-apply" class="btn btn-primary">
+				@components.Icon("check")
+				<span>Change the domain</span>
+			</button>
+		</form>
+	</div>
+}

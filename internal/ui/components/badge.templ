@@ -1,0 +1,54 @@
+package components
+
+// BadgeKind is a badge's status: it picks the colour and the icon, so a
+// status never rests on colour alone.
+type BadgeKind int
+
+const (
+	// BadgeOK is success: outlined green with a check.
+	BadgeOK BadgeKind = iota
+	// BadgeWarn is a warning: outlined yellow with a triangle.
+	BadgeWarn
+	// BadgeErr is an error: filled pink-red with a cross.
+	BadgeErr
+	// BadgeAccent is in progress or notable: outlined orange.
+	BadgeAccent
+	// BadgeNeutral is a quiet state (stopped, unknown): outlined grey.
+	BadgeNeutral
+)
+
+func (k BadgeKind) class() string {
+	switch k {
+	case BadgeOK:
+		return "badge badge-ok"
+	case BadgeWarn:
+		return "badge badge-warn"
+	case BadgeErr:
+		return "badge badge-err"
+	case BadgeAccent:
+		return "badge badge-accent"
+	}
+	return "badge badge-neutral"
+}
+
+func (k BadgeKind) icon() string {
+	switch k {
+	case BadgeOK:
+		return "check"
+	case BadgeWarn:
+		return "triangle-alert"
+	case BadgeErr:
+		return "x"
+	case BadgeAccent:
+		return "circle-dot"
+	}
+	return "minus"
+}
+
+// Badge is an uppercase, letter-spaced status: always an icon and a word.
+templ Badge(kind BadgeKind, word string) {
+	<span class={ kind.class() }>
+		@Icon(kind.icon())
+		<span>{ word }</span>
+	</span>
+}

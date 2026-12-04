@@ -1,0 +1,60 @@
+package components
+
+// ButtonKind is a button's weight.
+type ButtonKind int
+
+const (
+	// ButtonDefault is neutral frosted glass.
+	ButtonDefault ButtonKind = iota
+	// ButtonPrimary is frosted glass tinted with the accent.
+	ButtonPrimary
+)
+
+func (k ButtonKind) class() string {
+	if k == ButtonPrimary {
+		return "btn btn-primary"
+	}
+	return "btn"
+}
+
+// ButtonProps is a <button>. Type defaults to "button"; Icon, when set,
+// names an Icon shown before the label; Attrs carries hx-* and data-*
+// attributes (never on* handlers: the CSP forbids them).
+type ButtonProps struct {
+	Kind  ButtonKind
+	Label string
+	Type  string
+	Icon  string
+	Attrs templ.Attributes
+}
+
+func (p ButtonProps) typ() string {
+	if p.Type == "" {
+		return "button"
+	}
+	return p.Type
+}
+
+// Button is a frosted-glass button.
+templ Button(p ButtonProps) {
+	<button type={ p.typ() } class={ p.Kind.class() } { p.Attrs... }>
+		if p.Icon != "" {
+			@Icon(p.Icon)
+		}
+		<span>{ p.Label }</span>
+	</button>
+}
+
+// LinkButton is a link styled as a button.
+templ LinkButton(kind ButtonKind, label, href string) {
+	<a class={ kind.class() } href={ templ.SafeURL(href) }>{ label }</a>
+}
+
+// PostButton is a button that posts a plain form to action with the CSRF
+// token, for actions that work without JavaScript.
+templ PostButton(kind ButtonKind, label, action, csrf string) {
+	<form method="post" action={ templ.SafeURL(action) } class="contents">
+		<input type="hidden" name="csrf" value={ csrf }/>
+		<button type="submit" class={ kind.class() }>{ label }</button>
+	</form>
+}

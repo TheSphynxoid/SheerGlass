@@ -1,0 +1,51 @@
+name: galerie
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    size: small
+    env:
+      STORAGE_ROOT: /data
+      DATABASE_URL: ${resources.db.url}
+      POSTGRES_USER: ${resources.db.user}
+      POSTGRES_DB: ${resources.db.database}
+      PUBLIC_BASE_URL: https://galerie.example.net
+      MAX_FILE_BYTES: 20GB
+      RETENTION_MONTHS: "12"
+      WARN_DAYS: "30"
+      TRUSTED_PROXIES: 172.28.0.0/24,fd00:6761:6c65::/64
+      PLANS_FILE: /app/config/plans.yaml
+    secrets: [SESSION_SECRET]
+    mounts:
+      /data: media
+  web:
+    build:
+      context: ./web
+    env:
+      API_INTERNAL_URL: http://api:8080
+    depends_on: [api]
+  caddy:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM caddy:2
+        COPY deploy/Caddyfile.tunnel /etc/caddy/Caddyfile
+        COPY deploy/site.caddy /etc/caddy/site.caddy
+    expose:
+      port: 80
+      domain: galerie.example.net
+    depends_on: [web, api]
+
+resources:
+  db:
+    postgres: "17"
+  media:
+    volume:
+      owner: "10001:10001"
+
+networks:
+  default:
+    ipv4_subnet: 172.28.0.0/24
+    ipv6_subnet: fd00:6761:6c65::/64

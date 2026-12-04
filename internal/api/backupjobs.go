@@ -1,0 +1,139 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Backup planning. Every resource of an app is backed up by the agent of
+// the node holding it, to the implicit "local" target and to the off-box
+// target its spec names. compose adds the jobs to each node's assignment
+// with the targets' passwords, which are read from the vault before the
+// deploy's transaction (the vault writes in its own).
+
+// localPasswordBytes is the random length of the local target's password.
+const localPasswordBytes = 32
+
+// backupTargets returns the targets jobs can use under snap, with their
+// passwords: local and every configured target whose password secret is
+// set. With generate, local's password is generated on first use; without
+// it, a local target without a password is left out (no deploy has made
+// one, so no job uses it).
+func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.Snapshot, generate bool) (map[string]model.BackupTarget, error) {
+	out := map[string]model.BackupTarget{}
+	var pw string
+	var err error
+	if generate {
+		pw, err = s.vault.Generate(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret, localPasswordBytes)
+	} else {
+		pw, err = s.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret)
+	}
+	switch {
+	case err == nil:
+		out[backup.LocalTarget] = model.BackupTarget{Name: backup.LocalTarget, Repo: backup.LocalRepo, Password: pw}
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, err
+	}
+	for _, t := range snap.Backup.Targets {
+		pw, err := s.vault.Resolve(ctx, org, backup.PlatformApp, t.PasswordSecret)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[t.Name] = model.BackupTarget{Name: t.Name, Repo: t.Repo, Password: pw, Offbox: t.Offbox}
+	}
+	return out, nil
+}
+
+// targetConf returns the target called name in snap's backup targets.
+func targetConf(snap *settings.Snapshot, name string) (config.TargetConf, bool) {
+	for _, t := range snap.Backup.Targets {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return config.TargetConf{}, false
+}
+
+// checkOffbox returns why a's backup.offbox targets cannot be used under
+// snap ("" if they can): not configured, not off-box, or without a password.
+func checkOffbox(snap *settings.Snapshot, a *spec.App, targets map[string]model.BackupTarget) string {
+	for _, rn := range slices.Sorted(maps.Keys(a.Resources)) {
+		b := a.Resources[rn].Backup
+		if b == nil || b.Off || b.Offbox == "" {
+			continue
+		}
+		t, ok := targetConf(snap, b.Offbox)
+		switch {
+		case !ok:
+			return fmt.Sprintf("resource %q: backup.offbox %q is not a configured backup target (add it with sheerglass settings set backup.targets=..., or Settings › Backups)", rn, b.Offbox)
+		case !t.Offbox:
+			return fmt.Sprintf("resource %q: backup.offbox %q is not an off-box target", rn, b.Offbox)
+		}
+		if _, ok := targets[b.Offbox]; !ok {
+			return fmt.Sprintf("resource %q: backup target %q has no password: set the secret %s/%s first",
+				rn, b.Offbox, backup.PlatformApp, t.PasswordSecret)
+		}
+	}
+	return ""
+}
+
+// backupJobs returns the backup jobs of app's resources that fragment f
+// holds, from app's latest spec. A resource whose off-box target is no
+// longer usable keeps its local target only (the deploy that named it was
+// checked).
+func backupJobs(ctx context.Context, q *store.Store, org, app string, f *model.Assignment, targets map[string]model.BackupTarget) ([]model.BackupJob, error) {
+	raw, _, err := q.LatestSpec(ctx, org, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a, err := spec.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("spec of %s: %w", app, err)
+	}
+	var jobs []model.BackupJob
+	for _, rn := range slices.Sorted(maps.Keys(a.Resources)) {
+		r := a.Resources[rn]
+		name := "sg-" + app + "-" + rn
+		j := model.BackupJob{Org: org, App: app, Resource: rn, Schedule: r.Backup.Schedule, Off: r.Backup.Off}
+		switch {
+		case r.Volume != nil:
+			i := slices.IndexFunc(f.Volumes, func(v model.VolumeSpec) bool { return v.Name == name })
+			if i < 0 {
+				continue
+			}
+			j.Kind, j.Path, j.Owner = model.BackupVolume, f.Volumes[i].Path, f.Volumes[i].Owner
+		case r.Postgres != "":
+			if !slices.ContainsFunc(f.Containers, func(c model.Container) bool { return c.Name == name }) {
+				continue
+			}
+			// The managed postgres user and database are the app's name.
+			j.Kind, j.Container, j.User, j.Database = model.BackupPostgres, name, app, app
+		default:
+			continue
+		}
+		if !j.Off {
+			j.Targets = []model.BackupTarget{targets[backup.LocalTarget]}
+			if t, ok := targets[r.Backup.Offbox]; ok && t.Offbox {
+				j.Targets = append(j.Targets, t)
+			}
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, nil
+}

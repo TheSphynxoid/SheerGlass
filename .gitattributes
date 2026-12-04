@@ -1,0 +1,12 @@
+* text=auto eol=lf
+*.sh text eol=lf
+Makefile text eol=lf
+*.go text eol=lf
+*.templ text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.md text eol=lf
+*.sha256 text eol=lf
+*.version text eol=lf
+internal/ui/assets/vendor/** -text
+*.woff2 binary

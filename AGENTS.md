@@ -1,0 +1,79 @@
+# AGENTS.md
+
+Instructions for coding agents working in this repository. To **operate**
+SheerGlass (deploy, import, back up, upgrade a box), read
+[docs/agents.md](docs/agents.md) instead; it needs no code reading.
+
+## What this is
+
+SheerGlass is a self-hosted platform written in Go. It has three binaries:
+
+- `cmd/sheerglassd`: the control plane (API, web UI, SQLite, vault, audit log).
+- `cmd/sheerglass-agent`: runs on each machine and drives Docker.
+- `cmd/sheerglass`: the owner's CLI.
+
+See [README.md](README.md) for the layout.
+
+## Build and test
+
+```sh
+sh build.sh                      # all binaries into bin/<os>-<arch>/ (templ and Tailwind generation included)
+go vet ./... && GOOS=linux go vet ./cmd/... ./internal/upgrade/
+go test ./...
+```
+
+Run all three before saying a change is done. Some tests guard more than
+code:
+
+- `internal/settings` regenerates the settings reference in `docs/install.md`.
+  After changing a setting, run
+  `go test ./internal/settings/ -run TestInstallDoc -update` and commit the
+  doc.
+- `internal/ui`'s `TestGetHandlersOnlyRead` needs every exported
+  `*api.Service` method listed as a read or a write. A method that returns a
+  credential should not be exported to the UI at all.
+- `internal/cli` and `cmd/sheerglassd` check that every command is named in
+  `docs/agents.md`. Document a new command there.
+- The docs ship inside the binaries (`docs.go` at the root embeds them;
+  `internal/docs` serves them at `/llms.txt` and prints them for
+  `sheerglass docs`). `internal/docs` checks that every relative link in
+  them names a shipped file. A new doc that `llms.txt` or a shipped doc
+  links to must be added to the `//go:embed` list in `docs.go`.
+- `internal/api` guards what SheerGlass may touch in Cloudflare.
+  `TestDeployRefusesAHostInNoManagedZone` and
+  `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in
+  no managed zone is refused before anything is stored.
+  `TestDeleteDNSFailsClosedWhenAnAppCannotBeEvaluated` keeps the DNS delete
+  fail-closed: a record is not deleted when an app's use of it cannot be
+  told. `TestSetDomainRefusesATargetWithAnUntaggedRecord` and
+  `TestSetDomainRefusesWhenTheTargetCannotBeChecked` refuse a domain move
+  onto a host with a record SheerGlass does not manage, or whose records
+  cannot be checked.
+
+## Rules
+
+- **Secrets never reach output.** Errors, logs, audit entries and reports
+  must not carry secret values or the contents of credential files. Tests
+  assert this; keep them.
+- **SheerGlass touches only its own Docker objects**, the ones labelled
+  `sheerglass.managed=true`.
+- **Don't run the CLI or the server against a real box or the owner's
+  config from tests or scripts.** Use a temporary server and `--server`.
+- **Releases are signed; keep the guards.** The request path
+  (`cmd/sheerglassd/update.go`) accepts only a plain `vMAJOR.MINOR.PATCH`
+  from a small regular file, refuses downgrades and the running version, and
+  installs nothing unsigned (root key, signing key, `SHA256SUMS`, every
+  file's hash, `release.json` version). The release token
+  (`/etc/sheerglass/release.token`) never reaches output (errors, logs,
+  status files, audit) and is sent only to the API host. A patch release
+  carries no migration (`tools/releasesign patch-rule`). Tests in
+  `internal/release` and `cmd/sheerglassd` assert these; keep them.
+- **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
+  `internal/runtime/docker`, `cmd/sheerglassd/update.go`,
+  `cmd/sheerglassd/autoupdate.go`, `cmd/sheerglass-agent/selfupgrade.go`,
+  and the agent's follow code in `internal/agent/follow.go`) gets a review
+  before it merges.
+- **Commits:** stage files by explicit path. No AI attribution trailers.
+  Don't push, merge or tag without the owner's approval.
+- **Docs:** user-facing behaviour changes update `docs/install.md` or
+  `docs/agents.md`, and known gaps go in `docs/follow-ups.md`.

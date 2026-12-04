@@ -1,0 +1,531 @@
+package resolve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/data"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+const (
+	sessionSecret = "s3ss10n-s3cr3t-value"
+	dbPassword    = "db-p4ssw0rd-value"
+)
+
+type fakeVault map[string]string
+
+func (v fakeVault) Resolve(_ context.Context, org, app, name string) (string, error) {
+	val, ok := v[org+"/"+app+"/"+name]
+	if !ok {
+		return "", store.ErrNotFound
+	}
+	return val, nil
+}
+
+type fakeDriver struct{ password string }
+
+func (d fakeDriver) Containers(_ context.Context, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+	vol := "sg-" + app + "-" + name + "-data"
+	return []model.Container{{
+			Name:   "sg-" + app + "-" + name,
+			Image:  "postgres:" + r.Postgres,
+			Env:    map[string]string{"POSTGRES_PASSWORD": d.password},
+			Mounts: []model.Mount{{Volume: vol, ContainerPath: "/var/lib/postgresql/data"}},
+			Health: &model.Health{Cmd: []string{"pg_isready"}},
+		}},
+		[]model.VolumeSpec{{Name: vol, Path: org + "/" + app + "/" + name}}, nil
+}
+
+func (d fakeDriver) Outputs(_ context.Context, _, app, name string, _ spec.Resource) (map[string]data.Output, error) {
+	host := "sg-" + app + "-" + name
+	return map[string]data.Output{
+		"url":      {Value: "postgres://" + app + ":" + d.password + "@" + host + ":5432/" + app, Secret: true},
+		"host":     {Value: host},
+		"port":     {Value: "5432"},
+		"user":     {Value: app},
+		"database": {Value: app},
+	}, nil
+}
+
+var sizes = map[string]config.Size{
+	"small":  {CPUs: 0.5, MemoryMB: 512},
+	"medium": {CPUs: 1, MemoryMB: 1024},
+	"large":  {CPUs: 2, MemoryMB: 4096},
+}
+
+var dcNode = store.Node{ID: "n1", Name: "box", Arch: "amd64", Location: "datacenter", CPUs: 4, MemoryMB: 8192}
+
+func galerie(t *testing.T) *spec.App {
+	t.Helper()
+	b, err := os.ReadFile("../spec/testdata/galerie.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := spec.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Validate([]string{"small", "medium", "large"}); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func input(t *testing.T) Input {
+	return Input{
+		Org:        "default",
+		App:        galerie(t),
+		Deployment: "dep-1",
+		Images: map[string]string{
+			"api":   "ghcr.io/x/galerie-api@sha256:aaa",
+			"web":   "ghcr.io/x/galerie-web@sha256:bbb",
+			"caddy": "ghcr.io/x/galerie-caddy@sha256:ccc",
+		},
+		Nodes: []store.Node{dcNode},
+		Sizes: sizes,
+		Vault: fakeVault{"default/galerie/SESSION_SECRET": sessionSecret},
+		Data:  fakeDriver{password: dbPassword},
+	}
+}
+
+func container(t *testing.T, a *model.Assignment, name string) model.Container {
+	t.Helper()
+	for _, c := range a.Containers {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no container %q", name)
+	return model.Container{}
+}
+
+func envVar(t *testing.T, vars []EnvVar, name string) EnvVar {
+	t.Helper()
+	for _, v := range vars {
+		if v.Name == name {
+			return v
+		}
+	}
+	t.Fatalf("no env var %q in %+v", name, vars)
+	return EnvVar{}
+}
+
+func TestGalerieResolves(t *testing.T) {
+	as, env, err := Resolve(context.Background(), input(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(as) != 1 || as["n1"] == nil {
+		t.Fatalf("assignments = %v", as)
+	}
+	a := as["n1"]
+	if a.NodeID != "n1" || a.Generation != 0 {
+		t.Fatalf("assignment = %+v", a)
+	}
+	var names []string
+	for _, c := range a.Containers {
+		names = append(names, c.Name)
+	}
+	want := []string{"sg-galerie-db", "sg-galerie-api", "sg-galerie-web", "sg-galerie-caddy"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("containers = %v, want %v (dependencies first)", names, want)
+	}
+
+	api := container(t, a, "sg-galerie-api")
+	if !strings.HasPrefix(api.Env["DATABASE_URL"], "postgres://") {
+		t.Errorf("DATABASE_URL = %q", api.Env["DATABASE_URL"])
+	}
+	if api.Env["POSTGRES_USER"] != "galerie" || api.Env["STORAGE_ROOT"] != "/data" {
+		t.Errorf("api env = %v", api.Env)
+	}
+	if api.Env["SESSION_SECRET"] != sessionSecret {
+		t.Errorf("SESSION_SECRET not resolved into container env")
+	}
+	if api.CPUs != 0.5 || api.MemoryMB != 512 {
+		t.Errorf("api size = %v/%v", api.CPUs, api.MemoryMB)
+	}
+	if api.Image != "ghcr.io/x/galerie-api@sha256:aaa" {
+		t.Errorf("api image = %q", api.Image)
+	}
+	if !slices.Equal(api.Mounts, []model.Mount{{Volume: "sg-galerie-media", ContainerPath: "/data"}}) {
+		t.Errorf("api mounts = %+v", api.Mounts)
+	}
+	if !slices.Contains(api.DependsOn, "sg-galerie-db") {
+		t.Errorf("api depends_on = %v", api.DependsOn)
+	}
+	wantLabels := map[string]string{
+		"sheerglass.managed": "true", "sheerglass.org": "default", "sheerglass.app": "galerie",
+		"sheerglass.service": "api", "sheerglass.deployment": "dep-1",
+	}
+	for k, v := range wantLabels {
+		if api.Labels[k] != v {
+			t.Errorf("api label %s = %q, want %q", k, api.Labels[k], v)
+		}
+	}
+	if api.ConfigHash == "" || api.Labels["sheerglass.config-hash"] != api.ConfigHash {
+		t.Errorf("config hash %q, label %q", api.ConfigHash, api.Labels["sheerglass.config-hash"])
+	}
+
+	if !slices.Equal(api.Aliases, []string{"api"}) {
+		t.Errorf("api aliases = %v", api.Aliases)
+	}
+	db := container(t, a, "sg-galerie-db")
+	if !slices.Equal(db.Aliases, []string{"db"}) {
+		t.Errorf("db aliases = %v", db.Aliases)
+	}
+	if db.Labels["sheerglass.resource"] != "db" || db.Labels["sheerglass.managed"] != "true" || db.ConfigHash == "" {
+		t.Errorf("db labels = %v", db.Labels)
+	}
+	web := container(t, a, "sg-galerie-web")
+	if !slices.Equal(web.DependsOn, []string{"sg-galerie-api"}) {
+		t.Errorf("web depends_on = %v", web.DependsOn)
+	}
+	for _, c := range a.Containers {
+		if len(c.Ports) != 0 {
+			t.Errorf("%s has host ports %v", c.Name, c.Ports)
+		}
+		if !slices.Equal(c.Networks, []string{"sg-galerie-default"}) {
+			t.Errorf("%s networks = %v", c.Name, c.Networks)
+		}
+	}
+
+	if len(a.Networks) != 1 {
+		t.Fatalf("networks = %+v", a.Networks)
+	}
+	n := a.Networks[0]
+	if n.Name != "sg-galerie-default" || n.IPv4Subnet != "172.28.0.0/24" || n.IPv6Subnet != "fd00:6761:6c65::/64" ||
+		n.Labels["sheerglass.managed"] != "true" || n.Labels["sheerglass.deployment"] != "dep-1" {
+		t.Errorf("network = %+v", n)
+	}
+	var media *model.VolumeSpec
+	for i := range a.Volumes {
+		if a.Volumes[i].Name == "sg-galerie-media" {
+			media = &a.Volumes[i]
+		}
+	}
+	if media == nil || media.Owner != "10001:10001" || media.CapBytes != 0 {
+		t.Errorf("volumes = %+v", a.Volumes)
+	}
+
+	if v := envVar(t, env["api"], "STORAGE_ROOT"); v.Source != "file" || v.Value != "/data" || v.Secret {
+		t.Errorf("STORAGE_ROOT = %+v", v)
+	}
+	if v := envVar(t, env["api"], "POSTGRES_USER"); v.Source != "resource" || v.Value != "galerie" || v.Secret {
+		t.Errorf("POSTGRES_USER = %+v", v)
+	}
+}
+
+func TestHealthAndLimits(t *testing.T) {
+	in := input(t)
+	api := in.App.Services["api"]
+	api.Limits = &spec.SizeOverride{MemoryMB: 768}
+	api.Health = &spec.Health{Path: "/healthz", Port: 8080, Interval: "5s"}
+	in.App.Services["api"] = api
+	as, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := container(t, as["n1"], "sg-galerie-api")
+	if c.CPUs != 0.5 || c.MemoryMB != 768 {
+		t.Errorf("limits = %v/%v", c.CPUs, c.MemoryMB)
+	}
+	if h := c.Health; h == nil || h.HTTPPath != "/healthz" || h.Port != 8080 || h.Interval != 5*time.Second || len(h.Cmd) != 0 {
+		t.Errorf("health = %+v", c.Health)
+	}
+}
+
+func TestOverrideWinsAndFlagsConflict(t *testing.T) {
+	in := input(t)
+	var asked []string
+	in.PlatformEnv = func(service string, node store.Node) map[string]string {
+		asked = append(asked, service+"@"+node.Name)
+		return map[string]string{"SG_PLATFORM": "p-" + service, "WARN_DAYS": "99"}
+	}
+	in.Overrides = []store.Override{
+		{Path: "api.env.RETENTION_MONTHS", Value: "6", Actor: "owner"}, // differs from file: conflict
+		{Path: "api.env.WARN_DAYS", Value: "30", Actor: "owner"},       // same as file: no conflict
+		{Path: "api.env.EXTRA", Value: "x", Actor: "owner"},            // file does not set it
+	}
+	as, env, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := container(t, as["n1"], "sg-galerie-api")
+	if api.Env["RETENTION_MONTHS"] != "6" || api.Env["EXTRA"] != "x" || api.Env["SG_PLATFORM"] != "p-api" || api.Env["WARN_DAYS"] != "30" {
+		t.Fatalf("env = %v", api.Env)
+	}
+	if slices.Sort(asked); !slices.Equal(asked, []string{"api@box", "caddy@box", "web@box"}) {
+		t.Errorf("platform env asked for %v, want each service once with its node", asked)
+	}
+	if db := container(t, as["n1"], "sg-galerie-db"); db.Env["SG_PLATFORM"] != "" {
+		t.Errorf("resource container got platform env: %v", db.Env)
+	}
+	if v := envVar(t, env["api"], "RETENTION_MONTHS"); v.Source != "dashboard" || !v.Overridden || !v.Conflict || v.Value != "6" {
+		t.Errorf("RETENTION_MONTHS = %+v", v)
+	}
+	if v := envVar(t, env["api"], "WARN_DAYS"); v.Source != "dashboard" || !v.Overridden || v.Conflict {
+		t.Errorf("WARN_DAYS = %+v", v)
+	}
+	if v := envVar(t, env["api"], "EXTRA"); v.Source != "dashboard" || !v.Overridden || v.Conflict {
+		t.Errorf("EXTRA = %+v", v)
+	}
+	if v := envVar(t, env["api"], "SG_PLATFORM"); v.Source != "platform" || v.Overridden {
+		t.Errorf("SG_PLATFORM = %+v", v)
+	}
+	if v := envVar(t, env["web"], "API_INTERNAL_URL"); v.Source != "file" || v.Overridden || v.Conflict {
+		t.Errorf("API_INTERNAL_URL = %+v", v)
+	}
+
+	in.Overrides = []store.Override{{Path: "api.size", Value: "large"}}
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "api.size") {
+		t.Errorf("bad override path err = %v", err)
+	}
+	in.Overrides = []store.Override{{Path: "api.env.SESSION_SECRET", Value: "nope"}}
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "SESSION_SECRET") {
+		t.Errorf("override of secret err = %v", err)
+	}
+}
+
+func TestPlacementUnmet(t *testing.T) {
+	_, err := Place(spec.Placement{Needs: []string{"gpu"}}, []store.Node{dcNode})
+	if err == nil || !strings.Contains(err.Error(), "no machine has gpu") {
+		t.Fatalf("err = %v", err)
+	}
+	gpuNode := store.Node{ID: "n2", Name: "gpubox", Arch: "amd64", Location: "home", GPUs: []store.GPU{{Model: "x"}}}
+	n, err := Place(spec.Placement{Needs: []string{"gpu"}}, []store.Node{dcNode, gpuNode})
+	if err != nil || n.ID != "n2" {
+		t.Fatalf("placed on %v, err %v", n.ID, err)
+	}
+	if _, err := Place(spec.Placement{Arch: "arm64"}, []store.Node{dcNode}); err == nil || !strings.Contains(err.Error(), "arm64") {
+		t.Errorf("arch err = %v", err)
+	}
+	if n, err := Place(spec.Placement{Node: "gpubox"}, []store.Node{dcNode, gpuNode}); err != nil || n.ID != "n2" {
+		t.Errorf("by name: %v %v", n.ID, err)
+	}
+
+	in := input(t)
+	api := in.App.Services["api"]
+	api.Placement.Needs = []string{"gpu"}
+	in.App.Services["api"] = api
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "no machine has gpu") ||
+		!strings.Contains(err.Error(), "api") {
+		t.Fatalf("resolve err = %v", err)
+	}
+}
+
+func TestMissingImageAndSecret(t *testing.T) {
+	in := input(t)
+	delete(in.Images, "web")
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), `"web"`) {
+		t.Errorf("missing image err = %v", err)
+	}
+	in = input(t)
+	in.Vault = fakeVault{}
+	_, _, err := Resolve(context.Background(), in)
+	if err == nil || !strings.Contains(err.Error(), "SESSION_SECRET") || !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("missing secret err = %v", err)
+	}
+}
+
+func TestEnvViewMasksSecrets(t *testing.T) {
+	view, err := EnvView(context.Background(), input(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{sessionSecret, dbPassword} {
+		if strings.Contains(string(b), s) {
+			t.Fatalf("secret %q appears in env view: %s", s, b)
+		}
+	}
+	if v := envVar(t, view["api"], "SESSION_SECRET"); v.Source != "secret" || !v.Secret || v.Value == "" {
+		t.Errorf("SESSION_SECRET = %+v", v)
+	}
+	if v := envVar(t, view["api"], "DATABASE_URL"); v.Source != "resource" || !v.Secret {
+		t.Errorf("DATABASE_URL = %+v", v)
+	}
+	names := []string{}
+	for _, v := range view["api"] {
+		names = append(names, v.Name)
+	}
+	if !slices.IsSorted(names) {
+		t.Errorf("env view not sorted: %v", names)
+	}
+}
+
+func TestConfigHashChangesWithSecret(t *testing.T) {
+	hash := func(secret string) (string, string) {
+		in := input(t)
+		in.Vault = fakeVault{"default/galerie/SESSION_SECRET": secret}
+		as, _, err := Resolve(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return container(t, as["n1"], "sg-galerie-api").ConfigHash, container(t, as["n1"], "sg-galerie-web").ConfigHash
+	}
+	a1, w1 := hash("one")
+	a1again, _ := hash("one")
+	a2, w2 := hash("two")
+	if a1 != a1again {
+		t.Fatalf("hash not deterministic: %s vs %s", a1, a1again)
+	}
+	if a1 == a2 {
+		t.Fatalf("rotating a secret did not change the api hash")
+	}
+	if w1 != w2 {
+		t.Errorf("web hash changed although web does not use the secret")
+	}
+}
+
+func TestVolumeCap(t *testing.T) {
+	for in, want := range map[string]int64{"": 0, "20GB": 20e9, "512MiB": 512 << 20, "1.5 GB": 15e8} {
+		if got, err := ParseBytes(in); err != nil || got != want {
+			t.Errorf("ParseBytes(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"big", "10XB", "-1GB", "0"} {
+		if _, err := ParseBytes(bad); err == nil {
+			t.Errorf("ParseBytes(%q) accepted", bad)
+		}
+	}
+}
+
+func TestTwoNodesPinnedServiceRejected(t *testing.T) {
+	in := input(t)
+	other := store.Node{ID: "n2", Name: "zbox", Arch: "amd64", Location: "home"}
+	in.Nodes = []store.Node{dcNode, other}
+	in.App.Services["worker"] = spec.Service{Kind: "service", Image: "worker:1", Placement: spec.Placement{Node: "zbox"}}
+	_, _, err := Resolve(context.Background(), in)
+	if err == nil {
+		t.Fatal("app split across two machines was accepted")
+	}
+	for _, want := range []string{`"worker"`, "zbox", "box", "one machine"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err %q does not contain %q", err, want)
+		}
+	}
+}
+
+func TestTwoNodesUnconsumedResourceFollowsServices(t *testing.T) {
+	in := input(t)
+	first := store.Node{ID: "n0", Name: "abox", Arch: "amd64", Location: "datacenter"}
+	in.Nodes = []store.Node{first, dcNode}
+	for sn, s := range in.App.Services {
+		s.Placement.Node = "box"
+		in.App.Services[sn] = s
+	}
+	in.App.Resources["spare"] = spec.Resource{Volume: &spec.Volume{}}
+	as, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(as) != 1 || as["n1"] == nil {
+		t.Fatalf("assignments on %v, want only n1", slices.Collect(maps.Keys(as)))
+	}
+	found := false
+	for _, v := range as["n1"].Volumes {
+		found = found || v.Name == "sg-galerie-spare"
+	}
+	if !found {
+		t.Errorf("unconsumed volume not on the services' node: %+v", as["n1"].Volumes)
+	}
+}
+
+func TestConfigHashCoversLogConfig(t *testing.T) {
+	c := model.Container{Name: "sg-a-web", Image: "nginx", Labels: map[string]string{LabelDeployment: "d1"}}
+	if err := SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	// A container without a log driver hashes as before LogConfig existed.
+	b, _ := json.Marshal(c)
+	if strings.Contains(string(b), `"log"`) {
+		t.Errorf("nil Log is serialised: %s", b)
+	}
+	plain := c.ConfigHash
+	c.Log = &model.LogConfig{Driver: "fluentd", Opts: map[string]string{"tag": "{{.Name}}"}}
+	if err := SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	withLog := c.ConfigHash
+	c.Log.Opts["tag"] = "other"
+	if err := SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	if plain == withLog || withLog == c.ConfigHash {
+		t.Errorf("hashes %s, %s, %s: the log driver and its options must change the hash", plain, withLog, c.ConfigHash)
+	}
+}
+
+// ${expose.url} and ${expose.host} follow the domain override of the app's
+// one exposed service.
+func TestExposeURLFollowsTheOverride(t *testing.T) {
+	in := input(t)
+	in.App.Services["api"].Env["PUBLIC_BASE_URL"] = "${expose.url}"
+	in.App.Services["api"].Env["PUBLIC_HOST"] = "${expose.host}"
+	_, env, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := envVar(t, env["api"], "PUBLIC_BASE_URL"); v.Value != "https://galerie.example.net" || v.Source != SourceExpose {
+		t.Errorf("without override PUBLIC_BASE_URL = %+v", v)
+	}
+	in.Overrides = []store.Override{{Path: "caddy.expose.domain", Value: "live.example.com", Actor: "owner"}}
+	as, env, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := container(t, as["n1"], "sg-galerie-api")
+	if api.Env["PUBLIC_BASE_URL"] != "https://live.example.com" || api.Env["PUBLIC_HOST"] != "live.example.com" {
+		t.Errorf("env = %v", api.Env)
+	}
+	if v := envVar(t, env["api"], "PUBLIC_BASE_URL"); v.Value != "https://live.example.com" || v.Source != SourceExpose || v.Secret {
+		t.Errorf("PUBLIC_BASE_URL = %+v", v)
+	}
+	// An env override may use the reference too.
+	in.Overrides = append(in.Overrides, store.Override{Path: "web.env.SITE", Value: "${expose.url}/app"})
+	_, env, err = Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := envVar(t, env["web"], "SITE"); v.Value != "https://live.example.com/app" || v.Source != SourceDashboard {
+		t.Errorf("SITE = %+v", v)
+	}
+	in.App.Services["api"].Env["BAD"] = "${expose.port}"
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "expose.port") {
+		t.Errorf("unknown expose field err = %v", err)
+	}
+}
+
+func TestExposeRefWithTwoExposedServicesIsRefused(t *testing.T) {
+	in := input(t)
+	web := in.App.Services["web"]
+	web.Expose = &spec.Expose{Port: 3000, Domain: "www.example.net"}
+	in.App.Services["web"] = web
+	in.App.Services["api"].Env["PUBLIC_BASE_URL"] = "${expose.url}"
+	_, _, err := Resolve(context.Background(), in)
+	if err == nil || !strings.Contains(err.Error(), "2 exposed services") || !strings.Contains(err.Error(), "PUBLIC_BASE_URL") {
+		t.Fatalf("err = %v", err)
+	}
+	in = input(t)
+	caddy := in.App.Services["caddy"]
+	caddy.Expose = nil
+	in.App.Services["caddy"] = caddy
+	in.App.Services["api"].Env["PUBLIC_BASE_URL"] = "${expose.host}"
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "0 exposed services") {
+		t.Fatalf("no exposed service err = %v", err)
+	}
+}

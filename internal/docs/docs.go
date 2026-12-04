@@ -1,0 +1,146 @@
+// Package docs serves and lists the documentation shipped in the binaries
+// (the root package's Docs): sheerglassd answers it on its listener, at the
+// files' paths in the repository so their relative links work unchanged,
+// and `sheerglass docs` prints it offline. The docs hold no secrets, so
+// reading them needs no sign-in.
+package docs
+
+import (
+	"fmt"
+	"io/fs"
+	"net/http"
+	"path"
+	"sort"
+	"strings"
+
+	sheerglass "github.com/TheSphynxoid/sheerglass"
+)
+
+// FS is the shipped documentation.
+func FS() fs.FS { return sheerglass.Docs }
+
+// Mounts are the patterns sheerglassd routes to Handler: every shipped
+// file's top-level path. A directory mount ends in "/".
+var Mounts = []string{
+	"/llms.txt",
+	"/README.md",
+	"/AGENTS.md",
+	"/docs/",
+	"/internal/spec/testdata/galerie.yaml",
+}
+
+// contentType is the Content-Type of a shipped file, by extension.
+func contentType(name string) string {
+	switch path.Ext(name) {
+	case ".md":
+		return "text/markdown; charset=utf-8"
+	case ".yaml":
+		return "text/yaml; charset=utf-8"
+	}
+	return "text/plain; charset=utf-8"
+}
+
+// Handler answers GET and HEAD for the shipped files. A path ending in "/"
+// that names a shipped directory gets a markdown list of its files (the
+// docs link runbooks/ that way); anything else is 404.
+func Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		var body []byte
+		ctype := contentType(name)
+		if strings.HasSuffix(r.URL.Path, "/") {
+			b, ok := index(name)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			body, ctype = b, contentType(".md")
+		} else {
+			b, err := fs.ReadFile(FS(), name)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			body = b
+		}
+		// A browser downloads text/markdown instead of showing it: give it
+		// the same bytes as plain text. Agents and curl get text/markdown.
+		if strings.Contains(r.Header.Get("Accept"), "text/html") && ctype != contentType(".txt") {
+			ctype = contentType(".txt")
+		}
+		w.Header().Set("Content-Type", ctype)
+		w.Header().Set("Vary", "Accept")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-cache")
+		if r.Method == http.MethodHead {
+			return
+		}
+		w.Write(body)
+	})
+}
+
+// index lists the shipped files directly in dir, as markdown links. Only a
+// directory holding files has one (docs/ itself holds only directories and
+// files listed in llms.txt, so it gets none).
+func index(dir string) ([]byte, bool) {
+	ents, err := fs.ReadDir(FS(), dir)
+	if err != nil || dir == "docs" {
+		return nil, false
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n", dir)
+	n := 0
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		fmt.Fprintf(&b, "- [%s](%s)\n", e.Name(), e.Name())
+		n++
+	}
+	return []byte(b.String()), n > 0
+}
+
+// A Doc is a shipped document by a short name, for `sheerglass docs`.
+type Doc struct {
+	Name, Path, About string
+}
+
+// topics are the named documents; runbooks are added by name.
+var topics = []Doc{
+	{"llms", "llms.txt", "the index for agents: what SheerGlass is and where each doc is"},
+	{"agents", "docs/agents.md", "operating guide for agents: rules, workflows and commands"},
+	{"install", "docs/install.md", "installing, upgrading, rolling back, and every setting"},
+	{"releasing", "docs/releasing.md", "versions, tags and what each release brought"},
+	{"follow-ups", "docs/follow-ups.md", "known gaps"},
+	{"readme", "README.md", "overview and repository layout"},
+	{"developing", "AGENTS.md", "build, test and repository rules for agents that change the code"},
+	{"example-spec", "internal/spec/testdata/galerie.yaml", "an example sheerglass.yaml"},
+}
+
+// Topics lists every named document, the runbooks last (each by its file
+// name without .md).
+func Topics() []Doc {
+	out := append([]Doc(nil), topics...)
+	runbooks, _ := fs.Glob(FS(), "docs/runbooks/*.md")
+	sort.Strings(runbooks)
+	for _, p := range runbooks {
+		out = append(out, Doc{Name: strings.TrimSuffix(path.Base(p), ".md"), Path: p, About: "runbook"})
+	}
+	return out
+}
+
+// Topic returns the document called name.
+func Topic(name string) ([]byte, bool) {
+	for _, t := range Topics() {
+		if t.Name == name {
+			b, err := fs.ReadFile(FS(), t.Path)
+			return b, err == nil
+		}
+	}
+	return nil, false
+}

@@ -1,0 +1,665 @@
+package pages
+
+import (
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// SpecRow is one value of the app's spec and what it means.
+type SpecRow struct{ Path, Value, Explain string }
+
+// ContainerRow is a container as its node last reported it.
+type ContainerRow struct{ Node, Name, State, Health, Error string }
+
+// DeployRow is one deployment in the history.
+type DeployRow struct {
+	ID, State   string // State: running, done or failed
+	Kind        components.BadgeKind
+	Word        string
+	SpecVersion int
+	Actor       string
+	Started     string
+	Took        string
+	Error       string
+	// Commit is the git commit the deployment came from, shortened; "—"
+	// when none was recorded.
+	Commit string
+}
+
+// EnvRow is one environment variable and where its value comes from. Key
+// is "<service>.<NAME>", what a reset of its override names.
+type EnvRow struct {
+	Name, Value, Source, Note string
+	Key                       string
+	Secret, Overridden        bool
+}
+
+// EnvService is one service's variables.
+type EnvService struct {
+	Name string
+	Vars []EnvRow
+}
+
+// SecretRow is a secret by name, never its value.
+type SecretRow struct{ Name, Set string }
+
+// BackupRow is one backed-up resource of the app; Name is the resource
+// without the app, what a backup request names.
+type BackupRow struct {
+	Resource, Name, LastOK, LastCheck, Size, Error string
+	// App is the resource's app and Cost its estimated monthly cost ("" when
+	// no target is priced); the Backups page uses both.
+	App, Cost, Targets string
+	Kind               components.BadgeKind
+	Word               string
+}
+
+// BackupForms are the run and check forms of one backup job, shared by the
+// app page and the Backups page. App is posted only when set (the app
+// page's routes carry it in the path); Full adds the full-check checkbox.
+type BackupForms struct {
+	RunAction, CheckAction, Target, CSRF string
+	App, Resource, Label                 string
+	Full                                 bool
+}
+
+// LogFilter is one choice of the logs panel: all services, or one.
+type LogFilter struct {
+	Name, Href string
+	Active     bool
+}
+
+// Notice is what an action answered, shown in its section: a refusal
+// (the error banner) or a note. Details (a deploy's warnings) follow the
+// message; Href, when set, is a link with HrefText after them.
+type Notice struct {
+	Section        string // deployments, env, secrets, backups or domains
+	Error          bool
+	Word           string
+	Message        string
+	Details        []string
+	Href, HrefText string
+}
+
+// ImageChangeRow is one service's image moving, in a redeploy preview.
+type ImageChangeRow struct{ Service, From, To string }
+
+// RedeployModal is the redeploy preview: what the redeploy would change,
+// before its confirmation. DeploymentID is what the confirmation sends
+// ("" is the latest). Open shows it without scripts.
+type RedeployModal struct {
+	App, CSRF, DeploymentID, From string
+	Changes                       []ImageChangeRow
+	Ignored                       []string
+	Open                          bool
+}
+
+// AppProps is one section of an app's pages: Section says which (a
+// Sec* constant); the fields of the others may be left empty.
+type AppProps struct {
+	Layout      components.LayoutProps
+	Section     string
+	Name        string
+	CSRF        string
+	StatusKind  components.BadgeKind
+	Status      string
+	SpecVersion int
+	Domain      string
+	Node        string
+	Spec        []SpecRow
+	Containers  []ContainerRow
+	Deployments []DeployRow
+	// Live is whether the latest deployment is still running: only then
+	// does the timeline connect to its event stream.
+	Live      bool
+	EventsURL string
+	Env       []EnvService
+	EnvError  string // why the env view is missing; empty when it is there
+	Services  []string
+	Secrets   []SecretRow
+	Backups   []BackupRow
+	// Telemetry is whether logs and metrics exist. MetricsURL and LogsURL
+	// are then the chart's data and the log stream.
+	Telemetry  bool
+	MetricsURL string
+	LogsURL    string
+	LogFilters []LogFilter
+	// Notice is the last action's answer; Modal the redeploy preview.
+	Notice *Notice
+	Modal  *RedeployModal
+
+	// Domains: the exposed services' domains, the managed zones the
+	// picker offers (DefaultZone preselected), the picker's last input and
+	// the plan of a previewed change.
+	Domains     []DomainRow
+	Zones       []string
+	DefaultZone string
+	DomainForm  DomainForm
+	Plan        *DomainPlanView
+	// Resources: the spec's resources with their fields and backup state.
+	Resources []ResourceRow
+	// SpecOverrides maps a spec path to the dashboard's value replacing
+	// the file's (the domain overrides), for the Settings section.
+	SpecOverrides map[string]string
+	// Audit: the app's newest entries, and the Audit page filtered to it.
+	Audit     []AuditRow
+	AuditHref string
+}
+
+// The app's sections, each at /apps/{app}/<key> (the overview at
+// /apps/{app}).
+const (
+	SecOverview    = "overview"
+	SecDeployments = "deployments"
+	SecDomains     = "domains"
+	SecEnv         = "env"
+	SecResources   = "resources"
+	SecBackups     = "backups"
+	SecLogs        = "logs"
+	SecSettings    = "settings"
+	SecAudit       = "audit"
+)
+
+// appSections are the sections in the sidebar's order.
+var appSections = []components.NavItem{
+	{Key: SecOverview, Label: "Overview", Icon: "layout-grid"},
+	{Key: SecDeployments, Label: "Deployments", Icon: "history"},
+	{Key: SecDomains, Label: "Domains", Icon: "globe"},
+	{Key: SecEnv, Label: "Env and secrets", Icon: "lock"},
+	{Key: SecResources, Label: "Resources", Icon: "database"},
+	{Key: SecBackups, Label: "Backups", Icon: "archive"},
+	{Key: SecLogs, Label: "Logs and metrics", Icon: "chart-line"},
+	{Key: SecSettings, Label: "Settings", Icon: "settings"},
+	{Key: SecAudit, Label: "Audit", Icon: "file-text"},
+}
+
+// SectionPath is the path of app's section sec ("" for an unknown one).
+func SectionPath(app, sec string) string {
+	if sec == SecOverview {
+		return appPath(app, "")
+	}
+	for _, it := range appSections {
+		if it.Key == sec {
+			return appPath(app, "/"+sec)
+		}
+	}
+	return ""
+}
+
+// SectionLabel is the sidebar's label of sec.
+func SectionLabel(sec string) string {
+	for _, it := range appSections {
+		if it.Key == sec {
+			return it.Label
+		}
+	}
+	return sec
+}
+
+// AppNav is the sidebar inside app, with sec current.
+func AppNav(app, sec string) *components.NavContext {
+	c := &components.NavContext{Back: components.NavItem{Key: "apps", Label: "← All apps", Href: "/apps", Icon: "arrow-left"},
+		Title: app, Active: sec}
+	for _, it := range appSections {
+		it.Href = SectionPath(app, it.Key)
+		c.Items = append(c.Items, it)
+	}
+	return c
+}
+
+// actionPost is the htmx attributes of an action form (its buttons are
+// disabled while the request runs, so a double click cannot send it twice): it posts to action
+// and swaps the section it sits in (target) for the re-rendered one; without
+// JavaScript the form posts plainly and is redirected back.
+func actionPost(action, target string) templ.Attributes {
+	return templ.Attributes{"hx-post": action, "hx-target": target, "hx-swap": "outerHTML", "hx-disabled-elt": "find button"}
+}
+
+// actionID is the stable id of an action form's button, from its action
+// path and the parts that tell its row apart ("" parts are left out):
+// "/apps/galerie/backups/run", "", "db" is "apps-galerie-backups-run-db".
+// A live or action swap replaces the button; htmx gives focus back to the
+// element with the focused one's id.
+func actionID(action string, parts ...string) string {
+	id := strings.Trim(strings.ReplaceAll(action, "/", "-"), "-")
+	for _, p := range parts {
+		if p != "" {
+			id += "-" + p
+		}
+	}
+	return id
+}
+
+// appPath is the path of an app's pages and actions.
+func appPath(app, rest string) string { return "/apps/" + url.PathEscape(app) + rest }
+
+// App is one section of an app's pages, under the app's sidebar.
+templ App(p AppProps) {
+	@components.Layout(p.Layout) {
+		if p.Section == SecOverview || p.Section == "" {
+			@components.PageHeader(p.Name, "spec v"+strconv.Itoa(p.SpecVersion))
+		} else {
+			@components.PageHeader(p.Name, SectionLabel(p.Section))
+		}
+		switch p.Section {
+			case SecDeployments:
+				@DeploymentsPanel(p)
+			case SecDomains:
+				@DomainsPanel(p)
+			case SecEnv:
+				@EnvPanel(p)
+				@SecretsPanel(p)
+			case SecResources:
+				@ResourcesPanel(p)
+			case SecBackups:
+				@BackupsPanel(p)
+			case SecLogs:
+				@MetricsPanel(p)
+				@LogsPanel(p)
+			case SecSettings:
+				@SpecPanel(p)
+			case SecAudit:
+				@AppAuditPanel(p)
+			default:
+				@AppOverview(p)
+		}
+	}
+}
+
+// SectionNotice is the place an action's answer goes in section sec: its
+// note, or the error banner (which an htmx refusal also swaps into the
+// element with this id).
+templ SectionNotice(n *Notice, sec string) {
+	<div id={ sec + "-notice" } aria-live="polite">
+		if n != nil && n.Section == sec {
+			@NoticeLine(*n)
+		}
+	</div>
+}
+
+// NoticeLine is one answer: the pink-red error banner (a cross and a word)
+// for a refusal, a plain note otherwise, with its details and link.
+templ NoticeLine(n Notice) {
+	if n.Error {
+		@components.Banner(components.BannerErr, n.Word, nil) {
+			{ n.Message }
+		}
+	} else {
+		<div role="status">
+			<p class="panel-note">{ n.Message }</p>
+			for _, d := range n.Details {
+				<p class="panel-note">{ d }</p>
+			}
+			if n.Href != "" {
+				<p class="panel-note">
+					<a class="link" href={ templ.SafeURL(n.Href) }>
+						<span>{ n.HrefText }</span>
+						@components.Icon("arrow-right")
+					</a>
+				</p>
+			}
+		</div>
+	}
+}
+
+// DeploymentsPanel is the history, its live timeline and the redeploy
+// actions.
+templ DeploymentsPanel(p AppProps) {
+	<section id="deployments-panel" class="panel" aria-labelledby="deployments-h">
+		<div class="panel-head">
+			<h2 id="deployments-h" class="section-title">Deployments</h2>
+			if len(p.Deployments) > 0 {
+				<form class="panel-head-actions" method="post" action={ templ.SafeURL(appPath(p.Name, "/redeploy/preview")) } { redeployPreviewPost(p.Name)... }>
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<button type="submit" id="redeploy-latest" class="btn">
+						@components.Icon("arrow-right")
+						<span>Redeploy latest</span>
+					</button>
+				</form>
+			}
+		</div>
+		@SectionNotice(p.Notice, "deployments")
+		<div id="redeploy-modal">
+			if p.Modal != nil {
+				@RedeployDialog(*p.Modal)
+			}
+		</div>
+		if p.Live {
+			<div id="deployments" hx-ext="sse" sse-connect={ p.EventsURL } sse-swap="deployment" sse-close="finished">
+				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Rows: p.Deployments})
+			</div>
+		} else {
+			<div id="deployments">
+				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Rows: p.Deployments})
+			</div>
+		}
+	</section>
+}
+
+func redeployPreviewPost(app string) templ.Attributes {
+	return templ.Attributes{"hx-post": appPath(app, "/redeploy/preview"), "hx-target": "#redeploy-modal", "hx-swap": "innerHTML", "hx-disabled-elt": "find button"}
+}
+
+// RedeployDialog is the redeploy preview as a modal: the image changes and
+// the ignored services, then the confirmation.
+templ RedeployDialog(m RedeployModal) {
+	<dialog id="redeploy-dialog" class="modal" data-auto-open open?={ m.Open } aria-labelledby="redeploy-h">
+		<div class="modal-body">
+			<h3 id="redeploy-h" class="modal-title">Redeploy { m.App }</h3>
+			<p class="cell-muted">
+				Runs the images of deployment { m.From } with the current spec, environment overrides and secrets.
+			</p>
+			if len(m.Changes) == 0 {
+				<p>No image changes: every service already runs these images.</p>
+			} else {
+				<table class="tbl" data-redeploy-changes>
+					<thead>
+						<tr>
+							<th scope="col">Service</th>
+							<th scope="col">Now</th>
+							<th scope="col">After</th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, c := range m.Changes {
+							<tr>
+								<td><b>{ c.Service }</b></td>
+								<td><code>{ c.From }</code></td>
+								<td><code>{ c.To }</code></td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+			if len(m.Ignored) > 0 {
+				<p class="cell-muted">Not in the current spec, so left out:</p>
+				<ul class="changes">
+					for _, s := range m.Ignored {
+						<li><code>{ s }</code></li>
+					}
+				</ul>
+			}
+			<p class="cell-muted">Services that use an <code>image:</code> line follow the current spec, so they are not listed.</p>
+			<div id="redeploy-notice" aria-live="polite"></div>
+			<div class="setting-actions">
+				<a class="btn" href={ templ.SafeURL(appPath(m.App, "/deployments")) } data-close-dialog>Cancel</a>
+				<form class="contents" method="post" action={ templ.SafeURL(appPath(m.App, "/redeploy")) } { actionPost(appPath(m.App, "/redeploy"), "#deployments-panel")... }>
+					<input type="hidden" name="csrf" value={ m.CSRF }/>
+					<input type="hidden" name="deployment_id" value={ m.DeploymentID }/>
+					<button type="submit" class="btn btn-primary">
+						@components.Icon("check")
+						<span>Confirm redeploy</span>
+					</button>
+				</form>
+			</div>
+		</div>
+	</dialog>
+}
+
+// EnvPanel is the environment view with its override actions.
+templ EnvPanel(p AppProps) {
+	<section id="env-panel" class="panel" aria-labelledby="env-h">
+		<h2 id="env-h" class="section-title">Environment</h2>
+		@SectionNotice(p.Notice, "env")
+		if p.EnvError != "" {
+			<p class="panel-note">The environment cannot be shown: { p.EnvError }</p>
+		} else if len(p.Env) == 0 {
+			<p class="panel-note">No service has any environment variable.</p>
+		}
+		for _, s := range p.Env {
+			<h3 class="sub-title">{ s.Name }</h3>
+			<table class="tbl" data-env-service={ s.Name }>
+				<thead>
+					<tr>
+						<th scope="col">Variable</th>
+						<th scope="col">Value</th>
+						<th scope="col">Where it comes from</th>
+						<th scope="col"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, v := range s.Vars {
+						<tr>
+							<td><b>{ v.Name }</b></td>
+							<td><code class={ templ.KV("env-masked", v.Secret) }>{ v.Value }</code></td>
+							<td>
+								<span class="cell-muted">{ v.Source }</span>
+								if v.Note != "" {
+									<div class="cell-muted cell-sub">{ v.Note }</div>
+								}
+							</td>
+							<td class="cell-end">
+								if v.Overridden {
+									<form class="contents" method="post" action={ templ.SafeURL(appPath(p.Name, "/env/reset")) } { actionPost(appPath(p.Name, "/env/reset"), "#env-panel")... }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<input type="hidden" name="name" value={ v.Key }/>
+										<button type="submit" id={ "env-reset-" + v.Key } class="btn" aria-label={ "Reset " + v.Key }>Reset</button>
+									</form>
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+		if len(p.Services) > 0 {
+			<form class="action-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/env")) } { actionPost(appPath(p.Name, "/env"), "#env-panel")... }>
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="field">
+					<span class="label">Service</span>
+					<select class="input" name="service">
+						for _, s := range p.Services {
+							<option value={ s }>{ s }</option>
+						}
+					</select>
+				</label>
+				<label class="field">
+					<span class="label">Variable</span>
+					<input class="input" type="text" name="name" placeholder="NAME" autocomplete="off" spellcheck="false" required/>
+				</label>
+				<label class="field field-grow">
+					<span class="label">Value</span>
+					<input class="input" type="text" name="value" autocomplete="off" spellcheck="false"/>
+				</label>
+				<button type="submit" id="env-set" class="btn btn-primary">
+					@components.Icon("check")
+					<span>Set override</span>
+				</button>
+			</form>
+		}
+		<p class="panel-note">A change applies at the next deploy. Reset puts the spec file's value back.</p>
+	</section>
+}
+
+// SecretsPanel lists the secrets by name and sets one; the value input is
+// write-only.
+templ SecretsPanel(p AppProps) {
+	<section id="secrets-panel" class="panel" aria-labelledby="secrets-h">
+		<h2 id="secrets-h" class="section-title">Secrets</h2>
+		@SectionNotice(p.Notice, "secrets")
+		if len(p.Secrets) == 0 {
+			<p class="panel-note">This app has no secrets.</p>
+		} else {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Name</th>
+						<th scope="col">Last set</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, s := range p.Secrets {
+						<tr>
+							<td><b>{ s.Name }</b></td>
+							<td class="cell-muted">{ s.Set }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+		@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Button: "Set secret"})
+		<p class="panel-note">Secret values are never shown. Setting one again rotates it; a deploy picks it up.</p>
+	</section>
+}
+
+// BackupsPanel is the app's backup state with the run and check actions.
+templ BackupsPanel(p AppProps) {
+	<section id="backups-panel" class="panel" aria-labelledby="backups-h">
+		<h2 id="backups-h" class="section-title">Backups</h2>
+		@SectionNotice(p.Notice, "backups")
+		if len(p.Backups) == 0 {
+			<p class="panel-note">This app has nothing to back up.</p>
+		} else {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Resource</th>
+						<th scope="col">State</th>
+						<th scope="col">Last backup</th>
+						<th scope="col">Last check</th>
+						<th scope="col">Targets</th>
+						<th scope="col">Size</th>
+						<th scope="col"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, b := range p.Backups {
+						<tr>
+							<td><b>{ b.Resource }</b></td>
+							<td>
+								@components.Badge(b.Kind, b.Word)
+								if b.Error != "" {
+									<div class="cell-muted cell-sub">{ b.Error }</div>
+								}
+							</td>
+							<td class="cell-muted whitespace-nowrap">{ b.LastOK }</td>
+							<td class="cell-muted whitespace-nowrap">{ b.LastCheck }</td>
+							<td class="cell-muted">{ b.Targets }</td>
+							<td class="cell-muted whitespace-nowrap">{ b.Size }</td>
+							<td class="cell-end whitespace-nowrap">
+								@BackupButtons(BackupForms{RunAction: appPath(p.Name, "/backups/run"), CheckAction: appPath(p.Name, "/backups/check"),
+									Target: "#backups-panel", CSRF: p.CSRF, Resource: b.Name, Label: b.Resource})
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	</section>
+}
+
+// BackupButtons are one job's Run and Check forms.
+templ BackupButtons(f BackupForms) {
+	<form class="inline-form" method="post" action={ templ.SafeURL(f.RunAction) } { actionPost(f.RunAction, f.Target)... }>
+		<input type="hidden" name="csrf" value={ f.CSRF }/>
+		if f.App != "" {
+			<input type="hidden" name="app" value={ f.App }/>
+		}
+		<input type="hidden" name="resource" value={ f.Resource }/>
+		<button type="submit" id={ actionID(f.RunAction, f.App, f.Resource) } class="btn" aria-label={ "Back up " + f.Label + " now" }>Back up now</button>
+	</form>
+	<form class="inline-form" method="post" action={ templ.SafeURL(f.CheckAction) } { actionPost(f.CheckAction, f.Target)... }>
+		<input type="hidden" name="csrf" value={ f.CSRF }/>
+		if f.App != "" {
+			<input type="hidden" name="app" value={ f.App }/>
+		}
+		<input type="hidden" name="resource" value={ f.Resource }/>
+		if f.Full {
+			<label class="check-inline">
+				<input type="checkbox" name="full" value="true"/>
+				<span>Full</span>
+			</label>
+		}
+		<button type="submit" id={ actionID(f.CheckAction, f.App, f.Resource) } class="btn" aria-label={ "Check " + f.Label + " now" }>Check now</button>
+	</form>
+}
+
+func currentIf(on bool) string {
+	if on {
+		return "true"
+	}
+	return "false"
+}
+
+func containerKind(c ContainerRow) components.BadgeKind {
+	switch {
+	case c.Error != "", c.Health == "unhealthy", c.State == "dead", c.State == "exited":
+		return components.BadgeErr
+	case c.State == "restarting", c.Health == "starting", c.State == "created", c.State == "paused":
+		return components.BadgeWarn
+	case c.State == "running":
+		return components.BadgeOK
+	}
+	return components.BadgeNeutral
+}
+
+// telemetryOff is what a panel that needs telemetry says without it.
+templ telemetryOff(what string) {
+	<p class="panel-note">
+		{ what } need telemetry, which is off.
+		<a class="link" href="/settings/telemetry">
+			<span>Turn it on</span>
+			@components.Icon("arrow-right")
+		</a>
+	</p>
+}
+
+// TimelineProps is the deployment history: App and CSRF are for the
+// redeploy action of each row.
+type TimelineProps struct {
+	App, CSRF string
+	Rows      []DeployRow
+}
+
+// DeploymentTimeline is the deployment history: the fragment the page
+// holds and each event of /apps/{app}/events replaces.
+templ DeploymentTimeline(t TimelineProps) {
+	if len(t.Rows) == 0 {
+		<p class="panel-note">Nothing has been deployed yet.</p>
+	} else {
+		<table class="tbl">
+			<thead>
+				<tr>
+					<th scope="col">Deployment</th>
+					<th scope="col">State</th>
+					<th scope="col">Spec</th>
+					<th scope="col">Commit</th>
+					<th scope="col">Started</th>
+					<th scope="col">Took</th>
+					<th scope="col">By</th>
+					<th scope="col"><span class="sr-only">Actions</span></th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, d := range t.Rows {
+					<tr data-state={ d.State }>
+						<td class="cell-muted">{ d.ID }</td>
+						<td>
+							@components.Badge(d.Kind, d.Word)
+							if d.Error != "" {
+								<div class="deploy-error">{ d.Error }</div>
+							}
+						</td>
+						<td class="cell-muted">v{ strconv.Itoa(d.SpecVersion) }</td>
+						<td class="cell-muted"><code>{ d.Commit }</code></td>
+						<td class="cell-muted whitespace-nowrap">{ d.Started }</td>
+						<td class="cell-muted">{ d.Took }</td>
+						<td class="cell-muted">{ d.Actor }</td>
+						<td class="cell-end">
+							if d.State != "running" {
+								<form class="contents" method="post" action={ templ.SafeURL(appPath(t.App, "/redeploy/preview")) } { redeployPreviewPost(t.App)... }>
+									<input type="hidden" name="csrf" value={ t.CSRF }/>
+									<input type="hidden" name="deployment_id" value={ d.ID }/>
+									<button type="submit" id={ "redeploy-" + d.ID } class="btn" aria-label={ "Redeploy " + d.ID }>Redeploy this</button>
+								</form>
+							}
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	}
+}

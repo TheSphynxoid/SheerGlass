@@ -1,0 +1,141 @@
+package ingress
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+)
+
+// Names inside the Caddy config.
+const (
+	serverName = "sheerglass"
+	// pathsLog receives access logs of LogPaths routes, URIs kept; every
+	// other log deletes request URIs (and so query strings).
+	pathsLog = "paths"
+	// adminListen keeps Caddy's admin API on the container's loopback:
+	// no Docker network reaches it. Config arrives as a watched file.
+	adminListen = "localhost:2019"
+)
+
+// untrustedClientIPHeaders are client-address headers no peer may set:
+// SheerGlass never sends them, so any value is forged. CF-Connecting-IP is
+// handled apart (kept from cloudflared only); X-Forwarded-For and X-Real-IP
+// are overwritten with the client IP.
+var untrustedClientIPHeaders = []string{"True-Client-IP", "Forwarded", "X-Client-IP"}
+
+// CaddyConfig is sg-caddy's JSON config. It pins:
+//   - one server listening on :80 (TLS ends at Cloudflare), with a host
+//     matcher per route and a 404 for any other host;
+//   - reverse_proxy with flush_interval -1 (never buffer) and no timeouts on
+//     the proxy or its transport. The server sets only read_header_timeout
+//     1m (time to receive a request's headers) and idle_timeout 5m (an idle
+//     keep-alive connection between requests), Caddy's own defaults made
+//     explicit. No read, write or response-header timeout exists, so
+//     nothing cuts a request or response body in flight;
+//   - the client address: only cloudflared, at its pinned address on sg-edge
+//     (EdgeAddresses), is a trusted proxy; not the rest of sg-edge, whose
+//     gateway carries traffic from the host. From cloudflared, the client IP
+//     is CF-Connecting-IP, which passes to the upstream unchanged. From any
+//     other peer CF-Connecting-IP is deleted and the client IP is the peer
+//     address. X-Forwarded-For and X-Real-IP are set to exactly that client
+//     IP: one entry, never cloudflared's address, a duplicate or a forged
+//     value. The other client-address headers upstreams might trust
+//     (untrustedClientIPHeaders) are deleted from every request, whatever
+//     the peer;
+//   - logs: request URIs (paths and query strings) and Referer are deleted
+//     from every log, except access logs of LogPaths routes.
+func CaddyConfig(routes []Route, edgeSubnet string) ([]byte, error) {
+	cfdIP, _, err := EdgeAddresses(edgeSubnet)
+	if err != nil {
+		return nil, err
+	}
+	trusted := []string{netip.PrefixFrom(cfdIP, 32).String()}
+	seen := map[string]bool{}
+	loud := map[string]any{}
+	caddyRoutes := []any{map[string]any{
+		"match": []any{map[string]any{"not": []any{map[string]any{"remote_ip": map[string]any{"ranges": trusted}}}}},
+		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{
+			"delete": []string{"CF-Connecting-IP"},
+		}}},
+	}}
+	for _, r := range routes {
+		if r.Domain == "" {
+			return nil, fmt.Errorf("ingress: route to %s has no domain", r.Upstream)
+		}
+		if seen[r.Domain] {
+			return nil, fmt.Errorf("ingress: domain %s is routed twice", r.Domain)
+		}
+		seen[r.Domain] = true
+		host, port, err := net.SplitHostPort(r.Upstream)
+		if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("ingress: domain %s: upstream %q is not container:port", r.Domain, r.Upstream)
+		}
+		if r.LogPaths {
+			loud[r.Domain] = pathsLog
+		}
+		caddyRoutes = append(caddyRoutes, map[string]any{
+			"match": []any{map[string]any{"host": []string{r.Domain}}},
+			"handle": []any{map[string]any{
+				"handler":        "reverse_proxy",
+				"upstreams":      []any{map[string]any{"dial": r.Upstream}},
+				"flush_interval": -1,
+				"headers": map[string]any{"request": map[string]any{
+					"set": map[string]any{
+						"X-Forwarded-For": []string{"{http.vars.client_ip}"},
+						"X-Real-IP":       []string{"{http.vars.client_ip}"},
+					},
+					"delete": untrustedClientIPHeaders,
+				}},
+			}},
+			"terminal": true,
+		})
+	}
+	caddyRoutes = append(caddyRoutes, map[string]any{
+		"handle": []any{map[string]any{"handler": "static_response", "status_code": 404}},
+	})
+
+	serverLogs := map[string]any{}
+	quiet := map[string]any{"encoder": map[string]any{
+		"format": "filter",
+		"wrap":   map[string]any{"format": "json"},
+		"fields": map[string]any{
+			"request>uri":             map[string]any{"filter": "delete"},
+			"request>headers>Referer": map[string]any{"filter": "delete"},
+		},
+	}}
+	logs := map[string]any{"default": quiet}
+	if len(loud) > 0 {
+		serverLogs["logger_names"] = loud
+		quiet["exclude"] = []string{"http.log.access." + pathsLog}
+		logs[pathsLog] = map[string]any{
+			"encoder": map[string]any{"format": "json"},
+			"include": []string{"http.log.access." + pathsLog},
+		}
+	}
+
+	cfg := map[string]any{
+		"admin":   map[string]any{"listen": adminListen},
+		"logging": map[string]any{"logs": logs},
+		"apps": map[string]any{"http": map[string]any{"servers": map[string]any{serverName: map[string]any{
+			"listen":              []string{":80"},
+			"automatic_https":     map[string]any{"disable": true},
+			"trusted_proxies":     map[string]any{"source": "static", "ranges": trusted},
+			"read_header_timeout": "1m",
+			"idle_timeout":        "5m",
+			"client_ip_headers":   []string{"CF-Connecting-IP"},
+			"logs":                serverLogs,
+			"routes":              caddyRoutes,
+		}}}},
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // keep "request>uri" readable
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(cfg); err != nil {
+		return nil, fmt.Errorf("ingress: caddy config: %w", err)
+	}
+	return buf.Bytes(), nil
+}

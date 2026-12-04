@@ -1,0 +1,46 @@
+# /etc/sheerglass/agent.yaml: the SheerGlass agent on one machine.
+# Install it root:root, mode 0600. Every <angle-bracket> value is a
+# placeholder: replace it. Lines marked "default" show the value used when
+# the key is left out.
+
+# This machine's name in SheerGlass (lowercase letters, digits, dashes).
+# Required.
+node_name: "<node-name>"
+
+# The control plane, on the tailnet. Required.
+server: "http://<tailscale-ip>:7700"
+
+# The node token `sheerglass-agent join` writes (mode 0600).
+token_file: /etc/sheerglass/agent.token      # default
+
+# Persisted assignment and node id.
+state_dir: /var/lib/sheerglass               # default
+
+# Volumes, container files and the on-node backup repository live here:
+# the volume made by deploy/host-setup-plan.sh. Required; an absolute path.
+data_root: /srv/sheerglass
+
+location: datacenter                         # default; or home
+availability: always-on                      # default; or best-effort
+
+# A docker config.json whose plain "auths" entries authenticate image pulls
+# (`docker login ghcr.io` as root, with no credsStore).
+registry_auth_file: /root/.docker/config.json   # default
+
+# The host restic binary (installed by the owner). (default: restic)
+restic_path: restic
+
+# The host rsync binary `sheerglass resource import volume` runs (installed
+# by the owner). (default: rsync)
+rsync_path: rsync
+
+# Host directories `sheerglass resource import volume` may copy from. Empty
+# (the default): volume imports are refused. A source must resolve, symlinks
+# followed, inside one of these. Whatever they say, imports never read /etc,
+# /root, /home, /proc, /sys, /dev, /boot, /run, state_dir, data_root,
+# /var/lib/sheerglassd or /var/lib/sheerglass. Set it before an import to
+# the narrowest directory holding the data, for example for the Galerie
+# takeover (docs/runbooks/galerie-takeover.md, before step 4):
+#   import_roots: ["/data/galerie"]
+# then restart the agent. Empty it again once the imports are done.
+import_roots: []

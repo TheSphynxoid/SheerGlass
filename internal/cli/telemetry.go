@@ -1,0 +1,75 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+)
+
+// DefaultLogsSince is how far back logs starts.
+const DefaultLogsSince = time.Hour
+
+// logs prints an app's (or one service's) log lines; with -f it keeps
+// printing new ones until interrupted.
+func (c *CLI) logs(ctx context.Context, args []string) error {
+	f := c.newFlags("logs", "logs <app> [service] [-f] [--since 1h]")
+	follow := f.Bool("f", false, "follow new lines")
+	since := f.Duration("since", DefaultLogsSince, "how far back to start")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 1 || len(pos) > 2 {
+		return f.usageError()
+	}
+	var service string
+	if len(pos) == 2 {
+		service = pos[1]
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	rc, err := cl.Logs(ctx, pos[0], service, *since, *follow)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	if _, err := io.Copy(c.Stdout, rc); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+// metrics prints each service's latest CPU and memory and its restarts
+// over the last hour.
+func (c *CLI) metrics(ctx context.Context, args []string) error {
+	f := c.newFlags("metrics", "metrics <app>")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	m, err := cl.Metrics(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	t := newTable(c.Stdout)
+	fmt.Fprintln(t, "SERVICE\tCPU\tMEMORY\tRESTARTS (1H)")
+	for _, s := range m.Services {
+		name := s.Service
+		if name == "" {
+			name = s.Resource + " (resource)"
+		}
+		fmt.Fprintf(t, "%s\t%.1f%%\t%s\t%d\n", name, s.CPUPercent, humanBytes(s.MemoryBytes), s.Restarts1h)
+	}
+	return t.Flush()
+}

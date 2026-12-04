@@ -1,0 +1,101 @@
+package components
+
+// NavItem is one sidebar entry.
+type NavItem struct {
+	Key, Label, Href, Icon string
+}
+
+// Nav is the sidebar, in order. LayoutProps.Active names an item by Key.
+var Nav = []NavItem{
+	{"overview", "Overview", "/", "layout-grid"},
+	{"apps", "Apps", "/apps", "box"},
+	{"backups", "Backups", "/backups", "archive"},
+	{"logs", "Logs & metrics", "/logs", "chart-line"},
+	{"secrets", "Secrets", "/secrets", "lock"},
+	{"nodes", "Nodes", "/nodes", "server"},
+	{"dns", "DNS", "/dns", "globe"},
+	{"settings", "Settings", "/settings", "settings"},
+	{"audit", "Audit", "/audit", "file-text"},
+}
+
+func current(on bool) templ.Attributes {
+	if on {
+		return templ.Attributes{"aria-current": "page"}
+	}
+	return nil
+}
+
+// Wordmark is the SheerGlass mark and name.
+templ Wordmark() {
+	<span class="brand-mark" aria-hidden="true"></span>
+	<span class="brand-name">SheerGlass</span>
+}
+
+// NavContext is the sidebar one level deeper, inside one thing (an app):
+// the way Back out, the thing's name as Title, and its sections, the
+// Active one (by Key) marked aria-current="page".
+type NavContext struct {
+	Back   NavItem
+	Title  string
+	Items  []NavItem
+	Active string
+}
+
+// Sidebar is the darkened-glass navigation: the wordmark, the nine
+// screens (the active one marked aria-current="page") and the version.
+templ Sidebar(active, version string) {
+	@sidebarShell(version) {
+		<nav class="nav" aria-label="Main">
+			for _, it := range Nav {
+				@navEntry(it, it.Key == active)
+			}
+		</nav>
+	}
+}
+
+// ContextSidebar is the sidebar inside c: the way back, c's title and its
+// sections, in place of the nine screens.
+templ ContextSidebar(c NavContext, version string) {
+	@sidebarShell(version) {
+		<nav class="nav" aria-label={ c.Title + " sections" }>
+			<a class="nav-item nav-back" href={ templ.SafeURL(c.Back.Href) } title={ c.Back.Label }>
+				if c.Back.Icon != "" {
+					@Icon(c.Back.Icon)
+				}
+				<span class="nav-label">{ c.Back.Label }</span>
+			</a>
+			<div class="nav-title" title={ c.Title }>{ c.Title }</div>
+			for _, it := range c.Items {
+				@navEntry(it, it.Key == c.Active)
+			}
+		</nav>
+	}
+}
+
+// navEntry is one sidebar entry.
+templ navEntry(it NavItem, on bool) {
+	<a class="nav-item" href={ templ.SafeURL(it.Href) } title={ it.Label } { current(on)... }>
+		@Icon(it.Icon)
+		<span class="nav-label">{ it.Label }</span>
+	</a>
+}
+
+// sidebarShell is the sidebar around its nav (children): the wordmark on
+// top, the version at the foot.
+templ sidebarShell(version string) {
+	<aside class="sidebar">
+		<a class="brand" href="/">
+			@Wordmark()
+		</a>
+		{ children... }
+		<div class="sidebar-foot">
+			if version != "" {
+				{ version + " · tailnet only" }
+			} else {
+				tailnet only
+			}
+			{ " · " }
+			<a class="sidebar-docs" href="/llms.txt">Docs</a>
+		</div>
+	</aside>
+}

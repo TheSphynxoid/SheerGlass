@@ -1,0 +1,168 @@
+package settings
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+)
+
+// Cloudflare is the Cloudflare group as the rest of the code reads it. The
+// token itself stays in the vault; TokenSet says whether it is there.
+type Cloudflare struct {
+	Enabled   bool
+	AccountID string
+	// Zones are the zones SheerGlass may write DNS in (cloudflare.zones).
+	Zones    []config.ZoneConf
+	TokenSet bool
+}
+
+// ZoneNames returns the names of the managed zones, in their order.
+func (c Cloudflare) ZoneNames() []string {
+	names := make([]string, 0, len(c.Zones))
+	for _, z := range c.Zones {
+		names = append(names, z.Name)
+	}
+	return names
+}
+
+// Snapshot is one org's settings, built by Build and never modified after:
+// share it, don't change it. Required settings that are unset are "".
+type Snapshot struct {
+	Domain, Registry string
+	// RegistryUser and RegistryTokenSet are the nodes' pull login; the
+	// token itself stays in the vault (RegistryPullTokenVault).
+	RegistryUser     string
+	RegistryTokenSet bool
+	Cloudflare       Cloudflare
+	Ingress          config.IngressConf
+	Sizes            map[string]config.Size
+	Backup           config.BackupConf
+	// Telemetry.Node is "" while telemetry is off (the rest of the code
+	// reads an empty node as off); when on, it is telemetry.node or, if
+	// that is empty, ingress.node.
+	Telemetry            config.TelemetryConf
+	TelemetryEnabled     bool
+	RecoveryKeyConfirmed bool
+	// AutoPatchUpdates: install newer patch releases automatically.
+	AutoPatchUpdates   bool
+	ChecklistDismissed []string
+}
+
+// Build makes a snapshot from stored values (setting key to JSON). An
+// absent key, or a JSON null, takes its default. secretsSet says, by
+// setting key, which secret settings have a value in the vault; a secret
+// key present in values (a save in progress) is validated and counts as
+// set, and its value is not kept. Each value is validated on its own, and
+// then the cross-key rules run (Check). Errors name the key.
+func Build(values map[string]json.RawMessage, secretsSet map[string]bool) (*Snapshot, error) {
+	var errs []error
+	for _, k := range sortedKeys(values) {
+		if _, ok := index[k]; !ok {
+			errs = append(errs, fmt.Errorf("%s: unknown setting", k))
+		}
+	}
+	s := &Snapshot{}
+	for _, e := range registry {
+		r, ok := values[e.Key]
+		if ok && isNull(r) {
+			ok = false
+		}
+		if e.Secret {
+			if ok {
+				if err := e.Validate(r); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", e.Key, err))
+					continue
+				}
+			}
+			if ok || secretsSet[e.Key] {
+				e.set(s, "")
+			}
+			continue
+		}
+		if !ok {
+			if e.Required {
+				continue // unset: deploys refuse until it is set
+			}
+			r = e.defaultJSON()
+		}
+		v, err := e.parse(r)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", e.Key, err))
+			continue
+		}
+		e.set(s, v)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	switch {
+	case !s.TelemetryEnabled:
+		s.Telemetry.Node = ""
+	case s.Telemetry.Node == "":
+		s.Telemetry.Node = s.Ingress.Node
+	}
+	if err := s.Check(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Check applies the rules between keys. A switch that is off
+// (cloudflare.enabled, telemetry.enabled) allows its group incomplete.
+func (s *Snapshot) Check() error {
+	var errs []error
+	if s.Cloudflare.Enabled {
+		var missing []string
+		if s.Cloudflare.AccountID == "" {
+			missing = append(missing, "cloudflare.account_id")
+		}
+		if len(s.Cloudflare.Zones) == 0 {
+			missing = append(missing, "cloudflare.zones")
+		}
+		if !s.Cloudflare.TokenSet {
+			missing = append(missing, "cloudflare.api_token")
+		}
+		if len(missing) > 0 {
+			errs = append(errs, fmt.Errorf("cloudflare.enabled: Cloudflare is on but %s %s not set",
+				strings.Join(missing, ", "), isAre(len(missing))))
+		}
+		if d := s.Domain; d != "" && len(s.Cloudflare.Zones) > 0 &&
+			!slices.ContainsFunc(s.Cloudflare.Zones, func(z config.ZoneConf) bool { return z.Name == d }) {
+			errs = append(errs, fmt.Errorf("domain: %q is not one of cloudflare.zones (%s); with Cloudflare on, the default domain must be a managed zone",
+				d, strings.Join(s.Cloudflare.ZoneNames(), ", ")))
+		}
+	}
+	if s.TelemetryEnabled {
+		if s.Telemetry.Node == "" {
+			errs = append(errs, errors.New("telemetry.enabled: telemetry is on but there is no node (set telemetry.node or ingress.node)"))
+		}
+		var missing []string
+		for _, k := range config.TelemetryImageKeys {
+			if s.Telemetry.Images[k] == "" {
+				missing = append(missing, "telemetry.images."+k)
+			}
+		}
+		if len(missing) > 0 {
+			errs = append(errs, fmt.Errorf("telemetry.enabled: telemetry is on but %s %s not set (images are pinned in settings, never in code)",
+				strings.Join(missing, ", "), isAre(len(missing))))
+		}
+	}
+	if s.Telemetry.VMPort == s.Telemetry.VLPort {
+		errs = append(errs, fmt.Errorf("telemetry.vm_port and telemetry.vl_port are both %d; they must differ", s.Telemetry.VMPort))
+	}
+	if t := s.Backup.SelfTarget; t != "" && !slices.ContainsFunc(s.Backup.Targets, func(c config.TargetConf) bool { return c.Name == t }) {
+		errs = append(errs, fmt.Errorf("backup.self_target: %q is not one of backup.targets", t))
+	}
+	return errors.Join(errs...)
+}
+
+func isAre(n int) string {
+	if n == 1 {
+		return "is"
+	}
+	return "are"
+}

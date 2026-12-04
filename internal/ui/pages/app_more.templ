@@ -1,0 +1,142 @@
+package pages
+
+import (
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// ResourceRow is one resource of the app's spec: its fields (paths below
+// the resource) and its backup state ("" Word when it has no backup job).
+type ResourceRow struct {
+	Name   string
+	Fields []SpecRow
+	Kind   components.BadgeKind
+	Word   string
+}
+
+// MetricsPanel is the app's CPU and memory chart.
+templ MetricsPanel(p AppProps) {
+	<section class="panel" aria-labelledby="metrics-h">
+		<h2 id="metrics-h" class="section-title">Metrics, last hour</h2>
+		if p.Telemetry {
+			<div class="chart" data-metrics={ p.MetricsURL } role="img" aria-label="CPU and memory of the app over the last hour"></div>
+		} else {
+			@telemetryOff("Metrics")
+		}
+	</section>
+}
+
+// LogsPanel is the app's live log tail with its service filter.
+templ LogsPanel(p AppProps) {
+	<section class="panel" aria-labelledby="logs-h">
+		<h2 id="logs-h" class="section-title">Logs</h2>
+		if p.Telemetry {
+			<nav class="log-filters" aria-label="Log service">
+				for _, f := range p.LogFilters {
+					<a class={ "log-filter", templ.KV("log-filter-on", f.Active) } href={ templ.SafeURL(f.Href) } aria-current={ currentIf(f.Active) }>{ f.Name }</a>
+				}
+			</nav>
+			<div class="sg-log" data-log role="log" aria-label="Live log tail" tabindex="0" hx-ext="sse" sse-connect={ p.LogsURL } sse-swap="line" sse-close="ended" hx-swap="beforeend"></div>
+		} else {
+			@telemetryOff("Logs")
+		}
+	</section>
+}
+
+// SpecPanel is the spec file explained, each domain the dashboard
+// overrides marked next to the file's value.
+templ SpecPanel(p AppProps) {
+	<section class="panel" aria-labelledby="spec-h">
+		<h2 id="spec-h" class="section-title">Spec, version { strconv.Itoa(p.SpecVersion) }</h2>
+		<table class="tbl">
+			<thead>
+				<tr>
+					<th scope="col">Field</th>
+					<th scope="col">Value</th>
+					<th scope="col">What it means</th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, f := range p.Spec {
+					<tr>
+						<td class="cell-muted">{ f.Path }</td>
+						<td>
+							<code>{ f.Value }</code>
+							if v, ok := p.SpecOverrides[f.Path]; ok {
+								<div class="cell-sub">
+									overridden in dashboard: <code>{ v }</code>
+									<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecDomains)) }>Domains</a>
+								</div>
+							}
+						</td>
+						<td class="explain">{ f.Explain }</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+		<p class="panel-note">
+			These are the values of sheerglass.yaml as last deployed. Environment overrides are under
+			<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecEnv)) }>Env and secrets</a>.
+		</p>
+	</section>
+}
+
+// ResourcesPanel is the app's resources: what the spec asks for and
+// whether each is backed up.
+templ ResourcesPanel(p AppProps) {
+	<section id="resources-panel" class="panel" aria-labelledby="resources-h">
+		<h2 id="resources-h" class="section-title">Resources</h2>
+		if len(p.Resources) == 0 {
+			<p class="panel-note">This app's spec has no resources (databases or volumes).</p>
+		} else {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Resource</th>
+						<th scope="col">Spec</th>
+						<th scope="col">Backup</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, res := range p.Resources {
+						<tr>
+							<td><b>{ res.Name }</b></td>
+							<td>
+								for _, f := range res.Fields {
+									<div><span class="cell-muted">{ f.Path }</span> <code>{ f.Value }</code></div>
+								}
+							</td>
+							<td>
+								if res.Word != "" {
+									@components.Badge(res.Kind, res.Word)
+								} else {
+									<span class="cell-muted">—</span>
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+		<p class="panel-note">
+			Backups are run and checked under
+			<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecBackups)) }>Backups</a>.
+			Data is imported into a resource with <code>sheerglass resource import</code>.
+		</p>
+	</section>
+}
+
+// AppAuditPanel is the app's newest audit entries.
+templ AppAuditPanel(p AppProps) {
+	<section id="app-audit-panel" class="panel" aria-labelledby="app-audit-h">
+		<h2 id="app-audit-h" class="section-title">Audit</h2>
+		@AuditEntries(p.Audit)
+		<p class="panel-note">
+			<a class="link" href={ templ.SafeURL(p.AuditHref) }>
+				<span>Older entries and filters on the Audit page</span>
+				@components.Icon("arrow-right")
+			</a>
+		</p>
+	</section>
+}

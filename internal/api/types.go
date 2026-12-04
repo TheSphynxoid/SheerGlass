@@ -1,0 +1,520 @@
+// Package api is the control plane HTTP JSON API served by sheerglassd on the
+// tailnet, and the Client used by the CLI (owner) and agents (nodes).
+// Field names are snake_case on the wire; errors are {"error": "..."}.
+package api
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+)
+
+// EnvVar is one variable of the env view; secret values are masked.
+type EnvVar = resolve.EnvVar
+
+// MetricsSummary answers GET /v1/apps/{app}/metrics: per service (or
+// managed resource) CPU %, memory bytes and restarts over the last hour.
+type MetricsSummary = telemetry.Summary
+
+// ServiceMetrics is one entry of a MetricsSummary.
+type ServiceMetrics = telemetry.ServiceMetrics
+
+// Series answers GET /v1/apps/{app}/metrics?range=: CPU and memory over
+// time on one shared time axis, gaps null.
+type Series = telemetry.Series
+
+// ErrorBody is every error response.
+type ErrorBody struct {
+	Error string `json:"error"`
+}
+
+// DeployRequest is the body of POST /v1/apps/{app}/deploy.
+type DeployRequest struct {
+	Spec   string            `json:"spec"`
+	Images map[string]string `json:"images"` // service -> image by digest
+	// Commit is the git commit the deployment came from: 40 or 64 lowercase hex,
+	// optionally followed by "-dirty". Empty when unknown.
+	Commit string `json:"commit,omitempty"`
+}
+
+// DeployResponse answers a deploy. Warnings report what the deploy could
+// not do outside the machines (tunnel routes, DNS records); they never undo
+// it.
+type DeployResponse struct {
+	DeploymentID string   `json:"deployment_id"`
+	Warnings     []string `json:"warnings,omitempty"`
+}
+
+// DomainPlan is what changing an exposed service's domain does: the host
+// moves From one To another (To is the spec file's domain on a reset), in
+// the managed zones named ("" when none holds the host). OldRecordKept:
+// Cloudflare is on and a managed zone holds From, so its DNS record is left
+// in place unless the change asks to delete it. OldRecordManaged: From has
+// a record SheerGlass manages, which the change can delete (delete_old).
+// Gap says what the change costs while it runs.
+type DomainPlan struct {
+	From             string `json:"from"`
+	To               string `json:"to"`
+	ZoneFrom         string `json:"zone_from"`
+	ZoneTo           string `json:"zone_to"`
+	OldRecordKept    bool   `json:"old_record_kept"`
+	OldRecordManaged bool   `json:"old_record_managed"`
+	Gap              string `json:"gap"`
+}
+
+// DomainChangeResponse answers a domain change: the redeploy, and whether
+// the old host's DNS record was deleted (when asked). A delete that did not
+// happen is one of the warnings; the change stands.
+type DomainChangeResponse struct {
+	DeployResponse
+	OldRecordDeleted bool `json:"old_record_deleted,omitempty"`
+}
+
+// RedeployRequest is the body of POST /v1/apps/{app}/redeploy.
+type RedeployRequest struct {
+	DeploymentID string `json:"deployment_id,omitempty"` // "" = the latest
+}
+
+// ImageChange is one service's image moving from one reference to another.
+type ImageChange struct {
+	Service string `json:"service"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+}
+
+// RedeployPlan is what a redeploy changes: From is the deployment whose
+// images are reused, Changes the services whose image differs from the
+// latest deployment's, Ignored the services of From the current spec no
+// longer has. Services that use `image:` (no build) are not in Changes: they
+// follow the current spec.
+type RedeployPlan struct {
+	From    string        `json:"from"`
+	Changes []ImageChange `json:"changes"`
+	Ignored []string      `json:"ignored"`
+}
+
+// RedeployResponse answers a redeploy. A dry run has an empty deployment id.
+type RedeployResponse struct {
+	DeployResponse
+	Plan RedeployPlan `json:"plan"`
+}
+
+// Info answers GET /v1/info: the registry the CLI pushes builds to, the
+// platform's domain and the server's version.
+type Info struct {
+	Registry string `json:"registry"`
+	Domain   string `json:"domain"`
+	Version  string `json:"version"`
+}
+
+// DeploymentStatus answers GET /v1/deployments/{id}. State is "running",
+// "done" or "failed"; Error says why it failed.
+type DeploymentStatus struct {
+	ID       string   `json:"id"`
+	App      string   `json:"app"`
+	State    string   `json:"state"`
+	Error    string   `json:"error,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// EnvResponse is the env view of an app.
+type EnvResponse struct {
+	Services map[string][]EnvVar `json:"services"`
+}
+
+// ValueRequest is the body of PUT env and secret endpoints.
+type ValueRequest struct {
+	Value string `json:"value"`
+}
+
+// RevealResponse carries a revealed secret value.
+type RevealResponse struct {
+	Value string `json:"value"`
+}
+
+// Deployment is one rollout of an app.
+type Deployment struct {
+	ID          string            `json:"id"`
+	App         string            `json:"app"`
+	SpecVersion int               `json:"spec_version"`
+	Images      map[string]string `json:"images"`
+	State       string            `json:"state"` // "running" | "done" | "failed"
+	Error       string            `json:"error,omitempty"`
+	Actor       string            `json:"actor"`
+	Commit      string            `json:"commit,omitempty"`
+	StartedAt   time.Time         `json:"started_at"`
+	FinishedAt  time.Time         `json:"finished_at"`
+}
+
+// AppStatus is one app in /v1/status.
+type AppStatus struct {
+	Name             string         `json:"name"`
+	SpecVersion      int            `json:"spec_version"`
+	LatestDeployment *Deployment    `json:"latest_deployment"`
+	Volumes          []VolumeStatus `json:"volumes"`
+}
+
+// VolumeStatus is an app volume's latest reported use. Level is "ok",
+// "warn" (90% of the cap) or "full" (the cap; new deploys are refused).
+type VolumeStatus struct {
+	Name      string `json:"name"`
+	UsedBytes int64  `json:"used_bytes"`
+	CapBytes  int64  `json:"cap_bytes"` // 0 = grows
+	Level     string `json:"level"`
+}
+
+// Disk describes one filesystem on a node.
+type Disk struct {
+	Mount     string `json:"mount"`
+	SizeBytes int64  `json:"size_bytes"`
+	FreeBytes int64  `json:"free_bytes"`
+}
+
+// GPU describes one GPU on a node.
+type GPU struct {
+	Model    string `json:"model"`
+	MemoryMB int    `json:"memory_mb"`
+}
+
+// NodeInfo is what an agent tells the server about its machine.
+type NodeInfo struct {
+	Name         string `json:"name"`
+	Arch         string `json:"arch"`
+	Location     string `json:"location"`
+	Availability string `json:"availability"`
+	CPUs         int    `json:"cpus"`
+	MemoryMB     int    `json:"memory_mb"`
+	Disks        []Disk `json:"disks"`
+	GPUs         []GPU  `json:"gpus"`
+}
+
+// NodeStatus is one node in /v1/status.
+type NodeStatus struct {
+	ID string `json:"id"`
+	NodeInfo
+	LastSeen time.Time `json:"last_seen"`
+	// RegistryLogin says whether the node's Docker is logged in to the
+	// configured registry's host, from the node's latest report and the live
+	// registry setting. Nil: unknown (no registry set, or an agent that does
+	// not report registry hosts).
+	RegistryLogin *bool `json:"registry_login,omitempty"`
+}
+
+// BackupStatus is one resource's backup state; Resource is "<app>/<resource>".
+type BackupStatus = backup.Status
+
+// BackupResult is the body of POST /v1/nodes/{id}/backups: one run's
+// outcome. Error is restic's or the database tools' exit text only.
+type BackupResult = backup.Result
+
+// BackupRequest is an on-demand run a node fetches from
+// GET /v1/nodes/{id}/backup-requests.
+type BackupRequest = backup.Request
+
+// BackupRequestsResponse answers GET /v1/nodes/{id}/backup-requests.
+type BackupRequestsResponse struct {
+	Requests []BackupRequest `json:"requests"`
+}
+
+// BackupRunRequest is the body of POST /v1/backups/run and
+// POST /v1/backups/check; Full applies to checks only.
+type BackupRunRequest struct {
+	App      string `json:"app"`
+	Resource string `json:"resource"`
+	Full     bool   `json:"full,omitempty"`
+}
+
+// BackupRunResponse answers an on-demand run: the request the node picks up.
+type BackupRunResponse struct {
+	RequestID string `json:"request_id"`
+}
+
+// ImportRequest is the body of POST /v1/apps/{app}/resources/{resource}/import.
+type ImportRequest = backup.ImportSpec
+
+// ImportResponse answers an import request: the request the node picks up.
+type ImportResponse struct {
+	RequestID string `json:"request_id"`
+}
+
+// ImportResult is the body of POST /v1/nodes/{id}/imports: one import's
+// outcome. Error is the tools' exit text and the verification's findings.
+type ImportResult = backup.ImportResult
+
+// Import states.
+const (
+	ImportPending = "pending"
+	ImportDone    = "done"
+	ImportFailed  = "failed"
+)
+
+// ImportStatus answers GET /v1/imports/{id}. State is pending, done or
+// failed (also when no node picked the request up in time); Result is the
+// node's report, once there is one.
+type ImportStatus struct {
+	ID         string        `json:"id"`
+	App        string        `json:"app"`
+	Resource   string        `json:"resource"`
+	Kind       string        `json:"kind"`
+	Node       string        `json:"node"`
+	State      string        `json:"state"`
+	Error      string        `json:"error,omitempty"`
+	Result     *ImportResult `json:"result,omitempty"`
+	CreatedAt  time.Time     `json:"created_at"`
+	FinishedAt time.Time     `json:"finished_at"`
+}
+
+// Status is the answer of GET /v1/status. SelfBackup is the state of the
+// control plane's own off-box backup, shown first.
+type Status struct {
+	SelfBackup string `json:"self_backup"`
+	// SelfBackupState is the control plane's own backup state (backup.SelfProtected,
+	// SelfNone, SelfFailed, SelfStale, SelfNever); SelfBackupTarget names its
+	// off-box target ("" when none).
+	SelfBackupState  string         `json:"self_backup_state"`
+	SelfBackupTarget string         `json:"self_backup_target,omitempty"`
+	Apps             []AppStatus    `json:"apps"`
+	Nodes            []NodeStatus   `json:"nodes"`
+	Backups          []BackupStatus `json:"backups"`
+	// Warnings are what needs the owner's attention (WarnSelfBackup,
+	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey).
+	Warnings []Warning `json:"warnings"`
+}
+
+// Warning kinds.
+const (
+	// WarnSelfBackup: the control plane's state is not backed up off-box
+	// (no self target, or its last run failed). Message is the self-backup
+	// line.
+	WarnSelfBackup = "self-backup"
+	// WarnBackupFailed: a backup job's latest run failed.
+	WarnBackupFailed = "backup-failed"
+	// WarnSettingApply: a group's settings are saved but their apply
+	// failed; Key is the group's first key.
+	WarnSettingApply = "setting-apply"
+	// WarnRecoveryKey: the owner has not confirmed the recovery key is
+	// stored off the box (ConfirmRecoveryKey). Key is the setting it sets.
+	WarnRecoveryKey = "recovery-key"
+	// WarnUpdateAvailable: the box saw a SheerGlass release newer than the
+	// running one.
+	WarnUpdateAvailable = "update-available"
+)
+
+// Warning is one thing in Status that needs attention. Its message never
+// carries a secret value.
+type Warning struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+	Key     string `json:"key,omitempty"`
+}
+
+// RegisterRequest is the body of POST /v1/nodes/register; the join token goes
+// in the Authorization header.
+type RegisterRequest struct {
+	Node NodeInfo `json:"node"`
+}
+
+// RegisterResponse answers a registration. NodeToken is shown only here.
+type RegisterResponse struct {
+	NodeID    string `json:"node_id"`
+	NodeToken string `json:"node_token"`
+}
+
+// Container states an agent reports.
+const (
+	StateRunning = "running"
+	HealthOK     = "healthy"
+)
+
+// ContainerState is the observed state of one managed container.
+type ContainerState struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`            // docker state: "running", "exited", ...
+	Health string `json:"health,omitempty"` // "" (no check), "starting", "healthy", "unhealthy"
+	Error  string `json:"error,omitempty"`  // why it could not be applied or started
+}
+
+// Event is something the agent wants the owner to know, e.g. a rejected
+// assignment.
+type Event struct {
+	At      time.Time `json:"at"`
+	Kind    string    `json:"kind"`
+	Message string    `json:"message"`
+}
+
+// Report is the body of POST /v1/nodes/{id}/report.
+type Report struct {
+	Generation int64 `json:"generation"` // the assignment generation applied
+	// Seen is the highest generation the agent received, applied or
+	// rejected (>= Generation). A control plane whose counter is below it
+	// raises the counter, so its next assignment is one the agent fetches.
+	Seen       int64            `json:"seen,omitempty"`
+	Containers []ContainerState `json:"containers"`
+	// ContainersUnknown says the agent could not list its containers;
+	// Containers is then empty and means "no information", not "nothing
+	// running".
+	ContainersUnknown bool    `json:"containers_unknown,omitempty"`
+	Events            []Event `json:"events"`
+	// Volumes is the latest measured use of each volume of the applied
+	// assignment; it replaces what the node reported before.
+	Volumes []VolumeUsage `json:"volumes,omitempty"`
+	// RegistryHosts are the registry hostnames the node's Docker config has
+	// an auths entry for (never credentials). Unlike the other lists it has
+	// no omitempty: an empty list says "logged in nowhere", an absent field
+	// (an older agent, or an unreadable config) says "unknown".
+	RegistryHosts []string `json:"registry_hosts"`
+	// Upgrade is the outcome of the node's last self-upgrade (an agent
+	// following its server), sent once: completed, rolled_back or failed.
+	// It is audited as upgrade.<event> with the node as target.
+	Upgrade *UpgradeRecord `json:"upgrade,omitempty"`
+}
+
+// VolumeUsage is one volume's measured use.
+type VolumeUsage struct {
+	Name      string `json:"name"`
+	UsedBytes int64  `json:"used_bytes"`
+	CapBytes  int64  `json:"cap_bytes"` // 0 = grows
+}
+
+// AuditEntry is one audit record.
+type AuditEntry struct {
+	Seq      int64          `json:"seq"`
+	Actor    string         `json:"actor"`
+	Action   string         `json:"action"`
+	Target   string         `json:"target"`
+	Source   string         `json:"source"`
+	Data     map[string]any `json:"data"`
+	At       time.Time      `json:"at"`
+	PrevHash string         `json:"prev_hash"`
+	Hash     string         `json:"hash"`
+}
+
+// AuditResponse answers GET /v1/audit. Verified is set only with ?verify=1;
+// FirstBad is the seq of the first broken entry (0 = intact).
+type AuditResponse struct {
+	Entries  []AuditEntry `json:"entries"`
+	Verified *bool        `json:"verified,omitempty"`
+	FirstBad int64        `json:"first_bad,omitempty"`
+}
+
+// AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when the
+// whole chain checks out, else FirstBad is the seq of the first broken entry.
+type AuditVerifyResponse struct {
+	Verified bool  `json:"verified"`
+	FirstBad int64 `json:"first_bad,omitempty"`
+}
+
+// SettingView is one platform setting as the CLI and the UI show it: what
+// it is, its default, its value and who set it. Value is null for a secret
+// (Set tells whether one is stored). An unset key, including a Required
+// one, reports source "default" with Value equal to Default; clients flag
+// unset required keys with Required && Source == "default".
+type SettingView struct {
+	Key       string          `json:"key"`
+	Title     string          `json:"title"`
+	Group     string          `json:"group"`
+	Scope     string          `json:"scope"`
+	Type      string          `json:"type"`
+	Apply     string          `json:"apply"`
+	Explain   string          `json:"explain"`
+	Example   string          `json:"example"`
+	Required  bool            `json:"required"`
+	Secret    bool            `json:"secret"`
+	ReadOnly  bool            `json:"read_only"`
+	Default   json.RawMessage `json:"default"`
+	Value     json.RawMessage `json:"value"`
+	Set       bool            `json:"set"`
+	Source    string          `json:"source"` // "default" or "set"
+	UpdatedBy string          `json:"updated_by,omitempty"`
+	UpdatedAt time.Time       `json:"updated_at,omitzero"`
+	Warning   string          `json:"warning,omitempty"`
+}
+
+// SettingsResponse answers GET /v1/settings: every setting in group order,
+// and the sheerglassd.yaml keys the server now ignores.
+type SettingsResponse struct {
+	Settings []SettingView `json:"settings"`
+	Ignored  []string      `json:"ignored,omitempty"`
+}
+
+// App status values of AppSummary.Status.
+const (
+	StatusRunning   = "running"   // latest deployment done, every container running (and healthy where checked)
+	StatusDeploying = "deploying" // latest deployment still rolling out
+	StatusFailed    = "failed"    // latest deployment failed
+	StatusDegraded  = "degraded"  // latest done, a container not running, restarting or unhealthy
+	StatusNone      = "none"      // never deployed
+	// StatusUnknown: latest done, but a node holding part of the app is
+	// offline or could not list its containers, so nothing can be said.
+	StatusUnknown = "unknown"
+)
+
+// AppSummary is one app of GET /v1/apps. Node is the name of the node
+// that runs it (several, comma-separated, when it spans nodes).
+type AppSummary struct {
+	Name             string      `json:"name"`
+	Status           string      `json:"status"`
+	Node             string      `json:"node"`
+	Domains          []string    `json:"domains"`
+	LatestDeployment *Deployment `json:"latest_deployment"`
+}
+
+// SpecField is one value of an app's spec with a plain explanation of the
+// field. Path is the yaml path ("services.api.size").
+type SpecField struct {
+	Path    string `json:"path"`
+	Value   string `json:"value"`
+	Explain string `json:"explain"`
+}
+
+// AppContainer is a container of an app as its node last reported it.
+type AppContainer struct {
+	Node string `json:"node"`
+	ContainerState
+}
+
+// ExposedDomain is an exposed service's domain: Domain is the one it
+// answers on, FileDomain the spec file's; Overridden says the dashboard's
+// override (Domain) replaces the file's.
+type ExposedDomain struct {
+	Service    string `json:"service"`
+	Domain     string `json:"domain"`
+	FileDomain string `json:"file_domain"`
+	Overridden bool   `json:"overridden"`
+}
+
+// AppDetail answers GET /v1/apps/{app}: the latest spec version with each
+// value explained (the file's values), the exposed services' domains, the
+// containers the nodes report and the last deployments, newest first.
+type AppDetail struct {
+	AppSummary
+	SpecVersion int             `json:"spec_version"`
+	Spec        []SpecField     `json:"spec"`
+	Exposed     []ExposedDomain `json:"exposed"`
+	Containers  []AppContainer  `json:"containers"`
+	Deployments []Deployment    `json:"deployments"`
+	Resources   []string        `json:"resources"`
+}
+
+// SecretInfo is a secret's name and when it was last set; never its value.
+type SecretInfo struct {
+	Name      string    `json:"name"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// ManagedBy is the Settings group that owns a platform secret ("" for any
+	// other); replace it there, not here.
+	ManagedBy string `json:"managed_by,omitempty"`
+}
+
+// JoinTokenRequest is the body of POST /v1/join-tokens. Replace, a
+// registered node's name, makes the token re-register that node.
+type JoinTokenRequest struct {
+	Replace string `json:"replace,omitempty"`
+}
+
+// JoinTokenResponse answers POST /v1/join-tokens: the token, shown only here.
+type JoinTokenResponse struct {
+	Token string `json:"token"`
+}

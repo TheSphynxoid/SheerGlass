@@ -1,0 +1,147 @@
+package ingress
+
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+)
+
+var conf = config.IngressConf{Node: "box", EdgeSubnet: edge, LocalPort: 18080,
+	CaddyImage: "caddy:2", CloudflaredImage: "cloudflare/cloudflared:latest"}
+
+func byName(t *testing.T, cs []model.Container, name string) model.Container {
+	t.Helper()
+	for _, c := range cs {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no container %s in %v", name, cs)
+	return model.Container{}
+}
+
+func TestPlatform(t *testing.T) {
+	routes := galerieRoutes(t)
+	cs, nets, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default", "sg-blog-default", "sg-galerie-default"}, tunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 2 || cs[0].Name != CaddyName || cs[1].Name != CloudflaredName {
+		t.Fatalf("containers = %v", cs)
+	}
+	caddy, cfd := cs[0], cs[1]
+	if caddy.Image != "caddy:2" || !slices.Equal(caddy.Cmd, []string{"caddy", "run", "--config", "/etc/sheerglass/caddy.json", "--watch"}) {
+		t.Errorf("caddy image/cmd = %s %v", caddy.Image, caddy.Cmd)
+	}
+	if !slices.Equal(caddy.Networks, []string{EdgeNetwork, "sg-blog-default", "sg-galerie-default"}) {
+		t.Errorf("caddy networks = %v", caddy.Networks)
+	}
+	if !slices.Equal(caddy.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 18080, ContainerPort: 80}}) {
+		t.Errorf("caddy ports = %v", caddy.Ports)
+	}
+	want, _ := CaddyConfig(routes, edge)
+	if len(caddy.Files) != 1 || caddy.Files[0].Path != "/etc/sheerglass/caddy.json" || !caddy.Files[0].Reload ||
+		string(caddy.Files[0].Content) != string(want) {
+		t.Errorf("caddy files = %+v", caddy.Files)
+	}
+	if len(caddy.Env) != 0 {
+		t.Errorf("caddy env = %v", caddy.Env)
+	}
+	if !maps.Equal(cfd.IPv4, map[string]string{EdgeNetwork: "10.254.254.2"}) {
+		t.Errorf("cloudflared IPv4 = %v, want pinned 10.254.254.2 on sg-edge", cfd.IPv4)
+	}
+	if len(caddy.IPv4) != 0 {
+		t.Errorf("caddy IPv4 = %v", caddy.IPv4)
+	}
+	if cfd.Image != "cloudflare/cloudflared:latest" || !slices.Equal(cfd.Cmd, []string{"tunnel", "--no-autoupdate", "run"}) ||
+		cfd.Env["TUNNEL_TOKEN"] != tunToken || !slices.Equal(cfd.Networks, []string{EdgeNetwork}) ||
+		!slices.Equal(cfd.DependsOn, []string{CaddyName}) || len(cfd.Ports) != 0 {
+		t.Errorf("cloudflared = %+v", cfd)
+	}
+	for _, c := range cs {
+		svc := strings.TrimPrefix(c.Name, "sg-")
+		for k, v := range map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: "default",
+			resolve.LabelApp: PlatformApp, resolve.LabelService: svc, resolve.LabelDeployment: "d-1"} {
+			if c.Labels[k] != v {
+				t.Errorf("%s label %s = %q, want %q", c.Name, k, c.Labels[k], v)
+			}
+		}
+		if c.ConfigHash == "" || c.Labels[resolve.LabelConfigHash] != c.ConfigHash {
+			t.Errorf("%s config hash %q / label %q", c.Name, c.ConfigHash, c.Labels[resolve.LabelConfigHash])
+		}
+	}
+	if len(nets) != 1 || nets[0].Name != EdgeNetwork || nets[0].IPv4Subnet != edge || nets[0].IPv4Range != "10.254.254.128/25" ||
+		nets[0].Labels[resolve.LabelManaged] != "true" || nets[0].Labels[resolve.LabelApp] != PlatformApp {
+		t.Errorf("networks = %+v", nets)
+	}
+
+	// A route change rewrites caddy.json without changing Caddy's hash; the
+	// deployment id never changes it either.
+	more := append(slices.Clone(routes), Route{Domain: "b.example.test", Upstream: "sg-blog-site:80"})
+	cs2, _, err := Platform(conf, "default", "d-2", more, []string{"sg-galerie-default", "sg-blog-default"}, tunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs2[0].ConfigHash != caddy.ConfigHash || cs2[1].ConfigHash != cfd.ConfigHash {
+		t.Error("route change or new deployment changed a config hash")
+	}
+	if string(cs2[0].Files[0].Content) == string(caddy.Files[0].Content) {
+		t.Error("route change did not change caddy.json")
+	}
+
+	// No token: no cloudflared (Caddy still serves local checks).
+	cs3, _, err := Platform(conf, "default", "d-3", routes, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs3) != 1 || cs3[0].Name != CaddyName {
+		t.Errorf("without a token: %v", cs3)
+	}
+	// The token reaches only cloudflared's env.
+	b, _ := json.Marshal(cs3)
+	if strings.Contains(string(b), tunToken) {
+		t.Error("token outside cloudflared's env")
+	}
+}
+
+func TestEdgeAddresses(t *testing.T) {
+	for _, tc := range []struct{ subnet, cfd, dyn string }{
+		{"10.254.254.0/24", "10.254.254.2", "10.254.254.128/25"},
+		{"10.9.0.0/16", "10.9.0.2", "10.9.128.0/17"},
+		{"10.1.1.8/29", "10.1.1.10", "10.1.1.12/30"},
+	} {
+		cfd, dyn, err := EdgeAddresses(tc.subnet)
+		if err != nil || cfd.String() != tc.cfd || dyn.String() != tc.dyn {
+			t.Errorf("EdgeAddresses(%s) = %v %v %v, want %s %s", tc.subnet, cfd, dyn, err, tc.cfd, tc.dyn)
+		}
+	}
+	for _, bad := range []string{"10.0.0.0/30", "fd00::/64", "x"} {
+		if _, _, err := EdgeAddresses(bad); err == nil {
+			t.Errorf("EdgeAddresses(%s) succeeded", bad)
+		}
+	}
+}
+
+func TestExposures(t *testing.T) {
+	a := &spec.App{Name: "shop", Services: map[string]spec.Service{
+		"web":    {Expose: &spec.Expose{Port: 8080, Domain: "shop.example.test", LogPaths: true}},
+		"admin":  {Expose: &spec.Expose{Port: 9000, Domain: "admin.example.test"}},
+		"worker": {},
+		"hidden": {Expose: &spec.Expose{Port: 1}}, // no domain: not routed
+	}}
+	got := Exposures(a)
+	want := []Exposed{
+		{Service: "admin", Route: Route{Domain: "admin.example.test", Upstream: "sg-shop-admin:9000"}},
+		{Service: "web", Route: Route{Domain: "shop.example.test", Upstream: "sg-shop-web:8080", LogPaths: true}},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Exposures = %+v, want %+v", got, want)
+	}
+}

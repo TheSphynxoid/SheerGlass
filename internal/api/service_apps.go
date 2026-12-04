@@ -1,0 +1,359 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Reads of apps for the Apps and App pages, the API and the CLI. Each is
+// scoped to org; an app that is not there is KindNotFound.
+
+const (
+	// DefaultDeployments is how many deployments Deployments returns when
+	// no limit is given, and how many AppDetail lists.
+	DefaultDeployments = 20
+	// MaxDeployments caps the limit of Deployments.
+	MaxDeployments = 100
+)
+
+// DeriveAppStatus is the status of an app from its latest deployment d
+// (nil: never deployed) and what the nodes report of its containers st.
+// The Overview badge is a finer wording of the same decision: Deploying,
+// Failed, Unknown (and Waiting, when no container is reported yet),
+// then Unhealthy and Restarting (degraded) and Running.
+func DeriveAppStatus(d *Deployment, st AppContainers) string {
+	switch {
+	case d == nil:
+		return StatusNone
+	case d.State == DeployFailed:
+		return StatusFailed
+	case d.State != DeployDone:
+		return StatusDeploying
+	case st.Unknown:
+		return StatusUnknown
+	case st.Failed > 0, st.Restarting > 0:
+		return StatusDegraded
+	case st.Running == 0:
+		return StatusUnknown // no containers reported yet
+	}
+	return StatusRunning
+}
+
+// appNodes returns the names of the nodes holding each app's fragments,
+// and every node's name by ID.
+func (s *Service) appNodes(ctx context.Context, org string) (map[string][]string, map[string]string, error) {
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return nil, nil, err
+	}
+	names := map[string]string{}
+	for _, n := range nodes {
+		names[n.ID] = n.Name
+	}
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, node_id FROM app_fragments WHERE org_id=? ORDER BY app, node_id`, org)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var app, id string
+		if err := rows.Scan(&app, &id); err != nil {
+			return nil, nil, err
+		}
+		n, ok := names[id]
+		if !ok {
+			n = id
+		}
+		out[app] = append(out[app], n)
+	}
+	for _, ns := range out {
+		sort.Strings(ns)
+	}
+	return out, names, rows.Err()
+}
+
+// summary builds app's summary from its latest spec raw.
+func (s *Service) summary(ctx context.Context, org, app string, raw []byte, states map[string]AppContainers, nodes map[string][]string) (AppSummary, error) {
+	sum := AppSummary{Name: app, Domains: []string{}, Node: strings.Join(nodes[app], ", ")}
+	if a, err := effectiveSpec(ctx, s.st, org, app, raw); err == nil {
+		if ds := domains(a); len(ds) > 0 {
+			sum.Domains = ds
+		}
+	}
+	ds, err := s.st.DeploymentsLimit(ctx, org, app, 1)
+	if err != nil {
+		return AppSummary{}, err
+	}
+	if len(ds) > 0 {
+		sum.LatestDeployment = toDeployment(ds[0])
+	}
+	sum.Status = DeriveAppStatus(sum.LatestDeployment, states[app])
+	return sum, nil
+}
+
+// Apps lists the org's apps by name, each with its status, node, domains
+// and latest deployment.
+func (s *Service) Apps(ctx context.Context, org string) ([]AppSummary, error) {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=? ORDER BY app`, org)
+	if err != nil {
+		return nil, err
+	}
+	var apps []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		apps = append(apps, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []AppSummary{}
+	if len(apps) == 0 {
+		return out, nil
+	}
+	states, err := s.AppContainerStates(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	nodes, _, err := s.appNodes(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	for _, app := range apps {
+		raw, _, err := s.st.LatestSpec(ctx, org, app)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		sum, err := s.summary(ctx, org, app, raw, states, nodes)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sum)
+	}
+	return out, nil
+}
+
+// App returns one app: its summary, the latest spec with an explanation
+// of each value, the containers its nodes report and its last
+// DefaultDeployments deployments.
+func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
+	raw, version, err := s.st.LatestSpec(ctx, org, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return AppDetail{}, serviceErr(KindNotFound, "app %q not found", app)
+	}
+	if err != nil {
+		return AppDetail{}, err
+	}
+	states, err := s.AppContainerStates(ctx, org)
+	if err != nil {
+		return AppDetail{}, err
+	}
+	nodes, names, err := s.appNodes(ctx, org)
+	if err != nil {
+		return AppDetail{}, err
+	}
+	sum, err := s.summary(ctx, org, app, raw, states, nodes)
+	if err != nil {
+		return AppDetail{}, err
+	}
+	d := AppDetail{AppSummary: sum, SpecVersion: version, Spec: []SpecField{}, Exposed: []ExposedDomain{},
+		Containers: []AppContainer{}, Resources: []string{}}
+	if a, err := spec.Parse(raw); err == nil {
+		ovr, err := s.st.Overrides(ctx, org, app)
+		if err != nil {
+			return AppDetail{}, err
+		}
+		dom := domainOverrides(ovr)
+		for _, sn := range slices.Sorted(maps.Keys(a.Services)) {
+			e := a.Services[sn].Expose
+			if e == nil {
+				continue
+			}
+			x := ExposedDomain{Service: sn, Domain: e.Domain, FileDomain: e.Domain}
+			if o, ok := dom[sn]; ok {
+				x.Domain, x.Overridden = o.Value, true
+			}
+			d.Exposed = append(d.Exposed, x)
+		}
+		docs := spec.FieldDocs()
+		for _, f := range spec.Fields(a) {
+			d.Spec = append(d.Spec, SpecField{Path: f.Path, Value: f.Value, Explain: docs[f.Key]})
+		}
+		for rn := range a.Resources {
+			d.Resources = append(d.Resources, rn)
+		}
+		sort.Strings(d.Resources)
+	}
+	cs, err := s.ReportedContainers(ctx, org)
+	if err != nil {
+		return AppDetail{}, err
+	}
+	for _, c := range cs {
+		if c.App == app {
+			n, ok := names[c.NodeID]
+			if !ok {
+				n = c.NodeID
+			}
+			d.Containers = append(d.Containers, AppContainer{Node: n, ContainerState: c.ContainerState})
+		}
+	}
+	if d.Deployments, err = s.Deployments(ctx, org, app, DefaultDeployments); err != nil {
+		return AppDetail{}, err
+	}
+	return d, nil
+}
+
+// Deployments lists an app's deployments, newest first: limit of them, 0
+// meaning DefaultDeployments, at most MaxDeployments. A negative limit is
+// KindInvalid.
+func (s *Service) Deployments(ctx context.Context, org, app string, limit int) ([]Deployment, error) {
+	switch {
+	case limit < 0:
+		return nil, serviceErr(KindInvalid, "limit must be a non-negative number")
+	case limit == 0:
+		limit = DefaultDeployments
+	case limit > MaxDeployments:
+		limit = MaxDeployments
+	}
+	if _, _, err := s.st.LatestSpec(ctx, org, app); errors.Is(err, store.ErrNotFound) {
+		return nil, serviceErr(KindNotFound, "app %q not found", app)
+	} else if err != nil {
+		return nil, err
+	}
+	ds, err := s.st.DeploymentsLimit(ctx, org, app, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Deployment, len(ds))
+	for i, d := range ds {
+		out[i] = *toDeployment(d)
+	}
+	return out, nil
+}
+
+// ListSecrets lists an app's secret names with when each was last set,
+// never a value. app may be the platform's own (backup.PlatformApp). An
+// app with no spec and no secrets is KindNotFound.
+func (s *Service) ListSecrets(ctx context.Context, org, app string) ([]SecretInfo, error) {
+	if app != backup.PlatformApp {
+		if err := checkApp(app); err != nil {
+			return nil, err
+		}
+	}
+	ms, err := s.vault.List(ctx, org, app)
+	if err != nil {
+		return nil, err
+	}
+	if len(ms) == 0 && app != backup.PlatformApp {
+		if _, _, err := s.st.LatestSpec(ctx, org, app); errors.Is(err, store.ErrNotFound) {
+			return nil, serviceErr(KindNotFound, "app %q not found", app)
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]SecretInfo, len(ms))
+	for i, m := range ms {
+		out[i] = SecretInfo{Name: m.Name, UpdatedAt: m.SetAt}
+		if app == backup.PlatformApp {
+			out[i].ManagedBy = settingsGroupOf(m.Name)
+		}
+	}
+	return out, nil
+}
+
+// handleApps answers GET /v1/apps (Service.Apps).
+func (s *Server) handleApps(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.Apps(r.Context(), p.org)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleApp answers GET /v1/apps/{app} (Service.App).
+func (s *Server) handleApp(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.App(r.Context(), p.org, r.PathValue("app"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleDeployments answers GET /v1/apps/{app}/deployments?limit=
+// (Service.Deployments).
+func (s *Server) handleDeployments(w http.ResponseWriter, r *http.Request, p principal) {
+	limit := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a non-negative number")
+			return
+		}
+		limit = n
+	}
+	out, err := s.Deployments(r.Context(), p.org, r.PathValue("app"), limit)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleSecrets answers GET /v1/apps/{app}/secrets (Service.ListSecrets).
+func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.ListSecrets(r.Context(), p.org, r.PathValue("app"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// settingsGroupOf is the Settings group whose secret setting is kept in the
+// vault under name ("" when none is).
+func settingsGroupOf(name string) string {
+	for _, e := range settings.All() {
+		if e.VaultName == name {
+			return string(e.Group)
+		}
+	}
+	return ""
+}
+
+// SecretApps lists the apps that hold secrets, whether or not they have been
+// deployed (Apps lists only those with a spec). The platform's own is not
+// among them.
+func (s *Service) SecretApps(ctx context.Context, org string) ([]string, error) {
+	all, err := s.vault.Apps(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(all))
+	for _, a := range all {
+		if a != backup.PlatformApp {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}

@@ -1,0 +1,103 @@
+package telemetry
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+)
+
+// Platform object names and paths.
+const (
+	OtelName = "sg-otel"
+	VMName   = "sg-victoriametrics"
+	VLName   = "sg-victorialogs"
+	// Network joins sg-otel to the stores.
+	Network = "sg-telemetry"
+	// ConfigPath is where sg-otel reads CollectorConfig. The collector does
+	// not watch its config, so the file is hashed: a change recreates it.
+	ConfigPath = "/etc/sheerglass/otel.yaml"
+	// DockerSocket is bound read-only into sg-otel for docker_stats.
+	DockerSocket = "/var/run/docker.sock"
+	// Store HTTP ports inside their containers.
+	VMHTTPPort = 8428
+	VLHTTPPort = 9428
+)
+
+// Platform returns the telemetry node's containers (sg-victoriametrics,
+// sg-victorialogs, sg-otel), the sg-telemetry network and the stores' data
+// volumes (under <DataRoot>/volumes/<org>/_platform/). sg-otel joins appNets,
+// the app networks on node, as "sg-otel". The stores publish their HTTP
+// ports on 127.0.0.1 only (cfg.VMPort, cfg.VLPort), sg-otel its fluentd
+// port likewise. Retention comes from cfg; images from cfg.Images. None of
+// them uses the fluentd log driver: sg-otel would log to itself.
+func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []string) ([]model.Container, []model.NetworkSpec, []model.VolumeSpec, error) {
+	for _, k := range config.TelemetryImageKeys {
+		if cfg.Images[k] == "" {
+			return nil, nil, nil, fmt.Errorf("telemetry: no image for %s (telemetry.images.%s)", k, k)
+		}
+	}
+	vmURL := "http://" + VMName + ":" + strconv.Itoa(VMHTTPPort)
+	vlURL := "http://" + VLName + ":" + strconv.Itoa(VLHTTPPort)
+	otelConf, err := CollectorConfig(node, vmURL, vlURL)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	labels := func(kindKey, kindVal string) map[string]string {
+		return map[string]string{
+			resolve.LabelManaged: "true", resolve.LabelOrg: org, resolve.LabelApp: resolve.PlatformApp,
+			resolve.LabelDeployment: deployment, kindKey: kindVal,
+		}
+	}
+	loopback := func(host, port int) []model.PortBinding {
+		return []model.PortBinding{{HostIP: "127.0.0.1", HostPort: host, ContainerPort: port}}
+	}
+	store := func(name, service, image, dataDir, retention string, hostPort, port int) model.Container {
+		return model.Container{
+			Name:  name,
+			Image: image,
+			Cmd: []string{"-storageDataPath=" + dataDir, "-retentionPeriod=" + retention,
+				"-httpListenAddr=:" + strconv.Itoa(port)},
+			Env:      map[string]string{},
+			Mounts:   []model.Mount{{Volume: name, ContainerPath: dataDir}},
+			Networks: []string{Network},
+			Labels:   labels(resolve.LabelService, service),
+			Ports:    loopback(hostPort, port),
+		}
+	}
+	nets := slices.Clone(appNets)
+	slices.Sort(nets)
+	nets = slices.Compact(nets)
+	cs := []model.Container{
+		store(VMName, "victoriametrics", cfg.Images["victoriametrics"], "/storage", cfg.MetricsRetention, cfg.VMPort, VMHTTPPort),
+		store(VLName, "victorialogs", cfg.Images["victorialogs"], "/vlogs", cfg.LogsRetention, cfg.VLPort, VLHTTPPort),
+		{
+			Name:      OtelName,
+			Image:     cfg.Images["otel"],
+			Cmd:       []string{"--config=" + ConfigPath},
+			Env:       map[string]string{},
+			Mounts:    []model.Mount{{HostPath: DockerSocket, ContainerPath: DockerSocket, ReadOnly: true}},
+			Networks:  append([]string{Network}, nets...),
+			Aliases:   []string{OtelName},
+			Labels:    labels(resolve.LabelService, "otel"),
+			Ports:     loopback(FluentPort, FluentPort),
+			Files:     []model.File{{Path: ConfigPath, Content: otelConf, Mode: 0o644}},
+			DependsOn: []string{VMName, VLName},
+		},
+	}
+	for i := range cs {
+		if err := resolve.SetConfigHash(&cs[i]); err != nil {
+			return nil, nil, nil, fmt.Errorf("telemetry: %w", err)
+		}
+	}
+	// The stores' images run as root: their directories need no owner.
+	vols := []model.VolumeSpec{
+		{Name: VMName, Path: org + "/" + resolve.PlatformApp + "/victoriametrics"},
+		{Name: VLName, Path: org + "/" + resolve.PlatformApp + "/victorialogs"},
+	}
+	tel := model.NetworkSpec{Name: Network, Labels: labels(resolve.LabelNetwork, "telemetry")}
+	return cs, []model.NetworkSpec{tel}, vols, nil
+}

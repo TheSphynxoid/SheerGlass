@@ -1,0 +1,32 @@
+# SheerGlass
+
+> A self-hosted platform that deploys the owner's apps from a spec file
+> (`sheerglass.yaml`) onto their own machines. sheerglassd is the control
+> plane: API, web UI, SQLite, secrets vault and a hash-chained audit log. It
+> listens on the box's Tailscale address. sheerglass-agent runs on each
+> machine and drives Docker. sheerglass is the owner's CLI.
+
+Every SheerGlass box serves these docs, for the release it runs, at
+http://<box>:7700/llms.txt (tailnet only, no sign-in), and the CLI prints
+them offline with `sheerglass docs`.
+
+To operate SheerGlass (deploy, env and secrets, imports, backups, upgrades),
+read docs/agents.md first. It is enough on its own and is kept in step with the
+CLI by a test. To change the code, read AGENTS.md.
+
+## Operating
+
+- [Operating guide for agents](docs/agents.md): rules, workflows and commands
+- [DNS and domains](docs/agents.md#cloudflare-zones): managed Cloudflare zones, and changing an app's domain with `sheerglass domain set` (see [An app's domain](docs/agents.md#an-apps-domain)), and listing or deleting the DNS records SheerGlass created with `sheerglass dns list` and `sheerglass dns delete` (see [DNS records and tunnel routes](docs/agents.md#dns-records-and-tunnel-routes))
+- [Installing, upgrading, rolling back, settings reference](docs/install.md)
+- [Runbooks](docs/runbooks/): step-by-step operations, such as taking over an existing app
+
+## Developing
+
+- [AGENTS.md](AGENTS.md): build, test and repository rules for coding agents
+- [README](README.md): overview and repository layout
+
+## Optional
+
+- [Releasing](docs/releasing.md): signed releases built by CI, key custody, the patch rule, bootstrapping a box
+- [Known gaps](docs/follow-ups.md)

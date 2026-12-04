@@ -1,0 +1,292 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
+)
+
+// updatesFixture is a UI over a box running v0.4.0 with update files in a
+// temp dir.
+type updatesFixture struct {
+	*uiFixture
+	paths api.UpdatePaths
+}
+
+func newUpdatesFixture(t *testing.T) *updatesFixture {
+	t.Helper()
+	dir := t.TempDir()
+	paths := api.UpdatePaths{Request: filepath.Join(dir, "upgrade-request.json"),
+		Status: filepath.Join(dir, "status.json"), Latest: filepath.Join(dir, "latest.json")}
+	f := newUIFixtureWith(t, func(o *api.Options) { o.Version = "v0.4.0"; o.UpdatePaths = paths })
+	f.signIn(t)
+	return &updatesFixture{uiFixture: f, paths: paths}
+}
+
+func (f *updatesFixture) latest(t *testing.T, v string) {
+	t.Helper()
+	if err := upgrade.WriteLatest(f.paths.Latest, upgrade.Latest{Version: v, CheckedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *updatesFixture) status(t *testing.T, s upgrade.Status) {
+	t.Helper()
+	s.At = time.Now()
+	if err := upgrade.WriteStatus(f.paths.Status, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *updatesFixture) page(t *testing.T, path string) string {
+	t.Helper()
+	res := f.get(t, f.client, path, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s: %d", path, res.StatusCode)
+	}
+	return body(t, res)
+}
+
+func TestUpdatesPageStates(t *testing.T) {
+	f := newUpdatesFixture(t)
+
+	// Nothing known: running version, no button.
+	b := f.page(t, "/settings/updates")
+	for _, want := range []string{"v0.4.0", "Not checked yet"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("empty page lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "Upgrade to") {
+		t.Error("empty page offers an upgrade")
+	}
+
+	// A newer release: the button, a confirm dialog, and the notice on any page.
+	f.latest(t, "v0.5.0")
+	b = f.page(t, "/settings/updates")
+	for _, want := range []string{"Upgrade to v0.5.0", `action="/settings/updates"`, `name="version" value="v0.5.0"`, "<dialog", "v0.5.0"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("available page lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "every 2s") {
+		t.Error("an idle page polls")
+	}
+
+	// Running: polls the fragment, no button.
+	f.status(t, upgrade.Status{State: upgrade.StateUpgrading, From: "v0.4.0", To: "v0.5.0", Message: "<script>alert(1)</script>"})
+	b = f.page(t, "/settings/updates")
+	for _, want := range []string{`hx-get="/settings/updates/status"`, "every 2s", "Upgrading", "&lt;script&gt;alert(1)&lt;/script&gt;"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("running page lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "Upgrade to") {
+		t.Error("a running upgrade offers another")
+	}
+	if strings.Contains(b, "<script>alert") {
+		t.Error("a status message is not escaped")
+	}
+
+	// Failed / rolled back / completed: the message and the backup dir, no polling.
+	for state, word := range map[string]string{upgrade.StateFailed: "Failed", upgrade.StateRolledBack: "Rolled back", upgrade.StateCompleted: "Completed"} {
+		f.status(t, upgrade.Status{State: state, From: "v0.4.0", To: "v0.5.0", Message: "msg-" + state, Backup: "/root/sheerglass-backups/b1"})
+		frag := f.page(t, "/settings/updates/status")
+		for _, want := range []string{word, "msg-" + state, "/root/sheerglass-backups/b1"} {
+			if !strings.Contains(frag, want) {
+				t.Errorf("%s fragment lacks %q", state, want)
+			}
+		}
+		if strings.Contains(frag, "every 2s") {
+			t.Errorf("%s fragment polls", state)
+		}
+	}
+
+	// A pending request polls too.
+	os.Remove(f.paths.Status)
+	if err := upgrade.WriteRequest(f.paths.Request, upgrade.Request{Version: "v0.5.0", By: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	b = f.page(t, "/settings/updates/status")
+	if !strings.Contains(b, "every 2s") || !strings.Contains(b, "Requested") {
+		t.Errorf("pending fragment: %s", b)
+	}
+	if strings.Contains(b, "reset-failed") {
+		t.Errorf("a fresh request shows the stuck hint: %s", b)
+	}
+
+	// One the box never picked up: the hint to revive the update units.
+	old := time.Now().Add(-3 * time.Minute)
+	if err := os.Chtimes(f.paths.Request, old, old); err != nil {
+		t.Fatal(err)
+	}
+	b = f.page(t, "/settings/updates/status")
+	for _, want := range []string{"Requested", "has not picked up", "sudo systemctl reset-failed sheerglass-update.path sheerglass-update.service", "sudo systemctl start sheerglass-update.path"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("stuck fragment lacks %q: %s", want, b)
+		}
+	}
+}
+
+func TestUpdatesAutoPatchShown(t *testing.T) {
+	f := newUpdatesFixture(t)
+	b := f.page(t, "/settings/updates")
+	if !strings.Contains(b, "Automatic patch updates") || !strings.Contains(b, `href="/settings/general"`) {
+		t.Errorf("page lacks the auto-patch row linking to the settings form")
+	}
+}
+
+func TestUpdateRequiresCSRFAndRequests(t *testing.T) {
+	f := newUpdatesFixture(t)
+	f.latest(t, "v0.5.0")
+	// No CSRF token: refused, nothing written.
+	res := f.postForm(t, f.client, "/settings/updates", f.origin(), url.Values{"version": {"v0.5.0"}}, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("post without CSRF: %d, want 403", res.StatusCode)
+	}
+	if _, err := os.Stat(f.paths.Request); err == nil {
+		t.Fatal("a request was written without a CSRF token")
+	}
+	// With it: the request is written and audited.
+	res = f.post(t, "/settings/updates", url.Values{"version": {"v0.5.0"}})
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/settings/updates" {
+		t.Fatalf("post: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	req, err := upgrade.ReadRequest(f.paths.Request)
+	if err != nil || req.Version != "v0.5.0" {
+		t.Fatalf("request: %+v, %v", req, err)
+	}
+	if n := len(f.auditOf(t, "upgrade.requested")); n != 1 {
+		t.Errorf("upgrade.requested entries: %d", n)
+	}
+	// A second one is refused with a message, not an internal error.
+	res = f.post(t, "/settings/updates", url.Values{"version": {"v0.5.0"}})
+	b := body(t, res)
+	if res.StatusCode != http.StatusConflict || !strings.Contains(b, "already waiting") {
+		t.Errorf("second post: %d %s", res.StatusCode, b)
+	}
+	// A version that is not newer is invalid.
+	os.Remove(f.paths.Request)
+	res = f.post(t, "/settings/updates", url.Values{"version": {"v0.3.0"}})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Errorf("downgrade: %d", res.StatusCode)
+	}
+}
+
+func TestUpdateNoticeOnlyWithWarning(t *testing.T) {
+	f := newUpdatesFixture(t)
+	if b := f.page(t, "/apps"); strings.Contains(b, "is available") {
+		t.Error("notice without a newer release")
+	}
+	f.latest(t, "v0.4.0")
+	if b := f.page(t, "/apps"); strings.Contains(b, "is available") {
+		t.Error("notice for the running release")
+	}
+	f.latest(t, "v0.5.0")
+	b := f.page(t, "/apps")
+	if !strings.Contains(b, "SheerGlass v0.5.0 is available — Update") || !strings.Contains(b, `href="/settings/updates"`) {
+		t.Errorf("no notice with a newer release")
+	}
+}
+
+func TestDeploymentRowsShowShortCommit(t *testing.T) {
+	sha := "abc1234def5678abc1234def5678abc1234def56"
+	rows := deploymentRows([]api.Deployment{{ID: "d1", State: api.DeployDone, Commit: sha},
+		{ID: "d2", State: api.DeployDone, Commit: sha + "-dirty"}, {ID: "d3", State: api.DeployDone}})
+	for i, want := range []string{"abc1234", "abc1234-dirty", "—"} {
+		if rows[i].Commit != want {
+			t.Errorf("row %d commit %q, want %q", i, rows[i].Commit, want)
+		}
+	}
+}
+
+// A completed upgrade to a release newer than the running one means the box
+// is restarting: no button.
+func TestUpdateButtonHiddenWhileRestarting(t *testing.T) {
+	f := newUpdatesFixture(t)
+	f.latest(t, "v0.6.0")
+	f.status(t, upgrade.Status{State: upgrade.StateCompleted, From: "v0.4.0", To: "v0.5.0"})
+	if b := f.page(t, "/settings/updates"); strings.Contains(b, "Upgrade to") {
+		t.Error("button shown while the box restarts into v0.5.0")
+	}
+	f.status(t, upgrade.Status{State: upgrade.StateCompleted, From: "v0.3.0", To: "v0.4.0"})
+	if b := f.page(t, "/settings/updates"); !strings.Contains(b, "Upgrade to v0.6.0") {
+		t.Error("button missing after an older completed upgrade")
+	}
+}
+
+// The polled fragment asks htmx to reload the page once the attempt ends,
+// and only then.
+func TestUpdateStatusRefreshesAtTheEnd(t *testing.T) {
+	f := newUpdatesFixture(t)
+	f.status(t, upgrade.Status{State: upgrade.StateUpgrading, From: "v0.4.0", To: "v0.5.0"})
+	hx := map[string]string{"HX-Request": "true"}
+	if res := f.get(t, f.client, "/settings/updates/status", hx); res.Header.Get("HX-Refresh") != "" {
+		t.Error("refresh while running")
+	}
+	f.status(t, upgrade.Status{State: upgrade.StateCompleted, From: "v0.4.0", To: "v0.5.0"})
+	if res := f.get(t, f.client, "/settings/updates/status", hx); res.Header.Get("HX-Refresh") != "true" {
+		t.Error("no refresh at the end")
+	}
+	if res := f.get(t, f.client, "/settings/updates/status", nil); res.Header.Get("HX-Refresh") != "" {
+		t.Error("refresh for a plain request")
+	}
+}
+
+// Another org gets the running version only: no notice, no button, no tab,
+// and a refused post.
+func TestUpdatesNonDefaultOrg(t *testing.T) {
+	f := newUpdatesFixture(t)
+	f.latest(t, "v0.5.0")
+	tok, err := api.CreateOwnerToken(context.Background(), f.st, f.log, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.owner = tok
+	f.signIn(t)
+	for _, path := range []string{"/apps", "/settings/updates"} {
+		b := f.page(t, path)
+		for _, bad := range []string{"is available", "Upgrade to", "Automatic patch updates", "/settings/updates\">Updates"} {
+			if strings.Contains(b, bad) {
+				t.Errorf("%s shows %q to another org", path, bad)
+			}
+		}
+		if path == "/settings/updates" && !strings.Contains(b, "v0.4.0") {
+			t.Error("the page does not show the running version")
+		}
+	}
+	res := f.post(t, "/settings/updates", url.Values{"version": {"v0.5.0"}})
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("post: %d, want 403", res.StatusCode)
+	}
+	if _, err := os.Stat(f.paths.Request); err == nil {
+		t.Error("a request was written for another org")
+	}
+}
+
+func TestSettingsUpdatesTabOnlyForTheOwnerOrg(t *testing.T) {
+	assets, err := LoadAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{true, false} {
+		var buf bytes.Buffer
+		if err := pages.Settings(pages.SettingsProps{Layout: components.LayoutProps{Assets: assets}, UpdatesTab: on}).Render(context.Background(), &buf); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(buf.String(), `href="/settings/updates"`); got != on {
+			t.Errorf("UpdatesTab %v: tab shown %v", on, got)
+		}
+	}
+}

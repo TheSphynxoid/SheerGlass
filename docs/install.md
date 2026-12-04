@@ -1,0 +1,1017 @@
+# Installing SheerGlass on a box
+
+This installs the control plane (`sheerglassd`) and the agent
+(`sheerglass-agent`) on one Linux server that is on your tailnet, and points
+the `sheerglass` CLI on your laptop at it. It assumes:
+
+- the box runs systemd, Docker and Tailscale, and you have root on it;
+- the box has an LVM volume group with free space for SheerGlass's data;
+- you build the binaries on your laptop with `sh build.sh` (they land in
+  `bin/linux-amd64/` or `bin/linux-arm64/`). `sh build.sh` first runs
+  `gen`, which regenerates the web UI. On a cold cache, `gen` downloads the
+  pinned Tailwind CSS binary into `~/.cache/sheerglass/` and checks it
+  against its pinned checksum, so the first build needs network access.
+  Plain `go build` needs neither the download nor the network.
+
+Every `<angle-bracket>` value below is yours to fill in. Commands on the box
+run as root unless they say `sudo -u sheerglass`.
+
+SheerGlass never edits Docker daemon settings, never restarts Docker, and
+never creates or resizes LVM volumes. The only host change it needs, the
+data volume, is a plan you read and then run yourself (step 1).
+
+## 1. The data volume: dry run, then `--apply`
+
+`deploy/host-setup-plan.sh` makes the volume that holds SheerGlass's data
+root, `/srv/sheerglass`: `lvcreate`, `mkfs.ext4`, an fstab entry and the
+mount. Copy it to the box and do a dry run first. It only reads (`vgs`,
+`lvs`) and prints the plan:
+
+```sh
+sh host-setup-plan.sh                       # defaults: --vg vg --size 300G
+sh host-setup-plan.sh --vg <vg> --size 200G # sizes and names are flags
+```
+
+It refuses (exit 2) if the volume group has less free space than `--size`,
+if the logical volume already exists, if `/srv/sheerglass` exists or if the
+fstab already has an entry for it. Check `lvs` is unchanged after the dry
+run. When the plan is right, the owner runs it with the same flags plus
+`--apply`:
+
+```sh
+sh host-setup-plan.sh --vg <vg> --size <size> --apply
+findmnt /srv/sheerglass
+```
+
+The fstab entry uses `nofail`, so the box still boots without the volume;
+the agent unit has `RequiresMountsFor=/srv/sheerglass`, so the agent never
+runs on an unmounted data root.
+
+## 2. restic, rsync and registry login
+
+Install restic from the distribution (for example `apt install restic`) or
+from its release binaries, and check it runs: `restic version`. SheerGlass
+runs it from `PATH` (`restic_path` in both configs) and never installs it.
+
+Install rsync the same way (`apt install rsync`) and check `rsync --version`.
+The agent runs it for `sheerglass resource import volume`, which copies a
+directory on the box into a managed volume (`rsync_path` in `agent.yaml`,
+default `rsync`). SheerGlass never installs it.
+
+The agent pulls private images (GHCR) with the credentials in
+`/root/.docker/config.json`. Log in **as root**, with a token that can read
+packages:
+
+```sh
+docker login ghcr.io -u <github-user>
+cat /root/.docker/config.json
+```
+
+The file must have a plain `auths` entry with an `auth` value for `ghcr.io`
+and **no** `credsStore` or `credHelpers` key: the agent reads `auths` and
+cannot use a credential helper. If a helper is set, remove that key from
+`/root/.docker/config.json` (this is the Docker CLI's file, not the daemon's
+settings) and log in again.
+
+## 3. The sheerglass user, directories and configs
+
+`sheerglassd` runs as the unprivileged user `sheerglass` and does not need
+Docker. The agent runs as root (it uses the Docker socket, chowns volume
+directories and runs restic over the data root).
+
+```sh
+useradd --system --home-dir /var/lib/sheerglassd --shell /usr/sbin/nologin sheerglass
+install -d -m 0700 -o sheerglass -g sheerglass /var/lib/sheerglassd   # control plane state
+install -d -m 0700 /var/lib/sheerglass                                # agent state
+install -d -m 0750 -o root -g sheerglass /etc/sheerglass
+install -m 0640 -o root -g sheerglass sheerglassd.example.yaml /etc/sheerglass/sheerglassd.yaml
+install -m 0600 agent.example.yaml /etc/sheerglass/agent.yaml
+```
+
+The example files are `deploy/sheerglassd.example.yaml` and
+`deploy/agent.example.yaml`. Before `init`, check `state_dir` in
+`sheerglassd.yaml`; the file holds only four bootstrap keys (`org_default`,
+`listen`, `state_dir`, `restic_path`), and the rest is step 6.
+
+## 4. Binaries and units
+
+From the laptop, copy `bin/linux-<arch>/sheerglassd` and
+`bin/linux-<arch>/sheerglass-agent` to the box, then on the box (set
+`listen` in `sheerglassd.yaml` first: the socket unit is written from it):
+
+```sh
+install -m 0755 sheerglassd sheerglass-agent /usr/local/bin/
+sheerglassd install-units
+sheerglassd release-config
+systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/system/sheerglassd.service /etc/systemd/system/sheerglass-agent.service   /etc/systemd/system/sheerglass-update.path /etc/systemd/system/sheerglass-update.service   /etc/systemd/system/sheerglass-update-check.timer /etc/systemd/system/sheerglass-update-check.service
+```
+
+`install-units` writes seven units and reloads systemd:
+
+- `sheerglassd.socket`, which holds the `listen` address,
+  `sheerglassd.service` and `sheerglass-agent.service`. The socket keeps the
+  address open while sheerglassd restarts or is upgraded, so requests made
+  meanwhile wait instead of being refused. After changing `listen`, run
+  `sheerglassd install-units` again and restart both:
+  `systemctl restart sheerglassd.socket sheerglassd`.
+- The update units, which let the box upgrade itself to a signed release
+  (see Upgrading). `sheerglass-update.path` starts
+  `sheerglass-update.service` whenever
+  `/var/lib/sheerglassd/upgrade-request.json` exists (also one written
+  while the path unit was down), where the unprivileged sheerglassd writes
+  the version it was asked for. The service runs
+  `sheerglassd upgrade --request` as root, for at most 60 minutes. It
+  removes the request first; should it ever fail to, systemd stops
+  starting it after 10 starts in 10 minutes and the path unit fails (a run
+  of refused requests in quick succession can do the same). A request
+  file that waits more than 2 minutes is then reported as stuck: the
+  Updates page and `sheerglass upgrade` say so, and a new request replaces
+  it but is refused with the command to run. Recover with
+  `sudo systemctl reset-failed sheerglass-update.path sheerglass-update.service
+  && sudo systemctl start sheerglass-update.path` (the waiting request then
+  runs); an upgrade does not revive a failed path unit. `sheerglass-update-check.timer` starts
+  `sheerglass-update-check.service` (`sheerglassd upgrade --check`, as root)
+  10 minutes after boot and then daily, at a random time within the hour,
+  to record the latest release. Both services keep their state in
+  `/var/lib/sheerglass-update/`. Only the path unit and the timer are
+  enabled; the services are started by them.
+
+`release-config` writes `/etc/sheerglass/release.yaml` (root, 0644) unless
+it already exists: the GitHub repository releases come from (`repo`), the
+API (`api_url`, https) and the root public keys a release must be signed
+by (`root_keys`), taken from the binary. The update units trust only
+releases signed under those keys; changing them is a deliberate step, and
+nothing overwrites the file. While the repository is private, the box also
+needs a fine-grained GitHub token with read access to the repository's
+contents: put it in `/etc/sheerglass/release.token` (root, 0600) and
+uncomment `token_file: /etc/sheerglass/release.token` in `release.yaml`.
+The token is sent only to the API host and never logged. Keep the file
+under `/etc/sheerglass`: the daily check runs with `ProtectHome=yes` and
+cannot read one under `/home` or `/root`. A token file not owned by root, or
+readable by anyone but its owner, is still used, with a warning in the
+journal.
+
+```sh
+install -m 0600 /dev/null /etc/sheerglass/release.token   # only while the repository is private
+$EDITOR /etc/sheerglass/release.token /etc/sheerglass/release.yaml
+```
+
+Do not start them yet.
+
+## 5. `sheerglassd init`
+
+```sh
+sheerglassd init
+chown -R sheerglass:sheerglass /var/lib/sheerglassd
+chmod -R go= /var/lib/sheerglassd
+```
+
+`init` creates the state database and master key in `state_dir`, writes the
+owner token to `/etc/sheerglass/owner.token` (mode 0600) and prints:
+
+- the **recovery key, shown once**. Store it **off the box** (a password
+  manager). It is the only way to decrypt the secret vault and backups if
+  the box is lost. Once it is stored, run `sheerglass recovery-key confirm`
+  so the status stops warning about it;
+- the owner token (also in the file);
+- a join token (you can use it in step 7 instead of minting one, within
+  24 hours).
+
+The `chown` matters: `init` ran as root, and `sheerglassd` runs as
+`sheerglass`. The `chmod` matters too: `init` ran with root's umask, so
+`state.db` may be readable by others until you remove that.
+
+**The state database is secret-bearing.** The master key encrypts the
+secret vault, but the master key alone does not protect your secrets:
+`/var/lib/sheerglassd/state.db` also holds resolved secret values in
+plaintext, in the app fragments and node assignments it stores (the
+environment handed to each container). Sealing those is planned for a
+later milestone. Until then:
+
+- keep `state.db` (and its `-wal` and `-shm` files) mode 0600, owned by
+  `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
+  `UMask=0077`, so files it creates stay that way;
+- treat every copy of it as secret. SheerGlass's own backup of it goes only
+  to restic repositories, which encrypt; never copy `state.db` anywhere
+  else (no plain `scp`, no unencrypted disk images), and keep off-box
+  restic repositories' passwords in the vault, not beside them;
+- anyone who can read `state.db` or the master key can read the secrets.
+
+## 6. Configs
+
+Edit `/etc/sheerglass/sheerglassd.yaml`. It keeps only what `sheerglassd`
+needs before it can open its database (every key is explained in the
+example):
+
+- `listen`: the box's Tailscale address and port 7700, for example
+  `100.x.y.z:7700` (`tailscale ip -4`). Never `0.0.0.0`: sheerglassd refuses
+  to listen on all interfaces.
+- `state_dir`: `/var/lib/sheerglassd`.
+- `org_default`: the organisation records belong to (default `default`).
+- `restic_path`: the restic binary (default `restic`).
+
+The domain, the registry, Cloudflare, ingress, backups, telemetry and service
+sizes are platform settings. They live in the database and are set in step 11.
+
+Edit `/etc/sheerglass/agent.yaml`: `node_name`, `server`
+(`http://<tailscale-ip>:7700`), `data_root: /srv/sheerglass` (required, an
+absolute path), `location: datacenter`, `availability: always-on`.
+
+Leave `import_roots: []` for now. With it empty the agent refuses every
+`sheerglass resource import volume`. Before an import (for the Galerie
+takeover, before its step 4), set it to the narrowest directory holding the
+source, such as `import_roots: ["/data/galerie"]`, restart the agent, and
+empty it again when the imports are done. Whatever it says, imports never
+read `/etc`, `/root`, `/home`, `/proc`, `/sys`, `/dev`, `/boot`, `/run`,
+the agent's `state_dir`, the data root, `/var/lib/sheerglassd` or
+`/var/lib/sheerglass`.
+
+## 7. Join the agent
+
+The agent's `join` registers with a running control plane, so start
+sheerglassd first, then mint a join token **as the sheerglass user** (so the
+database files keep their owner) and join:
+
+```sh
+systemctl enable --now sheerglassd.socket sheerglassd
+journalctl -u sheerglassd -n 20          # "serving on <tailscale-ip>:7700"
+sudo -u sheerglass sheerglassd join-token
+sheerglass-agent join --token <join-token>
+```
+
+A join token is single use, and an unused one expires 24 hours after it is
+minted; `join` with an expired token says so, and you mint a new one
+(`sheerglassd join-token` here, `sheerglass join-token` from the laptop, or
+the Nodes page). It registers a new node name only: a name that
+is already registered is refused. To re-register an existing node (a
+reinstalled agent, a wiped state dir), mint a token for that name:
+
+```sh
+sudo -u sheerglass sheerglassd join-token --replace <node-name>
+sheerglass-agent join --token <join-token>               # add --reset-state if join asks
+```
+
+The node keeps its id; its previous node token stops working.
+
+## 8. Start the agent
+
+```sh
+systemctl enable --now sheerglass-agent
+journalctl -u sheerglass-agent -n 20
+systemctl enable --now sheerglass-update.path sheerglass-update-check.timer
+```
+
+The last line turns on upgrades on request and the daily release check;
+leave it out (or `systemctl disable --now` them later) to upgrade only from
+the laptop.
+
+## 9. Verify from the laptop
+
+Copy the owner token from `/etc/sheerglass/owner.token` to a file only you
+can read on the laptop, then create `sheerglass/cli.yaml` in your user
+config directory (`~/.config` on Linux, `%AppData%` on Windows):
+
+```yaml
+server: http://<tailscale-ip>:7700
+token_file: <path-to-owner-token>
+```
+
+`sheerglass status` should show the node with its arch, `no apps`, and,
+until the state has an off-box backup, the warning
+`SheerGlass state: not backed up off-box`.
+
+To back the state up off-box: store the target's repository password with
+`sheerglass secret set _platform <PASSWORD_SECRET>` (read from stdin), then
+add the target to `backup.targets` and set `backup.self_target` to its name
+(step 11 and the reference below). No restart is needed. The off-box copy of
+`state.db` is a restic
+snapshot, encrypted with that password; it is as secret-bearing as the
+database itself. An
+`sftp:` target runs ssh as the user doing the backup: `sheerglass` for the
+state (keys in `/var/lib/sheerglassd/.ssh`), root for volumes and databases
+(`/root/.ssh`). Accept the host key once by hand as each user.
+
+## 10. Open the UI
+
+The web UI is served by `sheerglassd` on the same address and port as the
+API, so there is nothing more to install or open. From a browser on a
+machine on your tailnet, open:
+
+```
+http://<tailscale-ip>:7700/
+```
+
+Sign in by pasting the owner token (the one in `/etc/sheerglass/owner.token`).
+A node token is refused. Signing in starts a session in that browser; the
+token is not kept in the browser. A session ends after 12 hours without use,
+or 7 days after sign-in, whichever comes first. **Sign out** ends this
+browser's session; **Sign out everywhere** ends every session.
+
+The connection is plain HTTP inside the tailnet, which WireGuard encrypts,
+so the session cookie is not marked `Secure`. It is `HttpOnly` and
+`SameSite=Strict`, every change needs a per-session CSRF token from the same
+origin, and pages carry a strict Content-Security-Policy. Open the UI by
+exactly the address in `listen` (the Tailscale IP and port), not a MagicDNS
+name: sign-in and every other change made through any other host name are
+refused, which guards against DNS rebinding.
+
+## 11. Settings
+
+Platform settings are stored in the database, not in `sheerglassd.yaml`. Set
+them from the laptop with `sheerglass settings` (the UI arrives in a later
+release). A fresh install starts with every setting unset, and deploys refuse
+until `domain` and `registry` are set. One `set` saves one group;
+`--dry-run` shows what would change without saving it.
+
+```sh
+sheerglass settings list
+sheerglass settings set domain=example.com registry=registry.example.com/team
+sheerglass settings explain ingress.edge_subnet
+```
+
+**Ingress.** `ingress.node` is the agent's `node_name` on this box.
+`ingress.edge_subnet` (default `10.254.254.0/24`) must not overlap any Docker
+network already on the box. List them:
+
+```sh
+docker network inspect $(docker network ls -q) \
+  --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'
+sheerglass settings set ingress.node=box
+```
+
+**Cloudflare.** Create a Cloudflare API token with these permissions, nothing
+else:
+
+- **Zone - Zone - Read** on the account's zones, so SheerGlass can list them
+  for you to pick from;
+- **Zone - DNS - Edit** on each zone SheerGlass is to manage;
+- **Account - Cloudflare Tunnel - Edit** on your account.
+
+A user token and an account token both work. A secret setting is named bare
+and its value is piped on stdin, so the token never lands on a command line
+or in a file on the box. Set the token first:
+
+```sh
+sheerglass settings set cloudflare.account_id=<id> cloudflare.api_token < token-file
+```
+
+Then pick the zones SheerGlass may manage. Zones are opt-in: SheerGlass writes
+DNS only in the zones listed in `cloudflare.zones`. Tick them on the UI's
+Settings, Cloudflare page, which lists the zones the token can see, or set
+the list with each zone's id and name. `domain` must be one of them. Then
+turn Cloudflare on:
+
+```sh
+sheerglass settings set 'cloudflare.zones=[{"id": "<zone id>", "name": "example.com"}]'
+sheerglass settings set cloudflare.enabled=true
+```
+
+Without Cloudflare, deploys still run but warn that tunnel routes and DNS
+records were not set.
+
+**Backups.** Leave `backup.self_target` unset until an off-box target exists
+and its password is set (step 9); until then `sheerglass status` warns that
+the state is not backed up off-box.
+
+**Telemetry** (optional, off by default). To turn it on, pin the three
+`telemetry.images` versions (`sheerglass settings explain telemetry.images`
+shows the shape). `telemetry.node` must be the node sheerglassd runs on (this
+box), because sheerglassd reads the metrics and logs stores on `127.0.0.1`;
+left empty it follows `ingress.node`.
+
+```sh
+sheerglass settings set --dry-run telemetry.enabled=true \
+  'telemetry.images={"otel": "otel/opentelemetry-collector-contrib:<version>", "victoriametrics": "victoriametrics/victoria-metrics:<version>", "victorialogs": "victoriametrics/victoria-logs:<version>"}'
+```
+
+Every setting is listed in the reference at the end of this page.
+
+## Upgrading
+
+Releases are numbered `vMAJOR.MINOR.PATCH` (docs/releasing.md). From the
+laptop, after `sh build.sh`:
+
+```sh
+sheerglass upgrade --ssh <user>@<tailscale-ip>
+```
+
+It copies the release's `sheerglassd` and `sheerglass-agent` (from
+`bin/linux-<arch>/` next to the CLI, matching the box's architecture) to a
+staging directory on the box. Then it runs `sheerglassd upgrade` there as
+root, in its own systemd unit (`sheerglass-upgrade`), so a dropped connection
+or Ctrl-C on the laptop does not stop it halfway. The SSH user needs `sudo`.
+If it asks for a password, `sheerglass upgrade` opens a terminal over SSH and
+`sudo` asks once, so run it from a terminal; if it does not (`NOPASSWD`, as
+for the default user on most cloud images), it runs without one. The upgrade:
+
+1. Refuses a downgrade: a release older than the running one (unless
+   `--allow-downgrade`), and always a database whose schema is newer than
+   the release.
+2. Refuses to start when the running release fails the same checks the new
+   one must pass (its API, the audit chain and, for the agent, a report in the
+   last 10 minutes), so a problem that predates the upgrade is never blamed on
+   it. Only one upgrade runs at a time.
+3. Copies the current release aside to `/root/sheerglass-backups/<UTC time>/`:
+   the units, both binaries and the master key. It keeps the last 5 such
+   directories, counting agent-only upgrades (an agent upgrading itself,
+   `--agent-only`) apart from the others, so agent upgrades never push out
+   a backup the server could roll back to. `upgrade.log` there keeps the upgrade's output, and
+   `manifest.json` what was done.
+4. Records `upgrade.started` in the audit log, through the running release.
+5. Installs the new release into its own directory,
+   `/usr/local/lib/sheerglass/releases/<version>/`. A release directory is
+   never written to again: `/usr/local/bin/sheerglassd` and
+   `/usr/local/bin/sheerglass-agent` are links to the release that runs, and
+   the upgrade only switches the links.
+6. Upgrades the server. It writes the units, takes a consistent snapshot of
+   the database into the backup directory, switches the link and restarts
+   sheerglassd. The socket holds the address meanwhile, so requests wait
+   instead of failing. It then waits up to 60 seconds
+   (`--health-timeout` on the box) for the API to answer with the new
+   version and the audit chain to verify, and checks that the server is
+   still running 3 seconds later.
+7. Upgrades the agent: it switches its link, restarts the agent, waits up to
+   60 seconds for the node to report again, and checks that the agent is
+   still running 3 seconds later.
+8. Records the outcome in the audit log: `upgrade.completed`, or
+   `upgrade.failed` with the error, each with what happened to the server and
+   to the agent (`upgraded`, `unchanged`, `rolled_back`, `rollback_failed`,
+   `not_attempted`), both versions and the backup directory. A release from
+   before these records cannot write them; `upgrade.log` still has them.
+
+Apps keep running throughout: they run in Docker, not inside sheerglassd or
+the agent.
+
+**When a step fails, it rolls back on its own, and the previous release
+stays intact.** A failed upgrade never changes the previous release's
+binaries: rolling back switches the links back.
+
+- If the server fails its check, the upgrade stops it, restores the units,
+  the link **and the database snapshot**, starts the previous release, and
+  reports the failure and the backup directory. Restoring the database
+  together with the binary matters: the previous binary must never run on a
+  database the new one migrated (see Rolling back below). Anything the new
+  release wrote while it ran is lost with it.
+- If the agent fails its check, only the agent is rolled back: a new server
+  with the previous agent is a supported pair, and rolling the server back
+  would lose what it wrote since.
+
+Nothing changes when the installed binaries and units already match the
+staged release.
+
+**The update units and `release.yaml`.** Every upgrade first writes
+`/etc/sheerglass/release.yaml` with the release's defaults when the box has
+none (as `sheerglassd release-config` does; an existing file is never
+touched, and a failure to write it is a warning, not a failed upgrade). A
+server upgrade installs the four update units (see step 4) with the
+server's own units, and copies them aside the same way. Once the new server
+is healthy, it enables and starts `sheerglass-update.path` and
+`sheerglass-update-check.timer` if this upgrade installed them; units that
+were already there are only rewritten when they changed (and restarted if
+running), never enabled again, so a disabled one stays off. If enabling
+them fails, the upgrade still succeeds: `upgrade.log` and `manifest.json`
+(`warnings`) say so, and `systemctl enable --now sheerglass-update.path
+sheerglass-update-check.timer` finishes the job. A rollback disables and
+removes the update units the upgrade installed, and puts back those that
+were there before (a unit it cannot put back is a warning; the server's
+rollback goes on). Deleting the unit files does not opt a box out: the next
+server upgrade installs them again, and `systemctl mask` is undone the same
+way (the upgrade rewrites the unit file). `systemctl disable --now
+sheerglass-update.path sheerglass-update-check.timer` is the opt-out. An
+`--agent-only` upgrade does not touch them.
+
+**How a box upgrades itself.** Once the update units run, a box can upgrade
+to a signed release without the laptop. sheerglassd (unprivileged) only
+writes the version it was asked for to
+`/var/lib/sheerglassd/upgrade-request.json`; `sheerglass-update.service`
+then runs `sheerglassd upgrade --request` as root, which:
+
+1. Reads the request and removes it, valid or not, before anything else. It
+   trusts nothing in it but the version: a symbolic link, a file that is not
+   regular or larger than 1 KiB, anything but strict JSON with a
+   `vMAJOR.MINOR.PATCH` version is refused.
+2. Refuses a version that is not newer than the running one (a downgrade goes
+   through `sudo sheerglassd rollback`), and for an automatic request
+   anything but a newer patch of the running `MAJOR.MINOR`. A build without
+   a release version (`dev`) refuses every request: upgrade it with
+   `sheerglass upgrade --ssh`. Only one upgrade runs at a time; a request
+   while another runs is refused (in the journal only: `status.json` keeps
+   the running upgrade's progress), and can be made again afterwards.
+3. Downloads the release's `sheerglassd` and `sheerglass-agent` for the box's
+   architecture (only `sheerglassd`, and a `--server-only` upgrade, on a box
+   without `/etc/sheerglass/agent.yaml`) into a fresh `/var/lib/sheerglass-update/stage-<random>/`
+   (root only), and verifies them as `release.yaml` says: the signing keys
+   under one of the root keys, `SHA256SUMS` under a signing key, every file
+   against `SHA256SUMS`, and `release.json`'s version. For an automatic
+   request, `release.json`'s database schema must also equal the database's.
+4. Hands over to the verified new `sheerglassd upgrade`, which does exactly
+   what an SSH upgrade does (above): backup, health checks, rollback, audit
+   records. The stage directory is removed at the end; one left by a killed
+   upgrade is removed by the next request after a day.
+
+Its progress is in `/var/lib/sheerglass-update/status.json` (`state` is
+`fetching`, `verified`, `upgrading`, then `completed`, `failed` or
+`rolled_back`, with `from`, `to`, a `message` saying why, and the `backup`
+directory once there is one). A refused request leaves the service
+successful, with the reason in `status.json`; nothing on the box changes
+before step 4. A `fetching`, `verified` or `upgrading` status older than 75
+minutes (the service's 60-minute limit plus time to stop) never finished: the next request or check
+marks it `failed`, "interrupted"; the newest backup's `upgrade.log` says how
+far it got. The full log is in the journal:
+
+```sh
+journalctl -u sheerglass-update             # requests and upgrades
+journalctl -u sheerglass-update-check       # the daily release check
+cat /var/lib/sheerglass-update/status.json
+```
+
+`sheerglass-update-check.service` runs `sheerglassd upgrade --check`: it
+asks the API for the newest published release (drafts and pre-releases are
+ignored) and writes it, with the time, to
+`/var/lib/sheerglass-update/latest.json`. A failed check is logged in the
+journal and leaves `latest.json` as it was.
+
+Automatic updates (`updates.auto_patch`) never retry a version listed in
+`/var/lib/sheerglass-update/skipped.json` (the last 50): one whose upgrade
+failed or was rolled back after it began changing the box (it has a
+backup), or that `sheerglassd rollback` rolled back from. A manual upgrade
+is not blocked by it. Delete the file, or an entry in it, to allow
+automatic retries. Apart from that list, they look only at the last
+`status.json`: they do not ask again for the version it names (as `from`
+or `to`) when it completed, rolled back or failed, except a failure before
+anything changed (no `backup`: a refusal, a download or verification that
+failed), which they ask for again once 24 hours have passed since it. The release token
+(`token_file`), when set, is read by both and sent only to the API host; it
+never appears in `status.json`, `latest.json`, the journal or the new
+release's command line or environment.
+
+**Agents on other nodes.** The agents on the other nodes follow the server's
+version by themselves, one node at a time. Each poll carries the agent's
+version; when the server runs a release and a node's agent is an older one,
+the server asks that node (the one seen longest ago first) to upgrade to its
+version, and asks the next node once this one reports the new version or 15
+minutes have passed. A node that timed out is not asked again for 6 hours
+(sooner if its reported version changes, or the server's does); the other
+older nodes get their turn meanwhile. The agent runs sandboxed, so it only starts a transient
+root unit:
+`systemd-run --unit sheerglass-agent-update --collect sheerglass-agent self-upgrade --to <version>`.
+That takes the box's upgrade lock (`/run/sheerglass-upgrade.lock`; busy, or
+`/var/lib/sheerglass-update/status.json` saying an upgrade runs: the agent
+tries again 5 minutes later if it is still asked), reads
+`/etc/sheerglass/release.yaml` (and the token file it names), downloads
+`sheerglass-agent-linux-<arch>` into a fresh
+`/var/lib/sheerglass-update/agent-stage-<random>/` (root only), verifies it
+exactly as the update units do, and hands over to the verified binary's
+`self-upgrade --stage <dir>`. That copies the agent and its unit aside to
+`/root/sheerglass-backups/<UTC time>/`, installs the agent into
+`/usr/local/lib/sheerglass/releases/<version>/`, switches the
+`/usr/local/bin/sheerglass-agent` link, restarts the agent and waits up to 2
+minutes for it to write `/var/lib/sheerglass/last-report` (the agent writes
+it after each successful poll and report) as the new version; if it does
+not, the previous agent is put back and restarted. The stage directory is
+removed at the end. The outcome goes to
+`/var/lib/sheerglass/upgrade-result.json`; the agent reports it at its next
+poll, and the server audits it as `upgrade.completed`, `upgrade.rolled_back`
+or `upgrade.failed` with the node id as target. A version whose self-upgrade
+rolled back (or failed after changing something) is not tried again on that
+node; remove `upgrade-result.json` to allow it, or upgrade the node by hand.
+A self-upgrade that fails before anything changed (no agent for this
+architecture in the release, a download that fails or does not verify, a
+refusal before the backup) is recorded there too, as `failed` with no
+backup and a count of attempts, and audited; the agent then waits 1 hour
+before trying that version again, 6 hours after a second failure and 24
+hours after each one after that. A different target version is tried at
+once. A busy lock or a running upgrade is not a failure.
+
+So a node needs `release.yaml` to follow; without it the agent logs that
+once and does nothing. On a node without sheerglassd:
+
+```sh
+sheerglass-agent release-config     # writes /etc/sheerglass/release.yaml unless it exists
+```
+
+and, while the repository is private, the token as in step 4. Agents from
+before this release send no version and are never asked: upgrade such a
+node once by hand, as below. An agent without a release version (`dev`)
+never follows.
+
+To upgrade an agent-only node by hand, lay the verified agent out the way
+the upgrade does (a release directory, and a link to it). On the laptop,
+download and verify the release as in
+[docs/releasing.md](releasing.md) ("Boxes older than v0.5.0"), then copy
+the agent for the node's architecture over:
+
+```sh
+scp "$d/sheerglass-agent-linux-<arch>" <user>@<node>:sheerglass-agent
+```
+
+On the node (`v0.5.0` stands for the release; if
+`/usr/local/lib/sheerglass/releases/v0.5.0` already exists, use a new name
+such as `v0.5.0-manual`: a release directory is never written to again):
+
+```sh
+sudo install -d -m 0755 /usr/local/lib/sheerglass/releases/v0.5.0
+sudo install -m 0755 sheerglass-agent /usr/local/lib/sheerglass/releases/v0.5.0/sheerglass-agent
+sudo cp -L /usr/local/bin/sheerglass-agent /root/sheerglass-agent.before-v0.5.0   # to go back by hand
+sudo ln -sfn /usr/local/lib/sheerglass/releases/v0.5.0/sheerglass-agent /usr/local/bin/sheerglass-agent
+sudo sheerglass-agent release-config     # writes /etc/sheerglass/release.yaml unless it exists
+sudo systemctl restart sheerglass-agent
+sheerglass-agent version                 # prints v0.5.0
+journalctl -u sheerglass-agent -n 20     # it polls and reports again
+```
+
+This keeps the node's `sheerglass-agent.service` as it is (the unit has not
+changed since v0.3.0). To go back: `sudo rm /usr/local/bin/sheerglass-agent
+&& sudo install -m 0755 /root/sheerglass-agent.before-v0.5.0
+/usr/local/bin/sheerglass-agent && sudo systemctl restart sheerglass-agent`.
+From then on the node follows the server by itself. On the server's own box, the update units upgrade the agent along
+with the server; the agent's own attempt then finds the lock taken or a
+running `status.json`, and after the upgrade it already runs the version.
+The log is in `journalctl -u sheerglass-agent` (why it does not follow) and
+`journalctl -u sheerglass-agent-update` (the self-upgrade).
+
+`--server-only` and `--agent-only` limit the upgrade to one part. Upgrade the
+server first when a release changes both: a new agent may send reports an
+older server refuses, and then fails its check. `sheerglass version` prints
+the CLI's version; on the box, `sheerglassd version` and
+`sheerglass-agent version` print what is installed.
+
+The first upgrade from a release without `sheerglassd.socket`, and any
+upgrade after `listen` changed, restart the socket too, so those upgrades
+refuse requests for a moment.
+
+**Rolling back an upgrade.** To go back to the release an upgrade replaced,
+after the fact or when the upgrade reports that its own rollback failed:
+
+```sh
+sheerglass rollback --ssh <user>@<tailscale-ip>
+```
+
+It shows which backup it uses, what it rolls back and the time the database
+goes back to, and asks first (`--yes` skips the question). It puts back the
+previous links and units and, when the upgrade snapshotted the database, the
+snapshot: **anything done since is lost**. It is recorded as
+`upgrade.rolled_back`. On the box, the same is `sudo sheerglassd rollback
+[--yes]`.
+
+Rollbacks go one upgrade at a time, newest first: an upgrade is rolled back
+only while the box still runs the release it installed, so run it again to
+go back further. `--server-only` and `--agent-only` limit it to one part (for
+example after a failed agent upgrade, whose server upgrade stands), and
+`--backup <UTC time>` names the backup instead of the newest. Without
+`--agent-only` or `--backup`, it takes the newest upgrade that changed the
+server, even when the agent upgraded itself since; only when no upgrade has
+a server part to roll back does it take the newest agent upgrade. A newer
+agent upgrade that changed the same agent must then be rolled back first
+(`--agent-only`). An upgrade cut short (a reboot mid-upgrade) can be rolled
+back the same way.
+
+**Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
+request (the agent polls every few seconds) starts `sheerglassd` again. To
+keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
+
+**Rolling back by hand.** Only if `sheerglassd rollback` itself cannot run:
+`manifest.json` in the backup directory names the release directory each
+binary linked to before (`links`). With everything stopped:
+
+```sh
+systemctl stop sheerglassd.socket sheerglassd
+b=/root/sheerglass-backups/<UTC time>
+rm -f /var/lib/sheerglassd/state.db-wal /var/lib/sheerglassd/state.db-shm
+install -m 0600 -o sheerglass -g sheerglass $b/state.db /var/lib/sheerglassd/state.db
+install -m 0600 -o sheerglass -g sheerglass $b/master.key /var/lib/sheerglassd/master.key
+ln -sfn /usr/local/lib/sheerglass/releases/<previous>/sheerglassd /usr/local/bin/sheerglassd
+#   (or, before release directories: install -m 0755 $b/sheerglassd /usr/local/bin/sheerglassd)
+install -m 0644 $b/sheerglassd.service /etc/systemd/system/
+# If $b has a sheerglassd.socket, keep the current one: its address comes
+# from listen. If $b has none (the release before the socket), remove it:
+#   systemctl disable sheerglassd.socket && rm /etc/systemd/system/sheerglassd.socket
+systemctl daemon-reload
+systemctl start sheerglassd.socket sheerglassd   # or just sheerglassd, without a socket
+```
+
+Skip the `state.db` lines when `$b` has no `state.db` (the upgrade stopped
+before the server's turn: the database was never touched). Use the paths in
+your `sheerglassd.yaml` if `state_dir` differs. The agent
+rolls back the same way, from its link (or `$b/sheerglass-agent`) and
+`$b/sheerglass-agent.service`.
+
+## Upgrading from a YAML-configured release
+
+Earlier releases kept every setting in `sheerglassd.yaml`, with the
+Cloudflare token in the file `cloudflare.api_token_file` named. Settings now
+live in the database. To upgrade:
+
+0. Copy everything aside first. Stop `sheerglassd`, then copy
+   `/var/lib/sheerglassd/state.db` together with its `state.db-wal` and
+   `state.db-shm` files (when present), `/var/lib/sheerglassd/master.key`,
+   `sheerglassd.yaml`, the Cloudflare token file and the old
+   `/usr/local/bin/sheerglassd` binary to a directory only root can read
+   (mode 0700: `state.db` and `master.key` are secret-bearing, see section 5):
+
+   ```sh
+   systemctl stop sheerglassd.socket sheerglassd   # just sheerglassd on releases without the socket
+   install -d -m 0700 /root/sheerglass-pre-upgrade
+   cp -a /var/lib/sheerglassd/state.db* /var/lib/sheerglassd/master.key \
+     /etc/sheerglass/sheerglassd.yaml /usr/local/bin/sheerglassd \
+     /root/sheerglass-pre-upgrade/
+   ```
+
+   Also copy the token file `cloudflare.api_token_file` names.
+1. Replace `/usr/local/bin/sheerglassd` with the new binary, and start it.
+2. The first start imports the settings in `sheerglassd.yaml` and the token
+   file, exactly once (recorded as a `settings.imported` entry in the audit
+   log). From then on the database wins, and edits to those keys in the file
+   are ignored. While they remain, `sheerglassd` logs
+   `values in sheerglassd.yaml are ignored; remove them: <yaml keys>`. An
+   empty or zero value (`""`, `0`) counts as unset, as it did before, and
+   takes the setting's default; so do the Cloudflare account and zone ids
+   when `api_token_file` is empty. The file's `cloudflare.zone_id` becomes
+   the one zone in `cloudflare.zones`, named by `domain`.
+3. An invalid legacy value stops the start with a message naming the key, the
+   file and the rule. Fix the file and start again.
+4. Check what was imported with `sheerglass settings list`, then check the
+   box works: `sheerglass status`, `sheerglass audit --verify`, the UI, and
+   that your apps still answer.
+5. Upgrade the server before the agents, never the other way round. The new
+   agent adds a `registry_hosts` field to its report of its registry login,
+   and an older server refuses a report with a field it does not know, so an
+   agent upgraded first cannot report until the server is upgraded too. After
+   the server is upgraded, upgrading each agent is safe at any time.
+6. Only once everything checks out, as the last step: remove the
+   database-owned keys from `sheerglassd.yaml` (everything except
+   `org_default`, `listen`, `state_dir` and `restic_path`) and delete the
+   Cloudflare token file: the token is in the vault now. Until then the old
+   file still works for a rollback.
+
+**Rolling back.** To go back to the earlier release, stop `sheerglassd`
+(and `sheerglassd.socket`, when present: see Stopping sheerglassd by hand)
+and restore every copy from step 0 (the database with its `-wal` and `-shm`
+files, the master key, `sheerglassd.yaml`, the token file and the old
+binary), deleting any `state.db-wal` and `state.db-shm` the new release left
+that you have no copy of, then start it. Never run the old binary on the
+upgraded database: it keeps running, but it writes audit entries in the old
+format after entries in the new one, and the audit chain check reports that
+as tampering, on both releases, for good; it cannot be cleared afterwards.
+Anything done after the upgrade (deploys, settings changes, new secrets) is
+lost by a rollback, so roll back early or not at all.
+
+## Settings reference
+
+Generated from the settings registry; `go test ./internal/settings/ -run
+TestInstallDoc -update` rewrites it. Defaults are JSON.
+
+<!-- settings:begin -->
+
+### General
+
+#### `domain`
+
+Domain. Type: string. Default: required. Scope: org. Applies: live.
+
+The default zone: the one preselected for new domains; must be one of cloudflare.zones when Cloudflare is on.
+
+Example: `example.com`
+
+#### `registry`
+
+Image registry. Type: string. Default: required. Scope: org. Applies: live.
+
+Where `sheerglass deploy` pushes the images it builds, as host/namespace; each service's image is <registry>/<app>-<service>. Deploys are refused until it is set.
+
+Example: `ghcr.io/example`
+
+#### `registry.username`
+
+Registry user. Type: string. Default: `""`. Scope: org. Applies: live.
+
+The user nodes log in to the registry as to pull your images, with the pull token below. Empty works on ghcr.io only (which takes any user with a token); other registries need it.
+
+Example: `octocat`
+
+#### `registry.pull_token`
+
+Registry pull token. Type: secret. Default: secret, set-only. Scope: org. Applies: live.
+
+A token that may read your images (for ghcr.io, a GitHub token with read:packages). Nodes fetch it from the control plane at each pull, so a new token is used at once; a node's own docker login is still tried when this one fails. It is kept in the vault and can be replaced but never shown.
+
+#### `ui.checklist.dismissed`
+
+Dismissed checklist items. Type: list. Default: `[]`. Scope: org. Applies: live.
+
+First-run checklist items you chose to skip, so the Overview stops listing them. Related status warnings still show; the domain and registry item cannot be dismissed.
+
+Example: `["telemetry"]`
+
+#### `updates.auto_patch`
+
+Automatic patch updates. Type: bool. Default: `false`. Scope: server. Applies: live.
+
+Install newer patch releases of the running version automatically.
+
+Example: `true`
+
+### Cloudflare
+
+#### `cloudflare.enabled`
+
+Use Cloudflare. Type: bool. Default: `false`. Scope: org. Applies: reconnect.
+
+Turns on Cloudflare: deploys then create tunnel routes and DNS records for exposed domains. When it is off, exposed domains still deploy, with a warning that routes and DNS were not set.
+
+Example: `true`
+
+#### `cloudflare.account_id`
+
+Account ID. Type: string. Default: `""`. Scope: org. Applies: reconnect.
+
+The Cloudflare account that owns the tunnel. It is shown on the account's overview page in the Cloudflare dashboard.
+
+Example: `0123456789abcdef0123456789abcdef`
+
+#### `cloudflare.zones`
+
+Managed zones. Type: list. Default: `[]`. Scope: org. Applies: reconnect.
+
+The Cloudflare zones (your domains) SheerGlass may write DNS records in, each as its id and name. Zones are opt-in: a zone the token can see is left alone until it is listed here. Cloudflare needs at least one to be on.
+
+Example: `[{"id": "0123456789abcdef0123456789abcdef", "name": "example.com"}]`
+
+#### `cloudflare.api_token`
+
+API token. Type: secret. Default: secret, set-only. Scope: org. Applies: reconnect.
+
+A Cloudflare API token allowed to read the account's zones (Zone:Read), edit DNS in the managed zones (DNS:Edit) and edit the account's Cloudflare Tunnel. It is kept in the vault and can be replaced but never shown or cleared; turn Cloudflare off instead.
+
+### Ingress
+
+#### `ingress.node`
+
+Ingress node. Type: string. Default: `""`. Scope: server. Applies: recompose.
+
+The node that runs public ingress (Caddy and cloudflared). Empty means no ingress, and deploying an app that exposes a domain fails.
+
+Example: `box`
+
+#### `ingress.edge_subnet`
+
+Edge subnet. Type: string. Default: `"10.254.254.0/24"`. Scope: server. Applies: recompose.
+
+The private IPv4 subnet of the Docker network between cloudflared, Caddy and your apps; /29 or larger. It must not overlap any other Docker network on the ingress node.
+
+Example: `10.254.254.0/24`
+
+#### `ingress.local_port`
+
+Local port. Type: int. Default: `18080`. Scope: server. Applies: recompose.
+
+The port Caddy listens on at 127.0.0.1 on the ingress node, for checking routes from the box itself. It is never reachable from outside.
+
+Example: `18080`
+
+#### `ingress.caddy_image`
+
+Caddy image. Type: string. Default: `"caddy:2"`. Scope: server. Applies: recompose.
+
+The container image for Caddy, the web server that routes each domain to its app.
+
+Example: `caddy:2`
+
+#### `ingress.cloudflared_image`
+
+cloudflared image. Type: string. Default: `"cloudflare/cloudflared:latest"`. Scope: server. Applies: recompose.
+
+The container image for cloudflared, which connects the ingress node to Cloudflare's tunnel.
+
+Example: `cloudflare/cloudflared:latest`
+
+### Backups
+
+#### `backup.schedule`
+
+Control plane backup schedule. Type: string. Default: `"0 3 * * *"`. Scope: org. Applies: reschedule.
+
+When the control plane backs up its own state, as a cron schedule in the box's local time. It schedules only that backup: apps' volumes and databases follow the schedule in each app's spec.
+
+Example: `30 2 * * *`
+
+#### `backup.targets`
+
+Backup targets. Type: list. Default: `[]`. Scope: org. Applies: reschedule.
+
+Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox.
+
+Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`
+
+#### `backup.self_target`
+
+Control plane backup target. Type: string. Default: `""`. Scope: org. Applies: reschedule.
+
+The backup target the control plane's own state goes to; it must be one of the targets above. While it is empty, the status warns that the state is not backed up off the box.
+
+Example: `offsite`
+
+#### `backup.recovery_key_confirmed`
+
+Recovery key stored. Type: bool. Default: `false`. Scope: org. Applies: live.
+
+Whether you confirmed that the recovery key is stored somewhere off the box. Set it with `sheerglass recovery-key confirm` or the confirm button on the Overview checklist.
+
+### Telemetry
+
+#### `telemetry.enabled`
+
+Collect telemetry. Type: bool. Default: `false`. Scope: server. Applies: recompose.
+
+Turns on logs and metrics: a collector and two stores run on the telemetry node. It needs all three images pinned below.
+
+Example: `true`
+
+#### `telemetry.node`
+
+Telemetry node. Type: string. Default: `""`. Scope: server. Applies: recompose.
+
+The node that runs the telemetry containers. Empty means the ingress node. It must be the node sheerglassd runs on, which reads the stores on 127.0.0.1.
+
+Example: `box`
+
+#### `telemetry.images`
+
+Telemetry images. Type: map. Default: `{}`. Scope: server. Applies: recompose.
+
+The pinned container images for otel, victoriametrics and victorialogs. SheerGlass never picks versions for you, so all three are needed to turn telemetry on.
+
+Example: `{"otel": "otel/opentelemetry-collector-contrib:<version>", "victoriametrics": "victoriametrics/victoria-metrics:<version>", "victorialogs": "victoriametrics/victoria-logs:<version>"}`
+
+#### `telemetry.metrics_retention`
+
+Metrics retention. Type: string. Default: `"30d"`. Scope: server. Applies: recompose.
+
+How long metrics are kept, as a number and a unit: h, d, w or y (30d is thirty days).
+
+Example: `90d`
+
+#### `telemetry.logs_retention`
+
+Logs retention. Type: string. Default: `"14d"`. Scope: server. Applies: recompose.
+
+How long logs are kept, as a number and a unit: h, d, w or y (14d is two weeks).
+
+Example: `4w`
+
+#### `telemetry.vm_port`
+
+Metrics store port. Type: int. Default: `18428`. Scope: server. Applies: recompose.
+
+The port VictoriaMetrics, the metrics store, listens on at 127.0.0.1 on the telemetry node. Change it only if another program already uses it.
+
+Example: `18428`
+
+#### `telemetry.vl_port`
+
+Logs store port. Type: int. Default: `19428`. Scope: server. Applies: recompose.
+
+The port VictoriaLogs, the logs store, listens on at 127.0.0.1 on the telemetry node. It must differ from the metrics store port.
+
+Example: `19428`
+
+### Sizes
+
+#### `sizes`
+
+Service sizes. Type: map. Default: `{"large":{"cpus":2,"memory_mb":4096},"medium":{"cpus":1,"memory_mb":1024},"small":{"cpus":0.5,"memory_mb":512}}`. Scope: org. Applies: next-deploy.
+
+The CPU and memory limits each `size:` in an app spec stands for. Saving replaces the whole list, and it must keep small, which managed Postgres uses. Changes apply from each app's next deploy; if you remove a size an app uses, its next deploy will fail validation.
+
+Example: `{"small": {"cpus": 0.5, "memory_mb": 512}, "medium": {"cpus": 1, "memory_mb": 1024}}`
+
+<!-- settings:end -->
+
+## Notes
+
+**sg-otel and the Docker socket.** With telemetry on, the collector
+container `sg-otel` has `/var/run/docker.sock` mounted read-only to read
+container stats. Read-only refers to the file mount: anything that can talk
+to the Docker socket is root-equivalent on the box. Only enable telemetry
+with collector images you trust and pin.
+
+**Docker daemon settings.** SheerGlass never edits `/etc/docker/daemon.json`,
+never restarts Docker and only touches Docker objects labelled
+`sheerglass.managed=true`. The one exception is
+`sheerglass resource import postgres`, which reads a database in a container
+it does not manage: it runs only `pg_dump` and `psql` there, by argv, with
+every transaction read-only, and never starts, stops or changes that
+container.
+
+**restic round trip, once on the box.** The restic integration test has not
+run against a real Linux restic yet. Build it on the laptop and run it on
+the box once, as any user, with restic on `PATH` (or `RESTIC=<path>`):
+
+```sh
+# laptop
+GOOS=linux GOARCH=amd64 go test -c -tags restic -o backup.test ./internal/backup
+# box
+./backup.test -test.v -test.run TestBackupAndRestoreRoundTrip
+```
+
+It works in a temporary directory and leaves nothing behind.

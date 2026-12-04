@@ -1,0 +1,276 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+)
+
+// Telemetry in deploys and queries. One node (setting telemetry.node) holds
+// the collector and stores; its assignment ends with them, after the
+// ingress containers, and every other container there logs through the
+// fluentd driver to sg-otel. Services placed there get the platform env
+// (OTLP endpoint, resource attributes); other nodes get neither. Logs and
+// metrics are read from the stores on 127.0.0.1, where sheerglassd runs.
+
+// telemetryPlatform is what compose needs to add the telemetry containers.
+type telemetryPlatform struct {
+	conf     config.TelemetryConf
+	nodeID   string
+	nodeName string
+}
+
+// telemetryNode returns the telemetry node's platform part under snap,
+// nil when telemetry is off or its node is not registered.
+func telemetryNode(snap *settings.Snapshot, nodes []store.Node) *telemetryPlatform {
+	tel := snap.Telemetry
+	if tel.Node == "" {
+		return nil
+	}
+	for _, n := range nodes {
+		if n.Name == tel.Node {
+			return &telemetryPlatform{conf: tel, nodeID: n.ID, nodeName: n.Name}
+		}
+	}
+	return nil
+}
+
+// platformEnv is the resolver's PlatformEnv for app under snap: the
+// telemetry env for services placed on the telemetry node, none elsewhere
+// (nil without telemetry).
+func platformEnv(snap *settings.Snapshot, org, app string) func(string, store.Node) map[string]string {
+	node := snap.Telemetry.Node
+	if node == "" {
+		return nil
+	}
+	return func(service string, n store.Node) map[string]string {
+		if n.Name != node {
+			return nil
+		}
+		return telemetry.PlatformEnv(org, app, service)
+	}
+}
+
+// add makes every container of a, the composed assignment of the telemetry
+// node, ship its logs to sg-otel, then appends the telemetry containers,
+// network and volumes; sg-otel joins every app network of a.
+func (t *telemetryPlatform) add(org, deployment string, a *model.Assignment) error {
+	var nets []string
+	for _, n := range a.Networks {
+		if n.Labels[resolve.LabelApp] != resolve.PlatformApp {
+			nets = append(nets, n.Name)
+		}
+	}
+	for i := range a.Containers {
+		if err := telemetry.ShipLogs(&a.Containers[i]); err != nil {
+			return err
+		}
+	}
+	cs, ns, vs, err := telemetry.Platform(t.conf, org, deployment, t.nodeName, nets)
+	if err != nil {
+		return err
+	}
+	a.Containers = append(a.Containers, cs...)
+	a.Networks = append(a.Networks, ns...)
+	a.Volumes = append(a.Volumes, vs...)
+	return nil
+}
+
+// DefaultLogsSince is how far back logs go when since is not given.
+const DefaultLogsSince = time.Hour
+
+// telemetryOff is the KindConflict of log and metric reads without
+// telemetry.
+func telemetryOff() error {
+	return serviceErr(KindConflict, "telemetry is off: sheerglass settings set telemetry.enabled=true "+
+		"(with telemetry.images pinned), or Settings › Telemetry")
+}
+
+// telemetryQueryOf returns org's telemetry query client, or telemetryOff.
+func (s *Service) telemetryQueryOf(ctx context.Context, org string) (*telemetry.Query, error) {
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	q := s.telemetryQuery(org, snap)
+	if q == nil {
+		return nil, telemetryOff()
+	}
+	return q, nil
+}
+
+// storeError logs a telemetry store failure and returns it as
+// KindUnavailable without its detail.
+func storeError(err error) error {
+	log.Printf("sheerglassd: api: %v", err)
+	return serviceErr(KindUnavailable, "the telemetry store did not answer (see the server log)")
+}
+
+// checkLogsTarget checks the app and the optional service name of a logs
+// read.
+func checkLogsTarget(app, service string) error {
+	if err := checkApp(app); err != nil {
+		return err
+	}
+	if service != "" && !appNameRe.MatchString(service) {
+		return serviceErr(KindInvalid, "service name %q must match %s", service, appNameRe)
+	}
+	return nil
+}
+
+// handleLogs streams an app's logs as text (Service.Logs):
+// GET /v1/apps/{app}/logs?service=&since=&follow=. since is a Go duration
+// (default 1h); follow keeps the stream open for new lines until the
+// client goes away.
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal) {
+	app := r.PathValue("app")
+	q := r.URL.Query()
+	service := q.Get("service")
+	if err := checkLogsTarget(app, service); err != nil {
+		serviceError(w, err)
+		return
+	}
+	since := DefaultLogsSince
+	if v := q.Get("since"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("since %q must be a positive duration like 1h or 15m", v))
+			return
+		}
+		since = d
+	}
+	var follow bool
+	if v := q.Get("follow"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("follow %q must be true or false", v))
+			return
+		}
+		follow = b
+	}
+	body, err := s.Logs(r.Context(), p.org, app, service, since, follow)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	defer body.Close()
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+		if err != nil {
+			return // the stream ended, or the store failed mid-stream
+		}
+	}
+}
+
+// Logs opens app's log lines (of one service, or all with service "") from
+// since ago; with follow the stream stays open for new lines until ctx
+// ends. The caller closes it. Telemetry off is KindConflict; the store not
+// answering is KindUnavailable.
+func (s *Service) Logs(ctx context.Context, org, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
+	if err := checkLogsTarget(app, service); err != nil {
+		return nil, err
+	}
+	if since <= 0 {
+		return nil, serviceErr(KindInvalid, "since must be a positive duration")
+	}
+	q, err := s.telemetryQueryOf(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	body, err := q.Logs(ctx, org, app, service, since, follow)
+	if err != nil {
+		return nil, storeError(err)
+	}
+	return body, nil
+}
+
+// handleMetrics answers GET /v1/apps/{app}/metrics (Service.Metrics).
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request, p principal) {
+	if v := r.URL.Query().Get("range"); v != "" {
+		rng, err := time.ParseDuration(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("range %q must be a duration like 1h or 24h", v))
+			return
+		}
+		ser, err := s.MetricsSeries(r.Context(), p.org, r.PathValue("app"), rng)
+		if err != nil {
+			serviceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, ser)
+		return
+	}
+	sum, err := s.Metrics(r.Context(), p.org, r.PathValue("app"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+// Metrics returns app's recent resource use per service. Telemetry off is
+// KindConflict; the store not answering is KindUnavailable.
+func (s *Service) Metrics(ctx context.Context, org, app string) (MetricsSummary, error) {
+	if err := checkApp(app); err != nil {
+		return MetricsSummary{}, err
+	}
+	q, err := s.telemetryQueryOf(ctx, org)
+	if err != nil {
+		return MetricsSummary{}, err
+	}
+	sum, err := q.Metrics(ctx, org, app)
+	if err != nil {
+		return MetricsSummary{}, storeError(err)
+	}
+	return sum, nil
+}
+
+// Metrics series bounds.
+const (
+	MinMetricsRange = 5 * time.Minute
+	MaxMetricsRange = 7 * 24 * time.Hour
+	minSeriesStep   = 15 * time.Second
+)
+
+// MetricsSeries returns app's CPU and memory over the last rng (5m to 7d,
+// else KindInvalid), at a step of rng/60 (at least 15s). Telemetry off is
+// KindConflict; the store not answering is KindUnavailable.
+func (s *Service) MetricsSeries(ctx context.Context, org, app string, rng time.Duration) (Series, error) {
+	if err := checkApp(app); err != nil {
+		return Series{}, err
+	}
+	if rng < MinMetricsRange || rng > MaxMetricsRange {
+		return Series{}, serviceErr(KindInvalid, "range must be between %s and %s", MinMetricsRange, MaxMetricsRange)
+	}
+	q, err := s.telemetryQueryOf(ctx, org)
+	if err != nil {
+		return Series{}, err
+	}
+	step := max(rng/60, minSeriesStep).Truncate(time.Second)
+	ser, err := q.Series(ctx, org, app, rng, step)
+	if err != nil {
+		return Series{}, storeError(err)
+	}
+	return ser, nil
+}

@@ -1,0 +1,238 @@
+// Command sheerglass-agent runs on each machine: it joins the control plane,
+// then pulls, persists and applies its assignment.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/agent"
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime/docker"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
+)
+
+const usage = `usage: sheerglass-agent <subcommand> [flags]
+
+subcommands:
+  join --server URL --token JOIN_TOKEN [--reset-state]
+                                         register this machine with the control plane
+  run                                    pull and apply this machine's assignment
+  version                                print the build's version
+  release-config [--path FILE]           write /etc/sheerglass/release.yaml with this build's
+                                         root keys, unless it exists (lets the agent follow the server)
+  self-upgrade --to VERSION | --stage DIR
+                                         (root, started by the agent) fetch, verify and install
+                                         the agent of the server's release; rolls back on failure
+`
+
+const defaultConfig = "/etc/sheerglass/agent.yaml"
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "sheerglass-agent: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, out io.Writer) error {
+	if len(args) < 1 {
+		return errors.New("no subcommand\n" + usage)
+	}
+	switch args[0] {
+	case "join":
+		return runJoin(args[1:], out)
+	case "run":
+		return runRun(args[1:])
+	case "version", "--version":
+		_, err := fmt.Fprintln(out, version)
+		return err
+	case "release-config":
+		return runReleaseConfig(args[1:], out)
+	case "self-upgrade":
+		return runSelfUpgrade(args[1:], out)
+	default:
+		return fmt.Errorf("unknown subcommand %q\n%s", args[0], usage)
+	}
+}
+
+func runJoin(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "agent config file")
+	server := fs.String("server", "", "control plane URL (default: server from the config)")
+	token := fs.String("token", "", "single-use join token")
+	reset := fs.Bool("reset-state", false, "set aside a persisted assignment that belongs to another node id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *token == "" {
+		return errors.New("join: --token is required")
+	}
+	cfg, err := config.LoadAgent(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if *server != "" {
+		cfg.Server = *server
+	}
+	facts, err := agent.Facts(cfg)
+	if err != nil {
+		return fmt.Errorf("gather machine facts: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	c := api.NewClient(cfg.Server, "")
+	c.HTTP = agent.HTTPClient()
+	resp, err := c.Register(ctx, *token, agent.NodeInfo(facts))
+	if err != nil {
+		return fmt.Errorf("register: %w", err)
+	}
+	// Checked before anything is written, so a refusal leaves the old token,
+	// node id and assignment in place.
+	if err := agent.PrepareJoin(cfg.StateDir, resp.NodeID, *reset, time.Now()); err != nil {
+		return err
+	}
+	if err := agent.WriteFileAtomic(cfg.TokenFile, []byte(resp.NodeToken+"\n")); err != nil {
+		return fmt.Errorf("write node token: %w", err)
+	}
+	if err := agent.WriteFileAtomic(filepath.Join(cfg.StateDir, agent.NodeIDFile), []byte(resp.NodeID+"\n")); err != nil {
+		return fmt.Errorf("write node id: %w", err)
+	}
+	fmt.Fprintf(out, "joined as %s (node %s); node token written to %s\nstart it with: sheerglass-agent run\n",
+		cfg.NodeName, resp.NodeID, cfg.TokenFile)
+	return nil
+}
+
+func readTrimmed(path, what string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s (run `sheerglass-agent join` first): %w", what, err)
+	}
+	s := strings.TrimSpace(string(b))
+	if s == "" {
+		return "", fmt.Errorf("%s in %s is empty", what, path)
+	}
+	return s, nil
+}
+
+func runRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "agent config file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.LoadAgent(*cfgPath)
+	if err != nil {
+		return err
+	}
+	tok, err := readTrimmed(cfg.TokenFile, "node token")
+	if err != nil {
+		return err
+	}
+	id, err := readTrimmed(filepath.Join(cfg.StateDir, agent.NodeIDFile), "node id")
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fmt.Fprintf(os.Stderr, "sheerglass-agent: node %s (%s) following %s\n", cfg.NodeName, id, cfg.Server)
+	rt, err := docker.New(cfg.DataRoot)
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
+	rt.AuthFile = cfg.RegistryAuthFile
+	c := api.NewClient(cfg.Server, tok)
+	c.HTTP = agent.HTTPClient()
+	rt.PullLogin = func(ctx context.Context, ref string) (*model.RegistryAuth, error) {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return c.RegistryLogin(ctx, id, ref)
+	}
+	ag := agent.New(c, id, cfg.StateDir, rt)
+	ag.DataRoot = cfg.DataRoot
+	ag.RsyncPath = cfg.RsyncPath
+	ag.ImportRoots = cfg.ImportRoots
+	ag.RegistryAuthFile = cfg.RegistryAuthFile
+	ag.Version = version
+	ag.Follower = newFollower(cfg.StateDir)
+	ag.EnableBackups(&backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.DataRoot})
+	err = ag.Run(ctx)
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+// newFollower is the agent's Follower on this box: on Linux, it starts
+// `self-upgrade --to` in a transient unit with systemd-run; elsewhere
+// (development) it is nil.
+func newFollower(stateDir string) *agent.Follower {
+	if goruntime.GOOS != "linux" {
+		return nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sheerglass-agent: cannot find its own binary (%v); it will not follow the server's version\n", err)
+		return nil
+	}
+	return &agent.Follower{
+		Version: version, Exe: exe,
+		ReleaseConfig: config.DefaultReleaseFile,
+		UpdateStatus:  filepath.Join(updateStateDir, updateStatus),
+		ResultFile:    filepath.Join(stateDir, agent.UpgradeResultFile),
+		Start: func(ctx context.Context, argv []string) error {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("%s: %v: %s", argv[0], err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		},
+		Now:  time.Now,
+		Logf: log.Printf,
+	}
+}
+
+// runReleaseConfig writes release.yaml with this build's defaults (the
+// repository, the API and the root keys built into this binary) unless the
+// file is already there: changing root keys is the owner's deliberate step.
+func runReleaseConfig(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("release-config", flag.ContinueOnError)
+	path := fs.String("path", config.DefaultReleaseFile, "where to write release.yaml")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("release-config: unexpected argument %q", fs.Arg(0))
+	}
+	wrote, err := upgrade.EnsureReleaseConfig(*path)
+	if err != nil {
+		return fmt.Errorf("release-config: %w", err)
+	}
+	if wrote {
+		fmt.Fprintf(out, "wrote %s\n", *path)
+	} else {
+		fmt.Fprintf(out, "%s exists; left as it is\n", *path)
+	}
+	return nil
+}

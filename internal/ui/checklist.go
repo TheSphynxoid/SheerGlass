@@ -1,0 +1,171 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+
+	"github.com/a-h/templ"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
+)
+
+// The first-run checklist on the Overview, and its three actions.
+
+// dismissedKey is the setting that holds the dismissed items.
+const dismissedKey = "ui.checklist.dismissed"
+
+// overviewChecklist is the checklist slot's content: the panel while some
+// item is open and not dismissed, or while a dismissed item is still open
+// (then only its folded list, so it can be restored); nil when nothing is
+// left to do.
+func (u *UI) overviewChecklist(ctx context.Context, org, csrf string) (templ.Component, error) {
+	items, err := u.svc.Checklist(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	p := pages.ChecklistProps{CSRF: csrf}
+	var todo bool // an item is open and not dismissed
+	for _, it := range items {
+		row := pages.ChecklistRow{ID: it.ID, Title: it.Title, Explain: it.Explain, Link: it.Link,
+			Done: it.Done, Dismissable: it.Dismissable}
+		switch {
+		case it.Dismissed && it.Done:
+			// nothing left to restore
+		case it.Dismissed:
+			p.Dismissed = append(p.Dismissed, row)
+		default:
+			p.Items = append(p.Items, row)
+			todo = todo || !it.Done
+		}
+	}
+	if !todo && len(p.Dismissed) == 0 {
+		return nil, nil
+	}
+	if !todo {
+		p.Items = nil
+	}
+	return pages.Checklist(p), nil
+}
+
+// dismissChecklist dismisses item: ui.checklist.dismissed gains it. The
+// setting's own validation refuses an item that cannot be dismissed.
+func (u *UI) dismissChecklist(w http.ResponseWriter, r *http.Request, q *request) {
+	list, changed, err := u.dismissedWith(r.Context(), q.sess.Org, r.PathValue("item"), true)
+	if err != nil {
+		u.answer(w, r, q, nil, err)
+		return
+	}
+	if !changed { // already as asked: save nothing, audit nothing
+		u.answer(w, r, q, nil, nil)
+		return
+	}
+	res, err := u.svc.SaveSettings(r.Context(), u.actor(q), dismissedRequest(list), false)
+	u.answer(w, r, q, res.Warnings, err)
+}
+
+// restoreChecklist restores item: ui.checklist.dismissed loses it.
+func (u *UI) restoreChecklist(w http.ResponseWriter, r *http.Request, q *request) {
+	list, changed, err := u.dismissedWith(r.Context(), q.sess.Org, r.PathValue("item"), false)
+	if err != nil {
+		u.answer(w, r, q, nil, err)
+		return
+	}
+	if !changed { // already as asked: save nothing, audit nothing
+		u.answer(w, r, q, nil, nil)
+		return
+	}
+	res, err := u.svc.SaveSettings(r.Context(), u.actor(q), dismissedRequest(list), false)
+	u.answer(w, r, q, res.Warnings, err)
+}
+
+// confirmRecoveryKey records that the owner stored the recovery key.
+func (u *UI) confirmRecoveryKey(w http.ResponseWriter, r *http.Request, q *request) {
+	err := u.svc.ConfirmRecoveryKey(r.Context(), u.actor(q))
+	u.answer(w, r, q, nil, err)
+}
+
+// actor is the signed-in owner, acting through the UI.
+func (u *UI) actor(q *request) api.Actor { return api.OwnerActor(q.sess.Org, api.SourceUI) }
+
+// dismissedWith is the dismissed items with id added (dismiss) or removed;
+// an id that is not a checklist item is a 404.
+func (u *UI) dismissedWith(ctx context.Context, org, id string, dismiss bool) (list []string, changed bool, err error) {
+	items, err := u.svc.Checklist(ctx, org)
+	if err != nil {
+		return nil, false, err
+	}
+	known, was := false, false
+	list = []string{} // never nil: it saves as [], not null (which would reset)
+	for _, it := range items {
+		known = known || it.ID == id
+		was = was || it.ID == id && it.Dismissed
+		if it.ID != id && it.Dismissed {
+			list = append(list, it.ID)
+		}
+	}
+	if !known {
+		return nil, false, &api.ServiceError{Kind: api.KindNotFound, Message: "no such checklist item"}
+	}
+	if dismiss {
+		list = append(list, id)
+	}
+	slices.Sort(list)
+	return list, was != dismiss, nil
+}
+
+func dismissedRequest(list []string) api.SettingsRequest {
+	b, _ := json.Marshal(list)
+	return api.SettingsRequest{Values: map[string]json.RawMessage{dismissedKey: b}}
+}
+
+// answer ends a checklist action. A refusal is an error line over the
+// Overview, with its status; success is the re-rendered Overview for htmx
+// (swapped in place), a 303 home otherwise. warnings are what the service
+// could not apply, shown as a warning.
+func (u *UI) answer(w http.ResponseWriter, r *http.Request, q *request, warnings []string, err error) {
+	var notices []pages.WarnLine
+	if err != nil {
+		code, msg := api.ErrorStatus(err)
+		notices = []pages.WarnLine{{Error: true, Word: "Refused", Message: msg}}
+		if code == http.StatusInternalServerError {
+			notices[0].Word = "Failed"
+		}
+		u.answerPage(w, r, q, code, notices)
+		return
+	}
+	if len(warnings) == 0 && !isHTMX(r) {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	for _, m := range warnings {
+		notices = append(notices, pages.WarnLine{Word: "Settings", Message: m})
+	}
+	u.answerPage(w, r, q, http.StatusOK, notices)
+}
+
+// answerPage renders the Overview as the answer: the whole page without
+// htmx. For htmx a refusal is only its notice, swapped into
+// #overview-notice (outside the live-swapped #overview, so the next stream
+// event cannot wipe it); a success is the re-rendered content, with the
+// notice slot replaced out of band (cleared when there is nothing to say).
+func (u *UI) answerPage(w http.ResponseWriter, r *http.Request, q *request, code int, notices []pages.WarnLine) {
+	if !isHTMX(r) {
+		u.overviewPage(w, r, q, code, notices)
+		return
+	}
+	if code >= 400 { // htmx swaps an error answer only where told
+		w.Header().Set("HX-Retarget", "#overview-notice")
+		w.Header().Set("HX-Reswap", "innerHTML")
+		render(w, r, code, pages.OverviewNotices(notices))
+		return
+	}
+	body, err := u.overviewBody(r.Context(), q.sess.Org, q.csrf())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	render(w, r, code, templ.Join(pages.OverviewContent(body), pages.OverviewNoticesOOB(notices)))
+}

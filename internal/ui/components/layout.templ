@@ -1,0 +1,87 @@
+package components
+
+// AssetPaths maps an asset name ("app.css", "vendor/htmx.min.js") to its
+// hashed URL. *ui.Assets implements it.
+type AssetPaths interface {
+	Path(name string) string
+}
+
+// LayoutProps is what the app shell shows around a page.
+type LayoutProps struct {
+	Title  string
+	Active string // the sidebar item's NavItem.Key
+	// Context, when set, is the sidebar one level deeper (inside an app)
+	// in place of the global one; Active is then unused.
+	Context *NavContext
+	Org     string
+	Node    string // empty: the breadcrumb shows the org only
+	// CSRF is the session's CSRF token: the sign-out forms carry it, and
+	// app.js sends it as X-CSRF-Token on every htmx request.
+	CSRF    string
+	Actions templ.Component // the page's buttons in the top bar; may be nil
+	Assets  AssetPaths
+	Version string
+	// UpdateNotice is the release version the box could upgrade to; when
+	// set, a one-line notice linking to the Updates page shows under the
+	// top bar.
+	UpdateNotice string
+}
+
+// Document is the HTML document: the head with the embedded assets, and
+// the page (children) in the body. csrf, when set, goes into a meta tag
+// app.js reads; the CSP forbids inline script, so there is no other way
+// to hand it over.
+templ Document(title string, assets AssetPaths, csrf string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false}'/>
+			if csrf != "" {
+				<meta name="csrf-token" content={ csrf }/>
+			}
+			<title>{ title } · SheerGlass</title>
+			<link rel="preload" href={ assets.Path("fonts/InterVariable.woff2") } as="font" type="font/woff2" crossorigin/>
+			<link rel="preload" href={ assets.Path("fonts/GeistMono-Variable.woff2") } as="font" type="font/woff2" crossorigin/>
+			<link rel="stylesheet" href={ assets.Path("vendor/uPlot.min.css") }/>
+			<link rel="stylesheet" href={ assets.Path("app.css") }/>
+			<script src={ assets.Path("vendor/htmx.min.js") } defer></script>
+			<script src={ assets.Path("vendor/sse.js") } defer></script>
+			<script src={ assets.Path("vendor/uPlot.iife.min.js") } defer></script>
+			<script src={ assets.Path("app.js") } defer></script>
+		</head>
+		<body class="font-sans text-fg antialiased">
+			{ children... }
+		</body>
+	</html>
+}
+
+// Layout is the app shell: the sidebar, the top bar and the page
+// (children) below it.
+templ Layout(p LayoutProps) {
+	@Document(p.Title, p.Assets, p.CSRF) {
+		<a class="skip-link" href="#main">Skip to content</a>
+		<div class="shell">
+			if p.Context != nil {
+				@ContextSidebar(*p.Context, p.Version)
+			} else {
+				@Sidebar(p.Active, p.Version)
+			}
+			<div class="shell-main">
+				@Topbar(p)
+				if p.UpdateNotice != "" {
+					<div class="banner banner-warn" role="status" data-update-notice>
+						@Badge(BadgeWarn, "Update")
+						<div class="banner-text">
+							<a href="/settings/updates">{ "SheerGlass " + p.UpdateNotice + " is available — Update" }</a>
+						</div>
+					</div>
+				}
+				<main id="main" class="content" tabindex="-1">
+					{ children... }
+				</main>
+			</div>
+		</div>
+	}
+}

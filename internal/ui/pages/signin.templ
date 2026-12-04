@@ -1,0 +1,44 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// SignInProps is what the sign-in page shows.
+type SignInProps struct {
+	Assets  components.AssetPaths
+	Version string
+	// Refused shows that the submitted token was not accepted. The token
+	// itself is never rendered.
+	Refused bool
+}
+
+// SignIn is the sign-in page: a centred glass card with the wordmark, the
+// owner-token field and the primary button.
+templ SignIn(p SignInProps) {
+	@components.Document("Sign in", p.Assets, "") {
+		<main class="signin">
+			<form method="post" action="/sign-in" class="panel signin-card">
+				<div class="brand brand-lg">
+					@components.Wordmark()
+				</div>
+				<p class="signin-lede">Paste the owner token from <code>/etc/sheerglass/owner.token</code> to sign in.</p>
+				if p.Refused {
+					@components.Banner(components.BannerErr, "Refused", nil) {
+						That token was not accepted.
+					}
+				}
+				<label class="field">
+					<span class="label">Owner token</span>
+					<input class="input" type="password" name="token" required autofocus autocomplete="off" spellcheck="false"/>
+				</label>
+				<button type="submit" class="btn btn-primary justify-center">Sign in</button>
+				<p class="signin-foot">
+					if p.Version != "" {
+						{ "SheerGlass " + p.Version + " · tailnet only" }
+					} else {
+						SheerGlass · tailnet only
+					}
+				</p>
+			</form>
+		</main>
+	}
+}

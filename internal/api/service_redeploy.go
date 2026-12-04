@@ -1,0 +1,167 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// handleRedeploy answers POST /v1/apps/{app}/redeploy (Service.Redeploy);
+// with ?dry_run=true it answers the plan only (Service.PlanRedeploy).
+func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, p principal) {
+	dryRun, ok := dryRunParam(w, r)
+	if !ok {
+		return
+	}
+	var req RedeployRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	app := r.PathValue("app")
+	if dryRun {
+		plan, err := s.PlanRedeploy(r.Context(), p.org, app, req.DeploymentID)
+		if err != nil {
+			serviceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, RedeployResponse{Plan: plan})
+		return
+	}
+	res, err := s.Redeploy(r.Context(), p.as(r.Context()), app, req)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// redeployInputs is what a redeploy runs: the latest spec with the images
+// the plan chose.
+type redeployInputs struct {
+	plan        RedeployPlan
+	spec        []byte
+	specVersion int
+	images      map[string]string
+	commit      string // the chosen deployment's
+}
+
+// errRefused is a redeploy refused while planning (audited as deploy.failed
+// by Redeploy, not by a dry run).
+type errRefused struct{ *ServiceError }
+
+func (e errRefused) Unwrap() error { return e.ServiceError }
+
+// planRedeploy works out a redeploy of deploymentID ("" = the latest). The
+// images are the latest deployment's, overlaid with the chosen one's for the
+// services in the current spec. KindNotFound for an unknown deployment (or
+// another app's); KindInvalid for a service that builds an image that no
+// deployment has one for.
+func (s *Service) planRedeploy(ctx context.Context, org, app, deploymentID string) (redeployInputs, error) {
+	var in redeployInputs
+	if err := checkApp(app); err != nil {
+		return in, err
+	}
+	raw, specVersion, err := s.st.LatestSpec(ctx, org, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return in, serviceErr(KindNotFound, "app %q has no spec", app)
+	}
+	if err != nil {
+		return in, err
+	}
+	sp, err := spec.Parse(raw)
+	if err != nil {
+		return in, err
+	}
+	deps, err := s.st.DeploymentsLimit(ctx, org, app, 1)
+	if err != nil {
+		return in, err
+	}
+	if len(deps) == 0 {
+		return in, errRefused{serviceErr(KindNotFound, "app %q has no deployments", app).(*ServiceError)}
+	}
+	latest, chosen := deps[0], deps[0]
+	if deploymentID != "" && deploymentID != latest.ID {
+		chosen, err = s.st.Deployment(ctx, org, deploymentID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && chosen.App != app) {
+			return in, serviceErr(KindNotFound, "app %q has no deployment %q", app, deploymentID)
+		}
+		if err != nil {
+			return in, err
+		}
+	}
+	in.spec, in.specVersion, in.commit = raw, specVersion, chosen.Commit
+	in.images = map[string]string{}
+	in.plan = RedeployPlan{From: chosen.ID, Changes: []ImageChange{}, Ignored: []string{}}
+	for _, svc := range slices.Sorted(maps.Keys(sp.Services)) {
+		to, ok := chosen.Images[svc]
+		if !ok {
+			to, ok = latest.Images[svc]
+		}
+		if !ok {
+			if sp.Services[svc].Build != nil {
+				return in, errRefused{serviceErr(KindInvalid, "service %q has no image in any deployment; deploy it with sheerglass deploy", svc).(*ServiceError)}
+			}
+			continue
+		}
+		in.images[svc] = to
+		if from := latest.Images[svc]; from != to {
+			in.plan.Changes = append(in.plan.Changes, ImageChange{Service: svc, From: from, To: to})
+		}
+	}
+	for _, svc := range slices.Sorted(maps.Keys(chosen.Images)) {
+		if _, ok := sp.Services[svc]; !ok {
+			in.plan.Ignored = append(in.plan.Ignored, svc)
+		}
+	}
+	return in, nil
+}
+
+// PlanRedeploy reports what Redeploy would change; it writes nothing.
+func (s *Service) PlanRedeploy(ctx context.Context, org, app, deploymentID string) (RedeployPlan, error) {
+	in, err := s.planRedeploy(ctx, org, app, deploymentID)
+	var ref errRefused
+	if errors.As(err, &ref) {
+		err = ref.ServiceError
+	}
+	return in.plan, err
+}
+
+// Redeploy runs the latest deployment again, or a chosen earlier
+// deployment's images, with the latest spec, the current overrides and
+// secrets. It goes through Deploy's path (the same checks, audit and
+// recompose); deploy.start data gains redeploy_of.
+func (s *Service) Redeploy(ctx context.Context, a Actor, app string, req RedeployRequest) (RedeployResponse, error) {
+	return s.redeployApp(ctx, a, app, req, false)
+}
+
+// redeployApp is Redeploy; domainChange (a domain change's redeploy) rewrites
+// the tunnel's routes even when the app has no domain before or after.
+func (s *Service) redeployApp(ctx context.Context, a Actor, app string, req RedeployRequest, domainChange bool) (RedeployResponse, error) {
+	ctx = a.with(ctx)
+	in, err := s.planRedeploy(ctx, a.Org, app, req.DeploymentID)
+	var ref errRefused
+	if errors.As(err, &ref) {
+		depID, idErr := newDeploymentID()
+		if idErr != nil {
+			return RedeployResponse{}, idErr
+		}
+		if err := s.auditDeployFailed(ctx, a, app, depID, ref.Message); err != nil {
+			return RedeployResponse{}, err
+		}
+		return RedeployResponse{}, ref.ServiceError
+	}
+	if err != nil {
+		return RedeployResponse{}, err
+	}
+	res, err := s.deploy(ctx, a, app, DeployRequest{Spec: string(in.spec), Images: in.images, Commit: in.commit},
+		redeploy{of: in.plan.From, specVersion: in.specVersion, domainChange: domainChange})
+	if err != nil {
+		return RedeployResponse{}, err
+	}
+	return RedeployResponse{DeployResponse: res, Plan: in.plan}, nil
+}

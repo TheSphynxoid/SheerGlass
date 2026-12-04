@@ -1,0 +1,469 @@
+package backup
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/robfig/cron/v3"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+)
+
+// StateFile, in the agent's state dir, keeps each job's last run times so a
+// restart knows what it missed. Mode 0600.
+const StateFile = "backups.json"
+
+// WeeklyCheck is when each resource's backups are checked (node local
+// time), once a successful backup exists.
+const WeeklyCheck = "0 4 * * 0"
+
+// MissedAfter: at startup, a job whose last successful backup (or, never
+// attempted, its first sight) is older than this runs at once.
+const MissedAfter = 25 * time.Hour
+
+// TickEvery is how often the scheduler looks for due work.
+const TickEvery = 30 * time.Second
+
+// maxPendingResults bounds results kept while the control plane is
+// unreachable; the oldest go.
+const maxPendingResults = 200
+
+// maxHandledRequests bounds the remembered request ids.
+const maxHandledRequests = 1000
+
+// Request is an on-demand run asked for through the control plane.
+type Request struct {
+	ID       string `json:"id"`
+	App      string `json:"app"`
+	Resource string `json:"resource"`
+	Kind     string `json:"kind"` // KindBackup, KindCheck, KindCheckFull or KindImport
+	// Import is what a KindImport request imports.
+	Import *ImportSpec `json:"import,omitempty"`
+}
+
+// jobState is what the scheduler remembers of one job across restarts.
+type jobState struct {
+	FirstSeen   time.Time `json:"first_seen"`
+	LastAttempt time.Time `json:"last_attempt"`
+	LastOK      time.Time `json:"last_ok"`
+	LastCheck   time.Time `json:"last_check"`
+}
+
+// due is the next time one kind of work of a job is due, and the schedule
+// it was computed from.
+type due struct {
+	at   time.Time
+	spec string
+}
+
+// Scheduler runs a node's backup jobs on their schedules, their weekly
+// checks and on-demand requests, one at a time, and reports every result.
+// SetJobs and Request may be called from any goroutine; the work runs in
+// Run's (or the caller of Tick's) goroutine.
+type Scheduler struct {
+	Restic   *Restic
+	Exec     Execer
+	DataRoot string // volume jobs' paths lie under <DataRoot>/volumes
+	StateDir string // StateFile and restore scratch directories
+	// WriteFile persists the state file (0600); os.WriteFile when nil.
+	WriteFile func(path string, data []byte) error
+	Now       func() time.Time // time.Now when nil
+	Logf      func(format string, args ...any)
+	// Export reads import sources (runtime.Runtime); nil refuses postgres
+	// imports. Rsync runs the host rsync for volume imports; nil refuses
+	// them. Chown gives an imported file to the volume's owner (Lchown on
+	// Linux, nothing elsewhere when nil). ReportImport delivers import
+	// results; nil drops them (logged).
+	Export       Exporter
+	Rsync        Runner
+	Chown        func(path string, uid, gid int) error
+	ReportImport func(ctx context.Context, r ImportResult) error
+	// ImportRoots are the host directories volume imports may read
+	// (agent.yaml import_roots); none refuses volume imports.
+	ImportRoots []string
+
+	report func(ctx context.Context, r Result) error
+
+	mu      sync.Mutex
+	jobs    []model.BackupJob
+	reqs    []Request
+	handled map[string]bool
+	order   []string // handled ids, oldest first
+	wake    chan struct{}
+
+	// Owned by the goroutine doing the work.
+	state          map[string]*jobState
+	next           map[string]due
+	started        bool
+	pending        []Result
+	pendingImports []ImportResult
+}
+
+// NewScheduler returns a Scheduler that reports results through report.
+func NewScheduler(r *Restic, exec Execer, dataRoot, stateDir string, report func(context.Context, Result) error) *Scheduler {
+	return &Scheduler{Restic: r, Exec: exec, DataRoot: dataRoot, StateDir: stateDir, report: report,
+		handled: map[string]bool{}, wake: make(chan struct{}, 1), next: map[string]due{}}
+}
+
+func (s *Scheduler) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Scheduler) logf(format string, args ...any) {
+	if s.Logf != nil {
+		s.Logf(format, args...)
+	}
+}
+
+// SetJobs replaces the jobs (from a newly applied assignment).
+func (s *Scheduler) SetJobs(jobs []model.BackupJob) {
+	s.mu.Lock()
+	s.jobs = append([]model.BackupJob(nil), jobs...)
+	s.mu.Unlock()
+}
+
+// Request queues an on-demand run. A request id already seen is ignored,
+// so a request fetched again before its result was delivered runs once.
+func (s *Scheduler) Request(r Request) {
+	s.mu.Lock()
+	if s.handled[r.ID] {
+		s.mu.Unlock()
+		return
+	}
+	s.handled[r.ID] = true
+	s.order = append(s.order, r.ID)
+	if n := len(s.order) - maxHandledRequests; n > 0 {
+		for _, id := range s.order[:n] {
+			delete(s.handled, id)
+		}
+		s.order = append([]string(nil), s.order[n:]...)
+	}
+	s.reqs = append(s.reqs, r)
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run does due work every TickEvery and at once on a request, until ctx
+// ends.
+func (s *Scheduler) Run(ctx context.Context) error {
+	t := time.NewTicker(TickEvery)
+	defer t.Stop()
+	for {
+		s.Tick(ctx)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		case <-s.wake:
+		}
+	}
+}
+
+func key(j model.BackupJob) string { return j.Org + "/" + j.App + "/" + j.Resource }
+
+// Tick delivers undelivered results, runs queued requests, then every
+// backup and weekly check that is due, one at a time. At the first tick,
+// backup and weekly check that is due, one at a time. At the first tick,
+// what jobs missed while the agent was down runs at once (see missed).
+func (s *Scheduler) Tick(ctx context.Context) {
+	s.load()
+	s.flush(ctx)
+	s.mu.Lock()
+	jobs, reqs := s.jobs, s.reqs
+	s.reqs = nil
+	s.mu.Unlock()
+
+	startup := !s.started
+	s.started = true
+	missed := s.missed(jobs, startup)
+
+	for _, r := range reqs {
+		if ctx.Err() != nil {
+			return
+		}
+		i := -1
+		for k, j := range jobs {
+			if j.App == r.App && j.Resource == r.Resource {
+				i = k
+			}
+		}
+		switch {
+		case r.Kind == KindImport: // whatever the resource's backups
+			s.runImport(ctx, jobs, r)
+		case i < 0:
+			s.logf("sheerglass-agent: backup request %s: no backup job for %s/%s on this node", r.ID, r.App, r.Resource)
+		case jobs[i].Off:
+			s.logf("sheerglass-agent: backup request %s: backups of %s/%s are off", r.ID, r.App, r.Resource)
+		case r.Kind == KindBackup:
+			s.backup(ctx, jobs[i], r.ID)
+		case r.Kind == KindCheck || r.Kind == KindCheckFull:
+			s.check(ctx, jobs[i], r.Kind == KindCheckFull, r.ID)
+		default:
+			s.logf("sheerglass-agent: backup request %s: unknown kind %q", r.ID, r.Kind)
+		}
+	}
+
+	for _, j := range jobs {
+		if j.Off || ctx.Err() != nil {
+			continue
+		}
+		k := key(j)
+		m := missed[k]
+		if due := s.isDue(k+"|backup", j.Schedule, s.now()); due || m.backup {
+			s.backup(ctx, j, "")
+		}
+		if due := s.isDue(k+"|check", WeeklyCheck, s.now()); (due || m.check) && !s.stateOf(k).LastOK.IsZero() {
+			s.check(ctx, j, false, "")
+		}
+	}
+}
+
+// catchUp is the work a job missed while the agent was down.
+type catchUp struct{ backup, check bool }
+
+// missed records when each job was first seen and, at startup, decides
+// (before any request runs) what each job missed: a backup when its last
+// successful one (or, never attempted, its first sight) is older than
+// MissedAfter; a check when a backup exists or is caught up and the last
+// successful check is older than CheckMaxAge.
+func (s *Scheduler) missed(jobs []model.BackupJob, startup bool) map[string]catchUp {
+	now := s.now()
+	out := map[string]catchUp{}
+	seen := false
+	for _, j := range jobs {
+		if j.Off {
+			continue
+		}
+		st := s.stateOf(key(j))
+		if st.FirstSeen.IsZero() {
+			st.FirstSeen, seen = now, true
+		}
+		if !startup {
+			continue
+		}
+		since := st.LastOK
+		if st.LastAttempt.IsZero() {
+			since = st.FirstSeen
+		}
+		var c catchUp
+		c.backup = now.Sub(since) > MissedAfter
+		c.check = (c.backup || !st.LastOK.IsZero()) && now.Sub(st.LastCheck) > CheckMaxAge
+		out[key(j)] = c
+	}
+	if seen {
+		if err := s.save(); err != nil {
+			s.logf("sheerglass-agent: save backup state: %v", err)
+		}
+	}
+	return out
+}
+
+// isDue reports whether work k on schedule spec is due at now, and moves
+// it to its next time. Work first seen (or whose schedule changed) is only
+// scheduled.
+func (s *Scheduler) isDue(k, spec string, now time.Time) bool {
+	sched, err := cron.ParseStandard(spec)
+	if err != nil {
+		s.logf("sheerglass-agent: backup schedule %q of %s: %v", spec, k, err)
+		return false
+	}
+	d, ok := s.next[k]
+	if !ok || d.spec != spec {
+		s.next[k] = due{at: sched.Next(now), spec: spec}
+		return false
+	}
+	if now.Before(d.at) {
+		return false
+	}
+	s.next[k] = due{at: sched.Next(now), spec: spec}
+	return true
+}
+
+// Backup backs j up to each of its targets, reports the results and
+// returns them.
+func (s *Scheduler) Backup(ctx context.Context, j model.BackupJob) []Result {
+	s.load()
+	return s.backup(ctx, j, "")
+}
+
+// Check checks j's backups on each of its targets (fully when full),
+// reports the results and returns them.
+func (s *Scheduler) Check(ctx context.Context, j model.BackupJob, full bool) []Result {
+	s.load()
+	return s.check(ctx, j, full, "")
+}
+
+func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, reqID string) []Result {
+	st := s.stateOf(key(j))
+	st.LastAttempt = s.now()
+	all := true
+	var out []Result
+	for _, t := range j.Targets {
+		size, err := s.backupTo(ctx, j, t)
+		r := s.result(j, t, KindBackup, reqID, err)
+		r.SizeBytes = size
+		all = all && r.OK
+		out = append(out, r)
+	}
+	if all && len(j.Targets) > 0 {
+		st.LastOK = s.now()
+	}
+	s.finish(ctx, out)
+	return out
+}
+
+func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, reqID string) []Result {
+	kind := KindCheck
+	if full {
+		kind = KindCheckFull
+	}
+	all := true
+	var out []Result
+	for _, t := range j.Targets {
+		r := s.result(j, t, kind, reqID, s.checkOn(ctx, j, t, full))
+		all = all && r.OK
+		out = append(out, r)
+	}
+	if all && len(j.Targets) > 0 {
+		s.stateOf(key(j)).LastCheck = s.now()
+	}
+	s.finish(ctx, out)
+	return out
+}
+
+func (s *Scheduler) result(j model.BackupJob, t model.BackupTarget, kind, reqID string, err error) Result {
+	r := Result{RequestID: reqID, App: j.App, Resource: j.Resource, Target: t.Name, Kind: kind, OK: err == nil, At: s.now().UTC()}
+	if err != nil {
+		// Restic's errors are scrubbed already; scrub the job's other
+		// target passwords too, in case one reached another's message.
+		for _, o := range j.Targets {
+			err = scrub(err, o.Password)
+		}
+		r.Error = err.Error()
+		s.logf("sheerglass-agent: %s of %s/%s on %s failed: %s", kind, j.App, j.Resource, t.Name, r.Error)
+	}
+	return r
+}
+
+// finish persists the state and reports out.
+func (s *Scheduler) finish(ctx context.Context, out []Result) {
+	if err := s.save(); err != nil {
+		s.logf("sheerglass-agent: save backup state: %v", err)
+	}
+	s.pending = append(s.pending, out...)
+	if n := len(s.pending) - maxPendingResults; n > 0 {
+		s.pending = append([]Result(nil), s.pending[n:]...)
+	}
+	s.flush(ctx)
+}
+
+// ErrRejected marks a report the control plane refused for good (a 4xx
+// such as a job no longer in the node's assignment): retrying cannot help.
+var ErrRejected = errors.New("result rejected by the control plane")
+
+// flush delivers pending results in order, backups' then imports'. A
+// rejected result is logged and dropped; any other failure stops delivery
+// until the next try.
+func (s *Scheduler) flush(ctx context.Context) {
+	s.flushBackups(ctx)
+	s.flushImports(ctx)
+}
+
+func (s *Scheduler) flushImports(ctx context.Context) {
+	for len(s.pendingImports) > 0 {
+		r := s.pendingImports[0]
+		if s.ReportImport == nil {
+			s.logf("sheerglass-agent: dropping import result of %s/%s: no reporter", r.App, r.Resource)
+			s.pendingImports = s.pendingImports[1:]
+			continue
+		}
+		if err := s.ReportImport(ctx, r); err != nil {
+			if errors.Is(err, ErrRejected) {
+				s.logf("sheerglass-agent: dropping import result of %s/%s: %v", r.App, r.Resource, err)
+				s.pendingImports = s.pendingImports[1:]
+				continue
+			}
+			if ctx.Err() == nil {
+				s.logf("sheerglass-agent: report import result: %v (will retry)", err)
+			}
+			return
+		}
+		s.pendingImports = s.pendingImports[1:]
+	}
+}
+
+func (s *Scheduler) flushBackups(ctx context.Context) {
+	for len(s.pending) > 0 {
+		r := s.pending[0]
+		if err := s.report(ctx, r); err != nil {
+			if errors.Is(err, ErrRejected) {
+				s.logf("sheerglass-agent: dropping %s result of %s/%s on %s: %v", r.Kind, r.App, r.Resource, r.Target, err)
+				s.pending = s.pending[1:]
+				continue
+			}
+			if ctx.Err() == nil {
+				s.logf("sheerglass-agent: report backup result: %v (will retry)", err)
+			}
+			return
+		}
+		s.pending = s.pending[1:]
+	}
+}
+
+func (s *Scheduler) stateOf(k string) *jobState {
+	st := s.state[k]
+	if st == nil {
+		st = &jobState{}
+		s.state[k] = st
+	}
+	return st
+}
+
+// load reads the state file once.
+func (s *Scheduler) load() {
+	if s.state != nil {
+		return
+	}
+	s.state = map[string]*jobState{}
+	b, err := os.ReadFile(filepath.Join(s.StateDir, StateFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &s.state)
+	}
+	if err != nil {
+		s.logf("sheerglass-agent: %s unreadable, starting afresh: %v", StateFile, err)
+		s.state = map[string]*jobState{}
+	}
+}
+
+func (s *Scheduler) save() error {
+	b, err := json.Marshal(s.state)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.StateDir, StateFile)
+	if s.WriteFile != nil {
+		return s.WriteFile(path, b)
+	}
+	if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}

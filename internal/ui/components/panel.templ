@@ -1,0 +1,73 @@
+package components
+
+import "strconv"
+
+// PageHeader is a page's title with a short monospace summary beside it.
+templ PageHeader(title, sub string) {
+	<header class="page-head">
+		<h1>{ title }</h1>
+		if sub != "" {
+			<span>{ sub }</span>
+		}
+	</header>
+}
+
+// Panel is a translucent glass panel around its children.
+templ Panel() {
+	<section class="panel">
+		{ children... }
+	</section>
+}
+
+// Stats is a row of Stat cells in one panel.
+templ Stats() {
+	<section class="panel stats">
+		{ children... }
+	</section>
+}
+
+// Stat is one figure: a monospace key, a value with an optional unit, and
+// anything below it (a Bar, a note).
+templ Stat(key, value, unit string) {
+	<div class="stat">
+		<div class="label">{ key }</div>
+		<div class="stat-value">
+			{ value }
+			if unit != "" {
+				<small>{ unit }</small>
+			}
+		</div>
+		{ children... }
+	</div>
+}
+
+func barWidth(pct float64) string {
+	switch {
+	case pct < 0:
+		pct = 0
+	case pct > 100:
+		pct = 100
+	}
+	return strconv.FormatFloat(pct, 'f', -1, 64)
+}
+
+// Bar is a thin meter filled to pct percent. app.js sets the width from
+// data-width: the CSP forbids style attributes. The figure is also in the
+// accessible name, since the fill alone is colour.
+templ Bar(pct float64) {
+	<div class="bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow={ barWidth(pct) } aria-label={ barWidth(pct) + "%" }>
+		<i data-width={ barWidth(pct) }></i>
+	</div>
+}
+
+// CopyBox shows a value in monospace with a button that copies it
+// (app.js, data-copy).
+templ CopyBox(value string) {
+	<div class="copy-box">
+		<code>{ value }</code>
+		<button type="button" class="btn" data-copy={ value }>
+			@Icon("copy")
+			<span data-copy-label>Copy</span>
+		</button>
+	</div>
+}

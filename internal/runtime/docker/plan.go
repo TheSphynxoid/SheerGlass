@@ -1,0 +1,389 @@
+package docker
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"net/netip"
+	"path"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+)
+
+// isManaged reports whether an object with labels is SheerGlass's to list,
+// change or remove: sheerglass.managed=true and every selector label.
+func isManaged(labels, selector map[string]string) bool {
+	if labels[resolve.LabelManaged] != "true" {
+		return false
+	}
+	for k, v := range selector {
+		if labels[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// containerName is a listed container's name without Docker's leading "/".
+func containerName(s container.Summary) string {
+	if len(s.Names) == 0 {
+		return s.ID
+	}
+	return strings.TrimPrefix(s.Names[0], "/")
+}
+
+// order sorts containers so dependencies come before dependents, ties kept
+// in assignment order. Dependencies outside the assignment are ignored.
+func order(cs []model.Container) ([]model.Container, error) {
+	idx := map[string]int{}
+	for i, c := range cs {
+		idx[c.Name] = i
+	}
+	var out []model.Container
+	state := make([]int, len(cs)) // 0 new, 1 visiting, 2 done
+	var visit func(i int, path []string) error
+	visit = func(i int, path []string) error {
+		switch state[i] {
+		case 2:
+			return nil
+		case 1:
+			return fmt.Errorf("dependency cycle: %s", strings.Join(append(path, cs[i].Name), " -> "))
+		}
+		state[i] = 1
+		for _, d := range cs[i].DependsOn {
+			if j, ok := idx[d]; ok {
+				if err := visit(j, append(path, cs[i].Name)); err != nil {
+					return err
+				}
+			}
+		}
+		state[i] = 2
+		out = append(out, cs[i])
+		return nil
+	}
+	for i := range cs {
+		if err := visit(i, nil); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// nameConflicts fails naming every container or network the assignment
+// wants that already exists without being managed: SheerGlass never takes
+// over, replaces or removes an object it does not own.
+func nameConflicts(a *model.Assignment, cs []container.Summary, ns []network.Summary, selector map[string]string) error {
+	byName := map[string]container.Summary{}
+	for _, c := range cs {
+		byName[containerName(c)] = c
+	}
+	var msgs []string
+	for _, c := range a.Containers {
+		if ex, ok := byName[c.Name]; ok && !isManaged(ex.Labels, selector) {
+			msgs = append(msgs, fmt.Sprintf("container %s exists and is not managed by SheerGlass", c.Name))
+		}
+	}
+	for _, spec := range a.Networks {
+		for _, n := range ns {
+			if n.Name == spec.Name && !isManaged(n.Labels, selector) {
+				msgs = append(msgs, fmt.Sprintf("network %s exists and is not managed by SheerGlass", spec.Name))
+			}
+		}
+	}
+	if len(msgs) > 0 {
+		return errors.New(strings.Join(msgs, "; ") + "; rename or remove it by hand")
+	}
+	return nil
+}
+
+type action int
+
+const (
+	actKeep action = iota
+	actStart
+	actCreate
+	actRecreate
+)
+
+func (a action) String() string {
+	return [...]string{"keep", "start", "create", "recreate"}[a]
+}
+
+// wantHash is the config hash a container must carry.
+func wantHash(c model.Container) string {
+	if c.ConfigHash != "" {
+		return c.ConfigHash
+	}
+	return c.Labels[resolve.LabelConfigHash]
+}
+
+// decide picks what to do for wanted container c given the managed container
+// of that name (nil if none) and the local id of c's image. force recreates
+// regardless (its network was recreated).
+func decide(c model.Container, ex *container.Summary, imageID string, force bool) (action, string) {
+	switch {
+	case ex == nil:
+		return actCreate, ""
+	case force:
+		return actRecreate, "its network was recreated"
+	case ex.Labels[resolve.LabelConfigHash] != wantHash(c):
+		return actRecreate, "config changed"
+	case imageID != "" && ex.ImageID != imageID:
+		return actRecreate, "image changed"
+	case ex.State == container.StateRunning:
+		return actKeep, ""
+	default:
+		return actStart, ""
+	}
+}
+
+// stale lists the managed containers that the assignment does not want.
+func stale(cs []container.Summary, want []model.Container, selector map[string]string) []container.Summary {
+	wanted := map[string]bool{}
+	for _, c := range want {
+		wanted[c.Name] = true
+	}
+	var out []container.Summary
+	for _, c := range cs {
+		if isManaged(c.Labels, selector) && !wanted[containerName(c)] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// networkMatches reports whether an existing network has the subnets and
+// IPv6 setting spec pins. Labels and unpinned settings never matter: the
+// deployment label changes on every deploy.
+func networkMatches(spec model.NetworkSpec, n network.Network) bool {
+	has := func(s string) bool {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return false
+		}
+		return slices.ContainsFunc(n.IPAM.Config, func(c network.IPAMConfig) bool { return c.Subnet == p.Masked() })
+	}
+	if spec.IPv4Subnet != "" && !has(spec.IPv4Subnet) {
+		return false
+	}
+	if spec.IPv6Subnet != "" && (!n.EnableIPv6 || !has(spec.IPv6Subnet)) {
+		return false
+	}
+	if spec.IPv4Range != "" {
+		p, err := netip.ParsePrefix(spec.IPv4Range)
+		if err != nil || !slices.ContainsFunc(n.IPAM.Config, func(c network.IPAMConfig) bool { return c.IPRange == p.Masked() }) {
+			return false
+		}
+	}
+	return true
+}
+
+// checkStaticIPs validates every pinned container address before anything
+// changes: an IPv4 address on a network the container joins, inside that
+// network's pinned subnet, not its network address, outside its dynamic
+// range, and wanted by one container only.
+func checkStaticIPs(cs []model.Container, nets []model.NetworkSpec) error {
+	specs := map[string]model.NetworkSpec{}
+	for _, n := range nets {
+		specs[n.Name] = n
+	}
+	owner := map[string]string{} // network/address -> container
+	for _, c := range cs {
+		for _, netName := range slices.Sorted(maps.Keys(c.IPv4)) {
+			addr := c.IPv4[netName]
+			fail := func(format string, args ...any) error {
+				return &containerErr{c.Name, fmt.Errorf("address %s on %s: "+format, append([]any{addr, netName}, args...)...)}
+			}
+			if !slices.Contains(c.Networks, netName) {
+				return fail("the container does not join that network")
+			}
+			ip, err := netip.ParseAddr(addr)
+			if err != nil || !ip.Is4() {
+				return fail("not an IPv4 address")
+			}
+			sub, err := netip.ParsePrefix(specs[netName].IPv4Subnet)
+			if err != nil {
+				return fail("the network has no pinned IPv4 subnet")
+			}
+			sub = sub.Masked()
+			if !sub.Contains(ip) {
+				return fail("not in %s", sub)
+			}
+			if ip == sub.Addr() {
+				return fail("that is the network address")
+			}
+			if r, err := netip.ParsePrefix(specs[netName].IPv4Range); err == nil && r.Masked().Contains(ip) {
+				return fail("inside the dynamic range %s", r.Masked())
+			}
+			key := netName + "/" + addr
+			if other, ok := owner[key]; ok {
+				return fail("also wanted by container %s", other)
+			}
+			owner[key] = c.Name
+		}
+	}
+	return nil
+}
+
+// parseOwner parses "uid:gid" or "uid" (gid = uid), numeric only.
+func parseOwner(s string) (uid, gid int, err error) {
+	us, gs, ok := strings.Cut(s, ":")
+	if !ok {
+		gs = us
+	}
+	uid, err1 := strconv.Atoi(us)
+	gid, err2 := strconv.Atoi(gs)
+	if err1 != nil || err2 != nil || uid < 0 || gid < 0 {
+		return 0, 0, fmt.Errorf("owner %q is not numeric uid:gid", s)
+	}
+	return uid, gid, nil
+}
+
+// healthConfig is the Docker healthcheck for h. HTTP checks are probed by
+// the agent instead, so they get none.
+func healthConfig(h *model.Health) *container.HealthConfig {
+	if h == nil || len(h.Cmd) == 0 {
+		return nil
+	}
+	test := h.Cmd
+	switch h.Cmd[0] {
+	case "CMD", "CMD-SHELL", "NONE":
+	default:
+		test = append([]string{"CMD"}, h.Cmd...)
+	}
+	return &container.HealthConfig{Test: slices.Clone(test), Interval: h.Interval, Timeout: h.Timeout, Retries: h.Retries}
+}
+
+// checkEnv refuses env Docker would reject, before Docker sees it: Docker's
+// error could quote the value. The error names the key only (with a NUL in
+// the key, not even that).
+func checkEnv(env map[string]string) error {
+	for k, v := range env {
+		switch {
+		case k == "":
+			return errors.New("env has an empty variable name")
+		case strings.ContainsRune(k, 0):
+			return errors.New("env has a variable name containing a NUL byte")
+		case strings.Contains(k, "="):
+			return fmt.Errorf("env variable name %q contains '='", strings.SplitN(k, "=", 2)[0]+"=…")
+		case strings.ContainsRune(v, 0):
+			return fmt.Errorf("env variable %s has a value containing a NUL byte", k)
+		}
+	}
+	return nil
+}
+
+// envList is env as sorted KEY=value pairs.
+func envList(env map[string]string) []string {
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// withLabels returns base plus the managed label and the selector labels,
+// so everything created is ours to find again.
+func withLabels(base, selector map[string]string) map[string]string {
+	l := maps.Clone(base)
+	if l == nil {
+		l = map[string]string{}
+	}
+	maps.Copy(l, selector)
+	l[resolve.LabelManaged] = "true"
+	return l
+}
+
+// unmanagedUsers fails naming every container in users that SheerGlass does
+// not manage: a network with such a user is never removed, and none of its
+// users is touched.
+func unmanagedUsers(netName string, users []container.Summary, selector map[string]string) error {
+	var names []string
+	for _, u := range users {
+		if !isManaged(u.Labels, selector) {
+			names = append(names, containerName(u))
+		}
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("network %s must be recreated (subnet changed) but %s, which SheerGlass does not manage, uses it",
+			netName, strings.Join(names, ", "))
+	}
+	return nil
+}
+
+// checkPortSpecs validates every port binding of the assignment and refuses
+// host ports wanted twice (overlapping host IPs), before anything changes.
+func checkPortSpecs(cs []model.Container) error {
+	type held struct {
+		owner string
+		ip    string
+	}
+	byPort := map[int][]held{}
+	for _, c := range cs {
+		for _, p := range c.Ports {
+			if p.ContainerPort <= 0 || p.ContainerPort > 65535 || p.HostPort < 0 || p.HostPort > 65535 {
+				return fmt.Errorf("container %s: invalid port binding %d->%d", c.Name, p.HostPort, p.ContainerPort)
+			}
+			if p.HostIP != "" {
+				if _, err := netip.ParseAddr(p.HostIP); err != nil {
+					return fmt.Errorf("container %s: port %d: host ip %q is not an IP address", c.Name, p.HostPort, p.HostIP)
+				}
+			}
+			if p.HostPort == 0 {
+				continue
+			}
+			for _, h := range byPort[p.HostPort] {
+				var hip netip.Addr
+				if h.ip != "" {
+					hip = netip.MustParseAddr(h.ip)
+				}
+				if ipOverlap(p.HostIP, hip) {
+					return fmt.Errorf("container %s: host port %d is also wanted by container %s", c.Name, p.HostPort, h.owner)
+				}
+			}
+			byPort[p.HostPort] = append(byPort[p.HostPort], held{c.Name, p.HostIP})
+		}
+	}
+	return nil
+}
+
+// hostBinds are the host paths a platform container may bind, read-only:
+// the Docker socket, for the telemetry collector's docker_stats receiver.
+// A container binding one also joins the path's group (fileGroup), so a
+// collector running as a non-root user can read the socket.
+var hostBinds = map[string]bool{"/var/run/docker.sock": true}
+
+// checkMounts validates c's mounts before anything changes: each binds
+// exactly one of a volume and a host path at an absolute container path;
+// a host path only for a platform container (sheerglass.app=_platform),
+// only from hostBinds and only read-only.
+func checkMounts(c model.Container) error {
+	for _, m := range c.Mounts {
+		fail := func(format string, args ...any) error {
+			return &containerErr{c.Name, fmt.Errorf("mount at %q: "+format, append([]any{m.ContainerPath}, args...)...)}
+		}
+		switch {
+		case !path.IsAbs(m.ContainerPath):
+			return fail("the container path must be absolute")
+		case (m.Volume == "") == (m.HostPath == ""):
+			return fail("exactly one of a volume and a host path is required")
+		case m.HostPath == "":
+			continue
+		case c.Labels[resolve.LabelApp] != resolve.PlatformApp:
+			return fail("host path %s: only SheerGlass's platform containers may bind host paths", m.HostPath)
+		case !hostBinds[m.HostPath]:
+			return fail("host path %s is not one SheerGlass binds", m.HostPath)
+		case !m.ReadOnly:
+			return fail("host path %s must be bound read-only", m.HostPath)
+		}
+	}
+	return nil
+}

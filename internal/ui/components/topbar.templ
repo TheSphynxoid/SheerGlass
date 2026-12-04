@@ -1,0 +1,52 @@
+package components
+
+// Topbar is the darkened-glass bar over the page: the org / node
+// breadcrumb, the live indicator, the page's actions and the sign-out menu.
+templ Topbar(p LayoutProps) {
+	<header class="topbar">
+		<span class="crumb">
+			{ p.Org }
+			if p.Node != "" {
+				{ " / " }
+				<b>{ p.Node }</b>
+			}
+		</span>
+		@Live()
+		<div class="topbar-spacer"></div>
+		if p.Actions != nil {
+			<div class="topbar-actions">
+				@p.Actions
+			</div>
+		}
+		<details class="menu" data-menu>
+			<summary class="btn">
+				@Icon("log-out")
+				<span>Sign out</span>
+				@Icon("chevron-down")
+			</summary>
+			<div class="menu-list">
+				<form method="post" action="/sign-out">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<button type="submit" class="menu-item">This browser</button>
+				</form>
+				<form method="post" action="/sign-out-everywhere">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<button type="submit" class="menu-item">Everywhere</button>
+				</form>
+			</div>
+		</details>
+	</header>
+}
+
+// Live is the connection indicator. It starts Live; app.js switches it to
+// Offline (a cross instead of the pulse, filled error colours) when the
+// browser goes offline or a request to the server fails.
+templ Live() {
+	<span class="badge badge-ok live" data-live role="status">
+		<span class="pulse-dot" data-live-on aria-hidden="true"></span>
+		<span class="live-off" data-live-off hidden>
+			@Icon("x")
+		</span>
+		<span data-live-word>Live</span>
+	</span>
+}

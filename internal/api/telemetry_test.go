@@ -1,0 +1,412 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+)
+
+// telemetryConf is telemetry on the fixture's node "box".
+var telemetryConf = config.TelemetryConf{
+	Node: "box",
+	Images: map[string]string{"otel": "otel/opentelemetry-collector-contrib:0.1",
+		"victoriametrics": "victoriametrics/victoria-metrics:v1", "victorialogs": "victoriametrics/victoria-logs:v1"},
+	MetricsRetention: "30d", LogsRetention: "14d", VMPort: 18428, VLPort: 19428,
+}
+
+// withTelemetry seeds settings that turn telemetry on as conf places it.
+func withTelemetry(conf config.TelemetryConf) func(*fixtureConf) {
+	return func(o *fixtureConf) {
+		o.Settings["telemetry.enabled"] = true
+		o.Settings["telemetry.node"] = conf.Node
+		o.Settings["telemetry.images"] = conf.Images
+		o.Settings["telemetry.metrics_retention"] = conf.MetricsRetention
+		o.Settings["telemetry.logs_retention"] = conf.LogsRetention
+		o.Settings["telemetry.vm_port"] = conf.VMPort
+		o.Settings["telemetry.vl_port"] = conf.VLPort
+	}
+}
+
+func TestDeployAddsTelemetryPlatform(t *testing.T) {
+	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := containerNames(a)
+	if got := names[len(names)-3:]; !slices.Equal(got, []string{telemetry.VMName, telemetry.VLName, telemetry.OtelName}) {
+		t.Fatalf("telemetry containers not last: %v", names)
+	}
+	otel, _ := container(a, telemetry.OtelName)
+	if !slices.Equal(otel.Networks, []string{telemetry.Network, "sg-galerie-default"}) {
+		t.Errorf("sg-otel networks = %v, want sg-telemetry and the app network (not sg-edge)", otel.Networks)
+	}
+	if !strings.Contains(string(otel.Files[0].Content), "value: box") {
+		t.Errorf("collector config lacks host.name box:\n%s", otel.Files[0].Content)
+	}
+	// Every other container ships its logs to sg-otel; the telemetry
+	// containers keep the default driver. Hashes follow the change.
+	for _, c := range a.Containers {
+		telemetryOwn := slices.Contains([]string{telemetry.VMName, telemetry.VLName, telemetry.OtelName}, c.Name)
+		switch {
+		case telemetryOwn && c.Log != nil:
+			t.Errorf("%s log = %+v, want the default driver", c.Name, c.Log)
+		case !telemetryOwn && (c.Log == nil || c.Log.Driver != "fluentd"):
+			t.Errorf("%s log = %+v, want fluentd", c.Name, c.Log)
+		}
+		want := c
+		if err := resolve.SetConfigHash(&want); err != nil {
+			t.Fatal(err)
+		}
+		if c.ConfigHash != want.ConfigHash || c.Labels[resolve.LabelConfigHash] != c.ConfigHash {
+			t.Errorf("%s config hash is stale", c.Name)
+		}
+	}
+	vols := map[string]model.VolumeSpec{}
+	for _, v := range a.Volumes {
+		vols[v.Name] = v
+	}
+	if vols[telemetry.VMName].Path != org+"/_platform/victoriametrics" || vols[telemetry.VLName].Path != org+"/_platform/victorialogs" {
+		t.Errorf("volumes = %+v", a.Volumes)
+	}
+	if !slices.ContainsFunc(a.Networks, func(n model.NetworkSpec) bool { return n.Name == telemetry.Network }) {
+		t.Errorf("no %s network: %+v", telemetry.Network, a.Networks)
+	}
+
+	// Services get the platform env. It does not name the deployment, so
+	// an unchanged service keeps its hash across deploys.
+	api, _ := container(a, "sg-galerie-api")
+	if api.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] != "http://sg-otel:4318" || api.Env["OTEL_SERVICE_NAME"] != "galerie-api" ||
+		api.Env["OTEL_RESOURCE_ATTRIBUTES"] != "sheerglass.org=default,sheerglass.app=galerie,sheerglass.service=api" {
+		t.Errorf("api env lacks the platform env: %v", api.Env)
+	}
+	db, _ := container(a, "sg-galerie-db")
+	if _, ok := db.Env["OTEL_SERVICE_NAME"]; ok {
+		t.Errorf("resource container got the platform env: %v", db.Env)
+	}
+	env, err := f.owner.Env(ctx, "galerie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen bool
+	for _, v := range env["web"] {
+		if v.Name == "OTEL_SERVICE_NAME" {
+			seen = v.Value == "galerie-web" && v.Source == resolve.SourcePlatform
+		}
+	}
+	if !seen {
+		t.Errorf("env view of web lacks OTEL_SERVICE_NAME from platform: %+v", env["web"])
+	}
+}
+
+func TestNoTelemetryKeepsDefaultLogging(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range a.Containers {
+		if c.Log != nil || c.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] != "" || strings.HasPrefix(c.Name, telemetry.OtelName) {
+			t.Errorf("%s has telemetry without telemetry configured: log %+v", c.Name, c.Log)
+		}
+	}
+}
+
+// fakeStores serves VictoriaLogs' and VictoriaMetrics' query endpoints.
+func fakeStores(t *testing.T) (config.TelemetryConf, *[]string) {
+	t.Helper()
+	var queries []string
+	var mu sync.Mutex
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		queries = append(queries, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/select/logsql/query":
+			io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"hello","sheerglass.service":"api"}`+"\n")
+		case "/api/v1/query":
+			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"result": []any{
+				map[string]any{"metric": map[string]string{"sheerglass_service": "api"}, "value": []any{1, "7"}},
+			}}})
+		case "/api/v1/query_range":
+			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"result": []any{
+				map[string]any{"metric": map[string]string{"sheerglass_service": "api"}, "values": []any{[]any{1, "7"}}},
+			}}})
+		default:
+			http.Error(w, "nope", http.StatusTeapot)
+		}
+	})
+	// The two stores listen on different ports (settings refuse one port
+	// for both); each fake answers both stores' queries.
+	vm, vl := httptest.NewServer(h), httptest.NewServer(h)
+	t.Cleanup(vm.Close)
+	t.Cleanup(vl.Close)
+	conf := telemetryConf
+	conf.VMPort, conf.VLPort = vm.Listener.Addr().(*net.TCPAddr).Port, vl.Listener.Addr().(*net.TCPAddr).Port
+	return conf, &queries
+}
+
+func TestLogsAndMetricsEndpoints(t *testing.T) {
+	conf, queries := fakeStores(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	ctx := context.Background()
+
+	rc, err := f.owner.Logs(ctx, "galerie", "api", 2*time.Hour, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(b) != "2026-12-02T10:00:00Z api hello\n" {
+		t.Errorf("logs = %q", b)
+	}
+	if q := (*queries)[0]; !strings.Contains(q, "_time%3A7200s") || !strings.Contains(q, "sheerglass.service") {
+		t.Errorf("logs query = %s", q)
+	}
+
+	m, err := f.owner.Metrics(ctx, "galerie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.App != "galerie" || len(m.Services) != 1 || m.Services[0].Service != "api" || m.Services[0].CPUPercent != 7 {
+		t.Errorf("metrics = %+v", m)
+	}
+
+	// Owner token only; names and parameters are checked.
+	if _, err := f.node.Metrics(ctx, "galerie"); !isStatus(err, http.StatusForbidden) {
+		t.Errorf("node token: err = %v", err)
+	}
+	if _, err := f.node.Logs(ctx, "galerie", "", time.Hour, false); !isStatus(err, http.StatusForbidden) {
+		t.Errorf("node token logs: err = %v", err)
+	}
+	for _, path := range []string{"/v1/apps/galerie/logs?since=soon", "/v1/apps/galerie/logs?since=-1h",
+		"/v1/apps/galerie/logs?follow=maybe", "/v1/apps/galerie/logs?service=Bad.Name", "/v1/apps/Bad/metrics"} {
+		req, _ := http.NewRequest(http.MethodGet, f.http.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+f.owner.Token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", path, resp.StatusCode)
+		}
+	}
+}
+
+func TestLogsAndMetricsNeedTelemetry(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Metrics(ctx, "galerie"); !isStatus(err, http.StatusConflict) || !strings.Contains(err.Error(), "telemetry") {
+		t.Errorf("metrics err = %v", err)
+	}
+	if _, err := f.owner.Logs(ctx, "galerie", "", time.Hour, false); !isStatus(err, http.StatusConflict) {
+		t.Errorf("logs err = %v", err)
+	}
+}
+
+func TestStoreFailureIsBadGateway(t *testing.T) {
+	conf := telemetryConf
+	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	ctx := context.Background()
+	if _, err := f.owner.Metrics(ctx, "galerie"); !isStatus(err, http.StatusBadGateway) {
+		t.Errorf("metrics err = %v", err)
+	}
+	if _, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true); !isStatus(err, http.StatusBadGateway) {
+		t.Errorf("logs err = %v", err)
+	}
+}
+
+func closedPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	return port
+}
+
+func isStatus(err error, code int) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == code
+}
+
+func TestLogsFollowStreams(t *testing.T) {
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/select/logsql/tail" {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"first","sheerglass.service":"web"}`+"\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done() // a tail never ends by itself
+	}))
+	t.Cleanup(hs.Close)
+	conf := telemetryConf
+	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rc, err := f.owner.Logs(ctx, "galerie", "", time.Minute, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	line := make([]byte, len("2026-12-02T10:00:00Z web first\n"))
+	if _, err := io.ReadFull(rc, line); err != nil {
+		t.Fatalf("first line not streamed before the tail ended: %v", err)
+	}
+	if string(line) != "2026-12-02T10:00:00Z web first\n" {
+		t.Errorf("line = %q", line)
+	}
+}
+
+func TestRedeployKeepsConfigHashes(t *testing.T) {
+	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
+	ctx := context.Background()
+	hashes := func(after int64) (map[string]string, int64) {
+		t.Helper()
+		if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+			t.Fatal(err)
+		}
+		a, err := f.node.Assignment(ctx, f.nodeID, after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, c := range a.Containers {
+			out[c.Name] = c.ConfigHash
+		}
+		return out, a.Generation
+	}
+	first, gen := hashes(0)
+	second, _ := hashes(gen)
+	// Only the deployment id differs: nothing may be recreated.
+	if len(first) == 0 || len(first) != len(second) {
+		t.Fatalf("containers %v then %v", first, second)
+	}
+	for name, h := range first {
+		if second[name] != h {
+			t.Errorf("%s config hash changed on a redeploy of the same spec", name)
+		}
+	}
+}
+
+func TestTelemetryOnlyOnTelemetryNode(t *testing.T) {
+	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
+	ctx := context.Background()
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{
+		Name: "laptop", Arch: "amd64", Location: "home", Availability: "best-effort", CPUs: 4, MemoryMB: 8192,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workerSpec = "name: worker\nservices:\n  job:\n    image: busybox:1\n    placement:\n      node: laptop\n"
+	if _, err := f.owner.Deploy(ctx, "worker", workerSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewClient(f.http.URL, reg.NodeToken).Assignment(ctx, reg.NodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range a.Containers {
+		if c.Log != nil || len(c.Env) != 0 {
+			t.Errorf("%s off the telemetry node: log %+v, env names %d", c.Name, c.Log, len(c.Env))
+		}
+		if strings.HasPrefix(c.Name, telemetry.OtelName) {
+			t.Errorf("telemetry container %s on laptop", c.Name)
+		}
+	}
+	env, err := f.owner.Env(ctx, "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env["job"]) != 0 {
+		t.Errorf("env view of an off-node service = %+v, want no platform env", env["job"])
+	}
+}
+
+func TestMetricsRangeBounds(t *testing.T) {
+	conf, _ := fakeStores(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	for _, rng := range []string{"1m", "30d", "soon"} {
+		req, _ := http.NewRequest(http.MethodGet, f.http.URL+"/v1/apps/galerie/metrics?range="+rng, nil)
+		req.Header.Set("Authorization", "Bearer "+f.owner.Token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("range=%s: status %d, want 400", rng, resp.StatusCode)
+		}
+	}
+	if _, err := f.owner.MetricsRange(context.Background(), "galerie", 4*time.Minute); !isStatus(err, http.StatusBadRequest) {
+		t.Errorf("4m: err = %v", err)
+	}
+}
+
+func TestMetricsRangeSeries(t *testing.T) {
+	conf, queries := fakeStores(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	s, err := f.owner.MetricsRange(context.Background(), "galerie", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.App != "galerie" || s.Step != 60 || len(s.Times) != 61 {
+		t.Errorf("series = %+v", s)
+	}
+	found := false
+	for _, q := range *queries {
+		found = found || strings.HasPrefix(q, "/api/v1/query_range?")
+	}
+	if !found {
+		t.Errorf("no query_range in %q", *queries)
+	}
+}
+
+func TestMetricsWithoutRangeUnchanged(t *testing.T) {
+	conf, _ := fakeStores(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	req, _ := http.NewRequest(http.MethodGet, f.http.URL+"/v1/apps/galerie/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+f.owner.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	want := `{"app":"galerie","services":[{"service":"api","cpu_percent":7,"memory_bytes":7,"restarts_1h":7}]}`
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(b)) != want {
+		t.Errorf("status %d body %s", resp.StatusCode, b)
+	}
+}

@@ -1,0 +1,354 @@
+package pages
+
+import (
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+	"strconv"
+)
+
+// SettingsTab is one group's tab.
+type SettingsTab struct {
+	ID, Title string
+	Current   bool
+	// Failed: the group's latest apply failed.
+	Failed bool
+}
+
+// Field kinds.
+const (
+	FieldText     = "text"
+	FieldBool     = "bool"
+	FieldJSON     = "json"
+	FieldSecret   = "secret"
+	FieldReadOnly = "readonly"
+	// FieldZones is the zone picker: a checkbox per zone.
+	FieldZones = "zones"
+)
+
+// ZoneChoice is one zone in the picker.
+type ZoneChoice struct {
+	ID, Name, Status string
+	// Checked: SheerGlass may manage it. Unlisted: the token does not see
+	// it (it stays managed until unticked).
+	Checked, Unlisted bool
+}
+
+// SettingField is one setting as the page shows it.
+type SettingField struct {
+	Key, Title, Explain, Example string
+	Kind                         string
+	// Value is the text in the field (empty for a secret); On is a bool's
+	// state, for a read-only one too.
+	Value string
+	On    bool
+	// Default is the default as text; Source says where the value comes
+	// from, Apply what saving does, in words.
+	Default, Source, Apply string
+	// SecretSet is whether a secret has a value.
+	SecretSet bool
+	// CanReset: the value is set and may go back to its default.
+	CanReset bool
+	// Err is the refusal that names this key.
+	Err string
+	// Zones are the picker's rows (FieldZones).
+	Zones []ZoneChoice
+}
+
+// ChangeLine is one change a save would make.
+type ChangeLine struct {
+	Key, Title, From, To string
+}
+
+// SettingsPreview is what a save would do: its changes and effects, and the
+// confirmation.
+type SettingsPreview struct {
+	Group string
+	// Nothing: there is nothing to change.
+	Nothing bool
+	Changes []ChangeLine
+	Effects []string
+	// Warnings are what the service could not apply or check.
+	Warnings []string
+	// Reset is the key a reset previews: the confirmation resets it too.
+	Reset string
+	// SecretNote: a plain form post loses a secret between preview and
+	// confirmation, so say so.
+	SecretNote bool
+}
+
+// SettingsSaved is what a save did.
+type SettingsSaved struct {
+	Effects []string
+}
+
+// SettingsGroup is one group's page content.
+type SettingsGroup struct {
+	ID, Title, CSRF string
+	Fields          []SettingField
+	Ignored         []string
+	// Failed is the group's failed-apply warning.
+	Failed  string
+	Notices []WarnLine
+	Saved   *SettingsSaved
+	Preview *SettingsPreview
+}
+
+// SettingsProps is the whole page.
+type SettingsProps struct {
+	Layout components.LayoutProps
+	Tabs   []SettingsTab
+	Group  SettingsGroup
+	// UpdatesTab shows the Updates tab (the default org only).
+	UpdatesTab bool
+}
+
+// Settings is the settings page: the group tabs and the group's form.
+templ Settings(p SettingsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Settings", "")
+		<nav class="tabs" aria-label="Settings groups">
+			for _, t := range p.Tabs {
+				<a class="tab" href={ templ.SafeURL("/settings/" + t.ID) } { tabCurrent(t.Current)... }>
+					{ t.Title }
+					if t.Failed {
+						@components.Badge(components.BadgeWarn, "Not applied")
+					}
+				</a>
+			}
+			if p.UpdatesTab {
+				<a class="tab" href="/settings/updates">Updates</a>
+			}
+		</nav>
+		<div id="settings-group" class="settings-group">
+			@SettingsContent(p.Group)
+		</div>
+	}
+}
+
+func tabCurrent(on bool) templ.Attributes {
+	if on {
+		return templ.Attributes{"aria-current": "page"}
+	}
+	return nil
+}
+
+func previewPost(action string) templ.Attributes {
+	return templ.Attributes{"hx-post": action, "hx-target": "#settings-preview", "hx-swap": "innerHTML"}
+}
+
+func savePost(action string) templ.Attributes {
+	return templ.Attributes{"hx-post": action, "hx-target": "#settings-group", "hx-swap": "innerHTML", "formaction": action}
+}
+
+func invalid(err string) templ.Attributes {
+	if err != "" {
+		return templ.Attributes{"aria-invalid": "true"}
+	}
+	return nil
+}
+
+// SettingsContent is a group's page without the page around it: what an
+// htmx answer swaps in.
+templ SettingsContent(g SettingsGroup) {
+	for _, w := range g.Notices {
+		if w.Error {
+			@components.Banner(components.BannerErr, w.Word, nil) {
+				{ w.Message }
+			}
+		} else {
+			@components.Banner(components.BannerWarn, w.Word, nil) {
+				{ w.Message }
+			}
+		}
+	}
+	if len(g.Ignored) > 0 {
+		@components.Banner(components.BannerWarn, "Ignored", nil) {
+			values in sheerglassd.yaml are ignored; remove them:
+			<span class="cell-muted">{ joinKeys(g.Ignored) }</span>
+		}
+	}
+	if g.Failed != "" {
+		@components.Banner(components.BannerWarn, "Not applied", nil) {
+			{ g.Failed }
+		}
+	}
+	if g.Saved != nil {
+		<section class="panel saved" role="status" data-autofocus tabindex="-1">
+			@components.Badge(components.BadgeOK, "Saved")
+			<ul class="effects">
+				for _, e := range g.Saved.Effects {
+					<li>{ e }</li>
+				}
+			</ul>
+		</section>
+	}
+	<form id="settings-form" class="settings-form" method="post" action={ templ.SafeURL("/settings/" + g.ID + "/preview") } { previewPost("/settings/" + g.ID + "/preview")... }>
+		<input type="hidden" name="csrf" value={ g.CSRF }/>
+		<div class="settings-bar">
+			<h2 class="section-title">{ g.Title }</h2>
+			<button type="submit" class="btn btn-primary">
+				@components.Icon("check")
+				<span>Save changes</span>
+			</button>
+		</div>
+		<div id="settings-preview" class="settings-preview" aria-live="polite">
+			if g.Preview != nil {
+				@SettingsPreviewPanel(*g.Preview)
+			}
+		</div>
+		for _, f := range g.Fields {
+			@settingField(f)
+		}
+	</form>
+}
+
+func joinKeys(keys []string) string {
+	out := ""
+	for i, k := range keys {
+		if i > 0 {
+			out += ", "
+		}
+		out += k
+	}
+	return out
+}
+
+// SettingsPreviewPanel is "what saving will do", with the confirmation.
+templ SettingsPreviewPanel(v SettingsPreview) {
+	<section class="panel preview" data-autofocus tabindex="-1" aria-labelledby="preview-h">
+		<h3 id="preview-h" class="section-title">
+			if v.Nothing {
+				Nothing to change
+			} else {
+				What saving will do
+			}
+		</h3>
+		if v.Nothing {
+			<p class="cell-muted">Every value is as it was saved, so there is nothing to save.</p>
+		} else {
+			<ul class="changes">
+				for _, c := range v.Changes {
+					<li>
+						<b>{ c.Title }</b>
+						<span class="cell-muted">{ c.Key }</span>
+						<span class="change"><s>{ c.From }</s> → <code>{ c.To }</code></span>
+					</li>
+				}
+			</ul>
+			<ul class="effects">
+				for _, e := range v.Effects {
+					<li>{ e }</li>
+				}
+			</ul>
+			for _, w := range v.Warnings {
+				@components.Banner(components.BannerWarn, "Warning", nil) {
+					{ w }
+				}
+			}
+			if v.SecretNote {
+				<p class="cell-muted">Type the secret again before you confirm: a page without scripts does not keep it.</p>
+			}
+			<div class="setting-actions">
+				<a class="btn" href={ templ.SafeURL("/settings/" + v.Group) }>Cancel</a>
+				if v.Reset != "" {
+					<button type="submit" class="btn btn-primary" name="reset" value={ v.Reset } { savePost("/settings/" + v.Group)... }>
+						@components.Icon("check")
+						<span>Confirm and save</span>
+					</button>
+				} else {
+					<button type="submit" class="btn btn-primary" { savePost("/settings/" + v.Group)... }>
+						@components.Icon("check")
+						<span>Confirm and save</span>
+					</button>
+				}
+			</div>
+		}
+	</section>
+}
+
+// settingField is one setting's row.
+templ settingField(f SettingField) {
+	@components.SettingRow(components.SettingProps{Title: f.Title, Help: f.Explain, Key: f.Key, Default: f.Default}) {
+		<div class="field">
+			switch f.Kind {
+				case FieldBool:
+					<input type="hidden" name={ "v." + f.Key } value="false"/>
+					<label class="check">
+						<input type="checkbox" name={ "v." + f.Key } value="true" checked?={ f.On } aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key }/>
+						<span>On</span>
+					</label>
+				case FieldJSON:
+					<textarea class="input json" id={ "f-" + f.Key } name={ "v." + f.Key } rows={ strconv.Itoa(jsonRows(f.Value)) } spellcheck="false" aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key } { invalid(f.Err)... }>{ f.Value }</textarea>
+				case FieldZones:
+					<input type="hidden" name="zones.picker" value="1"/>
+					if len(f.Zones) == 0 {
+						<span class="cell-muted">The API token sees no zones.</span>
+					}
+					<ul class="zones" aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key }>
+						for _, z := range f.Zones {
+							<li>
+								<label class="check">
+									<input type="checkbox" name="zone" value={ z.ID + ":" + z.Name } checked?={ z.Checked }/>
+									<span><b>{ z.Name }</b> SheerGlass may manage this zone</span>
+								</label>
+								if z.Unlisted {
+									@components.Badge(components.BadgeWarn, "Not seen by the token")
+								} else if z.Status != "" && z.Status != "active" {
+									@components.Badge(components.BadgeNeutral, z.Status)
+								}
+							</li>
+						}
+					</ul>
+				case FieldSecret:
+					<div class="input-group">
+						<input class="input" type="password" id={ "f-" + f.Key } name={ "v." + f.Key } value="" autocomplete="new-password" placeholder="New value" aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key } { invalid(f.Err)... }/>
+						<span class="input-suffix">
+							if f.SecretSet {
+								Set
+							} else {
+								Not set
+							}
+						</span>
+					</div>
+					<span class="cell-muted">Leave empty to keep it. It is never shown.</span>
+				case FieldReadOnly:
+					if f.On {
+						@components.Badge(components.BadgeOK, "Yes")
+					} else {
+						@components.Badge(components.BadgeNeutral, "No")
+					}
+					if f.Key == "backup.recovery_key_confirmed" {
+						<span class="cell-muted">Not editable here: press Confirm stored in the <a href="/">Overview</a> checklist, or run <code>sheerglass recovery-key confirm</code>.</span>
+					} else {
+						<span class="cell-muted">Not editable here: it has its own action.</span>
+					}
+				default:
+					<input class="input" type="text" id={ "f-" + f.Key } name={ "v." + f.Key } value={ f.Value } placeholder={ f.Example } autocomplete="off" spellcheck="false" aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key } { invalid(f.Err)... }/>
+			}
+			if f.Err != "" {
+				<p class="field-err" role="alert">
+					@components.Badge(components.BadgeErr, "Refused")
+					<span>{ f.Err }</span>
+				</p>
+			}
+		</div>
+		<dl class="setting-meta">
+			<div><dt>Source</dt><dd>{ f.Source }</dd></div>
+			<div><dt>Applies</dt><dd>{ f.Apply }</dd></div>
+		</dl>
+		if f.CanReset {
+			<div class="setting-actions">
+				<button type="submit" class="btn" name="reset" value={ f.Key }>Reset to default</button>
+			</div>
+		}
+	}
+}
+
+func jsonRows(text string) int {
+	n := 1
+	for _, c := range text {
+		if c == '\n' {
+			n++
+		}
+	}
+	return max(3, min(n+1, 16))
+}

@@ -1,0 +1,112 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+)
+
+// EnableBackups makes the agent run its assignment's backup jobs with
+// restic r: on their schedules, weekly checks and the control plane's
+// on-demand requests and imports (fetched each poll cycle), one at a time,
+// reporting every result. Imports read sources through the runtime's
+// ExportFrom and copy directories with the host rsync (RsyncPath). Call it
+// before Run, after DataRoot, RsyncPath and ImportRoots are set.
+func (a *Agent) EnableBackups(r *backup.Restic) {
+	s := backup.NewScheduler(r, a.Runtime, a.DataRoot, a.StateDir, a.reportBackup)
+	s.WriteFile = WriteFileAtomic
+	s.Logf = a.logf
+	s.Export = a.Runtime
+	s.Rsync = a.Rsync
+	if s.Rsync == nil {
+		path := a.RsyncPath
+		if path == "" {
+			path = backup.DefaultRsyncPath
+		}
+		s.Rsync = backup.ExecRunner{Path: path}
+	}
+	s.ReportImport = a.reportImport
+	s.ImportRoots = a.ImportRoots
+	a.backups = s
+}
+
+// reportImport sends one import result within ReportTimeout.
+func (a *Agent) reportImport(ctx context.Context, r backup.ImportResult) error {
+	if a.ReportTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, a.ReportTimeout)
+		defer cancel()
+	}
+	return reportError(a.Client.ReportImport(ctx, a.NodeID, r))
+}
+
+// reportBackup sends one backup result within ReportTimeout.
+func (a *Agent) reportBackup(ctx context.Context, r backup.Result) error {
+	if a.ReportTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, a.ReportTimeout)
+		defer cancel()
+	}
+	return reportError(a.Client.BackupResult(ctx, a.NodeID, r))
+}
+
+// fetchBackupRequests queues the control plane's pending on-demand runs
+// and imports.
+func (a *Agent) fetchBackupRequests(ctx context.Context) {
+	if a.backups == nil {
+		return
+	}
+	if a.ReportTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, a.ReportTimeout)
+		defer cancel()
+	}
+	reqs, err := a.Client.BackupRequests(ctx, a.NodeID)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.logf("sheerglass-agent: fetch backup requests: %v", err)
+		}
+		return
+	}
+	for _, r := range reqs {
+		a.backups.Request(r)
+	}
+}
+
+// setBackupJobs hands as's backup jobs to the scheduler.
+func (a *Agent) setBackupJobs(as *model.Assignment) {
+	if a.backups != nil {
+		a.backups.SetJobs(as.Backups)
+	}
+}
+
+// runBackups starts the scheduler, if enabled; the returned func waits for
+// it to stop once ctx ends.
+func (a *Agent) runBackups(ctx context.Context) (wait func()) {
+	if a.backups == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = a.backups.Run(ctx)
+	}()
+	return func() { <-done }
+}
+
+// reportError marks a result the control plane refused for good (a 4xx
+// other than 408 and 429) as backup.ErrRejected, so the scheduler drops it
+// instead of retrying it ahead of every later result.
+func reportError(err error) error {
+	var ae *api.Error
+	if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 &&
+		ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests {
+		return fmt.Errorf("%w: %v", backup.ErrRejected, err)
+	}
+	return err
+}

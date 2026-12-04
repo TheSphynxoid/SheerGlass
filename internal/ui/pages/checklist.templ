@@ -1,0 +1,93 @@
+package pages
+
+import (
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// ChecklistRow is one item of the first-run checklist.
+type ChecklistRow struct {
+	ID, Title, Explain, Link string
+	Done, Dismissable        bool
+}
+
+// ChecklistProps is the first-run checklist: the items that are not
+// dismissed, in order, and the dismissed ones that are still open (folded,
+// each with a restore action). CSRF is the token its forms carry.
+type ChecklistProps struct {
+	Items     []ChecklistRow
+	Dismissed []ChecklistRow
+	CSRF      string
+}
+
+// checklistPost is the htmx attributes of a checklist form: it posts to
+// action and swaps the re-rendered Overview in place; without JavaScript
+// the form posts plainly and is redirected home.
+func checklistPost(action string) templ.Attributes {
+	return templ.Attributes{"hx-post": action, "hx-target": "#overview", "hx-swap": "innerHTML"}
+}
+
+// Checklist is the first-run checklist panel on the Overview.
+templ Checklist(p ChecklistProps) {
+	<section class="panel checklist" aria-labelledby="checklist-h">
+		<h2 id="checklist-h" class="section-title">First run</h2>
+		<ol class="checklist-items">
+			for _, it := range p.Items {
+				<li class={ "checklist-item", templ.KV("checklist-done", it.Done) } data-checklist={ it.ID }>
+					<span class="checklist-mark">
+						if it.Done {
+							@components.Badge(components.BadgeOK, "Done")
+						} else {
+							@components.Badge(components.BadgeNeutral, "To do")
+						}
+					</span>
+					<div class="checklist-text">
+						<b>{ it.Title }</b>
+						<p class="cell-muted">{ it.Explain }</p>
+					</div>
+					if !it.Done {
+						<div class="checklist-actions">
+							if it.ID == "recovery-key" {
+								<form method="post" action="/recovery-key/confirm" class="contents" { checklistPost("/recovery-key/confirm")... }>
+									<input type="hidden" name="csrf" value={ p.CSRF }/>
+									<button type="submit" id={ "checklist-" + it.ID + "-confirm" } class="btn btn-primary">
+										@components.Icon("check")
+										<span>Confirm stored</span>
+									</button>
+								</form>
+							}
+							<a id={ "checklist-" + it.ID + "-open" } class="btn" href={ templ.SafeURL(it.Link) }>Open</a>
+							if it.Dismissable {
+								<form method="post" action={ templ.SafeURL("/checklist/" + it.ID + "/dismiss") } class="contents" { checklistPost("/checklist/" + it.ID + "/dismiss")... }>
+									<input type="hidden" name="csrf" value={ p.CSRF }/>
+									<button type="submit" id={ "checklist-" + it.ID + "-dismiss" } class="btn">Dismiss</button>
+								</form>
+							}
+						</div>
+					}
+				</li>
+			}
+		</ol>
+		if len(p.Dismissed) > 0 {
+			<details id="checklist-dismissed" class="checklist-dismissed" data-keep-open>
+				<summary id="checklist-dismissed-toggle">Dismissed ({ strconv.Itoa(len(p.Dismissed)) })</summary>
+				<ul class="checklist-items">
+					for _, it := range p.Dismissed {
+						<li class="checklist-item" data-checklist-dismissed={ it.ID }>
+							<div class="checklist-text">
+								<b>{ it.Title }</b>
+							</div>
+							<div class="checklist-actions">
+								<form method="post" action={ templ.SafeURL("/checklist/" + it.ID + "/restore") } class="contents" { checklistPost("/checklist/" + it.ID + "/restore")... }>
+									<input type="hidden" name="csrf" value={ p.CSRF }/>
+									<button type="submit" id={ "checklist-" + it.ID + "-restore" } class="btn">Restore</button>
+								</form>
+							</div>
+						</li>
+					}
+				</ul>
+			</details>
+		}
+	</section>
+}

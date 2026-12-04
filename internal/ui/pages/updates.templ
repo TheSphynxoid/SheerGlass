@@ -1,0 +1,162 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// UpdateView is what the Updates page and its polled fragment show.
+type UpdateView struct {
+	Running string
+	// Owner is whether this org owns updates (the default org); the others
+	// see the running version only.
+	Owner bool
+	// Latest and Checked are the newest release the box saw and when;
+	// "" when it has not looked (or this org does not own updates).
+	Latest, Checked string
+	// Target is the release the Upgrade button installs; "" hides the
+	// button (nothing newer, or a request or upgrade is under way).
+	Target string
+	// AutoPatch is the automatic patch updates setting.
+	AutoPatch bool
+	// Active: a request waits or an upgrade runs, so the status polls.
+	Active bool
+	// Pending is the version a waiting request names.
+	Pending string
+	// StuckHint is set when the waiting request was not picked up in time:
+	// what to run on the box.
+	StuckHint string
+	// HasLast: the last attempt's state (Word, Kind), versions, message
+	// and backup directory are set.
+	HasLast         bool
+	Kind            components.BadgeKind
+	Word            string
+	From, To        string
+	Message, Backup string
+}
+
+// UpdatesProps is the Updates page. Notice is a refusal of the last post.
+type UpdatesProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	View   UpdateView
+	Notice *Notice
+}
+
+// Updates shows the running and the latest release, the last attempt, the
+// automatic patch setting and the Upgrade button.
+templ Updates(p UpdatesProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Updates", "Signed SheerGlass releases, installed by the box itself")
+		if p.View.Owner {
+			<nav class="tabs" aria-label="Settings groups">
+				<a class="tab" href="/settings/general">Settings</a>
+				<a class="tab" href="/settings/updates" aria-current="page">Updates</a>
+			</nav>
+		}
+		if p.Notice != nil {
+			<div id="update-notice" aria-live="polite">
+				@NoticeLine(*p.Notice)
+			</div>
+		}
+		<section class="panel" aria-labelledby="update-h">
+			<h2 id="update-h" class="section-title">Releases</h2>
+			<dl class="kv">
+				<dt>Running</dt>
+				<dd><code>{ p.View.Running }</code></dd>
+				if p.View.Owner {
+					<dt>Latest</dt>
+					<dd>
+						if p.View.Latest == "" {
+							<span class="cell-muted">Not checked yet</span>
+						} else {
+							<code>{ p.View.Latest }</code>
+							<span class="cell-muted">checked { p.View.Checked }</span>
+						}
+					</dd>
+					<dt>Automatic patch updates</dt>
+					<dd>
+						if p.View.AutoPatch {
+							@components.Badge(components.BadgeOK, "On")
+						} else {
+							@components.Badge(components.BadgeNeutral, "Off")
+						}
+						<a href="/settings/general">Change in Settings</a>
+					</dd>
+				}
+			</dl>
+			if p.View.Target != "" {
+				<div class="setting-actions">
+					<button type="button" class="btn btn-primary" data-open-dialog="update-dialog">
+						@components.Icon("check")
+						<span>{ "Upgrade to " + p.View.Target }</span>
+					</button>
+				</div>
+				<dialog id="update-dialog" class="modal" aria-labelledby="update-dialog-h">
+					<div class="modal-body">
+						<h3 id="update-dialog-h" class="modal-title">{ "Upgrade to " + p.View.Target }</h3>
+						<p class="cell-muted">
+							The box downloads and verifies the release, backs itself up, installs it and restarts. It rolls back on its own if the new release fails its checks.
+						</p>
+						<div class="setting-actions">
+							<a class="btn" href="/settings/updates" data-close-dialog>Cancel</a>
+							<form class="contents" method="post" action="/settings/updates">
+								<input type="hidden" name="csrf" value={ p.CSRF }/>
+								<input type="hidden" name="version" value={ p.View.Target }/>
+								<button type="submit" class="btn btn-primary">
+									@components.Icon("check")
+									<span>Confirm upgrade</span>
+								</button>
+							</form>
+						</div>
+					</div>
+				</dialog>
+			}
+		</section>
+		if p.View.Owner {
+			<section class="panel" aria-labelledby="update-last-h">
+				<h2 id="update-last-h" class="section-title">Last attempt</h2>
+				@UpdateStatus(p.View)
+			</section>
+		}
+	}
+}
+
+// UpdateStatus is the last attempt: the fragment the page holds and the
+// status route answers. While a request waits or an upgrade runs it polls
+// itself every 2 seconds; once it ends it no longer does.
+templ UpdateStatus(v UpdateView) {
+	if v.Active {
+		<div id="update-status" hx-get="/settings/updates/status" hx-trigger="every 2s" hx-swap="outerHTML">
+			@updateStatusBody(v)
+		</div>
+	} else {
+		<div id="update-status">
+			@updateStatusBody(v)
+		</div>
+	}
+}
+
+templ updateStatusBody(v UpdateView) {
+	if v.HasLast {
+		<p>
+			@components.Badge(v.Kind, v.Word)
+			<code>{ v.From }</code> → <code>{ v.To }</code>
+		</p>
+		if v.Message != "" {
+			<p class="cell-muted">{ v.Message }</p>
+		}
+		if v.Backup != "" {
+			<p class="cell-muted">Backup: <code>{ v.Backup }</code></p>
+		}
+	} else if v.Pending != "" {
+		<p>
+			@components.Badge(components.BadgeAccent, "Requested")
+			<code>{ v.Pending }</code>
+		</p>
+		if v.StuckHint != "" {
+			<p class="cell-muted" role="alert">{ v.StuckHint }</p>
+		} else {
+			<p class="cell-muted">Waiting for the box to pick the request up.</p>
+		}
+	} else {
+		<p class="panel-note">No upgrade has been requested yet.</p>
+	}
+}

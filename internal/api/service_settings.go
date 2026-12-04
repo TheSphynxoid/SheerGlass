@@ -1,0 +1,651 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/robfig/cron/v3"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Saving settings. A save changes one group; how it takes effect depends
+// on the group's kind (settings.Apply):
+//   - live (General): read from the snapshot at each request;
+//   - next deploy (Sizes): read by each deploy;
+//   - recompose (Ingress, Telemetry): the nodes that hold the platform
+//     containers, before or after the save, are recomposed;
+//   - reconnect (Cloudflare): the client is rebuilt from the snapshot at
+//     its next use;
+//   - reschedule (Backups): Options.Reschedule restarts the control
+//     plane's backup on the new schedule (default org only), and the nodes
+//     holding apps are recomposed, so their backup jobs follow the targets.
+// A dry run validates and reports the same effects, computed by the same
+// code, and changes nothing. The latest failed apply of each group is kept
+// in memory until the group's next good apply, and Status warns of it.
+
+// SettingsRequest is a save of one group's settings: setting key to its
+// JSON value (null resets a key to its default).
+type SettingsRequest struct {
+	Values map[string]json.RawMessage `json:"values"`
+}
+
+// SettingsResult is what a save did (or, with DryRun, would do): one
+// sentence per effect, and warnings about what could not be applied.
+type SettingsResult struct {
+	Group    string   `json:"group"`
+	Effects  []string `json:"effects"`
+	Warnings []string `json:"warnings,omitempty"`
+	DryRun   bool     `json:"dry_run"`
+}
+
+// Effect sentences.
+const (
+	effectLive       = "Takes effect now."
+	effectNextDeploy = "Applies to deploys from now on; running apps keep their limits until redeployed."
+	effectReconnect  = "Cloudflare calls use the new account and zone from now on."
+	effectCFOff      = "Cloudflare is off."
+	effectNoSchedule = "The control plane backup schedule takes effect when sheerglassd restarts."
+	effectNoJobs     = "No node holds backup jobs to replan."
+	effectTunnel     = "Tunnel routes and DNS follow at the next deploy."
+	effectNoNode     = "No registered node runs these containers."
+)
+
+// effectNextBackup is the effect of a reschedule: the next run of the
+// control plane's backup, in the box's local time.
+func effectNextBackup(at time.Time) string {
+	return "Next state backup " + at.Local().Format("Mon 2 Jan 15:04 MST") + "."
+}
+
+// SaveSettings validates a save of one group's settings for a.Org and
+// reports its effects. A dry run stops there. Otherwise the save is
+// committed, the org's snapshot swapped and the group applied once, all
+// under the org's save lock (settings.Store.Save), so concurrent saves
+// apply in commit order. Invalid values, a save spanning groups and a
+// save of server settings (Ingress, Telemetry) by an org other than the
+// default one are KindInvalid. A failed apply leaves the save in place, is
+// reported as a warning and is kept for Status until the group's next
+// good apply. Neither the result nor any error carries a secret value.
+func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest, dryRun bool) (SettingsResult, error) {
+	ctx = a.with(ctx)
+	if s.ss == nil {
+		return SettingsResult{}, errors.New("settings: this server stores no settings")
+	}
+	if len(req.Values) == 0 {
+		return SettingsResult{}, serviceErr(KindInvalid, "nothing to save: values is empty")
+	}
+	for _, k := range slices.Sorted(maps.Keys(req.Values)) {
+		if e, ok := settings.Lookup(k); ok && e.Scope == settings.ScopeServer && a.Org != s.settings.DefaultOrg() {
+			return SettingsResult{}, serviceErr(KindInvalid,
+				"%s: server settings belong to the default org; save them there", k)
+		}
+	}
+	// The dry run compares with the settings as they are now; a save
+	// compares with the snapshot it replaces, read under the save lock.
+	cur, err := s.snapshot(ctx, a.Org)
+	if err != nil {
+		return SettingsResult{}, err
+	}
+	proposed, _, err := s.ss.Propose(ctx, a.Org, req.Values)
+	if err != nil {
+		return SettingsResult{}, settingsError(err)
+	}
+	g := saveGroup(req.Values)
+	keys := slices.Sorted(maps.Keys(req.Values))
+	res := SettingsResult{Group: string(g), DryRun: dryRun}
+	out, err := s.applyGroup(ctx, a.Org, g, keys, cur, proposed, true)
+	if err != nil {
+		return SettingsResult{}, err
+	}
+	res.Effects, res.Warnings = out.effects, out.warnings
+	if dryRun {
+		return res, nil
+	}
+	if h := s.beforeSettingsSave.Load(); h != nil {
+		(*h)()
+	}
+	// The dry run's effects stand for a save that changes nothing (no
+	// apply runs); otherwise the apply's own effects replace them. The
+	// apply's failure (or its absence) is recorded under the save lock, so
+	// the latest apply of the group wins. The apply runs on a context the
+	// client cannot cancel (it keeps the actor and source): once the save
+	// has committed, a closed tab or a Ctrl-C must not leave it unapplied.
+	_, _, err = s.ss.Save(ctx, a.Name, a.Org, req.Values, s.settings, func(old, snap *settings.Snapshot, _ []settings.Change) {
+		if h := s.afterSettingsCommit.Load(); h != nil {
+			(*h)()
+		}
+		out, applyErr := s.applyGroup(context.WithoutCancel(ctx), a.Org, g, keys, old, snap, false)
+		res.Effects, res.Warnings = out.effects, out.warnings
+		if applyErr != nil {
+			// The settings are saved; what failed is applying them now.
+			log.Printf("sheerglassd: api: apply the %s settings of %s: %v", g, a.Org, applyErr)
+			out.failed = fmt.Sprintf(
+				"the %s settings are saved but could not be applied now (see the server log); "+
+					"they apply when you save the %s settings again or restart sheerglassd",
+				g.Title(), g.Title())
+			res.Effects = []string{}
+			res.Warnings = append(res.Warnings, out.failed)
+		}
+		s.setApplyFailure(a.Org, g, out.failed)
+	})
+	if err != nil {
+		return SettingsResult{}, settingsError(err)
+	}
+	return res, nil
+}
+
+// applied is what applying a group did: its effects, its warnings, and
+// failed, why it could not be applied ("" when it was).
+type applied struct {
+	effects, warnings []string
+	failed            string
+}
+
+// applyFailures records, per org, the latest failed apply of each group,
+// and a recompose that failed at start (RecomposeStale).
+type applyFailures struct {
+	mu    sync.Mutex
+	m     map[string]map[settings.Group]string
+	start map[string]string
+}
+
+// startFailure is the warning of a recompose that failed at start: which
+// group's settings it was applying is not known, and only the next start's
+// recompose (of every node) clears it.
+const startFailure = "Applying saved platform settings at start failed; see the server log. Fix the cause and restart sheerglassd."
+
+// setStartFailure records msg as org's failed recompose at start; ""
+// clears it.
+func (s *Service) setStartFailure(org, msg string) {
+	f := &s.applyFailed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if msg == "" {
+		delete(f.start, org)
+		return
+	}
+	if f.start == nil {
+		f.start = map[string]string{}
+	}
+	f.start[org] = msg
+}
+
+// setApplyFailure records msg as the failed apply of org's group g; ""
+// clears it.
+func (s *Service) setApplyFailure(org string, g settings.Group, msg string) {
+	f := &s.applyFailed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if msg == "" {
+		delete(f.m[org], g)
+		return
+	}
+	if f.m == nil {
+		f.m = map[string]map[settings.Group]string{}
+	}
+	if f.m[org] == nil {
+		f.m[org] = map[settings.Group]string{}
+	}
+	f.m[org][g] = msg
+}
+
+// applyWarnings are org's failed applies, in group display order, each
+// keyed by its group's first key, then a failed recompose at start (no key).
+func (s *Service) applyWarnings(org string) []Warning {
+	f := &s.applyFailed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []Warning
+	for _, g := range settings.Groups() {
+		msg, ok := f.m[org][g]
+		if !ok {
+			continue
+		}
+		var key string
+		if ks := settings.GroupKeys(g); len(ks) > 0 {
+			key = ks[0]
+		}
+		out = append(out, Warning{Kind: WarnSettingApply, Message: msg, Key: key})
+	}
+	if msg, ok := f.start[org]; ok {
+		out = append(out, Warning{Kind: WarnSettingApply, Message: msg})
+	}
+	return out
+}
+
+// settingsError maps a refused save to KindInvalid; other errors stay
+// internal.
+func settingsError(err error) error {
+	if errors.Is(err, settings.ErrInvalid) {
+		return &ServiceError{Kind: KindInvalid, Message: err.Error()}
+	}
+	return err
+}
+
+// saveGroup is the group of values' keys (validated by Propose: one group).
+func saveGroup(values map[string]json.RawMessage) settings.Group {
+	for k := range values {
+		if e, ok := settings.Lookup(k); ok {
+			return e.Group
+		}
+	}
+	return ""
+}
+
+// applyGroup applies group g, whose keys were saved, changed from the
+// settings old to cur; with dryRun it changes nothing and reports what it
+// would do. A dry run and a save share this code.
+func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, keys []string, old, cur *settings.Snapshot, dryRun bool) (applied, error) {
+	switch g {
+	case settings.GroupGeneral:
+		return applied{effects: []string{effectLive}}, nil
+	case settings.GroupSizes:
+		return applied{effects: []string{effectNextDeploy}}, nil
+	case settings.GroupCloudflare:
+		// The client is built from the snapshot at its next use
+		// (clientsFor), so the swap is the whole apply.
+		if !cur.Cloudflare.Enabled {
+			return applied{effects: []string{effectCFOff}}, nil
+		}
+		return applied{effects: []string{effectReconnect}}, nil
+	case settings.GroupBackups:
+		if !slices.ContainsFunc(keys, func(k string) bool {
+			e, ok := settings.Lookup(k)
+			return ok && e.Apply == settings.ApplyReschedule
+		}) {
+			return applied{effects: []string{effectLive}}, nil // backup.recovery_key_confirmed
+		}
+		return s.applyBackups(ctx, org, cur, dryRun)
+	case settings.GroupIngress:
+		return s.applyRecompose(ctx, org, old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
+	case settings.GroupTelemetry:
+		return s.applyRecompose(ctx, org, old, cur, []string{old.Telemetry.Node, cur.Telemetry.Node}, dryRun)
+	}
+	return applied{}, fmt.Errorf("settings: no apply for group %q", g)
+}
+
+// applyRecompose recomposes the nodes named in nodes: those that hold the
+// saved group's containers (ingress or telemetry) under old or cur. A dry
+// run composes under cur and rolls back. (A telemetry node that follows
+// the ingress node is the ingress node, so an Ingress save covers it.)
+func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *settings.Snapshot, nodes []string, dryRun bool) (applied, error) {
+	var names []string
+	for _, n := range nodes {
+		if n != "" && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	registered, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return applied{}, err
+	}
+	var ids []string
+	for _, name := range names {
+		for _, n := range registered {
+			if n.Name == name {
+				ids = append(ids, n.ID)
+			}
+		}
+	}
+	var effects []string
+	var nes []NodeEffect
+	if dryRun {
+		nes, err = s.recomposeWith(ctx, org, cur, ids, true)
+	} else {
+		nes, err = s.recompose(ctx, org, ids, false)
+	}
+	if err != nil {
+		return applied{}, err
+	}
+	for _, e := range nes {
+		effects = append(effects, e.Text())
+	}
+	if len(nes) == 0 {
+		effects = append(effects, effectNoNode)
+	}
+	if n := cur.Telemetry.Node; n != "" && n != old.Telemetry.Node {
+		effects = append(effects, fmt.Sprintf("Apps on %s get the telemetry env at their next deploy.", n))
+	}
+	if old.Ingress.Node != cur.Ingress.Node {
+		effects = append(effects, effectTunnel)
+	}
+	return applied{effects: effects}, nil
+}
+
+// applyBackups restarts the control plane's backup on cur's schedule (the
+// default org's only: the control plane's state is its) and recomposes
+// every node holding a fragment of org's apps, so their backup jobs follow
+// cur's targets. A failed restart is a warning; the jobs are replanned
+// regardless.
+func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Snapshot, dryRun bool) (applied, error) {
+	var out applied
+	if org == s.settings.DefaultOrg() {
+		var rerr error
+		if s.reschedule != nil && !dryRun {
+			rerr = s.reschedule(org, cur.Backup.Schedule)
+		}
+		switch {
+		case s.reschedule == nil:
+			out.effects = append(out.effects, effectNoSchedule)
+		case rerr != nil:
+			log.Printf("sheerglassd: api: reschedule the backup of %s: %v", org, rerr)
+			out.failed = "the control plane backup could not be rescheduled (see the server log); " +
+				"its new schedule takes effect when sheerglassd restarts"
+			out.warnings = append(out.warnings, out.failed)
+		default:
+			sched, err := cron.ParseStandard(cur.Backup.Schedule)
+			if err != nil {
+				return applied{}, fmt.Errorf("backup schedule: %w", err)
+			}
+			out.effects = append(out.effects, effectNextBackup(sched.Next(time.Now())))
+		}
+	}
+	ids, err := s.fragmentNodes(ctx, org)
+	if err != nil {
+		return applied{}, err
+	}
+	var nes []NodeEffect
+	if dryRun {
+		nes, err = s.recomposeWith(ctx, org, cur, ids, true)
+	} else {
+		nes, err = s.recompose(ctx, org, ids, false)
+	}
+	if err != nil {
+		return applied{}, err
+	}
+	for _, e := range nes {
+		out.effects = append(out.effects, e.Text())
+	}
+	if len(out.effects) == 0 {
+		out.effects = append(out.effects, effectNoJobs)
+	}
+	return out, nil
+}
+
+// fragmentNodes returns the ids of org's nodes that hold a fragment of an
+// app, by node name.
+func (s *Service) fragmentNodes(ctx context.Context, org string) ([]string, error) {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT node_id FROM app_fragments WHERE org_id=?`, org)
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		held[id] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(nodes, func(a, b store.Node) int { return strings.Compare(a.Name, b.Name) })
+	var ids []string
+	for _, n := range nodes {
+		if held[n.ID] {
+			ids = append(ids, n.ID)
+		}
+	}
+	return ids, nil
+}
+
+// Source of a setting's value.
+const (
+	SettingDefault = "default"
+	SettingSet     = "set"
+)
+
+// Settings lists every setting of org with its source, default, value and
+// who set it, in group order, and the yaml keys the server ignores.
+func (s *Service) Settings(ctx context.Context, org string) (SettingsResponse, error) {
+	var es []settings.Entry
+	for _, g := range settings.Groups() {
+		for _, k := range settings.GroupKeys(g) {
+			e, _ := settings.Lookup(k)
+			es = append(es, e)
+		}
+	}
+	views, err := s.settingViews(ctx, org, es)
+	if err != nil {
+		return SettingsResponse{}, err
+	}
+	return SettingsResponse{Settings: views, Ignored: s.IgnoredKeys()}, nil
+}
+
+// Setting returns one setting of org (KindNotFound for an unknown key).
+func (s *Service) Setting(ctx context.Context, org, key string) (SettingView, error) {
+	e, ok := settings.Lookup(key)
+	if !ok {
+		return SettingView{}, serviceErr(KindNotFound, "no setting %q", key)
+	}
+	views, err := s.settingViews(ctx, org, []settings.Entry{e})
+	if err != nil {
+		return SettingView{}, err
+	}
+	return views[0], nil
+}
+
+// MaskSettingValue returns the value v of setting key as a page may show it:
+// backup repository passwords masked (settings.Mask).
+func MaskSettingValue(key string, v json.RawMessage) json.RawMessage { return settings.Mask(key, v) }
+
+// settingViews builds the views of es. A server-scoped setting (Ingress,
+// Telemetry) lives in the default org, so any org's view of it shows the
+// default org's row and warning. A secret's Set, UpdatedBy and UpdatedAt
+// come from the vault's masked listing; its value is never read.
+func (s *Service) settingViews(ctx context.Context, org string, es []settings.Entry) ([]SettingView, error) {
+	if s.ss == nil {
+		return nil, errors.New("settings: this server stores no settings")
+	}
+	type orgData struct {
+		rows   map[string]settings.Row
+		masked map[string]secrets.Masked
+	}
+	loaded := map[string]*orgData{}
+	load := func(o string) (*orgData, error) {
+		if d := loaded[o]; d != nil {
+			return d, nil
+		}
+		_, rows, err := s.ss.Load(ctx, o)
+		if err != nil {
+			return nil, err
+		}
+		ms, err := s.vault.List(ctx, o, settings.PlatformApp)
+		if err != nil {
+			return nil, fmt.Errorf("settings: list secret settings of org %q: %w", o, err)
+		}
+		d := &orgData{rows: rows, masked: map[string]secrets.Masked{}}
+		for _, m := range ms {
+			d.masked[m.Name] = m
+		}
+		loaded[o] = d
+		return d, nil
+	}
+	out := make([]SettingView, 0, len(es))
+	for _, e := range es {
+		owner := org
+		if e.Scope == settings.ScopeServer {
+			owner = s.settings.DefaultOrg()
+		}
+		d, err := load(owner)
+		if err != nil {
+			return nil, err
+		}
+		def, err := json.Marshal(e.Default)
+		if err != nil {
+			return nil, fmt.Errorf("settings: default of %s: %w", e.Key, err)
+		}
+		v := SettingView{
+			Key: e.Key, Title: e.Title, Group: string(e.Group), Scope: string(e.Scope), Type: e.Type,
+			Apply: string(e.Apply), Explain: e.Explain, Example: e.Example,
+			Required: e.Required, Secret: e.Secret, ReadOnly: e.ReadOnly,
+			Default: def, Value: def, Source: SettingDefault,
+			Warning: s.applyFailure(owner, e.Group),
+		}
+		if e.Secret {
+			v.Default, v.Value = json.RawMessage("null"), json.RawMessage("null")
+			if m, ok := d.masked[e.VaultName]; ok {
+				v.Set, v.Source, v.UpdatedBy, v.UpdatedAt = true, SettingSet, m.SetBy, m.SetAt
+			}
+		} else if r, ok := d.rows[e.Key]; ok {
+			// A backup repository URL's password is shown masked; a save
+			// that sends it back masked keeps the stored one.
+			v.Value, v.Set, v.Source, v.UpdatedBy, v.UpdatedAt = settings.Mask(e.Key, r.Value), true, SettingSet, r.UpdatedBy, r.UpdatedAt
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// ZoneView is a Cloudflare zone as the zone picker shows it.
+type ZoneView struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status,omitempty"` // Cloudflare's: active, pending, ...
+	// Managed: the zone is in cloudflare.zones.
+	Managed bool `json:"managed"`
+	// Unlisted: a managed zone the token does not see (deleted, or the
+	// token lost access to it).
+	Unlisted bool `json:"unlisted,omitempty"`
+}
+
+// TokenCheck is what the Cloudflare API token lacks. It never carries the
+// token.
+type TokenCheck struct {
+	Active  bool     `json:"active"`
+	Missing []string `json:"missing,omitempty"` // permissions, such as Zone:Read
+}
+
+// ZonesView is the registrar's zones, by name, and the token check.
+type ZonesView struct {
+	Zones []ZoneView `json:"zones"`
+	Token TokenCheck `json:"token"`
+}
+
+// zoneReadHelp says how to give the token Zone:Read.
+const zoneReadHelp = "the Cloudflare API token lacks Zone:Read, so it cannot list your zones: " +
+	"edit the token in the Cloudflare dashboard (My Profile, API Tokens) and add the permission Zone, Zone, Read " +
+	"for the account's zones, then reload"
+
+// Zones lists the zones org's Cloudflare API token can see, each marked
+// Managed when it is in cloudflare.zones, and the token check. Managed
+// zones the token does not see are listed too (Unlisted). It works with
+// Cloudflare off: turning Cloudflare on needs a zone picked first. A token
+// that is unset, inactive or lacks Zone:Read is KindInvalid naming what to
+// fix; Cloudflare failing is KindUnavailable. Neither the view nor an
+// error carries the token.
+func (s *Service) Zones(ctx context.Context, org string) (ZonesView, error) {
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return ZonesView{}, err
+	}
+	cf, err := s.registrar(org, snap)
+	if err != nil {
+		return ZonesView{}, err
+	}
+	check, err := cf.VerifyToken(ctx)
+	if err != nil {
+		return ZonesView{}, serviceErr(KindUnavailable, "could not verify the Cloudflare API token: %v", err)
+	}
+	switch {
+	case !check.Active:
+		return ZonesView{}, serviceErr(KindInvalid,
+			"the Cloudflare API token is not active (expired, revoked or not yet valid): replace cloudflare.api_token")
+	case slices.Contains(check.Missing, "Zone:Read"):
+		return ZonesView{}, serviceErr(KindInvalid, "%s", zoneReadHelp)
+	}
+	zs, err := cf.ListZones(ctx)
+	if err != nil {
+		return ZonesView{}, serviceErr(KindUnavailable, "could not list the Cloudflare zones: %v", err)
+	}
+	managed := map[string]bool{}
+	for _, z := range snap.Cloudflare.Zones {
+		managed[z.ID] = true
+	}
+	v := ZonesView{Zones: []ZoneView{}, Token: TokenCheck{Active: check.Active, Missing: check.Missing}}
+	seen := map[string]bool{}
+	for _, z := range zs {
+		seen[z.ID] = true
+		v.Zones = append(v.Zones, ZoneView{ID: z.ID, Name: z.Name, Status: z.Status, Managed: managed[z.ID]})
+	}
+	for _, z := range snap.Cloudflare.Zones {
+		if !seen[z.ID] {
+			v.Zones = append(v.Zones, ZoneView{ID: z.ID, Name: z.Name, Managed: true, Unlisted: true})
+		}
+	}
+	slices.SortFunc(v.Zones, func(a, b ZoneView) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+	})
+	return v, nil
+}
+
+// registrar returns a Cloudflare client for org's token whether or not
+// Cloudflare is on (Options.Cloudflare, when set, stands for it).
+func (s *Service) registrar(org string, snap *settings.Snapshot) (ingress.Cloudflare, error) {
+	if !snap.Cloudflare.TokenSet {
+		return nil, serviceErr(KindInvalid, "cloudflare.api_token is not set: set the Cloudflare API token first, then pick zones")
+	}
+	if cf := s.cloudflare(org, snap); cf != nil {
+		return cf, nil
+	}
+	if s.newCF == nil {
+		return nil, errors.New("cloudflare: this server has no Cloudflare client")
+	}
+	return s.newCF(snap.Cloudflare, org), nil
+}
+
+// applyFailure is the latest failed apply of org's group g, "" if none.
+func (s *Service) applyFailure(org string, g settings.Group) string {
+	f := &s.applyFailed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.m[org][g]
+}
+
+// ConfirmRecoveryKey records that the owner stored the recovery key off the
+// box: backup.recovery_key_confirmed becomes true, in one transaction with
+// its own audit entry (recovery_key.confirm; the source comes from a), and
+// the org's snapshot is swapped under the save lock. It is the only way to
+// set that read-only key. It reads and prints no key material, runs no
+// apply and so leaves the Backups group's failed-apply warning as it is.
+// Confirming again succeeds and writes nothing, no second audit entry.
+func (s *Service) ConfirmRecoveryKey(ctx context.Context, a Actor) error {
+	ctx = a.with(ctx)
+	if s.ss == nil {
+		return errors.New("settings: this server stores no settings")
+	}
+	_, _, err := s.ss.SaveReadOnly(ctx, a.Name, a.Org, recoveryKeySetting, json.RawMessage("true"),
+		settings.ActionRecoveryKeyConfirm, s.settings)
+	return settingsError(err)
+}
+
+// handleConfirmRecoveryKey answers POST /v1/recovery-key/confirm
+// (Service.ConfirmRecoveryKey).
+func (s *Server) handleConfirmRecoveryKey(w http.ResponseWriter, r *http.Request, p principal) {
+	if err := s.ConfirmRecoveryKey(r.Context(), p.as(r.Context())); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

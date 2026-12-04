@@ -1,0 +1,103 @@
+package pages
+
+import (
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// AppOverview is an app's first section: its status, node and domain, its
+// containers and its latest deployment.
+templ AppOverview(p AppProps) {
+	@components.Stats() {
+		@components.Stat("Status", "", "") {
+			<div class="stat-note">
+				@components.Badge(p.StatusKind, p.Status)
+			</div>
+		}
+		@components.Stat("Node", p.Node, "")
+		@components.Stat("Domain", p.Domain, "")
+	}
+	@ContainersPanel(p)
+	<section class="panel" aria-labelledby="latest-h">
+		<h2 id="latest-h" class="section-title">Latest deployment</h2>
+		if len(p.Deployments) == 0 {
+			<p class="panel-note">Nothing has been deployed yet.</p>
+		} else {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Deployment</th>
+						<th scope="col">State</th>
+						<th scope="col">Spec</th>
+						<th scope="col">Started</th>
+						<th scope="col">By</th>
+					</tr>
+				</thead>
+				<tbody>
+					<tr data-state={ p.Deployments[0].State }>
+						<td class="cell-muted">{ p.Deployments[0].ID }</td>
+						<td>
+							@components.Badge(p.Deployments[0].Kind, p.Deployments[0].Word)
+							if p.Deployments[0].Error != "" {
+								<div class="deploy-error">{ p.Deployments[0].Error }</div>
+							}
+						</td>
+						<td class="cell-muted">v{ strconv.Itoa(p.Deployments[0].SpecVersion) }</td>
+						<td class="cell-muted whitespace-nowrap">{ p.Deployments[0].Started }</td>
+						<td class="cell-muted">{ p.Deployments[0].Actor }</td>
+					</tr>
+				</tbody>
+			</table>
+		}
+		<p class="panel-note">
+			<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecDeployments)) }>
+				<span>All deployments and redeploy</span>
+				@components.Icon("arrow-right")
+			</a>
+		</p>
+	</section>
+}
+
+// ContainersPanel is the app's containers as their nodes last reported
+// them.
+templ ContainersPanel(p AppProps) {
+	<section class="panel" aria-labelledby="containers-h">
+		<h2 id="containers-h" class="section-title">Containers</h2>
+		if len(p.Containers) == 0 {
+			<p class="panel-note">No node has reported a container for this app yet.</p>
+		} else {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Container</th>
+						<th scope="col">Node</th>
+						<th scope="col">State</th>
+						<th scope="col">Health</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, c := range p.Containers {
+						<tr>
+							<td><b>{ c.Name }</b></td>
+							<td class="cell-muted">{ c.Node }</td>
+							<td>
+								@components.Badge(containerKind(c), c.State)
+								if c.Error != "" {
+									<div class="cell-muted cell-sub">{ c.Error }</div>
+								}
+							</td>
+							<td class="cell-muted">
+								if c.Health != "" {
+									{ c.Health }
+								} else {
+									{ "—" }
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	</section>
+}

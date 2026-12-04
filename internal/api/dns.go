@@ -1,0 +1,352 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// The DNS and routes page: what SheerGlass created outside the box. It
+// lists the DNS records of the managed zones that SheerGlass owns (tagged
+// ManagedComment), the records of other owners for the same hosts
+// (read-only), and the hosts in the tunnel's ingress. A tagged record that
+// no deployed app uses can be deleted; nothing else can. Routes are not
+// deleted: every deploy rewrites the tunnel's ingress from the deployed
+// apps, so a stale route does not persist.
+
+// DNSRow is one DNS record.
+type DNSRow struct {
+	Zone   string `json:"zone"` // the zone's name
+	Host   string `json:"host"`
+	Type   string `json:"type"`
+	Target string `json:"target"`
+	// Managed: the record is tagged as SheerGlass's. Others are shown
+	// read-only and cannot be deleted here.
+	Managed bool `json:"managed"`
+	// App and Deployment are what last wrote the host (the newest
+	// dns.change entry that names them), or the app using it now.
+	App        string `json:"app,omitempty"`
+	Deployment string `json:"deployment,omitempty"`
+	// InUse: a deployed app is routed on this host.
+	InUse    bool      `json:"in_use"`
+	Created  time.Time `json:"created,omitempty"`
+	Modified time.Time `json:"modified,omitempty"`
+	ID       string    `json:"id"`
+	ZoneID   string    `json:"zone_id"`
+}
+
+// RouteRow is one host in the tunnel's ingress.
+type RouteRow struct {
+	Host  string `json:"host"`
+	App   string `json:"app,omitempty"`
+	InUse bool   `json:"in_use"`
+}
+
+// DNSView is the DNS and routes page. Warnings say what could not be
+// listed (a zone, the tunnel); the rest is still shown.
+type DNSView struct {
+	Records  []DNSRow   `json:"records"`
+	Routes   []RouteRow `json:"routes"`
+	Warnings []string   `json:"warnings,omitempty"`
+}
+
+// hostApps maps each host a deployed app is routed on (by its effective
+// domains, overrides applied) to the app.
+func (s *Service) hostApps(ctx context.Context, org string) (map[string]string, error) {
+	ds, err := s.AppDomains(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for app, hosts := range ds {
+		for _, h := range hosts {
+			out[normHost(h)] = app
+		}
+	}
+	return out, nil
+}
+
+// hostAppsStrict is hostApps for a decision that must not fail open: any
+// app whose effective spec cannot be computed (a spec that does not parse,
+// an override that no longer fits, a failed read) is an error naming it, so
+// a host it might use is never taken for unused.
+func (s *Service) hostAppsStrict(ctx context.Context, org string) (map[string]string, error) {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=? ORDER BY app`, org)
+	if err != nil {
+		return nil, err
+	}
+	var apps []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		apps = append(apps, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, app := range apps {
+		raw, _, err := s.st.LatestSpec(ctx, org, app)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("app %s: %w", app, err)
+		}
+		a, err := effectiveSpec(ctx, s.st, org, app, raw)
+		if err != nil {
+			return nil, &appSpecError{app: app, err: err}
+		}
+		for _, h := range domains(a) {
+			out[normHost(h)] = app
+		}
+	}
+	return out, nil
+}
+
+// appSpecError is an app whose effective spec could not be computed.
+type appSpecError struct {
+	app string
+	err error
+}
+
+func (e *appSpecError) Error() string { return "app " + e.app + ": " + e.err.Error() }
+func (e *appSpecError) Unwrap() error { return e.err }
+
+func normHost(h string) string { return strings.TrimSuffix(strings.ToLower(h), ".") }
+
+// dnsClient returns the Cloudflare client for org's DNS page: the live one
+// when Cloudflare is on, otherwise one built from the token (the page and
+// the delete work with Cloudflare off, like the zone picker).
+func (s *Service) dnsClient(org string, snap *settings.Snapshot) (ingress.Cloudflare, error) {
+	if cf := s.cloudflare(org, snap); cf != nil {
+		return cf, nil
+	}
+	return s.registrar(org, snap)
+}
+
+// tunnelID is the id of SheerGlass's tunnel, read from the connector token
+// in the vault (its "t" field); "" when there is no token or it is not a
+// tunnel token. The token is not kept or returned.
+func (s *Service) tunnelID(ctx context.Context, org string) (string, error) {
+	tok, err := s.tunnelToken(ctx, org)
+	if err != nil || tok == "" {
+		return "", err
+	}
+	raw, err := base64.StdEncoding.DecodeString(tok)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(tok)
+	}
+	if err != nil {
+		return "", nil
+	}
+	var t struct {
+		T string `json:"t"`
+	}
+	if json.Unmarshal(raw, &t) != nil {
+		return "", nil
+	}
+	return t.T, nil
+}
+
+// lastWriter is the app and deployment named by the newest dns.change
+// entry for host that names an app.
+func (s *Service) lastWriter(ctx context.Context, org, host string) (app, deployment string) {
+	es, err := s.log.List(ctx, org, audit.Filter{Action: "dns.change", Target: host, Newest: true, Limit: 20})
+	if err != nil {
+		return "", ""
+	}
+	for _, e := range es {
+		if a, _ := e.Data["app"].(string); a != "" {
+			d, _ := e.Data["deployment"].(string)
+			return a, d
+		}
+	}
+	return "", ""
+}
+
+// DNS lists the managed zones' tagged records, the untagged records for
+// the same hosts (those a deployed app uses, or that have a tagged
+// record), and the tunnel's routes, each marked in use or not. With no
+// managed zone it is empty without calling Cloudflare. A zone or the
+// tunnel that cannot be listed is a warning, not an error; a missing token
+// is KindInvalid. Neither the view nor an error carries a token.
+func (s *Service) DNS(ctx context.Context, org string) (DNSView, error) {
+	v := DNSView{Records: []DNSRow{}, Routes: []RouteRow{}}
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return v, err
+	}
+	zones := snap.Cloudflare.Zones
+	if len(zones) == 0 {
+		return v, nil
+	}
+	cf, err := s.dnsClient(org, snap)
+	if err != nil {
+		return v, err
+	}
+	used, err := s.hostApps(ctx, org)
+	if err != nil {
+		return v, err
+	}
+	for _, z := range zones {
+		recs, err := cf.ManagedRecords(ctx, z.ID)
+		if err != nil {
+			v.Warnings = append(v.Warnings, fmt.Sprintf("zone %s: could not list its DNS records: %v", z.Name, err))
+			continue
+		}
+		tagged := map[string]bool{}
+		for _, r := range recs {
+			if r.Managed {
+				tagged[normHost(r.Name)] = true
+			}
+		}
+		for _, r := range recs {
+			h := normHost(r.Name)
+			app, inUse := used[h]
+			if !r.Managed && !inUse && !tagged[h] {
+				continue
+			}
+			row := DNSRow{Zone: z.Name, Host: h, Type: r.Type, Target: r.Content, Managed: r.Managed,
+				InUse: r.Managed && inUse, Created: r.Created, Modified: r.Modified, ID: r.ID, ZoneID: z.ID}
+			if r.Managed {
+				row.App, row.Deployment = s.lastWriter(ctx, org, r.Name)
+				if inUse {
+					// The last writer's deployment is another app's
+					// when the host has changed hands.
+					if row.App != app {
+						row.Deployment = ""
+					}
+					row.App = app
+				}
+			}
+			v.Records = append(v.Records, row)
+		}
+	}
+	slices.SortFunc(v.Records, func(a, b DNSRow) int {
+		return cmp.Or(strings.Compare(a.Zone, b.Zone), strings.Compare(a.Host, b.Host), strings.Compare(a.Type, b.Type), strings.Compare(a.ID, b.ID))
+	})
+	id, err := s.tunnelID(ctx, org)
+	if err != nil {
+		return v, err
+	}
+	if id != "" {
+		hosts, err := cf.TunnelRoutes(ctx, id)
+		if err != nil {
+			v.Warnings = append(v.Warnings, fmt.Sprintf("tunnel routes: could not be listed: %v", err))
+		}
+		for _, h := range hosts {
+			app, ok := used[normHost(h)]
+			v.Routes = append(v.Routes, RouteRow{Host: h, App: app, InUse: ok})
+		}
+		slices.SortFunc(v.Routes, func(a, b RouteRow) int { return strings.Compare(a.Host, b.Host) })
+	}
+	return v, nil
+}
+
+// DeleteDNS deletes one tagged DNS record of a managed zone that no
+// deployed app is routed on, and audits it as dns.delete with the outcome
+// "done", "refused" or "failed" (actor a). A record in use is KindConflict
+// naming the app; an untagged one, an unknown zone is KindInvalid; an
+// unknown record KindNotFound; Cloudflare failing KindUnavailable.
+func (s *Service) DeleteDNS(ctx context.Context, a Actor, zoneID, id string) error {
+	ctx = a.with(ctx)
+	snap, err := s.snapshot(ctx, a.Org)
+	if err != nil {
+		return err
+	}
+	var zone config.ZoneConf
+	for _, z := range snap.Cloudflare.Zones {
+		if z.ID == zoneID {
+			zone = z
+		}
+	}
+	if zone.ID == "" {
+		return serviceErr(KindInvalid, "zone %s is not a managed zone (cloudflare.zones): SheerGlass deletes records only in those", zoneID)
+	}
+	cf, err := s.dnsClient(a.Org, snap)
+	if err != nil {
+		return err
+	}
+	note := func(host, outcome, msg string) {
+		data := map[string]any{"host": host, "zone": zone.ID, "record": id, "outcome": outcome}
+		if msg != "" {
+			data["error"] = msg
+		}
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "dns.delete", Target: host, Data: data}); err != nil {
+			log.Printf("sheerglassd: api: audit dns.delete %s: %v", host, err)
+		}
+	}
+	recs, err := cf.ManagedRecords(ctx, zone.ID)
+	if err != nil {
+		note(id, "failed", err.Error())
+		return serviceErr(KindUnavailable, "could not list the DNS records of %s: %v", zone.Name, err)
+	}
+	i := slices.IndexFunc(recs, func(r ingress.Record) bool { return r.ID == id })
+	if i < 0 {
+		return serviceErr(KindNotFound, "zone %s has no DNS record %s", zone.Name, id)
+	}
+	rec := recs[i]
+	host := normHost(rec.Name)
+	if !rec.Managed {
+		note(host, "refused", "not managed by SheerGlass")
+		return serviceErr(KindInvalid, "the %s record of %s is not managed by SheerGlass (it lacks the %q comment); delete it in the Cloudflare dashboard if you mean to",
+			rec.Type, host, ingress.ManagedComment)
+	}
+	used, err := s.hostAppsStrict(ctx, a.Org)
+	if err != nil {
+		note(host, "refused", "cannot tell whether the record is in use: "+err.Error())
+		return serviceErr(KindUnavailable, "cannot tell whether %s is in use, so it was not deleted (%v); fix the app's spec or overrides first", host, err)
+	}
+	if app, ok := used[host]; ok {
+		note(host, "refused", "in use by app "+app)
+		return serviceErr(KindConflict, "%s is in use by app %s: change the app's domain first (sheerglass domain set), then delete the record", host, app)
+	}
+	if err := cf.DeleteRecord(ingress.WithoutAudit(ctx), zone.ID, id); err != nil {
+		if errors.Is(err, ingress.ErrNotOurs) {
+			note(host, "refused", "not managed by SheerGlass")
+			return serviceErr(KindInvalid, "the record of %s is not managed by SheerGlass", host)
+		}
+		note(host, "failed", err.Error())
+		return serviceErr(KindUnavailable, "could not delete the DNS record of %s: %v", host, err)
+	}
+	note(host, "done", "")
+	return nil
+}
+
+// handleDNS answers GET /v1/dns (Service.DNS).
+func (s *Server) handleDNS(w http.ResponseWriter, r *http.Request, p principal) {
+	v, err := s.DNS(r.Context(), p.org)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// handleDeleteDNS answers DELETE /v1/dns/{zone}/{id} (Service.DeleteDNS).
+func (s *Server) handleDeleteDNS(w http.ResponseWriter, r *http.Request, p principal) {
+	if err := s.DeleteDNS(r.Context(), p.as(r.Context()), r.PathValue("zone"), r.PathValue("id")); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

@@ -1,0 +1,17 @@
+# SheerGlass release check, daily. Installed by `sheerglassd install-units`
+# and by `sheerglassd upgrade` (docs/install.md, Upgrading).
+# Starts sheerglass-update-check.service ten minutes after boot and then
+# once a day, at a random time within an hour so boxes do not all ask
+# GitHub at once. No Persistent=: it applies only to OnCalendar= timers;
+# OnBootSec= already catches up after the box was off.
+[Unit]
+Description=SheerGlass release check, daily
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+RandomizedDelaySec=1h
+Unit=sheerglass-update-check.service
+
+[Install]
+WantedBy=timers.target

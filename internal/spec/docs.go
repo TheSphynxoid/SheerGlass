@@ -1,0 +1,137 @@
+package spec
+
+import (
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+)
+
+// FieldDocs explains every field of sheerglass.yaml in one plain sentence
+// for the app's owner, keyed by yaml path with * standing for a map key
+// ("services.*.size", "resources.*.backup.schedule"). It returns a new map
+// on each call.
+func FieldDocs() map[string]string {
+	return map[string]string{
+		"name": "The app's name; it is part of the names of its containers.",
+		"source": "Where the spec comes from: \"file\" means it comes from the sheerglass.yaml in the app's repo, " +
+			"\"dashboard-only\" means it is managed here, with no file in a repo.",
+
+		"services":                           "The programs that make up the app, each run as its own container.",
+		"services.*":                         "One service of the app.",
+		"services.*.kind":                    "What sort of service this is; only \"service\" (a program that keeps running) exists today.",
+		"services.*.image":                   "The ready-made container image this service runs, for example nginx:1.27; a service has either an image or a build.",
+		"services.*.build":                   "Builds this service's image from your repo instead of using a ready-made one.",
+		"services.*.build.context":           "The folder of your repo that the build can see, relative to the repo's root.",
+		"services.*.build.dockerfile":        "The Dockerfile used to build the image; it is Dockerfile in the context folder unless you name another.",
+		"services.*.build.dockerfile_inline": "A Dockerfile written right in the spec, for builds that need no Dockerfile file in the repo.",
+		"services.*.build.platforms":         "The processor types the image is built for; both linux/amd64 and linux/arm64 unless you narrow it.",
+		"services.*.size":                    "How much processor and memory the service may use, by a size name from the Sizes settings (small unless you choose another).",
+		"services.*.limits":                  "Replaces the processor or memory limit of the chosen size for this one service; set at least one of the two.",
+		"services.*.limits.cpus":             "The most processor power the service may use, in cores; 1.5 means a core and a half.",
+		"services.*.limits.memory_mb":        "The most memory the service may use, in megabytes; if it needs more, the container is stopped (out of memory) and restarted.",
+		"services.*.env":                     "Settings handed to the service as environment variables; values may point at a resource, like ${resources.db.url}.",
+		"services.*.env.*":                   "One environment variable of the service and its value.",
+		"services.*.secrets":                 "The names of the secrets the service receives as environment variables; their values are kept encrypted and are never shown here.",
+		"services.*.mounts":                  "Where the app's volumes appear inside the service, by folder path.",
+		"services.*.mounts.*":                "The volume resource that is mounted at this folder.",
+		"services.*.expose":                  "Makes the service reachable from the internet on a domain.",
+		"services.*.expose.port":             "The port the service listens on inside its container; traffic from the domain is sent there.",
+		"services.*.expose.domain":           "The public address of the service; one domain can serve only one service.",
+		"services.*.expose.log_paths":        "Whether the addresses visitors request are kept in the access log; they are left out unless you turn this on.",
+		"services.*.health":                  "How to tell whether the service is working; until its check passes the service is not counted as healthy.",
+		"services.*.health.cmd":              "A command run inside the container to check it; the service is healthy when the command succeeds. Use this or a path, not both.",
+		"services.*.health.path":             "A web page path, like /healthz, that is requested to check the service; it is healthy when the page answers successfully. Use this or a command, not both.",
+		"services.*.health.port":             "The port the path is requested on; the exposed port when you leave it out.",
+		"services.*.health.interval":         "How long to wait between checks, like 30s.",
+		"services.*.health.timeout":          "How long one check may take before it counts as failed, like 5s.",
+		"services.*.health.retries":          "How many checks in a row must fail before the service is called unhealthy.",
+		"services.*.depends_on":              "The services that are started before this one.",
+		"services.*.placement":               "Which machine the service runs on; by default any machine will do.",
+		"services.*.placement.node":          "Runs the service on the machine with this name.",
+		"services.*.placement.arch":          "Runs the service on a machine with this processor type, amd64 or arm64.",
+		"services.*.placement.needs":         "Hardware the machine must have, for example gpu.",
+		"services.*.placement.location":      "Runs the service on a machine in this place, datacenter or home.",
+		"services.*.network":                 "The private network the service joins; the app's default network unless you name another.",
+
+		"resources":                   "The data the app keeps: databases and volumes, which are backed up for you.",
+		"resources.*":                 "One database or volume of the app.",
+		"resources.*.postgres":        "Makes this resource a PostgreSQL database of the given version, like 17.",
+		"resources.*.volume":          "Makes this resource a folder of files that survives restarts and new deploys.",
+		"resources.*.volume.size":     "The most the volume may hold, like 20GB; it grows as needed when left empty.",
+		"resources.*.volume.owner":    "The user and group, as uid:gid, that own the files in the volume.",
+		"resources.*.backup":          "How this resource is backed up.",
+		"resources.*.backup.schedule": "When the backup runs, as a cron expression in the box's local time; the default 0 3 * * * is every night at 3 AM.",
+		"resources.*.backup.off":      "Turns the backups of this resource off.",
+		"resources.*.backup.offbox":   "The name of a backup target away from this machine that the backups are also copied to.",
+
+		"networks":               "Private networks that services use to talk to each other.",
+		"networks.*":             "One private network.",
+		"networks.*.ipv4_subnet": "The range of IPv4 addresses the network hands out, like 172.28.0.0/24.",
+		"networks.*.ipv6_subnet": "The range of IPv6 addresses the network hands out.",
+	}
+}
+
+// FieldValue is one set value of an app spec: Path is where it is, with
+// the real names ("services.api.size"), Key is the same path with * for
+// every map key, the key of FieldDocs.
+type FieldValue struct {
+	Path, Key, Value string
+}
+
+// Fields lists the values a has set, in spec order: struct fields in
+// declaration order, map entries by name. A list is one value, joined by
+// ", "; fields left empty and unset sections are not listed.
+func Fields(a *App) []FieldValue {
+	var out []FieldValue
+	walkFields(reflect.ValueOf(a).Elem(), "", "", &out)
+	return out
+}
+
+func joinPath(prefix, name string) string {
+	if prefix == "" {
+		return name
+	}
+	return prefix + "." + name
+}
+
+func walkFields(v reflect.Value, path, key string, out *[]FieldValue) {
+	switch v.Kind() {
+	case reflect.Ptr:
+		if !v.IsNil() {
+			walkFields(v.Elem(), path, key, out)
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := 0; i < t.NumField(); i++ {
+			tag := t.Field(i).Tag.Get("yaml")
+			if tag == "" || tag == "-" {
+				continue
+			}
+			walkFields(v.Field(i), joinPath(path, tag), joinPath(key, tag), out)
+		}
+	case reflect.Map:
+		names := make([]string, 0, v.Len())
+		for _, k := range v.MapKeys() {
+			names = append(names, k.String())
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			walkFields(v.MapIndex(reflect.ValueOf(n).Convert(v.Type().Key())), joinPath(path, n), joinPath(key, "*"), out)
+		}
+	case reflect.Slice:
+		if v.Len() == 0 {
+			return
+		}
+		parts := make([]string, v.Len())
+		for i := range parts {
+			parts[i] = fmt.Sprint(v.Index(i).Interface())
+		}
+		*out = append(*out, FieldValue{Path: path, Key: key, Value: strings.Join(parts, ", ")})
+	default:
+		if v.IsZero() {
+			return
+		}
+		*out = append(*out, FieldValue{Path: path, Key: key, Value: fmt.Sprint(v.Interface())})
+	}
+}

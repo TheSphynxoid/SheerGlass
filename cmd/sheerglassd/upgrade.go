@@ -1,0 +1,382 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/units"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
+)
+
+const (
+	defaultAgentConfig = "/etc/sheerglass/agent.yaml"
+	defaultBin         = "/usr/local/bin"
+	defaultBackups     = "/root/sheerglass-backups"
+	defaultReleases    = "/usr/local/lib/sheerglass/releases"
+)
+
+// runUpgrade upgrades this box to the release staged next to this binary
+// (sheerglass upgrade stages it and runs this as root).
+func runUpgrade(args []string, out io.Writer) error {
+	// --request and --check are the update units' entry points; --request
+	// must take its request before any flag or config can fail.
+	for _, a := range args {
+		switch a {
+		case "--request", "-request":
+			return runRequest(args, out)
+		}
+	}
+	for _, a := range args {
+		switch a {
+		case "--check", "-check":
+			return runCheck(args, out)
+		}
+	}
+	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	fs.Bool("request", false, "(sheerglass-update.service) fetch, verify and install the release asked for in "+defaultRequestFile)
+	fs.Bool("check", false, "(sheerglass-update-check.service) record the latest published release in "+updateStateDir+"/"+latestName)
+	statusFile := fs.String("status-file", "", "write the upgrade's progress and outcome to this file (set by --request)")
+	cfgPath := fs.String("config", defaultConfig, "server config file")
+	agentCfg := fs.String("agent-config", defaultAgentConfig, "agent config file (its node name is checked after the agent restarts)")
+	tokPath := fs.String("owner-token-file", defaultOwnerToken, "owner token, for the health checks")
+	stage := fs.String("stage", "", "directory holding the new sheerglassd and sheerglass-agent (default: this binary's directory)")
+	serverOnly := fs.Bool("server-only", false, "upgrade only sheerglassd")
+	agentOnly := fs.Bool("agent-only", false, "upgrade only the agent")
+	backups := fs.String("backups", defaultBackups, "where the current release is copied aside")
+	keep := fs.Int("keep", 5, "backup directories to keep")
+	healthTimeout := fs.Duration("health-timeout", 60*time.Second, "how long the new server has to pass its health check")
+	allowDowngrade := fs.Bool("allow-downgrade", false, "install a release older than the running one")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *serverOnly && *agentOnly {
+		return errors.New("--server-only and --agent-only exclude each other")
+	}
+	// With --status-file (an upgrade --request handed over), the outcome
+	// goes to status.json whatever happens, and the stage directory the
+	// request path made is removed at the end.
+	var rep *statusReporter
+	if *statusFile != "" {
+		rep = newStatusReporter(*statusFile, version)
+	}
+	var u *upgrade.Upgrader
+	err := func() error {
+		if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+			return errors.New("upgrade runs as root on the box (sudo sheerglassd upgrade)")
+		}
+		// A lost terminal must not kill the upgrade halfway: its output goes to
+		// the log in the backup directory too.
+		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
+		unlock, err := upgrade.Lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if *stage == "" {
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			*stage = filepath.Dir(exe)
+		}
+		cfg, err := config.LoadServer(*cfgPath)
+		if err != nil {
+			return err
+		}
+		tok, err := os.ReadFile(*tokPath)
+		if err != nil {
+			return fmt.Errorf("owner token: %w", err)
+		}
+		if rep != nil {
+			rep.addSecret(strings.TrimSpace(string(tok)))
+			if r, err := config.LoadRelease(config.DefaultReleaseFile); err == nil && r.TokenFile != "" {
+				if t, err := readReleaseToken(r.TokenFile); err == nil {
+					rep.addSecret(t)
+				}
+			}
+		}
+		u = newUpgrader(cfg, strings.TrimSpace(string(tok)), *backups, out)
+		u.Opts = upgrade.Options{Stage: *stage, Server: !*agentOnly, Agent: !*serverOnly, Listen: cfg.Listen, Keep: *keep,
+			Version: version, HealthTimeout: *healthTimeout, AllowDowngrade: *allowDowngrade}
+		// The node name is the agent check's subject and the audit records'
+		// target; only an agent upgrade needs it.
+		if a, err := config.LoadAgent(*agentCfg); err == nil {
+			u.Opts.Node = a.NodeName
+		} else if u.Opts.Agent {
+			return fmt.Errorf("agent config: %w (use --server-only on a box without the agent)", err)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		fmt.Fprintf(out, "sheerglassd upgrade: to %s from %s\n", version, *stage)
+		if rep != nil {
+			rep.start()
+		}
+		return u.Run(ctx)
+	}()
+	if rep != nil {
+		var o upgrade.Outcome
+		if u != nil {
+			o = u.Outcome()
+		}
+		rep.finish(o, err)
+	}
+	if isStageDir(*stage) {
+		if rerr := os.RemoveAll(*stage); rerr != nil {
+			fmt.Fprintf(out, "sheerglassd upgrade: removing the stage %s: %v\n", *stage, rerr)
+		}
+	}
+	return err
+}
+
+// newUpgrader is the Upgrader for this box's config, checking and
+// recording through the API with the owner token.
+func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgrade.Upgrader {
+	u := &upgrade.Upgrader{
+		Paths: upgrade.Paths{
+			Bin: defaultBin, Releases: defaultReleases, UnitDir: units.Dir,
+			StateDB:   filepath.Join(cfg.StateDir, stateDB),
+			MasterKey: filepath.Join(cfg.StateDir, masterKeyFile),
+			Backups:   backups,
+			// Every upgrade writes release.yaml when the box has none.
+			ReleaseConfig: config.DefaultReleaseFile,
+		},
+		Systemd: upgrade.Systemctl{},
+		Check:   apiCheck{c: api.NewClient("http://"+cfg.Listen, token)},
+		Opts:    upgrade.Options{Listen: cfg.Listen},
+		Log:     out,
+	}
+	// The running server listens where its socket says, which differs from
+	// listen until a changed listen has been upgraded onto the socket.
+	if b, err := os.ReadFile(filepath.Join(units.Dir, units.Socket)); err == nil {
+		if cur := units.ListenStream(string(b)); cur != "" && cur != cfg.Listen {
+			u.Current = apiCheck{c: api.NewClient("http://"+cur, token)}
+		}
+	}
+	return u
+}
+
+// runRollback puts back the release an earlier upgrade replaced, from its
+// backup directory, database included: for when an upgrade's own rollback
+// failed, or a release that passed its checks turns out bad.
+func runRollback(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("rollback", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "server config file")
+	tokPath := fs.String("owner-token-file", defaultOwnerToken, "owner token, for the health check and the audit record")
+	backups := fs.String("backups", defaultBackups, "where upgrades copy the current release aside")
+	backup := fs.String("backup", "", "the backup directory to roll back to (default: the newest upgrade with something to roll back)")
+	yes := fs.Bool("yes", false, "roll back (without it, only say what would be done)")
+	serverOnly := fs.Bool("server-only", false, "roll back only sheerglassd (and its database)")
+	agentOnly := fs.Bool("agent-only", false, "roll back only the agent")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return errors.New("rollback runs as root on the box (sudo sheerglassd rollback)")
+	}
+	signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
+	unlock, err := upgrade.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cfg, err := config.LoadServer(*cfgPath)
+	if err != nil {
+		return err
+	}
+	tok, err := os.ReadFile(*tokPath)
+	if err != nil {
+		return fmt.Errorf("owner token: %w", err)
+	}
+	u := newUpgrader(cfg, strings.TrimSpace(string(tok)), *backups, out)
+	if *serverOnly && *agentOnly {
+		return errors.New("--server-only and --agent-only exclude each other")
+	}
+	rp, err := u.PlanRollback(*backup, *serverOnly, *agentOnly)
+	if err != nil {
+		return err
+	}
+	var parts []string
+	if rp.Server {
+		if rp.Time.IsZero() {
+			parts = append(parts, "the server")
+		} else {
+			parts = append(parts, "the server (and its database)")
+		}
+	}
+	if rp.Agent {
+		parts = append(parts, "the agent")
+	}
+	fmt.Fprintf(out, "rollback: %s, from %s back to %s, using %s.\n", strings.Join(parts, " and "),
+		orUnknown(rp.To), orUnknown(rp.From), rp.Dir)
+	if !rp.Time.IsZero() {
+		fmt.Fprintf(out, "The database goes back to its state at %s: anything done since is lost.\n", rp.Time.Local().Format(time.RFC1123))
+	}
+	if !*yes {
+		fmt.Fprintln(out, "Nothing was changed; run again with --yes to roll back.")
+		return nil
+	}
+	if err := u.Rollback(context.Background(), rp); err != nil {
+		return err
+	}
+	recordRollback(out, updateStateDir, rp.To, rp.From)
+	return nil
+}
+
+func orUnknown(v string) string {
+	if v == "" {
+		return "an unknown version"
+	}
+	return v
+}
+
+// runInstallUnits writes the systemd units (the server's socket from
+// listen, the server's and the agent's services, the update units) and
+// reloads systemd. It enables nothing: docs/install.md says when.
+func runInstallUnits(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("install-units", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "server config file")
+	dir := fs.String("dir", units.Dir, "where to write the units")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.LoadServer(*cfgPath)
+	if err != nil {
+		return err
+	}
+	all, err := units.All(cfg.Listen)
+	if err != nil {
+		return err
+	}
+	for _, u := range all {
+		p := filepath.Join(*dir, u.Name)
+		if err := upgrade.WriteAtomic(p, []byte(u.Content), 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "wrote %s\n", p)
+	}
+	if *dir != units.Dir {
+		return nil
+	}
+	if err := (upgrade.Systemctl{}).Systemctl(context.Background(), "daemon-reload"); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "systemd reloaded; start them as docs/install.md says (steps 7 and 8)")
+	return nil
+}
+
+// runReleaseConfig writes release.yaml with the defaults (the repository,
+// the API and the root keys built into this binary) unless the file is
+// already there: changing root keys is the owner's deliberate step.
+func runReleaseConfig(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("release-config", flag.ContinueOnError)
+	path := fs.String("path", config.DefaultReleaseFile, "where to write release.yaml")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("release-config: unexpected argument %q", fs.Arg(0))
+	}
+	wrote, err := upgrade.EnsureReleaseConfig(*path)
+	if err != nil {
+		return fmt.Errorf("release-config: %w", err)
+	}
+	if wrote {
+		fmt.Fprintf(out, "wrote %s\n", *path)
+	} else {
+		fmt.Fprintf(out, "%s exists; left as it is\n", *path)
+	}
+	return nil
+}
+
+// apiCheck checks the release through its own API, as the owner.
+type apiCheck struct{ c *api.Client }
+
+func (a apiCheck) Server(ctx context.Context) (string, error) {
+	ictx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	info, err := a.c.Info(ictx)
+	cancel()
+	if err != nil {
+		return "", err
+	}
+	// Verifying walks the whole chain: give it its own, longer budget.
+	vctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	v, err := a.c.VerifyAudit(vctx)
+	if err != nil {
+		return "", err
+	}
+	if !v.Verified {
+		return "", fmt.Errorf("the audit chain does not verify (first bad entry #%d)", v.FirstBad)
+	}
+	return info.Version, nil
+}
+
+func (a apiCheck) Record(ctx context.Context, ev upgrade.Event) error {
+	return a.c.RecordUpgrade(ctx, api.UpgradeRecord{Event: ev.Event, Node: ev.Node, From: ev.From, To: ev.To,
+		Server: ev.Server, Agent: ev.Agent, Backup: ev.Backup, Error: ev.Error})
+}
+
+func (a apiCheck) NodeSeenSince(ctx context.Context, node string, t time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	st, err := a.c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range st.Nodes {
+		if n.Name == node {
+			if n.LastSeen.After(t) {
+				return nil
+			}
+			return fmt.Errorf("last seen %s", n.LastSeen.Format(time.RFC3339))
+		}
+	}
+	return fmt.Errorf("no node named %s", node)
+}
+
+// runVersion prints the build's version.
+func runVersion(out io.Writer) error {
+	_, err := fmt.Fprintln(out, version)
+	return err
+}
+
+// recordRollback writes status.json and the skip list after a successful
+// rollback, so the automatic updater does not install the release again.
+// It does nothing without the update state directory (never created here);
+// a failure to write, or an unknown version, is a warning.
+func recordRollback(out io.Writer, dir, from, to string) {
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return
+	}
+	if !release.ValidVersion(from) {
+		fmt.Fprintln(out, "warning: the version rolled back from is unknown, so the update status and the skip list "+
+			"were not written; automatic updates may install it again (turn updates.auto_patch off to prevent that)")
+		return
+	}
+	now := time.Now().UTC()
+	lost, err := upgrade.AddSkipped(filepath.Join(dir, skippedName), from, upgrade.SkipManualRollback, now)
+	if lost != nil {
+		fmt.Fprintf(out, "warning: the skip list was unreadable and replaced; earlier skipped versions are lost: %v\n", lost)
+	}
+	if err != nil {
+		fmt.Fprintf(out, "warning: could not record the rollback in the skip list: %v\n", err)
+	}
+	err = upgrade.WriteStatus(filepath.Join(dir, statusName), upgrade.Status{State: upgrade.StateRolledBack,
+		From: from, To: to, Message: "rolled back by sheerglassd rollback", At: now})
+	if err != nil {
+		fmt.Fprintf(out, "warning: could not record the rollback in the update status: %v\n", err)
+	}
+}

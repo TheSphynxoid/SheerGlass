@@ -1,0 +1,471 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// An exposed service's domain can be overridden from the dashboard: the
+// override is stored at "<service>.expose.domain" and applied on top of the
+// spec file by every deploy and redeploy (effectiveApp), so a later deploy
+// from the repo keeps it. Changing it is storing the override and
+// redeploying the app's current images.
+
+// hostRe is a lowercase DNS host name with at least two labels.
+var hostRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// domainPath is the override path of service's domain.
+func domainPath(service string) string { return service + resolve.DomainOverrideSuffix }
+
+// domainOverrides maps each service with a domain override to its value.
+func domainOverrides(ovr []store.Override) map[string]store.Override {
+	out := map[string]store.Override{}
+	for _, o := range ovr {
+		sn, ok := strings.CutSuffix(o.Path, resolve.DomainOverrideSuffix)
+		if ok && sn != "" && !strings.Contains(sn, ".") {
+			out[sn] = o
+		}
+	}
+	return out
+}
+
+// effectiveApp returns a copy of a with the domain overrides of ovr
+// applied; a is not changed. An override whose service is gone or no longer
+// has expose is an error naming the override, as is a domain two services
+// would share.
+func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
+	out := *a
+	out.Services = maps.Clone(a.Services)
+	dom := domainOverrides(ovr)
+	for _, sn := range slices.Sorted(maps.Keys(dom)) {
+		o := dom[sn]
+		s, ok := out.Services[sn]
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("override %s: the spec has no service %q; remove the override with `sheerglass domain reset %s %s`",
+				o.Path, sn, a.Name, sn)
+		case s.Expose == nil:
+			return nil, fmt.Errorf("override %s: service %q has no expose in the spec; remove the override with `sheerglass domain reset %s %s`",
+				o.Path, sn, a.Name, sn)
+		}
+		e := *s.Expose
+		e.Domain = o.Value
+		s.Expose = &e
+		out.Services[sn] = s
+	}
+	seen := map[string]string{}
+	for _, sn := range slices.Sorted(maps.Keys(out.Services)) {
+		e := out.Services[sn].Expose
+		if e == nil || e.Domain == "" {
+			continue
+		}
+		if other, ok := seen[e.Domain]; ok {
+			return nil, fmt.Errorf("services %q and %q are both exposed on domain %q (with the dashboard's domain overrides)", other, sn, e.Domain)
+		}
+		seen[e.Domain] = sn
+	}
+	return &out, nil
+}
+
+// effectiveSpec parses app's stored spec raw and applies its domain
+// overrides, read through q (the store, or a transaction).
+func effectiveSpec(ctx context.Context, q *store.Store, org, app string, raw []byte) (*spec.App, error) {
+	a, err := spec.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	ovr, err := q.Overrides(ctx, org, app)
+	if err != nil {
+		return nil, err
+	}
+	return effectiveApp(a, ovr)
+}
+
+// domainOverrideWarnings flags each domain override whose service's domain
+// in the file changed from prev (the stored spec; nil if none) to next:
+// the override still wins, but the owner should know the file moved.
+func domainOverrideWarnings(prev, next *spec.App, ovr []store.Override) []string {
+	if prev == nil {
+		return nil
+	}
+	fileDomain := func(a *spec.App, sn string) string {
+		if s, ok := a.Services[sn]; ok && s.Expose != nil {
+			return s.Expose.Domain
+		}
+		return ""
+	}
+	var out []string
+	dom := domainOverrides(ovr)
+	for _, sn := range slices.Sorted(maps.Keys(dom)) {
+		o := dom[sn]
+		now := fileDomain(next, sn)
+		if now == fileDomain(prev, sn) || now == o.Value {
+			continue
+		}
+		if now == "" {
+			now = "no domain"
+		}
+		out = append(out, fmt.Sprintf("%s is overridden in the dashboard (%s); the file now says %s", o.Path, o.Value, now))
+	}
+	return out
+}
+
+// domainChange is a planned domain change: the plan, and the override it
+// replaces (to put back if the redeploy is refused).
+type domainChange struct {
+	plan    DomainPlan
+	prev    string
+	hadPrev bool
+}
+
+// planDomain checks and plans moving app's service to host; host "" plans
+// a reset to the spec file's domain. It writes nothing.
+func (s *Service) planDomain(ctx context.Context, org, app, service, host string) (domainChange, error) {
+	var ch domainChange
+	if err := checkApp(app); err != nil {
+		return ch, err
+	}
+	if !appNameRe.MatchString(service) {
+		return ch, serviceErr(KindInvalid, "service name %q must match %s", service, appNameRe)
+	}
+	if host != "" && (len(host) > 253 || !hostRe.MatchString(host)) {
+		return ch, serviceErr(KindInvalid, "%q is not a host name: use a lowercase name like app.example.com", host)
+	}
+	raw, _, err := s.st.LatestSpec(ctx, org, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return ch, serviceErr(KindNotFound, "app %q has no spec", app)
+	}
+	if err != nil {
+		return ch, err
+	}
+	sp, err := spec.Parse(raw)
+	if err != nil {
+		return ch, err
+	}
+	sv, ok := sp.Services[service]
+	if !ok {
+		return ch, serviceErr(KindInvalid, "app %q has no service %q", app, service)
+	}
+	if sv.Expose == nil {
+		return ch, serviceErr(KindInvalid, "service %q of app %q has no expose in its spec; only an exposed service has a domain", service, app)
+	}
+	ovr, err := s.st.Overrides(ctx, org, app)
+	if err != nil {
+		return ch, err
+	}
+	from := sv.Expose.Domain
+	if o, ok := domainOverrides(ovr)[service]; ok {
+		from, ch.prev, ch.hadPrev = o.Value, o.Value, true
+	}
+	to := host
+	if host == "" {
+		if !ch.hadPrev {
+			return ch, serviceErr(KindNotFound, "service %q of app %q has no domain override", service, app)
+		}
+		to = sv.Expose.Domain
+	}
+	if to == from {
+		return ch, serviceErr(KindInvalid, "service %q of app %q already answers on %s", service, app, to)
+	}
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return ch, err
+	}
+	if to != "" {
+		if _, ok := zoneFor(snap.Cloudflare.Zones, to); !ok && s.cloudflare(org, snap) != nil {
+			return ch, serviceErr(KindInvalid, "%s is in no managed Cloudflare zone; SheerGlass writes DNS only in %s "+
+				"(add the zone to cloudflare.zones, or use a host under one of them)",
+				to, strings.Join(snap.Cloudflare.ZoneNames(), ", "))
+		}
+		for sn, other := range sp.Services {
+			if sn == service || other.Expose == nil {
+				continue
+			}
+			d := other.Expose.Domain
+			if o, ok := domainOverrides(ovr)[sn]; ok {
+				d = o.Value
+			}
+			if d == to {
+				return ch, serviceErr(KindInvalid, "domain %s is already exposed by service %q of app %q", to, sn, app)
+			}
+		}
+		nodes, err := s.st.Nodes(ctx, org)
+		if err != nil {
+			return ch, err
+		}
+		if ingID := ingressNodeID(snap, nodes); ingID != "" {
+			others, err := nodeRoutes(ctx, s.st, org, ingID, app)
+			if err != nil {
+				return ch, err
+			}
+			for _, o := range others {
+				if o.route.Domain == to {
+					return ch, serviceErr(KindInvalid, "domain %s is already exposed by app %s", to, o.app)
+				}
+			}
+		}
+	}
+	deps, err := s.st.DeploymentsLimit(ctx, org, app, 1)
+	if err != nil {
+		return ch, err
+	}
+	if len(deps) == 0 {
+		return ch, serviceErr(KindInvalid, "app %q has never been deployed, so there is nothing to redeploy on the new domain; "+
+			"deploy it with `sheerglass deploy` first (a domain in sheerglass.yaml needs no override)", app)
+	}
+	zoneName := func(h string) string {
+		z, _ := zoneFor(snap.Cloudflare.Zones, h)
+		return z.Name
+	}
+	ch.plan = DomainPlan{From: from, To: to, ZoneFrom: zoneName(from), ZoneTo: zoneName(to)}
+	// The records in Cloudflare, last: the checks above cost nothing.
+	if cf := s.cloudflare(org, snap); cf != nil {
+		if zt, ok := zoneFor(snap.Cloudflare.Zones, to); to != "" && ok {
+			recs, err := hostRecords(ctx, cf, zt, to)
+			if err != nil {
+				return ch, serviceErr(KindUnavailable, "could not check the DNS records of %s in zone %s, so the domain was not changed: %v",
+					to, zt.Name, err)
+			}
+			if i := slices.IndexFunc(recs, func(r ingress.Record) bool { return !r.Managed }); i >= 0 {
+				moving := ""
+				if from != "" {
+					moving = " (the move would take the route off " + from + " while the new host still pointed elsewhere)"
+				}
+				return ch, serviceErr(KindConflict, "%s already has a %s record in zone %s that is not managed by SheerGlass: "+
+					"SheerGlass cannot point it at the tunnel, so the domain was not changed%s. "+
+					"Remove that record in the Cloudflare dashboard first, then change the domain", to, recs[i].Type, zt.Name, moving)
+			}
+		}
+		if zf, ok := zoneFor(snap.Cloudflare.Zones, from); from != "" && ok {
+			ch.plan.OldRecordKept = true
+			// Only to offer deleting it: not knowing is not fatal.
+			if recs, err := hostRecords(ctx, cf, zf, from); err == nil {
+				ch.plan.OldRecordManaged = slices.ContainsFunc(recs, func(r ingress.Record) bool { return r.Managed })
+			}
+		}
+	}
+	kept := ""
+	if ch.plan.OldRecordKept {
+		kept = " Its DNS record is kept unless you choose to delete it; later, `sheerglass dns delete` removes it once nothing uses it."
+	}
+	switch {
+	case from == "":
+		ch.plan.Gap = fmt.Sprintf("App %s is redeployed with its current images; %s answers once its tunnel route and DNS record are set.", app, to)
+	case to == "":
+		ch.plan.Gap = fmt.Sprintf("App %s is redeployed with its current images; %s stops answering when its tunnel route is removed.", app, from) + kept
+	default:
+		ch.plan.Gap = fmt.Sprintf("App %s is redeployed with its current images; %s stops answering when the tunnel route moves to %s.", app, from, to) + kept
+	}
+	return ch, nil
+}
+
+// recordLookupTimeout bounds one look-up of a host's DNS records while a
+// domain change is planned or its old record deleted.
+const recordLookupTimeout = 8 * time.Second
+
+// hostRecords is host's DNS records in zone z, looked up within
+// recordLookupTimeout.
+func hostRecords(ctx context.Context, cf ingress.Cloudflare, z config.ZoneConf, host string) ([]ingress.Record, error) {
+	ctx, cancel := context.WithTimeout(ctx, recordLookupTimeout)
+	defer cancel()
+	return cf.HostRecords(ctx, z.ID, host)
+}
+
+// PlanDomainChange reports what moving app's exposed service to host
+// would do; host "" plans a reset to the spec file's domain. It writes
+// nothing. The checks are SetDomain's: the service is exposed, host is a
+// host name (in a managed zone when Cloudflare is on) no other service
+// exposes, the app has a deployment to redeploy, and (Cloudflare on) the
+// host has no DNS record SheerGlass does not manage: KindConflict if it
+// has, KindUnavailable if its records cannot be looked up.
+func (s *Service) PlanDomainChange(ctx context.Context, org, app, service, host string) (DomainPlan, error) {
+	ch, err := s.planDomain(ctx, org, app, service, host)
+	return ch.plan, err
+}
+
+// SetDomain overrides app's exposed service's domain with host (audited
+// override.set) and redeploys the latest deployment's images with it
+// (Redeploy: deploy.start). If the redeploy is refused, the previous
+// override (or none) is put back, audited too, and the refusal returned.
+// The old host's DNS record is left in place unless deleteOld: then, once
+// the redeploy is accepted, its tagged record is deleted through DeleteDNS
+// (same gates, same dns.delete audit). A delete that is refused or fails
+// is a warning in the answer; the domain change stands.
+func (s *Service) SetDomain(ctx context.Context, a Actor, app, service, host string, deleteOld bool) (DomainChangeResponse, error) {
+	if host == "" {
+		return DomainChangeResponse{}, serviceErr(KindInvalid, "no host given; to go back to the spec file's domain, reset the override")
+	}
+	return s.changeDomain(ctx, a, app, service, host, deleteOld)
+}
+
+// ResetDomain removes the domain override of app's exposed service
+// (audited override.reset) and redeploys the latest deployment's images on
+// the spec file's domain, as SetDomain does, deleting the old host's record
+// when deleteOld. KindNotFound if there is no override.
+func (s *Service) ResetDomain(ctx context.Context, a Actor, app, service string, deleteOld bool) (DomainChangeResponse, error) {
+	return s.changeDomain(ctx, a, app, service, "", deleteOld)
+}
+
+// changeDomain is SetDomain (host set) and ResetDomain (host "").
+func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host string, deleteOld bool) (DomainChangeResponse, error) {
+	ctx = a.with(ctx)
+	ch, err := s.planDomain(ctx, a.Org, app, service, host)
+	if err != nil {
+		return DomainChangeResponse{}, err
+	}
+	path := domainPath(service)
+	// put stores value at path ("" removes the override) and audits it.
+	put := func(value string, data map[string]any) error {
+		return s.st.Tx(ctx, func(tx *store.Store) error {
+			action := "override.set"
+			if value == "" {
+				action = "override.reset"
+				if err := tx.DeleteOverride(ctx, a.Org, app, path); err != nil {
+					return err
+				}
+			} else if err := tx.PutOverride(ctx, a.Org, app, path, value, a.Name); err != nil {
+				return err
+			}
+			d := map[string]any{"app": app, "service": service, "path": path}
+			if value != "" {
+				d["value"] = value
+			}
+			maps.Copy(d, data)
+			_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action,
+				Target: app + "/" + path, Data: d})
+			return err
+		})
+	}
+	if err := put(host, map[string]any{"from": ch.plan.From}); err != nil {
+		return DomainChangeResponse{}, err
+	}
+	// The tunnel's routes are rewritten even when neither side leaves a
+	// domain behind (a reset to a file with no domain).
+	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, true)
+	if err != nil {
+		prev := ""
+		if ch.hadPrev {
+			prev = ch.prev
+		}
+		if rerr := put(prev, map[string]any{"reverted": true, "reason": "the redeploy was refused"}); rerr != nil {
+			return DomainChangeResponse{}, errors.Join(err, rerr)
+		}
+		return DomainChangeResponse{}, err
+	}
+	out := DomainChangeResponse{DeployResponse: res.DeployResponse}
+	if deleteOld {
+		var warnings []string
+		out.OldRecordDeleted, warnings = s.deleteOldRecord(ctx, a, ch.plan.From)
+		out.Warnings = append(out.Warnings, warnings...)
+	}
+	return out, nil
+}
+
+// deleteOldRecord deletes the tagged DNS records of host, the host a domain
+// change left, through DeleteDNS. It reports whether one was deleted, and
+// as warnings why one was not: the change stands either way.
+func (s *Service) deleteOldRecord(ctx context.Context, a Actor, host string) (bool, []string) {
+	notDeleted := func(why string) []string {
+		return []string{fmt.Sprintf("the old DNS record of %s was not deleted: %s; the domain change stands", host, why)}
+	}
+	if host == "" {
+		return false, []string{"there was no old host, so no DNS record was deleted"}
+	}
+	snap, err := s.snapshot(ctx, a.Org)
+	if err != nil {
+		log.Printf("sheerglassd: api: delete the old record of %s: %v", host, err)
+		return false, notDeleted("internal error (see the server log)")
+	}
+	cf := s.cloudflare(a.Org, snap)
+	z, ok := zoneFor(snap.Cloudflare.Zones, host)
+	switch {
+	case cf == nil:
+		return false, notDeleted("Cloudflare is off")
+	case !ok:
+		return false, notDeleted("no managed zone holds it (cloudflare.zones)")
+	}
+	recs, err := hostRecords(ctx, cf, z, host)
+	if err != nil {
+		return false, notDeleted(fmt.Sprintf("its records could not be looked up (%v); delete it on the DNS page", err))
+	}
+	deleted := false
+	var warnings []string
+	for _, r := range recs {
+		if !r.Managed {
+			continue
+		}
+		if err := s.DeleteDNS(ctx, a, z.ID, r.ID); err != nil {
+			warnings = append(warnings, notDeleted(err.Error())...)
+			continue
+		}
+		deleted = true
+	}
+	if !deleted && len(warnings) == 0 {
+		warnings = []string{fmt.Sprintf("%s has no DNS record managed by SheerGlass, so none was deleted", host)}
+	}
+	return deleted, warnings
+}
+
+// handleDomain answers PUT /v1/apps/{app}/domains/{service} (SetDomain;
+// with ?dry_run=true, PlanDomainChange) and DELETE on the same path
+// (ResetDomain; with ?dry_run=true, the reset's plan). ?delete_old=true
+// deletes the old host's DNS record once the change is applied.
+func (s *Server) handleDomain(w http.ResponseWriter, r *http.Request, p principal) {
+	dryRun, ok := dryRunParam(w, r)
+	if !ok {
+		return
+	}
+	deleteOld, ok := boolParam(w, r, "delete_old")
+	if !ok {
+		return
+	}
+	host := ""
+	if r.Method == http.MethodPut {
+		var req ValueRequest
+		if !readJSON(w, r, &req) {
+			return
+		}
+		if req.Value == "" {
+			writeError(w, http.StatusBadRequest, "no host given")
+			return
+		}
+		host = req.Value
+	}
+	app, service := r.PathValue("app"), r.PathValue("service")
+	if dryRun {
+		plan, err := s.PlanDomainChange(r.Context(), p.org, app, service, host)
+		if err != nil {
+			serviceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, plan)
+		return
+	}
+	var res DomainChangeResponse
+	var err error
+	if host == "" {
+		res, err = s.ResetDomain(r.Context(), p.as(r.Context()), app, service, deleteOld)
+	} else {
+		res, err = s.SetDomain(r.Context(), p.as(r.Context()), app, service, host, deleteOld)
+	}
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

@@ -1,0 +1,54 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// AppsRow is one app on the Apps page.
+type AppsRow struct {
+	Name       string
+	Href       string
+	StatusKind components.BadgeKind
+	Status     string
+	Domain     string
+	Node       string
+	Deployed   string // when the latest deployment started
+	DeployID   string // its id; empty when never deployed
+}
+
+// AppsProps is the Apps page.
+type AppsProps struct {
+	Layout components.LayoutProps
+	Rows   []AppsRow
+}
+
+// Apps lists the org's apps, one row each.
+templ Apps(p AppsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Apps", "")
+		if len(p.Rows) == 0 {
+			@components.Empty("box", "No apps yet", "Deploy one with sheerglass deploy; it shows up here.")
+		} else {
+			@components.Table([]string{"App", "Status", "Domain", "Node", "Last deployment", "Details"}) {
+				for _, a := range p.Rows {
+					<tr>
+						<td><b>{ a.Name }</b></td>
+						<td>@components.Badge(a.StatusKind, a.Status)</td>
+						<td class="cell-muted">{ a.Domain }</td>
+						<td class="cell-muted">{ a.Node }</td>
+						<td>
+							<span class="cell-muted whitespace-nowrap">{ a.Deployed }</span>
+							if a.DeployID != "" {
+								<div class="cell-muted cell-sub">{ a.DeployID }</div>
+							}
+						</td>
+						<td class="cell-end">
+							<a class="link" href={ templ.SafeURL(a.Href) }>
+								<span>Open</span>
+								@components.Icon("arrow-right")
+							</a>
+						</td>
+					</tr>
+				}
+			}
+		}
+	}
+}

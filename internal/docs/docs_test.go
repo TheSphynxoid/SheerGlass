@@ -1,0 +1,143 @@
+package docs
+
+import (
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// linkRe finds the target of a markdown link: [text](target).
+var linkRe = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+
+// TestEveryLinkResolves: every relative link in the shipped docs names a
+// shipped file (or a directory of them), so the served docs and
+// `sheerglass docs` never point at something missing.
+func TestEveryLinkResolves(t *testing.T) {
+	err := fs.WalkDir(FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !(strings.HasSuffix(p, ".md") || strings.HasSuffix(p, ".txt")) {
+			return err
+		}
+		b, err := fs.ReadFile(FS(), p)
+		if err != nil {
+			return err
+		}
+		for _, m := range linkRe.FindAllStringSubmatch(string(b), -1) {
+			target := m[1]
+			if strings.Contains(target, "://") || strings.HasPrefix(target, "#") || strings.HasPrefix(target, "mailto:") {
+				continue
+			}
+			target, _, _ = strings.Cut(target, "#")
+			full := path.Join(path.Dir(p), target)
+			info, err := fs.Stat(FS(), full)
+			if err != nil {
+				t.Errorf("%s links to %s, which is not shipped", p, m[1])
+				continue
+			}
+			if strings.HasSuffix(target, "/") != info.IsDir() {
+				t.Errorf("%s links to %s: directory/file mismatch", p, m[1])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHandlerServesTheDocs(t *testing.T) {
+	hs := httptest.NewServer(Handler())
+	defer hs.Close()
+	get := func(method, p string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, hs.URL+p, nil)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, string(b)
+	}
+	cases := []struct {
+		path, ctype, want string
+	}{
+		{"/llms.txt", "text/plain; charset=utf-8", "# SheerGlass"},
+		{"/docs/agents.md", "text/markdown; charset=utf-8", "Operating SheerGlass"},
+		{"/README.md", "text/markdown; charset=utf-8", "SheerGlass"},
+		{"/internal/spec/testdata/galerie.yaml", "text/yaml; charset=utf-8", "services"},
+		{"/docs/runbooks/", "text/markdown; charset=utf-8", "(galerie-takeover.md)"},
+	}
+	for _, c := range cases {
+		res, body := get(http.MethodGet, c.path)
+		if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != c.ctype || !strings.Contains(body, c.want) {
+			t.Errorf("GET %s: %d %q, body has %q: %v", c.path, res.StatusCode, res.Header.Get("Content-Type"), c.want, strings.Contains(body, c.want))
+		}
+		if res.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("GET %s: no nosniff", c.path)
+		}
+	}
+	for _, p := range []string{"/docs/nope.md", "/docs/superpowers/plans/x.md", "/docs/", "/../go.mod"} {
+		if res, _ := get(http.MethodGet, p); res.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", p, res.StatusCode)
+		}
+	}
+	if res, _ := get(http.MethodPost, "/llms.txt"); res.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST /llms.txt: %d, want 405", res.StatusCode)
+	}
+	if res, body := get(http.MethodHead, "/llms.txt"); res.StatusCode != http.StatusOK || body != "" {
+		t.Errorf("HEAD /llms.txt: %d, body %q", res.StatusCode, body)
+	}
+}
+
+// TestBrowsersGetPlainText: a browser (Accept: text/html) is sent markdown
+// as text/plain so it shows the page instead of downloading it.
+func TestBrowsersGetPlainText(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/docs/agents.md", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+	rec := httptest.NewRecorder()
+	Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Errorf("browser GET: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestEveryMountServesSomething(t *testing.T) {
+	h := Handler()
+	for _, m := range Mounts {
+		p := m
+		if strings.HasSuffix(p, "/") {
+			p += "agents.md"
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("mount %s: GET %s = %d", m, p, rec.Code)
+		}
+	}
+}
+
+func TestTopics(t *testing.T) {
+	seen := map[string]bool{}
+	for _, tp := range Topics() {
+		if seen[tp.Name] {
+			t.Errorf("topic %s listed twice", tp.Name)
+		}
+		seen[tp.Name] = true
+		if b, ok := Topic(tp.Name); !ok || len(b) == 0 {
+			t.Errorf("topic %s: not readable", tp.Name)
+		}
+	}
+	for _, want := range []string{"llms", "agents", "install", "releasing", "follow-ups", "galerie-takeover"} {
+		if !seen[want] {
+			t.Errorf("no topic %s", want)
+		}
+	}
+	if _, ok := Topic("nope"); ok {
+		t.Error("Topic(nope) found")
+	}
+}

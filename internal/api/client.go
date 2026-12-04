@@ -1,0 +1,588 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+)
+
+// Error is a non-2xx answer from the server.
+type Error struct {
+	Status  int
+	Message string
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("sheerglassd: %d: %s", e.Status, e.Message) }
+
+// Client calls the control plane API with one token (owner or node).
+type Client struct {
+	BaseURL string
+	Token   string
+	// HTTP is the client used; it must not time out before a long-poll
+	// (30 s). Cancel through the context instead.
+	HTTP *http.Client
+}
+
+// NewClient returns a Client for baseURL (e.g. "http://100.64.0.1:7700").
+func NewClient(baseURL, token string) *Client {
+	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{}}
+}
+
+// do sends in (if non-nil) as JSON and decodes a 200 answer into out (if
+// non-nil). It reports whether the answer had a body (false for 204).
+func (c *Client) do(ctx context.Context, method, path, token string, in, out any) (bool, error) {
+	ok, _, err := c.doHeader(ctx, method, path, token, in, out)
+	return ok, err
+}
+
+// doHeader is do, also returning the answer's headers.
+func (c *Client) doHeader(ctx context.Context, method, path, token string, in, out any) (bool, http.Header, error) {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return false, nil, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
+	if err != nil {
+		return false, nil, err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return false, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return false, nil, responseError(resp)
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return false, resp.Header, nil
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return false, nil, fmt.Errorf("sheerglassd: decode %s %s: %w", method, path, err)
+		}
+	}
+	return true, resp.Header, nil
+}
+
+func seg(s string) string { return url.PathEscape(s) }
+
+// responseError reads a non-2xx answer's {"error": ...} body.
+func responseError(resp *http.Response) *Error {
+	var eb ErrorBody
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if json.Unmarshal(raw, &eb) != nil || eb.Error == "" {
+		eb.Error = http.StatusText(resp.StatusCode)
+	}
+	return &Error{Status: resp.StatusCode, Message: eb.Error}
+}
+
+// Deploy posts an app's spec and built image digests; it returns the
+// deployment id.
+func (c *Client) Deploy(ctx context.Context, app, spec string, images map[string]string) (string, error) {
+	out, err := c.DeployResult(ctx, app, spec, images)
+	return out.DeploymentID, err
+}
+
+// DeployResult is Deploy returning the whole response, warnings included.
+func (c *Client) DeployResult(ctx context.Context, app, spec string, images map[string]string) (DeployResponse, error) {
+	return c.DeployCommit(ctx, app, spec, images, "")
+}
+
+// DeployCommit is DeployResult recording the git commit the deployment
+// came from ("" when there is none).
+func (c *Client) DeployCommit(ctx context.Context, app, spec string, images map[string]string, commit string) (DeployResponse, error) {
+	var out DeployResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/deploy", c.Token, DeployRequest{Spec: spec, Images: images, Commit: commit}, &out)
+	return out, err
+}
+
+// Redeploy re-runs the latest deployment, or a chosen earlier deployment's
+// images, with the current spec, overrides and secrets. A dry run returns
+// only the plan.
+func (c *Client) Redeploy(ctx context.Context, app string, req RedeployRequest, dryRun bool) (*RedeployResponse, error) {
+	path := "/v1/apps/" + seg(app) + "/redeploy"
+	if dryRun {
+		path += "?dry_run=true"
+	}
+	var out RedeployResponse
+	if _, err := c.do(ctx, http.MethodPost, path, c.Token, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ResetEnv removes a dashboard override; name is "<service>.<NAME>".
+func (c *Client) ResetEnv(ctx context.Context, app, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/apps/"+seg(app)+"/env/"+seg(name), c.Token, nil, nil)
+	return err
+}
+
+// PlanDomain returns what moving app's exposed service to host would do;
+// host "" plans a reset to the spec file's domain. It changes nothing.
+func (c *Client) PlanDomain(ctx context.Context, app, service, host string) (*DomainPlan, error) {
+	path := "/v1/apps/" + seg(app) + "/domains/" + seg(service) + "?dry_run=true"
+	var out DomainPlan
+	var err error
+	if host == "" {
+		_, err = c.do(ctx, http.MethodDelete, path, c.Token, nil, &out)
+	} else {
+		_, err = c.do(ctx, http.MethodPut, path, c.Token, ValueRequest{Value: host}, &out)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// domainURL is the path of app's service's domain; deleteOld asks for the
+// old host's DNS record to be deleted once the change is applied.
+func domainURL(app, service string, deleteOld bool) string {
+	p := "/v1/apps/" + seg(app) + "/domains/" + seg(service)
+	if deleteOld {
+		p += "?delete_old=true"
+	}
+	return p
+}
+
+// SetDomain overrides app's exposed service's domain with host and
+// redeploys the app's current images; deleteOld deletes the old host's
+// DNS record afterwards (a refusal is a warning).
+func (c *Client) SetDomain(ctx context.Context, app, service, host string, deleteOld bool) (*DomainChangeResponse, error) {
+	var out DomainChangeResponse
+	if _, err := c.do(ctx, http.MethodPut, domainURL(app, service, deleteOld), c.Token, ValueRequest{Value: host}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ResetDomain removes the domain override of app's exposed service and
+// redeploys the app's current images on the spec file's domain; deleteOld
+// as in SetDomain.
+func (c *Client) ResetDomain(ctx context.Context, app, service string, deleteOld bool) (*DomainChangeResponse, error) {
+	var out DomainChangeResponse
+	if _, err := c.do(ctx, http.MethodDelete, domainURL(app, service, deleteOld), c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Info returns the server's registry, domain and version.
+func (c *Client) Info(ctx context.Context) (*Info, error) {
+	var out Info
+	if _, err := c.do(ctx, http.MethodGet, "/v1/info", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Deployment returns one deployment's state, error and warnings.
+func (c *Client) Deployment(ctx context.Context, id string) (*DeploymentStatus, error) {
+	var out DeploymentStatus
+	if _, err := c.do(ctx, http.MethodGet, "/v1/deployments/"+seg(id), c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Env returns each service's variables with sources; secrets are masked.
+func (c *Client) Env(ctx context.Context, app string) (map[string][]EnvVar, error) {
+	var out EnvResponse
+	_, err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/env", c.Token, nil, &out)
+	return out.Services, err
+}
+
+// SetEnv sets a dashboard override; name is "<service>.<NAME>".
+func (c *Client) SetEnv(ctx context.Context, app, name, value string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/env/"+seg(name), c.Token, ValueRequest{Value: value}, nil)
+	return err
+}
+
+// SetSecret stores or rotates a secret.
+func (c *Client) SetSecret(ctx context.Context, app, name, value string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/secrets/"+seg(name), c.Token, ValueRequest{Value: value}, nil)
+	return err
+}
+
+// RevealSecret returns a secret's value (owner only; audited).
+func (c *Client) RevealSecret(ctx context.Context, app, name string) (string, error) {
+	var out RevealResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/secrets/"+seg(name)+"/reveal", c.Token, nil, &out)
+	return out.Value, err
+}
+
+// Logs streams an app's logs (one service's if service is set) from since
+// ago as text lines "<time> <service> <message>". With follow the stream
+// stays open for new lines until it is closed or ctx ends.
+func (c *Client) Logs(ctx context.Context, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
+	q := url.Values{"since": {since.String()}}
+	if service != "" {
+		q.Set("service", service)
+	}
+	if follow {
+		q.Set("follow", "true")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/v1/apps/"+seg(app)+"/logs?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, responseError(resp)
+	}
+	return resp.Body, nil
+}
+
+// Metrics returns an app's recent CPU, memory and restarts per service.
+func (c *Client) Metrics(ctx context.Context, app string) (*MetricsSummary, error) {
+	var out MetricsSummary
+	if _, err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/metrics", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MetricsRange returns an app's CPU and memory over the last rng.
+func (c *Client) MetricsRange(ctx context.Context, app string, rng time.Duration) (*Series, error) {
+	var out Series
+	path := "/v1/apps/" + seg(app) + "/metrics?range=" + url.QueryEscape(rng.String())
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Status returns apps, deployments, nodes and backups.
+func (c *Client) Status(ctx context.Context) (*Status, error) {
+	var out Status
+	if _, err := c.do(ctx, http.MethodGet, "/v1/status", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Register joins a node with a single-use join token and returns its id and
+// node token. It does not use c.Token.
+func (c *Client) Register(ctx context.Context, joinToken string, node NodeInfo) (*RegisterResponse, error) {
+	var out RegisterResponse
+	if _, err := c.do(ctx, http.MethodPost, "/v1/nodes/register", joinToken, RegisterRequest{Node: node}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Assignment long-polls for the node's assignment newer than after. It
+// returns nil, nil when nothing changed within the server's poll timeout.
+func (c *Client) Assignment(ctx context.Context, nodeID string, after int64) (*model.Assignment, error) {
+	var out model.Assignment
+	ok, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/assignment?after="+strconv.FormatInt(after, 10), c.Token, nil, &out)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PollAnswer is a long-poll's answer: the node's assignment when it is
+// newer than the one asked after (nil: unchanged), and the version the
+// server asks the agent to upgrade to ("" for none).
+type PollAnswer struct {
+	Assignment    *model.Assignment
+	TargetVersion string
+}
+
+// Poll long-polls like Assignment, telling the server the agent's version
+// (?version=); the answer's TargetVersionHeader asks it to follow the
+// server's version.
+func (c *Client) Poll(ctx context.Context, nodeID string, after int64, version string) (PollAnswer, error) {
+	var out model.Assignment
+	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10)
+	if version != "" {
+		path += "&version=" + url.QueryEscape(version)
+	}
+	ok, h, err := c.doHeader(ctx, http.MethodGet, path, c.Token, nil, &out)
+	if err != nil {
+		return PollAnswer{}, err
+	}
+	var a PollAnswer
+	if ok {
+		a.Assignment = &out
+	}
+	if h != nil {
+		a.TargetVersion = h.Get(TargetVersionHeader)
+	}
+	return a, nil
+}
+
+// RegistryLogin asks for the node's pull login for image; nil, nil when
+// there is none.
+func (c *Client) RegistryLogin(ctx context.Context, nodeID, image string) (*model.RegistryAuth, error) {
+	var out model.RegistryAuth
+	ok, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/registry-login?image="+url.QueryEscape(image), c.Token, nil, &out)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Report sends the node's actual state and events.
+func (c *Client) Report(ctx context.Context, nodeID string, r Report) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/report", c.Token, r, nil)
+	return err
+}
+
+// Audit lists the audit log; verify also checks the hash chain.
+func (c *Client) Audit(ctx context.Context, verify bool) (*AuditResponse, error) {
+	return c.AuditList(ctx, AuditQuery{Verify: verify})
+}
+
+// AuditQuery narrows AuditList. Zero fields match everything; Newest lists the
+// newest entries first and Before (a seq) keeps only older ones.
+type AuditQuery struct {
+	Action, Actor, Target, Source, App string
+	Limit                              int
+	Newest                             bool
+	Before                             int64
+	Verify                             bool // also check the hash chain
+}
+
+// AuditList lists the audit log, filtered by q.
+func (c *Client) AuditList(ctx context.Context, q AuditQuery) (*AuditResponse, error) {
+	v := url.Values{}
+	for k, s := range map[string]string{"action": q.Action, "actor": q.Actor, "target": q.Target, "source": q.Source, "app": q.App} {
+		if s != "" {
+			v.Set(k, s)
+		}
+	}
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	if q.Newest {
+		v.Set("order", "desc")
+	}
+	if q.Before > 0 {
+		v.Set("before", strconv.FormatInt(q.Before, 10))
+	}
+	if q.Verify {
+		v.Set("verify", "1")
+	}
+	path := "/v1/audit"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out AuditResponse
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// VerifyAudit checks the audit hash chain on the server.
+func (c *Client) VerifyAudit(ctx context.Context) (*AuditVerifyResponse, error) {
+	var out AuditVerifyResponse
+	if _, err := c.do(ctx, http.MethodGet, "/v1/audit/verify", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Backups returns every resource's backup state.
+func (c *Client) Backups(ctx context.Context) ([]BackupStatus, error) {
+	var out []BackupStatus
+	if _, err := c.do(ctx, http.MethodGet, "/v1/backups", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RunBackup asks the node holding app/resource to back it up now; it
+// returns the request id its results carry.
+func (c *Client) RunBackup(ctx context.Context, app, resource string) (string, error) {
+	var out BackupRunResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/backups/run", c.Token, BackupRunRequest{App: app, Resource: resource}, &out)
+	return out.RequestID, err
+}
+
+// ConfirmRecoveryKey tells the server the recovery key is stored off the
+// box. Confirming again succeeds.
+func (c *Client) ConfirmRecoveryKey(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/recovery-key/confirm", c.Token, nil, nil)
+	return err
+}
+
+// CheckBackup asks the node holding app/resource to check its backups now
+// (with a full restore when full); it returns the request id.
+func (c *Client) CheckBackup(ctx context.Context, app, resource string, full bool) (string, error) {
+	var out BackupRunResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/backups/check", c.Token, BackupRunRequest{App: app, Resource: resource, Full: full}, &out)
+	return out.RequestID, err
+}
+
+// BackupRequests returns the node's pending on-demand backup runs.
+func (c *Client) BackupRequests(ctx context.Context, nodeID string) ([]BackupRequest, error) {
+	var out BackupRequestsResponse
+	if _, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/backup-requests", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Requests, nil
+}
+
+// BackupResult reports one backup or check run of the node.
+func (c *Client) BackupResult(ctx context.Context, nodeID string, r BackupResult) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/backups", c.Token, r, nil)
+	return err
+}
+
+// Import asks the node holding app/resource to import into it; it returns
+// the request id to follow with ImportStatus.
+func (c *Client) Import(ctx context.Context, app, resource string, req ImportRequest) (string, error) {
+	var out ImportResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/resources/"+seg(resource)+"/import", c.Token, req, &out)
+	return out.RequestID, err
+}
+
+// ImportStatus returns one import's state and, once reported, its result.
+func (c *Client) ImportStatus(ctx context.Context, id string) (*ImportStatus, error) {
+	var out ImportStatus
+	if _, err := c.do(ctx, http.MethodGet, "/v1/imports/"+seg(id), c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReportImport reports the outcome of one import the node ran.
+func (c *Client) ReportImport(ctx context.Context, nodeID string, r ImportResult) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/imports", c.Token, r, nil)
+	return err
+}
+
+// Settings lists every platform setting with its source, default and value.
+func (c *Client) Settings(ctx context.Context) (*SettingsResponse, error) {
+	var out SettingsResponse
+	if _, err := c.do(ctx, http.MethodGet, "/v1/settings", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Setting returns one platform setting.
+func (c *Client) Setting(ctx context.Context, key string) (*SettingView, error) {
+	var out SettingView
+	if _, err := c.do(ctx, http.MethodGet, "/v1/settings/"+seg(key), c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Zones lists the zones the Cloudflare token can see, each marked with
+// whether SheerGlass may manage it, and what the token lacks.
+func (c *Client) Zones(ctx context.Context) (*ZonesView, error) {
+	var out ZonesView
+	if _, err := c.do(ctx, http.MethodGet, "/v1/zones", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DNS lists the DNS records and tunnel routes SheerGlass created outside
+// the box.
+func (c *Client) DNS(ctx context.Context) (*DNSView, error) {
+	var out DNSView
+	if _, err := c.do(ctx, http.MethodGet, "/v1/dns", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteDNS deletes one tagged, unused DNS record of a managed zone.
+func (c *Client) DeleteDNS(ctx context.Context, zoneID, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/dns/"+seg(zoneID)+"/"+seg(id), c.Token, nil, nil)
+	return err
+}
+
+// PutSettings saves one group's settings (null resets a key); with dryRun
+// it only reports what the save would do.
+func (c *Client) PutSettings(ctx context.Context, values map[string]json.RawMessage, dryRun bool) (*SettingsResult, error) {
+	path := "/v1/settings"
+	if dryRun {
+		path += "?dry_run=true"
+	}
+	var out SettingsResult
+	if _, err := c.do(ctx, http.MethodPut, path, c.Token, SettingsRequest{Values: values}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Apps lists the apps with their status.
+func (c *Client) Apps(ctx context.Context) ([]AppSummary, error) {
+	var out []AppSummary
+	if _, err := c.do(ctx, http.MethodGet, "/v1/apps", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// App returns one app's detail.
+func (c *Client) App(ctx context.Context, app string) (*AppDetail, error) {
+	var out AppDetail
+	if _, err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app), c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Deployments lists an app's deployments, newest first; limit 0 is the
+// server's default.
+func (c *Client) Deployments(ctx context.Context, app string, limit int) ([]Deployment, error) {
+	path := "/v1/apps/" + seg(app) + "/deployments"
+	if limit != 0 {
+		path += "?limit=" + strconv.Itoa(limit)
+	}
+	var out []Deployment
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Secrets lists an app's secret names; never values.
+func (c *Client) Secrets(ctx context.Context, app string) ([]SecretInfo, error) {
+	var out []SecretInfo
+	if _, err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/secrets", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// JoinToken mints a single-use join token; replace, a registered node's
+// name, lets it re-register that node.
+func (c *Client) JoinToken(ctx context.Context, replace string) (string, error) {
+	var out JoinTokenResponse
+	if _, err := c.do(ctx, http.MethodPost, "/v1/join-tokens", c.Token, JoinTokenRequest{Replace: replace}, &out); err != nil {
+		return "", err
+	}
+	return out.Token, nil
+}

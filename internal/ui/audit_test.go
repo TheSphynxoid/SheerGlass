@@ -1,0 +1,130 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+)
+
+// addAudit appends an entry with the given source.
+func addAudit(t *testing.T, f *secretsFixture, source, actor, action, target string, data map[string]any) {
+	t.Helper()
+	ctx := audit.WithSource(context.Background(), source)
+	if _, err := f.log.Append(ctx, audit.Entry{OrgID: fixtureOrg, Actor: actor, Action: action, Target: target, Data: data}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAuditPageNewestFirstAndFilters(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.first", "galerie", nil)
+	addAudit(t, f, "cli", "owner", "zz.second", "galerie", nil)
+	b := getPage(t, f, "/audit")
+	i1, i2 := strings.Index(b, "zz.first"), strings.Index(b, "zz.second")
+	if i1 < 0 || i2 < 0 || i2 > i1 {
+		t.Errorf("not newest first: first at %d, second at %d", i1, i2)
+	}
+	for _, want := range []string{"Chain verified", `name="source"`, `name="actor"`, `name="action"`, `name="app"`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the audit page lacks %q", want)
+		}
+	}
+	b = getPage(t, f, "/audit?source=ui")
+	if !strings.Contains(b, "zz.first") || strings.Contains(b, "zz.second") {
+		t.Error("the source filter does not keep only UI entries")
+	}
+	b = getPage(t, f, "/audit?action=zz.second&app=galerie&actor=owner")
+	if strings.Contains(b, "zz.first") || !strings.Contains(b, "zz.second") {
+		t.Error("the action filter is wrong")
+	}
+	if res := f.get(t, f.client, "/audit?before=banana", nil); res.StatusCode != 400 {
+		t.Errorf("a bad cursor: %d", res.StatusCode)
+	}
+	if res := f.get(t, f.client, "/audit?app=A%20B", nil); res.StatusCode != 400 {
+		t.Errorf("a bad app: %d", res.StatusCode)
+	}
+}
+
+func TestAuditPaging(t *testing.T) {
+	f := newSecretsFixture(t)
+	for i := 0; i < 70; i++ {
+		addAudit(t, f, "ui", "owner", fmt.Sprintf("pg.n%03d", i), "galerie", nil)
+	}
+	b := getPage(t, f, "/audit?source=ui")
+	if !strings.Contains(b, "pg.n069") || strings.Contains(b, "pg.n000") {
+		t.Error("the first page is not the newest")
+	}
+	i := strings.Index(b, "Older than #")
+	if i < 0 {
+		t.Fatal("no older link")
+	}
+	if !strings.Contains(b, `href="/audit?before=`) || !strings.Contains(b, "source=ui") {
+		t.Errorf("the older link loses the filters or the cursor")
+	}
+	// Follow it: the next page holds the older entries and not the newest.
+	rest := b[strings.Index(b, `href="/audit?before=`)+len(`href="`):]
+	link := html.UnescapeString(rest[:strings.Index(rest, `"`)])
+	b2 := getPage(t, f, link)
+	if strings.Contains(b2, "pg.n069") || !strings.Contains(b2, "pg.n000") {
+		t.Error("the second page is wrong")
+	}
+}
+
+func TestAuditBrokenBadge(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+		t.Fatal(err)
+	}
+	b := getPage(t, f, "/audit")
+	if !strings.Contains(b, "Chain broken at #1") || strings.Contains(b, "Chain verified") {
+		t.Errorf("no broken badge")
+	}
+}
+
+func TestAuditVerifyCache(t *testing.T) {
+	f := newSecretsFixture(t)
+	b := getPage(t, f, "/audit")
+	if !strings.Contains(b, "Chain verified") {
+		t.Fatal("not verified")
+	}
+	// Same head: the result is reused (a quiet tamper stays unseen by the page
+	// until the head moves; the verify endpoint and the CLI always re-check).
+	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+		t.Fatal(err)
+	}
+	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain verified") {
+		t.Error("the cached result was not reused for the same head")
+	}
+	// A new entry moves the head and re-verifies.
+	addAudit(t, f, "ui", "owner", "zz.more", "galerie", nil)
+	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain broken at #1") {
+		t.Error("a new head did not invalidate the cache")
+	}
+}
+
+func TestAuditPolish(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.big", "galerie", map[string]any{"blob": strings.Repeat("x", 10000)})
+	b := getPage(t, f, "/audit?source=ui")
+	if strings.Contains(b, strings.Repeat("x", 5000)) || !strings.Contains(b, "\u2026") {
+		t.Error("large data is not truncated")
+	}
+	b = getPage(t, f, "/audit?source=weird")
+	if !strings.Contains(b, `<option value="weird" selected`) {
+		t.Error("an unknown source is not kept in the dropdown")
+	}
+}
+
+func TestAuditDataEscaped(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.xss", "galerie", map[string]any{"note": "<script>alert(1)</script>"})
+	b := getPage(t, f, "/audit")
+	if strings.Contains(b, "<script>alert(1)") || !strings.Contains(b, "&lt;script&gt;alert(1)") {
+		t.Error("audit data is not escaped")
+	}
+}

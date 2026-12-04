@@ -1,0 +1,294 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Imports. The owner asks for a one-off import into a deployed resource;
+// the control plane queues it for the node holding the resource, which
+// fetches it with its backup requests, runs it (serially with backups)
+// and reports the verified outcome, audited as import.postgres or
+// import.volume. Import specs and results hold names, paths and counts,
+// never secret values.
+
+func newImportID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "im-" + hex.EncodeToString(b), nil
+}
+
+// importFrom is the source an import names, for audit entries.
+func importFrom(im backup.ImportSpec) string {
+	if im.Kind == backup.ImportVolume {
+		return im.FromPath
+	}
+	return im.FromContainer
+}
+
+// handleImport answers POST /v1/apps/{app}/resources/{resource}/import
+// (Service.Import).
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request, p principal) {
+	app, ok := appName(w, r)
+	if !ok {
+		return
+	}
+	var req ImportRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	res, err := s.Import(r.Context(), p.as(r.Context()), app, r.PathValue("resource"), req)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// Import validates an import (the app deployed, the resource on a node and
+// of the import's kind, no other import of it pending), queues it for the
+// resource's node, audits import.request and wakes the node. An invalid
+// request (a managed source container included) or a resource of another
+// kind is KindInvalid; a resource on no node KindNotFound; a pending
+// import of it KindConflict.
+func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req ImportRequest) (ImportResponse, error) {
+	ctx = a.with(ctx)
+	if err := checkApp(app); err != nil {
+		return ImportResponse{}, err
+	}
+	if err := req.Validate(); err != nil {
+		return ImportResponse{}, &ServiceError{Kind: KindInvalid, Message: err.Error()}
+	}
+	nodeID, job, err := s.findJob(ctx, a.Org, app, resource)
+	if err != nil {
+		return ImportResponse{}, err
+	}
+	switch {
+	case job == nil:
+		return ImportResponse{}, serviceErr(KindNotFound, "%s/%s is not deployed on any node: deploy the app first", app, resource)
+	case job.Kind != req.Kind:
+		return ImportResponse{}, serviceErr(KindInvalid, "%s/%s is a %s resource, not %s", app, resource, job.Kind, req.Kind)
+	}
+	spec, err := json.Marshal(req)
+	if err != nil {
+		return ImportResponse{}, err
+	}
+	id, err := newImportID()
+	if err != nil {
+		return ImportResponse{}, err
+	}
+	now := time.Now()
+	var busy string
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		err := tx.Q().QueryRowContext(ctx, `SELECT id FROM imports WHERE org_id=? AND app=? AND resource=? AND done_at=0 AND created_at>?`,
+			a.Org, app, resource, now.Add(-requestTTL).UnixNano()).Scan(&busy)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+			VALUES(?,?,?,?,?,?,?,?)`, a.Org, id, nodeID, app, resource, string(spec), a.Name, now.UnixNano()); err != nil {
+			return err
+		}
+		data := map[string]any{"request": id, "kind": req.Kind, "node": nodeID, "from": importFrom(req), "replace": req.Replace}
+		if req.Kind == backup.ImportPostgres {
+			data["database"], data["user"] = req.Database, req.User
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "import.request",
+			Target: app + "/" + resource, Data: data})
+		return err
+	})
+	if err != nil {
+		return ImportResponse{}, err
+	}
+	if busy != "" {
+		return ImportResponse{}, serviceErr(KindConflict, "import %s into %s/%s is still pending", busy, app, resource)
+	}
+	s.wake.notify(nodeKey(a.Org, nodeID)) // the node fetches it now, not at its next poll
+	return ImportResponse{RequestID: id}, nil
+}
+
+// importRow is one stored import.
+type importRow struct {
+	id, node, app, resource string
+	spec                    backup.ImportSpec
+	created, done           int64
+	ok                      bool
+	errText, result         string
+}
+
+func (s *Service) importRow(ctx context.Context, q *store.Store, org, id string) (*importRow, error) {
+	var ir importRow
+	var spec string
+	err := q.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+		FROM imports WHERE org_id=? AND id=?`, org, id).Scan(&ir.id, &ir.node, &ir.app, &ir.resource, &spec,
+		&ir.created, &ir.done, &ir.ok, &ir.errText, &ir.result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(spec), &ir.spec); err != nil {
+		return nil, fmt.Errorf("import %s: spec: %w", id, err)
+	}
+	return &ir, nil
+}
+
+// handleImportStatus answers GET /v1/imports/{id} (Service.ImportStatus).
+func (s *Server) handleImportStatus(w http.ResponseWriter, r *http.Request, p principal) {
+	st, err := s.ImportStatus(r.Context(), p.org, r.PathValue("id"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// ImportStatus returns one import's state; an unknown id is KindNotFound.
+func (s *Service) ImportStatus(ctx context.Context, org, id string) (ImportStatus, error) {
+	ir, err := s.importRow(ctx, s.st, org, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return ImportStatus{}, serviceErr(KindNotFound, "no such import")
+	}
+	if err != nil {
+		return ImportStatus{}, err
+	}
+	st := ImportStatus{ID: ir.id, App: ir.app, Resource: ir.resource, Kind: ir.spec.Kind, Node: ir.node,
+		State: ImportPending, CreatedAt: time.Unix(0, ir.created).UTC()}
+	switch {
+	case ir.done != 0:
+		st.FinishedAt = time.Unix(0, ir.done).UTC()
+		st.State, st.Error = ImportDone, ir.errText
+		if !ir.ok {
+			st.State = ImportFailed
+		}
+		if ir.result != "" {
+			var res ImportResult
+			if err := json.Unmarshal([]byte(ir.result), &res); err != nil {
+				return ImportStatus{}, fmt.Errorf("import %s: result: %w", ir.id, err)
+			}
+			st.Result = &res
+		}
+	case time.Since(time.Unix(0, ir.created)) > requestTTL:
+		st.State = ImportFailed
+		st.Error = fmt.Sprintf("node %s did not pick the import up within %s", ir.node, requestTTL)
+	}
+	return st, nil
+}
+
+// handleImportResult records the outcome of an import the node ran: it
+// must be the node's own pending import, reported once, within requestTTL
+// of the request (after that its status is failed for good), for the same
+// resource and kind. It is audited as import.<kind>.
+func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p principal) {
+	ctx := r.Context()
+	var res ImportResult
+	if !readJSON(w, r, &res) {
+		return
+	}
+	if len(res.Error) > maxRunError {
+		res.Error = res.Error[:maxRunError] + "..."
+	}
+	var refused string
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		ir, err := s.importRow(ctx, tx, p.org, res.RequestID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			refused = fmt.Sprintf("no import %q", res.RequestID)
+			return nil
+		case err != nil:
+			return err
+		case ir.node != p.nodeID:
+			refused = fmt.Sprintf("import %s is not this node's", ir.id)
+			return nil
+		case ir.done != 0:
+			refused = fmt.Sprintf("import %s was already reported", ir.id)
+			return nil
+		case time.Since(time.Unix(0, ir.created)) > requestTTL:
+			// Its status already says failed; a late report must not
+			// change that.
+			refused = fmt.Sprintf("import %s expired %s after it was asked for", ir.id, requestTTL)
+			return nil
+		case ir.app != res.App || ir.resource != res.Resource || ir.spec.Kind != res.Kind:
+			refused = fmt.Sprintf("import %s is a %s import into %s/%s", ir.id, ir.spec.Kind, ir.app, ir.resource)
+			return nil
+		}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Q().ExecContext(ctx, `UPDATE imports SET done_at=?, ok=?, error=?, result=? WHERE org_id=? AND id=?`,
+			time.Now().UnixNano(), res.OK, res.Error, string(raw), p.org, ir.id); err != nil {
+			return err
+		}
+		data := map[string]any{"request": ir.id, "ok": res.OK, "from": importFrom(ir.spec), "replace": ir.spec.Replace}
+		if res.Error != "" {
+			data["error"] = res.Error
+		}
+		switch ir.spec.Kind {
+		case backup.ImportPostgres:
+			data["database"], data["tables"], data["rows"] = ir.spec.Database, res.Tables, res.Rows
+			if len(res.Mismatched) > 0 {
+				data["mismatched"] = res.Mismatched
+			}
+		case backup.ImportVolume:
+			data["files"], data["bytes"] = res.Files, res.Bytes
+			data["source_files"], data["source_bytes"] = res.SourceFiles, res.SourceBytes
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "import." + ir.spec.Kind,
+			Target: ir.app + "/" + ir.resource, Data: data})
+		return err
+	})
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if refused != "" {
+		writeError(w, http.StatusBadRequest, refused)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// pendingImports lists the node's imports not yet reported (at most
+// requestTTL old), oldest first, as requests.
+func (s *Server) pendingImports(ctx context.Context, org, nodeID string) ([]BackupRequest, error) {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT id, app, resource, spec FROM imports
+		WHERE org_id=? AND node_id=? AND done_at=0 AND created_at>? ORDER BY created_at, rowid`,
+		org, nodeID, time.Now().Add(-requestTTL).UnixNano())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BackupRequest
+	for rows.Next() {
+		q := BackupRequest{Kind: backup.KindImport}
+		var spec string
+		if err := rows.Scan(&q.ID, &q.App, &q.Resource, &spec); err != nil {
+			return nil, err
+		}
+		var im backup.ImportSpec
+		if err := json.Unmarshal([]byte(spec), &im); err != nil {
+			return nil, fmt.Errorf("import %s: spec: %w", q.ID, err)
+		}
+		q.Import = &im
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
