@@ -49,6 +49,17 @@ commands:
   audit [--verify]
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
+  orgs create <slug> [--name N]  (a new organisation; you become its owner)
+  orgs rename [--slug S] [--name N]
+  orgs delete [--yes]            (the token's organisation; it must have no apps)
+  members [--json]
+  members set <account> <role>   (owner, admin, deployer or viewer; revokes their tokens and sessions here)
+  members remove <account>
+  invite [--role R] [--platform] (a single-use invite code, shown once; expires in 72 hours)
+  tokens [--json]
+  tokens create --name N --scope S... [--integration] [--expires D]
+                                 (an API token, shown once)
+  tokens revoke <id>
   backup list [--json]
   backup run <app>/<resource>
   backup check [--full] <app>/<resource>
@@ -188,6 +199,14 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.backup(ctx, args)
 	case "join-token":
 		return c.joinToken(ctx, args)
+	case "orgs":
+		return c.orgs(ctx, args)
+	case "members":
+		return c.members(ctx, args)
+	case "invite":
+		return c.invite(ctx, args)
+	case "tokens":
+		return c.tokens(ctx, args)
 	case "recovery-key":
 		return c.recoveryKey(ctx, args)
 	case "upgrade":

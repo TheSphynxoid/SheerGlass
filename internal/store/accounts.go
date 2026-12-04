@@ -333,7 +333,11 @@ func (s *Store) Memberships(ctx context.Context, account string) ([]Member, erro
 }
 
 // PutInvite stores an invite (by hash; the code itself is never stored).
+// An invite must expire: a zero ExpiresAt is refused.
 func (s *Store) PutInvite(ctx context.Context, inv Invite) error {
+	if inv.ExpiresAt.IsZero() {
+		return errors.New("store: put invite: an invite needs an expiry")
+	}
 	_, err := s.q.ExecContext(ctx, `INSERT INTO invites(hash,org_id,role,operator,created_by,expires_at,used_at)
 		VALUES(?,?,?,?,?,?,0)`, inv.Hash, inv.OrgID, inv.Role, boolInt(inv.Operator), inv.CreatedBy, ts(inv.ExpiresAt))
 	return err
@@ -440,6 +444,126 @@ func (s *Store) RevokeTokens(ctx context.Context, org, account string) (int, err
 	}
 	n, err := res.RowsAffected()
 	return int(n), err
+}
+
+const tokenListCols = `id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used`
+
+// scanTokenRow scans tokenListCols; the hash is left empty.
+func scanTokenRow(r rowScanner) (APIToken, error) {
+	var t APIToken
+	var scopes string
+	var exp, created, used int64
+	if err := r.Scan(&t.ID, &t.OrgID, &t.AccountID, &t.Kind, &t.Name, &scopes, &exp, &t.CreatedBy, &created, &used); err != nil {
+		return APIToken{}, err
+	}
+	if scopes != "" {
+		t.Scopes = strings.Split(scopes, ",")
+	}
+	t.ExpiresAt, t.CreatedAt, t.LastUsed = fromTS(exp), fromTS(created), fromTS(used)
+	return t, nil
+}
+
+// APITokens lists an organisation's tokens, oldest first, without their
+// hashes.
+func (s *Store) APITokens(ctx context.Context, org string) ([]APIToken, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT `+tokenListCols+` FROM api_tokens WHERE org_id=? ORDER BY created_at, id`, org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []APIToken
+	for rows.Next() {
+		t, err := scanTokenRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// APITokenByID returns an organisation's token by id, without its hash;
+// ErrNotFound if org has no such token.
+func (s *Store) APITokenByID(ctx context.Context, org, id string) (APIToken, error) {
+	t, err := scanTokenRow(s.q.QueryRowContext(ctx, `SELECT `+tokenListCols+` FROM api_tokens WHERE org_id=? AND id=?`, org, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return APIToken{}, ErrNotFound
+	}
+	return t, err
+}
+
+// DeleteAPIToken deletes an organisation's token by id; ErrNotFound if org
+// has no such token.
+func (s *Store) DeleteAPIToken(ctx context.Context, org, id string) error {
+	res, err := s.q.ExecContext(ctx, `DELETE FROM api_tokens WHERE org_id=? AND id=?`, org, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RevokeSessions deletes an account's UI sessions in one organisation and
+// returns how many there were.
+func (s *Store) RevokeSessions(ctx context.Context, org, account string) (int, error) {
+	res, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE org_id=? AND account_id=?`, org, account)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// RenameOrg sets an organisation's slug and name. A taken slug is
+// ErrExists; an unknown organisation ErrNotFound.
+func (s *Store) RenameOrg(ctx context.Context, id, slug, name string) error {
+	res, err := s.q.ExecContext(ctx, `UPDATE orgs SET slug=?, name=? WHERE id=?`, slug, name, id)
+	if isUnique(err) {
+		return fmt.Errorf("%w: organisation %q", ErrExists, slug)
+	}
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AppCount is how many apps (with any spec) an organisation has.
+func (s *Store) AppCount(ctx context.Context, org string) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(DISTINCT app) FROM specs WHERE org_id=?`, org).Scan(&n)
+	return n, err
+}
+
+// DeleteOrg deletes an organisation with its members, invites, API tokens
+// and UI sessions, in one transaction; ErrNotFound if there is none. The
+// caller checks it has no apps.
+func (s *Store) DeleteOrg(ctx context.Context, id string) error {
+	return s.Tx(ctx, func(tx *Store) error {
+		res, err := tx.q.ExecContext(ctx, `DELETE FROM orgs WHERE id=?`, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotFound
+		}
+		for _, table := range []string{"members", "invites", "api_tokens", "sessions"} {
+			if _, err := tx.q.ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // RecordLoginFailure counts a failed sign-in under key and returns the

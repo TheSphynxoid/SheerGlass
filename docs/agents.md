@@ -22,7 +22,7 @@ These come before everything else in this guide.
    the session, and an approval covers only what it named. Read-only commands
    are fine without asking: `status`, `apps`, `app`, `env`, `secret list`,
    `settings list|get|explain`, `logs`, `metrics`, `audit`, `backup list`,
-   `dns list`, `zones`, `docs`.
+   `dns list`, `zones`, `docs`, `members`, `tokens`.
 2. **Never print a secret.** Secret values go in on stdin
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
@@ -34,7 +34,9 @@ These come before everything else in this guide.
    otherwise.
 4. **Destructive flags need an explicit yes:** `--replace` on imports,
    `rollback`, `--allow-downgrade`, `join-token --replace`, changes to
-   `expose.domain`, and `dns delete` (it changes Cloudflare, outside the box).
+   `expose.domain`, `dns delete` (it changes Cloudflare, outside the box),
+   `orgs delete`, `members set` and `members remove` (they revoke that
+   member's tokens and sessions).
 5. **Don't guess at failures.** Every command fails with a reason. Read it,
    check with `status` or `audit`, and report it to the owner before trying
    anything else.
@@ -58,8 +60,9 @@ These come before everything else in this guide.
   directory (`~/.config` on Linux, `%AppData%` on Windows). Every command
   takes `--server <url>` and `--token-file <path>` to override it.
   Each API route needs a permission (read, deploy, write, secrets, or
-  operator for `POST /v1/update`, `POST /v1/upgrades` and
-  `POST /v1/join-tokens`; settings changes and copy-out need secrets too,
+  operator for `POST /v1/update`, `POST /v1/upgrades`,
+  `POST /v1/join-tokens` and `POST /v1/platform/invites`; members for
+  changing members and deleteorg for deleting the organisation; settings changes and copy-out need secrets too,
   and so does the output of a run given secrets); the owner token holds
   them all. A token without one gets 403 naming the permission, and a
   refused change (anything beyond read) is audited as `auth.refuse` with
@@ -526,6 +529,54 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
 - API: `GET /v1/apps/{app}/volumes/{volume}/files?path=&max=` answers the
   raw bytes with `X-SheerGlass-Kind: file` or `tar`. Nothing is stored on
   the server: the node's upload is piped into the response.
+
+### Organisations, members and tokens
+
+```sh
+sheerglass orgs create acme --name "Acme Ltd"   # a new organisation; you become its owner
+sheerglass orgs rename --slug acme-co --name "Acme Co"   # the token's organisation
+sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps
+sheerglass members                              # account names and roles
+sheerglass members set dee viewer               # owner, admin, deployer or viewer
+sheerglass members remove dee
+sheerglass invite --role deployer               # a single-use invite code (default role viewer), shown once
+sheerglass invite --platform                    # an invite for an operator account (operators only)
+sheerglass tokens                               # your tokens (and, for owners and admins, integration tokens), by id
+sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
+sheerglass tokens revoke <id>
+```
+
+- Roles: an **owner** may do everything, members and deleting the
+  organisation included; an **admin** everything but members and deleting
+  the organisation; a **deployer** reads and deploys; a **viewer** reads.
+- `orgs create` needs an account: the account-less owner token of an
+  older box is refused until `sheerglassd claim-owner` links it to one.
+- `members set` and `members remove` need the members permission (owners).
+  No one is given a role above their own, and the last owner cannot be
+  demoted or removed. The member's tokens and web sessions in the
+  organisation are revoked at once.
+- `invite` needs an owner or an admin, and invites at most to the inviter's
+  own role. The code is single use, expires in 72 hours, and is not kept:
+  only its hash is stored, and the audit entry (`invite.create`) names the
+  role and the inviter, never the code. Platform invites are audited in the
+  `_platform` log.
+- `tokens create` needs at least one scope (`read`, `deploy`, `write`,
+  `secrets`, `builds`, `admin`; deploy, write and secrets imply read). A
+  scope beyond your role, or beyond the token you call with, is refused
+  with its name, not quietly cut down. A personal token acts as you, within
+  your role, and has no expiry unless `--expires` is given. An
+  `--integration` token belongs to the organisation, not to an account;
+  only owners and admins may create one, and it never manages members or
+  deletes the organisation. A token is shown once; listings show its id.
+  Members revoke their own tokens; owners and admins any of the
+  organisation's.
+- API: `POST /v1/orgs`, `PATCH /v1/org`, `DELETE /v1/org`,
+  `GET /v1/org/members`, `PUT|DELETE /v1/org/members/{account}` (body
+  `{"role":"viewer"}`), `POST /v1/org/invites` (body `{"role":"..."}`),
+  `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
+  `{"name":"ci","scopes":["deploy"],"integration":false,"expires":0}`,
+  expires in nanoseconds), `DELETE /v1/tokens/{id}`. Answers carrying an
+  invite code or a token are `Cache-Control: no-store`.
 
 ### Nodes and tokens
 

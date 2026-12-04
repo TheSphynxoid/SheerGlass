@@ -30,8 +30,8 @@ var readRouteExempt = map[string]string{
 var serviceReads = []string{
 	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "Authenticate", "BackupNights", "Backups",
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
-	"ListSecrets", "Logs", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
-	"SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
+	"ListSecrets", "Logs", "Members", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
+	"SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
 // serviceWrites are the *api.Service methods that change state or write an
@@ -43,6 +43,8 @@ var serviceWrites = []string{
 	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
 	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
+	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
+	"CreateToken", "RevokeToken",
 }
 
 // handlerName is the method name of a route's handler, "" when it is not a

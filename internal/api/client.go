@@ -749,3 +749,80 @@ func (c *Client) answerCopy(ctx context.Context, nodeID, id string, headers map[
 	}
 	return nil
 }
+
+// CreateOrg creates an organisation; the calling account becomes its owner.
+func (c *Client) CreateOrg(ctx context.Context, slug, name string) (OrgView, error) {
+	var out OrgView
+	_, err := c.do(ctx, http.MethodPost, "/v1/orgs", c.Token, CreateOrgRequest{Slug: slug, Name: name}, &out)
+	return out, err
+}
+
+// RenameOrg changes the token's organisation's slug and name ("" keeps
+// one).
+func (c *Client) RenameOrg(ctx context.Context, slug, name string) error {
+	_, err := c.do(ctx, http.MethodPatch, "/v1/org", c.Token, RenameOrgRequest{Slug: slug, Name: name}, nil)
+	return err
+}
+
+// DeleteOrg deletes the token's organisation, which must have no apps.
+func (c *Client) DeleteOrg(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/org", c.Token, nil, nil)
+	return err
+}
+
+// Members lists the organisation's members and their roles.
+func (c *Client) Members(ctx context.Context) ([]MemberView, error) {
+	var out []MemberView
+	_, err := c.do(ctx, http.MethodGet, "/v1/org/members", c.Token, nil, &out)
+	return out, err
+}
+
+// SetMemberRole changes a member's role; its tokens and sessions in the
+// organisation are revoked.
+func (c *Client) SetMemberRole(ctx context.Context, account string, r Role) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/org/members/"+seg(account), c.Token, SetMemberRequest{Role: r}, nil)
+	return err
+}
+
+// RemoveMember removes a member from the organisation.
+func (c *Client) RemoveMember(ctx context.Context, account string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/org/members/"+seg(account), c.Token, nil, nil)
+	return err
+}
+
+// CreateInvite issues an invite code to the organisation with role r.
+func (c *Client) CreateInvite(ctx context.Context, r Role) (InviteResponse, error) {
+	var out InviteResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/org/invites", c.Token, InviteRequest{Role: r}, &out)
+	return out, err
+}
+
+// CreatePlatformInvite issues an invite code for an operator account.
+func (c *Client) CreatePlatformInvite(ctx context.Context) (InviteResponse, error) {
+	var out InviteResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/invites", c.Token, nil, &out)
+	return out, err
+}
+
+// Tokens lists the caller's tokens (and, for owners and admins, the
+// organisation's integration tokens), by id.
+func (c *Client) Tokens(ctx context.Context) ([]TokenView, error) {
+	var out []TokenView
+	_, err := c.do(ctx, http.MethodGet, "/v1/tokens", c.Token, nil, &out)
+	return out, err
+}
+
+// CreateToken issues an API token; it is returned only here.
+func (c *Client) CreateToken(ctx context.Context, req TokenRequest) (string, error) {
+	var out TokenResponse
+	if _, err := c.do(ctx, http.MethodPost, "/v1/tokens", c.Token, req, &out); err != nil {
+		return "", err
+	}
+	return out.Token, nil
+}
+
+// RevokeToken deletes a token by id.
+func (c *Client) RevokeToken(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/tokens/"+seg(id), c.Token, nil, nil)
+	return err
+}

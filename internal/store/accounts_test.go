@@ -168,3 +168,105 @@ func TestMember(t *testing.T) {
 		t.Errorf("not a member: %v", err)
 	}
 }
+
+func TestPutInviteNeedsExpiry(t *testing.T) {
+	s := openTest(t)
+	if err := s.PutInvite(context.Background(), Invite{Hash: "h", OrgID: "o", Role: "viewer", CreatedBy: "a"}); err == nil {
+		t.Error("an invite with no expiry was stored")
+	}
+}
+
+func TestAPITokensListAndDelete(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	a, err := s.PutAPIToken(ctx, APIToken{Hash: "ha", OrgID: "o", AccountID: "acc", Kind: "personal", Name: "a", Scopes: []string{"read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "hb", OrgID: "other", Kind: "integration", Name: "b", Scopes: []string{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := s.APITokens(ctx, "o")
+	if err != nil || len(ts) != 1 || ts[0].ID != a.ID || ts[0].Hash != "" || ts[0].Scopes[0] != "read" {
+		t.Fatalf("tokens = %+v, %v", ts, err)
+	}
+	if got, err := s.APITokenByID(ctx, "o", a.ID); err != nil || got.Name != "a" || got.Hash != "" {
+		t.Errorf("by id = %+v, %v", got, err)
+	}
+	if _, err := s.APITokenByID(ctx, "other", a.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("by id in another org = %v", err)
+	}
+	if err := s.DeleteAPIToken(ctx, "other", a.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete in another org = %v", err)
+	}
+	if err := s.DeleteAPIToken(ctx, "o", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.APIToken(ctx, "ha"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted token: %v", err)
+	}
+}
+
+func TestRenameAndDeleteOrg(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	o, err := s.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateOrg(ctx, "taken", "T"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenameOrg(ctx, o.ID, "taken", "x"); !errors.Is(err, ErrExists) {
+		t.Errorf("rename to a taken slug = %v", err)
+	}
+	if err := s.RenameOrg(ctx, o.ID, "acme-co", "Acme Co"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Org(ctx, o.ID); got.Slug != "acme-co" || got.Name != "Acme Co" {
+		t.Errorf("renamed = %+v", got)
+	}
+	if err := s.RenameOrg(ctx, "nope", "n", "n"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("rename missing = %v", err)
+	}
+	if n, err := s.AppCount(ctx, o.ID); err != nil || n != 0 {
+		t.Errorf("apps = %d, %v", n, err)
+	}
+	if _, err := s.PutSpec(ctx, o.ID, "web", []byte("x"), "d"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutSpec(ctx, o.ID, "web", []byte("y"), "e"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.AppCount(ctx, o.ID); err != nil || n != 1 {
+		t.Errorf("apps = %d, %v", n, err)
+	}
+	if err := s.SetMember(ctx, o.ID, "acc", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "h", OrgID: o.ID, AccountID: "acc", Kind: "personal", Scopes: []string{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		o.ID, "s1", 1, 1, "acc"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.RevokeSessions(ctx, o.ID, "acc"); err != nil || n != 1 {
+		t.Errorf("revoke sessions = %d, %v", n, err)
+	}
+	if err := s.DeleteOrg(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Org(ctx, o.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("org stays: %v", err)
+	}
+	if ms, _ := s.Members(ctx, o.ID); len(ms) != 0 {
+		t.Errorf("members stay: %+v", ms)
+	}
+	if _, err := s.APIToken(ctx, "h"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("token stays: %v", err)
+	}
+	if err := s.DeleteOrg(ctx, o.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete again = %v", err)
+	}
+}

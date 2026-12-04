@@ -32,6 +32,7 @@ var MethodPerms = map[string]Perm{
 	"Info":               PermRead,
 	"ListSecrets":        PermRead, // names and masked values only
 	"Logs":               PermRead,
+	"Members":            PermRead,
 	"Metrics":            PermRead,
 	"MetricsSeries":      PermRead,
 	"Nodes":              PermRead,
@@ -44,12 +45,20 @@ var MethodPerms = map[string]Perm{
 	"Setting":            PermRead,
 	"Settings":           PermRead,
 	"Status":             PermRead,
+	"Tokens":             PermRead, // the caller's own, and integration tokens for owners and admins
 	"TelemetryOn":        PermRead,
 	"UpdateAvailable":    PermRead,
 	"UpdateInfo":         PermRead,
 	"UpdatesOrg":         PermRead,
 	"VerifyAudit":        PermRead,
 	"Zones":              PermRead,
+
+	// Any account may create an organisation (it becomes its owner) and
+	// its own tokens, within its role; it may revoke its own tokens. The
+	// methods refuse more (CreateToken, RevokeToken).
+	"CreateOrg":   PermRead,
+	"CreateToken": PermRead,
+	"RevokeToken": PermRead,
 
 	// Deploying and running an org's apps.
 	"CheckBackup":  PermDeploy,
@@ -69,6 +78,9 @@ var MethodPerms = map[string]Perm{
 	"ConfirmRecoveryKey": PermWrite,
 	"DeleteDNS":          PermWrite,
 	"Import":             PermWrite,
+	// Owners and admins; an invite is at most the inviter's role.
+	"CreateInvite": PermWrite,
+	"RenameOrg":    PermWrite,
 	// Settings can repoint backup targets, which would send the org's data
 	// elsewhere: they need secrets too.
 	"SaveSettings": PermWrite | PermSecrets,
@@ -78,9 +90,16 @@ var MethodPerms = map[string]Perm{
 	"RevealSecret": PermSecrets,
 	"SetSecret":    PermSecrets,
 
+	// Membership and the organisation itself: owners only.
+	"DeleteOrg":     PermDeleteOrg,
+	"RemoveMember":  PermMembers,
+	"SetMemberRole": PermMembers,
+
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": PermOperator,
-	"JobTick":    PermOperator,
+	// An operator invite makes an operator account.
+	"CreatePlatformInvite": PermOperator,
+	"JobTick":              PermOperator,
 	// A join token (with replace, for a registered name) can take over a
 	// node, which then receives the registry, tunnel and backup secrets.
 	"MintJoinToken":    PermOperator,

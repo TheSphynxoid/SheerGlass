@@ -114,6 +114,17 @@ var routeTable = []route{
 	{"GET /v1/zones", needs(PermRead), (*Server).handleZones},
 	{"GET /v1/dns", needs(PermRead), (*Server).handleDNS},
 	{"DELETE /v1/dns/{zone}/{id}", needs(PermWrite), (*Server).handleDeleteDNS},
+	{"POST /v1/orgs", needs(PermRead), (*Server).handleCreateOrg},
+	{"PATCH /v1/org", needs(PermWrite), (*Server).handleRenameOrg},
+	{"DELETE /v1/org", needs(PermDeleteOrg), (*Server).handleDeleteOrg},
+	{"GET /v1/org/members", needs(PermRead), (*Server).handleMembers},
+	{"PUT /v1/org/members/{account}", needs(PermMembers), (*Server).handleSetMember},
+	{"DELETE /v1/org/members/{account}", needs(PermMembers), (*Server).handleRemoveMember},
+	{"POST /v1/org/invites", needs(PermWrite), (*Server).handleInvite},
+	{"POST /v1/platform/invites", needs(PermOperator), (*Server).handlePlatformInvite},
+	{"GET /v1/tokens", needs(PermRead), (*Server).handleTokens},
+	{"POST /v1/tokens", needs(PermRead), (*Server).handleCreateToken},
+	{"DELETE /v1/tokens/{id}", needs(PermRead), (*Server).handleRevokeToken},
 }
 
 // Routes lists every API route as "METHOD /pattern".
