@@ -268,9 +268,18 @@ the laptop.
 The agent never stops or removes a run's container (`sg-<app>_run_<hex>`)
 while reconciling. While a run is using an app's network, a deploy that
 changes that network's subnet fails and changes nothing. The error names
-the run and the command that stops it, `sheerglass runs stop <id>`. After
-the run ends, deploy again (or restart the agent) and the change goes
-through.
+the run and the command that stops it, `sheerglass runs stop <id>`. The
+agent applies the change again on its own once the run ends (within a
+poll, about 30 seconds); nothing else is changed meanwhile.
+
+The agent runs at most 8 runs at once per node; further runs wait their
+turn. It stops a run at its deadline (SIGTERM, then SIGKILL after 10
+seconds) and when asked to, and removes each run's container once its end
+is recorded. A run container the agent finds after a restart is picked
+up: its output is followed from then on, marked
+`[output may be missing while the agent restarted]`, and one that already
+exited is recorded from its exit code. The agent's own log names runs,
+apps and states, never a command's output or env.
 
 ## 9. Verify from the laptop
 

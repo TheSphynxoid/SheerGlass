@@ -160,6 +160,16 @@ listed.
 - **A stopped scheduled run is not audited.** `run.finished` is written for
   every manual run and for scheduled runs that failed or timed out, not
   for ones the owner stopped (the `run.stop` entry records the stop).
+- **Runs past the 8-at-once cap wait on the node, not the server.**
+  Fetching a run claims it, so the agent holds the ones beyond its 8 slots
+  in memory and starts them as slots free. One that waits more than 10
+  minutes is marked lost by the server, and an agent restart loses the
+  held ones. Fix: let the agent fetch only as many runs as it has free
+  slots (a `max` on `GET /v1/nodes/{id}/runs`).
+- **A held network change waits for the next poll.** When a run's end
+  frees a network whose subnet change was refused, the agent applies the
+  assignment again after its current long-poll returns (up to about 30
+  seconds), not at once.
 - **Run permissions are owner-only.** `canRun`, `canRunWithSecrets` and
   `canReadRunOutput` each check for the owner today; milestone A maps
   roles onto them.
