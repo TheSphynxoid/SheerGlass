@@ -365,8 +365,9 @@ routes:
 - `POST /v1/runs/{id}/stop` stops it (audited as `run.stop`); a run not
   yet on its node is stopped at once.
 
-A run left `running` more than 10 minutes past its deadline, or queued
-for a day with no node fetching it, is marked `failed` ("lost").
+A run left `running` more than 10 minutes past its deadline, taken by its
+node but not started within an hour, or queued for a day with no node
+fetching it, is marked `failed` ("lost").
 
 ### Nodes and tokens
 

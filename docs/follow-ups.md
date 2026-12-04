@@ -155,7 +155,7 @@ listed.
 
 - **A run is delivered once.** If the agent takes a run and dies before it
   starts it, the run is not offered again: it is marked failed ("lost")
-  10 minutes later. Its `--env` values are already gone (they are cleared
+  an hour later (the hour leaves room for a slow image pull). Its `--env` values are already gone (they are cleared
   when it is taken), so it is started again by hand.
 - **A stopped scheduled run is not audited.** `run.finished` is written for
   every manual run and for scheduled runs that failed or timed out, not
