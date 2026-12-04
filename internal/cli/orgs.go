@@ -12,7 +12,7 @@ import (
 
 const (
 	orgsUsage    = "orgs create <slug> [--name N] | orgs rename [--slug S] [--name N] | orgs delete [--yes]"
-	membersUsage = "members [--json] | members set <account> <role> | members remove <account>"
+	membersUsage = "members [--json] | members set <account> <role> | members remove <account> | members leave"
 )
 
 // orgs creates, renames and deletes organisations. rename and delete act
@@ -118,6 +118,8 @@ func (c *CLI) members(ctx context.Context, args []string) error {
 			return c.membersSet(ctx, args[1:])
 		case "remove":
 			return c.membersRemove(ctx, args[1:])
+		case "leave":
+			return c.membersLeave(ctx, args[1:])
 		}
 	}
 	f := c.newFlags("members", "members [--json]")
@@ -161,10 +163,11 @@ func (c *CLI) membersSet(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := cl.SetMemberRole(ctx, pos[0], api.Role(pos[1])); err != nil {
+	ch, err := cl.SetMemberRole(ctx, pos[0], api.Role(pos[1]))
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Stdout, "%s is now %s; their tokens and sessions in this organisation were revoked\n", pos[0], pos[1])
+	fmt.Fprintf(c.Stdout, "%s is now %s; %s\n", pos[0], pos[1], revoked(ch))
 	return nil
 }
 
@@ -181,11 +184,39 @@ func (c *CLI) membersRemove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := cl.RemoveMember(ctx, pos[0]); err != nil {
+	ch, err := cl.RemoveMember(ctx, pos[0])
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Stdout, "removed %s; their tokens and sessions in this organisation were revoked\n", pos[0])
+	fmt.Fprintf(c.Stdout, "removed %s; %s\n", pos[0], revoked(ch))
 	return nil
+}
+
+// membersLeave removes the calling account from the token's organisation.
+func (c *CLI) membersLeave(ctx context.Context, args []string) error {
+	f := c.newFlags("members leave", "members leave")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	ch, err := cl.LeaveOrg(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "you left the organisation; %s\n", revoked(ch))
+	return nil
+}
+
+// revoked says what a member change revoked.
+func revoked(ch api.MemberChange) string {
+	return fmt.Sprintf("%d token(s) and %d session(s) in this organisation revoked", ch.TokensRevoked, ch.SessionsRevoked)
 }
 
 // invite issues a single-use invite code to the organisation (or, with

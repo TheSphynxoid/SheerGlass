@@ -1,17 +1,111 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
+// realServer starts a real API server over a temporary store, with account
+// olive owning the default org, and returns a CLI configured with olive's
+// admin-scoped personal token, the server's URL and its store.
+func realServer(t *testing.T) (*harness, *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	hs := httptest.NewServer(api.New(api.Options{Store: st, Audit: audit.New(st)}).Handler())
+	t.Cleanup(hs.Close)
+	if _, err := st.EnsureOrg(ctx, api.DefaultOrg); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := st.CreateAccount(ctx, "olive", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMember(ctx, api.DefaultOrg, acc.ID, string(api.RoleOwner)); err != nil {
+		t.Fatal(err)
+	}
+	const tok = "olive-test-token-value"
+	sum := sha256.Sum256([]byte(tok))
+	if _, err := st.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: api.DefaultOrg, AccountID: acc.ID,
+		Kind: "personal", Name: "laptop", Scopes: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenFile, []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "cli.yaml")
+	if err := os.WriteFile(cfg, []byte("server: "+hs.URL+"\ntoken_file: "+tokenFile+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, runner: &fakeRunner{}, url: hs.URL, tokenFile: tokenFile}
+	h.cli = &CLI{Stdin: strings.NewReader(""), Stdout: h.stdout, Stderr: h.stderr, Runner: h.runner, ConfigPath: cfg, PollInterval: time.Millisecond}
+	return h, st
+}
+
+// Against a real server: the new token is printed once, works, and is in
+// no listing or audit entry.
 func TestTokensCreatePrintsOnce(t *testing.T) {
+	h, st := realServer(t)
+	ctx := context.Background()
+	if code := h.run("tokens", "create", "--name", "ci", "--scope", "deploy", "--expires", "720h"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	out := h.stdout.String()
+	if !strings.Contains(out, "will not be shown again") {
+		t.Fatalf("output does not say the token is shown once: %q", out)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	tok := strings.TrimSpace(lines[len(lines)-1])
+	if len(tok) < 40 || strings.Count(out, tok) != 1 || strings.Contains(h.stderr.String(), tok) {
+		t.Fatalf("token %q printed oddly: %q", tok, out)
+	}
+	ts, err := api.NewClient(h.url, tok).Tokens(ctx)
+	if err != nil {
+		t.Fatalf("new token refused: %v", err)
+	}
+	if len(ts) != 2 {
+		t.Errorf("tokens = %+v", ts)
+	}
+	h.stdout.Reset()
+	if code := h.run("tokens"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if strings.Contains(h.stdout.String(), tok) || !strings.Contains(h.stdout.String(), "ci") {
+		t.Errorf("listing = %q", h.stdout)
+	}
+	es, err := audit.New(st).List(ctx, api.DefaultOrg, audit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(es)
+	if strings.Contains(string(raw), tok) {
+		t.Error("audit carries the token")
+	}
+}
+
+// The request tokens create sends, and what it refuses before sending.
+func TestTokensCreateRequest(t *testing.T) {
 	h := newHarness(t)
 	var got []api.TokenRequest
 	h.mux.HandleFunc("POST /v1/tokens", func(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +150,7 @@ func TestTokensCreatePrintsOnce(t *testing.T) {
 func TestTokensListAndRevoke(t *testing.T) {
 	h := newHarness(t)
 	h.mux.HandleFunc("GET /v1/tokens", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, []api.TokenView{{ID: "abc123", Name: "laptop", Kind: "personal", Account: "dee", Scopes: []string{"deploy"},
+		writeJSON(w, []api.TokenView{{ID: "abc123", Name: "laptop", Kind: "personal", Account: "dee", CreatedBy: "olive-the-owner", Scopes: []string{"deploy"},
 			CreatedAt: time.Unix(1, 0)}})
 	})
 	h.mux.HandleFunc("DELETE /v1/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +159,8 @@ func TestTokensListAndRevoke(t *testing.T) {
 	if code := h.run("tokens"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
-	if out := h.stdout.String(); !strings.Contains(out, "abc123") || !strings.Contains(out, "laptop") || !strings.Contains(out, "deploy") {
+	if out := h.stdout.String(); !strings.Contains(out, "abc123") || !strings.Contains(out, "laptop") || !strings.Contains(out, "deploy") ||
+		!strings.Contains(out, "CREATED BY") || !strings.Contains(out, "olive-the-owner") {
 		t.Errorf("list = %q", out)
 	}
 	if code := h.run("tokens", "revoke", "abc123"); code != 0 {
@@ -84,10 +179,13 @@ func TestMembersCommands(t *testing.T) {
 	})
 	h.mux.HandleFunc("PUT /v1/org/members/{account}", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&role)
-		w.WriteHeader(http.StatusNoContent)
+		writeJSON(w, api.MemberChange{TokensRevoked: 3, SessionsRevoked: 1})
 	})
 	h.mux.HandleFunc("DELETE /v1/org/members/{account}", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
+		writeJSON(w, api.MemberChange{TokensRevoked: 5})
+	})
+	h.mux.HandleFunc("POST /v1/org/leave", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.MemberChange{TokensRevoked: 2})
 	})
 	if code := h.run("members"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
@@ -98,10 +196,22 @@ func TestMembersCommands(t *testing.T) {
 	if code := h.run("members", "set", "dee", "viewer"); code != 0 || role.Role != api.RoleViewer {
 		t.Fatalf("set: exit %d %s, role %+v", code, h.stderr, role)
 	}
+	if !strings.Contains(h.stdout.String(), "3 token(s)") {
+		t.Errorf("set output = %q", h.stdout)
+	}
 	if code := h.run("members", "remove", "dee"); code != 0 {
 		t.Fatalf("remove: exit %d %s", code, h.stderr)
 	}
-	want := []string{"PUT /v1/org/members/dee", "DELETE /v1/org/members/dee"}
+	if !strings.Contains(h.stdout.String(), "5 token(s)") {
+		t.Errorf("remove output = %q", h.stdout)
+	}
+	if code := h.run("members", "leave"); code != 0 {
+		t.Fatalf("leave: exit %d %s", code, h.stderr)
+	}
+	if !strings.Contains(h.stdout.String(), "you left") {
+		t.Errorf("leave output = %q", h.stdout)
+	}
+	want := []string{"PUT /v1/org/members/dee", "DELETE /v1/org/members/dee", "POST /v1/org/leave"}
 	for _, w := range want {
 		if !slices.Contains(h.sent(), w) {
 			t.Errorf("did not send %s: %v", w, h.sent())

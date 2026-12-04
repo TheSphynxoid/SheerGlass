@@ -56,8 +56,8 @@ func TestAdminCannotGrantOwner(t *testing.T) {
 	admin := memberActor(t, f.st, org, "adam", RoleAdmin)
 	memberActor(t, f.st, org, "vic", RoleViewer)
 	// An admin lacks PermMembers: no role change at all.
-	wantKind(t, "admin sets owner", svc.SetMemberRole(ctx, admin, "vic", RoleOwner), KindForbidden)
-	wantKind(t, "admin sets viewer", svc.SetMemberRole(ctx, admin, "vic", RoleDeployer), KindForbidden)
+	wantKind(t, "admin sets owner", errOf(svc.SetMemberRole(ctx, admin, "vic", RoleOwner)), KindForbidden)
+	wantKind(t, "admin sets viewer", errOf(svc.SetMemberRole(ctx, admin, "vic", RoleDeployer)), KindForbidden)
 	// Nor may an admin invite an owner, though it may invite an admin.
 	if _, err := svc.CreateInvite(ctx, admin, RoleOwner); kindOf(err) != KindForbidden {
 		t.Errorf("admin invites owner: %v", err)
@@ -89,14 +89,14 @@ func TestLastOwnerCannotLeave(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	owner := memberActor(t, f.st, org, "olive", RoleOwner)
-	wantKind(t, "sole owner leaves", svc.RemoveMember(ctx, owner, "olive"), KindConflict)
-	wantKind(t, "sole owner demoted", svc.SetMemberRole(ctx, owner, "olive", RoleAdmin), KindConflict)
+	wantKind(t, "sole owner leaves", errOf(svc.RemoveMember(ctx, owner, "olive")), KindConflict)
+	wantKind(t, "sole owner demoted", errOf(svc.SetMemberRole(ctx, owner, "olive", RoleAdmin)), KindConflict)
 	// With a second owner, the first may step down and the second leave.
 	memberActor(t, f.st, org, "otto", RoleOwner)
-	if err := svc.RemoveMember(ctx, owner, "otto"); err != nil {
+	if err := errOf(svc.RemoveMember(ctx, owner, "otto")); err != nil {
 		t.Fatalf("remove second owner: %v", err)
 	}
-	wantKind(t, "sole owner leaves again", svc.RemoveMember(ctx, owner, "olive"), KindConflict)
+	wantKind(t, "sole owner leaves again", errOf(svc.RemoveMember(ctx, owner, "olive")), KindConflict)
 	m, err := svc.Members(ctx, owner)
 	if err != nil || len(m) != 1 || m[0].Account != "olive" || m[0].Role != RoleOwner {
 		t.Errorf("members = %+v, %v", m, err)
@@ -123,7 +123,7 @@ func TestRoleChangeRevokesTokensAndSessions(t *testing.T) {
 	if _, err := NewClient(f.http.URL, tok).Apps(ctx); err != nil {
 		t.Fatalf("token before: %v", err)
 	}
-	if err := svc.SetMemberRole(ctx, owner, "dee", RoleViewer); err != nil {
+	if err := errOf(svc.SetMemberRole(ctx, owner, "dee", RoleViewer)); err != nil {
 		t.Fatal(err)
 	}
 	code, _ := postAs(t, f, http.MethodGet, "/v1/apps", tok, "")
@@ -146,7 +146,7 @@ func TestRoleChangeRevokesTokensAndSessions(t *testing.T) {
 	}
 	// Removal revokes too.
 	tok2 := putToken(t, f.st, org, dee.Account, kindPersonal, "again", []string{"read"}, time.Time{})
-	if err := svc.RemoveMember(ctx, owner, "dee"); err != nil {
+	if err := errOf(svc.RemoveMember(ctx, owner, "dee")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.APIToken(ctx, hashToken(tok2)); !errors.Is(err, store.ErrNotFound) {
@@ -158,42 +158,37 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	svc := f.srv.Service()
+	olive := memberActor(t, f.st, org, "olive", RoleOwner)
 	dee := memberActor(t, f.st, org, "dee", RoleDeployer)
-	_, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy, ScopeSecrets}})
-	wantKind(t, "deployer asks secrets", err, KindForbidden)
+	adam := memberActor(t, f.st, org, "adam", RoleAdmin)
+	// Creating a token needs write: a deployer creates none.
+	_, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy}})
+	wantKind(t, "deployer creates", err, KindForbidden)
+	// A scope beyond the calling token is refused, naming the scope.
+	narrow := adam
+	narrow.Perms = PermRead | PermWrite
+	_, err = svc.CreateToken(ctx, narrow, TokenRequest{Name: "ci", Scopes: []Scope{ScopeWrite, ScopeSecrets}})
+	wantKind(t, "narrow token asks secrets", err, KindForbidden)
 	if !strings.Contains(err.Error(), "secrets") {
 		t.Errorf("message %q does not name the scope", err)
 	}
-	_, err = svc.CreateToken(ctx, dee, TokenRequest{Name: "ci", Scopes: []Scope{ScopeAdmin}})
-	wantKind(t, "deployer asks admin", err, KindForbidden)
-	// Integration tokens need owner or admin.
-	_, err = svc.CreateToken(ctx, dee, TokenRequest{Name: "ci", Scopes: []Scope{ScopeRead}, Integration: true})
-	wantKind(t, "deployer integration", err, KindForbidden)
+	_, err = svc.CreateToken(ctx, narrow, TokenRequest{Name: "ci", Scopes: []Scope{ScopeAdmin}})
+	wantKind(t, "narrow token asks admin", err, KindForbidden)
 	// No scopes, or a bad name, is invalid.
-	_, err = svc.CreateToken(ctx, dee, TokenRequest{Name: "ci"})
+	_, err = svc.CreateToken(ctx, adam, TokenRequest{Name: "ci"})
 	wantKind(t, "no scopes", err, KindInvalid)
 	for _, name := range []string{"", "a,b", strings.Repeat("x", 65), "tab\there"} {
-		_, err = svc.CreateToken(ctx, dee, TokenRequest{Name: name, Scopes: []Scope{ScopeRead}})
+		_, err = svc.CreateToken(ctx, adam, TokenRequest{Name: name, Scopes: []Scope{ScopeRead}})
 		wantKind(t, "name "+name, err, KindInvalid)
 	}
-	// A token scoped to read may not mint a deploy token.
-	readOnly := dee
-	readOnly.Perms = PermRead
-	_, err = svc.CreateToken(ctx, readOnly, TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy}})
-	wantKind(t, "read token mints deploy", err, KindForbidden)
-	// Within the role it works, and the token authenticates as dee.
-	tok, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy}})
+	// Within the role it works, and the token authenticates as adam.
+	tok, err := svc.CreateToken(ctx, adam, TokenRequest{Name: "mine", Scopes: []Scope{ScopeAdmin}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("admin's admin-scoped token: %v", err)
 	}
 	got, err := svc.Authenticate(ctx, tok)
-	if err != nil || got.Name != "dee" || got.Perms != PermRead|PermDeploy {
+	if err != nil || got.Name != "adam" || got.Perms != RoleAdmin.Perms() {
 		t.Errorf("token actor = %+v, %v", got, err)
-	}
-	// An admin's admin-scoped token and integration token.
-	adam := memberActor(t, f.st, org, "adam", RoleAdmin)
-	if _, err := svc.CreateToken(ctx, adam, TokenRequest{Name: "mine", Scopes: []Scope{ScopeAdmin}}); err != nil {
-		t.Errorf("admin's admin-scoped token: %v", err)
 	}
 	itok, err := svc.CreateToken(ctx, adam, TokenRequest{Name: "deployer-bot", Scopes: []Scope{ScopeAdmin}, Integration: true, Expires: time.Hour})
 	if err != nil {
@@ -207,27 +202,39 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 	if st.ExpiresAt.IsZero() || st.Kind != kindIntegration {
 		t.Errorf("integration token stored = %+v", st)
 	}
-	// Listing: dee sees its own, adam its own and the integration token;
-	// no listing carries a token or hash.
+	// Listing: dee sees only its own; owners and admins every token of the
+	// org, with who created it; no listing carries a token or hash.
+	deeTok := putToken(t, f.st, org, dee.Account, kindPersonal, "laptop", []string{"deploy"}, time.Time{})
 	dl, err := svc.Tokens(ctx, dee)
-	if err != nil || len(dl) != 1 || dl[0].Name != "ci" {
+	if err != nil || len(dl) != 1 || dl[0].Name != "laptop" {
 		t.Errorf("dee's tokens = %+v, %v", dl, err)
 	}
-	al, err := svc.Tokens(ctx, adam)
-	if err != nil || len(al) != 2 {
-		t.Errorf("adam's tokens = %+v, %v", al, err)
-	}
-	raw, _ := json.Marshal(al)
-	if strings.Contains(string(raw), itok) || strings.Contains(string(raw), hashToken(itok)) {
-		t.Errorf("listing carries a token: %s", raw)
-	}
-	// dee may not revoke adam's integration token (not found to dee); adam may.
-	var integ TokenView
-	for _, v := range al {
-		if v.Kind == kindIntegration {
-			integ = v
+	for _, who := range []Actor{olive, adam} {
+		al, err := svc.Tokens(ctx, who)
+		names := map[string]TokenView{}
+		for _, v := range al {
+			names[v.Name] = v
+		}
+		// The fixture's legacy owner token is the org's too.
+		if err != nil || len(al) != 4 || names["laptop"].ID == "" || names["mine"].ID == "" || names["deployer-bot"].CreatedBy != "adam" {
+			t.Errorf("%s's tokens = %+v, %v", who.Name, al, err)
+		}
+		raw, _ := json.Marshal(al)
+		if strings.Contains(string(raw), itok) || strings.Contains(string(raw), hashToken(itok)) || strings.Contains(string(raw), deeTok) {
+			t.Errorf("listing carries a token: %s", raw)
 		}
 	}
+	al, _ := svc.Tokens(ctx, adam)
+	var integ, deeView TokenView
+	for _, v := range al {
+		switch v.Name {
+		case "deployer-bot":
+			integ = v
+		case "laptop":
+			deeView = v
+		}
+	}
+	// dee may not revoke adam's integration token (not found to dee); adam may.
 	wantKind(t, "dee revokes integration", svc.RevokeToken(ctx, dee, integ.ID), KindNotFound)
 	if err := svc.RevokeToken(ctx, adam, integ.ID); err != nil {
 		t.Fatal(err)
@@ -235,7 +242,7 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 	if _, err := svc.Authenticate(ctx, itok); !IsUnauthenticated(err) {
 		t.Errorf("revoked token still works: %v", err)
 	}
-	if err := svc.RevokeToken(ctx, dee, dl[0].ID); err != nil {
+	if err := svc.RevokeToken(ctx, dee, deeView.ID); err != nil {
 		t.Errorf("dee revokes own: %v", err)
 	}
 	for _, e := range auditEntries(t, f, org, "token.create") {
@@ -243,6 +250,121 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 		if strings.Contains(string(raw), tok) || strings.Contains(string(raw), itok) {
 			t.Errorf("audit carries a token: %s", raw)
 		}
+	}
+}
+
+// The expiry of a token request is whole seconds on the wire.
+func TestTokenRequestExpiresInSeconds(t *testing.T) {
+	raw, err := json.Marshal(TokenRequest{Name: "ci", Scopes: []Scope{ScopeRead}, Expires: 90 * time.Minute})
+	if err != nil || !strings.Contains(string(raw), `"expires_seconds":5400`) {
+		t.Fatalf("marshal = %s, %v", raw, err)
+	}
+	var back TokenRequest
+	if err := json.Unmarshal(raw, &back); err != nil || back.Expires != 90*time.Minute || back.Name != "ci" {
+		t.Errorf("unmarshal = %+v, %v", back, err)
+	}
+	if err := json.Unmarshal([]byte(`{"name":"x","scopes":["read"],"expires":5}`), &back); err == nil {
+		t.Error("unknown field accepted")
+	}
+}
+
+// An owner's token narrower than the owner bounds what it may invite or
+// grant.
+func TestInviteAndRoleBoundByToken(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	owner := memberActor(t, f.st, org, "olive", RoleOwner)
+	memberActor(t, f.st, org, "vic", RoleViewer)
+	w := owner
+	w.Perms = PermRead | PermWrite
+	_, err := svc.CreateInvite(ctx, w, RoleOwner)
+	wantKind(t, "write token invites owner", err, KindForbidden)
+	wantKind(t, "write token raises to admin", errOf(svc.SetMemberRole(ctx, w, "vic", RoleAdmin)), KindForbidden)
+	m := owner
+	m.Perms = PermRead | PermMembers
+	wantKind(t, "members token raises to admin", errOf(svc.SetMemberRole(ctx, m, "vic", RoleAdmin)), KindForbidden)
+	if err := errOf(svc.SetMemberRole(ctx, m, "vic", RoleViewer)); err != nil {
+		t.Errorf("members token keeps viewer: %v", err)
+	}
+	// Read|Write holds a viewer's read: allowed.
+	if _, err := svc.CreateInvite(ctx, w, RoleViewer); err != nil {
+		t.Errorf("write token invites viewer: %v", err)
+	}
+}
+
+// Removing or demoting a member revokes the integration tokens it made.
+func TestRemovedAdminsIntegrationTokenRevoked(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	owner := memberActor(t, f.st, org, "olive", RoleOwner)
+	adam := memberActor(t, f.st, org, "adam", RoleAdmin)
+	itok, err := svc.CreateToken(ctx, adam, TokenRequest{Name: "bot", Scopes: []Scope{ScopeDeploy}, Integration: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, err := svc.CreateToken(ctx, owner, TokenRequest{Name: "olive-bot", Scopes: []Scope{ScopeRead}, Integration: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := postAs(t, f, http.MethodGet, "/v1/apps", itok, ""); code != http.StatusOK {
+		t.Fatalf("integration token before = %d", code)
+	}
+	if err := errOf(svc.RemoveMember(ctx, owner, "adam")); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := postAs(t, f, http.MethodGet, "/v1/apps", itok, ""); code != http.StatusUnauthorized {
+		t.Errorf("removed admin's integration token = %d, want 401", code)
+	}
+	if code, _ := postAs(t, f, http.MethodGet, "/v1/apps", keep, ""); code != http.StatusOK {
+		t.Errorf("another's integration token = %d", code)
+	}
+	es := auditEntries(t, f, org, "member.remove")
+	if len(es) != 1 || es[0].Data["tokens_revoked"] != float64(1) {
+		t.Errorf("member.remove = %+v", es)
+	}
+	// Demoting an admin to deployer revokes them too; to owner does not.
+	ada := memberActor(t, f.st, org, "ada", RoleAdmin)
+	t1, err := svc.CreateToken(ctx, ada, TokenRequest{Name: "b1", Scopes: []Scope{ScopeRead}, Integration: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errOf(svc.SetMemberRole(ctx, owner, "ada", RoleOwner)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Authenticate(ctx, t1); err != nil {
+		t.Errorf("promoted member's integration token: %v", err)
+	}
+	if err := errOf(svc.SetMemberRole(ctx, owner, "ada", RoleDeployer)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Authenticate(ctx, t1); !IsUnauthenticated(err) {
+		t.Errorf("demoted member's integration token: %v", err)
+	}
+}
+
+// A member may leave; the last owner may not.
+func TestMemberLeaves(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	owner := memberActor(t, f.st, org, "olive", RoleOwner)
+	vic := memberActor(t, f.st, org, "vic", RoleViewer)
+	vtok := putToken(t, f.st, org, vic.Account, kindPersonal, "t", []string{"read"}, time.Time{})
+	if code, msg := postAs(t, f, http.MethodPost, "/v1/org/leave", vtok, ""); code != http.StatusOK {
+		t.Fatalf("viewer leaves = %d %q", code, msg)
+	}
+	if _, err := f.st.Member(ctx, org, vic.Account); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("viewer still a member: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, vtok); !IsUnauthenticated(err) {
+		t.Errorf("leaver's token: %v", err)
+	}
+	wantKind(t, "last owner leaves", errOf(svc.LeaveOrg(ctx, owner)), KindConflict)
+	wantKind(t, "legacy owner leaves", errOf(svc.LeaveOrg(ctx, OwnerActor(org, audit.SourceCLI))), KindForbidden)
+	if len(auditEntries(t, f, org, "member.leave")) != 1 {
+		t.Error("leave not audited")
 	}
 }
 
@@ -322,22 +444,26 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if !strings.Contains(err.Error(), "claim-owner") {
 		t.Errorf("message %q does not point at claim-owner", err)
 	}
+	// Creating an org needs write in the caller's org: a viewer creates none.
 	vic := memberActor(t, f.st, org, "vic", RoleViewer)
-	_, err = svc.CreateOrg(ctx, vic, "Bad Slug", "x")
+	_, err = svc.CreateOrg(ctx, vic, "acme", "Acme")
+	wantKind(t, "viewer creates", err, KindForbidden)
+	ann := memberActor(t, f.st, org, "ann", RoleAdmin)
+	_, err = svc.CreateOrg(ctx, ann, "Bad Slug", "x")
 	wantKind(t, "bad slug", err, KindInvalid)
-	o, err := svc.CreateOrg(ctx, vic, "acme", "Acme Ltd")
+	o, err := svc.CreateOrg(ctx, ann, "acme", "Acme Ltd")
 	if err != nil || o.Slug != "acme" || o.Name != "Acme Ltd" || o.ID == "" {
 		t.Fatalf("create = %+v, %v", o, err)
 	}
-	_, err = svc.CreateOrg(ctx, vic, "acme", "again")
+	_, err = svc.CreateOrg(ctx, ann, "acme", "again")
 	wantKind(t, "taken slug", err, KindConflict)
-	if m, err := f.st.Member(ctx, o.ID, vic.Account); err != nil || m.Role != "owner" {
+	if m, err := f.st.Member(ctx, o.ID, ann.Account); err != nil || m.Role != "owner" {
 		t.Errorf("creator membership = %+v, %v", m, err)
 	}
 	if len(auditEntries(t, f, o.ID, "org.create")) != 1 {
 		t.Errorf("org.create not in the new org's log")
 	}
-	acme := Actor{Org: o.ID, Name: "vic", Account: vic.Account, Perms: RoleOwner.Perms(), Source: audit.SourceCLI}
+	acme := Actor{Org: o.ID, Name: "ann", Account: ann.Account, Perms: RoleOwner.Perms(), Source: audit.SourceCLI}
 	if err := svc.RenameOrg(ctx, acme, "acme-co", "Acme Co"); err != nil {
 		t.Fatal(err)
 	}
@@ -345,6 +471,13 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 		t.Errorf("renamed = %+v", got)
 	}
 	wantKind(t, "viewer renames", svc.RenameOrg(ctx, vic, "x", "y"), KindForbidden)
+	// The server's default org is never deleted.
+	dflt := memberActor(t, f.st, org, "olive", RoleOwner)
+	err = svc.DeleteOrg(ctx, dflt)
+	wantKind(t, "delete default org", err, KindConflict)
+	if !strings.Contains(err.Error(), "default") {
+		t.Errorf("message %q does not say why", err)
+	}
 	// Delete is refused while apps exist.
 	if _, err := f.st.PutSpec(ctx, o.ID, "web", []byte("x"), "d"); err != nil {
 		t.Fatal(err)
@@ -357,17 +490,53 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if _, err := f.st.Q().ExecContext(ctx, `DELETE FROM specs WHERE org_id=?`, o.ID); err != nil {
 		t.Fatal(err)
 	}
+	// And while it has nodes.
+	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO nodes(org_id, id, name, arch, location, availability, cpus, memory_mb, disks, gpus, last_seen)
+		VALUES(?, 'n1', 'edge', 'amd64', 'home', 'always-on', 1, 1, '[]', '[]', 0)`, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = svc.DeleteOrg(ctx, acme)
+	wantKind(t, "delete with nodes", err, KindConflict)
+	if !strings.Contains(err.Error(), "1 node") {
+		t.Errorf("message %q does not name the nodes", err)
+	}
+	if _, err := f.st.Q().ExecContext(ctx, `DELETE FROM nodes WHERE org_id=?`, o.ID); err != nil {
+		t.Fatal(err)
+	}
 	admin := acme
 	admin.Perms = RoleAdmin.Perms()
 	wantKind(t, "admin deletes", svc.DeleteOrg(ctx, admin), KindForbidden)
+	// Its secrets, settings and tokens go with it.
+	if err := f.vault.Set(ctx, o.ID, "web", "KEY", "s3cret-value", "ann"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES(?, 'domain', '"acme.test"', 1, 'ann')`, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	atok := putToken(t, f.st, o.ID, ann.Account, kindPersonal, "t", []string{"read"}, time.Time{})
+	if _, err := svc.Authenticate(ctx, atok); err != nil {
+		t.Fatalf("token before: %v", err)
+	}
 	if err := svc.DeleteOrg(ctx, acme); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.Org(ctx, o.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("org stays: %v", err)
 	}
-	if _, err := f.st.Member(ctx, o.ID, vic.Account); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.st.Member(ctx, o.ID, ann.Account); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("membership stays: %v", err)
+	}
+	for _, table := range []string{"secrets", "secret_data_keys", "settings"} {
+		var n int
+		if err := f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s rows left = %d, %v", table, n, err)
+		}
+	}
+	if code, _ := postAs(t, f, http.MethodGet, "/v1/apps", atok, ""); code != http.StatusUnauthorized {
+		t.Errorf("deleted org's token = %d, want 401", code)
+	}
+	if len(auditEntries(t, f, o.ID, "org.delete")) != 1 || len(auditEntries(t, f, "_platform", "org.delete")) != 1 {
+		t.Error("org.delete not in both the org's and the platform log")
 	}
 }
 
@@ -383,10 +552,10 @@ func TestOrgRoutesOverHTTP(t *testing.T) {
 	if err != nil || len(ms) != 2 {
 		t.Fatalf("members = %+v, %v", ms, err)
 	}
-	if err := cl.SetMemberRole(ctx, "dee", RoleViewer); err != nil {
+	if err := errOf(cl.SetMemberRole(ctx, "dee", RoleViewer)); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.SetMemberRole(ctx, "dee", "boss"); err == nil {
+	if err := errOf(cl.SetMemberRole(ctx, "dee", "boss")); err == nil {
 		t.Error("unknown role accepted")
 	}
 	nt, err := cl.CreateToken(ctx, TokenRequest{Name: "ci", Scopes: []Scope{ScopeRead}})
@@ -394,7 +563,7 @@ func TestOrgRoutesOverHTTP(t *testing.T) {
 		t.Fatalf("create token = %q, %v", nt, err)
 	}
 	ts, err := cl.Tokens(ctx)
-	if err != nil || len(ts) != 2 {
+	if err != nil || len(ts) != 3 { // the fixture's legacy owner token, tok and ci
 		t.Fatalf("tokens = %+v, %v", ts, err)
 	}
 	var id string
@@ -415,7 +584,7 @@ func TestOrgRoutesOverHTTP(t *testing.T) {
 	if _, err := cl.CreatePlatformInvite(ctx); err == nil {
 		t.Error("non-operator platform invite accepted")
 	}
-	if err := cl.RemoveMember(ctx, "dee"); err != nil {
+	if err := errOf(cl.RemoveMember(ctx, "dee")); err != nil {
 		t.Fatal(err)
 	}
 	if err := cl.RenameOrg(ctx, "", "Default Org"); err != nil {
@@ -423,11 +592,19 @@ func TestOrgRoutesOverHTTP(t *testing.T) {
 	}
 	vic := memberActor(t, f.st, org, "vic", RoleViewer)
 	vtok := putToken(t, f.st, org, vic.Account, kindPersonal, "t", []string{"read"}, time.Time{})
-	o, err := NewClient(f.http.URL, vtok).CreateOrg(ctx, "vics", "Vic's")
-	if err != nil || o.Slug != "vics" {
+	if _, err := NewClient(f.http.URL, vtok).CreateOrg(ctx, "vics", "Vic's"); err == nil {
+		t.Error("viewer created an org")
+	}
+	ann := memberActor(t, f.st, org, "ann", RoleAdmin)
+	atok := putToken(t, f.st, org, ann.Account, kindPersonal, "t", []string{"write"}, time.Time{})
+	o, err := NewClient(f.http.URL, atok).CreateOrg(ctx, "anns", "Ann's")
+	if err != nil || o.Slug != "anns" {
 		t.Fatalf("create org = %+v, %v", o, err)
 	}
 	if code, _ := postAs(t, f, http.MethodDelete, "/v1/org", vtok, ""); code != http.StatusForbidden {
 		t.Errorf("viewer DELETE /v1/org = %d", code)
 	}
 }
+
+// errOf drops a member change, keeping the error.
+func errOf(_ MemberChange, err error) error { return err }

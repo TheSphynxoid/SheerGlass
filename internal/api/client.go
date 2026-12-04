@@ -779,15 +779,24 @@ func (c *Client) Members(ctx context.Context) ([]MemberView, error) {
 
 // SetMemberRole changes a member's role; its tokens and sessions in the
 // organisation are revoked.
-func (c *Client) SetMemberRole(ctx context.Context, account string, r Role) error {
-	_, err := c.do(ctx, http.MethodPut, "/v1/org/members/"+seg(account), c.Token, SetMemberRequest{Role: r}, nil)
-	return err
+func (c *Client) SetMemberRole(ctx context.Context, account string, r Role) (MemberChange, error) {
+	var out MemberChange
+	_, err := c.do(ctx, http.MethodPut, "/v1/org/members/"+seg(account), c.Token, SetMemberRequest{Role: r}, &out)
+	return out, err
 }
 
 // RemoveMember removes a member from the organisation.
-func (c *Client) RemoveMember(ctx context.Context, account string) error {
-	_, err := c.do(ctx, http.MethodDelete, "/v1/org/members/"+seg(account), c.Token, nil, nil)
-	return err
+func (c *Client) RemoveMember(ctx context.Context, account string) (MemberChange, error) {
+	var out MemberChange
+	_, err := c.do(ctx, http.MethodDelete, "/v1/org/members/"+seg(account), c.Token, nil, &out)
+	return out, err
+}
+
+// LeaveOrg removes the calling account from the organisation.
+func (c *Client) LeaveOrg(ctx context.Context) (MemberChange, error) {
+	var out MemberChange
+	_, err := c.do(ctx, http.MethodPost, "/v1/org/leave", c.Token, nil, &out)
+	return out, err
 }
 
 // CreateInvite issues an invite code to the organisation with role r.

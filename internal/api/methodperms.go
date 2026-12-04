@@ -53,11 +53,9 @@ var MethodPerms = map[string]Perm{
 	"VerifyAudit":        PermRead,
 	"Zones":              PermRead,
 
-	// Any account may create an organisation (it becomes its owner) and
-	// its own tokens, within its role; it may revoke its own tokens. The
-	// methods refuse more (CreateToken, RevokeToken).
-	"CreateOrg":   PermRead,
-	"CreateToken": PermRead,
+	// Any member may revoke its own tokens and leave (not the last owner);
+	// RevokeToken refuses others' tokens to all but owners and admins.
+	"LeaveOrg":    PermRead,
 	"RevokeToken": PermRead,
 
 	// Deploying and running an org's apps.
@@ -80,7 +78,11 @@ var MethodPerms = map[string]Perm{
 	"Import":             PermWrite,
 	// Owners and admins; an invite is at most the inviter's role.
 	"CreateInvite": PermWrite,
-	"RenameOrg":    PermWrite,
+	// A new organisation (its creator becomes owner) and tokens, within the
+	// creator's role and token.
+	"CreateOrg":   PermWrite,
+	"CreateToken": PermWrite,
+	"RenameOrg":   PermWrite,
 	// Settings can repoint backup targets, which would send the org's data
 	// elsewhere: they need secrets too.
 	"SaveSettings": PermWrite | PermSecrets,

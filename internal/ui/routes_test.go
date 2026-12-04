@@ -44,7 +44,7 @@ var serviceWrites = []string{
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
 	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
 	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
-	"CreateToken", "RevokeToken",
+	"CreateToken", "RevokeToken", "LeaveOrg",
 }
 
 // handlerName is the method name of a route's handler, "" when it is not a

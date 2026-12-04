@@ -543,9 +543,28 @@ func (s *Store) AppCount(ctx context.Context, org string) (int, error) {
 	return n, err
 }
 
-// DeleteOrg deletes an organisation with its members, invites, API tokens
-// and UI sessions, in one transaction; ErrNotFound if there is none. The
-// caller checks it has no apps.
+// NodeCount is how many nodes an organisation has.
+func (s *Store) NodeCount(ctx context.Context, org string) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE org_id=?`, org).Scan(&n)
+	return n, err
+}
+
+// RevokeIntegrationTokens deletes the integration tokens createdBy (an
+// account id) made in one organisation and returns how many there were.
+func (s *Store) RevokeIntegrationTokens(ctx context.Context, org, createdBy string) (int, error) {
+	res, err := s.q.ExecContext(ctx, `DELETE FROM api_tokens WHERE org_id=? AND kind='integration' AND created_by=?`, org, createdBy)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// DeleteOrg deletes an organisation with its settings, vault secrets and
+// data key, members, invites, API tokens, join tokens and UI sessions, in
+// one transaction; ErrNotFound if there is none. Its audit log stays. The
+// caller checks it has no apps and no nodes.
 func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 	return s.Tx(ctx, func(tx *Store) error {
 		res, err := tx.q.ExecContext(ctx, `DELETE FROM orgs WHERE id=?`, id)
@@ -557,7 +576,8 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 		} else if n == 0 {
 			return ErrNotFound
 		}
-		for _, table := range []string{"members", "invites", "api_tokens", "sessions"} {
+		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
+			"join_tokens", "sessions"} {
 			if _, err := tx.q.ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, id); err != nil {
 				return err
 			}

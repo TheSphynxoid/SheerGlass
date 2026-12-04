@@ -535,13 +535,14 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
 ```sh
 sheerglass orgs create acme --name "Acme Ltd"   # a new organisation; you become its owner
 sheerglass orgs rename --slug acme-co --name "Acme Co"   # the token's organisation
-sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps
+sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps or nodes
 sheerglass members                              # account names and roles
 sheerglass members set dee viewer               # owner, admin, deployer or viewer
 sheerglass members remove dee
+sheerglass members leave                        # leave the token's organisation yourself
 sheerglass invite --role deployer               # a single-use invite code (default role viewer), shown once
 sheerglass invite --platform                    # an invite for an operator account (operators only)
-sheerglass tokens                               # your tokens (and, for owners and admins, integration tokens), by id
+sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
 sheerglass tokens revoke <id>
 ```
@@ -549,34 +550,44 @@ sheerglass tokens revoke <id>
 - Roles: an **owner** may do everything, members and deleting the
   organisation included; an **admin** everything but members and deleting
   the organisation; a **deployer** reads and deploys; a **viewer** reads.
-- `orgs create` needs an account: the account-less owner token of an
+- `orgs create` needs the write permission in the token's organisation
+  (owners and admins) and an account: the account-less owner token of an
   older box is refused until `sheerglassd claim-owner` links it to one.
+- `orgs delete` needs the deleteorg permission (owners). It is refused for
+  the server's default organisation and while the organisation has apps or
+  nodes. Otherwise it deletes the organisation's settings, secrets (and
+  their data key), members, invites, tokens and web sessions at once. Its
+  audit log stays; `org.delete` is written to it and to the `_platform` log.
 - `members set` and `members remove` need the members permission (owners).
-  No one is given a role above their own, and the last owner cannot be
-  demoted or removed. The member's tokens and web sessions in the
-  organisation are revoked at once.
+  No one is given a role above the caller's own role or the calling
+  token's permissions, and the last owner cannot be demoted or removed.
+  The member's tokens and web sessions in the organisation are revoked at
+  once, and so are the integration tokens they created when they are
+  removed or made deployer or viewer; the command prints how many.
+  `members leave` needs no more than read; the last owner cannot leave.
 - `invite` needs an owner or an admin, and invites at most to the inviter's
-  own role. The code is single use, expires in 72 hours, and is not kept:
-  only its hash is stored, and the audit entry (`invite.create`) names the
-  role and the inviter, never the code. Platform invites are audited in the
-  `_platform` log.
-- `tokens create` needs at least one scope (`read`, `deploy`, `write`,
-  `secrets`, `builds`, `admin`; deploy, write and secrets imply read). A
-  scope beyond your role, or beyond the token you call with, is refused
-  with its name, not quietly cut down. A personal token acts as you, within
-  your role, and has no expiry unless `--expires` is given. An
-  `--integration` token belongs to the organisation, not to an account;
-  only owners and admins may create one, and it never manages members or
-  deletes the organisation. A token is shown once; listings show its id.
-  Members revoke their own tokens; owners and admins any of the
-  organisation's.
+  own role and the calling token's permissions. The code is single use,
+  expires in 72 hours, and is not kept: only its hash is stored, and the
+  audit entry (`invite.create`) names the role and the inviter, never the
+  code. Platform invites are audited in the `_platform` log.
+- `tokens create` needs the write permission (owners and admins) and at
+  least one scope (`read`, `deploy`, `write`, `secrets`, `builds`, `admin`;
+  deploy, write and secrets imply read). A scope beyond your role, or
+  beyond the token you call with, is refused with its name, not quietly cut
+  down. A personal token acts as you, within your role, and has no expiry
+  unless `--expires` is given (whole seconds). An `--integration` token
+  belongs to the organisation, not to an account; it never manages members
+  or deletes the organisation. A token is shown once; listings show its id,
+  the account it acts as and who created it. Members see and revoke their
+  own tokens; owners and admins see and revoke all of the organisation's.
 - API: `POST /v1/orgs`, `PATCH /v1/org`, `DELETE /v1/org`,
   `GET /v1/org/members`, `PUT|DELETE /v1/org/members/{account}` (body
-  `{"role":"viewer"}`), `POST /v1/org/invites` (body `{"role":"..."}`),
-  `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
-  `{"name":"ci","scopes":["deploy"],"integration":false,"expires":0}`,
-  expires in nanoseconds), `DELETE /v1/tokens/{id}`. Answers carrying an
-  invite code or a token are `Cache-Control: no-store`.
+  `{"role":"viewer"}`) and `POST /v1/org/leave`, which answer
+  `{"tokens_revoked":N,"sessions_revoked":N}`, `POST /v1/org/invites` (body
+  `{"role":"..."}`), `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
+  `{"name":"ci","scopes":["deploy"],"integration":false,"expires_seconds":0}`,
+  0 for no expiry), `DELETE /v1/tokens/{id}`. Answers carrying an invite
+  code or a token are `Cache-Control: no-store`.
 
 ### Nodes and tokens
 

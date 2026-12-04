@@ -43,13 +43,13 @@ func (c *CLI) tokens(ctx context.Context, args []string) error {
 		return printJSON(c.Stdout, ts)
 	}
 	t := newTable(c.Stdout)
-	fmt.Fprintln(t, "ID\tNAME\tKIND\tACCOUNT\tSCOPES\tCREATED\tEXPIRES\tLAST USED")
+	fmt.Fprintln(t, "ID\tNAME\tKIND\tACCOUNT\tCREATED BY\tSCOPES\tCREATED\tEXPIRES\tLAST USED")
 	for _, v := range ts {
 		expires := "never"
 		if !v.ExpiresAt.IsZero() {
 			expires = when(v.ExpiresAt)
 		}
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, v.Name, v.Kind, orDash(v.Account),
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, v.Name, v.Kind, orDash(v.Account), orDash(v.CreatedBy),
 			strings.Join(v.Scopes, ","), when(v.CreatedAt), expires, when(v.LastUsed))
 	}
 	return t.Flush()
@@ -69,6 +69,9 @@ func (c *CLI) tokensCreate(ctx context.Context, args []string) error {
 	}
 	if len(pos) != 0 || *name == "" || len(scopes) == 0 || *expires < 0 {
 		return f.usageError()
+	}
+	if *expires%time.Second != 0 {
+		return errors.New("--expires must be whole seconds")
 	}
 	sc, err := api.ParseScopes(scopes)
 	if err != nil {

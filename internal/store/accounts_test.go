@@ -254,8 +254,26 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	if n, err := s.RevokeSessions(ctx, o.ID, "acc"); err != nil || n != 1 {
 		t.Errorf("revoke sessions = %d, %v", n, err)
 	}
+	if n, err := s.NodeCount(ctx, o.ID); err != nil || n != 0 {
+		t.Errorf("nodes = %d, %v", n, err)
+	}
+	for _, q := range []string{
+		`INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES(?, 'domain', '"x"', 1, 'a')`,
+		`INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(?, x'00', 1)`,
+		`INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at) VALUES(?, 'web', 'K', x'00', 'cli', 'a', 1)`,
+	} {
+		if _, err := s.Q().ExecContext(ctx, q, o.ID); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
 	if err := s.DeleteOrg(ctx, o.ID); err != nil {
 		t.Fatal(err)
+	}
+	for _, table := range []string{"settings", "secrets", "secret_data_keys", "sessions"} {
+		var n int
+		if err := s.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s rows left = %d, %v", table, n, err)
+		}
 	}
 	if _, err := s.Org(ctx, o.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("org stays: %v", err)
@@ -268,5 +286,28 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	}
 	if err := s.DeleteOrg(ctx, o.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("delete again = %v", err)
+	}
+}
+
+func TestRevokeIntegrationTokens(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	for _, tk := range []APIToken{
+		{Hash: "i1", OrgID: "o", Kind: "integration", CreatedBy: "acc", Scopes: []string{"read"}},
+		{Hash: "i2", OrgID: "other", Kind: "integration", CreatedBy: "acc", Scopes: []string{"read"}},
+		{Hash: "i3", OrgID: "o", Kind: "integration", CreatedBy: "else", Scopes: []string{"read"}},
+		{Hash: "p1", OrgID: "o", AccountID: "x", Kind: "personal", CreatedBy: "acc", Scopes: []string{"read"}},
+	} {
+		if _, err := s.PutAPIToken(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.RevokeIntegrationTokens(ctx, "o", "acc"); err != nil || n != 1 {
+		t.Fatalf("revoked %d, %v", n, err)
+	}
+	for h, gone := range map[string]bool{"i1": true, "i2": false, "i3": false, "p1": false} {
+		if _, err := s.APIToken(ctx, h); errors.Is(err, ErrNotFound) != gone {
+			t.Errorf("%s: %v", h, err)
+		}
 	}
 }

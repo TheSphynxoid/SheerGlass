@@ -151,6 +151,14 @@ listed.
   - `?source` and `WithSource` values aren't validated.
   - LIKE and prefix matching differ in case handling.
 
+## Organisations
+
+- **A deleted organisation's audit log stays.** `orgs delete` removes the
+  organisation's settings, secrets, members, invites, tokens and sessions,
+  but its audit chain is append-only and is kept, under an org id no
+  organisation has any more. Fix: decide on retention (export, then purge
+  after a period) once there is an audit export.
+
 ## Runs and jobs
 
 - **A run is delivered once.** If the agent takes a run and dies before it

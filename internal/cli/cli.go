@@ -55,6 +55,7 @@ commands:
   members [--json]
   members set <account> <role>   (owner, admin, deployer or viewer; revokes their tokens and sessions here)
   members remove <account>
+  members leave                  (leave the token's organisation; not its last owner)
   invite [--role R] [--platform] (a single-use invite code, shown once; expires in 72 hours)
   tokens [--json]
   tokens create --name N --scope S... [--integration] [--expires D]
