@@ -166,14 +166,22 @@ chown -R sheerglass:sheerglass /var/lib/sheerglassd
 chmod -R go= /var/lib/sheerglassd
 ```
 
-`init` creates the state database and master key in `state_dir`, writes the
-owner token to `/etc/sheerglass/owner.token` (mode 0600) and prints:
+`init` creates the state database and master key in `state_dir`, the
+default organisation, your invite (written to `/etc/sheerglass/invite`,
+mode 0600) and the box token (written to `/etc/sheerglass/box.token`, mode
+0600, never shown: `sheerglassd upgrade` and `rollback` use it for their
+health checks and audit records, and it reaches no other API route). It
+prints:
 
 - the **recovery key, shown once**. Store it **off the box** (a password
   manager). It is the only way to decrypt the secret vault and backups if
   the box is lost. Once it is stored, run `sheerglass recovery-key confirm`
   so the status stops warning about it;
-- the owner token (also in the file);
+- your invite (also in the file): single use, valid for 72 hours. Step 9
+  accepts it; the account it makes is an operator and the owner of the
+  default organisation. If it expires before you use it, run
+  `sudo -u sheerglass sheerglassd claim-owner --name <account>` instead
+  (see "Upgrading a box that has an owner token");
 - a join token (you can use it in step 7 instead of minting one, within
   24 hours).
 
@@ -297,14 +305,24 @@ node took but did not start within an hour is marked failed ("lost").
 
 ## 9. Verify from the laptop
 
-Copy the owner token from `/etc/sheerglass/owner.token` to a file only you
-can read on the laptop, then create `sheerglass/cli.yaml` in your user
-config directory (`~/.config` on Linux, `%AppData%` on Windows):
+Create `sheerglass/cli.yaml` in your user config directory (`~/.config` on
+Linux, `%AppData%` on Windows):
 
 ```yaml
 server: http://<tailscale-ip>:7700
-token_file: <path-to-owner-token>
+token_file: <path-only-you-can-read>
 ```
+
+Then accept the invite from `/etc/sheerglass/invite`:
+
+```sh
+sheerglass accept-invite <code>
+```
+
+It asks for an account name and a password (twice), prints the
+authenticator URI once and asks for a code from it, then signs in and
+writes a 12-hour token to `token_file`. Later, `sheerglass login` signs in
+again.
 
 `sheerglass status` should show the node with its arch, `no apps`, and,
 until the state has an off-box backup, the warning
@@ -331,8 +349,9 @@ machine on your tailnet, open:
 http://<tailscale-ip>:7700/
 ```
 
-Sign in by pasting the owner token (the one in `/etc/sheerglass/owner.token`).
-A node token is refused. Signing in starts a session in that browser; the
+Sign in by pasting the token `sheerglass login` wrote (on a box not yet
+moved to accounts, the owner token in `/etc/sheerglass/owner.token`).
+A node token and the box token are refused. Signing in starts a session in that browser; the
 token is not kept in the browser. A session ends after 12 hours without use,
 or 7 days after sign-in, whichever comes first. **Sign out** ends this
 browser's session; **Sign out everywhere** ends every session.
@@ -801,6 +820,40 @@ format after entries in the new one, and the audit chain check reports that
 as tampering, on both releases, for good; it cannot be cleared afterwards.
 Anything done after the upgrade (deploys, settings changes, new secrets) is
 lost by a rollback, so roll back early or not at all.
+
+## Upgrading a box that has an owner token
+
+A box set up before accounts has an owner token
+(`/etc/sheerglass/owner.token`) and no accounts. After the upgrade, move it
+to accounts, on the box unless it says otherwise:
+
+```sh
+sudo -u sheerglass sheerglassd claim-owner --name <account>   # asks for a password twice
+# laptop: sheerglass login --confirm
+sudo sheerglassd box-token
+sudo sheerglassd revoke-legacy-tokens
+rm /etc/sheerglass/owner.token
+```
+
+1. `claim-owner` creates the account: an operator and the owner of the
+   default organisation. The owner token now acts as that account (the
+   audit names it, not `owner`). It prints the authenticator URI once. It
+   refuses once any operator account exists. The password comes from the
+   terminal (or one line of stdin), never a flag.
+2. `sheerglass login --confirm` on the laptop asks for the account, the
+   password and a code from the authenticator, confirms it and signs in.
+3. `box-token` (root) writes the box token to `/etc/sheerglass/box.token`
+   (mode 0600), replacing any earlier one. The token is never shown.
+   `sheerglassd upgrade` and `rollback` use it instead of the owner token
+   whenever the file exists. It reaches only `GET /v1/info`,
+   `GET /v1/status`, `GET /v1/audit/verify` and `POST /v1/upgrades`. Run it
+   while `sheerglassd` runs, or `chown sheerglass:sheerglass` the state
+   directory's files afterwards.
+4. `revoke-legacy-tokens` (root: it reads `box.token`) deletes the owner
+   tokens. It refuses while `box.token` is missing or its token no longer
+   works, since the upgrade path would otherwise be left with a revoked
+   token.
+5. The file `/etc/sheerglass/owner.token` is left for you to delete.
 
 ## Settings reference
 

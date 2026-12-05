@@ -709,7 +709,27 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
 `sheerglass` user or root:
 
 - `sheerglassd init` sets up a new box: the state database, master key,
-  owner token and a join token.
+  the default organisation, the owner's invite (in
+  `/etc/sheerglass/invite`, 0600: single use, 72 hours; it makes an
+  operator who owns the default organisation, through
+  `sheerglass accept-invite`), the box token and a join token.
+- `sheerglassd claim-owner --name <account>` (an older box with an owner
+  token) creates the operator account that owns the default organisation,
+  links every owner token of it to the account (the audit then names the
+  account) and prints the authenticator URI once; the person confirms it
+  with `sheerglass login --confirm`. It asks for the password on the
+  terminal (twice) or reads one line of stdin, never a flag, so the person
+  runs it, not an agent. It refuses once any operator account exists.
+- `sudo sheerglassd box-token` writes the upgrade path's token to
+  `/etc/sheerglass/box.token` (0600, root), replacing any earlier one; it
+  is never shown. It reaches only `GET /v1/info`, `GET /v1/status`,
+  `GET /v1/audit/verify` and `POST /v1/upgrades` (403 elsewhere, and it is
+  no sign-in). `sheerglassd upgrade` and `rollback` use it when the file
+  exists, else `/etc/sheerglass/owner.token` (`--owner-token-file`
+  overrides).
+- `sudo sheerglassd revoke-legacy-tokens` deletes the owner tokens. It
+  refuses while `box.token` is missing or its token no longer works. It
+  leaves `/etc/sheerglass/owner.token` for the operator to delete.
 - `sheerglassd join-token` mints a join token.
 - `sheerglassd serve` is what the systemd unit runs.
 - `sheerglassd install-units` writes the systemd units, the update units

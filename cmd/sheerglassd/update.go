@@ -464,7 +464,7 @@ func (u *updater) check(ctx context.Context) error {
 type statusReporter struct {
 	path    string
 	base    upgrade.Status
-	secrets []string // scrubbed from the message: the owner token, a release token
+	secrets []string // scrubbed from the message: the API token (box or owner), a release token
 }
 
 // addSecret has the reporter scrub s from every message it writes.

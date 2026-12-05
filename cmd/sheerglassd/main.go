@@ -39,7 +39,12 @@ import (
 const usage = `usage: sheerglassd <subcommand> [flags]
 
 subcommands:
-  init                         create the state database, master key, owner token and a join token
+  init                         create the state database, master key, the owner's invite, the box
+                               token and a join token
+  claim-owner --name ACCOUNT   on a box with an owner token: create the operator account that owns
+                               the default organisation and link the owner token to it
+  box-token                    mint the upgrade path's API token into /etc/sheerglass/box.token, as root
+  revoke-legacy-tokens         delete the owner tokens, once box.token works
   join-token [--replace NODE]  mint a single-use join token for sheerglass-agent join;
                                --replace lets it re-register the existing node NODE
   serve                        serve the API and the web UI on the configured (Tailscale) address
@@ -86,6 +91,12 @@ func run(args []string, out io.Writer) error {
 		return runInit(args[1:], out)
 	case "join-token":
 		return runJoinToken(args[1:], out)
+	case "claim-owner":
+		return runClaimOwner(args[1:], out)
+	case "box-token":
+		return runBoxToken(args[1:], out)
+	case "revoke-legacy-tokens":
+		return runRevokeLegacyTokens(args[1:], out)
 	case "serve":
 		return runServe(args[1:])
 	case "install-units":
@@ -106,9 +117,13 @@ func run(args []string, out io.Writer) error {
 func runInit(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
-	tokPath := fs.String("owner-token-file", defaultOwnerToken, "where to write the owner token")
+	invitePath := fs.String("invite-file", defaultInvite, "where to write the owner's invite")
+	boxPath := fs.String("box-token-file", defaultBoxToken, "where to write the box token (the upgrade path's)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("init: unexpected argument %q\n%s", fs.Arg(0), usage)
 	}
 	cfg, err := config.LoadServer(*cfgPath)
 	if err != nil {
@@ -117,8 +132,11 @@ func runInit(args []string, out io.Writer) error {
 	if cfg.StateDir == "" {
 		return errors.New("server config: state_dir is required")
 	}
-	if _, err := os.Stat(*tokPath); err == nil {
-		return fmt.Errorf("owner token file %s already exists; already initialised", *tokPath)
+	dbPath := filepath.Join(cfg.StateDir, stateDB)
+	for _, p := range []string{dbPath, *invitePath, *boxPath} {
+		if _, err := os.Stat(p); err == nil {
+			return fmt.Errorf("%s already exists; already initialised", p)
+		}
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return err
@@ -127,18 +145,23 @@ func runInit(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB))
+	st, err := store.Open(dbPath)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	log := audit.New(st)
 	ctx := context.Background()
-	owner, err := api.CreateLegacyOwnerToken(ctx, st, log, cfg.OrgDefault)
+	invite, err := api.CreateInitInvite(ctx, st, log, cfg.OrgDefault)
 	if err != nil {
 		return err
 	}
-	if err := writeSecretFile(*tokPath, owner+"\n"); err != nil {
+	if err := writeSecretFile(*invitePath, invite+"\n"); err != nil {
+		return err
+	}
+	if err := api.CreateBoxToken(ctx, st, log, cfg.OrgDefault, func(tok string) error {
+		return writeSecretFile(*boxPath, tok+"\n")
+	}); err != nil {
 		return err
 	}
 	join, err := api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass")
@@ -159,14 +182,20 @@ and node assignments. Treat it and every copy of it as secret: keep it mode
 and chmod -R go= the state directory now), and back it up only to restic
 repositories, which encrypt.
 
-Owner token (shown once; also written to %s, mode 0600):
+Your invite (also written to %s, mode 0600; single use, valid for %d hours).
+It makes your account an operator and the owner of organisation %s. Once the
+server runs, accept it from your laptop with `+"`sheerglass accept-invite <code>`"+`:
 
     %s
+
+The box token, which sheerglassd upgrade and rollback use, was written to %s
+(mode 0600). It is never shown.
 
 Join token (%s; give it to the agent with `+"`sheerglass-agent join`"+`):
 
     %s
-`, cfg.StateDir, recovery, filepath.Join(cfg.StateDir, stateDB), *tokPath, owner, api.JoinTokenValidity, join)
+`, cfg.StateDir, recovery, dbPath, *invitePath, int(api.InviteTTL.Hours()), cfg.OrgDefault, invite, *boxPath,
+		api.JoinTokenValidity, join)
 	return nil
 }
 
