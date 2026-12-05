@@ -16,6 +16,8 @@ var Nav = []NavItem{
 	{"dns", "DNS", "/dns", "globe"},
 	{"settings", "Settings", "/settings", "settings"},
 	{"audit", "Audit", "/audit", "file-text"},
+	{"members", "Members", "/members", "users"},
+	{"tokens", "Tokens", "/tokens", "key"},
 }
 
 func current(on bool) templ.Attributes {
@@ -41,7 +43,7 @@ type NavContext struct {
 	Active string
 }
 
-// Sidebar is the darkened-glass navigation: the wordmark, the nine
+// Sidebar is the darkened-glass navigation: the wordmark, the
 // screens (the active one marked aria-current="page") and the version.
 templ Sidebar(active, version string) {
 	@sidebarShell(version) {

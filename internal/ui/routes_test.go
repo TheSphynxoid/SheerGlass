@@ -31,6 +31,7 @@ var serviceReads = []string{
 	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "Authenticate", "BackupNights", "Backups",
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
 	"ListSecrets", "Logs", "Members", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
+	"AccountOrgs", "HasAccounts", "SessionActor", // a session's account: what it may switch to, whether any exists, what it acts as
 	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
@@ -45,8 +46,17 @@ var serviceWrites = []string{
 	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
 	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
 	"CreateToken", "RevokeToken", "LeaveOrg",
-	"AcceptInvite", "ConfirmTOTP", "SignIn", // they audit, count failures and record TOTP steps
+	"AcceptInvite", "ConfirmSignIn", "ConfirmTOTP", "SignIn", // they audit, count failures and record TOTP steps
 	"PlatformOrgs", "Accounts", "PlatformAudit", "SetOperator", "UnlockAccount", "ResetTOTP",
+}
+
+// publicRoutes are the routes a visitor without a session uses: signing in,
+// accepting an invite, setting up an authenticator. A GET one is public, a
+// POST one sameOrigin; every other route needs a session.
+var publicRoutes = map[string]bool{
+	"GET /sign-in": true, "POST /sign-in": true,
+	"GET /invite": true, "GET /invite/{code}": true, "POST /invite": true,
+	"GET /enrol": true, "POST /enrol": true,
 }
 
 // handlerName is the method name of a route's handler, "" when it is not a
@@ -85,7 +95,7 @@ func TestRouteTableGuards(t *testing.T) {
 			}
 			switch {
 			case rt.guard == page || rt.guard == stream:
-			case rt.guard == public && key == "GET /sign-in":
+			case rt.guard == public && publicRoutes[key]:
 			default:
 				t.Errorf("%s: GET route with guard %d, want page or stream", key, rt.guard)
 			}
@@ -104,7 +114,7 @@ func TestRouteTableGuards(t *testing.T) {
 		}
 		switch {
 		case rt.guard == action:
-		case rt.guard == sameOrigin && key == "POST /sign-in":
+		case rt.guard == sameOrigin && publicRoutes[key]:
 		default:
 			t.Errorf("%s: state-changing route with guard %d, want action", key, rt.guard)
 		}
@@ -167,7 +177,7 @@ func TestSignedOutSweep(t *testing.T) {
 		key := routeKey(rt.Route)
 		// Skipped by route, not by guard: a route marked public by
 		// mistake must fail here.
-		if key == "GET /sign-in" || key == "POST /sign-in" {
+		if publicRoutes[key] {
 			continue
 		}
 		path := samplePath(rt.Pattern)

@@ -82,14 +82,30 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/apps/{app}/jobs/{job}/run", APIHandler: "handleRunJob", CLI: "run"},
 	{UIRoute: "POST /apps/{app}/runs/{id}/stop", UIHandler: "stopRun", ServiceMethod: "StopRun",
 		APIRoute: "POST /v1/runs/{id}/stop", APIHandler: "handleStopRun", CLI: "runs stop"},
+	{UIRoute: "POST /members/{account}/role", UIHandler: "setMemberRole", ServiceMethod: "SetMemberRole",
+		APIRoute: "PUT /v1/org/members/{account}", APIHandler: "handleSetMember", CLI: "members set"},
+	{UIRoute: "POST /members/{account}/remove", UIHandler: "removeMember", ServiceMethod: "RemoveMember",
+		APIRoute: "DELETE /v1/org/members/{account}", APIHandler: "handleRemoveMember", CLI: "members remove"},
+	{UIRoute: "POST /members/invite", UIHandler: "makeInvite", ServiceMethod: "CreateInvite",
+		APIRoute: "POST /v1/org/invites", APIHandler: "handleInvite", CLI: "invite"},
+	{UIRoute: "POST /org/leave", UIHandler: "leaveOrg", ServiceMethod: "LeaveOrg",
+		APIRoute: "POST /v1/org/leave", APIHandler: "handleLeave", CLI: "members leave"},
+	{UIRoute: "POST /tokens", UIHandler: "createToken", ServiceMethod: "CreateToken",
+		APIRoute: "POST /v1/tokens", APIHandler: "handleCreateToken", CLI: "tokens create"},
+	{UIRoute: "POST /tokens/{id}/revoke", UIHandler: "revokeToken", ServiceMethod: "RevokeToken",
+		APIRoute: "DELETE /v1/tokens/{id}", APIHandler: "handleRevokeToken", CLI: "tokens revoke"},
+	{UIRoute: "POST /invite", UIHandler: "acceptInvite", ServiceMethod: "AcceptInvite",
+		APIRoute: "POST /v1/invites/accept", APIHandler: "handleAcceptInvite", CLI: "accept-invite"},
 }
 
 // parityExempt are the state-changing UI routes that are not service
 // operations, each with the reason: they manage the browser's own session.
 var parityExempt = map[string]string{
-	"POST /sign-in":             "starts a browser session from the owner token; the API and CLI send the token itself",
+	"POST /sign-in":             "starts a browser session from an account, password and code; the API and CLI sign in to get a token (`sheerglass login`)",
 	"POST /sign-out":            "ends this browser's session; the API and CLI have no session",
-	"POST /sign-out-everywhere": "ends every browser session; the API and CLI have no session",
+	"POST /sign-out-everywhere": "ends every browser session of the account; the API and CLI have no session",
+	"POST /enrol":               "the first sign-in of an account whose authenticator is not confirmed (or was reset); the API and CLI do it with `sheerglass login --confirm` (POST /v1/account/totp)",
+	"POST /org/switch":          "moves this browser's session to another of the account's organisations; the API's and CLI's token is bound to one (`sheerglass org use`)",
 }
 
 // parityForm is the valid input of a parity route for the no-secrets
@@ -114,6 +130,15 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/domains/reset":   {"service": {"caddy"}, "confirm": {"yes"}},
 	"POST /apps/{app}/jobs/{job}/run":  {"confirm": {"yes"}},
 	"POST /apps/{app}/runs/{id}/stop":  {"confirm": {"yes"}},
+	// An unknown member: the page answers with its refusal, and no member
+	// changes.
+	"POST /members/{account}/role":   {"role": {"viewer"}},
+	"POST /members/{account}/remove": {"confirm": {"yes"}},
+	"POST /members/invite":           {"role": {"viewer"}},
+	"POST /org/leave":                {},
+	"POST /tokens":                   {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
+	"POST /tokens/{id}/revoke":       {"confirm": {"yes"}},
+	"POST /invite":                   {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
 }
 
 // samplePath fills a route pattern's wildcards with sample values.
@@ -312,8 +337,8 @@ func (f *uiFixture) auditCount(t *testing.T) int {
 
 // Without the CSRF token every state-changing route refuses with 403 and
 // changes nothing, whatever its Origin; a null, empty or missing Origin is
-// refused even with the token. POST /sign-in has no session, so only its
-// Origin is checked.
+// refused even with the token. The routes without a session (sign-in,
+// invite, authenticator) have no token, so only their Origin is checked.
 func TestCSRFSweep(t *testing.T) {
 	f := newUIFixture(t)
 	c := f.signIn(t)
@@ -331,7 +356,7 @@ func TestCSRFSweep(t *testing.T) {
 		for k, v := range form {
 			withToken[k] = v
 		}
-		if key != "POST /sign-in" {
+		if !publicRoutes[key] {
 			noToken := url.Values{}
 			for k, v := range form {
 				noToken[k] = v
@@ -363,7 +388,7 @@ func TestFailedSignInKeepsSession(t *testing.T) {
 	f := newUIFixture(t)
 	c := f.signIn(t)
 	cookie := f.cookie
-	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {"wrong-" + strings.Repeat("q", 37)}}, nil)
+	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"account": {"dana"}, "password": {"wrong-" + strings.Repeat("q", 37)}, "code": {"000000"}}, nil)
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong token: status %d, want 401", res.StatusCode)
 	}

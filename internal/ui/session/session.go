@@ -36,8 +36,9 @@ const (
 // request (11h59m to 12h), never longer.
 const touchEvery = time.Minute
 
-// actor is the audit actor of session changes: only the owner signs in.
-const actor = "owner"
+// legacyActor is the audit actor of a session no account owns (one made
+// before sessions carried an account).
+const legacyActor = "owner"
 
 var (
 	// ErrNoSession is a cookie that names no session.
@@ -46,10 +47,12 @@ var (
 	ErrExpired = errors.New("session: expired")
 )
 
-// Session is one signed-in browser.
+// Session is one signed-in browser: the account and the organisation it
+// acts in. A session an older version made has no AccountID and is not
+// valid: the browser signs in again.
 type Session struct {
-	Org, IDHash         string
-	CreatedAt, LastSeen time.Time
+	Org, AccountID, IDHash string
+	CreatedAt, LastSeen    time.Time
 }
 
 // Store keeps sessions in the state database and audits sign-in and
@@ -75,13 +78,13 @@ func hashID(cookie string) string {
 // the UI.
 func uiCtx(ctx context.Context) context.Context { return audit.WithSource(ctx, audit.SourceUI) }
 
-// Create starts a session for org, audits ui.sign_in and returns the
-// cookie value: 32 random bytes, base64url. It first deletes every session
-// (of any org) past IdleTimeout or MaxAge, so abandoned rows do not pile
-// up.
-func (s *Store) Create(ctx context.Context, org string) (string, error) {
-	if org == "" {
-		return "", errors.New("session: org required")
+// Create starts a session of account (named name in the audit) in org,
+// audits ui.sign_in and returns the cookie value: 32 random bytes,
+// base64url. It first deletes every session (of any org) past IdleTimeout
+// or MaxAge, so abandoned rows do not pile up.
+func (s *Store) Create(ctx context.Context, org, accountID, name string) (string, error) {
+	if org == "" || accountID == "" || name == "" {
+		return "", errors.New("session: org, account and name required")
 	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -95,11 +98,11 @@ func (s *Store) Create(ctx context.Context, org string) (string, error) {
 			now.Add(-IdleTimeout).UnixNano(), now.Add(-MaxAge).UnixNano()); err != nil {
 			return err
 		}
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
-			org, hashID(cookie), now.UnixNano(), now.UnixNano()); err != nil {
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, account_id, id_hash, created_at, last_seen) VALUES(?,?,?,?,?)`,
+			org, accountID, hashID(cookie), now.UnixNano(), now.UnixNano()); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "ui.sign_in", Target: org})
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_in", Target: org})
 		return err
 	})
 	if err != nil {
@@ -133,10 +136,10 @@ func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session,
 		return Session{}, ErrNoSession
 	}
 	h := hashID(cookie)
-	var org string
+	var org, account string
 	var created, seen int64
-	err := s.st.Q().QueryRowContext(ctx, `SELECT org_id, created_at, last_seen FROM sessions WHERE id_hash=?`, h).
-		Scan(&org, &created, &seen)
+	err := s.st.Q().QueryRowContext(ctx, `SELECT org_id, account_id, created_at, last_seen FROM sessions WHERE id_hash=?`, h).
+		Scan(&org, &account, &created, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNoSession
 	}
@@ -144,7 +147,7 @@ func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session,
 		return Session{}, fmt.Errorf("session: lookup: %w", err)
 	}
 	now := s.Now()
-	sess := Session{Org: org, IDHash: h, CreatedAt: time.Unix(0, created), LastSeen: time.Unix(0, seen)}
+	sess := Session{Org: org, AccountID: account, IDHash: h, CreatedAt: time.Unix(0, created), LastSeen: time.Unix(0, seen)}
 	if expired(now, sess.CreatedAt, sess.LastSeen) {
 		if _, err := s.st.Q().ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
 			return Session{}, fmt.Errorf("session: delete expired: %w", err)
@@ -169,8 +172,9 @@ func (s *Store) Delete(ctx context.Context, cookie string) error {
 	h := hashID(cookie)
 	ctx = uiCtx(ctx)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		var org string
-		err := tx.Q().QueryRowContext(ctx, `SELECT org_id FROM sessions WHERE id_hash=?`, h).Scan(&org)
+		var org, name string
+		err := tx.Q().QueryRowContext(ctx, `SELECT s.org_id, COALESCE(a.name, ?) FROM sessions s
+			LEFT JOIN accounts a ON a.id=s.account_id WHERE s.id_hash=?`, legacyActor, h).Scan(&org, &name)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -180,7 +184,7 @@ func (s *Store) Delete(ctx context.Context, cookie string) error {
 		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "ui.sign_out", Target: org})
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_out", Target: org})
 		return err
 	})
 	if err != nil {
@@ -189,15 +193,16 @@ func (s *Store) Delete(ctx context.Context, cookie string) error {
 	return nil
 }
 
-// DeleteAll ends every session of org and audits ui.sign_out_all with the
-// number ended.
-func (s *Store) DeleteAll(ctx context.Context, org string) error {
-	if org == "" {
-		return errors.New("session: org required")
+// DeleteAll ends every session of account, in every organisation, and
+// audits ui.sign_out_all in org (the one the caller acts in) with the
+// number ended. name is the account's name for the audit.
+func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error {
+	if org == "" || account == "" || name == "" {
+		return errors.New("session: org, account and name required")
 	}
 	ctx = uiCtx(ctx)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		res, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE org_id=?`, org)
+		res, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE account_id=?`, account)
 		if err != nil {
 			return err
 		}
@@ -205,12 +210,43 @@ func (s *Store) DeleteAll(ctx context.Context, org string) error {
 		if err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "ui.sign_out_all", Target: org,
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_out_all", Target: org,
 			Data: map[string]any{"sessions": n}})
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("session: delete all: %w", err)
+	}
+	return nil
+}
+
+// SetOrg moves the session cookie names to org and audits ui.switch_org in
+// it. The caller has checked that the session's account is a member of org
+// (the request after it is refused otherwise: a session's actor is its
+// account's membership of its org). An unknown cookie is ErrNoSession.
+func (s *Store) SetOrg(ctx context.Context, cookie, org, name string) error {
+	if cookie == "" || org == "" || name == "" {
+		return errors.New("session: cookie, org and name required")
+	}
+	ctx = uiCtx(ctx)
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		res, err := tx.Q().ExecContext(ctx, `UPDATE sessions SET org_id=? WHERE id_hash=?`, org, hashID(cookie))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrNoSession
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.switch_org", Target: org})
+		return err
+	})
+	if errors.Is(err, ErrNoSession) {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("session: switch org: %w", err)
 	}
 	return nil
 }

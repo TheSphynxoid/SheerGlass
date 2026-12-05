@@ -14,9 +14,16 @@ var MethodPerms = map[string]Perm{
 	"AuditRefusal": 0, // records a refusal of the caller itself
 	// Signing in and accepting an invite: the caller has no token yet.
 	// Each checks its own credential (password and code, invite code).
-	"AcceptInvite": 0,
-	"ConfirmTOTP":  0,
-	"SignIn":       0,
+	"AcceptInvite":  0,
+	"ConfirmSignIn": 0,
+	"ConfirmTOTP":   0,
+	"SignIn":        0,
+	// What the web UI needs of its sessions: the session's actor (its
+	// membership is the check), the account's organisations, and whether
+	// the box has an account yet.
+	"AccountOrgs":  0,
+	"HasAccounts":  0,
+	"SessionActor": 0,
 
 	// Reads.
 	"App":                PermRead,

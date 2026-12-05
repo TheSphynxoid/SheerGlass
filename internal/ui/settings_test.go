@@ -153,8 +153,8 @@ func TestSettingsSaveAudited(t *testing.T) {
 	if len(es) != before+1 {
 		t.Fatalf("%d settings.change entries, want %d", len(es), before+1)
 	}
-	if e := es[len(es)-1]; e.Source != audit.SourceUI || !strings.Contains(strings.ToLower(e.Actor), "owner") {
-		t.Errorf("entry = %+v, want source ui, by the owner", e)
+	if e := es[len(es)-1]; e.Source != audit.SourceUI || e.Actor != "dana" {
+		t.Errorf("entry = %+v, want source ui, by dana", e)
 	}
 	if v := settingValue(t, f, "domain"); string(v.Value) != `"example.org"` || v.Source != "set" {
 		t.Errorf("domain = %s (%s)", v.Value, v.Source)

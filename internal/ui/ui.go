@@ -50,10 +50,11 @@ type UI struct {
 	verify           verifyCache
 	// zonesTimeout bounds the zone picker's Cloudflare calls.
 	zonesTimeout time.Duration
-	// actorOf is who a session acts as. Until sessions carry an account,
-	// every session is its org's legacy owner (sessionActor); tests swap
-	// it before serving.
-	actorOf func(session.Session) api.Actor
+	// actorOf is who a session acts as: its account, with its role's perms
+	// in the session's organisation (sessionActor). An error that
+	// api.IsUnauthenticated reports ends the session; tests swap actorOf
+	// before serving.
+	actorOf func(context.Context, session.Session) (api.Actor, error)
 }
 
 // Route is one UI route: an HTTP method and a ServeMux pattern.
@@ -65,10 +66,12 @@ type Route struct {
 type guard int
 
 const (
-	// public routes need nothing (the sign-in page).
+	// public routes need nothing (the sign-in page, the invite and
+	// authenticator pages).
 	public guard = iota + 1
-	// sameOrigin routes change state without a session (sign-in): the
-	// Origin must be this server.
+	// sameOrigin routes change state without a session (sign-in, accepting
+	// an invite, setting up an authenticator): the Origin must be this
+	// server.
 	sameOrigin
 	// page routes need a session.
 	page
@@ -91,6 +94,7 @@ const (
 	needDeploy            = api.PermRead | api.PermDeploy
 	needWrite             = api.PermRead | api.PermWrite
 	needSecrets           = api.PermRead | api.PermSecrets
+	needMembers           = api.PermRead | api.PermMembers
 	needOperator          = api.PermRead | api.PermOperator
 	needSettings          = api.PermRead | api.PermWrite | api.PermSecrets // SaveSettings can repoint backup targets
 )
@@ -105,6 +109,21 @@ var routes = []struct {
 }{
 	{Route{http.MethodGet, "/sign-in"}, public, needNone, (*UI).signInPage},
 	{Route{http.MethodPost, "/sign-in"}, sameOrigin, needNone, (*UI).signIn},
+	{Route{http.MethodGet, "/invite"}, public, needNone, (*UI).invitePage},
+	{Route{http.MethodGet, "/invite/{code}"}, public, needNone, (*UI).invitePage},
+	{Route{http.MethodPost, "/invite"}, sameOrigin, needNone, (*UI).acceptInvite},
+	{Route{http.MethodGet, "/enrol"}, public, needNone, (*UI).enrolPage},
+	{Route{http.MethodPost, "/enrol"}, sameOrigin, needNone, (*UI).enrol},
+	{Route{http.MethodPost, "/org/switch"}, action, needRead, (*UI).switchOrg},
+	{Route{http.MethodPost, "/org/leave"}, action, needRead, (*UI).leaveOrg},
+	{Route{http.MethodGet, "/account"}, page, needRead, (*UI).accountPage},
+	{Route{http.MethodGet, "/members"}, page, needRead, (*UI).membersPage},
+	{Route{http.MethodPost, "/members/invite"}, action, needWrite, (*UI).makeInvite},
+	{Route{http.MethodPost, "/members/{account}/role"}, action, needMembers, (*UI).setMemberRole},
+	{Route{http.MethodPost, "/members/{account}/remove"}, action, needMembers, (*UI).removeMember},
+	{Route{http.MethodGet, "/tokens"}, page, needRead, (*UI).tokensPage},
+	{Route{http.MethodPost, "/tokens"}, action, needRead, (*UI).createToken},
+	{Route{http.MethodPost, "/tokens/{id}/revoke"}, action, needRead, (*UI).revokeToken},
 	{Route{http.MethodPost, "/sign-out"}, action, needRead, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere"}, action, needRead, (*UI).signOutEverywhere},
 	{Route{http.MethodGet, "/{$}"}, page, needRead, (*UI).overview},
@@ -165,7 +184,8 @@ var routes = []struct {
 // New builds the UI over o.
 func New(o Options) *UI {
 	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(),
-		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, actorOf: sessionActor}
+		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, actorOf: nil}
+	u.actorOf = u.sessionActor
 	if o.Shutdown != nil {
 		u.shutdown = o.Shutdown.Done()
 	}

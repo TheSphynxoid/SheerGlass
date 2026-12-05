@@ -13,6 +13,18 @@ templ Topbar(p LayoutProps) {
 		</span>
 		@Live()
 		<div class="topbar-spacer"></div>
+		if len(p.Orgs) > 1 {
+			<form method="post" action="/org/switch" class="org-switch">
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="sr-only" for="org-switch">Organisation</label>
+				<select id="org-switch" class="input" name="org">
+					for _, o := range p.Orgs {
+						<option value={ o.Slug } selected?={ o.Current }>{ o.Name }</option>
+					}
+				</select>
+				<button type="submit" class="btn">Switch</button>
+			</form>
+		}
 		if p.Actions != nil {
 			<div class="topbar-actions">
 				@p.Actions
@@ -25,6 +37,9 @@ templ Topbar(p LayoutProps) {
 				@Icon("chevron-down")
 			</summary>
 			<div class="menu-list">
+				if p.Account != "" {
+					<a class="menu-item" href="/account">{ "Signed in as " + p.Account }</a>
+				}
 				<form method="post" action="/sign-out">
 					<input type="hidden" name="csrf" value={ p.CSRF }/>
 					<button type="submit" class="menu-item">This browser</button>

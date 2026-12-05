@@ -249,12 +249,21 @@ func TestUpdateStatusRefreshesAtTheEnd(t *testing.T) {
 func TestUpdatesNonDefaultOrg(t *testing.T) {
 	f := newUpdatesFixture(t)
 	f.latest(t, "v0.5.0")
-	tok, err := api.CreateLegacyOwnerToken(context.Background(), f.st, f.log, "other")
+	ctx := context.Background()
+	if _, err := api.CreateLegacyOwnerToken(ctx, f.st, f.log, "other"); err != nil { // makes the org
+		t.Fatal(err)
+	}
+	// An operator who owns that org only: the refusal is the org's, not a
+	// missing perm.
+	code, err := f.svc.CreateInvite(ctx, api.OwnerActor("other", api.SourceCLI), api.RoleOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.owner = tok
-	f.signIn(t)
+	olga := f.confirmed(t, code, "olga")
+	if err := f.svc.SetOperator(ctx, api.OwnerActor("other", api.SourceCLI), olga.Name, true, "the test"); err != nil {
+		t.Fatal(err)
+	}
+	f.signInAs(t, olga)
 	for _, path := range []string{"/apps", "/settings/updates"} {
 		b := f.page(t, path)
 		for _, bad := range []string{"is available", "Upgrade to", "Automatic patch updates", "/settings/updates\">Updates"} {

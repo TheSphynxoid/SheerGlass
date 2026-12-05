@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"crypto/hmac"
 	"errors"
 	"log"
@@ -37,9 +38,12 @@ type request struct {
 	actor  api.Actor // who the session acts as; zero without a session
 }
 
-// sessionActor is who sess acts as: its org's legacy owner, with every
-// perm, until sessions carry an account.
-func sessionActor(sess session.Session) api.Actor { return api.OwnerActor(sess.Org, api.SourceUI) }
+// sessionActor is who sess acts as: its account, with its role's perms in
+// the session's organisation, read now (api.Service.SessionActor), so a
+// changed role or a removed member takes effect on the next request.
+func (u *UI) sessionActor(ctx context.Context, sess session.Session) (api.Actor, error) {
+	return u.svc.SessionActor(ctx, sess.AccountID, sess.Org)
+}
 
 // csrf is the request's CSRF token, for forms and htmx headers.
 func (q *request) csrf() string { return session.CSRFToken(q.cookie) }
@@ -149,7 +153,24 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 				internalError(w, err)
 				return
 			}
-			q.sess, q.cookie, q.actor = sess, cookie, u.actorOf(sess)
+			actor, err := u.actorOf(r.Context(), sess)
+			if api.IsUnauthenticated(err) {
+				// The account is gone or no longer a member of the
+				// session's organisation (or the session predates
+				// accounts): the session ends.
+				if err := u.sessions.Delete(r.Context(), cookie); err != nil {
+					internalError(w, err)
+					return
+				}
+				clearCookie(w)
+				toSignIn(w, r)
+				return
+			}
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			q.sess, q.cookie, q.actor = sess, cookie, actor
 			if g == action && !u.csrfOK(w, r, q) {
 				http.Error(w, "forbidden: missing or invalid CSRF token or Origin", http.StatusForbidden)
 				return

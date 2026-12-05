@@ -1,0 +1,150 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// TokenRow is one API token of the Tokens page. Never the token or its hash.
+type TokenRow struct {
+	ID, Name, Kind, Account, CreatedBy string
+	Scopes                             string
+	Created, Expires, LastUsed         string
+	// CanRevoke: the session may revoke this token.
+	CanRevoke bool
+}
+
+// NewToken is a token just made: shown once, in the answer to the post
+// that made it, and on no other page.
+type NewToken struct {
+	Name, Token string
+}
+
+// ScopeChoice is a scope the session may put on a token.
+type ScopeChoice struct {
+	Name, Hint string
+}
+
+// ExpiryChoice is how long a new token may live.
+type ExpiryChoice struct {
+	Seconds, Label string
+}
+
+// TokensProps is the Tokens page. Scopes are the scopes the session may
+// grant (its role's, no more); Integration is set for owners and admins.
+// New is set only on the answer to making one.
+type TokensProps struct {
+	Layout      components.LayoutProps
+	CSRF        string
+	Rows        []TokenRow
+	Scopes      []ScopeChoice
+	Expiries    []ExpiryChoice
+	Integration bool
+	New         *NewToken
+	Notice      *Notice
+}
+
+// Tokens lists API tokens, makes new ones and revokes them.
+templ Tokens(p TokensProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Tokens", p.Layout.Org)
+		@SectionNotice(p.Notice, "tokens")
+		<section class="panel" aria-labelledby="tokens-h">
+			<h2 id="tokens-h" class="section-title">API tokens</h2>
+			if len(p.Rows) == 0 {
+				<p class="panel-note">No token yet.</p>
+			} else {
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Name</th>
+							<th scope="col">Acts as</th>
+							<th scope="col">Scopes</th>
+							<th scope="col">Created</th>
+							<th scope="col">Expires</th>
+							<th scope="col">Last used</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, t := range p.Rows {
+							<tr>
+								<td>
+									<b>{ t.Name }</b>
+									<div class="cell-muted">{ t.ID }</div>
+								</td>
+								<td>
+									if t.Account != "" {
+										{ t.Account }
+									} else {
+										<span class="cell-muted">{ t.Kind }</span>
+									}
+									if t.CreatedBy != "" && t.CreatedBy != t.Account {
+										<div class="cell-sub">{ "by " + t.CreatedBy }</div>
+									}
+								</td>
+								<td class="cell-muted">{ t.Scopes }</td>
+								<td class="cell-muted whitespace-nowrap">{ t.Created }</td>
+								<td class="cell-muted whitespace-nowrap">{ t.Expires }</td>
+								<td class="cell-muted whitespace-nowrap">{ t.LastUsed }</td>
+								<td class="cell-end whitespace-nowrap">
+									if t.CanRevoke {
+										<form class="action-form" method="post" action={ templ.SafeURL("/tokens/" + t.ID + "/revoke") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<label class="check">
+												<input type="checkbox" name="confirm" value="yes"/>
+												<span>{ "Revoke " + t.Name }</span>
+											</label>
+											<button type="submit" class="btn">Revoke</button>
+										</form>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+		</section>
+		<section id="new-token" class="panel" aria-labelledby="new-token-h">
+			<h2 id="new-token-h" class="section-title">New token</h2>
+			<p class="panel-note">A token acts with your role in this organisation, limited to the scopes you tick. It is shown once, here.</p>
+			<form class="action-form" method="post" action="/tokens">
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="field">
+					<span class="label">Name</span>
+					<input class="input" type="text" name="name" required maxlength="64" autocomplete="off"/>
+				</label>
+				<fieldset class="field">
+					<legend class="label">Scopes</legend>
+					for _, s := range p.Scopes {
+						<label class="check">
+							<input type="checkbox" name="scope" value={ s.Name }/>
+							<span>{ s.Name + " — " + s.Hint }</span>
+						</label>
+					}
+				</fieldset>
+				<label class="field">
+					<span class="label">Expires</span>
+					<select class="input" name="expires">
+						for _, e := range p.Expiries {
+							<option value={ e.Seconds }>{ e.Label }</option>
+						}
+					</select>
+				</label>
+				if p.Integration {
+					<label class="check">
+						<input type="checkbox" name="integration" value="yes"/>
+						<span>An integration token: it belongs to the organisation, not to you (for CI)</span>
+					</label>
+				}
+				<button type="submit" class="btn btn-primary">
+					@components.Icon("key")
+					<span>Create token</span>
+				</button>
+			</form>
+			if p.New != nil {
+				<div class="token-result" aria-live="polite">
+					<p class="panel-note" role="status">{ "Token " + p.New.Name + " created. Copy it now: it is not shown again." }</p>
+					@components.CopyBox(p.New.Token)
+				</div>
+			}
+		</section>
+	}
+}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -74,8 +75,8 @@ func TestRoutePermCheckerSeesCalls(t *testing.T) {
 func TestSessionWithoutPermIsRefused(t *testing.T) {
 	f := newUIFixture(t)
 	f.signIn(t)
-	f.ui.actorOf = func(s session.Session) api.Actor {
-		return api.Actor{Org: s.Org, Name: "vera", Account: "acc-vera", Source: api.SourceUI, Perms: api.PermRead}
+	f.ui.actorOf = func(_ context.Context, s session.Session) (api.Actor, error) {
+		return api.Actor{Org: s.Org, Name: "vera", Account: "acc-vera", Source: api.SourceUI, Perms: api.PermRead}, nil
 	}
 	if res := f.get(t, f.client, "/apps", nil); res.StatusCode != http.StatusOK {
 		t.Errorf("viewer GET /apps = %d, want 200", res.StatusCode)
@@ -98,8 +99,8 @@ func TestSessionWithoutPermIsRefused(t *testing.T) {
 	}
 
 	// No perms at all: a page is refused, unaudited.
-	f.ui.actorOf = func(s session.Session) api.Actor {
-		return api.Actor{Org: s.Org, Name: "nobody", Source: api.SourceUI}
+	f.ui.actorOf = func(_ context.Context, s session.Session) (api.Actor, error) {
+		return api.Actor{Org: s.Org, Name: "nobody", Source: api.SourceUI}, nil
 	}
 	before = f.auditCount(t)
 	if res := f.get(t, f.client, "/apps", nil); res.StatusCode != http.StatusForbidden {
@@ -110,16 +111,43 @@ func TestSessionWithoutPermIsRefused(t *testing.T) {
 	}
 }
 
-// A sign-in token must carry every perm (the legacy owner's): a UI session
-// acts with all of them until it carries an account.
-func TestSignInRefusesTokenWithoutEveryPerm(t *testing.T) {
-	if legacyOwner(api.Actor{Name: api.ActorOwner, Perms: api.PermRead}) {
-		t.Error("an actor named owner without every perm signs in")
+// A session acts as its account with its role's perms in the session's
+// organisation, read at every request: a viewer's session is refused a
+// deploy; promoting the account takes effect on the next request, with no
+// new sign-in; a removed member's session ends.
+func TestSessionActorFollowsTheRole(t *testing.T) {
+	f := newUIFixture(t)
+	vera := f.account(t, "vera", api.RoleViewer)
+	f.signInAs(t, vera)
+	ctx := context.Background()
+	if res := f.get(t, f.client, "/apps", nil); res.StatusCode != http.StatusOK {
+		t.Fatalf("viewer GET /apps = %d", res.StatusCode)
 	}
-	if !legacyOwner(api.Actor{Name: "anything", Perms: api.AllPerms}) {
-		t.Error("an account-less actor with every perm is refused")
+	res := f.post(t, "/apps/galerie/redeploy", url.Values{"deployment_id": {"x"}})
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("viewer POST /apps/galerie/redeploy = %d, want 403", res.StatusCode)
 	}
-	if legacyOwner(api.Actor{Name: "owner", Account: "a1", Perms: api.AllPerms}) {
-		t.Error("an account's actor signs in before accounts may")
+	es := f.auditOf(t, "auth.refuse")
+	if len(es) != 1 || es[0].Actor != "vera" {
+		t.Errorf("auth.refuse = %+v, want one by vera", es)
+	}
+	// Promoted without signing in again: the next request has the perms.
+	if err := f.st.SetMember(ctx, fixtureOrg, vera.ID, string(api.RoleDeployer)); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.post(t, "/apps/galerie/redeploy", url.Values{"deployment_id": {"x"}}); res.StatusCode == http.StatusForbidden {
+		t.Errorf("deployer POST /apps/galerie/redeploy = 403, want it past the perm check")
+	}
+	// No longer a member (removed behind the session's back): the session
+	// is over, the next page is the sign-in.
+	if _, err := f.st.DB().Exec(`DELETE FROM members WHERE account_id=?`, vera.ID); err != nil {
+		t.Fatal(err)
+	}
+	res = f.get(t, f.client, "/apps", nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in" {
+		t.Errorf("removed member GET /apps = %d to %q, want 303 to /sign-in", res.StatusCode, res.Header.Get("Location"))
+	}
+	if _, err := f.sessions.Lookup(ctx, f.cookie); err == nil {
+		t.Error("the removed member's session survived")
 	}
 }

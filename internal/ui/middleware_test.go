@@ -47,18 +47,19 @@ func (f *uiFixture) signedIn(t *testing.T, c *http.Client) bool {
 	return res.StatusCode == http.StatusOK
 }
 
-func TestSignInWithOwnerToken(t *testing.T) {
+func TestSignInWithAnAccount(t *testing.T) {
 	f := newUIFixture(t)
 	c := newClient(t)
 	page := f.get(t, c, "/sign-in", nil)
 	if page.StatusCode != http.StatusOK {
 		t.Fatalf("GET /sign-in: %d", page.StatusCode)
 	}
-	if b := body(t, page); !strings.Contains(b, `name="token"`) || !strings.Contains(b, "SheerGlass") {
-		t.Errorf("sign-in page has no token field or wordmark")
+	if b := body(t, page); !strings.Contains(b, `name="account"`) || !strings.Contains(b, `name="password"`) ||
+		!strings.Contains(b, `name="code"`) || strings.Contains(b, `name="token"`) || !strings.Contains(b, "SheerGlass") {
+		t.Errorf("sign-in page lacks the account, password and code fields, or the wordmark, or still has a token field")
 	}
 
-	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {f.owner}}, nil)
+	res := f.postForm(t, c, "/sign-in", f.origin(), f.signInForm(t), nil)
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {
 		t.Fatalf("POST /sign-in: %d, Location %q", res.StatusCode, res.Header.Get("Location"))
 	}
@@ -79,7 +80,7 @@ func TestSignInWithOwnerToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(es) != 1 || es[0].Source != audit.SourceUI {
+	if len(es) != 1 || es[0].Source != audit.SourceUI || es[0].Actor != "dana" {
 		t.Errorf("ui.sign_in audit entries = %d (source of the first: %q)", len(es), firstSource(es))
 	}
 }
@@ -91,31 +92,49 @@ func firstSource(es []audit.Entry) string {
 	return es[0].Source
 }
 
-func TestSignInWrongTokenRefused(t *testing.T) {
+// A wrong password, a wrong code, an unknown account and an account with a
+// pending authenticator get the one answer; nothing the visitor typed is
+// echoed back but the account name; no session starts.
+func TestSignInRefusals(t *testing.T) {
 	f := newUIFixture(t)
-	c := newClient(t)
-	wrong := "wrong-" + strings.Repeat("q", 37)
-	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {wrong}}, nil)
-	if res.StatusCode != http.StatusUnauthorized {
-		t.Errorf("status %d, want 401", res.StatusCode)
+	dana := f.defaultAccount(t)
+	pending := f.pendingAccount(t, "pam")
+	cases := map[string]url.Values{
+		"wrong password": {"account": {"dana"}, "password": {"not-the-password-1"}, "code": {totpAt(dana.Secret, f.clock.next())}},
+		"wrong code":     {"account": {"dana"}, "password": {uiPassword}, "code": {"000000"}},
+		"unknown":        {"account": {"nobody"}, "password": {uiPassword}, "code": {"123456"}},
+		"pending totp":   {"account": {"pam"}, "password": {uiPassword}, "code": {totpAt(pending.Secret, f.clock.next())}},
+		"empty":          {},
 	}
-	if sessionCookie(res) != nil {
-		t.Error("a refused sign-in set a session cookie")
-	}
-	b := body(t, res)
-	if strings.Contains(b, wrong) {
-		t.Error("the response body echoes the submitted token")
-	}
-	// The ✕ is the error badge's cross icon, next to the word.
-	if !strings.Contains(b, `class="badge badge-err"`) || !strings.Contains(b, `<path d="M18 6 6 18">`) || !strings.Contains(b, ">Refused<") {
-		t.Error("the refusal has no filled error badge with a ✕ and a word")
-	}
-	if f.signedIn(t, c) {
-		t.Error("signed in with a wrong token")
+	for name, form := range cases {
+		c := newClient(t)
+		res := f.postForm(t, c, "/sign-in", f.origin(), form, nil)
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s: status %d, want 401", name, res.StatusCode)
+		}
+		if sessionCookie(res) != nil {
+			t.Errorf("%s: a refused sign-in set a session cookie", name)
+		}
+		b := body(t, res)
+		for _, echoed := range []string{form.Get("password"), form.Get("code")} {
+			if echoed != "" && strings.Contains(b, echoed) {
+				t.Errorf("%s: the response body echoes %q", name, echoed)
+			}
+		}
+		// The cross is the error badge's icon, next to the word.
+		if !strings.Contains(b, `class="badge badge-err"`) || !strings.Contains(b, `<path d="M18 6 6 18">`) || !strings.Contains(b, ">Refused<") {
+			t.Errorf("%s: the refusal has no filled error badge with a cross and a word", name)
+		}
+		if f.signedIn(t, c) {
+			t.Errorf("%s: signed in", name)
+		}
 	}
 }
 
-func TestNodeTokenCannotSignIn(t *testing.T) {
+// The legacy owner token still works for the API but not for the UI: it is
+// no account, and no other token (a node's, an integration's) signs in
+// either, however the form is filled.
+func TestTokensCannotSignIn(t *testing.T) {
 	f := newUIFixture(t)
 	ctx := context.Background()
 	join, err := api.CreateJoinToken(ctx, f.st, f.log, fixtureOrg, "sheerglass")
@@ -126,37 +145,51 @@ func TestNodeTokenCannotSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newClient(t)
-	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {reg.NodeToken}}, nil)
-	if res.StatusCode != http.StatusUnauthorized || sessionCookie(res) != nil {
-		t.Errorf("node token: status %d, cookie set %v", res.StatusCode, sessionCookie(res) != nil)
-	}
-	if strings.Contains(body(t, res), reg.NodeToken) {
-		t.Error("the response body echoes the node token")
-	}
-}
-
-// Until accounts sign in, only the legacy owner token opens a session: an
-// integration token, even one with admin scope, is refused like a wrong one.
-func TestIntegrationTokenCannotSignIn(t *testing.T) {
-	f := newUIFixture(t)
-	ctx := context.Background()
-	tok := "integration-token-for-the-sign-in-test"
-	sum := sha256.Sum256([]byte(tok))
+	itok := "integration-token-for-the-sign-in-test"
+	sum := sha256.Sum256([]byte(itok))
 	if _, err := f.st.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: fixtureOrg,
 		Kind: "integration", Name: "ci", Scopes: []string{"admin"}}); err != nil {
 		t.Fatal(err)
 	}
-	if a, err := f.svc.Authenticate(ctx, tok); err != nil || a.Name != "token:ci" {
-		t.Fatalf("the token does authenticate: %+v, %v", a, err)
+	if a, err := f.svc.Authenticate(ctx, f.owner); err != nil || a.Name != api.ActorOwner {
+		t.Fatalf("the legacy owner token no longer works for the API: %+v, %v", a, err)
 	}
+	for name, tok := range map[string]string{"legacy owner": f.owner, "node": reg.NodeToken, "integration": itok} {
+		for field, form := range map[string]url.Values{
+			"token field":   {"token": {tok}},
+			"as a password": {"account": {"owner"}, "password": {tok}, "code": {"123456"}},
+			"as a code":     {"account": {"dana"}, "password": {uiPassword}, "code": {tok}},
+		} {
+			c := newClient(t)
+			res := f.postForm(t, c, "/sign-in", f.origin(), form, nil)
+			if res.StatusCode != http.StatusUnauthorized || sessionCookie(res) != nil {
+				t.Errorf("%s token, %s: status %d, cookie set %v", name, field, res.StatusCode, sessionCookie(res) != nil)
+			}
+			if strings.Contains(body(t, res), tok) {
+				t.Errorf("%s token, %s: the response body echoes the token", name, field)
+			}
+		}
+	}
+}
+
+// An account that is a member of no organisation has nothing to show: the
+// sign-in is refused with the reason and starts no session.
+func TestSignInWithoutAnOrganisation(t *testing.T) {
+	f := newUIFixture(t)
+	f.defaultAccount(t)
+	// An operator invited by the platform belongs to no organisation.
+	code, err := f.svc.CreatePlatformInvite(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opal := f.confirmed(t, code, "opal")
 	c := newClient(t)
-	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {tok}}, nil)
-	if res.StatusCode != http.StatusUnauthorized || sessionCookie(res) != nil {
-		t.Errorf("integration token: status %d, cookie set %v", res.StatusCode, sessionCookie(res) != nil)
+	res := f.postForm(t, c, "/sign-in", f.origin(), f.formFor(opal), nil)
+	if res.StatusCode != http.StatusForbidden || sessionCookie(res) != nil {
+		t.Fatalf("status %d, cookie set %v; want 403 and none", res.StatusCode, sessionCookie(res) != nil)
 	}
-	if strings.Contains(body(t, res), tok) {
-		t.Error("the response body echoes the token")
+	if !strings.Contains(body(t, res), "not a member of any organisation") {
+		t.Error("the refusal does not say why")
 	}
 }
 
@@ -291,7 +324,7 @@ func TestCSRFRequired(t *testing.T) {
 	// Sign-in, which has no session yet, still needs a matching Origin.
 	for _, origin := range []string{"", "http://evil.example"} {
 		c := newClient(t)
-		res := f.postForm(t, c, "/sign-in", origin, url.Values{"token": {f.owner}}, nil)
+		res := f.postForm(t, c, "/sign-in", origin, f.signInForm(t), nil)
 		if res.StatusCode != http.StatusForbidden || sessionCookie(res) != nil {
 			t.Errorf("sign-in with Origin %q: status %d", origin, res.StatusCode)
 		}
@@ -368,7 +401,7 @@ func TestSecurityHeaders(t *testing.T) {
 			t.Errorf("%s: Referrer-Policy %q", p, got)
 		}
 	}
-	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {"nope"}}, nil)
+	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"account": {"nope"}}, nil)
 	if got := res.Header.Get("Content-Security-Policy"); got != wantCSP {
 		t.Errorf("POST /sign-in: CSP %q", got)
 	}
@@ -403,7 +436,7 @@ func TestDNSRebindingRefused(t *testing.T) {
 		return rec
 	}
 	evil := "evil.example.com:7700"
-	if rec := post(evil, "/sign-in", url.Values{"token": {f.owner}}, ""); rec.Code != http.StatusForbidden || sessionCookie(rec.Result()) != nil {
+	if rec := post(evil, "/sign-in", f.signInForm(t), ""); rec.Code != http.StatusForbidden || sessionCookie(rec.Result()) != nil {
 		t.Errorf("sign-in via a rebound host: %d", rec.Code)
 	}
 	f.signIn(t)
@@ -414,7 +447,7 @@ func TestDNSRebindingRefused(t *testing.T) {
 		t.Errorf("the refused request ended the session: %v", err)
 	}
 	// The configured address itself still works.
-	if rec := post(u.Host, "/sign-in", url.Values{"token": {f.owner}}, ""); rec.Code != http.StatusSeeOther {
+	if rec := post(u.Host, "/sign-in", f.signInForm(t), ""); rec.Code != http.StatusSeeOther {
 		t.Errorf("sign-in via the listen address: %d", rec.Code)
 	}
 }
@@ -424,7 +457,7 @@ func TestSignInReplacesPriorSession(t *testing.T) {
 	f := newUIFixture(t)
 	c := f.signIn(t)
 	prior := f.cookie
-	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {f.owner}}, nil)
+	res := f.postForm(t, c, "/sign-in", f.origin(), f.signInForm(t), nil)
 	if res.StatusCode != http.StatusSeeOther || sessionCookie(res) == nil {
 		t.Fatalf("second sign-in: %d", res.StatusCode)
 	}
@@ -455,6 +488,8 @@ func TestRoutes(t *testing.T) {
 	f := newUIFixture(t)
 	want := map[Route]bool{
 		{http.MethodGet, "/sign-in"}: true, {http.MethodPost, "/sign-in"}: true,
+		{http.MethodPost, "/org/switch"}: true, {http.MethodGet, "/members"}: true, {http.MethodGet, "/tokens"}: true,
+		{http.MethodGet, "/account"}: true, {http.MethodGet, "/invite"}: true, {http.MethodPost, "/invite"}: true,
 		{http.MethodPost, "/sign-out"}: true, {http.MethodPost, "/sign-out-everywhere"}: true,
 	}
 	got := map[Route]bool{}

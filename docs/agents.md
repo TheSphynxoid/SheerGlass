@@ -611,6 +611,14 @@ sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720
 sheerglass tokens revoke <id>
 ```
 
+The web UI does the same: it signs in with an account, password and code
+(never an API token), has an organisation switcher (only your memberships),
+Members, Tokens and Account pages, and `/invite/<code>` to accept an invite
+in the browser. An invite link or a new token is in the response to the
+request that made it, once, and on no later page. Each UI action is one of
+the commands above (`members set|remove|leave`, `invite`, `tokens create|
+revoke`, `accept-invite`; `login --confirm` for the authenticator).
+
 - Roles: an **owner** may do everything, members and deleting the
   organisation included; an **admin** everything but members and deleting
   the organisation; a **deployer** reads and deploys; a **viewer** reads.

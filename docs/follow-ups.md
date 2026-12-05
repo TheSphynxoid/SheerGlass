@@ -207,6 +207,25 @@ listed.
   to remove (`state.db` and its `-wal`/`-shm`, the invite and box token
   files when present) before running it again. Fix: make `init` resumable,
   or undo what it made on failure.
+- **The UI shows write buttons to a viewer on the older pages.** Members,
+  Tokens and Account show a control only to a session whose role allows it;
+  the app, backups, DNS, secrets, nodes, settings and updates pages still
+  render their forms to everyone, and the server refuses (403, audited) what
+  the role may not do. Fix: pass the session's perms into those pages and
+  hide what they refuse.
+- **An invite link carries the code in its path.** `/invite/<code>` can sit
+  in a browser's history and a proxy's access log until the invite is used
+  or expires (72 hours); the box's own server does not log it. Fix: take the
+  code from the URL fragment with a small script, or post it from a page.
+- **A UI session has no way to reach the operator's platform views yet.**
+  An operator who belongs to no organisation cannot sign in to the UI (a
+  session acts in one); the operator pages (accounts, platform audit)
+  arrive with the next UI task.
+- **The QR code is checked against the standard's vectors, not a scanner.**
+  `internal/ui/qr` is tested against the Reed-Solomon, format and version
+  vectors and decodes its own symbols; no phone camera or third-party decoder
+  was run over it. Fix: scan one by hand per release, or add a decoder
+  dependency to the tests.
 
 ## Runs and jobs
 

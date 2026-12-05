@@ -92,7 +92,7 @@ func TestDNSDeleteNeedsConfirmation(t *testing.T) {
 		t.Fatalf("confirmed: status %d, deleted %v", res.StatusCode, reg.deleted)
 	}
 	es := f.auditOf(t, "dns.delete")
-	if len(es) != 1 || es[0].Actor != "owner" || es[0].Data["outcome"] != "done" {
+	if len(es) != 1 || es[0].Actor != "dana" || es[0].Data["outcome"] != "done" {
 		t.Errorf("audit = %+v", es)
 	}
 	// A record in use is refused, naming the app, and nothing is deleted.

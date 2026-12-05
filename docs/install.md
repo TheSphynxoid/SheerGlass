@@ -349,12 +349,32 @@ machine on your tailnet, open:
 http://<tailscale-ip>:7700/
 ```
 
-Sign in by pasting the token `sheerglass login` wrote (on a box not yet
-moved to accounts, the owner token in `/etc/sheerglass/owner.token`).
-A node token and the box token are refused. Signing in starts a session in that browser; the
-token is not kept in the browser. A session ends after 12 hours without use,
-or 7 days after sign-in, whichever comes first. **Sign out** ends this
-browser's session; **Sign out everywhere** ends every session.
+Sign in with your account name, its password and a code from your
+authenticator app. The legacy owner token and every other API token are
+refused by the UI: they work for the API only. A box with no account yet
+shows the command to run on the box, `sudo -u sheerglass sheerglassd
+claim-owner --name <account>` (see "Upgrading a box that has an owner
+token"); the account it makes is confirmed from the sign-in page's "Set up an
+authenticator" link or with `sheerglass login --confirm`. An invite works in
+the browser too: open its link (`/invite/<code>`, or `/invite` and paste the
+code), choose a name and a password, add the secret shown (as a QR code and
+as text, once) to an authenticator app, and confirm with a code from it.
+Signing in starts a session in your first organisation (by name) in that
+browser; the password is not kept. A session ends after 12 hours without
+use, or 7 days after sign-in, whichever comes first. **Sign out** ends this
+browser's session; **Sign out everywhere** ends every session of your
+account, in every organisation.
+
+With more than one organisation the top bar has a switcher. It lists only
+the organisations you are a member of, an operator's too: operators see
+other organisations through the platform commands, not by switching. The
+sidebar's **Members** page lists the organisation's members with their
+roles; owners change roles and remove members there, owners and admins make
+invite links (single use, 72 hours, shown once, at most your own role).
+**Tokens** lists API tokens (yours; owners and admins see all), makes new
+ones (shown once) and revokes them. **Account** (the top bar's menu) shows
+your role and leaves the organisation. A control shows only to a session
+whose role allows it, and the server checks every action again.
 
 The connection is plain HTTP inside the tailnet, which WireGuard encrypts,
 so the session cookie is not marked `Secure`. It is `HttpOnly` and

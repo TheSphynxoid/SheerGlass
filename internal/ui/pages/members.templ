@@ -1,0 +1,122 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// MemberRow is one member of the Members page.
+type MemberRow struct {
+	Account, Role string
+	// Self is the signed-in account's own row.
+	Self bool
+}
+
+// InviteLink is an invite just made: shown once, in the answer to the
+// post that made it, and on no other page.
+type InviteLink struct {
+	URL, Code, Role, Expires string
+}
+
+// MembersProps is the Members page. The controls show only to a session
+// whose perms allow them (the server checks again on every action): Manage
+// is the role select and remove button, InviteRoles the roles an invite may
+// carry (none: no invite form). Invite is set only on the answer to making
+// one.
+type MembersProps struct {
+	Layout      components.LayoutProps
+	CSRF        string
+	Rows        []MemberRow
+	Roles       []string
+	Manage      bool
+	InviteRoles []string
+	Invite      *InviteLink
+	Notice      *Notice
+}
+
+// Members lists the organisation's members with their roles, and invites
+// new ones.
+templ Members(p MembersProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Members", p.Layout.Org)
+		@SectionNotice(p.Notice, "members")
+		<section class="panel" aria-labelledby="members-h">
+			<h2 id="members-h" class="section-title">Members</h2>
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Account</th>
+						<th scope="col">Role</th>
+						if p.Manage {
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						}
+					</tr>
+				</thead>
+				<tbody>
+					for _, m := range p.Rows {
+						<tr>
+							<td>
+								<b>{ m.Account }</b>
+								if m.Self {
+									<span class="cell-muted">{ " (you)" }</span>
+								}
+							</td>
+							<td>{ m.Role }</td>
+							if p.Manage {
+								<td class="cell-end whitespace-nowrap">
+									<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/role") }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<label class="sr-only" for={ "role-" + m.Account }>{ "Role of " + m.Account }</label>
+										<select id={ "role-" + m.Account } class="input" name="role">
+											for _, r := range p.Roles {
+												<option value={ r } selected?={ r == m.Role }>{ r }</option>
+											}
+										</select>
+										<button type="submit" class="btn">Change role</button>
+									</form>
+									<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/remove") }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<label class="check">
+											<input type="checkbox" name="confirm" value="yes"/>
+											<span>{ "Remove " + m.Account }</span>
+										</label>
+										<button type="submit" class="btn">Remove</button>
+									</form>
+								</td>
+							}
+						</tr>
+					}
+				</tbody>
+			</table>
+			if p.Manage {
+				<p class="panel-note">Changing a role or removing a member also ends that member's tokens and sessions here. The last owner cannot be demoted or removed.</p>
+			}
+		</section>
+		if len(p.InviteRoles) > 0 {
+			<section id="invite" class="panel" aria-labelledby="invite-h">
+				<h2 id="invite-h" class="section-title">Invite someone</h2>
+				<p class="panel-note">An invite is single use, expires 72 hours after it is made, and its link is shown once, here. An invite never gives a role above your own.</p>
+				<form class="action-form" method="post" action="/members/invite">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<label class="field">
+						<span class="label">Role</span>
+						<select class="input" name="role">
+							for _, r := range p.InviteRoles {
+								<option value={ r } selected?={ r == "viewer" }>{ r }</option>
+							}
+						</select>
+					</label>
+					<button type="submit" class="btn btn-primary">
+						@components.Icon("users")
+						<span>Make an invite link</span>
+					</button>
+				</form>
+				if p.Invite != nil {
+					<div class="token-result" aria-live="polite">
+						<p class="panel-note" role="status">{ "Invite for the role " + p.Invite.Role + " made. Copy the link now: it is not shown again. It expires " + p.Invite.Expires + "." }</p>
+						@components.CopyBox(p.Invite.URL)
+						<p class="panel-note">Or give the code to <code>sheerglass accept-invite</code>:</p>
+						@components.CopyBox(p.Invite.Code)
+					</div>
+				}
+			</section>
+		}
+	}
+}

@@ -1,0 +1,412 @@
+package ui
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+)
+
+// inviteFrom posts the invite form as the signed-in session and returns the
+// response body and the code in it.
+func (f *uiFixture) inviteFrom(t *testing.T, role string) (page, code string) {
+	t.Helper()
+	res := f.post(t, "/members/invite", url.Values{"role": {role}})
+	page = body(t, res)
+	m := tokenRE.FindAllStringSubmatch(page, -1)
+	if res.StatusCode != http.StatusOK || len(m) != 2 {
+		t.Fatalf("invite as %s: status %d, %d copy boxes", role, res.StatusCode, len(m))
+	}
+	if got := res.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("the invite answer's Cache-Control = %q", got)
+	}
+	return page, m[1][1]
+}
+
+// An invite's link is in the answer to the post that made it and on no
+// later page: not the members page, not another page, not the audit log's
+// page, not another session's pages.
+func TestInviteLinkNotInLaterPages(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	page, code := f.inviteFrom(t, "viewer")
+	if !strings.Contains(page, "/invite/"+code) || !strings.Contains(page, "not shown again") {
+		t.Fatal("the answer lacks the link or says nothing about it being shown once")
+	}
+	other := newClient(t)
+	f.signInAs(t, f.defaultAccount(t)) // a second session of the same account
+	second, secondCookie := f.client, f.cookie
+	_ = secondCookie
+	for _, c := range []*http.Client{second, other} {
+		for _, p := range []string{"/members", "/tokens", "/account", "/", "/audit", "/apps", "/settings", "/sign-in", "/invite"} {
+			res := f.get(t, c, p, nil)
+			if strings.Contains(body(t, res), code) {
+				t.Errorf("GET %s carries the invite code", p)
+			}
+		}
+	}
+	// The audit log names the invite, not its code.
+	for _, e := range f.auditOf(t, "invite.create") {
+		if strings.Contains(e.Actor+e.Target+strings.Join(mapStrings(e.Data), " "), code) {
+			t.Errorf("the audit entry carries the code: %+v", e)
+		}
+	}
+	// The same answer, asked again, makes another invite: the first is not
+	// recoverable.
+	_, code2 := f.inviteFrom(t, "viewer")
+	if code2 == code {
+		t.Error("two invites share a code")
+	}
+}
+
+func mapStrings(m map[string]any) []string {
+	var out []string
+	for _, v := range m {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// An invite is at most the inviter's own role, and the form offers no more.
+func TestInviteRolesFollowTheInviter(t *testing.T) {
+	f := newUIFixture(t)
+	adm := f.account(t, "adam", api.RoleAdmin)
+	f.signInAs(t, adm)
+	b := f.pageText(t, f.client, "/members")
+	section := b[strings.Index(b, `id="invite"`):]
+	for _, want := range []string{`<option value="admin"`, `<option value="deployer"`, `<option value="viewer"`} {
+		if !strings.Contains(section, want) {
+			t.Errorf("an admin's invite form lacks %q", want)
+		}
+	}
+	if strings.Contains(section, `<option value="owner"`) {
+		t.Error("an admin's invite form offers owner")
+	}
+	// Asking for it anyway is refused by the service.
+	res := f.post(t, "/members/invite", url.Values{"role": {"owner"}})
+	if res.StatusCode != http.StatusForbidden || tokenRE.MatchString(body(t, res)) {
+		t.Errorf("an admin's owner invite: status %d", res.StatusCode)
+	}
+}
+
+// Every control is shown to a session that may use it and only to one,
+// and the server checks again: a viewer sees none of the write buttons of
+// the members, tokens and account pages, a post that sidesteps the page is
+// refused with 403 and audited, and nothing changes.
+func TestViewerSeesNoWriteButtons(t *testing.T) {
+	f := newUIFixture(t)
+	vera := f.account(t, "vera", api.RoleViewer)
+	eli := f.account(t, "eli", api.RoleDeployer)
+
+	// What each role sees of /members.
+	writeControls := []string{"Change role", `value="remove"`, ">Remove<", "Make an invite link", `id="invite"`, "/members/invite"}
+	f.signIn(t)
+	owner := f.pageText(t, f.client, "/members")
+	for _, want := range []string{"Change role", ">Remove<", "Make an invite link", `<option value="owner"`} {
+		if !strings.Contains(owner, want) {
+			t.Errorf("the owner's members page lacks %q", want)
+		}
+	}
+	for _, who := range []*testAccount{vera, eli} {
+		f.signInAs(t, who)
+		b := f.pageText(t, f.client, "/members")
+		for _, bad := range []string{"Change role", ">Remove<", "Make an invite link", "/members/invite", "/role\"", "/remove\""} {
+			if strings.Contains(b, bad) {
+				t.Errorf("%s sees %q on /members", who.Name, bad)
+			}
+		}
+		_ = writeControls
+		if !strings.Contains(b, "vera") || !strings.Contains(b, "dana") {
+			t.Errorf("%s does not see the member list", who.Name)
+		}
+		// The tokens page: own tokens only, no integration option, and only
+		// the scopes the role allows.
+		tb := f.pageText(t, f.client, "/tokens")
+		if strings.Contains(tb, `name="integration"`) {
+			t.Errorf("%s is offered an integration token", who.Name)
+		}
+		for _, scope := range []string{"write", "secrets", "admin"} {
+			if strings.Contains(tb, `name="scope" value="`+scope+`"`) {
+				t.Errorf("%s is offered the %s scope", who.Name, scope)
+			}
+		}
+		if !strings.Contains(tb, `name="scope" value="read"`) {
+			t.Errorf("%s is not offered the read scope", who.Name)
+		}
+	}
+	f.signInAs(t, eli)
+	if tb := f.pageText(t, f.client, "/tokens"); !strings.Contains(tb, `name="scope" value="deploy"`) {
+		t.Error("a deployer is not offered the deploy scope")
+	}
+
+	// The server checks again. A viewer posting what its page never offers:
+	f.signInAs(t, vera)
+	before := f.auditCount(t)
+	for _, c := range []struct {
+		path string
+		form url.Values
+	}{
+		{"/members/dana/role", url.Values{"role": {"viewer"}}},
+		{"/members/dana/remove", url.Values{"confirm": {"yes"}}},
+		{"/members/invite", url.Values{"role": {"viewer"}}},
+	} {
+		res := f.post(t, c.path, c.form)
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("viewer POST %s = %d, want 403", c.path, res.StatusCode)
+		}
+	}
+	if n := f.auditCount(t) - before; n != 3 {
+		t.Errorf("%d audit entries for 3 refused writes, want 3", n)
+	}
+	ms, err := f.svc.Members(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
+	if err != nil || len(ms) != 3 {
+		t.Errorf("members after the refusals: %+v, %v", ms, err)
+	}
+	// A token request for more than the role: refused by the service, and no
+	// token is made (the page does not show one either).
+	for _, form := range []url.Values{
+		{"name": {"sneaky"}, "scope": {"write"}, "expires": {"0"}},
+		{"name": {"sneaky"}, "scope": {"read"}, "integration": {"yes"}, "expires": {"0"}},
+	} {
+		res := f.post(t, "/tokens", form)
+		b := body(t, res)
+		if res.StatusCode != http.StatusForbidden || tokenRE.MatchString(b) {
+			t.Errorf("viewer POST /tokens %v = %d", form, res.StatusCode)
+		}
+	}
+	ts, err := f.svc.Tokens(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range ts {
+		if tk.Name == "sneaky" {
+			t.Errorf("a refused token exists: %+v", tk)
+		}
+	}
+}
+
+// An owner changes a role and removes a member: the member's sessions end
+// with it (the service does it in the same transaction), the page says how
+// many things ended, and a post without the confirmation changes nothing.
+func TestMemberRoleAndRemoval(t *testing.T) {
+	f := newUIFixture(t)
+	vera := f.account(t, "vera", api.RoleViewer)
+	cv := f.signInAs(t, vera)
+	f.signIn(t) // dana
+	res := f.post(t, "/members/vera/role", url.Values{"role": {"deployer"}})
+	b := body(t, res)
+	if res.StatusCode != http.StatusOK || !strings.Contains(b, "vera is now deployer") || !strings.Contains(b, "Ended 0 tokens and 1 session") {
+		t.Fatalf("change role: status %d, page says %.200s", res.StatusCode, b)
+	}
+	if f.signedIn(t, cv) {
+		t.Error("the demoted or promoted member's session survived the change")
+	}
+	if es := f.auditOf(t, "member.role"); len(es) != 1 || es[0].Actor != "dana" {
+		t.Errorf("member.role = %+v", es)
+	}
+	// An unknown role is refused with a notice and a status.
+	res = f.post(t, "/members/vera/role", url.Values{"role": {"emperor"}})
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(body(t, res), "unknown role") {
+		t.Errorf("unknown role: status %d", res.StatusCode)
+	}
+	// Removal needs the box ticked.
+	res = f.post(t, "/members/vera/remove", nil)
+	if res.StatusCode != http.StatusBadRequest || len(f.auditOf(t, "member.remove")) != 0 {
+		t.Errorf("unconfirmed removal: status %d", res.StatusCode)
+	}
+	res = f.post(t, "/members/vera/remove", url.Values{"confirm": {"yes"}})
+	if res.StatusCode != http.StatusOK || !strings.Contains(body(t, res), "vera is no longer a member") {
+		t.Fatalf("removal: status %d", res.StatusCode)
+	}
+	if es := f.auditOf(t, "member.remove"); len(es) != 1 {
+		t.Errorf("member.remove = %+v", es)
+	}
+	// Signing in as the removed member is no longer possible.
+	res = f.postForm(t, newClient(t), "/sign-in", f.origin(), f.formFor(vera), nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("a removed member signs in: %d, want 403 (no organisation)", res.StatusCode)
+	}
+	// The last owner cannot be removed or demoted, by themselves least of all.
+	for _, c := range []struct {
+		path string
+		form url.Values
+	}{
+		{"/members/dana/remove", url.Values{"confirm": {"yes"}}},
+		{"/members/dana/role", url.Values{"role": {"viewer"}}},
+	} {
+		res := f.post(t, c.path, c.form)
+		if res.StatusCode < 400 {
+			t.Errorf("POST %s as the last owner: %d", c.path, res.StatusCode)
+		}
+	}
+	if !f.signedIn(t, f.client) {
+		t.Error("a refused change ended the owner's session")
+	}
+}
+
+// Demoting yourself ends your own session: the browser goes to the sign-in.
+func TestOwnRoleChangeSignsOut(t *testing.T) {
+	f := newUIFixture(t)
+	f.account(t, "olly", api.RoleOwner) // a second owner, so dana may step down
+	f.signIn(t)
+	res := f.post(t, "/members/dana/role", url.Values{"role": {"viewer"}})
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in" {
+		t.Fatalf("status %d to %q, want 303 to /sign-in", res.StatusCode, res.Header.Get("Location"))
+	}
+	if f.signedIn(t, f.client) {
+		t.Error("the session survived the account's own demotion")
+	}
+}
+
+// Leaving: after the box is ticked the membership ends, the session with
+// it; the last owner cannot leave.
+func TestLeaveOrg(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	owner, ownerCookie := f.client, f.cookie
+	vera := f.account(t, "vera", api.RoleViewer)
+	f.signInAs(t, vera)
+	if b := f.pageText(t, f.client, "/account"); !strings.Contains(b, "with the role viewer") || !strings.Contains(b, `action="/org/leave"`) {
+		t.Error("the account page lacks the role or the leave form")
+	}
+	if res := f.post(t, "/org/leave", nil); res.StatusCode != http.StatusBadRequest || !f.signedIn(t, f.client) {
+		t.Errorf("unconfirmed leave: %d", res.StatusCode)
+	}
+	res := f.post(t, "/org/leave", url.Values{"confirm": {"yes"}})
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in" || f.signedIn(t, f.client) {
+		t.Errorf("leave: %d to %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	f.client, f.cookie = owner, ownerCookie
+	res = f.post(t, "/org/leave", url.Values{"confirm": {"yes"}})
+	if res.StatusCode < 400 || !f.signedIn(t, owner) {
+		t.Errorf("the last owner left: %d", res.StatusCode)
+	}
+}
+
+// A token is shown once, in the answer to the post that made it; it works
+// for the API; the page lists it by name and id, never by value; revoking
+// needs the box ticked and ends it.
+func TestTokenShownOnce(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	res := f.post(t, "/tokens", url.Values{"name": {"laptop"}, "scope": {"read", "deploy"}, "expires": {"2592000"}})
+	page := body(t, res)
+	m := tokenRE.FindStringSubmatch(page)
+	if res.StatusCode != http.StatusOK || m == nil || !strings.Contains(page, "not shown again") {
+		t.Fatalf("create: status %d", res.StatusCode)
+	}
+	tok := m[1]
+	if got := res.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q", got)
+	}
+	a, err := f.svc.Authenticate(context.Background(), tok)
+	if err != nil || a.Name != "dana" || !a.Perms.Has(api.PermRead|api.PermDeploy) || a.Perms.Has(api.PermWrite) {
+		t.Fatalf("the token acts as %+v, %v", a, err)
+	}
+	other := f.signInAs(t, f.dana)
+	for _, c := range []*http.Client{f.client, other} {
+		for _, p := range []string{"/tokens", "/members", "/account", "/"} {
+			if b := f.pageText(t, c, p); strings.Contains(b, tok) {
+				t.Errorf("GET %s carries the token", p)
+			}
+		}
+	}
+	list := f.pageText(t, f.client, "/tokens")
+	if !strings.Contains(list, "<b>laptop</b>") || !strings.Contains(list, "read, deploy") {
+		t.Error("the list lacks the token's name or scopes")
+	}
+	re := regexpFirst(t, list[strings.Index(list, "<b>laptop</b>"):], `/tokens/([0-9a-f]+)/revoke`)
+	// Unconfirmed: nothing changes.
+	if res := f.post(t, "/tokens/"+re+"/revoke", nil); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("unconfirmed revoke: %d", res.StatusCode)
+	}
+	if _, err := f.svc.Authenticate(context.Background(), tok); err != nil {
+		t.Error("an unconfirmed revoke ended the token")
+	}
+	if res := f.post(t, "/tokens/"+re+"/revoke", url.Values{"confirm": {"yes"}}); res.StatusCode != http.StatusSeeOther {
+		t.Errorf("revoke: %d", res.StatusCode)
+	}
+	if _, err := f.svc.Authenticate(context.Background(), tok); !api.IsUnauthenticated(err) {
+		t.Errorf("the revoked token still authenticates: %v", err)
+	}
+	if es := f.auditOf(t, "token.create"); len(es) != 1 || es[0].Actor != "dana" || strings.Contains(es[0].Target+es[0].Actor, tok) {
+		t.Errorf("token.create = %+v", es)
+	}
+}
+
+// An owner makes an integration token (it belongs to no account) and sees
+// every token of the organisation; a member sees its own only and revokes
+// only those.
+func TestTokensOfOthers(t *testing.T) {
+	f := newUIFixture(t)
+	eli := f.account(t, "eli", api.RoleDeployer)
+	f.signIn(t)
+	if res := f.post(t, "/tokens", url.Values{"name": {"ci"}, "scope": {"deploy"}, "integration": {"yes"}, "expires": {"0"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("integration token: %d", res.StatusCode)
+	}
+	list := f.pageText(t, f.client, "/tokens")
+	if !strings.Contains(list, "<b>ci</b>") || !strings.Contains(list, "integration") {
+		t.Error("the owner does not see the integration token")
+	}
+	ciID := regexpFirst(t, list[strings.Index(list, "<b>ci</b>"):], `/tokens/([0-9a-f]+)/revoke`)
+	f.signInAs(t, eli)
+	if res := f.post(t, "/tokens", url.Values{"name": {"mine"}, "scope": {"read"}, "expires": {"0"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("eli's token: %d", res.StatusCode)
+	}
+	list = f.pageText(t, f.client, "/tokens")
+	if strings.Contains(list, "<b>ci</b>") || !strings.Contains(list, "<b>mine</b>") {
+		t.Error("a member does not see exactly its own tokens")
+	}
+	// Another's token is not found to a member.
+	res := f.post(t, "/tokens/"+ciID+"/revoke", url.Values{"confirm": {"yes"}})
+	if res.StatusCode != http.StatusNotFound {
+		t.Errorf("a member revokes another's token: %d, want 404", res.StatusCode)
+	}
+	// A bad lifetime and no scope are refused with a notice.
+	for _, form := range []url.Values{
+		{"name": {"x"}, "scope": {"read"}, "expires": {"-5"}},
+		{"name": {"x"}, "expires": {"0"}},
+		{"name": {"x"}, "scope": {"bogus"}, "expires": {"0"}},
+	} {
+		if res := f.post(t, "/tokens", form); res.StatusCode != http.StatusBadRequest {
+			t.Errorf("POST /tokens %v = %d, want 400", form, res.StatusCode)
+		}
+	}
+}
+
+// Removing an admin also revokes the integration tokens they made (R13):
+// the page says how many tokens ended.
+func TestRemovingAnAdminRevokesTheirIntegrationTokens(t *testing.T) {
+	f := newUIFixture(t)
+	adm := f.account(t, "adam", api.RoleAdmin)
+	f.signInAs(t, adm)
+	res := f.post(t, "/tokens", url.Values{"name": {"ci"}, "scope": {"deploy"}, "integration": {"yes"}, "expires": {"0"}})
+	tok := tokenRE.FindStringSubmatch(body(t, res))
+	if tok == nil {
+		t.Fatal("no integration token")
+	}
+	f.signIn(t)
+	res = f.post(t, "/members/adam/remove", url.Values{"confirm": {"yes"}})
+	if !strings.Contains(body(t, res), "Ended 1 token and 1 session") {
+		t.Error("the page does not say what ended")
+	}
+	if _, err := f.svc.Authenticate(context.Background(), tok[1]); !api.IsUnauthenticated(err) {
+		t.Errorf("the departed admin's integration token still works: %v", err)
+	}
+}
+
+// regexpFirst is the first capture of pattern in s.
+func regexpFirst(t *testing.T, s, pattern string) string {
+	t.Helper()
+	m := regexp.MustCompile(pattern).FindStringSubmatch(s)
+	if m == nil {
+		t.Fatalf("no %q in the page", pattern)
+	}
+	return m[1]
+}

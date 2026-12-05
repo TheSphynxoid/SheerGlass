@@ -13,8 +13,13 @@ type LayoutProps struct {
 	// Context, when set, is the sidebar one level deeper (inside an app)
 	// in place of the global one; Active is then unused.
 	Context *NavContext
-	Org     string
+	Org     string // the organisation's name
 	Node    string // empty: the breadcrumb shows the org only
+	// Account is the signed-in account's name, shown by the sign-out menu;
+	// Orgs are the organisations it is a member of, for the switcher (shown
+	// when there is more than one).
+	Account string
+	Orgs    []OrgChoice
 	// CSRF is the session's CSRF token: the sign-out forms carry it, and
 	// app.js sends it as X-CSRF-Token on every htmx request.
 	CSRF    string
@@ -25,6 +30,13 @@ type LayoutProps struct {
 	// set, a one-line notice linking to the Updates page shows under the
 	// top bar.
 	UpdateNotice string
+}
+
+// OrgChoice is one organisation of the switcher: the slug the switch form
+// posts, the name shown, and whether it is the session's organisation.
+type OrgChoice struct {
+	Slug, Name string
+	Current    bool
 }
 
 // Document is the HTML document: the head with the embedded assets, and

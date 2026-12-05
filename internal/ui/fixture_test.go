@@ -2,13 +2,19 @@ package ui
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +27,63 @@ import (
 
 const fixtureOrg = api.DefaultOrg
 
+// uiPassword is every test account's password.
+const uiPassword = "correct horse battery staple"
+
+// fixClock is the service's clock: sign-in and the authenticator count
+// codes by 30-second step and take each step once, so a test that signs in
+// again moves it on.
+type fixClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fixClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+// next moves the clock on one step and returns the new time.
+func (c *fixClock) next() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(31 * time.Second)
+	return c.t
+}
+
+// testAccount is an account the fixture made: its name and TOTP secret.
+type testAccount struct {
+	ID, Name string
+	Secret   []byte
+}
+
+// totpAt is the RFC 6238 code of secret at now.
+func totpAt(secret []byte, now time.Time) string {
+	var msg [8]byte
+	binary.BigEndian.PutUint64(msg[:], uint64(now.Unix()/30))
+	mac := hmac.New(sha1.New, secret)
+	mac.Write(msg[:])
+	sum := mac.Sum(nil)
+	off := sum[len(sum)-1] & 0x0f
+	bin := binary.BigEndian.Uint32(sum[off:off+4]) & 0x7fffffff
+	return fmt.Sprintf("%06d", bin%1000000)
+}
+
+// uriSecret is the secret of an otpauth URI.
+func uriSecret(t *testing.T, uri string) []byte {
+	t.Helper()
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret"))
+	if err != nil || len(s) == 0 {
+		t.Fatalf("uri has no secret (%v)", err)
+	}
+	return s
+}
+
 // uiFixture is a UI over a real store, vault, service and session store,
 // served with the API on one httptest server the way sheerglassd mounts
 // them.
@@ -32,7 +95,9 @@ type uiFixture struct {
 	assets   *Assets
 	ui       *UI
 	hs       *httptest.Server
-	owner    string // the owner token
+	owner    string // the legacy owner token (the API's; the UI does not take it)
+	clock    *fixClock
+	dana     *testAccount // the default account, made by the first signIn
 
 	client *http.Client // signed in by signIn
 	cookie string       // its session cookie value
@@ -63,7 +128,8 @@ func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Option
 		t.Fatal(err)
 	}
 	vault := secrets.New(st, log, master)
-	o := api.Options{Store: st, Audit: log, Vault: vault, Version: "test"}
+	clock := &fixClock{t: time.Now().UTC().Truncate(time.Second)}
+	o := api.Options{Store: st, Audit: log, Vault: vault, Version: "test", Now: clock.Now}
 	if opt != nil {
 		opt(&o)
 	}
@@ -72,7 +138,7 @@ func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Option
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &uiFixture{st: st, log: log, svc: svc, assets: assets, now: time.Now()}
+	f := &uiFixture{st: st, log: log, svc: svc, assets: assets, now: time.Now(), clock: clock}
 	f.sessions = session.New(st, log)
 	f.sessions.Now = func() time.Time { return f.now }
 	uo := Options{Service: svc, Sessions: f.sessions, Assets: assets, Version: "test"}
@@ -149,12 +215,85 @@ func (f *uiFixture) get(t *testing.T, c *http.Client, path string, hdr map[strin
 	return res
 }
 
-// signIn signs in with the owner token and returns the signed-in client,
-// which f.post then uses.
+// confirmed makes account name from invite code (a member with the invite's
+// role, or what the init invite makes) and confirms its authenticator.
+func (f *uiFixture) confirmed(t *testing.T, code, name string) *testAccount {
+	t.Helper()
+	ctx := context.Background()
+	id, uri, err := f.svc.AcceptInvite(ctx, code, name, uiPassword, "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := uriSecret(t, uri)
+	if err := f.svc.ConfirmTOTP(ctx, id, totpAt(secret, f.clock.Now())); err != nil {
+		t.Fatal(err)
+	}
+	return &testAccount{ID: id, Name: name, Secret: secret}
+}
+
+// pendingAccount makes account name, a member of the fixture's
+// organisation, whose authenticator is not confirmed.
+func (f *uiFixture) pendingAccount(t *testing.T, name string) *testAccount {
+	t.Helper()
+	code, err := f.svc.CreateInvite(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), api.RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, uri, err := f.svc.AcceptInvite(context.Background(), code, name, uiPassword, "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testAccount{ID: id, Name: name, Secret: uriSecret(t, uri)}
+}
+
+// account makes a confirmed account name, a member of the fixture's
+// organisation with role.
+func (f *uiFixture) account(t *testing.T, name string, role api.Role) *testAccount {
+	t.Helper()
+	code, err := f.svc.CreateInvite(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f.confirmed(t, code, name)
+}
+
+// defaultAccount is "dana": an operator and the owner of the fixture's
+// organisation, made like a new box's first account, on first use.
+func (f *uiFixture) defaultAccount(t *testing.T) *testAccount {
+	t.Helper()
+	if f.dana == nil {
+		code, err := api.CreateInitInvite(context.Background(), f.st, f.log, fixtureOrg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.dana = f.confirmed(t, code, "dana")
+	}
+	return f.dana
+}
+
+// formFor is a valid sign-in form of a: its password and a fresh code.
+func (f *uiFixture) formFor(a *testAccount) url.Values {
+	return url.Values{"account": {a.Name}, "password": {uiPassword}, "code": {totpAt(a.Secret, f.clock.next())}}
+}
+
+// signInForm is a valid sign-in form of the default account.
+func (f *uiFixture) signInForm(t *testing.T) url.Values {
+	t.Helper()
+	return f.formFor(f.defaultAccount(t))
+}
+
+// signIn signs in as the default account (an owner and operator) and
+// returns the signed-in client, which f.post then uses.
 func (f *uiFixture) signIn(t *testing.T) *http.Client {
 	t.Helper()
+	return f.signInAs(t, f.defaultAccount(t))
+}
+
+// signInAs signs in as a through the sign-in form.
+func (f *uiFixture) signInAs(t *testing.T, a *testAccount) *http.Client {
+	t.Helper()
 	c := newClient(t)
-	res := f.postForm(t, c, "/sign-in", f.origin(), url.Values{"token": {f.owner}}, nil)
+	res := f.postForm(t, c, "/sign-in", f.origin(), f.formFor(a), nil)
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("sign-in: status %d", res.StatusCode)
 	}

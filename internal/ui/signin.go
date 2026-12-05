@@ -3,7 +3,10 @@ package ui
 import (
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/a-h/templ"
 
@@ -22,6 +25,19 @@ func render(w http.ResponseWriter, r *http.Request, code int, c templ.Component)
 	}
 }
 
+// signInProps is the sign-in page's props: the box's state decides whether
+// it points at claim-owner.
+func (u *UI) signInProps(r *http.Request) pages.SignInProps {
+	p := pages.SignInProps{Assets: u.assets, Version: u.version}
+	has, err := u.svc.HasAccounts(r.Context())
+	if err != nil {
+		log.Printf("sheerglassd: ui: %v", err)
+		return p
+	}
+	p.NoAccounts = !has
+	return p
+}
+
 // signInPage shows the sign-in form, or sends a signed-in browser home.
 func (u *UI) signInPage(w http.ResponseWriter, r *http.Request, _ *request) {
 	if c := cookieValue(r); c != "" {
@@ -30,56 +46,88 @@ func (u *UI) signInPage(w http.ResponseWriter, r *http.Request, _ *request) {
 			return
 		}
 	}
-	render(w, r, http.StatusOK, pages.SignInPage(pages.SignInProps{Assets: u.assets, Version: u.version}))
+	render(w, r, http.StatusOK, pages.SignInPage(u.signInProps(r)))
 }
 
-// signIn checks the owner token (form field token) like the API does and
-// starts a session in its org. Until accounts sign in here, only the
-// legacy owner token (linked to no account) is admitted; any other token
-// is refused like a wrong one. A refused token gets the form again with
-// 401; the token is never echoed. A session the browser already holds is
-// ended first, so a sign-in always replaces it.
+// remoteIP is the address r came from, without its port: what sign-in and
+// invite limits count under.
+func remoteIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// signInRequest is the sign-in of the form's account, password and code
+// (spaces in the code, as authenticator apps group it, are dropped).
+func signInRequest(r *http.Request) api.SignInRequest {
+	return api.SignInRequest{
+		Account:  formValue(r, "account"),
+		Password: r.PostFormValue("password"),
+		TOTP:     strings.Join(strings.Fields(r.PostFormValue("code")), ""),
+		Addr:     remoteIP(r),
+	}
+}
+
+// errNoOrganisation refuses a sign-in of an account that belongs to no
+// organisation: a session acts in one.
+var errNoOrganisation = errors.New("This account is not a member of any organisation yet, so there is nothing to show. Ask an owner for an invite.")
+
+// startSession ends the session the browser holds (a sign-in always
+// replaces it) and starts one for the account in the first of its
+// organisations (by name), setting the cookie. name is the account's name
+// as the sign-in checked it.
+func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignInResult, name string) error {
+	if len(res.Orgs) == 0 {
+		return errNoOrganisation
+	}
+	if prior := cookieValue(r); prior != "" {
+		if _, err := u.sessions.Lookup(r.Context(), prior); err == nil {
+			if err := u.sessions.Delete(r.Context(), prior); err != nil {
+				return err
+			}
+		}
+	}
+	cookie, err := u.sessions.Create(r.Context(), res.Orgs[0].ID, res.AccountID, name)
+	if err != nil {
+		return err
+	}
+	setCookie(w, cookie, int(session.MaxAge.Seconds()))
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+	return nil
+}
+
+// signIn checks the form's account, password and authenticator code like
+// the API's sign-in does, and starts a session in the account's first
+// organisation. Any refusal is the one answer, 401 with the form again;
+// neither the password nor the code is ever echoed. An account whose
+// authenticator is not set up yet is refused like a wrong password: the
+// page links to the set-up. A session the browser already holds is ended
+// first, so a sign-in always replaces it.
 func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
-	actor, err := u.svc.Authenticate(r.Context(), r.PostFormValue("token"))
-	if err == nil && !legacyOwner(actor) {
-		err = errNotOwner
-	}
+	req := signInRequest(r)
+	res, err := u.svc.SignIn(r.Context(), req)
+	p := u.signInProps(r)
+	p.Account = req.Account
 	switch {
-	case api.IsUnauthenticated(err), errors.Is(err, errNotOwner):
+	case api.IsUnauthenticated(err):
 		log.Printf("sheerglassd: ui: refused a sign-in from %s", r.RemoteAddr)
-		render(w, r, http.StatusUnauthorized, pages.SignInPage(pages.SignInProps{Assets: u.assets, Version: u.version, Refused: true}))
+		p.Refused = true
+		render(w, r, http.StatusUnauthorized, pages.SignInPage(p))
 		return
 	case err != nil:
 		internalError(w, err)
 		return
 	}
-	if prior := cookieValue(r); prior != "" {
-		if _, err := u.sessions.Lookup(r.Context(), prior); err == nil {
-			if err := u.sessions.Delete(r.Context(), prior); err != nil {
-				internalError(w, err)
-				return
-			}
-		}
-	}
-	cookie, err := u.sessions.Create(r.Context(), actor.Org)
-	if err != nil {
+	switch err := u.startSession(w, r, res, req.Account); {
+	case errors.Is(err, errNoOrganisation):
+		p.Message = err.Error()
+		render(w, r, http.StatusForbidden, pages.SignInPage(p))
+	case err != nil:
 		internalError(w, err)
-		return
 	}
-	setCookie(w, cookie, int(session.MaxAge.Seconds()))
-	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
-
-// errNotOwner refuses a sign-in with a valid token that is not the legacy
-// owner token.
-var errNotOwner = errors.New("not the owner token")
-
-// legacyOwner reports whether a is the legacy owner: no account, and
-// every perm (an integration token, the other kind without an account,
-// never holds PermOperator). A UI session acts with every perm until it
-// carries an account, so only such a token may start one.
-func legacyOwner(a api.Actor) bool { return a.Account == "" && a.Perms.Has(api.AllPerms) }
 
 // signOut ends this browser's session.
 func (u *UI) signOut(w http.ResponseWriter, r *http.Request, q *request) {
@@ -91,9 +139,10 @@ func (u *UI) signOut(w http.ResponseWriter, r *http.Request, q *request) {
 	redirect(w, r, signInPath)
 }
 
-// signOutEverywhere ends every session of the org, this one included.
+// signOutEverywhere ends every session of the account, in every
+// organisation, this one included.
 func (u *UI) signOutEverywhere(w http.ResponseWriter, r *http.Request, q *request) {
-	if err := u.sessions.DeleteAll(r.Context(), q.sess.Org); err != nil {
+	if err := u.sessions.DeleteAll(r.Context(), q.sess.Org, q.sess.AccountID, q.actor.Name); err != nil {
 		internalError(w, err)
 		return
 	}
@@ -101,14 +150,51 @@ func (u *UI) signOutEverywhere(w http.ResponseWriter, r *http.Request, q *reques
 	redirect(w, r, signInPath)
 }
 
+// switchOrg moves the session to another organisation the account is a
+// member of, named by its slug in the form. Any other is a 403 and the
+// session stays where it is: an operator switches only among its own
+// memberships (the platform views are the operator's own pages).
+func (u *UI) switchOrg(w http.ResponseWriter, r *http.Request, q *request) {
+	slug := formValue(r, "org")
+	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	i := slices.IndexFunc(orgs, func(o api.OrgView) bool { return o.Slug == slug })
+	if slug == "" || i < 0 {
+		http.Error(w, "forbidden: you are not a member of that organisation", http.StatusForbidden)
+		return
+	}
+	if err := u.sessions.SetOrg(r.Context(), q.cookie, orgs[i].ID, q.actor.Name); err != nil {
+		internalError(w, err)
+		return
+	}
+	redirect(w, r, "/")
+}
+
 // shell is the app shell's props for a page: title, the active sidebar
-// item, the org and node, and the session's CSRF token.
+// item, the organisation (by name) and node, the account, the organisations
+// the switcher offers, and the session's CSRF token.
 func (u *UI) shell(r *http.Request, q *request, title, active string) components.LayoutProps {
-	return components.LayoutProps{
-		Title: title, Active: active, Org: q.sess.Org, Node: u.nodeName(r, q.sess.Org),
+	l := components.LayoutProps{
+		Title: title, Active: active, Org: q.sess.Org, Node: u.nodeName(r, q.sess.Org), Account: q.actor.Name,
 		CSRF: q.csrf(), Assets: u.assets, Version: u.version,
 		UpdateNotice: u.svc.UpdateAvailable(q.sess.Org),
 	}
+	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
+	if err != nil {
+		log.Printf("sheerglassd: ui: organisations for the switcher: %v", err)
+		return l
+	}
+	for _, o := range orgs {
+		cur := o.ID == q.sess.Org
+		if cur {
+			l.Org = o.Name
+		}
+		l.Orgs = append(l.Orgs, components.OrgChoice{Slug: o.Slug, Name: o.Name, Current: cur})
+	}
+	return l
 }
 
 // nodeName is the node the breadcrumb names: the first node by ID, by its

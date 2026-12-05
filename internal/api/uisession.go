@@ -1,0 +1,86 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// What the web UI needs of accounts: who a browser session acts as, which
+// organisations it may switch to, and the sign-in steps that start one.
+
+// SessionActor is who a UI session of account in org acts as: the account
+// with its role's perms in org, plus PermOperator for an operator account
+// (a UI session carries every scope, as an admin-scoped token does). The
+// perms are read at every request, so a changed role or a removed member
+// takes effect at once. An account that is gone or no longer a member of
+// org is errNoToken (IsUnauthenticated): the session is not valid.
+func (s *Service) SessionActor(ctx context.Context, accountID, org string) (Actor, error) {
+	if accountID == "" || org == "" {
+		return Actor{}, errNoToken
+	}
+	acc, err := s.st.Account(ctx, accountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return Actor{}, errNoToken
+	}
+	if err != nil {
+		return Actor{}, fmt.Errorf("api: session actor: %w", err)
+	}
+	m, err := s.st.Member(ctx, org, accountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return Actor{}, errNoToken
+	}
+	if err != nil {
+		return Actor{}, fmt.Errorf("api: session actor: %w", err)
+	}
+	perms := Role(m.Role).Perms()
+	if acc.Operator {
+		perms |= PermOperator
+	}
+	return Actor{Org: org, Name: acc.Name, Account: acc.ID, Source: SourceUI, Perms: perms}, nil
+}
+
+// AccountOrgs lists the organisations account is a member of, by name: what
+// the UI's organisation switcher offers.
+func (s *Service) AccountOrgs(ctx context.Context, accountID string) ([]OrgView, error) {
+	out, err := s.accountOrgs(ctx, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("api: account organisations: %w", err)
+	}
+	return out, nil
+}
+
+// HasAccounts reports whether any account exists. The sign-in page asks, to
+// point a box that has none at `sheerglassd claim-owner`.
+func (s *Service) HasAccounts(ctx context.Context) (bool, error) {
+	as, err := s.st.Accounts(ctx)
+	if err != nil {
+		return false, fmt.Errorf("api: accounts: %w", err)
+	}
+	return len(as) > 0, nil
+}
+
+// ConfirmSignIn is the first sign-in of an account whose authenticator is
+// not confirmed: the password proves the account, and then either (TOTP
+// pending) the code confirms the seed AcceptInvite issued and the sign-in
+// succeeds, or (TOTP reset by an operator) the password alone enrols a new
+// seed, whose URI the result carries, shown once, with no sign-in yet.
+// Refusals, limits and audit are SignIn's; a success is audited as signin
+// in the platform log.
+func (s *Service) ConfirmSignIn(ctx context.Context, req SignInRequest) (SignInResult, error) {
+	res, name, err := s.signIn(ctx, req, true)
+	if err != nil {
+		return SignInResult{}, err
+	}
+	if res.TOTPURI != "" {
+		return res, nil
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: name, Action: "signin", Target: name,
+		Data: map[string]any{"addr": req.Addr}}); err != nil {
+		return SignInResult{}, fmt.Errorf("api: sign in: %w", err)
+	}
+	return res, nil
+}

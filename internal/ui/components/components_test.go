@@ -73,6 +73,8 @@ func TestLayoutSidebar(t *testing.T) {
 		{"/dns", "DNS", "dns"},
 		{"/settings", "Settings", "settings"},
 		{"/audit", "Audit", "audit"},
+		{"/members", "Members", "members"},
+		{"/tokens", "Tokens", "tokens"},
 	}
 	for _, active := range want {
 		out := renderString(t, Layout(layoutProps(active.key)))
@@ -101,6 +103,28 @@ func TestLayoutSidebar(t *testing.T) {
 			if current != (w.key == active.key) {
 				t.Errorf("active %s: %s aria-current=%v", active.key, w.href, current)
 			}
+		}
+	}
+}
+
+// The organisation switcher shows only when the account has more than one
+// organisation, marks the current one, and posts with the CSRF token.
+func TestLayoutOrgSwitcher(t *testing.T) {
+	p := layoutProps("overview")
+	if out := renderString(t, Layout(p)); strings.Contains(out, "/org/switch") {
+		t.Error("the switcher shows without organisations to choose from")
+	}
+	p.Orgs = []OrgChoice{{Slug: "default", Name: "Default", Current: true}}
+	if out := renderString(t, Layout(p)); strings.Contains(out, "/org/switch") {
+		t.Error("the switcher shows for a single organisation")
+	}
+	p.Orgs = append(p.Orgs, OrgChoice{Slug: "acme", Name: "Acme"})
+	p.Account = "dana"
+	out := renderString(t, Layout(p))
+	for _, want := range []string{`action="/org/switch"`, `name="csrf" value="tok"`, `<option value="default" selected>Default</option>`,
+		`<option value="acme">Acme</option>`, "Signed in as dana", `href="/account"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("layout lacks %q", want)
 		}
 	}
 }
