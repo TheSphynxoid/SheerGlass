@@ -158,12 +158,6 @@ listed.
   but its audit chain is append-only and is kept, under an org id no
   organisation has any more. Fix: decide on retention (export, then purge
   after a period) once there is an audit export.
-- **An operator of no organisation cannot sign in.** A platform invite
-  makes an operator account with no membership, and a sign-in's token
-  belongs to an organisation, so `sheerglass login` refuses it ("no
-  organisation") until an organisation invites it. Fix: a platform-only
-  token (operator routes only), or make the operator a member of the
-  default organisation where that is wanted.
 - **Refused sign-ins are audited without a bound.** Each refusal appends
   `signin.refuse` to the `_platform` log, including from an address that is
   already limited. Fix: coalesce refusals per address and window.
@@ -177,9 +171,26 @@ listed.
   limit of twenty; and an IPv6 client can rotate through its /64 (each
   /128 is its own key). Fix: trust a configured proxy's forwarded header,
   and key IPv6 addresses by /64.
-- **An account with no TOTP cannot sign in.** Only confirmed (and, through
-  `POST /v1/account/totp`, pending) TOTP is accepted; an account whose
-  TOTP is reset has no way to set it up again yet (milestone A1, Task 8).
+- **Only the member-only methods check membership.** The service refuses
+  an operator who is not a member of the org env, logs, run output, copy
+  out, secrets, settings and the org's audit log (`requireMember`). The
+  other reads take an org id, not an actor, and check nothing: today no
+  principal reaches an org it is not a member of (a token's org is a
+  membership, a platform token has none), but a UI org switcher (Task 10b)
+  must go through an actor, and those reads should audit an operator's
+  visit to another org in `_platform`. Fix: pass the actor to every read.
+- **A run's command is shown to anyone who reads the org.** `RunInfo` and
+  run listings carry env and secret names only, never their values, but
+  the command line as typed (and a redacted error) is shown with read; a
+  value typed into a command (`-- sh -c "TOKEN=..."`) is visible to
+  viewers. Fix: say so at `sheerglass run`, or treat the command as
+  member-only content.
+- **Operator refusals are audited without a bound.** Each `operator.refuse`
+  and each refused platform route is written to the log, reads included.
+  Fix: coalesce per actor and window, as for sign-in refusals.
+- **`platform orgs` reads every org's apps in full.** It builds each app's
+  summary to show its state. Fix: a cheaper state query when there are
+  many organisations.
 
 ## Runs and jobs
 
@@ -200,11 +211,6 @@ listed.
   frees a network whose subnet change was refused, the agent applies the
   assignment again after its current long-poll returns (up to about 30
   seconds), not at once.
-- **Member-only reads are not enforced yet.** Run output, logs, env,
-  copy-out, secrets listing, settings and the audit log need only the read
-  permission (`memberOnly` in `internal/api/methodperms.go`); an operator
-  who is not a member of the org will be refused them once such operators
-  exist.
 - **The route permission check reads names, not types.** It follows a
   handler's calls by name, so a struct field named like a service method
   counts as a call (listed with a reason in `notServiceCalls` in the UI's

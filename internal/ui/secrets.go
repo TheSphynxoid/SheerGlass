@@ -27,7 +27,8 @@ const newSection = "secrets_new"
 // secretsGroups reads the groups: the apps with a spec and those that only
 // hold secrets (not deployed yet), then the platform's. A group that cannot
 // be read is said, not fatal.
-func (u *UI) secretsGroups(r *http.Request, org string) ([]pages.SecretsGroup, error) {
+func (u *UI) secretsGroups(r *http.Request, a api.Actor) ([]pages.SecretsGroup, error) {
+	org := a.Org
 	apps, err := u.svc.Apps(r.Context(), org)
 	if err != nil {
 		return nil, err
@@ -48,7 +49,7 @@ func (u *UI) secretsGroups(r *http.Request, org string) ([]pages.SecretsGroup, e
 	names = append(names, backup.PlatformApp)
 	var out []pages.SecretsGroup
 	for _, app := range names {
-		g, err := u.secretsGroup(r, org, app)
+		g, err := u.secretsGroup(r, a, app)
 		if err != nil {
 			log.Printf("sheerglassd: ui: secrets of %s: %v", app, err)
 			g.Notice = &pages.Notice{Section: "secrets-" + app, Error: true, Word: "Failed", Message: "The secrets of " + app + " could not be read."}
@@ -66,9 +67,9 @@ func appNames(apps []api.AppSummary) []string {
 	return out
 }
 
-func (u *UI) secretsGroup(r *http.Request, org, app string) (pages.SecretsGroup, error) {
+func (u *UI) secretsGroup(r *http.Request, a api.Actor, app string) (pages.SecretsGroup, error) {
 	g := pages.SecretsGroup{App: app, Platform: app == backup.PlatformApp}
-	ss, err := u.svc.ListSecrets(r.Context(), org, app)
+	ss, err := u.svc.ListSecrets(r.Context(), a, app)
 	if err != nil {
 		return g, err
 	}
@@ -93,7 +94,7 @@ func (u *UI) secretsPage(w http.ResponseWriter, r *http.Request, q *request) {
 
 // secretsPageWith renders the page with an answer in the group of app.
 func (u *UI) secretsPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, app string, n *pages.Notice) {
-	gs, err := u.secretsGroups(r, q.sess.Org)
+	gs, err := u.secretsGroups(r, q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -145,7 +146,7 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 		http.Redirect(w, r, "/secrets", http.StatusSeeOther)
 		return
 	}
-	g, err := u.secretsGroup(r, q.sess.Org, app)
+	g, err := u.secretsGroup(r, q.actor, app)
 	note := fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04"))
 	if err != nil {
 		// The write went through; only the list could not be read back.

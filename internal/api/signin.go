@@ -68,10 +68,13 @@ type SignInRequest struct {
 }
 
 // SignInResult is a successful sign-in: the account and the organisations
-// it is a member of, by name.
+// it is a member of, by name. TOTPURI is set instead, on POST
+// /v1/account/totp, when the password re-enrolled an account whose TOTP an
+// operator reset: the new seed's URI, shown once; no token is issued.
 type SignInResult struct {
 	AccountID string
 	Orgs      []OrgView
+	TOTPURI   string
 }
 
 // Wire bodies of the sign-in routes.
@@ -84,13 +87,17 @@ type (
 		TOTP     string `json:"totp"`
 		Org      string `json:"org,omitempty"`
 	}
-	// SignInResponse carries a new token; it is shown once.
+	// SignInResponse carries a new token; it is shown once. After a TOTP
+	// reset, POST /v1/account/totp answers the password with TOTPURI (the
+	// new seed, shown once) and no token; the next call, with a code from
+	// it, confirms it and carries the token.
 	SignInResponse struct {
-		Token     string    `json:"token"`
+		Token     string    `json:"token,omitempty"`
 		Account   string    `json:"account"`
 		Org       OrgView   `json:"org"`
 		Orgs      []OrgView `json:"orgs"`
-		ExpiresAt time.Time `json:"expires_at"`
+		ExpiresAt time.Time `json:"expires_at,omitzero"`
+		TOTPURI   string    `json:"totp_uri,omitempty"`
 	}
 	// AcceptInviteBody is POST /v1/invites/accept's body.
 	AcceptInviteBody struct {
@@ -351,7 +358,10 @@ func (s *Service) SignIn(ctx context.Context, req SignInRequest) (SignInResult, 
 
 // signIn is SignIn without the success's audit entry; it also returns the
 // account's name. With confirm it accepts only an account whose TOTP is
-// pending, and confirms it (audited as account.totp.confirm).
+// pending, and confirms it (audited as account.totp.confirm), or one whose
+// TOTP is none (an operator reset it), which the password alone re-enrols:
+// a new seed, pending, whose URI the result carries (audited as
+// account.totp.enrol).
 func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (SignInResult, string, error) {
 	now := s.now()
 	action := "signin"
@@ -364,6 +374,13 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 			return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
 		}
 		return SignInResult{}, "", errNoToken
+	}
+	if confirm && acc.TOTP == totpNone {
+		uri, err := s.enrolTOTP(ctx, acc)
+		if err != nil {
+			return SignInResult{}, "", err
+		}
+		return SignInResult{AccountID: acc.ID, TOTPURI: uri}, acc.Name, nil
 	}
 	if confirm {
 		if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.confirm",
@@ -431,6 +448,16 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	if !pwOK {
 		return refuse("credentials")
 	}
+	if confirm && acc.TOTP == totpNone {
+		// A reset account: the password re-enrols it (enrolTOTP).
+		if err := s.st.ClearLoginFailures(ctx, accKey); err != nil {
+			return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
+		}
+		if err := s.st.ReleaseLoginAttempt(ctx, addrKey); err != nil {
+			return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
+		}
+		return acc, "", nil
+	}
 	want := totpConfirmed
 	if confirm {
 		want = totpPending
@@ -451,6 +478,39 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
 	return acc, "", nil
+}
+
+// enrolTOTP gives acc, whose TOTP is none, a new seed, pending
+// confirmation, and returns its URI (shown once). A concurrent enrolment
+// leaves the first one's seed: this one is errNoToken. Audited as
+// account.totp.enrol in the platform log.
+func (s *Service) enrolTOTP(ctx context.Context, acc store.Account) (string, error) {
+	secret, _, err := identity.NewTOTPSecret()
+	if err != nil {
+		return "", err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		ok, err := tx.EnrolTOTP(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errNoToken
+		}
+		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
+			base64.RawStdEncoding.EncodeToString(secret), acc.Name); err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.enrol", Target: acc.Name})
+		return err
+	})
+	if errors.Is(err, errNoToken) {
+		return "", err
+	}
+	if err != nil {
+		return "", fmt.Errorf("api: enrol TOTP: %w", err)
+	}
+	return identity.TOTPURI(acc.Name, secret), nil
 }
 
 // useCode checks code against acc's seed at now and records its step, so
@@ -565,8 +625,7 @@ func roleScopes(r Role) []string {
 // signin (from addr) in the platform log.
 func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr string) (SignInResponse, error) {
 	if len(res.Orgs) == 0 {
-		return SignInResponse{}, serviceErr(KindInvalid,
-			"no organisation: this account is a member of none; ask an organisation's owner or admin for an invite")
+		return s.platformToken(ctx, res, slug, addr)
 	}
 	o := res.Orgs[0]
 	if slug != "" {
@@ -612,6 +671,51 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 	})
 	if err != nil {
 		return SignInResponse{}, memberErr("sign-in token", err)
+	}
+	return out, nil
+}
+
+// platformToken issues the sign-in token of an operator account that is a
+// member of no organisation: a personal token of no organisation, with
+// PermOperator only (tokenPrincipal), for SignInTokenTTL. It reaches only
+// the platform routes. Any other account of no organisation is refused.
+// Audited as token.create and signin in the platform log, in one
+// transaction.
+func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, addr string) (SignInResponse, error) {
+	acc, err := s.st.Account(ctx, res.AccountID)
+	if err != nil {
+		return SignInResponse{}, fmt.Errorf("api: sign-in token: %w", err)
+	}
+	if !acc.Operator {
+		return SignInResponse{}, serviceErr(KindInvalid,
+			"no organisation: this account is a member of none; ask an organisation's owner or admin for an invite")
+	}
+	if slug != "" {
+		return SignInResponse{}, serviceErr(KindNotFound, "you are not a member of an organisation %q", typedName(slug))
+	}
+	tok, err := newToken()
+	if err != nil {
+		return SignInResponse{}, err
+	}
+	now := s.now()
+	out := SignInResponse{Token: tok, Account: acc.Name, Orgs: []OrgView{}, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
+	name := "signin " + now.UTC().Format(time.RFC3339)
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		put, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: "", AccountID: acc.ID, Kind: kindPersonal,
+			Name: name, Scopes: []string{}, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
+		if err != nil {
+			return err
+		}
+		log := s.log.In(tx)
+		if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "token.create", Target: name,
+			Data: map[string]any{"id": put.ID, "kind": kindPersonal, "platform": true, "signin": true}}); err != nil {
+			return err
+		}
+		_, err = log.Append(ctx, signinEntry(acc.Name, addr))
+		return err
+	})
+	if err != nil {
+		return SignInResponse{}, fmt.Errorf("api: sign-in token: %w", err)
 	}
 	return out, nil
 }
@@ -678,6 +782,15 @@ func (s *Server) answerSignIn(w http.ResponseWriter, r *http.Request, res SignIn
 		serviceError(w, err)
 		return
 	}
+	if res.TOTPURI != "" {
+		acc, err := s.st.Account(r.Context(), res.AccountID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		writeOnce(w, SignInResponse{Account: acc.Name, Orgs: []OrgView{}, TOTPURI: res.TOTPURI})
+		return
+	}
 	out, err := s.signInToken(r.Context(), res, org, addr)
 	if err != nil {
 		serviceError(w, err)
@@ -698,7 +811,9 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request, _ principa
 }
 
 // handleConfirmTOTP answers POST /v1/account/totp: a sign-in of an account
-// whose TOTP is pending, which the code confirms.
+// whose TOTP is pending, which the code confirms; or, for an account whose
+// TOTP an operator reset, the password alone, answered with a new seed's
+// URI and no token.
 func (s *Server) handleConfirmTOTP(w http.ResponseWriter, r *http.Request, _ principal) {
 	var body SignInBody
 	if !readJSON(w, r, &body) {

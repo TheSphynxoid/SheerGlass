@@ -262,7 +262,9 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 //     role's perms in the token's org clamped to the token's scopes, plus
 //     PermOperator for an operator account;
 //   - an integration token (no account) has its scopes' perms, never more
-//     than the admin role's and never PermOperator.
+//     than the admin role's and never PermOperator;
+//   - a platform token (personal, of no org) acts as its account with
+//     PermOperator only, while the account is an operator.
 func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time.Time) (principal, error) {
 	if !t.ExpiresAt.IsZero() && !t.ExpiresAt.After(now) {
 		return principal{}, errNoToken
@@ -289,6 +291,13 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 	}
 	if err != nil {
 		return principal{}, err
+	}
+	if t.OrgID == "" {
+		if t.Kind != kindPersonal || !acc.Operator {
+			return principal{}, errNoToken
+		}
+		p.name, p.perms, p.operator = acc.Name, PermOperator, true
+		return p, nil
 	}
 	m, err := s.st.Member(ctx, t.OrgID, t.AccountID)
 	if errors.Is(err, store.ErrNotFound) {

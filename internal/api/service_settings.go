@@ -417,8 +417,14 @@ const (
 )
 
 // Settings lists every setting of org with its source, default, value and
-// who set it, in group order, and the yaml keys the server ignores.
-func (s *Service) Settings(ctx context.Context, org string) (SettingsResponse, error) {
+// who set it, in group order, and the yaml keys the server ignores. It is
+// member-only (requireMember).
+func (s *Service) Settings(ctx context.Context, a Actor) (SettingsResponse, error) {
+	ctx = a.with(ctx)
+	if err := s.requireMember(ctx, a, "Settings"); err != nil {
+		return SettingsResponse{}, err
+	}
+	org := a.Org
 	var es []settings.Entry
 	for _, g := range settings.Groups() {
 		for _, k := range settings.GroupKeys(g) {

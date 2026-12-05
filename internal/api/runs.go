@@ -569,6 +569,9 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 	if !a.Perms.Has(PermRead) {
 		return RunOutput{}, serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
 	}
+	if err := s.requireMember(a.with(ctx), a, "RunOutput"); err != nil {
+		return RunOutput{}, err
+	}
 	org := a.Org
 	read := func() (RunOutput, error) {
 		r, err := s.st.Run(ctx, org, id)

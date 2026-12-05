@@ -414,7 +414,7 @@ func (s *Service) supersede(ctx context.Context, tx *store.Store, a Actor, app, 
 
 // handleEnv answers GET /v1/apps/{app}/env (Service.Env).
 func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request, p principal) {
-	view, err := s.Env(r.Context(), p.org, r.PathValue("app"))
+	view, err := s.Env(r.Context(), p.as(r.Context()), r.PathValue("app"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -424,10 +424,14 @@ func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request, p principal) 
 
 // Env resolves the latest spec with the current overrides, secrets and the
 // latest deployment's images, and returns the masked env view by service.
-// It takes no Actor: a caller outside this package that wants any
-// incidental audit entry attributed to its source puts the source on ctx
-// with ContextWithSource.
-func (s *Service) Env(ctx context.Context, org, app string) (map[string][]EnvVar, error) {
+// It is member-only (requireMember): an operator who is not a member of
+// who's org is refused.
+func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]EnvVar, error) {
+	ctx = who.with(ctx)
+	if err := s.requireMember(ctx, who, "Env"); err != nil {
+		return nil, err
+	}
+	org := who.Org
 	if err := checkApp(app); err != nil {
 		return nil, err
 	}
@@ -618,6 +622,9 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request, p principa
 func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (string, error) {
 	ctx = a.with(ctx)
 	if err := needSecrets(a); err != nil {
+		return "", err
+	}
+	if err := s.requireMember(ctx, a, "RevealSecret"); err != nil {
 		return "", err
 	}
 	if app == backup.PlatformApp {

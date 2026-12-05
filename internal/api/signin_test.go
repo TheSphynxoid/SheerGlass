@@ -454,7 +454,8 @@ func TestPlatformInviteMakesOperator(t *testing.T) {
 	}
 	clock.Add(30 * time.Second)
 	status, raw := signInHTTP(t, f, "/v1/signin", SignInBody{Account: "opal", Password: danaPassword, TOTP: totpAt(uriSecret(t, uri), clock.Now())})
-	if status != http.StatusBadRequest || !strings.Contains(string(raw), "no organisation") {
+	// An operator of no organisation gets a platform token (R17).
+	if status != http.StatusOK || !strings.Contains(string(raw), `"org":{"id":""`) {
 		t.Errorf("operator without org: %d %s", status, raw)
 	}
 }

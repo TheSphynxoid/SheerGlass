@@ -105,6 +105,14 @@ var MethodPerms = map[string]Perm{
 
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": PermOperator,
+	// Operators see organisations' names, not their content, and manage
+	// accounts; each account write needs a reason.
+	"Accounts":      PermOperator,
+	"PlatformAudit": PermOperator,
+	"PlatformOrgs":  PermOperator,
+	"ResetTOTP":     PermOperator,
+	"SetOperator":   PermOperator,
+	"UnlockAccount": PermOperator,
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": PermOperator,
 	"JobTick":              PermOperator,
@@ -120,10 +128,10 @@ var MethodPerms = map[string]Perm{
 	"SelfBackupTarget":    PermOperator,
 }
 
-// memberOnly are the methods that will need membership of the org, not
-// only the perm (an operator who is not a member is refused them): what
-// they return may carry an app's secrets or its users' data. Task 8 of
-// milestone A1 enforces it; until then only its test reads it.
+// memberOnly are the methods that need membership of the org, not only
+// the perm: an operator who is not a member is refused them (each calls
+// requireMember; TestOperatorNonMemberCannotReadContent), as is an actor of
+// no org. What they return may carry an app's secrets or its users' data.
 var memberOnly = map[string]bool{
 	"Audit":        true,
 	"CopyOut":      true,

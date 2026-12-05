@@ -32,8 +32,8 @@ type settingsData struct {
 	ignored []string
 }
 
-func (u *UI) loadSettings(ctx context.Context, org string) (settingsData, error) {
-	resp, err := u.svc.Settings(ctx, org)
+func (u *UI) loadSettings(ctx context.Context, a api.Actor) (settingsData, error) {
+	resp, err := u.svc.Settings(ctx, a)
 	if err != nil {
 		return settingsData{}, err
 	}
@@ -58,7 +58,7 @@ func groupTitle(id string) string {
 
 // settingsFirst shows the first group.
 func (u *UI) settingsFirst(w http.ResponseWriter, r *http.Request, q *request) {
-	d, err := u.loadSettings(r.Context(), q.sess.Org)
+	d, err := u.loadSettings(r.Context(), q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -72,7 +72,7 @@ func (u *UI) settingsFirst(w http.ResponseWriter, r *http.Request, q *request) {
 
 // settingsGroup shows one group.
 func (u *UI) settingsGroup(w http.ResponseWriter, r *http.Request, q *request) {
-	d, err := u.loadSettings(r.Context(), q.sess.Org)
+	d, err := u.loadSettings(r.Context(), q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -151,7 +151,7 @@ func (u *UI) settingsSave(w http.ResponseWriter, r *http.Request, q *request) {
 // renderSaved answers a save with the group as it now is: the settings are
 // read again after the save.
 func (u *UI) renderSaved(w http.ResponseWriter, r *http.Request, q *request, id string, saved *pages.SettingsSaved, warnings []string) {
-	d, err := u.loadSettings(r.Context(), q.sess.Org)
+	d, err := u.loadSettings(r.Context(), q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -169,7 +169,7 @@ func (u *UI) renderSaved(w http.ResponseWriter, r *http.Request, q *request, id 
 // settingsForm reads a settings form post: the settings and the group it
 // names. It answers a group that does not exist itself.
 func (u *UI) settingsForm(w http.ResponseWriter, r *http.Request, q *request) (settingsData, string, url.Values, bool) {
-	d, err := u.loadSettings(r.Context(), q.sess.Org)
+	d, err := u.loadSettings(r.Context(), q.actor)
 	if err != nil {
 		internalError(w, err)
 		return d, "", nil, false

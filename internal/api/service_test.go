@@ -55,7 +55,7 @@ func TestServiceDeployWithoutHTTP(t *testing.T) {
 	if e, ok := findEntry(f.auditActions(t), "env.set"); !ok || e.Source != audit.SourceUI {
 		t.Errorf("env.set = %+v (found %v)", e, ok)
 	}
-	view, err := svc.Env(ctx, org, "galerie")
+	view, err := svc.Env(ctx, OwnerActor(org, SourceCLI), "galerie")
 	if err != nil || len(view) == 0 {
 		t.Errorf("Env = %v, %v", view, err)
 	}
@@ -263,16 +263,16 @@ func TestServiceLogsTelemetryOff(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	if _, err := svc.Logs(ctx, org, "galerie", "", time.Hour, false); kindOf(err) != KindConflict {
+	if _, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "", time.Hour, false); kindOf(err) != KindConflict {
 		t.Errorf("Logs: err = %v", err)
 	}
 	if _, err := svc.Metrics(ctx, org, "galerie"); kindOf(err) != KindConflict {
 		t.Errorf("Metrics: err = %v", err)
 	}
-	if _, err := svc.Logs(ctx, org, "Bad_App", "", time.Hour, false); kindOf(err) != KindInvalid {
+	if _, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "Bad_App", "", time.Hour, false); kindOf(err) != KindInvalid {
 		t.Errorf("Logs bad app: err = %v", err)
 	}
-	if _, err := svc.Logs(ctx, org, "galerie", "Bad_Svc", time.Hour, false); kindOf(err) != KindInvalid {
+	if _, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "Bad_Svc", time.Hour, false); kindOf(err) != KindInvalid {
 		t.Errorf("Logs bad service: err = %v", err)
 	}
 }
@@ -284,18 +284,18 @@ func TestServiceAudit(t *testing.T) {
 	if err := svc.SetEnv(ctx, OwnerActor(org, SourceUI), "galerie", "api.LOG_LEVEL", "debug"); err != nil {
 		t.Fatal(err)
 	}
-	es, err := svc.Audit(ctx, org, AuditQuery{Source: SourceUI})
+	es, err := svc.Audit(ctx, OwnerActor(org, SourceCLI), AuditQuery{Source: SourceUI})
 	if err != nil || len(es) != 1 || es[0].Action != "env.set" || es[0].Source != SourceUI {
 		t.Errorf("Audit source=ui = %+v, %v", es, err)
 	}
-	es, err = svc.Audit(ctx, org, AuditQuery{Newest: true, Limit: 1})
+	es, err = svc.Audit(ctx, OwnerActor(org, SourceCLI), AuditQuery{Newest: true, Limit: 1})
 	if err != nil || len(es) != 1 || es[0].Action != "env.set" {
 		t.Errorf("Audit newest = %+v, %v", es, err)
 	}
-	if es, err := svc.Audit(ctx, "other", AuditQuery{}); err != nil || len(es) != 0 {
+	if es, err := svc.Audit(ctx, OwnerActor("other", SourceCLI), AuditQuery{}); err != nil || len(es) != 0 {
 		t.Errorf("other org Audit = %+v, %v", es, err)
 	}
-	if _, err := svc.Audit(ctx, org, AuditQuery{App: "Bad_App"}); kindOf(err) != KindInvalid {
+	if _, err := svc.Audit(ctx, OwnerActor(org, SourceCLI), AuditQuery{App: "Bad_App"}); kindOf(err) != KindInvalid {
 		t.Errorf("bad app: err = %v", err)
 	}
 	if bad, err := svc.VerifyAudit(ctx, org); err != nil || bad != 0 {
@@ -336,12 +336,12 @@ func TestUnknownAccessPanics(t *testing.T) {
 	for _, rt := range routeTable {
 		switch {
 		case rt.access.kind == byPerm && rt.access.need != 0:
-		case rt.access == nodeOnly, rt.access == anyone:
+		case rt.access == operatorOnly, rt.access == nodeOnly, rt.access == anyone:
 		default:
 			t.Errorf("%s has access %+v", rt.pattern, rt.access)
 		}
 	}
-	for _, a := range []access{{kind: 99}, {kind: byPerm}} {
+	for _, a := range []access{{kind: 99}, {kind: byPerm}, {kind: byOperator, need: PermRead | PermOperator}} {
 		func() {
 			defer func() {
 				if recover() == nil {

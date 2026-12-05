@@ -860,3 +860,63 @@ func (c *Client) ConfirmTOTP(ctx context.Context, body SignInBody) (SignInRespon
 	_, err := c.do(ctx, http.MethodPost, "/v1/account/totp", "", body, &out)
 	return out, err
 }
+
+// PlatformOrgs lists every organisation's names, members, apps with their
+// state and counts (operators only).
+func (c *Client) PlatformOrgs(ctx context.Context) ([]PlatformOrg, error) {
+	var out []PlatformOrg
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/orgs", c.Token, nil, &out)
+	return out, err
+}
+
+// Accounts lists every account (operators only).
+func (c *Client) Accounts(ctx context.Context) ([]AccountView, error) {
+	var out []AccountView
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/accounts", c.Token, nil, &out)
+	return out, err
+}
+
+// SetOperator turns an account's operator flag on or off, for reason.
+func (c *Client) SetOperator(ctx context.Context, account string, on bool, reason string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/platform/accounts/"+seg(account)+"/operator", c.Token,
+		OperatorRequest{On: on, Reason: reason}, nil)
+	return err
+}
+
+// UnlockAccount lifts an account's sign-in lock, for reason.
+func (c *Client) UnlockAccount(ctx context.Context, account, reason string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/accounts/"+seg(account)+"/unlock", c.Token,
+		AccountReasonRequest{Reason: reason}, nil)
+	return err
+}
+
+// ResetTOTP resets an account's TOTP (a lost device), for reason: its
+// sessions and tokens end.
+func (c *Client) ResetTOTP(ctx context.Context, account, reason string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/accounts/"+seg(account)+"/reset-totp", c.Token,
+		AccountReasonRequest{Reason: reason}, nil)
+	return err
+}
+
+// PlatformAudit lists the platform log, newest last (operators only).
+func (c *Client) PlatformAudit(ctx context.Context, q AuditQuery) ([]AuditEntry, error) {
+	v := url.Values{}
+	for k, s := range map[string]string{"action": q.Action, "target": q.Target, "actor": q.Actor, "source": q.Source} {
+		if s != "" {
+			v.Set(k, s)
+		}
+	}
+	if q.Newest {
+		v.Set("order", "desc")
+	}
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	path := "/v1/platform/audit"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out AuditResponse
+	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
+	return out.Entries, err
+}

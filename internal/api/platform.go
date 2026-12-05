@@ -1,0 +1,399 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// maxReasonLen bounds an account write's reason, in characters.
+const maxReasonLen = 500
+
+// errNoOrg refuses an actor of no organisation (a platform token) anything
+// that acts on one.
+var errNoOrg = &ServiceError{Kind: KindForbidden,
+	Message: "forbidden: this token belongs to no organisation; it reaches only the platform routes (/v1/platform/...)"}
+
+// PlatformOrg is an organisation as the operator sees it: names, members,
+// apps with their state and counts. Never env, secrets, logs or settings
+// values.
+type PlatformOrg struct {
+	Slug    string       `json:"slug"`
+	Name    string       `json:"name"`
+	Members []MemberView `json:"members"`
+	Apps    []AppState   `json:"apps"`
+	Usage   Usage        `json:"usage"`
+}
+
+// AppState is an app's name, status and node.
+type AppState struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Node   string `json:"node,omitempty"`
+}
+
+// Usage is what an organisation holds, counted.
+type Usage struct {
+	Apps    int `json:"apps"`
+	Nodes   int `json:"nodes"`
+	Members int `json:"members"`
+}
+
+// AccountView is an account as the operator sees it. TOTP is whether it is
+// confirmed; LockedUntil is zero unless a lock is in force; Orgs are the
+// organisations it is a member of, by slug.
+type AccountView struct {
+	Name        string    `json:"name"`
+	Operator    bool      `json:"operator"`
+	TOTP        bool      `json:"totp"`
+	LockedUntil time.Time `json:"locked_until,omitzero"`
+	Orgs        []string  `json:"orgs"`
+}
+
+// Wire bodies of the platform account routes.
+type (
+	// AccountReasonRequest is the body of the unlock and reset-totp routes.
+	AccountReasonRequest struct {
+		Reason string `json:"reason"`
+	}
+	// OperatorRequest is PUT /v1/platform/accounts/{account}/operator's body.
+	OperatorRequest struct {
+		On     bool   `json:"on"`
+		Reason string `json:"reason"`
+	}
+)
+
+// requireMember refuses a the content of its org (the memberOnly methods)
+// unless it is a member there. An actor with no account (the legacy owner
+// token, an integration token) belongs to its org. An actor of no org is
+// refused (errNoOrg). An operator refused here is recorded in the platform
+// log as operator.refuse, naming the org and method.
+func (s *Service) requireMember(ctx context.Context, a Actor, method string) error {
+	if a.Org == "" {
+		return errNoOrg
+	}
+	if a.Account == "" {
+		return nil
+	}
+	_, err := s.st.Member(ctx, a.Org, a.Account)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if a.Perms.Has(PermOperator) {
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "operator.refuse", Target: a.Org,
+			Data: map[string]any{"method": method}}); err != nil {
+			return fmt.Errorf("api: %s: %w", method, err)
+		}
+	}
+	return serviceErr(KindForbidden, "forbidden: only a member of this organisation reads its content; an operator sees its names, not its content")
+}
+
+// checkReason refuses an empty, overlong or unprintable reason.
+func checkReason(r string) error {
+	switch {
+	case strings.TrimSpace(r) == "":
+		return serviceErr(KindInvalid, "a reason is required (--reason)")
+	case !utf8.ValidString(r) || utf8.RuneCountInString(r) > maxReasonLen:
+		return serviceErr(KindInvalid, "the reason must be at most %d characters", maxReasonLen)
+	}
+	for _, c := range r {
+		if !unicode.IsPrint(c) {
+			return serviceErr(KindInvalid, "the reason must be printable")
+		}
+	}
+	return nil
+}
+
+// PlatformOrgs lists every organisation by slug with its members (names
+// and roles), its apps with their state, and counts. It needs
+// PermOperator. Audited as platform.orgs in the platform log, naming the
+// organisations listed.
+func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, error) {
+	ctx = a.with(ctx)
+	if err := needPerm(a, PermOperator); err != nil {
+		return nil, err
+	}
+	all, err := s.st.Orgs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("api: platform orgs: %w", err)
+	}
+	out := make([]PlatformOrg, 0, len(all))
+	slugs := make([]string, 0, len(all))
+	for _, o := range all {
+		p := PlatformOrg{Slug: o.Slug, Name: o.Name, Members: []MemberView{}, Apps: []AppState{}}
+		ms, err := s.st.Members(ctx, o.ID)
+		if err != nil {
+			return nil, fmt.Errorf("api: platform orgs: %w", err)
+		}
+		for _, m := range ms {
+			acc, err := s.st.Account(ctx, m.AccountID)
+			if err != nil {
+				return nil, fmt.Errorf("api: platform orgs: %w", err)
+			}
+			p.Members = append(p.Members, MemberView{Account: acc.Name, Role: Role(m.Role)})
+		}
+		apps, err := s.Apps(ctx, o.ID)
+		if err != nil {
+			return nil, fmt.Errorf("api: platform orgs: %w", err)
+		}
+		for _, app := range apps {
+			p.Apps = append(p.Apps, AppState{Name: app.Name, Status: app.Status, Node: app.Node})
+		}
+		nodes, err := s.st.NodeCount(ctx, o.ID)
+		if err != nil {
+			return nil, fmt.Errorf("api: platform orgs: %w", err)
+		}
+		p.Usage = Usage{Apps: len(p.Apps), Nodes: nodes, Members: len(p.Members)}
+		out = append(out, p)
+		slugs = append(slugs, o.Slug)
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.orgs", Target: platformOrg,
+		Data: map[string]any{"method": "PlatformOrgs", "orgs": strings.Join(slugs, ",")}}); err != nil {
+		return nil, fmt.Errorf("api: platform orgs: %w", err)
+	}
+	return out, nil
+}
+
+// Accounts lists every account by name: operator, TOTP confirmed, a lock in
+// force and its organisations. It needs PermOperator.
+func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) {
+	if err := needPerm(a, PermOperator); err != nil {
+		return nil, err
+	}
+	as, err := s.st.Accounts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("api: accounts: %w", err)
+	}
+	now := s.now()
+	out := make([]AccountView, 0, len(as))
+	for _, acc := range as {
+		v := AccountView{Name: acc.Name, Operator: acc.Operator, TOTP: acc.TOTP == totpConfirmed, Orgs: []string{}}
+		if acc.LockedUntil.After(now) {
+			v.LockedUntil = acc.LockedUntil.UTC()
+		}
+		orgs, err := s.accountOrgs(ctx, acc.ID)
+		if err != nil {
+			return nil, fmt.Errorf("api: accounts: %w", err)
+		}
+		for _, o := range orgs {
+			v.Orgs = append(v.Orgs, o.Slug)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// accountWrite checks an operator's account write (PermOperator, a reason),
+// then runs fn on the account named in one transaction, after which it
+// records action in the platform log with the reason and data. Nothing is
+// recorded in the account's organisations: it is a platform action.
+func (s *Service) accountWrite(ctx context.Context, a Actor, account, reason, action string,
+	fn func(tx *store.Store, acc store.Account, data map[string]any) error) error {
+	ctx = a.with(ctx)
+	if err := needPerm(a, PermOperator); err != nil {
+		return err
+	}
+	if err := checkReason(reason); err != nil {
+		return err
+	}
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		acc, err := tx.AccountByName(ctx, account)
+		if errors.Is(err, store.ErrNotFound) {
+			return serviceErr(KindNotFound, "no account %q", typedName(account))
+		}
+		if err != nil {
+			return err
+		}
+		data := map[string]any{"reason": reason}
+		if err := fn(tx, acc, data); err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: action, Target: acc.Name, Data: data})
+		return err
+	})
+	var se *ServiceError
+	if err != nil && !errors.As(err, &se) {
+		return fmt.Errorf("api: %s: %w", action, err)
+	}
+	return err
+}
+
+// SetOperator turns account's operator flag on or off, for reason. It
+// needs PermOperator. It refuses removing the last operator account and
+// making an operator of an account whose TOTP is not confirmed
+// (KindConflict). Turning it off revokes the account's platform tokens.
+// Audited as account.operator in the platform log.
+func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on bool, reason string) error {
+	return s.accountWrite(ctx, a, account, reason, "account.operator", func(tx *store.Store, acc store.Account, data map[string]any) error {
+		data["on"] = on
+		if on && acc.TOTP != totpConfirmed {
+			return serviceErr(KindConflict, "%s has not confirmed TOTP; an operator must", acc.Name)
+		}
+		if !on && acc.Operator {
+			n, err := tx.OperatorCount(ctx)
+			if err != nil {
+				return err
+			}
+			if n <= 1 {
+				return serviceErr(KindConflict, "%s is the last operator; make another account an operator first", acc.Name)
+			}
+		}
+		if err := tx.SetAccountOperator(ctx, acc.ID, on); err != nil {
+			return err
+		}
+		if !on {
+			n, err := tx.RevokePlatformTokens(ctx, acc.ID)
+			if err != nil {
+				return err
+			}
+			data["tokens_revoked"] = n
+		}
+		return nil
+	})
+}
+
+// UnlockAccount lifts account's sign-in lock, for reason: it clears
+// accounts.locked_until and the attempts counted under the account. It
+// needs PermOperator. Audited as account.unlock in the platform log.
+func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason string) error {
+	return s.accountWrite(ctx, a, account, reason, "account.unlock", func(tx *store.Store, acc store.Account, _ map[string]any) error {
+		if err := tx.LockAccount(ctx, acc.ID, time.Time{}); err != nil {
+			return err
+		}
+		return tx.ClearLoginFailures(ctx, "account:"+acc.ID)
+	})
+}
+
+// ResetTOTP is for a lost device: it sets account's TOTP to none, deletes
+// its seed and ends its sessions and API tokens in every organisation, for
+// reason. The next POST /v1/account/totp with the password sets TOTP up
+// again. It needs PermOperator. Audited as account.totp.reset in the
+// platform log.
+func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string) error {
+	if s.vault == nil {
+		return errors.New("api: reset TOTP: no vault for TOTP seeds")
+	}
+	return s.accountWrite(ctx, a, account, reason, "account.totp.reset", func(tx *store.Store, acc store.Account, data map[string]any) error {
+		if err := tx.SetAccountTOTP(ctx, acc.ID, totpNone); err != nil {
+			return err
+		}
+		if _, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpSecretName(acc.ID), a.Name); err != nil {
+			return err
+		}
+		toks, err := tx.RevokeAccountTokens(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
+		sess, err := tx.RevokeAccountSessions(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
+		data["tokens_revoked"], data["sessions_revoked"] = toks, sess
+		return nil
+	})
+}
+
+// PlatformAudit lists the platform log filtered by q. It needs
+// PermOperator.
+func (s *Service) PlatformAudit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
+	if err := needPerm(a, PermOperator); err != nil {
+		return nil, err
+	}
+	return s.auditList(a.with(ctx), platformOrg, q)
+}
+
+// The HTTP handlers of the platform routes.
+
+func (s *Server) handlePlatformOrgs(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.PlatformOrgs(r.Context(), p.as(r.Context()))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handlePlatformAccounts(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.Accounts(r.Context(), p.as(r.Context()))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleSetOperator(w http.ResponseWriter, r *http.Request, p principal) {
+	var req OperatorRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := s.SetOperator(r.Context(), p.as(r.Context()), r.PathValue("account"), req.On, req.Reason); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleUnlockAccount(w http.ResponseWriter, r *http.Request, p principal) {
+	var req AccountReasonRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := s.UnlockAccount(r.Context(), p.as(r.Context()), r.PathValue("account"), req.Reason); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleResetTOTP(w http.ResponseWriter, r *http.Request, p principal) {
+	var req AccountReasonRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := s.ResetTOTP(r.Context(), p.as(r.Context()), r.PathValue("account"), req.Reason); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handlePlatformAudit answers GET /v1/platform/audit?action=&target=&actor=&order=&limit=.
+func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p principal) {
+	q := r.URL.Query()
+	aq := AuditQuery{Action: q.Get("action"), Target: q.Get("target"), Actor: q.Get("actor"), Source: q.Get("source")}
+	switch q.Get("order") {
+	case "", "asc":
+	case "desc":
+		aq.Newest = true
+	default:
+		writeError(w, http.StatusBadRequest, "order must be asc or desc")
+		return
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a non-negative number")
+			return
+		}
+		aq.Limit = n
+	}
+	es, err := s.PlatformAudit(r.Context(), p.as(r.Context()), aq)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, AuditResponse{Entries: es})
+}

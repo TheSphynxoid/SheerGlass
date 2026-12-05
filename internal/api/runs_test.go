@@ -1034,7 +1034,8 @@ func TestRunOutputWithSecretsNeedsSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := f.srv.Service()
-	viewer := Actor{Org: org, Name: "vera", Account: "acc-vera", Source: SourceCLI, Perms: PermRead}
+	vera := putMember(t, f.st, org, "vera", RoleViewer, false)
+	viewer := Actor{Org: org, Name: "vera", Account: vera.ID, Source: SourceCLI, Perms: PermRead}
 	_, err = svc.RunOutput(ctx, viewer, withSecrets, 0, 0)
 	if code, _ := ErrorStatus(err); code != http.StatusForbidden {
 		t.Errorf("viewer read the output of a run given secrets: %v", err)

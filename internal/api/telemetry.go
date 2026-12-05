@@ -159,7 +159,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 		}
 		follow = b
 	}
-	body, err := s.Logs(r.Context(), p.org, app, service, since, follow)
+	body, err := s.Logs(r.Context(), p.as(r.Context()), app, service, since, follow)
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -186,8 +186,13 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 // Logs opens app's log lines (of one service, or all with service "") from
 // since ago; with follow the stream stays open for new lines until ctx
 // ends. The caller closes it. Telemetry off is KindConflict; the store not
-// answering is KindUnavailable.
-func (s *Service) Logs(ctx context.Context, org, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
+// answering is KindUnavailable. It is member-only.
+func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
+	ctx = a.with(ctx)
+	if err := s.requireMember(ctx, a, "Logs"); err != nil {
+		return nil, err
+	}
+	org := a.Org
 	if err := checkLogsTarget(app, service); err != nil {
 		return nil, err
 	}

@@ -121,8 +121,13 @@ type (
 )
 
 // needPerm refuses an actor without need. The routes already need it; the
-// service checks again for its other callers.
+// service checks again for its other callers. Any need but PermOperator
+// alone acts on an organisation, so an actor of none is refused it
+// (errNoOrg).
 func needPerm(a Actor, need Perm) error {
+	if a.Org == "" && need != PermOperator {
+		return errNoOrg
+	}
 	if !a.Perms.Has(need) {
 		return serviceErr(KindForbidden, "forbidden: this needs the %s permission", need)
 	}

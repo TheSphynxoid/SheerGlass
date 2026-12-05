@@ -205,6 +205,9 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if err := canReadVolume(a); err != nil {
 		return err
 	}
+	if err := s.requireMember(ctx, a, "CopyOut"); err != nil {
+		return err
+	}
 	if err := checkApp(app); err != nil {
 		return err
 	}

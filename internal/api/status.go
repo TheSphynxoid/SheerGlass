@@ -147,7 +147,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 		}
 		aq.Limit = n
 	}
-	es, err := s.Audit(ctx, p.org, aq)
+	es, err := s.Audit(ctx, p.as(ctx), aq)
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -179,8 +179,18 @@ func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p pri
 
 // Audit lists the org's audit chain filtered by q (q.Verify is ignored:
 // see VerifyAudit). A malformed app, a negative limit or before is
-// KindInvalid.
-func (s *Service) Audit(ctx context.Context, org string, q AuditQuery) ([]AuditEntry, error) {
+// KindInvalid. It is member-only: an operator who is not a member of a's
+// org reads the platform log (PlatformAudit), not the org's.
+func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
+	ctx = a.with(ctx)
+	if err := s.requireMember(ctx, a, "Audit"); err != nil {
+		return nil, err
+	}
+	return s.auditList(ctx, a.Org, q)
+}
+
+// auditList lists org's audit chain filtered by q.
+func (s *Service) auditList(ctx context.Context, org string, q AuditQuery) ([]AuditEntry, error) {
 	if err := checkAuditApp(q.App); err != nil {
 		return nil, err
 	}

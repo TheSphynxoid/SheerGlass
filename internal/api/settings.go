@@ -6,7 +6,7 @@ import (
 
 // handleSettings answers GET /v1/settings (Service.Settings).
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, p principal) {
-	res, err := s.Settings(r.Context(), p.org)
+	res, err := s.Settings(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return

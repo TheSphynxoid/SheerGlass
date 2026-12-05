@@ -143,6 +143,24 @@ func scanOrg(r rowScanner) (Org, error) {
 	return o, err
 }
 
+// Orgs lists every organisation, by slug.
+func (s *Store) Orgs(ctx context.Context) ([]Org, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT `+orgCols+` FROM orgs ORDER BY slug`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Org
+	for rows.Next() {
+		o, err := scanOrg(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
 // CreateOrg creates an organisation with a random id and prefix. A taken
 // slug is ErrExists.
 func (s *Store) CreateOrg(ctx context.Context, slug, name string) (Org, error) {
@@ -641,6 +659,53 @@ func (s *Store) UseTOTPStep(ctx context.Context, id string, from int, step int64
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// SetAccountOperator sets an account's operator flag; ErrNotFound if there
+// is no such account.
+func (s *Store) SetAccountOperator(ctx context.Context, id string, on bool) error {
+	return s.updateAccount(ctx, `UPDATE accounts SET operator=? WHERE id=?`, on, id)
+}
+
+// OperatorCount is how many accounts are operators.
+func (s *Store) OperatorCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE operator<>0`).Scan(&n)
+	return n, err
+}
+
+// RevokeAccountTokens deletes every API token of an account, in every
+// organisation and none (platform tokens), and returns how many there were.
+func (s *Store) RevokeAccountTokens(ctx context.Context, account string) (int, error) {
+	return s.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>''`, account)
+}
+
+// RevokePlatformTokens deletes an account's platform tokens (organisation
+// ”) and returns how many there were.
+func (s *Store) RevokePlatformTokens(ctx context.Context, account string) (int, error) {
+	return s.execCount(ctx, `DELETE FROM api_tokens WHERE org_id='' AND account_id=? AND account_id<>''`, account)
+}
+
+// RevokeAccountSessions deletes every UI session of an account, in every
+// organisation, and returns how many there were.
+func (s *Store) RevokeAccountSessions(ctx context.Context, account string) (int, error) {
+	return s.execCount(ctx, `DELETE FROM sessions WHERE account_id=? AND account_id<>''`, account)
+}
+
+func (s *Store) execCount(ctx context.Context, q string, args ...any) (int, error) {
+	res, err := s.q.ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// EnrolTOTP moves an account's TOTP state from 0 (none) to 1 (pending).
+// It reports whether it did: false when the state was not 0.
+func (s *Store) EnrolTOTP(ctx context.Context, id string) (bool, error) {
+	n, err := s.execCount(ctx, `UPDATE accounts SET totp=1 WHERE id=? AND totp=0`, id)
 	return n == 1, err
 }
 

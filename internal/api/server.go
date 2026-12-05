@@ -29,9 +29,11 @@ type route struct {
 	h       func(*Server, http.ResponseWriter, *http.Request, principal)
 }
 
-// access is who a route admits: an API token holding the perm need
-// (byPerm), the token of the node named in the path (nodeOnly) or anyone
-// (no token: the handler authenticates itself).
+// access is who a route admits: an API token of an organisation holding
+// the perm need (byPerm), an operator's token, of an organisation or of
+// none (byOperator: the platform routes), the token of the node named in
+// the path (nodeOnly) or anyone (no token: the handler authenticates
+// itself).
 type access struct {
 	kind accessKind
 	need Perm
@@ -41,6 +43,7 @@ type accessKind int
 
 const (
 	byPerm accessKind = iota + 1
+	byOperator
 	byNode
 	byNobody
 )
@@ -52,8 +55,11 @@ const (
 func needs(need Perm) access { return access{kind: byPerm, need: PermRead | need} }
 
 var (
-	nodeOnly = access{kind: byNode}
-	anyone   = access{kind: byNobody}
+	// operatorOnly admits a token holding PermOperator, a platform token
+	// (of no organisation) included: the /v1/platform/ routes.
+	operatorOnly = access{kind: byOperator, need: PermOperator}
+	nodeOnly     = access{kind: byNode}
+	anyone       = access{kind: byNobody}
 )
 
 // routeTable is every API route. NewServer registers it and Routes lists it,
@@ -122,7 +128,13 @@ var routeTable = []route{
 	{"DELETE /v1/org/members/{account}", needs(PermMembers), (*Server).handleRemoveMember},
 	{"POST /v1/org/leave", needs(PermRead), (*Server).handleLeave},
 	{"POST /v1/org/invites", needs(PermWrite), (*Server).handleInvite},
-	{"POST /v1/platform/invites", needs(PermOperator), (*Server).handlePlatformInvite},
+	{"POST /v1/platform/invites", operatorOnly, (*Server).handlePlatformInvite},
+	{"GET /v1/platform/orgs", operatorOnly, (*Server).handlePlatformOrgs},
+	{"GET /v1/platform/accounts", operatorOnly, (*Server).handlePlatformAccounts},
+	{"PUT /v1/platform/accounts/{account}/operator", operatorOnly, (*Server).handleSetOperator},
+	{"POST /v1/platform/accounts/{account}/unlock", operatorOnly, (*Server).handleUnlockAccount},
+	{"POST /v1/platform/accounts/{account}/reset-totp", operatorOnly, (*Server).handleResetTOTP},
+	{"GET /v1/platform/audit", operatorOnly, (*Server).handlePlatformAudit},
 	{"GET /v1/tokens", needs(PermRead), (*Server).handleTokens},
 	{"POST /v1/tokens", needs(PermRead), (*Server).handleCreateToken},
 	{"DELETE /v1/tokens/{id}", needs(PermRead), (*Server).handleRevokeToken},
@@ -173,7 +185,9 @@ func NewServer(svc *Service) *Server {
 func (s *Server) guard(pattern string, a access, h handler) http.HandlerFunc {
 	switch {
 	case a.kind == byPerm && a.need != 0:
-		return s.perm(pattern, a.need, h)
+		return s.perm(pattern, a.need, false, h)
+	case a.kind == byOperator && a.need == PermOperator:
+		return s.perm(pattern, a.need, true, h)
 	case a.kind == byNode:
 		return s.node(h)
 	case a.kind == byNobody:
@@ -266,19 +280,35 @@ func (s *Service) Info(ctx context.Context, org string) (Info, error) {
 type handler func(w http.ResponseWriter, r *http.Request, p principal)
 
 // perm admits an API token whose perms include need; a node token holds
-// none. Any other is refused with 403 before h runs. A refused write (a
-// route needing more than PermRead) is audited as auth.refuse, naming the
-// route and the actor; a refused read is not.
-func (s *Server) perm(pattern string, need Perm, h handler) http.HandlerFunc {
+// none. A token of no organisation (a platform token) is admitted only
+// with platform. Any other is refused with 403 before h runs. A refused
+// write (a route needing more than PermRead) is audited as auth.refuse,
+// naming the route and the actor, in the token's org (the platform log for
+// a platform token); a refused read is not.
+func (s *Server) perm(pattern string, need Perm, platform bool, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, ok := s.auth(w, r)
 		if !ok {
 			return
 		}
 		ctx := audit.WithSource(r.Context(), audit.SourceCLI)
+		if p.org == "" && !platform {
+			if need != PermRead {
+				if err := s.auditRefusal(ctx, platformOrg, p.actor(), pattern, need); err != nil {
+					internalError(w, err)
+					return
+				}
+			}
+			writeError(w, http.StatusForbidden, errNoOrg.Message)
+			return
+		}
 		if !p.perms.Has(need) {
 			if need != PermRead {
-				if err := s.auditRefusal(ctx, p.org, p.actor(), pattern, need); err != nil {
+				org := p.org
+				if org == "" {
+					org = platformOrg
+				}
+				if err := s.auditRefusal(ctx, org, p.actor(), pattern, need); err != nil {
 					internalError(w, err)
 					return
 				}

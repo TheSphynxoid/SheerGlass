@@ -70,7 +70,9 @@ func routeHandlerName(h any) string {
 // and hold no perm, so they are only checked to sit under /v1/nodes/ (the
 // reach is by name, and store methods share names with the service's).
 // The tokenless routes are node registration, sign-in, accepting an invite
-// and confirming TOTP: each checks its own credential.
+// and confirming TOTP: each checks its own credential. Operator routes
+// (which admit a platform token, of no org) need exactly PermOperator and
+// sit under /v1/platform/.
 func TestRoutePermCoversReachedMethods(t *testing.T) {
 	tokenless := []string{"POST /v1/nodes/register", "POST /v1/signin", "POST /v1/invites/accept", "POST /v1/account/totp"}
 	ix := apiIndex(t)
@@ -85,6 +87,13 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 		case byPerm:
 			if !rt.access.need.Has(PermRead) {
 				t.Errorf("%s: needs %v, without read", rt.pattern, rt.access.need)
+			}
+		case byOperator:
+			if rt.access.need != PermOperator {
+				t.Errorf("%s: an operator route needing %v, want operator", rt.pattern, rt.access.need)
+			}
+			if _, path, _ := strings.Cut(rt.pattern, " "); !strings.HasPrefix(path, "/v1/platform/") {
+				t.Errorf("%s: an operator route outside /v1/platform/", rt.pattern)
 			}
 		case byNode:
 			if _, path, _ := strings.Cut(rt.pattern, " "); !strings.HasPrefix(path, "/v1/nodes/{id}/") {
