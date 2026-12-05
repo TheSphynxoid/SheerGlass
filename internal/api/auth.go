@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -260,11 +261,12 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 //     PermOperator;
 //   - a personal or linked legacy owner token acts as its account, with its
 //     role's perms in the token's org clamped to the token's scopes, plus
-//     PermOperator for an operator account;
+//     PermOperator for an operator account when its scopes include admin
+//     (a read-scoped token of an operator has no operator powers);
 //   - an integration token (no account) has its scopes' perms, never more
 //     than the admin role's and never PermOperator;
-//   - a platform token (personal, of no org) acts as its account with
-//     PermOperator only, while the account is an operator.
+//   - a platform token (personal, of no org, scoped admin) acts as its
+//     account with PermOperator only, while the account is an operator.
 func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time.Time) (principal, error) {
 	if !t.ExpiresAt.IsZero() && !t.ExpiresAt.After(now) {
 		return principal{}, errNoToken
@@ -292,8 +294,9 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 	if err != nil {
 		return principal{}, err
 	}
+	admin := slices.Contains(scopes, ScopeAdmin)
 	if t.OrgID == "" {
-		if t.Kind != kindPersonal || !acc.Operator {
+		if t.Kind != kindPersonal || !acc.Operator || !admin {
 			return principal{}, errNoToken
 		}
 		p.name, p.perms, p.operator = acc.Name, PermOperator, true
@@ -307,7 +310,7 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 		return principal{}, err
 	}
 	p.name, p.perms = acc.Name, Clamp(Role(m.Role), scopes)
-	if acc.Operator {
+	if acc.Operator && admin {
 		p.perms, p.operator = p.perms|PermOperator, true
 	}
 	return p, nil

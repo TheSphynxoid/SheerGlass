@@ -102,14 +102,21 @@ func TestPersonalTokenClampedToRole(t *testing.T) {
 	}
 }
 
+// An operator's personal token carries PermOperator only with the admin
+// scope (R21); the role still clamps its org perms.
 func TestPersonalTokenOfOperatorCarriesOperator(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	acc := putMember(t, f.st, org, "op", RoleViewer, true)
 	tok := putToken(t, f.st, org, acc.ID, "personal", "t", []string{"read"}, time.Time{})
 	a, err := f.srv.Service().Authenticate(ctx, tok)
+	if err != nil || a.Perms != PermRead {
+		t.Errorf("read-scoped: actor = %+v, %v; want read only", a, err)
+	}
+	tok = putToken(t, f.st, org, acc.ID, "personal", "t2", []string{"read", "admin"}, time.Time{})
+	a, err = f.srv.Service().Authenticate(ctx, tok)
 	if err != nil || a.Perms != PermRead|PermOperator {
-		t.Errorf("actor = %+v, %v", a, err)
+		t.Errorf("admin-scoped: actor = %+v, %v; want read and operator", a, err)
 	}
 }
 

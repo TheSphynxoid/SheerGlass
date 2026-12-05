@@ -42,7 +42,7 @@ func (u *UI) domainsProps(r *http.Request, q *request, p *pages.AppProps, d api.
 		}
 		p.Domains = append(p.Domains, row)
 	}
-	p.Zones, p.DefaultZone = u.managedZones(r, org)
+	p.Zones, p.DefaultZone = u.managedZones(r, q.actor)
 	if len(p.Domains) > 0 {
 		p.DomainForm.Service = p.Domains[0].Service
 	}
@@ -52,8 +52,8 @@ func (u *UI) domainsProps(r *http.Request, q *request, p *pages.AppProps, d api.
 // the default one (the domain setting, when it is managed; else the
 // first). Settings that cannot be read are no zones: the picker then asks
 // for a whole host.
-func (u *UI) managedZones(r *http.Request, org string) ([]string, string) {
-	v, err := u.svc.Setting(r.Context(), org, "cloudflare.zones")
+func (u *UI) managedZones(r *http.Request, a api.Actor) ([]string, string) {
+	v, err := u.svc.Setting(r.Context(), a, "cloudflare.zones")
 	if err != nil {
 		log.Printf("sheerglassd: ui: managed zones: %v", err)
 		return nil, ""
@@ -75,7 +75,7 @@ func (u *UI) managedZones(r *http.Request, org string) ([]string, string) {
 		return nil, ""
 	}
 	def := names[0]
-	if dv, err := u.svc.Setting(r.Context(), org, "domain"); err == nil {
+	if dv, err := u.svc.Setting(r.Context(), a, "domain"); err == nil {
 		var d string
 		if json.Unmarshal(dv.Value, &d) == nil && slices.Contains(names, d) {
 			def = d

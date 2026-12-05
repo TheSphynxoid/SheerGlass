@@ -652,6 +652,11 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 			return err
 		}
 		scopes := roleScopes(Role(m.Role))
+		if acc.Operator && !slices.Contains(scopes, string(ScopeAdmin)) {
+			// The operator's powers ride on the admin scope (tokenPrincipal);
+			// the role still clamps the org perms (Clamp).
+			scopes = append(scopes, string(ScopeAdmin))
+		}
 		if len(scopes) == 0 {
 			return serviceErr(KindForbidden, "forbidden: your role in %q allows no token", o.Slug)
 		}
@@ -702,7 +707,7 @@ func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, add
 	name := "signin " + now.UTC().Format(time.RFC3339)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		put, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: "", AccountID: acc.ID, Kind: kindPersonal,
-			Name: name, Scopes: []string{}, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
+			Name: name, Scopes: []string{string(ScopeAdmin)}, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
 		if err != nil {
 			return err
 		}

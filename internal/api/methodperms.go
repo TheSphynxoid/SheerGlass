@@ -140,5 +140,6 @@ var memberOnly = map[string]bool{
 	"Logs":         true,
 	"RevealSecret": true,
 	"RunOutput":    true,
+	"Setting":      true,
 	"Settings":     true,
 }

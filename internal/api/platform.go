@@ -167,8 +167,11 @@ func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, err
 }
 
 // Accounts lists every account by name: operator, TOTP confirmed, a lock in
-// force and its organisations. It needs PermOperator.
+// force and its organisations. It needs PermOperator. Audited as
+// platform.accounts in the platform log: it names every organisation's
+// members.
 func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) {
+	ctx = a.with(ctx)
 	if err := needPerm(a, PermOperator); err != nil {
 		return nil, err
 	}
@@ -191,6 +194,10 @@ func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) 
 			v.Orgs = append(v.Orgs, o.Slug)
 		}
 		out = append(out, v)
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.accounts", Target: platformOrg,
+		Data: map[string]any{"method": "Accounts", "accounts": len(out)}}); err != nil {
+		return nil, fmt.Errorf("api: accounts: %w", err)
 	}
 	return out, nil
 }
@@ -231,7 +238,8 @@ func (s *Service) accountWrite(ctx context.Context, a Actor, account, reason, ac
 }
 
 // SetOperator turns account's operator flag on or off, for reason. It
-// needs PermOperator. It refuses removing the last operator account and
+// needs PermOperator. It refuses removing the last working operator (an
+// operator account whose TOTP is confirmed: one that can sign in) and
 // making an operator of an account whose TOTP is not confirmed
 // (KindConflict). Turning it off revokes the account's platform tokens.
 // Audited as account.operator in the platform log.
@@ -241,7 +249,7 @@ func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on b
 		if on && acc.TOTP != totpConfirmed {
 			return serviceErr(KindConflict, "%s has not confirmed TOTP; an operator must", acc.Name)
 		}
-		if !on && acc.Operator {
+		if !on && acc.Operator && acc.TOTP == totpConfirmed {
 			n, err := tx.OperatorCount(ctx)
 			if err != nil {
 				return err
@@ -282,6 +290,9 @@ func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason st
 // again. It needs PermOperator. Audited as account.totp.reset in the
 // platform log.
 func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string) error {
+	if err := needPerm(a, PermOperator); err != nil {
+		return err
+	}
 	if s.vault == nil {
 		return errors.New("api: reset TOTP: no vault for TOTP seeds")
 	}
@@ -306,12 +317,22 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 }
 
 // PlatformAudit lists the platform log filtered by q. It needs
-// PermOperator.
+// PermOperator. The read is itself recorded there, after the listing, as
+// platform.audit.read.
 func (s *Service) PlatformAudit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
+	ctx = a.with(ctx)
 	if err := needPerm(a, PermOperator); err != nil {
 		return nil, err
 	}
-	return s.auditList(a.with(ctx), platformOrg, q)
+	es, err := s.auditList(ctx, platformOrg, q)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.audit.read", Target: platformOrg,
+		Data: map[string]any{"method": "PlatformAudit", "action": q.Action}}); err != nil {
+		return nil, fmt.Errorf("api: platform audit: %w", err)
+	}
+	return es, nil
 }
 
 // The HTTP handlers of the platform routes.

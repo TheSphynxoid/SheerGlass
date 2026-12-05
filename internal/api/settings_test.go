@@ -1161,7 +1161,7 @@ func TestSettingsListShowsSourceAndDefault(t *testing.T) {
 	if _, err := f.owner.Setting(ctx, "nope"); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("unknown key: err = %v", err)
 	}
-	if _, err := f.srv.Service().Setting(ctx, org, "nope"); kindOf(err) != KindNotFound {
+	if _, err := f.srv.Service().Setting(ctx, OwnerActor(org, SourceCLI), "nope"); kindOf(err) != KindNotFound {
 		t.Errorf("unknown key kind: err = %v", err)
 	}
 }

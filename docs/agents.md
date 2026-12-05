@@ -663,23 +663,28 @@ sheerglass platform accounts reset-totp dana --reason "lost phone"
 sheerglass platform audit [--action account.unlock]   # the _platform audit log
 ```
 
-- All need the operator permission (an operator account, or the
-  account-less owner token of an older box). A platform token works.
+- All need the operator permission: an operator account's token scoped
+  `admin` (a sign-in token of an operator always is; the role still bounds
+  what it may do in the organisation), a platform token, or the
+  account-less owner token of an older box. A read-scoped token of an
+  operator has no operator powers.
 - **Operators see names, not content.** `platform orgs` never shows env,
   secrets, logs or settings values. An operator acting on an organisation
   it is not a member of is refused (403) everything that may carry an
   app's secrets or its users' data: env, logs, a run's output, copying out
-  of a volume, revealing and listing secrets, settings and the
-  organisation's audit log. Each such refusal is written to the
+  of a volume, revealing and listing secrets, settings (all or one) and
+  the organisation's audit log. Each such refusal is written to the
   `_platform` log as `operator.refuse` with the organisation and the
-  method; `platform orgs` is written there as `platform.orgs`.
+  method. The operator's reads are written there too: `platform.orgs`,
+  `platform.accounts` and `platform.audit.read`.
 - Each account change needs `--reason` (non-empty, at most 500
   characters); it is refused before anything is sent without one, and the
   reason is written with the change to the `_platform` log
   (`account.operator`, `account.unlock`, `account.totp.reset`), never to
   the account's organisations.
-- `operator ... off` is refused for the last operator account, and `on` for
-  an account whose TOTP is not confirmed. Turning it off ends the
+- `operator ... off` is refused for the last working operator (an operator
+  whose TOTP is confirmed; unenrolled operators do not count), and `on`
+  for an account whose TOTP is not confirmed. Turning it off ends the
   account's platform tokens.
 - `unlock` lifts a sign-in lock at once (five failures lock an account for
   15 minutes).

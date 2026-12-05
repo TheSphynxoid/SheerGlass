@@ -668,10 +668,11 @@ func (s *Store) SetAccountOperator(ctx context.Context, id string, on bool) erro
 	return s.updateAccount(ctx, `UPDATE accounts SET operator=? WHERE id=?`, on, id)
 }
 
-// OperatorCount is how many accounts are operators.
+// OperatorCount is how many accounts are working operators: the operator
+// flag set and TOTP confirmed (they can sign in).
 func (s *Store) OperatorCount(ctx context.Context) (int, error) {
 	var n int
-	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE operator<>0`).Scan(&n)
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE operator<>0 AND totp=2`).Scan(&n)
 	return n, err
 }
 

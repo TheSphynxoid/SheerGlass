@@ -74,6 +74,7 @@ func memberOnlyCalls(svc *Service, a Actor) map[string]func(context.Context) err
 		},
 		"RunOutput": func(ctx context.Context) error { _, err := svc.RunOutput(ctx, a, "r1", 0, 0); return err },
 		"Settings":  func(ctx context.Context) error { _, err := svc.Settings(ctx, a); return err },
+		"Setting":   func(ctx context.Context) error { _, err := svc.Setting(ctx, a, "domain"); return err },
 	}
 }
 
@@ -474,6 +475,82 @@ func TestPlatformAccountRoutes(t *testing.T) {
 	for _, p := range []string{"/v1/platform/orgs", "/v1/platform/accounts", "/v1/platform/audit"} {
 		if code, msg := postAs(t, f, http.MethodGet, p, own, ""); code != http.StatusForbidden {
 			t.Errorf("owner GET %s = %d %q, want 403", p, code, msg)
+		}
+	}
+}
+
+// The last working operator (TOTP confirmed) cannot be removed while the
+// other operators are unenrolled; an unenrolled operator can be.
+func TestLastWorkingOperatorCountsConfirmedTOTPOnly(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	id, _ := operatorAccount(t, f, clock, "opal")
+	pete, err := f.st.CreateAccount(ctx, "pete", "hash", true) // an operator whose TOTP is not set up
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := opActor("opal", id)
+	if err := svc.SetOperator(ctx, op, "opal", false, reason); kindOf(err) != KindConflict {
+		t.Errorf("removing the only working operator beside an unenrolled one: %v, want KindConflict", err)
+	}
+	if err := svc.SetOperator(ctx, op, "pete", false, reason); err != nil {
+		t.Errorf("removing an unenrolled operator: %v", err)
+	}
+	if acc, _ := f.st.Account(ctx, pete.ID); acc.Operator {
+		t.Error("pete is still an operator")
+	}
+}
+
+// An operator's token has operator powers only with the admin scope: a
+// read-scoped token is refused the platform; an admin-scoped one is not.
+// An operator's sign-in token as a deployer still carries them.
+func TestOperatorPowersNeedTheAdminScope(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	id, secret := operatorAccount(t, f, clock, "opal")
+	if err := f.st.SetMember(ctx, org, id, string(RoleDeployer)); err != nil {
+		t.Fatal(err)
+	}
+	read := putToken(t, f.st, org, id, kindPersonal, "ro", []string{"read"}, time.Time{})
+	if code, msg := postAs(t, f, http.MethodPost, "/v1/platform/accounts/opal/unlock", read, `{"reason":"r"}`); code != http.StatusForbidden {
+		t.Errorf("operator's read-scoped token unlock = %d %q, want 403", code, msg)
+	}
+	if err := f.st.SetMember(ctx, org, id, string(RoleOwner)); err != nil {
+		t.Fatal(err)
+	}
+	admin := putToken(t, f.st, org, id, kindPersonal, "adm", []string{"admin"}, time.Time{})
+	if code, msg := postAs(t, f, http.MethodPost, "/v1/platform/accounts/opal/unlock", admin, `{"reason":"r"}`); code != http.StatusNoContent {
+		t.Errorf("operator's admin-scoped token unlock = %d %q, want 204", code, msg)
+	}
+	if err := f.st.SetMember(ctx, org, id, string(RoleDeployer)); err != nil {
+		t.Fatal(err)
+	}
+	code, res := signInOver(t, f, "/v1/signin", SignInBody{Account: "opal", Password: danaPassword, TOTP: totpAt(secret, clock.Now())})
+	if code != http.StatusOK {
+		t.Fatalf("sign-in = %d", code)
+	}
+	a, err := f.srv.Service().Authenticate(ctx, res.Token)
+	if err != nil || a.Perms != RoleDeployer.Perms()|PermOperator {
+		t.Errorf("operator deployer's sign-in token = %+v, %v; want deployer perms and operator", a, err)
+	}
+}
+
+// Listing accounts and reading the platform log are recorded there.
+func TestOperatorReadsAreAudited(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	id, _ := operatorAccount(t, f, clock, "opal")
+	if _, err := svc.Accounts(ctx, opActor("opal", id)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PlatformAudit(ctx, opActor("opal", id), AuditQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"platform.accounts", "platform.audit.read"} {
+		if es := platformEntries(t, f, action); len(es) != 1 || es[0].Actor != "opal" {
+			t.Errorf("%s entries = %+v", action, es)
 		}
 	}
 }

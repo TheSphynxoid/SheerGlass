@@ -41,7 +41,7 @@ func textarea(t *testing.T, page, name string) string {
 
 func settingValue(t *testing.T, f *secretsFixture, key string) api.SettingView {
 	t.Helper()
-	v, err := f.svc.Setting(context.Background(), fixtureOrg, key)
+	v, err := f.svc.Setting(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), key)
 	if err != nil {
 		t.Fatal(err)
 	}

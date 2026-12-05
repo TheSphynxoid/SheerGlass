@@ -32,13 +32,12 @@ var serviceReads = []string{
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
 	"ListSecrets", "Logs", "Members", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
 	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
-	"Accounts", "PlatformAudit",
 }
 
 // serviceWrites are the *api.Service methods that change state or write an
 // audit entry (RevealSecret audits the reveal; PlanRedeploy audits a
 // refused plan; CopyOut audits volume.read; JobTick queues and records
-// scheduled runs; PlatformOrgs audits platform.orgs). A GET handler must never
+// scheduled runs; PlatformOrgs, Accounts and PlatformAudit audit the operator's reads). A GET handler must never
 // reach one.
 var serviceWrites = []string{
 	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
@@ -47,7 +46,7 @@ var serviceWrites = []string{
 	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
 	"CreateToken", "RevokeToken", "LeaveOrg",
 	"AcceptInvite", "ConfirmTOTP", "SignIn", // they audit, count failures and record TOTP steps
-	"PlatformOrgs", "SetOperator", "UnlockAccount", "ResetTOTP",
+	"PlatformOrgs", "Accounts", "PlatformAudit", "SetOperator", "UnlockAccount", "ResetTOTP",
 }
 
 // handlerName is the method name of a route's handler, "" when it is not a
