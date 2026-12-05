@@ -865,39 +865,72 @@ lost by a rollback, so roll back early or not at all.
 
 ## Upgrading a box that has an owner token
 
-A box set up before accounts has an owner token
-(`/etc/sheerglass/owner.token`) and no accounts. After the upgrade, move it
-to accounts, on the box unless it says otherwise:
+A box set up before accounts (v0.7.0 and older) has an owner token
+(`/etc/sheerglass/owner.token`) and no accounts. The upgrade itself
+(`sheerglass upgrade`, schema 16) changes nothing you rely on:
 
-```sh
-sudo -u sheerglass sheerglassd claim-owner --name <account>   # asks for a password twice
-# laptop: sheerglass login --confirm
-sudo sheerglassd box-token
-sudo sheerglassd revoke-legacy-tokens
-rm /etc/sheerglass/owner.token
-```
+- the owner token is kept as a `legacy-owner` token and still works for the
+  API and the CLI with every permission, as before, so deploys and CI
+  keep going;
+- it is refused by the web UI, which signs in with an account only; until
+  an account exists the sign-in page shows the command below;
+- until it is linked to an account, the audit log names its actor `owner`.
 
-1. `claim-owner` creates the account: an operator and the owner of the
-   default organisation. The owner token now acts as that account (the
-   audit names it, not `owner`). It prints the authenticator URI once. It
-   refuses once any operator account exists. The password comes from the
-   terminal (or one line of stdin), never a flag.
-2. `sheerglass login --confirm` on the laptop asks for the account, the
-   password and a code from the authenticator, confirms it and signs in.
-3. `box-token` (root) writes the box token to `/etc/sheerglass/box.token`
-   (mode 0600), replacing any earlier one. The token is never shown.
-   `sheerglassd upgrade` and `rollback` use it instead of the owner token
-   whenever the file exists. It reaches only `GET /v1/info`,
-   `GET /v1/status`, `GET /v1/audit/verify` and `POST /v1/upgrades`. Run it
-   while `sheerglassd` runs, or `chown sheerglass:sheerglass` the state
-   directory's files afterwards.
-4. `revoke-legacy-tokens` (root: it reads `box.token`) deletes the owner
-   tokens. It refuses while `box.token` is missing or its token no longer
-   works, since the upgrade path would otherwise be left with a revoked
-   token. It opens `state.db` as root too: run it while `sheerglassd`
-   runs, or `chown sheerglass:sheerglass` the state directory's files
-   afterwards.
-5. The file `/etc/sheerglass/owner.token` is left for you to delete.
+Moving to accounts takes five steps, in this order. Run them on the box
+unless one says otherwise; each one needs the one before it.
+
+1. Create your account, on the box (it asks for a password twice):
+
+   ```sh
+   sudo -u sheerglass sheerglassd claim-owner --name <account>
+   ```
+
+   It creates an operator account that owns the default organisation,
+   links every owner token to it (the audit now names the account, not
+   `owner`) and prints the authenticator URI once. It refuses once any
+   operator account exists. The password comes from the terminal (or one
+   line of stdin), never a flag, so a person runs it, not an agent.
+2. Sign in, on the laptop, which confirms the authenticator:
+
+   ```sh
+   sheerglass login --confirm
+   ```
+
+   It asks for the account, the password and a code from the
+   authenticator app. Check that `sheerglass apps` works with the token it
+   wrote, and that the UI signs you in.
+3. Give the upgrade path its own token, as root, while `sheerglassd` runs
+   (or `chown sheerglass:sheerglass` the state directory's files after):
+
+   ```sh
+   sudo sheerglassd box-token
+   ```
+
+   It writes `/etc/sheerglass/box.token` (0600), replacing any earlier
+   one, and never shows it. `sheerglassd upgrade` and `rollback` use it
+   instead of the owner token whenever the file exists. It reaches only
+   `GET /v1/info`, `GET /v1/status`, `GET /v1/audit/verify` and
+   `POST /v1/upgrades`.
+4. Delete the owner tokens, as root, again while `sheerglassd` runs:
+
+   ```sh
+   sudo sheerglassd revoke-legacy-tokens
+   ```
+
+   It refuses, and deletes nothing, while `box.token` is missing or its
+   token no longer works (the upgrade path would be left with a revoked
+   token); in that case go back to step 3. Anything still using the old
+   owner token (a script, CI) stops working at this step: give it a
+   token from `sheerglass tokens create --integration` first.
+5. Delete the file `/etc/sheerglass/owner.token`, which the command
+   leaves for you.
+
+Do not run step 4 before step 3. A box that never runs steps 4 and 5 keeps
+a working legacy owner token; it is not a vulnerability the upgrade
+introduces, but accounts, roles and the audit's actor names only mean
+something once it is gone. A rollback to a release older than accounts
+restores a database without these tokens: see "Upgrading" above for what
+to do then.
 
 ## Settings reference
 

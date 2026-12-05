@@ -142,8 +142,7 @@ listed.
 - **The registry-hosts report is unbounded.** It has no size cap (agent or
   server), and the report body is read in full per node.
 - **Join tokens can't be listed or revoked.** They now expire after 24h.
-- **Sign-in has no rate limit.** The outer-mux redirects also lack the
-  security headers.
+- **The outer-mux redirects lack the security headers.**
 - **The data-root disk heuristic is weak.** It takes the last disk; revisit
   it with agent disk tagging.
 - **Audit filter nits:**
@@ -176,8 +175,8 @@ listed.
   out, secrets, settings and the org's audit log (`requireMember`). The
   other reads take an org id, not an actor, and check nothing: today no
   principal reaches an org it is not a member of (a token's org is a
-  membership, a platform token has none), but a UI org switcher (Task 10b)
-  must go through an actor, and those reads should audit an operator's
+  membership, a platform token has none), but the UI's org switcher goes
+  through an actor, and those reads should audit an operator's
   visit to another org in `_platform`. Fix: pass the actor to every read.
 - **A run's command is shown to anyone who reads the org.** `RunInfo` and
   run listings carry env and secret names only, never their values, but
@@ -229,6 +228,38 @@ listed.
   vectors and decodes its own symbols; no phone camera or third-party decoder
   was run over it. Fix: scan one by hand per release, or add a decoder
   dependency to the tests.
+- **Sign-in is a password and an authenticator code only.** No passkeys
+  (WebAuthn), no GitHub sign-in, and no email: there is no password reset
+  by mail, no invite sent by mail and no notification of a lock or a new
+  sign-in. A lost password or authenticator is fixed by an operator
+  (`platform accounts reset-totp`; there is no password reset yet).
+  Fix: passkeys first, then GitHub as a second way in, then email.
+- **`docker ps` does not show an app's organisation.** The managed containers
+  carry `sheerglass.managed`, the app and the node, but no org label, so
+  on a box shared by organisations you cannot tell whose container is whose
+  from Docker alone. Fix: an org label on containers, networks and volumes,
+  in milestone A2 (nodes per organisation).
+- **Name enumeration and timing.** Accepting an invite answers 409 for a
+  taken account name, so a holder of a code can learn which names exist;
+  `/v1/account/totp` differs by a few milliseconds between its refusals.
+  Neither is exploitable without an invite or a password, and sign-in
+  itself answers one way for every reason.
+- **An invite code can be left in shell history.** `sheerglass
+  accept-invite <code>` takes the code as an argument. The code is single
+  use and expires in 72 hours. Fix: read it from stdin when it is absent.
+- **Member changes race with token creation.** A token or invite created
+  in the instant its creator is demoted can keep the old role's permissions
+  until it is revoked; and an owner's token scoped only to members can
+  demote another owner (the last-owner rule still holds). Fix: read the
+  role inside the same transaction as the insert, and bound a role change by
+  the target's current role.
+- **A deleted organisation leaves history, and an organisation that ever
+  had a node cannot be deleted.** Deployment, run and fragment rows stay
+  under the dead org id, and nothing removes nodes. Fix: delete or archive
+  them in `orgs delete`, and a way to detach a node.
+- **Dismissing the checklist needs the secrets permission** because it is
+  saved as a setting, so a deployer cannot dismiss it. Fix: a narrower
+  method.
 
 ## Runs and jobs
 
@@ -372,6 +403,11 @@ listed.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 
+- `sheerglass upgrade` and the Updates page read `latest.json`, which the
+  daily timer writes, so a release published an hour ago may not show. Fix:
+  when the file is older than a few minutes, ask for a fresh check
+  (a check-now request through the root update path, as `apt` and
+  `tailscale` check on demand).
 - No way to skip the check of the running release, so a server that is
   already down cannot be fixed forward with `sheerglass upgrade` (restore by
   hand, or install by hand, then upgrade).

@@ -39,6 +39,16 @@ code:
   `sheerglass docs`). `internal/docs` checks that every relative link in
   them names a shipped file. A new doc that `llms.txt` or a shipped doc
   links to must be added to the `//go:embed` list in `docs.go`.
+- `internal/api` guards who may do what. `TestRoutePermCoversReachedMethods`
+  (in `internal/api`, and its counterpart in `internal/ui`) keeps every
+  route's permission at least what the service methods it reaches need
+  (`MethodPerms`); a new method needs an entry there.
+  `TestScopesNeverExceedRole` keeps a token from holding more than its
+  creator's role allows. `TestOperatorNonMemberCannotReadContent` keeps an
+  operator who is not a member of an organisation away from its env,
+  logs, secrets, settings and audit log. `TestSignInNeverLogsSecrets` keeps
+  passwords, authenticator codes and tokens out of logs, errors and audit
+  entries on the sign-in path.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

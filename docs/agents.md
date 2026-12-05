@@ -58,16 +58,17 @@ These come before everything else in this guide.
   jobs it should run), makes Docker match it, and reports back. Its config is
   `/etc/sheerglass/agent.yaml`.
 - **`sheerglass`, the CLI, on the owner's laptop.** It talks to the API with
-  the token in its token file: the one `sheerglass login` writes, or an
-  owner or integration token. Its config is `sheerglass/cli.yaml` under the user config
+  the token in its token file: the one `sheerglass login` writes, or a
+  personal or integration token. Its config is `sheerglass/cli.yaml` under the user config
   directory (`~/.config` on Linux, `%AppData%` on Windows). Every command
   takes `--server <url>` and `--token-file <path>` to override it.
   Each API route needs a permission (read, deploy, write, secrets, or
   operator for `POST /v1/update`, `POST /v1/upgrades`,
   `POST /v1/join-tokens` and `POST /v1/platform/invites`; members for
   changing members and deleteorg for deleting the organisation; settings changes and copy-out need secrets too,
-  and so does the output of a run given secrets); the owner token holds
-  them all. A token without one gets 403 naming the permission, and a
+  and so does the output of a run given secrets); a token has the
+  permissions of its scopes within its creator's role (see Roles and token
+  scopes below), and the legacy owner token of an older box holds them all. A token without one gets 403 naming the permission, and a
   refused change (anything beyond read) is audited as `auth.refuse` with
   the route and the actor.
 - **An app is described by `sheerglass.yaml`** at the root of its repo:
@@ -619,9 +620,34 @@ request that made it, once, and on no later page. Each UI action is one of
 the commands above (`members set|remove|leave`, `invite`, `tokens create|
 revoke`, `accept-invite`; `login --confirm` for the authenticator).
 
-- Roles: an **owner** may do everything, members and deleting the
-  organisation included; an **admin** everything but members and deleting
-  the organisation; a **deployer** reads and deploys; a **viewer** reads.
+- Roles. A member holds one role in an organisation; the **operator** is
+  not a role but a flag on an account (see Operators), and gives powers over
+  the box, not over an organisation's content.
+
+  | Permission | owner | admin | deployer | viewer | operator |
+  |---|---|---|---|---|---|
+  | read: apps, status, logs, metrics, runs, audit | yes | yes | yes | yes | only as a member |
+  | deploy: deploy, redeploy, env, domain, runs, jobs, backup now | yes | yes | yes | no | only as a member |
+  | write: imports, DNS, organisation name, create organisations, invites | yes | yes | no | no | only as a member |
+  | secrets: set and reveal secrets, settings, copy out | yes | yes | no | no | only as a member |
+  | members: change roles, remove members | yes | no | no | no | no |
+  | deleteorg: delete the organisation | yes | no | no | no | no |
+  | operator: upgrades, join tokens, accounts, platform views | no | no | no | no | yes |
+
+  A viewer also reads app logs, and a run's command line as typed. An
+  operator who is not a member of an organisation sees only names and
+  counts of it, never its env, secrets, logs or settings.
+- Token scopes. `read`, `deploy`, `write`, `secrets` and `admin` grant the
+  permission of the same name (`deploy`, `write` and `secrets` include
+  read; `admin` is every permission but operator). `builds` grants nothing yet.
+  A token holds the scopes' permissions **limited to its creator's role**,
+  never more: a deployer's `admin` token deploys and reads, an admin's
+  lacks members and deleteorg. An integration token (made by an owner or
+  an admin; it belongs to the organisation, not an account) is limited to
+  an admin's permissions. The operator permission is added to a sign-in token
+  of an operator account, to a platform token, and to the account-less
+  owner token of an older box, never by a scope. The box token reaches four
+  routes only (see Nodes and tokens).
 - `orgs create` needs the write permission in the token's organisation
   (owners and admins) and an account: the account-less owner token of an
   older box is refused until `sheerglassd claim-owner` links it to one.
@@ -767,7 +793,7 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   runs daily: it records the latest published release in
   `/var/lib/sheerglass-update/latest.json`.
 - The control plane asks for an update with `POST /v1/update` (body
-  `{"version":"v1.2.3"}`, owner token, 202; refused when the version is not
+  `{"version":"v1.2.3"}`, operator permission, 202; refused when the version is not
   newer than the running one, or a request or update is already under way)
   and reports with `GET /v1/update`: running and latest version, the pending
   request (`stuck: true` once it has waited more than 2 minutes: the box's
