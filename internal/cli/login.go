@@ -87,6 +87,11 @@ func (c *CLI) signedIn(res api.SignInResponse, tokenFile string) error {
 	if err := writeToken(tokenFile, res.Token); err != nil {
 		return err
 	}
+	if res.Org.ID == "" {
+		fmt.Fprintf(c.Stdout, "signed in as %s to the platform (an operator of no organisation: only `sheerglass platform` "+
+			"and `invite --platform` work) until %s; token written to %s\n", res.Account, when(res.ExpiresAt), tokenFile)
+		return nil
+	}
 	fmt.Fprintf(c.Stdout, "signed in as %s to %s (%s) until %s; token written to %s\n",
 		res.Account, res.Org.Slug, res.Org.Name, when(res.ExpiresAt), tokenFile)
 	var others []string
@@ -104,7 +109,9 @@ func (c *CLI) signedIn(res api.SignInResponse, tokenFile string) error {
 // login asks for the account's name, password and code, signs in to the
 // organisation (the first by name without --org) and writes the token to
 // the token file. --confirm is the first sign-in of an account whose code
-// accept-invite did not confirm.
+// accept-invite did not confirm, or of an account whose TOTP an operator
+// reset: the server then answers the password with a new TOTP URI, printed
+// once, and a code from it confirms it.
 func (c *CLI) login(ctx context.Context, args []string) error {
 	f := c.newFlags("login", loginUsage)
 	org := f.String("org", "", "organisation slug (default: your first by name)")
@@ -149,7 +156,11 @@ func (c *CLI) signIn(ctx context.Context, f *flags, org string, confirm bool) er
 	if err != nil {
 		return err
 	}
-	code, err := p.secret("authenticator code: ")
+	prompt := "authenticator code: "
+	if confirm {
+		prompt = "authenticator code (empty after a TOTP reset): "
+	}
+	code, err := p.secret(prompt)
 	if err != nil {
 		return err
 	}
@@ -164,7 +175,35 @@ func (c *CLI) signIn(ctx context.Context, f *flags, org string, confirm bool) er
 	if err != nil {
 		return signInErr(err)
 	}
+	if res.TOTPURI != "" {
+		fmt.Fprintf(c.Stdout, "Your TOTP was reset. Add %s to your authenticator app with this URI (or a QR code of it); "+
+			"it will not be shown again:\n\n    %s\n\n", res.Account, res.TOTPURI)
+		return c.confirmCodes(ctx, cl, p, res.Account, pw, org, cfg.TokenFile)
+	}
 	return c.signedIn(res, cfg.TokenFile)
+}
+
+// confirmCodes asks for codes (confirmTries at most) until one confirms
+// account's pending TOTP, then signs in.
+func (c *CLI) confirmCodes(ctx context.Context, cl *api.Client, p *prompter, account, pw, org, tokenFile string) error {
+	for try := 1; ; try++ {
+		code, err := p.secret("authenticator code: ")
+		if err != nil {
+			return err
+		}
+		res, err := cl.ConfirmTOTP(ctx, api.SignInBody{Account: account, Password: pw, TOTP: code, Org: org})
+		if err == nil {
+			return c.signedIn(res, tokenFile)
+		}
+		if err = signInErr(err); !errors.Is(err, errSignInRefused) {
+			return err
+		}
+		if try == confirmTries {
+			return errors.New("the code was refused; your account exists but its authenticator code is not confirmed: " +
+				"run `sheerglass login --confirm` with a fresh code")
+		}
+		fmt.Fprintln(c.Stderr, "that code was refused; try the next one")
+	}
 }
 
 // acceptInvite creates an account from an invite code: it asks for a name
@@ -206,22 +245,5 @@ func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(c.Stdout, "Account %s created. Add it to your authenticator app with this URI (or a QR code of it); "+
 		"it will not be shown again:\n\n    %s\n\n", name, acc.TOTPURI)
-	for try := 1; ; try++ {
-		code, err := p.secret("authenticator code: ")
-		if err != nil {
-			return err
-		}
-		res, err := cl.ConfirmTOTP(ctx, api.SignInBody{Account: name, Password: pw, TOTP: code})
-		if err == nil {
-			return c.signedIn(res, cfg.TokenFile)
-		}
-		if err = signInErr(err); !errors.Is(err, errSignInRefused) {
-			return err
-		}
-		if try == confirmTries {
-			return errors.New("the code was refused; your account exists but its authenticator code is not confirmed: " +
-				"run `sheerglass login --confirm` with a fresh code")
-		}
-		fmt.Fprintln(c.Stderr, "that code was refused; try the next one")
-	}
+	return c.confirmCodes(ctx, cl, p, name, pw, "", cfg.TokenFile)
 }

@@ -309,3 +309,33 @@ func TestAcceptInviteCommand(t *testing.T) {
 		t.Errorf("account = %+v, %v", acc, err)
 	}
 }
+
+// After an operator resets an account's TOTP, login --confirm with the
+// password prints a new URI once, and a code from it signs in.
+func TestLoginConfirmAfterTOTPReset(t *testing.T) {
+	s := newSignInServer(t)
+	ctx := context.Background()
+	s.account(t, "dana", api.RoleDeployer)
+	if err := s.svc.ResetTOTP(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), "dana", "lost phone"); err != nil {
+		t.Fatal(err)
+	}
+	pr, pw := io.Pipe()
+	out := &uriWatcher{uris: make(chan string, 1)}
+	s.h.cli.Stdin, s.h.cli.Stdout = pr, out
+	go func() {
+		fmt.Fprint(pw, "dana\n"+loginPassword+"\n\n")
+		uri := <-out.uris
+		fmt.Fprint(pw, totpCode(uriSecret(t, uri), s.clock.Now())+"\n")
+		pw.Close()
+	}()
+	if c := s.h.run("login", "--confirm"); c != 0 {
+		t.Fatalf("exit %d: %s", c, s.h.stderr)
+	}
+	stdout := out.String()
+	if strings.Count(stdout, "otpauth://totp/SheerGlass:dana?") != 1 || !strings.Contains(stdout, "signed in as dana") {
+		t.Errorf("stdout = %q", stdout)
+	}
+	if a := s.tokenOrg(t); a.Name != "dana" || a.Org != api.DefaultOrg {
+		t.Errorf("token acts as %+v", a)
+	}
+}

@@ -539,7 +539,7 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
 sheerglass accept-invite <code>     # create your account from an invite; prints the authenticator URI once
 sheerglass login [--org acme]       # account, password and authenticator code; writes a 12-hour token
 sheerglass org use acme             # sign in again, for another of your organisations
-sheerglass login --confirm          # first sign-in when accept-invite did not confirm the code
+sheerglass login --confirm          # first sign-in when accept-invite did not confirm the code, or after a TOTP reset
 ```
 
 - These ask for a person's password and authenticator code on the
@@ -554,8 +554,19 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   confirms it and signs in. Until a code is confirmed the account cannot
   sign in otherwise; `login --confirm` does it later. An organisation
   invite makes the account a member with the invite's role; a platform
-  invite makes an operator of no organisation, which cannot sign in until
-  an organisation invites it.
+  invite makes an operator of no organisation.
+- An operator of no organisation signs in to a **platform token**: 12
+  hours, the operator permission only, of no organisation. It reaches only
+  the `/v1/platform/` routes (`sheerglass platform ...`,
+  `invite --platform`); every route that acts on an organisation refuses it
+  with 403.
+- After an operator resets an account's TOTP (a lost device, see
+  `platform accounts reset-totp`), the account signs in with
+  `login --confirm`: leave the code empty; the password alone (counted and
+  limited as a sign-in) gets a new `otpauth://` URI, printed once, and a
+  code from it confirms it and signs in. Until then plain `login` is
+  refused. The reset deliberately makes the password enough to enrol a new
+  device once.
 - `login` writes a personal token named `signin <time>` to the configured
   token file (replacing it, mode 0600). It acts in the organisation
   `--org` names (default: your first by name) with every scope your role
@@ -577,8 +588,10 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   `{"account":"dana","password":"...","totp":"123456","org":"acme"}`),
   `POST /v1/invites/accept` (body `{"code":"...","name":"dana","password":"..."}`,
   answers `account_id` and `totp_uri`) and `POST /v1/account/totp` (the
-  sign-in body; confirms a new account's code). A refusal is 401 with one
-  body for every reason. Answers carrying a token or the URI are
+  sign-in body; confirms a new account's code; for an account whose TOTP
+  was reset, the password alone answers `{"account":"dana","totp_uri":"..."}`
+  and no token, and the next call with a code confirms it). A refusal is
+  401 with one body for every reason. Answers carrying a token or the URI are
   `Cache-Control: no-store`.
 
 ### Organisations, members and tokens
@@ -638,6 +651,46 @@ sheerglass tokens revoke <id>
   `{"name":"ci","scopes":["deploy"],"integration":false,"expires_seconds":0}`,
   0 for no expiry), `DELETE /v1/tokens/{id}`. Answers carrying an invite
   code or a token are `Cache-Control: no-store`.
+
+### Operators: the platform
+
+```sh
+sheerglass platform orgs [--json]               # every organisation: names, members and roles, apps and their state, counts
+sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, a lock in force, organisations
+sheerglass platform accounts operator dana on --reason "second operator"   # or off
+sheerglass platform accounts unlock dana --reason "ticket 42"
+sheerglass platform accounts reset-totp dana --reason "lost phone"
+sheerglass platform audit [--action account.unlock]   # the _platform audit log
+```
+
+- All need the operator permission (an operator account, or the
+  account-less owner token of an older box). A platform token works.
+- **Operators see names, not content.** `platform orgs` never shows env,
+  secrets, logs or settings values. An operator acting on an organisation
+  it is not a member of is refused (403) everything that may carry an
+  app's secrets or its users' data: env, logs, a run's output, copying out
+  of a volume, revealing and listing secrets, settings and the
+  organisation's audit log. Each such refusal is written to the
+  `_platform` log as `operator.refuse` with the organisation and the
+  method; `platform orgs` is written there as `platform.orgs`.
+- Each account change needs `--reason` (non-empty, at most 500
+  characters); it is refused before anything is sent without one, and the
+  reason is written with the change to the `_platform` log
+  (`account.operator`, `account.unlock`, `account.totp.reset`), never to
+  the account's organisations.
+- `operator ... off` is refused for the last operator account, and `on` for
+  an account whose TOTP is not confirmed. Turning it off ends the
+  account's platform tokens.
+- `unlock` lifts a sign-in lock at once (five failures lock an account for
+  15 minutes).
+- `reset-totp` deletes the account's authenticator seed and ends its
+  tokens and web sessions in every organisation; the person then runs
+  `login --confirm` (see Signing in).
+- API: `GET /v1/platform/orgs`, `GET /v1/platform/accounts`,
+  `PUT /v1/platform/accounts/{account}/operator` (body
+  `{"on":true,"reason":"..."}`), `POST /v1/platform/accounts/{account}/unlock`
+  and `POST /v1/platform/accounts/{account}/reset-totp` (body
+  `{"reason":"..."}`; 204), `GET /v1/platform/audit?action=&actor=&target=&order=desc&limit=`.
 
 ### Nodes and tokens
 

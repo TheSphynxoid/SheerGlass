@@ -65,6 +65,13 @@ commands:
   tokens create --name N --scope S... [--integration] [--expires D]
                                  (an API token, shown once)
   tokens revoke <id>
+  platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
+  platform accounts [--json]     (operators: every account, its TOTP, lock and organisations)
+  platform accounts operator <account> on|off --reason "..."
+  platform accounts unlock <account> --reason "..."
+  platform accounts reset-totp <account> --reason "..."
+                                 (a lost device: ends its sessions and tokens; it sets TOTP up again)
+  platform audit [--action A]    (operators: the platform audit log)
   backup list [--json]
   backup run <app>/<resource>
   backup check [--full] <app>/<resource>
@@ -212,6 +219,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.invite(ctx, args)
 	case "tokens":
 		return c.tokens(ctx, args)
+	case "platform":
+		return c.platform(ctx, args)
 	case "login":
 		return c.login(ctx, args)
 	case "org":

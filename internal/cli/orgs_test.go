@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -32,7 +34,12 @@ func realServer(t *testing.T) (*harness, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	hs := httptest.NewServer(api.New(api.Options{Store: st, Audit: audit.New(st)}).Handler())
+	log := audit.New(st)
+	master := make([]byte, secrets.KeySize)
+	if _, err := rand.Read(master); err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(st, log, master)}).Handler())
 	t.Cleanup(hs.Close)
 	if _, err := st.EnsureOrg(ctx, api.DefaultOrg); err != nil {
 		t.Fatal(err)
