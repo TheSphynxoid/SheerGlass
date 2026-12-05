@@ -158,7 +158,7 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 				// The account is gone or no longer a member of the
 				// session's organisation (or the session predates
 				// accounts): the session ends.
-				if err := u.sessions.Delete(r.Context(), cookie); err != nil {
+				if err := u.sessions.End(r.Context(), cookie); err != nil {
 					internalError(w, err)
 					return
 				}

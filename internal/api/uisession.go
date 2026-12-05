@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -78,8 +77,7 @@ func (s *Service) ConfirmSignIn(ctx context.Context, req SignInRequest) (SignInR
 	if res.TOTPURI != "" {
 		return res, nil
 	}
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: name, Action: "signin", Target: name,
-		Data: map[string]any{"addr": req.Addr}}); err != nil {
+	if _, err := s.log.Append(ctx, signinEntry(name, req.Addr)); err != nil {
 		return SignInResult{}, fmt.Errorf("api: sign in: %w", err)
 	}
 	return res, nil

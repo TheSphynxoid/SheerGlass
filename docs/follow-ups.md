@@ -215,8 +215,15 @@ listed.
   hide what they refuse.
 - **An invite link carries the code in its path.** `/invite/<code>` can sit
   in a browser's history and a proxy's access log until the invite is used
-  or expires (72 hours); the box's own server does not log it. Fix: take the
+  or expires (72 hours). The box's own server logs the route pattern
+  (`/invite/{code}`), never the path, and nothing else logs it. Fix: take the
   code from the URL fragment with a small script, or post it from a page.
+- **A lost authenticator URI cannot be shown again.** The URI and QR are in
+  the one response that made the seed; a refused confirmation (or a closed
+  tab) gives the account a pending seed nobody can read, and no way out
+  until an operator resets it (`platform accounts reset-totp`), after which
+  the password alone enrols a new one. Fix: let the account re-enrol from a
+  pending state with its password.
 - **A UI session has no way to reach the operator's platform views yet.**
   An operator who belongs to no organisation cannot sign in to the UI (a
   session acts in one); the operator pages (accounts, platform audit)

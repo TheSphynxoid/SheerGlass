@@ -9,6 +9,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
 // The Members and Account pages: who belongs to the organisation, with
@@ -77,7 +78,7 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 func (u *UI) refused(w http.ResponseWriter, r *http.Request, q *request, sec string, err error, again func(code int, n *pages.Notice)) {
 	code, _ := api.ErrorStatus(err)
 	if code == http.StatusInternalServerError {
-		log.Printf("sheerglassd: ui: %s %s: %v", r.Method, r.URL.Path, err)
+		log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
 	}
 	n := appNotice(sec, err)
 	again(code, &n)
@@ -185,18 +186,37 @@ func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request,
 }
 
 // leaveOrg takes the account out of the session's organisation, after the
-// box was ticked. The service ends the account's tokens and sessions
-// there, this one included, so the browser signs in again.
+// box was ticked. The service ends the account's tokens and sessions there,
+// this one included; the browser moves on to the account's next
+// organisation (by name) in a new session, or, with none left, signs out.
 func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 	var err error
+	var next *api.OrgView
 	if formValue(r, "confirm") != "yes" {
 		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to leave. Nothing was changed."}
 	} else {
+		if orgs, oerr := u.svc.AccountOrgs(r.Context(), q.sess.AccountID); oerr == nil {
+			for i := range orgs {
+				if orgs[i].ID != q.sess.Org {
+					next = &orgs[i]
+					break
+				}
+			}
+		}
 		_, err = u.svc.LeaveOrg(r.Context(), u.actor(q))
 	}
 	if err != nil {
 		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n) })
 		return
+	}
+	if next != nil {
+		cookie, cerr := u.sessions.Create(r.Context(), next.ID, q.sess.AccountID, q.actor.Name)
+		if cerr == nil {
+			setCookie(w, cookie, int(session.MaxAge.Seconds()))
+			redirect(w, r, "/")
+			return
+		}
+		log.Printf("sheerglassd: ui: starting the next organisation's session after leaving: %v", cerr)
 	}
 	clearCookie(w)
 	redirect(w, r, signInPath)

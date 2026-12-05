@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -166,6 +167,17 @@ func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session,
 // Delete ends the session cookie names and audits ui.sign_out. An unknown
 // cookie is not an error.
 func (s *Store) Delete(ctx context.Context, cookie string) error {
+	return s.end(ctx, cookie, "ui.sign_out")
+}
+
+// End ends the session cookie names because the server no longer accepts it
+// (its account was removed from the organisation, or demoted out of it) and
+// audits ui.session_ended, not a sign-out. An unknown cookie is not an error.
+func (s *Store) End(ctx context.Context, cookie string) error {
+	return s.end(ctx, cookie, "ui.session_ended")
+}
+
+func (s *Store) end(ctx context.Context, cookie, action string) error {
 	if cookie == "" {
 		return nil
 	}
@@ -184,35 +196,58 @@ func (s *Store) Delete(ctx context.Context, cookie string) error {
 		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_out", Target: org})
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: action, Target: org})
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("session: delete: %w", err)
+		return fmt.Errorf("session: end: %w", err)
 	}
 	return nil
 }
 
 // DeleteAll ends every session of account, in every organisation, and
-// audits ui.sign_out_all in org (the one the caller acts in) with the
-// number ended. name is the account's name for the audit.
+// audits ui.sign_out_all in the log of each organisation that had one (and
+// in org, the one the caller acts in, whose own session counts) with the
+// number ended there. name is the account's name for the audit.
 func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error {
 	if org == "" || account == "" || name == "" {
 		return errors.New("session: org, account and name required")
 	}
 	ctx = uiCtx(ctx)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		res, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE account_id=?`, account)
+		rows, err := tx.Q().QueryContext(ctx, `SELECT org_id, COUNT(*) FROM sessions WHERE account_id=? GROUP BY org_id ORDER BY org_id`, account)
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
+		counts := map[string]int{org: 0}
+		var orgs []string
+		for rows.Next() {
+			var o string
+			var n int
+			if err := rows.Scan(&o, &n); err != nil {
+				rows.Close()
+				return err
+			}
+			counts[o] = n
+			orgs = append(orgs, o)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_out_all", Target: org,
-			Data: map[string]any{"sessions": n}})
-		return err
+		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE account_id=?`, account); err != nil {
+			return err
+		}
+		if !slices.Contains(orgs, org) {
+			orgs = append(orgs, org)
+		}
+		for _, o := range orgs {
+			if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: o, Actor: name, Action: "ui.sign_out_all", Target: o,
+				Data: map[string]any{"sessions": counts[o]}}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("session: delete all: %w", err)

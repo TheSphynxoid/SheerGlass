@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"log"
 	"net/http"
 
@@ -69,7 +70,7 @@ func (u *UI) enrol(w http.ResponseWriter, r *http.Request, _ *request) {
 		return
 	}
 	switch err := u.startSession(w, r, res, req.Account); {
-	case err == errNoOrganisation:
+	case errors.Is(err, errNoOrganisation):
 		u.renderEnrol(w, r, http.StatusForbidden, pages.EnrolProps{Account: req.Account, Message: err.Error()})
 	case err != nil:
 		internalError(w, err)

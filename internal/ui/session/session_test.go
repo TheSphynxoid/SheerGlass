@@ -261,6 +261,9 @@ func TestDeleteAll(t *testing.T) {
 	if len(es) != 1 || es[0].Source != audit.SourceUI || es[0].Actor != "dana" {
 		t.Errorf("ui.sign_out_all entries = %+v", es)
 	}
+	if es, err := log.List(ctx, "other", audit.Filter{Action: "ui.sign_out_all"}); err != nil || len(es) != 1 || es[0].Data["sessions"] != float64(1) {
+		t.Errorf("the other organisation's ui.sign_out_all = %+v, %v", es, err)
+	}
 	if err := s.DeleteAll(ctx, org, "", "dana"); err == nil {
 		t.Error("DeleteAll without an account succeeded")
 	}
@@ -319,5 +322,27 @@ func TestCSRFToken(t *testing.T) {
 	}
 	if a == "cookie-a" || len(a) != 43 {
 		t.Errorf("CSRFToken length %d, want 43 (base64url sha256)", len(a))
+	}
+}
+
+// End audits ui.session_ended, not a sign-out.
+func TestEndIsNotASignOut(t *testing.T) {
+	s, _, log, _ := newStore(t)
+	ctx := context.Background()
+	cookie, err := s.Create(ctx, org, "acc-dana", "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.End(ctx, cookie); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Lookup(ctx, cookie); !errors.Is(err, ErrNoSession) {
+		t.Errorf("the session survived End: %v", err)
+	}
+	if es, _ := log.List(ctx, org, audit.Filter{Action: "ui.session_ended"}); len(es) != 1 || es[0].Actor != legacyActor { // no accounts row in this store
+		t.Errorf("ui.session_ended = %+v", es)
+	}
+	if es, _ := log.List(ctx, org, audit.Filter{Action: "ui.sign_out"}); len(es) != 0 {
+		t.Errorf("End was audited as a sign-out: %+v", es)
 	}
 }

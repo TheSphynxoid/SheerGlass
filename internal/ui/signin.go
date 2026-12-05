@@ -16,12 +16,21 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
+// routeOf is the route pattern r matched, for logs: never its path, which
+// may carry a secret (an invite code).
+func routeOf(r *http.Request) string {
+	if r.Pattern != "" {
+		return r.Pattern
+	}
+	return "(no route)"
+}
+
 // render writes c as an HTML page with status code.
 func render(w http.ResponseWriter, r *http.Request, code int, c templ.Component) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(code)
 	if err := c.Render(r.Context(), w); err != nil {
-		log.Printf("sheerglassd: ui: render %s: %v", r.URL.Path, err)
+		log.Printf("sheerglassd: ui: render %s: %v", routeOf(r), err)
 	}
 }
 

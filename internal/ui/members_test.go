@@ -37,10 +37,10 @@ func TestInviteLinkNotInLaterPages(t *testing.T) {
 	if !strings.Contains(page, "/invite/"+code) || !strings.Contains(page, "not shown again") {
 		t.Fatal("the answer lacks the link or says nothing about it being shown once")
 	}
-	other := newClient(t)
 	f.signInAs(t, f.defaultAccount(t)) // a second session of the same account
-	second, secondCookie := f.client, f.cookie
-	_ = secondCookie
+	second := f.client
+	vera := f.account(t, "vera", api.RoleViewer)
+	other := f.signInAs(t, vera) // another account's session
 	for _, c := range []*http.Client{second, other} {
 		for _, p := range []string{"/members", "/tokens", "/account", "/", "/audit", "/apps", "/settings", "/sign-in", "/invite"} {
 			res := f.get(t, c, p, nil)
@@ -55,6 +55,7 @@ func TestInviteLinkNotInLaterPages(t *testing.T) {
 			t.Errorf("the audit entry carries the code: %+v", e)
 		}
 	}
+	f.signIn(t) // back to the owner
 	// The same answer, asked again, makes another invite: the first is not
 	// recoverable.
 	_, code2 := f.inviteFrom(t, "viewer")
@@ -105,7 +106,6 @@ func TestViewerSeesNoWriteButtons(t *testing.T) {
 	eli := f.account(t, "eli", api.RoleDeployer)
 
 	// What each role sees of /members.
-	writeControls := []string{"Change role", `value="remove"`, ">Remove<", "Make an invite link", `id="invite"`, "/members/invite"}
 	f.signIn(t)
 	owner := f.pageText(t, f.client, "/members")
 	for _, want := range []string{"Change role", ">Remove<", "Make an invite link", `<option value="owner"`} {
@@ -121,7 +121,6 @@ func TestViewerSeesNoWriteButtons(t *testing.T) {
 				t.Errorf("%s sees %q on /members", who.Name, bad)
 			}
 		}
-		_ = writeControls
 		if !strings.Contains(b, "vera") || !strings.Contains(b, "dana") {
 			t.Errorf("%s does not see the member list", who.Name)
 		}
@@ -261,6 +260,28 @@ func TestOwnRoleChangeSignsOut(t *testing.T) {
 	}
 	if f.signedIn(t, f.client) {
 		t.Error("the session survived the account's own demotion")
+	}
+}
+
+// Leaving an organisation of several moves the session to the next one; the
+// last organisation signs the browser out.
+func TestLeaveMovesToTheNextOrg(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	vera := f.account(t, "vera", api.RoleOwner) // a second owner, so dana may leave
+	_ = vera
+	acme := f.otherOrg(t, f.dana, "acme", "Acme")
+	res := f.post(t, "/org/leave", url.Values{"confirm": {"yes"}})
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" || sessionCookie(res) == nil {
+		t.Fatalf("leave: %d to %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	f.cookie = sessionCookie(res).Value
+	sess, err := f.sessions.Lookup(context.Background(), f.cookie)
+	if err != nil || sess.Org != acme.ID {
+		t.Fatalf("the new session = %+v, %v; want it in acme", sess, err)
+	}
+	if !f.signedIn(t, f.client) {
+		t.Error("not signed in after leaving")
 	}
 }
 

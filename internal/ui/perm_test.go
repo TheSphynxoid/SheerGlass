@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
@@ -149,5 +152,42 @@ func TestSessionActorFollowsTheRole(t *testing.T) {
 	}
 	if _, err := f.sessions.Lookup(ctx, f.cookie); err == nil {
 		t.Error("the removed member's session survived")
+	}
+	if len(f.auditOf(t, "ui.session_ended")) != 1 || len(f.auditOf(t, "ui.sign_out")) != 0 {
+		t.Errorf("the ended session is audited as %d ui.session_ended and %d ui.sign_out, want 1 and 0",
+			len(f.auditOf(t, "ui.session_ended")), len(f.auditOf(t, "ui.sign_out")))
+	}
+}
+
+// A session made before sessions carried an account (account_id ”, what
+// migration 0016 gives every existing row) is no session: its first use
+// deletes it and sends the browser to sign in.
+func TestPreAccountSessionIsDeletedOnFirstUse(t *testing.T) {
+	f := newUIFixture(t)
+	f.defaultAccount(t)
+	const cookie = "pre-accounts-session-cookie-value-0123456789"
+	h := sha256.Sum256([]byte(cookie))
+	now := time.Now().UnixNano()
+	if _, err := f.st.DB().Exec(`INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
+		fixtureOrg, hex.EncodeToString(h[:]), now, now); err != nil {
+		t.Fatal(err)
+	}
+	var acc string
+	if err := f.st.DB().QueryRow(`SELECT account_id FROM sessions`).Scan(&acc); err != nil || acc != "" {
+		t.Fatalf("a row made without an account has account_id %q, %v; want ''", acc, err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, f.hs.URL+"/", nil)
+	req.AddCookie(&http.Cookie{Name: session.CookieName, Value: cookie})
+	res, err := newClient(t).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in" {
+		t.Errorf("status %d to %q, want 303 to /sign-in", res.StatusCode, res.Header.Get("Location"))
+	}
+	var n int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d sessions left, %v", n, err)
 	}
 }

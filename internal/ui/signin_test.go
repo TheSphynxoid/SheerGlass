@@ -1,10 +1,15 @@
 package ui
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"html"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -352,3 +357,29 @@ func TestInviteAndEnrolNeedTheOrigin(t *testing.T) {
 		}
 	}
 }
+
+// A render that fails logs the route pattern, never the path: an invite
+// code in /invite/<code> stays out of the server log.
+func TestRenderFailureLogsNoInviteCode(t *testing.T) {
+	f := newUIFixture(t)
+	const code = "invite-code-that-must-not-be-logged"
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	req := httptest.NewRequest(http.MethodGet, "/invite/"+code, nil)
+	rec := &failingWriter{header: http.Header{}}
+	f.ui.Handler().ServeHTTP(rec, req)
+	if !strings.Contains(logged.String(), "render GET /invite/{code}") {
+		t.Fatalf("the failure was not logged with its pattern: %q", logged.String())
+	}
+	if strings.Contains(logged.String(), code) {
+		t.Errorf("the log carries the invite code: %q", logged.String())
+	}
+}
+
+// failingWriter is a ResponseWriter whose body write fails.
+type failingWriter struct{ header http.Header }
+
+func (w *failingWriter) Header() http.Header       { return w.header }
+func (w *failingWriter) WriteHeader(int)           {}
+func (w *failingWriter) Write([]byte) (int, error) { return 0, errors.New("write: connection reset") }

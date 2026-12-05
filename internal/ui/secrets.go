@@ -123,7 +123,7 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 		code, _ := api.ErrorStatus(err)
 		n := appNotice(sec, err)
 		if code == http.StatusInternalServerError {
-			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, r.URL.Path, err)
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
 		}
 		if !isHTMX(r) {
 			key := app
@@ -150,7 +150,7 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 	note := fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04"))
 	if err != nil {
 		// The write went through; only the list could not be read back.
-		log.Printf("sheerglassd: ui: %s %s: reading the group after the set: %v", r.Method, r.URL.Path, err)
+		log.Printf("sheerglassd: ui: %s %s: reading the group after the set: %v", r.Method, routeOf(r), err)
 		w.Header().Set("HX-Retarget", "#"+sec+"-notice")
 		w.Header().Set("HX-Reswap", "innerHTML")
 		render(w, r, http.StatusOK, pages.NoticeLine(pages.Notice{Section: sec, Message: note + " Reload the page to see it."}))
