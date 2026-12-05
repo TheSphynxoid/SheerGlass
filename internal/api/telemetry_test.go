@@ -286,6 +286,67 @@ func TestLogsFollowStreams(t *testing.T) {
 	}
 }
 
+// A followed log stream ends once its token is revoked, or its account
+// stops being a member, while the stream is open.
+func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
+	old := logsRecheck
+	logsRecheck = 20 * time.Millisecond
+	t.Cleanup(func() { logsRecheck = old })
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"first","sheerglass.service":"web"}`+"\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(hs.Close)
+	conf := telemetryConf
+	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	vic := memberActor(t, f.st, org, "vic", RoleViewer)
+	for _, tc := range []struct {
+		name string
+		end  func(tok string)
+	}{
+		{"token revoked", func(tok string) {
+			if _, err := f.st.DB().Exec(`DELETE FROM api_tokens WHERE hash=?`, hashToken(tok)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"member removed", func(string) {
+			if err := f.st.RemoveMember(context.Background(), org, vic.Account); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tok := putToken(t, f.st, org, vic.Account, kindPersonal, tc.name, []string{"read"}, time.Time{})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			rc, err := NewClient(f.http.URL, tok).Logs(ctx, "galerie", "", time.Minute, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rc.Close()
+			line := make([]byte, len("2026-12-02T10:00:00Z web first\n"))
+			if _, err := io.ReadFull(rc, line); err != nil {
+				t.Fatalf("first line: %v", err)
+			}
+			// Still allowed: the stream stays open over several checks.
+			time.Sleep(100 * time.Millisecond)
+			tc.end(tok)
+			done := make(chan error, 1)
+			go func() { _, err := io.Copy(io.Discard, rc); done <- err }()
+			select {
+			case <-done:
+				if ctx.Err() != nil {
+					t.Fatal("the stream ended only at the test's deadline")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the stream stayed open after access ended")
+			}
+		})
+	}
+}
+
 func TestRedeployKeepsConfigHashes(t *testing.T) {
 	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
 	ctx := context.Background()
