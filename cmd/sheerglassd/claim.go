@@ -64,6 +64,27 @@ func openState(cfgPath string) (*config.Server, *store.Store, error) {
 	return cfg, st, nil
 }
 
+// openStateCurrent opens the state database like openState, but never
+// migrates it: a database whose schema is not this binary's (a box rolled
+// back to an older release, or one newer than this binary) is refused and
+// left untouched, so a root command cannot move a restored database
+// forward under the release that runs it.
+func openStateCurrent(cfgPath string) (*config.Server, *store.Store, error) {
+	cfg, err := config.LoadServer(cfgPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	dbPath := filepath.Join(cfg.StateDir, stateDB)
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil, nil, fmt.Errorf("no state database (run `sheerglassd init` first): %w", err)
+	}
+	st, err := store.OpenCurrent(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, st, nil
+}
+
 // readPassword reads a new password: on a terminal twice, without echo;
 // otherwise one line of stdin (its line ending removed).
 func readPassword() (string, error) {
@@ -173,9 +194,9 @@ func runBoxToken(args []string, out io.Writer) error {
 	if !isRoot() {
 		return errors.New("box-token runs as root on the box (sudo sheerglassd box-token)")
 	}
-	cfg, st, err := openState(*cfgPath)
+	cfg, st, err := openStateCurrent(*cfgPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("box-token: %w", err)
 	}
 	defer st.Close()
 	if err := replaceBoxToken(context.Background(), st, cfg.OrgDefault, *path); err != nil {
@@ -252,9 +273,9 @@ func runRevokeLegacyTokens(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("revoke-legacy-tokens: read the box token (run as root): %w", err)
 	}
-	_, st, err := openState(*cfgPath)
+	_, st, err := openStateCurrent(*cfgPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("revoke-legacy-tokens: %w", err)
 	}
 	defer st.Close()
 	ctx := context.Background()

@@ -80,9 +80,10 @@ code:
   `internal/release` and `cmd/sheerglassd` assert these; keep them.
 - **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
   `internal/runtime/docker`, `cmd/sheerglassd/update.go`,
-  `cmd/sheerglassd/autoupdate.go`, `cmd/sheerglass-agent/selfupgrade.go`,
-  and the agent's follow code in `internal/agent/follow.go`) gets a review
-  before it merges.
+  `cmd/sheerglassd/autoupdate.go`, `cmd/sheerglassd/claim.go` (`box-token`,
+  `revoke-legacy-tokens`), `cmd/sheerglass-agent/selfupgrade.go`, and the
+  agent's follow code in `internal/agent/follow.go`) gets a review before
+  it merges.
 - **Commits:** stage files by explicit path. No AI attribution trailers.
   Don't push, merge or tag without the owner's approval.
 - **Docs:** user-facing behaviour changes update `docs/install.md` or

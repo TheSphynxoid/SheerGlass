@@ -767,11 +767,23 @@ agent upgrade that changed the same agent must then be rolled back first
 (`--agent-only`). An upgrade cut short (a reboot mid-upgrade) can be rolled
 back the same way.
 
-A rollback uses `/etc/sheerglass/box.token` once it exists. Rolling back
-(`--backup`) to a database from before `box-token` ran, or to a release
-older than accounts, gets 401 on its health check and audit record: run
-`sudo sheerglassd box-token` again, or pass `--owner-token-file` with a
-token that works in the restored database.
+A rollback uses `/etc/sheerglass/box.token` once it exists. A rollback that
+restores a database without that token gets 401 on its health check and
+audit record; what to do depends on where it went back to:
+
+- **To a release with accounts** (a `--backup` from before `box-token`
+  ran): once the rollback finished, run `sudo sheerglassd box-token` (the
+  restored release's, which matches the restored database).
+- **To a release before accounts** (v0.7.0 and older): that database knows
+  only the owner token, so pass the copy kept in step 5 of "Upgrading a box
+  that has an owner token": `sudo sheerglassd rollback --owner-token-file
+  /root/owner.token.pre-accounts`, and put it back as
+  `/etc/sheerglass/owner.token` (0600, owned by root) for the older
+  release's upgrade path. Never run a newer `sheerglassd` (`serve`,
+  `box-token`, `claim-owner`) against the restored database: `serve` would
+  migrate it forward again. `box-token` and `revoke-legacy-tokens` refuse a
+  database whose schema is not their own ("this database is schema N; run
+  the matching sheerglassd") and leave it untouched.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
@@ -898,7 +910,10 @@ unless one says otherwise; each one needs the one before it.
 
    It asks for the account, the password and a code from the
    authenticator app. Check that `sheerglass apps` works with the token it
-   wrote, and that the UI signs you in.
+   wrote, and that the UI signs you in. `sheerglass login` replaces the
+   owner token stored on the laptop with the account's token: from here on
+   the box's `/etc/sheerglass/owner.token` is the only copy of the owner
+   token (see step 5).
 3. Give the upgrade path its own token, as root, while `sheerglassd` runs
    (or `chown sheerglass:sheerglass` the state directory's files after):
 
@@ -922,15 +937,26 @@ unless one says otherwise; each one needs the one before it.
    token); in that case go back to step 3. Anything still using the old
    owner token (a script, CI) stops working at this step: give it a
    token from `sheerglass tokens create --integration` first.
-5. Delete the file `/etc/sheerglass/owner.token`, which the command
-   leaves for you.
+5. Keep a root-only copy of the owner token, then delete the file
+   `/etc/sheerglass/owner.token`, which the command leaves for you:
+
+   ```sh
+   sudo install -m 0600 -o root -g root /etc/sheerglass/owner.token /root/owner.token.pre-accounts
+   sudo rm /etc/sheerglass/owner.token
+   ```
+
+   The token no longer works on this box (step 4 revoked it), but a
+   rollback to a release before accounts restores a database in which it
+   is the only credential: without the copy that box has no working token
+   at all. Keep it until you no longer want to roll back past accounts,
+   then delete it (`sudo rm /root/owner.token.pre-accounts`).
 
 Do not run step 4 before step 3. A box that never runs steps 4 and 5 keeps
 a working legacy owner token; it is not a vulnerability the upgrade
 introduces, but accounts, roles and the audit's actor names only mean
 something once it is gone. A rollback to a release older than accounts
-restores a database without these tokens: see "Upgrading" above for what
-to do then.
+restores a database without the box token or any account: see "Rolling
+back an upgrade" above for what to do then.
 
 ## Settings reference
 

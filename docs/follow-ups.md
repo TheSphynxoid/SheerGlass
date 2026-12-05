@@ -196,10 +196,15 @@ listed.
   `box-token` ran, or a rollback to a release older than accounts, restores
   a database that does not hold that token: the rollback's health check and
   audit record get 401, whether or not the legacy tokens were revoked.
-  Recovery: `sudo sheerglassd box-token` again, or `--owner-token-file`
-  with a token that works in the restored database. Fix: have rollback
-  re-mint the box token into the restored database, or fall back to a
-  working token.
+  Recovery within releases with accounts: `sudo sheerglassd box-token`,
+  run by the restored release. Recovery to a release before accounts:
+  `--owner-token-file` with the owner token copy kept when it was deleted
+  (`/root/owner.token.pre-accounts`, 0600); without that copy, and with
+  the laptop's token replaced by `sheerglass login`, the restored box has
+  no working token. Never run a newer `sheerglassd` against the restored
+  database (`box-token` and `revoke-legacy-tokens` refuse a schema not
+  their own; `serve` would migrate it). Fix: have rollback re-mint the
+  box token into the restored database, or fall back to a working token.
 - **A failed `init` cannot simply be re-run.** `init` refuses once
   `state.db` exists, so a failure after it opened the database (writing the
   invite or the box token, say) blocks a retry; the error names the files

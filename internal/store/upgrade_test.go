@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -47,5 +48,37 @@ func TestSchemaVersionOfEmptyDatabase(t *testing.T) {
 	}
 	if _, err := SchemaVersion(context.Background(), db); err == nil {
 		t.Fatal("missing database accepted")
+	}
+}
+
+// OpenCurrent opens a database at this build's schema and refuses, without
+// migrating, an older one.
+func TestOpenCurrentRefusesAnotherSchema(t *testing.T) {
+	ctx := context.Background()
+	p := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := OpenCurrent(p)
+	if err != nil {
+		t.Fatalf("OpenCurrent at the latest schema: %v", err)
+	}
+	cur.Close()
+	latest, _ := LatestMigration()
+	if _, err := s.DB().Exec(`DELETE FROM schema_migrations WHERE version=?`, latest); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	_, err = OpenCurrent(p)
+	var mm *SchemaMismatchError
+	if !errors.As(err, &mm) || mm.Have != latest-1 || mm.Want != latest {
+		t.Fatalf("OpenCurrent on an older schema: %v", err)
+	}
+	if v, err := SchemaVersion(ctx, p); err != nil || v != latest-1 {
+		t.Errorf("schema after the refusal = %d, %v", v, err)
+	}
+	if _, err := OpenCurrent(filepath.Join(t.TempDir(), "missing.db")); err == nil {
+		t.Error("OpenCurrent made a missing database")
 	}
 }

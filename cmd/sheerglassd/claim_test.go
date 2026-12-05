@@ -347,3 +347,72 @@ func TestUpgradeTokenFileDefault(t *testing.T) {
 		t.Errorf("with box.token: %s", got)
 	}
 }
+
+// box-token and revoke-legacy-tokens never migrate the database: on a box
+// rolled back to a release before accounts (a schema-15 database) they
+// refuse and leave it, and box.token, as they were.
+func TestBoxCommandsRefuseAnOlderSchema(t *testing.T) {
+	b := newBox(t)
+	owner := b.legacyOwner(t)
+	ctx := context.Background()
+	db := b.st.DB()
+	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version > 15`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadServer(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(cfg.StateDir, stateDB)
+	before, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxBefore := b.readFile(t, b.boxToken)
+	asRoot(t, true)
+	for _, args := range [][]string{
+		{"box-token", "-config", b.cfg, "-box-token-file", b.boxToken},
+		{"revoke-legacy-tokens", "-config", b.cfg, "-box-token-file", b.boxToken},
+	} {
+		var out bytes.Buffer
+		err := run(args, &out)
+		if err == nil || !strings.Contains(err.Error(), "schema 15") || !strings.Contains(err.Error(), "matching sheerglassd") {
+			t.Errorf("%s on a schema-15 database: %v", args[0], err)
+		}
+		if err != nil && (strings.Contains(err.Error(), boxBefore) || strings.Contains(err.Error(), owner)) {
+			t.Errorf("%s error carries a token", args[0])
+		}
+	}
+	if v, err := store.SchemaVersion(ctx, dbPath); err != nil || v != 15 {
+		t.Errorf("schema after the refusals = %d, %v; want 15", v, err)
+	}
+	after, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("a refused command changed the database file")
+	}
+	if got := b.readFile(t, b.boxToken); got != boxBefore {
+		t.Error("a refused box-token replaced box.token")
+	}
+	if _, err := b.svc.Authenticate(ctx, owner); err != nil {
+		t.Errorf("a refused revoke revoked: %v", err)
+	}
+}
+
+// A database newer than the binary is refused the same way.
+func TestBoxTokenRefusesANewerSchema(t *testing.T) {
+	b := newBox(t)
+	if _, err := b.st.DB().Exec(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'999_future.sql',0)`); err != nil {
+		t.Fatal(err)
+	}
+	asRoot(t, true)
+	err := run([]string{"box-token", "-config", b.cfg, "-box-token-file", b.boxToken}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "schema 999") {
+		t.Errorf("box-token on a newer database: %v", err)
+	}
+}
