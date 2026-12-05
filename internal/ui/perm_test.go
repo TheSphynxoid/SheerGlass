@@ -44,14 +44,27 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 			if rt.need != 0 {
 				t.Errorf("%s: no session, but needs %v", key, rt.need)
 			}
+		case platform:
+			// The operator's routes need the operator flag alone: a session of
+			// no organisation has no read. What they reach of an organisation
+			// (its app list, the shell's node and update notice) is reached
+			// only for a session that has one, whose role always reads, so
+			// the reach check below allows read for them.
+			if rt.need != needPlatform {
+				t.Errorf("%s: a platform route needs %v, want %v", key, rt.need, needPlatform)
+			}
 		default:
-			if !rt.need.Has(api.PermRead) {
+			if !rt.need.Has(api.PermRead) && rt.need != needSession {
 				t.Errorf("%s: needs %v, without read", key, rt.need)
 			}
 		}
 		reached := ix.ReachesAll("UI."+handlerName(rt.h), names)
+		allowed := rt.need
+		if rt.guard == platform {
+			allowed |= api.PermRead
+		}
 		for _, m := range slices.Sorted(maps.Keys(reached)) {
-			if need := api.MethodPerms[m]; !rt.need.Has(need) {
+			if need := api.MethodPerms[m]; !allowed.Has(need) {
 				t.Errorf("%s needs %v but reaches (*api.Service).%s, which needs %v, through %s",
 					key, rt.need, m, need, strings.Join(reached[m], " → "))
 			}

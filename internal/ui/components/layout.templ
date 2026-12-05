@@ -30,6 +30,11 @@ type LayoutProps struct {
 	// set, a one-line notice linking to the Updates page shows under the
 	// top bar.
 	UpdateNotice string
+	// Operator shows the Platform group in the sidebar (the session's
+	// account is an operator); PlatformOnly is a session of no
+	// organisation: the group stands alone and the topbar has no account
+	// page.
+	Operator, PlatformOnly bool
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form
@@ -78,7 +83,7 @@ templ Layout(p LayoutProps) {
 			if p.Context != nil {
 				@ContextSidebar(*p.Context, p.Version)
 			} else {
-				@Sidebar(p.Active, p.Version)
+				@SidebarWith(p.Active, p.Version, p.Operator, p.PlatformOnly)
 			}
 			<div class="shell-main">
 				@Topbar(p)

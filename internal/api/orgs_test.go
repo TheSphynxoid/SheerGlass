@@ -403,11 +403,11 @@ func TestInviteLinkShownOnceNotAudited(t *testing.T) {
 		t.Errorf("audit log carries the invite code")
 	}
 	// Platform invites: operator only, in the platform log.
-	if _, err := svc.CreatePlatformInvite(ctx, owner); kindOf(err) != KindForbidden {
+	if _, err := svc.CreatePlatformInvite(ctx, owner, ""); kindOf(err) != KindForbidden {
 		t.Errorf("non-operator platform invite: %v", err)
 	}
 	op := OwnerActor(org, audit.SourceCLI)
-	pcode, err := svc.CreatePlatformInvite(ctx, op)
+	pcode, err := svc.CreatePlatformInvite(ctx, op, "")
 	if err != nil {
 		t.Fatal(err)
 	}

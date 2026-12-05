@@ -367,7 +367,7 @@ account, in every organisation.
 
 With more than one organisation the top bar has a switcher. It lists only
 the organisations you are a member of, an operator's too: operators see
-other organisations through the platform commands, not by switching. The
+other organisations through the Platform pages, not by switching. The
 sidebar's **Members** page lists the organisation's members with their
 roles; owners change roles and remove members there, owners and admins make
 invite links (single use, 72 hours, shown once, at most your own role).
@@ -375,6 +375,22 @@ invite links (single use, 72 hours, shown once, at most your own role).
 ones (shown once) and revokes them. **Account** (the top bar's menu) shows
 your role and leaves the organisation. A control shows only to a session
 whose role allows it, and the server checks every action again.
+
+An **operator** account also sees a **Platform** group at the foot of the
+sidebar, under its own label: **Overview** (counts of organisations,
+accounts and pending invites, the accounts that still lack an authenticator,
+the update notice), **Organisations** (each one's members and roles, its apps
+and their state, and its counts: never env, secrets, logs or its own audit),
+**Accounts** and **Platform audit** (the `_platform` log, filtered by actor
+and action). An operator that belongs to no organisation (one made by an
+operator invite) lands on `/platform` after signing in and has only those
+pages. The account list has the row actions: unlock, reset the
+authenticator, make or remove an operator; the page also makes an operator
+invite link (shown once). Each asks for a reason, then shows what it will do
+and waits for your confirmation; the reason is written with the change to the
+`_platform` log. Anyone who is not an operator gets a 404 for every
+`/platform` page. These are the same operations as `sheerglass platform ...`
+and `sheerglass invite --platform`.
 
 The connection is plain HTTP inside the tailnet, which WireGuard encrypts,
 so the session cookie is not marked `Secure`. It is `HttpOnly` and

@@ -82,6 +82,10 @@ const (
 	// action routes change state: a session, the CSRF token and the
 	// Origin.
 	action
+	// platform routes are the operator's: a session whose account is an
+	// operator (the CSRF token and Origin too, for a POST). Anyone else
+	// gets 404, not 403: the section's existence is not advertised.
+	platform
 )
 
 // What a route needs of the session's actor. Every route behind a session
@@ -96,7 +100,13 @@ const (
 	needSecrets           = api.PermRead | api.PermSecrets
 	needMembers           = api.PermRead | api.PermMembers
 	needOperator          = api.PermRead | api.PermOperator
-	needSettings          = api.PermRead | api.PermWrite | api.PermSecrets // SaveSettings can repoint backup targets
+	// needSession is any signed-in session, an operator's of no
+	// organisation included (it has no PermRead): signing out.
+	needSession api.Perm = 0
+	// needPlatform is what a platform route needs: the operator flag. An
+	// operator of no organisation has nothing else.
+	needPlatform = api.PermOperator
+	needSettings = api.PermRead | api.PermWrite | api.PermSecrets // SaveSettings can repoint backup targets
 )
 
 // routes is the UI's one route table: New registers it and Routes lists
@@ -124,8 +134,17 @@ var routes = []struct {
 	{Route{http.MethodGet, "/tokens"}, page, needRead, (*UI).tokensPage},
 	{Route{http.MethodPost, "/tokens"}, action, needRead, (*UI).createToken},
 	{Route{http.MethodPost, "/tokens/{id}/revoke"}, action, needRead, (*UI).revokeToken},
-	{Route{http.MethodPost, "/sign-out"}, action, needRead, (*UI).signOut},
-	{Route{http.MethodPost, "/sign-out-everywhere"}, action, needRead, (*UI).signOutEverywhere},
+	{Route{http.MethodPost, "/sign-out"}, action, needSession, (*UI).signOut},
+	{Route{http.MethodPost, "/sign-out-everywhere"}, action, needSession, (*UI).signOutEverywhere},
+	{Route{http.MethodGet, "/platform"}, platform, needPlatform, (*UI).platformOverview},
+	{Route{http.MethodGet, "/platform/orgs"}, platform, needPlatform, (*UI).platformOrgsPage},
+	{Route{http.MethodGet, "/platform/orgs/{slug}"}, platform, needPlatform, (*UI).platformOrgPage},
+	{Route{http.MethodGet, "/platform/accounts"}, platform, needPlatform, (*UI).platformAccountsPage},
+	{Route{http.MethodGet, "/platform/audit"}, platform, needPlatform, (*UI).platformAuditPage},
+	{Route{http.MethodPost, "/platform/invites"}, platform, needPlatform, (*UI).platformInvite},
+	{Route{http.MethodPost, "/platform/accounts/{account}/operator"}, platform, needPlatform, (*UI).platformOperator},
+	{Route{http.MethodPost, "/platform/accounts/{account}/unlock"}, platform, needPlatform, (*UI).platformUnlock},
+	{Route{http.MethodPost, "/platform/accounts/{account}/reset-totp"}, platform, needPlatform, (*UI).platformResetTOTP},
 	{Route{http.MethodGet, "/{$}"}, page, needRead, (*UI).overview},
 	{Route{http.MethodGet, "/events/overview"}, stream, needRead, (*UI).overviewEvents},
 	{Route{http.MethodGet, "/apps"}, page, needRead, (*UI).appsPage},

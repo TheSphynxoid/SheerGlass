@@ -1,0 +1,162 @@
+package pages
+
+import (
+	"net/url"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// PlatformAccountRow is one account of the operator's list.
+type PlatformAccountRow struct {
+	Name     string
+	Operator bool
+	TOTP     bool
+	// Locked is when the sign-in lock ends ("" when none is in force).
+	Locked string
+	Orgs   []string
+}
+
+// PlatformConfirm is what an account action will do, shown before it is
+// confirmed: nothing has changed yet. The form posts Reason (and On) back
+// with the confirmation.
+type PlatformConfirm struct {
+	// Path is the action's route; Title names it ("Reset the authenticator
+	// of vera").
+	Path, Title string
+	Reason      string
+	// On is the operator action's value ("true" or "false"), "" for the
+	// others.
+	On      string
+	Effects []string
+	Button  string
+}
+
+// PlatformAccountsProps is /platform/accounts and the answers of its
+// actions. Invite is set only on the answer to making one.
+type PlatformAccountsProps struct {
+	Layout  components.LayoutProps
+	CSRF    string
+	Rows    []PlatformAccountRow
+	Notice  *Notice
+	Confirm *PlatformConfirm
+	Invite  *InviteLink
+}
+
+func accountPath(name, action string) string {
+	return "/platform/accounts/" + url.PathEscape(name) + "/" + action
+}
+
+// PlatformAccounts lists every account with its row actions, and makes
+// operator invites. Every action asks for a reason, then shows what it will
+// do before it is confirmed.
+templ PlatformAccounts(p PlatformAccountsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Accounts", itoa(len(p.Rows)))
+		@SectionNotice(p.Notice, "platform")
+		if p.Confirm != nil {
+			<section class="panel" aria-labelledby="platform-confirm-h" data-platform-confirm>
+				<h2 id="platform-confirm-h" class="section-title">{ p.Confirm.Title }</h2>
+				<p class="panel-note">Nothing has changed yet. Confirming will:</p>
+				<ul class="plain-list">
+					for _, e := range p.Confirm.Effects {
+						<li>{ e }</li>
+					}
+				</ul>
+				<p class="panel-note">{ "Reason: " + p.Confirm.Reason }</p>
+				<form class="action-form" method="post" action={ templ.SafeURL(p.Confirm.Path) }>
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<input type="hidden" name="reason" value={ p.Confirm.Reason }/>
+					if p.Confirm.On != "" {
+						<input type="hidden" name="on" value={ p.Confirm.On }/>
+					}
+					<input type="hidden" name="confirm" value="yes"/>
+					<button type="submit" class="btn btn-primary">{ p.Confirm.Button }</button>
+					<a class="btn" href="/platform/accounts">Cancel</a>
+				</form>
+			</section>
+		}
+		<section class="panel" aria-labelledby="platform-accounts-h">
+			<h2 id="platform-accounts-h" class="section-title">Accounts</h2>
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Account</th>
+						<th scope="col">Operator</th>
+						<th scope="col">Authenticator</th>
+						<th scope="col">Locked until</th>
+						<th scope="col">Organisations</th>
+						<th scope="col"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, a := range p.Rows {
+						<tr>
+							<td><b>{ a.Name }</b></td>
+							<td>
+								if a.Operator {
+									@components.Badge(components.BadgeAccent, "Operator")
+								} else {
+									<span class="cell-muted">no</span>
+								}
+							</td>
+							<td>
+								if a.TOTP {
+									@components.Badge(components.BadgeOK, "On")
+								} else {
+									@components.Badge(components.BadgeWarn, "Not set up")
+								}
+							</td>
+							<td class="cell-muted whitespace-nowrap">{ a.Locked }</td>
+							<td class="cell-muted">
+								for i, o := range a.Orgs {
+									if i > 0 {
+										{ ", " }
+									}
+									{ o }
+								}
+							</td>
+							<td class="cell-end">
+								<form class="action-form" method="post" action={ templ.SafeURL(accountPath(a.Name, "unlock")) }>
+									<input type="hidden" name="csrf" value={ p.CSRF }/>
+									<label class="sr-only" for={ "reason-" + a.Name }>{ "Reason for an action on " + a.Name }</label>
+									<input id={ "reason-" + a.Name } class="input" type="text" name="reason" required maxlength="500" placeholder="Reason (kept in the platform log)" autocomplete="off"/>
+									<button type="submit" class="btn" formaction={ templ.SafeURL(accountPath(a.Name, "unlock")) }>Unlock</button>
+									<button type="submit" class="btn" formaction={ templ.SafeURL(accountPath(a.Name, "reset-totp")) }>Reset authenticator</button>
+									if a.Operator {
+										<button type="submit" class="btn" name="on" value="false" formaction={ templ.SafeURL(accountPath(a.Name, "operator")) }>Remove operator</button>
+									} else {
+										<button type="submit" class="btn" name="on" value="true" formaction={ templ.SafeURL(accountPath(a.Name, "operator")) }>Make operator</button>
+									}
+								</form>
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+			<p class="panel-note">Each action asks for a reason and shows what it will do before you confirm it. The platform log keeps the reason.</p>
+		</section>
+		<section id="invite" class="panel" aria-labelledby="platform-invite-h">
+			<h2 id="platform-invite-h" class="section-title">Invite an operator</h2>
+			<p class="panel-note">An operator invite is single use, expires 72 hours after it is made, and its link is shown once, here. The account it makes is an operator and a member of no organisation.</p>
+			<form class="action-form" method="post" action="/platform/invites">
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="field">
+					<span class="label">Reason</span>
+					<input class="input" type="text" name="reason" required maxlength="500" autocomplete="off"/>
+				</label>
+				<button type="submit" class="btn btn-primary">
+					@components.Icon("users")
+					<span>Make an operator invite link</span>
+				</button>
+			</form>
+			if p.Invite != nil {
+				<div class="token-result" aria-live="polite">
+					<p class="panel-note" role="status">{ "Operator invite made. Copy the link now: it is not shown again. It expires " + p.Invite.Expires + "." }</p>
+					@components.CopyBox(p.Invite.URL)
+					<p class="panel-note">Or give the code to <code>sheerglass accept-invite</code>:</p>
+					@components.CopyBox(p.Invite.Code)
+				</div>
+			}
+		</section>
+	}
+}

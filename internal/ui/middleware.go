@@ -20,6 +20,10 @@ const maxForm = 64 << 10
 
 const signInPath = "/sign-in"
 
+// platformPath is the operator's overview, where an operator of no
+// organisation lands.
+const platformPath = "/platform"
+
 // securityHeaders sets the headers every UI and asset response carries.
 func securityHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", csp)
@@ -122,7 +126,8 @@ func internalError(w http.ResponseWriter, err error) {
 func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
 	switch {
 	case (g == public || g == sameOrigin) && need != 0,
-		(g == page || g == stream || g == action) && !need.Has(api.PermRead):
+		(g == page || g == stream || g == action) && !need.Has(api.PermRead) && need != needSession,
+		g == platform && need != needPlatform:
 		panic("ui: route " + rt.Method + " " + rt.Pattern + ": need does not fit its guard")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +140,7 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 				http.Error(w, "forbidden: cross-origin request", http.StatusForbidden)
 				return
 			}
-		case page, stream, action:
+		case page, stream, action, platform:
 			cookie := cookieValue(r)
 			lookup := u.sessions.Lookup
 			if g == stream {
@@ -171,8 +176,24 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 				return
 			}
 			q.sess, q.cookie, q.actor = sess, cookie, actor
-			if g == action && !u.csrfOK(w, r, q) {
+			if g == platform && !actor.Perms.Has(api.PermOperator) {
+				// Before any other check, so nothing tells a non-operator
+				// that the section exists.
+				http.NotFound(w, r)
+				return
+			}
+			if (g == action || g == platform && r.Method != http.MethodGet) && !u.csrfOK(w, r, q) {
 				http.Error(w, "forbidden: missing or invalid CSRF token or Origin", http.StatusForbidden)
+				return
+			}
+			if sess.Org == api.PlatformSessionOrg && g != platform && need != needSession {
+				// An operator of no organisation has only the platform
+				// views: its other pages are the platform's overview.
+				if g == page && r.Method == http.MethodGet {
+					http.Redirect(w, r, platformPath, http.StatusSeeOther)
+					return
+				}
+				http.Error(w, "forbidden: this session belongs to no organisation", http.StatusForbidden)
 				return
 			}
 			if !q.actor.Perms.Has(need) {

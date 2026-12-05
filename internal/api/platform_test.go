@@ -36,7 +36,7 @@ func operatorAccount(t *testing.T, f *fixture, clock *testClock, name string) (s
 	t.Helper()
 	ctx := context.Background()
 	svc := f.srv.Service()
-	code, err := svc.CreatePlatformInvite(ctx, OwnerActor(org, audit.SourceCLI))
+	code, err := svc.CreatePlatformInvite(ctx, OwnerActor(org, audit.SourceCLI), "")
 	if err != nil {
 		t.Fatal(err)
 	}

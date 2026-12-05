@@ -699,6 +699,14 @@ sheerglass platform audit [--action account.unlock]   # the _platform audit log
 - `reset-totp` deletes the account's authenticator seed and ends its
   tokens and web sessions in every organisation; the person then runs
   `login --confirm` (see Signing in).
+- The web UI has the same views under `/platform` (a Platform group in the
+  sidebar of an operator's session; an operator of no organisation lands
+  there after signing in): overview, organisations, one organisation,
+  accounts and the platform log, plus the three account actions and the
+  operator invite. Each action asks for a reason and shows what it will do
+  before it acts. Anyone else gets 404. An invite made in the UI also
+  needs a reason (the API and CLI take none); it is recorded as `reason`
+  in `invite.platform.create`.
 - API: `GET /v1/platform/orgs`, `GET /v1/platform/accounts`,
   `PUT /v1/platform/accounts/{account}/operator` (body
   `{"on":true,"reason":"..."}`), `POST /v1/platform/accounts/{account}/unlock`

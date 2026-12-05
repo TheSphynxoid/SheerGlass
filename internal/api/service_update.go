@@ -292,9 +292,10 @@ func (s *Service) AutoUpdate(ctx context.Context, org string) (string, error) {
 
 // UpdateAvailable is the release the box saw that is newer than the running
 // one, "" when there is none (or org is not the default org). It is what
-// Status's update warning names, for the UI's notice.
+// Status's update warning names, for the UI's notice. An org of "" is the
+// box itself, which the operator's platform overview asks about.
 func (s *Service) UpdateAvailable(org string) string {
-	if org != s.settings.DefaultOrg() {
+	if org != "" && org != s.settings.DefaultOrg() {
 		return ""
 	}
 	l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest)

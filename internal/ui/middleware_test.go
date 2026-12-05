@@ -177,12 +177,18 @@ func TestTokensCannotSignIn(t *testing.T) {
 func TestSignInWithoutAnOrganisation(t *testing.T) {
 	f := newUIFixture(t)
 	f.defaultAccount(t)
-	// An operator invited by the platform belongs to no organisation.
-	code, err := f.svc.CreatePlatformInvite(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
+	// A member who left the only organisation it belonged to, and is no
+	// operator, belongs to none. (An operator of none lands on /platform:
+	// TestOperatorWithNoOrganisationLandsOnPlatform.)
+	ctx := context.Background()
+	opal := f.account(t, "opal", api.RoleViewer)
+	who, err := f.svc.SessionActor(ctx, opal.ID, fixtureOrg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	opal := f.confirmed(t, code, "opal")
+	if _, err := f.svc.LeaveOrg(ctx, who); err != nil {
+		t.Fatal(err)
+	}
 	c := newClient(t)
 	res := f.postForm(t, c, "/sign-in", f.origin(), f.formFor(opal), nil)
 	if res.StatusCode != http.StatusForbidden || sessionCookie(res) != nil {

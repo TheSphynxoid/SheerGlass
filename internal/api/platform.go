@@ -100,6 +100,10 @@ func (s *Service) requireMember(ctx context.Context, a Actor, method string) err
 	return serviceErr(KindForbidden, "forbidden: only a member of this organisation reads its content; an operator sees its names, not its content")
 }
 
+// CheckReason refuses an empty, overlong or unprintable reason: what the
+// platform actions ask for. The UI checks one before it previews an action.
+func CheckReason(r string) error { return checkReason(r) }
+
 // checkReason refuses an empty, overlong or unprintable reason.
 func checkReason(r string) error {
 	switch {
@@ -164,6 +168,21 @@ func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, err
 		return nil, fmt.Errorf("api: platform orgs: %w", err)
 	}
 	return out, nil
+}
+
+// PendingInvites counts the invites made and neither used nor expired, in
+// every organisation and for operators, for the operator's overview. It
+// needs PermOperator and changes nothing.
+func (s *Service) PendingInvites(ctx context.Context, a Actor) (int, error) {
+	ctx = a.with(ctx)
+	if err := needPerm(a, PermOperator); err != nil {
+		return 0, err
+	}
+	n, err := s.st.PendingInvites(ctx, s.now())
+	if err != nil {
+		return 0, fmt.Errorf("api: pending invites: %w", err)
+	}
+	return n, nil
 }
 
 // Accounts lists every account by name: operator, TOTP confirmed, a lock in

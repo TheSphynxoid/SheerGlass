@@ -37,7 +37,7 @@ templ Topbar(p LayoutProps) {
 				@Icon("chevron-down")
 			</summary>
 			<div class="menu-list">
-				if p.Account != "" {
+				if p.Account != "" && !p.PlatformOnly {
 					<a class="menu-item" href="/account">{ "Signed in as " + p.Account }</a>
 				}
 				<form method="post" action="/sign-out">

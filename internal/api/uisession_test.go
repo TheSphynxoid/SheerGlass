@@ -123,3 +123,64 @@ func TestConfirmSignIn(t *testing.T) {
 		t.Errorf("a re-enrolment was audited as a sign-in: %d entries", len(es))
 	}
 }
+
+// A session of PlatformSessionOrg is an operator's of no organisation: the
+// actor has PermOperator alone and no org; an account that is not an
+// operator is not valid there, and nor is one that stopped being one.
+func TestSessionActorOfNoOrganisation(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	vid, _ := newAccount(t, f, clock, "vera", danaPassword, RoleViewer)
+	oid, _ := operatorAccount(t, f, clock, "opal")
+	a, err := svc.SessionActor(ctx, oid, PlatformSessionOrg)
+	if err != nil || a.Org != "" || a.Name != "opal" || a.Account != oid || a.Source != SourceUI || a.Perms != PermOperator {
+		t.Fatalf("an operator of no organisation = %+v, %v", a, err)
+	}
+	if _, err := svc.SessionActor(ctx, vid, PlatformSessionOrg); !IsUnauthenticated(err) {
+		t.Errorf("a non-operator: err = %v, want unauthenticated", err)
+	}
+	if err := f.st.SetAccountOperator(ctx, oid, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SessionActor(ctx, oid, PlatformSessionOrg); !IsUnauthenticated(err) {
+		t.Errorf("a demoted operator: err = %v, want unauthenticated", err)
+	}
+}
+
+// PendingInvites counts the unused, unexpired invites for an operator only;
+// an operator invite's reason is checked and recorded when given.
+func TestPendingInvitesAndPlatformInviteReason(t *testing.T) {
+	f, _ := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	op := OwnerActor(org, audit.SourceCLI)
+	before, err := svc.PendingInvites(ctx, op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreatePlatformInvite(ctx, op, "two\nlines"); kindOf(err) != KindInvalid {
+		t.Errorf("an unprintable reason: err = %v", err)
+	}
+	code, err := svc.CreatePlatformInvite(ctx, op, "a second operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := svc.PendingInvites(ctx, op); err != nil || n != before+1 {
+		t.Errorf("PendingInvites = %d, %v; want %d", n, err, before+1)
+	}
+	es := platformEntries(t, f, "invite.platform.create")
+	if last := es[len(es)-1]; last.Data["reason"] != "a second operator" {
+		t.Errorf("the invite's entry: %+v", last)
+	}
+	if _, _, err := svc.AcceptInvite(ctx, code, "newop", danaPassword, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := svc.PendingInvites(ctx, op); err != nil || n != before {
+		t.Errorf("after accepting: PendingInvites = %d, %v; want %d", n, err, before)
+	}
+	viewer := Actor{Org: org, Name: "vera", Perms: PermRead}
+	if _, err := svc.PendingInvites(ctx, viewer); kindOf(err) != KindForbidden {
+		t.Errorf("a viewer: err = %v, want forbidden", err)
+	}
+}

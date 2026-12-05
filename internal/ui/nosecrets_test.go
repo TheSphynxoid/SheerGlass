@@ -70,6 +70,11 @@ var readRoutes = map[string]string{
 	"GET /invite":                  "/invite",
 	"GET /invite/{code}":           "/invite/sample-invite-code",
 	"GET /enrol":                   "/enrol",
+	"GET /platform":                "/platform",
+	"GET /platform/orgs":           "/platform/orgs",
+	"GET /platform/orgs/{slug}":    "/platform/orgs/" + fixtureOrg,
+	"GET /platform/accounts":       "/platform/accounts",
+	"GET /platform/audit":          "/platform/audit",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep
@@ -454,6 +459,12 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /tokens":                     {form: url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}},
 		"POST /tokens/{id}/revoke":         {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
 		"POST /invite":                     {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
+		// No reason: refused before anything acts. The reason is not a secret,
+		// so a typed-in secret goes where a slip could put one.
+		"POST /platform/invites":                       {form: url.Values{"reason": {""}}},
+		"POST /platform/accounts/{account}/operator":   {form: url.Values{"reason": {app}, "on": {"true"}, "confirm": {"yes"}}},
+		"POST /platform/accounts/{account}/unlock":     {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
+		"POST /platform/accounts/{account}/reset-totp": {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
 	}
 }
 
@@ -462,9 +473,10 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 // invite link. The sweep takes the secret out of that response and learns
 // it, so any later response that carries it fails.
 var shownOnce = map[string]string{
-	mintRoute:              "minted join token",
-	"POST /tokens":         "created API token",
-	"POST /members/invite": "invite link and code",
+	mintRoute:                "minted join token",
+	"POST /tokens":           "created API token",
+	"POST /members/invite":   "invite link and code",
+	"POST /platform/invites": "operator invite link and code",
 }
 
 // mintRoute is the join token's.

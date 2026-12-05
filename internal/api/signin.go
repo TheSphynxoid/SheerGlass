@@ -75,6 +75,9 @@ type SignInResult struct {
 	AccountID string
 	Orgs      []OrgView
 	TOTPURI   string
+	// Operator is whether the account is an operator: one of no
+	// organisation may use the platform views.
+	Operator bool
 }
 
 // Wire bodies of the sign-in routes.
@@ -392,7 +395,7 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 	if err != nil {
 		return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	return SignInResult{AccountID: acc.ID, Orgs: orgs}, acc.Name, nil
+	return SignInResult{AccountID: acc.ID, Orgs: orgs, Operator: acc.Operator}, acc.Name, nil
 }
 
 // checkSignIn checks req at now and returns the account and why it is

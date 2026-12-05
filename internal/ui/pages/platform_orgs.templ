@@ -1,0 +1,146 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// PlatformOrgRow is one organisation of the operator's list.
+type PlatformOrgRow struct {
+	Slug, Name string
+	Members    int
+	Apps       int
+	// States is the apps' states counted ("running 2, failed 1").
+	States string
+	Nodes  int
+}
+
+// PlatformOrgsProps is /platform/orgs.
+type PlatformOrgsProps struct {
+	Layout components.LayoutProps
+	Rows   []PlatformOrgRow
+}
+
+// PlatformOrgs lists every organisation: its slug and name, its members,
+// its apps and their states, and what it holds.
+templ PlatformOrgs(p PlatformOrgsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Organisations", itoa(len(p.Rows)))
+		<section class="panel" aria-labelledby="platform-orgs-h">
+			<h2 id="platform-orgs-h" class="section-title">Organisations</h2>
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Slug</th>
+						<th scope="col">Name</th>
+						<th scope="col">Members</th>
+						<th scope="col">Apps</th>
+						<th scope="col">App states</th>
+						<th scope="col">Nodes</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, o := range p.Rows {
+						<tr>
+							<td><a href={ templ.SafeURL("/platform/orgs/" + o.Slug) }><b>{ o.Slug }</b></a></td>
+							<td>{ o.Name }</td>
+							<td>{ itoa(o.Members) }</td>
+							<td>{ itoa(o.Apps) }</td>
+							<td class="cell-muted">{ o.States }</td>
+							<td>{ itoa(o.Nodes) }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+			<p class="panel-note">An operator sees names, roles and app states. Env, secrets, logs and an organisation's own audit are its members' alone.</p>
+		</section>
+	}
+}
+
+// PlatformMember is one member of an organisation, by name.
+type PlatformMember struct{ Account, Role string }
+
+// PlatformApp is one app of an organisation, with its state and node.
+type PlatformApp struct{ Name, Status, Node string }
+
+// PlatformOrgProps is /platform/orgs/{slug}. Open is set only when the
+// signed-in operator is a member of the organisation: it is the form that
+// moves the session there; an operator that is not a member gets no link
+// into the organisation's pages.
+type PlatformOrgProps struct {
+	Layout        components.LayoutProps
+	CSRF          string
+	Slug, Name    string
+	Members       []PlatformMember
+	Apps          []PlatformApp
+	Nodes         int
+	Open          bool
+}
+
+// PlatformOrg shows one organisation's members and apps, and nothing of
+// its content.
+templ PlatformOrg(p PlatformOrgProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader(p.Name, p.Slug)
+		<section class="panel" aria-labelledby="platform-org-members-h">
+			<h2 id="platform-org-members-h" class="section-title">Members</h2>
+			if len(p.Members) == 0 {
+				<p class="panel-note">No member.</p>
+			} else {
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Account</th>
+							<th scope="col">Role</th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, m := range p.Members {
+							<tr>
+								<td><b>{ m.Account }</b></td>
+								<td>{ m.Role }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+		</section>
+		<section class="panel" aria-labelledby="platform-org-apps-h">
+			<h2 id="platform-org-apps-h" class="section-title">Apps</h2>
+			if len(p.Apps) == 0 {
+				<p class="panel-note">No app.</p>
+			} else {
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">App</th>
+							<th scope="col">State</th>
+							<th scope="col">Node</th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, a := range p.Apps {
+							<tr>
+								<td><b>{ a.Name }</b></td>
+								<td>{ a.Status }</td>
+								<td class="cell-muted">{ a.Node }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+			<p class="panel-note">{ itoa(p.Nodes) + " node(s). " }Env, secrets, logs and the organisation's audit are not shown here.</p>
+		</section>
+		if p.Open {
+			<section class="panel" aria-labelledby="platform-org-open-h">
+				<h2 id="platform-org-open-h" class="section-title">Your organisation</h2>
+				<p class="panel-note">You are a member of this organisation.</p>
+				<form class="action-form" method="post" action="/org/switch">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<input type="hidden" name="org" value={ p.Slug }/>
+					<button type="submit" class="btn">
+						@components.Icon("arrow-right")
+						<span>{ "Open " + p.Name }</span>
+					</button>
+				</form>
+			</section>
+		}
+	}
+}

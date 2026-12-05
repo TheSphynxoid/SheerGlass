@@ -84,10 +84,18 @@ var errNoOrganisation = errors.New("This account is not a member of any organisa
 
 // startSession ends the session the browser holds (a sign-in always
 // replaces it) and starts one for the account in the first of its
-// organisations (by name), setting the cookie. name is the account's name
+// organisations (by name), setting the cookie; an operator with no
+// organisation gets a platform session and lands on /platform. name is the account's name
 // as the sign-in checked it.
 func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignInResult, name string) error {
-	if len(res.Orgs) == 0 {
+	org, to := "", "/"
+	switch {
+	case len(res.Orgs) > 0:
+		org = res.Orgs[0].ID
+	case res.Operator:
+		// An operator of no organisation has the platform views alone.
+		org, to = api.PlatformSessionOrg, platformPath
+	default:
 		return errNoOrganisation
 	}
 	if prior := cookieValue(r); prior != "" {
@@ -97,12 +105,12 @@ func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignIn
 			}
 		}
 	}
-	cookie, err := u.sessions.Create(r.Context(), res.Orgs[0].ID, res.AccountID, name)
+	cookie, err := u.sessions.Create(r.Context(), org, res.AccountID, name)
 	if err != nil {
 		return err
 	}
 	setCookie(w, cookie, int(session.MaxAge.Seconds()))
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, to, http.StatusSeeOther)
 	return nil
 }
 
@@ -189,7 +197,7 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 	l := components.LayoutProps{
 		Title: title, Active: active, Org: q.sess.Org, Node: u.nodeName(r, q.sess.Org), Account: q.actor.Name,
 		CSRF: q.csrf(), Assets: u.assets, Version: u.version,
-		UpdateNotice: u.svc.UpdateAvailable(q.sess.Org),
+		UpdateNotice: u.svc.UpdateAvailable(q.sess.Org), Operator: q.actor.Perms.Has(api.PermOperator),
 	}
 	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
 	if err != nil {

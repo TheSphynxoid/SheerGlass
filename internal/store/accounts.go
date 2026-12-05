@@ -777,6 +777,14 @@ func (s *Store) PeekInvite(ctx context.Context, hash string, now time.Time) erro
 	return nil
 }
 
+// PendingInvites counts the invites that are unused and not expired at now.
+func (s *Store) PendingInvites(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE used_at=0 AND (expires_at=0 OR expires_at>?)`,
+		now.UnixNano()).Scan(&n)
+	return n, err
+}
+
 // AnyOperator reports whether any account is an operator, whatever its
 // TOTP state.
 func (s *Store) AnyOperator(ctx context.Context) (bool, error) {

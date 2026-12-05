@@ -94,6 +94,14 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/tokens", APIHandler: "handleCreateToken", CLI: "tokens create"},
 	{UIRoute: "POST /tokens/{id}/revoke", UIHandler: "revokeToken", ServiceMethod: "RevokeToken",
 		APIRoute: "DELETE /v1/tokens/{id}", APIHandler: "handleRevokeToken", CLI: "tokens revoke"},
+	{UIRoute: "POST /platform/invites", UIHandler: "platformInvite", ServiceMethod: "CreatePlatformInvite",
+		APIRoute: "POST /v1/platform/invites", APIHandler: "handlePlatformInvite", CLI: "invite"},
+	{UIRoute: "POST /platform/accounts/{account}/operator", UIHandler: "platformOperator", ServiceMethod: "SetOperator",
+		APIRoute: "PUT /v1/platform/accounts/{account}/operator", APIHandler: "handleSetOperator", CLI: "platform accounts operator"},
+	{UIRoute: "POST /platform/accounts/{account}/unlock", UIHandler: "platformUnlock", ServiceMethod: "UnlockAccount",
+		APIRoute: "POST /v1/platform/accounts/{account}/unlock", APIHandler: "handleUnlockAccount", CLI: "platform accounts unlock"},
+	{UIRoute: "POST /platform/accounts/{account}/reset-totp", UIHandler: "platformResetTOTP", ServiceMethod: "ResetTOTP",
+		APIRoute: "POST /v1/platform/accounts/{account}/reset-totp", APIHandler: "handleResetTOTP", CLI: "platform accounts reset-totp"},
 	{UIRoute: "POST /invite", UIHandler: "acceptInvite", ServiceMethod: "AcceptInvite",
 		APIRoute: "POST /v1/invites/accept", APIHandler: "handleAcceptInvite", CLI: "accept-invite"},
 }
@@ -139,6 +147,11 @@ var parityForm = map[string]url.Values{
 	"POST /tokens":                   {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
 	"POST /tokens/{id}/revoke":       {"confirm": {"yes"}},
 	"POST /invite":                   {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
+	// An unknown account: the answer is the page with its refusal.
+	"POST /platform/invites":                       {"reason": {"a second operator for the rota"}},
+	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},
+	"POST /platform/accounts/{account}/unlock":     {"reason": {"locked out"}, "confirm": {"yes"}},
+	"POST /platform/accounts/{account}/reset-totp": {"reason": {"lost phone"}, "confirm": {"yes"}},
 }
 
 // samplePath fills a route pattern's wildcards with sample values.

@@ -11,12 +11,21 @@ import (
 // What the web UI needs of accounts: who a browser session acts as, which
 // organisations it may switch to, and the sign-in steps that start one.
 
+// PlatformSessionOrg is the organisation of a UI session of an operator that
+// is a member of no organisation: it is the platform log's own id, which no
+// organisation can have.
+const PlatformSessionOrg = platformOrg
+
 // SessionActor is who a UI session of account in org acts as: the account
 // with its role's perms in org, plus PermOperator for an operator account
 // (a UI session carries every scope, as an admin-scoped token does). The
 // perms are read at every request, so a changed role or a removed member
 // takes effect at once. An account that is gone or no longer a member of
 // org is errNoToken (IsUnauthenticated): the session is not valid.
+//
+// A session of org PlatformSessionOrg is an operator's of no organisation:
+// the actor of an operator account has PermOperator only and no org (what a
+// platform token has), and an account that is not an operator is not valid.
 func (s *Service) SessionActor(ctx context.Context, accountID, org string) (Actor, error) {
 	if accountID == "" || org == "" {
 		return Actor{}, errNoToken
@@ -27,6 +36,12 @@ func (s *Service) SessionActor(ctx context.Context, accountID, org string) (Acto
 	}
 	if err != nil {
 		return Actor{}, fmt.Errorf("api: session actor: %w", err)
+	}
+	if org == PlatformSessionOrg {
+		if !acc.Operator {
+			return Actor{}, errNoToken
+		}
+		return Actor{Name: acc.Name, Account: acc.ID, Source: SourceUI, Perms: PermOperator}, nil
 	}
 	m, err := s.st.Member(ctx, org, accountID)
 	if errors.Is(err, store.ErrNotFound) {

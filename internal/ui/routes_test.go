@@ -32,14 +32,17 @@ var serviceReads = []string{
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
 	"ListSecrets", "Logs", "Members", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
 	"AccountOrgs", "HasAccounts", "SessionActor", // a session's account: what it may switch to, whether any exists, what it acts as
+	// The operator's reads. PlatformOrgs, Accounts and PlatformAudit write audit
+	// entries (the operator's reads are recorded in the platform log), and a read
+	// which only writes audit entries counts as a read.
+	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites",
 	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
 // serviceWrites are the *api.Service methods that change state or write an
 // audit entry (RevealSecret audits the reveal; PlanRedeploy audits a
 // refused plan; CopyOut audits volume.read; JobTick queues and records
-// scheduled runs; PlatformOrgs, Accounts and PlatformAudit audit the operator's reads). A GET handler must never
-// reach one.
+// scheduled runs). A GET handler must never reach one.
 var serviceWrites = []string{
 	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
@@ -47,7 +50,7 @@ var serviceWrites = []string{
 	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
 	"CreateToken", "RevokeToken", "LeaveOrg",
 	"AcceptInvite", "ConfirmSignIn", "ConfirmTOTP", "SignIn", // they audit, count failures and record TOTP steps
-	"PlatformOrgs", "Accounts", "PlatformAudit", "SetOperator", "UnlockAccount", "ResetTOTP",
+	"SetOperator", "UnlockAccount", "ResetTOTP",
 }
 
 // publicRoutes are the routes a visitor without a session uses: signing in,
@@ -73,9 +76,9 @@ func handlerName(h any) string {
 
 // Every route is accounted for: a state-changing one in parity (or exempt
 // with a reason), a GET one in readRoutes (or exempt with a reason). Its
-// guard fits its method: a non-GET route is an action (only POST /sign-in
-// is sameOrigin), a GET route is a page or stream (only GET /sign-in is
-// public). Each parity row's route is bound to the handler the row names.
+// guard fits its method: a non-GET route is an action or a platform route
+// (only POST /sign-in is sameOrigin), a GET route is a page, stream or
+// platform route (only GET /sign-in is public). Each parity row's route is bound to the handler the row names.
 func TestRouteTableGuards(t *testing.T) {
 	rows := map[string]parityRow{}
 	for _, row := range parity {
@@ -94,7 +97,7 @@ func TestRouteTableGuards(t *testing.T) {
 				t.Errorf("%s: GET route neither in readRoutes nor in readRouteExempt", key)
 			}
 			switch {
-			case rt.guard == page || rt.guard == stream:
+			case rt.guard == page || rt.guard == stream || rt.guard == platform:
 			case rt.guard == public && publicRoutes[key]:
 			default:
 				t.Errorf("%s: GET route with guard %d, want page or stream", key, rt.guard)
@@ -113,7 +116,7 @@ func TestRouteTableGuards(t *testing.T) {
 			t.Errorf("%s: the parity row names (*UI).%s but the route is bound to (*UI).%s", key, row.UIHandler, name)
 		}
 		switch {
-		case rt.guard == action:
+		case rt.guard == action || rt.guard == platform:
 		case rt.guard == sameOrigin && publicRoutes[key]:
 		default:
 			t.Errorf("%s: state-changing route with guard %d, want action", key, rt.guard)

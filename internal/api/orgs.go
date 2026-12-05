@@ -596,15 +596,23 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, r Role) (string, er
 }
 
 // CreatePlatformInvite issues a single-use invite that makes an operator
-// account, valid for InviteTTL. It needs PermOperator. Audited as
+// account, valid for InviteTTL. It needs PermOperator. reason may be empty
+// (the API and CLI do not ask for one; the web UI does); when given it is
+// checked like an account action's and recorded. Audited as
 // invite.platform.create in the platform log.
-func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor) (string, error) {
+func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason string) (string, error) {
 	ctx = a.with(ctx)
 	if err := needPerm(a, PermOperator); err != nil {
 		return "", err
 	}
-	return s.putInvite(ctx, a, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create",
-		map[string]any{"inviter": a.Name, "org": a.Org})
+	data := map[string]any{"inviter": a.Name, "org": a.Org}
+	if reason != "" {
+		if err := checkReason(reason); err != nil {
+			return "", err
+		}
+		data["reason"] = reason
+	}
+	return s.putInvite(ctx, a, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data)
 }
 
 // scopeNeeds is the least a holder of scope sc must be allowed: its
@@ -869,7 +877,7 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request, p principa
 
 // handlePlatformInvite answers POST /v1/platform/invites, uncached.
 func (s *Server) handlePlatformInvite(w http.ResponseWriter, r *http.Request, p principal) {
-	code, err := s.CreatePlatformInvite(r.Context(), p.as(r.Context()))
+	code, err := s.CreatePlatformInvite(r.Context(), p.as(r.Context()), "")
 	if err != nil {
 		serviceError(w, err)
 		return
