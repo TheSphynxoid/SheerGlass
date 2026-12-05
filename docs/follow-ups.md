@@ -191,6 +191,22 @@ listed.
 - **`platform orgs` reads every org's apps in full.** It builds each app's
   summary to show its state. Fix: a cheaper state query when there are
   many organisations.
+- **A rollback to a database without the box token gets 401.** Once
+  `/etc/sheerglass/box.token` exists, `sheerglassd upgrade` and `rollback`
+  use it by default. A `rollback --backup` to a backup taken before
+  `box-token` ran, or a rollback to a release older than accounts, restores
+  a database that does not hold that token: the rollback's health check and
+  audit record get 401, whether or not the legacy tokens were revoked.
+  Recovery: `sudo sheerglassd box-token` again, or `--owner-token-file`
+  with a token that works in the restored database. Fix: have rollback
+  re-mint the box token into the restored database, or fall back to a
+  working token.
+- **A failed `init` cannot simply be re-run.** `init` refuses once
+  `state.db` exists, so a failure after it opened the database (writing the
+  invite or the box token, say) blocks a retry; the error names the files
+  to remove (`state.db` and its `-wal`/`-shm`, the invite and box token
+  files when present) before running it again. Fix: make `init` resumable,
+  or undo what it made on failure.
 
 ## Runs and jobs
 

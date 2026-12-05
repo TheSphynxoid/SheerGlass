@@ -133,10 +133,15 @@ func runInit(args []string, out io.Writer) error {
 		return errors.New("server config: state_dir is required")
 	}
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
+	var found []string
 	for _, p := range []string{dbPath, *invitePath, *boxPath} {
 		if _, err := os.Stat(p); err == nil {
-			return fmt.Errorf("%s already exists; already initialised", p)
+			found = append(found, p)
 		}
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("%s already exists; already initialised. If an earlier init failed part way, remove %s "+
+			"(and the database's -wal and -shm files) and run init again", found[0], strings.Join(found, ", "))
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return err

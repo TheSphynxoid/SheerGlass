@@ -731,6 +731,12 @@ agent upgrade that changed the same agent must then be rolled back first
 (`--agent-only`). An upgrade cut short (a reboot mid-upgrade) can be rolled
 back the same way.
 
+A rollback uses `/etc/sheerglass/box.token` once it exists. Rolling back
+(`--backup`) to a database from before `box-token` ran, or to a release
+older than accounts, gets 401 on its health check and audit record: run
+`sudo sheerglassd box-token` again, or pass `--owner-token-file` with a
+token that works in the restored database.
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
@@ -852,7 +858,9 @@ rm /etc/sheerglass/owner.token
 4. `revoke-legacy-tokens` (root: it reads `box.token`) deletes the owner
    tokens. It refuses while `box.token` is missing or its token no longer
    works, since the upgrade path would otherwise be left with a revoked
-   token.
+   token. It opens `state.db` as root too: run it while `sheerglassd`
+   runs, or `chown sheerglass:sheerglass` the state directory's files
+   afterwards.
 5. The file `/etc/sheerglass/owner.token` is left for you to delete.
 
 ## Settings reference

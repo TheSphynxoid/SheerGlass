@@ -159,9 +159,12 @@ func TestInitWritesInviteNotOwnerToken(t *testing.T) {
 	if m, err := b.st.Member(ctx, "default", id); err != nil || m.Role != "owner" {
 		t.Errorf("member = %+v, %v", m, err)
 	}
-	// A second init refuses, and leaves the files.
-	if err := run([]string{"init", "-config", b.cfg, "-invite-file", filepath.Join(b.dir, "i2"), "-box-token-file", filepath.Join(b.dir, "b2")}, &bytes.Buffer{}); err == nil {
-		t.Error("second init succeeded")
+	// A second init refuses, names what to remove for a retry (no
+	// secrets), and leaves the files.
+	err = run([]string{"init", "-config", b.cfg, "-invite-file", b.invite, "-box-token-file", b.boxToken}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "state.db") || !strings.Contains(err.Error(), b.invite) ||
+		!strings.Contains(err.Error(), b.boxToken) || strings.Contains(err.Error(), boxTok) || strings.Contains(err.Error(), code) {
+		t.Errorf("second init: %v", err)
 	}
 	if b.readFile(t, b.boxToken) != boxTok {
 		t.Error("second init changed the box token")
@@ -232,6 +235,15 @@ func TestClaimOwnerRefusedTwice(t *testing.T) {
 	// No name, or no password on stdin, is refused.
 	if err := run([]string{"claim-owner", "-config", b.cfg}, &bytes.Buffer{}); err == nil {
 		t.Error("claim-owner without --name succeeded")
+	}
+	fresh := newBox(t)
+	withStdin(t, "")
+	if err := run([]string{"claim-owner", "-config", fresh.cfg, "-name", "opal"}, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "no answer on stdin") {
+		t.Errorf("claim-owner with empty stdin: %v", err)
+	}
+	if _, err := fresh.st.AccountByName(context.Background(), "opal"); err == nil {
+		t.Error("claim-owner with empty stdin made an account")
 	}
 }
 
