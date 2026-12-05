@@ -22,8 +22,19 @@ import (
 // matches by name, so a field sharing a method's name is a hit unless
 // listed here.
 var notServiceCalls = map[string]string{
+	"UI.platformOrgsPage Apps":     "PlatformOrg.Usage.Apps is a count, not Service.Apps",
+	"UI.platformOrgsPage Members":  "PlatformOrg.Usage.Members is a count, not Service.Members",
+	"UI.platformOrgPage Apps":      "PlatformOrg.Apps is a field, not Service.Apps",
+	"UI.platformOrgPage Members":   "PlatformOrg.Members is a field, not Service.Members",
+	"UI.platformOrgPage Status":    "AppState.Status is a field, not Service.Status",
+	"stateCounts Status":           "AppState.Status is a field, not Service.Status",
 	"backupsRows SelfBackupTarget": "st.SelfBackupTarget is api.Status's field naming the target, not the method returning its password",
 }
+
+// shellReads are the read-level methods (*UI).shell reaches (the breadcrumb's
+// node, the update notice); a platform route renders it only for a session
+// with an organisation.
+var shellReads = []string{"Nodes", "UpdateAvailable"}
 
 // Every route's need covers every *api.Service method its handler reaches
 // (api.MethodPerms). Routes without a session need nothing and reach only
@@ -46,24 +57,24 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 			}
 		case platform:
 			// The operator's routes need the operator flag alone: a session of
-			// no organisation has no read. What they reach of an organisation
-			// (its app list, the shell's node and update notice) is reached
-			// only for a session that has one, whose role always reads, so
-			// the reach check below allows read for them.
+			// no organisation has no read. What they reach through (*UI).shell
+			// (the breadcrumb's node, the update notice) is reached only for a
+			// session that has an organisation, whose role always reads, so
+			// the reach check below allows exactly those methods.
 			if rt.need != needPlatform {
 				t.Errorf("%s: a platform route needs %v, want %v", key, rt.need, needPlatform)
 			}
 		default:
-			if !rt.need.Has(api.PermRead) && rt.need != needSession {
+			if !rt.need.Has(api.PermRead) && !(rt.need == needSession && sessionOnly[key]) {
 				t.Errorf("%s: needs %v, without read", key, rt.need)
 			}
 		}
 		reached := ix.ReachesAll("UI."+handlerName(rt.h), names)
-		allowed := rt.need
-		if rt.guard == platform {
-			allowed |= api.PermRead
-		}
 		for _, m := range slices.Sorted(maps.Keys(reached)) {
+			allowed := rt.need
+			if rt.guard == platform && slices.Contains(shellReads, m) {
+				allowed |= api.PermRead
+			}
 			if need := api.MethodPerms[m]; !allowed.Has(need) {
 				t.Errorf("%s needs %v but reaches (*api.Service).%s, which needs %v, through %s",
 					key, rt.need, m, need, strings.Join(reached[m], " → "))

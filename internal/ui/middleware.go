@@ -20,6 +20,14 @@ const maxForm = 64 << 10
 
 const signInPath = "/sign-in"
 
+// sessionOnly are the routes that need a session and nothing of its actor
+// (needSession): signing out and moving to another organisation, which an
+// operator of no organisation may do. A route declared with need 0 that is
+// not listed here is a mistake and panics when the UI is built.
+var sessionOnly = map[string]bool{
+	"POST /sign-out": true, "POST /sign-out-everywhere": true, "POST /org/switch": true,
+}
+
 // platformPath is the operator's overview, where an operator of no
 // organisation lands.
 const platformPath = "/platform"
@@ -126,7 +134,7 @@ func internalError(w http.ResponseWriter, err error) {
 func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
 	switch {
 	case (g == public || g == sameOrigin) && need != 0,
-		(g == page || g == stream || g == action) && !need.Has(api.PermRead) && need != needSession,
+		(g == page || g == stream || g == action) && !need.Has(api.PermRead) && !(need == needSession && sessionOnly[rt.Method+" "+rt.Pattern]),
 		g == platform && need != needPlatform:
 		panic("ui: route " + rt.Method + " " + rt.Pattern + ": need does not fit its guard")
 	}
@@ -186,7 +194,7 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 				http.Error(w, "forbidden: missing or invalid CSRF token or Origin", http.StatusForbidden)
 				return
 			}
-			if sess.Org == api.PlatformSessionOrg && g != platform && need != needSession {
+			if sess.Org == api.PlatformSessionOrg && g != platform && !sessionOnly[rt.Method+" "+rt.Pattern] {
 				// An operator of no organisation has only the platform
 				// views: its other pages are the platform's overview.
 				if g == page && r.Method == http.MethodGet {

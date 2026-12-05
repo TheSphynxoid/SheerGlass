@@ -247,15 +247,18 @@ func TestInviteCommand(t *testing.T) {
 	if !slices.Equal(roles, []api.Role{api.RoleViewer, api.RoleAdmin}) {
 		t.Errorf("roles = %v", roles)
 	}
-	if code := h.run("invite", "--platform"); code != 0 {
+	if code := h.run("invite", "--platform", "--reason", "second operator"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
 	out := h.stdout.String()
 	if strings.Count(out, "invite-code-1") != 2 || strings.Count(out, "platform-code-2") != 1 || !strings.Contains(out, "will not be shown again") {
 		t.Errorf("output = %q", out)
 	}
-	if code := h.run("invite", "--platform", "--role", "admin"); code == 0 {
+	if code := h.run("invite", "--platform", "--role", "admin", "--reason", "x"); code == 0 {
 		t.Error("--platform with --role accepted")
+	}
+	if code := h.run("invite", "--platform"); code == 0 {
+		t.Error("--platform without --reason accepted")
 	}
 }
 

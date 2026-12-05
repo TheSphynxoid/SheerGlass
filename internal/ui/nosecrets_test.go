@@ -461,7 +461,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /invite":                     {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
 		// No reason: refused before anything acts. The reason is not a secret,
 		// so a typed-in secret goes where a slip could put one.
-		"POST /platform/invites":                       {form: url.Values{"reason": {""}}},
+		"POST /platform/invites":                       {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/operator":   {form: url.Values{"reason": {app}, "on": {"true"}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/unlock":     {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/reset-totp": {form: url.Values{"reason": {""}, "confirm": {"yes"}}},

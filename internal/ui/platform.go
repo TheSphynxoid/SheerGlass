@@ -31,10 +31,20 @@ const secPlatform = "platform"
 // the pages; one of no organisation has the group alone.
 func (u *UI) platformShell(r *http.Request, q *request, title, active string) components.LayoutProps {
 	if q.sess.Org == api.PlatformSessionOrg {
-		return components.LayoutProps{
+		l := components.LayoutProps{
 			Title: title, Active: active, Org: "Platform", Account: q.actor.Name,
 			CSRF: q.csrf(), Assets: u.assets, Version: u.version, Operator: true, PlatformOnly: true,
 		}
+		// An account that has since become a member of an organisation can
+		// switch into it without signing in again.
+		if orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID); err != nil {
+			log.Printf("sheerglassd: ui: organisations for the switcher: %v", err)
+		} else {
+			for _, o := range orgs {
+				l.Orgs = append(l.Orgs, components.OrgChoice{Slug: o.Slug, Name: o.Name})
+			}
+		}
+		return l
 	}
 	l := u.shell(r, q, title, active)
 	l.Operator = true
@@ -147,17 +157,19 @@ func lockedUntil(t time.Time) string {
 
 // platformAccountsPage is /platform/accounts.
 func (u *UI) platformAccountsPage(w http.ResponseWriter, r *http.Request, q *request) {
-	u.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, nil)
+	u.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, nil, nil)
 }
 
 // platformAccountsWith renders the accounts page with an answer: a note or
 // refusal, the preview of an action, or the invite just made (the only
 // response that carries its link).
-func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, c *pages.PlatformConfirm, inv *pages.InviteLink) {
-	as, err := u.svc.Accounts(r.Context(), q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
+func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, c *pages.PlatformConfirm, inv *pages.InviteLink, as []api.AccountView) {
+	if as == nil {
+		var err error
+		if as, err = u.svc.Accounts(r.Context(), q.actor); err != nil {
+			internalError(w, err)
+			return
+		}
 	}
 	p := pages.PlatformAccountsProps{Layout: u.platformShell(r, q, "Accounts", "platform-accounts"), CSRF: q.csrf(),
 		Notice: n, Confirm: c, Invite: inv}
@@ -176,12 +188,16 @@ func (u *UI) platformRefused(w http.ResponseWriter, r *http.Request, q *request,
 		log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
 	}
 	n := appNotice(secPlatform, err)
-	u.platformAccountsWith(w, r, q, code, &n, nil, nil)
+	u.platformAccountsWith(w, r, q, code, &n, nil, nil, nil)
 }
 
 // accountAction is one of the account actions: its note after it acted, the
 // preview's title and button, and what it will do to an account.
 type accountAction struct {
+	// endsSession: acting on one's own account ends this session (the
+	// authenticator reset); demotes: turning the flag off removes the
+	// operator's own platform access.
+	endsSession, demotes bool
 	// done is the note after it acted.
 	done func(name string, on bool) string
 	// title and button word the confirmation.
@@ -192,6 +208,7 @@ type accountAction struct {
 
 var (
 	actionOperator = accountAction{
+		demotes: true,
 		done: func(name string, on bool) string {
 			if on {
 				return name + " is now an operator."
@@ -247,9 +264,10 @@ var (
 		},
 	}
 	actionResetTOTP = accountAction{
-		done:   func(name string, _ bool) string { return "Reset the authenticator of " + name + "." },
-		title:  func(name string, _ bool) string { return "Reset the authenticator of " + name },
-		button: func(string, bool) string { return "Reset the authenticator" },
+		endsSession: true,
+		done:        func(name string, _ bool) string { return "Reset the authenticator of " + name + "." },
+		title:       func(name string, _ bool) string { return "Reset the authenticator of " + name },
+		button:      func(string, bool) string { return "Reset the authenticator" },
 		effects: func(a api.AccountView, _ bool, self bool) []string {
 			out := []string{
 				"Removes the authenticator of " + a.Name + " and ends its sessions and API tokens in every organisation.",
@@ -296,7 +314,6 @@ func (u *UI) platformResetTOTP(w http.ResponseWriter, r *http.Request, q *reques
 // post that carries the confirmation (the preview's form) acts. A reason is
 // required either way, and the service records it.
 func (u *UI) accountAction(w http.ResponseWriter, r *http.Request, q *request, act accountAction, on bool, run func(reason string) error) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
 	name, reason := r.PathValue("account"), formValue(r, "reason")
 	if err := api.CheckReason(reason); err != nil {
 		u.platformRefused(w, r, q, err)
@@ -307,8 +324,19 @@ func (u *UI) accountAction(w http.ResponseWriter, r *http.Request, q *request, a
 			u.platformRefused(w, r, q, err)
 			return
 		}
+		if name == q.actor.Name && (act.endsSession || !on && act.demotes) {
+			// The change ended this account's own access: the page would be
+			// rendered for a stale actor.
+			if act.endsSession {
+				clearCookie(w)
+				redirect(w, r, signInPath)
+			} else {
+				redirect(w, r, "/")
+			}
+			return
+		}
 		n := pages.Notice{Section: secPlatform, Message: act.done(name, on)}
-		u.platformAccountsWith(w, r, q, http.StatusOK, &n, nil, nil)
+		u.platformAccountsWith(w, r, q, http.StatusOK, &n, nil, nil, nil)
 		return
 	}
 	as, err := u.svc.Accounts(r.Context(), q.actor)
@@ -326,16 +354,27 @@ func (u *UI) accountAction(w http.ResponseWriter, r *http.Request, q *request, a
 	if act.title(name, true) != act.title(name, false) {
 		c.On = strconv.FormatBool(on)
 	}
-	u.platformAccountsWith(w, r, q, http.StatusOK, nil, &c, nil)
+	u.platformAccountsWith(w, r, q, http.StatusOK, nil, &c, nil, as)
 }
 
-// platformInvite makes an operator invite and answers with its link, once:
-// this response is the only one that carries it. It needs a reason, which
-// the platform log keeps.
+// platformInvite makes an operator invite in two steps, like the account
+// actions: a post with a reason and no confirmation answers with what it
+// will do and makes nothing; the confirmation makes the invite and answers
+// with its link, once: this response is the only one that carries it. The
+// platform log keeps the reason.
 func (u *UI) platformInvite(w http.ResponseWriter, r *http.Request, q *request) {
 	reason := formValue(r, "reason")
 	if err := api.CheckReason(reason); err != nil {
 		u.platformRefused(w, r, q, err)
+		return
+	}
+	if formValue(r, "confirm") != "yes" {
+		c := pages.PlatformConfirm{Path: r.URL.Path, Title: "Make an operator invite", Reason: reason,
+			Effects: []string{
+				"Makes a single-use invite code that expires in 72 hours; its link is shown once, on the next page.",
+				"Whoever accepts it gets an operator account that belongs to no organisation: it sees every organisation's names, members and apps (never their content) and manages accounts.",
+			}, Button: "Make the invite"}
+		u.platformAccountsWith(w, r, q, http.StatusOK, nil, &c, nil, nil)
 		return
 	}
 	code, err := u.svc.CreatePlatformInvite(r.Context(), q.actor, reason)
@@ -351,7 +390,7 @@ func (u *UI) platformInvite(w http.ResponseWriter, r *http.Request, q *request) 
 		URL: scheme + "://" + r.Host + "/invite/" + code, Code: code, Role: "operator",
 		Expires: time.Now().Add(api.InviteTTL).UTC().Format("2006-01-02 15:04 UTC"),
 	}
-	u.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, &inv)
+	u.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, &inv, nil)
 }
 
 // platformAuditPageSize is how many entries one page of the platform log lists.

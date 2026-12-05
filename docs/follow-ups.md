@@ -224,12 +224,6 @@ listed.
   until an operator resets it (`platform accounts reset-totp`), after which
   the password alone enrols a new one. Fix: let the account re-enrol from a
   pending state with its password.
-- **A platform-only session does not notice a new membership.** An operator
-  of no organisation whose account is later added to one keeps its platform
-  session (no organisation's pages, no switcher) until it signs in again.
-- **The operator invite's reason is a UI rule only.** `CreatePlatformInvite`
-  takes an optional reason (the API and CLI send none); the UI requires one.
-  Fix: make it required on the API route and `invite --platform --reason`.
 - **The QR code is checked against the standard's vectors, not a scanner.**
   `internal/ui/qr` is tested against the Reed-Solomon, format and version
   vectors and decodes its own symbols; no phone camera or third-party decoder

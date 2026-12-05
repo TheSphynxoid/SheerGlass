@@ -222,15 +222,19 @@ func revoked(ch api.MemberChange) string {
 // invite issues a single-use invite code to the organisation (or, with
 // --platform, for an operator account) and prints it once.
 func (c *CLI) invite(ctx context.Context, args []string) error {
-	f := c.newFlags("invite", "invite [--role R] [--platform]")
+	f := c.newFlags("invite", "invite [--role R] | invite --platform --reason \"...\"")
 	role := f.String("role", "", "the invitee's role: owner, admin, deployer or viewer (default viewer)")
 	platform := f.Bool("platform", false, "invite an operator of this SheerGlass (operators only)")
+	reason := f.String("reason", "", "why (required with --platform; recorded in the platform audit log)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 0 || (*platform && *role != "") {
+	if len(pos) != 0 || (*platform && *role != "") || (!*platform && *reason != "") {
 		return f.usageError()
+	}
+	if *platform && strings.TrimSpace(*reason) == "" {
+		return errNoReason
 	}
 	cl, err := c.client(f)
 	if err != nil {
@@ -239,7 +243,7 @@ func (c *CLI) invite(ctx context.Context, args []string) error {
 	var inv api.InviteResponse
 	what := ""
 	if *platform {
-		inv, err = cl.CreatePlatformInvite(ctx)
+		inv, err = cl.CreatePlatformInvite(ctx, *reason)
 		what = "an operator account"
 	} else {
 		r := api.Role(*role)

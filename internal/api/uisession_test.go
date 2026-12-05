@@ -159,6 +159,9 @@ func TestPendingInvitesAndPlatformInviteReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := svc.CreatePlatformInvite(ctx, op, ""); kindOf(err) != KindInvalid {
+		t.Errorf("no reason: err = %v", err)
+	}
 	if _, err := svc.CreatePlatformInvite(ctx, op, "two\nlines"); kindOf(err) != KindInvalid {
 		t.Errorf("an unprintable reason: err = %v", err)
 	}

@@ -403,11 +403,11 @@ func TestInviteLinkShownOnceNotAudited(t *testing.T) {
 		t.Errorf("audit log carries the invite code")
 	}
 	// Platform invites: operator only, in the platform log.
-	if _, err := svc.CreatePlatformInvite(ctx, owner, ""); kindOf(err) != KindForbidden {
+	if _, err := svc.CreatePlatformInvite(ctx, owner, "r"); kindOf(err) != KindForbidden {
 		t.Errorf("non-operator platform invite: %v", err)
 	}
 	op := OwnerActor(org, audit.SourceCLI)
-	pcode, err := svc.CreatePlatformInvite(ctx, op, "")
+	pcode, err := svc.CreatePlatformInvite(ctx, op, "r")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestOrgRoutesOverHTTP(t *testing.T) {
 	if inv, err := cl.CreateInvite(ctx, RoleViewer); err != nil || inv.Code == "" {
 		t.Errorf("invite = %+v, %v", inv, err)
 	}
-	if _, err := cl.CreatePlatformInvite(ctx); err == nil {
+	if _, err := cl.CreatePlatformInvite(ctx, "r"); err == nil {
 		t.Error("non-operator platform invite accepted")
 	}
 	if err := errOf(cl.RemoveMember(ctx, "dee")); err != nil {

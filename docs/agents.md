@@ -605,7 +605,7 @@ sheerglass members set dee viewer               # owner, admin, deployer or view
 sheerglass members remove dee
 sheerglass members leave                        # leave the token's organisation yourself
 sheerglass invite --role deployer               # a single-use invite code (default role viewer), shown once
-sheerglass invite --platform                    # an invite for an operator account (operators only)
+sheerglass invite --platform --reason "second operator"   # an invite for an operator account (operators only; the reason is recorded)
 sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
 sheerglass tokens revoke <id>
@@ -704,9 +704,10 @@ sheerglass platform audit [--action account.unlock]   # the _platform audit log
   there after signing in): overview, organisations, one organisation,
   accounts and the platform log, plus the three account actions and the
   operator invite. Each action asks for a reason and shows what it will do
-  before it acts. Anyone else gets 404. An invite made in the UI also
-  needs a reason (the API and CLI take none); it is recorded as `reason`
-  in `invite.platform.create`.
+  before it acts (the invite's link is shown once, in the answer to the
+  confirmation). Anyone else gets 404. An operator invite needs a reason
+  everywhere (`invite --platform --reason "..."`, the `reason` of
+  `POST /v1/platform/invites`'s body), recorded in `invite.platform.create`.
 - API: `GET /v1/platform/orgs`, `GET /v1/platform/accounts`,
   `PUT /v1/platform/accounts/{account}/operator` (body
   `{"on":true,"reason":"..."}`), `POST /v1/platform/accounts/{account}/unlock`

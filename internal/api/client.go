@@ -806,10 +806,10 @@ func (c *Client) CreateInvite(ctx context.Context, r Role) (InviteResponse, erro
 	return out, err
 }
 
-// CreatePlatformInvite issues an invite code for an operator account.
-func (c *Client) CreatePlatformInvite(ctx context.Context) (InviteResponse, error) {
+// CreatePlatformInvite issues an invite code for an operator account, for reason.
+func (c *Client) CreatePlatformInvite(ctx context.Context, reason string) (InviteResponse, error) {
 	var out InviteResponse
-	_, err := c.do(ctx, http.MethodPost, "/v1/platform/invites", c.Token, nil, &out)
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/invites", c.Token, AccountReasonRequest{Reason: reason}, &out)
 	return out, err
 }
 

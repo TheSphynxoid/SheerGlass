@@ -13,7 +13,7 @@ templ Topbar(p LayoutProps) {
 		</span>
 		@Live()
 		<div class="topbar-spacer"></div>
-		if len(p.Orgs) > 1 {
+		if len(p.Orgs) > 1 || p.PlatformOnly && len(p.Orgs) > 0 {
 			<form method="post" action="/org/switch" class="org-switch">
 				<input type="hidden" name="csrf" value={ p.CSRF }/>
 				<label class="sr-only" for="org-switch">Organisation</label>

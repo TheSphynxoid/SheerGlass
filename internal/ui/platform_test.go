@@ -147,7 +147,6 @@ func TestOperatorWithNoOrganisationLandsOnPlatform(t *testing.T) {
 	if res := f.get(t, c, "/platform", nil); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("after sign-out GET /platform: status %d, want 303 to sign-in", res.StatusCode)
 	}
-	// A non-operator with no organisation still cannot sign in.
 }
 
 // An operator that is demoted loses its platform session at once.
@@ -305,14 +304,30 @@ func TestPlatformActionsNeedReason(t *testing.T) {
 func TestPlatformInviteShownOnce(t *testing.T) {
 	f := newUIFixture(t)
 	f.signIn(t)
-	if res := f.post(t, "/platform/invites", url.Values{}); res.StatusCode != http.StatusBadRequest {
+	base := len(f.platformEntries(t, "invite.platform.create")) // the init invite is one
+	pending := func() int {
+		n, err := f.svc.PendingInvites(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	pend := pending()
+	if res := f.post(t, "/platform/invites", url.Values{"confirm": {"yes"}}); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("an invite without a reason: status %d, want 400", res.StatusCode)
 	}
-	base := len(f.platformEntries(t, "invite.platform.create")) // the init invite is one
+	// The preview makes no invite and shows no link.
+	res := f.post(t, "/platform/invites", url.Values{"reason": {"a second pair of hands, ticket 77"}})
+	if pg := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(pg, `name="confirm"`) || !strings.Contains(pg, "Nothing has changed yet") || tokenRE.MatchString(pg) {
+		t.Errorf("preview: status %d, no confirmation form or a link in it", res.StatusCode)
+	}
+	if got := len(f.platformEntries(t, "invite.platform.create")); got != base || pending() != pend {
+		t.Fatal("the preview made an invite")
+	}
 	if got := len(f.platformEntries(t, "invite.platform.create")); got != base {
 		t.Fatal("a refused invite was made")
 	}
-	res := f.post(t, "/platform/invites", url.Values{"reason": {"a second pair of hands, ticket 77"}})
+	res = f.post(t, "/platform/invites", url.Values{"reason": {"a second pair of hands, ticket 77"}, "confirm": {"yes"}})
 	page := body(t, res)
 	m := tokenRE.FindAllStringSubmatch(page, -1)
 	if res.StatusCode != http.StatusOK || len(m) != 2 {
@@ -362,7 +377,7 @@ func TestPlatformPagesShowWhatTheyShould(t *testing.T) {
 	if _, _, err := f.svc.AcceptInvite(ctx, code, "pam", uiPassword, "192.0.2.1"); err != nil {
 		t.Fatal(err)
 	}
-	if res := f.post(t, "/platform/invites", url.Values{"reason": {"one pending"}}); res.StatusCode != http.StatusOK {
+	if res := f.post(t, "/platform/invites", url.Values{"reason": {"one pending"}, "confirm": {"yes"}}); res.StatusCode != http.StatusOK {
 		t.Fatalf("invite: %d", res.StatusCode)
 	}
 	page := body(t, f.get(t, f.client, "/platform", nil))
@@ -396,5 +411,73 @@ func TestPlatformPagesShowWhatTheyShould(t *testing.T) {
 	page = body(t, f.get(t, f.client, "/platform/audit?actor=nobody-at-all", nil))
 	if strings.Contains(page, "invite.platform.create") {
 		t.Error("/platform/audit ignores the actor filter")
+	}
+}
+
+// An operator of no organisation that later becomes a member can switch into
+// the organisation from the platform pages, without signing in again.
+func TestPlatformOnlySessionCanSwitchIntoANewMembership(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	opie := f.bareOperator(t, "opie")
+	c := newClient(t)
+	if res := f.postForm(t, c, "/sign-in", f.origin(), f.formFor(opie), nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("sign-in: %d", res.StatusCode)
+	}
+	if strings.Contains(body(t, f.get(t, c, "/platform", nil)), `action="/org/switch"`) {
+		t.Error("a switcher with no organisation to switch to")
+	}
+	if err := f.st.SetMember(context.Background(), fixtureOrg, opie.ID, "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body(t, f.get(t, c, "/platform", nil)), `action="/org/switch"`) {
+		t.Fatal("no switcher after opie became a member")
+	}
+	cookie := cookieOf(t, f, c)
+	res := f.postForm(t, c, "/org/switch", f.origin(), url.Values{"csrf": {session.CSRFToken(cookie)}, "org": {fixtureOrg}}, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {
+		t.Fatalf("switch: status %d, Location %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if res := f.get(t, c, "/apps", nil); res.StatusCode != http.StatusOK {
+		t.Errorf("GET /apps after switching: %d", res.StatusCode)
+	}
+	if page := body(t, f.get(t, c, "/", nil)); !strings.Contains(page, `href="/platform"`) {
+		t.Error("the operator's organisation session has no Platform group")
+	}
+}
+
+// cookieOf is c's session cookie value.
+func cookieOf(t *testing.T, f *uiFixture, c *http.Client) string {
+	t.Helper()
+	u, _ := url.Parse(f.hs.URL)
+	for _, ck := range c.Jar.Cookies(u) {
+		if ck.Name == session.CookieName {
+			return ck.Value
+		}
+	}
+	t.Fatal("no session cookie")
+	return ""
+}
+
+// An action on one's own account that ends one's own access does not
+// re-render the page for the stale actor: it redirects.
+func TestPlatformSelfActionsRedirect(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	opie := f.bareOperator(t, "opie")
+	c := newClient(t)
+	if res := f.postForm(t, c, "/sign-in", f.origin(), f.formFor(opie), nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("sign-in: %d", res.StatusCode)
+	}
+	tok := session.CSRFToken(cookieOf(t, f, c))
+	res := f.postForm(t, c, "/platform/accounts/opie/operator", f.origin(),
+		url.Values{"csrf": {tok}, "reason": {"stepping down"}, "confirm": {"yes"}, "on": {"false"}}, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {
+		t.Errorf("self-demotion: status %d, Location %q; want 303 to /", res.StatusCode, res.Header.Get("Location"))
+	}
+	// Dana resets her own authenticator: her session ends.
+	res = f.post(t, "/platform/accounts/dana/reset-totp", url.Values{"reason": {"new phone"}, "confirm": {"yes"}})
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in" {
+		t.Errorf("self reset: status %d, Location %q; want 303 to /sign-in", res.StatusCode, res.Header.Get("Location"))
 	}
 }

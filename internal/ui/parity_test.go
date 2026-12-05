@@ -148,7 +148,7 @@ var parityForm = map[string]url.Values{
 	"POST /tokens/{id}/revoke":       {"confirm": {"yes"}},
 	"POST /invite":                   {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
 	// An unknown account: the answer is the page with its refusal.
-	"POST /platform/invites":                       {"reason": {"a second operator for the rota"}},
+	"POST /platform/invites":                       {"reason": {"a second operator for the rota"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/unlock":     {"reason": {"locked out"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/reset-totp": {"reason": {"lost phone"}, "confirm": {"yes"}},
