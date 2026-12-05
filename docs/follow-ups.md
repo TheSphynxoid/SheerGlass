@@ -249,6 +249,12 @@ listed.
   `/v1/account/totp` differs by a few milliseconds between its refusals.
   Neither is exploitable without an invite or a password, and sign-in
   itself answers one way for every reason.
+- **An existing account cannot join another organisation.** Accepting an
+  invite always creates a new account, so a person in two organisations
+  needs two accounts, or creates the second organisation themselves. Fix:
+  let a signed-in account accept an organisation invite (`accept-invite`
+  with the account's token, and the invite page when signed in), adding
+  the membership instead of an account.
 - **An invite code can be left in shell history.** `sheerglass
   accept-invite <code>` takes the code as an argument. The code is single
   use and expires in 72 hours. Fix: read it from stdin when it is absent.

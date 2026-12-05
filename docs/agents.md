@@ -555,7 +555,11 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   confirms it and signs in. Until a code is confirmed the account cannot
   sign in otherwise; `login --confirm` does it later. An organisation
   invite makes the account a member with the invite's role; a platform
-  invite makes an operator of no organisation.
+  invite makes an operator of no organisation. An invite always creates a
+  new account: an account that already exists cannot accept one, so a
+  person in two organisations needs two accounts (or, with one account,
+  creates the second organisation with `orgs create`; joining an
+  organisation from an existing account is a follow-up).
 - An operator of no organisation signs in to a **platform token**: 12
   hours, the operator permission only, of no organisation. It reaches only
   the `/v1/platform/` routes (`sheerglass platform ...`,
@@ -632,11 +636,20 @@ revoke`, `accept-invite`; `login --confirm` for the authenticator).
   | secrets: set and reveal secrets, settings, copy out | yes | yes | no | no | only as a member |
   | members: change roles, remove members | yes | no | no | no | no |
   | deleteorg: delete the organisation | yes | no | no | no | no |
-  | operator: upgrades, join tokens, accounts, platform views | no | no | no | no | yes |
+  | operator: upgrades, join tokens, accounts, platform views | no | no | no | no | yes (upgrades and join tokens as a member of the default organisation in A1) |
 
   A viewer also reads app logs, and a run's command line as typed. An
   operator who is not a member of an organisation sees only names and
   counts of it, never its env, secrets, logs or settings.
+
+  A deployer deploys what the app's stored spec already gives it, but
+  cannot give the app a secret it did not have: a deploy that adds a
+  secret reference (a service's or a job's `secrets:` entry, or
+  `${secrets.NAME}` in env) is refused with 403, naming the secrets (never
+  their values), unless the caller has the secrets permission. Redeploying
+  or deploying a spec with the same references is allowed. An owner or an
+  admin deploys the spec that adds the reference; later deploys by a
+  deployer may keep it.
 - Token scopes. `read`, `deploy`, `write`, `secrets` and `admin` grant the
   permission of the same name (`deploy`, `write` and `secrets` include
   read; `admin` is every permission but operator). `builds` grants nothing yet.

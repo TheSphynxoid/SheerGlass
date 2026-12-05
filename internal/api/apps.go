@@ -94,6 +94,71 @@ type errDeployInvalid struct{ msg string }
 
 func (e errDeployInvalid) Error() string { return e.msg }
 
+// errDeployForbidden is a deploy refused inside its transaction for what
+// its actor may not do (audited as deploy.failed once the transaction is
+// rolled back).
+type errDeployForbidden struct{ msg string }
+
+func (e errDeployForbidden) Error() string { return e.msg }
+
+// secretRefRe matches a ${secrets.NAME} reference in an env value.
+var secretRefRe = regexp.MustCompile(`\$\{secrets\.([^.}]+)\}`)
+
+// secretRefs is the set of secret names sp (nil for none) hands to its
+// containers: every service's and job's secrets: entry and every
+// ${secrets.NAME} in a service's or job's env.
+func secretRefs(sp *spec.App) map[string]bool {
+	refs := map[string]bool{}
+	if sp == nil {
+		return refs
+	}
+	env := func(m map[string]string) {
+		for _, v := range m {
+			for _, m := range secretRefRe.FindAllStringSubmatch(v, -1) {
+				refs[m[1]] = true
+			}
+		}
+	}
+	for _, svc := range sp.Services {
+		for _, n := range svc.Secrets {
+			refs[n] = true
+		}
+		env(svc.Env)
+	}
+	for _, j := range sp.Jobs {
+		for _, n := range j.Secrets {
+			refs[n] = true
+		}
+		env(j.Env)
+	}
+	return refs
+}
+
+// addedSecretsRefusal refuses a deploy of next, by a, that hands a secret
+// to the app's containers which prev (the stored spec, nil for none) did
+// not: without PermSecrets, a deployer could otherwise give a secret to
+// code they control. Unchanged references are allowed. The refusal names
+// the secrets, never their values; "" when the deploy may go on.
+func addedSecretsRefusal(a Actor, prev, next *spec.App) string {
+	if a.Perms.Has(PermSecrets) {
+		return ""
+	}
+	had := secretRefs(prev)
+	var added []string
+	for n := range secretRefs(next) {
+		if !had[n] {
+			added = append(added, n)
+		}
+	}
+	if len(added) == 0 {
+		return ""
+	}
+	slices.Sort(added)
+	return fmt.Sprintf("forbidden: this spec gives the app secret(s) %s, which its stored spec does not; "+
+		"adding a secret reference needs the %s permission (ask an owner or admin to deploy it)",
+		strings.Join(added, ", "), PermSecrets)
+}
+
 // handleDeploy answers POST /v1/apps/{app}/deploy (Service.Deploy).
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, p principal) {
 	var req DeployRequest
@@ -193,6 +258,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	if msg := addedSecretsRefusal(a, prev, sp); msg != "" {
+		return failKind(KindForbidden, msg)
+	}
 	overrideWarnings := domainOverrideWarnings(prev, sp, ovr)
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
@@ -289,6 +357,24 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if msg != "" {
 			return errDeployInvalid{msg}
 		}
+		if !a.Perms.Has(PermSecrets) {
+			// Again against the spec stored now: a deploy since the check
+			// above may have dropped a reference this spec keeps.
+			raw, _, err := tx.LatestSpec(ctx, a.Org, app)
+			var cur *spec.App
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+			case err != nil:
+				return err
+			default:
+				if cur, err = spec.Parse(raw); err != nil {
+					return err
+				}
+			}
+			if msg := addedSecretsRefusal(a, cur, sp); msg != "" {
+				return errDeployForbidden{msg}
+			}
+		}
 		if rd.of != "" {
 			_, latest, err := tx.LatestSpec(ctx, a.Org, app)
 			if err != nil {
@@ -336,9 +422,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	})
 	var retry errDeployRetry
 	var invalid errDeployInvalid
+	var forbidden errDeployForbidden
 	switch {
 	case errors.As(err, &retry):
 		return failKind(KindConflict, retry.msg)
+	case errors.As(err, &forbidden):
+		return failKind(KindForbidden, forbidden.msg)
 	case errors.As(err, &invalid):
 		return fail(invalid.msg)
 	case err != nil:
