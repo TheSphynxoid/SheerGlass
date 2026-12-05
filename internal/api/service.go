@@ -280,7 +280,8 @@ func ErrorStatus(err error) (status int, message string) {
 func IsUnauthenticated(err error) bool { return errors.Is(err, errNoToken) }
 
 // Authenticate maps an API token (legacy owner, personal or integration) to
-// the actor it acts as, with the audit source on ctx. A node token, an
+// the actor it acts as, with the audit source on ctx. A node token, the
+// box token (it reaches only the upgrade path's API routes), an
 // unknown, expired or revoked token, or none, is errNoToken
 // (IsUnauthenticated).
 func (s *Service) Authenticate(ctx context.Context, token string) (Actor, error) {
@@ -288,7 +289,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Actor, error)
 	if err != nil {
 		return Actor{}, err
 	}
-	if p.kind == kindNode {
+	if p.kind == kindNode || p.kind == kindBox {
 		return Actor{}, errNoToken
 	}
 	return p.as(ctx), nil

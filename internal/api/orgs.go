@@ -728,6 +728,9 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 		return n
 	}
 	for _, t := range ts {
+		if t.Kind == kindBox {
+			continue // the box's own: sheerglassd box-token replaces it
+		}
 		own := a.Account != "" && t.AccountID == a.Account
 		if !own && !manager {
 			continue
@@ -748,7 +751,7 @@ func (s *Service) RevokeToken(ctx context.Context, a Actor, id string) error {
 	}
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		t, err := tx.APITokenByID(ctx, a.Org, id)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || (err == nil && t.Kind == kindBox) {
 			return serviceErr(KindNotFound, "no token %q", id)
 		}
 		if err != nil {

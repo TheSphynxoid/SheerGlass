@@ -57,6 +57,7 @@ const (
 	kindPersonal    = "personal"
 	kindIntegration = "integration"
 	kindLegacyOwner = "legacy-owner"
+	kindBox         = "box"
 	kindNode        = "node"
 )
 
@@ -266,7 +267,9 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 //   - an integration token (no account) has its scopes' perms, never more
 //     than the admin role's and never PermOperator;
 //   - a platform token (personal, of no org, scoped admin) acts as its
-//     account with PermOperator only, while the account is an operator.
+//     account with PermOperator only, while the account is an operator;
+//   - the box token (no account, of the default org) acts as box with
+//     PermRead and PermOperator, on boxRoutes only (the server's guard).
 func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time.Time) (principal, error) {
 	if !t.ExpiresAt.IsZero() && !t.ExpiresAt.After(now) {
 		return principal{}, errNoToken
@@ -279,6 +282,9 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 	switch {
 	case t.Kind == kindLegacyOwner && t.AccountID == "":
 		p.name, p.perms, p.operator = ActorOwner, ownerPerms|PermOperator, true
+		return p, nil
+	case t.Kind == kindBox && t.AccountID == "" && t.OrgID != "":
+		p.name, p.perms, p.operator = actorBox, PermRead|PermOperator, true
 		return p, nil
 	case t.Kind == kindIntegration && t.AccountID == "":
 		p.name, p.perms = "token:"+t.Name, ScopePerms(scopes)&RoleAdmin.Perms()

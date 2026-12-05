@@ -60,7 +60,8 @@ type Invite struct {
 }
 
 // APIToken is a stored token. ID is what listings and revocation use; Hash
-// is the sha256 of the token. Kind is personal, integration or legacy-owner.
+// is the sha256 of the token. Kind is personal, integration, legacy-owner
+// or box.
 type APIToken struct {
 	ID, Hash, OrgID, AccountID, Kind, Name, CreatedBy string
 	Scopes                                            []string
@@ -774,4 +775,25 @@ func (s *Store) PeekInvite(ctx context.Context, hash string, now time.Time) erro
 		return ErrInviteExpired
 	}
 	return nil
+}
+
+// AnyOperator reports whether any account is an operator, whatever its
+// TOTP state.
+func (s *Store) AnyOperator(ctx context.Context) (bool, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE operator<>0`).Scan(&n)
+	return n > 0, err
+}
+
+// LinkLegacyOwnerTokens links every account-less legacy-owner token of org
+// to account and returns how many there were.
+func (s *Store) LinkLegacyOwnerTokens(ctx context.Context, org, account string) (int, error) {
+	return s.execCount(ctx, `UPDATE api_tokens SET account_id=? WHERE org_id=? AND kind='legacy-owner' AND account_id=''`,
+		account, org)
+}
+
+// DeleteTokensOfKind deletes every API token of kind, in every
+// organisation and none, and returns how many there were.
+func (s *Store) DeleteTokensOfKind(ctx context.Context, kind string) (int, error) {
+	return s.execCount(ctx, `DELETE FROM api_tokens WHERE kind=?`, kind)
 }
