@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -119,7 +120,7 @@ func readPassword() (string, error) {
 	return strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r"), nil
 }
 
-// runClaimOwner turns an older box's owner token into an operator account
+// runClaimOwner turns an older box's old owner token into an operator account
 // that owns the default organisation. Run it as the sheerglass user or
 // root; the password comes from the terminal or stdin, never a flag.
 func runClaimOwner(args []string, out io.Writer) error {
@@ -160,21 +161,25 @@ func runClaimOwner(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("claim-owner: %w", err)
 	}
-	fmt.Fprintf(out, `Account %s created: an operator, and the owner of organisation %s.
-%d owner token(s) now act as %s.
-
-Authenticator URI (shown once; add it to an authenticator app):
-
-    %s
-
-Then confirm it from your laptop: sheerglass login --confirm
-`, *name, cfg.OrgDefault, res.Linked, *name, res.TOTPURI)
-	if _, err := os.Stat(*boxPath); err != nil {
-		fmt.Fprintf(out, `
-There is no box token at %s: the upgrade path still uses the owner token.
-Run `+"`sudo sheerglassd box-token`"+` before `+"`sheerglassd revoke-legacy-tokens`"+`.
-`, *boxPath)
+	fmt.Fprintf(out, "Your account %s is ready. You are an operator of this box and the owner of organisation %s.\n"+
+		"The old owner token (from before accounts) still works and now counts as you; you can retire it once\n"+
+		"you have signed in. The steps are below.\n\n"+
+		"1. Set up your authenticator app with this (shown once):\n", *name, cfg.OrgDefault)
+	if err := identity.WriteEnrolment(out, res.TOTPURI); err != nil {
+		return err
 	}
+	step3 := "   (this gives the box its own token, for upgrades)"
+	if _, err := os.Stat(*boxPath); err == nil {
+		step3 = "   (the box already has its own token at " + *boxPath + "; run this only to replace it)"
+	}
+	fmt.Fprintf(out, `
+2. On your laptop, sign in and confirm the authenticator: sheerglass login --confirm
+3. On the box: sudo sheerglassd box-token
+%s
+4. Keep a root-only copy of /etc/sheerglass/owner.token until you will never roll back past v0.8.0.
+5. Then retire the old owner token: sudo sheerglassd revoke-legacy-tokens
+   Do step 3 before step 5.
+`, step3)
 	return nil
 }
 
@@ -202,8 +207,8 @@ func runBoxToken(args []string, out io.Writer) error {
 	if err := replaceBoxToken(context.Background(), st, cfg.OrgDefault, *path); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "wrote a new box token to %s (mode 0600); any earlier box token no longer works.\n"+
-		"sheerglassd upgrade and rollback use it from now on.\n", *path)
+	fmt.Fprintf(out, "The box now has its own token, written to %s (mode 0600). Any earlier box token no longer works.\n"+
+		"sheerglassd upgrade and rollback use it from now on, instead of the old owner token.\n", *path)
 	return nil
 }
 
@@ -252,7 +257,7 @@ func replaceBoxToken(ctx context.Context, st *store.Store, org, path string) err
 	return nil
 }
 
-// runRevokeLegacyTokens deletes the legacy owner tokens, once the box
+// runRevokeLegacyTokens retires the old owner tokens (kinds legacy-owner), once the box
 // token (which the upgrade path uses in their place) is there and works.
 func runRevokeLegacyTokens(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("revoke-legacy-tokens", flag.ContinueOnError)
@@ -268,7 +273,7 @@ func runRevokeLegacyTokens(args []string, out io.Writer) error {
 	raw, err := os.ReadFile(*boxPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("revoke-legacy-tokens: there is no box token at %s; run `sudo sheerglassd box-token` first "+
-			"(without it the upgrade path uses the owner token this would revoke)", *boxPath)
+			"(without it upgrades would still rely on the old owner token this retires)", *boxPath)
 	}
 	if err != nil {
 		return fmt.Errorf("revoke-legacy-tokens: read the box token (run as root): %w", err)
@@ -291,6 +296,7 @@ func runRevokeLegacyTokens(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "revoked %d legacy owner token(s).\n%s is left for you to delete: rm %s\n", n, *ownerPath, *ownerPath)
+	fmt.Fprintf(out, "Retired %d old owner token(s); they no longer work.\n"+
+		"The file %s is still there: once you have a root-only copy (step 4 above), delete it with: sudo rm %s\n", n, *ownerPath, *ownerPath)
 	return nil
 }

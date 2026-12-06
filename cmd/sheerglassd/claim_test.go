@@ -188,8 +188,8 @@ func TestClaimOwnerLinksLegacyTokens(t *testing.T) {
 	if strings.Contains(o, claimPassword) {
 		t.Error("claim-owner printed the password")
 	}
-	if strings.Contains(o, "sheerglassd box-token") {
-		t.Errorf("reminded to mint a box token that exists:\n%s", o)
+	if !strings.Contains(o, "Setup key: ") || !strings.Contains(o, "already has its own token") {
+		t.Errorf("no setup key, or no note that the box token exists:\n%s", o)
 	}
 	ctx := context.Background()
 	a, err := b.svc.Authenticate(ctx, owner)
