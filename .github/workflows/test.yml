@@ -10,6 +10,7 @@ permissions: {}
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -21,5 +22,4 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go vet ./...
-      - run: GOOS=linux go vet ./cmd/... ./internal/upgrade/
       - run: go test ./...

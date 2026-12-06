@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,57 +110,54 @@ func TestMigrationsAreNotEdited(t *testing.T) {
 	}
 }
 
-// TestMigrationsApplyOverTheirPredecessor builds the database as migrate
-// does, one migration at a time, so each applies over the schema before it
-// and not only over an empty one.
+// TestMigrationsApplyOverTheirPredecessor builds one database as migrate
+// does, one migration at a time, checking it after each step, so every
+// migration applies over the schema before it and not only over an empty one.
 func TestMigrationsApplyOverTheirPredecessor(t *testing.T) {
 	names := migrationNames(t)
 	ctx := context.Background()
-	for k := 1; k <= len(names); k++ {
-		t.Run(names[k-1], func(t *testing.T) {
-			db, err := openDB(filepath.Join(t.TempDir(), "step.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+	db, err := openDB(filepath.Join(t.TempDir(), "step.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
 		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
-				t.Fatal(err)
+		t.Fatal(err)
+	}
+	s := &Store{db: db, q: db}
+	for i, name := range names {
+		body, err := migrationFS.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.Tx(ctx, func(tx *Store) error {
+			if _, err := tx.q.ExecContext(ctx, string(body)); err != nil {
+				return err
 			}
-			s := &Store{db: db, q: db}
-			for i := 0; i < k; i++ {
-				body, err := migrationFS.ReadFile("migrations/" + names[i])
-				if err != nil {
-					t.Fatal(err)
-				}
-				err = s.Tx(ctx, func(tx *Store) error {
-					if _, err := tx.q.ExecContext(ctx, string(body)); err != nil {
-						return err
-					}
-					_, err := tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
-						i+1, names[i], time.Now().UnixNano())
-					return err
-				})
-				if err != nil {
-					t.Fatalf("applying %s over migrations 1..%d: %v", names[i], i, err)
-				}
-			}
-			var n int
-			if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != k {
-				t.Fatalf("schema_migrations has %d rows (err %v), want %d", n, err, k)
-			}
-			var res string
-			if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&res); err != nil || res != "ok" {
-				t.Fatalf("integrity_check: %q, %v", res, err)
-			}
-			rows, err := db.Query(`PRAGMA foreign_key_check`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer rows.Close()
-			if rows.Next() {
-				t.Fatal(fmt.Sprint("foreign_key_check reports violations after ", names[k-1]))
-			}
+			_, err := tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
+				i+1, name, time.Now().UnixNano())
+			return err
 		})
+		if err != nil {
+			t.Fatalf("applying %s over migrations 1..%d: %v", name, i, err)
+		}
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != i+1 {
+			t.Fatalf("after %s: schema_migrations has %d rows (err %v), want %d", name, n, err, i+1)
+		}
+		var res string
+		if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&res); err != nil || res != "ok" {
+			t.Fatalf("after %s: integrity_check %q, %v", name, res, err)
+		}
+		rows, err := db.Query(`PRAGMA foreign_key_check`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := rows.Next()
+		rows.Close()
+		if bad {
+			t.Fatalf("after %s: foreign_key_check reports violations", name)
+		}
 	}
 }
