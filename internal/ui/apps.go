@@ -184,7 +184,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 
 	// The env view and its services. Not being able to resolve it (a
 	// service refusal, say a secret that is gone) is said, not fatal.
-	env, err := u.svc.Env(ctx, org, app)
+	env, err := u.svc.Env(ctx, q.actor, app)
 	switch {
 	case err == nil:
 		p.Env = envServices(env)
@@ -195,7 +195,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 		p.Services = append(p.Services, s.Name)
 	}
 
-	secrets, err := u.svc.ListSecrets(ctx, org, app)
+	secrets, err := u.svc.ListSecrets(ctx, q.actor, app)
 	if err != nil {
 		return p, err
 	}
@@ -247,7 +247,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 			return p, err
 		}
 	case pages.SecAudit:
-		es, err := u.svc.Audit(ctx, org, api.AuditQuery{App: app, Newest: true, Limit: appAuditEntries})
+		es, err := u.svc.Audit(ctx, q.actor, api.AuditQuery{App: app, Newest: true, Limit: appAuditEntries})
 		if err != nil {
 			return p, err
 		}
@@ -566,7 +566,7 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 	if !u.appKnown(w, r, org, app) {
 		return
 	}
-	body, err := u.svc.Logs(r.Context(), org, app, r.URL.Query().Get("service"), since, true)
+	body, err := u.svc.Logs(r.Context(), q.actor, app, r.URL.Query().Get("service"), since, true)
 	if err != nil {
 		serviceRefusal(w, err)
 		return

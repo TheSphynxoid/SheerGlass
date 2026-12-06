@@ -78,7 +78,7 @@ func TestPlatformLocalPasswordRefused(t *testing.T) {
 	ctx := context.Background()
 	const nu = "l0cal-n3w-v4lue-2"
 	setAt := func() (n int, at string) {
-		ss, err := f.svc.ListSecrets(ctx, fixtureOrg, backup.PlatformApp)
+		ss, err := f.svc.ListSecrets(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), backup.PlatformApp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -208,7 +208,7 @@ func TestSecretsForUndeployedApp(t *testing.T) {
 	if res.StatusCode != http.StatusOK || res.Header.Get("HX-Redirect") != "/secrets" {
 		t.Fatalf("status %d, redirect %q", res.StatusCode, res.Header.Get("HX-Redirect"))
 	}
-	if ss, err := f.svc.ListSecrets(ctx, fixtureOrg, "fresh-app"); err != nil || len(ss) != 1 || ss[0].Name != "API_KEY" {
+	if ss, err := f.svc.ListSecrets(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "fresh-app"); err != nil || len(ss) != 1 || ss[0].Name != "API_KEY" {
 		t.Fatalf("not stored: %+v %v", ss, err)
 	}
 	if es := f.auditOf(t, "secret.set"); es[len(es)-1].Source != audit.SourceUI {
@@ -234,7 +234,7 @@ func TestSecretsForUndeployedApp(t *testing.T) {
 // which group owns it, and the page links there instead of a form.
 func TestManagedSecretLinksToSettings(t *testing.T) {
 	f := newSecretsFixture(t)
-	ss, err := f.svc.ListSecrets(context.Background(), fixtureOrg, backup.PlatformApp)
+	ss, err := f.svc.ListSecrets(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), backup.PlatformApp)
 	if err != nil {
 		t.Fatal(err)
 	}

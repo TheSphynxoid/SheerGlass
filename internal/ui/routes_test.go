@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"go/ast"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -20,7 +20,7 @@ import (
 // readRouteExempt are GET routes the no-secrets sweep does not read, each
 // with the reason. The others are in readRoutes.
 var readRouteExempt = map[string]string{
-	"GET /apps/{app}/runs/{id}/output": "run output is the command's own output; owner-only, like logs",
+	"GET /apps/{app}/runs/{id}/output": "run output is the command's own output, like logs; a run given secrets needs the secrets permission",
 }
 
 // serviceReads are the *api.Service methods that change nothing: no row,
@@ -28,21 +28,38 @@ var readRouteExempt = map[string]string{
 // exception, like ImportStatus's lazy expiry but stored: Runs, RunInfo and
 // RunOutput mark lost runs failed (no audit entry) before they read.
 var serviceReads = []string{
-	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "AuthenticateOwner", "BackupNights", "Backups",
+	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "Authenticate", "BackupNights", "Backups",
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
-	"ListSecrets", "Logs", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
-	"SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
+	"ListSecrets", "Logs", "Members", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
+	"AccountOrgs", "HasAccounts", "SessionActor", // a session's account: what it may switch to, whether any exists, what it acts as
+	// The operator's reads. PlatformOrgs, Accounts and PlatformAudit write audit
+	// entries (the operator's reads are recorded in the platform log), and a read
+	// which only writes audit entries counts as a read.
+	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites",
+	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
 // serviceWrites are the *api.Service methods that change state or write an
 // audit entry (RevealSecret audits the reveal; PlanRedeploy audits a
 // refused plan; CopyOut audits volume.read; JobTick queues and records
-// scheduled runs). A GET handler must never
-// reach one.
+// scheduled runs). A GET handler must never reach one.
 var serviceWrites = []string{
-	"CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
+	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
 	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
+	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
+	"CreateToken", "RevokeToken", "LeaveOrg",
+	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
+	"SetOperator", "UnlockAccount", "ResetTOTP",
+}
+
+// publicRoutes are the routes a visitor without a session uses: signing in,
+// accepting an invite, setting up an authenticator. A GET one is public, a
+// POST one sameOrigin; every other route needs a session.
+var publicRoutes = map[string]bool{
+	"GET /sign-in": true, "POST /sign-in": true,
+	"GET /invite": true, "GET /invite/{code}": true, "POST /invite": true,
+	"GET /enrol": true, "POST /enrol": true,
 }
 
 // handlerName is the method name of a route's handler, "" when it is not a
@@ -59,9 +76,9 @@ func handlerName(h any) string {
 
 // Every route is accounted for: a state-changing one in parity (or exempt
 // with a reason), a GET one in readRoutes (or exempt with a reason). Its
-// guard fits its method: a non-GET route is an action (only POST /sign-in
-// is sameOrigin), a GET route is a page or stream (only GET /sign-in is
-// public). Each parity row's route is bound to the handler the row names.
+// guard fits its method: a non-GET route is an action or a platform route
+// (only POST /sign-in is sameOrigin), a GET route is a page, stream or
+// platform route (only GET /sign-in is public). Each parity row's route is bound to the handler the row names.
 func TestRouteTableGuards(t *testing.T) {
 	rows := map[string]parityRow{}
 	for _, row := range parity {
@@ -80,8 +97,8 @@ func TestRouteTableGuards(t *testing.T) {
 				t.Errorf("%s: GET route neither in readRoutes nor in readRouteExempt", key)
 			}
 			switch {
-			case rt.guard == page || rt.guard == stream:
-			case rt.guard == public && key == "GET /sign-in":
+			case rt.guard == page || rt.guard == stream || rt.guard == platform:
+			case rt.guard == public && publicRoutes[key]:
 			default:
 				t.Errorf("%s: GET route with guard %d, want page or stream", key, rt.guard)
 			}
@@ -99,8 +116,8 @@ func TestRouteTableGuards(t *testing.T) {
 			t.Errorf("%s: the parity row names (*UI).%s but the route is bound to (*UI).%s", key, row.UIHandler, name)
 		}
 		switch {
-		case rt.guard == action:
-		case rt.guard == sameOrigin && key == "POST /sign-in":
+		case rt.guard == action || rt.guard == platform:
+		case rt.guard == sameOrigin && publicRoutes[key]:
 		default:
 			t.Errorf("%s: state-changing route with guard %d, want action", key, rt.guard)
 		}
@@ -112,93 +129,10 @@ func TestRouteTableGuards(t *testing.T) {
 	}
 }
 
-// uiFuncs indexes the ui package's functions: "UI.name" for methods of
-// *UI, the bare name for package functions.
-func uiFuncs(files []*ast.File) map[string]*ast.FuncDecl {
-	out := map[string]*ast.FuncDecl{}
-	for _, f := range files {
-		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Body == nil {
-				continue
-			}
-			if fd.Recv == nil {
-				out[fd.Name.Name] = fd
-				continue
-			}
-			if star, ok := fd.Recv.List[0].Type.(*ast.StarExpr); ok {
-				if id, ok := star.X.(*ast.Ident); ok && id.Name == "UI" {
-					out["UI."+fd.Name.Name] = fd
-				}
-			}
-		}
-	}
-	return out
-}
-
-// reachesCall reports the first callee name in names that the function
-// start reaches, following calls to the package's own functions and *UI
-// methods (by name: an over-approximation, never an under one). path is
-// how it got there.
-func reachesCall(funcs map[string]*ast.FuncDecl, start string, names []string) (hit string, path []string) {
-	seen := map[string]bool{}
-	var walk func(key string, trail []string) bool
-	walk = func(key string, trail []string) bool {
-		if seen[key] {
-			return false
-		}
-		seen[key] = true
-		fd := funcs[key]
-		if fd == nil {
-			return false
-		}
-		trail = append(trail, key)
-		found := false
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			if found {
-				return false
-			}
-			c, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			switch fn := c.Fun.(type) {
-			case *ast.SelectorExpr:
-				if slices.Contains(names, fn.Sel.Name) {
-					hit, path, found = fn.Sel.Name, trail, true
-					return false
-				}
-				if walk("UI."+fn.Sel.Name, trail) {
-					found = true
-				}
-			case *ast.Ident:
-				if walk(fn.Name, trail) {
-					found = true
-				}
-			}
-			return !found
-		})
-		// Method values passed as arguments (u.render, (*UI).x) are
-		// followed too.
-		if !found {
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				if found {
-					return false
-				}
-				if sel, ok := n.(*ast.SelectorExpr); ok {
-					if slices.Contains(names, sel.Sel.Name) {
-						hit, path, found = sel.Sel.Name, trail, true
-					} else if walk("UI."+sel.Sel.Name, trail) {
-						found = true
-					}
-				}
-				return !found
-			})
-		}
-		return found
-	}
-	walk(start, nil)
-	return hit, path
+// uiIndex indexes the ui package's functions and *UI methods.
+func uiIndex(t *testing.T) *astcheck.Index {
+	t.Helper()
+	return astcheck.NewIndex(parsePackage(t, "."), "UI")
 }
 
 // GET handlers never reach a state-changing service method.
@@ -206,32 +140,19 @@ func TestGetHandlersOnlyRead(t *testing.T) {
 	apiFiles := parsePackage(t, filepath.Join("..", "api"))
 	// Every exported *api.Service method is classified, so a new one must
 	// be put on a side.
-	for _, f := range apiFiles {
-		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Recv == nil || !fd.Name.IsExported() {
-				continue
-			}
-			star, ok := fd.Recv.List[0].Type.(*ast.StarExpr)
-			if !ok {
-				continue
-			}
-			if id, ok := star.X.(*ast.Ident); !ok || id.Name != "Service" {
-				continue
-			}
-			r, w := slices.Contains(serviceReads, fd.Name.Name), slices.Contains(serviceWrites, fd.Name.Name)
-			if r == w {
-				t.Errorf("(*api.Service).%s must be in exactly one of serviceReads and serviceWrites", fd.Name.Name)
-			}
+	for _, m := range astcheck.ExportedMethods(apiFiles, "Service") {
+		r, w := slices.Contains(serviceReads, m), slices.Contains(serviceWrites, m)
+		if r == w {
+			t.Errorf("(*api.Service).%s must be in exactly one of serviceReads and serviceWrites", m)
 		}
 	}
-	funcs := uiFuncs(parsePackage(t, "."))
+	ix := uiIndex(t)
 	for _, rt := range routes {
 		if rt.Method != http.MethodGet {
 			continue
 		}
 		name := handlerName(rt.h)
-		if hit, path := reachesCall(funcs, "UI."+name, serviceWrites); hit != "" {
+		if hit, path := ix.Reaches("UI."+name, serviceWrites); hit != "" {
 			t.Errorf("%s reaches (*api.Service).%s through %s", routeKey(rt.Route), hit, strings.Join(path, " → "))
 		}
 	}
@@ -239,11 +160,11 @@ func TestGetHandlersOnlyRead(t *testing.T) {
 
 // The checker is not blind: it sees a write reached through a helper.
 func TestReachesCallSeesHelpers(t *testing.T) {
-	funcs := uiFuncs(parsePackage(t, "."))
-	if hit, _ := reachesCall(funcs, "UI.settingsSave", serviceWrites); hit != "SaveSettings" {
+	ix := uiIndex(t)
+	if hit, _ := ix.Reaches("UI.settingsSave", serviceWrites); hit != "SaveSettings" {
 		t.Errorf("settingsSave reaches %q, want SaveSettings", hit)
 	}
-	if hit, _ := reachesCall(funcs, "UI.mintJoinToken", serviceWrites); hit != "MintJoinToken" {
+	if hit, _ := ix.Reaches("UI.mintJoinToken", serviceWrites); hit != "MintJoinToken" {
 		t.Errorf("mintJoinToken reaches %q, want MintJoinToken", hit)
 	}
 }
@@ -259,7 +180,7 @@ func TestSignedOutSweep(t *testing.T) {
 		key := routeKey(rt.Route)
 		// Skipped by route, not by guard: a route marked public by
 		// mistake must fail here.
-		if key == "GET /sign-in" || key == "POST /sign-in" {
+		if publicRoutes[key] {
 			continue
 		}
 		path := samplePath(rt.Pattern)

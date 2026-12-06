@@ -57,6 +57,8 @@ type Options struct {
 	// UpdatePaths are the box-side update files; empty paths mean the
 	// server cannot ask its box to update.
 	UpdatePaths UpdatePaths
+	// Now is the clock of sign-in, lockout and TOTP; nil means time.Now.
+	Now func() time.Time
 }
 
 // Service is the control plane's operations over its dependencies.
@@ -76,10 +78,15 @@ type Service struct {
 	updateMu    sync.Mutex
 	poll        time.Duration
 	wake        *notifier
-	copies      *copyTable    // pending copy-outs (copy.go)
-	copyWait    time.Duration // how long a copy-out waits for its node (0: 60 s); tests shorten it
-	copyIdle    time.Duration // how long a copy's peer may stall (0: 2 min); tests shorten it
-	follow      followers     // agents' versions, and the one asked to follow
+	copies      *copyTable       // pending copy-outs (copy.go)
+	copyWait    time.Duration    // how long a copy-out waits for its node (0: 60 s); tests shorten it
+	copyIdle    time.Duration    // how long a copy's peer may stall (0: 2 min); tests shorten it
+	follow      followers        // agents' versions, and the one asked to follow
+	clock       func() time.Time // Options.Now; nil means time.Now (now)
+	hashSem     chan struct{}    // argon2id slots (signin.go)
+	// Counts, for tests: password checks (dummy ones included), checks of
+	// an account's own password, and password hashes.
+	pwChecks, pwEvaluated, pwHashes atomic.Int64
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
@@ -94,6 +101,7 @@ type Service struct {
 	// afterSettingsCommit runs in SaveSettings after the save commits and
 	// before the group is applied.
 	beforeDeployTx      atomic.Pointer[func()]
+	beforeGrantTx       atomic.Pointer[func()] // CreateToken and putInvite, before their transaction
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
 }
@@ -104,7 +112,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths,
-		poll: opts.PollTimeout, wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {
@@ -184,14 +192,18 @@ const (
 )
 
 // Actor is who a service call acts as: the org it acts in, the audit
-// actor name and the audit source.
+// actor name, the account it acts for ("" for an integration token, a
+// node or the legacy owner), what it may do and the audit source.
 type Actor struct {
-	Org, Name, Source string
+	Org, Name, Account, Source string
+	Perms                      Perm
 }
 
-// OwnerActor is the org's owner acting through source.
+// OwnerActor is the org's legacy owner (today's owner token, linked to no
+// account) acting through source: every perm, PermOperator included, under
+// the actor name owner.
 func OwnerActor(org, source string) Actor {
-	return Actor{Org: org, Name: ActorOwner, Source: source}
+	return Actor{Org: org, Name: ActorOwner, Source: source, Perms: ownerPerms | PermOperator}
 }
 
 // ContextWithSource returns ctx carrying source (SourceUI, SourceCLI, ...)
@@ -264,19 +276,22 @@ func ErrorStatus(err error) (status int, message string) {
 	return http.StatusInternalServerError, "internal error"
 }
 
-// IsUnauthenticated reports whether err is AuthenticateOwner refusing the
-// token (any other error is internal).
+// IsUnauthenticated reports whether err is Authenticate refusing the token
+// (any other error is internal).
 func IsUnauthenticated(err error) bool { return errors.Is(err, errNoToken) }
 
-// AuthenticateOwner maps an owner token to its org. Any other token, or
-// none, is errNoToken (IsUnauthenticated).
-func (s *Service) AuthenticateOwner(ctx context.Context, token string) (org string, err error) {
+// Authenticate maps an API token (legacy owner, personal or integration) to
+// the actor it acts as, with the audit source on ctx. A node token, the
+// box token (it reaches only the upgrade path's API routes), an
+// unknown, expired or revoked token, or none, is errNoToken
+// (IsUnauthenticated).
+func (s *Service) Authenticate(ctx context.Context, token string) (Actor, error) {
 	p, err := s.authenticate(ctx, token)
 	if err != nil {
-		return "", err
+		return Actor{}, err
 	}
-	if !p.owner {
-		return "", errNoToken
+	if p.kind == kindNode || p.kind == kindBox {
+		return Actor{}, errNoToken
 	}
-	return p.org, nil
+	return p.as(ctx), nil
 }

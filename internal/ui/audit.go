@@ -67,9 +67,9 @@ func (c *verifyCache) put(org string, v verified) {
 
 // chainState is the badge of the page: 0 means verified, else the first bad
 // seq. The result is reused while the head (seq and hash) is the same.
-func (u *UI) chainState(r *http.Request, org string) (int64, error) {
-	ctx := r.Context()
-	head, err := u.svc.Audit(ctx, org, api.AuditQuery{Newest: true, Limit: 1})
+func (u *UI) chainState(r *http.Request, a api.Actor) (int64, error) {
+	ctx, org := r.Context(), a.Org
+	head, err := u.svc.Audit(ctx, a, api.AuditQuery{Newest: true, Limit: 1})
 	if err != nil {
 		return 0, err
 	}
@@ -120,7 +120,7 @@ func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 		before = n
 	}
 	// One more than a page tells whether an older page exists.
-	es, err := u.svc.Audit(r.Context(), q.sess.Org, api.AuditQuery{App: f.App, Actor: f.Actor, Source: f.Source,
+	es, err := u.svc.Audit(r.Context(), q.actor, api.AuditQuery{App: f.App, Actor: f.Actor, Source: f.Source,
 		Action: f.Action, Newest: true, Before: before, Limit: auditPageSize + 1})
 	if err != nil {
 		var se *api.ServiceError
@@ -131,7 +131,7 @@ func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 		internalError(w, err)
 		return
 	}
-	bad, err := u.chainState(r, q.sess.Org)
+	bad, err := u.chainState(r, q.actor)
 	if err != nil {
 		internalError(w, err)
 		return

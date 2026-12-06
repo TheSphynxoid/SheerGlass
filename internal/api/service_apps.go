@@ -262,8 +262,13 @@ func (s *Service) Deployments(ctx context.Context, org, app string, limit int) (
 
 // ListSecrets lists an app's secret names with when each was last set,
 // never a value. app may be the platform's own (backup.PlatformApp). An
-// app with no spec and no secrets is KindNotFound.
-func (s *Service) ListSecrets(ctx context.Context, org, app string) ([]SecretInfo, error) {
+// app with no spec and no secrets is KindNotFound. It is member-only.
+func (s *Service) ListSecrets(ctx context.Context, a Actor, app string) ([]SecretInfo, error) {
+	ctx = a.with(ctx)
+	if err := s.requireMember(ctx, a, "ListSecrets"); err != nil {
+		return nil, err
+	}
+	org := a.Org
 	if app != backup.PlatformApp {
 		if err := checkApp(app); err != nil {
 			return nil, err
@@ -332,7 +337,7 @@ func (s *Server) handleDeployments(w http.ResponseWriter, r *http.Request, p pri
 
 // handleSecrets answers GET /v1/apps/{app}/secrets (Service.ListSecrets).
 func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.ListSecrets(r.Context(), p.org, r.PathValue("app"))
+	out, err := s.ListSecrets(r.Context(), p.as(r.Context()), r.PathValue("app"))
 	if err != nil {
 		serviceError(w, err)
 		return

@@ -188,7 +188,7 @@ func TestAppsAreOrgScoped(t *testing.T) {
 	if _, err := svc.App(ctx, "other", "galerie"); kindOf(err) != KindNotFound {
 		t.Errorf("other org app = %v", err)
 	}
-	if ss, err := svc.ListSecrets(ctx, "other", "galerie"); err == nil || len(ss) != 0 {
+	if ss, err := svc.ListSecrets(ctx, OwnerActor("other", SourceCLI), "galerie"); err == nil || len(ss) != 0 {
 		t.Errorf("other org secrets = %v, %v", ss, err)
 	}
 }

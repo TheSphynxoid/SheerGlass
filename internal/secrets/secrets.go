@@ -156,6 +156,32 @@ func (v *Vault) Set(ctx context.Context, org, app, name, value, actor string) er
 	})
 }
 
+// Delete removes a secret, if there is one, and audits secret.delete with
+// its name only. It reports whether there was one.
+func (v *Vault) Delete(ctx context.Context, org, app, name, actor string) (bool, error) {
+	var found bool
+	err := v.st.Tx(ctx, func(tx *store.Store) error {
+		res, err := tx.Q().ExecContext(ctx, `DELETE FROM secrets WHERE org_id=? AND app=? AND name=?`, org, app, name)
+		if err != nil {
+			return fmt.Errorf("secrets: delete %s/%s/%s: %w", org, app, name, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		found = true
+		_, err = v.log.In(tx).Append(ctx, audit.Entry{
+			OrgID: org, Actor: actor, Action: "secret.delete", Target: target(app, name),
+			Data: map[string]any{"app": app, "name": name},
+		})
+		if err != nil {
+			return fmt.Errorf("secrets: audit delete %s/%s/%s: %w", org, app, name, err)
+		}
+		return nil
+	})
+	return found, err
+}
+
 // Resolve returns a secret's value for internal use. It is not audited.
 func (v *Vault) Resolve(ctx context.Context, org, app, name string) (string, error) {
 	return v.get(ctx, v.st, org, app, name)

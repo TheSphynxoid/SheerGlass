@@ -166,14 +166,22 @@ chown -R sheerglass:sheerglass /var/lib/sheerglassd
 chmod -R go= /var/lib/sheerglassd
 ```
 
-`init` creates the state database and master key in `state_dir`, writes the
-owner token to `/etc/sheerglass/owner.token` (mode 0600) and prints:
+`init` creates the state database and master key in `state_dir`, the
+default organisation, your invite (written to `/etc/sheerglass/invite`,
+mode 0600) and the box token (written to `/etc/sheerglass/box.token`, mode
+0600, never shown: `sheerglassd upgrade` and `rollback` use it for their
+health checks and audit records, and it reaches no other API route). It
+prints:
 
 - the **recovery key, shown once**. Store it **off the box** (a password
   manager). It is the only way to decrypt the secret vault and backups if
   the box is lost. Once it is stored, run `sheerglass recovery-key confirm`
   so the status stops warning about it;
-- the owner token (also in the file);
+- your invite (also in the file): single use, valid for 72 hours. Step 9
+  accepts it; the account it makes is an operator and the owner of the
+  default organisation. If it expires before you use it, run
+  `sudo -u sheerglass sheerglassd claim-owner --name <account>` instead
+  (see "Upgrading a box that has an owner token");
 - a join token (you can use it in step 7 instead of minting one, within
   24 hours).
 
@@ -297,14 +305,24 @@ node took but did not start within an hour is marked failed ("lost").
 
 ## 9. Verify from the laptop
 
-Copy the owner token from `/etc/sheerglass/owner.token` to a file only you
-can read on the laptop, then create `sheerglass/cli.yaml` in your user
-config directory (`~/.config` on Linux, `%AppData%` on Windows):
+Create `sheerglass/cli.yaml` in your user config directory (`~/.config` on
+Linux, `%AppData%` on Windows):
 
 ```yaml
 server: http://<tailscale-ip>:7700
-token_file: <path-to-owner-token>
+token_file: <path-only-you-can-read>
 ```
+
+Then accept the invite from `/etc/sheerglass/invite`:
+
+```sh
+sheerglass accept-invite <code>
+```
+
+It asks for an account name and a password (twice), prints the
+authenticator URI once and asks for a code from it, then signs in and
+writes a 12-hour token to `token_file`. Later, `sheerglass login` signs in
+again.
 
 `sheerglass status` should show the node with its arch, `no apps`, and,
 until the state has an off-box backup, the warning
@@ -331,11 +349,48 @@ machine on your tailnet, open:
 http://<tailscale-ip>:7700/
 ```
 
-Sign in by pasting the owner token (the one in `/etc/sheerglass/owner.token`).
-A node token is refused. Signing in starts a session in that browser; the
-token is not kept in the browser. A session ends after 12 hours without use,
-or 7 days after sign-in, whichever comes first. **Sign out** ends this
-browser's session; **Sign out everywhere** ends every session.
+Sign in with your account name, its password and a code from your
+authenticator app. The legacy owner token and every other API token are
+refused by the UI: they work for the API only. A box with no account yet
+shows the command to run on the box, `sudo -u sheerglass sheerglassd
+claim-owner --name <account>` (see "Upgrading a box that has an owner
+token"); the account it makes is confirmed from the sign-in page's "Set up an
+authenticator" link or with `sheerglass login --confirm`. An invite works in
+the browser too: open its link (`/invite/<code>`, or `/invite` and paste the
+code), choose a name and a password, add the secret shown (as a QR code and
+as text, once) to an authenticator app, and confirm with a code from it.
+Signing in starts a session in your first organisation (by name) in that
+browser; the password is not kept. A session ends after 12 hours without
+use, or 7 days after sign-in, whichever comes first. **Sign out** ends this
+browser's session; **Sign out everywhere** ends every session of your
+account, in every organisation.
+
+With more than one organisation the top bar has a switcher. It lists only
+the organisations you are a member of, an operator's too: operators see
+other organisations through the Platform pages, not by switching. The
+sidebar's **Members** page lists the organisation's members with their
+roles; owners change roles and remove members there, owners and admins make
+invite links (single use, 72 hours, shown once, at most your own role).
+**Tokens** lists API tokens (yours; owners and admins see all), makes new
+ones (shown once) and revokes them. **Account** (the top bar's menu) shows
+your role and leaves the organisation. A control shows only to a session
+whose role allows it, and the server checks every action again.
+
+An **operator** account also sees a **Platform** group at the foot of the
+sidebar, under its own label: **Overview** (counts of organisations,
+accounts and pending invites, the accounts that still lack an authenticator,
+the update notice), **Organisations** (each one's members and roles, its apps
+and their state, and its counts: never env, secrets, logs or its own audit),
+**Accounts** and **Platform audit** (the `_platform` log, filtered by actor
+and action). An operator that belongs to no organisation (one made by an
+operator invite) lands on `/platform` after signing in and has only those
+pages. The account list has the row actions: unlock, reset the
+authenticator, make or remove an operator; the page also makes an operator
+invite link (shown once). Each asks for a reason, then shows what it will do
+and waits for your confirmation; the reason is written with the change to the
+`_platform` log. Anyone who is not an operator gets a 404 for every
+`/platform` page. These are the same operations as `sheerglass platform ...`
+and `sheerglass invite --platform`.
 
 The connection is plain HTTP inside the tailnet, which WireGuard encrypts,
 so the session cookie is not marked `Secure`. It is `HttpOnly` and
@@ -712,6 +767,24 @@ agent upgrade that changed the same agent must then be rolled back first
 (`--agent-only`). An upgrade cut short (a reboot mid-upgrade) can be rolled
 back the same way.
 
+A rollback uses `/etc/sheerglass/box.token` once it exists. A rollback that
+restores a database without that token gets 401 on its health check and
+audit record; what to do depends on where it went back to:
+
+- **To a release with accounts** (a `--backup` from before `box-token`
+  ran): once the rollback finished, run `sudo sheerglassd box-token` (the
+  restored release's, which matches the restored database).
+- **To a release before accounts** (v0.7.0 and older): that database knows
+  only the owner token, so pass the copy kept in step 5 of "Upgrading a box
+  that has an owner token": `sudo sheerglassd rollback --owner-token-file
+  /root/owner.token.pre-accounts`, and put it back as
+  `/etc/sheerglass/owner.token` (0600, owned by root) for the older
+  release's upgrade path. Never run a newer `sheerglassd` (`serve`,
+  `box-token`, `claim-owner`) against the restored database: `serve` would
+  migrate it forward again. `box-token` and `revoke-legacy-tokens` refuse a
+  database whose schema is not their own ("this database is schema N; run
+  the matching sheerglassd") and leave it untouched.
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
@@ -801,6 +874,89 @@ format after entries in the new one, and the audit chain check reports that
 as tampering, on both releases, for good; it cannot be cleared afterwards.
 Anything done after the upgrade (deploys, settings changes, new secrets) is
 lost by a rollback, so roll back early or not at all.
+
+## Upgrading a box that has an owner token
+
+A box set up before accounts (v0.7.0 and older) has an owner token
+(`/etc/sheerglass/owner.token`) and no accounts. The upgrade itself
+(`sheerglass upgrade`, schema 16) changes nothing you rely on:
+
+- the owner token is kept as a `legacy-owner` token and still works for the
+  API and the CLI with every permission, as before, so deploys and CI
+  keep going;
+- it is refused by the web UI, which signs in with an account only; until
+  an account exists the sign-in page shows the command below;
+- until it is linked to an account, the audit log names its actor `owner`.
+
+Moving to accounts takes five steps, in this order. Run them on the box
+unless one says otherwise; each one needs the one before it.
+
+1. Create your account, on the box (it asks for a password twice):
+
+   ```sh
+   sudo -u sheerglass sheerglassd claim-owner --name <account>
+   ```
+
+   It creates an operator account that owns the default organisation,
+   links every owner token to it (the audit now names the account, not
+   `owner`) and prints the authenticator URI once. It refuses once any
+   operator account exists. The password comes from the terminal (or one
+   line of stdin), never a flag, so a person runs it, not an agent.
+2. Sign in, on the laptop, which confirms the authenticator:
+
+   ```sh
+   sheerglass login --confirm
+   ```
+
+   It asks for the account, the password and a code from the
+   authenticator app. Check that `sheerglass apps` works with the token it
+   wrote, and that the UI signs you in. `sheerglass login` replaces the
+   owner token stored on the laptop with the account's token: from here on
+   the box's `/etc/sheerglass/owner.token` is the only copy of the owner
+   token (see step 5).
+3. Give the upgrade path its own token, as root, while `sheerglassd` runs
+   (or `chown sheerglass:sheerglass` the state directory's files after):
+
+   ```sh
+   sudo sheerglassd box-token
+   ```
+
+   It writes `/etc/sheerglass/box.token` (0600), replacing any earlier
+   one, and never shows it. `sheerglassd upgrade` and `rollback` use it
+   instead of the owner token whenever the file exists. It reaches only
+   `GET /v1/info`, `GET /v1/status`, `GET /v1/audit/verify` and
+   `POST /v1/upgrades`.
+4. Delete the owner tokens, as root, again while `sheerglassd` runs:
+
+   ```sh
+   sudo sheerglassd revoke-legacy-tokens
+   ```
+
+   It refuses, and deletes nothing, while `box.token` is missing or its
+   token no longer works (the upgrade path would be left with a revoked
+   token); in that case go back to step 3. Anything still using the old
+   owner token (a script, CI) stops working at this step: give it a
+   token from `sheerglass tokens create --integration` first.
+5. Keep a root-only copy of the owner token, then delete the file
+   `/etc/sheerglass/owner.token`, which the command leaves for you:
+
+   ```sh
+   sudo install -m 0600 -o root -g root /etc/sheerglass/owner.token /root/owner.token.pre-accounts
+   sudo rm /etc/sheerglass/owner.token
+   ```
+
+   The token no longer works on this box (step 4 revoked it), but a
+   rollback to a release before accounts restores a database in which it
+   is the only credential: without the copy that box has no working token
+   at all. Keep it until you no longer want to roll back past accounts,
+   then delete it (`sudo rm /root/owner.token.pre-accounts`).
+
+Do not run step 4 before step 3. A box that never runs steps 4 and 5 keeps
+a working legacy owner token; it is not a vulnerability the upgrade
+introduces, but accounts, roles and the audit's actor names only mean
+something once it is gone. A rollback to a release older than accounts
+restores a database without the box token or any account: see "Rolling
+back an upgrade" above for what to do then.
 
 ## Settings reference
 

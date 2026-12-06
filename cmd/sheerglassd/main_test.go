@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,69 +31,6 @@ func writeConfig(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return cfg
-}
-
-func TestInitCreatesStateAndTokens(t *testing.T) {
-	dir := t.TempDir()
-	cfgPath := writeConfig(t, dir)
-	tokPath := filepath.Join(dir, "owner.token")
-	var out bytes.Buffer
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", tokPath}, &out); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(tokPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner := strings.TrimSpace(string(b))
-	if owner == "" || !strings.Contains(out.String(), owner) {
-		t.Errorf("owner token not printed: %s", out.String())
-	}
-	if !strings.Contains(strings.ToLower(out.String()), "recovery key") || !strings.Contains(strings.ToLower(out.String()), "outside") {
-		t.Errorf("no recovery key instruction: %s", out.String())
-	}
-	// Nothing claims the master key alone protects secrets: the state
-	// database holds resolved values too.
-	if o := out.String(); !strings.Contains(o, "state.db") || !strings.Contains(o, "0600") || !strings.Contains(o, "alone does not protect") {
-		t.Errorf("init does not say the state database is secret-bearing: %s", o)
-	}
-	if runtime.GOOS != "windows" {
-		fi, err := os.Stat(tokPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if fi.Mode().Perm() != 0o600 {
-			t.Errorf("owner token mode = %v", fi.Mode().Perm())
-		}
-	}
-
-	// The owner token works against a server over the same state.
-	cfg, err := config.LoadServer(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	master, err := secrets.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	log := audit.New(st)
-	vault := secrets.New(st, log, master)
-	srv := api.New(api.Options{Store: st, Audit: log, Vault: vault, Data: newDataDriver(vault, defaultHolder())})
-	hs := httptest.NewServer(srv.Handler())
-	defer hs.Close()
-	if _, err := api.NewClient(hs.URL, owner).Status(context.Background()); err != nil {
-		t.Fatalf("owner token rejected: %v", err)
-	}
-
-	// A second init refuses to overwrite.
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", tokPath}, &out); err == nil {
-		t.Error("second init succeeded")
-	}
 }
 
 // defaultHolder is a settings holder whose every org has the default
@@ -153,7 +89,7 @@ func TestDataDriverNeedsSmallSize(t *testing.T) {
 func TestServeRefusesWildcardListen(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeConfig(t, dir)
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", filepath.Join(dir, "owner.token")}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(cfgPath)
@@ -170,7 +106,7 @@ func TestServeRefusesWildcardListen(t *testing.T) {
 func TestJoinTokenCommand(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeConfig(t, dir)
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", filepath.Join(dir, "owner.token")}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadServer(cfgPath)
@@ -244,7 +180,7 @@ func TestJoinTokenCommand(t *testing.T) {
 func TestInitWithBootstrapOnlyConfig(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeConfig(t, dir)
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", filepath.Join(dir, "owner.token")}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := store.Open(filepath.Join(dir, "state", stateDB))
@@ -299,7 +235,7 @@ ingress:
 func TestServeWarnsAboutIgnoredKeys(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := legacyConfig(t, dir, "")
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", filepath.Join(dir, "owner.token")}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	const ignored = "sheerglassd: values in sheerglassd.yaml are ignored; remove them: "
@@ -352,7 +288,7 @@ func TestServeWarnsAboutIgnoredKeys(t *testing.T) {
 func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := legacyConfig(t, dir, "sizes:\n  tiny:\n    cpus: 0\n    memory_mb: 64\n")
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", filepath.Join(dir, "owner.token")}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	err := run([]string{"serve", "-config", cfgPath}, &bytes.Buffer{})
@@ -440,7 +376,7 @@ func TestSelfBackupLoopRestart(t *testing.T) {
 func TestServeReschedulesSelfBackup(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeConfig(t, dir)
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", filepath.Join(dir, "owner.token")}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -478,7 +414,7 @@ func TestServeReschedulesSelfBackup(t *testing.T) {
 func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeConfig(t, dir)
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", filepath.Join(dir, "owner.token")}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -525,15 +461,15 @@ func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 func TestAPIUnderSameListener(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeConfig(t, dir)
-	tokPath := filepath.Join(dir, "owner.token")
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", tokPath}, &bytes.Buffer{}); err != nil {
+	tokPath := filepath.Join(dir, "box.token")
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", tokPath}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(tokPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := strings.TrimSpace(string(b))
+	box := strings.TrimSpace(string(b))
 	ctx := context.Background()
 	s, err := openServer(ctx, cfgPath, &bytes.Buffer{})
 	if err != nil {
@@ -568,7 +504,7 @@ func TestAPIUnderSameListener(t *testing.T) {
 		return res
 	}
 
-	res := get("/v1/info", owner)
+	res := get("/v1/info", box)
 	var info api.Info
 	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") {
 		t.Fatalf("GET /v1/info: %d %q", res.StatusCode, res.Header.Get("Content-Type"))
@@ -576,7 +512,7 @@ func TestAPIUnderSameListener(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&info); err != nil || info.Version != version {
 		t.Errorf("GET /v1/info: %+v, %v", info, err)
 	}
-	res = get("/v1/nope", owner)
+	res = get("/v1/nope", box)
 	var eb api.ErrorBody
 	if res.StatusCode != http.StatusNotFound || json.NewDecoder(res.Body).Decode(&eb) != nil || eb.Error != "not found" {
 		t.Errorf("GET /v1/nope: %d %+v", res.StatusCode, eb)
@@ -642,7 +578,7 @@ telemetry:
 		t.Fatal(err)
 	}
 	f.Close()
-	if err := run([]string{"init", "-config", cfgPath, "-owner-token-file", filepath.Join(dir, "owner.token")}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()

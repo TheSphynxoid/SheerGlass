@@ -85,7 +85,7 @@ func (u *UI) mintJoinToken(w http.ResponseWriter, r *http.Request, q *request) {
 		code, _ := api.ErrorStatus(err)
 		n := appNotice("mint", err)
 		if code == http.StatusInternalServerError {
-			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, r.URL.Path, err)
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
 		}
 		if !isHTMX(r) {
 			u.nodesPageWith(w, r, q, code, rows, nil, &n)

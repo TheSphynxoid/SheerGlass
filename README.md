@@ -55,6 +55,13 @@ cover the features and miss the point.
   `backup check` (a full check restores into a scratch database), plus
   backups of SheerGlass's own state.
 - **Logs and metrics** per app, in the CLI and the UI.
+- **Accounts, organisations and roles.** People sign in with a password and
+  an authenticator code (no shared owner token): each belongs to one or more
+  organisations as owner, admin, deployer or viewer, and API tokens are
+  scoped and never exceed their creator's role. A box's operator runs the
+  platform without seeing an organisation's content. A box from before
+  accounts moves over with `sheerglassd claim-owner`
+  ([upgrading](docs/install.md#upgrading-a-box-that-has-an-owner-token)).
 - **Audit log.** Every change, deploy, reveal and upgrade, hash-chained;
   `sheerglass audit --verify` checks it.
 - **Web UI.** Server-rendered, over the same API as the CLI, with each app's

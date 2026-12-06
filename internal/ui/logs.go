@@ -94,7 +94,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	var services []string
-	switch env, err := u.svc.Env(ctx, org, app); {
+	switch env, err := u.svc.Env(ctx, q.actor, app); {
 	case err == nil:
 		for _, s := range envServices(env) {
 			services = append(services, s.Name)

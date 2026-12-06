@@ -51,7 +51,8 @@ func runUpgrade(args []string, out io.Writer) error {
 	statusFile := fs.String("status-file", "", "write the upgrade's progress and outcome to this file (set by --request)")
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	agentCfg := fs.String("agent-config", defaultAgentConfig, "agent config file (its node name is checked after the agent restarts)")
-	tokPath := fs.String("owner-token-file", defaultOwnerToken, "owner token, for the health checks")
+	tokPath := fs.String("owner-token-file", upgradeTokenFile(defaultBoxToken, defaultOwnerToken),
+		"API token for the health checks and the audit records (default: "+defaultBoxToken+" when it exists, else "+defaultOwnerToken+")")
 	stage := fs.String("stage", "", "directory holding the new sheerglassd and sheerglass-agent (default: this binary's directory)")
 	serverOnly := fs.Bool("server-only", false, "upgrade only sheerglassd")
 	agentOnly := fs.Bool("agent-only", false, "upgrade only the agent")
@@ -98,7 +99,7 @@ func runUpgrade(args []string, out io.Writer) error {
 		}
 		tok, err := os.ReadFile(*tokPath)
 		if err != nil {
-			return fmt.Errorf("owner token: %w", err)
+			return fmt.Errorf("API token: %w", err)
 		}
 		if rep != nil {
 			rep.addSecret(strings.TrimSpace(string(tok)))
@@ -142,7 +143,8 @@ func runUpgrade(args []string, out io.Writer) error {
 }
 
 // newUpgrader is the Upgrader for this box's config, checking and
-// recording through the API with the owner token.
+// recording through the API with token (the box token, or an older box's
+// owner token).
 func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgrade.Upgrader {
 	u := &upgrade.Upgrader{
 		Paths: upgrade.Paths{
@@ -174,7 +176,8 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 func runRollback(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("rollback", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
-	tokPath := fs.String("owner-token-file", defaultOwnerToken, "owner token, for the health check and the audit record")
+	tokPath := fs.String("owner-token-file", upgradeTokenFile(defaultBoxToken, defaultOwnerToken),
+		"API token for the health check and the audit record (default: "+defaultBoxToken+" when it exists, else "+defaultOwnerToken+")")
 	backups := fs.String("backups", defaultBackups, "where upgrades copy the current release aside")
 	backup := fs.String("backup", "", "the backup directory to roll back to (default: the newest upgrade with something to roll back)")
 	yes := fs.Bool("yes", false, "roll back (without it, only say what would be done)")
@@ -198,7 +201,7 @@ func runRollback(args []string, out io.Writer) error {
 	}
 	tok, err := os.ReadFile(*tokPath)
 	if err != nil {
-		return fmt.Errorf("owner token: %w", err)
+		return fmt.Errorf("API token: %w", err)
 	}
 	u := newUpgrader(cfg, strings.TrimSpace(string(tok)), *backups, out)
 	if *serverOnly && *agentOnly {
@@ -301,7 +304,8 @@ func runReleaseConfig(args []string, out io.Writer) error {
 	return nil
 }
 
-// apiCheck checks the release through its own API, as the owner.
+// apiCheck checks the release through its own API, with the box token
+// (or an older box's owner token).
 type apiCheck struct{ c *api.Client }
 
 func (a apiCheck) Server(ctx context.Context) (string, error) {

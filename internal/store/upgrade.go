@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,6 +28,51 @@ func LatestMigration() (int, error) {
 		}
 	}
 	return latest, nil
+}
+
+// SchemaMismatchError is OpenCurrent's refusal of a database whose schema
+// is not this build's.
+type SchemaMismatchError struct{ Have, Want int }
+
+func (e *SchemaMismatchError) Error() string {
+	return fmt.Sprintf("this database is schema %d; run the matching sheerglassd (this one is schema %d)", e.Have, e.Want)
+}
+
+// OpenCurrent opens the existing database at path without migrating it or
+// changing it: it refuses (a *SchemaMismatchError) a database whose
+// schema is not LatestMigration, older or newer. Commands that must not
+// move a restored database forward use it.
+func OpenCurrent(path string) (*Store, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	latest, err := LatestMigration()
+	if err != nil {
+		return nil, err
+	}
+	have, err := SchemaVersion(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("read the database's schema version: %w", err)
+	}
+	if have != latest {
+		return nil, &SchemaMismatchError{Have: have, Want: latest}
+	}
+	db, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	// Check again through the handle the caller will use.
+	var v sql.NullInt64
+	if err := db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if int(v.Int64) != latest {
+		db.Close()
+		return nil, &SchemaMismatchError{Have: int(v.Int64), Want: latest}
+	}
+	return &Store{db: db, q: db}, nil
 }
 
 // openReadOnly opens path without creating it or applying migrations.

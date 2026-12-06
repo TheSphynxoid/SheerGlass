@@ -1161,7 +1161,7 @@ func TestSettingsListShowsSourceAndDefault(t *testing.T) {
 	if _, err := f.owner.Setting(ctx, "nope"); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("unknown key: err = %v", err)
 	}
-	if _, err := f.srv.Service().Setting(ctx, org, "nope"); kindOf(err) != KindNotFound {
+	if _, err := f.srv.Service().Setting(ctx, OwnerActor(org, SourceCLI), "nope"); kindOf(err) != KindNotFound {
 		t.Errorf("unknown key kind: err = %v", err)
 	}
 }
@@ -1322,7 +1322,7 @@ func TestSettingsServerScopeComesFromDefaultOrg(t *testing.T) {
 	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"ingress.local_port": 18081}), false); err != nil {
 		t.Fatal(err)
 	}
-	r, err := f.srv.Service().Settings(ctx, "other")
+	r, err := f.srv.Service().Settings(ctx, OwnerActor("other", SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}

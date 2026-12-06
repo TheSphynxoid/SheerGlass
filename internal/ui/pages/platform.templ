@@ -1,0 +1,73 @@
+package pages
+
+import (
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// PlatformProps is the operator's overview: counts, the accounts that
+// still lack an authenticator, and the update notice. Nothing in it is an
+// organisation's content.
+type PlatformProps struct {
+	Layout components.LayoutProps
+	// Orgs, Accounts and Pending are the counts of organisations, accounts
+	// and unused, unexpired invites.
+	Orgs, Accounts, Pending int
+	// Missing are the owners, admins and operators without a confirmed
+	// authenticator, by name; the public hostname waits for them.
+	Missing []string
+	// Update is the release the box could upgrade to, "" when none was
+	// seen; UpdateHref links to the Updates page (empty for an operator of
+	// no organisation, which has no such page).
+	Update, UpdateHref string
+}
+
+// PlatformOverview is /platform.
+templ PlatformOverview(p PlatformProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Platform", "what an operator sees: names, never content")
+		@components.Stats() {
+			@components.Stat("Organisations", itoa(p.Orgs), "")
+			@components.Stat("Accounts", itoa(p.Accounts), "")
+			@components.Stat("Pending invites", itoa(p.Pending), "")
+		}
+		<section class="panel" aria-labelledby="platform-totp-h">
+			<h2 id="platform-totp-h" class="section-title">Authenticators</h2>
+			if len(p.Missing) == 0 {
+				<p class="panel-note">
+					@components.Badge(components.BadgeOK, "Confirmed")
+					{ " Every owner, admin and operator has confirmed an authenticator." }
+				</p>
+			} else {
+				<p class="panel-note">
+					@components.Badge(components.BadgeWarn, "Missing")
+					{ " These accounts have no confirmed authenticator. The public hostname stays off until they do:" }
+				</p>
+				<ul class="plain-list">
+					for _, n := range p.Missing {
+						<li><b>{ n }</b></li>
+					}
+				</ul>
+				<p class="panel-note"><a href="/platform/accounts">Accounts</a></p>
+			}
+		</section>
+		<section class="panel" aria-labelledby="platform-update-h">
+			<h2 id="platform-update-h" class="section-title">Updates</h2>
+			if p.Update != "" {
+				<p class="panel-note">
+					@components.Badge(components.BadgeWarn, "Update")
+					if p.UpdateHref != "" {
+						{ " " }<a href={ templ.SafeURL(p.UpdateHref) }>{ "SheerGlass " + p.Update + " is available" }</a>
+					} else {
+						{ " SheerGlass " + p.Update + " is available. Upgrade from the box with " }<code>sheerglass upgrade</code>{ "." }
+					}
+				</p>
+			} else {
+				<p class="panel-note">No newer release has been seen.</p>
+			}
+		</section>
+	}
+}

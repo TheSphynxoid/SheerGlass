@@ -124,11 +124,11 @@ func (t *copyTable) claim(org, node, id string, a copyAnswer) *pendingCopy {
 	return pc
 }
 
-// canReadVolume admits who may copy files out of a volume. Only owners act
-// today; milestone A maps roles onto it.
+// canReadVolume admits who may copy files out of a volume: PermRead and
+// PermSecrets, since a volume may hold keys and credentials.
 func canReadVolume(a Actor) error {
-	if a.Name != ActorOwner {
-		return serviceErr(KindForbidden, "only the owner may copy files out of a volume")
+	if need := PermRead | PermSecrets; !a.Perms.Has(need) {
+		return serviceErr(KindForbidden, "copying files out of a volume needs the %s permission", need)
 	}
 	return nil
 }
@@ -203,6 +203,9 @@ func (f flushWriter) Write(p []byte) (int, error) {
 func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string, max int64, w io.Writer, setKind func(string)) error {
 	ctx = a.with(ctx)
 	if err := canReadVolume(a); err != nil {
+		return err
+	}
+	if err := s.requireMember(ctx, a, "CopyOut"); err != nil {
 		return err
 	}
 	if err := checkApp(app); err != nil {

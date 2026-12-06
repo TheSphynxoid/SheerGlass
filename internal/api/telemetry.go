@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -159,12 +160,35 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 		}
 		follow = b
 	}
-	body, err := s.Logs(r.Context(), p.org, app, service, since, follow)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	body, err := s.Logs(ctx, p.as(ctx), app, service, since, follow)
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
 	defer body.Close()
+	if follow {
+		// A followed stream outlives its token's checks: check again every
+		// logsRecheck and end the stream once they fail (a revoked or
+		// expired token, a lost permission, a removed member).
+		go func() {
+			tick := time.NewTicker(logsRecheck)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					if !s.stillAllowed(ctx, r, p, PermRead, "Logs") {
+						cancel()
+						body.Close()
+						return
+					}
+				}
+			}
+		}()
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
@@ -183,11 +207,43 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 	}
 }
 
+// logsRecheck is how often a followed log stream checks its principal
+// again; tests shorten it.
+var logsRecheck = 5 * time.Second
+
+// stillAllowed reports whether the request r, admitted as p by a route
+// needing need, would still be admitted, and still pass method's
+// membership check: its bearer token authenticates again as the same
+// principal (same org and account, not revoked or expired) with need,
+// and its account is still a member. A failed check is logged without
+// the token.
+func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal, need Perm, method string) bool {
+	now, err := s.authenticate(ctx, bearer(r))
+	if err != nil {
+		if !errors.Is(err, errNoToken) && ctx.Err() == nil {
+			log.Printf("sheerglassd: api: recheck of a %s stream: %v", method, err)
+		}
+		return false
+	}
+	if now.kind != p.kind || now.org != p.org || now.accountID != p.accountID || now.org == "" || !now.perms.Has(need) {
+		return false
+	}
+	if now.kind == kindBox {
+		return false // the box token reaches no stream
+	}
+	return s.requireMember(ctx, now.as(ctx), method) == nil
+}
+
 // Logs opens app's log lines (of one service, or all with service "") from
 // since ago; with follow the stream stays open for new lines until ctx
 // ends. The caller closes it. Telemetry off is KindConflict; the store not
-// answering is KindUnavailable.
-func (s *Service) Logs(ctx context.Context, org, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
+// answering is KindUnavailable. It is member-only.
+func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
+	ctx = a.with(ctx)
+	if err := s.requireMember(ctx, a, "Logs"); err != nil {
+		return nil, err
+	}
+	org := a.Org
 	if err := checkLogsTarget(app, service); err != nil {
 		return nil, err
 	}

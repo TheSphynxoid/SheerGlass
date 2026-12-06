@@ -1,0 +1,52 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// PlatformAuditProps is /platform/audit: the platform log, newest first,
+// filtered by actor and action. OlderHref is "" on the last page and
+// NewestHref on the first.
+type PlatformAuditProps struct {
+	Layout             components.LayoutProps
+	Actor, Action      string
+	Rows               []AuditRow
+	OlderHref          string
+	OlderSeq           int64
+	NewestHref         string
+}
+
+// PlatformAudit lists the platform log: operator actions, sign-ins,
+// invites. No organisation's own audit is in it.
+templ PlatformAudit(p PlatformAuditProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Platform audit", "the platform log")
+		<section class="panel" aria-labelledby="platform-audit-filter-h">
+			<h2 id="platform-audit-filter-h" class="section-title">Filter</h2>
+			<form class="action-form" method="get" action="/platform/audit">
+				<label class="field">
+					<span class="label">Actor</span>
+					<input class="input" type="text" name="actor" value={ p.Actor } autocomplete="off" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Action</span>
+					<input class="input" type="text" name="action" value={ p.Action } autocomplete="off" spellcheck="false"/>
+				</label>
+				<button type="submit" class="btn btn-primary">
+					@components.Icon("arrow-right")
+					<span>Filter</span>
+				</button>
+			</form>
+		</section>
+		<section class="panel" aria-labelledby="platform-audit-h">
+			<h2 id="platform-audit-h" class="section-title">Entries</h2>
+			@AuditEntries(p.Rows)
+			<nav class="log-filters" aria-label="Pages">
+				if p.NewestHref != "" {
+					<a class="log-filter" href={ templ.SafeURL(p.NewestHref) }>Newest</a>
+				}
+				if p.OlderHref != "" {
+					<a class="log-filter" href={ templ.SafeURL(p.OlderHref) }>Older than #{ i64(p.OlderSeq) }</a>
+				}
+			</nav>
+		</section>
+	}
+}

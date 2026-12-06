@@ -1,0 +1,223 @@
+package ui
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
+)
+
+// The Members and Account pages: who belongs to the organisation, with
+// what role. Every control shows only to a session whose perms allow it,
+// and every action is checked again by the service.
+
+// section ids of the notices.
+const (
+	secMembers = "members"
+	secTokens  = "tokens"
+	secAccount = "account"
+)
+
+// allRoles are the roles, most powerful first.
+var allRoles = []api.Role{api.RoleOwner, api.RoleAdmin, api.RoleDeployer, api.RoleViewer}
+
+// roleNames are roles as the page's selects carry them.
+func roleNames(rs []api.Role) []string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = string(r)
+	}
+	return out
+}
+
+// inviteRoles are the roles an actor may invite to: those whose perms it
+// holds itself. None for an actor that may not invite at all.
+func inviteRoles(a api.Actor) []string {
+	if !a.Perms.Has(api.PermRead | api.PermWrite) {
+		return nil
+	}
+	var out []api.Role
+	for _, r := range allRoles {
+		if a.Perms.Has(r.Perms()) {
+			out = append(out, r)
+		}
+	}
+	return roleNames(out)
+}
+
+// membersPage lists the members.
+func (u *UI) membersPage(w http.ResponseWriter, r *http.Request, q *request) {
+	u.membersPageWith(w, r, q, http.StatusOK, nil, nil)
+}
+
+// membersPageWith renders the page with an answer: a note or refusal, or
+// the invite just made (the only response that carries its link).
+func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, inv *pages.InviteLink) {
+	ms, err := u.svc.Members(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	p := pages.MembersProps{
+		Layout: u.shell(r, q, "Members", "members"), CSRF: q.csrf(),
+		Roles: roleNames(allRoles), Manage: q.actor.Perms.Has(api.PermMembers),
+		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n,
+	}
+	for _, m := range ms {
+		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: string(m.Role), Self: m.Account == q.actor.Name})
+	}
+	render(w, r, code, pages.Members(p))
+}
+
+// refused answers a failed members action with the page and the refusal.
+func (u *UI) refused(w http.ResponseWriter, r *http.Request, q *request, sec string, err error, again func(code int, n *pages.Notice)) {
+	code, _ := api.ErrorStatus(err)
+	if code == http.StatusInternalServerError {
+		log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
+	}
+	n := appNotice(sec, err)
+	again(code, &n)
+}
+
+// changed is the note of a member change: what it ended.
+func changed(what string, ch api.MemberChange) string {
+	return fmt.Sprintf("%s Ended %s and %s.", what, plural(ch.TokensRevoked, "token"), plural(ch.SessionsRevoked, "session"))
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// afterOwnChange ends the browser's session when a change to this
+// account's own membership ended its sessions (the service did): the next
+// page would be a sign-in anyway.
+func (u *UI) afterOwnChange(w http.ResponseWriter, r *http.Request, q *request, account string, ch api.MemberChange) bool {
+	if account != q.actor.Name || ch.SessionsRevoked == 0 {
+		return false
+	}
+	clearCookie(w)
+	redirect(w, r, signInPath)
+	return true
+}
+
+// setMemberRole changes a member's role.
+func (u *UI) setMemberRole(w http.ResponseWriter, r *http.Request, q *request) {
+	account, role := r.PathValue("account"), api.Role(formValue(r, "role"))
+	ch, err := u.svc.SetMemberRole(r.Context(), u.actor(q), account, role)
+	if err != nil {
+		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	if u.afterOwnChange(w, r, q, account, ch) {
+		return
+	}
+	n := pages.Notice{Section: secMembers, Message: changed(fmt.Sprintf("%s is now %s.", account, role), ch)}
+	u.membersPageWith(w, r, q, http.StatusOK, &n, nil)
+}
+
+// removeMember removes a member, after the box was ticked: a post without
+// it changes nothing.
+func (u *UI) removeMember(w http.ResponseWriter, r *http.Request, q *request) {
+	account := r.PathValue("account")
+	var err error
+	var ch api.MemberChange
+	if formValue(r, "confirm") != "yes" {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to remove the member. Nothing was changed."}
+	} else {
+		ch, err = u.svc.RemoveMember(r.Context(), u.actor(q), account)
+	}
+	if err != nil {
+		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	if u.afterOwnChange(w, r, q, account, ch) {
+		return
+	}
+	n := pages.Notice{Section: secMembers, Message: changed(account+" is no longer a member.", ch)}
+	u.membersPageWith(w, r, q, http.StatusOK, &n, nil)
+}
+
+// makeInvite makes an invite for a role and answers with its link, once:
+// this response is the only one that carries it.
+func (u *UI) makeInvite(w http.ResponseWriter, r *http.Request, q *request) {
+	role := api.Role(formValue(r, "role"))
+	code, err := u.svc.CreateInvite(r.Context(), u.actor(q), role)
+	if err != nil {
+		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	inv := pages.InviteLink{
+		URL: scheme + "://" + r.Host + "/invite/" + code, Code: code, Role: string(role),
+		Expires: time.Now().Add(api.InviteTTL).UTC().Format("2006-01-02 15:04 UTC"),
+	}
+	u.membersPageWith(w, r, q, http.StatusOK, nil, &inv)
+}
+
+// accountPage shows the signed-in account and its organisations.
+func (u *UI) accountPage(w http.ResponseWriter, r *http.Request, q *request) {
+	u.accountPageWith(w, r, q, http.StatusOK, nil)
+}
+
+func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice) {
+	ms, err := u.svc.Members(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	l := u.shell(r, q, "Account", "account")
+	p := pages.AccountProps{Layout: l, CSRF: q.csrf(), Account: q.actor.Name, Orgs: l.Orgs, Notice: n,
+		Operator: q.actor.Perms.Has(api.PermOperator)}
+	if i := slices.IndexFunc(ms, func(m api.MemberView) bool { return m.Account == q.actor.Name }); i >= 0 {
+		p.Role = string(ms[i].Role)
+	}
+	render(w, r, code, pages.Account(p))
+}
+
+// leaveOrg takes the account out of the session's organisation, after the
+// box was ticked. The service ends the account's tokens and sessions there,
+// this one included; the browser moves on to the account's next
+// organisation (by name) in a new session, or, with none left, signs out.
+func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
+	var err error
+	var next *api.OrgView
+	if formValue(r, "confirm") != "yes" {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to leave. Nothing was changed."}
+	} else {
+		if orgs, oerr := u.svc.AccountOrgs(r.Context(), q.sess.AccountID); oerr == nil {
+			for i := range orgs {
+				if orgs[i].ID != q.sess.Org {
+					next = &orgs[i]
+					break
+				}
+			}
+		}
+		_, err = u.svc.LeaveOrg(r.Context(), u.actor(q))
+	}
+	if err != nil {
+		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n) })
+		return
+	}
+	if next != nil {
+		cookie, cerr := u.sessions.Create(r.Context(), next.ID, q.sess.AccountID, q.actor.Name)
+		if cerr == nil {
+			setCookie(w, cookie, int(session.MaxAge.Seconds()))
+			redirect(w, r, "/")
+			return
+		}
+		log.Printf("sheerglassd: ui: starting the next organisation's session after leaving: %v", cerr)
+	}
+	clearCookie(w)
+	redirect(w, r, signInPath)
+}

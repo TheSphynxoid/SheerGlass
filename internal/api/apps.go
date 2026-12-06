@@ -94,6 +94,71 @@ type errDeployInvalid struct{ msg string }
 
 func (e errDeployInvalid) Error() string { return e.msg }
 
+// errDeployForbidden is a deploy refused inside its transaction for what
+// its actor may not do (audited as deploy.failed once the transaction is
+// rolled back).
+type errDeployForbidden struct{ msg string }
+
+func (e errDeployForbidden) Error() string { return e.msg }
+
+// secretRefRe matches a ${secrets.NAME} reference in an env value.
+var secretRefRe = regexp.MustCompile(`\$\{secrets\.([^.}]+)\}`)
+
+// secretRefs is the set of secret names sp (nil for none) hands to its
+// containers: every service's and job's secrets: entry and every
+// ${secrets.NAME} in a service's or job's env.
+func secretRefs(sp *spec.App) map[string]bool {
+	refs := map[string]bool{}
+	if sp == nil {
+		return refs
+	}
+	env := func(m map[string]string) {
+		for _, v := range m {
+			for _, m := range secretRefRe.FindAllStringSubmatch(v, -1) {
+				refs[m[1]] = true
+			}
+		}
+	}
+	for _, svc := range sp.Services {
+		for _, n := range svc.Secrets {
+			refs[n] = true
+		}
+		env(svc.Env)
+	}
+	for _, j := range sp.Jobs {
+		for _, n := range j.Secrets {
+			refs[n] = true
+		}
+		env(j.Env)
+	}
+	return refs
+}
+
+// addedSecretsRefusal refuses a deploy of next, by a, that hands a secret
+// to the app's containers which prev (the stored spec, nil for none) did
+// not: without PermSecrets, a deployer could otherwise give a secret to
+// code they control. Unchanged references are allowed. The refusal names
+// the secrets, never their values; "" when the deploy may go on.
+func addedSecretsRefusal(a Actor, prev, next *spec.App) string {
+	if a.Perms.Has(PermSecrets) {
+		return ""
+	}
+	had := secretRefs(prev)
+	var added []string
+	for n := range secretRefs(next) {
+		if !had[n] {
+			added = append(added, n)
+		}
+	}
+	if len(added) == 0 {
+		return ""
+	}
+	slices.Sort(added)
+	return fmt.Sprintf("forbidden: this spec gives the app secret(s) %s, which its stored spec does not; "+
+		"adding a secret reference needs the %s permission (ask an owner or admin to deploy it)",
+		strings.Join(added, ", "), PermSecrets)
+}
+
 // handleDeploy answers POST /v1/apps/{app}/deploy (Service.Deploy).
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, p principal) {
 	var req DeployRequest
@@ -193,6 +258,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	if msg := addedSecretsRefusal(a, prev, sp); msg != "" {
+		return failKind(KindForbidden, msg)
+	}
 	overrideWarnings := domainOverrideWarnings(prev, sp, ovr)
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
@@ -289,6 +357,24 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if msg != "" {
 			return errDeployInvalid{msg}
 		}
+		if !a.Perms.Has(PermSecrets) {
+			// Again against the spec stored now: a deploy since the check
+			// above may have dropped a reference this spec keeps.
+			raw, _, err := tx.LatestSpec(ctx, a.Org, app)
+			var cur *spec.App
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+			case err != nil:
+				return err
+			default:
+				if cur, err = spec.Parse(raw); err != nil {
+					return err
+				}
+			}
+			if msg := addedSecretsRefusal(a, cur, sp); msg != "" {
+				return errDeployForbidden{msg}
+			}
+		}
 		if rd.of != "" {
 			_, latest, err := tx.LatestSpec(ctx, a.Org, app)
 			if err != nil {
@@ -336,9 +422,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	})
 	var retry errDeployRetry
 	var invalid errDeployInvalid
+	var forbidden errDeployForbidden
 	switch {
 	case errors.As(err, &retry):
 		return failKind(KindConflict, retry.msg)
+	case errors.As(err, &forbidden):
+		return failKind(KindForbidden, forbidden.msg)
 	case errors.As(err, &invalid):
 		return fail(invalid.msg)
 	case err != nil:
@@ -414,7 +503,7 @@ func (s *Service) supersede(ctx context.Context, tx *store.Store, a Actor, app, 
 
 // handleEnv answers GET /v1/apps/{app}/env (Service.Env).
 func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request, p principal) {
-	view, err := s.Env(r.Context(), p.org, r.PathValue("app"))
+	view, err := s.Env(r.Context(), p.as(r.Context()), r.PathValue("app"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -424,10 +513,14 @@ func (s *Server) handleEnv(w http.ResponseWriter, r *http.Request, p principal) 
 
 // Env resolves the latest spec with the current overrides, secrets and the
 // latest deployment's images, and returns the masked env view by service.
-// It takes no Actor: a caller outside this package that wants any
-// incidental audit entry attributed to its source puts the source on ctx
-// with ContextWithSource.
-func (s *Service) Env(ctx context.Context, org, app string) (map[string][]EnvVar, error) {
+// It is member-only (requireMember): an operator who is not a member of
+// who's org is refused.
+func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]EnvVar, error) {
+	ctx = who.with(ctx)
+	if err := s.requireMember(ctx, who, "Env"); err != nil {
+		return nil, err
+	}
+	org := who.Org
 	if err := checkApp(app); err != nil {
 		return nil, err
 	}
@@ -580,6 +673,9 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 // so the owner can set them; revealing them is refused (RevealSecret).
 func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value string) error {
 	ctx = a.with(ctx)
+	if err := needSecrets(a); err != nil {
+		return err
+	}
 	if app != backup.PlatformApp {
 		if err := checkApp(app); err != nil {
 			return err
@@ -614,6 +710,12 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request, p principa
 // Platform secrets are never revealed.
 func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (string, error) {
 	ctx = a.with(ctx)
+	if err := s.requireMember(ctx, a, "RevealSecret"); err != nil {
+		return "", err
+	}
+	if err := needSecrets(a); err != nil {
+		return "", err
+	}
 	if app == backup.PlatformApp {
 		return "", s.refusePlatformReveal(ctx, a, name)
 	}
@@ -631,6 +733,16 @@ func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (
 		return "", err
 	}
 	return v, nil
+}
+
+// needSecrets refuses an actor without PermSecrets. The routes already
+// need it; the service checks again so that no other caller can set or
+// reveal a secret without it.
+func needSecrets(a Actor) error {
+	if !a.Perms.Has(PermSecrets) {
+		return serviceErr(KindForbidden, "forbidden: this needs the %s permission", PermSecrets)
+	}
+	return nil
 }
 
 // refusePlatformReveal refuses to reveal a platform secret (tunnel token,

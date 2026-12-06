@@ -111,7 +111,7 @@ func (e errNameTaken) Error() string { return e.msg }
 // join-token --replace) may register under it: the node keeps its id (and its
 // assignment) and its previous token stops working. A refused token stays
 // unused.
-func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ principal) {
 	ctx := r.Context()
 	var req RegisterRequest
 	if !readJSON(w, r, &req) {

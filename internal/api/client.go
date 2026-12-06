@@ -749,3 +749,174 @@ func (c *Client) answerCopy(ctx context.Context, nodeID, id string, headers map[
 	}
 	return nil
 }
+
+// CreateOrg creates an organisation; the calling account becomes its owner.
+func (c *Client) CreateOrg(ctx context.Context, slug, name string) (OrgView, error) {
+	var out OrgView
+	_, err := c.do(ctx, http.MethodPost, "/v1/orgs", c.Token, CreateOrgRequest{Slug: slug, Name: name}, &out)
+	return out, err
+}
+
+// RenameOrg changes the token's organisation's slug and name ("" keeps
+// one).
+func (c *Client) RenameOrg(ctx context.Context, slug, name string) error {
+	_, err := c.do(ctx, http.MethodPatch, "/v1/org", c.Token, RenameOrgRequest{Slug: slug, Name: name}, nil)
+	return err
+}
+
+// DeleteOrg deletes the token's organisation, which must have no apps.
+func (c *Client) DeleteOrg(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/org", c.Token, nil, nil)
+	return err
+}
+
+// Members lists the organisation's members and their roles.
+func (c *Client) Members(ctx context.Context) ([]MemberView, error) {
+	var out []MemberView
+	_, err := c.do(ctx, http.MethodGet, "/v1/org/members", c.Token, nil, &out)
+	return out, err
+}
+
+// SetMemberRole changes a member's role; its tokens and sessions in the
+// organisation are revoked.
+func (c *Client) SetMemberRole(ctx context.Context, account string, r Role) (MemberChange, error) {
+	var out MemberChange
+	_, err := c.do(ctx, http.MethodPut, "/v1/org/members/"+seg(account), c.Token, SetMemberRequest{Role: r}, &out)
+	return out, err
+}
+
+// RemoveMember removes a member from the organisation.
+func (c *Client) RemoveMember(ctx context.Context, account string) (MemberChange, error) {
+	var out MemberChange
+	_, err := c.do(ctx, http.MethodDelete, "/v1/org/members/"+seg(account), c.Token, nil, &out)
+	return out, err
+}
+
+// LeaveOrg removes the calling account from the organisation.
+func (c *Client) LeaveOrg(ctx context.Context) (MemberChange, error) {
+	var out MemberChange
+	_, err := c.do(ctx, http.MethodPost, "/v1/org/leave", c.Token, nil, &out)
+	return out, err
+}
+
+// CreateInvite issues an invite code to the organisation with role r.
+func (c *Client) CreateInvite(ctx context.Context, r Role) (InviteResponse, error) {
+	var out InviteResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/org/invites", c.Token, InviteRequest{Role: r}, &out)
+	return out, err
+}
+
+// CreatePlatformInvite issues an invite code for an operator account, for reason.
+func (c *Client) CreatePlatformInvite(ctx context.Context, reason string) (InviteResponse, error) {
+	var out InviteResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/invites", c.Token, AccountReasonRequest{Reason: reason}, &out)
+	return out, err
+}
+
+// Tokens lists the caller's tokens (and, for owners and admins, the
+// organisation's integration tokens), by id.
+func (c *Client) Tokens(ctx context.Context) ([]TokenView, error) {
+	var out []TokenView
+	_, err := c.do(ctx, http.MethodGet, "/v1/tokens", c.Token, nil, &out)
+	return out, err
+}
+
+// CreateToken issues an API token; it is returned only here.
+func (c *Client) CreateToken(ctx context.Context, req TokenRequest) (string, error) {
+	var out TokenResponse
+	if _, err := c.do(ctx, http.MethodPost, "/v1/tokens", c.Token, req, &out); err != nil {
+		return "", err
+	}
+	return out.Token, nil
+}
+
+// RevokeToken deletes a token by id.
+func (c *Client) RevokeToken(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/tokens/"+seg(id), c.Token, nil, nil)
+	return err
+}
+
+// SignIn signs in with an account's password and TOTP code and returns a
+// token for body.Org (the first organisation by name when empty), shown
+// once. It needs no token.
+func (c *Client) SignIn(ctx context.Context, body SignInBody) (SignInResponse, error) {
+	var out SignInResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/signin", "", body, &out)
+	return out, err
+}
+
+// AcceptInvite creates account name from an invite code and returns its
+// TOTP URI, shown once. It needs no token.
+func (c *Client) AcceptInvite(ctx context.Context, code, name, password string) (AcceptInviteResponse, error) {
+	var out AcceptInviteResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/invites/accept", "", AcceptInviteBody{Code: code, Name: name, Password: password}, &out)
+	return out, err
+}
+
+// ConfirmTOTP confirms a new account's TOTP with a code and signs in, as
+// SignIn does. It needs no token.
+func (c *Client) ConfirmTOTP(ctx context.Context, body SignInBody) (SignInResponse, error) {
+	var out SignInResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/totp", "", body, &out)
+	return out, err
+}
+
+// PlatformOrgs lists every organisation's names, members, apps with their
+// state and counts (operators only).
+func (c *Client) PlatformOrgs(ctx context.Context) ([]PlatformOrg, error) {
+	var out []PlatformOrg
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/orgs", c.Token, nil, &out)
+	return out, err
+}
+
+// Accounts lists every account (operators only).
+func (c *Client) Accounts(ctx context.Context) ([]AccountView, error) {
+	var out []AccountView
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/accounts", c.Token, nil, &out)
+	return out, err
+}
+
+// SetOperator turns an account's operator flag on or off, for reason.
+func (c *Client) SetOperator(ctx context.Context, account string, on bool, reason string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/platform/accounts/"+seg(account)+"/operator", c.Token,
+		OperatorRequest{On: on, Reason: reason}, nil)
+	return err
+}
+
+// UnlockAccount lifts an account's sign-in lock, for reason.
+func (c *Client) UnlockAccount(ctx context.Context, account, reason string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/accounts/"+seg(account)+"/unlock", c.Token,
+		AccountReasonRequest{Reason: reason}, nil)
+	return err
+}
+
+// ResetTOTP resets an account's TOTP (a lost device), for reason: its
+// sessions and tokens end.
+func (c *Client) ResetTOTP(ctx context.Context, account, reason string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/accounts/"+seg(account)+"/reset-totp", c.Token,
+		AccountReasonRequest{Reason: reason}, nil)
+	return err
+}
+
+// PlatformAudit lists the platform log, newest last (operators only).
+func (c *Client) PlatformAudit(ctx context.Context, q AuditQuery) ([]AuditEntry, error) {
+	v := url.Values{}
+	for k, s := range map[string]string{"action": q.Action, "target": q.Target, "actor": q.Actor, "source": q.Source} {
+		if s != "" {
+			v.Set(k, s)
+		}
+	}
+	if q.Newest {
+		v.Set("order", "desc")
+	}
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	path := "/v1/platform/audit"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out AuditResponse
+	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
+	return out.Entries, err
+}

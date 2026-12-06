@@ -20,6 +20,10 @@ import (
 const usage = `usage: sheerglass <command> [flags] [args]
 
 commands:
+  login [--org slug] [--confirm]
+                                 (sign in with your account, password and authenticator code; writes a 12-hour token)
+  org use <slug>                 (sign in again, for another of your organisations)
+  accept-invite <code>           (create your account from an invite and set up its authenticator)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]
@@ -49,6 +53,26 @@ commands:
   audit [--verify]
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
+  orgs create <slug> [--name N]  (a new organisation; you become its owner)
+  orgs rename [--slug S] [--name N]
+  orgs delete [--yes]            (the token's organisation; it must have no apps)
+  members [--json]
+  members set <account> <role>   (owner, admin, deployer or viewer; revokes their tokens and sessions here)
+  members remove <account>
+  members leave                  (leave the token's organisation; not its last owner)
+  invite [--role R] | invite --platform --reason "..."
+                                 (a single-use invite code, shown once; expires in 72 hours)
+  tokens [--json]
+  tokens create --name N --scope S... [--integration] [--expires D]
+                                 (an API token, shown once)
+  tokens revoke <id>
+  platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
+  platform accounts [--json]     (operators: every account, its TOTP, lock and organisations)
+  platform accounts operator <account> on|off --reason "..."
+  platform accounts unlock <account> --reason "..."
+  platform accounts reset-totp <account> --reason "..."
+                                 (a lost device: ends its sessions and tokens; it sets TOTP up again)
+  platform audit [--action A]    (operators: the platform audit log)
   backup list [--json]
   backup run <app>/<resource>
   backup check [--full] <app>/<resource>
@@ -188,6 +212,22 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.backup(ctx, args)
 	case "join-token":
 		return c.joinToken(ctx, args)
+	case "orgs":
+		return c.orgs(ctx, args)
+	case "members":
+		return c.members(ctx, args)
+	case "invite":
+		return c.invite(ctx, args)
+	case "tokens":
+		return c.tokens(ctx, args)
+	case "platform":
+		return c.platform(ctx, args)
+	case "login":
+		return c.login(ctx, args)
+	case "org":
+		return c.orgUse(ctx, args)
+	case "accept-invite":
+		return c.acceptInvite(ctx, args)
 	case "recovery-key":
 		return c.recoveryKey(ctx, args)
 	case "upgrade":
@@ -225,7 +265,7 @@ func (c *CLI) newFlags(name, usage string) *flags {
 	fs.SetOutput(io.Discard)
 	f := &flags{FlagSet: fs, usage: usage, out: c.Stdout}
 	fs.StringVar(&f.server, "server", "", "control plane URL (overrides the config file)")
-	fs.StringVar(&f.tokenFile, "token-file", "", "owner token file (overrides the config file)")
+	fs.StringVar(&f.tokenFile, "token-file", "", "token file (overrides the config file)")
 	return f
 }
 
@@ -257,18 +297,19 @@ func (f *flags) parse(args []string) ([]string, error) {
 // usageError is the error of a command given the wrong arguments.
 func (f *flags) usageError() error { return fmt.Errorf("usage: sheerglass %s", f.usage) }
 
-// client returns an API client from the flags and the config file.
-func (c *CLI) client(f *flags) (*api.Client, error) {
+// config is the config file with the flags' overrides; it must name a
+// server and a token file.
+func (c *CLI) config(f *flags) (Config, error) {
 	path := c.ConfigPath
 	if path == "" {
 		var err error
 		if path, err = DefaultConfigPath(); err != nil {
-			return nil, err
+			return Config{}, err
 		}
 	}
 	cfg, err := loadConfig(path)
 	if err != nil {
-		return nil, err
+		return Config{}, err
 	}
 	if f.server != "" {
 		cfg.Server = f.server
@@ -277,10 +318,19 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 		cfg.TokenFile = f.tokenFile
 	}
 	if cfg.Server == "" {
-		return nil, fmt.Errorf("no server: set server in %s or pass --server", path)
+		return Config{}, fmt.Errorf("no server: set server in %s or pass --server", path)
 	}
 	if cfg.TokenFile == "" {
-		return nil, fmt.Errorf("no owner token: set token_file in %s or pass --token-file", path)
+		return Config{}, fmt.Errorf("no token file: set token_file in %s or pass --token-file", path)
+	}
+	return cfg, nil
+}
+
+// client returns an API client from the flags and the config file.
+func (c *CLI) client(f *flags) (*api.Client, error) {
+	cfg, err := c.config(f)
+	if err != nil {
+		return nil, err
 	}
 	token, err := readToken(cfg.TokenFile)
 	if err != nil {

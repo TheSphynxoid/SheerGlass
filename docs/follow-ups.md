@@ -142,14 +142,138 @@ listed.
 - **The registry-hosts report is unbounded.** It has no size cap (agent or
   server), and the report body is read in full per node.
 - **Join tokens can't be listed or revoked.** They now expire after 24h.
-- **Sign-in has no rate limit.** The outer-mux redirects also lack the
-  security headers.
+- **The outer-mux redirects lack the security headers.**
 - **The data-root disk heuristic is weak.** It takes the last disk; revisit
   it with agent disk tagging.
 - **Audit filter nits:**
   - `?app` also matches node-named targets.
   - `?source` and `WithSource` values aren't validated.
   - LIKE and prefix matching differ in case handling.
+
+## Organisations
+
+- **A deleted organisation's audit log stays.** `orgs delete` removes the
+  organisation's settings, secrets, members, invites, tokens and sessions,
+  but its audit chain is append-only and is kept, under an org id no
+  organisation has any more. Fix: decide on retention (export, then purge
+  after a period) once there is an audit export.
+- **Refused sign-ins are audited without a bound.** Each refusal appends
+  `signin.refuse` to the `_platform` log, including from an address that is
+  already limited. Fix: coalesce refusals per address and window.
+- **Password checks queue behind four slots.** At most four argon2id
+  hashes (64 MiB each) run at once; a flood of attempts from many
+  addresses makes honest sign-ins wait (until their request is cancelled)
+  rather than exhausting memory. Fix: a cheap per-address pre-filter
+  ahead of the queue.
+- **The address limit sees the peer address only.** Behind a reverse
+  proxy every request has the proxy's address, so all sign-ins share one
+  limit of twenty; and an IPv6 client can rotate through its /64 (each
+  /128 is its own key). Fix: trust a configured proxy's forwarded header,
+  and key IPv6 addresses by /64.
+- **Only the member-only methods check membership.** The service refuses
+  an operator who is not a member of the org env, logs, run output, copy
+  out, secrets, settings and the org's audit log (`requireMember`). The
+  other reads take an org id, not an actor, and check nothing: today no
+  principal reaches an org it is not a member of (a token's org is a
+  membership, a platform token has none), but the UI's org switcher goes
+  through an actor, and those reads should audit an operator's
+  visit to another org in `_platform`. Fix: pass the actor to every read.
+- **A run's command is shown to anyone who reads the org.** `RunInfo` and
+  run listings carry env and secret names only, never their values, but
+  the command line as typed (and a redacted error) is shown with read; a
+  value typed into a command (`-- sh -c "TOKEN=..."`) is visible to
+  viewers. Fix: say so at `sheerglass run`, or treat the command as
+  member-only content.
+- **Operator refusals are audited without a bound.** Each `operator.refuse`
+  and each refused platform route is written to the log, reads included.
+  Fix: coalesce per actor and window, as for sign-in refusals.
+- **`platform orgs` reads every org's apps in full.** It builds each app's
+  summary to show its state. Fix: a cheaper state query when there are
+  many organisations.
+- **A rollback to a database without the box token gets 401.** Once
+  `/etc/sheerglass/box.token` exists, `sheerglassd upgrade` and `rollback`
+  use it by default. A `rollback --backup` to a backup taken before
+  `box-token` ran, or a rollback to a release older than accounts, restores
+  a database that does not hold that token: the rollback's health check and
+  audit record get 401, whether or not the legacy tokens were revoked.
+  Recovery within releases with accounts: `sudo sheerglassd box-token`,
+  run by the restored release. Recovery to a release before accounts:
+  `--owner-token-file` with the owner token copy kept when it was deleted
+  (`/root/owner.token.pre-accounts`, 0600); without that copy, and with
+  the laptop's token replaced by `sheerglass login`, the restored box has
+  no working token. Never run a newer `sheerglassd` against the restored
+  database (`box-token` and `revoke-legacy-tokens` refuse a schema not
+  their own; `serve` would migrate it). Fix: have rollback re-mint the
+  box token into the restored database, or fall back to a working token.
+- **A failed `init` cannot simply be re-run.** `init` refuses once
+  `state.db` exists, so a failure after it opened the database (writing the
+  invite or the box token, say) blocks a retry; the error names the files
+  to remove (`state.db` and its `-wal`/`-shm`, the invite and box token
+  files when present) before running it again. Fix: make `init` resumable,
+  or undo what it made on failure.
+- **The UI shows write buttons to a viewer on the older pages.** Members,
+  Tokens and Account show a control only to a session whose role allows it;
+  the app, backups, DNS, secrets, nodes, settings and updates pages still
+  render their forms to everyone, and the server refuses (403, audited) what
+  the role may not do. Fix: pass the session's perms into those pages and
+  hide what they refuse.
+- **An invite link carries the code in its path.** `/invite/<code>` can sit
+  in a browser's history and a proxy's access log until the invite is used
+  or expires (72 hours). The box's own server logs the route pattern
+  (`/invite/{code}`), never the path, and nothing else logs it. Fix: take the
+  code from the URL fragment with a small script, or post it from a page.
+- **A lost authenticator URI cannot be shown again.** The URI and QR are in
+  the one response that made the seed; a refused confirmation (or a closed
+  tab) gives the account a pending seed nobody can read, and no way out
+  until an operator resets it (`platform accounts reset-totp`), after which
+  the password alone enrols a new one. Fix: let the account re-enrol from a
+  pending state with its password.
+- **The QR code is checked against the standard's vectors, not a scanner.**
+  `internal/ui/qr` is tested against the Reed-Solomon, format and version
+  vectors and decodes its own symbols; no phone camera or third-party decoder
+  was run over it. Fix: scan one by hand per release, or add a decoder
+  dependency to the tests.
+- **Sign-in is a password and an authenticator code only.** No passkeys
+  (WebAuthn), no GitHub sign-in, and no email: there is no password reset
+  by mail, no invite sent by mail and no notification of a lock or a new
+  sign-in. A lost password or authenticator is fixed by an operator
+  (`platform accounts reset-totp`; there is no password reset yet).
+  Fix: passkeys first, then GitHub as a second way in, then email.
+- **`docker ps` does not show an app's organisation.** The managed containers
+  carry `sheerglass.managed`, the app and the node, but no org label, so
+  on a box shared by organisations you cannot tell whose container is whose
+  from Docker alone. Fix: an org label on containers, networks and volumes,
+  in milestone A2 (nodes per organisation).
+- **Name enumeration and timing.** Accepting an invite answers 409 for a
+  taken account name, so a holder of a code can learn which names exist;
+  `/v1/account/totp` differs by a few milliseconds between its refusals.
+  Neither is exploitable without an invite or a password, and sign-in
+  itself answers one way for every reason.
+- **An existing account cannot join another organisation.** Accepting an
+  invite always creates a new account, so a person in two organisations
+  needs two accounts, or creates the second organisation themselves. Fix:
+  let a signed-in account accept an organisation invite (`accept-invite`
+  with the account's token, and the invite page when signed in), adding
+  the membership instead of an account.
+- **`claim-owner` still opens the database with migrations.** Unlike
+  `box-token` and `revoke-legacy-tokens`, a newer `claim-owner` run on a
+  database restored to an older schema would migrate it. Low risk (it runs
+  as `sheerglass`, and older releases have no `claim-owner`). Fix: use the
+  same no-migrate open and refuse on a schema mismatch.
+- **The UI log stream re-checks only the session**, not membership or
+  role. It holds because removing a member or changing a role ends their
+  sessions; a future path that changes access without ending sessions
+  would need the API stream's re-check here too.
+- **An invite code can be left in shell history.** `sheerglass
+  accept-invite <code>` takes the code as an argument. The code is single
+  use and expires in 72 hours. Fix: read it from stdin when it is absent.
+- **A deleted organisation leaves history, and an organisation that ever
+  had a node cannot be deleted.** Deployment, run and fragment rows stay
+  under the dead org id, and nothing removes nodes. Fix: delete or archive
+  them in `orgs delete`, and a way to detach a node.
+- **Dismissing the checklist needs the secrets permission** because it is
+  saved as a setting, so a deployer cannot dismiss it. Fix: a narrower
+  method.
 
 ## Runs and jobs
 
@@ -170,9 +294,20 @@ listed.
   frees a network whose subnet change was refused, the agent applies the
   assignment again after its current long-poll returns (up to about 30
   seconds), not at once.
-- **Run permissions are owner-only.** `canRun`, `canRunWithSecrets` and
-  `canReadRunOutput` each check for the owner today; milestone A maps
-  roles onto them.
+- **The route permission check reads names, not types.** It follows a
+  handler's calls by name, so a struct field named like a service method
+  counts as a call (listed with a reason in `notServiceCalls` in the UI's
+  test), and node routes are only checked to sit under `/v1/nodes/{id}/`:
+  their handlers share names with store methods.
+- **The route check sees only service calls.** A handler that reads or
+  writes through `s.st`, `s.vault` or `s.log` directly is not seen by the
+  static permission check; only calls to exported `*Service` methods are.
+  Fix: keep handlers thin, or extend the check to those fields.
+- **Refused writes are audited without a bound.** Every refused write
+  appends an `auth.refuse` entry, so a token hammering a route it lacks
+  grows the audit log without limit. Fix: rate-limit or coalesce them.
+- **Viewers read app logs.** Logs need only the read permission; an app
+  that logs secrets exposes them to viewers.
 - **A failed job only raises a status warning.** `WarnJobFailed` shows in
   `sheerglass status` and on the overview; nothing is sent anywhere,
   because SheerGlass has no notifications yet. Fix: route it through
@@ -197,10 +332,8 @@ listed.
   is still in its SIGTERM grace (up to 10 s). `replace` also stops a run of
   the job the owner started with `run --job` (the stop is audited). Fix if
   it matters: queue the new run only once the old one has ended.
-- **Copy-out is one way and owner-only.** `sheerglass cp` copies out of a
-  volume only; there is no copy in, and `canReadVolume` checks for the
-  owner (milestone A maps roles onto it). Postgres resources cannot be
-  copied (use a backup).
+- **Copy-out is one way.** `sheerglass cp` copies out of a volume only;
+  there is no copy in. Postgres resources cannot be copied (use a backup).
 - **A copy-out waits only 60 s for its node.** The request lives in the
   server's memory: a node busy applying a large assignment, or a server
   restart, fails the copy and the owner runs it again. Sparse files are
@@ -284,6 +417,11 @@ listed.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 
+- `sheerglass upgrade` and the Updates page read `latest.json`, which the
+  daily timer writes, so a release published an hour ago may not show. Fix:
+  when the file is older than a few minutes, ask for a fresh check
+  (a check-now request through the root update path, as `apt` and
+  `tailscale` check on demand).
 - No way to skip the check of the running release, so a server that is
   already down cannot be fixed forward with `sheerglass upgrade` (restore by
   hand, or install by hand, then upgrade).

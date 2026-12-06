@@ -1,0 +1,132 @@
+package ui
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
+)
+
+// The Tokens page: the API tokens of the organisation (a member sees its
+// own; owners and admins see every one), a form that makes one, and
+// revoking. A new token is shown once, in the answer to the post that
+// makes it, and on no other page.
+
+// scopeHints say what each scope allows, in the order the form lists them.
+var scopeHints = []struct {
+	scope api.Scope
+	hint  string
+}{
+	{api.ScopeRead, "see apps, status, logs and metrics"},
+	{api.ScopeDeploy, "deploy, redeploy and run"},
+	{api.ScopeWrite, "change settings, DNS and imports"},
+	{api.ScopeSecrets, "set and reveal secrets"},
+	{api.ScopeAdmin, "everything an admin can do"},
+}
+
+// scopeNeed is what granting scope sc asks of the actor (api's rule: admin
+// asks for an admin's perms).
+func scopeNeed(sc api.Scope) api.Perm {
+	if sc == api.ScopeAdmin {
+		return api.RoleAdmin.Perms()
+	}
+	return api.ScopePerms([]api.Scope{sc})
+}
+
+// expiries are the lifetimes the form offers.
+var expiries = []pages.ExpiryChoice{
+	{Seconds: strconv.Itoa(30 * 24 * 3600), Label: "30 days"},
+	{Seconds: strconv.Itoa(90 * 24 * 3600), Label: "90 days"},
+	{Seconds: strconv.Itoa(365 * 24 * 3600), Label: "1 year"},
+	{Seconds: "0", Label: "never"},
+}
+
+// maxExpiry bounds the lifetime a post may ask for.
+const maxExpiry = 10 * 365 * 24 * 3600
+
+// stamp is t as the table shows it, "never" or "" for the zero time.
+func stamp(t time.Time, zero string) string {
+	if t.IsZero() {
+		return zero
+	}
+	return t.UTC().Format("2006-01-02 15:04")
+}
+
+// tokensPage lists the tokens.
+func (u *UI) tokensPage(w http.ResponseWriter, r *http.Request, q *request) {
+	u.tokensPageWith(w, r, q, http.StatusOK, nil, nil)
+}
+
+// tokensPageWith renders the page with an answer: a note or refusal, or the
+// token just made (the only response that carries it).
+func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, nt *pages.NewToken) {
+	ts, err := u.svc.Tokens(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	manager := q.actor.Perms.Has(api.PermWrite) // owners and admins
+	p := pages.TokensProps{Layout: u.shell(r, q, "Tokens", "tokens"), CSRF: q.csrf(), Expiries: expiries,
+		Integration: manager, New: nt, Notice: n}
+	for _, t := range ts {
+		p.Rows = append(p.Rows, pages.TokenRow{ID: t.ID, Name: t.Name, Kind: t.Kind, Account: t.Account, CreatedBy: t.CreatedBy,
+			Scopes: joinScopes(t.Scopes), Created: stamp(t.CreatedAt, ""), Expires: stamp(t.ExpiresAt, "never"), LastUsed: stamp(t.LastUsed, "never"),
+			CanRevoke: manager || (t.Account != "" && t.Account == q.actor.Name)})
+	}
+	for _, s := range scopeHints {
+		if q.actor.Perms.Has(scopeNeed(s.scope)) {
+			p.Scopes = append(p.Scopes, pages.ScopeChoice{Name: string(s.scope), Hint: s.hint})
+		}
+	}
+	render(w, r, code, pages.Tokens(p))
+}
+
+func joinScopes(ss []string) string {
+	out := ""
+	for i, s := range ss {
+		if i > 0 {
+			out += ", "
+		}
+		out += s
+	}
+	return out
+}
+
+// createToken makes a token and answers with it, once: this response is the
+// only one that carries it. The scopes, name and lifetime come from the
+// form; the service bounds them by the actor's role.
+func (u *UI) createToken(w http.ResponseWriter, r *http.Request, q *request) {
+	req := api.TokenRequest{Name: formValue(r, "name"), Integration: formValue(r, "integration") == "yes"}
+	for _, s := range r.PostForm["scope"] {
+		req.Scopes = append(req.Scopes, api.Scope(s))
+	}
+	secs, err := strconv.ParseInt(formValue(r, "expires"), 10, 64)
+	if err != nil || secs < 0 || secs > maxExpiry {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Choose how long the token lives."}
+	} else {
+		req.Expires = time.Duration(secs) * time.Second
+		var tok string
+		if tok, err = u.svc.CreateToken(r.Context(), u.actor(q), req); err == nil {
+			u.tokensPageWith(w, r, q, http.StatusOK, nil, &pages.NewToken{Name: req.Name, Token: tok})
+			return
+		}
+	}
+	u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
+}
+
+// revokeToken deletes a token, after the box was ticked.
+func (u *UI) revokeToken(w http.ResponseWriter, r *http.Request, q *request) {
+	var err error
+	if formValue(r, "confirm") != "yes" {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to revoke the token. Nothing was changed."}
+	} else {
+		err = u.svc.RevokeToken(r.Context(), u.actor(q), r.PathValue("id"))
+	}
+	if err != nil {
+		u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+}

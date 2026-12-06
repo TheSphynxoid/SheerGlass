@@ -268,6 +268,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The operator's Platform group: its own label under a divider. */
+  .nav-group {
+    margin-top: 8px;
+    border-top: 1px solid var(--color-line);
+  }
   .sidebar-foot {
     margin-top: auto;
     padding: 12px 18px;
@@ -912,6 +917,30 @@
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--color-dim);
+  }
+  .signin-card .copy-box {
+    margin: 0;
+  }
+  /* The authenticator's QR code: black on white, whatever the theme. */
+  .qr-box {
+    display: flex;
+    justify-content: center;
+  }
+  .qr {
+    max-width: 100%;
+    height: auto;
+  }
+  /* The organisation switcher in the top bar. */
+  .org-switch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .plain-list {
+    margin: 0 16px 16px;
+    padding-left: 18px;
+    list-style: disc;
+    font-size: 13px;
   }
 
   /* ---------- overview ---------- */

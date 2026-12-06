@@ -55,8 +55,8 @@ func selfBadge(state string) (components.BadgeKind, string) {
 
 // backupSchedule is the backup.schedule setting's value, "" when it cannot
 // be read (the row then says the setting, not the value).
-func (u *UI) backupSchedule(r *http.Request, org string) string {
-	v, err := u.svc.Setting(r.Context(), org, "backup.schedule")
+func (u *UI) backupSchedule(r *http.Request, a api.Actor) string {
+	v, err := u.svc.Setting(r.Context(), a, "backup.schedule")
 	if err != nil {
 		return ""
 	}
@@ -78,7 +78,7 @@ func (u *UI) backupsProps(r *http.Request, q *request) (pages.BackupsProps, erro
 		return pages.BackupsProps{}, err
 	}
 	p := pages.BackupsProps{Layout: u.shell(r, q, "Backups", "backups"), CSRF: q.csrf()}
-	p.Self, p.Rows = backupsRows(st, u.backupSchedule(r, q.sess.Org))
+	p.Self, p.Rows = backupsRows(st, u.backupSchedule(r, q.actor))
 	return p, nil
 }
 
@@ -119,7 +119,7 @@ func (u *UI) backupsAnswer(w http.ResponseWriter, r *http.Request, q *request, n
 	if err != nil {
 		n = appNotice(secBackups, err)
 		if code, _ = api.ErrorStatus(err); code == http.StatusInternalServerError {
-			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, r.URL.Path, err)
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
 		}
 	}
 	p, perr := u.backupsProps(r, q)
@@ -134,7 +134,7 @@ func (u *UI) backupsAnswer(w http.ResponseWriter, r *http.Request, q *request, n
 		w.Header().Set("HX-Reswap", "innerHTML")
 		render(w, r, code, pages.NoticeLine(n))
 	case perr != nil:
-		log.Printf("sheerglassd: ui: %s %s: reading the page after the action: %v", r.Method, r.URL.Path, perr)
+		log.Printf("sheerglassd: ui: %s %s: reading the page after the action: %v", r.Method, routeOf(r), perr)
 		w.Header().Set("HX-Retarget", "#backups-notice")
 		w.Header().Set("HX-Reswap", "innerHTML")
 		render(w, r, http.StatusOK, pages.NoticeLine(pages.Notice{Section: secBackups, Message: note + " Reload the page to see it."}))

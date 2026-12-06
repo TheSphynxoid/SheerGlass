@@ -3,7 +3,9 @@ package ui
 import (
 	"bufio"
 	"context"
+	"encoding/base32"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io"
 	"maps"
@@ -62,6 +64,17 @@ var readRoutes = map[string]string{
 	"GET /settings/updates":        "/settings/updates",
 	"GET /settings/updates/status": "/settings/updates/status",
 	"GET /settings/{group}":        "/settings/cloudflare",
+	"GET /members":                 "/members",
+	"GET /tokens":                  "/tokens",
+	"GET /account":                 "/account",
+	"GET /invite":                  "/invite",
+	"GET /invite/{code}":           "/invite/sample-invite-code",
+	"GET /enrol":                   "/enrol",
+	"GET /platform":                "/platform",
+	"GET /platform/orgs":           "/platform/orgs",
+	"GET /platform/orgs/{slug}":    "/platform/orgs/" + fixtureOrg,
+	"GET /platform/accounts":       "/platform/accounts",
+	"GET /platform/audit":          "/platform/audit",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep
@@ -188,6 +201,9 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 		t.Fatal(err)
 	}
 	f.signIn(t)
+	// What the sign-in rests on is never served either.
+	s.secretValues["account password"] = uiPassword
+	s.secretValues["authenticator secret"] = base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(f.dana.Secret)
 	return s
 }
 
@@ -363,8 +379,8 @@ func TestNoSecretsInPages(t *testing.T) {
 				s := served{status: res.StatusCode, header: res.Header}
 				b, _ := io.ReadAll(res.Body)
 				s.body = string(b)
-				if row.UIRoute == mintRoute && variant == "valid" {
-					s = f.learnMintedToken(t, s)
+				if what, ok := shownOnce[row.UIRoute]; ok && variant == "valid" {
+					s = f.learnShownOnce(t, row.UIRoute, what, s)
 				}
 				if variant == "refused" && s.status < 400 {
 					t.Errorf("%s (refused, htmx %v): status %d, want a refusal", row.UIRoute, hx, s.status)
@@ -436,28 +452,53 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/jobs/{job}/run":  {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
 		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
 		"POST /recovery-key/confirm":       {none: "it takes no input, and confirming again succeeds"},
+		"POST /members/{account}/role":     {form: url.Values{"role": {"emperor"}}},
+		"POST /members/{account}/remove":   {form: url.Values{"confirm": {"yes"}}},
+		"POST /members/invite":             {form: url.Values{"role": {"emperor"}}},
+		"POST /org/leave":                  {form: url.Values{}},
+		"POST /tokens":                     {form: url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}},
+		"POST /tokens/{id}/revoke":         {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
+		"POST /invite":                     {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
+		// No reason: refused before anything acts. The reason is not a secret,
+		// so a typed-in secret goes where a slip could put one.
+		"POST /platform/invites":                       {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
+		"POST /platform/accounts/{account}/operator":   {form: url.Values{"reason": {app}, "on": {"true"}, "confirm": {"yes"}}},
+		"POST /platform/accounts/{account}/unlock":     {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
+		"POST /platform/accounts/{account}/reset-totp": {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
 	}
 }
 
-// mintRoute is the one route whose POST response may carry a secret: the
-// join token it just minted, shown once (preflight ruling 4).
+// shownOnce are the routes whose POST response may carry a secret it just
+// made, shown once (preflight ruling 4): the join token, an API token, an
+// invite link. The sweep takes the secret out of that response and learns
+// it, so any later response that carries it fails.
+var shownOnce = map[string]string{
+	mintRoute:                "minted join token",
+	"POST /tokens":           "created API token",
+	"POST /members/invite":   "invite link and code",
+	"POST /platform/invites": "operator invite link and code",
+}
+
+// mintRoute is the join token's.
 const mintRoute = "POST /nodes/join-token"
 
-// learnMintedToken is the narrow, named exemption of the sweep: it takes the
-// token out of the body of the mint route's POST response (and checks that
-// the response is no-store and that the token is not in a header), adds it
-// to the leak list so any later response that echoes it fails, and returns
-// the response without it for the usual check.
-func (f *secretsFixture) learnMintedToken(t *testing.T, s served) served {
+// learnShownOnce is the narrow, named exemption of the sweep: it takes what
+// the route's POST response shows once (the copy boxes' values) out of its
+// body, checks that the response is no-store and that none of it is in a
+// header, adds it to the leak list, and returns the response without it
+// for the usual check.
+func (f *secretsFixture) learnShownOnce(t *testing.T, route, what string, s served) served {
 	t.Helper()
-	m := tokenRE.FindStringSubmatch(s.body)
-	if m == nil {
-		t.Fatalf("%s: no token in the answer: %s", mintRoute, s.body)
+	ms := tokenRE.FindAllStringSubmatch(s.body, -1)
+	if len(ms) == 0 {
+		t.Fatalf("%s: nothing shown in the answer: %s", route, s.body)
 	}
 	if s.header.Get("Cache-Control") != "no-store" {
-		t.Errorf("%s: Cache-Control %q, want no-store", mintRoute, s.header.Get("Cache-Control"))
+		t.Errorf("%s: Cache-Control %q, want no-store", route, s.header.Get("Cache-Control"))
 	}
-	f.secretValues["minted join token"] = m[1]
-	s.body = strings.ReplaceAll(s.body, m[1], "")
+	for i, m := range ms {
+		f.secretValues[fmt.Sprintf("%s %d", what, i)] = m[1]
+		s.body = strings.ReplaceAll(s.body, m[1], "")
+	}
 	return s
 }

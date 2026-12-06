@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,25 +52,42 @@ var joinTokenExpiredMessage = fmt.Sprintf("join token expired: an unused join to
 // errJoinTokenExpired is an unused join token older than JoinTokenTTL.
 var errJoinTokenExpired = errors.New("join token expired")
 
-// principal is who a request acts as.
+// Token kinds as api_tokens stores them, and kindNode for a node token.
+const (
+	kindPersonal    = "personal"
+	kindIntegration = "integration"
+	kindLegacyOwner = "legacy-owner"
+	kindBox         = "box"
+	kindNode        = "node"
+)
+
+// lastUsedEvery is how often a token's last_used is written at most.
+const lastUsedEvery = time.Minute
+
+// principal is who a request acts as. perms includes PermOperator when
+// operator is set. A node principal has kind kindNode and no perms.
 type principal struct {
-	org      string
-	owner    bool
-	nodeID   string
-	nodeName string
+	org, accountID, name string
+	perms                Perm
+	operator             bool
+	kind                 string
+	nodeID, nodeName     string
 }
 
+// actor is p's audit actor name: the account's name, token:<name> for an
+// integration token, owner for an unlinked legacy owner token and
+// node:<name> for a node.
 func (p principal) actor() string {
-	if p.owner {
-		return ActorOwner
+	if p.kind == kindNode {
+		return "node:" + p.nodeName
 	}
-	return "node:" + p.nodeName
+	return p.name
 }
 
 // as is p as a service Actor, with the audit source its transport put on
 // ctx.
 func (p principal) as(ctx context.Context) Actor {
-	return Actor{Org: p.org, Name: p.actor(), Source: audit.SourceFrom(ctx)}
+	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Perms: p.perms, Source: audit.SourceFrom(ctx)}
 }
 
 // newToken returns 32 random bytes, URL-safe base64 without padding.
@@ -99,10 +118,33 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-// CreateOwnerToken issues a new owner token for org, stores its hash and
-// audits token.owner.create. The token is returned only here.
-func CreateOwnerToken(ctx context.Context, st *store.Store, log *audit.Log, org string) (string, error) {
-	return createToken(ctx, st, log, org, systemActor, "owner_tokens", "token.owner.create")
+// CreateLegacyOwnerToken issues a new legacy owner token for org (linked to
+// no account: it acts as the owner and the operator), makes org's row if
+// there is none (EnsureOrg), stores the token's hash and audits
+// token.owner.create. The token is returned only here.
+func CreateLegacyOwnerToken(ctx context.Context, st *store.Store, log *audit.Log, org string) (string, error) {
+	if org == "" {
+		return "", errors.New("api: org required")
+	}
+	tok, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	err = st.Tx(ctx, func(tx *store.Store) error {
+		if _, err := tx.EnsureOrg(ctx, org); err != nil {
+			return err
+		}
+		if _, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, Kind: kindLegacyOwner, Name: ActorOwner,
+			Scopes: []string{"read", "deploy", "write", "secrets", "builds", "admin"}}); err != nil {
+			return err
+		}
+		_, err := log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: systemActor, Action: "token.owner.create", Target: org})
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("api: create token: %w", err)
+	}
+	return tok, nil
 }
 
 // CreateJoinToken issues a single-use join token for org, stores its hash and
@@ -170,43 +212,132 @@ func createToken(ctx context.Context, st *store.Store, log *audit.Log, org, acto
 	return tok, nil
 }
 
-// authenticate maps a bearer token to a principal. Every stored owner and
-// node hash is compared in constant time, without stopping at a match.
+// authenticate maps a bearer token to a principal. The token's hash is
+// looked up by key in api_tokens, then node_tokens, and the stored hash is
+// compared with the computed one in constant time. Every refusal (no such
+// token, expired, unknown kind, an account that is gone or no longer a
+// member of the token's org) is errNoToken.
 func (s *Service) authenticate(ctx context.Context, tok string) (principal, error) {
 	if tok == "" {
 		return principal{}, errNoToken
 	}
 	h := hashToken(tok)
-	var found principal
-	ok := false
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT org_id, hash, '' FROM owner_tokens
-		UNION ALL SELECT org_id, hash, node_id FROM node_tokens`)
+	t, err := s.st.APIToken(ctx, h)
+	switch {
+	case err == nil:
+		if !sameHash(h, t.Hash) {
+			return principal{}, errNoToken
+		}
+		p, err := s.tokenPrincipal(ctx, t, time.Now())
+		if err != nil {
+			return principal{}, err
+		}
+		s.touchToken(ctx, t, time.Now())
+		return p, nil
+	case !errors.Is(err, store.ErrNotFound):
+		return principal{}, err
+	}
+	p := principal{kind: kindNode}
+	var stored string
+	err = s.st.Q().QueryRowContext(ctx, `SELECT org_id, hash, node_id FROM node_tokens WHERE hash=? ORDER BY org_id, node_id LIMIT 1`,
+		h).Scan(&p.org, &stored, &p.nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return principal{}, errNoToken
+	}
 	if err != nil {
 		return principal{}, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var org, stored, nodeID string
-		if err := rows.Scan(&org, &stored, &nodeID); err != nil {
-			return principal{}, err
-		}
-		if sameHash(h, stored) {
-			found, ok = principal{org: org, owner: nodeID == "", nodeID: nodeID}, true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return principal{}, err
-	}
-	if !ok {
+	if !sameHash(h, stored) {
 		return principal{}, errNoToken
 	}
-	if !found.owner {
-		if err := s.st.Q().QueryRowContext(ctx, `SELECT name FROM nodes WHERE org_id=? AND id=?`,
-			found.org, found.nodeID).Scan(&found.nodeName); err != nil {
+	err = s.st.Q().QueryRowContext(ctx, `SELECT name FROM nodes WHERE org_id=? AND id=?`,
+		p.org, p.nodeID).Scan(&p.nodeName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return principal{}, errNoToken
+	}
+	if err != nil {
+		// A database failure is the server's (500, logged), not the
+		// caller's: the error names no token.
+		return principal{}, fmt.Errorf("api: node token lookup: %w", err)
+	}
+	return p, nil
+}
+
+// tokenPrincipal is the principal of api token t at now:
+//   - an unlinked legacy owner token is the owner, with every perm and
+//     PermOperator;
+//   - a personal or linked legacy owner token acts as its account, with its
+//     role's perms in the token's org clamped to the token's scopes, plus
+//     PermOperator for an operator account when its scopes include admin
+//     (a read-scoped token of an operator has no operator powers);
+//   - an integration token (no account) has its scopes' perms, never more
+//     than the admin role's and never PermOperator;
+//   - a platform token (personal, of no org, scoped admin) acts as its
+//     account with PermOperator only, while the account is an operator;
+//   - the box token (no account, of the default org) acts as box with
+//     PermRead and PermOperator, on boxRoutes only (the server's guard).
+func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time.Time) (principal, error) {
+	if !t.ExpiresAt.IsZero() && !t.ExpiresAt.After(now) {
+		return principal{}, errNoToken
+	}
+	scopes, err := ParseScopes(t.Scopes)
+	if err != nil {
+		return principal{}, errNoToken
+	}
+	p := principal{org: t.OrgID, accountID: t.AccountID, kind: t.Kind}
+	switch {
+	case t.Kind == kindLegacyOwner && t.AccountID == "":
+		p.name, p.perms, p.operator = ActorOwner, ownerPerms|PermOperator, true
+		return p, nil
+	case t.Kind == kindBox && t.AccountID == "" && t.OrgID != "":
+		p.name, p.perms, p.operator = actorBox, PermRead|PermOperator, true
+		return p, nil
+	case t.Kind == kindIntegration && t.AccountID == "":
+		p.name, p.perms = "token:"+t.Name, ScopePerms(scopes)&RoleAdmin.Perms()
+		return p, nil
+	case (t.Kind == kindPersonal || t.Kind == kindLegacyOwner) && t.AccountID != "":
+	default:
+		return principal{}, errNoToken
+	}
+	acc, err := s.st.Account(ctx, t.AccountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return principal{}, errNoToken
+	}
+	if err != nil {
+		return principal{}, err
+	}
+	admin := slices.Contains(scopes, ScopeAdmin)
+	if t.OrgID == "" {
+		if t.Kind != kindPersonal || !acc.Operator || !admin {
 			return principal{}, errNoToken
 		}
+		p.name, p.perms, p.operator = acc.Name, PermOperator, true
+		return p, nil
 	}
-	return found, nil
+	m, err := s.st.Member(ctx, t.OrgID, t.AccountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return principal{}, errNoToken
+	}
+	if err != nil {
+		return principal{}, err
+	}
+	p.name, p.perms = acc.Name, Clamp(Role(m.Role), scopes)
+	if acc.Operator && admin {
+		p.perms, p.operator = p.perms|PermOperator, true
+	}
+	return p, nil
+}
+
+// touchToken records that t was used at now, at most once per
+// lastUsedEvery. A failure is logged (by the token's id, never the token or
+// its hash) and does not fail the request.
+func (s *Service) touchToken(ctx context.Context, t store.APIToken, now time.Time) {
+	if now.Sub(t.LastUsed) < lastUsedEvery {
+		return
+	}
+	if err := s.st.TouchAPIToken(ctx, t.Hash, now, lastUsedEvery); err != nil {
+		log.Printf("sheerglassd: api: record token %s last used: %v", t.ID, err)
+	}
 }
 
 // consumeJoinToken marks an unused join token used and returns its org and
@@ -271,4 +402,30 @@ func putNodeToken(ctx context.Context, tx *store.Store, org, nodeID string) (str
 		return "", err
 	}
 	return tok, nil
+}
+
+// refusal is the message of a 403 for a missing perm need. It names the
+// perm, never the token.
+func refusal(need Perm) string {
+	return fmt.Sprintf("forbidden: this needs the %s permission", need)
+}
+
+// AuditRefusal records that a refused route was a write: auth.refuse in
+// a's org, naming the route (its pattern) and a's name, and the perm it
+// lacked. It never records a token or a request body. Both the API and the
+// UI call it before answering 403; a refused read is not recorded.
+func (s *Service) AuditRefusal(ctx context.Context, a Actor, route string, need Perm) error {
+	return s.auditRefusal(a.with(ctx), a.Org, a.Name, route, need)
+}
+
+func (s *Service) auditRefusal(ctx context.Context, org, actor, route string, need Perm) error {
+	if org == "" {
+		return errors.New("api: audit refusal: org required")
+	}
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "auth.refuse", Target: route,
+		Data: map[string]any{"need": need.String()}})
+	if err != nil {
+		return fmt.Errorf("api: audit refusal: %w", err)
+	}
+	return nil
 }

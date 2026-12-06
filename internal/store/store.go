@@ -42,6 +42,25 @@ type Store struct {
 
 // Open opens (creating if needed) the database at path and applies migrations.
 func Open(path string) (*Store, error) {
+	db, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{db: db, q: db}
+	if err := s.migrate(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.FillOrgPrefixes(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// openDB opens the database at path read-write with the store's pragmas,
+// changing nothing in it.
+func openDB(path string) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -56,16 +75,7 @@ func Open(path string) (*Store, error) {
 	// with SQLITE_BUSY_SNAPSHOT when a read-then-write tx is upgraded.
 	q.Add("_txlock", "immediate")
 	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return nil, err
-	}
-	s := &Store{db: db, q: db}
-	if err := s.migrate(context.Background()); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
+	return sql.Open("sqlite", u.String())
 }
 
 // Close closes the database.

@@ -1022,3 +1022,29 @@ func TestRunStartedIsIdempotentAndLate(t *testing.T) {
 	}
 	wantStatus(t, f.node.RunStarted(ctx, f.nodeID, info.ID), http.StatusConflict)
 }
+
+// A run given secrets needs PermSecrets to read its output; one without
+// needs only PermRead.
+func TestRunOutputWithSecretsNeedsSecrets(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	withSecrets := fetchAndStart(t, f)
+	plain, err := f.owner.StartRun(ctx, "galerie", RunRequest{Service: "api", Command: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := f.srv.Service()
+	vera := putMember(t, f.st, org, "vera", RoleViewer, false)
+	viewer := Actor{Org: org, Name: "vera", Account: vera.ID, Source: SourceCLI, Perms: PermRead}
+	_, err = svc.RunOutput(ctx, viewer, withSecrets, 0, 0)
+	if code, _ := ErrorStatus(err); code != http.StatusForbidden {
+		t.Errorf("viewer read the output of a run given secrets: %v", err)
+	}
+	if _, err := svc.RunOutput(ctx, viewer, plain.ID, 0, 0); err != nil {
+		t.Errorf("viewer, run without secrets: %v", err)
+	}
+	viewer.Perms |= PermSecrets
+	if _, err := svc.RunOutput(ctx, viewer, withSecrets, 0, 0); err != nil {
+		t.Errorf("read+secrets, run given secrets: %v", err)
+	}
+}

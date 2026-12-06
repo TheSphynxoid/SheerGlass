@@ -417,8 +417,14 @@ const (
 )
 
 // Settings lists every setting of org with its source, default, value and
-// who set it, in group order, and the yaml keys the server ignores.
-func (s *Service) Settings(ctx context.Context, org string) (SettingsResponse, error) {
+// who set it, in group order, and the yaml keys the server ignores. It is
+// member-only (requireMember).
+func (s *Service) Settings(ctx context.Context, a Actor) (SettingsResponse, error) {
+	ctx = a.with(ctx)
+	if err := s.requireMember(ctx, a, "Settings"); err != nil {
+		return SettingsResponse{}, err
+	}
+	org := a.Org
 	var es []settings.Entry
 	for _, g := range settings.Groups() {
 		for _, k := range settings.GroupKeys(g) {
@@ -433,8 +439,14 @@ func (s *Service) Settings(ctx context.Context, org string) (SettingsResponse, e
 	return SettingsResponse{Settings: views, Ignored: s.IgnoredKeys()}, nil
 }
 
-// Setting returns one setting of org (KindNotFound for an unknown key).
-func (s *Service) Setting(ctx context.Context, org, key string) (SettingView, error) {
+// Setting returns one setting of a's org (KindNotFound for an unknown
+// key). It is member-only, as Settings is.
+func (s *Service) Setting(ctx context.Context, a Actor, key string) (SettingView, error) {
+	ctx = a.with(ctx)
+	if err := s.requireMember(ctx, a, "Setting"); err != nil {
+		return SettingView{}, err
+	}
+	org := a.Org
 	e, ok := settings.Lookup(key)
 	if !ok {
 		return SettingView{}, serviceErr(KindNotFound, "no setting %q", key)

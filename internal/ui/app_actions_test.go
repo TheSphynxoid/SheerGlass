@@ -37,7 +37,7 @@ func (f *uiFixture) auditOf(t *testing.T, action string) []audit.Entry {
 
 func envValue(t *testing.T, f *secretsFixture, svc, name string) (api.EnvVar, bool) {
 	t.Helper()
-	env, err := f.svc.Env(context.Background(), fixtureOrg, "galerie")
+	env, err := f.svc.Env(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), "galerie")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestSecretSetRefusesEnvSecretName(t *testing.T) {
 	if strings.Contains(b, "zz-never-stored-1") {
 		t.Error("the refusal echoes the value")
 	}
-	if ss, _ := f.svc.ListSecrets(ctx, fixtureOrg, "galerie"); len(ss) != 2 {
+	if ss, _ := f.svc.ListSecrets(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "galerie"); len(ss) != 2 {
 		t.Errorf("a refused secret was stored: %+v", ss)
 	}
 

@@ -6,7 +6,7 @@ import (
 
 // handleSettings answers GET /v1/settings (Service.Settings).
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, p principal) {
-	res, err := s.Settings(r.Context(), p.org)
+	res, err := s.Settings(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -26,7 +26,7 @@ func (s *Server) handleZones(w http.ResponseWriter, r *http.Request, p principal
 
 // handleSetting answers GET /v1/settings/{key} (Service.Setting).
 func (s *Server) handleSetting(w http.ResponseWriter, r *http.Request, p principal) {
-	res, err := s.Setting(r.Context(), p.org, r.PathValue("key"))
+	res, err := s.Setting(r.Context(), p.as(r.Context()), r.PathValue("key"))
 	if err != nil {
 		serviceError(w, err)
 		return

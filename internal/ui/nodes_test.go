@@ -67,7 +67,7 @@ func TestMintTokenShownOnce(t *testing.T) {
 	}
 	es := f.auditOf(t, "token.join.create")
 	last := es[len(es)-1]
-	if last.Actor != "owner" || last.Source != audit.SourceUI {
+	if last.Actor != "dana" || last.Source != audit.SourceUI {
 		t.Errorf("audit = %+v", last)
 	}
 }

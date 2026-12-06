@@ -77,7 +77,7 @@ func (u *UI) appAnswer(w http.ResponseWriter, r *http.Request, q *request, app s
 		code, _ := api.ErrorStatus(err)
 		n := appNotice(a.section, err)
 		if code == http.StatusInternalServerError {
-			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, r.URL.Path, err)
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
 		}
 		if !isHTMX(r) {
 			u.appPageWith(w, r, q, app, sectionOf(a.section), code, &n, nil)
@@ -104,7 +104,7 @@ func (u *UI) appAnswer(w http.ResponseWriter, r *http.Request, q *request, app s
 	p, perr := u.appProps(r, q, app, sectionOf(a.section))
 	if perr != nil {
 		// The write went through; only the page could not be read back.
-		log.Printf("sheerglassd: ui: %s %s: reading the page after the action: %v", r.Method, r.URL.Path, perr)
+		log.Printf("sheerglassd: ui: %s %s: reading the page after the action: %v", r.Method, routeOf(r), perr)
 		w.Header().Set("HX-Retarget", "#"+a.section+"-notice")
 		w.Header().Set("HX-Reswap", "innerHTML")
 		render(w, r, http.StatusOK, pages.NoticeLine(pages.Notice{Section: a.section, Message: a.note + " Reload the page to see it."}))

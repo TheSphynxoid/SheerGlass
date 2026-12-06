@@ -1,0 +1,61 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// AccountProps is the Account page: who the session is, in which
+// organisation and with which role.
+type AccountProps struct {
+	Layout   components.LayoutProps
+	CSRF     string
+	Account  string
+	Role     string
+	Operator bool
+	Orgs     []components.OrgChoice
+	Notice   *Notice
+}
+
+// Account shows the signed-in account and leaves an organisation.
+templ Account(p AccountProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Account", p.Account)
+		@SectionNotice(p.Notice, "account")
+		<section class="panel" aria-labelledby="account-h">
+			<h2 id="account-h" class="section-title">Signed in</h2>
+			<p class="panel-note">
+				{ "You are " + p.Account + ", " }
+				if p.Role != "" {
+					{ "with the role " + p.Role + " in " + p.Layout.Org + "." }
+				} else {
+					{ "a member of " + p.Layout.Org + "." }
+				}
+				if p.Operator {
+					{ " You are an operator of this SheerGlass." }
+				}
+			</p>
+			<p class="panel-note">Your organisations:</p>
+			<ul class="plain-list">
+				for _, o := range p.Orgs {
+					<li>
+						{ o.Name }
+						if o.Current {
+							<span class="cell-muted">{ " (this one)" }</span>
+						}
+					</li>
+				}
+			</ul>
+			<p class="panel-note">Switch organisation from the menu in the top bar. A lost authenticator is reset by an operator (<code>sheerglass platform accounts reset-totp</code>); you then set a new one up from the sign-in page.</p>
+		</section>
+		<section class="panel" aria-labelledby="leave-h">
+			<h2 id="leave-h" class="section-title">Leave this organisation</h2>
+			<p class="panel-note">You lose your access here, and your tokens and sessions in it end. The last owner cannot leave.</p>
+			<form class="action-form" method="post" action="/org/leave">
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="check">
+					<input type="checkbox" name="confirm" value="yes"/>
+					<span>{ "Leave " + p.Layout.Org }</span>
+				</label>
+				<button type="submit" class="btn">Leave</button>
+			</form>
+		</section>
+	}
+}

@@ -68,30 +68,34 @@ func runContainerName(app, id string) string {
 	return "sg-" + app + "_run_" + strings.TrimPrefix(id, "rn-")
 }
 
-// The permission checks of runs. Only owners act today; milestone A maps
-// roles onto these three.
+// The permission checks of runs, by the actor's perms.
 
-// canRun admits who may start or stop a run.
+// canRun admits who may start or stop a run: PermDeploy.
 func canRun(a Actor) error {
-	if a.Name != ActorOwner {
-		return serviceErr(KindForbidden, "only the owner may start or stop runs")
+	if !a.Perms.Has(PermDeploy) {
+		return serviceErr(KindForbidden, "starting or stopping a run needs the %s permission", PermDeploy)
 	}
 	return nil
 }
 
-// canRunWithSecrets admits who may add secrets to a run.
+// canRunWithSecrets admits who may add secrets to a run: PermSecrets too.
 func canRunWithSecrets(a Actor) error {
-	if a.Name != ActorOwner {
-		return serviceErr(KindForbidden, "only the owner may give a run secrets")
+	if !a.Perms.Has(PermSecrets) {
+		return serviceErr(KindForbidden, "giving a run secrets needs the %s permission", PermSecrets)
 	}
 	return nil
 }
 
-// canReadRunOutput admits who may read a run's output (which may print
-// the run's env, secrets included).
-func canReadRunOutput(a Actor) error {
-	if a.Name != ActorOwner {
-		return serviceErr(KindForbidden, "only the owner may read a run's output")
+// canReadRunOutput admits who may read run r's output (which may print the
+// run's env): PermRead, and PermSecrets too when r was given secrets.
+// Membership of the org is checked on top of it by Task 8's member-only
+// rule (memberOnly), once operators who are not members exist.
+func canReadRunOutput(a Actor, r store.Run) error {
+	if !a.Perms.Has(PermRead) {
+		return serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
+	}
+	if len(r.SecretNames) > 0 && !a.Perms.Has(PermSecrets) {
+		return serviceErr(KindForbidden, "this run was given secrets: reading its output needs the %s permission", PermSecrets)
 	}
 	return nil
 }
@@ -562,7 +566,10 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p princ
 // finished; a wait that runs out sweeps lost runs first, so a follower of a
 // lost run sees it done. An unknown id is KindNotFound.
 func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64, wait time.Duration) (RunOutput, error) {
-	if err := canReadRunOutput(a); err != nil {
+	if !a.Perms.Has(PermRead) {
+		return RunOutput{}, serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
+	}
+	if err := s.requireMember(a.with(ctx), a, "RunOutput"); err != nil {
 		return RunOutput{}, err
 	}
 	org := a.Org
@@ -572,6 +579,9 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 			return RunOutput{}, serviceErr(KindNotFound, "no such run")
 		}
 		if err != nil {
+			return RunOutput{}, err
+		}
+		if err := canReadRunOutput(a, r); err != nil {
 			return RunOutput{}, err
 		}
 		data, start, total, err := s.st.RunOutput(ctx, org, id, from)

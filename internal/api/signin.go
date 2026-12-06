@@ -1,0 +1,849 @@
+package api
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/identity"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Sign-in limits: accountLockAfter failures of one account within
+// loginWindow lock it for loginWindow; addressLimitAfter failures from one
+// address within loginWindow refuse that address for loginWindow.
+const (
+	loginWindow       = 15 * time.Minute
+	accountLockAfter  = 5
+	addressLimitAfter = 20
+)
+
+// SignInTokenTTL is how long the token a sign-in returns works.
+const SignInTokenTTL = 12 * time.Hour
+
+// maxPasswordLen bounds a password, in bytes: argon2 hashes all of it.
+const maxPasswordLen = 1024
+
+// The vault holds TOTP seeds under org platformOrg, app accountsApp, name
+// TOTP_<account id, upper case>.
+const accountsApp = "_accounts"
+
+// maxConcurrentHashes bounds the argon2id computations (64 MiB each) that
+// sign-ins and invites run at once, server-wide.
+const maxConcurrentHashes = 4
+
+// errBadInvite is every refusal of an invite code: unknown, used, expired,
+// or tried from an address over its limit.
+var errBadInvite = &ServiceError{Kind: KindInvalid, Message: "invalid invite: it is unknown, used or expired (or this address tried too many)"}
+
+// TOTP states, as accounts.totp stores them.
+const (
+	totpNone      = 0
+	totpPending   = 1
+	totpConfirmed = 2
+)
+
+// reservedNames are account names refused: they are, or look like, the
+// audit's own actors.
+var reservedNames = []string{"owner", "sheerglass", "system", "operator", "root"}
+
+// dummyHash is an argon2id hash (of nothing anyone knows, with the pinned
+// parameters) checked against when the account named does not exist, so an
+// unknown name costs as long as a wrong password.
+const dummyHash = "$argon2id$v=19$m=65536,t=2,p=2$EQURZ7bw6gDzBCUxnzGnxA$24jYcpe1AeNdXzJG1N6moNBpzf44Gni8CM8Qh/MucbY"
+
+// SignInRequest is a sign-in: the account's name, its password and a TOTP
+// code, from the network address Addr (an IP, no port).
+type SignInRequest struct {
+	Account, Password, TOTP, Addr string
+}
+
+// SignInResult is a successful sign-in: the account and the organisations
+// it is a member of, by name. TOTPURI is set instead, on POST
+// /v1/account/totp, when the password re-enrolled an account whose TOTP an
+// operator reset: the new seed's URI, shown once; no token is issued.
+type SignInResult struct {
+	AccountID string
+	Orgs      []OrgView
+	TOTPURI   string
+	// Operator is whether the account is an operator: one of no
+	// organisation may use the platform views.
+	Operator bool
+}
+
+// Wire bodies of the sign-in routes.
+type (
+	// SignInBody is POST /v1/signin's and POST /v1/account/totp's body.
+	// Org is the organisation's slug ("": the first by name).
+	SignInBody struct {
+		Account  string `json:"account"`
+		Password string `json:"password"`
+		TOTP     string `json:"totp"`
+		Org      string `json:"org,omitempty"`
+	}
+	// SignInResponse carries a new token; it is shown once. After a TOTP
+	// reset, POST /v1/account/totp answers the password with TOTPURI (the
+	// new seed, shown once) and no token; the next call, with a code from
+	// it, confirms it and carries the token.
+	SignInResponse struct {
+		Token     string    `json:"token,omitempty"`
+		Account   string    `json:"account"`
+		Org       OrgView   `json:"org"`
+		Orgs      []OrgView `json:"orgs"`
+		ExpiresAt time.Time `json:"expires_at,omitzero"`
+		TOTPURI   string    `json:"totp_uri,omitempty"`
+	}
+	// AcceptInviteBody is POST /v1/invites/accept's body.
+	AcceptInviteBody struct {
+		Code     string `json:"code"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
+	}
+	// AcceptInviteResponse carries the new account's TOTP URI; it is shown
+	// once.
+	AcceptInviteResponse struct {
+		AccountID string `json:"account_id"`
+		TOTPURI   string `json:"totp_uri"`
+	}
+)
+
+// now is the service's clock.
+func (s *Service) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
+}
+
+func totpSecretName(accountID string) string { return "TOTP_" + strings.ToUpper(accountID) }
+
+// typedName is a sign-in's account name as the audit records it: at most
+// maxNameLen characters, valid UTF-8.
+func typedName(name string) string {
+	name = strings.ToValidUTF8(name, "?")
+	if utf8.RuneCountInString(name) > maxNameLen {
+		name = string([]rune(name)[:maxNameLen])
+	}
+	return name
+}
+
+// checkAccountName refuses a name that is not a slug or is reserved.
+func checkAccountName(name string) error {
+	if !identity.ValidSlug(name) {
+		return serviceErr(KindInvalid, "invalid account name %q: a lowercase letter, then lowercase letters, digits and dashes (at most 31)", typedName(name))
+	}
+	if slices.Contains(reservedNames, name) {
+		return serviceErr(KindInvalid, "the account name %q is reserved", name)
+	}
+	return nil
+}
+
+// checkPassword refuses a password that is too short or too long.
+func checkPassword(pw string) error {
+	if utf8.RuneCountInString(pw) < identity.MinPasswordLen {
+		return serviceErr(KindInvalid, "the password must be at least %d characters", identity.MinPasswordLen)
+	}
+	if len(pw) > maxPasswordLen {
+		return serviceErr(KindInvalid, "the password must be at most %d bytes", maxPasswordLen)
+	}
+	return nil
+}
+
+// AcceptInvite takes the invite code (single use) and creates the account
+// name with password and a new TOTP seed, pending confirmation
+// (ConfirmSignIn, or POST /v1/account/totp: each with the password). An
+// organisation invite makes it a member with the invite's role; a
+// platform invite makes it an operator of no organisation. It returns the account's id and the TOTP URI, which is
+// shown only here. addr is the caller's network address: every code
+// tried counts under it, with sign-in's limit (twenty in 15 minutes), and
+// a code that is unknown, used or expired, or tried from a limited address,
+// is the one errBadInvite. The code is checked before the password is
+// hashed. Everything happens in one transaction, where TakeInvite is the
+// authority: a refused name leaves the invite unused. Audited as
+// account.create in the platform log and member.join in the
+// organisation's.
+func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr string) (string, string, error) {
+	if s.vault == nil {
+		return "", "", errors.New("api: accept invite: no vault for TOTP seeds")
+	}
+	if err := checkAccountName(name); err != nil {
+		return "", "", err
+	}
+	if err := checkPassword(password); err != nil {
+		return "", "", err
+	}
+	now := s.now()
+	key := "addr:" + addr
+	n, err := s.st.ReserveLoginAttempt(ctx, key, now, loginWindow, addressLimitAfter)
+	if err != nil {
+		return "", "", fmt.Errorf("api: accept invite: %w", err)
+	}
+	if n > addressLimitAfter {
+		return "", "", errBadInvite
+	}
+	if err := s.st.PeekInvite(ctx, hashToken(code), now); err != nil {
+		if errors.Is(err, store.ErrInviteInvalid) || errors.Is(err, store.ErrInviteUsed) || errors.Is(err, store.ErrInviteExpired) {
+			return "", "", errBadInvite
+		}
+		return "", "", fmt.Errorf("api: accept invite: %w", err)
+	}
+	var hash string
+	if err := s.hashing(ctx, func() { s.pwHashes.Add(1); hash, err = identity.HashPassword(password) }); err != nil {
+		return "", "", err
+	}
+	if err != nil {
+		return "", "", err
+	}
+	secret, _, err := identity.NewTOTPSecret()
+	if err != nil {
+		return "", "", err
+	}
+	var id string
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		inv, err := tx.TakeInvite(ctx, hashToken(code), now)
+		if err != nil {
+			return err
+		}
+		acc, err := tx.CreateAccount(ctx, name, hash, inv.Operator)
+		if err != nil {
+			return err
+		}
+		id = acc.ID
+		if err := tx.SetAccountTOTP(ctx, id, totpPending); err != nil {
+			return err
+		}
+		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(id),
+			base64.RawStdEncoding.EncodeToString(secret), name); err != nil {
+			return err
+		}
+		log := s.log.In(tx)
+		data := map[string]any{"operator": inv.Operator}
+		if inv.OrgID != "" {
+			if validRole(Role(inv.Role)) != nil {
+				return serviceErr(KindConflict, "this invite names no valid role; ask for a new one")
+			}
+			if err := tx.SetMember(ctx, inv.OrgID, id, inv.Role); err != nil {
+				return err
+			}
+			data["org"], data["role"] = inv.OrgID, inv.Role
+			if _, err := log.Append(ctx, audit.Entry{OrgID: inv.OrgID, Actor: name, Action: "member.join", Target: name,
+				Data: map[string]any{"role": inv.Role}}); err != nil {
+				return err
+			}
+		}
+		_, err = log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: name, Action: "account.create", Target: name, Data: data})
+		return err
+	})
+	var se *ServiceError
+	switch {
+	case err == nil:
+		// An accepted invite does not count against the address; a failed
+		// transaction (a taken name) does, so a valid code cannot be
+		// replayed for free password hashes.
+		if err := s.st.ReleaseLoginAttempt(ctx, key); err != nil {
+			return "", "", fmt.Errorf("api: accept invite: %w", err)
+		}
+		return id, identity.TOTPURI(name, secret), nil
+	case errors.As(err, &se):
+		return "", "", err
+	case errors.Is(err, store.ErrInviteInvalid), errors.Is(err, store.ErrInviteUsed), errors.Is(err, store.ErrInviteExpired):
+		return "", "", errBadInvite
+	case errors.Is(err, store.ErrExists):
+		return "", "", serviceErr(KindConflict, "the account name %q is taken", name)
+	}
+	return "", "", fmt.Errorf("api: accept invite: %w", err)
+}
+
+// totpSecret is accountID's TOTP seed from the vault.
+func (s *Service) totpSecret(ctx context.Context, accountID string) ([]byte, error) {
+	v, err := s.vault.Resolve(ctx, platformOrg, accountsApp, totpSecretName(accountID))
+	if err != nil {
+		return nil, err
+	}
+	return base64.RawStdEncoding.DecodeString(v)
+}
+
+// reserve counts one attempt under key before it is evaluated (the
+// attempt is its own failure record) and returns the count with it, and
+// whether the attempt may be evaluated: not once limit attempts are
+// counted in the window.
+func (s *Service) reserve(ctx context.Context, key string, now time.Time, limit int) (int, bool, error) {
+	n, err := s.st.ReserveLoginAttempt(ctx, key, now, loginWindow, limit)
+	if err != nil {
+		return 0, false, fmt.Errorf("api: sign in: %w", err)
+	}
+	return n, n <= limit, nil
+}
+
+// failed records that the n-th evaluated attempt on acc in the window
+// failed: the accountLockAfter-th sets accounts.locked_until, which shows
+// the lock (listings, unlock). The lock itself is the reservation's count.
+func (s *Service) failed(ctx context.Context, acc store.Account, n int, now time.Time) error {
+	if n < accountLockAfter {
+		return nil
+	}
+	return s.st.LockAccount(ctx, acc.ID, now.Add(loginWindow))
+}
+
+// hashing runs fn, an argon2id computation, in one of maxConcurrentHashes
+// slots shared by every sign-in and invite; waiting for a slot ends with
+// ctx.
+func (s *Service) hashing(ctx context.Context, fn func()) error {
+	select {
+	case s.hashSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.hashSem }()
+	fn()
+	return nil
+}
+
+// checkPasswordOf reports whether pw is hash's password (a malformed hash
+// is a wrong password), in a hashing slot.
+func (s *Service) checkPasswordOf(ctx context.Context, hash, pw string) (bool, error) {
+	var ok bool
+	err := s.hashing(ctx, func() {
+		s.pwChecks.Add(1)
+		ok, _ = identity.CheckPassword(hash, pw)
+	})
+	return ok, err
+}
+
+// auditSignInRefusal records a refused sign-in in the platform log: the name as
+// typed when it is a valid account name (else "(invalid name)"), the
+// address and why; never the password or the code.
+func (s *Service) auditSignInRefusal(ctx context.Context, name, addr, action, reason string) error {
+	target := "(invalid name)"
+	if identity.ValidSlug(name) {
+		target = name
+	}
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: "anonymous", Action: action, Target: target,
+		Data: map[string]any{"addr": addr, "reason": reason}})
+	return err
+}
+
+// signinEntry is the platform log's record of a successful sign-in.
+func signinEntry(name, addr string) audit.Entry {
+	return audit.Entry{OrgID: platformOrg, Actor: name, Action: "signin", Target: name, Data: map[string]any{"addr": addr}}
+}
+
+// SignIn checks an account's password and TOTP code. Any refusal (unknown
+// account, wrong password or code, a replayed code, TOTP not confirmed, a
+// locked account, a limited address) is errNoToken, the same for all.
+// Each attempt is counted before it is evaluated, atomically, under the
+// address and (for an existing account) the account: twenty in 15 minutes
+// refuse the address for 15 minutes, five lock the account for 15 minutes,
+// however many arrive at once. A success clears the account's count and
+// takes the attempt back from the address's. Refusals are audited
+// (signin.refuse) in the platform log, and so is the success (signin):
+// this method's callers issue no token. The token routes record the
+// success when the token is issued.
+func (s *Service) SignIn(ctx context.Context, req SignInRequest) (SignInResult, error) {
+	res, name, err := s.signIn(ctx, req, false)
+	if err != nil {
+		return SignInResult{}, err
+	}
+	if _, err := s.log.Append(ctx, signinEntry(name, req.Addr)); err != nil {
+		return SignInResult{}, fmt.Errorf("api: sign in: %w", err)
+	}
+	return res, nil
+}
+
+// signIn is SignIn without the success's audit entry; it also returns the
+// account's name. With confirm it accepts only an account whose TOTP is
+// pending, and confirms it (audited as account.totp.confirm), or one whose
+// TOTP is none (an operator reset it), which the password alone re-enrols:
+// a new seed, pending, whose URI the result carries (audited as
+// account.totp.enrol).
+func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (SignInResult, string, error) {
+	now := s.now()
+	action := "signin"
+	acc, reason, err := s.checkSignIn(ctx, req, confirm, now)
+	if err != nil {
+		return SignInResult{}, "", err
+	}
+	if reason != "" {
+		if err := s.auditSignInRefusal(ctx, req.Account, req.Addr, action+".refuse", reason); err != nil {
+			return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
+		}
+		return SignInResult{}, "", errNoToken
+	}
+	if confirm && acc.TOTP == totpNone {
+		uri, err := s.enrolTOTP(ctx, acc)
+		if err != nil {
+			return SignInResult{}, "", err
+		}
+		return SignInResult{AccountID: acc.ID, TOTPURI: uri}, acc.Name, nil
+	}
+	if confirm {
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.confirm",
+			Target: acc.Name}); err != nil {
+			return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
+		}
+	}
+	orgs, err := s.accountOrgs(ctx, acc.ID)
+	if err != nil {
+		return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
+	}
+	return SignInResult{AccountID: acc.ID, Orgs: orgs, Operator: acc.Operator}, acc.Name, nil
+}
+
+// checkSignIn checks req at now and returns the account and why it is
+// refused ("" when it is not). The attempt is reserved first under the
+// address, then under the account. A refused address reservation
+// evaluates nothing (it applies to known and unknown names alike); a
+// refused account reservation checks the password against dummyHash only,
+// as an unknown name does. Every reserved account attempt counts toward
+// the lock unless it succeeds: a correct password on an account whose
+// TOTP is pending (on /v1/signin) or unset counts too. On success it
+// records the code's step, clears the account's count and takes the
+// attempt back from the address. An error is internal.
+func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bool, now time.Time) (store.Account, string, error) {
+	addrKey := "addr:" + req.Addr
+	_, ok, err := s.reserve(ctx, addrKey, now, addressLimitAfter)
+	if err != nil || !ok {
+		return store.Account{}, "address limited", err
+	}
+	if len(req.Password) > maxPasswordLen {
+		return store.Account{}, "credentials", nil
+	}
+	acc, err := s.st.AccountByName(ctx, req.Account)
+	if errors.Is(err, store.ErrNotFound) {
+		if _, err := s.checkPasswordOf(ctx, dummyHash, req.Password); err != nil {
+			return store.Account{}, "", err
+		}
+		return store.Account{}, "credentials", nil
+	}
+	if err != nil {
+		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
+	}
+	accKey := "account:" + acc.ID
+	n, ok, err := s.reserve(ctx, accKey, now, accountLockAfter)
+	if err != nil {
+		return store.Account{}, "", err
+	}
+	if !ok {
+		// As long as an unknown name's check: the refusal's timing must not
+		// tell that the account exists.
+		if _, err := s.checkPasswordOf(ctx, dummyHash, req.Password); err != nil {
+			return store.Account{}, "", err
+		}
+		return store.Account{}, "locked", nil
+	}
+	refuse := func(reason string) (store.Account, string, error) {
+		return store.Account{}, reason, s.failed(ctx, acc, n, now)
+	}
+	s.pwEvaluated.Add(1)
+	pwOK, err := s.checkPasswordOf(ctx, acc.Password, req.Password)
+	if err != nil {
+		return store.Account{}, "", err
+	}
+	if !pwOK {
+		return refuse("credentials")
+	}
+	if confirm && acc.TOTP == totpNone {
+		// A reset account: the password re-enrols it (enrolTOTP).
+		if err := s.st.ClearLoginFailures(ctx, accKey); err != nil {
+			return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
+		}
+		if err := s.st.ReleaseLoginAttempt(ctx, addrKey); err != nil {
+			return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
+		}
+		return acc, "", nil
+	}
+	want := totpConfirmed
+	if confirm {
+		want = totpPending
+	}
+	if acc.TOTP != want {
+		if acc.TOTP == totpPending {
+			return refuse("totp not confirmed")
+		}
+		return refuse("totp not set up")
+	}
+	if ok, err := s.useCode(ctx, acc, req.TOTP, now); err != nil || !ok {
+		if err != nil {
+			return store.Account{}, "", err
+		}
+		return refuse("credentials")
+	}
+	if err := s.st.ReleaseLoginAttempt(ctx, addrKey); err != nil {
+		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
+	}
+	return acc, "", nil
+}
+
+// enrolTOTP gives acc, whose TOTP is none, a new seed, pending
+// confirmation, and returns its URI (shown once). A concurrent enrolment
+// leaves the first one's seed: this one is errNoToken. Audited as
+// account.totp.enrol in the platform log.
+func (s *Service) enrolTOTP(ctx context.Context, acc store.Account) (string, error) {
+	secret, _, err := identity.NewTOTPSecret()
+	if err != nil {
+		return "", err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		ok, err := tx.EnrolTOTP(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errNoToken
+		}
+		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
+			base64.RawStdEncoding.EncodeToString(secret), acc.Name); err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.enrol", Target: acc.Name})
+		return err
+	})
+	if errors.Is(err, errNoToken) {
+		return "", err
+	}
+	if err != nil {
+		return "", fmt.Errorf("api: enrol TOTP: %w", err)
+	}
+	return identity.TOTPURI(acc.Name, secret), nil
+}
+
+// useCode checks code against acc's seed at now and records its step, so
+// it is never accepted again, then clears acc's count. It reports whether
+// the code was accepted.
+func (s *Service) useCode(ctx context.Context, acc store.Account, code string, now time.Time) (bool, error) {
+	secret, err := s.totpSecret(ctx, acc.ID)
+	if err != nil {
+		return false, fmt.Errorf("api: sign in: TOTP seed of account %s: %w", acc.ID, err)
+	}
+	step, ok := identity.CheckTOTP(secret, code, now, acc.TOTPLastStep)
+	if !ok {
+		return false, nil
+	}
+	used, err := s.st.UseTOTPStep(ctx, acc.ID, acc.TOTP, step)
+	if err != nil || !used {
+		return false, err
+	}
+	if err := s.st.ClearLoginFailures(ctx, "account:"+acc.ID); err != nil {
+		return false, fmt.Errorf("api: sign in: %w", err)
+	}
+	return true, nil
+}
+
+// confirmTOTP confirms the pending TOTP seed of accountID with a code from
+// it, without the password: no route calls it (the routes confirm through
+// signIn, with the password), and it is unexported so none can; an account
+// and a code alone would make the code the only factor. The package's
+// tests use it to set up confirmed accounts. Each attempt counts
+// under the account as a sign-in's does; any refusal is errNoToken.
+// Audited as account.totp.confirm in the platform log.
+func (s *Service) confirmTOTP(ctx context.Context, accountID, code string) error {
+	now := s.now()
+	acc, err := s.st.Account(ctx, accountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return errNoToken
+	}
+	if err != nil {
+		return fmt.Errorf("api: confirm TOTP: %w", err)
+	}
+	if acc.TOTP != totpPending {
+		return errNoToken
+	}
+	n, ok, err := s.reserve(ctx, "account:"+acc.ID, now, accountLockAfter)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errNoToken
+	}
+	ok, err = s.useCode(ctx, acc, code, now)
+	if err != nil {
+		return fmt.Errorf("api: confirm TOTP: %w", err)
+	}
+	if !ok {
+		if err := s.failed(ctx, acc, n, now); err != nil {
+			return fmt.Errorf("api: confirm TOTP: %w", err)
+		}
+		return errNoToken
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.confirm",
+		Target: acc.Name}); err != nil {
+		return fmt.Errorf("api: confirm TOTP: %w", err)
+	}
+	return nil
+}
+
+// accountOrgs lists the organisations accountID is a member of, by name.
+func (s *Service) accountOrgs(ctx context.Context, accountID string) ([]OrgView, error) {
+	ms, err := s.st.Memberships(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	out := []OrgView{}
+	for _, m := range ms {
+		o, err := s.st.Org(ctx, m.OrgID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, orgView(o))
+	}
+	slices.SortFunc(out, func(a, b OrgView) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Slug, b.Slug)
+	})
+	return out, nil
+}
+
+// roleScopes are every scope role r allows: what a sign-in's token carries.
+func roleScopes(r Role) []string {
+	var out []string
+	for _, sc := range []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeBuilds, ScopeAdmin} {
+		if sc == ScopeBuilds && !r.Perms().Has(PermDeploy) {
+			continue
+		}
+		if r.Perms().Has(scopeNeeds(sc)) {
+			out = append(out, string(sc))
+		}
+	}
+	return out
+}
+
+// signInToken issues the token of a sign-in: a personal token of the
+// account in the organisation slug (one of res.Orgs; "" for the first),
+// with every scope its role allows, for SignInTokenTTL. Audited as
+// token.create in that organisation's log and, in the same transaction,
+// signin (from addr) in the platform log.
+func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr string) (SignInResponse, error) {
+	if len(res.Orgs) == 0 {
+		return s.platformToken(ctx, res, slug, addr)
+	}
+	o := res.Orgs[0]
+	if slug != "" {
+		i := slices.IndexFunc(res.Orgs, func(v OrgView) bool { return v.Slug == slug })
+		if i < 0 {
+			return SignInResponse{}, serviceErr(KindNotFound, "you are not a member of an organisation %q", typedName(slug))
+		}
+		o = res.Orgs[i]
+	}
+	acc, err := s.st.Account(ctx, res.AccountID)
+	if err != nil {
+		return SignInResponse{}, fmt.Errorf("api: sign-in token: %w", err)
+	}
+	tok, err := newToken()
+	if err != nil {
+		return SignInResponse{}, err
+	}
+	now := s.now()
+	out := SignInResponse{Token: tok, Account: acc.Name, Org: o, Orgs: res.Orgs, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
+	name := "signin " + now.UTC().Format(time.RFC3339)
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		m, err := tx.Member(ctx, o.ID, acc.ID)
+		if err != nil {
+			return err
+		}
+		scopes := roleScopes(Role(m.Role))
+		if acc.Operator && !slices.Contains(scopes, string(ScopeAdmin)) {
+			// The operator's powers ride on the admin scope (tokenPrincipal);
+			// the role still clamps the org perms (Clamp).
+			scopes = append(scopes, string(ScopeAdmin))
+		}
+		if len(scopes) == 0 {
+			return serviceErr(KindForbidden, "forbidden: your role in %q allows no token", o.Slug)
+		}
+		put, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: o.ID, AccountID: acc.ID, Kind: kindPersonal,
+			Name: name, Scopes: scopes, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
+		if err != nil {
+			return err
+		}
+		log := s.log.In(tx)
+		if _, err := log.Append(ctx, audit.Entry{OrgID: o.ID, Actor: acc.Name, Action: "token.create", Target: name,
+			Data: map[string]any{"id": put.ID, "kind": kindPersonal, "scopes": strings.Join(scopes, ","), "signin": true}}); err != nil {
+			return err
+		}
+		// The sign-in is recorded with the token it issued.
+		_, err = log.Append(ctx, signinEntry(acc.Name, addr))
+		return err
+	})
+	if err != nil {
+		return SignInResponse{}, memberErr("sign-in token", err)
+	}
+	return out, nil
+}
+
+// platformToken issues the sign-in token of an operator account that is a
+// member of no organisation: a personal token of no organisation, with
+// PermOperator only (tokenPrincipal), for SignInTokenTTL. It reaches only
+// the platform routes. Any other account of no organisation is refused.
+// Audited as token.create and signin in the platform log, in one
+// transaction.
+func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, addr string) (SignInResponse, error) {
+	acc, err := s.st.Account(ctx, res.AccountID)
+	if err != nil {
+		return SignInResponse{}, fmt.Errorf("api: sign-in token: %w", err)
+	}
+	if !acc.Operator {
+		return SignInResponse{}, serviceErr(KindInvalid,
+			"no organisation: this account is a member of none; ask an organisation's owner or admin for an invite")
+	}
+	if slug != "" {
+		return SignInResponse{}, serviceErr(KindNotFound, "you are not a member of an organisation %q", typedName(slug))
+	}
+	tok, err := newToken()
+	if err != nil {
+		return SignInResponse{}, err
+	}
+	now := s.now()
+	out := SignInResponse{Token: tok, Account: acc.Name, Orgs: []OrgView{}, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
+	name := "signin " + now.UTC().Format(time.RFC3339)
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		put, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: "", AccountID: acc.ID, Kind: kindPersonal,
+			Name: name, Scopes: []string{string(ScopeAdmin)}, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
+		if err != nil {
+			return err
+		}
+		log := s.log.In(tx)
+		if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "token.create", Target: name,
+			Data: map[string]any{"id": put.ID, "kind": kindPersonal, "platform": true, "signin": true}}); err != nil {
+			return err
+		}
+		_, err = log.Append(ctx, signinEntry(acc.Name, addr))
+		return err
+	})
+	if err != nil {
+		return SignInResponse{}, fmt.Errorf("api: sign-in token: %w", err)
+	}
+	return out, nil
+}
+
+// PublicHostnameReady reports whether every owner, admin and operator
+// account has confirmed TOTP, and lists, by name, those that have not. It
+// fails closed: an error reading the accounts is not ready.
+func (s *Service) PublicHostnameReady(ctx context.Context) (bool, []string) {
+	as, err := s.st.Accounts(ctx)
+	if err != nil {
+		log.Printf("sheerglassd: api: public hostname check: %v", err)
+		return false, nil
+	}
+	missing := []string{}
+	for _, a := range as {
+		if a.TOTP == totpConfirmed {
+			continue
+		}
+		need := a.Operator
+		if !need {
+			ms, err := s.st.Memberships(ctx, a.ID)
+			if err != nil {
+				log.Printf("sheerglassd: api: public hostname check: %v", err)
+				return false, nil
+			}
+			for _, m := range ms {
+				if r := Role(m.Role); r == RoleOwner || r == RoleAdmin {
+					need = true
+				}
+			}
+		}
+		if need {
+			missing = append(missing, a.Name)
+		}
+	}
+	return len(missing) == 0, missing
+}
+
+// remoteIP is r's peer address without its port. X-Forwarded-For is not
+// trusted.
+func remoteIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// The HTTP handlers of the sign-in routes. They need no token.
+
+// signInRequest is body as a SignInRequest from r's address.
+func signInRequest(r *http.Request, body SignInBody) SignInRequest {
+	return SignInRequest{Account: body.Account, Password: body.Password, TOTP: body.TOTP, Addr: remoteIP(r)}
+}
+
+// answerSignIn answers a sign-in: 401 for any refusal, otherwise a token
+// for body.Org, uncached.
+func (s *Server) answerSignIn(w http.ResponseWriter, r *http.Request, res SignInResult, err error, org string) {
+	addr := remoteIP(r)
+	if errors.Is(err, errNoToken) {
+		writeError(w, http.StatusUnauthorized, errNoToken.Error())
+		return
+	}
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	if res.TOTPURI != "" {
+		acc, err := s.st.Account(r.Context(), res.AccountID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		writeOnce(w, SignInResponse{Account: acc.Name, Orgs: []OrgView{}, TOTPURI: res.TOTPURI})
+		return
+	}
+	out, err := s.signInToken(r.Context(), res, org, addr)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeOnce(w, out)
+}
+
+// handleSignIn answers POST /v1/signin.
+func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request, _ principal) {
+	var body SignInBody
+	if !readJSON(w, r, &body) {
+		return
+	}
+	ctx := audit.WithSource(r.Context(), audit.SourceCLI)
+	res, _, err := s.signIn(ctx, signInRequest(r, body), false)
+	s.answerSignIn(w, r.WithContext(ctx), res, err, body.Org)
+}
+
+// handleConfirmTOTP answers POST /v1/account/totp: a sign-in of an account
+// whose TOTP is pending, which the code confirms; or, for an account whose
+// TOTP an operator reset, the password alone, answered with a new seed's
+// URI and no token.
+func (s *Server) handleConfirmTOTP(w http.ResponseWriter, r *http.Request, _ principal) {
+	var body SignInBody
+	if !readJSON(w, r, &body) {
+		return
+	}
+	ctx := audit.WithSource(r.Context(), audit.SourceCLI)
+	res, _, err := s.signIn(ctx, signInRequest(r, body), true)
+	s.answerSignIn(w, r.WithContext(ctx), res, err, body.Org)
+}
+
+// handleAcceptInvite answers POST /v1/invites/accept with the TOTP URI,
+// uncached.
+func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request, _ principal) {
+	var body AcceptInviteBody
+	if !readJSON(w, r, &body) {
+		return
+	}
+	ctx := audit.WithSource(r.Context(), audit.SourceCLI)
+	id, uri, err := s.AcceptInvite(ctx, body.Code, body.Name, body.Password, remoteIP(r))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeOnce(w, AcceptInviteResponse{AccountID: id, TOTPURI: uri})
+}

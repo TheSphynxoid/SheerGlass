@@ -6,31 +6,66 @@ import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
 type SignInProps struct {
 	Assets  components.AssetPaths
 	Version string
-	// Refused shows that the submitted token was not accepted. The token
-	// itself is never rendered.
+	// Refused shows that the account, password and code were not accepted
+	// (which of them is wrong is never said). Message, when set, is another
+	// refusal. Neither echoes the password or the code.
 	Refused bool
+	Message string
+	// Account is the name typed, put back in the form.
+	Account string
+	// NoAccounts is set when the box has no account yet: the page then
+	// points its owner at `sheerglassd claim-owner`.
+	NoAccounts bool
 }
 
-// SignIn is the sign-in page: a centred glass card with the wordmark, the
-// owner-token field and the primary button.
-templ SignIn(p SignInProps) {
+// ClaimOwnerCommand is what a box owner runs on the box to get the first
+// account (docs/install.md, "Upgrading a box that has an owner token").
+const ClaimOwnerCommand = "sudo -u sheerglass sheerglassd claim-owner --name <account>"
+
+// SignInPage is the sign-in page: a centred glass card with the wordmark,
+// the account, password and authenticator code fields and the primary
+// button.
+templ SignInPage(p SignInProps) {
 	@components.Document("Sign in", p.Assets, "") {
 		<main class="signin">
 			<form method="post" action="/sign-in" class="panel signin-card">
 				<div class="brand brand-lg">
 					@components.Wordmark()
 				</div>
-				<p class="signin-lede">Paste the owner token from <code>/etc/sheerglass/owner.token</code> to sign in.</p>
+				<p class="signin-lede">Sign in with your account, its password and a code from your authenticator app.</p>
 				if p.Refused {
 					@components.Banner(components.BannerErr, "Refused", nil) {
-						That token was not accepted.
+						That account, password or code was not accepted.
+					}
+				}
+				if p.Message != "" {
+					@components.Banner(components.BannerErr, "Refused", nil) {
+						{ p.Message }
 					}
 				}
 				<label class="field">
-					<span class="label">Owner token</span>
-					<input class="input" type="password" name="token" required autofocus autocomplete="off" spellcheck="false"/>
+					<span class="label">Account</span>
+					<input class="input" type="text" name="account" value={ p.Account } required autofocus autocomplete="username" autocapitalize="none" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Password</span>
+					<input class="input" type="password" name="password" required autocomplete="current-password" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Code</span>
+					<input class="input" type="text" name="code" required inputmode="numeric" pattern="[0-9 ]*" maxlength="8" autocomplete="one-time-code" spellcheck="false"/>
 				</label>
 				<button type="submit" class="btn btn-primary justify-center">Sign in</button>
+				if p.NoAccounts {
+					<p class="signin-lede">
+						This box has no account yet. On the box, run <code>{ ClaimOwnerCommand }</code>, then set up your authenticator <a class="link" href="/enrol">here</a> (or with <code>sheerglass login --confirm</code>).
+					</p>
+				}
+				<p class="signin-foot">
+					<a class="link" href="/invite">Have an invite?</a>
+					{ " · " }
+					<a class="link" href="/enrol">Set up an authenticator</a>
+				</p>
 				<p class="signin-foot">
 					if p.Version != "" {
 						{ "SheerGlass " + p.Version + " · tailnet only" }
@@ -38,6 +73,123 @@ templ SignIn(p SignInProps) {
 						SheerGlass · tailnet only
 					}
 				</p>
+			</form>
+		</main>
+	}
+}
+
+// EnrolProps is the authenticator page: the form for an account that has
+// no confirmed authenticator, or, once the seed exists, the seed's URI and
+// QR code beside the form that confirms it.
+type EnrolProps struct {
+	Assets  components.AssetPaths
+	Version string
+	// Account is the account being set up.
+	Account string
+	// URI is the otpauth URI of a new seed, and QR its picture (an SVG
+	// from internal/ui/qr: trusted markup). Both are set only in the one
+	// response that creates the seed; no other page carries them.
+	URI, QR string
+	// Created says the account was just made (by an invite), for the lede.
+	Created bool
+	// Refused and Message are why the last attempt was not accepted.
+	Refused bool
+	Message string
+}
+
+// Enrol is the page that sets up, or finishes setting up, an account's
+// authenticator.
+templ Enrol(p EnrolProps) {
+	@components.Document("Authenticator", p.Assets, "") {
+		<main class="signin">
+			<form method="post" action="/enrol" class="panel signin-card">
+				<div class="brand brand-lg">
+					@components.Wordmark()
+				</div>
+				if p.URI != "" {
+					if p.Created {
+						<p class="signin-lede">Account <b>{ p.Account }</b> created. Add it to your authenticator app now: this is the only time the secret is shown.</p>
+					} else {
+						<p class="signin-lede">A new authenticator for <b>{ p.Account }</b>. Add it to your authenticator app now: this is the only time the secret is shown.</p>
+					}
+					<div class="qr-box">
+						@templ.Raw(p.QR)
+					</div>
+					<p class="panel-note">Or enter this address in your app by hand:</p>
+					@components.CopyBox(p.URI)
+					<p class="signin-lede">Add the secret to your app before you enter a code. Then confirm it: enter your password and the code the app shows.</p>
+				} else {
+					<p class="signin-lede">Finish setting up an authenticator. Enter your account and password, and the code from your app if you already added the secret. Leave the code empty after an operator reset yours: you get a new secret.</p>
+				}
+				if p.Refused {
+					@components.Banner(components.BannerErr, "Refused", nil) {
+						That account, password or code was not accepted.
+					}
+				}
+				if p.Message != "" {
+					@components.Banner(components.BannerErr, "Refused", nil) {
+						{ p.Message }
+					}
+				}
+				<label class="field">
+					<span class="label">Account</span>
+					<input class="input" type="text" name="account" value={ p.Account } required autocomplete="username" autocapitalize="none" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Password</span>
+					<input class="input" type="password" name="password" required autocomplete="current-password" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Code</span>
+					<input class="input" type="text" name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="8" autocomplete="one-time-code" spellcheck="false"/>
+				</label>
+				<button type="submit" class="btn btn-primary justify-center">Confirm and sign in</button>
+				<p class="signin-foot"><a class="link" href="/sign-in">Back to sign in</a></p>
+			</form>
+		</main>
+	}
+}
+
+// InviteProps is the invite page: the code, an account name and a password.
+type InviteProps struct {
+	Assets  components.AssetPaths
+	Version string
+	// Code is the invite code from the link, put back in the form; it is
+	// the one the visitor already holds.
+	Code string
+	// Name is the account name typed, put back in the form.
+	Name    string
+	Message string
+}
+
+// Invite is the page that accepts an invite: it makes the account.
+templ Invite(p InviteProps) {
+	@components.Document("Accept an invite", p.Assets, "") {
+		<main class="signin">
+			<form method="post" action="/invite" class="panel signin-card">
+				<div class="brand brand-lg">
+					@components.Wordmark()
+				</div>
+				<p class="signin-lede">Create your account from an invite. Next you add it to an authenticator app.</p>
+				if p.Message != "" {
+					@components.Banner(components.BannerErr, "Refused", nil) {
+						{ p.Message }
+					}
+				}
+				<label class="field">
+					<span class="label">Invite code</span>
+					<input class="input" type="password" name="code" value={ p.Code } required autocomplete="off" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Account name</span>
+					<input class="input" type="text" name="name" value={ p.Name } required autocomplete="username" autocapitalize="none" spellcheck="false"/>
+				</label>
+				<label class="field">
+					<span class="label">Password</span>
+					<input class="input" type="password" name="password" required minlength="12" autocomplete="new-password" spellcheck="false"/>
+				</label>
+				<button type="submit" class="btn btn-primary justify-center">Create account</button>
+				<p class="signin-foot"><a class="link" href="/sign-in">Back to sign in</a></p>
 			</form>
 		</main>
 	}

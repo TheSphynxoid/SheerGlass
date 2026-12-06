@@ -22,11 +22,13 @@ These come before everything else in this guide.
    the session, and an approval covers only what it named. Read-only commands
    are fine without asking: `status`, `apps`, `app`, `env`, `secret list`,
    `settings list|get|explain`, `logs`, `metrics`, `audit`, `backup list`,
-   `dns list`, `zones`, `docs`.
+   `dns list`, `zones`, `docs`, `members`, `tokens`.
 2. **Never print a secret.** Secret values go in on stdin
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
    so don't run it unless the owner asks for that value to be shown.
+   `login`, `org use` and `accept-invite` ask for a person's password and
+   authenticator code: leave them to that person.
 3. **Touch only SheerGlass's own things.** On a box, SheerGlass's containers,
    networks and volumes carry the label `sheerglass.managed=true` and are
    named `sg-*`. Leave every other container alone, and treat other projects'
@@ -34,7 +36,9 @@ These come before everything else in this guide.
    otherwise.
 4. **Destructive flags need an explicit yes:** `--replace` on imports,
    `rollback`, `--allow-downgrade`, `join-token --replace`, changes to
-   `expose.domain`, and `dns delete` (it changes Cloudflare, outside the box).
+   `expose.domain`, `dns delete` (it changes Cloudflare, outside the box),
+   `orgs delete`, `members set` and `members remove` (they revoke that
+   member's tokens and sessions).
 5. **Don't guess at failures.** Every command fails with a reason. Read it,
    check with `status` or `audit`, and report it to the owner before trying
    anything else.
@@ -54,9 +58,19 @@ These come before everything else in this guide.
   jobs it should run), makes Docker match it, and reports back. Its config is
   `/etc/sheerglass/agent.yaml`.
 - **`sheerglass`, the CLI, on the owner's laptop.** It talks to the API with
-  the owner token. Its config is `sheerglass/cli.yaml` under the user config
+  the token in its token file: the one `sheerglass login` writes, or a
+  personal or integration token. Its config is `sheerglass/cli.yaml` under the user config
   directory (`~/.config` on Linux, `%AppData%` on Windows). Every command
   takes `--server <url>` and `--token-file <path>` to override it.
+  Each API route needs a permission (read, deploy, write, secrets, or
+  operator for `POST /v1/update`, `POST /v1/upgrades`,
+  `POST /v1/join-tokens` and `POST /v1/platform/invites`; members for
+  changing members and deleteorg for deleting the organisation; settings changes and copy-out need secrets too,
+  and so does the output of a run given secrets); a token has the
+  permissions of its scopes within its creator's role (see Roles and token
+  scopes below), and the legacy owner token of an older box holds them all. A token without one gets 403 naming the permission, and a
+  refused change (anything beyond read) is audited as `auth.refuse` with
+  the route and the actor.
 - **An app is described by `sheerglass.yaml`** at the root of its repo:
   - its services (image or build), sizes and env;
   - secrets, by name only;
@@ -520,6 +534,225 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
   raw bytes with `X-SheerGlass-Kind: file` or `tar`. Nothing is stored on
   the server: the node's upload is piped into the response.
 
+### Signing in
+
+```sh
+sheerglass accept-invite <code>     # create your account from an invite; prints the authenticator URI once
+sheerglass login [--org acme]       # account, password and authenticator code; writes a 12-hour token
+sheerglass org use acme             # sign in again, for another of your organisations
+sheerglass login --confirm          # first sign-in when accept-invite did not confirm the code, or after a TOTP reset
+```
+
+- These ask for a person's password and authenticator code on the
+  terminal (without echo; off a terminal, one line each on stdin). The
+  person runs them, not an agent: never put a password or a code on a
+  command line or in a file.
+- `accept-invite` asks for an account name (a lowercase letter, then
+  lowercase letters, digits and dashes; `owner`, `sheerglass`, `system`,
+  `operator` and `root` are reserved) and a password of at least 12
+  characters, twice. It prints the `otpauth://` URI for an authenticator
+  app once, then asks for a code from it (up to three times), which
+  confirms it and signs in. Until a code is confirmed the account cannot
+  sign in otherwise; `login --confirm` does it later. An organisation
+  invite makes the account a member with the invite's role; a platform
+  invite makes an operator of no organisation. An invite always creates a
+  new account: an account that already exists cannot accept one, so a
+  person in two organisations needs two accounts (or, with one account,
+  creates the second organisation with `orgs create`; joining an
+  organisation from an existing account is a follow-up).
+- An operator of no organisation signs in to a **platform token**: 12
+  hours, the operator permission only, of no organisation. It reaches only
+  the `/v1/platform/` routes (`sheerglass platform ...`,
+  `invite --platform`); every route that acts on an organisation refuses it
+  with 403.
+- After an operator resets an account's TOTP (a lost device, see
+  `platform accounts reset-totp`), the account signs in with
+  `login --confirm`: leave the code empty; the password alone (counted and
+  limited as a sign-in) gets a new `otpauth://` URI, printed once, and a
+  code from it confirms it and signs in. Until then plain `login` is
+  refused. The reset deliberately makes the password enough to enrol a new
+  device once.
+- `login` writes a personal token named `signin <time>` to the configured
+  token file (replacing it, mode 0600). It acts in the organisation
+  `--org` names (default: your first by name) with every scope your role
+  there allows, and expires after 12 hours. `org use <slug>` is `login
+  --org <slug>`.
+- Every refusal reads the same (`sign-in refused`): a wrong name, password
+  or code, a code already used, a locked account or a limited address.
+  Every attempt is counted before it is checked, so attempts sent at once
+  count too: five failures of an account within 15 minutes lock it for 15
+  minutes; twenty attempts from one address (a success is taken back)
+  refuse that address for 15 minutes. Invite codes tried with
+  `accept-invite` count under the address the same way, and a code that is
+  unknown, used or expired gets one answer (`invalid invite`). The server
+  checks at most four passwords at a time. Sign-ins are audited in the
+  `_platform` log as `signin` once the token is issued, refusals as
+  `signin.refuse` with the name as typed (or `(invalid name)`) and the
+  address, never the password or the code.
+- API (no token): `POST /v1/signin` (body
+  `{"account":"dana","password":"...","totp":"123456","org":"acme"}`),
+  `POST /v1/invites/accept` (body `{"code":"...","name":"dana","password":"..."}`,
+  answers `account_id` and `totp_uri`) and `POST /v1/account/totp` (the
+  sign-in body; confirms a new account's code; for an account whose TOTP
+  was reset, the password alone answers `{"account":"dana","totp_uri":"..."}`
+  and no token, and the next call with a code confirms it). A refusal is
+  401 with one body for every reason. Answers carrying a token or the URI are
+  `Cache-Control: no-store`.
+
+### Organisations, members and tokens
+
+```sh
+sheerglass orgs create acme --name "Acme Ltd"   # a new organisation; you become its owner
+sheerglass orgs rename --slug acme-co --name "Acme Co"   # the token's organisation
+sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps or nodes
+sheerglass members                              # account names and roles
+sheerglass members set dee viewer               # owner, admin, deployer or viewer
+sheerglass members remove dee
+sheerglass members leave                        # leave the token's organisation yourself
+sheerglass invite --role deployer               # a single-use invite code (default role viewer), shown once
+sheerglass invite --platform --reason "second operator"   # an invite for an operator account (operators only; the reason is recorded)
+sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
+sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
+sheerglass tokens revoke <id>
+```
+
+The web UI does the same: it signs in with an account, password and code
+(never an API token), has an organisation switcher (only your memberships),
+Members, Tokens and Account pages, and `/invite/<code>` to accept an invite
+in the browser. An invite link or a new token is in the response to the
+request that made it, once, and on no later page. Each UI action is one of
+the commands above (`members set|remove|leave`, `invite`, `tokens create|
+revoke`, `accept-invite`; `login --confirm` for the authenticator).
+
+- Roles. A member holds one role in an organisation; the **operator** is
+  not a role but a flag on an account (see Operators), and gives powers over
+  the box, not over an organisation's content.
+
+  | Permission | owner | admin | deployer | viewer | operator |
+  |---|---|---|---|---|---|
+  | read: apps, status, logs, metrics, runs, audit | yes | yes | yes | yes | only as a member |
+  | deploy: deploy, redeploy, env, domain, runs, jobs, backup now | yes | yes | yes | no | only as a member |
+  | write: imports, DNS, organisation name, create organisations, invites | yes | yes | no | no | only as a member |
+  | secrets: set and reveal secrets, settings, copy out | yes | yes | no | no | only as a member |
+  | members: change roles, remove members | yes | no | no | no | no |
+  | deleteorg: delete the organisation | yes | no | no | no | no |
+  | operator: upgrades, join tokens, accounts, platform views | no | no | no | no | yes (upgrades and join tokens as a member of the default organisation in A1) |
+
+  A viewer also reads app logs, and a run's command line as typed. An
+  operator who is not a member of an organisation sees only names and
+  counts of it, never its env, secrets, logs or settings.
+
+  A deployer deploys what the app's stored spec already gives it, but
+  cannot give the app a secret it did not have: a deploy that adds a
+  secret reference (a service's or a job's `secrets:` entry, or
+  `${secrets.NAME}` in env) is refused with 403, naming the secrets (never
+  their values), unless the caller has the secrets permission. Redeploying
+  or deploying a spec with the same references is allowed. An owner or an
+  admin deploys the spec that adds the reference; later deploys by a
+  deployer may keep it.
+- Token scopes. `read`, `deploy`, `write`, `secrets` and `admin` grant the
+  permission of the same name (`deploy`, `write` and `secrets` include
+  read; `admin` is every permission but operator). `builds` grants nothing yet.
+  A token holds the scopes' permissions **limited to its creator's role**,
+  never more: a deployer's `admin` token deploys and reads, an admin's
+  lacks members and deleteorg. An integration token (made by an owner or
+  an admin; it belongs to the organisation, not an account) is limited to
+  an admin's permissions. The operator permission is added to a sign-in token
+  of an operator account, to a platform token, and to the account-less
+  owner token of an older box, never by a scope. The box token reaches four
+  routes only (see Nodes and tokens).
+- `orgs create` needs the write permission in the token's organisation
+  (owners and admins) and an account: the account-less owner token of an
+  older box is refused until `sheerglassd claim-owner` links it to one.
+- `orgs delete` needs the deleteorg permission (owners). It is refused for
+  the server's default organisation and while the organisation has apps or
+  nodes. Otherwise it deletes the organisation's settings, secrets (and
+  their data key), members, invites, tokens and web sessions at once. Its
+  audit log stays; `org.delete` is written to it and to the `_platform` log.
+- `members set` and `members remove` need the members permission (owners).
+  No one is given a role above the caller's own role or the calling
+  token's permissions, and the last owner cannot be demoted or removed.
+  The member's tokens and web sessions in the organisation are revoked at
+  once, and so are the integration tokens they created when they are
+  removed or made deployer or viewer; the command prints how many.
+  `members leave` needs no more than read; the last owner cannot leave.
+- `invite` needs an owner or an admin, and invites at most to the inviter's
+  own role and the calling token's permissions. The code is single use,
+  expires in 72 hours, and is not kept: only its hash is stored, and the
+  audit entry (`invite.create`) names the role and the inviter, never the
+  code. Platform invites are audited in the `_platform` log.
+- `tokens create` is open to every member and needs at least one scope (`read`, `deploy`, `write`, `secrets`, `builds`, `admin`;
+  deploy, write and secrets imply read). A scope beyond your role, or
+  beyond the token you call with, is refused with its name, not quietly cut
+  down. A personal token acts as you, within your role, and has no expiry
+  unless `--expires` is given (whole seconds). An `--integration` token
+  belongs to the organisation, not to an account; it never manages members
+  or deletes the organisation. A token is shown once; listings show its id,
+  the account it acts as and who created it. Members see and revoke their
+  own tokens; owners and admins see and revoke all of the organisation's.
+- API: `POST /v1/orgs`, `PATCH /v1/org`, `DELETE /v1/org`,
+  `GET /v1/org/members`, `PUT|DELETE /v1/org/members/{account}` (body
+  `{"role":"viewer"}`) and `POST /v1/org/leave`, which answer
+  `{"tokens_revoked":N,"sessions_revoked":N}`, `POST /v1/org/invites` (body
+  `{"role":"..."}`), `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
+  `{"name":"ci","scopes":["deploy"],"integration":false,"expires_seconds":0}`,
+  0 for no expiry), `DELETE /v1/tokens/{id}`. Answers carrying an invite
+  code or a token are `Cache-Control: no-store`.
+
+### Operators: the platform
+
+```sh
+sheerglass platform orgs [--json]               # every organisation: names, members and roles, apps and their state, counts
+sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, a lock in force, organisations
+sheerglass platform accounts operator dana on --reason "second operator"   # or off
+sheerglass platform accounts unlock dana --reason "ticket 42"
+sheerglass platform accounts reset-totp dana --reason "lost phone"
+sheerglass platform audit [--action account.unlock]   # the _platform audit log
+```
+
+- All need the operator permission: an operator account's token scoped
+  `admin` (a sign-in token of an operator always is; the role still bounds
+  what it may do in the organisation), a platform token, or the
+  account-less owner token of an older box. A read-scoped token of an
+  operator has no operator powers.
+- **Operators see names, not content.** `platform orgs` never shows env,
+  secrets, logs or settings values. An operator acting on an organisation
+  it is not a member of is refused (403) everything that may carry an
+  app's secrets or its users' data: env, logs, a run's output, copying out
+  of a volume, revealing and listing secrets, settings (all or one) and
+  the organisation's audit log. Each such refusal is written to the
+  `_platform` log as `operator.refuse` with the organisation and the
+  method. The operator's reads are written there too: `platform.orgs`,
+  `platform.accounts` and `platform.audit.read`.
+- Each account change needs `--reason` (non-empty, at most 500
+  characters); it is refused before anything is sent without one, and the
+  reason is written with the change to the `_platform` log
+  (`account.operator`, `account.unlock`, `account.totp.reset`), never to
+  the account's organisations.
+- `operator ... off` is refused for the last working operator (an operator
+  whose TOTP is confirmed; unenrolled operators do not count), and `on`
+  for an account whose TOTP is not confirmed. Turning it off ends the
+  account's platform tokens.
+- `unlock` lifts a sign-in lock at once (five failures lock an account for
+  15 minutes).
+- `reset-totp` deletes the account's authenticator seed and ends its
+  tokens and web sessions in every organisation; the person then runs
+  `login --confirm` (see Signing in).
+- The web UI has the same views under `/platform` (a Platform group in the
+  sidebar of an operator's session; an operator of no organisation lands
+  there after signing in): overview, organisations, one organisation,
+  accounts and the platform log, plus the three account actions and the
+  operator invite. Each action asks for a reason and shows what it will do
+  before it acts (the invite's link is shown once, in the answer to the
+  confirmation). Anyone else gets 404. An operator invite needs a reason
+  everywhere (`invite --platform --reason "..."`, the `reason` of
+  `POST /v1/platform/invites`'s body), recorded in `invite.platform.create`.
+- API: `GET /v1/platform/orgs`, `GET /v1/platform/accounts`,
+  `PUT /v1/platform/accounts/{account}/operator` (body
+  `{"on":true,"reason":"..."}`), `POST /v1/platform/accounts/{account}/unlock`
+  and `POST /v1/platform/accounts/{account}/reset-totp` (body
+  `{"reason":"..."}`; 204), `GET /v1/platform/audit?action=&actor=&target=&order=desc&limit=`.
+
 ### Nodes and tokens
 
 ```sh
@@ -532,7 +765,27 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
 `sheerglass` user or root:
 
 - `sheerglassd init` sets up a new box: the state database, master key,
-  owner token and a join token.
+  the default organisation, the owner's invite (in
+  `/etc/sheerglass/invite`, 0600: single use, 72 hours; it makes an
+  operator who owns the default organisation, through
+  `sheerglass accept-invite`), the box token and a join token.
+- `sheerglassd claim-owner --name <account>` (an older box with an owner
+  token) creates the operator account that owns the default organisation,
+  links every owner token of it to the account (the audit then names the
+  account) and prints the authenticator URI once; the person confirms it
+  with `sheerglass login --confirm`. It asks for the password on the
+  terminal (twice) or reads one line of stdin, never a flag, so the person
+  runs it, not an agent. It refuses once any operator account exists.
+- `sudo sheerglassd box-token` writes the upgrade path's token to
+  `/etc/sheerglass/box.token` (0600, root), replacing any earlier one; it
+  is never shown. It reaches only `GET /v1/info`, `GET /v1/status`,
+  `GET /v1/audit/verify` and `POST /v1/upgrades` (403 elsewhere, and it is
+  no sign-in). `sheerglassd upgrade` and `rollback` use it when the file
+  exists, else `/etc/sheerglass/owner.token` (`--owner-token-file`
+  overrides).
+- `sudo sheerglassd revoke-legacy-tokens` deletes the owner tokens. It
+  refuses while `box.token` is missing or its token no longer works. It
+  leaves `/etc/sheerglass/owner.token` for the operator to delete.
 - `sheerglassd join-token` mints a join token.
 - `sheerglassd serve` is what the systemd unit runs.
 - `sheerglassd install-units` writes the systemd units, the update units
@@ -553,7 +806,7 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   runs daily: it records the latest published release in
   `/var/lib/sheerglass-update/latest.json`.
 - The control plane asks for an update with `POST /v1/update` (body
-  `{"version":"v1.2.3"}`, owner token, 202; refused when the version is not
+  `{"version":"v1.2.3"}`, operator permission, 202; refused when the version is not
   newer than the running one, or a request or update is already under way)
   and reports with `GET /v1/update`: running and latest version, the pending
   request (`stuck: true` once it has waited more than 2 minutes: the box's

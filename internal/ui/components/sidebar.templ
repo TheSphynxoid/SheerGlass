@@ -16,6 +16,17 @@ var Nav = []NavItem{
 	{"dns", "DNS", "/dns", "globe"},
 	{"settings", "Settings", "/settings", "settings"},
 	{"audit", "Audit", "/audit", "file-text"},
+	{"members", "Members", "/members", "users"},
+	{"tokens", "Tokens", "/tokens", "key"},
+}
+
+// PlatformNav is the operator's group of the sidebar, in order: what an
+// operator sees of the whole box (names, never an organisation's content).
+var PlatformNav = []NavItem{
+	{"platform", "Overview", "/platform", "server"},
+	{"platform-orgs", "Organisations", "/platform/orgs", "box"},
+	{"platform-accounts", "Accounts", "/platform/accounts", "users"},
+	{"platform-audit", "Platform audit", "/platform/audit", "file-text"},
 }
 
 func current(on bool) templ.Attributes {
@@ -41,13 +52,28 @@ type NavContext struct {
 	Active string
 }
 
-// Sidebar is the darkened-glass navigation: the wordmark, the nine
+// Sidebar is the darkened-glass navigation: the wordmark, the
 // screens (the active one marked aria-current="page") and the version.
 templ Sidebar(active, version string) {
+	@SidebarWith(active, version, false, false)
+}
+
+// SidebarWith is Sidebar with the operator's Platform group under its own
+// label and divider when platform is set; only drops the organisation's
+// screens (an operator of no organisation has none).
+templ SidebarWith(active, version string, platform, only bool) {
 	@sidebarShell(version) {
 		<nav class="nav" aria-label="Main">
-			for _, it := range Nav {
-				@navEntry(it, it.Key == active)
+			if !only {
+				for _, it := range Nav {
+					@navEntry(it, it.Key == active)
+				}
+			}
+			if platform {
+				<div class="nav-title nav-group" id="nav-platform">Platform</div>
+				for _, it := range PlatformNav {
+					@navEntry(it, it.Key == active)
+				}
 			}
 		</nav>
 	}

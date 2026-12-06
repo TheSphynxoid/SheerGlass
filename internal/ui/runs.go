@@ -145,7 +145,7 @@ func (u *UI) stopRun(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	p, perr := u.runProps(r, q, app, id)
 	if perr != nil {
-		log.Printf("sheerglassd: ui: %s %s: reading the run after the action: %v", r.Method, r.URL.Path, perr)
+		log.Printf("sheerglassd: ui: %s %s: reading the run after the action: %v", r.Method, routeOf(r), perr)
 		w.Header().Set("HX-Retarget", "#runs-notice")
 		w.Header().Set("HX-Reswap", "innerHTML")
 		render(w, r, http.StatusOK, pages.NoticeLine(pages.Notice{Section: secRuns, Message: "Run " + id + " is stopping. Reload the page to see it."}))
@@ -161,7 +161,7 @@ func (u *UI) runRefused(w http.ResponseWriter, r *http.Request, q *request, app,
 	code, _ := api.ErrorStatus(err)
 	n := appNotice(secRuns, err)
 	if code == http.StatusInternalServerError {
-		log.Printf("sheerglassd: ui: %s %s: %v", r.Method, r.URL.Path, err)
+		log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
 	}
 	if isHTMX(r) {
 		w.Header().Set("HX-Retarget", "#runs-notice")

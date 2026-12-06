@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"crypto/hmac"
 	"errors"
 	"log"
@@ -19,6 +20,18 @@ const maxForm = 64 << 10
 
 const signInPath = "/sign-in"
 
+// sessionOnly are the routes that need a session and nothing of its actor
+// (needSession): signing out and moving to another organisation, which an
+// operator of no organisation may do. A route declared with need 0 that is
+// not listed here is a mistake and panics when the UI is built.
+var sessionOnly = map[string]bool{
+	"POST /sign-out": true, "POST /sign-out-everywhere": true, "POST /org/switch": true,
+}
+
+// platformPath is the operator's overview, where an operator of no
+// organisation lands.
+const platformPath = "/platform"
+
 // securityHeaders sets the headers every UI and asset response carries.
 func securityHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", csp)
@@ -33,7 +46,15 @@ func securityHeaders(h http.Header) {
 // request is what the guards established about a request.
 type request struct {
 	sess   session.Session
-	cookie string // the session cookie value; never rendered except as its CSRF token
+	cookie string    // the session cookie value; never rendered except as its CSRF token
+	actor  api.Actor // who the session acts as; zero without a session
+}
+
+// sessionActor is who sess acts as: its account, with its role's perms in
+// the session's organisation, read now (api.Service.SessionActor), so a
+// changed role or a removed member takes effect on the next request.
+func (u *UI) sessionActor(ctx context.Context, sess session.Session) (api.Actor, error) {
+	return u.svc.SessionActor(ctx, sess.AccountID, sess.Org)
 }
 
 // csrf is the request's CSRF token, for forms and htmx headers.
@@ -105,9 +126,18 @@ func internalError(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-// wrap applies g's checks before h. Every refusal happens before h runs,
-// so a refused request changes nothing.
-func (u *UI) wrap(g guard, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
+// wrap applies g's checks, then the perm check, before h, the handler of
+// rt. A session's actor without need is refused with 403; a refused write
+// (need beyond PermRead) is audited as auth.refuse naming the route and
+// the actor, a refused read is not. Every refusal happens before h runs,
+// so a refused request changes nothing else.
+func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
+	switch {
+	case (g == public || g == sameOrigin) && need != 0,
+		(g == page || g == stream || g == action) && !need.Has(api.PermRead) && !(need == needSession && sessionOnly[rt.Method+" "+rt.Pattern]),
+		g == platform && need != needPlatform:
+		panic("ui: route " + rt.Method + " " + rt.Pattern + ": need does not fit its guard")
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(api.ContextWithSource(r.Context(), api.SourceUI))
 		q := &request{}
@@ -118,7 +148,7 @@ func (u *UI) wrap(g guard, h func(*UI, http.ResponseWriter, *http.Request, *requ
 				http.Error(w, "forbidden: cross-origin request", http.StatusForbidden)
 				return
 			}
-		case page, stream, action:
+		case page, stream, action, platform:
 			cookie := cookieValue(r)
 			lookup := u.sessions.Lookup
 			if g == stream {
@@ -136,9 +166,52 @@ func (u *UI) wrap(g guard, h func(*UI, http.ResponseWriter, *http.Request, *requ
 				internalError(w, err)
 				return
 			}
-			q.sess, q.cookie = sess, cookie
-			if g == action && !u.csrfOK(w, r, q) {
+			actor, err := u.actorOf(r.Context(), sess)
+			if api.IsUnauthenticated(err) {
+				// The account is gone or no longer a member of the
+				// session's organisation (or the session predates
+				// accounts): the session ends.
+				if err := u.sessions.End(r.Context(), cookie); err != nil {
+					internalError(w, err)
+					return
+				}
+				clearCookie(w)
+				toSignIn(w, r)
+				return
+			}
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			q.sess, q.cookie, q.actor = sess, cookie, actor
+			if g == platform && !actor.Perms.Has(api.PermOperator) {
+				// Before any other check, so nothing tells a non-operator
+				// that the section exists.
+				http.NotFound(w, r)
+				return
+			}
+			if (g == action || g == platform && r.Method != http.MethodGet) && !u.csrfOK(w, r, q) {
 				http.Error(w, "forbidden: missing or invalid CSRF token or Origin", http.StatusForbidden)
+				return
+			}
+			if sess.Org == api.PlatformSessionOrg && g != platform && !sessionOnly[rt.Method+" "+rt.Pattern] {
+				// An operator of no organisation has only the platform
+				// views: its other pages are the platform's overview.
+				if g == page && r.Method == http.MethodGet {
+					http.Redirect(w, r, platformPath, http.StatusSeeOther)
+					return
+				}
+				http.Error(w, "forbidden: this session belongs to no organisation", http.StatusForbidden)
+				return
+			}
+			if !q.actor.Perms.Has(need) {
+				if need != api.PermRead {
+					if err := u.svc.AuditRefusal(r.Context(), q.actor, rt.Method+" "+rt.Pattern, need); err != nil {
+						internalError(w, err)
+						return
+					}
+				}
+				http.Error(w, "forbidden: this needs the "+need.String()+" permission", http.StatusForbidden)
 				return
 			}
 		default:
