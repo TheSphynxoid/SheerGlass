@@ -805,3 +805,23 @@ func (s *Store) LinkLegacyOwnerTokens(ctx context.Context, org, account string) 
 func (s *Store) DeleteTokensOfKind(ctx context.Context, kind string) (int, error) {
 	return s.execCount(ctx, `DELETE FROM api_tokens WHERE kind=?`, kind)
 }
+
+// SetTOTPStep sets the last code step an account used, so that code is not
+// accepted again (a new seed starts from the step that proved it).
+func (s *Store) SetTOTPStep(ctx context.Context, id string, step int64) error {
+	return s.updateAccount(ctx, `UPDATE accounts SET totp_last_step=? WHERE id=?`, step, id)
+}
+
+// RevokeAccountSessionsExcept deletes every UI session of an account but
+// the one whose id hash is keep ("" keeps none), and returns how many there
+// were.
+func (s *Store) RevokeAccountSessionsExcept(ctx context.Context, account, keep string) (int, error) {
+	return s.execCount(ctx, `DELETE FROM sessions WHERE account_id=? AND account_id<>'' AND id_hash<>?`, account, keep)
+}
+
+// RevokePersonalTokensExcept deletes every personal (sign-in) token of an
+// account but the one with hash keep ("" keeps none), and returns how many
+// there were. Its integration and other kinds of token stay.
+func (s *Store) RevokePersonalTokensExcept(ctx context.Context, account, keep string) (int, error) {
+	return s.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>'' AND kind='personal' AND hash<>?`, account, keep)
+}

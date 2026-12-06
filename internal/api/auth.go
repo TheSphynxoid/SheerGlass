@@ -68,6 +68,7 @@ const lastUsedEvery = time.Minute
 // operator is set. A node principal has kind kindNode and no perms.
 type principal struct {
 	org, accountID, name string
+	tokenHash            string // of a personal token only
 	perms                Perm
 	operator             bool
 	kind                 string
@@ -87,7 +88,7 @@ func (p principal) actor() string {
 // as is p as a service Actor, with the audit source its transport put on
 // ctx.
 func (p principal) as(ctx context.Context) Actor {
-	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Perms: p.perms, Source: audit.SourceFrom(ctx)}
+	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Perms: p.perms, Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash}
 }
 
 // newToken returns 32 random bytes, URL-safe base64 without padding.
@@ -233,6 +234,9 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 			return principal{}, err
 		}
 		s.touchToken(ctx, t, time.Now())
+		if t.Kind == kindPersonal && t.AccountID != "" {
+			p.tokenHash = h
+		}
 		return p, nil
 	case !errors.Is(err, store.ErrNotFound):
 		return principal{}, err

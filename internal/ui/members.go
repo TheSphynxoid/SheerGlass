@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/qr"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -167,17 +169,17 @@ func (u *UI) makeInvite(w http.ResponseWriter, r *http.Request, q *request) {
 
 // accountPage shows the signed-in account and its organisations.
 func (u *UI) accountPage(w http.ResponseWriter, r *http.Request, q *request) {
-	u.accountPageWith(w, r, q, http.StatusOK, nil)
+	u.accountPageWith(w, r, q, http.StatusOK, nil, nil)
 }
 
-func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice) {
+func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, seed *pages.NewSeed) {
 	ms, err := u.svc.Members(r.Context(), q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	l := u.shell(r, q, "Account", "account")
-	p := pages.AccountProps{Layout: l, CSRF: q.csrf(), Account: q.actor.Name, Orgs: l.Orgs, Notice: n,
+	p := pages.AccountProps{Layout: l, CSRF: q.csrf(), Account: q.actor.Name, Orgs: l.Orgs, Notice: n, Seed: seed,
 		Operator: q.actor.Perms.Has(api.PermOperator)}
 	if i := slices.IndexFunc(ms, func(m api.MemberView) bool { return m.Account == q.actor.Name }); i >= 0 {
 		p.Role = string(ms[i].Role)
@@ -206,7 +208,7 @@ func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 		_, err = u.svc.LeaveOrg(r.Context(), u.actor(q))
 	}
 	if err != nil {
-		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n) })
+		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
 		return
 	}
 	if next != nil {
@@ -220,4 +222,46 @@ func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	clearCookie(w)
 	redirect(w, r, signInPath)
+}
+
+// rotateTOTP starts replacing the account's authenticator: its password and
+// a current code, then the answer shows the new seed (QR code, setup key and
+// URI), once, beside the form that confirms it. A refusal is the one
+// answer, whichever of the two was wrong.
+func (u *UI) rotateTOTP(w http.ResponseWriter, r *http.Request, q *request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+	uri, err := u.svc.RotateTOTP(r.Context(), q.actor, r.PostFormValue("password"), formValue(r, "code"))
+	if err != nil {
+		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	seed := &pages.NewSeed{URI: uri}
+	if seed.Key, err = identity.SetupKey(uri); err != nil {
+		internalError(w, err)
+		return
+	}
+	if svg, err := qr.SVG(uri); err != nil {
+		log.Printf("sheerglassd: ui: the authenticator QR code: %v", err)
+	} else {
+		seed.QR = svg
+	}
+	u.accountPageWith(w, r, q, http.StatusOK, nil, seed)
+}
+
+// confirmRotateTOTP finishes the replacement with a code from the new
+// seed. The seed is not shown again, so a refusal says to start again.
+func (u *UI) confirmRotateTOTP(w http.ResponseWriter, r *http.Request, q *request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+	if err := u.svc.ConfirmRotateTOTP(r.Context(), q.actor, formValue(r, "code")); err != nil {
+		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) {
+			if code == http.StatusForbidden {
+				n.Message += " Your old authenticator still works; choose Replace authenticator to get a new one."
+			}
+			u.accountPageWith(w, r, q, code, n, nil)
+		})
+		return
+	}
+	n := pages.Notice{Section: secAccount, Word: "Done",
+		Message: "Your authenticator was replaced. Your other sessions and sign-in tokens were ended."}
+	u.accountPageWith(w, r, q, http.StatusOK, &n, nil)
 }

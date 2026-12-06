@@ -113,13 +113,15 @@ var MethodPerms = map[string]Perm{
 	"AutoUpdate": PermOperator,
 	// Operators see organisations' names, not their content, and manage
 	// accounts; each account write needs a reason.
-	"Accounts":       PermOperator,
-	"PlatformAudit":  PermOperator,
-	"PlatformOrgs":   PermOperator,
-	"PendingInvites": PermOperator,
-	"ResetTOTP":      PermOperator,
-	"SetOperator":    PermOperator,
-	"UnlockAccount":  PermOperator,
+	"Accounts":          PermOperator,
+	"PlatformAudit":     PermOperator,
+	"PlatformOrgs":      PermOperator,
+	"PendingInvites":    PermOperator,
+	"ResetTOTP":         PermOperator,
+	"RotateTOTP":        PermRead, // the account's own authenticator, proved by password and code
+	"ConfirmRotateTOTP": PermRead,
+	"SetOperator":       PermOperator,
+	"UnlockAccount":     PermOperator,
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": PermOperator,
 	"JobTick":              PermOperator,

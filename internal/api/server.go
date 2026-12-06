@@ -142,6 +142,8 @@ var routeTable = []route{
 	{"POST /v1/signin", anyone, (*Server).handleSignIn},
 	{"POST /v1/invites/accept", anyone, (*Server).handleAcceptInvite},
 	{"POST /v1/account/totp", anyone, (*Server).handleConfirmTOTP},
+	{"POST /v1/account/totp/rotate", needs(PermRead), (*Server).handleRotateTOTP},
+	{"POST /v1/account/totp/rotate/confirm", needs(PermRead), (*Server).handleConfirmRotateTOTP},
 }
 
 // Routes lists every API route as "METHOD /pattern".

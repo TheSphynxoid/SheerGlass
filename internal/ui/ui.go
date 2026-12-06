@@ -127,6 +127,8 @@ var routes = []struct {
 	{Route{http.MethodPost, "/org/switch"}, action, needSession, (*UI).switchOrg},
 	{Route{http.MethodPost, "/org/leave"}, action, needRead, (*UI).leaveOrg},
 	{Route{http.MethodGet, "/account"}, page, needRead, (*UI).accountPage},
+	{Route{http.MethodPost, "/account/totp/rotate"}, action, needRead, (*UI).rotateTOTP},
+	{Route{http.MethodPost, "/account/totp/rotate/confirm"}, action, needRead, (*UI).confirmRotateTOTP},
 	{Route{http.MethodGet, "/members"}, page, needRead, (*UI).membersPage},
 	{Route{http.MethodPost, "/members/invite"}, action, needWrite, (*UI).makeInvite},
 	{Route{http.MethodPost, "/members/{account}/role"}, action, needMembers, (*UI).setMemberRole},

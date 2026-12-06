@@ -51,6 +51,7 @@ var serviceWrites = []string{
 	"CreateToken", "RevokeToken", "LeaveOrg",
 	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
 	"SetOperator", "UnlockAccount", "ResetTOTP",
+	"RotateTOTP", "ConfirmRotateTOTP", // the first returns the new seed, shown once
 }
 
 // publicRoutes are the routes a visitor without a session uses: signing in,

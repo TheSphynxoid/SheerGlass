@@ -202,6 +202,11 @@ const (
 type Actor struct {
 	Org, Name, Account, Source string
 	Perms                      Perm
+	// TokenHash or SessionHash identify the credential of an account's own
+	// sign-in (a personal token, a UI session): RotateTOTP needs one, and
+	// keeps that credential when it ends the others. Never printed or
+	// audited.
+	TokenHash, SessionHash string
 }
 
 // OwnerActor is the org's legacy owner (today's owner token, linked to no

@@ -13,6 +13,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/identity"
 )
 
 const (
@@ -176,8 +177,11 @@ func (c *CLI) signIn(ctx context.Context, f *flags, org string, confirm bool) er
 		return signInErr(err)
 	}
 	if res.TOTPURI != "" {
-		fmt.Fprintf(c.Stdout, "Your TOTP was reset. Add %s to your authenticator app with this URI (or a QR code of it); "+
-			"it will not be shown again:\n\n    %s\n\n", res.Account, res.TOTPURI)
+		fmt.Fprintf(c.Stdout, "Your authenticator was reset. Add %s to your authenticator app; it will not be shown again.\n", res.Account)
+		if err := identity.WriteEnrolment(c.Stdout, res.TOTPURI); err != nil {
+			return err
+		}
+		fmt.Fprintln(c.Stdout)
 		return c.confirmCodes(ctx, cl, p, res.Account, pw, org, cfg.TokenFile)
 	}
 	return c.signedIn(res, cfg.TokenFile)
@@ -243,7 +247,74 @@ func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Stdout, "Account %s created. Add it to your authenticator app with this URI (or a QR code of it); "+
-		"it will not be shown again:\n\n    %s\n\n", name, acc.TOTPURI)
+	fmt.Fprintf(c.Stdout, "Account %s created. Add it to your authenticator app; it will not be shown again.\n", name)
+	if err := identity.WriteEnrolment(c.Stdout, acc.TOTPURI); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Stdout)
 	return c.confirmCodes(ctx, cl, p, name, pw, "", cfg.TokenFile)
+}
+
+const accountUsage = "account rotate-totp"
+
+// account runs the commands on your own account.
+func (c *CLI) account(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "rotate-totp" {
+		return errors.New("usage: sheerglass " + accountUsage)
+	}
+	return c.rotateTOTP(ctx, args[1:])
+}
+
+// rotateTOTP replaces your authenticator: it asks for your password and a
+// code from the current one, prints the new seed once, and asks for a code
+// from it (confirmTries times). Until a code is accepted the old
+// authenticator keeps working. A confirmed replacement ends your other
+// sessions and sign-in tokens; this token stays.
+func (c *CLI) rotateTOTP(ctx context.Context, args []string) error {
+	f := c.newFlags("account rotate-totp", accountUsage)
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	p := c.prompter()
+	pw, err := p.secret("password: ")
+	if err != nil {
+		return err
+	}
+	code, err := p.secret("code from your current authenticator: ")
+	if err != nil {
+		return err
+	}
+	res, err := cl.RotateTOTP(ctx, pw, code)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Stdout, "Add the new authenticator to your app now; it will not be shown again. The old one keeps working until you confirm.")
+	if err := identity.WriteEnrolment(c.Stdout, res.TOTPURI); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Stdout)
+	for try := 1; ; try++ {
+		code, err := p.secret("code from the new authenticator: ")
+		if err != nil {
+			return err
+		}
+		err = cl.ConfirmRotateTOTP(ctx, code)
+		if err == nil {
+			fmt.Fprintln(c.Stdout, "Your authenticator was replaced. Your other sessions and sign-in tokens were ended; this token stays.")
+			return nil
+		}
+		var ae *api.Error
+		if !errors.As(err, &ae) || ae.Status != http.StatusForbidden || try == confirmTries {
+			return fmt.Errorf("%w (your old authenticator still works; run `sheerglass account rotate-totp` again)", err)
+		}
+		fmt.Fprintln(c.Stderr, "that code was refused; try the next one")
+	}
 }

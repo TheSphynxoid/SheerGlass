@@ -861,6 +861,22 @@ func (c *Client) ConfirmTOTP(ctx context.Context, body SignInBody) (SignInRespon
 	return out, err
 }
 
+// RotateTOTP starts replacing the signed-in account's authenticator: the
+// password and a current code prove it, and the answer is the new seed's
+// URI, shown once. The old seed works until ConfirmRotateTOTP.
+func (c *Client) RotateTOTP(ctx context.Context, password, code string) (RotateTOTPResponse, error) {
+	var out RotateTOTPResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/totp/rotate", c.Token, RotateTOTPBody{Password: password, TOTP: code}, &out)
+	return out, err
+}
+
+// ConfirmRotateTOTP finishes the replacement with a code from the new seed;
+// the account's other sessions and sign-in tokens end.
+func (c *Client) ConfirmRotateTOTP(ctx context.Context, code string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/totp/rotate/confirm", c.Token, ConfirmRotateBody{TOTP: code}, nil)
+	return err
+}
+
 // PlatformOrgs lists every organisation's names, members, apps with their
 // state and counts (operators only).
 func (c *Client) PlatformOrgs(ctx context.Context) ([]PlatformOrg, error) {

@@ -228,6 +228,15 @@ listed.
   until an operator resets it (`platform accounts reset-totp`), after which
   the password alone enrols a new one. Fix: let the account re-enrol from a
   pending state with its password.
+- **Replacing an authenticator needs an organisation, and the new seed is
+  shown once.** `account rotate-totp` and the Account page's "Replace
+  authenticator" are routes that act in an organisation, so an operator of
+  no organisation cannot use them (an operator resets theirs). A refused
+  confirmation in the browser cannot show the pending seed again; the old
+  authenticator still works and "Replace authenticator" makes a new one.
+  The terminal QR code (half blocks, dark modules as blocks) is only
+  checked by decoding its own drawing: on a dark terminal background some
+  phones need the setup key. Fix: a scanner pass per release.
 - **The QR code is checked against the standard's vectors, not a scanner.**
   `internal/ui/qr` is tested against the Reed-Solomon, format and version
   vectors and decodes its own symbols; no phone camera or third-party decoder

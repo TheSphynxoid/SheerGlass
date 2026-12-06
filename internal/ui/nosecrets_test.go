@@ -375,6 +375,11 @@ func TestNoSecretsInPages(t *testing.T) {
 				for k, v := range form {
 					sent[k] = v
 				}
+				if fn, ok := parityDynamic[row.UIRoute]; ok && variant == "valid" {
+					for k, v := range fn(f) {
+						sent[k] = v
+					}
+				}
 				res := f.postForm(t, f.client, path, f.origin(), sent, hdr)
 				s := served{status: res.StatusCode, header: res.Header}
 				b, _ := io.ReadAll(res.Body)
@@ -458,7 +463,10 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /org/leave":                  {form: url.Values{}},
 		"POST /tokens":                     {form: url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}},
 		"POST /tokens/{id}/revoke":         {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
-		"POST /invite":                     {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
+		// A secret typed as the password and as the code: neither is echoed.
+		"POST /account/totp/rotate":         {form: url.Values{"password": {app}, "code": {"not a code"}}},
+		"POST /account/totp/rotate/confirm": {form: url.Values{"code": {app}}},
+		"POST /invite":                      {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
 		// No reason: refused before anything acts. The reason is not a secret,
 		// so a typed-in secret goes where a slip could put one.
 		"POST /platform/invites":                       {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
@@ -473,10 +481,19 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 // invite link. The sweep takes the secret out of that response and learns
 // it, so any later response that carries it fails.
 var shownOnce = map[string]string{
-	mintRoute:                "minted join token",
-	"POST /tokens":           "created API token",
-	"POST /members/invite":   "invite link and code",
-	"POST /platform/invites": "operator invite link and code",
+	mintRoute:                   "minted join token",
+	"POST /tokens":              "created API token",
+	"POST /members/invite":      "invite link and code",
+	"POST /platform/invites":    "operator invite link and code",
+	"POST /account/totp/rotate": "new authenticator: setup key and URI",
+}
+
+// parityDynamic builds the valid form of a route whose input is good once:
+// a current authenticator code of the signed-in account.
+var parityDynamic = map[string]func(f *secretsFixture) url.Values{
+	"POST /account/totp/rotate": func(f *secretsFixture) url.Values {
+		return url.Values{"password": {uiPassword}, "code": {totpAt(f.dana.Secret, f.clock.next())}}
+	},
 }
 
 // mintRoute is the join token's.
