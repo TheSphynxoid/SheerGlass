@@ -600,7 +600,26 @@ type NodeRuns struct {
 	// Copies are the copy-outs the node must answer now, each handed out
 	// once (not capped by max).
 	Copies []NodeCopy `json:"copies,omitempty"`
+	// Logs are the log reads the node must answer now, each handed out
+	// once (not capped by max).
+	Logs []NodeLogs `json:"logs,omitempty"`
 }
+
+// NodeLogs is one log read for the node: the lines of Containers (all
+// of App's, named from the node's own assignment) from Since, newest
+// kept within Max bytes, as "<RFC3339Nano time> <service> <message>"
+// lines merged by time. Answer with POST /v1/nodes/{id}/logs/{ID}.
+type NodeLogs struct {
+	ID         string              `json:"id"`
+	App        string              `json:"app"`
+	Containers []NodeLogsContainer `json:"containers"`
+	Since      time.Time           `json:"since"`
+	Max        int64               `json:"max"`
+}
+
+// NodeLogsContainer is one container of a log read: its name and its
+// sheerglass.service label ("" for a resource's container).
+type NodeLogsContainer struct{ Name, Service string }
 
 // NodeCopy is one copy-out for the node: read Path (slash-separated,
 // relative to the volume, "." for all of it) from its volume Volume, at

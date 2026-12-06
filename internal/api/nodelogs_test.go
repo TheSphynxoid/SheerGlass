@@ -1,0 +1,501 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+)
+
+// twoNodes is deployedGalerie plus a second node, "box2", holding a copy
+// of galerie's fragment.
+func twoNodes(t *testing.T) (*fixture, *Client, string) {
+	t.Helper()
+	f := deployedGalerie(t)
+	ctx := context.Background()
+	joinTok, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewClient(f.http.URL, "").Register(ctx, joinTok, NodeInfo{
+		Name: "box2", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 2, MemoryMB: 4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.DB().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+		SELECT org_id, app, ?, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
+		reg.NodeID, org, "galerie", f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	return f, NewClient(f.http.URL, reg.NodeToken), reg.NodeID
+}
+
+type logsResult struct {
+	out string
+	err error
+}
+
+// startLogs reads galerie's logs from nodes in the background, whole.
+func startLogs(ctx context.Context, f *fixture, service string, nodes ...string) <-chan logsResult {
+	ch := make(chan logsResult, 1)
+	go func() {
+		rc, err := f.srv.Service().readNodeLogs(ctx, org, "galerie", service, time.Hour, nodes)
+		if err != nil {
+			ch <- logsResult{err: err}
+			return
+		}
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		ch <- logsResult{out: string(b), err: err}
+	}()
+	return ch
+}
+
+func logsDone(t *testing.T, ch <-chan logsResult) logsResult {
+	t.Helper()
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatal("the logs read did not end")
+		return logsResult{}
+	}
+}
+
+// nextLogs fetches the node's runs until a log read is there.
+func nextLogs(t *testing.T, c *Client, nodeID string) NodeLogs {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		nr, err := c.NodeRuns(context.Background(), nodeID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(nr.Logs) > 0 {
+			if len(nr.Logs) != 1 {
+				t.Fatalf("logs %+v", nr.Logs)
+			}
+			return nr.Logs[0]
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("no log read handed to the node")
+	return NodeLogs{}
+}
+
+func pendingLogReads(f *fixture) int {
+	svc := f.srv.Service()
+	svc.logReads.mu.Lock()
+	defer svc.logReads.mu.Unlock()
+	return len(svc.logReads.m)
+}
+
+// answerAsync answers a log read in the background.
+func answerAsync(c *Client, nodeID, id string, body io.Reader) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- c.AnswerLogs(context.Background(), nodeID, id, body) }()
+	return done
+}
+
+func TestNodeLogsMergesNodesByTime(t *testing.T) {
+	f, other, otherID := twoNodes(t)
+	ch := startLogs(context.Background(), f, "", f.nodeID, otherID)
+	a := nextLogs(t, f.node, f.nodeID)
+	b := nextLogs(t, other, otherID)
+	da := answerAsync(f.node, f.nodeID, a.ID, strings.NewReader(
+		"2026-12-07T10:00:00Z web a1\n2026-12-07T10:00:02.5Z api a2\n"))
+	db := answerAsync(other, otherID, b.ID, strings.NewReader(
+		"2026-12-07T10:00:01Z web b1\n2026-12-07T10:00:03Z web b2"))
+	r := logsDone(t, ch)
+	want := "2026-12-07T10:00:00Z web a1\n2026-12-07T10:00:01Z web b1\n2026-12-07T10:00:02.5Z api a2\n2026-12-07T10:00:03Z web b2\n"
+	if r.err != nil || r.out != want {
+		t.Fatalf("merged %q %v, want %q", r.out, r.err, want)
+	}
+	for _, d := range []<-chan error{da, db} {
+		if err := <-d; err != nil {
+			t.Errorf("answer: %v", err)
+		}
+	}
+	if n := pendingLogReads(f); n != 0 {
+		t.Errorf("%d reads still pending", n)
+	}
+}
+
+func TestNodeLogsSilentNodeMarked(t *testing.T) {
+	f, _, otherID := twoNodes(t)
+	f.srv.Service().logsWait = 300 * time.Millisecond
+	t0 := time.Now()
+	ch := startLogs(context.Background(), f, "", f.nodeID, otherID)
+	a := nextLogs(t, f.node, f.nodeID)
+	da := answerAsync(f.node, f.nodeID, a.ID, strings.NewReader("2026-12-07T10:00:00Z web a1\n"))
+	r := logsDone(t, ch)
+	want := "# node box2 did not answer within 300ms\n2026-12-07T10:00:00Z web a1\n"
+	if r.err != nil || r.out != want {
+		t.Fatalf("read %q %v, want %q", r.out, r.err, want)
+	}
+	if time.Since(t0) > 5*time.Second {
+		t.Errorf("took %s", time.Since(t0))
+	}
+	if err := <-da; err != nil {
+		t.Error(err)
+	}
+	if n := pendingLogReads(f); n != 0 {
+		t.Errorf("%d reads still pending", n)
+	}
+}
+
+// lines is a reader of timestamped lines that never ends.
+type lines struct{ n int }
+
+func (l *lines) Read(p []byte) (int, error) {
+	time.Sleep(time.Millisecond)
+	k := 0
+	for {
+		s := fmt.Sprintf("2026-12-07T10:00:00.%09dZ web line %d\n", l.n+1, l.n+1)
+		if k+len(s) > len(p) {
+			return k, nil
+		}
+		k += copy(p[k:], s)
+		l.n++
+	}
+}
+
+func TestNodeLogsReaderGoneEndsUpload(t *testing.T) {
+	f := deployedGalerie(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan error, 1)
+	go func() {
+		rc, err := f.srv.Service().readNodeLogs(ctx, org, "galerie", "", time.Hour, []string{f.nodeID})
+		if err != nil {
+			got <- err
+			return
+		}
+		defer rc.Close()
+		_, err = io.ReadFull(rc, make([]byte, 100))
+		got <- err
+		// Then stop reading without closing: only the context ends it.
+		<-ctx.Done()
+	}()
+	a := nextLogs(t, f.node, f.nodeID)
+	done := answerAsync(f.node, f.nodeID, a.ID, &lines{})
+	if err := <-got; err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("the node's upload succeeded after the reader left")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the node's upload went on after the reader left")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for pendingLogReads(f) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the read is still pending after the reader left")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A reader that stops taking lines without leaving is cut after the idle
+// time: the node's upload fails and the read is no longer pending.
+func TestNodeLogsIdleReaderIsCut(t *testing.T) {
+	f := deployedGalerie(t)
+	f.srv.Service().copyIdle = 200 * time.Millisecond
+	got := make(chan error, 1)
+	release := make(chan struct{})
+	defer close(release)
+	go func() {
+		rc, err := f.srv.Service().readNodeLogs(context.Background(), org, "galerie", "", time.Hour, []string{f.nodeID})
+		if err != nil {
+			got <- err
+			return
+		}
+		defer rc.Close()
+		_, err = io.ReadFull(rc, make([]byte, 100))
+		got <- err
+		<-release
+	}()
+	a := nextLogs(t, f.node, f.nodeID)
+	done := answerAsync(f.node, f.nodeID, a.ID, &lines{})
+	if err := <-got; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("the node's upload succeeded with nobody reading")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the node's upload went on with nobody reading")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for pendingLogReads(f) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the read is still pending with nobody reading")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A node that stalls mid-answer is cut after the idle time: its lines so
+// far, then a marker on a line of its own; the others still show.
+func TestNodeLogsStalledNodeMarked(t *testing.T) {
+	f, other, otherID := twoNodes(t)
+	f.srv.Service().copyIdle = 200 * time.Millisecond
+	ch := startLogs(context.Background(), f, "", f.nodeID, otherID)
+	a := nextLogs(t, f.node, f.nodeID)
+	b := nextLogs(t, other, otherID)
+	body := &stalling{head: []byte("2026-12-07T10:00:00Z web a1\n2026-12-07T10:00:02Z web a2 cut"), release: make(chan struct{})}
+	defer close(body.release)
+	da := answerAsync(f.node, f.nodeID, a.ID, body)
+	db := answerAsync(other, otherID, b.ID, strings.NewReader("2026-12-07T10:00:01Z web b1\n"))
+	r := logsDone(t, ch)
+	want := "2026-12-07T10:00:00Z web a1\n2026-12-07T10:00:01Z web b1\n2026-12-07T10:00:02Z web a2 cut\n# node box: its answer was cut short\n"
+	if r.err != nil || r.out != want {
+		t.Fatalf("read %q %v, want %q", r.out, r.err, want)
+	}
+	if err := <-da; err == nil {
+		t.Error("the stalled upload succeeded")
+	}
+	if err := <-db; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNodeLogsOnlyOwnNodeAnswers(t *testing.T) {
+	f, other, otherID := twoNodes(t)
+	ctx := context.Background()
+	ch := startLogs(ctx, f, "", f.nodeID)
+	var id string
+	deadline := time.Now().Add(5 * time.Second)
+	for id == "" && time.Now().Before(deadline) {
+		f.srv.Service().logReads.mu.Lock()
+		for _, pl := range f.srv.Service().logReads.m {
+			id = pl.id
+		}
+		f.srv.Service().logReads.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if id == "" {
+		t.Fatal("no pending log read")
+	}
+	if nr, err := other.NodeRuns(ctx, otherID, 0); err != nil || len(nr.Logs) != 0 {
+		t.Errorf("other node's logs %+v %v", nr.Logs, err)
+	}
+	wantStatus(t, other.AnswerLogs(ctx, otherID, id, strings.NewReader("forged\n")), http.StatusNotFound)
+	wantStatus(t, other.RefuseLogs(ctx, otherID, id, "forged"), http.StatusNotFound)
+	wantStatus(t, other.AnswerLogs(ctx, f.nodeID, id, strings.NewReader("forged\n")), http.StatusForbidden)
+	wantStatus(t, f.owner.AnswerLogs(ctx, f.nodeID, id, strings.NewReader("forged\n")), http.StatusForbidden)
+	// Not fetched yet: the own node cannot answer it either.
+	wantStatus(t, f.node.AnswerLogs(ctx, f.nodeID, id, strings.NewReader("early\n")), http.StatusNotFound)
+
+	a := nextLogs(t, f.node, f.nodeID)
+	if a.ID != id {
+		t.Fatalf("read %s, want %s", a.ID, id)
+	}
+	if err := f.node.AnswerLogs(ctx, f.nodeID, id, strings.NewReader("2026-12-07T10:00:00Z web mine\n")); err != nil {
+		t.Fatal(err)
+	}
+	if r := logsDone(t, ch); r.err != nil || r.out != "2026-12-07T10:00:00Z web mine\n" {
+		t.Errorf("read %q %v", r.out, r.err)
+	}
+	// Answered once.
+	wantStatus(t, f.node.AnswerLogs(ctx, f.nodeID, id, strings.NewReader("again\n")), http.StatusNotFound)
+}
+
+func TestNodeLogsRefusalShown(t *testing.T) {
+	f, other, otherID := twoNodes(t)
+	ch := startLogs(context.Background(), f, "", f.nodeID, otherID)
+	a := nextLogs(t, f.node, f.nodeID)
+	b := nextLogs(t, other, otherID)
+	if err := f.node.RefuseLogs(context.Background(), f.nodeID, a.ID, "the runtime is down\n\x00x"); err != nil {
+		t.Fatal(err)
+	}
+	db := answerAsync(other, otherID, b.ID, strings.NewReader("2026-12-07T10:00:01Z web b1\n"))
+	r := logsDone(t, ch)
+	want := "# node box: the runtime is down  x\n2026-12-07T10:00:01Z web b1\n"
+	if r.err != nil || r.out != want {
+		t.Fatalf("read %q %v, want %q", r.out, r.err, want)
+	}
+	if err := <-db; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNodeLogsShareOfCap(t *testing.T) {
+	f, other, otherID := twoNodes(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	t0 := time.Now()
+	ch := startLogs(ctx, f, "web", f.nodeID, otherID)
+	for _, n := range []struct {
+		c  *Client
+		id string
+	}{{f.node, f.nodeID}, {other, otherID}} {
+		l := nextLogs(t, n.c, n.id)
+		if l.Max != MaxLogsRead/2 || l.App != "galerie" || !strings.HasPrefix(l.ID, "lg-") {
+			t.Errorf("read %+v", l)
+		}
+		if d := t0.Add(-time.Hour).Sub(l.Since); d > time.Second || d < -time.Second {
+			t.Errorf("since %s, want about an hour ago", l.Since)
+		}
+		if len(l.Containers) == 0 {
+			t.Errorf("no containers in %+v", l)
+		}
+		for _, c := range l.Containers {
+			if c.Service != "web" || c.Name == "" {
+				t.Errorf("container %+v", c)
+			}
+		}
+	}
+	cancel()
+	logsDone(t, ch)
+}
+
+// The read names only the app's own containers (of the service, if
+// given): never a run's, a platform one, or another app's.
+func TestNodeLogsContainersOfTheApp(t *testing.T) {
+	c := func(name string, labels ...string) model.Container {
+		l := map[string]string{resolve.LabelManaged: "true"}
+		for i := 0; i+1 < len(labels); i += 2 {
+			l[labels[i]] = labels[i+1]
+		}
+		return model.Container{Name: name, Labels: l}
+	}
+	a := model.Assignment{Containers: []model.Container{
+		c("sg-galerie-web", resolve.LabelApp, "galerie", resolve.LabelService, "web"),
+		c("sg-galerie-api-1", resolve.LabelApp, "galerie", resolve.LabelService, "api"),
+		c("sg-galerie-db", resolve.LabelApp, "galerie", resolve.LabelResource, "db"),
+		c("sg-galerie-run", resolve.LabelApp, "galerie", resolve.LabelService, "web", resolve.LabelRun, "rn-1"),
+		c("sg-caddy", resolve.LabelApp, resolve.PlatformApp, resolve.LabelService, "web"),
+		c("sg-blog-web", resolve.LabelApp, "blog", resolve.LabelService, "web"),
+		c("unlabelled"),
+	}}
+	got := fmt.Sprint(appLogContainers(a, "galerie", ""))
+	if want := "[{sg-galerie-web web} {sg-galerie-api-1 api} {sg-galerie-db }]"; got != want {
+		t.Errorf("all: %s, want %s", got, want)
+	}
+	got = fmt.Sprint(appLogContainers(a, "galerie", "web"))
+	if want := "[{sg-galerie-web web}]"; got != want {
+		t.Errorf("web: %s, want %s", got, want)
+	}
+	if got := appLogContainers(a, resolve.PlatformApp, ""); len(got) != 0 {
+		t.Errorf("platform: %+v", got)
+	}
+
+	// From the stored fragment.
+	f := deployedGalerie(t)
+	cs, err := f.srv.Service().logContainers(context.Background(), org, "galerie", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs[f.nodeID]) == 0 {
+		t.Fatalf("containers %+v", cs)
+	}
+}
+
+func TestNodeLogsSinceLimit(t *testing.T) {
+	f := deployedGalerie(t)
+	for _, since := range []time.Duration{25 * time.Hour, 0, -time.Second} {
+		_, err := f.srv.Service().readNodeLogs(context.Background(), org, "galerie", "", since, []string{f.nodeID})
+		var se *ServiceError
+		if !errors.As(err, &se) || se.Kind != KindInvalid {
+			t.Errorf("since %s: %v, want KindInvalid", since, err)
+		}
+	}
+	if n := pendingLogReads(f); n != 0 {
+		t.Errorf("%d reads pending after a refusal", n)
+	}
+	if err := checkLogsSince(MaxLogsSince); err != nil {
+		t.Errorf("24h refused: %v", err)
+	}
+}
+
+func TestNodeLogsHandedOutOnce(t *testing.T) {
+	f := deployedGalerie(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := startLogs(ctx, f, "", f.nodeID)
+	nextLogs(t, f.node, f.nodeID)
+	if nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0); err != nil || len(nr.Logs) != 0 {
+		t.Errorf("second fetch %+v %v", nr.Logs, err)
+	}
+	cancel()
+	logsDone(t, ch)
+}
+
+// A node with nothing of the app to read gives an empty read.
+func TestNodeLogsNothingToReadIsEmpty(t *testing.T) {
+	f := deployedGalerie(t)
+	r := logsDone(t, startLogs(context.Background(), f, "nosuchservice", f.nodeID))
+	if r.err != nil || r.out != "" {
+		t.Errorf("read %q %v", r.out, r.err)
+	}
+	r = logsDone(t, startLogs(context.Background(), f, ""))
+	if r.err != nil || r.out != "" {
+		t.Errorf("no nodes: %q %v", r.out, r.err)
+	}
+}
+
+func TestMergeLogsMarkersFirst(t *testing.T) {
+	a := "# older lines were cut at the size limit\n2026-12-07T10:00:01Z web a1\n2026-12-07T10:00:04Z web a2"
+	b := "not a time\n2026-12-07T10:00:00Z api b1\n# mid\n2026-12-07T10:00:03Z api b2\n\n"
+	c := ""
+	var out bytes.Buffer
+	if err := mergeLogs([]io.Reader{strings.NewReader(a), strings.NewReader(b), strings.NewReader(c)}, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := "# older lines were cut at the size limit\n" +
+		"not a time\n" +
+		"2026-12-07T10:00:00Z api b1\n" +
+		"# mid\n" +
+		"2026-12-07T10:00:01Z web a1\n" +
+		"2026-12-07T10:00:03Z api b2\n" +
+		"\n" +
+		"2026-12-07T10:00:04Z web a2\n"
+	if out.String() != want {
+		t.Errorf("merged\n%q\nwant\n%q", out.String(), want)
+	}
+}
+
+// A line longer than a source's buffer goes out whole, in time order.
+func TestMergeLogsLongLine(t *testing.T) {
+	long := "2026-12-07T10:00:01Z web " + strings.Repeat("x", 3*logsLineBuf) + "\n"
+	var out bytes.Buffer
+	err := mergeLogs([]io.Reader{
+		strings.NewReader(long + "2026-12-07T10:00:03Z web a\n"),
+		strings.NewReader("2026-12-07T10:00:02Z api b\n"),
+	}, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := long + "2026-12-07T10:00:02Z api b\n2026-12-07T10:00:03Z web a\n"; out.String() != want {
+		t.Errorf("merged %d bytes, want %d", out.Len(), len(want))
+	}
+}
+
+// A source failing ends the merge with its error.
+func TestMergeLogsSourceError(t *testing.T) {
+	boom := errors.New("boom")
+	err := mergeLogs([]io.Reader{io.MultiReader(strings.NewReader("2026-12-07T10:00:01Z web a\n"), iotestErr{boom})}, io.Discard)
+	if !errors.Is(err, boom) {
+		t.Errorf("err %v", err)
+	}
+}
+
+type iotestErr struct{ err error }
+
+func (e iotestErr) Read([]byte) (int, error) { return 0, e.err }

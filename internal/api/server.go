@@ -121,6 +121,7 @@ var routeTable = []route{
 	{"POST /v1/nodes/{id}/runs/{run}/finish", nodeOnly, (*Server).handleRunFinish},
 	{"GET /v1/apps/{app}/volumes/{volume}/files", needs(PermSecrets), (*Server).handleCopyOut},
 	{"POST /v1/nodes/{id}/copies/{copy}", nodeOnly, (*Server).handleCopyAnswer},
+	{"POST /v1/nodes/{id}/logs/{req}", nodeOnly, (*Server).handleLogsAnswer},
 	{"GET /v1/settings", needs(PermRead), (*Server).handleSettings},
 	{"GET /v1/settings/{key}", needs(PermRead), (*Server).handleSetting},
 	{"PUT /v1/settings", needs(PermWrite | PermSecrets), (*Server).handlePutSettings},

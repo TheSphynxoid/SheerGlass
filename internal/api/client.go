@@ -729,7 +729,29 @@ func (c *Client) RefuseCopy(ctx context.Context, nodeID, id, msg string) error {
 }
 
 func (c *Client) answerCopy(ctx context.Context, nodeID, id string, headers map[string]string, body io.Reader) error {
-	u := c.BaseURL + "/v1/nodes/" + seg(nodeID) + "/copies/" + seg(id)
+	return c.postNodeAnswer(ctx, "/v1/nodes/"+seg(nodeID)+"/copies/"+seg(id), headers, body)
+}
+
+// AnswerLogs answers log read id with body: the node's lines, streamed as
+// they are read. A read error from body cuts the upload.
+func (c *Client) AnswerLogs(ctx context.Context, nodeID, id string, body io.Reader) error {
+	return c.postNodeAnswer(ctx, "/v1/nodes/"+seg(nodeID)+"/logs/"+seg(id), nil, body)
+}
+
+// RefuseLogs answers log read id with the node's refusal msg (a short
+// reason, never log content).
+func (c *Client) RefuseLogs(ctx context.Context, nodeID, id, msg string) error {
+	msg = copyRefusal(msg)
+	if msg == "" {
+		msg = "the node refused the read" // an empty header would be an answer
+	}
+	return c.postNodeAnswer(ctx, "/v1/nodes/"+seg(nodeID)+"/logs/"+seg(id), map[string]string{HeaderCopyError: msg}, nil)
+}
+
+// postNodeAnswer POSTs a node's streamed answer (a copy's, a log read's)
+// to path with headers.
+func (c *Client) postNodeAnswer(ctx context.Context, path string, headers map[string]string, body io.Reader) error {
+	u := c.BaseURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, body)
 	if err != nil {
 		return err

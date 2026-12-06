@@ -1,0 +1,539 @@
+package api
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+)
+
+// Node log reads. A past read of an app's logs asks each node holding the
+// app for its lines, as copy-out does (copy.go): the server keeps one
+// request per node in memory only, wakes the node, and waits up to 60 s
+// for it to answer. The node fetches the read with its runs and answers
+// with one POST of "<RFC3339Nano time> <service> <message>" lines, which
+// the server merges by time with the other nodes' as they arrive: each
+// node's answer is read through a small buffer, nothing is held whole and
+// nothing is stored. A node that does not answer, refuses, or is cut off
+// shows as one "# node ..." marker line, and the others still show.
+// Markers never carry log content.
+
+const (
+	// MaxLogsSince is how far back a log read may start.
+	MaxLogsSince = 24 * time.Hour
+	// MaxLogsRead is what one log read carries at most, in all; each node
+	// read gets an equal share, applied on the node.
+	MaxLogsRead int64 = 10 << 20
+	// defaultLogsWait is how long a read waits for each node to answer.
+	defaultLogsWait = defaultCopyWait
+	// logsSlack is what a node's answer may carry past its share (the
+	// node's own cut marker, a line's framing).
+	logsSlack = 64 << 10
+	// logsLineBuf is the buffer each source of a merge is read through: a
+	// line's head (a node caps a line at 64 KiB); a longer line is passed
+	// through in pieces.
+	logsLineBuf = 64<<10 + 4<<10
+)
+
+var (
+	// errLogsReaderGone ends a node's upload when the reader stopped
+	// reading (or the read ended).
+	errLogsReaderGone = errors.New("the reader stopped reading")
+	// errLogsReaderIdle ends a read whose reader took nothing for the idle
+	// time.
+	errLogsReaderIdle = errors.New("the reader took nothing for too long")
+)
+
+// checkLogsSince checks how far back a log read starts: a positive
+// duration of at most MaxLogsSince (never clamped).
+func checkLogsSince(since time.Duration) error {
+	if since <= 0 {
+		return serviceErr(KindInvalid, "since must be a positive duration")
+	}
+	if since > MaxLogsSince {
+		return serviceErr(KindInvalid, "since must be at most %s", MaxLogsSince)
+	}
+	return nil
+}
+
+// logsTable holds the pending node log reads, by org and id. Only
+// readNodeLogs adds and removes them.
+type logsTable struct {
+	mu sync.Mutex
+	m  map[string]*pendingLogs
+}
+
+func newLogsTable() *logsTable { return &logsTable{m: map[string]*pendingLogs{}} }
+
+// pendingLogs is one node's part of a log read between the request and
+// the node's answer. The node's handler writes the lines into pw; the
+// merge reads pr.
+type pendingLogs struct {
+	org, node, id string
+	nl            NodeLogs
+	delivered     bool        // handed to the node
+	answered      bool        // the node's answer arrived (once)
+	answer        chan string // the node's refusal, "" for lines (buffered)
+	pr            *io.PipeReader
+	pw            *io.PipeWriter
+}
+
+func newLogsID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "lg-" + hex.EncodeToString(b), nil
+}
+
+// take hands out the node's undelivered reads, marking them delivered.
+func (t *logsTable) take(org, node string) []NodeLogs {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []NodeLogs
+	for _, pl := range t.m {
+		if pl.org == org && pl.node == node && !pl.delivered {
+			pl.delivered = true
+			out = append(out, pl.nl)
+		}
+	}
+	slices.SortFunc(out, func(a, b NodeLogs) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+// claim takes the node's answer to read id: only the node it was handed
+// to, once. nil when there is no such read for this node.
+func (t *logsTable) claim(org, node, id, refusal string) *pendingLogs {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	pl, ok := t.m[copyKey(org, id)]
+	if !ok || pl.node != node || !pl.delivered || pl.answered {
+		return nil
+	}
+	pl.answered = true
+	pl.answer <- refusal // buffered: never blocks
+	return pl
+}
+
+// drop removes reads from the table and reports whether the last one was
+// answered (an answer claimed just before is still taken).
+func (t *logsTable) drop(pls ...*pendingLogs) (answered bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, pl := range pls {
+		delete(t.m, copyKey(pl.org, pl.id))
+		answered = pl.answered
+	}
+	return answered
+}
+
+// appLogContainers is the containers of a node's assignment a read of
+// app's logs names: app's own (managed, labelled with app, of service
+// when one is given), never a run's or a platform one.
+func appLogContainers(a model.Assignment, app, service string) []NodeLogsContainer {
+	if app == resolve.PlatformApp {
+		return nil
+	}
+	var out []NodeLogsContainer
+	for _, c := range a.Containers {
+		l := c.Labels
+		if l[resolve.LabelManaged] != "true" || l[resolve.LabelApp] != app {
+			continue
+		}
+		if _, run := l[resolve.LabelRun]; run {
+			continue
+		}
+		if service != "" && l[resolve.LabelService] != service {
+			continue
+		}
+		out = append(out, NodeLogsContainer{Name: c.Name, Service: l[resolve.LabelService]})
+	}
+	return out
+}
+
+// logContainers returns, by node ID, the containers a read of app's logs
+// names on each node holding app, from the node's stored fragment.
+func (s *Service) logContainers(ctx context.Context, org, app, service string) (map[string][]NodeLogsContainer, error) {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, org, app)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]NodeLogsContainer{}
+	for rows.Next() {
+		var node, raw string
+		if err := rows.Scan(&node, &raw); err != nil {
+			return nil, err
+		}
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", app, node, err)
+		}
+		out[node] = appLogContainers(f, app, service)
+	}
+	return out, rows.Err()
+}
+
+// readNodeLogs reads app's logs (of service, or all with "") from since
+// ago (at most MaxLogsSince, else KindInvalid) on nodes (node IDs), and
+// returns their lines merged by time (mergeLogs) as they arrive. Each
+// node gets MaxLogsRead/len(nodes) and one wait to answer; one that does
+// not, or refuses, or whose answer is cut, shows as a "# node <name> ..."
+// line. A node with none of app's containers is not asked. The read ends
+// when ctx ends or the caller closes it; the caller must do one of the
+// two (or read to the end).
+func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, since time.Duration, nodes []string) (io.ReadCloser, error) {
+	if err := checkLogsTarget(app, service); err != nil {
+		return nil, err
+	}
+	if err := checkLogsSince(since); err != nil {
+		return nil, err
+	}
+	var uniq []string
+	for _, n := range nodes {
+		if !slices.Contains(uniq, n) {
+			uniq = append(uniq, n)
+		}
+	}
+	if len(uniq) == 0 {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	cs, err := s.logContainers(ctx, org, app, service)
+	if err != nil {
+		return nil, err
+	}
+	known, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	for _, n := range known {
+		names[n.ID] = n.Name
+	}
+	wait := s.logsWait
+	if wait <= 0 {
+		wait = defaultLogsWait
+	}
+	share := MaxLogsRead / int64(len(uniq))
+	from := s.now().Add(-since)
+
+	var pls []*pendingLogs
+	for _, node := range uniq {
+		if len(cs[node]) == 0 {
+			continue
+		}
+		id, err := newLogsID()
+		if err != nil {
+			return nil, err
+		}
+		pr, pw := io.Pipe()
+		pls = append(pls, &pendingLogs{org: org, node: node, id: id, answer: make(chan string, 1), pr: pr, pw: pw,
+			nl: NodeLogs{ID: id, App: app, Containers: cs[node], Since: from, Max: share}})
+	}
+	if len(pls) == 0 {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+
+	rctx, cancel := context.WithCancel(ctx)
+	s.logReads.mu.Lock()
+	for _, pl := range pls {
+		s.logReads.m[copyKey(org, pl.id)] = pl
+	}
+	s.logReads.mu.Unlock()
+	deadline := time.Now().Add(wait)
+	srcs := make([]io.Reader, len(pls))
+	for i, pl := range pls {
+		name := names[pl.node]
+		if name == "" {
+			name = pl.node
+		}
+		srcs[i] = &nodeLogSource{ctx: rctx, t: s.logReads, pl: pl, name: name, wait: wait, deadline: deadline}
+		s.wake.notify(nodeKey(org, pl.node))
+	}
+
+	out, merged := io.Pipe()
+	// The reader leaving (ctx, or Close) fails the nodes' uploads and
+	// unblocks the merge at once, wherever it waits.
+	context.AfterFunc(rctx, func() {
+		for _, pl := range pls {
+			pl.pr.CloseWithError(errLogsReaderGone)
+		}
+		merged.CloseWithError(errLogsReaderGone) // no-op once the merge ended
+	})
+	idle := s.idle()
+	go func() {
+		defer cancel()
+		err := mergeLogs(srcs, idleWriter{pw: merged, idle: idle})
+		merged.CloseWithError(err) // nil: the reader gets EOF
+		s.logReads.drop(pls...)
+		for _, pl := range pls {
+			pl.pr.CloseWithError(errLogsReaderGone) // an upload still going fails now
+		}
+	}()
+	return &logsReader{PipeReader: out, cancel: cancel}, nil
+}
+
+// logsReader is a node log read's merged lines; Close ends the read.
+type logsReader struct {
+	*io.PipeReader
+	cancel context.CancelFunc
+}
+
+func (r *logsReader) Close() error {
+	err := r.PipeReader.Close()
+	r.cancel()
+	return err
+}
+
+// idleWriter writes the merge into its pipe, failing a write the reader
+// takes nothing of for idle: a reader that stops reading without leaving
+// does not hold the nodes' uploads.
+type idleWriter struct {
+	pw   *io.PipeWriter
+	idle time.Duration
+}
+
+func (w idleWriter) Write(p []byte) (int, error) {
+	t := time.AfterFunc(w.idle, func() { w.pw.CloseWithError(errLogsReaderIdle) })
+	defer t.Stop()
+	return w.pw.Write(p)
+}
+
+// nodeLogSource is one node's lines in a merge. Its first Read waits for
+// the node's answer until the read's deadline; a node that does not
+// answer, refuses, or is cut off gives one marker line instead of (or
+// after) its lines. It fails only when the reader left.
+type nodeLogSource struct {
+	ctx      context.Context
+	t        *logsTable
+	pl       *pendingLogs
+	name     string
+	wait     time.Duration
+	deadline time.Time
+	started  bool
+	next     []byte // a marker line still to give
+	ended    bool   // nothing after next
+	last     byte   // the last byte given
+}
+
+func (n *nodeLogSource) Read(p []byte) (int, error) {
+	if !n.started {
+		n.started = true
+		if err := n.await(); err != nil {
+			return 0, err
+		}
+	}
+	if len(n.next) > 0 {
+		k := copy(p, n.next)
+		n.next = n.next[k:]
+		return k, nil
+	}
+	if n.ended {
+		return 0, io.EOF
+	}
+	k, err := n.pl.pr.Read(p)
+	if k > 0 {
+		n.last = p[k-1]
+	}
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, errLogsReaderGone) {
+		return k, err
+	}
+	// The node's answer was cut (stalled, over its share, or broken off).
+	n.marker("its answer was cut short")
+	return k, nil
+}
+
+// await waits for the node's answer: lines, a refusal (a marker), or
+// none by the deadline (a marker; the read is dropped so a late answer is
+// refused).
+func (n *nodeLogSource) await() error {
+	timer := time.NewTimer(time.Until(n.deadline))
+	defer timer.Stop()
+	var refusal string
+	select {
+	case refusal = <-n.pl.answer:
+	case <-n.ctx.Done():
+		return errLogsReaderGone
+	case <-timer.C:
+		if !n.t.drop(n.pl) {
+			n.next = fmt.Appendf(nil, "# node %s did not answer within %s\n", n.name, n.wait)
+			n.ended = true
+			return nil
+		}
+		refusal = <-n.pl.answer
+	}
+	if refusal != "" {
+		n.marker(refusal)
+	}
+	return nil
+}
+
+// marker ends the node's lines with "# node <name>: <msg>", on a line of
+// its own.
+func (n *nodeLogSource) marker(msg string) {
+	if n.last != 0 && n.last != '\n' {
+		n.next = append(n.next, '\n')
+	}
+	n.next = fmt.Appendf(n.next, "# node %s: %s\n", n.name, msg)
+	n.ended = true
+}
+
+// mergeLogs merges srcs' lines into w by time: each line's first field,
+// parsed as time.RFC3339Nano, earliest first (ties in srcs' order). A line
+// that does not parse, a "# " marker among them, goes out at once, ahead
+// of the timestamped lines still waiting. Every line goes out ending in a
+// newline. Each source is read through a small buffer; a line longer than
+// it is passed through in pieces. A source's read error ends the merge
+// with it.
+func mergeLogs(srcs []io.Reader, w io.Writer) error {
+	hs := make([]*mergeSource, len(srcs))
+	for i, r := range srcs {
+		hs[i] = &mergeSource{br: bufio.NewReaderSize(r, logsLineBuf)}
+	}
+	for {
+		best := -1
+		for i, h := range hs {
+			if !h.ready && !h.done {
+				if err := h.fill(w); err != nil {
+					return err
+				}
+			}
+			if h.ready && (best < 0 || h.t.Before(hs[best].t)) {
+				best = i
+			}
+		}
+		if best < 0 {
+			return nil
+		}
+		hs[best].ready = false
+		if err := hs[best].emit(w); err != nil {
+			return err
+		}
+	}
+}
+
+// mergeSource is one source of mergeLogs and its head line.
+type mergeSource struct {
+	br    *bufio.Reader
+	line  []byte    // the head line (in br's buffer)
+	more  bool      // line goes on past the buffer
+	err   error     // the source's end, met after line
+	t     time.Time // line's time, when ready
+	ready bool      // line is timestamped and waits its turn
+	done  bool
+}
+
+// fill reads h's next timestamped line, sending every other line it meets
+// on the way to w at once.
+func (h *mergeSource) fill(w io.Writer) error {
+	for {
+		if h.err != nil {
+			if errors.Is(h.err, io.EOF) {
+				h.done = true
+				return nil
+			}
+			return h.err
+		}
+		h.read()
+		if len(h.line) == 0 {
+			continue
+		}
+		if t, ok := logLineTime(h.line); ok {
+			h.t, h.ready = t, true
+			return nil
+		}
+		if err := h.emit(w); err != nil {
+			return err
+		}
+	}
+}
+
+// read reads the next line (or its head) into h.line.
+func (h *mergeSource) read() {
+	line, err := h.br.ReadSlice('\n')
+	h.line, h.more = line, errors.Is(err, bufio.ErrBufferFull)
+	if err != nil && !h.more {
+		h.err = err
+	}
+}
+
+// emit sends h's head line to w, the rest of a long one included.
+func (h *mergeSource) emit(w io.Writer) error {
+	for {
+		if _, err := w.Write(h.line); err != nil {
+			return err
+		}
+		if !h.more {
+			break
+		}
+		h.read()
+	}
+	if n := len(h.line); n == 0 || h.line[n-1] != '\n' {
+		_, err := io.WriteString(w, "\n")
+		return err
+	}
+	return nil
+}
+
+// logLineTime parses a line's first field as time.RFC3339Nano.
+func logLineTime(line []byte) (time.Time, bool) {
+	f := bytes.TrimRight(line, "\r\n")
+	if i := bytes.IndexByte(f, ' '); i >= 0 {
+		f = f[:i]
+	}
+	if len(f) == 0 || f[0] == '#' {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, string(f))
+	return t, err == nil
+}
+
+// handleLogsAnswer answers POST /v1/nodes/{id}/logs/{req}: the node's
+// answer to a log read it was handed, either X-SheerGlass-Error (no
+// body) or its lines, at most the read's max plus 64 KiB. The lines go
+// straight into the merge; 204 once all of them went. 404 for a read
+// that is not this node's, not handed out or already answered; 410 when
+// the reader stopped reading; 413 past the limit.
+func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p principal) {
+	refusal := copyRefusal(r.Header.Get(HeaderCopyError))
+	pl := s.logReads.claim(p.org, p.nodeID, r.PathValue("req"), refusal)
+	if pl == nil {
+		writeError(w, http.StatusNotFound, "no such log read")
+		return
+	}
+	if refusal != "" {
+		pl.pw.Close()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
+	body := &idleReader{r: http.MaxBytesReader(w, r.Body, pl.nl.Max+logsSlack), rc: http.NewResponseController(w), idle: s.idle()}
+	_, err := io.Copy(pl.pw, body)
+	var tooBig *http.MaxBytesError
+	switch {
+	case err == nil:
+		pl.pw.Close()
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, errLogsReaderGone), errors.Is(err, io.ErrClosedPipe):
+		writeError(w, http.StatusGone, "the reader stopped reading")
+	case errors.As(err, &tooBig):
+		pl.pw.CloseWithError(err)
+		writeError(w, http.StatusRequestEntityTooLarge, "the answer is over the read's max")
+	default:
+		pl.pw.CloseWithError(err)
+		writeError(w, http.StatusBadRequest, "could not read the answer (stalled, or cut short)")
+	}
+}
