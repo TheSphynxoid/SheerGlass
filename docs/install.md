@@ -630,7 +630,14 @@ cat /var/lib/sheerglass-update/status.json
 asks the API for the newest published release (drafts and pre-releases are
 ignored) and writes it, with the time, to
 `/var/lib/sheerglass-update/latest.json`. A failed check is logged in the
-journal and leaves `latest.json` as it was.
+journal and leaves `latest.json` as it was. The server also checks on
+demand: when `latest.json` is missing or older than 10 minutes, `sheerglass
+upgrade` and the Updates page make `sheerglassd` read the newest tag from the
+API (repository and URL from `release.yaml`, cached 10 minutes, a failure falls
+back to `latest.json`) and offer the newer one. With `token_file` set (a
+private repository) the server cannot read the token and relies on the daily
+check. Only the tag is taken this way; the root side still verifies the
+release before installing it.
 
 Automatic updates (`updates.auto_patch`) never retry a version listed in
 `/var/lib/sheerglass-update/skipped.json` (the last 50): one whose upgrade

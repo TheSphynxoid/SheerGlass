@@ -49,6 +49,13 @@ code:
   logs, secrets, settings and audit log. `TestSignInNeverLogsSecrets` keeps
   passwords, authenticator codes and tokens out of logs, errors and audit
   entries on the sign-in path.
+- `internal/store` guards the migrations: `TestMigrationNumbering` (names
+  `NNNN_name.sql`, contiguous from 0001), `TestMigrationsAreNotEdited`
+  (every file's hash is in `internal/store/migrations.sum`) and
+  `TestMigrationsApplyOverTheirPredecessor` (each migration applies over the
+  one before it). Never edit a released migration; add a new one, then run
+  `go test ./internal/store/ -run TestMigrationsAreNotEdited -update` to
+  append it to `migrations.sum`, and commit both.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

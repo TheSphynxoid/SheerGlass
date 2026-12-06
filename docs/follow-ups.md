@@ -417,11 +417,6 @@ listed.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 
-- `sheerglass upgrade` and the Updates page read `latest.json`, which the
-  daily timer writes, so a release published an hour ago may not show. Fix:
-  when the file is older than a few minutes, ask for a fresh check
-  (a check-now request through the root update path, as `apt` and
-  `tailscale` check on demand).
 - No way to skip the check of the running release, so a server that is
   already down cannot be fixed forward with `sheerglass upgrade` (restore by
   hand, or install by hand, then upgrade).

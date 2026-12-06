@@ -804,7 +804,11 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   `journalctl -u sheerglass-update`.
 - `sheerglassd upgrade --check` is what `sheerglass-update-check.service`
   runs daily: it records the latest published release in
-  `/var/lib/sheerglass-update/latest.json`.
+  `/var/lib/sheerglass-update/latest.json`. When that file is missing or
+  older than 10 minutes, `sheerglassd` (unprivileged) asks the release API for
+  the newest tag itself, caches the answer 10 minutes and offers the newer of
+  the two; it skips this when `release.yaml` sets `token_file`. The root side
+  still verifies everything before it installs.
 - The control plane asks for an update with `POST /v1/update` (body
   `{"version":"v1.2.3"}`, operator permission, 202; refused when the version is not
   newer than the running one, or a request or update is already under way)
@@ -853,7 +857,7 @@ laptop sends no binaries. It first prints the box's last upgrade status
 (state, from -> to, when, message, backup), then reads what the box runs and
 the newest release it knows (`sheerglass status` says `update available: vX
 (running vY)`). With nothing newer it says so and exits 0 (the box checks
-daily). Otherwise it shows `running -> target`, asks for `y` (`--yes` skips the question; without
+the release API on demand and daily). Otherwise it shows `running -> target`, asks for `y` (`--yes` skips the question; without
 a terminal `--yes` is required), requests the update and follows it:
 `requested`, `fetching`, `verified`, `upgrading`, then `completed`, `failed`
 or `rolled_back`. The last two exit non-zero and print the reason and the
