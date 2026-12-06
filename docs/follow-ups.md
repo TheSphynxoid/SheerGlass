@@ -255,9 +255,15 @@ listed.
   let a signed-in account accept an organisation invite (`accept-invite`
   with the account's token, and the invite page when signed in), adding
   the membership instead of an account.
-- **An owner's token scoped only to members can demote another owner**
-  (the last-owner rule still holds). Fix: bound a role change by the
-  target's current role.
+- **`claim-owner` still opens the database with migrations.** Unlike
+  `box-token` and `revoke-legacy-tokens`, a newer `claim-owner` run on a
+  database restored to an older schema would migrate it. Low risk (it runs
+  as `sheerglass`, and older releases have no `claim-owner`). Fix: use the
+  same no-migrate open and refuse on a schema mismatch.
+- **The UI log stream re-checks only the session**, not membership or
+  role. It holds because removing a member or changing a role ends their
+  sessions; a future path that changes access without ending sessions
+  would need the API stream's re-check here too.
 - **An invite code can be left in shell history.** `sheerglass
   accept-invite <code>` takes the code as an argument. The code is single
   use and expires in 72 hours. Fix: read it from stdin when it is absent.
