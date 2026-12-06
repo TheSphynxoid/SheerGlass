@@ -101,6 +101,7 @@ type Service struct {
 	// afterSettingsCommit runs in SaveSettings after the save commits and
 	// before the group is applied.
 	beforeDeployTx      atomic.Pointer[func()]
+	beforeGrantTx       atomic.Pointer[func()] // CreateToken and putInvite, before their transaction
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
 }

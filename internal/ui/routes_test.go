@@ -49,7 +49,7 @@ var serviceWrites = []string{
 	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
 	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
 	"CreateToken", "RevokeToken", "LeaveOrg",
-	"AcceptInvite", "ConfirmSignIn", "ConfirmTOTP", "SignIn", // they audit, count failures and record TOTP steps
+	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
 	"SetOperator", "UnlockAccount", "ResetTOTP",
 }
 

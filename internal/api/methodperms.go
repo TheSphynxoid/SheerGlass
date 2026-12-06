@@ -16,7 +16,6 @@ var MethodPerms = map[string]Perm{
 	// Each checks its own credential (password and code, invite code).
 	"AcceptInvite":  0,
 	"ConfirmSignIn": 0,
-	"ConfirmTOTP":   0,
 	"SignIn":        0,
 	// What the web UI needs of its sessions: the session's actor (its
 	// membership is the check), the account's organisations, and whether

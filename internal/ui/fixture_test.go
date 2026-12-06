@@ -225,7 +225,7 @@ func (f *uiFixture) confirmed(t *testing.T, code, name string) *testAccount {
 		t.Fatal(err)
 	}
 	secret := uriSecret(t, uri)
-	if err := f.svc.ConfirmTOTP(ctx, id, totpAt(secret, f.clock.Now())); err != nil {
+	if _, err := f.svc.ConfirmSignIn(ctx, api.SignInRequest{Account: name, Password: uiPassword, TOTP: totpAt(secret, f.clock.Now()), Addr: "192.0.2.1"}); err != nil {
 		t.Fatal(err)
 	}
 	return &testAccount{ID: id, Name: name, Secret: secret}

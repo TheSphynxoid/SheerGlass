@@ -255,15 +255,12 @@ listed.
   let a signed-in account accept an organisation invite (`accept-invite`
   with the account's token, and the invite page when signed in), adding
   the membership instead of an account.
+- **An owner's token scoped only to members can demote another owner**
+  (the last-owner rule still holds). Fix: bound a role change by the
+  target's current role.
 - **An invite code can be left in shell history.** `sheerglass
   accept-invite <code>` takes the code as an argument. The code is single
   use and expires in 72 hours. Fix: read it from stdin when it is absent.
-- **Member changes race with token creation.** A token or invite created
-  in the instant its creator is demoted can keep the old role's permissions
-  until it is revoked; and an owner's token scoped only to members can
-  demote another owner (the last-owner rule still holds). Fix: read the
-  role inside the same transaction as the insert, and bound a role change by
-  the target's current role.
 - **A deleted organisation leaves history, and an organisation that ever
   had a node cannot be deleted.** Deployment, run and fragment rows stay
   under the dead org id, and nothing removes nodes. Fix: delete or archive

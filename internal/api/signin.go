@@ -160,9 +160,9 @@ func checkPassword(pw string) error {
 
 // AcceptInvite takes the invite code (single use) and creates the account
 // name with password and a new TOTP seed, pending confirmation
-// (ConfirmTOTP). An organisation invite makes it a member with the
-// invite's role; a platform invite makes it an operator of no
-// organisation. It returns the account's id and the TOTP URI, which is
+// (ConfirmSignIn, or POST /v1/account/totp: each with the password). An
+// organisation invite makes it a member with the invite's role; a
+// platform invite makes it an operator of no organisation. It returns the account's id and the TOTP URI, which is
 // shown only here. addr is the caller's network address: every code
 // tried counts under it, with sign-in's limit (twenty in 15 minutes), and
 // a code that is unknown, used or expired, or tried from a limited address,
@@ -538,14 +538,14 @@ func (s *Service) useCode(ctx context.Context, acc store.Account, code string, n
 	return true, nil
 }
 
-// ConfirmTOTP confirms the pending TOTP seed of accountID with a code from
-// it (the web UI, right after AcceptInvite). Precondition: the caller has
-// already proved the account's password in this same flow (AcceptInvite
-// just ran with it); no route may call ConfirmTOTP with an account and a
-// code alone, or the code would be the only factor. Each attempt counts
+// confirmTOTP confirms the pending TOTP seed of accountID with a code from
+// it, without the password: no route calls it (the routes confirm through
+// signIn, with the password), and it is unexported so none can; an account
+// and a code alone would make the code the only factor. The package's
+// tests use it to set up confirmed accounts. Each attempt counts
 // under the account as a sign-in's does; any refusal is errNoToken.
 // Audited as account.totp.confirm in the platform log.
-func (s *Service) ConfirmTOTP(ctx context.Context, accountID, code string) error {
+func (s *Service) confirmTOTP(ctx context.Context, accountID, code string) error {
 	now := s.now()
 	acc, err := s.st.Account(ctx, accountID)
 	if errors.Is(err, store.ErrNotFound) {

@@ -635,3 +635,42 @@ func TestViewerCreatesReadToken(t *testing.T) {
 		t.Errorf("viewer deploy token = %d, want 403", code)
 	}
 }
+
+// A demotion that lands after CreateToken's or CreateInvite's checks
+// began, but before its insert, is seen: the role is read in the insert's
+// transaction, so nothing is granted at the old role.
+func TestGrantsReadTheRoleInTheirTransaction(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	ann := memberActor(t, f.st, org, "ann", RoleAdmin)
+	demote := func() {
+		if err := f.st.SetMember(ctx, org, ann.Account, string(RoleViewer)); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeGrantTx.Store(&demote)
+	t.Cleanup(func() { svc.beforeGrantTx.Store(nil) })
+	if _, err := svc.CreateToken(ctx, ann, TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy}, Integration: true}); kindOf(err) != KindForbidden {
+		t.Errorf("integration token across a demotion: %v", err)
+	}
+	if _, err := svc.CreateToken(ctx, ann, TokenRequest{Name: "mine", Scopes: []Scope{ScopeDeploy}}); kindOf(err) != KindForbidden {
+		t.Errorf("deploy token across a demotion: %v", err)
+	}
+	if _, err := svc.CreateInvite(ctx, ann, RoleDeployer); kindOf(err) != KindForbidden {
+		t.Errorf("invite across a demotion: %v", err)
+	}
+	ts, err := f.st.APITokens(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range ts {
+		if tk.Name == "ci" || tk.Name == "mine" {
+			t.Errorf("token %s was stored", tk.Name)
+		}
+	}
+	// Still a viewer: a read token is granted.
+	if _, err := svc.CreateToken(ctx, ann, TokenRequest{Name: "ro", Scopes: []Scope{ScopeRead}}); err != nil {
+		t.Errorf("read token of a viewer: %v", err)
+	}
+}

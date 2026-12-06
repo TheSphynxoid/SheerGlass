@@ -121,12 +121,12 @@ func (s *signInServer) account(t *testing.T, name string, role api.Role) []byte 
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, uri, err := s.svc.AcceptInvite(ctx, code, name, loginPassword, "")
+	_, uri, err := s.svc.AcceptInvite(ctx, code, name, loginPassword, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	secret := uriSecret(t, uri)
-	if err := s.svc.ConfirmTOTP(ctx, id, totpCode(secret, s.clock.Now())); err != nil {
+	if _, err := s.svc.ConfirmSignIn(ctx, api.SignInRequest{Account: name, Password: loginPassword, TOTP: totpCode(secret, s.clock.Now())}); err != nil {
 		t.Fatal(err)
 	}
 	s.clock.Add(30 * time.Second)

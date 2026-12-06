@@ -240,3 +240,50 @@ func TestLastUsedFailureDoesNotFailTheRequest(t *testing.T) {
 		t.Errorf("log carries the token: %q", buf.String())
 	}
 }
+
+// A database failure while looking up a node token's node is a 500 (an
+// internal error, logged without the token), not a 401 that would tell
+// the agent its token is bad.
+func TestNodeLookupFailureIs500(t *testing.T) {
+	f := newFixture(t, time.Second)
+	reg, err := CreateJoinToken(context.Background(), f.st, f.log, org, "sheerglass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewClient(f.http.URL, "").Register(context.Background(), reg, NodeInfo{
+		Name: "worker", Arch: "amd64", Location: "home", Availability: "best-effort", CPUs: 2, MemoryMB: 2048,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func() (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, f.http.URL+"/v1/nodes/"+res.NodeID+"/runs", nil)
+		req.Header.Set("Authorization", "Bearer "+res.NodeToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var b bytes.Buffer
+		b.ReadFrom(resp.Body)
+		return resp.StatusCode, b.String()
+	}
+	if code, _ := get(); code != http.StatusOK {
+		t.Fatalf("node route before = %d", code)
+	}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	if _, err := f.st.DB().Exec(`ALTER TABLE nodes RENAME TO nodes_away`); err != nil {
+		t.Fatal(err)
+	}
+	code, body := get()
+	if code != http.StatusInternalServerError {
+		t.Errorf("node route with the nodes table gone = %d %s, want 500", code, body)
+	}
+	if strings.Contains(body, res.NodeToken) || strings.Contains(buf.String(), res.NodeToken) ||
+		strings.Contains(buf.String(), hashToken(res.NodeToken)) {
+		t.Error("the node token reached the answer or the log")
+	}
+}

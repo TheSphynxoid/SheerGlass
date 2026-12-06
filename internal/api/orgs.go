@@ -543,8 +543,10 @@ func memberErr(what string, err error) error {
 }
 
 // putInvite stores a new invite and audits it in auditOrg; the code is
-// returned only here, and neither it nor its hash is audited.
-func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, auditOrg, action string, data map[string]any) (string, error) {
+// returned only here, and neither it nor its hash is audited. check (nil
+// for none) runs first in the same transaction and may refuse.
+func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, auditOrg, action string, data map[string]any,
+	check func(tx *store.Store) error) (string, error) {
 	code, err := newToken()
 	if err != nil {
 		return "", err
@@ -554,7 +556,15 @@ func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, audi
 	if inv.CreatedBy == "" {
 		inv.CreatedBy = a.Name
 	}
+	if h := s.beforeGrantTx.Load(); h != nil {
+		(*h)()
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if check != nil {
+			if err := check(tx); err != nil {
+				return err
+			}
+		}
 		if err := tx.PutInvite(ctx, inv); err != nil {
 			return err
 		}
@@ -562,7 +572,7 @@ func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, audi
 		return err
 	})
 	if err != nil {
-		return "", fmt.Errorf("api: create invite: %w", err)
+		return "", memberErr("create invite", err)
 	}
 	return code, nil
 }
@@ -581,18 +591,23 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, r Role) (string, er
 	if err := validRole(r); err != nil {
 		return "", err
 	}
-	cr, err := s.callerRole(ctx, s.st, a)
-	if err != nil {
-		return "", err
-	}
-	if cr != RoleOwner && cr != RoleAdmin {
-		return "", serviceErr(KindForbidden, "forbidden: only owners and admins may invite")
-	}
-	if !(cr.Perms() & a.Perms).Has(r.Perms()) {
-		return "", serviceErr(KindForbidden, "forbidden: you cannot invite as %s, which is above your own role (%s) or this token", r, cr)
+	// The caller's role is read in the invite's own transaction, so a
+	// demotion cannot land between the check and the insert.
+	check := func(tx *store.Store) error {
+		cr, err := s.callerRole(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		if cr != RoleOwner && cr != RoleAdmin {
+			return serviceErr(KindForbidden, "forbidden: only owners and admins may invite")
+		}
+		if !(cr.Perms() & a.Perms).Has(r.Perms()) {
+			return serviceErr(KindForbidden, "forbidden: you cannot invite as %s, which is above your own role (%s) or this token", r, cr)
+		}
+		return nil
 	}
 	return s.putInvite(ctx, a, store.Invite{OrgID: a.Org, Role: string(r)}, a.Org, "invite.create",
-		map[string]any{"role": string(r), "inviter": a.Name})
+		map[string]any{"role": string(r), "inviter": a.Name}, check)
 }
 
 // CreatePlatformInvite issues a single-use invite that makes an operator
@@ -608,7 +623,7 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 		return "", err
 	}
 	data := map[string]any{"inviter": a.Name, "org": a.Org, "reason": reason}
-	return s.putInvite(ctx, a, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data)
+	return s.putInvite(ctx, a, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data, nil)
 }
 
 // scopeNeeds is the least a holder of scope sc must be allowed: its
@@ -652,22 +667,9 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	if req.Integration {
 		kind = kindIntegration
 	}
-	cr, err := s.callerRole(ctx, s.st, a)
-	if err != nil {
-		return "", err
-	}
-	if req.Integration && cr != RoleOwner && cr != RoleAdmin {
-		return "", serviceErr(KindForbidden, "forbidden: only owners and admins may create integration tokens")
-	}
 	if !req.Integration && a.Account == "" {
 		return "", serviceErr(KindForbidden,
 			"forbidden: a personal token needs an account; run `sheerglassd claim-owner` on the server first, or create an integration token")
-	}
-	limit := cr.Perms() & a.Perms
-	for _, sc := range req.Scopes {
-		if need := scopeNeeds(sc); !limit.Has(need) {
-			return "", serviceErr(KindForbidden, "forbidden: scope %q asks for more than your role (%s) or this token allows", sc, cr)
-		}
 	}
 	tok, err := newToken()
 	if err != nil {
@@ -683,7 +685,25 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	if req.Expires > 0 {
 		t.ExpiresAt = time.Now().Add(req.Expires).UTC()
 	}
+	if h := s.beforeGrantTx.Load(); h != nil {
+		(*h)()
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		// The caller's role is read in the token's own transaction, so a
+		// demotion cannot land between the check and the insert.
+		cr, err := s.callerRole(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		if req.Integration && cr != RoleOwner && cr != RoleAdmin {
+			return serviceErr(KindForbidden, "forbidden: only owners and admins may create integration tokens")
+		}
+		limit := cr.Perms() & a.Perms
+		for _, sc := range req.Scopes {
+			if need := scopeNeeds(sc); !limit.Has(need) {
+				return serviceErr(KindForbidden, "forbidden: scope %q asks for more than your role (%s) or this token allows", sc, cr)
+			}
+		}
 		put, err := tx.PutAPIToken(ctx, t)
 		if err != nil {
 			return err
@@ -693,7 +713,7 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		return err
 	})
 	if err != nil {
-		return "", fmt.Errorf("api: create token: %w", err)
+		return "", memberErr("create token", err)
 	}
 	return tok, nil
 }

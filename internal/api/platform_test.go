@@ -45,7 +45,7 @@ func operatorAccount(t *testing.T, f *fixture, clock *testClock, name string) (s
 		t.Fatal(err)
 	}
 	secret := uriSecret(t, uri)
-	if err := svc.ConfirmTOTP(ctx, id, totpAt(secret, clock.Now())); err != nil {
+	if err := svc.confirmTOTP(ctx, id, totpAt(secret, clock.Now())); err != nil {
 		t.Fatal(err)
 	}
 	clock.Add(30 * time.Second)
@@ -552,5 +552,38 @@ func TestOperatorReadsAreAudited(t *testing.T) {
 		if es := platformEntries(t, f, action); len(es) != 1 || es[0].Actor != "opal" {
 			t.Errorf("%s entries = %+v", action, es)
 		}
+	}
+}
+
+// Over HTTP, an operator who is not a member of an organisation gets 403
+// on its member-only routes (an app's env here), and nothing of the
+// content: its platform token acts on no organisation, and a token in an
+// organisation needs a membership.
+func TestOperatorNonMemberGets403OnAppEnv(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	_, secret := operatorAccount(t, f, clock, "opal")
+	code, res := signInOver(t, f, "/v1/signin", SignInBody{Account: "opal", Password: danaPassword, TOTP: totpAt(secret, clock.Now())})
+	if code != http.StatusOK || res.Token == "" {
+		t.Fatalf("operator sign-in = %d", code)
+	}
+	code, msg := postAs(t, f, http.MethodGet, "/v1/apps/galerie/env", res.Token, "")
+	if code != http.StatusForbidden {
+		t.Errorf("operator non-member GET env = %d %q, want 403", code, msg)
+	}
+	if strings.Contains(msg, sessionSecret) || strings.Contains(msg, "SESSION_SECRET") || strings.Contains(msg, "STORAGE_ROOT") {
+		t.Errorf("the refusal carries env content: %q", msg)
+	}
+	// A personal token of the organisation, without a membership, is no token.
+	opal, err := f.st.AccountByName(ctx, "opal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := putToken(t, f.st, org, opal.ID, kindPersonal, "t", []string{"admin"}, time.Time{})
+	if code, _ := postAs(t, f, http.MethodGet, "/v1/apps/galerie/env", tok, ""); code != http.StatusUnauthorized {
+		t.Errorf("non-member personal token GET env = %d, want 401", code)
 	}
 }

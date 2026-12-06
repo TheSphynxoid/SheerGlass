@@ -250,9 +250,15 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 	if !sameHash(h, stored) {
 		return principal{}, errNoToken
 	}
-	if err := s.st.Q().QueryRowContext(ctx, `SELECT name FROM nodes WHERE org_id=? AND id=?`,
-		p.org, p.nodeID).Scan(&p.nodeName); err != nil {
+	err = s.st.Q().QueryRowContext(ctx, `SELECT name FROM nodes WHERE org_id=? AND id=?`,
+		p.org, p.nodeID).Scan(&p.nodeName)
+	if errors.Is(err, sql.ErrNoRows) {
 		return principal{}, errNoToken
+	}
+	if err != nil {
+		// A database failure is the server's (500, logged), not the
+		// caller's: the error names no token.
+		return principal{}, fmt.Errorf("api: node token lookup: %w", err)
 	}
 	return p, nil
 }

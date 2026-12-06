@@ -92,7 +92,7 @@ func newAccount(t *testing.T, f *fixture, clock *testClock, name, password strin
 		t.Fatal(err)
 	}
 	secret := uriSecret(t, uri)
-	if err := svc.ConfirmTOTP(ctx, id, totpAt(secret, clock.Now())); err != nil {
+	if err := svc.confirmTOTP(ctx, id, totpAt(secret, clock.Now())); err != nil {
 		t.Fatalf("confirm TOTP: %v", err)
 	}
 	clock.Add(30 * time.Second) // the next code is a new step
@@ -348,11 +348,11 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now())}); !errors.Is(err, errNoToken) {
 		t.Fatalf("pending sign-in: %v", err)
 	}
-	if err := svc.ConfirmTOTP(ctx, id, "000000"); !errors.Is(err, errNoToken) {
+	if err := svc.confirmTOTP(ctx, id, "000000"); !errors.Is(err, errNoToken) {
 		t.Fatalf("wrong confirm code: %v", err)
 	}
 	now := clock.Now()
-	if err := svc.ConfirmTOTP(ctx, id, totpAt(secret, now)); err != nil {
+	if err := svc.confirmTOTP(ctx, id, totpAt(secret, now)); err != nil {
 		t.Fatal(err)
 	}
 	if acc, _ := f.st.Account(ctx, id); acc.TOTP != 2 {
@@ -449,7 +449,7 @@ func TestPlatformInviteMakesOperator(t *testing.T) {
 	if ms, err := f.st.Memberships(ctx, id); err != nil || len(ms) != 0 {
 		t.Errorf("memberships = %+v, %v", ms, err)
 	}
-	if err := svc.ConfirmTOTP(ctx, id, totpAt(uriSecret(t, uri), clock.Now())); err != nil {
+	if err := svc.confirmTOTP(ctx, id, totpAt(uriSecret(t, uri), clock.Now())); err != nil {
 		t.Fatal(err)
 	}
 	clock.Add(30 * time.Second)
