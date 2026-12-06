@@ -22,9 +22,16 @@ type updFixture struct {
 
 func newUpdateFixture(t *testing.T, running string, extra map[string]any) *updFixture {
 	t.Helper()
+	return newUpdateFixtureWith(t, running, extra, "")
+}
+
+// newUpdateFixtureWith also gives the server a release.yaml path for its
+// on-demand release check.
+func newUpdateFixtureWith(t *testing.T, running string, extra map[string]any, releaseConfig string) *updFixture {
+	t.Helper()
 	dir := t.TempDir()
 	paths := UpdatePaths{Request: filepath.Join(dir, "state", "upgrade-request.json"),
-		Status: filepath.Join(dir, "root", "status.json"), Latest: filepath.Join(dir, "root", "latest.json")}
+		Status: filepath.Join(dir, "root", "status.json"), Latest: filepath.Join(dir, "root", "latest.json"), ReleaseConfig: releaseConfig}
 	for _, p := range []string{paths.Request, paths.Status} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)

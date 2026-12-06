@@ -22,6 +22,9 @@ import (
 // set up for updates.
 type UpdatePaths struct {
 	Request, Status, Latest, Skipped string
+	// ReleaseConfig is release.yaml, which the on-demand release check
+	// reads for the repository and API URL; empty turns the check off.
+	ReleaseConfig string
 }
 
 // UpdateInfo answers GET /v1/update: what runs, the newest release the box
@@ -108,9 +111,7 @@ func (s *Service) UpdateInfo(ctx context.Context, org string) (*UpdateInfo, erro
 	if org != s.settings.DefaultOrg() {
 		return &UpdateInfo{Running: s.version}, nil // updates belong to the default org
 	}
-	if l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest); l != nil {
-		out.Latest, out.CheckedAt = l.Version, l.CheckedAt
-	}
+	out.Latest, out.CheckedAt = s.latestRelease(ctx)
 	out.Last = readOptional(s.updatePaths.Status, upgrade.ReadStatus)
 	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
 	if _, stuck, err := s.requestState(time.Now()); err == nil {
@@ -263,10 +264,7 @@ func (s *Service) AutoUpdate(ctx context.Context, org string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var latest string
-	if l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest); l != nil {
-		latest = l.Version
-	}
+	latest, _ := s.latestRelease(ctx)
 	pending, err := s.requestPending()
 	if err != nil {
 		return "", err

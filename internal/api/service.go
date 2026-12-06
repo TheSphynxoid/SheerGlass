@@ -57,6 +57,9 @@ type Options struct {
 	// UpdatePaths are the box-side update files; empty paths mean the
 	// server cannot ask its box to update.
 	UpdatePaths UpdatePaths
+	// ReleaseHTTP is the client of the on-demand release check; nil means
+	// a plain client (tests inject one).
+	ReleaseHTTP *http.Client
 	// Now is the clock of sign-in, lockout and TOTP; nil means time.Now.
 	Now func() time.Time
 }
@@ -76,6 +79,8 @@ type Service struct {
 	version     string
 	updatePaths UpdatePaths
 	updateMu    sync.Mutex
+	releaseHTTP *http.Client
+	latestCache latestCache
 	poll        time.Duration
 	wake        *notifier
 	copies      *copyTable       // pending copy-outs (copy.go)
@@ -111,7 +116,7 @@ func NewService(opts Options) *Service {
 	s := &Service{
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
-		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths,
+		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
 		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
