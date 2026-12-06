@@ -619,7 +619,10 @@ type NodeLogs struct {
 
 // NodeLogsContainer is one container of a log read: its name and its
 // sheerglass.service label ("" for a resource's container).
-type NodeLogsContainer struct{ Name, Service string }
+type NodeLogsContainer struct {
+	Name    string `json:"name"`
+	Service string `json:"service"`
+}
 
 // NodeCopy is one copy-out for the node: read Path (slash-separated,
 // relative to the volume, "." for all of it) from its volume Volume, at

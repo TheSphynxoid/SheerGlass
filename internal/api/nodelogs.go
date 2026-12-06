@@ -189,10 +189,11 @@ func (s *Service) logContainers(ctx context.Context, org, app, service string) (
 
 // readNodeLogs reads app's logs (of service, or all with "") from since
 // ago (at most MaxLogsSince, else KindInvalid) on nodes (node IDs), and
-// returns their lines merged by time (mergeLogs) as they arrive. Each
-// node gets MaxLogsRead/len(nodes) and one wait to answer; one that does
-// not, or refuses, or whose answer is cut, shows as a "# node <name> ..."
-// line. A node with none of app's containers is not asked. The read ends
+// returns their lines merged by time (mergeLogs) as they arrive. A node
+// with none of app's containers is not asked; each node asked gets an
+// equal share of MaxLogsRead and one wait to answer. One that does not,
+// or refuses, or whose answer is cut, shows as a "# node <name> ..."
+// line. The read ends
 // when ctx ends or the caller closes it; the caller must do one of the
 // two (or read to the end).
 func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, since time.Duration, nodes []string) (io.ReadCloser, error) {
@@ -227,14 +228,20 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 	if wait <= 0 {
 		wait = defaultLogsWait
 	}
-	share := MaxLogsRead / int64(len(uniq))
 	from := s.now().Add(-since)
 
-	var pls []*pendingLogs
+	var asked []string // the nodes read: those holding any of the containers
 	for _, node := range uniq {
-		if len(cs[node]) == 0 {
-			continue
+		if len(cs[node]) > 0 {
+			asked = append(asked, node)
 		}
+	}
+	if len(asked) == 0 {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	share := MaxLogsRead / int64(len(asked))
+	var pls []*pendingLogs
+	for _, node := range asked {
 		id, err := newLogsID()
 		if err != nil {
 			return nil, err
@@ -242,9 +249,6 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 		pr, pw := io.Pipe()
 		pls = append(pls, &pendingLogs{org: org, node: node, id: id, answer: make(chan string, 1), pr: pr, pw: pw,
 			nl: NodeLogs{ID: id, App: app, Containers: cs[node], Since: from, Max: share}})
-	}
-	if len(pls) == 0 {
-		return io.NopCloser(strings.NewReader("")), nil
 	}
 
 	rctx, cancel := context.WithCancel(ctx)
@@ -348,8 +352,13 @@ func (n *nodeLogSource) Read(p []byte) (int, error) {
 	if k > 0 {
 		n.last = p[k-1]
 	}
-	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, errLogsReaderGone) {
+	if err == nil || errors.Is(err, io.EOF) {
 		return k, err
+	}
+	if errors.Is(err, errLogsReaderGone) || errors.Is(err, io.ErrClosedPipe) || n.ctx.Err() != nil {
+		// The reader left: our own close of pr reads as ErrClosedPipe.
+		// No marker; the merge ends.
+		return k, errLogsReaderGone
 	}
 	// The node's answer was cut (stalled, over its share, or broken off).
 	n.marker("its answer was cut short")

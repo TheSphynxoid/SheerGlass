@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,23 +21,30 @@ import (
 func twoNodes(t *testing.T) (*fixture, *Client, string) {
 	t.Helper()
 	f := deployedGalerie(t)
+	c, id := registerNodeNamed(t, f, "box2")
+	if _, err := f.st.DB().ExecContext(context.Background(), `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+		SELECT org_id, app, ?, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
+		id, org, "galerie", f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	return f, c, id
+}
+
+// registerNodeNamed registers another node, name, holding nothing.
+func registerNodeNamed(t *testing.T, f *fixture, name string) (*Client, string) {
+	t.Helper()
 	ctx := context.Background()
 	joinTok, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg, err := NewClient(f.http.URL, "").Register(ctx, joinTok, NodeInfo{
-		Name: "box2", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 2, MemoryMB: 4096,
+		Name: name, Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 2, MemoryMB: 4096,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.DB().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
-		SELECT org_id, app, ?, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
-		reg.NodeID, org, "galerie", f.nodeID); err != nil {
-		t.Fatal(err)
-	}
-	return f, NewClient(f.http.URL, reg.NodeToken), reg.NodeID
+	return NewClient(f.http.URL, reg.NodeToken), reg.NodeID
 }
 
 type logsResult struct {
@@ -131,14 +139,15 @@ func TestNodeLogsMergesNodesByTime(t *testing.T) {
 }
 
 func TestNodeLogsSilentNodeMarked(t *testing.T) {
-	f, _, otherID := twoNodes(t)
-	f.srv.Service().logsWait = 300 * time.Millisecond
+	f, other, otherID := twoNodes(t)
+	f.srv.Service().logsWait = 1500 * time.Millisecond
 	t0 := time.Now()
 	ch := startLogs(context.Background(), f, "", f.nodeID, otherID)
 	a := nextLogs(t, f.node, f.nodeID)
+	b := nextLogs(t, other, otherID) // fetched, never answered in time
 	da := answerAsync(f.node, f.nodeID, a.ID, strings.NewReader("2026-12-07T10:00:00Z web a1\n"))
 	r := logsDone(t, ch)
-	want := "# node box2 did not answer within 300ms\n2026-12-07T10:00:00Z web a1\n"
+	want := "# node box2 did not answer within 1.5s\n2026-12-07T10:00:00Z web a1\n"
 	if r.err != nil || r.out != want {
 		t.Fatalf("read %q %v, want %q", r.out, r.err, want)
 	}
@@ -150,6 +159,29 @@ func TestNodeLogsSilentNodeMarked(t *testing.T) {
 	}
 	if n := pendingLogReads(f); n != 0 {
 		t.Errorf("%d reads still pending", n)
+	}
+	// An answer after the wait is refused.
+	wantStatus(t, other.AnswerLogs(context.Background(), otherID, b.ID, strings.NewReader("2026-12-07T10:00:01Z web late\n")), http.StatusNotFound)
+}
+
+// A source whose reader left (its pipe closed by the read, its context
+// done) ends the merge without a "cut short" marker.
+func TestNodeLogsReaderGoneNoMarker(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	pr, _ := io.Pipe()
+	pr.CloseWithError(errLogsReaderGone)
+	n := &nodeLogSource{ctx: ctx, pl: &pendingLogs{pr: pr}, name: "box", started: true}
+	k, err := n.Read(make([]byte, 64))
+	if k != 0 || !errors.Is(err, errLogsReaderGone) || len(n.next) != 0 {
+		t.Errorf("read %d %v, marker %q", k, err, n.next)
+	}
+}
+
+func TestNodeLogsContainerWire(t *testing.T) {
+	b, err := json.Marshal(NodeLogsContainer{Name: "sg-galerie-web", Service: "web"})
+	if err != nil || string(b) != `{"name":"sg-galerie-web","service":"web"}` {
+		t.Errorf("wire %s %v", b, err)
 	}
 }
 
@@ -337,10 +369,13 @@ func TestNodeLogsRefusalShown(t *testing.T) {
 
 func TestNodeLogsShareOfCap(t *testing.T) {
 	f, other, otherID := twoNodes(t)
+	// A third node holding none of galerie's containers is not read and
+	// takes no share.
+	third, thirdID := registerNodeNamed(t, f, "box3")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	t0 := time.Now()
-	ch := startLogs(ctx, f, "web", f.nodeID, otherID)
+	ch := startLogs(ctx, f, "web", f.nodeID, otherID, thirdID)
 	for _, n := range []struct {
 		c  *Client
 		id string
@@ -360,6 +395,9 @@ func TestNodeLogsShareOfCap(t *testing.T) {
 				t.Errorf("container %+v", c)
 			}
 		}
+	}
+	if nr, err := third.NodeRuns(context.Background(), thirdID, 0); err != nil || len(nr.Logs) != 0 {
+		t.Errorf("third node's logs %+v %v", nr.Logs, err)
 	}
 	cancel()
 	logsDone(t, ch)
