@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -50,5 +51,38 @@ func TestNewTOTPSecret(t *testing.T) {
 	}
 	if got := TOTPURI("a@b.c", rfcSecret); !strings.Contains(got, "secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") {
 		t.Errorf("uri %q", got)
+	}
+}
+
+func TestSetupKeyIsTheURIsSecret(t *testing.T) {
+	secret, _, err := NewTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri := TOTPURI("dana", secret)
+	key, err := SetupKey(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(uri)
+	if got := strings.ReplaceAll(key, " ", ""); got != u.Query().Get("secret") || strings.Contains(key, "=") {
+		t.Errorf("setup key %q, URI secret %q", key, u.Query().Get("secret"))
+	}
+	for _, g := range strings.Fields(key) {
+		if len(g) > 4 {
+			t.Errorf("group %q is longer than 4", g)
+		}
+	}
+	var out strings.Builder
+	if err := WriteEnrolment(&out, uri); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Setup key: " + key, "Account: dana   Issuer: SheerGlass", uri, "█", "Google Authenticator"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	if _, err := SetupKey("https://x/?secret=ABC"); err == nil {
+		t.Error("a non-otpauth URI gave a key")
 	}
 }

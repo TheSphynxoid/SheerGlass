@@ -54,7 +54,11 @@ type request struct {
 // the session's organisation, read now (api.Service.SessionActor), so a
 // changed role or a removed member takes effect on the next request.
 func (u *UI) sessionActor(ctx context.Context, sess session.Session) (api.Actor, error) {
-	return u.svc.SessionActor(ctx, sess.AccountID, sess.Org)
+	a, err := u.svc.SessionActor(ctx, sess.AccountID, sess.Org)
+	if err == nil {
+		a.SessionHash = sess.IDHash
+	}
+	return a, err
 }
 
 // csrf is the request's CSRF token, for forms and htmx headers.

@@ -102,6 +102,10 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/platform/accounts/{account}/unlock", APIHandler: "handleUnlockAccount", CLI: "platform accounts unlock"},
 	{UIRoute: "POST /platform/accounts/{account}/reset-totp", UIHandler: "platformResetTOTP", ServiceMethod: "ResetTOTP",
 		APIRoute: "POST /v1/platform/accounts/{account}/reset-totp", APIHandler: "handleResetTOTP", CLI: "platform accounts reset-totp"},
+	{UIRoute: "POST /account/totp/rotate", UIHandler: "rotateTOTP", ServiceMethod: "RotateTOTP",
+		APIRoute: "POST /v1/account/totp/rotate", APIHandler: "handleRotateTOTP", CLI: "account rotate-totp"},
+	{UIRoute: "POST /account/totp/rotate/confirm", UIHandler: "confirmRotateTOTP", ServiceMethod: "ConfirmRotateTOTP",
+		APIRoute: "POST /v1/account/totp/rotate/confirm", APIHandler: "handleConfirmRotateTOTP", CLI: "account rotate-totp"},
 	{UIRoute: "POST /invite", UIHandler: "acceptInvite", ServiceMethod: "AcceptInvite",
 		APIRoute: "POST /v1/invites/accept", APIHandler: "handleAcceptInvite", CLI: "accept-invite"},
 }
@@ -146,7 +150,11 @@ var parityForm = map[string]url.Values{
 	"POST /org/leave":                {},
 	"POST /tokens":                   {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
 	"POST /tokens/{id}/revoke":       {"confirm": {"yes"}},
-	"POST /invite":                   {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
+	// The valid variant of rotate is built per post (parityDynamic): a
+	// current code is good once. Confirm gets a wrong code: the new seed
+	// is shown once, so the sweep cannot know it.
+	"POST /account/totp/rotate/confirm": {"code": {"000000"}},
+	"POST /invite":                      {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
 	// An unknown account: the answer is the page with its refusal.
 	"POST /platform/invites":                       {"reason": {"a second operator for the rota"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},

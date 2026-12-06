@@ -339,3 +339,62 @@ func TestLoginConfirmAfterTOTPReset(t *testing.T) {
 		t.Errorf("token acts as %+v", a)
 	}
 }
+
+// lazyStdin answers its first Read with first and later ones with next(),
+// so a prompt can depend on what the command printed meanwhile.
+type lazyStdin struct {
+	first string
+	next  func() string
+	n     int
+}
+
+func (l *lazyStdin) Read(p []byte) (int, error) {
+	l.n++
+	s := l.first
+	if l.n > 1 {
+		s = l.next()
+	}
+	return copy(p, s), nil
+}
+
+func TestAccountRotateTOTP(t *testing.T) {
+	s := newSignInServer(t)
+	secret := s.account(t, "dana", api.RoleDeployer)
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("login"); code != 0 {
+		t.Fatalf("login: exit %d: %s", code, s.h.stderr)
+	}
+	s.h.stdout.Reset()
+	s.clock.Add(30 * time.Second)
+	in := &lazyStdin{first: loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n"}
+	in.next = func() string {
+		s.clock.Add(30 * time.Second)
+		out := s.h.stdout.String()
+		_, uri, _ := strings.Cut(out, "    otpauth://")
+		uri, _, _ = strings.Cut(uri, "\n")
+		return totpCode(uriSecret(t, "otpauth://"+uri), s.clock.Now()) + "\n"
+	}
+	s.h.cli.Stdin = in
+	if code := s.h.run("account", "rotate-totp"); code != 0 {
+		t.Fatalf("rotate-totp: exit %d: %s", code, s.h.stderr)
+	}
+	out := s.h.stdout.String()
+	for _, want := range []string{"█", "Setup key: ", "Issuer: SheerGlass", "Google Authenticator", "was replaced"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out+s.h.stderr.String(), loginPassword) {
+		t.Error("output carries the password")
+	}
+	// The caller's token still works.
+	if a := s.tokenOrg(t); a.Name != "dana" {
+		t.Errorf("token acts as %+v", a)
+	}
+	// A wrong password changes nothing and says so.
+	s.h.stdout.Reset()
+	s.h.cli.Stdin = strings.NewReader("wrong password here\n123456\n")
+	if code := s.h.run("account", "rotate-totp"); code == 0 || !strings.Contains(s.h.stderr.String(), "refused") {
+		t.Errorf("a wrong password: exit %d, stderr %q", code, s.h.stderr)
+	}
+}

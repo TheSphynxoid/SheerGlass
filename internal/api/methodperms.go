@@ -118,8 +118,13 @@ var MethodPerms = map[string]Perm{
 	"PlatformOrgs":   PermOperator,
 	"PendingInvites": PermOperator,
 	"ResetTOTP":      PermOperator,
-	"SetOperator":    PermOperator,
-	"UnlockAccount":  PermOperator,
+	// The account's own authenticator, proved by password and code, by the
+	// account's own sign-in: no organisation or perm (an operator of no
+	// organisation may use them).
+	"RotateTOTP":        0,
+	"ConfirmRotateTOTP": 0,
+	"SetOperator":       PermOperator,
+	"UnlockAccount":     PermOperator,
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": PermOperator,
 	"JobTick":              PermOperator,

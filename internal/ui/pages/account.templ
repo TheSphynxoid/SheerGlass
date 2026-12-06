@@ -12,6 +12,18 @@ type AccountProps struct {
 	Operator bool
 	Orgs     []components.OrgChoice
 	Notice   *Notice
+	// Seed is a new authenticator just made by "Replace authenticator": its
+	// QR code (trusted SVG), setup key and URI, shown in the one response
+	// that creates it and on no other page.
+	Seed *NewSeed
+}
+
+// NewSeed is a pending authenticator seed.
+type NewSeed struct {
+	QR, Key, URI string
+	// Pending shows only the form that confirms a seed made earlier,
+	// whose secret is not shown again (after a refused code).
+	Pending bool
 }
 
 // Account shows the signed-in account and leaves an organisation.
@@ -43,7 +55,50 @@ templ Account(p AccountProps) {
 					</li>
 				}
 			</ul>
-			<p class="panel-note">Switch organisation from the menu in the top bar. A lost authenticator is reset by an operator (<code>sheerglass platform accounts reset-totp</code>); you then set a new one up from the sign-in page.</p>
+			<p class="panel-note">Switch organisation from the menu in the top bar.</p>
+		</section>
+		<section class="panel" aria-labelledby="totp-h">
+			<h2 id="totp-h" class="section-title">Authenticator</h2>
+			<p class="panel-note">Lost your authenticator? An operator resets it (<code>sheerglass platform accounts reset-totp</code>) and you set a new one up from the sign-in page. Still have it? Replace it here.</p>
+			if p.Seed != nil {
+				<div class="token-result" aria-live="polite">
+					if p.Seed.Pending {
+						<p class="panel-note" role="status">A new authenticator is waiting for a code. It is not shown again.</p>
+					} else {
+						<p class="panel-note" role="status">Add this to your authenticator app now: it is not shown again. The old one keeps working until you confirm a code from the new one.</p>
+						<div class="qr-box">
+							@templ.Raw(p.Seed.QR)
+						</div>
+						<p class="panel-note">Setup key (Google Authenticator: + then Enter a setup key):</p>
+						@components.CopyBox(p.Seed.Key)
+						<p class="panel-note">Or the address, to enter by hand:</p>
+						@components.CopyBox(p.Seed.URI)
+					}
+					<form class="action-form" method="post" action="/account/totp/rotate/confirm">
+						<input type="hidden" name="csrf" value={ p.CSRF }/>
+						<label class="field">
+							<span class="label">Code from the new authenticator</span>
+							<input class="input" type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" spellcheck="false"/>
+						</label>
+						<button type="submit" class="btn">Confirm replacement</button>
+					</form>
+					<p class="panel-note">Confirming ends your other sessions and sign-in tokens. This one stays.</p>
+				</div>
+			}
+			if p.Seed == nil || p.Seed.Pending {
+				<form class="action-form" method="post" action="/account/totp/rotate">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<label class="field">
+						<span class="label">Password</span>
+						<input class="input" type="password" name="password" required autocomplete="current-password" spellcheck="false"/>
+					</label>
+					<label class="field">
+						<span class="label">Current authenticator code</span>
+						<input class="input" type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" spellcheck="false"/>
+					</label>
+					<button type="submit" class="btn">Replace authenticator</button>
+				</form>
+			}
 		</section>
 		<section class="panel" aria-labelledby="leave-h">
 			<h2 id="leave-h" class="section-title">Leave this organisation</h2>

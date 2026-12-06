@@ -350,7 +350,7 @@ http://<tailscale-ip>:7700/
 ```
 
 Sign in with your account name, its password and a code from your
-authenticator app. The legacy owner token and every other API token are
+authenticator app. The old owner token (from before accounts) and every other API token are
 refused by the UI: they work for the API only. A box with no account yet
 shows the command to run on the box, `sudo -u sheerglass sheerglassd
 claim-owner --name <account>` (see "Upgrading a box that has an owner
@@ -888,7 +888,7 @@ A box set up before accounts (v0.7.0 and older) has an owner token
 (`/etc/sheerglass/owner.token`) and no accounts. The upgrade itself
 (`sheerglass upgrade`, schema 16) changes nothing you rely on:
 
-- the owner token is kept as a `legacy-owner` token and still works for the
+- the owner token is kept (as a `legacy-owner` token) and still works for the
   API and the CLI with every permission, as before, so deploys and CI
   keep going;
 - it is refused by the web UI, which signs in with an account only; until
@@ -904,10 +904,11 @@ unless one says otherwise; each one needs the one before it.
    sudo -u sheerglass sheerglassd claim-owner --name <account>
    ```
 
-   It creates an operator account that owns the default organisation,
-   links every owner token to it (the audit now names the account, not
-   `owner`) and prints the authenticator URI once. It refuses once any
-   operator account exists. The password comes from the terminal (or one
+   It creates an operator account that owns the default organisation. The
+   old owner token still works and now counts as you (the audit names the
+   account, not `owner`). It prints the authenticator once, as a QR code, a
+   setup key (Google Authenticator: + then "Enter a setup key") and the
+   URI, then these steps. It refuses once any operator account exists. The password comes from the terminal (or one
    line of stdin), never a flag, so a person runs it, not an agent.
 2. Sign in, on the laptop, which confirms the authenticator:
 
@@ -933,7 +934,7 @@ unless one says otherwise; each one needs the one before it.
    instead of the owner token whenever the file exists. It reaches only
    `GET /v1/info`, `GET /v1/status`, `GET /v1/audit/verify` and
    `POST /v1/upgrades`.
-4. Delete the owner tokens, as root, again while `sheerglassd` runs:
+4. Retire the old owner tokens, as root, again while `sheerglassd` runs:
 
    ```sh
    sudo sheerglassd revoke-legacy-tokens
@@ -959,7 +960,7 @@ unless one says otherwise; each one needs the one before it.
    then delete it (`sudo rm /root/owner.token.pre-accounts`).
 
 Do not run step 4 before step 3. A box that never runs steps 4 and 5 keeps
-a working legacy owner token; it is not a vulnerability the upgrade
+a working old owner token; it is not a vulnerability the upgrade
 introduces, but accounts, roles and the audit's actor names only mean
 something once it is gone. A rollback to a release older than accounts
 restores a database without the box token or any account: see "Rolling

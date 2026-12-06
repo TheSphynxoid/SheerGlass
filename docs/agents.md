@@ -572,6 +572,34 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   code from it confirms it and signs in. Until then plain `login` is
   refused. The reset deliberately makes the password enough to enrol a new
   device once.
+- A new authenticator seed shown in a terminal (`accept-invite`,
+  `login --confirm` after a reset, `account rotate-totp`,
+  `sheerglassd claim-owner`) comes as a QR code drawn in the terminal, a
+  `Setup key: XXXX XXXX ...` (what Google Authenticator's "Enter a setup
+  key" takes), the account and issuer, and the `otpauth://` URI. Use the
+  QR code on a dark background (the usual terminal theme), or the setup key.
+- `sheerglass account rotate-totp` replaces your own authenticator while
+  you still have it: it asks (never as arguments) for your password and a
+  code from the current one, prints the new seed once, then asks for a
+  code from the new one (three tries). The old authenticator works until
+  that code is accepted, so a bad scan cannot lock you out; starting again
+  replaces an unconfirmed new seed. The new seed can be confirmed only by
+  the sign-in that started it, within 15 minutes, and a reset of your
+  authenticator by an operator cancels it. Confirming ends your *other*
+  sessions and sign-in tokens (not this token) and says how many
+  integration tokens you created still work (they are not ended; review
+  them with `sheerglass tokens`). Only your own sign-in can do it (a
+  sign-in token or the web UI's Account page, "Replace authenticator"),
+  not an integration, box or old owner token; the web UI needs an
+  organisation, the API does not. Wrong password or code, or too many
+  attempts, is one refusal (403) and counts toward the account's
+  five-failure lock. API: `POST /v1/account/totp/rotate` (body
+  `{"password":"...","totp":"123456"}`, answers `{"totp_uri":"..."}`,
+  `no-store`) and `POST /v1/account/totp/rotate/confirm` (body
+  `{"totp":"123456"}`; answers `{"integration_tokens_kept":N}`). Audited in the `_platform` log as
+  `account.totp.rotate.start` and `account.totp.rotate.confirm` (names and
+  counts, never a secret). A lost authenticator is `platform accounts
+  reset-totp` instead.
 - `login` writes a personal token named `signin <time>` to the configured
   token file (replacing it, mode 0600). It acts in the organisation
   `--org` names (default: your first by name) with every scope your role
@@ -769,11 +797,14 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   `/etc/sheerglass/invite`, 0600: single use, 72 hours; it makes an
   operator who owns the default organisation, through
   `sheerglass accept-invite`), the box token and a join token.
-- `sheerglassd claim-owner --name <account>` (an older box with an owner
-  token) creates the operator account that owns the default organisation,
-  links every owner token of it to the account (the audit then names the
-  account) and prints the authenticator URI once; the person confirms it
-  with `sheerglass login --confirm`. It asks for the password on the
+- `sheerglassd claim-owner --name <account>` (an older box with an old
+  owner token, from before accounts) creates the operator account that
+  owns the default organisation. The old owner token keeps working and now
+  counts as that account (the audit names the account). It prints the
+  authenticator (QR code, setup key, URI) once, then the next steps:
+  `sheerglass login --confirm` on the laptop, `sudo sheerglassd box-token`,
+  a root-only copy of `/etc/sheerglass/owner.token`, and
+  `sudo sheerglassd revoke-legacy-tokens`. It asks for the password on the
   terminal (twice) or reads one line of stdin, never a flag, so the person
   runs it, not an agent. It refuses once any operator account exists.
 - `sudo sheerglassd box-token` writes the upgrade path's token to
@@ -783,9 +814,10 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   no sign-in). `sheerglassd upgrade` and `rollback` use it when the file
   exists, else `/etc/sheerglass/owner.token` (`--owner-token-file`
   overrides).
-- `sudo sheerglassd revoke-legacy-tokens` deletes the owner tokens. It
-  refuses while `box.token` is missing or its token no longer works. It
-  leaves `/etc/sheerglass/owner.token` for the operator to delete.
+- `sudo sheerglassd revoke-legacy-tokens` retires the old owner tokens (they
+  stop working). It refuses while `box.token` is missing or its token no
+  longer works. It leaves `/etc/sheerglass/owner.token` for the operator
+  to delete.
 - `sheerglassd join-token` mints a join token.
 - `sheerglassd serve` is what the systemd unit runs.
 - `sheerglassd install-units` writes the systemd units, the update units

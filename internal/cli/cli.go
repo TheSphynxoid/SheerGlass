@@ -23,6 +23,7 @@ commands:
   login [--org slug] [--confirm]
                                  (sign in with your account, password and authenticator code; writes a 12-hour token)
   org use <slug>                 (sign in again, for another of your organisations)
+  account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
   accept-invite <code>           (create your account from an invite and set up its authenticator)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
@@ -226,6 +227,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.login(ctx, args)
 	case "org":
 		return c.orgUse(ctx, args)
+	case "account":
+		return c.account(ctx, args)
 	case "accept-invite":
 		return c.acceptInvite(ctx, args)
 	case "recovery-key":

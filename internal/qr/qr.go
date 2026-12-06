@@ -399,3 +399,45 @@ func SVG(text string) (string, error) {
 	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" class="qr" viewBox="0 0 %d %d" width="%d" height="%d" shape-rendering="crispEdges" role="img" aria-label="QR code of the authenticator URI"><rect width="%d" height="%d" fill="#fff"/><path d="%s" fill="#000"/></svg>`,
 		n, n, n*5, n*5, n, n, d.String()), nil
 }
+
+// termQuiet is the quiet zone, in modules, of Terminal's drawing.
+const termQuiet = 4
+
+// Terminal draws the symbol of text for a terminal, as qrencode -t UTF8
+// does: two modules per character row in the half blocks ▀ ▄ █ and space,
+// with the light modules (and the four-module quiet zone) as blocks, so a
+// dark terminal shows a dark code on a light border, which is what phones
+// read. The symbol has an odd number of rows; the row past its end is left
+// as the terminal's background.
+func Terminal(text string) (string, error) {
+	m, err := Encode(text)
+	if err != nil {
+		return "", err
+	}
+	n := len(m) + 2*termQuiet
+	// light is a module that is drawn as a block; past the end it is not.
+	light := func(x, y int) bool {
+		if y >= n {
+			return false
+		}
+		x, y = x-termQuiet, y-termQuiet
+		return !(y >= 0 && y < len(m) && x >= 0 && x < len(m) && m[y][x])
+	}
+	var b strings.Builder
+	for y := 0; y < n; y += 2 {
+		for x := 0; x < n; x++ {
+			switch top, bottom := light(x, y), light(x, y+1); {
+			case top && bottom:
+				b.WriteString("█")
+			case top:
+				b.WriteString("▀")
+			case bottom:
+				b.WriteString("▄")
+			default:
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
+}

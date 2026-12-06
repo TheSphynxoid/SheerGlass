@@ -500,6 +500,9 @@ func (s *Service) enrolTOTP(ctx context.Context, acc store.Account) (string, err
 		if !ok {
 			return errNoToken
 		}
+		if _, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpNextName(acc.ID), acc.Name); err != nil {
+			return err // a pending replacement of the earlier seed
+		}
 		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
 			base64.RawStdEncoding.EncodeToString(secret), acc.Name); err != nil {
 			return err
