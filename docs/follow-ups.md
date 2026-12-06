@@ -234,9 +234,9 @@ listed.
   reads the organisation. A refused confirmation in the browser cannot show
   the pending seed again; the form to confirm it stays, the old
   authenticator still works and "Replace authenticator" makes a new one.
-  The terminal QR code (half blocks, dark modules as blocks) is only
-  checked by decoding its own drawing: on a dark terminal background some
-  phones need the setup key. Fix: a scanner pass per release.
+  The terminal QR code (half blocks, light modules as blocks, for dark
+  terminals) is only checked by decoding its own drawing: on a light
+  terminal background it shows inverted and some phones need the setup key. Fix: a scanner pass per release.
 - **The QR code is checked against the standard's vectors, not a scanner.**
   `internal/qr` is tested against the Reed-Solomon, format and version
   vectors and decodes its own symbols; no phone camera or third-party decoder

@@ -577,7 +577,7 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   `sheerglassd claim-owner`) comes as a QR code drawn in the terminal, a
   `Setup key: XXXX XXXX ...` (what Google Authenticator's "Enter a setup
   key" takes), the account and issuer, and the `otpauth://` URI. Use the
-  QR code on a light background, or the setup key.
+  QR code on a dark background (the usual terminal theme), or the setup key.
 - `sheerglass account rotate-totp` replaces your own authenticator while
   you still have it: it asks (never as arguments) for your password and a
   code from the current one, prints the new seed once, then asks for a
