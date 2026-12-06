@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,8 +33,28 @@ const (
 type latestCache struct {
 	mu       sync.Mutex
 	tried    time.Time // the last attempt, ok or not
-	version  string    // "" after a failed attempt
+	version  string    // the last good answer; a failure keeps it
+	okAt     time.Time // when version was fetched
 	fetching bool
+}
+
+// cached is the last good fetched version, without fetching.
+func (s *Service) cached() (string, time.Time) {
+	c := &s.latestCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.version, c.okAt
+}
+
+// newer picks the newer of two versions (and its time).
+func newer(v string, at time.Time, fv string, fat time.Time) (string, time.Time) {
+	if fv == "" {
+		return v, at
+	}
+	if v == "" || semver.Compare(fv, v) > 0 {
+		return fv, fat
+	}
+	return v, at
 }
 
 // latestRelease is the newest release the box knows: the newer of
@@ -40,64 +62,70 @@ type latestCache struct {
 // is missing or older than latestFresh, what this server fetched itself.
 // The root side verifies a release before installing it; this only decides
 // what to offer.
-func (s *Service) latestRelease(ctx context.Context) (string, time.Time) {
+func (s *Service) latestRelease(ctx context.Context, fetch bool) (string, time.Time) {
 	var v string
 	var at time.Time
 	if l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest); l != nil {
 		v, at = l.Version, l.CheckedAt
 		if time.Since(at) < latestFresh {
-			return v, at
+			fetch = false
 		}
 	}
-	fv, fat := s.fetchLatest(ctx)
-	if fv == "" {
-		return v, at
+	if fetch {
+		s.fetchLatest(ctx)
 	}
-	if v == "" || semver.Compare(fv, v) > 0 {
-		v = fv
+	fv, fat := s.cached()
+	v, at = newer(v, at, fv, fat)
+	if fv != "" && v == fv {
+		at = fat
 	}
-	return v, fat
+	return v, at
 }
 
 // fetchLatest asks the release API for the newest release tag, at most once
-// per latestFresh. "" means no answer.
-func (s *Service) fetchLatest(ctx context.Context) (string, time.Time) {
+// per latestFresh, and caches it. A failure keeps the previous good answer.
+func (s *Service) fetchLatest(ctx context.Context) {
 	if s.updatePaths.ReleaseConfig == "" {
-		return "", time.Time{}
+		return
 	}
 	c := &s.latestCache
 	c.mu.Lock()
 	if c.fetching || time.Since(c.tried) < latestFresh {
-		v, t := c.version, c.tried
 		c.mu.Unlock()
-		return v, t
+		return
 	}
 	c.fetching = true
 	c.mu.Unlock()
 
-	v, err := s.fetchLatestTag(ctx)
-	if err != "" {
-		logOnce("sheerglassd: update: the release check failed (" + err + "); using the daily check's answer")
+	// A caller that gives up must not cache a failure for everyone.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), latestFetchTimeout)
+	defer cancel()
+	v, why := s.fetchLatestTag(ctx)
+	if why != "" {
+		logOnce("sheerglassd: update: the release check failed (" + why + "); using the daily check's answer")
 	}
 	now := time.Now()
 	c.mu.Lock()
-	c.fetching, c.tried, c.version = false, now, v
-	c.mu.Unlock()
-	return v, now
+	defer c.mu.Unlock()
+	c.fetching, c.tried = false, now
+	if v != "" {
+		c.version, c.okAt = v, now
+	}
 }
 
 // fetchLatestTag returns the tag of the latest release, or why it could not
 // (a short reason without URLs or response bodies).
 func (s *Service) fetchLatestTag(ctx context.Context) (string, string) {
 	r, err := config.LoadRelease(s.updatePaths.ReleaseConfig)
+	if errors.Is(err, os.ErrNotExist) {
+		r, err = &config.Release{Repo: release.DefaultRepo, APIURL: config.DefaultReleaseAPIURL}, nil
+	}
 	if err != nil {
-		return "", "release.yaml does not load"
+		return "", "release.yaml is invalid; run sheerglassd release-config"
 	}
 	if r.TokenFile != "" {
 		return "", "" // the token is root's; the daily check serves a private repository
 	}
-	ctx, cancel := context.WithTimeout(ctx, latestFetchTimeout)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(r.APIURL, "/")+"/repos/"+r.Repo+"/releases/latest", nil)
 	if err != nil {
 		return "", "bad request"

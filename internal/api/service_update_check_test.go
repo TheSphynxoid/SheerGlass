@@ -24,6 +24,11 @@ type checkFixture struct {
 // points release.yaml at it (extra lines are appended to the file).
 func newCheckFixture(t *testing.T, status int, body, extra string) *checkFixture {
 	t.Helper()
+	return newCheckFixtureAuto(t, status, body, extra, nil)
+}
+
+func newCheckFixtureAuto(t *testing.T, status int, body, extra string, settings map[string]any) *checkFixture {
+	t.Helper()
 	hits := &atomic.Int32{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -40,7 +45,7 @@ func newCheckFixture(t *testing.T, status int, body, extra string) *checkFixture
 	if err := os.WriteFile(cfg, []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	u := newUpdateFixtureWith(t, "v0.4.0", nil, cfg)
+	u := newUpdateFixtureWith(t, "v0.4.0", settings, cfg)
 	return &checkFixture{u, hits}
 }
 
@@ -125,5 +130,66 @@ func TestFetchedReleaseOlderThanLatestFileDoesNotWin(t *testing.T) {
 	info, _ := c.owner.Update(context.Background())
 	if info.Latest != "v0.4.3" {
 		t.Fatalf("latest %q", info.Latest)
+	}
+}
+
+func TestUpdateAvailableUsesTheFetchedVersionFromTheCacheOnly(t *testing.T) {
+	c := newCheckFixture(t, 200, `{"tag_name":"v0.5.0"}`, "")
+	svc := c.srv.Service()
+	if v := svc.UpdateAvailable(DefaultOrg); v != "" || c.hits.Load() != 0 {
+		t.Fatalf("before any fetch: %q, hits %d", v, c.hits.Load())
+	}
+	if _, err := c.owner.Update(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if v := svc.UpdateAvailable(DefaultOrg); v != "v0.5.0" || c.hits.Load() != 1 {
+		t.Fatalf("after a fetch: %q, hits %d", v, c.hits.Load())
+	}
+}
+
+func TestAutoUpdateRequestsAFetchedPatchNotAMinor(t *testing.T) {
+	auto := map[string]any{"updates.auto_patch": true}
+	c := newCheckFixtureAuto(t, 200, `{"tag_name":"v0.4.5"}`, "", auto)
+	if v, err := c.srv.Service().AutoUpdate(context.Background(), DefaultOrg); err != nil || v != "v0.4.5" {
+		t.Fatalf("patch: %q, %v", v, err)
+	}
+	c = newCheckFixtureAuto(t, 200, `{"tag_name":"v0.5.0"}`, "", auto)
+	if v, err := c.srv.Service().AutoUpdate(context.Background(), DefaultOrg); err != nil || v != "" {
+		t.Fatalf("minor: %q, %v", v, err)
+	}
+	c = newCheckFixtureAuto(t, 200, `{"tag_name":"v0.4.5"}`, "", nil)
+	if v, _ := c.srv.Service().AutoUpdate(context.Background(), DefaultOrg); v != "" || c.hits.Load() != 0 {
+		t.Fatalf("auto off: %q, hits %d", v, c.hits.Load())
+	}
+}
+
+func TestAFailedFetchKeepsThePreviousGoodVersion(t *testing.T) {
+	fail := atomic.Bool{}
+	c := newCheckFixture(t, 200, `{"tag_name":"v0.4.2"}`, "")
+	svc := c.srv.Service()
+	if v, _ := svc.latestRelease(context.Background(), true); v != "v0.4.2" {
+		t.Fatalf("first: %q", v)
+	}
+	// Age the cache, then point the check at a failing server.
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fail.Store(true); w.WriteHeader(500) }))
+	defer bad.Close()
+	key := release.EncodePublicKey(release.DefaultRootKeys()[0])
+	if err := os.WriteFile(svc.updatePaths.ReleaseConfig, []byte("repo: acme/box\napi_url: "+bad.URL+"\nroot_keys: ["+key+"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc.latestCache.mu.Lock()
+	svc.latestCache.tried = time.Now().Add(-time.Hour)
+	svc.latestCache.mu.Unlock()
+	if v, _ := svc.latestRelease(context.Background(), true); v != "v0.4.2" || !fail.Load() {
+		t.Fatalf("after a failure: %q (failing server hit: %v)", v, fail.Load())
+	}
+}
+
+func TestACancelledCallerDoesNotPoisonTheCache(t *testing.T) {
+	c := newCheckFixture(t, 200, `{"tag_name":"v0.4.2"}`, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if v, _ := c.srv.Service().latestRelease(ctx, true); v != "v0.4.2" {
+		t.Fatalf("latest %q", v)
 	}
 }
