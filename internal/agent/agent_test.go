@@ -32,6 +32,7 @@ type fakeRuntime struct {
 	applyErr   error
 	runningErr error
 	onApply    func(a *model.Assignment)
+	logs       map[string][]string // ContainerLogs: container name -> text written
 }
 
 func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Report, error) {
@@ -63,6 +64,23 @@ func (f *fakeRuntime) ExportFrom(context.Context, string, []string, io.Writer) e
 func (f *fakeRuntime) StartRun(context.Context, runtime.RunSpec) error { return nil }
 
 func (f *fakeRuntime) RunLogs(context.Context, string, time.Time, io.Writer) error { return nil }
+
+// ContainerLogs writes the configured text of container name, or reports
+// runtime.ErrNoContainer for a name not in f.logs.
+func (f *fakeRuntime) ContainerLogs(_ context.Context, name string, _ time.Time, w io.Writer) error {
+	f.mu.Lock()
+	lines, ok := f.logs[name]
+	f.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("container %s: %w", name, runtime.ErrNoContainer)
+	}
+	for _, l := range lines {
+		if _, err := io.WriteString(w, l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (f *fakeRuntime) WaitRun(context.Context, string) (int, error) { return 0, nil }
 

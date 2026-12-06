@@ -60,7 +60,17 @@ type Runtime interface {
 	RemoveRun(ctx context.Context, id string) error
 	// Runs lists the managed run containers, running or not.
 	Runs(ctx context.Context) ([]RunContainer, error)
+
+	// ContainerLogs writes the past stdout and stderr of managed container
+	// name from since (zero: the start) to w, as lines
+	// "<RFC3339Nano time> <message>\n" in Docker's order. It refuses, before
+	// reading, a container that is not managed or is a run container; the
+	// error carries no log output. A missing container wraps ErrNoContainer.
+	ContainerLogs(ctx context.Context, name string, since time.Time, w io.Writer) error
 }
+
+// ErrNoContainer is wrapped by ContainerLogs when there is no such container.
+var ErrNoContainer = errors.New("no such container")
 
 // ErrRunHoldsNetwork is wrapped by an Apply refused because a network it
 // must recreate (subnet changed) is used by a run container. Nothing was
