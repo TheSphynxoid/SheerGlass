@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1000,6 +1001,87 @@ func TestStartupRecomposesStaleNodes(t *testing.T) {
 	}
 	if _, g2 := storedAssignment(t, f); g2 != g {
 		t.Errorf("a second start raised the generation %d -> %d", g, g2)
+	}
+}
+
+// Upgrading to capped app logs must not restart every app: an app deployed
+// before (containers with no log config) keeps its containers and hashes
+// across a start, because a start recomposes from the stored fragments and
+// never resolves the apps again. Only the next deploy applies the cap.
+func TestServerStartDoesNotRecompose(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	// Make the stored fragments what a pre-upgrade deploy left: app
+	// containers with no Log, hashed that way.
+	rows, err := f.st.DB().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type frag struct{ app, node, body string }
+	var frags []frag
+	for rows.Next() {
+		var fr frag
+		if err := rows.Scan(&fr.app, &fr.node, &fr.body); err != nil {
+			t.Fatal(err)
+		}
+		frags = append(frags, fr)
+	}
+	rows.Close()
+	if len(frags) == 0 {
+		t.Fatal("no fragments stored")
+	}
+	for _, fr := range frags {
+		var a model.Assignment
+		if err := json.Unmarshal([]byte(fr.body), &a); err != nil {
+			t.Fatal(err)
+		}
+		for i := range a.Containers {
+			a.Containers[i].Log = nil
+			if err := resolve.SetConfigHash(&a.Containers[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.st.DB().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
+			string(b), org, fr.app, fr.node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func() {
+		t.Helper()
+		svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
+			Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+		if _, err := svc.RecomposeStale(ctx, org); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start() // brings the stored assignment to the pre-upgrade state
+	before, gen := storedAssignment(t, f)
+	for _, c := range before.Containers {
+		if c.Labels[resolve.LabelApp] != resolve.PlatformApp && c.Log != nil {
+			t.Fatalf("%s still has a log config: %+v", c.Name, c.Log)
+		}
+	}
+	start()
+	after, gen2 := storedAssignment(t, f)
+	if gen2 != gen {
+		t.Errorf("a start raised the generation %d -> %d", gen, gen2)
+	}
+	hashes := func(a *model.Assignment) map[string]string {
+		m := map[string]string{}
+		for _, c := range a.Containers {
+			m[c.Name] = c.ConfigHash
+		}
+		return m
+	}
+	if !reflect.DeepEqual(hashes(before), hashes(after)) {
+		t.Errorf("a start changed container hashes: %v -> %v", hashes(before), hashes(after))
 	}
 }
 

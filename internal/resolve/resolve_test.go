@@ -471,6 +471,49 @@ func TestConfigHashCoversLogConfig(t *testing.T) {
 	}
 }
 
+// Every container Resolve builds logs to Docker's local driver with a cap,
+// so a node's log files stay bounded; the cap is part of the config hash.
+func TestResolveCapsLogs(t *testing.T) {
+	as, _, err := Resolve(context.Background(), input(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &model.LogConfig{Driver: "local", Opts: map[string]string{"max-size": "10m", "max-file": "5"}}
+	if got := CappedLog(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("CappedLog() = %+v, want %+v", got, want)
+	}
+	n := 0
+	for _, a := range as {
+		for _, c := range a.Containers {
+			n++
+			if !reflect.DeepEqual(c.Log, want) {
+				t.Errorf("%s log = %+v, want %+v", c.Name, c.Log, want)
+			}
+			plain := c
+			plain.Log = nil
+			if err := SetConfigHash(&plain); err != nil {
+				t.Fatal(err)
+			}
+			if plain.ConfigHash == c.ConfigHash {
+				t.Errorf("%s: the cap does not change the config hash", c.Name)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no containers resolved")
+	}
+}
+
+// CappedLog returns a fresh value each time: one container's edit must not
+// reach another's.
+func TestCappedLogIsNotShared(t *testing.T) {
+	a, b := CappedLog(), CappedLog()
+	a.Opts["max-size"] = "1g"
+	if b.Opts["max-size"] != "10m" {
+		t.Errorf("CappedLog shares its options: %v", b.Opts)
+	}
+}
+
 // ${expose.url} and ${expose.host} follow the domain override of the app's
 // one exposed service.
 func TestExposeURLFollowsTheOverride(t *testing.T) {
