@@ -83,6 +83,10 @@ type Agent struct {
 	copyMu  sync.Mutex
 	copying map[string]bool // copy-outs in progress, by id
 	copyWG  sync.WaitGroup  // their goroutines
+
+	logMu   sync.Mutex
+	logging map[string]bool // log reads in progress, by id
+	logWG   sync.WaitGroup  // their goroutines
 }
 
 // New returns an Agent with the production intervals.
@@ -124,6 +128,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.runs = newRunWorker(a)
 	defer a.runs.wait()
 	defer a.copyWG.Wait()
+	defer a.logWG.Wait()
 	a.adoptRuns(ctx)
 	backoff := a.Backoff
 	var reconcile *time.Ticker

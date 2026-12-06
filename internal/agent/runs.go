@@ -213,6 +213,7 @@ func (a *Agent) syncRuns(ctx context.Context) {
 		a.runs.stop(ctx, id, listed, onEngine)
 	}
 	a.startCopies(ctx, nr.Copies)
+	a.startLogReads(ctx, nr.Logs)
 }
 
 // adoptRuns lists the engine's run containers and adopts those without a

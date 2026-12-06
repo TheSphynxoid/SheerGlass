@@ -1,0 +1,236 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+)
+
+const cutMarker = "# older lines were cut at the size limit"
+
+type logAnswer struct {
+	body, refusal string
+}
+
+// logServer is a fake control plane recording log answers by read id.
+type logServer struct {
+	mu      sync.Mutex
+	srv     *httptest.Server
+	answers map[string]logAnswer
+}
+
+func newLogServer(t *testing.T) *logServer {
+	s := &logServer{answers: map[string]logAnswer{}}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := strings.CutPrefix(r.URL.Path, "/v1/nodes/n-1/logs/")
+		if !ok || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.answers[id] = logAnswer{body: string(b), refusal: r.Header.Get(api.HeaderCopyError)}
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func (s *logServer) answer(id string) (logAnswer, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.answers[id]
+	return a, ok
+}
+
+func appObserved(name, app, service string) runtime.Observed {
+	return runtime.Observed{Name: name, State: runtime.StateRunning, Labels: map[string]string{
+		resolve.LabelManaged: "true", resolve.LabelApp: app, resolve.LabelService: service,
+	}}
+}
+
+func logsAgent(t *testing.T, s *logServer, rt *fakeRuntime) *Agent {
+	t.Helper()
+	a := newTestAgent(t, s.srv.URL, t.TempDir(), rt)
+	a.Logf = func(string, ...any) {}
+	return a
+}
+
+func runLogs(t *testing.T, a *Agent, rs ...api.NodeLogs) {
+	t.Helper()
+	a.startLogReads(context.Background(), rs)
+	a.logWG.Wait()
+}
+
+func ts(sec int) string {
+	return time.Date(2026, 12, 6, 10, 0, sec, 0, time.UTC).Format(time.RFC3339Nano)
+}
+
+func TestAgentLogsRewritesAndMerges(t *testing.T) {
+	rt := &fakeRuntime{
+		running: []runtime.Observed{appObserved("sg-g-web-1", "g", "web"), appObserved("sg-g-db-1", "g", "db")},
+		logs: map[string][]string{
+			"sg-g-web-1": {ts(1) + " web one\r\n", ts(3) + " web three\n"},
+			"sg-g-db-1":  {ts(2) + " db two\n", ts(4) + " db four\n"},
+		},
+	}
+	s := newLogServer(t)
+	a := logsAgent(t, s, rt)
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: "sg-g-web-1", Service: "web"}, {Name: "sg-g-db-1", Service: "db"}}})
+	got, ok := s.answer("r1")
+	if !ok || got.refusal != "" {
+		t.Fatalf("answer = %+v, %v", got, ok)
+	}
+	want := ts(1) + " web web one\n" + ts(2) + " db db two\n" + ts(3) + " web web three\n" + ts(4) + " db db four\n"
+	if got.body != want {
+		t.Fatalf("body =\n%q\nwant\n%q", got.body, want)
+	}
+}
+
+func TestAgentLogsKeepsNewestWithinMax(t *testing.T) {
+	var lines []string
+	for i := 0; i < 20; i++ {
+		lines = append(lines, fmt.Sprintf("%s message-number-%02d-padding\n", ts(i), i))
+	}
+	rt := &fakeRuntime{running: []runtime.Observed{appObserved("c", "g", "web")}, logs: map[string][]string{"c": lines}}
+	s := newLogServer(t)
+	a := logsAgent(t, s, rt)
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 300, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+	got, _ := s.answer("r1")
+	if !strings.HasPrefix(got.body, cutMarker+"\n") {
+		t.Fatalf("no cut marker first: %q", got.body)
+	}
+	rest := strings.TrimPrefix(got.body, cutMarker+"\n")
+	if len(rest) > 300 || len(rest) == 0 {
+		t.Fatalf("lines are %d bytes, max 300", len(rest))
+	}
+	if !strings.HasSuffix(rest, "message-number-19-padding\n") {
+		t.Fatalf("newest line is not last: %q", rest)
+	}
+	n := strings.Count(rest, "\n")
+	if !strings.HasPrefix(rest, ts(20-n)+" web ") {
+		t.Fatalf("lines are not the newest whole lines: %q", rest)
+	}
+}
+
+func TestAgentLogsRefusesForeignContainer(t *testing.T) {
+	foreign := appObserved("sg-h-web-1", "h", "web")
+	run := appObserved("sg-g-run", "g", "web")
+	run.Labels[resolve.LabelRun] = "x"
+	unmanaged := appObserved("plain", "g", "web")
+	delete(unmanaged.Labels, resolve.LabelManaged)
+	wrongSvc := appObserved("sg-g-db-1", "g", "db")
+	for _, o := range []runtime.Observed{foreign, run, unmanaged, wrongSvc} {
+		t.Run(o.Name, func(t *testing.T) {
+			rt := &fakeRuntime{
+				running: []runtime.Observed{appObserved("sg-g-web-1", "g", "web"), o},
+				logs:    map[string][]string{"sg-g-web-1": {ts(1) + " x\n"}, o.Name: {ts(2) + " secret\n"}},
+			}
+			s := newLogServer(t)
+			a := logsAgent(t, s, rt)
+			runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: "sg-g-web-1", Service: "web"}, {Name: o.Name, Service: "web"}}})
+			got, ok := s.answer("r1")
+			if !ok || got.refusal != "container "+o.Name+" is not one of g's" || got.body != "" {
+				t.Fatalf("answer = %+v, %v", got, ok)
+			}
+			if len(rt.readNames) != 0 {
+				t.Fatalf("read %v before refusing", rt.readNames)
+			}
+		})
+	}
+	t.Run("platform", func(t *testing.T) {
+		rt := &fakeRuntime{running: []runtime.Observed{appObserved("ing", resolve.PlatformApp, "web")}, logs: map[string][]string{"ing": {ts(1) + " x\n"}}}
+		s := newLogServer(t)
+		a := logsAgent(t, s, rt)
+		runLogs(t, a, api.NodeLogs{ID: "r1", App: resolve.PlatformApp, Max: 100, Containers: []api.NodeLogsContainer{{Name: "ing", Service: "web"}}})
+		if got, _ := s.answer("r1"); got.refusal == "" || len(rt.readNames) != 0 {
+			t.Fatalf("answer = %+v, read %v", got, rt.readNames)
+		}
+	})
+}
+
+func TestNodeLogsNoContainersIsEmpty(t *testing.T) {
+	rt := &fakeRuntime{running: []runtime.Observed{appObserved("other", "g", "web")}}
+	s := newLogServer(t)
+	a := logsAgent(t, s, rt)
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: "gone", Service: "web"}}})
+	got, ok := s.answer("r1")
+	if !ok || got.refusal != "" || got.body != "" {
+		t.Fatalf("answer = %+v, %v", got, ok)
+	}
+}
+
+func TestAgentLogsOddLines(t *testing.T) {
+	big := ts(1) + " " + strings.Repeat("a", 1<<20)
+	rt := &fakeRuntime{running: []runtime.Observed{appObserved("c", "g", "web")}, logs: map[string][]string{"c": {
+		big + "\n", ts(2) + " bad \xff\xfe utf8\n", "not a time at all\n", ts(3) + " " + strings.Repeat("\xff", 1000) + "\n",
+	}}}
+	s := newLogServer(t)
+	a := logsAgent(t, s, rt)
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 8 << 20, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+	got, _ := s.answer("r1")
+	if got.refusal != "" || !strings.HasSuffix(got.body, "\n") {
+		t.Fatalf("answer = %.200q", got.body)
+	}
+	lines := strings.Split(strings.TrimSuffix(got.body, "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("%d lines, want 4", len(lines))
+	}
+	for _, l := range lines {
+		if len(l) > 64<<10+100 {
+			t.Fatalf("line of %d bytes", len(l))
+		}
+		if !strings.HasPrefix(l, ts(1)[:15]) {
+			t.Fatalf("line without a time: %.80q", l)
+		}
+	}
+	if !strings.Contains(lines[2], "not a time at all") {
+		t.Fatalf("line out of order: %.80q", lines[2])
+	}
+}
+
+func TestAgentLogsBusyRefused(t *testing.T) {
+	block := make(chan struct{})
+	rt := &fakeRuntime{block: block, running: []runtime.Observed{appObserved("c", "g", "web")}, logs: map[string][]string{"c": {ts(1) + " x\n"}}}
+	s := newLogServer(t)
+	a := logsAgent(t, s, rt)
+	var rs []api.NodeLogs
+	for i := 1; i <= 5; i++ {
+		rs = append(rs, api.NodeLogs{ID: fmt.Sprintf("r%d", i), App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+	}
+	a.startLogReads(context.Background(), rs)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if got, ok := s.answer("r5"); ok {
+			if got.refusal != "the node is already serving 4 log reads; try again shortly" {
+				t.Fatalf("refusal = %q", got.refusal)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fifth read not refused")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok := s.answer("r1"); ok {
+		t.Fatal("a blocked read was answered")
+	}
+	close(block)
+	a.logWG.Wait()
+	for i := 1; i <= 4; i++ {
+		if got, ok := s.answer(fmt.Sprintf("r%d", i)); !ok || got.refusal != "" {
+			t.Fatalf("r%d = %+v, %v", i, got, ok)
+		}
+	}
+}
