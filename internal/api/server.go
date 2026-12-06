@@ -47,6 +47,7 @@ const (
 	byOperator
 	byNode
 	byNobody
+	byAccount
 )
 
 // needs admits an API token whose perms include need and PermRead: every
@@ -60,7 +61,12 @@ var (
 	// (of no organisation) included: the /v1/platform/ routes.
 	operatorOnly = access{kind: byOperator, need: PermOperator}
 	nodeOnly     = access{kind: byNode}
-	anyone       = access{kind: byNobody}
+	// signedIn admits an account's own sign-in token, of an organisation or
+	// of none: the account routes, which act on the account, not an
+	// organisation. The service method is the real gate (it needs the
+	// account's own credential).
+	signedIn = access{kind: byAccount}
+	anyone   = access{kind: byNobody}
 )
 
 // routeTable is every API route. NewServer registers it and Routes lists it,
@@ -142,8 +148,8 @@ var routeTable = []route{
 	{"POST /v1/signin", anyone, (*Server).handleSignIn},
 	{"POST /v1/invites/accept", anyone, (*Server).handleAcceptInvite},
 	{"POST /v1/account/totp", anyone, (*Server).handleConfirmTOTP},
-	{"POST /v1/account/totp/rotate", needs(PermRead), (*Server).handleRotateTOTP},
-	{"POST /v1/account/totp/rotate/confirm", needs(PermRead), (*Server).handleConfirmRotateTOTP},
+	{"POST /v1/account/totp/rotate", signedIn, (*Server).handleRotateTOTP},
+	{"POST /v1/account/totp/rotate/confirm", signedIn, (*Server).handleConfirmRotateTOTP},
 }
 
 // Routes lists every API route as "METHOD /pattern".
@@ -193,6 +199,8 @@ func (s *Server) guard(pattern string, a access, h handler) http.HandlerFunc {
 		return s.perm(pattern, a.need, true, h)
 	case a.kind == byNode:
 		return s.node(h)
+	case a.kind == byAccount:
+		return s.account(h)
 	case a.kind == byNobody:
 		return func(w http.ResponseWriter, r *http.Request) { h(w, r, principal{}) }
 	default:
@@ -329,6 +337,22 @@ func (s *Server) perm(pattern string, need Perm, platform bool, h handler) http.
 			return
 		}
 		h(w, r.WithContext(ctx), p)
+	}
+}
+
+// account admits a token that is an account's own sign-in (a personal
+// token): not an integration, box, node or old owner token.
+func (s *Server) account(h handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, ok := s.auth(w, r)
+		if !ok {
+			return
+		}
+		if p.accountID == "" || p.tokenHash == "" {
+			writeError(w, http.StatusForbidden, "forbidden: this needs your own sign-in token (sheerglass login)")
+			return
+		}
+		h(w, r.WithContext(audit.WithSource(r.Context(), audit.SourceCLI)), p)
 	}
 }
 

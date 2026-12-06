@@ -401,27 +401,32 @@ func SVG(text string) (string, error) {
 }
 
 // termQuiet is the quiet zone, in modules, of Terminal's drawing.
-const termQuiet = 2
+const termQuiet = 4
 
-// Terminal draws the symbol of text for a terminal: two modules per
-// character row, in the half blocks ▀ ▄ █ and space, inside a two-module
-// quiet zone. Dark modules are the blocks, so a terminal with a dark
-// background shows the code inverted, and some phones will not read that:
-// use a light background, or the setup key printed beside it.
+// Terminal draws the symbol of text for a terminal, as qrencode -t UTF8
+// does: two modules per character row in the half blocks ▀ ▄ █ and space,
+// with the light modules (and the four-module quiet zone) as blocks, so a
+// dark terminal shows a dark code on a light border, which is what phones
+// read. The symbol has an odd number of rows; the row past its end is left
+// as the terminal's background.
 func Terminal(text string) (string, error) {
 	m, err := Encode(text)
 	if err != nil {
 		return "", err
 	}
 	n := len(m) + 2*termQuiet
-	dark := func(x, y int) bool {
+	// light is a module that is drawn as a block; past the end it is not.
+	light := func(x, y int) bool {
+		if y >= n {
+			return false
+		}
 		x, y = x-termQuiet, y-termQuiet
-		return y >= 0 && y < len(m) && x >= 0 && x < len(m) && m[y][x]
+		return !(y >= 0 && y < len(m) && x >= 0 && x < len(m) && m[y][x])
 	}
 	var b strings.Builder
 	for y := 0; y < n; y += 2 {
 		for x := 0; x < n; x++ {
-			switch top, bottom := dark(x, y), dark(x, y+1); {
+			switch top, bottom := light(x, y), light(x, y+1); {
 			case top && bottom:
 				b.WriteString("█")
 			case top:

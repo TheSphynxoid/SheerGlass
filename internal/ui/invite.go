@@ -6,8 +6,8 @@ import (
 	"net/http"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/qr"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
-	"github.com/TheSphynxoid/sheerglass/internal/ui/qr"
 )
 
 // Accepting an invite and setting up an authenticator: the pages a person

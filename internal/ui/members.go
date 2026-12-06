@@ -5,12 +5,13 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
+	"github.com/TheSphynxoid/sheerglass/internal/qr"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
-	"github.com/TheSphynxoid/sheerglass/internal/ui/qr"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -252,16 +253,21 @@ func (u *UI) rotateTOTP(w http.ResponseWriter, r *http.Request, q *request) {
 // seed. The seed is not shown again, so a refusal says to start again.
 func (u *UI) confirmRotateTOTP(w http.ResponseWriter, r *http.Request, q *request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
-	if err := u.svc.ConfirmRotateTOTP(r.Context(), q.actor, formValue(r, "code")); err != nil {
+	kept, err := u.svc.ConfirmRotateTOTP(r.Context(), q.actor, formValue(r, "code"))
+	if err != nil {
 		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) {
 			if code == http.StatusForbidden {
-				n.Message += " Your old authenticator still works; choose Replace authenticator to get a new one."
+				// The seed is not shown again; the form to confirm it is.
+				n.Message += " Use the entry you just added, or start again: your old authenticator still works."
+				u.accountPageWith(w, r, q, code, n, &pages.NewSeed{Pending: true})
+				return
 			}
 			u.accountPageWith(w, r, q, code, n, nil)
 		})
 		return
 	}
 	n := pages.Notice{Section: secAccount, Word: "Done",
-		Message: "Your authenticator was replaced. Your other sessions and sign-in tokens were ended."}
+		Message: strings.TrimSpace("Your authenticator was replaced. Your other sessions and sign-in tokens were ended. " +
+			api.IntegrationKeptNote(kept, "the Tokens page"))}
 	u.accountPageWith(w, r, q, http.StatusOK, &n, nil)
 }

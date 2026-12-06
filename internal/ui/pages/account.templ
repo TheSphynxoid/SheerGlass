@@ -21,6 +21,9 @@ type AccountProps struct {
 // NewSeed is a pending authenticator seed.
 type NewSeed struct {
 	QR, Key, URI string
+	// Pending shows only the form that confirms a seed made earlier,
+	// whose secret is not shown again (after a refused code).
+	Pending bool
 }
 
 // Account shows the signed-in account and leaves an organisation.
@@ -59,14 +62,18 @@ templ Account(p AccountProps) {
 			<p class="panel-note">Lost your authenticator? An operator resets it (<code>sheerglass platform accounts reset-totp</code>) and you set a new one up from the sign-in page. Still have it? Replace it here.</p>
 			if p.Seed != nil {
 				<div class="token-result" aria-live="polite">
-					<p class="panel-note" role="status">Add this to your authenticator app now: it is not shown again. The old one keeps working until you confirm a code from the new one.</p>
-					<div class="qr-box">
-						@templ.Raw(p.Seed.QR)
-					</div>
-					<p class="panel-note">Setup key (Google Authenticator: + then Enter a setup key):</p>
-					@components.CopyBox(p.Seed.Key)
-					<p class="panel-note">Or the address, to enter by hand:</p>
-					@components.CopyBox(p.Seed.URI)
+					if p.Seed.Pending {
+						<p class="panel-note" role="status">A new authenticator is waiting for a code. It is not shown again.</p>
+					} else {
+						<p class="panel-note" role="status">Add this to your authenticator app now: it is not shown again. The old one keeps working until you confirm a code from the new one.</p>
+						<div class="qr-box">
+							@templ.Raw(p.Seed.QR)
+						</div>
+						<p class="panel-note">Setup key (Google Authenticator: + then Enter a setup key):</p>
+						@components.CopyBox(p.Seed.Key)
+						<p class="panel-note">Or the address, to enter by hand:</p>
+						@components.CopyBox(p.Seed.URI)
+					}
 					<form class="action-form" method="post" action="/account/totp/rotate/confirm">
 						<input type="hidden" name="csrf" value={ p.CSRF }/>
 						<label class="field">
@@ -77,7 +84,8 @@ templ Account(p AccountProps) {
 					</form>
 					<p class="panel-note">Confirming ends your other sessions and sign-in tokens. This one stays.</p>
 				</div>
-			} else {
+			}
+			if p.Seed == nil || p.Seed.Pending {
 				<form class="action-form" method="post" action="/account/totp/rotate">
 					<input type="hidden" name="csrf" value={ p.CSRF }/>
 					<label class="field">

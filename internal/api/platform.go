@@ -322,6 +322,9 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 		if _, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpSecretName(acc.ID), a.Name); err != nil {
 			return err
 		}
+		if _, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpNextName(acc.ID), a.Name); err != nil {
+			return err // a pending replacement dies with the seed it was to replace
+		}
 		toks, err := tx.RevokeAccountTokens(ctx, acc.ID)
 		if err != nil {
 			return err

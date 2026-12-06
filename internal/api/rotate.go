@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
@@ -15,21 +17,47 @@ import (
 // Replacing your own authenticator: a new seed is kept pending, under its
 // own vault name, beside the working one, so a code that never works
 // cannot lock the account out. The new seed takes over only when a code
-// from it is given.
+// from it is given, by the credential (token or session) that started the
+// replacement, within rotatePendingTTL.
+
+// rotatePendingTTL is how long a pending seed may be confirmed.
+const rotatePendingTTL = 15 * time.Minute
 
 // errRotateRefused is every refusal of a rotation step: a wrong password or
-// code, a locked account, a step with nothing pending.
+// code, a locked account, nothing pending, a pending seed started by
+// another sign-in or too old.
 var errRotateRefused = serviceErr(KindForbidden, "refused: wrong password or code, or too many attempts (an account locks for 15 minutes after 5 failures)")
 
 func totpNextName(accountID string) string { return totpSecretName(accountID) + "_NEXT" }
 
+// pendingSeed is what the vault keeps under totpNextName: the new seed, when
+// it was made and by which credential (its hash).
+type pendingSeed struct {
+	Secret  string `json:"secret"`
+	Created int64  `json:"created"`
+	By      string `json:"by"`
+}
+
+// credential identifies the sign-in an actor acts by: a personal token's or
+// a UI session's hash.
+func (a Actor) credential() string {
+	if a.TokenHash != "" {
+		return "t:" + a.TokenHash
+	}
+	if a.SessionHash != "" {
+		return "s:" + a.SessionHash
+	}
+	return ""
+}
+
 // RotateTOTP starts replacing the signed-in account's authenticator: the
-// password and a current code prove it is the account (they count toward
-// the sign-in limits and use the same hashing slots; any refusal is
-// errRotateRefused), then a new seed is stored as pending and its URI
-// returned, shown once. The current seed keeps working until
-// ConfirmRotateTOTP. A new start replaces an unconfirmed seed. Only an
-// account's own sign-in (a personal token, a UI session) may call it.
+// password and a current code prove it is the account (the attempt counts
+// toward the account's sign-in lock and uses the same hashing slots; any
+// refusal is errRotateRefused), then a new seed is stored as pending, for
+// this credential only, and its URI returned, shown once. The current seed
+// keeps working until ConfirmRotateTOTP. A new start replaces an
+// unconfirmed seed. Only an account's own sign-in (a personal token, a UI
+// session) may call it, and only while its authenticator is confirmed.
 // Audited as account.totp.rotate.start in the platform log.
 func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string) (string, error) {
 	ctx = a.with(ctx)
@@ -60,6 +88,8 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 		if pwOK, err = s.useCode(ctx, acc, code, now); err != nil {
 			return "", err
 		}
+	} else {
+		pwOK = false
 	}
 	if !pwOK {
 		if err := s.failed(ctx, acc, n, now); err != nil {
@@ -71,9 +101,12 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 	if err != nil {
 		return "", err
 	}
+	pending, err := json.Marshal(pendingSeed{Secret: base64.RawStdEncoding.EncodeToString(secret), Created: now.Unix(), By: a.credential()})
+	if err != nil {
+		return "", err
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpNextName(acc.ID),
-			base64.RawStdEncoding.EncodeToString(secret), acc.Name); err != nil {
+		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpNextName(acc.ID), string(pending), acc.Name); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.rotate.start", Target: acc.Name})
@@ -85,55 +118,69 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 	return identity.TOTPURI(acc.Name, secret), nil
 }
 
-// ConfirmRotateTOTP finishes the replacement: a code from the pending seed
-// makes it the account's authenticator (the old seed stops working, and the
-// code just used cannot be used again), and ends every other session and
+// readPending is accountID's pending seed as the vault holds it (raw, to
+// compare later) and parsed; ok is false when there is none.
+func (s *Service) readPending(ctx context.Context, v interface {
+	Resolve(ctx context.Context, org, app, name string) (string, error)
+}, accountID string) (raw string, p pendingSeed, secret []byte, ok bool) {
+	raw, err := v.Resolve(ctx, platformOrg, accountsApp, totpNextName(accountID))
+	if err != nil || json.Unmarshal([]byte(raw), &p) != nil {
+		return "", pendingSeed{}, nil, false
+	}
+	secret, err = base64.RawStdEncoding.DecodeString(p.Secret)
+	return raw, p, secret, err == nil && len(secret) > 0
+}
+
+// ConfirmRotateTOTP finishes the replacement: a code from the pending seed,
+// from the credential that started it and within fifteen minutes, makes it
+// the account's authenticator (the old seed stops working, and the code
+// just used cannot be used again), and ends every other session and
 // personal sign-in token of the account, so whoever held the old
 // authenticator is out. The caller's own session or token stays;
-// integration tokens are untouched. Attempts count toward the sign-in
-// limits; any refusal, with nothing pending too, is errRotateRefused.
-// Audited as account.totp.rotate.confirm in the platform log.
-func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) error {
+// integration tokens the account made are untouched, and their number is
+// returned. Attempts count toward the account's sign-in lock; any refusal,
+// with nothing pending too, is errRotateRefused. Audited as
+// account.totp.rotate.confirm in the platform log.
+func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (integrationKept int, err error) {
 	ctx = a.with(ctx)
 	acc, err := s.rotatingAccount(ctx, a)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	now := s.now()
 	n, ok, err := s.reserve(ctx, "account:"+acc.ID, now, accountLockAfter)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !ok {
-		return s.rotateRefused(ctx, acc, "locked")
+		return 0, s.rotateRefused(ctx, acc, "locked")
 	}
-	var secret []byte
 	step, matched := int64(0), false
-	if v, err := s.vault.Resolve(ctx, platformOrg, accountsApp, totpNextName(acc.ID)); err == nil {
-		if secret, err = base64.RawStdEncoding.DecodeString(v); err == nil {
-			step, matched = identity.CheckTOTP(secret, code, now, 0)
-		}
+	raw, p, secret, found := s.readPending(ctx, s.vault, acc.ID)
+	if found && acc.TOTP == totpConfirmed && p.By == a.credential() && now.Sub(time.Unix(p.Created, 0)) <= rotatePendingTTL {
+		step, matched = identity.CheckTOTP(secret, code, now, 0)
 	}
 	if !matched {
 		if err := s.failed(ctx, acc, n, now); err != nil {
-			return err
+			return 0, err
 		}
-		return s.rotateRefused(ctx, acc, "code")
+		return 0, s.rotateRefused(ctx, acc, "code")
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		gone, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpNextName(acc.ID), acc.Name)
-		if err != nil {
-			return err
+		if again, _, _, ok := s.readPending(ctx, s.vault.In(tx), acc.ID); !ok || again != raw {
+			return errRotateRefused // replaced, reset or taken since it was read
 		}
-		if !gone { // a concurrent confirm took it
-			return errRotateRefused
+		if _, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpNextName(acc.ID), acc.Name); err != nil {
+			return err
 		}
 		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
 			base64.RawStdEncoding.EncodeToString(secret), acc.Name); err != nil {
 			return err
 		}
-		if err := tx.SetTOTPStep(ctx, acc.ID, step); err != nil {
+		if swapped, err := tx.SetTOTPStep(ctx, acc.ID, step); err != nil {
 			return err
+		} else if !swapped {
+			return errRotateRefused // its TOTP is no longer confirmed
 		}
 		if err := tx.ClearLoginFailures(ctx, "account:"+acc.ID); err != nil {
 			return err
@@ -146,23 +193,26 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) e
 		if err != nil {
 			return err
 		}
+		if integrationKept, err = tx.IntegrationTokensBy(ctx, acc.ID); err != nil {
+			return err
+		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.rotate.confirm",
-			Target: acc.Name, Data: map[string]any{"sessions_ended": sess, "tokens_revoked": toks}})
+			Target: acc.Name, Data: map[string]any{"sessions_ended": sess, "tokens_revoked": toks, "integration_tokens_kept": integrationKept}})
 		return err
 	})
 	if errors.Is(err, errRotateRefused) {
-		return err
+		return 0, s.rotateRefused(ctx, acc, "pending")
 	}
 	if err != nil {
-		return fmt.Errorf("api: confirm TOTP rotation: %w", err)
+		return 0, fmt.Errorf("api: confirm TOTP rotation: %w", err)
 	}
-	return nil
+	return integrationKept, nil
 }
 
 // rotatingAccount is the account a rotation step acts on: the actor's own,
 // reached by its own sign-in (not an integration, box or old owner token).
 func (s *Service) rotatingAccount(ctx context.Context, a Actor) (store.Account, error) {
-	if a.Account == "" || (a.TokenHash == "" && a.SessionHash == "") {
+	if a.Account == "" || a.credential() == "" {
 		return store.Account{}, serviceErr(KindForbidden, "only your own sign-in (sheerglass login, or the web UI) can replace your authenticator")
 	}
 	acc, err := s.st.Account(ctx, a.Account)
@@ -199,6 +249,11 @@ type (
 	ConfirmRotateBody struct {
 		TOTP string `json:"totp"`
 	}
+	// ConfirmRotateResponse says how many integration tokens the account
+	// made still work: the replacement does not end them.
+	ConfirmRotateResponse struct {
+		IntegrationTokensKept int `json:"integration_tokens_kept"`
+	}
 )
 
 // handleRotateTOTP answers POST /v1/account/totp/rotate with the new seed's
@@ -222,9 +277,23 @@ func (s *Server) handleConfirmRotateTOTP(w http.ResponseWriter, r *http.Request,
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if err := s.ConfirmRotateTOTP(r.Context(), p.as(r.Context()), body.TOTP); err != nil {
+	kept, err := s.ConfirmRotateTOTP(r.Context(), p.as(r.Context()), body.TOTP)
+	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, ConfirmRotateResponse{IntegrationTokensKept: kept})
+}
+
+// IntegrationKeptNote is what a confirmed replacement says about the
+// integration tokens the account made, which it does not end ("" for
+// none); where is how to review them, such as "the Tokens page".
+func IntegrationKeptNote(n int, where string) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "1 integration token you created still works; review it on " + where + "."
+	}
+	return fmt.Sprintf("%d integration tokens you created still work; review them on %s.", n, where)
 }

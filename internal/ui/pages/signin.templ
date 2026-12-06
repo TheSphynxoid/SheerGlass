@@ -87,7 +87,7 @@ type EnrolProps struct {
 	// Account is the account being set up.
 	Account string
 	// URI is the otpauth URI of a new seed, and QR its picture (an SVG
-	// from internal/ui/qr: trusted markup). Both are set only in the one
+	// from internal/qr: trusted markup). Both are set only in the one
 	// response that creates the seed; no other page carries them.
 	URI, QR string
 	// Created says the account was just made (by an invite), for the lede.

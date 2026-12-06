@@ -302,7 +302,8 @@ func TestSVG(t *testing.T) {
 	}
 }
 
-// The terminal drawing reads back as the symbol, inside a quiet zone.
+// The terminal drawing reads back as the symbol (light modules are the
+// blocks), inside a four-module border of blocks.
 func TestTerminal(t *testing.T) {
 	text := "otpauth://totp/SheerGlass:dana?secret=JBSWY3DPEHPK3PXP"
 	s, err := Terminal(text)
@@ -315,7 +316,7 @@ func TestTerminal(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
 	n := len(m) + 2*termQuiet
-	if len(lines) != (n+1)/2 {
+	if termQuiet != 4 || len(lines) != (n+1)/2 {
 		t.Fatalf("%d lines, want %d", len(lines), (n+1)/2)
 	}
 	got := make([][]bool, len(m))
@@ -328,16 +329,21 @@ func TestTerminal(t *testing.T) {
 			t.Fatalf("line %d has %d cells, want %d", ly, len(cells), n)
 		}
 		for x, c := range cells {
-			for half, dark := range [2]bool{c == '█' || c == '▀', c == '█' || c == '▄'} {
-				y := 2*ly + half - termQuiet
-				xx := x - termQuiet
-				if y < 0 || y >= len(m) || xx < 0 || xx >= len(m) {
-					if dark {
-						t.Fatalf("dark module in the quiet zone at (%d,%d)", x, 2*ly+half)
+			for half, light := range [2]bool{c == '█' || c == '▀', c == '█' || c == '▄'} {
+				y, xx := 2*ly+half, x
+				inside := y >= termQuiet && y < termQuiet+len(m) && xx >= termQuiet && xx < termQuiet+len(m)
+				switch {
+				case y >= n:
+					if light {
+						t.Fatal("the row past the symbol is drawn")
 					}
-					continue
+				case !inside:
+					if !light {
+						t.Fatalf("dark cell in the quiet zone at (%d,%d)", xx, y)
+					}
+				default:
+					got[y-termQuiet][xx-termQuiet] = !light
 				}
-				got[y][xx] = dark
 			}
 		}
 	}

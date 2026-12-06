@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // rotateWorld is dana with a confirmed authenticator, signed in twice over
@@ -104,10 +105,10 @@ func TestRotateTOTPKeepsTheOldSeedUntilConfirmed(t *testing.T) {
 	}
 	second := uriSecret(t, uri2)
 	w.next()
-	if err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(newSecret, w.clock.Now())); err == nil {
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(newSecret, w.clock.Now())); err == nil {
 		t.Fatal("the replaced pending seed confirmed")
 	}
-	if err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(second, w.clock.Now())); err != nil {
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(second, w.clock.Now())); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -151,7 +152,7 @@ func TestRotateTOTPNeedsTheAccountsOwnSignIn(t *testing.T) {
 		if _, err := w.svc.RotateTOTP(ctx, a, danaPassword, code); kindOf(err) != KindForbidden || err == errRotateRefused {
 			t.Errorf("%s: %v", name, err)
 		}
-		if err := w.svc.ConfirmRotateTOTP(ctx, a, code); kindOf(err) != KindForbidden {
+		if _, err := w.svc.ConfirmRotateTOTP(ctx, a, code); kindOf(err) != KindForbidden {
 			t.Errorf("%s confirm: %v", name, err)
 		}
 	}
@@ -160,7 +161,7 @@ func TestRotateTOTPNeedsTheAccountsOwnSignIn(t *testing.T) {
 func TestConfirmRotateTOTPSwapsTheSeedAndEndsOtherSignIns(t *testing.T) {
 	w := newRotateWorld(t)
 	ctx := context.Background()
-	if err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, "123456"); err != errRotateRefused {
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, "123456"); err != errRotateRefused {
 		t.Errorf("a confirm with nothing pending: %v", err)
 	}
 	w.next()
@@ -174,13 +175,17 @@ func TestConfirmRotateTOTPSwapsTheSeedAndEndsOtherSignIns(t *testing.T) {
 		t.Fatal(err)
 	}
 	integrations := w.count(t, `SELECT COUNT(*) FROM api_tokens WHERE kind='integration'`)
-	if err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(w.secret, w.clock.Now())); err != errRotateRefused {
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(w.secret, w.clock.Now())); err != errRotateRefused {
 		t.Errorf("a code from the old seed confirmed: %v", err)
 	}
 	w.next()
 	code := totpAt(newSecret, w.clock.Now())
-	if err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, code); err != nil {
+	kept, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, code)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Errorf("%d integration tokens kept, want 0 (the one made belongs to the owner)", kept)
 	}
 	// The caller's token stays; the account's other token and session end.
 	if _, err := w.svc.Authenticate(ctx, w.tokenA); err != nil {
@@ -212,7 +217,7 @@ func TestConfirmRotateTOTPSwapsTheSeedAndEndsOtherSignIns(t *testing.T) {
 	}
 	// Nothing is left pending.
 	w.next()
-	if err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(newSecret, w.clock.Now())); err != errRotateRefused {
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(newSecret, w.clock.Now())); err != errRotateRefused {
 		t.Errorf("a second confirm: %v", err)
 	}
 	e := auditEntries(t, w.f, platformOrg, "account.totp.rotate.confirm")
@@ -230,7 +235,7 @@ func TestConfirmRotateTOTPFromASession(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.next()
-	if err := w.svc.ConfirmRotateTOTP(ctx, w.actorUI, totpAt(uriSecret(t, uri), w.clock.Now())); err != nil {
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorUI, totpAt(uriSecret(t, uri), w.clock.Now())); err != nil {
 		t.Fatal(err)
 	}
 	if n := w.count(t, `SELECT COUNT(*) FROM sessions WHERE id_hash=?`, w.session); n != 1 {
@@ -259,8 +264,8 @@ func TestRotateTOTPNeverLogsSecrets(t *testing.T) {
 	ns := uriSecret(t, uri)
 	w.next()
 	newCode := totpAt(ns, w.clock.Now())
-	_ = w.svc.ConfirmRotateTOTP(ctx, w.actorA, "000000")
-	if err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, newCode); err != nil {
+	_, _ = w.svc.ConfirmRotateTOTP(ctx, w.actorA, "000000")
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, newCode); err != nil {
 		t.Fatal(err)
 	}
 	secrets := []string{danaPassword, wrong, oldCode, newCode, w.tokenA, hashToken(w.tokenA), w.session,
@@ -299,7 +304,7 @@ func TestRotateTOTPOverHTTP(t *testing.T) {
 		t.Fatalf("rotate: %+v, %v", res, err)
 	}
 	w.next()
-	if err := cl.ConfirmRotateTOTP(ctx, totpAt(uriSecret(t, res.TOTPURI), w.clock.Now())); err != nil {
+	if _, err := cl.ConfirmRotateTOTP(ctx, totpAt(uriSecret(t, res.TOTPURI), w.clock.Now())); err != nil {
 		t.Fatal(err)
 	}
 	// The box's old owner token is no sign-in.
@@ -316,4 +321,94 @@ func identitySetupKey(t *testing.T, uri string) string {
 		t.Fatal(err)
 	}
 	return k
+}
+
+// pendingWorld starts a rotation from token a and returns the new secret.
+func (w *rotateWorld) startRotation(t *testing.T, a Actor) []byte {
+	t.Helper()
+	uri, err := w.svc.RotateTOTP(context.Background(), a, danaPassword, totpAt(w.secret, w.clock.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.next()
+	return uriSecret(t, uri)
+}
+
+// A pending seed does not outlive a reset of the authenticator it was to
+// replace: after a reset and a new enrolment, it confirms nothing.
+func TestPendingSeedDiesWithAReset(t *testing.T) {
+	w := newRotateWorld(t)
+	ctx := context.Background()
+	pending := w.startRotation(t, w.actorA)
+	op := OwnerActor(org, audit.SourceCLI)
+	if err := w.svc.ResetTOTP(ctx, op, "dana", "lost phone"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.svc.ConfirmSignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, Addr: addrA})
+	if err != nil || res.TOTPURI == "" {
+		t.Fatalf("re-enrol: %+v, %v", res, err)
+	}
+	fresh := uriSecret(t, res.TOTPURI)
+	w.next()
+	if _, err := w.svc.ConfirmSignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(fresh, w.clock.Now()), Addr: addrA}); err != nil {
+		t.Fatal(err)
+	}
+	w.next()
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(pending, w.clock.Now())); err != errRotateRefused {
+		t.Errorf("the old pending seed confirmed: %v", err)
+	}
+	w.next()
+	if _, err := w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(fresh, w.clock.Now()), Addr: addrA}); err != nil {
+		t.Errorf("the re-enrolled seed was replaced: %v", err)
+	}
+}
+
+// Only the credential that started a rotation may confirm it, and only
+// within fifteen minutes.
+func TestPendingSeedBelongsToItsStarterAndExpires(t *testing.T) {
+	w := newRotateWorld(t)
+	ctx := context.Background()
+	pending := w.startRotation(t, w.actorA)
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorUI, totpAt(pending, w.clock.Now())); err != errRotateRefused {
+		t.Errorf("another session confirmed: %v", err)
+	}
+	other, err := w.svc.Authenticate(ctx, w.tokenB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.next()
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, other, totpAt(pending, w.clock.Now())); err != errRotateRefused {
+		t.Errorf("another token confirmed: %v", err)
+	}
+	w.clock.Add(rotatePendingTTL)
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(pending, w.clock.Now())); err != errRotateRefused {
+		t.Errorf("an expired seed confirmed: %v", err)
+	}
+	// Within the time, the starter confirms.
+	w.next()
+	pending = w.startRotation(t, w.actorA)
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(pending, w.clock.Now())); err != nil {
+		t.Errorf("the starter's confirm: %v", err)
+	}
+}
+
+// An integration token the account made survives, and the answer counts it.
+func TestConfirmRotateCountsIntegrationTokensKept(t *testing.T) {
+	w := newRotateWorld(t)
+	ctx := context.Background()
+	if _, err := w.f.st.PutAPIToken(ctx, store.APIToken{Hash: hashToken("ci-token"), OrgID: org, Kind: kindIntegration, Name: "ci",
+		Scopes: []string{"read"}, CreatedBy: w.actorA.Account}); err != nil {
+		t.Fatal(err)
+	}
+	pending := w.startRotation(t, w.actorA)
+	kept, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(pending, w.clock.Now()))
+	if err != nil || kept != 1 {
+		t.Errorf("kept %d, %v; want 1", kept, err)
+	}
+	if es := auditEntries(t, w.f, platformOrg, "account.totp.rotate.confirm"); len(es) != 1 || es[0].Data["integration_tokens_kept"] != float64(1) {
+		t.Errorf("audit: %+v", es)
+	}
+	if note := IntegrationKeptNote(2, "x"); !strings.Contains(note, "2 integration tokens") {
+		t.Errorf("note %q", note)
+	}
 }

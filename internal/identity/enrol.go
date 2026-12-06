@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/TheSphynxoid/sheerglass/internal/ui/qr"
+	"github.com/TheSphynxoid/sheerglass/internal/qr"
 )
 
 // SetupKey is the secret of an otpauth:// URI as an authenticator app's
@@ -44,6 +44,8 @@ func WriteEnrolment(w io.Writer, uri string) error {
 	}
 	if art, err := qr.Terminal(uri); err == nil {
 		fmt.Fprintf(w, "\n%s\n", art)
+	} else {
+		fmt.Fprintln(w, "\n(no QR code: use the setup key)")
 	}
 	fmt.Fprintf(w, "Setup key: %s\n", key)
 	fmt.Fprintf(w, "Account: %s   Issuer: %s   Type: time-based, 6 digits, 30 s\n\n", account, totpIssuer)

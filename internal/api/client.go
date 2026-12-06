@@ -871,10 +871,12 @@ func (c *Client) RotateTOTP(ctx context.Context, password, code string) (RotateT
 }
 
 // ConfirmRotateTOTP finishes the replacement with a code from the new seed;
-// the account's other sessions and sign-in tokens end.
-func (c *Client) ConfirmRotateTOTP(ctx context.Context, code string) error {
-	_, err := c.do(ctx, http.MethodPost, "/v1/account/totp/rotate/confirm", c.Token, ConfirmRotateBody{TOTP: code}, nil)
-	return err
+// the account's other sessions and sign-in tokens end, and the answer says
+// how many integration tokens it made still work.
+func (c *Client) ConfirmRotateTOTP(ctx context.Context, code string) (ConfirmRotateResponse, error) {
+	var out ConfirmRotateResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/totp/rotate/confirm", c.Token, ConfirmRotateBody{TOTP: code}, &out)
+	return out, err
 }
 
 // PlatformOrgs lists every organisation's names, members, apps with their

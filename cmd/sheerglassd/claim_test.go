@@ -188,7 +188,7 @@ func TestClaimOwnerLinksLegacyTokens(t *testing.T) {
 	if strings.Contains(o, claimPassword) {
 		t.Error("claim-owner printed the password")
 	}
-	if !strings.Contains(o, "Setup key: ") || !strings.Contains(o, "already has its own token") {
+	if !strings.Contains(o, "Setup key: ") || !strings.Contains(o, "Done: the box already has its own token") {
 		t.Errorf("no setup key, or no note that the box token exists:\n%s", o)
 	}
 	ctx := context.Background()

@@ -336,7 +336,7 @@ func TestUnknownAccessPanics(t *testing.T) {
 	for _, rt := range routeTable {
 		switch {
 		case rt.access.kind == byPerm && rt.access.need != 0:
-		case rt.access == operatorOnly, rt.access == nodeOnly, rt.access == anyone:
+		case rt.access == operatorOnly, rt.access == nodeOnly, rt.access == anyone, rt.access == signedIn:
 		default:
 			t.Errorf("%s has access %+v", rt.pattern, rt.access)
 		}

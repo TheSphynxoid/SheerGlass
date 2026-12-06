@@ -306,9 +306,12 @@ func (c *CLI) rotateTOTP(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		err = cl.ConfirmRotateTOTP(ctx, code)
+		done, err := cl.ConfirmRotateTOTP(ctx, code)
 		if err == nil {
 			fmt.Fprintln(c.Stdout, "Your authenticator was replaced. Your other sessions and sign-in tokens were ended; this token stays.")
+			if note := api.IntegrationKeptNote(done.IntegrationTokensKept, "the Tokens page (sheerglass tokens)"); note != "" {
+				fmt.Fprintln(c.Stdout, note)
+			}
 			return nil
 		}
 		var ae *api.Error

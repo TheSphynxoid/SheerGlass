@@ -168,14 +168,13 @@ func runClaimOwner(args []string, out io.Writer) error {
 	if err := identity.WriteEnrolment(out, res.TOTPURI); err != nil {
 		return err
 	}
-	step3 := "   (this gives the box its own token, for upgrades)"
+	step3 := "On the box: sudo sheerglassd box-token\n   (this gives the box its own token, for upgrades)"
 	if _, err := os.Stat(*boxPath); err == nil {
-		step3 = "   (the box already has its own token at " + *boxPath + "; run this only to replace it)"
+		step3 = "Done: the box already has its own token at " + *boxPath
 	}
 	fmt.Fprintf(out, `
 2. On your laptop, sign in and confirm the authenticator: sheerglass login --confirm
-3. On the box: sudo sheerglassd box-token
-%s
+3. %s
 4. Keep a root-only copy of /etc/sheerglass/owner.token until you will never roll back past v0.8.0.
 5. Then retire the old owner token: sudo sheerglassd revoke-legacy-tokens
    Do step 3 before step 5.

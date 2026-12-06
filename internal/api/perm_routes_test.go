@@ -100,6 +100,11 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 				t.Errorf("%s: a node route outside /v1/nodes/{id}/", rt.pattern)
 			}
 			continue
+		case byAccount:
+			if _, path, _ := strings.Cut(rt.pattern, " "); !strings.HasPrefix(path, "/v1/account/") {
+				t.Errorf("%s: an account route outside /v1/account/", rt.pattern)
+			}
+			continue
 		case byNobody:
 			if !slices.Contains(tokenless, rt.pattern) {
 				t.Errorf("%s: tokenless; only %v may be", rt.pattern, tokenless)

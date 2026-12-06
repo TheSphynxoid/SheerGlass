@@ -583,16 +583,20 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   code from the current one, prints the new seed once, then asks for a
   code from the new one (three tries). The old authenticator works until
   that code is accepted, so a bad scan cannot lock you out; starting again
-  replaces an unconfirmed new seed. Confirming ends your *other* sessions
-  and sign-in tokens (not this token, not integration tokens). Only your
-  own sign-in can do it (a sign-in token or the web UI's Account page,
-  "Replace authenticator"), not an integration, box or old owner token,
-  and the account needs an organisation. Wrong password or code,
-  or too many attempts, is one refusal (403) and counts toward the
+  replaces an unconfirmed new seed. The new seed can be confirmed only by
+  the sign-in that started it, within 15 minutes, and a reset of your
+  authenticator by an operator cancels it. Confirming ends your *other*
+  sessions and sign-in tokens (not this token) and says how many
+  integration tokens you created still work (they are not ended; review
+  them with `sheerglass tokens`). Only your own sign-in can do it (a
+  sign-in token or the web UI's Account page, "Replace authenticator"),
+  not an integration, box or old owner token; the web UI needs an
+  organisation, the API does not. Wrong password or code, or too many
+  attempts, is one refusal (403) and counts toward the account's
   five-failure lock. API: `POST /v1/account/totp/rotate` (body
   `{"password":"...","totp":"123456"}`, answers `{"totp_uri":"..."}`,
   `no-store`) and `POST /v1/account/totp/rotate/confirm` (body
-  `{"totp":"123456"}`; 204). Audited in the `_platform` log as
+  `{"totp":"123456"}`; answers `{"integration_tokens_kept":N}`). Audited in the `_platform` log as
   `account.totp.rotate.start` and `account.totp.rotate.confirm` (names and
   counts, never a secret). A lost authenticator is `platform accounts
   reset-totp` instead.
