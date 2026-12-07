@@ -72,8 +72,11 @@ type Agent struct {
 	// the server's latest challenge, spent by the next report.
 	keyRefused bool
 	keyAcked   bool // a report carrying the current key succeeded
-	stagedBad  bool // an unusable node.key.next was logged
-	keyProof   string
+	// noChallenge: the last poll asked for a challenge and the server gave
+	// none (it holds no key for this node).
+	noChallenge bool
+	stagedBad   bool // an unusable node.key.next was logged
+	keyProof    string
 
 	current *model.Assignment // last applied (or attempted) assignment
 	applied int64             // its generation
@@ -181,7 +184,17 @@ func (a *Agent) Run(ctx context.Context) error {
 		// A key not yet known to the control plane goes first, so nothing
 		// is served to this node in the clear once it has one.
 		if a.keyUnacked() {
-			a.report(ctx, nil)
+			if a.report(ctx, nil); a.keyUnacked() {
+				// Not acknowledged: do not fetch what may be sent in the clear.
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err := a.wait(ctx, backoff, nil); err != nil {
+					return err
+				}
+				backoff = min(backoff*2, a.MaxBackoff)
+				continue
+			}
 		}
 		next, target, err := a.poll(ctx)
 		if err != nil {
@@ -238,6 +251,8 @@ func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
 	a.refreshStaged()
 	ans, err := a.Client.PollKey(pctx, a.NodeID, a.seen, a.Version, a.keys != nil && a.keys.Next != nil)
 	if err == nil {
+		rotate := a.keys != nil && a.keys.Next != nil
+		a.noChallenge = rotate && ans.KeyChallenge == ""
 		a.takeChallenge(ans.KeyChallenge)
 	}
 	return ans.Assignment, ans.TargetVersion, err
@@ -466,6 +481,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	}
 	if r.PublicKey != "" {
 		a.keyAcked = true
+		a.noChallenge = false
 		if r.KeyProof != "" {
 			// The server holds the new key now: it is the node's key. What
 			// is sealed to the old one still opens (the old key stays in

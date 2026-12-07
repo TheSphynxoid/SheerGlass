@@ -146,10 +146,11 @@ type fakeServer struct {
 	// queries collects the raw query of every poll; challenge, if set, is
 	// the sealed key challenge every poll answer carries; refuseKey makes
 	// a report that carries a public key answer 400 (no proof).
-	queries   []string
-	keyedPoll []bool // per poll: had a report with a public key arrived before it
-	challenge string
-	refuseKey bool
+	queries     []string
+	failReports int    // the next this many reports answer 500 and are not recorded
+	keyedPoll   []bool // per poll: had a report with a public key arrived before it
+	challenge   string
+	refuseKey   bool
 }
 
 func newFakeServer(t *testing.T, as ...*model.Assignment) *fakeServer {
@@ -204,6 +205,12 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		var rep api.Report
 		json.Unmarshal(b, &rep)
 		fs.mu.Lock()
+		if fs.failReports > 0 {
+			fs.failReports--
+			fs.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		fs.reports = append(fs.reports, rep)
 		fs.raw = append(fs.raw, string(b))
 		refuse := fs.refuseKey && rep.PublicKey != ""
@@ -630,6 +637,7 @@ func TestReportTimeoutKeepsLoopGoing(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
 	a.ReportTimeout = 50 * time.Millisecond
+	a.keyAcked = true // the key is known; only reports hang
 	runFor(t, a, func() bool { return fs.polls() >= 3 })
 }
 

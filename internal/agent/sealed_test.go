@@ -764,3 +764,87 @@ func TestUpgradedAgentReportsItsKeyBeforeItsFirstPoll(t *testing.T) {
 		t.Errorf("the first poll came before a report carrying the key (keyed per poll: %v)", fs.keyedPoll)
 	}
 }
+
+func TestRotateKeyWaitsForTheLastRotationToFinish(t *testing.T) {
+	dir := t.TempDir()
+	nodeKey(t, dir)
+	prev := newKeyPair(t)
+	if err := seal.Save(filepath.Join(dir, KeyPrevFile), prev); err != nil {
+		t.Fatal(err)
+	}
+	_, err := RotateKey(dir)
+	if err == nil || !strings.Contains(err.Error(), "still finishing") {
+		t.Fatalf("err = %v, want a refusal naming the unfinished rotation", err)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, KeyNextFile)); !errors.Is(serr, os.ErrNotExist) {
+		t.Error("a key was staged")
+	}
+	os.Remove(filepath.Join(dir, KeyPrevFile))
+	if _, err := RotateKey(dir); err != nil {
+		t.Errorf("after the retired key went: %v", err)
+	}
+}
+
+// A key the server has not acknowledged is not left to chance: when its
+// report fails, the agent does not poll (it could be served plaintext).
+func TestNoPollWhileTheKeyIsUnacknowledged(t *testing.T) {
+	dir := t.TempDir() // no key, no persisted assignment
+	fs := newFakeServer(t, asg(1, "sg-a-web"))
+	fs.failReports = 1
+	rt := &fakeRuntime{}
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	runFor(t, a, func() bool { return count(rt.appliedGens(), 1) >= 1 })
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.keyedPoll) == 0 {
+		t.Fatal("no poll")
+	}
+	for i, k := range fs.keyedPoll {
+		if !k {
+			t.Errorf("poll %d was made before the server had acknowledged the key", i)
+		}
+	}
+}
+
+// A key staged before the server ever heard of the current one: the server
+// answers rotate=1 with no challenge, so the current key goes first (on
+// trust), then the rotation proceeds with proof.
+func TestUnackedKeyThenRotateSendsTheCurrentKeyFirst(t *testing.T) {
+	dir := t.TempDir()
+	cur := nodeKey(t, dir)
+	id, err := RotateKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _ := seal.Load(filepath.Join(dir, KeyNextFile))
+	fs := newFakeServer(t)
+	a := newTestAgent(t, fs.srv.URL, dir, &fakeRuntime{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	hasKey := func(pub, proof string) func() bool {
+		return func() bool {
+			fs.mu.Lock()
+			defer fs.mu.Unlock()
+			for _, r := range fs.reports {
+				if r.PublicKey == pub && r.KeyProof == proof {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	waitFor(t, hasKey(seal.EncodePublic(cur.Public), ""))
+	// Now the server holds the key and challenges.
+	nonce := "bm9uY2Utbm9uY2Utbm9uY2Utbm9uY2Utbm9uY2U="
+	ch, _ := seal.Seal(cur.Public, seal.ChallengeBinding("n-1"), seal.ChallengeName, nonce)
+	fs.mu.Lock()
+	fs.challenge = ch
+	fs.mu.Unlock()
+	waitFor(t, hasKey(seal.EncodePublic(next.Public), nonce))
+	waitFor(t, func() bool {
+		k, err := seal.Load(filepath.Join(dir, KeyFile))
+		return err == nil && k.KeyID() == id
+	})
+}

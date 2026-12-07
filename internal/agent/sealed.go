@@ -72,6 +72,11 @@ func RotateKey(stateDir string) (keyID string, err error) {
 		}
 		return "", err
 	}
+	// A rotation's retired key is kept until an assignment sealed to the new
+	// key is kept; staging another now could leave nothing that opens it.
+	if _, err := os.Stat(filepath.Join(stateDir, KeyPrevFile)); err == nil {
+		return "", fmt.Errorf("a previous rotation is still finishing (%s exists); try again after the node has applied its next assignment", filepath.Join(stateDir, KeyPrevFile))
+	}
 	// The server may be sealing to a staged key already; replacing it
 	// would strand what is sealed to it.
 	if _, err := os.Stat(filepath.Join(stateDir, KeyNextFile)); err == nil {
@@ -261,6 +266,12 @@ func (a *Agent) reportKey() (pub, proof string) {
 	}
 	if a.keys.Next != nil {
 		if a.keyProof == "" {
+			// The server holds no key for this node (it answered the request
+			// for a challenge with none): the current key is the first key,
+			// taken on trust, and the rotation goes on from there.
+			if a.noChallenge && !a.keyAcked && !a.keyRefused {
+				return seal.EncodePublic(a.keys.Current.Public), ""
+			}
 			return "", ""
 		}
 		return seal.EncodePublic(a.keys.Next.Public), a.keyProof
@@ -276,7 +287,7 @@ func (a *Agent) reportKey() (pub, proof string) {
 // sent with the first report there is; one report more is not made for it.)
 func (a *Agent) keyDue() bool {
 	pub, proof := a.reportKey()
-	return pub != "" && proof != ""
+	return pub != "" && (proof != "" || (a.keys.Next != nil && a.noChallenge))
 }
 
 // takeChallenge opens the server's key challenge (a nonce sealed to the key
