@@ -88,7 +88,7 @@ func DomainsPanel(p AppProps) templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<section id=\"domains-panel\" class=\"panel\" aria-labelledby=\"domains-h\"><h2 id=\"domains-h\" class=\"section-title\">Domains</h2>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<section id=\"domains-panel\" class=\"panel\" aria-labelledby=\"domains-h\"><h2 id=\"domains-h\" class=\"sr-only\">Domains</h2>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

@@ -18,7 +18,7 @@ type PlatformAuditProps struct {
 // invites. No organisation's own audit is in it.
 templ PlatformAudit(p PlatformAuditProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("Platform audit", "the platform log")
+		@components.PageHeader("Platform audit", "")
 		<section class="panel" aria-labelledby="platform-audit-filter-h">
 			<h2 id="platform-audit-filter-h" class="section-title">Filter</h2>
 			<form class="action-form" method="get" action="/platform/audit">

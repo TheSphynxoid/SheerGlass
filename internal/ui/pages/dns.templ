@@ -28,13 +28,15 @@ type DNSProps struct {
 	Routes   []DNSRouteRow
 	Warnings []WarnLine
 	Notice   *Notice
+	// NoCloudflare: Cloudflare is not connected, so nothing is created.
+	NoCloudflare bool
 }
 
 // DNS lists what SheerGlass created in Cloudflare: its DNS records and its
 // tunnel's routes.
 templ DNS(p DNSProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("DNS and routes", "What SheerGlass created in Cloudflare")
+		@components.PageHeader("DNS and routes", "")
 		for _, w := range p.Warnings {
 			@components.Banner(components.BannerWarn, w.Word, nil) {
 				{ w.Message }
@@ -48,7 +50,11 @@ templ DNS(p DNSProps) {
 		<section class="panel" aria-labelledby="dns-h">
 			<h2 id="dns-h" class="section-title">DNS records</h2>
 			if len(p.Records) == 0 {
-				<p class="panel-note">No DNS record yet. Records appear once an app with a domain is deployed in a managed zone.</p>
+				if p.NoCloudflare {
+					<p class="panel-note">Cloudflare is not connected. <a class="link" href="/settings/cloudflare">Connect it in Settings</a>.</p>
+				} else {
+					<p class="panel-note">No DNS record yet. Records appear once an app with a domain is deployed in a managed zone.</p>
+				}
 			} else {
 				<table class="tbl">
 					<thead>
@@ -108,7 +114,11 @@ templ DNS(p DNSProps) {
 		<section class="panel" aria-labelledby="routes-h">
 			<h2 id="routes-h" class="section-title">Tunnel routes</h2>
 			if len(p.Routes) == 0 {
-				<p class="panel-note">No route in the tunnel, or no tunnel yet.</p>
+				if p.NoCloudflare {
+					<p class="panel-note">No tunnel: Cloudflare is not connected.</p>
+				} else {
+					<p class="panel-note">No route in the tunnel yet.</p>
+				}
 			} else {
 				<table class="tbl">
 					<thead>

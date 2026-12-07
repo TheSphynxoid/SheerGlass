@@ -18,12 +18,20 @@ import (
 func TestSecretsPageListsNames(t *testing.T) {
 	f := newSecretsFixture(t)
 	page := getPage(t, f, "/secrets")
-	for _, want := range []string{"galerie", "_platform", "SESSION_SECRET", "DB_PASSWORD", "B2_RESTIC_PASSWORD",
-		"CLOUDFLARE_API_TOKEN", "set-only", `/settings/cloudflare`, `type="password"`, `action="/secrets/galerie"`,
-		`action="/secrets/_platform"`} {
+	for _, want := range []string{`href="/apps/galerie/env"`, "B2_RESTIC_PASSWORD",
+		"CLOUDFLARE_API_TOKEN", "set-only", `/settings/cloudflare`, `type="password"`, `action="/secrets/_platform"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q", want)
 		}
+	}
+	// A deployed app's secrets are on its own page, not here.
+	for _, nope := range []string{"SESSION_SECRET", `action="/secrets/galerie"`} {
+		if strings.Contains(page, nope) {
+			t.Errorf("the page carries %q", nope)
+		}
+	}
+	if env := getPage(t, f, "/apps/galerie/env"); !strings.Contains(env, "SESSION_SECRET") || !strings.Contains(env, "Rotate") {
+		t.Error("the app's Env and secrets page lacks its secrets or Rotate")
 	}
 	for kind, v := range f.secretValues {
 		if strings.Contains(page, v) {

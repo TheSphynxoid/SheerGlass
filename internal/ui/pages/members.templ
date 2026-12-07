@@ -86,7 +86,7 @@ templ Members(p MembersProps) {
 				</tbody>
 			</table>
 			if p.Manage {
-				<p class="panel-note">Changing a role or removing a member also ends that member's tokens and sessions here. The last owner cannot be demoted or removed.</p>
+				<p class="panel-note">Changing a role or removing a member ends their tokens and sessions here.</p>
 			}
 		</section>
 		if len(p.InviteRoles) > 0 {

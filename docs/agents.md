@@ -178,7 +178,9 @@ latest deployment), `/apps/<app>/deployments` (history, redeploy),
 `/apps/<app>/resources`, `/apps/<app>/backups`, `/apps/<app>/logs` (logs
 and metrics), `/apps/<app>/settings` (the spec explained, with the
 dashboard's domain overrides marked) and `/apps/<app>/audit` (the audit log
-filtered to the app). "← All apps" goes back to `/apps`.
+filtered to the app). "← All apps" goes back to `/apps`. The top-level
+`/secrets` page holds the platform's secrets and those of apps not deployed
+yet; a deployed app's secrets are set and rotated on `/apps/<app>/env`.
 
 ### Deploy an app
 

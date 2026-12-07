@@ -322,7 +322,7 @@ templ NoticeLine(n Notice) {
 templ DeploymentsPanel(p AppProps) {
 	<section id="deployments-panel" class="panel" aria-labelledby="deployments-h">
 		<div class="panel-head">
-			<h2 id="deployments-h" class="section-title">Deployments</h2>
+			<h2 id="deployments-h" class="sr-only">Deployments</h2>
 			if len(p.Deployments) > 0 {
 				<form class="panel-head-actions" method="post" action={ templ.SafeURL(appPath(p.Name, "/redeploy/preview")) } { redeployPreviewPost(p.Name)... }>
 					<input type="hidden" name="csrf" value={ p.CSRF }/>
@@ -482,7 +482,7 @@ templ EnvPanel(p AppProps) {
 				</button>
 			</form>
 		}
-		<p class="panel-note">A change applies at the next deploy. Reset puts the spec file's value back.</p>
+		<p class="panel-note">Applies at the next deploy.</p>
 	</section>
 }
 
@@ -500,6 +500,7 @@ templ SecretsPanel(p AppProps) {
 					<tr>
 						<th scope="col">Name</th>
 						<th scope="col">Last set</th>
+						<th scope="col"><span class="sr-only">Rotate</span></th>
 					</tr>
 				</thead>
 				<tbody>
@@ -507,20 +508,26 @@ templ SecretsPanel(p AppProps) {
 						<tr>
 							<td><b>{ s.Name }</b></td>
 							<td class="cell-muted">{ s.Set }</td>
+							<td class="cell-end">
+								<details class="rotate">
+									<summary id={ "rotate-" + s.Name } class="btn"><span class="when-closed">Rotate</span><span class="when-open">Cancel</span></summary>
+									@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Name: s.Name, Button: "Rotate"})
+								</details>
+							</td>
 						</tr>
 					}
 				</tbody>
 			</table>
 		}
 		@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Button: "Set secret"})
-		<p class="panel-note">Secret values are never shown. Setting one again rotates it; a deploy picks it up.</p>
+		<p class="panel-note">Values are never shown. Applies at the next deploy.</p>
 	</section>
 }
 
 // BackupsPanel is the app's backup state with the run and check actions.
 templ BackupsPanel(p AppProps) {
 	<section id="backups-panel" class="panel" aria-labelledby="backups-h">
-		<h2 id="backups-h" class="section-title">Backups</h2>
+		<h2 id="backups-h" class="sr-only">Backups</h2>
 		@SectionNotice(p.Notice, "backups")
 		if len(p.Backups) == 0 {
 			<p class="panel-note">This app has nothing to back up.</p>

@@ -71,16 +71,35 @@
   // A <details data-keep-open id> (the checklist's Dismissed list) keeps
   // its open state when a live refresh or an action swaps it for a new,
   // closed one.
+  // One that is also data-remember (the first-run checklist) keeps it
+  // across page loads too, in this browser.
   var keepOpen = {};
+  function remembered(id) {
+    try {
+      var v = localStorage.getItem("sg-open:" + id);
+      return v === null ? null : v === "1";
+    } catch (_) {
+      return null;
+    }
+  }
   document.addEventListener("toggle", function (e) {
     var d = e.target;
-    if (d && d.matches && d.matches("details[data-keep-open][id]")) keepOpen[d.id] = d.open;
+    if (!d || !d.matches || !d.matches("details[data-keep-open][id]")) return;
+    keepOpen[d.id] = d.open;
+    if (d.hasAttribute("data-remember")) {
+      try {
+        localStorage.setItem("sg-open:" + d.id, d.open ? "1" : "0");
+      } catch (_) {}
+    }
   }, true);
   function restoreOpen() {
     document.querySelectorAll("details[data-keep-open][id]").forEach(function (d) {
-      if (Object.prototype.hasOwnProperty.call(keepOpen, d.id) && d.open !== keepOpen[d.id]) d.open = keepOpen[d.id];
+      var want = Object.prototype.hasOwnProperty.call(keepOpen, d.id) ? keepOpen[d.id] : null;
+      if (want === null && d.hasAttribute("data-remember")) want = remembered(d.id);
+      if (want !== null && d.open !== want) d.open = want;
     });
   }
+  restoreOpen();
   document.addEventListener("htmx:load", restoreOpen);
   document.addEventListener("htmx:afterSettle", restoreOpen);
   document.addEventListener("htmx:sseMessage", restoreOpen);

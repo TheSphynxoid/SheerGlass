@@ -293,7 +293,7 @@ func TestLeaveOrg(t *testing.T) {
 	owner, ownerCookie := f.client, f.cookie
 	vera := f.account(t, "vera", api.RoleViewer)
 	f.signInAs(t, vera)
-	if b := f.pageText(t, f.client, "/account"); !strings.Contains(b, "with the role viewer") || !strings.Contains(b, `action="/org/leave"`) {
+	if b := f.pageText(t, f.client, "/account"); !strings.Contains(b, "<dd>viewer</dd>") || !strings.Contains(b, `action="/org/leave"`) {
 		t.Error("the account page lacks the role or the leave form")
 	}
 	if res := f.post(t, "/org/leave", nil); res.StatusCode != http.StatusBadRequest || !f.signedIn(t, f.client) {

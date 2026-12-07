@@ -100,7 +100,16 @@ func TestOverviewRenders(t *testing.T) {
 func TestOverviewWarnings(t *testing.T) {
 	f := newSecretsFixture(t)
 	node, id := overviewNode(t, f)
+	// While the checklist lists the off-box backup as to do, it says it
+	// once, there; dismissed, the warning is the banner.
 	b := getPage(t, f, "/")
+	if bannerOf(b, "banner-warn", backup.NoSelfBackup) != "" {
+		t.Error("the self-backup warning shows beside its open checklist item")
+	}
+	if res := f.post(t, "/checklist/offbox-backup/dismiss", nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("dismiss: %d", res.StatusCode)
+	}
+	b = getPage(t, f, "/")
 	warn := bannerOf(b, "banner-warn", backup.NoSelfBackup)
 	if warn == "" {
 		t.Fatalf("no warn banner with %q", backup.NoSelfBackup)

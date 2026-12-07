@@ -20,12 +20,13 @@ const dismissedKey = "ui.checklist.dismissed"
 // overviewChecklist is the checklist slot's content: the panel while some
 // item is open and not dismissed, or while a dismissed item is still open
 // (then only its folded list, so it can be restored); nil when nothing is
-// left to do.
-func (u *UI) overviewChecklist(ctx context.Context, org, csrf string) (templ.Component, error) {
+// left to do. open is the items the panel lists as still to do.
+func (u *UI) overviewChecklist(ctx context.Context, org, csrf string) (c templ.Component, open map[string]bool, err error) {
 	items, err := u.svc.Checklist(ctx, org)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	open = map[string]bool{}
 	p := pages.ChecklistProps{CSRF: csrf}
 	var todo bool // an item is open and not dismissed
 	for _, it := range items {
@@ -39,15 +40,16 @@ func (u *UI) overviewChecklist(ctx context.Context, org, csrf string) (templ.Com
 		default:
 			p.Items = append(p.Items, row)
 			todo = todo || !it.Done
+			open[it.ID] = !it.Done
 		}
 	}
 	if !todo && len(p.Dismissed) == 0 {
-		return nil, nil
+		return nil, open, nil
 	}
 	if !todo {
 		p.Items = nil
 	}
-	return pages.Checklist(p), nil
+	return pages.Checklist(p), open, nil
 }
 
 // dismissChecklist dismisses item: ui.checklist.dismissed gains it. The

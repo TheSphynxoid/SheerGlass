@@ -2,7 +2,7 @@ package pages
 
 import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
 
-// LogsProps is the Logs & metrics page. Apps, Services and Windows are the
+// LogsProps is the Logs and metrics page. Apps, Services and Windows are the
 // filter rows (links that reload the page); MetricsURL and LogsURL are
 // empty without an app; MetricsURL is also empty without telemetry, when
 // the log panel reads the nodes' past lines and ends.
@@ -21,7 +21,7 @@ type LogsProps struct {
 // Logs reads one app's logs live and charts its CPU and memory.
 templ Logs(p LogsProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("Logs & metrics", "")
+		@components.PageHeader("Logs and metrics", "")
 		if p.App == "" {
 			<section class="panel" aria-labelledby="logs-none-h">
 				<h2 id="logs-none-h" class="section-title">Logs and metrics</h2>

@@ -11,7 +11,7 @@ import templruntime "github.com/a-h/templ/runtime"
 
 import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
 
-// LogsProps is the Logs & metrics page. Apps, Services and Windows are the
+// LogsProps is the Logs and metrics page. Apps, Services and Windows are the
 // filter rows (links that reload the page); MetricsURL and LogsURL are
 // empty without an app; MetricsURL is also empty without telemetry, when
 // the log panel reads the nodes' past lines and ends.
@@ -57,7 +57,7 @@ func Logs(p LogsProps) templ.Component {
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Err = components.PageHeader("Logs & metrics", "").Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = components.PageHeader("Logs and metrics", "").Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

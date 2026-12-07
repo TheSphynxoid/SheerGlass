@@ -67,7 +67,7 @@ func TestLayoutSidebar(t *testing.T) {
 		{"/", "Overview", "overview"},
 		{"/apps", "Apps", "apps"},
 		{"/backups", "Backups", "backups"},
-		{"/logs", "Logs &amp; metrics", "logs"},
+		{"/logs", "Logs and metrics", "logs"},
 		{"/secrets", "Secrets", "secrets"},
 		{"/nodes", "Nodes", "nodes"},
 		{"/dns", "DNS", "dns"},

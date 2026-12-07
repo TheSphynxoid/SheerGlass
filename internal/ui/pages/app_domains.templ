@@ -64,7 +64,7 @@ func zoneSelected(p AppProps) string {
 // change, the preview with its confirmation, and the reset to the file.
 templ DomainsPanel(p AppProps) {
 	<section id="domains-panel" class="panel" aria-labelledby="domains-h">
-		<h2 id="domains-h" class="section-title">Domains</h2>
+		<h2 id="domains-h" class="sr-only">Domains</h2>
 		@SectionNotice(p.Notice, SecDomains)
 		if len(p.Domains) == 0 {
 			<p class="panel-note">No service of this app is exposed, so it has no domain. A service gets one with <code>expose:</code> in sheerglass.yaml.</p>

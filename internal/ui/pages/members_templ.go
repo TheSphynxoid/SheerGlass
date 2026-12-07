@@ -313,7 +313,7 @@ func Members(p MembersProps) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if p.Manage {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 27, "<p class=\"panel-note\">Changing a role or removing a member also ends that member's tokens and sessions here. The last owner cannot be demoted or removed.</p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 27, "<p class=\"panel-note\">Changing a role or removing a member ends their tokens and sessions here.</p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

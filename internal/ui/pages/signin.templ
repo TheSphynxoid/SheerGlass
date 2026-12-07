@@ -32,7 +32,6 @@ templ SignInPage(p SignInProps) {
 				<div class="brand brand-lg">
 					@components.Wordmark()
 				</div>
-				<p class="signin-lede">Sign in with your account, its password and a code from your authenticator app.</p>
 				if p.Refused {
 					@components.Banner(components.BannerErr, "Refused", nil) {
 						That account, password or code was not accepted.
