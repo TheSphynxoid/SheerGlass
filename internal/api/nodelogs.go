@@ -18,6 +18,8 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
 // Node log reads. A past read of an app's logs asks each node holding the
@@ -288,6 +290,90 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 		}
 	}()
 	return &logsReader{PipeReader: out, cancel: cancel}, nil
+}
+
+// logsStoreDown is the first line of a past read whose telemetry store
+// did not answer: the telemetry node's own lines are then read from the
+// node. It carries no detail of the failure (the server log does).
+const logsStoreDown = "# the telemetry store did not answer; reading its node instead\n"
+
+// pastLogs reads app's past logs: every node holding it through
+// readNodeLogs; with telemetry on (q not nil) the telemetry node's lines
+// come from the store instead, merged by time with the other nodes'. The
+// store is asked even when the telemetry node holds none of the app now,
+// for its history (an app removed or moved off the node). A store that
+// cannot be opened is logged, and the telemetry node is read like the
+// others, after logsStoreDown.
+func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, org, app, service string, since time.Duration) (io.ReadCloser, error) {
+	cs, err := s.logContainers(ctx, org, app, service)
+	if err != nil {
+		return nil, err
+	}
+	var holding []string
+	for node, c := range cs {
+		if len(c) > 0 {
+			holding = append(holding, node)
+		}
+	}
+	slices.Sort(holding)
+	if q == nil {
+		return s.readNodeLogs(ctx, org, app, service, since, holding)
+	}
+	store, err := q.Logs(ctx, org, app, service, since, false)
+	if err != nil {
+		storeError(err) // logged; the output carries no detail
+		rc, err := s.readNodeLogs(ctx, org, app, service, since, holding)
+		if err != nil {
+			return nil, err
+		}
+		return &prefixedLogs{Reader: io.MultiReader(strings.NewReader(logsStoreDown), rc), Closer: rc}, nil
+	}
+	others := holding
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+	if tp := telemetryNode(snap, nodes); tp != nil {
+		others = slices.DeleteFunc(slices.Clone(holding), func(n string) bool { return n == tp.nodeID })
+	}
+	nodeLines, err := s.readNodeLogs(ctx, org, app, service, since, others)
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+	return s.mergeStreams(ctx, store, nodeLines), nil
+}
+
+// prefixedLogs is a read with a line given before it.
+type prefixedLogs struct {
+	io.Reader
+	io.Closer
+}
+
+// mergeStreams merges the line streams srcs by time (mergeLogs) as they
+// arrive. It owns them: closing the result, or ctx ending, closes them
+// all; a reader that takes nothing for the idle time is cut as in
+// readNodeLogs.
+func (s *Service) mergeStreams(ctx context.Context, srcs ...io.ReadCloser) io.ReadCloser {
+	rctx, cancel := context.WithCancel(ctx)
+	out, merged := io.Pipe()
+	context.AfterFunc(rctx, func() {
+		for _, r := range srcs {
+			r.Close()
+		}
+		merged.CloseWithError(errLogsReaderGone) // no-op once the merge ended
+	})
+	rs := make([]io.Reader, len(srcs))
+	for i, r := range srcs {
+		rs[i] = r
+	}
+	idle := s.idle()
+	go func() {
+		defer cancel()
+		merged.CloseWithError(mergeLogs(rs, idleWriter{pw: merged, idle: idle}))
+	}()
+	return &logsReader{PipeReader: out, cancel: cancel}
 }
 
 // logsReader is a node log read's merged lines; Close ends the read.

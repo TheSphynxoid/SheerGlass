@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
@@ -20,7 +22,12 @@ import (
 // of galerie's fragment.
 func twoNodes(t *testing.T) (*fixture, *Client, string) {
 	t.Helper()
-	f := deployedGalerie(t)
+	return twoNodesOf(t, deployedGalerie(t))
+}
+
+// twoNodesOf adds the second node to the deployed f.
+func twoNodesOf(t *testing.T, f *fixture) (*fixture, *Client, string) {
+	t.Helper()
 	c, id := registerNodeNamed(t, f, "box2")
 	if _, err := f.st.DB().ExecContext(context.Background(), `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
 		SELECT org_id, app, ?, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
@@ -537,3 +544,178 @@ func TestMergeLogsSourceError(t *testing.T) {
 type iotestErr struct{ err error }
 
 func (e iotestErr) Read([]byte) (int, error) { return 0, e.err }
+
+// logsOf reads galerie's past logs through Service.Logs, whole, in the
+// background.
+func logsOf(ctx context.Context, f *fixture, follow bool) <-chan logsResult {
+	ch := make(chan logsResult, 1)
+	go func() {
+		rc, err := f.srv.Service().Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "", time.Hour, follow)
+		if err != nil {
+			ch <- logsResult{err: err}
+			return
+		}
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		ch <- logsResult{out: string(b), err: err}
+	}()
+	return ch
+}
+
+// telemetryTwoNodes is galerie deployed with telemetry on node "box" (the
+// fixture's node, store served by fakeStores: one line at 2026-12-02T10:00:00Z)
+// and a copy of it on box2.
+func telemetryTwoNodes(t *testing.T, conf config.TelemetryConf) (*fixture, *Client, string) {
+	t.Helper()
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	return twoNodesOf(t, f)
+}
+
+func TestLogsTelemetryOffReadsNodes(t *testing.T) {
+	f, other, otherID := twoNodes(t)
+	ch := logsOf(context.Background(), f, false)
+	a := nextLogs(t, f.node, f.nodeID)
+	b := nextLogs(t, other, otherID)
+	answerAsync(f.node, f.nodeID, a.ID, strings.NewReader("2026-12-07T10:00:00Z web a1\n"))
+	answerAsync(other, otherID, b.ID, strings.NewReader("2026-12-07T09:00:00Z web b1\n"))
+	r := logsDone(t, ch)
+	if want := "2026-12-07T09:00:00Z web b1\n2026-12-07T10:00:00Z web a1\n"; r.err != nil || r.out != want {
+		t.Fatalf("logs %q %v, want %q", r.out, r.err, want)
+	}
+}
+
+func TestLogsTelemetryOnMixesStoreAndOtherNodes(t *testing.T) {
+	conf, queries := fakeStores(t)
+	f, other, otherID := telemetryTwoNodes(t, conf)
+	ch := logsOf(context.Background(), f, false)
+	// Only box2 is read through its agent: the store covers box.
+	b := nextLogs(t, other, otherID)
+	answerAsync(other, otherID, b.ID, strings.NewReader(
+		"2026-12-02T09:00:00Z web before\n2026-12-02T11:00:00Z web after\n"))
+	r := logsDone(t, ch)
+	want := "2026-12-02T09:00:00Z web before\n2026-12-02T10:00:00Z api hello\n2026-12-02T11:00:00Z web after\n"
+	if r.err != nil || r.out != want {
+		t.Fatalf("logs %q %v, want %q", r.out, r.err, want)
+	}
+	if len(*queries) == 0 {
+		t.Error("the store was not asked")
+	}
+	if n := pendingLogReads(f); n != 0 {
+		t.Errorf("%d reads pending", n)
+	}
+}
+
+func TestLogsStoreDownFallsBackToNode(t *testing.T) {
+	conf := telemetryConf
+	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	ch := logsOf(context.Background(), f, false)
+	a := nextLogs(t, f.node, f.nodeID)
+	answerAsync(f.node, f.nodeID, a.ID, strings.NewReader("2026-12-07T10:00:00Z web a1\n"))
+	r := logsDone(t, ch)
+	want := "# the telemetry store did not answer; reading its node instead\n2026-12-07T10:00:00Z web a1\n"
+	if r.err != nil || r.out != want {
+		t.Fatalf("logs %q %v, want %q", r.out, r.err, want)
+	}
+}
+
+func TestLogsTelemetryNodeWithoutTheAppStillReadsStoreHistory(t *testing.T) {
+	conf, queries := fakeStores(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	other, otherID := registerNodeNamed(t, f, "box2")
+	// Move the fragment: box2 holds the app, the telemetry node does not.
+	if _, err := f.st.DB().ExecContext(context.Background(), `UPDATE app_fragments SET node_id=? WHERE app=?`, otherID, "galerie"); err != nil {
+		t.Fatal(err)
+	}
+	ch := logsOf(context.Background(), f, false)
+	b := nextLogs(t, other, otherID)
+	answerAsync(other, otherID, b.ID, strings.NewReader("2026-12-07T10:00:00Z web b1\n"))
+	r := logsDone(t, ch)
+	// The store's history (2026-12-02) still shows, merged with box2's lines.
+	if want := "2026-12-02T10:00:00Z api hello\n2026-12-07T10:00:00Z web b1\n"; r.err != nil || r.out != want {
+		t.Fatalf("logs %q %v, want %q", r.out, r.err, want)
+	}
+	if len(*queries) == 0 {
+		t.Error("the store was not asked")
+	}
+}
+
+func TestLogsFollowWithoutTelemetryRefused(t *testing.T) {
+	f := deployedGalerie(t)
+	_, err := f.srv.Service().Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true)
+	want := "following logs needs telemetry (sheerglass settings set telemetry.enabled=true); without it, read past logs with --since"
+	if kindOf(err) != KindConflict || err.Error() != want {
+		t.Fatalf("err = %v (%v), want a conflict saying %q", err, kindOf(err), want)
+	}
+}
+
+func TestLogsSinceOverADayIsInvalid(t *testing.T) {
+	for _, opt := range []func(*fixtureConf){func(*fixtureConf) {}, withTelemetry(telemetryConf)} {
+		f := newFixtureWith(t, time.Second, opt)
+		for _, follow := range []bool{false, true} {
+			if _, err := f.srv.Service().Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", "", 25*time.Hour, follow); kindOf(err) != KindInvalid {
+				t.Errorf("follow=%v: err = %v, want KindInvalid", follow, err)
+			}
+		}
+	}
+}
+
+// A client that sends its request and then reads nothing does not hold a
+// past read: the handler's write times out after the idle time, the read
+// ends, and the node's upload fails.
+func TestLogsHandlerCutsAClientThatReadsNothing(t *testing.T) {
+	f := deployedGalerie(t)
+	f.srv.Service().copyIdle = 200 * time.Millisecond
+	conn, err := net.Dial("tcp", strings.TrimPrefix(f.http.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if tc, ok := conn.(*net.TCPConn); ok {
+		tc.SetReadBuffer(4 << 10)
+	}
+	fmt.Fprintf(conn, "GET /v1/apps/galerie/logs?since=1h HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n\r\n", f.owner.Token)
+	l := nextLogs(t, f.node, f.nodeID)
+	line := "2026-12-07T10:00:00Z web " + strings.Repeat("x", 1000) + "\n"
+	body := io.LimitReader(repeatReader(line), 9<<20)
+	select {
+	case err := <-answerAsync(f.node, f.nodeID, l.ID, body):
+		if err == nil {
+			t.Error("the upload to a reader that reads nothing succeeded")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("a client that reads nothing still holds the read")
+	}
+	// The handler is not left blocked on the client: its write timed out,
+	// so the response was aborted, not ended cleanly once the client reads.
+	time.Sleep(500 * time.Millisecond)
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	all, _ := io.ReadAll(conn)
+	if len(all) == 0 || bytes.HasSuffix(all, []byte("0\r\n\r\n")) {
+		t.Errorf("the response ended cleanly (%d bytes): the handler was held until the client read", len(all))
+	}
+}
+
+// repeatReader reads s over and over.
+type repeatReader string
+
+func (r repeatReader) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) {
+		k := copy(p[n:], r)
+		n += k
+		if k < len(r) {
+			break
+		}
+	}
+	return n, nil
+}

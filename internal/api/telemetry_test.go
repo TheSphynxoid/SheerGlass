@@ -263,8 +263,8 @@ func TestLogsAndMetricsNeedTelemetry(t *testing.T) {
 	if _, err := f.owner.Metrics(ctx, "galerie"); !isStatus(err, http.StatusConflict) || !strings.Contains(err.Error(), "telemetry") {
 		t.Errorf("metrics err = %v", err)
 	}
-	if _, err := f.owner.Logs(ctx, "galerie", "", time.Hour, false); !isStatus(err, http.StatusConflict) {
-		t.Errorf("logs err = %v", err)
+	if _, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true); !isStatus(err, http.StatusConflict) {
+		t.Errorf("logs follow err = %v", err)
 	}
 }
 

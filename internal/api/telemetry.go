@@ -196,6 +196,11 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
+			if !follow {
+				// A past read ends: a client that takes nothing for the idle
+				// time is cut, not held. (A follow waits on a quiet app.)
+				_ = rc.SetWriteDeadline(time.Now().Add(s.idle()))
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
@@ -235,9 +240,13 @@ func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal
 }
 
 // Logs opens app's log lines (of one service, or all with service "") from
-// since ago; with follow the stream stays open for new lines until ctx
-// ends. The caller closes it. Telemetry off is KindConflict; the store not
-// answering is KindUnavailable. It is member-only.
+// since ago (a positive duration of at most 24 h). A past read needs no
+// telemetry: it reads the app's nodes, and with telemetry on it reads the
+// telemetry node's containers from the store instead (pastLogs). With
+// follow the stream stays open for new lines until ctx ends; that needs
+// telemetry (KindConflict without it) and reads the store only. The caller
+// closes it. The store not answering a follow is KindUnavailable. It is
+// member-only.
 func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Logs"); err != nil {
@@ -247,18 +256,26 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 	if err := checkLogsTarget(app, service); err != nil {
 		return nil, err
 	}
-	if since <= 0 {
-		return nil, serviceErr(KindInvalid, "since must be a positive duration")
+	if err := checkLogsSince(since); err != nil {
+		return nil, err
 	}
-	q, err := s.telemetryQueryOf(ctx, org)
+	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return nil, err
 	}
-	body, err := q.Logs(ctx, org, app, service, since, follow)
-	if err != nil {
-		return nil, storeError(err)
+	q := s.telemetryQuery(org, snap)
+	if follow {
+		if q == nil {
+			return nil, serviceErr(KindConflict, "following logs needs telemetry (sheerglass settings set telemetry.enabled=true); "+
+				"without it, read past logs with --since")
+		}
+		body, err := q.Logs(ctx, org, app, service, since, true)
+		if err != nil {
+			return nil, storeError(err)
+		}
+		return body, nil
 	}
-	return body, nil
+	return s.pastLogs(ctx, snap, q, org, app, service, since)
 }
 
 // handleMetrics answers GET /v1/apps/{app}/metrics (Service.Metrics).
