@@ -90,10 +90,10 @@ var routeTable = []route{
 	{"POST /v1/apps/{app}/secrets/{name}/reveal", needs(PermSecrets), ClassPublic, (*Server).handleReveal},
 	{"GET /v1/apps/{app}/logs", needs(PermRead), ClassPublic, (*Server).handleLogs},
 	{"GET /v1/apps/{app}/metrics", needs(PermRead), ClassPublic, (*Server).handleMetrics},
-	{"GET /v1/status", needs(PermRead), ClassPrivate, (*Server).handleStatus},
+	{"GET /v1/status", needs(PermRead), ClassPublic, (*Server).handleStatus},
 	{"GET /v1/audit", needs(PermRead), ClassPublic, (*Server).handleAudit},
 	{"GET /v1/audit/verify", needs(PermRead), ClassPublic, (*Server).handleAuditVerify},
-	{"POST /v1/recovery-key/confirm", needs(PermWrite), ClassPublic, (*Server).handleConfirmRecoveryKey},
+	{"POST /v1/recovery-key/confirm", needs(PermWrite), ClassPrivate, (*Server).handleConfirmRecoveryKey},
 	{"POST /v1/upgrades", needs(PermOperator), ClassPrivate, (*Server).handleRecordUpgrade},
 	{"GET /v1/update", needs(PermRead), ClassPrivate, (*Server).handleUpdateInfo},
 	{"POST /v1/update", needs(PermOperator), ClassPrivate, (*Server).handleRequestUpdate},
@@ -179,12 +179,18 @@ func New(opts Options) *Server { return NewServer(NewService(opts)) }
 // NewServer returns the JSON API over svc.
 //
 // With a Surface it builds that listener's handler: a public one registers
-// the public routes, and the node routes behind Surface.Nodes; the others
+// the public routes, and the node routes behind the surface's nodes func; the others
 // are absent from its mux (404). Without one it serves every route.
 func NewServer(svc *Service, surf ...Surface) *Server {
-	surface := PrivateSurface
-	if len(surf) > 0 {
+	surface := PrivateSurface()
+	switch {
+	case len(surf) > 1:
+		panic("api: NewServer takes at most one Surface")
+	case len(surf) == 1:
 		surface = surf[0]
+	}
+	if !surface.Valid() {
+		panic("api: NewServer: the zero Surface; use PrivateSurface or PublicSurface")
 	}
 	s := &Server{service: svc}
 	m := http.NewServeMux()

@@ -14,7 +14,7 @@ import (
 var reviewedPrivate = []string{
 	"POST /v1/upgrades", "GET /v1/update", "POST /v1/update", "POST /v1/join-tokens", "POST /v1/nodes/register",
 	"GET /v1/settings", "GET /v1/settings/{key}", "PUT /v1/settings",
-	"GET /v1/zones", "GET /v1/dns", "DELETE /v1/dns/{zone}/{id}", "GET /v1/status",
+	"GET /v1/zones", "GET /v1/dns", "DELETE /v1/dns/{zone}/{id}", "POST /v1/recovery-key/confirm",
 	"POST /v1/platform/invites", "GET /v1/platform/orgs", "GET /v1/platform/accounts",
 	"PUT /v1/platform/accounts/{account}/operator", "POST /v1/platform/accounts/{account}/unlock",
 	"POST /v1/platform/accounts/{account}/reset-totp", "GET /v1/platform/audit",
@@ -30,8 +30,8 @@ func TestEveryRouteHasAClass(t *testing.T) {
 		if (rt.access.kind == byNode) != (rt.class == ClassNode) {
 			t.Errorf("%s: class %v; node routes and only they are ClassNode", rt.pattern, rt.class)
 		}
-		if (rt.access == operatorOnly || rt.access == needs(PermOperator) || strings.HasPrefix(path, "/v1/platform/")) && rt.class != ClassPrivate {
-			t.Errorf("%s: an operator or platform route must be private-only, is %v", rt.pattern, rt.class)
+		if (rt.access.need&PermOperator != 0 || strings.HasPrefix(path, "/v1/platform/")) && rt.class != ClassPrivate {
+			t.Errorf("%s: a route holding the operator bit, or a platform route, must be private-only, is %v", rt.pattern, rt.class)
 		}
 		want := rt.class == ClassPrivate
 		if got := slices.Contains(reviewedPrivate, rt.pattern); got != want {
@@ -64,8 +64,8 @@ func TestRouteWithoutAClassPanics(t *testing.T) {
 	NewServer(f.srv.Service())
 }
 
-// stubbed runs fn with every route's handler replaced by a counter, and
-// returns it afterwards restored.
+// stubbed replaces every route's handler with a counter (restored when the
+// test ends) and returns the counter.
 func stubbed(t *testing.T) *int {
 	t.Helper()
 	n := new(int)
@@ -97,7 +97,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 	n := stubbed(t)
 	methods := []string{"GET", "POST", "PUT", "PATCH", "DELETE"}
 	for _, nodes := range []bool{false, true} {
-		pub := NewServer(f.srv.Service(), Surface{Public: true, Nodes: func() bool { return nodes }}).Handler()
+		pub := NewServer(f.srv.Service(), PublicSurface(func() bool { return nodes })).Handler()
 		for _, p := range reviewedPrivate {
 			for _, m := range methods {
 				*n = 0
@@ -133,7 +133,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 func TestPublicSurfaceServesPublicRoutes(t *testing.T) {
 	f := newFixture(t, 0)
 	n := stubbed(t)
-	pub := NewServer(f.srv.Service(), Surface{Public: true}).Handler()
+	pub := NewServer(f.srv.Service(), PublicSurface(nil)).Handler()
 	for _, rt := range routeTable {
 		if rt.class != ClassPublic {
 			continue
@@ -148,7 +148,7 @@ func TestPublicSurfaceServesPublicRoutes(t *testing.T) {
 func TestPrivateSurfaceServesEverything(t *testing.T) {
 	f := newFixture(t, 0)
 	n := stubbed(t)
-	for _, srv := range []*Server{NewServer(f.srv.Service()), NewServer(f.srv.Service(), PrivateSurface)} {
+	for _, srv := range []*Server{NewServer(f.srv.Service()), NewServer(f.srv.Service(), PrivateSurface())} {
 		h := srv.Handler()
 		for _, rt := range routeTable {
 			*n = 0
@@ -165,11 +165,35 @@ func TestPublicSurfaceListsOnlyPublicRoutes(t *testing.T) {
 		if rt.class == ClassPublic {
 			want++
 		}
-		if got := (Surface{Public: true}).Admits(rt.class); got != (rt.class != ClassPrivate) {
+		if got := (PublicSurface(nil)).Admits(rt.class); got != (rt.class != ClassPrivate) {
 			t.Errorf("%s: public surface admits %v for class %v", rt.pattern, got, rt.class)
 		}
 	}
 	if want == 0 || want == len(routeTable) {
 		t.Errorf("%d of %d routes are public; the split is broken", want, len(routeTable))
 	}
+}
+
+func TestStatusIsPublicAndRecoveryKeyPrivate(t *testing.T) {
+	if c, _ := RouteClass("GET /v1/status"); c != ClassPublic {
+		t.Errorf("GET /v1/status is %v, want public (org-scoped; the box-level parts are omitted on the public surface)", c)
+	}
+	if c, _ := RouteClass("POST /v1/recovery-key/confirm"); c != ClassPrivate {
+		t.Errorf("POST /v1/recovery-key/confirm is %v, want private (box-level)", c)
+	}
+}
+
+func TestSurfacesMustBeChosen(t *testing.T) {
+	f := newFixture(t, 0)
+	mustPanic := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s did not panic", name)
+			}
+		}()
+		fn()
+	}
+	mustPanic("the zero Surface", func() { NewServer(f.srv.Service(), Surface{}) })
+	mustPanic("two Surfaces", func() { NewServer(f.srv.Service(), PrivateSurface(), PublicSurface(nil)) })
 }

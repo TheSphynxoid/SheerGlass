@@ -30,8 +30,9 @@ type Options struct {
 	// Cloudflare settings page; past it the page falls back to the JSON
 	// field. Zero is the default (6s).
 	ZonesTimeout time.Duration
-	// Surface is the listener the UI is built for: the zero value serves
-	// every route, a public one only the public-class routes.
+	// Surface is the listener the UI is built for (api.PrivateSurface or
+	// api.PublicSurface); required: New panics on the zero value. A public
+	// one serves only the public-class routes.
 	Surface api.Surface
 }
 
@@ -190,7 +191,7 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop", api.ClassPublic}, action, needDeploy, (*UI).stopRun},
 	{Route{http.MethodPost, "/checklist/{item}/dismiss", api.ClassPrivate}, action, needSettings, (*UI).dismissChecklist},
 	{Route{http.MethodPost, "/checklist/{item}/restore", api.ClassPrivate}, action, needSettings, (*UI).restoreChecklist},
-	{Route{http.MethodPost, "/recovery-key/confirm", api.ClassPublic}, action, needWrite, (*UI).confirmRecoveryKey},
+	{Route{http.MethodPost, "/recovery-key/confirm", api.ClassPrivate}, action, needWrite, (*UI).confirmRecoveryKey},
 	{Route{http.MethodGet, "/nodes", api.ClassPrivate}, page, needRead, (*UI).nodesPage},
 	{Route{http.MethodPost, "/nodes/join-token", api.ClassPrivate}, action, needOperator, (*UI).mintJoinToken},
 	{Route{http.MethodGet, "/backups", api.ClassPublic}, page, needRead, (*UI).backupsPage},
@@ -225,6 +226,9 @@ func New(o Options) *UI {
 	}
 	if u.zonesTimeout <= 0 {
 		u.zonesTimeout = defaultZonesTimeout
+	}
+	if !o.Surface.Valid() {
+		panic("ui: New: the zero Surface; use api.PrivateSurface or api.PublicSurface")
 	}
 	for _, rt := range routes {
 		if !rt.Class.Valid() {

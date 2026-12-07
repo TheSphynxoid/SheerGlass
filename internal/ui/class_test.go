@@ -13,7 +13,7 @@ import (
 // reviewedPrivateUI is the reviewed list of private-only UI path prefixes
 // (the plan's Ruling 3): the platform, the box's settings, DNS, nodes (the
 // join token) and checklist. Every other route is public.
-var reviewedPrivateUI = []string{"/platform", "/settings", "/dns", "/nodes", "/checklist"}
+var reviewedPrivateUI = []string{"/platform", "/settings", "/dns", "/nodes", "/checklist", "/recovery-key"}
 
 func isReviewedPrivate(path string) bool {
 	for _, p := range reviewedPrivateUI {
@@ -34,7 +34,7 @@ func TestEveryRouteHasAClass(t *testing.T) {
 		if rt.Class == api.ClassNode {
 			t.Errorf("%s: the UI has no node routes", id)
 		}
-		if (rt.guard == platform || rt.need == needOperator) && rt.Class != api.ClassPrivate {
+		if (rt.guard == platform || rt.need&api.PermOperator != 0) && rt.Class != api.ClassPrivate {
 			t.Errorf("%s: an operator route must be private-only", id)
 		}
 		if want := isReviewedPrivate(rt.Pattern); want != (rt.Class == api.ClassPrivate) {
@@ -53,7 +53,7 @@ func TestRouteWithoutAClassPanics(t *testing.T) {
 			t.Error("New served a route with no class")
 		}
 	}()
-	New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets})
+	New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PrivateSurface()})
 }
 
 func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
@@ -64,7 +64,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 	for i := range routes {
 		routes[i].h = func(*UI, http.ResponseWriter, *http.Request, *request) { ran++ }
 	}
-	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.Surface{Public: true}})
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil)})
 	for _, rt := range routes {
 		if rt.Class != api.ClassPrivate {
 			continue
@@ -88,7 +88,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 
 func TestPublicSurfaceListsOnlyPublicRoutes(t *testing.T) {
 	f := newUIFixture(t)
-	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.Surface{Public: true}})
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil)})
 	var want []Route
 	for _, rt := range routes {
 		if rt.Class == api.ClassPublic {
@@ -106,8 +106,39 @@ func TestPublicSurfaceListsOnlyPublicRoutes(t *testing.T) {
 
 func TestPrivateSurfaceServesEverything(t *testing.T) {
 	f := newUIFixture(t)
-	u := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets})
+	u := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PrivateSurface()})
 	if got := u.Served(); len(got) != len(routes) {
 		t.Errorf("private Served() = %d routes, want all %d", len(got), len(routes))
+	}
+}
+
+func TestZeroOrMissingSurfacePanics(t *testing.T) {
+	f := newUIFixture(t)
+	defer func() {
+		if recover() == nil {
+			t.Error("New accepted the zero Surface")
+		}
+	}()
+	New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets})
+}
+
+// The public routes are actually served by a public surface's mux, not just
+// listed: a public page answers something other than 404.
+func TestPublicRoutesAreServedOnPublic(t *testing.T) {
+	f := newUIFixture(t)
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil)})
+	for _, rt := range pub.Served() {
+		path := rt.Pattern
+		for _, seg := range strings.Split(path, "/") {
+			if strings.HasPrefix(seg, "{") && seg != "{$}" {
+				path = strings.Replace(path, seg, "x1", 1)
+			}
+		}
+		path = strings.Replace(path, "{$}", "", 1)
+		w := httptest.NewRecorder()
+		pub.Handler().ServeHTTP(w, httptest.NewRequest(rt.Method, path, nil))
+		if w.Code == http.StatusNotFound || w.Code == http.StatusMethodNotAllowed {
+			t.Errorf("%s %s answered %d on the public surface", rt.Method, rt.Pattern, w.Code)
+		}
 	}
 }

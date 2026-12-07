@@ -305,6 +305,7 @@ func (s *server) handler(srv *api.Server) (http.Handler, error) {
 		return nil, err
 	}
 	u := ui.New(ui.Options{
+		Surface:  api.PrivateSurface(),
 		Service:  srv.Service(),
 		Sessions: session.New(s.st, s.opts.Audit),
 		Assets:   assets,
@@ -376,7 +377,7 @@ func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfB
 		return loop.Restart(schedule)
 	}
 	svc := api.NewService(opts)
-	srv = api.NewServer(svc)
+	srv = api.NewServer(svc, api.PrivateSurface())
 	// Only the default org is recomposed: the server-scoped groups
 	// (Ingress, Telemetry) are saved by it alone, and in practice it is the
 	// only org with nodes. Another org's lost Backups recompose waits for

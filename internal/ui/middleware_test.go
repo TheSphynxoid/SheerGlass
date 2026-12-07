@@ -427,7 +427,7 @@ func TestSecurityHeaders(t *testing.T) {
 func TestDNSRebindingRefused(t *testing.T) {
 	f := newUIFixture(t)
 	u, _ := url.Parse(f.hs.URL)
-	f.ui = New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Version: "test", Listen: u.Host})
+	f.ui = New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Version: "test", Surface: api.PrivateSurface(), Listen: u.Host})
 	h := f.ui.Handler()
 	post := func(host, path string, form url.Values, cookie string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://"+host+path, strings.NewReader(form.Encode()))

@@ -141,7 +141,7 @@ func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Option
 	f := &uiFixture{st: st, log: log, svc: svc, assets: assets, now: time.Now(), clock: clock}
 	f.sessions = session.New(st, log)
 	f.sessions.Now = func() time.Time { return f.now }
-	uo := Options{Service: svc, Sessions: f.sessions, Assets: assets, Version: "test"}
+	uo := Options{Service: svc, Sessions: f.sessions, Assets: assets, Version: "test", Surface: api.PrivateSurface()}
 	if uiOpt != nil {
 		uiOpt(&uo)
 	}

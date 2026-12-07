@@ -19,7 +19,7 @@ const (
 	// node registration, and the box's own settings, zones, DNS and status.
 	ClassPrivate
 	// ClassNode routes are the agent's. They are always on the private
-	// listener and are on the public one only while Surface.Nodes says so.
+	// listener and are on the public one only while the surface's nodes func says so.
 	ClassNode
 )
 
@@ -38,24 +38,38 @@ func (c Class) String() string {
 	return fmt.Sprintf("Class(%d)", int(c))
 }
 
-// Surface is the listener a handler is built for. The zero value is the
-// private listener: every route.
+// Surface is the listener a handler is built for. The zero value is
+// invalid (NewServer and ui.New panic on it): a caller says Private or
+// Public on purpose, so a forgotten choice cannot expose anything.
 type Surface struct {
-	// Public builds the public listener's handler: public routes, and node
-	// routes behind Nodes.
-	Public bool
-	// Nodes says, per request, whether node routes answer on a public
-	// surface; nil is false.
-	Nodes func() bool
+	kind  surfaceKind
+	nodes func() bool
 }
 
-// PrivateSurface serves every route.
-var PrivateSurface = Surface{}
+type surfaceKind int
+
+const (
+	surfacePrivate surfaceKind = iota + 1
+	surfacePublic
+)
+
+// PrivateSurface is the private listener's: every route.
+func PrivateSurface() Surface { return Surface{kind: surfacePrivate} }
+
+// PublicSurface is the public listener's: the public routes, and the node
+// routes while nodes (nil: never) reports true.
+func PublicSurface(nodes func() bool) Surface { return Surface{kind: surfacePublic, nodes: nodes} }
+
+// Valid reports whether s was made by PrivateSurface or PublicSurface.
+func (s Surface) Valid() bool { return s.kind == surfacePrivate || s.kind == surfacePublic }
+
+// IsPublic reports whether s is a public surface.
+func (s Surface) IsPublic() bool { return s.kind == surfacePublic }
 
 // Admits reports whether a route of class c is registered on s. A node
 // route is registered on a public surface too, behind Nodes.
 func (s Surface) Admits(c Class) bool {
-	if !s.Public {
+	if !s.IsPublic() {
 		return true
 	}
 	return c == ClassPublic || c == ClassNode
@@ -63,7 +77,7 @@ func (s Surface) Admits(c Class) bool {
 
 // NodesOn reports whether node routes answer on s.
 func (s Surface) NodesOn() bool {
-	return !s.Public || (s.Nodes != nil && s.Nodes())
+	return !s.IsPublic() || (s.nodes != nil && s.nodes())
 }
 
 // RouteClass is the class of the API route "METHOD /pattern".
@@ -85,7 +99,7 @@ func checkClass(pattern string, c Class) {
 
 // guardNodes answers 404 while a node route is not on the public surface.
 func guardNodes(s Surface, h http.HandlerFunc) http.HandlerFunc {
-	if !s.Public {
+	if !s.IsPublic() {
 		return h
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
