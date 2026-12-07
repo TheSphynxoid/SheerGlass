@@ -20,11 +20,12 @@ import (
 // line is dropped, so a line without a newline cannot grow without bound.
 const maxLogLine = 64 << 10
 
-// checkLogsReadable refuses a container that is not managed, or is a run
-// container (runs have their own log path). The error names the container
-// only.
-func checkLogsReadable(name string, labels map[string]string) error {
-	if labels[resolve.LabelManaged] != "true" {
+// checkLogsReadable refuses a container that is not managed (by the managed
+// label and the driver's selector, as Running and reconcile judge it), or
+// is a run container (runs have their own log path). The error names the
+// container only.
+func (d *Driver) checkLogsReadable(name string, labels map[string]string) error {
+	if !isManaged(labels, d.Selector) {
 		return fmt.Errorf("logs of %s: not a managed container (label %s)", name, resolve.LabelManaged)
 	}
 	if isRun(labels) {
@@ -48,7 +49,7 @@ func (d *Driver) ContainerLogs(ctx context.Context, name string, since time.Time
 	if cfg == nil {
 		return fmt.Errorf("logs of %s: no container config", name)
 	}
-	if err := checkLogsReadable(name, cfg.Labels); err != nil {
+	if err := d.checkLogsReadable(name, cfg.Labels); err != nil {
 		return err
 	}
 	opts := client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Timestamps: true}

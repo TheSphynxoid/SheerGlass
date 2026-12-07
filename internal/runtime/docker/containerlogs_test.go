@@ -61,16 +61,22 @@ func TestContainerLogsCapsALine(t *testing.T) {
 }
 
 func TestContainerLogsRefusal(t *testing.T) {
+	sel := map[string]string{"test.instance": "a"}
 	for name, tc := range map[string]struct {
-		labels map[string]string
-		ok     bool
+		labels   map[string]string
+		selector map[string]string
+		ok       bool
 	}{
-		"managed":   {map[string]string{resolve.LabelManaged: "true"}, true},
-		"unlabeled": {nil, false},
-		"false":     {map[string]string{resolve.LabelManaged: "false"}, false},
-		"run":       {map[string]string{resolve.LabelManaged: "true", resolve.LabelRun: "rn-1"}, false},
+		"managed":          {map[string]string{resolve.LabelManaged: "true"}, nil, true},
+		"unlabeled":        {nil, nil, false},
+		"false":            {map[string]string{resolve.LabelManaged: "false"}, nil, false},
+		"run":              {map[string]string{resolve.LabelManaged: "true", resolve.LabelRun: "rn-1"}, nil, false},
+		"selector matches": {map[string]string{resolve.LabelManaged: "true", "test.instance": "a"}, sel, true},
+		"selector missing": {map[string]string{resolve.LabelManaged: "true"}, sel, false},
+		"selector other":   {map[string]string{resolve.LabelManaged: "true", "test.instance": "b"}, sel, false},
 	} {
-		err := checkLogsReadable("c", tc.labels)
+		d := &Driver{Selector: tc.selector}
+		err := d.checkLogsReadable("c", tc.labels)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok=%v", name, err, tc.ok)
 		}
