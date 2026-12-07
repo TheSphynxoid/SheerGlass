@@ -73,6 +73,12 @@ type Agent struct {
 	// the server's latest challenge, spent by the next report.
 	keyRefused bool
 	keyAcked   bool // a report carrying the current key succeeded
+	// edgeRefused is set once a server older than the field refused
+	// edge_gateway: it is not sent again until the agent restarts.
+	// edgeErr is the last sg-edge inspect error logged (logged once per
+	// change).
+	edgeRefused bool
+	edgeErr     string
 	// noChallenge: the last poll asked for a challenge and the server gave
 	// none (it holds no key for this node).
 	noChallenge bool
@@ -459,7 +465,19 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	// A server older than edge_gateway refuses it the same way: this run
+	// stops sending it (the server could not use it) and the report goes on.
+	dropUnknownGateway := func() {
+		if err != nil && r.EdgeGateway != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "edge_gateway"`) {
+			a.edgeRefused = true
+			a.logf("sheerglass-agent: the server is older than edge_gateway and refused it; it is not sent again until the agent restarts")
+			r.EdgeGateway = ""
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknownKey()
+	dropUnknownGateway()
 	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message != api.ErrKeyProofRequired {
 		// The outcome must never block reports: send the same report
 		// without it at once, and offer the outcome again at the next poll,
@@ -481,6 +499,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 		err = a.Client.Report(ctx, a.NodeID, r)
 	}
 	dropUnknownKey()
+	dropUnknownGateway()
 	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message == api.ErrKeyProofRequired {
 		// The server holds another key for this node and will take a new
 		// one only from a node that can prove it holds that key. The
@@ -611,13 +630,18 @@ type edgeGatewayer interface {
 // control plane routes the public entry only to it.
 func (a *Agent) edgeGateway(ctx context.Context) string {
 	g, ok := a.Runtime.(edgeGatewayer)
-	if !ok {
+	if !ok || a.edgeRefused {
 		return ""
 	}
 	gw, err := g.NetworkGateway(ctx, ingress.EdgeNetwork)
 	if err != nil {
-		a.logf("sheerglass-agent: read %s's gateway: %v", ingress.EdgeNetwork, err)
+		// Once per change: Docker trouble is also in the runtime's own errors.
+		if err.Error() != a.edgeErr {
+			a.edgeErr = err.Error()
+			a.logf("sheerglass-agent: read %s's gateway: %v", ingress.EdgeNetwork, err)
+		}
 		return ""
 	}
+	a.edgeErr = ""
 	return gw
 }

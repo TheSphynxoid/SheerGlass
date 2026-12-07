@@ -237,8 +237,11 @@ example):
   entry is not routed, turning it on is refused, and `sheerglass status`
   warns `public-listen-not-gateway`, naming the reported gateway. Until the
   ingress node has reported one since sheerglassd started (an older agent
-  never does) the route is kept as it is, neither added nor removed, and
-  `status` warns `edge-gateway-unknown`. A report of a changed gateway (sg-edge
+  never does) the route is kept as it is, neither added nor removed: turning
+  the entry on is accepted but routes nothing yet, and `status` warns
+  `edge-gateway-unknown`, saying the entry is on and waiting for the
+  gateway. A 0.11.1 agent talking to an older server stops sending the
+  gateway after the server's first refusal, until it restarts. A report of a changed gateway (sg-edge
   recreated, a reboot) re-routes at once, with no deploy. `install-units`
   and `upgrade` warn too when this host's address in the edge subnet is not
   `public_listen`'s. Changing `ingress.edge_subnet` recreates `sg-edge`

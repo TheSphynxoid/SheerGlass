@@ -326,6 +326,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	// Routed only to sg-edge's reported gateway (publiclocal.go); decided
 	// before the transaction, which the stored assignment is read outside of.
+	// A gateway that moves meanwhile (its report's recompose may commit
+	// before this deploy) voids the decision: see gwEpoch below.
+	gwEpoch := s.edgeGW.epoch()
 	gatedPub, direct, err := s.gatePublic(ctx, a.Org, ingID, s.publicEntry(a.Org, snap), direct)
 	if err != nil {
 		return DeployResponse{}, err
@@ -401,6 +404,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if gatedPub == nil {
 			public = nil
 		}
+		if s.edgeGW.epoch() != gwEpoch {
+			public, direct = nil, nil // not routed on a stale decision; recomposed after the commit
+		}
 		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: public, direct: direct}
 		version, err := tx.PutSpec(ctx, a.Org, app, []byte(req.Spec), digest)
 		if err != nil {
@@ -452,6 +458,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	for nodeID := range gens {
 		s.wake.notify(nodeKey(a.Org, nodeID))
+	}
+	if ingID != "" && s.edgeGW.epoch() != gwEpoch {
+		// A gateway moved during the deploy: decide the route again from
+		// it, over what this deploy stored. A move after this check is
+		// recomposed by its report, after this commit.
+		if _, err := s.recompose(ctx, a.Org, []string{ingID}, false); err != nil {
+			log.Printf("sheerglassd: api: recompose %s after its sg-edge gateway moved during deploy %s: %v", ingID, depID, err)
+		}
 	}
 	switch {
 	case len(newDomains) > 0 && cf == nil:

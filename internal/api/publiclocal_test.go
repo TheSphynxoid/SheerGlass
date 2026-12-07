@@ -89,7 +89,7 @@ func TestPublicRouteWaitsForTheReportedGateway(t *testing.T) {
 			if routed(t, f, mode) {
 				t.Fatal("routed before the gateway was known")
 			}
-			if msg := warningOf(t, f, WarnEdgeGatewayUnknown); !strings.Contains(msg, "box") {
+			if msg := warningOf(t, f, WarnEdgeGatewayUnknown); !strings.Contains(msg, "box") || !strings.Contains(msg, "on and waiting") {
 				t.Errorf("unknown warning = %q", msg)
 			}
 			reportGateway(t, f, "10.254.254.1")
@@ -174,5 +174,64 @@ func TestPublicModeRefusedWhenPublicListenIsNotTheReportedGateway(t *testing.T) 
 	}
 	if rows := storedPublicRows(t, f); len(rows) != 0 {
 		t.Errorf("rows stored: %v", rows)
+	}
+}
+
+// sg-edge recreated during a deploy: the report's recompose commits first,
+// and the deploy's route, decided before it, must not be stored over it.
+func TestADeployRacingAGatewayMoveStoresNoStaleRoute(t *testing.T) {
+	for _, mode := range []string{"tunnel", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, _ := publicEntryFixture(t)
+			ctx := context.Background()
+			if _, err := enablePublic(t, f, mode); err != nil {
+				t.Fatal(err)
+			}
+			if !routed(t, f, mode) {
+				t.Fatal("fixture: not routed")
+			}
+			once := false
+			hook := func() {
+				if !once {
+					once = true
+					reportGateway(t, f, "10.254.254.128")
+				}
+			}
+			f.srv.Service().beforeDeployTx.Store(&hook)
+			if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+				t.Fatal(err)
+			}
+			if routed(t, f, mode) {
+				t.Error("the deploy stored a route to a gateway the node no longer has")
+			}
+		})
+	}
+}
+
+// The other way: the gateway becomes known (and right) during a deploy
+// decided while it was unknown; the route is there after the deploy.
+func TestADeployRacingAGatewayReportKeepsTheNewRoute(t *testing.T) {
+	for _, mode := range []string{"tunnel", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			f := gatewayFixture(t)
+			ctx := context.Background()
+			if _, err := enablePublic(t, f, mode); err != nil {
+				t.Fatal(err)
+			}
+			once := false
+			hook := func() {
+				if !once {
+					once = true
+					reportGateway(t, f, "10.254.254.1")
+				}
+			}
+			f.srv.Service().beforeDeployTx.Store(&hook)
+			if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !routed(t, f, mode) {
+				t.Error("the deploy stored its stale decision over the reported gateway's route")
+			}
+		})
 	}
 }

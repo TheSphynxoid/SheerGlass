@@ -37,6 +37,9 @@ import (
 type reportedGateways struct {
 	mu sync.Mutex
 	m  map[string]netip.Addr // nodeKey(org, node) -> gateway; absent: unknown
+	// changes counts the changes note reported, so a decision made from
+	// get can tell whether a gateway moved since (see epoch).
+	changes uint64
 }
 
 // note records gw for org's node and reports whether it is a gateway that
@@ -56,7 +59,18 @@ func (g *reportedGateways) note(org, nodeID, gw string) bool {
 	}
 	old, ok := g.m[k]
 	g.m[k] = a
-	return !ok || old != a
+	if !ok || old != a {
+		g.changes++
+		return true
+	}
+	return false
+}
+
+// epoch changes whenever a gateway is newly known or moves.
+func (g *reportedGateways) epoch() uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.changes
 }
 
 // get returns org's node's last reported gateway; ok is false when unknown.
@@ -136,8 +150,9 @@ func (s *Service) publicGatewayProblem(ctx context.Context, org string, snap *se
 	}
 	gw, ok := s.edgeGW.get(org, id)
 	if !ok {
-		return WarnEdgeGatewayUnknown, fmt.Sprintf("Node %s has not reported sg-edge's gateway since sheerglassd started (its agent may be older than 0.11.1, or sg-edge does not exist yet), "+
-			"so the public entry's route is kept as it is: neither added nor removed", snap.Ingress.Node), nil
+		return WarnEdgeGatewayUnknown, fmt.Sprintf("The public entry is on and waiting for node %s to report sg-edge's gateway, which it has not done since sheerglassd started "+
+			"(its agent may be older than 0.11.1, or sg-edge does not exist yet). Until it does, a route already in place is kept and none is added, "+
+			"so the entry may not be reachable yet; the report routes it when public_listen is that gateway", snap.Ingress.Node), nil
 	}
 	if gw == listenAddr(s.publicListen) {
 		return "", "", nil
