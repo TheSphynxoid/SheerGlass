@@ -23,6 +23,19 @@ import (
 // CookieName is the session cookie.
 const CookieName = "sg_session"
 
+// PublicCookieName is the session cookie on the public listener: the
+// __Host- prefix makes browsers accept it only Secure, Path=/ and without a
+// Domain, so a sibling host cannot plant or shadow it.
+const PublicCookieName = "__Host-sg_session"
+
+// NameFor is the session cookie name on the listener: public or private.
+func NameFor(public bool) string {
+	if public {
+		return PublicCookieName
+	}
+	return CookieName
+}
+
 // A session ends after IdleTimeout without a request, and MaxAge after it
 // was created however active it is.
 const (

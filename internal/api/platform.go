@@ -299,7 +299,10 @@ func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason st
 		if err := tx.LockAccount(ctx, acc.ID, time.Time{}); err != nil {
 			return err
 		}
-		return tx.ClearLoginFailures(ctx, "account:"+acc.ID)
+		if err := tx.ClearLoginFailures(ctx, "account:"+acc.ID); err != nil {
+			return err
+		}
+		return tx.ClearLoginFailures(ctx, "account:public:"+acc.ID)
 	})
 }
 

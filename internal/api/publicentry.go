@@ -39,7 +39,7 @@ type PublicEntry struct {
 // request public for the UI.
 func (e PublicEntry) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if e.Mode == nil || e.Host == nil || e.Peers == nil || e.Mode() == "" || e.Mode() == "off" || e.Host() == "" {
+		if e.Mode == nil || e.Host == nil || e.Peers == nil || (e.Mode() != "tunnel" && e.Mode() != "direct") || e.Host() == "" {
 			http.NotFound(w, r)
 			return
 		}

@@ -97,7 +97,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 	n := stubbed(t)
 	methods := []string{"GET", "POST", "PUT", "PATCH", "DELETE"}
 	for _, nodes := range []bool{false, true} {
-		pub := NewServer(f.srv.Service(), PublicSurface(func() bool { return nodes })).Handler()
+		pub := withClient(NewServer(f.srv.Service(), PublicSurface(func() bool { return nodes })).Handler())
 		for _, p := range reviewedPrivate {
 			for _, m := range methods {
 				*n = 0
@@ -133,7 +133,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 func TestPublicSurfaceServesPublicRoutes(t *testing.T) {
 	f := newFixture(t, 0)
 	n := stubbed(t)
-	pub := NewServer(f.srv.Service(), PublicSurface(nil)).Handler()
+	pub := withClient(NewServer(f.srv.Service(), PublicSurface(nil)).Handler())
 	for _, rt := range routeTable {
 		if rt.class != ClassPublic {
 			continue

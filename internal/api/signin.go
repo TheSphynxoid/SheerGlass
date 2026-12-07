@@ -426,7 +426,7 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	if err != nil {
 		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	accKey := "account:" + acc.ID
+	accKey := accountKey(ctx, acc.ID)
 	n, ok, err := s.reserve(ctx, accKey, now, accountLockAfter)
 	if err != nil {
 		return store.Account{}, "", err
@@ -534,7 +534,7 @@ func (s *Service) useCode(ctx context.Context, acc store.Account, code string, n
 	if err != nil || !used {
 		return false, err
 	}
-	if err := s.st.ClearLoginFailures(ctx, "account:"+acc.ID); err != nil {
+	if err := s.st.ClearLoginFailures(ctx, accountKey(ctx, acc.ID)); err != nil {
 		return false, fmt.Errorf("api: sign in: %w", err)
 	}
 	return true, nil
@@ -559,7 +559,7 @@ func (s *Service) confirmTOTP(ctx context.Context, accountID, code string) error
 	if acc.TOTP != totpPending {
 		return errNoToken
 	}
-	n, ok, err := s.reserve(ctx, "account:"+acc.ID, now, accountLockAfter)
+	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
 	if err != nil {
 		return err
 	}

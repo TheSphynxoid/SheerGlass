@@ -65,3 +65,33 @@ func limitAddr(ctx context.Context, addr string) string {
 	}
 	return p.String()
 }
+
+// accountKey is the key an account's failed attempts are counted under. The
+// public listener has its own counter: anyone on the internet can fail an
+// account's sign-ins, and that must not lock its owner out of the private
+// listener. (The address limit is per address and needs no split.)
+func accountKey(ctx context.Context, id string) string {
+	if IsPublic(ctx) {
+		return "account:public:" + id
+	}
+	return "account:" + id
+}
+
+// HasClientAddr reports whether ctx carries the ingress's client address.
+func HasClientAddr(ctx context.Context) bool {
+	_, ok := ctx.Value(clientAddrKey{}).(netip.Addr)
+	return ok
+}
+
+// RequireClientAddr is next, but a public request that carries no client
+// address (it did not come through PublicEntry.Wrap) is refused with 500:
+// never served under the TCP peer, the proxy's own address.
+func RequireClientAddr(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !HasClientAddr(r.Context()) {
+			http.Error(w, "public listener misassembled: no client address", http.StatusInternalServerError)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

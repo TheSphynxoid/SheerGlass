@@ -87,7 +87,9 @@ func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignIn
 	switch {
 	case len(res.Orgs) > 0:
 		org = res.Orgs[0].ID
-	case res.Operator:
+	case res.Operator && !api.IsPublic(r.Context()):
+		// (Not on the public listener: the platform views are private, so a
+		// session of no organisation would have nothing to show there.)
 		// An operator of no organisation has the platform views alone.
 		org, to = api.PlatformSessionOrg, platformPath
 	default:

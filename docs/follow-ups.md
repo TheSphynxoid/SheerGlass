@@ -563,3 +563,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   scoped API token), and how many instances one box should carry.
 - Not this: more replicas of one multi-tenant app's API behind one domain.
   That is scaling, and belongs with zero-downtime deploys.
+
+## Public entry: gaps
+
+- Tenant pages still link to private pages the public listener does not
+  serve (app telemetry to `/settings/telemetry`, domain notes to `/dns`,
+  "Managed in Settings" on Secrets); they lead to a 404 there.
+- The password hashing pool (argon2) is global: a distributed source of
+  sign-in attempts, each under its own address, can keep it busy and slow
+  everyone's sign-in. Per-address and per-account limits do not stop that.
+- An operator of no organisation cannot sign in on the public entry (they
+  have only platform views, which are private); they use the private
+  listener.

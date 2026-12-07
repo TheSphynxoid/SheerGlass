@@ -170,7 +170,8 @@ type service = Service
 // whose fields and helpers it reaches through embedding.
 type Server struct {
 	*service
-	mux *http.ServeMux
+	mux    *http.ServeMux
+	public bool // a public surface: refuses a request without a client address
 }
 
 // New returns a Server over a new Service over opts.
@@ -192,7 +193,7 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 	if !surface.Valid() {
 		panic("api: NewServer: the zero Surface; use PrivateSurface or PublicSurface")
 	}
-	s := &Server{service: svc}
+	s := &Server{service: svc, public: surface.IsPublic()}
 	m := http.NewServeMux()
 	for _, rt := range routeTable {
 		checkClass(rt.pattern, rt.class)
@@ -240,10 +241,14 @@ func (s *Server) Service() *Service { return s.service }
 // so no API body (a text/plain error, a log stream) may be read as a
 // script or a page.
 func (s *Server) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		s.mux.ServeHTTP(w, r)
-	})
+	}))
+	if s.public {
+		h = RequireClientAddr(h)
+	}
+	return h
 }
 
 // CheckListen refuses wildcard and empty hosts: the API must listen on one

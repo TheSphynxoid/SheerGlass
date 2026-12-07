@@ -281,6 +281,11 @@ func (u *UI) Handler() http.Handler {
 			// Whatever wraps it, this UI answers as the public one: Secure
 			// cookies, the public origin.
 			r = r.WithContext(api.WithPublic(r.Context()))
+			if !api.HasClientAddr(r.Context()) {
+				// Not behind api.PublicEntry: never serve under the proxy's address.
+				http.Error(w, "public listener misassembled: no client address", http.StatusInternalServerError)
+				return
+			}
 		}
 		u.mux.ServeHTTP(w, r)
 	})

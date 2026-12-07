@@ -66,7 +66,7 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 		return "", err
 	}
 	now := s.now()
-	n, ok, err := s.reserve(ctx, "account:"+acc.ID, now, accountLockAfter)
+	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
 	if err != nil {
 		return "", err
 	}
@@ -148,7 +148,7 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		return 0, err
 	}
 	now := s.now()
-	n, ok, err := s.reserve(ctx, "account:"+acc.ID, now, accountLockAfter)
+	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
 	if err != nil {
 		return 0, err
 	}
@@ -182,7 +182,7 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		} else if !swapped {
 			return errRotateRefused // its TOTP is no longer confirmed
 		}
-		if err := tx.ClearLoginFailures(ctx, "account:"+acc.ID); err != nil {
+		if err := tx.ClearLoginFailures(ctx, accountKey(ctx, acc.ID)); err != nil {
 			return err
 		}
 		sess, err := tx.RevokeAccountSessionsExcept(ctx, acc.ID, a.SessionHash)

@@ -121,7 +121,7 @@ func (u *UI) sameOriginRequest(r *http.Request) bool {
 // private one (plain HTTP on the tailnet; WireGuard encrypts it).
 func setCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
-		Name: session.CookieName, Value: value, Path: "/",
+		Name: session.NameFor(api.IsPublic(r.Context())), Value: value, Path: "/",
 		MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		Secure: api.IsPublic(r.Context()),
 	})
@@ -132,7 +132,7 @@ func clearCookie(w http.ResponseWriter, r *http.Request) { setCookie(w, r, "", -
 
 // cookieValue is r's session cookie value, "" if none.
 func cookieValue(r *http.Request) string {
-	c, err := r.Cookie(session.CookieName)
+	c, err := r.Cookie(session.NameFor(api.IsPublic(r.Context())))
 	if err != nil {
 		return ""
 	}

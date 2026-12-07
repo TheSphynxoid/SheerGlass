@@ -3,6 +3,7 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -78,7 +79,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 		for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 			ran = 0
 			w := httptest.NewRecorder()
-			pub.Handler().ServeHTTP(w, httptest.NewRequest(m, path, nil))
+			withClient(pub.Handler()).ServeHTTP(w, httptest.NewRequest(m, path, nil))
 			if w.Code != http.StatusNotFound || ran != 0 {
 				t.Errorf("%s %s on public answered %d (handler ran %d times), want 404 and none", m, rt.Pattern, w.Code, ran)
 			}
@@ -136,7 +137,9 @@ func TestPublicRoutesAreServedOnPublic(t *testing.T) {
 		}
 		path = strings.Replace(path, "{$}", "", 1)
 		w := httptest.NewRecorder()
-		pub.Handler().ServeHTTP(w, httptest.NewRequest(rt.Method, path, nil))
+		req := httptest.NewRequest(rt.Method, path, nil)
+		req = req.WithContext(api.WithClientAddr(req.Context(), netip.MustParseAddr("203.0.113.9")))
+		pub.Handler().ServeHTTP(w, req)
 		if w.Code == http.StatusNotFound || w.Code == http.StatusMethodNotAllowed {
 			t.Errorf("%s %s answered %d on the public surface", rt.Method, rt.Pattern, w.Code)
 		}

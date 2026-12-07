@@ -142,7 +142,7 @@ func TestPublicSessionCookieIsSecure(t *testing.T) {
 	}
 	var found bool
 	for _, c := range res.Cookies() {
-		if c.Name != session.CookieName {
+		if c.Name != session.PublicCookieName {
 			continue
 		}
 		found = true
@@ -168,7 +168,7 @@ func TestClearCookieOnPublicIsSecure(t *testing.T) {
 	res := p.signInPublic(t)
 	var cookie string
 	for _, c := range res.Cookies() {
-		if c.Name == session.CookieName {
+		if c.Name == session.PublicCookieName {
 			cookie = c.Value
 		}
 	}
@@ -178,7 +178,7 @@ func TestClearCookieOnPublicIsSecure(t *testing.T) {
 	}
 	var cleared bool
 	for _, c := range res.Cookies() {
-		if c.Name == session.CookieName {
+		if c.Name == session.PublicCookieName {
 			cleared = true
 			if !c.Secure || c.MaxAge >= 0 {
 				t.Errorf("cleared cookie = %+v, want Secure and expired", c)
@@ -191,7 +191,7 @@ func TestClearCookieOnPublicIsSecure(t *testing.T) {
 	// An expired session's clearing is Secure too.
 	res = p.do(t, http.MethodGet, "/apps", "", "", nil)
 	for _, c := range res.Cookies() {
-		if c.Name == session.CookieName && !c.Secure {
+		if c.Name == session.PublicCookieName && !c.Secure {
 			t.Errorf("cookie cleared by a request without a session is not Secure: %+v", c)
 		}
 	}
@@ -302,4 +302,151 @@ func TestPublicOverviewOmitsBoxLevelParts(t *testing.T) {
 	if !strings.Contains(pubHTML, `href="/apps"`) || !strings.Contains(pubHTML, `href="/members"`) {
 		t.Error("the public overview lost the tenant navigation")
 	}
+}
+
+// An invite link made on the public listener is https and names the
+// configured hostname, not the proxy's view of the request.
+func TestPublicInviteLinkIsHTTPS(t *testing.T) {
+	p := newPublicFixture(t)
+	p.signInPublic(t)
+	var cookie string
+	u, _ := url.Parse(p.pub.URL)
+	for _, c := range p.client.Jar.Cookies(u) {
+		if c.Name == session.PublicCookieName {
+			cookie = c.Value
+		}
+	}
+	res := p.do(t, http.MethodPost, "/members/invite", p.origin(), "", url.Values{"role": {"viewer"}, "csrf": {session.CSRFToken(cookie)}})
+	b := body(t, res)
+	if res.StatusCode != http.StatusOK || !strings.Contains(b, "https://"+p.host+"/invite/") || strings.Contains(b, "http://") {
+		t.Errorf("invite on the public listener: %d, https link %v, any http:// %v", res.StatusCode, strings.Contains(b, "https://"+p.host+"/invite/"), strings.Contains(b, "http://"))
+	}
+}
+
+// The public session cookie is a __Host- cookie; the private one keeps its name.
+func TestPublicCookieIsHostPrefixed(t *testing.T) {
+	p := newPublicFixture(t)
+	res := p.signInPublic(t)
+	var n int
+	for _, c := range res.Cookies() {
+		if strings.HasPrefix(c.Name, "__Host-") && c.Secure && c.Path == "/" && c.Domain == "" {
+			n++
+		} else if c.Name == session.CookieName {
+			t.Error("the public listener set the private cookie name")
+		}
+	}
+	if n != 1 {
+		t.Errorf("__Host- cookies = %d, want 1", n)
+	}
+	// A cookie under the private name does not sign anyone in on the public listener.
+	req, _ := http.NewRequest(http.MethodGet, p.pub.URL+"/", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	req.AddCookie(&http.Cookie{Name: session.CookieName, Value: "x"})
+	r2, err := (&http.Client{Transport: p.pub.Client().Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Body.Close()
+	if r2.StatusCode != http.StatusSeeOther {
+		t.Errorf("private-named cookie on public: %d, want redirect to sign-in", r2.StatusCode)
+	}
+}
+
+// A public Host and Origin that agree are not accepted by the private listener.
+func TestPublicOriginIsRefusedOnPrivate(t *testing.T) {
+	f := newUIFixture(t)
+	f.defaultAccount(t)
+	res := f.postForm(t, newClient(t), "/sign-in", "https://sheerglass.example.net", f.signInForm(t), map[string]string{"Host": "sheerglass.example.net"})
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("public origin on the private listener: %d, want 403", res.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodPost, f.hs.URL+"/sign-in", strings.NewReader(f.signInForm(t).Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Host = "sheerglass.example.net"
+	req.Header.Set("Origin", "https://sheerglass.example.net")
+	r2, err := newClient(t).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusForbidden {
+		t.Errorf("public host and origin on the private listener: %d, want 403", r2.StatusCode)
+	}
+}
+
+// A public UI that is not behind the entry refuses everything: it never
+// serves under the TCP peer.
+func TestPublicUIWithoutClientAddrFailsClosed(t *testing.T) {
+	f := newUIFixture(t)
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil), PublicHost: func() string { return "h.example.net" }})
+	w := httptest.NewRecorder()
+	pub.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/sign-in", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("UI without a client address: %d, want 500", w.Code)
+	}
+	w = httptest.NewRecorder()
+	api.NewServer(f.svc, api.PublicSurface(nil)).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/info", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("API without a client address: %d, want 500", w.Code)
+	}
+}
+
+// An operator of no organisation does not get a session on the public listener.
+func TestPublicSignInRefusesAnOperatorOfNoOrganisation(t *testing.T) {
+	p := newPublicFixture(t)
+	op := p.bareOperator(t, "olga")
+	res := p.do(t, http.MethodPost, "/sign-in", p.origin(), "", p.formFor(op))
+	if res.StatusCode == http.StatusSeeOther {
+		t.Fatalf("sign-in of an operator of no organisation on the public listener: %d", res.StatusCode)
+	}
+	for _, c := range res.Cookies() {
+		if c.Name == session.PublicCookieName && c.Value != "" && c.MaxAge >= 0 {
+			t.Error("a session cookie was set for an operator of no organisation")
+		}
+	}
+	// The private listener still lands it on /platform.
+	if r := p.uiFixture.postForm(t, newClient(t), "/sign-in", p.uiFixture.origin(), p.formFor(op), nil); r.StatusCode != http.StatusSeeOther {
+		t.Errorf("private sign-in of the same operator: %d", r.StatusCode)
+	}
+}
+
+// Failures on the public entry lock the account for public sign-in only; the
+// private listener counts on its own, and the other way round.
+func TestAccountLocksAreCountedPerSurface(t *testing.T) {
+	bad := func(p *publicFixture, a *testAccount) url.Values {
+		return url.Values{"account": {a.Name}, "password": {"wrong password!!"}, "code": {"000000"}}
+	}
+	t.Run("public failures leave the private path open", func(t *testing.T) {
+		p := newPublicFixture(t)
+		dana := p.defaultAccount(t)
+		for range 5 {
+			p.do(t, http.MethodPost, "/sign-in", p.origin(), "", bad(p, dana))
+		}
+		if res := p.do(t, http.MethodPost, "/sign-in", p.origin(), "", p.formFor(dana)); res.StatusCode == http.StatusSeeOther {
+			t.Error("the public path accepted a locked account")
+		}
+		if res := p.uiFixture.postForm(t, newClient(t), "/sign-in", p.uiFixture.origin(), p.formFor(dana), nil); res.StatusCode != http.StatusSeeOther {
+			t.Errorf("private sign-in after public failures: %d, want 303", res.StatusCode)
+		}
+	})
+	t.Run("private failures leave the public path open", func(t *testing.T) {
+		p := newPublicFixture(t)
+		dana := p.defaultAccount(t)
+		for range 5 {
+			p.uiFixture.postForm(t, newClient(t), "/sign-in", p.uiFixture.origin(), bad(p, dana), nil)
+		}
+		if res := p.uiFixture.postForm(t, newClient(t), "/sign-in", p.uiFixture.origin(), p.formFor(dana), nil); res.StatusCode == http.StatusSeeOther {
+			t.Error("the private path accepted a locked account")
+		}
+		if res := p.do(t, http.MethodPost, "/sign-in", p.origin(), "", p.formFor(dana)); res.StatusCode != http.StatusSeeOther {
+			t.Errorf("public sign-in after private failures: %d, want 303", res.StatusCode)
+		}
+	})
+}
+
+// withClient is h as PublicEntry.Wrap would call it: with a client address.
+func withClient(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(api.WithClientAddr(r.Context(), netip.MustParseAddr("203.0.113.9"))))
+	})
 }

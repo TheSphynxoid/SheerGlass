@@ -312,3 +312,20 @@ func TestPublicSignInNeverLogsSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicEntryEnablesOnlyKnownModes(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	hdr := http.Header{"X-Forwarded-For": {"203.0.113.9"}}
+	for mode, want := range map[string]int{"tunnel": 200, "direct": 200, "off": 404, "": 404, "Tunnel": 404, "on": 404, "true": 404} {
+		if w := serve(entryFor(mode, "h.example.net", "172.30.0.3").Wrap(next), "172.30.0.3:1", hdr); w.Code != want {
+			t.Errorf("mode %q: %d, want %d", mode, w.Code, want)
+		}
+	}
+}
+
+// withClient is h as PublicEntry.Wrap would call it: with a client address.
+func withClient(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(WithClientAddr(r.Context(), netip.MustParseAddr("203.0.113.9"))))
+	})
+}

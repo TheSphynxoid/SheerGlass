@@ -157,12 +157,17 @@ func (u *UI) makeInvite(w http.ResponseWriter, r *http.Request, q *request) {
 		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
 		return
 	}
-	scheme := "http"
-	if r.TLS != nil {
+	// Behind the ingress r.TLS is nil and r.Host is the proxy's view: on the
+	// public listener the link is https and the configured hostname.
+	scheme, host := "http", r.Host
+	switch {
+	case api.IsPublic(r.Context()) && u.publicHost != nil:
+		scheme, host = "https", u.publicHost()
+	case r.TLS != nil:
 		scheme = "https"
 	}
 	inv := pages.InviteLink{
-		URL: scheme + "://" + r.Host + "/invite/" + code, Code: code, Role: string(role),
+		URL: scheme + "://" + host + "/invite/" + code, Code: code, Role: string(role),
 		Expires: time.Now().Add(api.InviteTTL).UTC().Format("2006-01-02 15:04 UTC"),
 	}
 	u.membersPageWith(w, r, q, http.StatusOK, nil, &inv)
