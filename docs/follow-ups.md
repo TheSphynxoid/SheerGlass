@@ -589,8 +589,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   status page does not show certificate state. `public.dns01` cannot tell
   whether a custom `ingress.caddy_image` really has the Cloudflare DNS
   module (only the stock image is refused); Caddy rejects the config when
-  it does not. The DNS-01 token is the one Cloudflare API token SheerGlass
-  has, now in an internet-facing container's environment: a separate,
-  DNS-edit-only token for the challenge would limit that.
-- `sg-caddy-public` stays in the assignment while direct mode is on; its
+  it does not. The DNS-01 token has its own setting (`public.dns01_token`) and is the only secret in the container.
+- `sg-caddypublic` stays in the assignment while direct mode is on; its
   certificates survive a switch to off (the volume stays on disk).

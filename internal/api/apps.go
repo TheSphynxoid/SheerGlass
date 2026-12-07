@@ -320,7 +320,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return DeployResponse{}, err
 		}
 	}
-	direct, err := s.directEntry(ctx, a.Org, snap)
+	direct, err := s.directEntry(ctx, a.Org, snap, ingID)
 	if err != nil {
 		return DeployResponse{}, err
 	}

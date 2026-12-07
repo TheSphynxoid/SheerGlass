@@ -105,11 +105,12 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 	if err != nil {
 		return nil, err
 	}
-	direct, err := s.directEntry(ctx, org, snap)
+	ingNode := ingressNodeID(snap, nodes)
+	direct, err := s.directEntry(ctx, org, snap, ingNode)
 	if err != nil {
 		return nil, err
 	}
-	plat := &platform{conf: snap.Ingress, nodeID: ingressNodeID(snap, nodes), token: token,
+	plat := &platform{conf: snap.Ingress, nodeID: ingNode, token: token,
 		telemetry: telemetryNode(snap, nodes), public: s.publicEntry(snap), direct: direct}
 
 	var effects []NodeEffect

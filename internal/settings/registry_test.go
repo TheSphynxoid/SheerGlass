@@ -167,6 +167,7 @@ func TestRegistryShape(t *testing.T) {
 		"public.hostname":               {"string", GroupPublic, ScopeServer, ApplyRecompose},
 		"public.nodes":                  {"bool", GroupPublic, ScopeServer, ApplyRecompose},
 		"public.dns01":                  {"bool", GroupPublic, ScopeServer, ApplyRecompose},
+		"public.dns01_token":            {"secret", GroupPublic, ScopeServer, ApplyRecompose},
 		"backup.schedule":               {"string", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.targets":                {"list", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.self_target":            {"string", GroupBackups, ScopeOrg, ApplyReschedule},

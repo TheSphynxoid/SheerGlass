@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -73,7 +75,7 @@ func TestPublicDirectServesFromItsOwnContainer(t *testing.T) {
 	}
 	a, _ = storedAssignment(t, f)
 	if _, ok := container(a, ingress.CaddyPublicName); !ok {
-		t.Error("a deploy dropped sg-caddy-public")
+		t.Error("a deploy dropped sg-caddypublic")
 	}
 	// Peers are the pinned proxies, the new container included.
 	caddyIP, pubIP, _ := ingress.ProxyAddresses("10.254.254.0/24")
@@ -116,44 +118,177 @@ func TestDirectRefusesUntilEveryAdminHasTOTP(t *testing.T) {
 	}
 }
 
+const dnsToken = "dns-t0ken-value"
+
+// enableDNS01 turns direct mode on with the DNS challenge.
+func enableDNS01(t *testing.T, f *fixture) {
+	t.Helper()
+	mustSaveSettings(t, f, map[string]any{"ingress.caddy_image": dnsCaddyImage}, false)
+	mustSaveSettings(t, f, map[string]any{"public.dns01_token": dnsToken}, false)
+	if _, err := saveSettings(t, f, map[string]any{"public.mode": "direct", "public.hostname": publicHost, "public.dns01": true}, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDirectDNS01TokenReachesOnlyTheEnv(t *testing.T) {
 	var logs bytes.Buffer
+	prev := log.Writer()
 	log.SetOutput(&logs)
-	defer log.SetOutput(log.Writer())
+	defer log.SetOutput(prev)
 	f, _, _ := publicEntryFixture(t)
 	mustSaveSettings(t, f, map[string]any{"ingress.caddy_image": dnsCaddyImage}, false)
 	// The stock image has no Cloudflare module: refused before storing.
 	if _, err := saveSettings(t, f, map[string]any{"ingress.caddy_image": "caddy:2", "public.mode": "direct", "public.hostname": publicHost, "public.dns01": true}, false); err == nil {
 		t.Error("dns01 on the stock image was accepted")
 	}
-	if _, err := saveSettings(t, f, map[string]any{"public.mode": "direct", "public.hostname": publicHost, "public.dns01": true}, false); err != nil {
-		t.Fatal(err)
+	// No token of its own: refused, and cloudflare.api_token never stands in.
+	_, err := saveSettings(t, f, map[string]any{"public.mode": "direct", "public.hostname": publicHost, "public.dns01": true}, false)
+	if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "public.dns01_token") {
+		t.Fatalf("err = %v, want a refusal asking for public.dns01_token", err)
 	}
+	if rows := storedPublicRows(t, f); len(rows) != 0 {
+		t.Errorf("rows stored: %v", rows)
+	}
+	enableDNS01(t, f)
 	a, _ := storedAssignment(t, f)
 	pub, ok := container(a, ingress.CaddyPublicName)
-	if !ok || pub.Env["CF_API_TOKEN"] != "cf-t0ken-value" || pub.Image != dnsCaddyImage {
+	if !ok || pub.Image != dnsCaddyImage || !maps.Equal(pub.Env, map[string]string{"CF_API_TOKEN": dnsToken}) {
 		t.Fatalf("env %v image %q (found %v)", pub.Env, pub.Image, ok)
 	}
-	if conf := string(pub.Files[0].Content); strings.Contains(conf, "cf-t0ken-value") || !strings.Contains(conf, "{env.CF_API_TOKEN}") {
+	if conf := string(pub.Files[0].Content); strings.Contains(conf, dnsToken) || !strings.Contains(conf, "{env.CF_API_TOKEN}") {
 		t.Errorf("config:\n%s", conf)
 	}
 	for _, c := range a.Containers {
 		for _, fl := range c.Files {
-			if bytes.Contains(fl.Content, []byte("cf-t0ken-value")) {
-				t.Errorf("%s: a file holds the token", c.Name)
+			if bytes.Contains(fl.Content, []byte(dnsToken)) || bytes.Contains(fl.Content, []byte("cf-t0ken-value")) {
+				t.Errorf("%s: a file holds a token", c.Name)
 			}
 		}
-		if c.Name != ingress.CaddyPublicName {
-			for k, v := range c.Env {
-				if strings.Contains(v, "cf-t0ken-value") {
-					t.Errorf("%s env %s holds the token", c.Name, k)
-				}
+		for k, v := range c.Env {
+			if strings.Contains(v, "cf-t0ken-value") || (c.Name != ingress.CaddyPublicName && strings.Contains(v, dnsToken)) {
+				t.Errorf("%s env %s holds a token", c.Name, k)
 			}
 		}
 	}
 	es, _ := json.Marshal(f.auditActions(t))
-	if bytes.Contains(es, []byte("cf-t0ken-value")) || strings.Contains(logs.String(), "cf-t0ken-value") {
-		t.Error("the token reached the audit log or the server log")
+	for _, tok := range []string{dnsToken, "cf-t0ken-value"} {
+		if bytes.Contains(es, []byte(tok)) || strings.Contains(logs.String(), tok) {
+			t.Errorf("%s reached the audit log or the server log", tok)
+		}
+	}
+	// Saving a new token recomposes: the container is recreated with it.
+	mustSaveSettings(t, f, map[string]any{"public.dns01_token": "rotated-t0ken"}, false)
+	a, _ = storedAssignment(t, f)
+	if pub2, _ := container(a, ingress.CaddyPublicName); pub2.Env["CF_API_TOKEN"] != "rotated-t0ken" || pub2.ConfigHash == pub.ConfigHash {
+		t.Errorf("after rotation env %v, hash unchanged %v", pub2.Env, pub2.ConfigHash == pub.ConfigHash)
+	}
+}
+
+// Server settings are copied into every org's snapshot, but only the
+// default org builds the direct entry and reads its secret: another org's
+// compose must not fail on a token only the default org holds.
+func TestDirectEntryIsTheDefaultOrgsOnly(t *testing.T) {
+	f, _, _ := publicEntryFixture(t)
+	enableDNS01(t, f)
+	svc := f.srv.Service()
+	ctx := context.Background()
+	o, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := svc.snapshot(ctx, o.ID)
+	if err != nil || snap.Public.Mode != "direct" || !snap.Public.DNS01 {
+		t.Fatalf("tenant snapshot = %+v, %v", snap.Public, err)
+	}
+	if d, err := svc.directEntry(ctx, o.ID, snap, "n-1"); d != nil || err != nil {
+		t.Errorf("another org got %+v, %v", d, err)
+	}
+	if _, err := svc.recompose(ctx, o.ID, nil, false); err != nil {
+		t.Errorf("another org's recompose: %v", err)
+	}
+	dsnap, _ := svc.snapshot(ctx, org)
+	if d, err := svc.directEntry(ctx, org, dsnap, ""); d != nil || err != nil {
+		t.Errorf("no ingress node resolved, got %+v, %v", d, err)
+	}
+	if d, err := svc.directEntry(ctx, org, dsnap, "n-1"); err != nil || d == nil || d.CFToken != dnsToken {
+		t.Errorf("default org got %+v, %v", d, err)
+	}
+}
+
+// No app container, volume or network name can be a platform name: apps get
+// "sg-<app>-<name>" with both parts non-empty.
+func TestPlatformNamesCannotBeAppNames(t *testing.T) {
+	f, _, _ := publicEntryFixture(t)
+	if _, err := enablePublic(t, f, "direct"); err != nil {
+		t.Fatal(err)
+	}
+	// An app named to collide: container sg-caddy-public, volume sg-caddy-data.
+	spec := `name: caddy
+services:
+  public:
+    image: nginx:1.27
+    mounts:
+      /data: data
+resources:
+  data:
+    volume: {}
+`
+	if _, err := f.owner.Deploy(context.Background(), "caddy", spec, nil); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	a, _ := storedAssignment(t, f)
+	pub, _ := container(a, ingress.CaddyPublicName)
+	if _, ok := container(a, "sg-caddy-public"); !ok {
+		t.Fatalf("the colliding app's container is missing: %v", containerNames(a))
+	}
+	for _, c := range a.Containers {
+		if c.Name != ingress.CaddyPublicName && c.Name == pub.Name {
+			t.Errorf("two containers named %s", c.Name)
+		}
+		if c.Name != ingress.CaddyPublicName {
+			for _, m := range c.Mounts {
+				if m.Volume == ingress.CaddyPublicVolume {
+					t.Errorf("%s mounts the public Caddy's volume", c.Name)
+				}
+			}
+		}
+	}
+	seen := map[string]int{}
+	for _, v := range a.Volumes {
+		seen[v.Name]++
+	}
+	if seen[ingress.CaddyPublicVolume] != 1 {
+		t.Errorf("volumes = %+v", a.Volumes)
+	}
+	// The rule: platform names have one hyphen after "sg"; an app's names
+	// have two or more, for any app, service and volume name.
+	re := regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	for _, platform := range []string{ingress.CaddyPublicName, ingress.CaddyPublicVolume, ingress.CaddyName, ingress.CloudflaredName, ingress.EdgeNetwork} {
+		if strings.Count(platform, "-") != 1 || !strings.HasPrefix(platform, "sg-") {
+			t.Errorf("platform name %q does not follow the single-hyphen rule", platform)
+		}
+		rest := strings.TrimPrefix(platform, "sg-")
+		if !re.MatchString(rest) {
+			continue
+		}
+		// Could app and service names join to it? They would need a hyphen
+		// inside rest at a split: not for a single-hyphen name.
+		for i := range rest {
+			if rest[i] == '-' {
+				t.Errorf("%q contains a hyphen after the prefix", platform)
+			}
+		}
+	}
+	// Only the public Caddy publishes ports 80 and 443, with a memory cap.
+	for _, c := range a.Containers {
+		for _, p := range c.Ports {
+			if (p.HostPort == 80 || p.HostPort == 443) && c.Name != ingress.CaddyPublicName {
+				t.Errorf("%s publishes %d", c.Name, p.HostPort)
+			}
+		}
+	}
+	if pub.MemoryMB <= 0 {
+		t.Error("the internet-facing container has no memory cap")
 	}
 }
 
@@ -184,7 +319,7 @@ func TestSwitchingTunnelToDirectRemovesTheTunnelRouteAndRecord(t *testing.T) {
 		t.Errorf("sg-caddy still routes the public entry: %v", caddy.IPv4)
 	}
 	if _, ok := container(a, ingress.CaddyPublicName); !ok {
-		t.Error("sg-caddy-public is not running after the switch")
+		t.Error("sg-caddypublic is not running after the switch")
 	}
 	// ... and back: the container and its volume go, the route returns.
 	if _, err := saveSettings(t, f, map[string]any{"public.mode": "tunnel"}, false); err != nil {
@@ -192,7 +327,7 @@ func TestSwitchingTunnelToDirectRemovesTheTunnelRouteAndRecord(t *testing.T) {
 	}
 	a, _ = storedAssignment(t, f)
 	if _, ok := container(a, ingress.CaddyPublicName); ok {
-		t.Error("sg-caddy-public survived the switch to tunnel")
+		t.Error("sg-caddypublic survived the switch to tunnel")
 	}
 	if _, ok := volumeOf(a, ingress.CaddyPublicVolume); ok {
 		t.Error("its volume is still assigned")
@@ -214,7 +349,7 @@ func TestDirectOffRemovesTheContainerAndItsPorts(t *testing.T) {
 	a, _ := storedAssignment(t, f)
 	for _, c := range a.Containers {
 		if c.Name == ingress.CaddyPublicName {
-			t.Error("sg-caddy-public is still assigned")
+			t.Error("sg-caddypublic is still assigned")
 		}
 		for _, p := range c.Ports {
 			if p.HostPort == 80 || p.HostPort == 443 {
@@ -237,7 +372,7 @@ func TestDirectDryRunSaysWhatItDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(res.Effects, " "), "sg-caddy-public") {
+	if !strings.Contains(strings.Join(res.Effects, " "), "sg-caddypublic") {
 		t.Errorf("effects = %q", res.Effects)
 	}
 	if rows := storedPublicRows(t, f); len(rows) != 0 || len(cf.tunnels) != 0 {

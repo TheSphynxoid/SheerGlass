@@ -44,6 +44,9 @@ type Public struct {
 	Mode, Hostname string
 	Nodes          bool
 	DNS01          bool
+	// DNS01TokenSet says the DNS-01 token (public.dns01_token, in the
+	// vault) exists.
+	DNS01TokenSet bool
 }
 
 // Snapshot is one org's settings, built by Build and never modified after:
@@ -185,6 +188,9 @@ func (s *Snapshot) Check() error {
 				errs = append(errs, fmt.Errorf("public.dns01: %q is in none of cloudflare.zones (%s); the DNS challenge needs a managed zone",
 					h, strings.Join(s.Cloudflare.ZoneNames(), ", ")))
 			}
+		}
+		if s.Public.Mode == PublicDirect && !s.Public.DNS01TokenSet {
+			errs = append(errs, errors.New("public.dns01: set public.dns01_token first (a Cloudflare token with Zone > DNS > Edit on the hostname's zone only); cloudflare.api_token is never used for the challenge"))
 		}
 		if s.Public.Mode == PublicDirect && stockCaddyImage(s.Ingress.CaddyImage) {
 			errs = append(errs, fmt.Errorf("public.dns01: ingress.caddy_image %q is the stock Caddy image, which has no Cloudflare DNS module; "+

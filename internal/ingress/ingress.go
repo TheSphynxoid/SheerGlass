@@ -193,7 +193,7 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 }
 
 // ProxyAddresses are the pinned addresses of the two ingress proxies on the
-// sg-edge subnet: sg-caddy at its third host address and sg-caddy-public at
+// sg-edge subnet: sg-caddy at its third host address and sg-caddypublic at
 // its fourth (after the gateway and cloudflared), both in the lower half
 // Docker never allocates from. The public listener accepts only these
 // peers. The subnet must be an IPv4 /28 or larger, so both fit in the lower

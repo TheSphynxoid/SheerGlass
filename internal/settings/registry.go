@@ -288,11 +288,18 @@ var registry = []Entry{
 		Type: "bool", Default: false, Example: "true",
 		Explain: "Direct mode only. Off (the default), the box's Caddy gets its certificate with the HTTP challenge, " +
 			"which needs port 80 reachable from the internet. On, it proves the host name through your Cloudflare zone " +
-			"instead, so the certificate does not depend on port 80. It needs Cloudflare on, public.hostname in cloudflare.zones " +
-			"and an ingress.caddy_image that includes the Cloudflare DNS module (the stock caddy image does not). " +
-			"The Cloudflare API token is then given to the internet-facing Caddy container's environment: " +
-			"use a token limited to DNS edit in your zones.",
+			"instead, so the certificate does not depend on port 80. It needs Cloudflare on, public.hostname in cloudflare.zones, " +
+			"public.dns01_token, and an ingress.caddy_image that includes the Cloudflare DNS module (the stock caddy image does not). " +
+			"Note that ingress.caddy_image runs both Caddy containers.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.Public.DNS01 = v }),
+	def(Entry{
+		Key: "public.dns01_token", Title: "DNS challenge token", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "secret", Secret: true, Default: "", VaultName: "PUBLIC_DNS01_TOKEN",
+		Explain: "A Cloudflare API token for the certificate's DNS challenge (public.dns01), with one permission only: " +
+			"Zone > DNS > Edit, on the zone that holds public.hostname alone. It is the only secret given to the internet-facing " +
+			"Caddy container (its environment, never its config file); SheerGlass never uses cloudflare.api_token for this. " +
+			"It is kept in the vault and can be replaced but never shown or cleared; saving it recreates that container.",
+	}, "", validSecret, func(s *Snapshot, v string) { s.Public.DNS01TokenSet = true }),
 
 	// Backups.
 	def(Entry{

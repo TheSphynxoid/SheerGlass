@@ -13,7 +13,7 @@ func TestPublicSettingsDefaults(t *testing.T) {
 	if s.Public.Mode != "off" || s.Public.Hostname != "" || s.Public.Nodes {
 		t.Errorf("Public = %+v, want off, empty, false", s.Public)
 	}
-	for _, k := range []string{"public.mode", "public.hostname", "public.nodes", "public.dns01"} {
+	for _, k := range []string{"public.mode", "public.hostname", "public.nodes", "public.dns01", "public.dns01_token"} {
 		e, ok := Lookup(k)
 		if !ok || e.Group != GroupPublic || e.Scope != ScopeServer || e.Apply != ApplyRecompose {
 			t.Errorf("%s = %+v (found %v)", k, e, ok)
@@ -93,7 +93,7 @@ func TestPublicDNS01(t *testing.T) {
 	}
 	zone := []config.ZoneConf{{ID: "fedcba9876543210fedcba9876543210", Name: "example.net"}}
 	cf := []any{"cloudflare.enabled", true, "cloudflare.account_id", "0123456789abcdef0123456789abcdef", "cloudflare.zones", zone}
-	secrets := map[string]bool{"cloudflare.api_token": true}
+	secrets := map[string]bool{"cloudflare.api_token": true, "public.dns01_token": true}
 	base := func(kv ...any) error {
 		_, err := Build(vals(t, kv...), secrets)
 		return err
@@ -122,6 +122,14 @@ func TestPublicDNS01(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "ingress.caddy_image") || !strings.Contains(err.Error(), "Cloudflare DNS module") {
 			t.Errorf("image %q: %v", img, err)
 		}
+	}
+	// The challenge has its own token: cloudflare.api_token never stands in.
+	noToken := func(kv ...any) error {
+		_, err := Build(vals(t, kv...), map[string]bool{"cloudflare.api_token": true})
+		return err
+	}
+	if err := noToken(okAll...); err == nil || !strings.Contains(err.Error(), "public.dns01_token") {
+		t.Errorf("no dns01 token: %v", err)
 	}
 	// Off with the flag left set is allowed (nothing runs).
 	if err := base("public.dns01", true); err != nil {

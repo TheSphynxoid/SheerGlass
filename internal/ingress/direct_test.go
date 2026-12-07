@@ -60,7 +60,7 @@ func TestDirectCaddyHasNoAppNetworksAndOnlyTheHostname(t *testing.T) {
 	if !slices.Equal(c.Networks, []string{EdgeNetwork}) {
 		t.Errorf("networks = %v, want sg-edge alone", c.Networks)
 	}
-	if c.Name != "sg-caddy-public" || c.Image != "caddy:2" {
+	if c.Name != "sg-caddypublic" || c.Image != "caddy:2" {
 		t.Errorf("name/image = %s %s", c.Name, c.Image)
 	}
 	if c.Labels[resolve.LabelManaged] != "true" || c.Labels[resolve.LabelApp] != PlatformApp {

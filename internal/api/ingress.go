@@ -35,7 +35,7 @@ type platform struct {
 	// public is the public entry's route and pin in tunnel mode; nil while
 	// the entry is off or direct.
 	public *ingress.PublicEntry
-	// direct is the public entry in direct mode: sg-caddy-public and its
+	// direct is the public entry in direct mode: sg-caddypublic and its
 	// volume join the ingress node's assignment; nil in every other mode.
 	direct *ingress.DirectEntry
 }
@@ -52,19 +52,25 @@ func (s *Service) publicEntry(snap *settings.Snapshot) *ingress.PublicEntry {
 
 // directEntry is the direct-mode public entry of snap: its hostname, the
 // public listener's address and, for DNS-01, the Cloudflare API token read
-// from the vault (it reaches only the container's env). nil unless
-// public.mode is direct and this server has a public_listen. An error is a
-// vault failure, or a missing token with DNS-01 on.
-func (s *Service) directEntry(ctx context.Context, org string, snap *settings.Snapshot) (*ingress.DirectEntry, error) {
-	if snap.Public.Mode != settings.PublicDirect || snap.Public.Hostname == "" || s.publicListen == "" {
+// from the vault (it reaches only the container's env). It exists only for
+// the default org (the public entry is the server's, and server settings
+// are copied into every org's snapshot) and only when nodeID, the ingress
+// node, resolved: any other org's deploy, or a box with no ingress node,
+// builds none and reads no secret. nil unless public.mode is direct and
+// this server has a public_listen. An error is a vault failure, or a
+// missing token with DNS-01 on. The token is public.dns01_token, never the
+// Cloudflare API token SheerGlass itself uses.
+func (s *Service) directEntry(ctx context.Context, org string, snap *settings.Snapshot, nodeID string) (*ingress.DirectEntry, error) {
+	if snap.Public.Mode != settings.PublicDirect || snap.Public.Hostname == "" || s.publicListen == "" ||
+		nodeID == "" || org != s.settings.DefaultOrg() {
 		return nil, nil
 	}
 	d := &ingress.DirectEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen, DNS01: snap.Public.DNS01}
 	if d.DNS01 {
-		e, _ := settings.Lookup("cloudflare.api_token")
+		e, _ := settings.Lookup("public.dns01_token")
 		tok, err := s.vault.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
 		if err != nil {
-			return nil, fmt.Errorf("the Cloudflare API token for the DNS challenge: %w", err)
+			return nil, fmt.Errorf("public.dns01_token (the DNS challenge token): %w", err)
 		}
 		d.CFToken = tok
 	}

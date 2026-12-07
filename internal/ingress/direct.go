@@ -14,18 +14,22 @@ import (
 )
 
 // Direct mode: the box answers the public hostname itself, from a second
-// Caddy (sg-caddy-public) on the box's ports 80 and 443 with its own
+// Caddy (sg-caddypublic) on the box's ports 80 and 443 with its own
 // ACME certificate. It is the one container SheerGlass publishes to the
 // internet, so it is kept small: on sg-edge alone (no app network), at the
 // pinned address the public listener accepts (ProxyAddresses), serving only
 // the public hostname and proxying it to the public listener.
 const (
-	// CaddyPublicName is direct mode's container.
-	CaddyPublicName = "sg-caddy-public"
+	// CaddyPublicName is direct mode's container. Platform names have a
+	// single hyphen after "sg" ("sg-caddy", "sg-edge"), which no app's
+	// container, volume or network can have: those are
+	// "sg-<app>-<service>" with both parts non-empty, so two hyphens at
+	// least. An app can never take this name, or mount the volume below.
+	CaddyPublicName = "sg-caddypublic"
 	// CaddyPublicConfigPath is where it reads its watched config.
 	CaddyPublicConfigPath = "/etc/sheerglass/caddy-public.json"
 	// CaddyPublicVolume holds its certificates and ACME account (/data).
-	CaddyPublicVolume = "sg-caddy-public-data"
+	CaddyPublicVolume = "sg-acmedata"
 	// CFTokenEnv is the container env variable the DNS-01 provider reads
 	// the Cloudflare API token from; the config names it, never the value.
 	CFTokenEnv = "CF_API_TOKEN"
@@ -47,7 +51,7 @@ type DirectEntry struct {
 
 var hostnameRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
-// DirectPlatform is sg-caddy-public and its data volume for org's
+// DirectPlatform is sg-caddypublic and its data volume for org's
 // deployment: on sg-edge only, pinned at its ProxyAddresses address, host
 // ports 80 and 443 on every address and nothing else, the config a Reload
 // file, and with DNS-01 the Cloudflare token in the env alone. It uses
@@ -84,15 +88,18 @@ func DirectPlatform(cfg config.IngressConf, org, deployment string, d DirectEntr
 			{HostIP: "0.0.0.0", HostPort: 443, ContainerPort: 443},
 		},
 		Mounts: []model.Mount{{Volume: CaddyPublicVolume, ContainerPath: "/data"}},
+		// The only container the internet reaches: capped so a flood
+		// cannot take the box's memory.
+		MemoryMB: 256,
 		Files:  []model.File{{Path: CaddyPublicConfigPath, Content: conf, Mode: 0o644, Reload: true}},
 	}
 	if err := resolve.SetConfigHash(&c); err != nil {
 		return model.Container{}, model.VolumeSpec{}, fmt.Errorf("ingress: %w", err)
 	}
-	return c, model.VolumeSpec{Name: CaddyPublicVolume, Path: org + "/" + PlatformApp + "/caddy-public"}, nil
+	return c, model.VolumeSpec{Name: CaddyPublicVolume, Path: org + "/" + PlatformApp + "/caddypublic"}, nil
 }
 
-// CaddyPublicConfig is sg-caddy-public's JSON config. It pins:
+// CaddyPublicConfig is sg-caddypublic's JSON config. It pins:
 //   - two servers, :80 and :443, each serving exactly hostname and
 //     answering 404 to any other Host. :80 only redirects the hostname to
 //     https (and answers ACME HTTP-01 challenges, which Caddy handles
