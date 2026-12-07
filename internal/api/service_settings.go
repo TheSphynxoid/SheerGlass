@@ -103,6 +103,12 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
 	}
+	if _, ok := req.Values["ingress.edge_subnet"]; ok && s.publicListen != "" {
+		if err := CheckPublicListen(s.publicListen, proposed.Ingress.EdgeSubnet); err != nil {
+			return SettingsResult{}, serviceErr(KindInvalid,
+				"ingress.edge_subnet: %v; the public listener is bound by public_listen in sheerglassd.yaml, so change that and run `sheerglassd install-units` first", err)
+		}
+	}
 	g := saveGroup(req.Values)
 	keys := slices.Sorted(maps.Keys(req.Values))
 	res := SettingsResult{Group: string(g), DryRun: dryRun}

@@ -575,11 +575,3 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - An operator of no organisation cannot sign in on the public entry (they
   have only platform views, which are private); they use the private
   listener.
-
-## Public entry: the public listener
-
-- `sheerglassd upgrade` restarts only `sheerglassd.socket` and the service.
-  While it stops them for a first move onto the socket or a changed listen
-  address, `sheerglassd-public.socket` stays up and a request on it would
-  start the service mid-snapshot. Add the public socket to that stop and
-  start list (and to `units.Names`, so rollback restores it).

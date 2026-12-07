@@ -269,10 +269,12 @@ func CheckListen(addr string) error {
 }
 
 // CheckPublicListen refuses a public_listen that is not the edge network's
-// gateway address: a specific IPv4 address in the host range of edgeSubnet
+// gateway address: the first host address of edgeSubnet
 // (ingress.edge_subnet), with a port. Never a wildcard, a host name, or an
-// address outside that network: the public listener must be reachable only
-// from the ingress containers, so it never binds all interfaces.
+// address outside that network, so it never binds all interfaces. The network
+// does not limit who can reach the gateway (any container or local process
+// can); the peer pin in PublicEntry (403 for anyone but an ingress proxy) is
+// the gate.
 func CheckPublicListen(addr, edgeSubnet string) error {
 	bad := func(why string) error {
 		return fmt.Errorf("public_listen %q: %s; it must be the edge network's gateway address (the first host address of ingress.edge_subnet %s) and a port, never all interfaces", addr, why, edgeSubnet)
@@ -296,9 +298,12 @@ func CheckPublicListen(addr, edgeSubnet string) error {
 		return fmt.Errorf("public_listen %q: ingress.edge_subnet %q is not an IPv4 subnet", addr, edgeSubnet)
 	}
 	p = p.Masked()
-	// The network address and the broadcast address are no host's.
-	if !p.Contains(ap) || ap == p.Addr() || !p.Contains(ap.Next()) {
+	if !p.Contains(ap) {
 		return bad("that address is not inside the edge network")
+	}
+	// Docker gives the bridge's gateway the first host address.
+	if ap != p.Addr().Next() {
+		return bad("that is not the gateway, the first host address of the edge network")
 	}
 	return nil
 }

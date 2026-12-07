@@ -136,6 +136,7 @@ type Options struct {
 	Server         bool   // upgrade sheerglassd
 	Agent          bool   // upgrade the agent
 	Listen         string // sheerglassd's listen address, for its socket unit
+	PublicListen   string // public_listen (the edge gateway), for the public socket unit; "" when unset
 	Node           string // this box's node name, to see the agent report again
 	Keep           int    // backup directories to keep (at least 1)
 	Version        string // the staged release's version; checked after the restart unless "" or "dev"
@@ -183,8 +184,10 @@ type manifest struct {
 	DB      bool              `json:"db"`                // state.db snapshot taken
 	DBTime  time.Time         `json:"db_time,omitempty"` // when
 	Socket  bool              `json:"socket"`            // sheerglassd.socket was active
-	Server  string            `json:"server,omitempty"`  // Part* outcome
-	Agent   string            `json:"agent,omitempty"`   // Part* outcome
+	// PublicSocket: sheerglassd-public.socket was active.
+	PublicSocket bool   `json:"public_socket,omitempty"`
+	Server       string `json:"server,omitempty"` // Part* outcome
+	Agent        string `json:"agent,omitempty"`  // Part* outcome
 	// AgentOnly: the upgrade left the server alone (an agent's
 	// self-upgrade, or --agent-only). Pruning counts these apart.
 	AgentOnly bool `json:"agent_only,omitempty"`
@@ -423,7 +426,7 @@ func (u *Upgrader) preflight(ctx context.Context) (*plan, error) {
 	all := []units.Unit{units.AgentUnit()}
 	if u.Opts.Server {
 		var err error
-		if all, err = units.All(u.Opts.Listen, ""); err != nil {
+		if all, err = units.All(u.Opts.Listen, u.Opts.PublicListen); err != nil {
 			return nil, err
 		}
 	}
@@ -435,6 +438,7 @@ func (u *Upgrader) preflight(ctx context.Context) (*plan, error) {
 	want := map[string]bool{}
 	if u.Opts.Server {
 		want[units.Socket], want[units.Server] = true, true
+		want[units.PublicSocket] = u.Opts.PublicListen != ""
 		for _, n := range units.UpdateNames {
 			want[n] = true
 		}
@@ -887,6 +891,7 @@ func (u *Upgrader) warn(m *manifest, msg string) {
 
 func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manifest) error {
 	m.Socket = u.Systemd.IsActive(ctx, units.Socket)
+	m.PublicSocket = u.Systemd.IsActive(ctx, units.PublicSocket)
 	if err := writeManifest(dir, m); err != nil {
 		return err
 	}
@@ -904,7 +909,7 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 	link := func() error {
 		return linkBinary(filepath.Join(m.Release, ServerBin), filepath.Join(u.Paths.Bin, ServerBin))
 	}
-	if m.Socket && !p.changes(units.Socket) {
+	if m.Socket && !p.changes(units.Socket) && !p.changes(units.PublicSocket) {
 		// The socket holds the address: snapshot while the old server runs,
 		// switch the binary, restart while requests wait in the socket's
 		// backlog. The server is not stopped for the snapshot: with the
@@ -925,7 +930,7 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 		// A first move onto the socket, or a changed socket (new listen):
 		// stop both, so nothing starts the server during the snapshot, then
 		// start the new socket and server. Requests are refused briefly.
-		if err := u.Systemd.Systemctl(ctx, "stop", units.Socket, units.Server); err != nil {
+		if err := u.Systemd.Systemctl(ctx, append([]string{"stop"}, u.serverStopSet()...)...); err != nil {
 			return err
 		}
 		if err := u.snapshotDB(ctx, dir, m); err != nil {
@@ -937,11 +942,33 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 		if err := u.Systemd.Systemctl(ctx, "start", units.Socket); err != nil {
 			return err
 		}
+		if u.Opts.PublicListen != "" {
+			if err := u.Systemd.Systemctl(ctx, "start", units.PublicSocket); err != nil {
+				return err
+			}
+		}
 		if err := u.Systemd.Systemctl(ctx, "start", units.Server); err != nil {
 			return err
 		}
 	}
+	if u.Opts.PublicListen != "" {
+		return u.Systemd.Systemctl(ctx, "enable", units.Socket, units.PublicSocket, units.Server)
+	}
 	return u.Systemd.Systemctl(ctx, "enable", units.Socket, units.Server)
+}
+
+// serverStopSet is what must be stopped together before files under a
+// running server change: the sockets first, or a request would start the
+// server again, then the server. The public socket is included whenever its
+// unit exists (stopping an unloaded unit fails): any connection to the edge
+// gateway, even with public mode off, would otherwise start the service
+// under a snapshot or a restore.
+func (u *Upgrader) serverStopSet() []string {
+	set := []string{units.Socket}
+	if fileExists(filepath.Join(u.Paths.UnitDir, units.PublicSocket)) {
+		set = append(set, units.PublicSocket)
+	}
+	return append(set, units.Server)
 }
 
 // healthy waits for the server's health check and version, then checks it
@@ -974,11 +1001,14 @@ func (u *Upgrader) healthy(ctx context.Context) error {
 // systemd to reload, and starts the previous release last.
 func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) error {
 	// Stop the socket first, or a request would start the server again.
-	if err := u.Systemd.Systemctl(ctx, "stop", units.Socket, units.Server); err != nil {
+	stop := u.serverStopSet()
+	if err := u.Systemd.Systemctl(ctx, append([]string{"stop"}, stop...)...); err != nil {
 		return fmt.Errorf("stop the new release: %w (no file was restored)", err)
 	}
-	if u.Systemd.IsActive(ctx, units.Server) || u.Systemd.IsActive(ctx, units.Socket) {
-		return errors.New("the new release is still running after stop (no file was restored)")
+	for _, n := range stop {
+		if u.Systemd.IsActive(ctx, n) {
+			return errors.New("the new release is still running after stop (no file was restored)")
+		}
 	}
 	if m.DB {
 		if err := restoreDB(filepath.Join(dir, "state.db"), u.Paths.StateDB); err != nil {
@@ -999,6 +1029,15 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 		// Disable it while its file still exists, or its symlink dangles.
 		_ = u.Systemd.Systemctl(ctx, "disable", units.Socket)
 		if err := u.restoreUnit(dir, m, units.Socket); err != nil {
+			return err
+		}
+	}
+	if !m.has(m.Units, units.PublicSocket) {
+		// No public socket before this upgrade: remove it the same way.
+		if fileExists(filepath.Join(u.Paths.UnitDir, units.PublicSocket)) {
+			_ = u.Systemd.Systemctl(ctx, "disable", units.PublicSocket)
+		}
+		if err := u.restoreUnit(dir, m, units.PublicSocket); err != nil {
 			return err
 		}
 	}
@@ -1027,6 +1066,11 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 	}
 	if m.Socket && m.has(m.Units, units.Socket) {
 		if err := u.Systemd.Systemctl(ctx, "start", units.Socket); err != nil {
+			return err
+		}
+	}
+	if m.PublicSocket && m.has(m.Units, units.PublicSocket) {
+		if err := u.Systemd.Systemctl(ctx, "start", units.PublicSocket); err != nil {
 			return err
 		}
 	}

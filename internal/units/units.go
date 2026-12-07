@@ -38,7 +38,7 @@ const (
 var UpdateNames = []string{UpdateService, UpdatePath, CheckService, CheckTimer}
 
 // Names are all the units SheerGlass installs, in All's order.
-var Names = append([]string{Socket, Server, Agent}, UpdateNames...)
+var Names = append([]string{Socket, PublicSocket, Server, Agent}, UpdateNames...)
 
 //go:embed sheerglassd.service
 var serverUnit string
@@ -126,8 +126,9 @@ WantedBy=sockets.target
 
 // PublicSocketUnit is sheerglassd-public.socket for publicListen: an IPv4
 // literal and a port, never a wildcard. It is the edge network's gateway
-// address, the one the ingress containers (and nothing else the box
-// serves) can reach, so the public listener is not on any other interface.
+// address, so the public listener is on no other interface. The network does
+// not decide who may connect (any container or local process can reach the
+// gateway); sheerglassd accepts only the ingress proxies' pinned addresses.
 //
 // FreeBind lets the socket bind the gateway before Docker has created the
 // edge network (sockets start early at boot); it is harmless once the
@@ -141,15 +142,15 @@ func PublicSocketUnit(publicListen string) (string, error) {
 	}
 	ip := net.ParseIP(host)
 	n, perr := strconv.Atoi(port)
-	if ip == nil || ip.To4() == nil || ip.IsUnspecified() || strings.ContainsAny(publicListen, "\n\r \t") ||
+	if ip == nil || ip.To4() == nil || !ip.IsPrivate() || strings.ContainsAny(publicListen, "\n\r \t") ||
 		perr != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
-		return "", fmt.Errorf("public_listen %q: the socket needs the edge network's gateway address (an IPv4 literal, never all interfaces) and a port", publicListen)
+		return "", fmt.Errorf("public_listen %q: the socket needs the edge network's gateway address (a private IPv4 literal, never all interfaces) and a port", publicListen)
 	}
 	return fmt.Sprintf(`# SheerGlass public listener socket. Installed by `+"`sheerglassd install-units`"+`
 # from public_listen in sheerglassd.yaml; re-run it after changing it.
-# %[1]s is the edge network's gateway address: only the ingress
-# containers on that network reach it (sheerglassd also checks who
-# connects), and it is never all interfaces.
+# %[1]s is the edge network's gateway address, never all interfaces.
+# Any local process or container can connect to it; sheerglassd answers only
+# the ingress proxies' pinned addresses (403 to anyone else).
 [Unit]
 Description=SheerGlass public listener socket (%[1]s)
 

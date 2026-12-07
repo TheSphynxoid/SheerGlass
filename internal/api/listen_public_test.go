@@ -168,3 +168,34 @@ func TestServeNamedServesAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCheckPublicListenRequiresTheGateway(t *testing.T) {
+	for _, addr := range []string{"172.30.0.2:7701", "172.30.0.3:7701", "172.30.0.4:7701", "172.30.0.200:7701"} {
+		if err := CheckPublicListen(addr, "172.30.0.0/24"); err == nil {
+			t.Errorf("CheckPublicListen(%q) = nil: only the gateway is the edge gateway", addr)
+		}
+	}
+	if err := CheckPublicListen("10.254.254.1:7701", "10.254.254.0/24"); err != nil {
+		t.Error(err)
+	}
+	if err := CheckPublicListen("10.9.0.1:80", "10.9.0.0/16"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A new edge subnet that no longer has public_listen as its gateway is
+// refused: the listener would sit outside the network it serves.
+func TestSettingsRefuseAnEdgeSubnetThatLeavesPublicListenOutside(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(c *fixtureConf) { c.PublicListen = "10.254.254.1:7701" })
+	ctx := context.Background()
+	_, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"ingress.edge_subnet": "10.9.0.0/24"}), false)
+	if err == nil || !strings.Contains(err.Error(), "public_listen") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"ingress.local_port": 18081}), false); err != nil {
+		t.Errorf("an unrelated save: %v", err)
+	}
+	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"ingress.edge_subnet": "10.254.254.0/24"}), true); err != nil {
+		t.Errorf("the same subnet: %v", err)
+	}
+}

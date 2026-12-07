@@ -140,11 +140,13 @@ func TestPublicListenerAnswers404ForPrivateRoutes(t *testing.T) {
 		{"GET", "/v1/settings"}, {"GET", "/v1/zones"}, {"GET", "/v1/dns"}, {"GET", "/v1/platform/orgs"},
 		{"POST", "/v1/join-tokens"}, {"POST", "/v1/upgrades"}, {"POST", "/v1/nodes/register"},
 		{"GET", "/platform"}, {"GET", "/settings"}, {"GET", "/nodes"}, {"GET", "/dns"},
+		// Node routes: with public.nodes off they are not on the public listener.
+		{"GET", "/v1/nodes/n1/assignment"}, {"POST", "/v1/nodes/n1/report"},
 	} {
 		if got := f.do(t, rt.method, f.public, rt.path, auth).StatusCode; got != http.StatusNotFound {
 			t.Errorf("public %s %s = %d, want 404", rt.method, rt.path, got)
 		}
-		if got := f.do(t, rt.method, f.private, rt.path, bearer).StatusCode; got == http.StatusNotFound && rt.path != "/v1/platform/orgs" {
+		if got := f.do(t, rt.method, f.private, rt.path, bearer).StatusCode; got == http.StatusNotFound && rt.path != "/v1/platform/orgs" && !strings.HasPrefix(rt.path, "/v1/nodes/n1/") {
 			t.Errorf("private %s %s = 404: the private listener lost a route", rt.method, rt.path)
 		}
 	}
@@ -234,8 +236,10 @@ func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
 	}
 }
 
-func TestServeRefusesAPublicListenOutsideTheEdge(t *testing.T) {
-	for _, bad := range []string{"0.0.0.0:7701", ":7701", "[::]:7701", "100.64.0.9:7701", "203.0.113.9:7701", "example.net:7701"} {
+// A public_listen that is not the edge gateway disables only the public
+// listener, loudly: the private listener always starts.
+func TestAnUnusablePublicListenDisablesOnlyThePublicListener(t *testing.T) {
+	for _, bad := range []string{"0.0.0.0:7701", ":7701", "[::]:7701", "100.64.0.9:7701", "203.0.113.9:7701", "example.net:7701", "10.254.254.2:7701"} {
 		dir := t.TempDir()
 		cfgPath := writeConfig(t, dir)
 		if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
@@ -245,12 +249,21 @@ func TestServeRefusesAPublicListenOutsideTheEdge(t *testing.T) {
 		if err := os.WriteFile(cfgPath, append(b, []byte("public_listen: \""+bad+"\"\n")...), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := openServer(context.Background(), cfgPath, &bytes.Buffer{})
-		if err == nil || !strings.Contains(err.Error(), "the edge network's gateway address") {
-			t.Errorf("public_listen %q: %v", bad, err)
+		logw := &bytes.Buffer{}
+		s, err := openServer(context.Background(), cfgPath, logw)
+		if err != nil {
+			t.Errorf("public_listen %q stopped the server: %v", bad, err)
+			continue
 		}
+		if s.cfg.PublicListen != "" || s.opts.PublicListen != "" {
+			t.Errorf("public_listen %q was kept", bad)
+		}
+		if !strings.Contains(logw.String(), "ERROR") || !strings.Contains(logw.String(), "NO public listener") || !strings.Contains(logw.String(), "the edge network's gateway address") {
+			t.Errorf("public_listen %q: log = %q", bad, logw)
+		}
+		s.st.Close()
 	}
-	// The gateway of the default edge subnet passes (nothing is bound).
+	// The gateway of the default edge subnet is kept (nothing is bound here).
 	dir := t.TempDir()
 	cfgPath := writeConfig(t, dir)
 	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
@@ -258,9 +271,10 @@ func TestServeRefusesAPublicListenOutsideTheEdge(t *testing.T) {
 	}
 	b, _ := os.ReadFile(cfgPath)
 	os.WriteFile(cfgPath, append(b, []byte("public_listen: \"10.254.254.1:7701\"\n")...), 0o600)
-	s, err := openServer(context.Background(), cfgPath, &bytes.Buffer{})
-	if err != nil {
-		t.Fatalf("the gateway was refused: %v", err)
+	logw := &bytes.Buffer{}
+	s, err := openServer(context.Background(), cfgPath, logw)
+	if err != nil || s.cfg.PublicListen != "10.254.254.1:7701" || s.opts.PublicListen != "10.254.254.1:7701" || strings.Contains(logw.String(), "ERROR") {
+		t.Fatalf("the gateway: %v %q %q", err, s.cfg.PublicListen, logw)
 	}
 	s.st.Close()
 }
@@ -298,5 +312,53 @@ func TestInstallUnitsWritesThePublicSocketFromPublicListen(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir2, "sheerglassd-public.socket")); err == nil {
 		t.Error("a public socket was written for a wildcard")
+	}
+}
+
+func TestInstallUnitsRefusesAPublicListenOutsideTheEdge(t *testing.T) {
+	for _, bad := range []string{"203.0.113.9:7701", "100.64.0.9:7701", "10.254.254.2:7701", "0.0.0.0:7701"} {
+		dir := t.TempDir()
+		cfg := filepath.Join(dir, "sheerglassd.yaml")
+		os.WriteFile(cfg, []byte("listen: \"100.64.0.9:7700\"\npublic_listen: \""+bad+"\"\nstate_dir: "+filepath.ToSlash(dir)+"\n"), 0o600)
+		err := run([]string{"install-units", "-config", cfg, "-dir", dir}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "edge network's gateway address") {
+			t.Errorf("public_listen %q: %v", bad, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "sheerglassd.socket")); err == nil {
+			t.Errorf("public_listen %q: units were written", bad)
+		}
+	}
+	// A changed edge subnet is passed explicitly.
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "sheerglassd.yaml")
+	os.WriteFile(cfg, []byte("listen: \"100.64.0.9:7700\"\npublic_listen: \"10.9.0.1:7701\"\nstate_dir: "+filepath.ToSlash(dir)+"\n"), 0o600)
+	if err := run([]string{"install-units", "-config", cfg, "-dir", dir}, &bytes.Buffer{}); err == nil {
+		t.Error("10.9.0.1 accepted against the default subnet")
+	}
+	if err := run([]string{"install-units", "-config", cfg, "-dir", dir, "-edge-subnet", "10.9.0.0/24"}, &bytes.Buffer{}); err != nil {
+		t.Errorf("with --edge-subnet: %v", err)
+	}
+}
+
+// Without public_listen, install-units removes a public socket an earlier
+// setting left.
+func TestInstallUnitsRemovesThePublicSocketWhenUnset(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "sheerglassd.yaml")
+	os.WriteFile(cfg, []byte("listen: \"100.64.0.9:7700\"\npublic_listen: \"10.254.254.1:7701\"\nstate_dir: "+filepath.ToSlash(dir)+"\n"), 0o600)
+	if err := run([]string{"install-units", "-config", cfg, "-dir", dir}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	pub := filepath.Join(dir, "sheerglassd-public.socket")
+	if _, err := os.Stat(pub); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(cfg, []byte("listen: \"100.64.0.9:7700\"\nstate_dir: "+filepath.ToSlash(dir)+"\n"), 0o600)
+	out := &bytes.Buffer{}
+	if err := run([]string{"install-units", "-config", cfg, "-dir", dir}, out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pub); err == nil || !strings.Contains(out.String(), "removed") {
+		t.Errorf("public socket kept: %v %s", err, out)
 	}
 }

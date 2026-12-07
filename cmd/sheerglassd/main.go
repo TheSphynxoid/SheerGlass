@@ -301,7 +301,7 @@ func runServe(args []string) error {
 	go runJobScheduler(ctx, srv.Service(), 30*time.Second)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on http://%s\n", s.cfg.Listen)
 	if ph != nil {
-		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (for the ingress proxies only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
+		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
 	}
 	return s.serveListeners(ctx, h, ph)
 }
@@ -549,10 +549,13 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 			err = api.CheckPublicListen(cfg.PublicListen, snap.Ingress.EdgeSubnet)
 		}
 		if err != nil {
-			st.Close()
-			return nil, err
+			// Never take the private listener down for it: the owner must still
+			// reach the box to fix the setting.
+			fmt.Fprintf(logw, "sheerglassd: ERROR: public_listen %q is not usable, so there is NO public listener (the private listener is unaffected): %v\n", cfg.PublicListen, err)
+			s.cfg.PublicListen = ""
 		}
 	}
+	s.opts.PublicListen = s.cfg.PublicListen
 	return s, nil
 }
 

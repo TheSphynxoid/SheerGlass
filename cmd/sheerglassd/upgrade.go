@@ -110,7 +110,7 @@ func runUpgrade(args []string, out io.Writer) error {
 			}
 		}
 		u = newUpgrader(cfg, strings.TrimSpace(string(tok)), *backups, out)
-		u.Opts = upgrade.Options{Stage: *stage, Server: !*agentOnly, Agent: !*serverOnly, Listen: cfg.Listen, Keep: *keep,
+		u.Opts = upgrade.Options{Stage: *stage, Server: !*agentOnly, Agent: !*serverOnly, Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out), Keep: *keep,
 			Version: version, HealthTimeout: *healthTimeout, AllowDowngrade: *allowDowngrade}
 		// The node name is the agent check's subject and the audit records'
 		// target; only an agent upgrade needs it.
@@ -157,7 +157,7 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 		},
 		Systemd: upgrade.Systemctl{},
 		Check:   apiCheck{c: api.NewClient("http://"+cfg.Listen, token)},
-		Opts:    upgrade.Options{Listen: cfg.Listen},
+		Opts:    upgrade.Options{Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out)},
 		Log:     out,
 	}
 	// The running server listens where its socket says, which differs from
@@ -252,6 +252,7 @@ func runInstallUnits(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("install-units", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	dir := fs.String("dir", units.Dir, "where to write the units")
+	edge := fs.String("edge-subnet", config.DefaultEdgeSubnet, "the ingress.edge_subnet setting, to check public_listen against")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -259,9 +260,29 @@ func runInstallUnits(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if cfg.PublicListen != "" {
+		if err := api.CheckPublicListen(cfg.PublicListen, *edge); err != nil {
+			return fmt.Errorf("%w (checked against ingress.edge_subnet %s; pass --edge-subnet if you changed it)", err, *edge)
+		}
+	}
 	all, err := units.All(cfg.Listen, cfg.PublicListen)
 	if err != nil {
 		return err
+	}
+	// No public_listen: remove a public socket an earlier setting left, or
+	// it would keep holding the gateway address.
+	pub := filepath.Join(*dir, units.PublicSocket)
+	if _, err := os.Stat(pub); cfg.PublicListen == "" && err == nil {
+		if *dir == units.Dir {
+			// Disable and stop it while its file exists, or its symlink dangles.
+			if err := (upgrade.Systemctl{}).Systemctl(context.Background(), "disable", "--now", units.PublicSocket); err != nil {
+				fmt.Fprintf(out, "warning: disabling %s: %v\n", units.PublicSocket, err)
+			}
+		}
+		if err := os.Remove(pub); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "removed %s (public_listen is not set)\n", pub)
 	}
 	for _, u := range all {
 		p := filepath.Join(*dir, u.Name)
@@ -383,4 +404,19 @@ func recordRollback(out io.Writer, dir, from, to string) {
 	if err != nil {
 		fmt.Fprintf(out, "warning: could not record the rollback in the update status: %v\n", err)
 	}
+}
+
+// usablePublicListen is cfg's public_listen for an upgrade or rollback, or
+// "" with a warning when it could not be a public socket: a bad public_listen
+// must not stop the owner upgrading or rolling back (serve ignores it the
+// same way, and install-units refuses it).
+func usablePublicListen(cfg *config.Server, out io.Writer) string {
+	if cfg.PublicListen == "" {
+		return ""
+	}
+	if _, err := units.PublicSocketUnit(cfg.PublicListen); err != nil {
+		fmt.Fprintf(out, "warning: ignoring public_listen: %v\n", err)
+		return ""
+	}
+	return cfg.PublicListen
 }

@@ -80,7 +80,7 @@ func TestAllUnits(t *testing.T) {
 	if strings.Join(names, ",") != want {
 		t.Fatalf("units = %v", names)
 	}
-	if strings.Join(Names, ",") != want {
+	if strings.Join(Names, ",") != strings.Replace(want, "sheerglassd.socket,", "sheerglassd.socket,sheerglassd-public.socket,", 1) {
 		t.Fatalf("Names = %v", Names)
 	}
 	has := func(unit string, lines ...string) {
@@ -173,8 +173,14 @@ func TestAllOmitsThePublicSocketWhenUnset(t *testing.T) {
 			t.Fatal("public socket present")
 		}
 	}
-	if strings.Join(names, ",") != strings.Join(Names, ",") {
-		t.Errorf("units = %v, want %v", names, Names)
+	var wantNames []string
+	for _, n := range Names {
+		if n != PublicSocket {
+			wantNames = append(wantNames, n)
+		}
+	}
+	if strings.Join(names, ",") != strings.Join(wantNames, ",") {
+		t.Errorf("units = %v, want %v", names, wantNames)
 	}
 	sock, _ := SocketUnit("100.64.0.7:7700")
 	if us[0].Name != Socket || us[0].Content != sock {
@@ -233,5 +239,17 @@ func TestListenMessagesDoNotRequireTailscale(t *testing.T) {
 	}
 	if _, err := SocketUnit("example.net:7700"); !strings.Contains(err.Error(), "a private address you choose, such as your Tailscale IP") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A public address is no edge gateway: the unit is refused.
+func TestPublicSocketUnitRefusesNonPrivateAddresses(t *testing.T) {
+	for _, bad := range []string{"203.0.113.9:7701", "8.8.8.8:7701", "[fd00::1]:7701"} {
+		if _, err := PublicSocketUnit(bad); err == nil {
+			t.Errorf("PublicSocketUnit(%q) accepted", bad)
+		}
+	}
+	if _, err := PublicSocketUnit("10.254.254.1:7701"); err != nil {
+		t.Error(err)
 	}
 }

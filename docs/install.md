@@ -221,9 +221,14 @@ example):
   default subnet. Leave it out and there is no public listener (every box
   that has not opted in). `sheerglassd` refuses a wildcard, a host name or an
   address outside the edge subnet, so the listener is never on all interfaces
-  and only the ingress containers can reach it. Run `sheerglassd install-units`
-  after setting it: it writes `sheerglassd-public.socket`, which you enable
-  like `sheerglassd.socket` (`systemctl enable --now sheerglassd-public.socket`).
+  and `ingress.edge_subnet` cannot move away from it. The network does not
+  limit who can reach the gateway; `sheerglassd` accepts only the ingress
+  proxies' pinned addresses on it and answers 403 to anyone else. After
+  setting or removing it, run `sheerglassd install-units` and
+  `systemctl daemon-reload` *before* restarting: install-units writes (or
+  removes) `sheerglassd-public.socket`, which you enable like
+  `sheerglassd.socket` (`systemctl enable --now sheerglassd-public.socket`),
+  then `systemctl restart sheerglassd.socket sheerglassd`.
   The listener answers 404 to everything until the public entry is turned on.
 - `state_dir`: `/var/lib/sheerglassd`.
 - `org_default`: the organisation records belong to (default `default`).
