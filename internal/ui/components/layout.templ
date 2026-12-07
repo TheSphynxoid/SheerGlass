@@ -34,7 +34,10 @@ type LayoutProps struct {
 	// account is an operator); PlatformOnly is a session of no
 	// organisation: the group stands alone and the topbar has no account
 	// page.
+	// Public is the public listener's shell: no operator screens (the
+	// caller leaves Operator and UpdateNotice unset too).
 	Operator, PlatformOnly bool
+	Public bool
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form
@@ -83,7 +86,7 @@ templ Layout(p LayoutProps) {
 			if p.Context != nil {
 				@ContextSidebar(*p.Context, p.Version)
 			} else {
-				@SidebarWith(p.Active, p.Version, p.Operator, p.PlatformOnly)
+				@SidebarWith(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public)
 			}
 			<div class="shell-main">
 				@Topbar(p)

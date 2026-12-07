@@ -162,12 +162,18 @@ func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.Overview
 	}
 
 	b.Telemetry = telemetry
+	public := api.IsPublic(ctx)
+	b.Public = public
 	var open map[string]bool
-	if b.Checklist, open, err = u.overviewChecklist(ctx, org, csrf); err != nil {
-		return b, err
-	}
-	for _, n := range st.Nodes {
-		b.Nodes = append(b.Nodes, nodeCard(n, vols[n.ID], now))
+	if !public {
+		// The checklist is the box owner's (settings, recovery key, nodes), and
+		// so are the nodes.
+		if b.Checklist, open, err = u.overviewChecklist(ctx, org, csrf); err != nil {
+			return b, err
+		}
+		for _, n := range st.Nodes {
+			b.Nodes = append(b.Nodes, nodeCard(n, vols[n.ID], now))
+		}
 	}
 	counts := api.CountContainers(reported)
 	b.Containers = pages.Containers{Running: counts.Running, Restarting: counts.Restarting, Failed: counts.Failed}
@@ -175,6 +181,9 @@ func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.Overview
 		b.Nights = append(b.Nights, nightCell(n, i == len(nights)-1))
 	}
 	for _, w := range st.Warnings {
+		if public && !publicWarning(w) {
+			continue
+		}
 		// A warning the checklist already lists as to do is said once, there.
 		if w.Kind == api.WarnRecoveryKey && open["recovery-key"] ||
 			w.Kind == api.WarnSelfBackup && open["offbox-backup"] {
@@ -483,4 +492,13 @@ func (c *sparkCache) get(fetch seriesFunc, org string, apps []string) map[string
 		}
 	}
 	return out
+}
+
+// publicWarning reports whether warning w may show on the public listener:
+// only what is about an organisation's own backups and jobs. The box's
+// self-backup, the settings that failed to apply, the recovery key and the
+// update notice are the owner's, and a kind added later stays off until it
+// is listed here.
+func publicWarning(w api.Warning) bool {
+	return w.Kind == api.WarnBackupFailed || w.Kind == api.WarnJobFailed
 }

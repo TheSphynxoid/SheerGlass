@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -182,7 +181,7 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 		return "", "", err
 	}
 	now := s.now()
-	key := "addr:" + addr
+	key := "addr:" + limitAddr(ctx, addr)
 	n, err := s.st.ReserveLoginAttempt(ctx, key, now, loginWindow, addressLimitAfter)
 	if err != nil {
 		return "", "", fmt.Errorf("api: accept invite: %w", err)
@@ -409,7 +408,7 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 // records the code's step, clears the account's count and takes the
 // attempt back from the address. An error is internal.
 func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bool, now time.Time) (store.Account, string, error) {
-	addrKey := "addr:" + req.Addr
+	addrKey := "addr:" + limitAddr(ctx, req.Addr)
 	_, ok, err := s.reserve(ctx, addrKey, now, addressLimitAfter)
 	if err != nil || !ok {
 		return store.Account{}, "address limited", err
@@ -765,14 +764,8 @@ func (s *Service) PublicHostnameReady(ctx context.Context) (bool, []string) {
 	return len(missing) == 0, missing
 }
 
-// remoteIP is r's peer address without its port. X-Forwarded-For is not
-// trusted.
-func remoteIP(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
+// remoteIP is the client address of r (ClientAddr).
+func remoteIP(r *http.Request) string { return ClientAddr(r) }
 
 // The HTTP handlers of the sign-in routes. They need no token.
 

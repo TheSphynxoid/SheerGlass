@@ -347,7 +347,7 @@ func (u *UI) accountAction(w http.ResponseWriter, r *http.Request, q *request, a
 			// The change ended this account's own access: the page would be
 			// rendered for a stale actor.
 			if act.endsSession {
-				clearCookie(w)
+				clearCookie(w, r)
 				redirect(w, r, signInPath)
 			} else {
 				redirect(w, r, "/")

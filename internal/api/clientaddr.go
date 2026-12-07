@@ -1,0 +1,67 @@
+package api
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/netip"
+)
+
+type clientAddrKey struct{}
+type publicKey struct{}
+
+// WithClientAddr is ctx carrying a as the client's address: the one the
+// ingress proxy vouched for. Only PublicEntry.Wrap sets it, after checking
+// the TCP peer is a pinned ingress proxy.
+func WithClientAddr(ctx context.Context, a netip.Addr) context.Context {
+	return context.WithValue(ctx, clientAddrKey{}, a.Unmap())
+}
+
+// WithPublic marks ctx as a request that came in on the public listener.
+func WithPublic(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publicKey{}, true)
+}
+
+// IsPublic reports whether ctx belongs to a request on the public listener.
+func IsPublic(ctx context.Context) bool {
+	v, _ := ctx.Value(publicKey{}).(bool)
+	return v
+}
+
+// ClientAddr is the address r came from, without a port: the one the
+// public entry took from the ingress proxy (WithClientAddr), otherwise the
+// TCP peer. Forwarding headers are never read here: on the private
+// listener they change nothing.
+func ClientAddr(r *http.Request) string {
+	if a, ok := r.Context().Value(clientAddrKey{}).(netip.Addr); ok {
+		return a.String()
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// limitAddr is addr as a key for per-address limits. On the public
+// listener an IPv6 address counts per /64, since a client controls its
+// whole /64 and a limit per /128 would be none. Audit entries keep the
+// full address; the private listener keeps every address as it is (a
+// tailnet's IPv6 addresses share a /64 but belong to different machines).
+func limitAddr(ctx context.Context, addr string) string {
+	if !IsPublic(ctx) {
+		return addr
+	}
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return addr
+	}
+	a = a.Unmap()
+	if !a.Is6() {
+		return a.String()
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return addr
+	}
+	return p.String()
+}

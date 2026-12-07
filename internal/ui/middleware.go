@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
@@ -90,29 +91,44 @@ func toSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // sameOriginRequest reports whether r's Origin is this server, as the
-// browser reached it (plain HTTP on the tailnet). A missing or "null"
-// Origin fails. When the listen address is configured, the Host must be it
-// too: a DNS-rebound name sends a Host and Origin that agree with each
-// other but not with the address sheerglassd listens on.
+// browser reached it. A missing or "null" Origin fails.
+//
+// On the private listener that is plain HTTP on the tailnet, and when the
+// listen address is configured the Host must be it too: a DNS-rebound name
+// sends a Host and Origin that agree with each other but not with the
+// address sheerglassd listens on.
+//
+// On the public listener the Host must be the public hostname and the
+// Origin its https origin, nothing else (the browser reached it over TLS
+// at the ingress). Without a hostname nothing matches.
 func (u *UI) sameOriginRequest(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	if api.IsPublic(r.Context()) {
+		host := ""
+		if u.publicHost != nil {
+			host = u.publicHost()
+		}
+		return host != "" && strings.EqualFold(r.Host, host) && o == "https://"+r.Host
+	}
 	if u.listen != "" && r.Host != u.listen {
 		return false
 	}
-	o := r.Header.Get("Origin")
 	return o != "" && o == "http://"+r.Host
 }
 
-// setCookie sets the session cookie: HttpOnly, SameSite=Strict, Path=/,
-// not Secure (the tailnet is plain HTTP; WireGuard encrypts it).
-func setCookie(w http.ResponseWriter, value string, maxAge int) {
+// setCookie sets the session cookie: HttpOnly, SameSite=Strict, Path=/.
+// It is Secure on the public listener (TLS at the ingress) and not on the
+// private one (plain HTTP on the tailnet; WireGuard encrypts it).
+func setCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name: session.CookieName, Value: value, Path: "/",
 		MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Secure: api.IsPublic(r.Context()),
 	})
 }
 
 // clearCookie removes the session cookie from the browser.
-func clearCookie(w http.ResponseWriter) { setCookie(w, "", -1) }
+func clearCookie(w http.ResponseWriter, r *http.Request) { setCookie(w, r, "", -1) }
 
 // cookieValue is r's session cookie value, "" if none.
 func cookieValue(r *http.Request) string {
@@ -162,7 +178,7 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 			switch {
 			case errors.Is(err, session.ErrNoSession), errors.Is(err, session.ErrExpired):
 				if cookie != "" {
-					clearCookie(w)
+					clearCookie(w, r)
 				}
 				toSignIn(w, r)
 				return
@@ -179,7 +195,7 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 					internalError(w, err)
 					return
 				}
-				clearCookie(w)
+				clearCookie(w, r)
 				toSignIn(w, r)
 				return
 			}

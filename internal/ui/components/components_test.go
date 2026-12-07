@@ -208,3 +208,27 @@ func TestNoInlineScriptOrStyle(t *testing.T) {
 		}
 	}
 }
+
+func TestNavForPublicDropsTheBoxScreens(t *testing.T) {
+	keys := func(items []NavItem) string {
+		var s []string
+		for _, it := range items {
+			s = append(s, it.Key)
+		}
+		return strings.Join(s, ",")
+	}
+	if got := keys(NavFor(false)); got != keys(Nav) {
+		t.Errorf("private nav = %s, want all of Nav", got)
+	}
+	got := keys(NavFor(true))
+	for _, k := range []string{"nodes", "dns", "settings"} {
+		if strings.Contains(got, k) {
+			t.Errorf("public nav keeps %q: %s", k, got)
+		}
+	}
+	for _, k := range []string{"overview", "apps", "backups", "members"} {
+		if !strings.Contains(got, k) {
+			t.Errorf("public nav lost %q: %s", k, got)
+		}
+	}
+}

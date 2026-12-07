@@ -3,7 +3,6 @@ package ui
 import (
 	"errors"
 	"log"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -59,13 +58,9 @@ func (u *UI) signInPage(w http.ResponseWriter, r *http.Request, _ *request) {
 }
 
 // remoteIP is the address r came from, without its port: what sign-in and
-// invite limits count under.
-func remoteIP(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
+// invite limits count under (api.ClientAddr: the ingress's word on the
+// public listener, the TCP peer on the private one).
+func remoteIP(r *http.Request) string { return api.ClientAddr(r) }
 
 // signInRequest is the sign-in of the form's account, password and code
 // (spaces in the code, as authenticator apps group it, are dropped).
@@ -109,7 +104,7 @@ func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignIn
 	if err != nil {
 		return err
 	}
-	setCookie(w, cookie, int(session.MaxAge.Seconds()))
+	setCookie(w, r, cookie, int(session.MaxAge.Seconds()))
 	http.Redirect(w, r, to, http.StatusSeeOther)
 	return nil
 }
@@ -129,7 +124,7 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 	p.Account = req.Account
 	switch {
 	case api.IsUnauthenticated(err):
-		log.Printf("sheerglassd: ui: refused a sign-in from %s", r.RemoteAddr)
+		log.Printf("sheerglassd: ui: refused a sign-in from %s", remoteIP(r))
 		p.Refused = true
 		render(w, r, http.StatusUnauthorized, pages.SignInPage(p))
 		return
@@ -152,7 +147,7 @@ func (u *UI) signOut(w http.ResponseWriter, r *http.Request, q *request) {
 		internalError(w, err)
 		return
 	}
-	clearCookie(w)
+	clearCookie(w, r)
 	redirect(w, r, signInPath)
 }
 
@@ -163,7 +158,7 @@ func (u *UI) signOutEverywhere(w http.ResponseWriter, r *http.Request, q *reques
 		internalError(w, err)
 		return
 	}
-	clearCookie(w)
+	clearCookie(w, r)
 	redirect(w, r, signInPath)
 }
 
@@ -198,6 +193,11 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 		Title: title, Active: active, Org: q.sess.Org, Node: u.nodeName(r, q.sess.Org), Account: q.actor.Name,
 		CSRF: q.csrf(), Assets: u.assets, Version: u.version,
 		UpdateNotice: u.svc.UpdateAvailable(q.sess.Org), Operator: q.actor.Perms.Has(api.PermOperator),
+	}
+	if api.IsPublic(r.Context()) {
+		// Nothing of the box's own: no operator screens, no update notice,
+		// no node name.
+		l.Public, l.Operator, l.UpdateNotice, l.Node = true, false, "", ""
 	}
 	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
 	if err != nil {

@@ -64,7 +64,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 	for i := range routes {
 		routes[i].h = func(*UI, http.ResponseWriter, *http.Request, *request) { ran++ }
 	}
-	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil)})
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil), PublicHost: func() string { return "h.example.net" }})
 	for _, rt := range routes {
 		if rt.Class != api.ClassPrivate {
 			continue
@@ -88,7 +88,7 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 
 func TestPublicSurfaceListsOnlyPublicRoutes(t *testing.T) {
 	f := newUIFixture(t)
-	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil)})
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil), PublicHost: func() string { return "h.example.net" }})
 	var want []Route
 	for _, rt := range routes {
 		if rt.Class == api.ClassPublic {
@@ -126,7 +126,7 @@ func TestZeroOrMissingSurfacePanics(t *testing.T) {
 // listed: a public page answers something other than 404.
 func TestPublicRoutesAreServedOnPublic(t *testing.T) {
 	f := newUIFixture(t)
-	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil)})
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil), PublicHost: func() string { return "h.example.net" }})
 	for _, rt := range pub.Served() {
 		path := rt.Pattern
 		for _, seg := range strings.Split(path, "/") {

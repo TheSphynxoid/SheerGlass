@@ -34,18 +34,23 @@ type Options struct {
 	// api.PublicSurface); required: New panics on the zero value. A public
 	// one serves only the public-class routes.
 	Surface api.Surface
+	// PublicHost is the public hostname (public.hostname), read per request;
+	// a public request must name it as its Host and 'https://'+Host as its
+	// Origin. Required for a public Surface.
+	PublicHost func() string
 }
 
 // UI is the web UI's handlers. sheerglassd mounts Handler at "/" and
 // AssetHandler at "/assets/", next to the API at "/v1/", on one listener.
 type UI struct {
-	svc      *api.Service
-	sessions *session.Store
-	assets   *Assets
-	version  string
-	listen   string
-	mux      *http.ServeMux
-	surface  api.Surface
+	svc        *api.Service
+	sessions   *session.Store
+	assets     *Assets
+	version    string
+	listen     string
+	mux        *http.ServeMux
+	surface    api.Surface
+	publicHost func() string
 
 	// every and heartbeat are how often the Overview stream re-renders and
 	// sends a comment; spark shares metrics series between its clients.
@@ -212,7 +217,7 @@ var routes = []struct {
 
 // New builds the UI over o.
 func New(o Options) *UI {
-	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(), surface: o.Surface,
+	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(), surface: o.Surface, publicHost: o.PublicHost,
 		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, actorOf: nil}
 	u.actorOf = u.sessionActor
 	if o.Shutdown != nil {
@@ -229,6 +234,9 @@ func New(o Options) *UI {
 	}
 	if !o.Surface.Valid() {
 		panic("ui: New: the zero Surface; use api.PrivateSurface or api.PublicSurface")
+	}
+	if o.Surface.IsPublic() && o.PublicHost == nil {
+		panic("ui: New: a public Surface needs PublicHost")
 	}
 	for _, rt := range routes {
 		if !rt.Class.Valid() {
@@ -269,6 +277,11 @@ func (u *UI) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
+		if u.surface.IsPublic() {
+			// Whatever wraps it, this UI answers as the public one: Secure
+			// cookies, the public origin.
+			r = r.WithContext(api.WithPublic(r.Context()))
+		}
 		u.mux.ServeHTTP(w, r)
 	})
 }

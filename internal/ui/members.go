@@ -106,7 +106,7 @@ func (u *UI) afterOwnChange(w http.ResponseWriter, r *http.Request, q *request, 
 	if account != q.actor.Name || ch.SessionsRevoked == 0 {
 		return false
 	}
-	clearCookie(w)
+	clearCookie(w, r)
 	redirect(w, r, signInPath)
 	return true
 }
@@ -215,13 +215,13 @@ func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 	if next != nil {
 		cookie, cerr := u.sessions.Create(r.Context(), next.ID, q.sess.AccountID, q.actor.Name)
 		if cerr == nil {
-			setCookie(w, cookie, int(session.MaxAge.Seconds()))
+			setCookie(w, r, cookie, int(session.MaxAge.Seconds()))
 			redirect(w, r, "/")
 			return
 		}
 		log.Printf("sheerglassd: ui: starting the next organisation's session after leaving: %v", cerr)
 	}
-	clearCookie(w)
+	clearCookie(w, r)
 	redirect(w, r, signInPath)
 }
 

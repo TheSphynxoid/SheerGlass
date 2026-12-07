@@ -58,7 +58,7 @@ func (u *UI) enrol(w http.ResponseWriter, r *http.Request, _ *request) {
 	res, err := u.svc.ConfirmSignIn(r.Context(), req)
 	switch {
 	case api.IsUnauthenticated(err):
-		log.Printf("sheerglassd: ui: refused an authenticator set-up from %s", r.RemoteAddr)
+		log.Printf("sheerglassd: ui: refused an authenticator set-up from %s", remoteIP(r))
 		u.renderEnrol(w, r, http.StatusUnauthorized, pages.EnrolProps{Account: req.Account, Refused: true})
 		return
 	case err != nil:

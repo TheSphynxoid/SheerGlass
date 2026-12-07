@@ -74,6 +74,9 @@ type OverviewBody struct {
 	Telemetry bool
 	// Checklist fills the checklist slot; nil leaves it empty.
 	Checklist templ.Component
+	// Public is the public listener's overview: the box's nodes are left out
+	// (nothing about its infrastructure, nor how to join it).
+	Public bool
 }
 
 // OverviewProps is the whole page. Notices are what the last action
@@ -156,7 +159,11 @@ templ OverviewContent(b OverviewBody) {
 			@b.Checklist
 		}
 	</div>
-	if len(b.Nodes) == 0 {
+	if b.Public {
+		@components.Stats() {
+			@containersStat(b.Containers)
+		}
+	} else if len(b.Nodes) == 0 {
 		@components.Empty("server", "No node has joined", "Install the agent on a machine with a join token; it appears here once it connects.")
 	} else {
 		@components.Stats() {
@@ -185,20 +192,7 @@ templ OverviewContent(b OverviewBody) {
 					}
 				}
 			}
-			@components.Stat("Containers", strconv.Itoa(b.Containers.Running), "running") {
-				<div class="stat-note">
-					if b.Containers.Restarting > 0 {
-						@components.Badge(components.BadgeWarn, strconv.Itoa(b.Containers.Restarting)+" restarting")
-					} else {
-						@components.Badge(components.BadgeNeutral, "0 restarting")
-					}
-					if b.Containers.Failed > 0 {
-						@components.Badge(components.BadgeErr, strconv.Itoa(b.Containers.Failed)+" failed")
-					} else {
-						@components.Badge(components.BadgeNeutral, "0 failed")
-					}
-				</div>
-			}
+			@containersStat(b.Containers)
 		}
 	}
 	<section class="panel nights-panel" aria-labelledby="nights-h">
@@ -271,4 +265,22 @@ func dataUnit(n NodeCard) string {
 		return "of " + n.Size
 	}
 	return ""
+}
+
+// containersStat is the running, restarting and failed counts.
+templ containersStat(c Containers) {
+	@components.Stat("Containers", strconv.Itoa(c.Running), "running") {
+		<div class="stat-note">
+			if c.Restarting > 0 {
+				@components.Badge(components.BadgeWarn, strconv.Itoa(c.Restarting)+" restarting")
+			} else {
+				@components.Badge(components.BadgeNeutral, "0 restarting")
+			}
+			if c.Failed > 0 {
+				@components.Badge(components.BadgeErr, strconv.Itoa(c.Failed)+" failed")
+			} else {
+				@components.Badge(components.BadgeNeutral, "0 failed")
+			}
+		</div>
+	}
 }

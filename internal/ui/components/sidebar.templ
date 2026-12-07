@@ -29,6 +29,25 @@ var PlatformNav = []NavItem{
 	{"platform-audit", "Platform audit", "/platform/audit", "file-text"},
 }
 
+// privateNav are the screens of Nav that only the private listener serves:
+// the box's infrastructure (nodes, DNS, settings), not a tenant's.
+var privateNav = map[string]bool{"nodes": true, "dns": true, "settings": true}
+
+// NavFor is Nav as the listener shows it: all of it on the private one, the
+// tenant's screens on the public one.
+func NavFor(public bool) []NavItem {
+	if !public {
+		return Nav
+	}
+	var out []NavItem
+	for _, it := range Nav {
+		if !privateNav[it.Key] {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
 func current(on bool) templ.Attributes {
 	if on {
 		return templ.Attributes{"aria-current": "page"}
@@ -55,17 +74,18 @@ type NavContext struct {
 // Sidebar is the darkened-glass navigation: the wordmark, the
 // screens (the active one marked aria-current="page") and the version.
 templ Sidebar(active, version string) {
-	@SidebarWith(active, version, false, false)
+	@SidebarWith(active, version, false, false, false)
 }
 
 // SidebarWith is Sidebar with the operator's Platform group under its own
 // label and divider when platform is set; only drops the organisation's
-// screens (an operator of no organisation has none).
-templ SidebarWith(active, version string, platform, only bool) {
+// screens (an operator of no organisation has none);
+// public drops the screens only the box's owner has (NavFor).
+templ SidebarWith(active, version string, platform, only, public bool) {
 	@sidebarShell(version) {
 		<nav class="nav" aria-label="Main">
 			if !only {
-				for _, it := range Nav {
+				for _, it := range NavFor(public) {
 					@navEntry(it, it.Key == active)
 				}
 			}
