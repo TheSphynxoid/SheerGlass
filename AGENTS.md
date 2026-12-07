@@ -92,6 +92,10 @@ code:
   agent's follow code in `internal/agent/follow.go`) gets a review before
   it merges.
 - **Commits:** stage files by explicit path. No AI attribution trailers.
-  Don't push, merge or tag without the owner's approval.
+  Don't push, merge or tag without the owner's approval. Commit as the
+  person you work for, with their `Signed-off-by` (`git commit -s`, see
+  `CONTRIBUTING.md`), never under a tool's own name: in a fresh
+  environment, check `git config user.name` and `user.email` before the
+  first commit.
 - **Docs:** user-facing behaviour changes update `docs/install.md` or
   `docs/agents.md`, and known gaps go in `docs/follow-ups.md`.
