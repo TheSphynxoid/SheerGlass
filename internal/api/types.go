@@ -324,6 +324,10 @@ const (
 	// be read or written), so its secret values may still travel and be
 	// stored unsealed until it is redeployed. Message names the app.
 	WarnLegacyUnchecked = "legacy-app-unchecked"
+	// WarnPublicListenNotLocal: the public entry is on but public_listen is
+	// not an address of this host (sg-edge's gateway), so it is not routed.
+	// Message names sg-edge's gateway here, or the command that prints it.
+	WarnPublicListenNotLocal = "public-listen-not-local"
 	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
 	// Message names the node, never the key.
 	WarnNodeKeyChanged = "node-key-changed"

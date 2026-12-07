@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,6 +145,12 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		// hosts the tests deploy, as ticked in Settings.
 		conf.Settings["cloudflare.zones"] = []config.ZoneConf{
 			{ID: zoneIDExample, Name: "example.com"}, {ID: zoneIDTest, Name: "example.test"}, {ID: zoneIDGalerie, Name: "example.net"}}
+	}
+	if conf.LocalAddrs == nil && conf.PublicListen != "" {
+		// The fixture's box holds its public_listen (sg-edge's gateway).
+		host, _, _ := net.SplitHostPort(conf.PublicListen)
+		ip, _ := netip.ParseAddr(host)
+		conf.LocalAddrs = func() ([]netip.Addr, error) { return []netip.Addr{ip}, nil }
 	}
 	seedSettings(t, ss, conf.Settings)
 	opts := conf.Options

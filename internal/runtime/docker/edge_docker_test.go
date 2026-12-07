@@ -60,8 +60,10 @@ func TestOlderEdgeNetworkIsNotRecreatedForItsGateway(t *testing.T) {
 	}
 	id, gw := e.gateway(spec.Name)
 	t.Logf("Docker gave an older sg-edge the gateway %s", gw)
-	if gw != p.Addr().Next() && gw != rng.Addr() {
-		t.Fatalf("gateway %s is neither %s nor %s: CheckPublicListen accepts only those", gw, p.Addr().Next(), rng.Addr())
+	// Docker 29 (the box's, and the WSL runner's) gives the range's first
+	// address; CheckPublicListen accepts it as the older sg-edge's gateway.
+	if gw != rng.Addr() {
+		t.Fatalf("gateway %s, want %s (the range's first address)", gw, rng.Addr())
 	}
 	if _, err := e.d.Apply(e.ctx, &model.Assignment{Networks: []model.NetworkSpec{spec}}); err != nil {
 		t.Fatal(err)

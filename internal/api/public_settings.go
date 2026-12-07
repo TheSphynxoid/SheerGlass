@@ -65,6 +65,9 @@ func (s *Service) checkPublicSave(ctx context.Context, org string, keys []string
 	if err := CheckPublicListen(s.publicListen, proposed.Ingress.EdgeSubnet); err != nil {
 		return serviceErr(KindInvalid, "public.mode: %v", err)
 	}
+	if p := s.publicListenProblem(proposed.Ingress.EdgeSubnet); p != "" {
+		return serviceErr(KindInvalid, "public.mode: %s, and the public entry is routed only to an address of this host; fix public_listen in sheerglassd.yaml, run `sheerglassd install-units` and restart sheerglassd first", p)
+	}
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {
 		return err

@@ -498,13 +498,14 @@ listed.
   sealed.
 - **The edge network's gateway depends on when it was made.** An `sg-edge`
   created before 0.11.1 has its gateway at the first address of its dynamic
-  range (`.128`), a new one at the subnet's first host (`.1`); both are
-  accepted as `public_listen`, and the owner reads the real one with
-  `docker network inspect`. The control plane cannot tell which one a box
-  has. Fix: the agent reports sg-edge's gateway, and Status names the exact
-  `public_listen`. The docker-tagged tests in `internal/runtime/docker`
-  (`edge_docker_test.go`) cover the gateway against a real Docker; they run
-  only with `-tags docker`, not in `go test ./...`.
+  range (`.128`), a new one at the subnet's first host (`.1`); both pass
+  `CheckPublicListen`. What keeps the wrong one from being routed to is that
+  the public entry is routed only while `public_listen` is an address of
+  this host (sheerglassd runs on the ingress node). `upgrade` checks against
+  the default edge subnet only (it does not read the settings). The
+  docker-tagged tests in `internal/runtime/docker` (`edge_docker_test.go`)
+  cover the gateway against a real Docker; they run only with `-tags
+  docker`, not in `go test ./...`.
 - **Apps deployed before 0.11 are sealed by names told after the fact.**
   At its start the control plane fills in their secret env names from the
   spec of the deployment, today's overrides, the data driver and the app's

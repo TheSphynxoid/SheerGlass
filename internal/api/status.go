@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -111,6 +112,12 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 	if len(unkeyed) > 0 {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnPlaintextSecrets,
 			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each"})
+	}
+	if snap.Public.Mode != settings.PublicOff && org == s.settings.DefaultOrg() {
+		if p := s.publicListenProblem(snap.Ingress.EdgeSubnet); p != "" {
+			out.Warnings = append(out.Warnings, Warning{Kind: WarnPublicListenNotLocal,
+				Message: p + "; until then the public entry is not routed (fix sheerglassd.yaml, run `sheerglassd install-units` and restart sheerglassd)"})
+		}
 	}
 	legacy, err := s.legacyWarnings(ctx, org)
 	if err != nil {

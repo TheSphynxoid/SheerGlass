@@ -228,8 +228,18 @@ example):
   setting, `10.254.254.1:7701` with the default subnet. An `sg-edge` created
   before 0.11.1 got the first address of the edge's dynamic range instead
   (`10.254.254.128` with the default subnet); it is not recreated for that,
-  so use that address there. `sheerglassd` accepts only those two. Leave it out and there is no public listener (every box
-  that has not opted in). `sheerglassd` refuses a wildcard, a host name or an
+  so use that address there. On a new box `.128` is wrong: it is the first
+  address Docker gives a container on `sg-edge`, so routing to it would hand
+  the public entry's traffic to that container. `sheerglassd` accepts only
+  those two addresses, and routes the public entry (and lets it be turned
+  on) only while `public_listen`'s address is one of this host's own:
+  otherwise `sheerglass status` warns `public-listen-not-local`, naming
+  sg-edge's gateway on this host when it exists, and `install-units` and
+  `upgrade` warn too. Changing `ingress.edge_subnet` recreates `sg-edge`
+  with its gateway at the new subnet's first host (`.1`): set
+  `public_listen` to that and check it again with the command above. Leave
+  it out and there is no public listener (every box that has not opted
+  in). `sheerglassd` refuses a wildcard, a host name or an
   address outside the edge subnet, so the listener is never on all interfaces
   and `ingress.edge_subnet` cannot move away from it. The network does not
   limit who can reach the gateway; `sheerglassd` accepts only the ingress

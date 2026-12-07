@@ -477,8 +477,11 @@ func (d *Driver) createNetwork(ctx context.Context, spec model.NetworkSpec) erro
 		// it Docker gives the first address of IPRange when there is one
 		// (sg-edge before 0.11.1 got .128), and the public listener binds
 		// the gateway. networkMatches ignores the gateway, so an existing
-		// network keeps the one it has.
-		ipam.Config[0].Gateway = netip.MustParsePrefix(spec.IPv4Subnet).Masked().Addr().Next()
+		// network keeps the one it has. A /31 or /32 has no such host:
+		// Docker picks, as before.
+		if p := netip.MustParsePrefix(spec.IPv4Subnet).Masked(); p.Bits() <= 30 {
+			ipam.Config[0].Gateway = p.Addr().Next()
+		}
 	}
 	if spec.IPv4Range != "" && spec.IPv4Subnet != "" {
 		ipam.Config[0].IPRange = netip.MustParsePrefix(spec.IPv4Range).Masked()

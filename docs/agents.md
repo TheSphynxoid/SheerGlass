@@ -67,7 +67,9 @@ These come before everything else in this guide.
   never offers it. The public entry needs `public_listen` (sg-edge's real
   gateway, from `docker network inspect sg-edge -f
   '{{(index .IPAM.Config 0).Gateway}}'`, port 7701: `.1` of the edge subnet
-  on a new box, `.128` on an sg-edge made before 0.11.1), then
+  on a new box, `.128` on an sg-edge made before 0.11.1; the public entry is
+  routed only while that address is the host's own, else `status` warns
+  `public-listen-not-local`), then
   `sheerglassd install-units`, then `sheerglass settings set public.mode=...`.
 - **`sheerglass-agent`, one per machine, as root.** It long-polls the control
   plane for its **assignment** (the containers, networks, volumes and backup

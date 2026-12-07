@@ -264,6 +264,9 @@ func runInstallUnits(args []string, out io.Writer) error {
 		if err := api.CheckPublicListen(cfg.PublicListen, *edge); err != nil {
 			return fmt.Errorf("%w (checked against ingress.edge_subnet %s; pass --edge-subnet if you changed it)", err, *edge)
 		}
+		if w := edgeListenWarning(cfg.PublicListen, *edge); w != "" {
+			fmt.Fprintf(out, "warning: %s; the public entry is not routed until it is\n", w)
+		}
 	}
 	all, err := units.All(cfg.Listen, cfg.PublicListen)
 	if err != nil {
@@ -420,5 +423,28 @@ func usablePublicListen(cfg *config.Server, out io.Writer) string {
 		fmt.Fprintf(out, "warning: ignoring public_listen: %v\n", err)
 		return ""
 	}
+	// Checked against the default edge subnet only: the setting is not read
+	// here, so a changed one goes unchecked (install-units takes it).
+	if w := edgeListenWarning(cfg.PublicListen, config.DefaultEdgeSubnet); w != "" {
+		fmt.Fprintf(out, "warning: %s; the public entry is not routed until it is\n", w)
+	}
 	return cfg.PublicListen
+}
+
+// localAddrs is this host's interface addresses (tests replace it).
+var localAddrs = api.InterfaceAddrs
+
+// edgeListenWarning is a warning when sg-edge exists on this host (one of
+// its addresses lies in edgeSubnet) and public_listen is not an address of
+// this host, "" otherwise: before sg-edge exists the socket still binds the
+// address at boot (FreeBind), so that is no problem yet.
+func edgeListenWarning(listen, edgeSubnet string) string {
+	as, err := localAddrs()
+	if err != nil {
+		return ""
+	}
+	if _, ok := api.EdgeGatewayHere(edgeSubnet, as); !ok {
+		return ""
+	}
+	return api.PublicListenNotLocal(listen, edgeSubnet, as)
 }
