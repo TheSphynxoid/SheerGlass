@@ -319,27 +319,24 @@ func TestDeployTimesOutAndNoWait(t *testing.T) {
 		t.Errorf("stderr = %q", h.stderr)
 	}
 
-	if code := h.run("deploy", "--dir", dir, "--no-wait"); code != 0 {
-		t.Fatalf("exit %d; stderr:\n%s", code, h.stderr)
+	// --no-wait runs against a server of its own: the timed-out run's last
+	// poll can reach the first server after that run has returned.
+	nw := newHarness(t)
+	nw.serveDeploy(t, &got, nil, api.DeploymentStatus{ID: "d-1", App: "shop", State: "running"})
+	if code := nw.run("deploy", "--dir", dir, "--no-wait"); code != 0 {
+		t.Fatalf("exit %d; stderr:\n%s", code, nw.stderr)
 	}
-	// Only requests after the second deploy's POST count: the timed-out
-	// run's last poll may reach the server late, after that run returned.
-	sent := h.sent()
 	posts := 0
-	for i, r := range sent {
-		if !strings.HasPrefix(r, "POST /v1/apps/shop/deploy") {
-			continue
+	for _, r := range nw.sent() {
+		if strings.HasPrefix(r, "POST /v1/apps/shop/deploy") {
+			posts++
 		}
-		if posts++; posts == 2 {
-			for _, later := range sent[i+1:] {
-				if strings.HasPrefix(later, "GET /v1/deployments/") {
-					t.Errorf("--no-wait polled: %s", later)
-				}
-			}
+		if strings.HasPrefix(r, "GET /v1/deployments/") {
+			t.Errorf("--no-wait polled: %s", r)
 		}
 	}
-	if posts != 2 {
-		t.Errorf("deploy posted %d times, want 2: %q", posts, sent)
+	if posts != 1 {
+		t.Errorf("deploy posted %d times, want 1: %q", posts, nw.sent())
 	}
 }
 
