@@ -307,26 +307,27 @@ func runServe(args []string) error {
 }
 
 // serveListeners serves h on listen and, when ph is set, ph on public_listen,
-// until ctx ends. If either listener fails the other is stopped and the
-// error returned: a half-started server must not keep running.
+// until ctx ends. The private listener failing ends serve with its error; the
+// public one failing (a missing or mismatched socket, a busy address) is
+// logged loudly and the private one keeps serving: the owner must still reach
+// the box, and a crash loop would hide the reason.
 func (s *server) serveListeners(ctx context.Context, h, ph http.Handler) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	errc := make(chan error, 2)
-	n := 1
-	go func() { errc <- api.Serve(ctx, s.cfg.Listen, h) }()
+	var wg sync.WaitGroup
 	if ph != nil {
-		n++
-		go func() { errc <- api.ServeNamed(ctx, api.PublicSocketName, s.cfg.PublicListen, ph) }()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := api.ServeNamed(ctx, api.PublicSocketName, s.cfg.PublicListen, ph); err != nil {
+				log.Printf("sheerglassd: ERROR: the public listener is not running (the private listener is unaffected): %v", err)
+			}
+		}()
 	}
-	var first error
-	for i := 0; i < n; i++ {
-		if err := <-errc; err != nil && first == nil {
-			first = err
-		}
-		cancel()
-	}
-	return first
+	err := api.Serve(ctx, s.cfg.Listen, h)
+	cancel()
+	wg.Wait()
+	return err
 }
 
 // publicState is where the public listener reads the public entry's state:

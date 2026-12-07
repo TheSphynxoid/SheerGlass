@@ -930,7 +930,7 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 		// A first move onto the socket, or a changed socket (new listen):
 		// stop both, so nothing starts the server during the snapshot, then
 		// start the new socket and server. Requests are refused briefly.
-		if err := u.Systemd.Systemctl(ctx, append([]string{"stop"}, u.serverStopSet()...)...); err != nil {
+		if err := u.Systemd.Systemctl(ctx, append([]string{"stop"}, u.serverStopSet(ctx)...)...); err != nil {
 			return err
 		}
 		if err := u.snapshotDB(ctx, dir, m); err != nil {
@@ -960,12 +960,13 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 // serverStopSet is what must be stopped together before files under a
 // running server change: the sockets first, or a request would start the
 // server again, then the server. The public socket is included whenever its
-// unit exists (stopping an unloaded unit fails): any connection to the edge
-// gateway, even with public mode off, would otherwise start the service
+// unit file exists or it is active (stopping an unloaded unit fails; one
+// that is active but whose file is gone is loaded): any connection to the
+// edge gateway, even with public mode off, would otherwise start the service
 // under a snapshot or a restore.
-func (u *Upgrader) serverStopSet() []string {
+func (u *Upgrader) serverStopSet(ctx context.Context) []string {
 	set := []string{units.Socket}
-	if fileExists(filepath.Join(u.Paths.UnitDir, units.PublicSocket)) {
+	if fileExists(filepath.Join(u.Paths.UnitDir, units.PublicSocket)) || u.Systemd.IsActive(ctx, units.PublicSocket) {
 		set = append(set, units.PublicSocket)
 	}
 	return append(set, units.Server)
@@ -1001,7 +1002,7 @@ func (u *Upgrader) healthy(ctx context.Context) error {
 // systemd to reload, and starts the previous release last.
 func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) error {
 	// Stop the socket first, or a request would start the server again.
-	stop := u.serverStopSet()
+	stop := u.serverStopSet(ctx)
 	if err := u.Systemd.Systemctl(ctx, append([]string{"stop"}, stop...)...); err != nil {
 		return fmt.Errorf("stop the new release: %w (no file was restored)", err)
 	}

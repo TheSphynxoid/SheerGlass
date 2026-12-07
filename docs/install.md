@@ -228,7 +228,11 @@ example):
   `systemctl daemon-reload` *before* restarting: install-units writes (or
   removes) `sheerglassd-public.socket`, which you enable like
   `sheerglassd.socket` (`systemctl enable --now sheerglassd-public.socket`),
-  then `systemctl restart sheerglassd.socket sheerglassd`.
+  then `systemctl restart sheerglassd.socket sheerglassd`. While its unit file
+  exists, starting `sheerglassd.service` also starts the public socket (the
+  service `Wants=` it), and a rollback leaves a public socket that was
+  stopped before the upgrade started again with the service: disable it
+  (`systemctl disable --now sheerglassd-public.socket`) if you want it off.
   The listener answers 404 to everything until the public entry is turned on.
 - `state_dir`: `/var/lib/sheerglassd`.
 - `org_default`: the organisation records belong to (default `default`).

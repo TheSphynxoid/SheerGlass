@@ -167,3 +167,14 @@ func TestRollbackTouchesNothingWhenThePublicSocketWillNotStop(t *testing.T) {
 		t.Fatal("files were restored under a running server")
 	}
 }
+
+// A public socket that is active is stopped with the server even when its
+// unit file is gone: it would start the service under the snapshot.
+func TestStopSetIncludesAnActivePublicSocketWithoutItsFile(t *testing.T) {
+	b := newBox(t)
+	b.sd.active[units.PublicSocket] = true
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	if got := strings.Join(b.sd.calls, "|"); !strings.Contains(got, "|stop sheerglassd.socket sheerglassd-public.socket sheerglassd.service|") {
+		t.Fatalf("calls = %s", got)
+	}
+}

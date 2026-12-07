@@ -276,7 +276,9 @@ func runInstallUnits(args []string, out io.Writer) error {
 		if *dir == units.Dir {
 			// Disable and stop it while its file exists, or its symlink dangles.
 			if err := (upgrade.Systemctl{}).Systemctl(context.Background(), "disable", "--now", units.PublicSocket); err != nil {
-				fmt.Fprintf(out, "warning: disabling %s: %v\n", units.PublicSocket, err)
+				// Keep the file: deleting it under a socket that is still
+				// listening would leave it running with no unit.
+				return fmt.Errorf("disable %s: %w (left in place; fix and run install-units again)", units.PublicSocket, err)
 			}
 		}
 		if err := os.Remove(pub); err != nil {

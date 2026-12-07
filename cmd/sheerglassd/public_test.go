@@ -22,7 +22,7 @@ type publicFixture struct {
 	dir, cfgPath, box string
 	s                 *server
 	srv               *api.Server // set by serve
-	private, public   string // host:port
+	private, public   string      // host:port
 }
 
 func freeAddr(t *testing.T) string {
@@ -222,8 +222,8 @@ func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
 		t.Errorf("serve: %v", err)
 	}
 
-	// Configured and the public address is taken: serve exits with an error
-	// and the private listener goes down with it.
+	// Configured and the public listener cannot start (the address is
+	// taken): the private listener keeps serving and serve ends cleanly.
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -231,13 +231,13 @@ func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
 	defer busy.Close()
 	f = newPublicFixture(t, busy.Addr().String())
 	stop = f.serve(t)
-	select {
-	case <-time.After(5 * time.Second):
-		t.Fatal("serve kept running with the public listener failed")
-	case err := <-func() chan error { c := make(chan error, 1); go func() { c <- stop() }(); return c }():
-		if err == nil {
-			t.Error("serve returned nil though the public listener failed")
-		}
+	time.Sleep(300 * time.Millisecond)
+	waitUp(t, f.private)
+	if got := f.get(t, f.private, "/sign-in", nil).StatusCode; got != http.StatusOK {
+		t.Errorf("private /sign-in = %d with the public listener down", got)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("serve = %v", err)
 	}
 }
 
