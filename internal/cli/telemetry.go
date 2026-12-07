@@ -11,10 +11,10 @@ import (
 // DefaultLogsSince is how far back logs starts.
 const DefaultLogsSince = time.Hour
 
-// logs prints an app's (or one service's) log lines; with -f it keeps
-// printing new ones until interrupted.
+// logs prints an app's (or one service's or resource's) log lines; with
+// -f it keeps printing new ones until interrupted.
 func (c *CLI) logs(ctx context.Context, args []string) error {
-	f := c.newFlags("logs", "logs <app> [service] [-f] [--since 1h]")
+	f := c.newFlags("logs", "logs <app> [service|resource] [-f] [--since 1h]")
 	follow := f.Bool("f", false, "follow new lines")
 	since := f.Duration("since", DefaultLogsSince, "how far back to start")
 	pos, err := f.parse(args)

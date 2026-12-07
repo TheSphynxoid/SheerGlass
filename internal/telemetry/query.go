@@ -320,13 +320,28 @@ func (q *Query) get(ctx context.Context, u, store string) (*http.Response, error
 }
 
 // logsQuery is the LogsQL filter for an app (and one service, if set).
-func logsQuery(org, app, service string) string {
+func logsQuery(org, app string, lf LogsFilter) string {
 	f := func(attr, v string) string { return strconv.Quote(attr) + ":=" + strconv.Quote(v) }
 	parts := []string{f(resolve.LabelOrg, org), f(resolve.LabelApp, app)}
-	if service != "" {
-		parts = append(parts, f(resolve.LabelService, service))
+	if lf.Service != "" {
+		parts = append(parts, f(resolve.LabelService, lf.Service))
+	}
+	if len(lf.Containers) > 0 {
+		var names []string
+		for _, c := range lf.Containers {
+			names = append(names, strconv.Quote("/"+c), strconv.Quote(c))
+		}
+		parts = append(parts, strconv.Quote("container_name")+":in("+strings.Join(names, ",")+")")
 	}
 	return strings.Join(parts, " ")
+}
+
+// LogsFilter narrows a logs read of an app: Service keeps one service's
+// lines, Containers the lines of those containers (a resource's, which
+// carry no service label). The zero filter keeps all of them.
+type LogsFilter struct {
+	Service    string
+	Containers []string
 }
 
 // seconds formats d for LogsQL (whole seconds, at least 1).
@@ -334,11 +349,11 @@ func seconds(d time.Duration) string {
 	return strconv.FormatInt(max(int64(d/time.Second), 1), 10) + "s"
 }
 
-// Logs streams app's logs (one service's if service is set) from
+// Logs streams app's logs (those f keeps) from
 // VictoriaLogs as text lines "<time> <service> <message>", oldest first,
 // from since ago. With follow it keeps streaming new lines (VictoriaLogs'
 // tail) until the reader is closed or ctx ends.
-func (q *Query) Logs(ctx context.Context, org, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
+func (q *Query) Logs(ctx context.Context, org, app string, f LogsFilter, since time.Duration, follow bool) (io.ReadCloser, error) {
 	if since <= 0 {
 		return nil, errors.New("telemetry: logs: since must be positive")
 	}
@@ -346,11 +361,11 @@ func (q *Query) Logs(ctx context.Context, org, app, service string, since time.D
 	var u string
 	if follow {
 		u = base + "/select/logsql/tail?" + url.Values{
-			"query": {logsQuery(org, app, service)}, "start_offset": {seconds(since)},
+			"query": {logsQuery(org, app, f)}, "start_offset": {seconds(since)},
 		}.Encode()
 	} else {
 		u = base + "/select/logsql/query?" + url.Values{
-			"query": {logsQuery(org, app, service) + " _time:" + seconds(since) + " | sort by (_time)"},
+			"query": {logsQuery(org, app, f) + " _time:" + seconds(since) + " | sort by (_time)"},
 		}.Encode()
 	}
 	resp, err := q.get(ctx, u, "logs")

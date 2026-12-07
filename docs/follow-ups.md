@@ -158,11 +158,6 @@ listed.
   - When the `telemetry.node` setting no longer names a node (the node was
     renamed), a past read reads every node directly as well as the store,
     so the telemetry node's lines can show twice.
-  - A resource's lines (a Postgres container) cannot be asked for on their
-    own: the service filter never matches a resource, so they show only when
-    no service is named. Fix: let `sheerglass logs <app> <resource>` and the
-    Logs page pick a resource too.
-  - The UI shows no loading state while a slow node is awaited (up to 1m).
   - A node answers for the managed containers it lists, which includes
     stopped and exited ones, so a crashed container's logs are readable while
     the container exists. Once it is removed they are gone.
@@ -425,11 +420,12 @@ listed.
 - **Streams retry forever after sign-out or a 409.** They back off to 64s.
   Fix: on `sseError`, check for a redirect to `/sign-in` and stop after N
   failures.
-- **A stream reconnect after a network blip replays the log window.** Lines
-  are duplicated, capped at 500. Fix: an `id:` per line and honour
-  `Last-Event-ID`.
-- **`?since=` accepts negative and zero durations.** Refuse `d <= 0` in
-  `logSince`.
+- **A log stream resumes after a blip only on the browser's own retry.**
+  Each line's id is its time and the server resumes after `Last-Event-ID`,
+  but a stream the sse extension reopens after an error (a new
+  `EventSource`, which sends no id) replays the window, duplicated up to 500
+  lines. A resume also skips lines with exactly the last line's time and
+  notices (`# `) before the first new line.
 - **Streams have no write deadline and no per-session cap.**
 - **The Host check rejects a listen address on port 80.** Browsers omit
   `:80`. Normalise the port or document that port 80 is unsupported.

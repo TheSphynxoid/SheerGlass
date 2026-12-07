@@ -62,6 +62,9 @@ func TestAppsAndApp(t *testing.T) {
 	if len(d.Resources) != 2 || d.Resources[0] != "db" || d.Resources[1] != "media" {
 		t.Errorf("resources = %v", d.Resources)
 	}
+	if len(d.LogResources) != 1 || d.LogResources[0] != "db" { // media is a volume: no container
+		t.Errorf("log resources = %v", d.LogResources)
+	}
 	fields := map[string]SpecField{}
 	for _, sf := range d.Spec {
 		fields[sf.Path] = sf

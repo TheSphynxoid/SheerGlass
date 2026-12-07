@@ -49,7 +49,7 @@ commands:
   settings set [--dry-run] <key>=<value>... | <secret-key>   (a secret's value is read from stdin)
   settings reset <key>...
   settings explain <key>
-  logs <app> [service] [-f] [--since 1h]
+  logs <app> [service|resource] [-f] [--since 1h]
   metrics <app>
   audit [--verify]
   recovery-key confirm           (after storing the recovery key off this box)

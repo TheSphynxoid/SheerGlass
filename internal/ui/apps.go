@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -225,8 +226,9 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 		if telemetry {
 			p.MetricsURL = "/apps/" + url.PathEscape(app) + "/metrics.json?range=1h"
 		}
+		sources := logSources(p.Services, d.LogResources)
 		svc := r.URL.Query().Get("service")
-		if !contains(p.Services, svc) {
+		if !contains(sources, svc) {
 			svc = ""
 		}
 		stream := url.Values{"since": {"1h"}}
@@ -235,7 +237,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 		}
 		p.LogsURL = "/apps/" + url.PathEscape(app) + "/logs/stream?" + stream.Encode()
 		p.LogFilters = append(p.LogFilters, pages.LogFilter{Name: "All", Href: base, Active: svc == ""})
-		for _, s := range p.Services {
+		for _, s := range sources {
 			p.LogFilters = append(p.LogFilters, pages.LogFilter{Name: s, Href: base + "?service=" + url.QueryEscape(s), Active: svc == s})
 		}
 	case pages.SecDomains:
@@ -285,6 +287,19 @@ func resourceRows(d api.AppDetail, backups []pages.BackupRow) []pages.ResourceRo
 			}
 		}
 		out = append(out, row)
+	}
+	return out
+}
+
+// logSources are the log filters of an app: its services, then the
+// resources that run containers (a database), but for one that shares a
+// service's name (a read of that name is the service's).
+func logSources(services, resources []string) []string {
+	out := slices.Clone(services)
+	for _, rn := range resources {
+		if !contains(out, rn) {
+			out = append(out, rn)
+		}
 	}
 	return out
 }

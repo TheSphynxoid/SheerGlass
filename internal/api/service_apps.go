@@ -199,10 +199,14 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 		for _, f := range spec.Fields(a) {
 			d.Spec = append(d.Spec, SpecField{Path: f.Path, Value: f.Value, Explain: docs[f.Key]})
 		}
-		for rn := range a.Resources {
+		for rn, res := range a.Resources {
 			d.Resources = append(d.Resources, rn)
+			if res.Volume == nil {
+				d.LogResources = append(d.LogResources, rn)
+			}
 		}
 		sort.Strings(d.Resources)
+		sort.Strings(d.LogResources)
 		for _, jn := range slices.Sorted(maps.Keys(a.Jobs)) {
 			j := a.Jobs[jn]
 			info := JobInfo{Name: jn, Service: j.Service, Command: nonNil(j.Command), Schedule: j.Schedule,

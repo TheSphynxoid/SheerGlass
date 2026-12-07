@@ -82,11 +82,16 @@ type pendingLogs = pending[NodeLogs, string]
 // AppLogContainers is the containers of a node's assignment a read of
 // app's logs names: app's own (managed, labelled with app, of service
 // when one is given), never a run's or a platform one. A resource's
-// container has Service "" and is named only when no service is given,
-// as the store's service filter matches the service label alone. It is
+// container has Service "" and is named when no service is given. It is
 // exported so the agent's tests can check the agent reads what the
 // server names.
 func AppLogContainers(a model.Assignment, app, service string) []NodeLogsContainer {
+	return appLogContainers(a, app, resolve.LabelService, service)
+}
+
+// appLogContainers is AppLogContainers of the containers whose label key
+// is name (all of app's with name "").
+func appLogContainers(a model.Assignment, app, key, name string) []NodeLogsContainer {
 	if app == resolve.PlatformApp {
 		return nil
 	}
@@ -99,7 +104,7 @@ func AppLogContainers(a model.Assignment, app, service string) []NodeLogsContain
 		if _, run := l[resolve.LabelRun]; run {
 			continue
 		}
-		if service != "" && l[resolve.LabelService] != service {
+		if name != "" && l[key] != name {
 			continue
 		}
 		out = append(out, NodeLogsContainer{Name: c.Name, Service: l[resolve.LabelService]})
@@ -107,27 +112,64 @@ func AppLogContainers(a model.Assignment, app, service string) []NodeLogsContain
 	return out
 }
 
-// logContainers returns, by node ID, the containers a read of app's logs
-// names on each node holding app, from the node's stored fragment.
-func (s *Service) logContainers(ctx context.Context, org, app, service string) (map[string][]NodeLogsContainer, error) {
+// logSelection is, by node, the containers of frags (the nodes'
+// assignments of app) a read of name reads, and the store's filter for
+// the same lines. name "" is all of app's containers; otherwise it is a
+// service's, or, when no node has a service of that name, a resource's
+// (a service wins a name it shares). The store has no resource label, so
+// a resource's lines are filtered there by its containers' names.
+func logSelection(frags map[string]model.Assignment, app, name string) (map[string][]NodeLogsContainer, telemetry.LogsFilter) {
+	key, lf := resolve.LabelService, telemetry.LogsFilter{Service: name}
+	if name != "" {
+		key = resolve.LabelResource
+		for _, a := range frags {
+			if len(appLogContainers(a, app, resolve.LabelService, name)) > 0 {
+				key = resolve.LabelService
+				break
+			}
+		}
+	}
+	out := map[string][]NodeLogsContainer{}
+	var names []string
+	for node, a := range frags {
+		out[node] = appLogContainers(a, app, key, name)
+		for _, c := range out[node] {
+			names = append(names, c.Name)
+		}
+	}
+	if key == resolve.LabelResource && len(names) > 0 {
+		slices.Sort(names)
+		lf = telemetry.LogsFilter{Containers: names}
+	}
+	return out, lf
+}
+
+// logContainers is logSelection of app's stored fragments: by node ID,
+// the containers a read of name reads on each node holding app, and the
+// store's filter.
+func (s *Service) logContainers(ctx context.Context, org, app, name string) (map[string][]NodeLogsContainer, telemetry.LogsFilter, error) {
 	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, org, app)
 	if err != nil {
-		return nil, err
+		return nil, telemetry.LogsFilter{}, err
 	}
 	defer rows.Close()
-	out := map[string][]NodeLogsContainer{}
+	frags := map[string]model.Assignment{}
 	for rows.Next() {
 		var node, raw string
 		if err := rows.Scan(&node, &raw); err != nil {
-			return nil, err
+			return nil, telemetry.LogsFilter{}, err
 		}
 		var f model.Assignment
 		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			return nil, fmt.Errorf("fragment %s on %s: %w", app, node, err)
+			return nil, telemetry.LogsFilter{}, fmt.Errorf("fragment %s on %s: %w", app, node, err)
 		}
-		out[node] = AppLogContainers(f, app, service)
+		frags[node] = f
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, telemetry.LogsFilter{}, err
+	}
+	cs, lf := logSelection(frags, app, name)
+	return cs, lf, nil
 }
 
 // readNodeLogs reads app's logs (of service, or all with "") from since
@@ -155,7 +197,7 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 	if len(uniq) == 0 {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
-	cs, err := s.logContainers(ctx, org, app, service)
+	cs, _, err := s.logContainers(ctx, org, app, service)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +283,7 @@ const logsStoreDown = "# the telemetry store did not answer; reading its node in
 // cannot be opened is logged, and the telemetry node is read like the
 // others, after logsStoreDown.
 func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, org, app, service string, since time.Duration) (io.ReadCloser, error) {
-	cs, err := s.logContainers(ctx, org, app, service)
+	cs, lf, err := s.logContainers(ctx, org, app, service)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +297,7 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	if q == nil {
 		return s.readNodeLogs(ctx, org, app, service, since, holding)
 	}
-	store, err := q.Logs(ctx, org, app, service, since, false)
+	store, err := q.Logs(ctx, org, app, lf, since, false)
 	if err != nil {
 		storeError(err) // logged; the output carries no detail
 		rc, err := s.readNodeLogs(ctx, org, app, service, since, holding)

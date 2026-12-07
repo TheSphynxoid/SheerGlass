@@ -164,7 +164,9 @@ Most read commands take `--json`.
 `sheerglass logs` works with telemetry off: it reads past logs from the nodes
 (`--since` default 1h, at most 24h, larger is refused; at most 10 MiB per
 read, newest lines kept, with a `# older lines were cut at the size limit`
-line). Lines are `<time> <service> <message>`; lines starting with `# ` are
+line). Name a service or a resource that runs a container (`sheerglass logs
+galerie db` reads the database's lines alone; a service of the same name
+wins). Lines are `<time> <service> <message>`; lines starting with `# ` are
 notices (a node that did not answer, a refusal, the store not answering), so
 use `grep -v '^#'` to drop them. `-f` needs telemetry and is refused without
 it: `following logs needs telemetry (sheerglass settings set

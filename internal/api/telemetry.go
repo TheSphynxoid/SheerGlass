@@ -125,7 +125,7 @@ func checkLogsTarget(app, service string) error {
 		return err
 	}
 	if service != "" && !appNameRe.MatchString(service) {
-		return serviceErr(KindInvalid, "service name %q must match %s", service, appNameRe)
+		return serviceErr(KindInvalid, "service or resource name %q must match %s", service, appNameRe)
 	}
 	return nil
 }
@@ -243,7 +243,8 @@ func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal
 	return s.requireMember(ctx, now.as(ctx), method) == nil
 }
 
-// Logs opens app's log lines (of one service, or all with service "") from
+// Logs opens app's log lines (of one service or resource, or all with
+// service "": a service wins a name it shares with a resource) from
 // since ago (a positive duration of at most 24 h). A past read needs no
 // telemetry: it reads the app's nodes, and with telemetry on it reads the
 // telemetry node's containers from the store instead (pastLogs). With
@@ -273,7 +274,11 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 			return nil, serviceErr(KindConflict, "following logs needs telemetry (sheerglass settings set telemetry.enabled=true); "+
 				"without it, read past logs with --since")
 		}
-		body, err := q.Logs(ctx, org, app, service, since, true)
+		_, lf, err := s.logContainers(ctx, org, app, service)
+		if err != nil {
+			return nil, err
+		}
+		body, err := q.Logs(ctx, org, app, lf, since, true)
 		if err != nil {
 			return nil, storeError(err)
 		}

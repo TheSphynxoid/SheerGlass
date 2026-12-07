@@ -89,7 +89,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		render(w, r, http.StatusOK, pages.Logs(p))
 		return
 	}
-	var services []string
+	var services, resources []string
 	switch env, err := u.svc.Env(ctx, q.actor, app); {
 	case err == nil:
 		for _, s := range envServices(env) {
@@ -98,6 +98,13 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	default:
 		log.Printf("sheerglassd: ui: logs page: services of %s: %v", app, err)
 	}
+	switch d, err := u.svc.App(ctx, org, app); {
+	case err == nil:
+		resources = d.LogResources
+	default:
+		log.Printf("sheerglassd: ui: logs page: resources of %s: %v", app, err)
+	}
+	services = logSources(services, resources)
 	svc := r.URL.Query().Get("service")
 	if !contains(services, svc) {
 		svc = ""

@@ -502,6 +502,9 @@ type AppDetail struct {
 	Containers  []AppContainer  `json:"containers"`
 	Deployments []Deployment    `json:"deployments"`
 	Resources   []string        `json:"resources"`
+	// LogResources are the resources that run containers (a database, not
+	// a volume), whose logs can be read on their own, by name.
+	LogResources []string `json:"log_resources,omitempty"`
 	// Jobs are the spec's scheduled jobs, by name.
 	Jobs []JobInfo `json:"jobs,omitempty"`
 }

@@ -442,9 +442,32 @@ func TestNodeLogsContainersOfTheApp(t *testing.T) {
 		t.Errorf("platform: %+v", got)
 	}
 
+	// A name no service has names a resource: its containers, and the
+	// store's lines of those containers (they carry no service label).
+	frags := map[string]model.Assignment{"n1": a}
+	cs, lf := logSelection(frags, "galerie", "db")
+	if got, want := fmt.Sprint(cs["n1"]), "[{sg-galerie-db }]"; got != want {
+		t.Errorf("db: %s, want %s", got, want)
+	}
+	if lf.Service != "" || fmt.Sprint(lf.Containers) != "[sg-galerie-db]" {
+		t.Errorf("db store filter %+v", lf)
+	}
+	if cs, lf = logSelection(frags, "galerie", "web"); fmt.Sprint(cs["n1"]) != "[{sg-galerie-web web}]" || lf.Service != "web" || lf.Containers != nil {
+		t.Errorf("web: %v %+v", cs, lf)
+	}
+	// A service wins a name it shares with a resource, on any node.
+	frags["n2"] = model.Assignment{Containers: []model.Container{c("sg-galerie-db-svc", resolve.LabelApp, "galerie", resolve.LabelService, "db")}}
+	if cs, lf = logSelection(frags, "galerie", "db"); len(cs["n1"]) != 0 || fmt.Sprint(cs["n2"]) != "[{sg-galerie-db-svc db}]" || lf.Service != "db" {
+		t.Errorf("shared name: %v %+v", cs, lf)
+	}
+	// A name that is neither reads nothing.
+	if cs, lf = logSelection(frags, "galerie", "nope"); len(cs["n1"])+len(cs["n2"]) != 0 || lf.Service != "nope" || lf.Containers != nil {
+		t.Errorf("nope: %v %+v", cs, lf)
+	}
+
 	// From the stored fragment.
 	f := deployedGalerie(t)
-	cs, err := f.srv.Service().logContainers(context.Background(), org, "galerie", "")
+	cs, _, err := f.srv.Service().logContainers(context.Background(), org, "galerie", "")
 	if err != nil {
 		t.Fatal(err)
 	}

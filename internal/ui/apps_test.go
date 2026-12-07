@@ -527,6 +527,13 @@ func TestAppPageTelemetryOff(t *testing.T) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
+	// The database's lines can be read on their own; a volume has none.
+	if !strings.Contains(b, `href="/apps/galerie/logs?service=db"`) || strings.Contains(b, "service=media") {
+		t.Error("the log filters do not list db alone, without media")
+	}
+	if b = getPage(t, f, "/apps/galerie/logs?service=db"); !strings.Contains(b, `sse-connect="/apps/galerie/logs/stream?service=db&amp;since=1h"`) {
+		t.Error("the db filter does not reach the stream")
+	}
 }
 
 func TestAppPageTelemetryOn(t *testing.T) {
