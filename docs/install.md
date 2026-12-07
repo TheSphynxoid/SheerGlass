@@ -1182,6 +1182,21 @@ Keep `state.db` private as step 5 says.
    sealed" warning. For one node, `sheerglass status --json` has `"sealing":
    true` under it.
 
+**Apps deployed before 0.11.** A release before 0.11 stored each app's
+containers without the names of their secret env, so 0.11.0 sealed nothing
+in them: on a keyed node their secret values (vault secrets, database
+passwords and URLs) still travelled and were stored in the clear. From
+0.11.1 the control plane fills those names in at its start, with no redeploy
+and no container recreated: from the spec the app was deployed with and its
+overrides, the data driver's resource containers and the app's vault values.
+It seals them and raises the generation of the nodes that run such an app
+once; the audit log records `app.legacy_sealed` for each. When the names
+cannot all be told (the spec of that deployment cannot be read, for
+example), every env value of the container is sealed instead and `sheerglass
+status` warns `App <app> was deployed before sealing and which of its env
+values are secret could not all be told, so all of them are sealed: redeploy
+it to seal its secrets by its spec` until it is deployed again.
+
 A node that has a key is never sent plaintext again: an agent too old to
 open sealed values (for example after a rollback of the agent) is refused with
 `agent too old to open sealed secrets` until it is upgraded. If the agent

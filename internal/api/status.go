@@ -112,6 +112,11 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnPlaintextSecrets,
 			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each"})
 	}
+	legacy, err := s.legacyWarnings(ctx, org)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, legacy...)
 	rot, err := s.log.List(ctx, org, audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
 	if err != nil {
 		return Status{}, err

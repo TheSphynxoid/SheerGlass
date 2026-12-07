@@ -496,6 +496,14 @@ listed.
   can read the stored assignments can test a guess for a low-entropy secret
   against it. Fix: key it (HMAC with a server secret) when fragments are
   sealed.
+- **Apps deployed before 0.11 are sealed by names told after the fact.**
+  At its start the control plane fills in their secret env names from the
+  spec of the deployment, today's overrides, the data driver and the app's
+  vault values (an env value holding a vault value is secret). An override
+  that referenced a secret at deploy time, was removed since, and whose
+  secret was then changed, is not found. A redeploy seals by the spec.
+  Values those apps sent before 0.11.1 may remain in SQLite free pages and
+  the WAL.
 - **The refusal of a key without proof is matched on its message text.** A
   stable error code would survive rewording across versions.
 - **The agent refuses `https://` without a pin.** That is right for the

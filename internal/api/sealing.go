@@ -183,8 +183,11 @@ func (s *Service) resealNode(ctx context.Context, org, nodeID string) error {
 // ResealAll recomposes every node of every organisation, so a stored
 // assignment that is not sealed to its node's current key (a key set or
 // changed without the reseal that follows it: a crash between the two, or
-// nodes keyed before this version) is stored again sealed. sheerglassd runs
-// it once at start. A node whose assignment is right keeps its generation.
+// nodes keyed before this version) is stored again sealed. First it fills
+// in the secret env names of apps deployed before sealing
+// (backfillSecretEnv), and recomposes the nodes that run them. sheerglassd
+// runs it once at start. A node whose assignment is right keeps its
+// generation.
 func (s *Service) ResealAll(ctx context.Context) error {
 	orgs, err := s.st.Orgs(ctx)
 	if err != nil {
@@ -197,11 +200,20 @@ func (s *Service) ResealAll(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
+		backfilled, err := s.backfillSecretEnv(ctx, o.ID)
+		if err != nil {
+			// The cause names apps, nodes and containers, never values.
+			log.Printf("sheerglassd: org %s: filling in the secret env of apps deployed before sealing failed: %v", o.ID, err)
+			errs = append(errs, fmt.Errorf("org %s: %w", o.ID, err))
+		}
 		for _, n := range nodes {
-			// One sealed to its key already is left alone (no recompose).
-			if a, err := s.assignment(ctx, o.ID, n.ID); err == nil && a != nil {
-				if want, err := s.wantSealedTo(ctx, o.ID, n.ID); err == nil && a.SealedTo == want {
-					continue
+			// One sealed to its key already is left alone (no recompose),
+			// unless an app on it was just backfilled.
+			if !slices.Contains(backfilled, n.ID) {
+				if a, err := s.assignment(ctx, o.ID, n.ID); err == nil && a != nil {
+					if want, err := s.wantSealedTo(ctx, o.ID, n.ID); err == nil && a.SealedTo == want {
+						continue
+					}
 				}
 			}
 			if err := s.resealNode(ctx, o.ID, n.ID); err != nil {
