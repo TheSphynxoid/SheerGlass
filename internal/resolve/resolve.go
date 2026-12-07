@@ -569,6 +569,9 @@ func (r *resolver) service(sn string) (model.Container, []EnvVar, error) {
 	for _, k := range sortedKeys(entries) {
 		e := entries[k]
 		c.Env[k] = e.value
+		if e.secret {
+			c.SecretEnv = append(c.SecretEnv, k)
+		}
 		view = append(view, e.view(k))
 	}
 	return c, view, nil
@@ -809,6 +812,9 @@ func CappedLog() *model.LogConfig {
 func SetConfigHash(c *model.Container) error {
 	h := *c
 	h.ConfigHash = ""
+	// Which values are secret, and whether they are sealed, describe how a
+	// value travels, not what runs: neither changes the container.
+	h.SecretEnv, h.Sealed = nil, nil
 	h.Labels = maps.Clone(c.Labels)
 	delete(h.Labels, LabelConfigHash)
 	delete(h.Labels, LabelDeployment)

@@ -17,6 +17,9 @@ type Assignment struct {
 	// Backups are the node's backup jobs. Their targets carry restic
 	// passwords, so like Env they are never shown, logged or reported.
 	Backups []BackupJob `json:"backups,omitempty"`
+	// SealedTo is the key id (see package seal) of the node key the secret
+	// values in this assignment are sealed to; empty when none are.
+	SealedTo string `json:"sealed_to,omitempty"`
 }
 
 // RegistryAuth is a registry login: Host is the registry host (ghcr.io).
@@ -26,6 +29,9 @@ type RegistryAuth struct {
 	Host     string `json:"host"`
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// Sealed means Password is a sealed value (package seal), bound to the
+	// name "registry-password".
+	Sealed bool `json:"sealed,omitempty"`
 }
 
 // RefusesRemoveAll reports whether an agent must refuse a while it runs any
@@ -68,6 +74,8 @@ type BackupTarget struct {
 	Repo     string `json:"repo"`
 	Password string `json:"password"`
 	Offbox   bool   `json:"offbox"`
+	// PasswordSealed means Password is a sealed value (package seal).
+	PasswordSealed bool `json:"password_sealed,omitempty"`
 }
 
 // Container is one container to run. Env holds resolved values, including
@@ -97,6 +105,11 @@ type Container struct {
 	// Log is the container's Docker log driver; nil keeps the daemon's
 	// default (json-file). Omitted from JSON when nil, like the above.
 	Log *LogConfig `json:"log,omitempty"`
+	// SecretEnv names the Env entries that hold secret values, sorted. Sealed
+	// names those whose value is currently a sealed value (package seal).
+	// Neither is part of the config hash.
+	SecretEnv []string `json:"secret_env,omitempty"`
+	Sealed    []string `json:"sealed,omitempty"`
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

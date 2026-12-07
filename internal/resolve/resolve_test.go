@@ -648,3 +648,51 @@ func TestServiceContainerMissingOwnSecretNamesOnlyTheName(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveMarksSecretEnv(t *testing.T) {
+	in := input(t)
+	api := in.App.Services["api"]
+	api.Env["TOKEN_HEADER"] = "Bearer ${secrets.SESSION_SECRET}"
+	in.App.Services["api"] = api
+	as, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := container(t, as["n1"], "sg-galerie-api")
+	want := []string{"DATABASE_URL", "SESSION_SECRET", "TOKEN_HEADER"}
+	if !slices.Equal(c.SecretEnv, want) {
+		t.Fatalf("SecretEnv = %v, want %v (sorted, secrets entry, interpolation, secret resource output)", c.SecretEnv, want)
+	}
+	for _, plain := range []string{"STORAGE_ROOT", "POSTGRES_USER", "PUBLIC_BASE_URL"} {
+		if slices.Contains(c.SecretEnv, plain) {
+			t.Errorf("%s marked secret", plain)
+		}
+	}
+	web := container(t, as["n1"], "sg-galerie-web")
+	if len(web.SecretEnv) != 0 {
+		t.Errorf("web SecretEnv = %v", web.SecretEnv)
+	}
+	if len(c.Sealed) != 0 {
+		t.Errorf("Sealed = %v before sealing", c.Sealed)
+	}
+}
+
+func TestConfigHashIgnoresSecretEnvAndSealed(t *testing.T) {
+	base := model.Container{Name: "c", Image: "i", Env: map[string]string{"A": "1"}}
+	plain := base
+	if err := SetConfigHash(&plain); err != nil {
+		t.Fatal(err)
+	}
+	marked := base
+	marked.SecretEnv = []string{"A"}
+	marked.Sealed = []string{"A"}
+	if err := SetConfigHash(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if plain.ConfigHash != marked.ConfigHash {
+		t.Fatalf("hash differs with SecretEnv/Sealed: %s vs %s", plain.ConfigHash, marked.ConfigHash)
+	}
+	if len(marked.SecretEnv) != 1 || len(marked.Sealed) != 1 {
+		t.Fatalf("SetConfigHash cleared the caller's lists: %v %v", marked.SecretEnv, marked.Sealed)
+	}
+}
