@@ -1023,6 +1023,14 @@ Install newer patch releases of the running version automatically.
 
 Example: `true`
 
+#### `listen.plain_http`
+
+Plain HTTP on the private listener. Type: bool. Default: `true`. Scope: server. Applies: live.
+
+Let clients that do not use TLS connect to the private listener. The listener always also answers TLS, with a certificate SheerGlass keeps; clients pin its key. Turn this off once every node and CLI has the pin: plain connections are then answered with HTTP 426 and closed. It takes effect at once, without a restart.
+
+Example: `false`
+
 ### Cloudflare
 
 #### `cloudflare.enabled`

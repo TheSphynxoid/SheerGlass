@@ -241,14 +241,18 @@ func CheckListen(addr string) error {
 
 // Serve serves h on addr until ctx ends. Wildcard and empty hosts are
 // refused (CheckListen). Under sheerglassd.socket it serves on the socket
-// systemd passes (listener).
-func Serve(ctx context.Context, addr string, h http.Handler) error {
+// systemd passes (listener). Each wrap is applied to the listener before
+// it serves (TLSWrap).
+func Serve(ctx context.Context, addr string, h http.Handler, wrap ...func(net.Listener) net.Listener) error {
 	if err := CheckListen(addr); err != nil {
 		return err
 	}
 	l, err := listener(addr)
 	if err != nil {
 		return err
+	}
+	for _, w := range wrap {
+		l = w(l)
 	}
 	hs := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)

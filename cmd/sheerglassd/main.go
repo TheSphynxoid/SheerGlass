@@ -48,6 +48,8 @@ subcommands:
   join-token [--replace NODE]  mint a single-use join token for sheerglass-agent join;
                                --replace lets it re-register the existing node NODE
   serve                        serve the API and the web UI on the configured (Tailscale) address
+  tls fingerprint|rotate       print the private listener's server key pin; or make a new
+                               certificate and key and print the old and new pins
   install-units                write the systemd units (the server's socket from listen, the update
                                units) and reload systemd
   release-config [--path FILE] write release.yaml (repo, API, this build's root keys) if it is absent
@@ -99,6 +101,8 @@ func run(args []string, out io.Writer) error {
 		return runRevokeLegacyTokens(args[1:], out)
 	case "serve":
 		return runServe(args[1:])
+	case "tls":
+		return runTLS(args[1:], out)
 	case "install-units":
 		return runInstallUnits(args[1:], out)
 	case "release-config":
@@ -292,8 +296,8 @@ func runServe(args []string) error {
 	go loop.Run(ctx)
 	go runAutoUpdates(ctx, srv.Service(), s.cfg.OrgDefault, 5*time.Minute, time.Hour)
 	go runJobScheduler(ctx, srv.Service(), 30*time.Second)
-	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on http://%s\n", s.cfg.Listen)
-	return api.Serve(ctx, s.cfg.Listen, h)
+	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
+	return api.Serve(ctx, s.cfg.Listen, h, s.privateTLS(os.Stderr)...)
 }
 
 // handler is everything serve answers on its one listener: the API under

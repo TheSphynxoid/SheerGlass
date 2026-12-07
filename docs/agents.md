@@ -834,6 +834,20 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   to delete.
 - `sheerglassd join-token` mints a join token.
 - `sheerglassd serve` is what the systemd unit runs.
+- `sheerglassd tls fingerprint` prints the private listener's server key pin
+  (`sha256:` and the hex SHA-256 of the certificate's public key). The listener
+  answers TLS and plain HTTP on the same port, told apart by the first byte;
+  the certificate (ECDSA P-256, ten years) and its key are made on first start
+  under `<state_dir>/tls` (directory 0700, key 0600; the key is never shown,
+  logged or audited). The setting `listen.plain_http` (default on, live) turns
+  plain HTTP off: plain connections then get `HTTP/1.1 426` and are closed.
+  Turn it off only once every node and CLI trusts the pin. If the certificate
+  cannot be made or read at start, `serve` logs an ERROR and serves plain HTTP
+  only rather than going down.
+- `sheerglassd tls rotate` makes a new certificate and key and prints the old and
+  new pins. A running server serves the new certificate from its next
+  connection; clients pinned to the old pin refuse it, so give them the new pin
+  first (keep both pins until all have moved).
 - `sheerglassd install-units` writes the systemd units, the update units
   (`sheerglass-update.path`/`.service`, `sheerglass-update-check.timer`/`.service`)
   included. It enables none of them.

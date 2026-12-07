@@ -80,6 +80,7 @@ func TestImportLegacyYAML(t *testing.T) {
 			"victorialogs":    "victoriametrics/victoria-logs:v1.10.0"},
 			MetricsRetention: "90d", LogsRetention: "4w", VMPort: 28428, VLPort: 29428},
 		TelemetryEnabled:   true,
+		ListenPlainHTTP:    true,
 		ChecklistDismissed: []string{},
 	}
 	if !reflect.DeepEqual(snap, want) {

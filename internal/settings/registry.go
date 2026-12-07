@@ -199,6 +199,14 @@ var registry = []Entry{
 		Explain: "Install newer patch releases of the running version automatically.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.AutoPatchUpdates = v }),
 
+	def(Entry{
+		Key: "listen.plain_http", Title: "Plain HTTP on the private listener", Group: GroupGeneral, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "bool", Default: true, Example: "false",
+		Explain: "Let clients that do not use TLS connect to the private listener. The listener always also answers TLS, " +
+			"with a certificate SheerGlass keeps; clients pin its key. Turn this off once every node and CLI has the pin: " +
+			"plain connections are then answered with HTTP 426 and closed. It takes effect at once, without a restart.",
+	}, "", anyBool, func(s *Snapshot, v bool) { s.ListenPlainHTTP = v }),
+
 	// Cloudflare.
 	def(Entry{
 		Key: "cloudflare.enabled", Title: "Use Cloudflare", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
