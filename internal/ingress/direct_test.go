@@ -279,3 +279,13 @@ func hashOf(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
+
+func TestDirectMarksItsDNS01TokenSecret(t *testing.T) {
+	c, _ := direct(t, true)
+	if !slices.Equal(c.SecretEnv, []string{CFTokenEnv}) {
+		t.Errorf("SecretEnv = %v", c.SecretEnv)
+	}
+	if c2, _ := direct(t, false); len(c2.SecretEnv) != 0 {
+		t.Errorf("HTTP-01 SecretEnv = %v", c2.SecretEnv)
+	}
+}

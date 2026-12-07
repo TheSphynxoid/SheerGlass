@@ -93,6 +93,10 @@ func DirectPlatform(cfg config.IngressConf, org, deployment string, d DirectEntr
 		MemoryMB: 256,
 		Files:    []model.File{{Path: CaddyPublicConfigPath, Content: conf, Mode: 0o644, Reload: true}},
 	}
+	if d.DNS01 {
+		// Sealed to a keyed node's key like any secret env; outside the hash.
+		c.SecretEnv = []string{CFTokenEnv}
+	}
 	if err := resolve.SetConfigHash(&c); err != nil {
 		return model.Container{}, model.VolumeSpec{}, fmt.Errorf("ingress: %w", err)
 	}

@@ -55,12 +55,34 @@ func (e PublicEntry) Wrap(next http.Handler) http.Handler {
 			http.Error(w, "bad request: no client address", http.StatusBadRequest)
 			return
 		}
+		if cameOverHTTP(r) {
+			// The visitor used plain http at Cloudflare; the proxy should have
+			// redirected it. Never serve a sign-in over http.
+			http.Error(w, "use https", http.StatusUpgradeRequired)
+			return
+		}
 		for _, h := range forwardedHeaders {
 			r.Header.Del(h)
 		}
 		ctx := WithPublic(WithClientAddr(r.Context(), client))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// cameOverHTTP is whether the pinned proxy reports the visitor's request as
+// plain http: X-Forwarded-Proto http, or Cloudflare's CF-Visitor scheme http.
+func cameOverHTTP(r *http.Request) bool {
+	for _, v := range r.Header.Values("X-Forwarded-Proto") {
+		if strings.EqualFold(strings.TrimSpace(v), "http") {
+			return true
+		}
+	}
+	for _, v := range r.Header.Values("CF-Visitor") {
+		if strings.Contains(strings.ReplaceAll(v, " ", ""), `"scheme":"http"`) {
+			return true
+		}
+	}
+	return false
 }
 
 // lastPublicRefusal is the unix time of the last logged refusal.

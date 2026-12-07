@@ -421,3 +421,22 @@ func TestTunnelEntryIsTheDefaultOrgsOnly(t *testing.T) {
 		}
 	}
 }
+
+// A keyed node gets the DNS-01 token sealed: the stored assignment never
+// holds it, and the node's key opens it.
+func TestDirectDNS01TokenIsSealedForAKeyedNode(t *testing.T) {
+	f, _, _ := publicEntryFixture(t)
+	k := f.keyNode(t)
+	enableDNS01(t, f)
+	body, _ := f.storedBody(t)
+	noneIn(t, "stored assignment", body, []string{dnsToken})
+	a, _ := f.servedAssignment(t)
+	pub, ok := container(a, ingress.CaddyPublicName)
+	if !ok || !slices.Equal(pub.Sealed, []string{"CF_API_TOKEN"}) {
+		t.Fatalf("sealed = %v (found %v)", pub.Sealed, ok)
+	}
+	opened := openedCopy(t, a, k)
+	if p, _ := container(opened, ingress.CaddyPublicName); p.Env["CF_API_TOKEN"] != dnsToken {
+		t.Errorf("opened env %v", p.Env)
+	}
+}

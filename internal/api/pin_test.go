@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"log"
 	"net"
@@ -326,5 +327,34 @@ func TestMintJoinTokenCarriesTheServerPin(t *testing.T) {
 		if got, _ := ParseJoinToken(tok); got != c.want {
 			t.Errorf("token pin = %q, want %q", got, c.want)
 		}
+	}
+}
+
+// A pin against a server whose certificate a public authority vouches for
+// (the public hostname) says the pin is the mistake, not the server.
+func TestPinMismatchOnAPubliclyTrustedCertificateSaysSo(t *testing.T) {
+	hs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer hs.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(hs.Certificate())
+	prev := systemRoots
+	systemRoots = pool
+	defer func() { systemRoots = prev }()
+	hc, err := PinnedHTTPClient(nil, []string{"sha256:" + pinTestHex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(hs.URL, "t")
+	c.HTTP = hc
+	_, err = c.Info(context.Background())
+	var pm *PinMismatchError
+	if !errors.As(err, &pm) || !pm.PublicCA || !strings.Contains(err.Error(), "remove --pin / server_pins for the public hostname") {
+		t.Fatalf("err = %v", err)
+	}
+	// Not vouched for: the rotation advice stays.
+	systemRoots = x509.NewCertPool()
+	_, err = c.Info(context.Background())
+	if !errors.As(err, &pm) || pm.PublicCA || !strings.Contains(err.Error(), "add its new pin") {
+		t.Fatalf("untrusted: %v", err)
 	}
 }

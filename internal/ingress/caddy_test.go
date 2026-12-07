@@ -328,3 +328,46 @@ func TestCaddyOverwritesForgedClientHeaders(t *testing.T) {
 		t.Errorf("trusted_proxies %v, client_ip_headers %v", srv["trusted_proxies"], srv["client_ip_headers"])
 	}
 }
+
+// Cloudflare may serve the hostname over plain http; the public route (and
+// no other) answers such a request with a redirect to https, ahead of the
+// proxy, believing only cloudflared's report of the scheme.
+func TestPublicRouteRedirectsPlainHTTPFromTheTunnel(t *testing.T) {
+	b, err := CaddyConfig(append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701")), edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := decode(t, b)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
+	rs := srv["routes"].([]any)
+	redirects, proxyAt, redirectAt := 0, -1, -1
+	for i, r := range rs {
+		h := r.(map[string]any)["handle"].([]any)[0].(map[string]any)
+		if h["handler"] == "static_response" && h["status_code"] == float64(308) {
+			redirects++
+			redirectAt = i
+			m := r.(map[string]any)["match"].([]any)
+			if len(m) != 2 || !strings.Contains(string(b), `"X-Forwarded-Proto"`) || !strings.Contains(string(b), `CF-Visitor`) {
+				t.Errorf("redirect match = %v", m)
+			}
+			for _, e := range m {
+				if _, ok := e.(map[string]any)["remote_ip"]; !ok {
+					t.Errorf("redirect match %v does not require cloudflared", e)
+				}
+			}
+			if !jsonEq(h["headers"], map[string]any{"Location": []any{"https://sheerglass.example.net{http.request.uri}"}}) {
+				t.Errorf("Location = %v", h["headers"])
+			}
+		}
+		if h["handler"] == "reverse_proxy" && jsonEq(h["upstreams"], []any{map[string]any{"dial": "10.254.254.1:7701"}}) {
+			proxyAt = i
+		}
+	}
+	if redirects != 1 || redirectAt >= proxyAt || proxyAt < 0 {
+		t.Errorf("redirects %d at %d, proxy at %d", redirects, redirectAt, proxyAt)
+	}
+	// Without the public route nothing changes.
+	off, _ := CaddyConfig(galerieRoutes(t), edge)
+	if strings.Contains(string(off), "308") {
+		t.Error("a redirect appears with the public entry off")
+	}
+}

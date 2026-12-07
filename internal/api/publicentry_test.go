@@ -329,3 +329,37 @@ func withClient(h http.Handler) http.Handler {
 		h.ServeHTTP(w, r.WithContext(WithClientAddr(r.Context(), netip.MustParseAddr("203.0.113.9"))))
 	})
 }
+
+// A request the tunnel reports as plain http is refused, never served; one
+// reported as https (or with no report) is served.
+func TestPublicRefusesARequestThePeerReportsAsHTTP(t *testing.T) {
+	ran := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ran = true })
+	h := entryFor("tunnel", "sheerglass.example.net", "172.30.0.3").Wrap(next)
+	const peer = "172.30.0.3:51000"
+	cases := []struct {
+		name string
+		hdr  http.Header
+		code int
+	}{
+		{"https", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"https"}}, 200},
+		{"no report", http.Header{"X-Forwarded-For": {"203.0.113.9"}}, 200},
+		{"forwarded http", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"http"}}, 426},
+		{"visitor http", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "Cf-Visitor": {`{"scheme":"http"}`}}, 426},
+		{"visitor https", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "Cf-Visitor": {`{"scheme":"https"}`}}, 200},
+	}
+	for _, c := range cases {
+		ran = false
+		w := serve(h, peer, c.hdr)
+		if w.Code != c.code || ran != (c.code == 200) {
+			t.Errorf("%s: status %d (handler ran %v), want %d", c.name, w.Code, ran, c.code)
+		}
+		if c.code == 426 && !strings.Contains(w.Body.String(), "use https") {
+			t.Errorf("%s: body %q", c.name, w.Body.String())
+		}
+	}
+	// From an unpinned peer the header is not believed or acted on: 403.
+	if w := serve(h, "172.30.0.9:1", http.Header{"X-Forwarded-Proto": {"http"}}); w.Code != 403 {
+		t.Errorf("unpinned: %d", w.Code)
+	}
+}

@@ -180,3 +180,19 @@ func TestUnknownConfigKeysStillRejected(t *testing.T) {
 		t.Errorf("server_pins: %+v, %v", cfg, err)
 	}
 }
+
+// A host name over plain http is refused; an IP literal or localhost is not.
+func TestPlainHTTPToAHostNameIsRefused(t *testing.T) {
+	s, _ := tlsSignIn(t)
+	for _, srv := range []string{"http://sheerglass.example.net", "http://box.local:7700"} {
+		_, err := s.h.cli.apiClient(Config{Server: srv}, "t")
+		if err == nil || !strings.Contains(err.Error(), "use https://") {
+			t.Errorf("%s: err = %v", srv, err)
+		}
+	}
+	for _, srv := range []string{"http://100.64.0.1:7700", "http://127.0.0.1:7700", "http://localhost:7700", "http://[::1]:7700", "https://sheerglass.example.net"} {
+		if _, err := s.h.cli.apiClient(Config{Server: srv}, "t"); err != nil {
+			t.Errorf("%s: err = %v", srv, err)
+		}
+	}
+}

@@ -61,7 +61,17 @@ func ParseJoinToken(tok string) (pin, secret string) {
 type PinMismatchError struct {
 	Expected []string // the pinned pins
 	Seen     string
+	// PublicCA is set when the certificate also verifies against the system
+	// roots for the host asked: the pin is then for the wrong server (the
+	// public hostname has no pin, only the private listener does).
+	PublicCA bool
+	leaf     *x509.Certificate
+	inter    *x509.CertPool
 }
+
+// systemRoots is the pool the PublicCA check verifies against; nil is the
+// system roots. Tests replace it.
+var systemRoots *x509.CertPool
 
 func shortPin(p string) string {
 	if len(p) > len(pinPrefix)+8 {
@@ -71,6 +81,9 @@ func shortPin(p string) string {
 }
 
 func (e *PinMismatchError) Error() string {
+	if e.PublicCA {
+		return "the server's certificate is valid for its name from a public authority, so it has no pin to match: pins are for the private listener; remove --pin / server_pins for the public hostname (nothing was sent)"
+	}
 	var exp []string
 	for _, p := range e.Expected {
 		exp = append(exp, shortPin(p)+"...")
@@ -90,7 +103,15 @@ func (p pinOnly) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, errors.New("a pinned client speaks https only; this URL is " + req.URL.Scheme + "://")
 	}
-	return p.rt.RoundTrip(req)
+	resp, err := p.rt.RoundTrip(req)
+	var pm *PinMismatchError
+	if err != nil && errors.As(err, &pm) && pm.leaf != nil {
+		opts := x509.VerifyOptions{Roots: systemRoots, Intermediates: pm.inter, DNSName: req.URL.Hostname()}
+		if _, verr := pm.leaf.Verify(opts); verr == nil {
+			pm.PublicCA = true
+		}
+	}
+	return resp, err
 }
 
 // PinnedHTTPClient returns a client that trusts exactly the certificates
@@ -139,7 +160,13 @@ func PinnedHTTPClient(base *http.Client, pins []string) (*http.Client, error) {
 				return err
 			}
 			if got := Pin(c); !want[got] {
-				return &PinMismatchError{Expected: list, Seen: got}
+				inter := x509.NewCertPool()
+				for _, r := range raw[1:] {
+					if ic, err := x509.ParseCertificate(r); err == nil {
+						inter.AddCert(ic)
+					}
+				}
+				return &PinMismatchError{Expected: list, Seen: got, leaf: c, inter: inter}
 			}
 			return nil
 		}}

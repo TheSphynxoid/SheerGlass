@@ -76,6 +76,25 @@ func CaddyConfig(routes []Route, edgeSubnet string) ([]byte, error) {
 		if r.LogPaths {
 			loud[r.Domain] = pathsLog
 		}
+		if r.HTTPSOnly {
+			// Behind the tunnel the visitor may have used http (Cloudflare
+			// terminates TLS, and "Always Use HTTPS" may be off). Only
+			// cloudflared's report is believed.
+			from := map[string]any{"ranges": trusted}
+			caddyRoutes = append(caddyRoutes, map[string]any{
+				"match": []any{
+					map[string]any{"host": []string{r.Domain}, "remote_ip": from,
+						"header": map[string][]string{"X-Forwarded-Proto": {"http"}}},
+					map[string]any{"host": []string{r.Domain}, "remote_ip": from,
+						"header_regexp": map[string]any{"CF-Visitor": map[string]any{"pattern": `"scheme":\s*"http"`}}},
+				},
+				"handle": []any{map[string]any{
+					"handler": "static_response", "status_code": 308,
+					"headers": map[string]any{"Location": []string{"https://" + r.Domain + "{http.request.uri}"}},
+				}},
+				"terminal": true,
+			})
+		}
 		caddyRoutes = append(caddyRoutes, map[string]any{
 			"match": []any{map[string]any{"host": []string{r.Domain}}},
 			"handle": []any{map[string]any{

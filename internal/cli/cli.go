@@ -9,9 +9,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/term"
@@ -390,6 +392,9 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 		}
 		cl.HTTP = hc
 	case "http":
+		if h := u.Hostname(); !plainHTTPHost(h) {
+			return nil, fmt.Errorf("server %s is plain http:// to a host name, which anyone on the path could read or change: use https://%s", cfg.Server, u.Host)
+		}
 		if len(cfg.ServerPins) > 0 {
 			return nil, fmt.Errorf("a pin is set but the server %s is http://, which no pin protects: use https://%s, or remove server_pins", cfg.Server, u.Host)
 		}
@@ -397,6 +402,17 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 		return nil, fmt.Errorf("server %q must start with https:// or http://", cfg.Server)
 	}
 	return cl, nil
+}
+
+// plainHTTPHost is whether a host may be spoken to over plain http: an IP
+// literal (a private address such as a tailnet's) or localhost. A host name
+// is the public hostname or something like it, and gets https only.
+func plainHTTPHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	_, err := netip.ParseAddr(strings.SplitN(h, "%", 2)[0])
+	return err == nil
 }
 
 // savePin adds the --pin of a command that has worked to the config file.

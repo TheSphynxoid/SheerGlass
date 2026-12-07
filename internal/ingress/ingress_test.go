@@ -189,7 +189,7 @@ func TestPublicOffLeavesTodaysContainersUnchanged(t *testing.T) {
 
 func TestPublicRoute(t *testing.T) {
 	r := PublicRoute("sheerglass.example.net", "10.254.254.1:7701")
-	if r != (Route{Domain: "sheerglass.example.net", Upstream: "10.254.254.1:7701"}) || r.LogPaths {
+	if r != (Route{Domain: "sheerglass.example.net", Upstream: "10.254.254.1:7701", HTTPSOnly: true}) || r.LogPaths {
 		t.Errorf("PublicRoute = %+v", r)
 	}
 }

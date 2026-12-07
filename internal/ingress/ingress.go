@@ -41,6 +41,9 @@ type Route struct {
 	Domain   string
 	Upstream string
 	LogPaths bool
+	// HTTPSOnly answers a request cloudflared reports as plain http with a
+	// 308 to https before the proxy (the public hostname's route).
+	HTTPSOnly bool
 }
 
 // PublicEntry is the public entry as the ingress node's platform sees it in
@@ -55,9 +58,10 @@ type PublicEntry struct {
 
 // PublicRoute is the route from the public hostname to the public
 // listener: Caddy forwards the original Host and the client's address (the
-// one X-Forwarded-For entry every route sets), and never logs paths.
+// one X-Forwarded-For entry every route sets), and never logs paths. A
+// request that reached Cloudflare over plain http is redirected to https.
 func PublicRoute(hostname, publicListen string) Route {
-	return Route{Domain: hostname, Upstream: publicListen}
+	return Route{Domain: hostname, Upstream: publicListen, HTTPSOnly: true}
 }
 
 // Exposed is an app service published on a domain.
