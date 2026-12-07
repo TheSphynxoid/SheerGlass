@@ -154,7 +154,7 @@ func TestCopyOutOnlyOwnNodeAnswers(t *testing.T) {
 	}
 	reg, err := NewClient(f.http.URL, "").Register(ctx, joinTok, NodeInfo{
 		Name: "other", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 2, MemoryMB: 4096,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

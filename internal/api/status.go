@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
@@ -98,6 +99,16 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 	}
 	if out.Nodes, err = s.nodeStatuses(ctx, org, snap.Registry, nodes); err != nil {
 		return Status{}, err
+	}
+	var unkeyed []string
+	for _, n := range out.Nodes {
+		if !n.Sealing {
+			unkeyed = append(unkeyed, n.Name)
+		}
+	}
+	if len(unkeyed) > 0 {
+		out.Warnings = append(out.Warnings, Warning{Kind: WarnPlaintextSecrets,
+			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade its agent"})
 	}
 	return out, nil
 }

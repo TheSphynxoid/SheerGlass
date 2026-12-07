@@ -18,6 +18,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	sgregistry "github.com/TheSphynxoid/sheerglass/internal/registry"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -45,7 +46,7 @@ func toStoreNode(id string, n NodeInfo, seen time.Time) store.Node {
 func fromStoreNode(n store.Node) NodeStatus {
 	out := NodeStatus{ID: n.ID, LastSeen: n.LastSeen, NodeInfo: NodeInfo{Name: n.Name, Arch: n.Arch,
 		Location: n.Location, Availability: n.Availability, CPUs: n.CPUs, MemoryMB: n.MemoryMB,
-		Disks: []Disk{}, GPUs: []GPU{}}}
+		Disks: []Disk{}, GPUs: []GPU{}}, Sealing: n.PublicKey != ""}
 	for _, d := range n.Disks {
 		out.Disks = append(out.Disks, Disk{Mount: d.Mount, SizeBytes: d.SizeBytes, FreeBytes: d.FreeBytes})
 	}
@@ -125,6 +126,15 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		writeError(w, http.StatusBadRequest, "node arch is required")
 		return
 	}
+	keyID := ""
+	if req.PublicKey != "" {
+		k, err := seal.DecodePublic(req.PublicKey)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "public_key is not a valid node key")
+			return
+		}
+		keyID = seal.KeyID(k)
+	}
 	newID, err := newNodeID()
 	if err != nil {
 		internalError(w, err)
@@ -156,14 +166,22 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		if err := tx.UpsertNode(ctx, org, toStoreNode(id, req.Node, time.Now())); err != nil {
 			return err
 		}
+		// A registration is a new machine: it replaces any earlier key (and
+		// clears it when this one sent none).
+		if _, _, err := tx.SetNodeKey(ctx, org, id, req.PublicKey, keyID, time.Now()); err != nil {
+			return err
+		}
 		tok, err := putNodeToken(ctx, tx, org, id)
 		if err != nil {
 			return err
 		}
 		resp = RegisterResponse{NodeID: id, NodeToken: tok}
+		data := map[string]any{"name": req.Node.Name, "arch": req.Node.Arch, "location": req.Node.Location}
+		if keyID != "" {
+			data["key_id"] = keyID
+		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: "node:" + req.Node.Name,
-			Action: "node.register", Target: id,
-			Data: map[string]any{"name": req.Node.Name, "arch": req.Node.Arch, "location": req.Node.Location}})
+			Action: "node.register", Target: id, Data: data})
 		return err
 	})
 	if errors.Is(err, errNoToken) {
@@ -343,6 +361,19 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	var upgradeAudit map[string]any
 	up := rep.Upgrade
 	rep.Upgrade = nil
+	// The key is taken from the report and not stored with it. One that does
+	// not check out is dropped, as an upgrade outcome is: refusing the
+	// report would hold back the node's state.
+	var newKey seal.PublicKey
+	haveKey := false
+	if rep.PublicKey != "" {
+		if k, err := seal.DecodePublic(rep.PublicKey); err != nil {
+			log.Printf("sheerglassd: node %s: invalid public key dropped", p.nodeID)
+		} else {
+			newKey, haveKey = k, true
+		}
+		rep.PublicKey = ""
+	}
 	if up != nil {
 		// A node speaks only for its agent, under its own id.
 		up.Node, up.Server = p.nodeID, ""
@@ -388,6 +419,26 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		}
 		log := s.log.In(tx)
 		top := max(rep.Generation, rep.Seen)
+		if haveKey {
+			_, oldID, err := tx.NodeKey(ctx, p.org, p.nodeID)
+			if err != nil {
+				return err
+			}
+			changed, rotated, err := tx.SetNodeKey(ctx, p.org, p.nodeID, seal.EncodePublic(newKey), seal.KeyID(newKey), now)
+			if err != nil {
+				return err
+			}
+			if changed {
+				action, data := "node.key_set", map[string]any{"key_id": seal.KeyID(newKey)}
+				if rotated {
+					action, data = "node.key_rotate", map[string]any{"old_key_id": oldID, "new_key_id": seal.KeyID(newKey)}
+				}
+				if _, err := log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: action,
+					Target: p.nodeID, Data: data}); err != nil {
+					return err
+				}
+			}
+		}
 		prev, raised, err := tx.RaiseGeneration(ctx, p.org, p.nodeID, top)
 		if err != nil {
 			return err

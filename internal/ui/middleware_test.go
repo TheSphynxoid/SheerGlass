@@ -141,7 +141,7 @@ func TestTokensCannotSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := api.NewClient(f.hs.URL, "").Register(ctx, join, api.NodeInfo{Name: "box", Arch: "amd64"})
+	reg, err := api.NewClient(f.hs.URL, "").Register(ctx, join, api.NodeInfo{Name: "box", Arch: "amd64"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

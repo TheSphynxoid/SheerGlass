@@ -258,7 +258,7 @@ func TestDeployExposedServiceOffIngressNodeFails(t *testing.T) {
 	}
 	if _, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{
 		Name: "laptop", Arch: "amd64", Location: "home", Availability: "best-effort", CPUs: 4, MemoryMB: 8192,
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.owner.Deploy(ctx, "shop", shopSpec+"    placement:\n      node: laptop\n", nil)

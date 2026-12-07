@@ -143,17 +143,17 @@ func TestJoinTokenCommand(t *testing.T) {
 		return tok
 	}
 
-	first, err := c.Register(ctx, mint(), api.NodeInfo{Name: "box", Arch: "amd64"})
+	first, err := c.Register(ctx, mint(), api.NodeInfo{Name: "box", Arch: "amd64"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Register(ctx, mint(), api.NodeInfo{Name: "box", Arch: "amd64"}); err == nil {
+	if _, err := c.Register(ctx, mint(), api.NodeInfo{Name: "box", Arch: "amd64"}, ""); err == nil {
 		t.Error("a plain join token re-bound a registered name")
 	}
 	if err := run([]string{"join-token", "-config", cfgPath, "-replace", "nosuch"}, &bytes.Buffer{}); err == nil {
 		t.Error("join-token --replace accepted an unknown node")
 	}
-	again, err := c.Register(ctx, mint("--replace", "box"), api.NodeInfo{Name: "box", Arch: "amd64"})
+	again, err := c.Register(ctx, mint("--replace", "box"), api.NodeInfo{Name: "box", Arch: "amd64"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

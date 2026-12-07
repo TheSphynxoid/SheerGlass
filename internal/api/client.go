@@ -285,10 +285,11 @@ func (c *Client) Status(ctx context.Context) (*Status, error) {
 }
 
 // Register joins a node with a single-use join token and returns its id and
-// node token. It does not use c.Token.
-func (c *Client) Register(ctx context.Context, joinToken string, node NodeInfo) (*RegisterResponse, error) {
+// node token. publicKey is the node's sealing key ("" from a node without
+// one). It does not use c.Token.
+func (c *Client) Register(ctx context.Context, joinToken string, node NodeInfo, publicKey string) (*RegisterResponse, error) {
 	var out RegisterResponse
-	if _, err := c.do(ctx, http.MethodPost, "/v1/nodes/register", joinToken, RegisterRequest{Node: node}, &out); err != nil {
+	if _, err := c.do(ctx, http.MethodPost, "/v1/nodes/register", joinToken, RegisterRequest{Node: node, PublicKey: publicKey}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

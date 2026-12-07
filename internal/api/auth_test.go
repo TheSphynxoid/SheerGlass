@@ -271,7 +271,7 @@ func TestNodeLookupFailureIs500(t *testing.T) {
 	}
 	res, err := NewClient(f.http.URL, "").Register(context.Background(), reg, NodeInfo{
 		Name: "worker", Arch: "amd64", Location: "home", Availability: "best-effort", CPUs: 2, MemoryMB: 2048,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

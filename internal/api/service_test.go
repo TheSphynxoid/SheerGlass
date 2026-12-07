@@ -726,7 +726,7 @@ func TestChecklistRegistryLoginAndFirstApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{Name: "box2", Arch: "amd64", Location: "home", Availability: "always-on", CPUs: 2, MemoryMB: 2048}); err != nil {
+	if _, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{Name: "box2", Arch: "amd64", Location: "home", Availability: "always-on", CPUs: 2, MemoryMB: 2048}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if item("registry-login").Done {

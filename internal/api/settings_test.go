@@ -579,7 +579,7 @@ func registerNode(t *testing.T, f *fixture, name string) string {
 	}
 	reg, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{
 		Name: name, Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 4, MemoryMB: 8192,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

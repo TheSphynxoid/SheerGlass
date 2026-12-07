@@ -101,7 +101,7 @@ func runJoin(args []string, out io.Writer) error {
 	defer stop()
 	c := api.NewClient(cfg.Server, "")
 	c.HTTP = agent.HTTPClient()
-	resp, err := c.Register(ctx, *token, agent.NodeInfo(facts))
+	resp, err := c.Register(ctx, *token, agent.NodeInfo(facts), "")
 	if err != nil {
 		return fmt.Errorf("register: %w", err)
 	}

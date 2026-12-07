@@ -426,7 +426,7 @@ func TestTelemetryOnlyOnTelemetryNode(t *testing.T) {
 	}
 	reg, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{
 		Name: "laptop", Arch: "amd64", Location: "home", Availability: "best-effort", CPUs: 4, MemoryMB: 8192,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

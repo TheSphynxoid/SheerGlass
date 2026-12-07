@@ -140,7 +140,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	}
 	reg, err := api.NewClient(f.hs.URL, "").Register(ctx, join, api.NodeInfo{
 		Name: "box", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 4, MemoryMB: 8192,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
