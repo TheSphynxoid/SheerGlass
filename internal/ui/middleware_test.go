@@ -493,10 +493,10 @@ func TestSignInPageNoInline(t *testing.T) {
 func TestRoutes(t *testing.T) {
 	f := newUIFixture(t)
 	want := map[Route]bool{
-		{http.MethodGet, "/sign-in"}: true, {http.MethodPost, "/sign-in"}: true,
-		{http.MethodPost, "/org/switch"}: true, {http.MethodGet, "/members"}: true, {http.MethodGet, "/tokens"}: true,
-		{http.MethodGet, "/account"}: true, {http.MethodGet, "/invite"}: true, {http.MethodPost, "/invite"}: true,
-		{http.MethodPost, "/sign-out"}: true, {http.MethodPost, "/sign-out-everywhere"}: true,
+		{http.MethodGet, "/sign-in", api.ClassPublic}: true, {http.MethodPost, "/sign-in", api.ClassPublic}: true,
+		{http.MethodPost, "/org/switch", api.ClassPublic}: true, {http.MethodGet, "/members", api.ClassPublic}: true, {http.MethodGet, "/tokens", api.ClassPublic}: true,
+		{http.MethodGet, "/account", api.ClassPublic}: true, {http.MethodGet, "/invite", api.ClassPublic}: true, {http.MethodPost, "/invite", api.ClassPublic}: true,
+		{http.MethodPost, "/sign-out", api.ClassPublic}: true, {http.MethodPost, "/sign-out-everywhere", api.ClassPublic}: true,
 	}
 	got := map[Route]bool{}
 	for _, r := range f.ui.Routes() {

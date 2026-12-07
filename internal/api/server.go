@@ -27,6 +27,7 @@ const maxBody = 4 << 20
 type route struct {
 	pattern string
 	access  access
+	class   Class
 	h       func(*Server, http.ResponseWriter, *http.Request, principal)
 }
 
@@ -72,85 +73,85 @@ var (
 // routeTable is every API route. NewServer registers it and Routes lists it,
 // so the two cannot drift apart.
 var routeTable = []route{
-	{"GET /v1/info", needs(PermRead), (*Server).handleInfo},
-	{"POST /v1/apps/{app}/deploy", needs(PermDeploy), (*Server).handleDeploy},
-	{"POST /v1/apps/{app}/redeploy", needs(PermDeploy), (*Server).handleRedeploy},
-	{"GET /v1/deployments/{id}", needs(PermRead), (*Server).handleDeployment},
-	{"GET /v1/apps", needs(PermRead), (*Server).handleApps},
-	{"GET /v1/apps/{app}", needs(PermRead), (*Server).handleApp},
-	{"GET /v1/apps/{app}/deployments", needs(PermRead), (*Server).handleDeployments},
-	{"GET /v1/apps/{app}/secrets", needs(PermRead), (*Server).handleSecrets},
-	{"GET /v1/apps/{app}/env", needs(PermRead), (*Server).handleEnv},
-	{"PUT /v1/apps/{app}/env/{name}", needs(PermDeploy), (*Server).handleSetEnv},
-	{"DELETE /v1/apps/{app}/env/{name}", needs(PermDeploy), (*Server).handleResetEnv},
-	{"PUT /v1/apps/{app}/domains/{service}", needs(PermDeploy), (*Server).handleDomain},
-	{"DELETE /v1/apps/{app}/domains/{service}", needs(PermDeploy), (*Server).handleDomain},
-	{"PUT /v1/apps/{app}/secrets/{name}", needs(PermSecrets), (*Server).handleSetSecret},
-	{"POST /v1/apps/{app}/secrets/{name}/reveal", needs(PermSecrets), (*Server).handleReveal},
-	{"GET /v1/apps/{app}/logs", needs(PermRead), (*Server).handleLogs},
-	{"GET /v1/apps/{app}/metrics", needs(PermRead), (*Server).handleMetrics},
-	{"GET /v1/status", needs(PermRead), (*Server).handleStatus},
-	{"GET /v1/audit", needs(PermRead), (*Server).handleAudit},
-	{"GET /v1/audit/verify", needs(PermRead), (*Server).handleAuditVerify},
-	{"POST /v1/recovery-key/confirm", needs(PermWrite), (*Server).handleConfirmRecoveryKey},
-	{"POST /v1/upgrades", needs(PermOperator), (*Server).handleRecordUpgrade},
-	{"GET /v1/update", needs(PermRead), (*Server).handleUpdateInfo},
-	{"POST /v1/update", needs(PermOperator), (*Server).handleRequestUpdate},
-	{"POST /v1/join-tokens", needs(PermOperator), (*Server).handleJoinToken},
-	{"POST /v1/nodes/register", anyone, (*Server).handleRegister},
-	{"GET /v1/nodes/{id}/assignment", nodeOnly, (*Server).handleAssignment},
-	{"GET /v1/nodes/{id}/registry-login", nodeOnly, (*Server).handleRegistryLogin},
-	{"POST /v1/nodes/{id}/report", nodeOnly, (*Server).handleReport},
-	{"GET /v1/backups", needs(PermRead), (*Server).handleBackups},
-	{"POST /v1/backups/run", needs(PermDeploy), (*Server).handleBackupRun},
-	{"POST /v1/backups/check", needs(PermDeploy), (*Server).handleBackupCheck},
-	{"GET /v1/nodes/{id}/backup-requests", nodeOnly, (*Server).handleBackupRequests},
-	{"POST /v1/nodes/{id}/backups", nodeOnly, (*Server).handleBackupResult},
-	{"POST /v1/apps/{app}/resources/{resource}/import", needs(PermWrite), (*Server).handleImport},
-	{"GET /v1/imports/{id}", needs(PermRead), (*Server).handleImportStatus},
-	{"POST /v1/nodes/{id}/imports", nodeOnly, (*Server).handleImportResult},
-	{"POST /v1/apps/{app}/runs", needs(PermDeploy), (*Server).handleStartRun},
-	{"POST /v1/apps/{app}/jobs/{job}/run", needs(PermDeploy), (*Server).handleRunJob},
-	{"GET /v1/apps/{app}/runs", needs(PermRead), (*Server).handleRuns},
-	{"GET /v1/runs/{id}", needs(PermRead), (*Server).handleRunInfo},
-	{"GET /v1/runs/{id}/output", needs(PermRead), (*Server).handleRunOutput},
-	{"POST /v1/runs/{id}/stop", needs(PermDeploy), (*Server).handleStopRun},
-	{"GET /v1/nodes/{id}/runs", nodeOnly, (*Server).handleNodeRuns},
-	{"POST /v1/nodes/{id}/runs/{run}/started", nodeOnly, (*Server).handleRunStarted},
-	{"POST /v1/nodes/{id}/runs/{run}/output", nodeOnly, (*Server).handleRunOutputChunk},
-	{"POST /v1/nodes/{id}/runs/{run}/finish", nodeOnly, (*Server).handleRunFinish},
-	{"GET /v1/apps/{app}/volumes/{volume}/files", needs(PermSecrets), (*Server).handleCopyOut},
-	{"POST /v1/nodes/{id}/copies/{copy}", nodeOnly, (*Server).handleCopyAnswer},
-	{"POST /v1/nodes/{id}/logs/{req}", nodeOnly, (*Server).handleLogsAnswer},
-	{"GET /v1/settings", needs(PermRead), (*Server).handleSettings},
-	{"GET /v1/settings/{key}", needs(PermRead), (*Server).handleSetting},
-	{"PUT /v1/settings", needs(PermWrite | PermSecrets), (*Server).handlePutSettings},
-	{"GET /v1/zones", needs(PermRead), (*Server).handleZones},
-	{"GET /v1/dns", needs(PermRead), (*Server).handleDNS},
-	{"DELETE /v1/dns/{zone}/{id}", needs(PermWrite), (*Server).handleDeleteDNS},
-	{"POST /v1/orgs", needs(PermWrite), (*Server).handleCreateOrg},
-	{"PATCH /v1/org", needs(PermWrite), (*Server).handleRenameOrg},
-	{"DELETE /v1/org", needs(PermDeleteOrg), (*Server).handleDeleteOrg},
-	{"GET /v1/org/members", needs(PermRead), (*Server).handleMembers},
-	{"PUT /v1/org/members/{account}", needs(PermMembers), (*Server).handleSetMember},
-	{"DELETE /v1/org/members/{account}", needs(PermMembers), (*Server).handleRemoveMember},
-	{"POST /v1/org/leave", needs(PermRead), (*Server).handleLeave},
-	{"POST /v1/org/invites", needs(PermWrite), (*Server).handleInvite},
-	{"POST /v1/platform/invites", operatorOnly, (*Server).handlePlatformInvite},
-	{"GET /v1/platform/orgs", operatorOnly, (*Server).handlePlatformOrgs},
-	{"GET /v1/platform/accounts", operatorOnly, (*Server).handlePlatformAccounts},
-	{"PUT /v1/platform/accounts/{account}/operator", operatorOnly, (*Server).handleSetOperator},
-	{"POST /v1/platform/accounts/{account}/unlock", operatorOnly, (*Server).handleUnlockAccount},
-	{"POST /v1/platform/accounts/{account}/reset-totp", operatorOnly, (*Server).handleResetTOTP},
-	{"GET /v1/platform/audit", operatorOnly, (*Server).handlePlatformAudit},
-	{"GET /v1/tokens", needs(PermRead), (*Server).handleTokens},
-	{"POST /v1/tokens", needs(PermRead), (*Server).handleCreateToken},
-	{"DELETE /v1/tokens/{id}", needs(PermRead), (*Server).handleRevokeToken},
-	{"POST /v1/signin", anyone, (*Server).handleSignIn},
-	{"POST /v1/invites/accept", anyone, (*Server).handleAcceptInvite},
-	{"POST /v1/account/totp", anyone, (*Server).handleConfirmTOTP},
-	{"POST /v1/account/totp/rotate", signedIn, (*Server).handleRotateTOTP},
-	{"POST /v1/account/totp/rotate/confirm", signedIn, (*Server).handleConfirmRotateTOTP},
+	{"GET /v1/info", needs(PermRead), ClassPublic, (*Server).handleInfo},
+	{"POST /v1/apps/{app}/deploy", needs(PermDeploy), ClassPublic, (*Server).handleDeploy},
+	{"POST /v1/apps/{app}/redeploy", needs(PermDeploy), ClassPublic, (*Server).handleRedeploy},
+	{"GET /v1/deployments/{id}", needs(PermRead), ClassPublic, (*Server).handleDeployment},
+	{"GET /v1/apps", needs(PermRead), ClassPublic, (*Server).handleApps},
+	{"GET /v1/apps/{app}", needs(PermRead), ClassPublic, (*Server).handleApp},
+	{"GET /v1/apps/{app}/deployments", needs(PermRead), ClassPublic, (*Server).handleDeployments},
+	{"GET /v1/apps/{app}/secrets", needs(PermRead), ClassPublic, (*Server).handleSecrets},
+	{"GET /v1/apps/{app}/env", needs(PermRead), ClassPublic, (*Server).handleEnv},
+	{"PUT /v1/apps/{app}/env/{name}", needs(PermDeploy), ClassPublic, (*Server).handleSetEnv},
+	{"DELETE /v1/apps/{app}/env/{name}", needs(PermDeploy), ClassPublic, (*Server).handleResetEnv},
+	{"PUT /v1/apps/{app}/domains/{service}", needs(PermDeploy), ClassPublic, (*Server).handleDomain},
+	{"DELETE /v1/apps/{app}/domains/{service}", needs(PermDeploy), ClassPublic, (*Server).handleDomain},
+	{"PUT /v1/apps/{app}/secrets/{name}", needs(PermSecrets), ClassPublic, (*Server).handleSetSecret},
+	{"POST /v1/apps/{app}/secrets/{name}/reveal", needs(PermSecrets), ClassPublic, (*Server).handleReveal},
+	{"GET /v1/apps/{app}/logs", needs(PermRead), ClassPublic, (*Server).handleLogs},
+	{"GET /v1/apps/{app}/metrics", needs(PermRead), ClassPublic, (*Server).handleMetrics},
+	{"GET /v1/status", needs(PermRead), ClassPrivate, (*Server).handleStatus},
+	{"GET /v1/audit", needs(PermRead), ClassPublic, (*Server).handleAudit},
+	{"GET /v1/audit/verify", needs(PermRead), ClassPublic, (*Server).handleAuditVerify},
+	{"POST /v1/recovery-key/confirm", needs(PermWrite), ClassPublic, (*Server).handleConfirmRecoveryKey},
+	{"POST /v1/upgrades", needs(PermOperator), ClassPrivate, (*Server).handleRecordUpgrade},
+	{"GET /v1/update", needs(PermRead), ClassPrivate, (*Server).handleUpdateInfo},
+	{"POST /v1/update", needs(PermOperator), ClassPrivate, (*Server).handleRequestUpdate},
+	{"POST /v1/join-tokens", needs(PermOperator), ClassPrivate, (*Server).handleJoinToken},
+	{"POST /v1/nodes/register", anyone, ClassPrivate, (*Server).handleRegister},
+	{"GET /v1/nodes/{id}/assignment", nodeOnly, ClassNode, (*Server).handleAssignment},
+	{"GET /v1/nodes/{id}/registry-login", nodeOnly, ClassNode, (*Server).handleRegistryLogin},
+	{"POST /v1/nodes/{id}/report", nodeOnly, ClassNode, (*Server).handleReport},
+	{"GET /v1/backups", needs(PermRead), ClassPublic, (*Server).handleBackups},
+	{"POST /v1/backups/run", needs(PermDeploy), ClassPublic, (*Server).handleBackupRun},
+	{"POST /v1/backups/check", needs(PermDeploy), ClassPublic, (*Server).handleBackupCheck},
+	{"GET /v1/nodes/{id}/backup-requests", nodeOnly, ClassNode, (*Server).handleBackupRequests},
+	{"POST /v1/nodes/{id}/backups", nodeOnly, ClassNode, (*Server).handleBackupResult},
+	{"POST /v1/apps/{app}/resources/{resource}/import", needs(PermWrite), ClassPublic, (*Server).handleImport},
+	{"GET /v1/imports/{id}", needs(PermRead), ClassPublic, (*Server).handleImportStatus},
+	{"POST /v1/nodes/{id}/imports", nodeOnly, ClassNode, (*Server).handleImportResult},
+	{"POST /v1/apps/{app}/runs", needs(PermDeploy), ClassPublic, (*Server).handleStartRun},
+	{"POST /v1/apps/{app}/jobs/{job}/run", needs(PermDeploy), ClassPublic, (*Server).handleRunJob},
+	{"GET /v1/apps/{app}/runs", needs(PermRead), ClassPublic, (*Server).handleRuns},
+	{"GET /v1/runs/{id}", needs(PermRead), ClassPublic, (*Server).handleRunInfo},
+	{"GET /v1/runs/{id}/output", needs(PermRead), ClassPublic, (*Server).handleRunOutput},
+	{"POST /v1/runs/{id}/stop", needs(PermDeploy), ClassPublic, (*Server).handleStopRun},
+	{"GET /v1/nodes/{id}/runs", nodeOnly, ClassNode, (*Server).handleNodeRuns},
+	{"POST /v1/nodes/{id}/runs/{run}/started", nodeOnly, ClassNode, (*Server).handleRunStarted},
+	{"POST /v1/nodes/{id}/runs/{run}/output", nodeOnly, ClassNode, (*Server).handleRunOutputChunk},
+	{"POST /v1/nodes/{id}/runs/{run}/finish", nodeOnly, ClassNode, (*Server).handleRunFinish},
+	{"GET /v1/apps/{app}/volumes/{volume}/files", needs(PermSecrets), ClassPublic, (*Server).handleCopyOut},
+	{"POST /v1/nodes/{id}/copies/{copy}", nodeOnly, ClassNode, (*Server).handleCopyAnswer},
+	{"POST /v1/nodes/{id}/logs/{req}", nodeOnly, ClassNode, (*Server).handleLogsAnswer},
+	{"GET /v1/settings", needs(PermRead), ClassPrivate, (*Server).handleSettings},
+	{"GET /v1/settings/{key}", needs(PermRead), ClassPrivate, (*Server).handleSetting},
+	{"PUT /v1/settings", needs(PermWrite | PermSecrets), ClassPrivate, (*Server).handlePutSettings},
+	{"GET /v1/zones", needs(PermRead), ClassPrivate, (*Server).handleZones},
+	{"GET /v1/dns", needs(PermRead), ClassPrivate, (*Server).handleDNS},
+	{"DELETE /v1/dns/{zone}/{id}", needs(PermWrite), ClassPrivate, (*Server).handleDeleteDNS},
+	{"POST /v1/orgs", needs(PermWrite), ClassPublic, (*Server).handleCreateOrg},
+	{"PATCH /v1/org", needs(PermWrite), ClassPublic, (*Server).handleRenameOrg},
+	{"DELETE /v1/org", needs(PermDeleteOrg), ClassPublic, (*Server).handleDeleteOrg},
+	{"GET /v1/org/members", needs(PermRead), ClassPublic, (*Server).handleMembers},
+	{"PUT /v1/org/members/{account}", needs(PermMembers), ClassPublic, (*Server).handleSetMember},
+	{"DELETE /v1/org/members/{account}", needs(PermMembers), ClassPublic, (*Server).handleRemoveMember},
+	{"POST /v1/org/leave", needs(PermRead), ClassPublic, (*Server).handleLeave},
+	{"POST /v1/org/invites", needs(PermWrite), ClassPublic, (*Server).handleInvite},
+	{"POST /v1/platform/invites", operatorOnly, ClassPrivate, (*Server).handlePlatformInvite},
+	{"GET /v1/platform/orgs", operatorOnly, ClassPrivate, (*Server).handlePlatformOrgs},
+	{"GET /v1/platform/accounts", operatorOnly, ClassPrivate, (*Server).handlePlatformAccounts},
+	{"PUT /v1/platform/accounts/{account}/operator", operatorOnly, ClassPrivate, (*Server).handleSetOperator},
+	{"POST /v1/platform/accounts/{account}/unlock", operatorOnly, ClassPrivate, (*Server).handleUnlockAccount},
+	{"POST /v1/platform/accounts/{account}/reset-totp", operatorOnly, ClassPrivate, (*Server).handleResetTOTP},
+	{"GET /v1/platform/audit", operatorOnly, ClassPrivate, (*Server).handlePlatformAudit},
+	{"GET /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleTokens},
+	{"POST /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleCreateToken},
+	{"DELETE /v1/tokens/{id}", needs(PermRead), ClassPublic, (*Server).handleRevokeToken},
+	{"POST /v1/signin", anyone, ClassPublic, (*Server).handleSignIn},
+	{"POST /v1/invites/accept", anyone, ClassPublic, (*Server).handleAcceptInvite},
+	{"POST /v1/account/totp", anyone, ClassPublic, (*Server).handleConfirmTOTP},
+	{"POST /v1/account/totp/rotate", signedIn, ClassPublic, (*Server).handleRotateTOTP},
+	{"POST /v1/account/totp/rotate/confirm", signedIn, ClassPublic, (*Server).handleConfirmRotateTOTP},
 }
 
 // Routes lists every API route as "METHOD /pattern".
@@ -176,11 +177,27 @@ type Server struct {
 func New(opts Options) *Server { return NewServer(NewService(opts)) }
 
 // NewServer returns the JSON API over svc.
-func NewServer(svc *Service) *Server {
+//
+// With a Surface it builds that listener's handler: a public one registers
+// the public routes, and the node routes behind Surface.Nodes; the others
+// are absent from its mux (404). Without one it serves every route.
+func NewServer(svc *Service, surf ...Surface) *Server {
+	surface := PrivateSurface
+	if len(surf) > 0 {
+		surface = surf[0]
+	}
 	s := &Server{service: svc}
 	m := http.NewServeMux()
 	for _, rt := range routeTable {
-		m.HandleFunc(rt.pattern, s.guard(rt.pattern, rt.access, func(w http.ResponseWriter, r *http.Request, p principal) { rt.h(s, w, r, p) }))
+		checkClass(rt.pattern, rt.class)
+		if !surface.Admits(rt.class) {
+			continue
+		}
+		h := s.guard(rt.pattern, rt.access, func(w http.ResponseWriter, r *http.Request, p principal) { rt.h(s, w, r, p) })
+		if rt.class == ClassNode {
+			h = guardNodes(surface, h)
+		}
+		m.HandleFunc(rt.pattern, h)
 	}
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")

@@ -1,0 +1,113 @@
+package ui
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+)
+
+// reviewedPrivateUI is the reviewed list of private-only UI path prefixes
+// (the plan's Ruling 3): the platform, the box's settings, DNS, nodes (the
+// join token) and checklist. Every other route is public.
+var reviewedPrivateUI = []string{"/platform", "/settings", "/dns", "/nodes", "/checklist"}
+
+func isReviewedPrivate(path string) bool {
+	for _, p := range reviewedPrivateUI {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestEveryRouteHasAClass(t *testing.T) {
+	for _, rt := range routes {
+		id := rt.Method + " " + rt.Pattern
+		if !rt.Class.Valid() {
+			t.Errorf("%s: class %d is not public or private", id, rt.Class)
+			continue
+		}
+		if rt.Class == api.ClassNode {
+			t.Errorf("%s: the UI has no node routes", id)
+		}
+		if (rt.guard == platform || rt.need == needOperator) && rt.Class != api.ClassPrivate {
+			t.Errorf("%s: an operator route must be private-only", id)
+		}
+		if want := isReviewedPrivate(rt.Pattern); want != (rt.Class == api.ClassPrivate) {
+			t.Errorf("%s: class %v disagrees with the reviewed private list", id, rt.Class)
+		}
+	}
+}
+
+func TestRouteWithoutAClassPanics(t *testing.T) {
+	f := newUIFixture(t)
+	saved := routes[0].Class
+	routes[0].Class = 0
+	defer func() { routes[0].Class = saved }()
+	defer func() {
+		if recover() == nil {
+			t.Error("New served a route with no class")
+		}
+	}()
+	New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets})
+}
+
+func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
+	f := newUIFixture(t)
+	ran := 0
+	saved := slices.Clone(routes)
+	t.Cleanup(func() { copy(routes, saved) })
+	for i := range routes {
+		routes[i].h = func(*UI, http.ResponseWriter, *http.Request, *request) { ran++ }
+	}
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.Surface{Public: true}})
+	for _, rt := range routes {
+		if rt.Class != api.ClassPrivate {
+			continue
+		}
+		path := rt.Pattern
+		for _, seg := range strings.Split(path, "/") {
+			if strings.HasPrefix(seg, "{") {
+				path = strings.Replace(path, seg, "x1", 1)
+			}
+		}
+		for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+			ran = 0
+			w := httptest.NewRecorder()
+			pub.Handler().ServeHTTP(w, httptest.NewRequest(m, path, nil))
+			if w.Code != http.StatusNotFound || ran != 0 {
+				t.Errorf("%s %s on public answered %d (handler ran %d times), want 404 and none", m, rt.Pattern, w.Code, ran)
+			}
+		}
+	}
+}
+
+func TestPublicSurfaceListsOnlyPublicRoutes(t *testing.T) {
+	f := newUIFixture(t)
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.Surface{Public: true}})
+	var want []Route
+	for _, rt := range routes {
+		if rt.Class == api.ClassPublic {
+			want = append(want, rt.Route)
+		}
+	}
+	got := pub.Served()
+	if !slices.Equal(got, want) || len(got) == 0 || len(got) == len(routes) {
+		t.Errorf("public Served() = %d routes, want the %d public-class ones of %d", len(got), len(want), len(routes))
+	}
+	if len(pub.Routes()) != len(routes) {
+		t.Errorf("Routes() lists %d, want all %d", len(pub.Routes()), len(routes))
+	}
+}
+
+func TestPrivateSurfaceServesEverything(t *testing.T) {
+	f := newUIFixture(t)
+	u := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets})
+	if got := u.Served(); len(got) != len(routes) {
+		t.Errorf("private Served() = %d routes, want all %d", len(got), len(routes))
+	}
+}
