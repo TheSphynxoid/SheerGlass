@@ -59,7 +59,8 @@ func (s *Service) checkPublicSave(ctx context.Context, org string, keys []string
 	}
 	if s.publicListen == "" {
 		return serviceErr(KindInvalid, "public.mode: public_listen is not set in sheerglassd.yaml, so there is no public listener to route to; "+
-			"set it to the edge network's gateway address (%s) and run `sheerglassd install-units`", suggestedPublicListen(proposed.Ingress.EdgeSubnet))
+			"set it to the edge network's gateway address and a port (%s on a new box; `%s` prints the gateway of an sg-edge network created before 0.11.1) and run `sheerglassd install-units`",
+			suggestedPublicListen(proposed.Ingress.EdgeSubnet), edgeGatewayCommand)
 	}
 	if err := CheckPublicListen(s.publicListen, proposed.Ingress.EdgeSubnet); err != nil {
 		return serviceErr(KindInvalid, "public.mode: %v", err)
@@ -88,8 +89,9 @@ func (s *Service) checkPublicSave(ctx context.Context, org string, keys []string
 	return nil
 }
 
-// suggestedPublicListen is the gateway address and default port for
-// subnet, for the refusal's hint ("" if the subnet does not parse).
+// suggestedPublicListen is the gateway address a new sg-edge network has
+// (its first host address) and the default port for subnet, for the
+// refusal's hint.
 func suggestedPublicListen(edgeSubnet string) string {
 	cfd, _, err := ingress.EdgeAddresses(edgeSubnet)
 	if err != nil {

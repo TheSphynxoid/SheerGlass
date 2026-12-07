@@ -12,9 +12,11 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 )
 
 // DefaultPollTimeout is how long an assignment long-poll waits for a change.
@@ -268,16 +270,40 @@ func CheckListen(addr string) error {
 	return nil
 }
 
+// edgeGatewayCommand prints sg-edge's real gateway address on the box.
+const edgeGatewayCommand = "docker network inspect sg-edge -f '{{(index .IPAM.Config 0).Gateway}}'"
+
+// edgeGateways are the addresses Docker may have given sg-edge's gateway:
+// the first host address of edgeSubnet (a network SheerGlass creates now
+// names it), and the first address of the edge's dynamic range
+// (ingress.EdgeAddresses), which Docker picks for a network created with
+// that range and no gateway, as SheerGlass did before 0.11.1. That network
+// is never recreated for its gateway, so both stay valid.
+func edgeGateways(p netip.Prefix) []netip.Addr {
+	out := []netip.Addr{p.Addr().Next()}
+	if _, dynamic, err := ingress.EdgeAddresses(p.String()); err == nil {
+		out = append(out, dynamic.Addr())
+	}
+	return out
+}
+
 // CheckPublicListen refuses a public_listen that is not the edge network's
-// gateway address: the first host address of edgeSubnet
-// (ingress.edge_subnet), with a port. Never a wildcard, a host name, or an
-// address outside that network, so it never binds all interfaces. The network
-// does not limit who can reach the gateway (any container or local process
-// can); the peer pin in PublicEntry (403 for anyone but an ingress proxy) is
-// the gate.
+// gateway address (edgeGateways of edgeSubnet, ingress.edge_subnet), with a
+// port. Never a wildcard, a host name, or an address outside that network,
+// so it never binds all interfaces. The network does not limit who can
+// reach the gateway (any container or local process can); the peer pin in
+// PublicEntry (403 for anyone but an ingress proxy) is the gate.
 func CheckPublicListen(addr, edgeSubnet string) error {
+	gws := "the first host address of ingress.edge_subnet " + edgeSubnet
+	if p, err := netip.ParsePrefix(edgeSubnet); err == nil && p.Addr().Is4() {
+		var ss []string
+		for _, a := range edgeGateways(p.Masked()) {
+			ss = append(ss, a.String())
+		}
+		gws = strings.Join(ss, " on a new box, or ") + " on an sg-edge network created before 0.11.1; `" + edgeGatewayCommand + "` prints it"
+	}
 	bad := func(why string) error {
-		return fmt.Errorf("public_listen %q: %s; it must be the edge network's gateway address (the first host address of ingress.edge_subnet %s) and a port, never all interfaces", addr, why, edgeSubnet)
+		return fmt.Errorf("public_listen %q: %s; it must be the edge network's gateway address (%s) and a port, never all interfaces", addr, why, gws)
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -301,9 +327,8 @@ func CheckPublicListen(addr, edgeSubnet string) error {
 	if !p.Contains(ap) {
 		return bad("that address is not inside the edge network")
 	}
-	// Docker gives the bridge's gateway the first host address.
-	if ap != p.Addr().Next() {
-		return bad("that is not the gateway, the first host address of the edge network")
+	if !slices.Contains(edgeGateways(p), ap) {
+		return bad("that is not an address Docker gives the edge network's gateway")
 	}
 	return nil
 }

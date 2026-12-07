@@ -183,6 +183,31 @@ func TestCheckPublicListenRequiresTheGateway(t *testing.T) {
 	}
 }
 
+// An sg-edge network created before 0.11.1 (a dynamic range and no
+// gateway) has its gateway at the first address of that range: Docker 29
+// gave 10.254.254.128 on a real box. It is accepted, and only it.
+func TestCheckPublicListenAcceptsTheGatewayOfAnOlderEdgeNetwork(t *testing.T) {
+	for addr, subnet := range map[string]string{
+		"10.254.254.128:7701": "10.254.254.0/24",
+		"10.9.128.0:80":       "10.9.0.0/16",
+		"172.30.0.4:7701":     "172.30.0.0/29",
+	} {
+		if err := CheckPublicListen(addr, subnet); err != nil {
+			t.Errorf("CheckPublicListen(%q, %s): %v", addr, subnet, err)
+		}
+	}
+	for _, addr := range []string{"10.254.254.127:7701", "10.254.254.129:7701", "10.254.254.192:7701"} {
+		if err := CheckPublicListen(addr, "10.254.254.0/24"); err == nil {
+			t.Errorf("CheckPublicListen(%q) = nil", addr)
+		}
+	}
+	err := CheckPublicListen("10.254.254.7:7701", "10.254.254.0/24")
+	if err == nil || !strings.Contains(err.Error(), "10.254.254.1 on a new box, or 10.254.254.128") ||
+		!strings.Contains(err.Error(), "docker network inspect sg-edge") {
+		t.Errorf("the error must name both gateways and how to find the real one: %v", err)
+	}
+}
+
 // A new edge subnet that no longer has public_listen as its gateway is
 // refused: the listener would sit outside the network it serves.
 func TestSettingsRefuseAnEdgeSubnetThatLeavesPublicListenOutside(t *testing.T) {

@@ -101,8 +101,10 @@ type Server struct {
 	OrgDefault string `yaml:"org_default"`
 	Listen     string `yaml:"listen"`
 	// PublicListen is where the public listener binds: the edge network's
-	// gateway address and a port (conventionally the first host address of
-	// ingress.edge_subnet, port 7701). Empty: no public listener.
+	// gateway address and a port (the first host address of
+	// ingress.edge_subnet on a new box, or the first address of the edge's
+	// dynamic range on an sg-edge network created before 0.11.1; port
+	// 7701). Empty: no public listener.
 	PublicListen string `yaml:"public_listen"`
 	StateDir     string `yaml:"state_dir"`
 	// ResticPath is the host restic binary for the self backup.

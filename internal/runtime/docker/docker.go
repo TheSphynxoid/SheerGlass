@@ -472,6 +472,14 @@ func (d *Driver) createNetwork(ctx context.Context, spec model.NetworkSpec) erro
 			ipam.Config = append(ipam.Config, network.IPAMConfig{Subnet: netip.MustParsePrefix(s).Masked()})
 		}
 	}
+	if spec.IPv4Subnet != "" {
+		// The gateway is the subnet's first host address, always: without
+		// it Docker gives the first address of IPRange when there is one
+		// (sg-edge before 0.11.1 got .128), and the public listener binds
+		// the gateway. networkMatches ignores the gateway, so an existing
+		// network keeps the one it has.
+		ipam.Config[0].Gateway = netip.MustParsePrefix(spec.IPv4Subnet).Masked().Addr().Next()
+	}
 	if spec.IPv4Range != "" && spec.IPv4Subnet != "" {
 		ipam.Config[0].IPRange = netip.MustParsePrefix(spec.IPv4Range).Masked()
 	}

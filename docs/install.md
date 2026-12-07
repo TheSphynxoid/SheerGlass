@@ -221,9 +221,14 @@ example):
   VPN address. Nothing requires Tailscale. Never `0.0.0.0`: sheerglassd refuses
   to listen on all interfaces.
 - `public_listen` (optional): where the public entry's listener binds: the
-  edge network's gateway address and port 7701, which is the first host
-  address of the `ingress.edge_subnet` setting, `10.254.254.1:7701` with the
-  default subnet. Leave it out and there is no public listener (every box
+  edge network's (`sg-edge`) gateway address and port 7701. Use the gateway
+  the network really has:
+  `docker network inspect sg-edge -f '{{(index .IPAM.Config 0).Gateway}}'`.
+  On a new box it is the first host address of the `ingress.edge_subnet`
+  setting, `10.254.254.1:7701` with the default subnet. An `sg-edge` created
+  before 0.11.1 got the first address of the edge's dynamic range instead
+  (`10.254.254.128` with the default subnet); it is not recreated for that,
+  so use that address there. `sheerglassd` accepts only those two. Leave it out and there is no public listener (every box
   that has not opted in). `sheerglassd` refuses a wildcard, a host name or an
   address outside the edge subnet, so the listener is never on all interfaces
   and `ingress.edge_subnet` cannot move away from it. The network does not
@@ -592,7 +597,9 @@ Steps, for either mode:
 
 1. Put the hostname's zone in `cloudflare.zones` (tunnel needs it; direct
    needs it only for DNS-01). A host in no managed zone is refused.
-2. Set `public_listen` in `sheerglassd.yaml` (step 6), run
+2. Set `public_listen` in `sheerglassd.yaml` (step 6: the address
+   `docker network inspect sg-edge -f '{{(index .IPAM.Config 0).Gateway}}'`
+   prints, port 7701), run
    `sheerglassd install-units`, `systemctl daemon-reload`, enable
    `sheerglassd-public.socket` and restart `sheerglassd.socket sheerglassd`.
 3. Set the mode and hostname with `sheerglass settings set --dry-run

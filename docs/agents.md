@@ -64,7 +64,10 @@ These come before everything else in this guide.
   docs/install.md, "Choosing tunnel or direct") serves public routes, node
   routes only while `public.nodes` is on, and answers 404 to the rest. An
   operator does platform work on the private listener; the public hostname
-  never offers it. The public entry needs `public_listen`, then
+  never offers it. The public entry needs `public_listen` (sg-edge's real
+  gateway, from `docker network inspect sg-edge -f
+  '{{(index .IPAM.Config 0).Gateway}}'`, port 7701: `.1` of the edge subnet
+  on a new box, `.128` on an sg-edge made before 0.11.1), then
   `sheerglassd install-units`, then `sheerglass settings set public.mode=...`.
 - **`sheerglass-agent`, one per machine, as root.** It long-polls the control
   plane for its **assignment** (the containers, networks, volumes and backup

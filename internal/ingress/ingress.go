@@ -100,7 +100,8 @@ func Exposures(a *spec.App) []Exposed {
 }
 
 // EdgeAddresses splits the sg-edge subnet: cloudflared is pinned at its
-// second host address (.2 in a /24; Docker's gateway takes the first), and
+// second host address (.2 in a /24; the gateway takes the first, or on an
+// sg-edge made before 0.11.1 the first address of the upper half), and
 // Docker allocates other containers' addresses only from the upper half,
 // so nothing else can take cloudflared's address. The subnet must be IPv4
 // and /29 or larger.

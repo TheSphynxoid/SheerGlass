@@ -426,6 +426,15 @@ func TestNetworkMatchesComparesPinnedRange(t *testing.T) {
 	if networkMatches(model.NetworkSpec{IPv4Subnet: "10.254.254.0/24", IPv4Range: "10.254.254.192/26"}, n) {
 		t.Error("other range: want mismatch")
 	}
+	// sg-edge as a server before 0.11.1 made it: Docker put the gateway at
+	// the range's first address. A gateway is never pinned, so it matches
+	// and is not recreated.
+	oldEdge := network.Network{IPAM: network.IPAM{Config: []network.IPAMConfig{{
+		Subnet: netip.MustParsePrefix("10.254.254.0/24"), IPRange: netip.MustParsePrefix("10.254.254.128/25"),
+		Gateway: netip.MustParseAddr("10.254.254.128")}}}}
+	if !networkMatches(model.NetworkSpec{IPv4Subnet: "10.254.254.0/24", IPv4Range: "10.254.254.128/25"}, oldEdge) {
+		t.Error("a network whose gateway is not the first host: want match (no recreate)")
+	}
 	noRange := network.Network{IPAM: network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix("10.254.254.0/24")}}}}
 	if networkMatches(model.NetworkSpec{IPv4Subnet: "10.254.254.0/24", IPv4Range: "10.254.254.128/25"}, noRange) {
 		t.Error("range pinned but network has none: want mismatch")
