@@ -40,6 +40,7 @@ Released so far:
 | v0.3.1  | Registry pull login set in the UI (`registry.username`, `registry.pull_token`), fetched by agents at each pull |
 | v0.4.0  | Domains: Cloudflare zones listed from the token and opted into (`cloudflare.zones`), DNS by zone, domain overrides from the UI and `sheerglass domain set` and `reset` with `${expose.url}` and `${expose.host}`, the DNS and routes page (`sheerglass dns list` and `delete`), and the app sections under a sidebar |
 | v0.4.1  | `sheerglass zones`; every box serves `llms.txt` and the docs it links (no sign-in, tailnet only), and `sheerglass docs` prints them offline |
+| v0.9.0  | App logs without telemetry: `sheerglass logs` and the Logs page read an app's past logs (at most 24 h and 10 MiB) from every node holding it; with telemetry on, the store covers the telemetry node and the other nodes are read directly. App containers' logs on a node are capped (`local` driver, 5 × 10 MB) from their next deploy. `--since` is now at most 24 h with telemetry on too, and `-f` needs telemetry. Agents older than v0.9.0 don't answer log reads: upgrade them |
 
 ## How a release is built
 
