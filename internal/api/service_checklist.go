@@ -87,14 +87,12 @@ func (s *Service) Checklist(ctx context.Context, org string) ([]ChecklistItem, e
 		},
 		settings.ChecklistRegistryLogin: {
 			Title: "Log every node in to the registry",
-			Explain: "Nodes pull your images from the registry. Set a registry pull token (and, except on ghcr.io, the " +
-				"registry user) in Settings, or run docker login on each node; with docker login the item is done when every " +
-				"node reports that it is logged in, and a node that has not reported yet counts as not logged in.",
+			Explain: "Set a registry pull token in Settings, or run docker login on each node.",
 			Link: "/settings/general", Done: loggedIn,
 		},
 		settings.ChecklistFirstApp: {
 			Title:   "Deploy your first app",
-			Explain: "Deploy an app with sheerglass deploy; the item is done once a deployment has finished.",
+			Explain: "Deploy an app with sheerglass deploy.",
 			Link:    "/apps", Done: deployed,
 		},
 	}

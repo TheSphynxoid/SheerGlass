@@ -129,7 +129,10 @@ templ AuditEntries(rows []AuditRow) {
 						<td>{ e.Target }</td>
 						<td>
 							if e.Data != "" {
-								<pre class="audit-data">{ e.Data }</pre>
+								<details class="audit-fold">
+									<summary id={ "audit-data-" + i64(e.Seq) } class="audit-line">{ e.Data }</summary>
+									<pre class="audit-data">{ e.Data }</pre>
+								</details>
 							}
 						</td>
 					</tr>

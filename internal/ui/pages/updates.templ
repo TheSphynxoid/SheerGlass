@@ -44,7 +44,7 @@ type UpdatesProps struct {
 // automatic patch setting and the Upgrade button.
 templ Updates(p UpdatesProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("Updates", "Signed SheerGlass releases, installed by the box itself")
+		@components.PageHeader("Updates", "")
 		if p.View.Owner {
 			<nav class="tabs" aria-label="Settings groups">
 				<a class="tab" href="/settings/general">Settings</a>

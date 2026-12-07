@@ -95,9 +95,28 @@ func stateCounts(apps []api.AppState) string {
 	slices.Sort(order)
 	parts := make([]string, len(order))
 	for i, s := range order {
-		parts[i] = s + " " + strconv.Itoa(n[s])
+		parts[i] = statusWord(s) + " " + strconv.Itoa(n[s])
 	}
 	return strings.Join(parts, ", ")
+}
+
+// statusWord is an app status as the org's own pages word it.
+func statusWord(s string) string {
+	switch s {
+	case api.StatusNone:
+		return "Not deployed"
+	case api.StatusDeploying:
+		return "Deploying"
+	case api.StatusFailed:
+		return "Failed"
+	case api.StatusDegraded:
+		return "Degraded"
+	case api.StatusRunning:
+		return "Running"
+	case api.StatusUnknown:
+		return "Unknown"
+	}
+	return s
 }
 
 // platformOrgsPage is /platform/orgs.

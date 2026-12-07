@@ -33,33 +33,34 @@ templ Account(p AccountProps) {
 		@SectionNotice(p.Notice, "account")
 		<section class="panel" aria-labelledby="account-h">
 			<h2 id="account-h" class="section-title">Signed in</h2>
-			<p class="panel-note">
-				{ "You are " + p.Account + ", " }
+			<dl class="kv">
+				<dt>Account</dt>
+				<dd>{ p.Account }</dd>
 				if p.Role != "" {
-					{ "with the role " + p.Role + " in " + p.Layout.Org + "." }
-				} else {
-					{ "a member of " + p.Layout.Org + "." }
+					<dt>{ "Role in " + p.Layout.Org }</dt>
+					<dd>{ p.Role }</dd>
 				}
 				if p.Operator {
-					{ " You are an operator of this SheerGlass." }
+					<dt>Operator</dt>
+					<dd>Yes</dd>
 				}
-			</p>
-			<p class="panel-note">Your organisations:</p>
-			<ul class="plain-list">
-				for _, o := range p.Orgs {
-					<li>
+				<dt>Organisations</dt>
+				<dd>
+					for i, o := range p.Orgs {
+						if i > 0 {
+							{ ", " }
+						}
 						{ o.Name }
 						if o.Current {
 							<span class="cell-muted">{ " (this one)" }</span>
 						}
-					</li>
-				}
-			</ul>
-			<p class="panel-note">Switch organisation from the menu in the top bar.</p>
+					}
+				</dd>
+			</dl>
 		</section>
 		<section class="panel" aria-labelledby="totp-h">
-			<h2 id="totp-h" class="section-title">Authenticator</h2>
-			<p class="panel-note">Lost your authenticator? An operator resets it (<code>sheerglass platform accounts reset-totp</code>) and you set a new one up from the sign-in page. Still have it? Replace it here.</p>
+			<h2 id="totp-h" class="section-title">Replace your authenticator</h2>
+			<p class="panel-note">Lost it? An operator resets it (<code>sheerglass platform accounts reset-totp</code>), then you set a new one up from the sign-in page.</p>
 			if p.Seed != nil {
 				<div class="token-result" aria-live="polite">
 					if p.Seed.Pending {

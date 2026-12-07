@@ -8,7 +8,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
-// The Logs & metrics page: one app's live log tail and CPU and memory
+// The Logs and metrics page: one app's live log tail and CPU and memory
 // charts. The logs API is per app, so the page needs an app (?app=, the
 // first app by default); there is no org-wide log read. The stream and the
 // metrics data are the app page's (streamLogs, serveMetrics).
@@ -67,7 +67,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		internalError(w, err)
 		return
 	}
-	p := pages.LogsProps{Layout: u.shell(r, q, "Logs & metrics", "logs"), Telemetry: telemetry}
+	p := pages.LogsProps{Layout: u.shell(r, q, "Logs and metrics", "logs"), Telemetry: telemetry}
 	apps, err := u.svc.Apps(ctx, org)
 	if err != nil {
 		internalError(w, err)

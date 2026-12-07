@@ -13,8 +13,8 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
-// The Secrets page: every app's secrets and the platform's, by name and
-// time. A value is write-only: it goes in through setSecretPage and is never
+// The Secrets page: the platform's secrets and those of apps not deployed
+// yet, by name and time; a deployed app's are on its Env and secrets page. A value is write-only: it goes in through setSecretPage and is never
 // read back, so no page has a reveal action.
 
 // newApp is the path segment of the "new secret for an app" form: not an app
@@ -24,39 +24,44 @@ const newApp = "-"
 // newSection is the notice section of that form; no app's section can equal it.
 const newSection = "secrets_new"
 
-// secretsGroups reads the groups: the apps with a spec and those that only
-// hold secrets (not deployed yet), then the platform's. A group that cannot
-// be read is said, not fatal.
-func (u *UI) secretsGroups(r *http.Request, a api.Actor) ([]pages.SecretsGroup, error) {
+// secretsGroups reads the groups: the apps that only hold secrets (not
+// deployed yet, so with no app page of their own), then the platform's. A
+// deployed app's secrets are on its Env and secrets page; deployed lists
+// those apps, to link there. A group that cannot be read is said, not fatal.
+func (u *UI) secretsGroups(r *http.Request, a api.Actor) (groups []pages.SecretsGroup, deployed []string, err error) {
 	org := a.Org
 	apps, err := u.svc.Apps(r.Context(), org)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	held, err := u.svc.SecretApps(r.Context(), org)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	seen := map[string]bool{}
+	deployed = appNames(apps)
+	sort.Strings(deployed)
+	isApp := map[string]bool{}
+	for _, n := range deployed {
+		isApp[n] = true
+	}
 	var names []string
-	for _, n := range append(held, appNames(apps)...) {
-		if !seen[n] {
-			seen[n] = true
+	for _, n := range held {
+		if !isApp[n] && n != backup.PlatformApp {
+			isApp[n] = true
 			names = append(names, n)
 		}
 	}
 	sort.Strings(names)
 	names = append(names, backup.PlatformApp)
-	var out []pages.SecretsGroup
 	for _, app := range names {
 		g, err := u.secretsGroup(r, a, app)
 		if err != nil {
 			log.Printf("sheerglassd: ui: secrets of %s: %v", app, err)
 			g.Notice = &pages.Notice{Section: "secrets-" + app, Error: true, Word: "Failed", Message: "The secrets of " + app + " could not be read."}
 		}
-		out = append(out, g)
+		groups = append(groups, g)
 	}
-	return out, nil
+	return groups, deployed, nil
 }
 
 func appNames(apps []api.AppSummary) []string {
@@ -94,12 +99,12 @@ func (u *UI) secretsPage(w http.ResponseWriter, r *http.Request, q *request) {
 
 // secretsPageWith renders the page with an answer in the group of app.
 func (u *UI) secretsPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, app string, n *pages.Notice) {
-	gs, err := u.secretsGroups(r, q.actor)
+	gs, deployed, err := u.secretsGroups(r, q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	p := pages.SecretsProps{Layout: u.shell(r, q, "Secrets", "secrets"), CSRF: q.csrf(), Groups: gs}
+	p := pages.SecretsProps{Layout: u.shell(r, q, "Secrets", "secrets"), CSRF: q.csrf(), Groups: gs, Apps: deployed}
 	if app == newApp {
 		p.NewNotice = n
 	}

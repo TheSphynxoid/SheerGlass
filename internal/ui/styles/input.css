@@ -359,6 +359,29 @@
   .menu > summary::-webkit-details-marker {
     display: none;
   }
+  /* A disclosure whose summary is a button: the row's Rotate opens its form. */
+  .rotate > summary {
+    list-style: none;
+    display: inline-flex;
+    cursor: pointer;
+  }
+  .rotate > summary::-webkit-details-marker {
+    display: none;
+  }
+  .rotate[open] {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: flex-end;
+    gap: 8px;
+  }
+  .rotate > summary .when-open,
+  .rotate[open] > summary .when-closed {
+    display: none;
+  }
+  .rotate[open] > summary .when-open {
+    display: inline;
+  }
   .menu-list {
     position: absolute;
     right: 0;
@@ -707,6 +730,11 @@
     background: var(--color-shade);
     border: 1px solid rgba(255, 255, 255, 0.14);
   }
+  /* A placeholder is an example, not a value: dimmer than either. */
+  .input::placeholder {
+    color: var(--color-muted);
+    opacity: 0.55;
+  }
   .input-group .input {
     flex: 1;
     min-width: 0;
@@ -963,6 +991,32 @@
   .checklist-slot:empty {
     display: none;
   }
+  .checklist-summary {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    list-style: none;
+    cursor: pointer;
+  }
+  .checklist-summary::-webkit-details-marker {
+    display: none;
+  }
+  .checklist-summary {
+    padding: 12px 16px 0;
+  }
+  .checklist-summary .section-title {
+    padding: 0;
+  }
+  .checklist-summary .cell-muted {
+    font-size: 12px;
+  }
+  .checklist-summary > svg {
+    margin-left: auto;
+    transition: transform 0.15s;
+  }
+  .checklist-fold:not([open]) > .checklist-summary > svg {
+    transform: rotate(-90deg);
+  }
   .checklist-items {
     display: flex;
     flex-direction: column;
@@ -1188,6 +1242,25 @@
     font-family: var(--font-mono);
     font-size: 12px;
     line-height: 1.5;
+  }
+  /* The data folds to one line; open, the line gives way to the whole. */
+  .audit-line {
+    display: block;
+    max-width: 48ch;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    list-style: none;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--color-muted);
+  }
+  .audit-line::-webkit-details-marker {
+    display: none;
+  }
+  .audit-fold[open] > .audit-line {
+    color: var(--color-fg);
   }
   .audit-data {
     margin: 0;

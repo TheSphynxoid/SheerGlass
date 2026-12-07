@@ -233,8 +233,11 @@ func TestDismissedOffboxStillWarns(t *testing.T) {
 func TestConfirmRecoveryFromOverview(t *testing.T) {
 	f := newSecretsFixtureUI(t, nil)
 	b := getPage(t, f, "/")
-	if bannerOf(b, "banner-warn", "Recovery key not confirmed") == "" || !strings.Contains(b, `action="/recovery-key/confirm"`) {
-		t.Fatal("no recovery key warning or confirm button before confirming")
+	if !strings.Contains(b, `action="/recovery-key/confirm"`) {
+		t.Fatal("no confirm button before confirming")
+	}
+	if bannerOf(b, "banner-warn", "Recovery key not confirmed") != "" {
+		t.Error("the recovery key warning shows beside its open checklist item")
 	}
 	res := f.post(t, "/recovery-key/confirm", nil)
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {

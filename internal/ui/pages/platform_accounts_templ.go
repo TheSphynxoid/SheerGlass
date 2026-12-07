@@ -453,14 +453,14 @@ func PlatformAccounts(p PlatformAccountsProps) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 35, "</tbody></table><p class=\"panel-note\">Each action asks for a reason and shows what it will do before you confirm it. The platform log keeps the reason.</p></section><section id=\"invite\" class=\"panel\" aria-labelledby=\"platform-invite-h\"><h2 id=\"platform-invite-h\" class=\"section-title\">Invite an operator</h2><p class=\"panel-note\">An operator invite is single use, expires 72 hours after it is made, and its link is shown once, here. The account it makes is an operator and a member of no organisation.</p><form class=\"action-form\" method=\"post\" action=\"/platform/invites\"><input type=\"hidden\" name=\"csrf\" value=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 35, "</tbody></table></section><section id=\"invite\" class=\"panel\" aria-labelledby=\"platform-invite-h\"><h2 id=\"platform-invite-h\" class=\"section-title\">Invite an operator</h2><p class=\"panel-note\">An operator invite is single use, expires 72 hours after it is made, and its link is shown once, here. The account it makes is an operator and a member of no organisation.</p><form class=\"action-form\" method=\"post\" action=\"/platform/invites\"><input type=\"hidden\" name=\"csrf\" value=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var24 string
 			templ_7745c5c3_Var24, templ_7745c5c3_Err = templruntime.NewAttributeExpression(p.CSRF).Resolve(ctx)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/platform_accounts.templ`, Line: 142, Col: 51}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/platform_accounts.templ`, Line: 141, Col: 51}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var24)
 			if templ_7745c5c3_Err != nil {
@@ -486,7 +486,7 @@ func PlatformAccounts(p PlatformAccountsProps) templ.Component {
 				var templ_7745c5c3_Var25 string
 				templ_7745c5c3_Var25, templ_7745c5c3_Err = templ.JoinStringErrs("Operator invite made. Copy the link now: it is not shown again. It expires " + p.Invite.Expires + ".")
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/platform_accounts.templ`, Line: 154, Col: 145}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/platform_accounts.templ`, Line: 153, Col: 145}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var25))
 				if templ_7745c5c3_Err != nil {

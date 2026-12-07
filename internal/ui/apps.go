@@ -168,8 +168,14 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	if p.Node == "" {
 		p.Node = "—"
 	}
-	for _, sf := range d.Spec {
-		p.Spec = append(p.Spec, pages.SpecRow{Path: sf.Path, Value: sf.Value, Explain: sf.Explain})
+	for i, sf := range d.Spec {
+		explain := sf.Explain
+		// A run of rows that mean the same thing (each env variable of a
+		// service, say) explains it once, on the first row.
+		if i > 0 && d.Spec[i-1].Explain == explain {
+			explain = ""
+		}
+		p.Spec = append(p.Spec, pages.SpecRow{Path: sf.Path, Value: sf.Value, Explain: explain})
 	}
 	for _, c := range d.Containers {
 		p.Containers = append(p.Containers, pages.ContainerRow{Node: c.Node, Name: c.Name, State: c.State, Health: c.Health, Error: c.Error})

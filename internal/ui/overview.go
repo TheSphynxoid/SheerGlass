@@ -162,7 +162,8 @@ func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.Overview
 	}
 
 	b.Telemetry = telemetry
-	if b.Checklist, err = u.overviewChecklist(ctx, org, csrf); err != nil {
+	var open map[string]bool
+	if b.Checklist, open, err = u.overviewChecklist(ctx, org, csrf); err != nil {
 		return b, err
 	}
 	for _, n := range st.Nodes {
@@ -174,6 +175,11 @@ func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.Overview
 		b.Nights = append(b.Nights, nightCell(n, i == len(nights)-1))
 	}
 	for _, w := range st.Warnings {
+		// A warning the checklist already lists as to do is said once, there.
+		if w.Kind == api.WarnRecoveryKey && open["recovery-key"] ||
+			w.Kind == api.WarnSelfBackup && open["offbox-backup"] {
+			continue
+		}
 		b.Warnings = append(b.Warnings, warnLine(w))
 	}
 
@@ -234,7 +240,7 @@ func nightCell(n api.BackupNight, today bool) pages.NightCell {
 	}
 	switch {
 	case n.Total == 0:
-		c.State, c.Text, c.Title = "none", "—", n.Date+": no backup jobs"
+		c.State, c.Text, c.Title = "none", "no jobs", n.Date+": no backup jobs"
 	case n.OK == n.Total:
 		c.State = "ok"
 	case n.OK > 0:

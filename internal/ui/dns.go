@@ -24,6 +24,13 @@ const dnsSection = "dns"
 // secret (the service's errors never do).
 func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 	p := pages.DNSProps{Layout: u.shell(r, q, "DNS", "dns"), CSRF: q.csrf()}
+	if items, err := u.svc.Checklist(r.Context(), q.sess.Org); err == nil {
+		for _, it := range items {
+			if it.ID == "cloudflare" {
+				p.NoCloudflare = !it.Done
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), u.zonesTimeout)
 	defer cancel()
 	v, err := u.svc.DNS(ctx, q.sess.Org)

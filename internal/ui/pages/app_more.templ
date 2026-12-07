@@ -85,7 +85,7 @@ templ SpecPanel(p AppProps) {
 // whether each is backed up.
 templ ResourcesPanel(p AppProps) {
 	<section id="resources-panel" class="panel" aria-labelledby="resources-h">
-		<h2 id="resources-h" class="section-title">Resources</h2>
+		<h2 id="resources-h" class="sr-only">Resources</h2>
 		if len(p.Resources) == 0 {
 			<p class="panel-note">This app's spec has no resources (databases or volumes).</p>
 		} else {
@@ -119,9 +119,7 @@ templ ResourcesPanel(p AppProps) {
 			</table>
 		}
 		<p class="panel-note">
-			Backups are run and checked under
-			<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecBackups)) }>Backups</a>.
-			Data is imported into a resource with <code>sheerglass resource import</code>.
+			Import data with <code>sheerglass resource import</code>.
 		</p>
 	</section>
 }
@@ -129,7 +127,7 @@ templ ResourcesPanel(p AppProps) {
 // AppAuditPanel is the app's newest audit entries.
 templ AppAuditPanel(p AppProps) {
 	<section id="app-audit-panel" class="panel" aria-labelledby="app-audit-h">
-		<h2 id="app-audit-h" class="section-title">Audit</h2>
+		<h2 id="app-audit-h" class="sr-only">Audit</h2>
 		@AuditEntries(p.Audit)
 		<p class="panel-note">
 			<a class="link" href={ templ.SafeURL(p.AuditHref) }>

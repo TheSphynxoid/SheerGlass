@@ -55,6 +55,26 @@ func (s *Service) backupJobSet(ctx context.Context, org string) (map[string]bool
 	return out, nil
 }
 
+// firstDeployments is when each of org's apps was first deployed, in Unix
+// nanoseconds.
+func (s *Service) firstDeployments(ctx context.Context, org string) (map[string]int64, error) {
+	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, MIN(started_at) FROM deployments WHERE org_id=? GROUP BY app`, org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var app string
+		var at int64
+		if err := rows.Scan(&app, &at); err != nil {
+			return nil, err
+		}
+		out[app] = at
+	}
+	return out, rows.Err()
+}
+
 // MaxBackupNights is the most nights BackupNights returns.
 const MaxBackupNights = 366
 
@@ -62,7 +82,8 @@ const MaxBackupNights = 366
 // falls in, oldest first, each as BackupNight; nights are local calendar
 // days of the box (time.Local, the zone "Next state backup" uses). A job
 // counts for a night when it has a successful backup run (not a check, on
-// any target) in that day.
+// any target) in that day, and toward the night's total from the night its
+// app was first deployed.
 func (s *Service) BackupNights(ctx context.Context, org string, n int, now time.Time) ([]BackupNight, error) {
 	if n < 1 || n > MaxBackupNights {
 		return nil, serviceErr(KindInvalid, "nights must be between 1 and %d", MaxBackupNights)
@@ -76,9 +97,25 @@ func (s *Service) BackupNights(ctx context.Context, org string, n int, now time.
 	first := today.AddDate(0, 0, -(n - 1))
 	out := make([]BackupNight, n)
 	idx := map[string]int{}
+	// A job counts toward a night's total only from the night its app was
+	// first deployed: before that there was nothing to back up, not a
+	// missed backup.
+	since, err := s.firstDeployments(ctx, org)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
-		d := first.AddDate(0, 0, i).Format("2006-01-02")
-		out[i] = BackupNight{Date: d, Total: len(jobs)}
+		day := first.AddDate(0, 0, i)
+		d := day.Format("2006-01-02")
+		end := day.AddDate(0, 0, 1).UnixNano()
+		total := 0
+		for key := range jobs {
+			app, _, _ := strings.Cut(key, "/")
+			if at, ok := since[app]; !ok || at < end {
+				total++
+			}
+		}
+		out[i] = BackupNight{Date: d, Total: total}
 		idx[d] = i
 	}
 	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, resource, ok, at FROM backup_runs

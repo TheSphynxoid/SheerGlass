@@ -28,47 +28,49 @@ func checklistPost(action string) templ.Attributes {
 	return templ.Attributes{"hx-post": action, "hx-target": "#overview", "hx-swap": "innerHTML"}
 }
 
-// Checklist is the first-run checklist panel on the Overview.
+// todoCount is how many listed items are still to do.
+func todoCount(items []ChecklistRow) int {
+	n := 0
+	for _, it := range items {
+		if !it.Done {
+			n++
+		}
+	}
+	return n
+}
+
+// Checklist is the first-run checklist panel on the Overview. It folds
+// (the browser remembers which way); items still to do are listed, done
+// ones fold into their own list.
 templ Checklist(p ChecklistProps) {
 	<section class="panel checklist" aria-labelledby="checklist-h">
-		<h2 id="checklist-h" class="section-title">First run</h2>
-		<ol class="checklist-items">
-			for _, it := range p.Items {
-				<li class={ "checklist-item", templ.KV("checklist-done", it.Done) } data-checklist={ it.ID }>
-					<span class="checklist-mark">
-						if it.Done {
-							@components.Badge(components.BadgeOK, "Done")
-						} else {
-							@components.Badge(components.BadgeNeutral, "To do")
-						}
-					</span>
-					<div class="checklist-text">
-						<b>{ it.Title }</b>
-						<p class="cell-muted">{ it.Explain }</p>
-					</div>
+		<details id="checklist-fold" class="checklist-fold" data-keep-open data-remember open>
+			<summary id="checklist-fold-toggle" class="checklist-summary">
+				<h2 id="checklist-h" class="section-title">First run</h2>
+				if n := todoCount(p.Items); n > 0 {
+					<span class="cell-muted">{ strconv.Itoa(n) } to do</span>
+				}
+				@components.Icon("chevron-down")
+			</summary>
+			<ol class="checklist-items">
+				for _, it := range p.Items {
 					if !it.Done {
-						<div class="checklist-actions">
-							if it.ID == "recovery-key" {
-								<form method="post" action="/recovery-key/confirm" class="contents" { checklistPost("/recovery-key/confirm")... }>
-									<input type="hidden" name="csrf" value={ p.CSRF }/>
-									<button type="submit" id={ "checklist-" + it.ID + "-confirm" } class="btn btn-primary">
-										@components.Icon("check")
-										<span>Confirm stored</span>
-									</button>
-								</form>
-							}
-							<a id={ "checklist-" + it.ID + "-open" } class="btn" href={ templ.SafeURL(it.Link) }>Open</a>
-							if it.Dismissable {
-								<form method="post" action={ templ.SafeURL("/checklist/" + it.ID + "/dismiss") } class="contents" { checklistPost("/checklist/" + it.ID + "/dismiss")... }>
-									<input type="hidden" name="csrf" value={ p.CSRF }/>
-									<button type="submit" id={ "checklist-" + it.ID + "-dismiss" } class="btn">Dismiss</button>
-								</form>
-							}
-						</div>
+						@checklistItem(it, p.CSRF)
 					}
-				</li>
+				}
+			</ol>
+			if done := len(p.Items) - todoCount(p.Items); done > 0 {
+				<details id="checklist-done" class="checklist-dismissed" data-keep-open>
+					<summary id="checklist-done-toggle">Done ({ strconv.Itoa(done) })</summary>
+					<ul class="checklist-items">
+						for _, it := range p.Items {
+							if it.Done {
+								@checklistItem(it, p.CSRF)
+							}
+						}
+					</ul>
+				</details>
 			}
-		</ol>
 		if len(p.Dismissed) > 0 {
 			<details id="checklist-dismissed" class="checklist-dismissed" data-keep-open>
 				<summary id="checklist-dismissed-toggle">Dismissed ({ strconv.Itoa(len(p.Dismissed)) })</summary>
@@ -89,5 +91,43 @@ templ Checklist(p ChecklistProps) {
 				</ul>
 			</details>
 		}
+		</details>
 	</section>
+}
+
+// checklistItem is one listed item with its actions.
+templ checklistItem(it ChecklistRow, csrf string) {
+	<li class={ "checklist-item", templ.KV("checklist-done", it.Done) } data-checklist={ it.ID }>
+		<span class="checklist-mark">
+			if it.Done {
+				@components.Badge(components.BadgeOK, "Done")
+			} else {
+				@components.Badge(components.BadgeNeutral, "To do")
+			}
+		</span>
+		<div class="checklist-text">
+			<b>{ it.Title }</b>
+			<p class="cell-muted">{ it.Explain }</p>
+		</div>
+		if !it.Done {
+			<div class="checklist-actions">
+				if it.ID == "recovery-key" {
+					<form method="post" action="/recovery-key/confirm" class="contents" { checklistPost("/recovery-key/confirm")... }>
+						<input type="hidden" name="csrf" value={ csrf }/>
+						<button type="submit" id={ "checklist-" + it.ID + "-confirm" } class="btn btn-primary">
+							@components.Icon("check")
+							<span>Confirm stored</span>
+						</button>
+					</form>
+				}
+				<a id={ "checklist-" + it.ID + "-open" } class="btn" href={ templ.SafeURL(it.Link) }>Open</a>
+				if it.Dismissable {
+					<form method="post" action={ templ.SafeURL("/checklist/" + it.ID + "/dismiss") } class="contents" { checklistPost("/checklist/" + it.ID + "/dismiss")... }>
+						<input type="hidden" name="csrf" value={ csrf }/>
+						<button type="submit" id={ "checklist-" + it.ID + "-dismiss" } class="btn">Dismiss</button>
+					</form>
+				}
+			</div>
+		}
+	</li>
 }

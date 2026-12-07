@@ -28,7 +28,7 @@ type PlatformProps struct {
 // PlatformOverview is /platform.
 templ PlatformOverview(p PlatformProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("Platform", "what an operator sees: names, never content")
+		@components.PageHeader("Platform", "")
 		@components.Stats() {
 			@components.Stat("Organisations", itoa(p.Orgs), "")
 			@components.Stat("Accounts", itoa(p.Accounts), "")
