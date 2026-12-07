@@ -2,8 +2,8 @@
 
 This installs the control plane (`sheerglassd`) and the agent
 (`sheerglass-agent`) on one Linux server with a private address you choose (such as your
-Tailscale IP), and points
-the `sheerglass` CLI on your laptop at it. It assumes:
+Tailscale IP, a LAN or a VPN address), and points the `sheerglass` CLI on
+your laptop at it. It assumes:
 
 - the box runs systemd and Docker, has a private address you choose for
   `listen` (Tailscale is the usual choice, not a requirement), and you have
@@ -214,9 +214,9 @@ Edit `/etc/sheerglass/sheerglassd.yaml`. It keeps only what `sheerglassd`
 needs before it can open its database (every key is explained in the
 example):
 
-- `listen`: a private address you choose and port 7700, such as your Tailscale
-  IP, for example
-  `100.x.y.z:7700` (`tailscale ip -4`). Never `0.0.0.0`: sheerglassd refuses
+- `listen`: a private address you choose and port 7700: such as your
+  Tailscale IP (`tailscale ip -4`, for example `100.x.y.z:7700`), a LAN or a
+  VPN address. Nothing requires Tailscale. Never `0.0.0.0`: sheerglassd refuses
   to listen on all interfaces.
 - `public_listen` (optional): where the public entry's listener binds: the
   edge network's gateway address and port 7701, which is the first host
@@ -233,9 +233,12 @@ example):
   `sheerglassd.socket` (`systemctl enable --now sheerglassd-public.socket`),
   then `systemctl restart sheerglassd.socket sheerglassd`. While its unit file
   exists, starting `sheerglassd.service` also starts the public socket (the
-  service `Wants=` it), and a rollback leaves a public socket that was
-  stopped before the upgrade started again with the service: disable it
-  (`systemctl disable --now sheerglassd-public.socket`) if you want it off.
+  service `Wants=` it), and a rollback starts the service again, which
+  starts the public socket again even if you had disabled it, because the
+  service's `Wants=` is not undone by `disable`. To keep it off, remove
+  `public_listen` and run `sheerglassd install-units` (it disables the socket
+  and deletes its unit file; if the disable fails it keeps the file and says
+  so, and you run it again).
   The listener answers 404 to everything until the public entry is turned on.
 - `state_dir`: `/var/lib/sheerglassd`.
 - `org_default`: the organisation records belong to (default `default`).
@@ -366,7 +369,8 @@ state (keys in `/var/lib/sheerglassd/.ssh`), root for volumes and databases
 
 The web UI is served by `sheerglassd` on the same address and port as the
 API, so there is nothing more to install or open. From a browser on a
-machine on your tailnet, open:
+machine that can reach that private address (for example one on your
+tailnet), open:
 
 ```
 http://<tailscale-ip>:7700/
@@ -415,14 +419,16 @@ and waits for your confirmation; the reason is written with the change to the
 `/platform` page. These are the same operations as `sheerglass platform ...`
 and `sheerglass invite --platform`.
 
-The connection is plain HTTP inside the tailnet, which WireGuard encrypts,
-so the session cookie is not marked `Secure`. It is `HttpOnly` and
+The private listener speaks plain HTTP, so keep it on a network you trust or
+that encrypts for you (a Tailscale tailnet's WireGuard, a VPN, a LAN you
+control); the session cookie there is not marked `Secure`. It is `HttpOnly` and
 `SameSite=Strict`, every change needs a per-session CSRF token from the same
 origin, and pages carry a strict Content-Security-Policy. Open the UI by
 exactly the address in `listen` (your private address and port, such as the
-Tailscale IP), not a MagicDNS
-name: sign-in and every other change made through any other host name are
-refused, which guards against DNS rebinding.
+Tailscale IP), not a MagicDNS name or any other host name: sign-in and every
+other change made through another host name are refused, which guards
+against DNS rebinding. On the public listener it is the other way round: open
+it by the public hostname (`public.hostname`) only, over https.
 
 ## 11. Settings
 
@@ -552,18 +558,56 @@ addresses from the edge network, and what limits it is that the public
 listener answers only the public routes, accepts only the pinned proxy
 addresses, and everything on it needs sign-in. Keep the image current.
 
-Choosing between the two:
+### Choosing tunnel or direct
+
+Both modes put the same routes on the internet; they differ in who stands in
+front of the box.
 
 | | Tunnel | Direct |
 |---|---|---|
-| Open ports on the box | none inbound (cloudflared dials out) | 80 and 443 |
+| Open ports | none inbound (cloudflared dials out) | 80 and 443 |
 | The box's address | hidden behind Cloudflare | public in DNS |
-| Who absorbs abuse and floods | Cloudflare, before the box | the box and its network |
-| Who can read the traffic | Cloudflare terminates TLS and sees it | only the box (the TLS ends there) |
-| Certificates | Cloudflare's | Let's Encrypt, obtained and renewed by the box |
-| Behind NAT or CGNAT | works | needs port forwarding or a public address |
+| Abuse and DDoS | Cloudflare absorbs it before the box | the box and its network absorb it |
+| Who can read traffic | Cloudflare terminates TLS and can read it | only the box (TLS ends there) |
+| Certificates | Cloudflare's | Let's Encrypt (ACME), obtained and renewed by the box; subject to its rate limits |
+| Behind NAT or a home connection | works | needs port forwards and a reachable public address |
 | DNS | SheerGlass writes the tagged CNAME | you point the name at the box |
 | Needs Cloudflare | yes | no (only for DNS-01) |
+
+Steps, for either mode:
+
+1. Put the hostname's zone in `cloudflare.zones` (tunnel needs it; direct
+   needs it only for DNS-01). A host in no managed zone is refused.
+2. Set `public_listen` in `sheerglassd.yaml` (step 6), run
+   `sheerglassd install-units`, `systemctl daemon-reload`, enable
+   `sheerglassd-public.socket` and restart `sheerglassd.socket sheerglassd`.
+3. Set the mode and hostname with `sheerglass settings set --dry-run
+   public.mode=<tunnel|direct> public.hostname=<name>`, read the plan, then
+   run it again without `--dry-run`.
+4. Make sure every owner, admin and operator has confirmed an authenticator
+   (TOTP); turning the entry on is refused until they have, and names who is
+   missing.
+5. Direct only: point an A (or AAAA) record at the box and keep ports 80 and
+   443 open. Tunnel: SheerGlass writes the record.
+
+To go back, `sheerglass settings set public.mode=off`: it removes the route or
+container (and, in tunnel mode, only the DNS record SheerGlass tagged). To also
+remove the socket, unset `public_listen` and run `sheerglassd install-units`.
+
+What the public hostname serves: sign-in, invites, the tenant UI and API of
+every organisation, and `/llms.txt` with the docs. What it never serves, and
+answers 404 to: Platform (`/platform`), the platform settings pages and
+`/v1/settings`, upgrades and update requests, join tokens, node registration,
+the box's self-backup and recovery key. Those live on the private listener
+only. The agent routes of nodes are on the private listener always and on the
+public hostname only while `public.nodes` is true.
+
+The client address comes from the ingress only: `CF-Connecting-IP` in tunnel
+mode, the `X-Forwarded-For` our own Caddy sets in direct mode, and only when
+the connection really comes from the ingress container. A header sent by a
+client is never believed. Sign-in, invite and every per-address limit count
+that address, IPv6 per /64. Session cookies on the public hostname are
+`Secure`, and HSTS is sent.
 
 Every setting is listed in the reference at the end of this page.
 

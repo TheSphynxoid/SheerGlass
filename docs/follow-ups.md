@@ -592,3 +592,21 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   it does not. The DNS-01 token has its own setting (`public.dns01_token`) and is the only secret in the container.
 - `sg-caddypublic` stays in the assignment while direct mode is on; its
   certificates survive a switch to off (the volume stays on disk).
+- The settings page is not available to a tenant (it is platform-wide and
+  private-only); a tenant-scoped settings page for the settings an
+  organisation owns is not built.
+- No passthrough relay: a node that cannot reach the control plane's public
+  hostname or private address has no way to register through another node.
+- The operator routes are not on the public listener at all; an opt-in for
+  an operator to use them there (with stronger sign-in) is not built.
+- The private listener is plain HTTP; a TLS-only private listener (and
+  `Secure` cookies there) is not built.
+- A 403 from the public listener to a peer that is not an ingress proxy is
+  logged every time; a rate-limited log would keep a scan from filling the
+  journal.
+- Cookies do not use the `__Host-` prefix yet (the private listener, on an
+  IP and plain HTTP, cannot carry it).
+- A rollback restarts the public socket (the service's `Wants=`) even if the
+  owner disabled it; only removing `public_listen` keeps it off.
+- `install-units` keeping the public socket's unit file when
+  `disable --now` fails has no test (systemctl is not replaceable there).

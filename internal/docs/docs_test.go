@@ -141,3 +141,22 @@ func TestTopics(t *testing.T) {
 		t.Error("Topic(nope) found")
 	}
 }
+
+// TestInstallDocMentionsBothModes: the tunnel-or-direct table keeps its six
+// comparison rows, so a reword cannot drop one silently.
+func TestInstallDocMentionsBothModes(t *testing.T) {
+	b, err := fs.ReadFile(FS(), "docs/install.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	if !strings.Contains(doc, "### Choosing tunnel or direct") {
+		t.Fatal("docs/install.md lacks the section \"Choosing tunnel or direct\"")
+	}
+	for _, row := range []string{"| Open ports |", "| The box's address |", "| Abuse and DDoS |",
+		"| Who can read traffic |", "| Certificates |", "| Behind NAT or a home connection |"} {
+		if !strings.Contains(doc, row) {
+			t.Errorf("the tunnel-or-direct table lost its row %q", row)
+		}
+	}
+}

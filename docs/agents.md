@@ -47,12 +47,25 @@ These come before everything else in this guide.
 
 - **`sheerglassd`, the control plane.** It runs on a box as the user
   `sheerglass`, behind `sheerglassd.socket`, and listens only on a private
-  address you choose (such as the box's Tailscale IP), port 7700. It keeps:
+  address you choose (such as the box's Tailscale IP, a LAN or a VPN address),
+  port 7700, and optionally on the edge network's gateway for the public
+  entry (`public_listen` in `sheerglassd.yaml`, port 7701, reachable only from
+  the ingress proxies). It keeps:
   - the desired state, settings and secrets vault in SQLite under
     `/var/lib/sheerglassd`;
   - a hash-chained audit log of every change.
 
-  It serves the API and the web UI.
+  It serves the API and the web UI. Its routes have three classes:
+  **public** (sign-in, invites, the tenant UI and API, `/llms.txt` and the
+  docs), **private-only** (Platform, operator API routes, settings, upgrades
+  and update requests, join tokens, node registration) and **node** (agent
+  routes). The private listener serves all; the public one (settings
+  `public.mode` = `tunnel` or `direct`, `public.hostname`, `public.nodes`; see
+  docs/install.md, "Choosing tunnel or direct") serves public routes, node
+  routes only while `public.nodes` is on, and answers 404 to the rest. An
+  operator does platform work on the private listener; the public hostname
+  never offers it. The public entry needs `public_listen`, then
+  `sheerglassd install-units`, then `sheerglass settings set public.mode=...`.
 - **`sheerglass-agent`, one per machine, as root.** It long-polls the control
   plane for its **assignment** (the containers, networks, volumes and backup
   jobs it should run), makes Docker match it, and reports back. Its config is
