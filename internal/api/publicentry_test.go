@@ -344,7 +344,8 @@ func TestPublicRefusesARequestThePeerReportsAsHTTP(t *testing.T) {
 	}{
 		{"https", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"https"}}, 200},
 		{"no report", http.Header{"X-Forwarded-For": {"203.0.113.9"}}, 200},
-		{"forwarded http", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"http"}}, 426},
+		{"forwarded http alone", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"http"}}, 200},
+		{"forwarded http, visitor https", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"http"}, "Cf-Visitor": {`{"scheme":"https"}`}}, 200},
 		{"visitor http", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "Cf-Visitor": {`{"scheme":"http"}`}}, 426},
 		{"visitor https", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "Cf-Visitor": {`{"scheme":"https"}`}}, 200},
 	}
@@ -361,5 +362,17 @@ func TestPublicRefusesARequestThePeerReportsAsHTTP(t *testing.T) {
 	// From an unpinned peer the header is not believed or acted on: 403.
 	if w := serve(h, "172.30.0.9:1", http.Header{"X-Forwarded-Proto": {"http"}}); w.Code != 403 {
 		t.Errorf("unpinned: %d", w.Code)
+	}
+}
+
+// Direct mode never consults CF-Visitor: a client may send it.
+func TestDirectIgnoresAClientsCFVisitor(t *testing.T) {
+	ran := false
+	h := entryFor("direct", "sheerglass.example.net", "172.30.0.3").Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ran = r.Header.Get("CF-Visitor") == ""
+	}))
+	w := serve(h, "172.30.0.3:1", http.Header{"X-Forwarded-For": {"203.0.113.9"}, "Cf-Visitor": {`{"scheme":"http"}`}})
+	if w.Code != 200 || !ran {
+		t.Errorf("status %d, handler ran clean %v", w.Code, ran)
 	}
 }

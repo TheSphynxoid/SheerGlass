@@ -17,7 +17,7 @@ const hstsValue = "max-age=15552000"
 
 // forwardedHeaders are the headers that name a client address. After the
 // entry has read what it trusts, none reaches a handler.
-var forwardedHeaders = []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "Forwarded", "True-Client-IP", "X-Client-IP", "X-Forwarded-Host", "X-Forwarded-Proto"}
+var forwardedHeaders = []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "Forwarded", "True-Client-IP", "X-Client-IP", "X-Forwarded-Host", "X-Forwarded-Proto", "CF-Visitor"}
 
 // PublicEntry is the gate in front of the public listener's handler. Each
 // field is read on every request, so a change of setting takes effect at
@@ -55,7 +55,7 @@ func (e PublicEntry) Wrap(next http.Handler) http.Handler {
 			http.Error(w, "bad request: no client address", http.StatusBadRequest)
 			return
 		}
-		if cameOverHTTP(r) {
+		if cameOverHTTP(e.Mode(), r) {
 			// The visitor used plain http at Cloudflare; the proxy should have
 			// redirected it. Never serve a sign-in over http.
 			http.Error(w, "use https", http.StatusUpgradeRequired)
@@ -69,13 +69,14 @@ func (e PublicEntry) Wrap(next http.Handler) http.Handler {
 	})
 }
 
-// cameOverHTTP is whether the pinned proxy reports the visitor's request as
-// plain http: X-Forwarded-Proto http, or Cloudflare's CF-Visitor scheme http.
-func cameOverHTTP(r *http.Request) bool {
-	for _, v := range r.Header.Values("X-Forwarded-Proto") {
-		if strings.EqualFold(strings.TrimSpace(v), "http") {
-			return true
-		}
+// cameOverHTTP is whether Cloudflare's CF-Visitor reports the visitor's
+// request as plain http. Only tunnel mode consults it (Cloudflare's edge
+// sets it); X-Forwarded-Proto is not believed, since our own Caddy may set it
+// to http when cloudflared sent none, and in direct mode a client could send
+// CF-Visitor itself.
+func cameOverHTTP(mode string, r *http.Request) bool {
+	if mode != "tunnel" {
+		return false
 	}
 	for _, v := range r.Header.Values("CF-Visitor") {
 		if strings.Contains(strings.ReplaceAll(v, " ", ""), `"scheme":"http"`) {
