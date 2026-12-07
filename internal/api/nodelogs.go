@@ -521,7 +521,7 @@ func (h *mergeSource) fill(w io.Writer) error {
 		if len(h.line) == 0 {
 			continue
 		}
-		if t, ok := logLineTime(h.line); ok {
+		if t, ok := LogLineTime(h.line); ok {
 			h.t, h.ready = t, true
 			return nil
 		}
@@ -558,8 +558,10 @@ func (h *mergeSource) emit(w io.Writer) error {
 	return nil
 }
 
-// logLineTime parses a line's first field as time.RFC3339Nano.
-func logLineTime(line []byte) (time.Time, bool) {
+// LogLineTime parses a line's first field as time.RFC3339Nano: false for
+// a marker ("# ...") or a line without a time. The UI resumes a stream
+// after the time of the last line it sent.
+func LogLineTime(line []byte) (time.Time, bool) {
 	f := bytes.TrimRight(line, "\r\n")
 	if i := bytes.IndexByte(f, ' '); i >= 0 {
 		f = f[:i]

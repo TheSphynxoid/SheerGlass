@@ -559,6 +559,18 @@ func logSince(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 	return d, true
 }
 
+// lastLogTime is the Last-Event-ID of a reconnecting log stream: the time
+// of the last line the page got. false without one, or when it is not a
+// time.
+func lastLogTime(r *http.Request) (time.Time, bool) {
+	v := r.Header.Get("Last-Event-ID")
+	if v == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	return t, err == nil
+}
+
 // logTailNeedsTelemetry is the data of the end event of a past-logs read:
 // the page shows it and closes the stream without a reconnect.
 const logTailNeedsTelemetry = "live tail needs telemetry"
@@ -573,6 +585,13 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 	since, ok := logSince(w, r)
 	if !ok {
 		return
+	}
+	// A reconnect (the browser's own retry after a network blip) names the
+	// time of the last line it got: read from just before it and skip what
+	// it already has, rather than replay the window.
+	resume, resuming := lastLogTime(r)
+	if resuming {
+		since = min(since, max(time.Since(resume)+time.Second, time.Second))
 	}
 	if !u.appKnown(w, r, org, app) {
 		return
@@ -649,7 +668,20 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 				}
 				return
 			}
-			if s.event("line", logLine(l)) != nil {
+			at, timed := api.LogLineTime([]byte(l))
+			if resuming {
+				if !timed || !at.After(resume) {
+					continue // the page has it (a marker before the first new line, too)
+				}
+				resuming = false
+			}
+			var err error
+			if timed {
+				err = s.eventID("line", at.UTC().Format(time.RFC3339Nano), logLine(l))
+			} else {
+				err = s.event("line", logLine(l))
+			}
+			if err != nil {
 				return
 			}
 		}

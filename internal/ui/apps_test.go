@@ -197,7 +197,7 @@ func TestAppPageEscapesUntrustedText(t *testing.T) {
 }
 
 // sseEvent is one event of a stream.
-type sseEvent struct{ name, data string }
+type sseEvent struct{ name, data, id string }
 
 // readEvents reads res's events into the channel, closing it at the end of
 // the stream.
@@ -220,6 +220,8 @@ func readEvents(res *http.Response) <-chan sseEvent {
 				ev, data = sseEvent{}, nil
 			case strings.HasPrefix(line, "event: "):
 				ev.name = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "id: "):
+				ev.id = strings.TrimPrefix(line, "id: ")
 			case strings.HasPrefix(line, "data: "):
 				data = append(data, strings.TrimPrefix(line, "data: "))
 			case line == "data:":
@@ -353,7 +355,14 @@ func fakeTelemetry(t *testing.T, logLines []string, endTail ...bool) map[string]
 			}}})
 		case "/select/logsql/tail", "/select/logsql/query":
 			for _, l := range logLines {
-				b, _ := json.Marshal(map[string]string{"_time": "2026-12-03T10:00:00Z", "sheerglass.service": "api", "_msg": l})
+				// "<RFC 3339 time>|<message>" gives a line its own time.
+				at := "2026-12-03T10:00:00Z"
+				if ts, msg, ok := strings.Cut(l, "|"); ok {
+					if _, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+						at, l = ts, msg
+					}
+				}
+				b, _ := json.Marshal(map[string]string{"_time": at, "sheerglass.service": "api", "_msg": l})
 				w.Write(append(b, '\n'))
 			}
 			w.(http.Flusher).Flush()
@@ -406,6 +415,50 @@ func TestLogStreamSSE(t *testing.T) {
 	}
 	cancel() // the client goes: the stream (and its upstream) ends
 	for range ch {
+	}
+}
+
+// Each line carries its time as the event id, and a reconnect with
+// Last-Event-ID (a network blip: the browser's own retry) resumes after
+// that line instead of replaying the window.
+func TestLogStreamResumesAfterLastEventID(t *testing.T) {
+	f := newSecretsFixture(t)
+	saveSettings(t, f, fakeTelemetry(t, []string{
+		"2026-12-03T10:00:01Z|one", "2026-12-03T10:00:02Z|two", "2026-12-03T10:00:03Z|three",
+	}))
+	read := func(lastID string, n int) []sseEvent {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/apps/galerie/logs/stream?since=1h", nil)
+		if lastID != "" {
+			req.Header.Set("Last-Event-ID", lastID)
+		}
+		res, err := f.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		ch := readEvents(res)
+		var evs []sseEvent
+		for range n {
+			evs = append(evs, nextEvent(t, ch))
+		}
+		return evs
+	}
+	evs := read("", 3)
+	for i, want := range []string{"2026-12-03T10:00:01Z", "2026-12-03T10:00:02Z", "2026-12-03T10:00:03Z"} {
+		if evs[i].id != want {
+			t.Errorf("event %d id = %q, want %q (%+v)", i, evs[i].id, want, evs[i])
+		}
+	}
+	evs = read("2026-12-03T10:00:02Z", 1)
+	if !strings.Contains(evs[0].data, "three") {
+		t.Errorf("after Last-Event-ID the first line = %+v, want three", evs[0])
+	}
+	// A Last-Event-ID that is not a line's time is ignored: the window again.
+	if evs = read("banana", 1); !strings.Contains(evs[0].data, "one") {
+		t.Errorf("with a bad Last-Event-ID the first line = %+v, want one", evs[0])
 	}
 }
 
