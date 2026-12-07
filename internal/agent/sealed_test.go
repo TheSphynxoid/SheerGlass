@@ -323,6 +323,11 @@ func TestRotateKeyWhileStoppedStages(t *testing.T) {
 			t.Errorf("poll query %q: want seal=1 and rotate=1 with a staged key", q)
 		}
 	}
+	// The first report with a key carries the staged key and the opened
+	// nonce. Once the server has taken it the staged key is the node's
+	// current key, so a later report may carry it again without a proof;
+	// it is never the old key.
+	first := true
 	for _, r := range fs.reports {
 		if r.PublicKey == "" {
 			if r.KeyProof != "" {
@@ -330,9 +335,13 @@ func TestRotateKeyWhileStoppedStages(t *testing.T) {
 			}
 			continue
 		}
-		if r.PublicKey != seal.EncodePublic(next.Public) || r.KeyProof != nonce {
-			t.Errorf("report key %q proof %q, want the staged key and the opened nonce", r.PublicKey, r.KeyProof)
+		if r.PublicKey != seal.EncodePublic(next.Public) {
+			t.Errorf("report key %q, want the staged key", r.PublicKey)
 		}
+		if first && r.KeyProof != nonce {
+			t.Errorf("first keyed report proof %q, want the opened nonce", r.KeyProof)
+		}
+		first = false
 	}
 	for _, r := range fs.raw {
 		if strings.Contains(r, seal.Prefix) {
