@@ -71,6 +71,8 @@ type Agent struct {
 	// sent again until the agent restarts); keyProof is the opened answer to
 	// the server's latest challenge, spent by the next report.
 	keyRefused bool
+	keyAcked   bool // a report carrying the current key succeeded
+	stagedBad  bool // an unusable node.key.next was logged
 	keyProof   string
 
 	current *model.Assignment // last applied (or attempted) assignment
@@ -132,7 +134,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	startRetired := false
 	if prev != nil {
 		a.applied = prev.Generation
 		if _, err := a.openAssignment(prev); err != nil {
@@ -145,7 +146,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.report(ctx, nil) // so the control plane hears of it at once
 		} else {
 			a.current, a.seen = prev, prev.Generation
-			startRetired = a.promoteFor(prev)
+			a.promoteFor(prev)
 			a.setBackupJobs(prev)
 		}
 	}
@@ -157,9 +158,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if prev != nil {
 		a.apply(ctx, prev)
-		if startRetired {
-			a.dropRetiredKey()
-		}
+		a.dropRetiredKeyFor(prev)
 	}
 
 	defer a.runBackups(ctx)()
@@ -178,6 +177,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		// A key not yet known to the control plane goes first, so nothing
+		// is served to this node in the clear once it has one.
+		if a.keyUnacked() {
+			a.report(ctx, nil)
 		}
 		next, target, err := a.poll(ctx)
 		if err != nil {
@@ -231,6 +235,7 @@ func (a *Agent) Run(ctx context.Context) error {
 func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
 	pctx, cancel := context.WithTimeout(ctx, a.PollTimeout)
 	defer cancel()
+	a.refreshStaged()
 	ans, err := a.Client.PollKey(pctx, a.NodeID, a.seen, a.Version, a.keys != nil && a.keys.Next != nil)
 	if err == nil {
 		a.takeChallenge(ans.KeyChallenge)
@@ -292,6 +297,9 @@ func (a *Agent) reapplyHeld(ctx context.Context) {
 // because the runtime or the disk failed.
 func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 	if next.Generation <= a.applied {
+		// Not fetched again: a server that keeps answering with it (an
+		// assignment the node could not open, left behind) is not asked twice.
+		a.seen = max(a.seen, next.Generation)
 		a.reject(ctx, fmt.Sprintf("generation %d is not newer than applied generation %d", next.Generation, a.applied))
 		return true
 	}
@@ -330,12 +338,10 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 	a.current, a.applied, a.seen = next, next.Generation, max(a.seen, next.Generation)
 	// The persisted copy is sealed to the new key now: the old one is
 	// not needed to start again.
-	retired := a.promoteFor(next)
+	a.promoteFor(next)
 	a.setBackupJobs(next)
 	a.apply(ctx, next)
-	if retired {
-		a.dropRetiredKey()
-	}
+	a.dropRetiredKeyFor(next)
 	return true
 }
 
@@ -418,7 +424,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	}
 	err := a.Client.Report(ctx, a.NodeID, r)
 	var ae *api.Error
-	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && !keyRefusal(ae) {
+	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message != api.ErrKeyProofRequired {
 		// The outcome must never block reports: send the same report
 		// without it at once, and offer the outcome again at the next poll,
 		// up to maxOutcomeRefusals times or outcomeMaxAge. A server older
@@ -438,7 +444,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 		r.Upgrade = nil
 		err = a.Client.Report(ctx, a.NodeID, r)
 	}
-	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && keyRefusal(ae) {
+	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message == api.ErrKeyProofRequired {
 		// The server holds another key for this node and will take a new
 		// one only from a node that can prove it holds that key. The
 		// node's state must still reach it: send the report without the key.
@@ -457,6 +463,15 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 			a.logf("sheerglass-agent: report: %v", err)
 		}
 		return
+	}
+	if r.PublicKey != "" {
+		a.keyAcked = true
+		if r.KeyProof != "" {
+			// The server holds the new key now: it is the node's key. What
+			// is sealed to the old one still opens (the old key stays in
+			// the ring until an assignment sealed to the new one is kept).
+			a.promoteStaged(r.PublicKey)
+		}
 	}
 	a.keyProof = "" // a proof is good for one report
 	a.pending = nil

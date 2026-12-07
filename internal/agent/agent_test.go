@@ -128,6 +128,9 @@ type fakeServer struct {
 	// always, if set, is served on every poll (like a server whose stored
 	// generation stays above after).
 	always *model.Assignment
+	// respectAfter makes always be served only when newer than ?after, as
+	// the real server does.
+	respectAfter bool
 	// backupReqs are served to every backup-requests poll; results
 	// collects posted backup results.
 	backupReqs []api.BackupRequest
@@ -144,6 +147,7 @@ type fakeServer struct {
 	// the sealed key challenge every poll answer carries; refuseKey makes
 	// a report that carries a public key answer 400 (no proof).
 	queries   []string
+	keyedPoll []bool // per poll: had a report with a public key arrived before it
 	challenge string
 	refuseKey bool
 }
@@ -163,6 +167,11 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		fs.afters = append(fs.afters, after)
 		fs.versions = append(fs.versions, r.URL.Query().Get("version"))
 		fs.queries = append(fs.queries, r.URL.RawQuery)
+		keyed := false
+		for _, rp := range fs.reports {
+			keyed = keyed || rp.PublicKey != ""
+		}
+		fs.keyedPoll = append(fs.keyedPoll, keyed)
 		if fs.challenge != "" {
 			w.Header().Set(api.KeyChallengeHeader, fs.challenge)
 		}
@@ -172,7 +181,7 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		var next *model.Assignment
 		if len(fs.queue) > 0 {
 			next, fs.queue = fs.queue[0], fs.queue[1:]
-		} else if fs.always != nil {
+		} else if fs.always != nil && !(fs.respectAfter && fs.always.Generation <= after) {
 			next = fs.always
 		}
 		fs.mu.Unlock()
@@ -202,7 +211,7 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		if refuse {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			w.Write([]byte(`{"error":"a new node key needs a proof of possession of the current key"}`))
+			json.NewEncoder(w).Encode(api.ErrorBody{Error: api.ErrKeyProofRequired})
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -462,6 +471,17 @@ func TestPersistReplacesAtomically(t *testing.T) {
 	}
 }
 
+// applyReport is the first report that follows an apply (the agent's first
+// report of all may only announce its key).
+func applyReport(rs []api.Report) *api.Report {
+	for i := range rs {
+		if rs[i].Generation != 0 {
+			return &rs[i]
+		}
+	}
+	return nil
+}
+
 func TestReportsNeverContainSecrets(t *testing.T) {
 	const sentinel = "s3cr3t-SENTINEL-value"
 	dir := t.TempDir()
@@ -473,11 +493,11 @@ func TestReportsNeverContainSecrets(t *testing.T) {
 	runFor(t, a, func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return len(fs.reports) > 0
+		return applyReport(fs.reports) != nil
 	})
 	fs.mu.Lock()
 	raw := strings.Join(fs.raw, "\n")
-	rep := fs.reports[0]
+	rep := *applyReport(fs.reports)
 	fs.mu.Unlock()
 	if strings.Contains(raw, sentinel) {
 		t.Fatalf("report leaks secret: %s", raw)
@@ -507,11 +527,11 @@ func TestReportsAfterApply(t *testing.T) {
 	runFor(t, a, func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return len(fs.reports) > 0 && len(fs.afters) > 0 && fs.afters[len(fs.afters)-1] == 4
+		return applyReport(fs.reports) != nil && len(fs.afters) > 0 && fs.afters[len(fs.afters)-1] == 4
 	})
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	rep := fs.reports[0]
+	rep := *applyReport(fs.reports)
 	if rep.Generation != 4 || len(rep.Containers) != 2 || rep.Containers[0].State != api.StateRunning {
 		t.Fatalf("report = %+v", rep)
 	}

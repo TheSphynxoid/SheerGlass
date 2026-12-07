@@ -3,16 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/agent"
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -283,5 +290,196 @@ func TestRotateKeySubcommandStages(t *testing.T) {
 	priv, _ := os.ReadFile(filepath.Join(stateDir, agent.KeyNextFile))
 	if strings.Contains(out.String(), string(priv)) || strings.Contains(out.String(), seal.EncodePublic(next.Public)) {
 		t.Error("rotate-key printed key material")
+	}
+}
+
+// e2e: the real control plane, the real join and the real agent loop.
+
+// idleRuntime is a runtime with nothing to run: the key protocol needs none.
+type idleRuntime struct{ runtime.Runtime }
+
+func (idleRuntime) Apply(context.Context, *model.Assignment) (runtime.Report, error) {
+	return runtime.Report{}, nil
+}
+func (idleRuntime) Running(context.Context) ([]runtime.Observed, error)  { return nil, nil }
+func (idleRuntime) Runs(context.Context) ([]runtime.RunContainer, error) { return nil, nil }
+
+// keyPlane is a control plane with a short long-poll that counts assignment
+// polls, and a joined node.
+type keyPlane struct {
+	*controlPlane
+	polls    atomic.Int64
+	cfg      string
+	stateDir string
+	nodeID   string
+	token    string
+}
+
+func newKeyPlane(t *testing.T) *keyPlane {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	log := audit.New(st)
+	kp := &keyPlane{}
+	h := api.New(api.Options{Store: st, Audit: log, PollTimeout: 100 * time.Millisecond}).Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/assignment") {
+			kp.polls.Add(1)
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	kp.controlPlane = &controlPlane{st, log, srv}
+	kp.cfg, kp.stateDir = agentConfig(t)
+	if err := run([]string{"join", "--config", kp.cfg, "--server", srv.URL, "--token", kp.joinToken(t)}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := os.ReadFile(filepath.Join(kp.stateDir, agent.NodeIDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp.nodeID = strings.TrimSpace(string(id))
+	cfg, err := config.LoadAgent(kp.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := os.ReadFile(cfg.TokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp.token = strings.TrimSpace(string(tok))
+	return kp
+}
+
+func (kp *keyPlane) storedKeyID(t *testing.T) string {
+	t.Helper()
+	_, id, err := kp.st.NodeKey(context.Background(), "default", kp.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func (kp *keyPlane) auditCount(t *testing.T, action string) int {
+	t.Helper()
+	es, err := kp.log.List(context.Background(), "default", audit.Filter{Action: action})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(es)
+}
+
+func (kp *keyPlane) startAgent(t *testing.T) (stop func()) {
+	t.Helper()
+	c := api.NewClient(kp.srv.URL, kp.token)
+	ag := agent.New(c, kp.nodeID, kp.stateDir, idleRuntime{})
+	ag.Logf = t.Logf
+	ag.Backoff, ag.MaxBackoff, ag.ReconcileEvery = 5*time.Millisecond, 20*time.Millisecond, 50*time.Millisecond
+	ag.PollTimeout = 2 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { ag.Run(ctx); close(done) }()
+	return func() { cancel(); <-done }
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestRotationStagedWhileTheAgentRunsReachesTheServer(t *testing.T) {
+	kp := newKeyPlane(t)
+	k, err := seal.Load(filepath.Join(kp.stateDir, agent.KeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kp.storedKeyID(t) != k.KeyID() {
+		t.Fatal("the join did not register the key")
+	}
+	stop := kp.startAgent(t)
+	defer stop()
+	eventually(t, "polls", func() bool { return kp.polls.Load() >= 2 })
+	var out bytes.Buffer
+	if err := run([]string{"rotate-key", "--config", kp.cfg}, &out); err != nil {
+		t.Fatal(err)
+	}
+	next, err := seal.Load(filepath.Join(kp.stateDir, agent.KeyNextFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the server to take the new key", func() bool { return kp.storedKeyID(t) == next.KeyID() })
+	eventually(t, "the agent to switch", func() bool {
+		cur, err := seal.Load(filepath.Join(kp.stateDir, agent.KeyFile))
+		_, serr := os.Stat(filepath.Join(kp.stateDir, agent.KeyNextFile))
+		return err == nil && cur.KeyID() == next.KeyID() && errors.Is(serr, os.ErrNotExist)
+	})
+	if kp.auditCount(t, "node.key_rotate") != 1 || kp.auditCount(t, "node.key_rotate_refused") != 0 {
+		t.Errorf("rotate audits: %d done, %d refused", kp.auditCount(t, "node.key_rotate"), kp.auditCount(t, "node.key_rotate_refused"))
+	}
+}
+
+func TestLostKeyAgainstTheRealServerIsRefusedOnceAndPollsStayBounded(t *testing.T) {
+	kp := newKeyPlane(t)
+	old := kp.storedKeyID(t)
+	if err := os.Remove(filepath.Join(kp.stateDir, agent.KeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	stop := kp.startAgent(t)
+	defer stop()
+	eventually(t, "the refusal", func() bool { return kp.auditCount(t, "node.key_rotate_refused") >= 1 })
+	before := kp.polls.Load()
+	time.Sleep(time.Second)
+	if n := kp.polls.Load() - before; n > 20 {
+		t.Errorf("%d polls in one second against a 100 ms long-poll", n)
+	}
+	if got := kp.auditCount(t, "node.key_rotate_refused"); got != 1 {
+		t.Errorf("%d refusals audited, want 1 (the agent stops offering the key)", got)
+	}
+	if kp.storedKeyID(t) != old {
+		t.Error("the server's key changed for a node that could not prove the old one")
+	}
+}
+
+func TestProofFromBeforeARotationIsRefusedAfterIt(t *testing.T) {
+	kp := newKeyPlane(t)
+	ctx := context.Background()
+	k1, err := seal.Load(filepath.Join(kp.stateDir, agent.KeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := api.NewClient(kp.srv.URL, kp.token)
+	proof := func(k *seal.KeyPair) string {
+		t.Helper()
+		ans, err := c.PollKey(ctx, kp.nodeID, 1<<40, "", true)
+		if err != nil || ans.KeyChallenge == "" {
+			t.Fatalf("no challenge: %v", err)
+		}
+		v, err := (&seal.KeyRing{Current: k}).Open(seal.ChallengeBinding(kp.nodeID), seal.ChallengeName, ans.KeyChallenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	early, used := proof(k1), proof(k1)
+	k2, _ := seal.GenerateKey()
+	k3, _ := seal.GenerateKey()
+	if err := c.Report(ctx, kp.nodeID, api.Report{PublicKey: seal.EncodePublic(k2.Public), KeyProof: used}); err != nil {
+		t.Fatalf("rotation with a proof: %v", err)
+	}
+	err = c.Report(ctx, kp.nodeID, api.Report{PublicKey: seal.EncodePublic(k3.Public), KeyProof: early})
+	var ae *api.Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest || ae.Message != api.ErrKeyProofRequired {
+		t.Fatalf("a proof from before the rotation: %v", err)
+	}
+	if kp.storedKeyID(t) != k2.KeyID() {
+		t.Error("the stale proof moved the key")
 	}
 }

@@ -635,3 +635,132 @@ func TestUnopenableRunValueRefusesTheContainerNamingOnlyNames(t *testing.T) {
 		}
 	}
 }
+
+// A key staged while the agent runs is picked up at its next poll, answered
+// with proof, and becomes the node's key once the control plane has taken it.
+func TestRunningAgentPicksUpAStagedKey(t *testing.T) {
+	dir := t.TempDir()
+	cur := nodeKey(t, dir)
+	nonce := "bm9uY2Utbm9uY2Utbm9uY2Utbm9uY2Utbm9uY2U="
+	ch, err := seal.Seal(cur.Public, seal.ChallengeBinding("n-1"), seal.ChallengeName, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServer(t)
+	fs.challenge = ch
+	a := newTestAgent(t, fs.srv.URL, dir, &fakeRuntime{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, func() bool { return fs.polls() >= 2 })
+	fs.mu.Lock()
+	for _, q := range fs.queries {
+		if strings.Contains(q, "rotate=1") {
+			t.Error("rotate=1 sent with no staged key")
+		}
+	}
+	fs.mu.Unlock()
+
+	id, err := RotateKey(dir) // the operator, while the agent runs
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		for _, r := range fs.reports {
+			if r.KeyProof == nonce && r.PublicKey != "" {
+				return true
+			}
+		}
+		return false
+	})
+	fs.mu.Lock()
+	rot := false
+	for _, q := range fs.queries {
+		rot = rot || strings.Contains(q, "rotate=1")
+	}
+	fs.mu.Unlock()
+	if !rot {
+		t.Error("no poll asked for a challenge after the key was staged")
+	}
+	// The server accepted it: the key is the node's, with no assignment needed.
+	waitFor(t, func() bool {
+		k, err := seal.Load(filepath.Join(dir, KeyFile))
+		_, serr := os.Stat(filepath.Join(dir, KeyNextFile))
+		return err == nil && k.KeyID() == id && errors.Is(serr, os.ErrNotExist)
+	})
+	// The extra traffic ends: no more rotate=1 polls.
+	n := func() int {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		c := 0
+		for _, q := range fs.queries {
+			if strings.Contains(q, "rotate=1") {
+				c++
+			}
+		}
+		return c
+	}
+	before := n()
+	time.Sleep(150 * time.Millisecond)
+	if after := n(); after > before+1 {
+		t.Errorf("rotate=1 polls went on after the key was taken: %d -> %d", before, after)
+	}
+}
+
+// A server that keeps serving the generation the agent cannot open does not
+// keep the agent polling after it.
+func TestLostKeyDoesNotHotLoop(t *testing.T) {
+	dir := t.TempDir()
+	if err := persist(dir, sealedAsg(t, 5, newKeyPair(t), "sg-a-web")); err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServer(t)
+	fs.always = sealedAsg(t, 5, newKeyPair(t), "sg-a-web")
+	fs.respectAfter = true
+	a := newTestAgent(t, fs.srv.URL, dir, &fakeRuntime{})
+	runFor(t, a, func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return len(fs.afters) >= 6
+	})
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.afters[0] != 0 {
+		t.Errorf("first poll after=%d, want 0", fs.afters[0])
+	}
+	for _, af := range fs.afters[2:] {
+		if af != 5 {
+			t.Errorf("polls %v: the agent kept asking for what it cannot open", fs.afters)
+			break
+		}
+	}
+	rejected := 0
+	for _, r := range fs.reports {
+		for _, e := range r.Events {
+			if e.Kind == EventRejected {
+				rejected++
+			}
+		}
+	}
+	if rejected > 2 {
+		t.Errorf("%d rejection events, want at most 2 (start and the one served generation)", rejected)
+	}
+}
+
+// An agent with no assignment yet makes its key known before its first poll,
+// so the server never answers it unsealed once it has a key.
+func TestUpgradedAgentReportsItsKeyBeforeItsFirstPoll(t *testing.T) {
+	dir := t.TempDir() // no key, no persisted assignment
+	fs := newFakeServer(t, asg(1, "sg-a-web"))
+	rt := &fakeRuntime{}
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	runFor(t, a, func() bool { return count(rt.appliedGens(), 1) >= 1 })
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.keyedPoll) == 0 || !fs.keyedPoll[0] {
+		t.Errorf("the first poll came before a report carrying the key (keyed per poll: %v)", fs.keyedPoll)
+	}
+}

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 )
@@ -295,12 +294,6 @@ func (a *Agent) takeChallenge(sealed string) {
 	a.keyProof = v
 }
 
-// keyRefusal reports whether a 400 is the server refusing a node key for want
-// of proof.
-func keyRefusal(e *api.Error) bool {
-	return strings.Contains(e.Message, "proof of possession")
-}
-
 // promoteFor makes the staged key current when as, the assignment now
 // persisted, is sealed to it, keeping the old key as node.key.prev until the
 // caller has applied as (dropRetiredKey). It reports whether a key was
@@ -319,9 +312,25 @@ func (a *Agent) promoteFor(as *model.Assignment) bool {
 	return true
 }
 
-// dropRetiredKey deletes node.key.prev and forgets it.
-func (a *Agent) dropRetiredKey() {
-	if a.keys == nil || a.keys.Prev == nil {
+// promoteStaged makes the staged key current once the control plane has
+// taken it (pub, its public key, was accepted with a proof).
+func (a *Agent) promoteStaged(pub string) {
+	if a.keys == nil || a.keys.Next == nil || seal.EncodePublic(a.keys.Next.Public) != pub {
+		return
+	}
+	ring, err := promoteKey(a.StateDir, a.keys)
+	if err != nil {
+		a.logf("sheerglass-agent: switching to the new node key: %v", err)
+		return
+	}
+	a.setKeys(ring)
+	a.logf("sheerglass-agent: the control plane took the new node key %s", ring.Current.KeyID())
+}
+
+// dropRetiredKeyFor deletes node.key.prev and forgets it once as, the
+// assignment kept, is sealed to the current key: nothing needs the old one.
+func (a *Agent) dropRetiredKeyFor(as *model.Assignment) {
+	if a.keys == nil || a.keys.Prev == nil || a.keys.Current == nil || as == nil || as.SealedTo != a.keys.Current.KeyID() {
 		return
 	}
 	if err := os.Remove(filepath.Join(a.StateDir, KeyPrevFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -329,6 +338,34 @@ func (a *Agent) dropRetiredKey() {
 		return
 	}
 	a.setKeys(&seal.KeyRing{Current: a.keys.Current, Next: a.keys.Next})
+}
+
+// keyUnacked reports whether the current key has not yet reached the control
+// plane and may be sent now.
+func (a *Agent) keyUnacked() bool {
+	pub, _ := a.reportKey()
+	return pub != "" && !a.keyAcked
+}
+
+// refreshStaged picks up a key staged by rotate-key while the agent runs.
+func (a *Agent) refreshStaged() {
+	ring := a.ring()
+	if ring.Next != nil || ring.Current == nil {
+		return
+	}
+	k, err := seal.Load(filepath.Join(a.StateDir, KeyNextFile))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) && !a.stagedBad {
+			a.stagedBad = true
+			a.logf("sheerglass-agent: %v; ignoring it", err)
+		}
+		return
+	}
+	if k.KeyID() == ring.Current.KeyID() {
+		return
+	}
+	a.setKeys(&seal.KeyRing{Current: ring.Current, Next: k, Prev: ring.Prev})
+	a.logf("sheerglass-agent: a new node key %s is staged; asking the control plane to take it", k.KeyID())
 }
 
 // RegistryLogin asks the control plane for the registry login for image and

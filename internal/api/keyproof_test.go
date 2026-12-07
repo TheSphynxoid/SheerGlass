@@ -251,3 +251,38 @@ func TestRefusedRotationNeverLogsOrAuditsTheProof(t *testing.T) {
 		}
 	}
 }
+
+// A challenge is good only while the key it was sealed to is the node's key.
+func TestChallengeDiesWithTheKeyItWasSealedTo(t *testing.T) {
+	f := sealedGalerie(t)
+	ctx := context.Background()
+	k1 := f.keyNode(t)
+	k2, _ := seal.GenerateKey()
+	k3, _ := seal.GenerateKey()
+	stale := f.proofFor(t, k1) // outstanding under k1
+	// The key changes by a path that does not forget challenges (the store
+	// directly): the k1 nonce must still be refused, by its key id.
+	if _, _, err := f.st.SetNodeKey(ctx, org, f.nodeID, seal.EncodePublic(k2.Public), k2.KeyID(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, f.node.Report(ctx, f.nodeID, Report{PublicKey: seal.EncodePublic(k3.Public), KeyProof: stale}), "k1 nonce after k2")
+	if got := f.storedKeyID(t); got != k2.KeyID() {
+		t.Errorf("stored key %s, want %s", got, k2.KeyID())
+	}
+	// And through the report path, a rotation forgets what was outstanding.
+	other := f.proofFor(t, k2)
+	f.rotateTo(t, k2, k3)
+	k4, _ := seal.GenerateKey()
+	wantRefused(t, f.node.Report(ctx, f.nodeID, Report{PublicKey: seal.EncodePublic(k4.Public), KeyProof: other}), "nonce of the key before")
+}
+
+func TestRefusalIsTheExportedMessage(t *testing.T) {
+	f := sealedGalerie(t)
+	f.keyNode(t)
+	k2, _ := seal.GenerateKey()
+	err := f.node.Report(context.Background(), f.nodeID, Report{PublicKey: seal.EncodePublic(k2.Public)})
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Message != ErrKeyProofRequired {
+		t.Errorf("err = %v, want message %q", err, ErrKeyProofRequired)
+	}
+}

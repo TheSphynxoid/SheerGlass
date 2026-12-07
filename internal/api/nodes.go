@@ -174,6 +174,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		if _, _, err := tx.SetNodeKey(ctx, org, id, req.PublicKey, keyID, time.Now()); err != nil {
 			return err
 		}
+		s.challenges.forget(nodeKey(org, id))
 		tok, err := putNodeToken(ctx, tx, org, id)
 		if err != nil {
 			return err
@@ -429,8 +430,12 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			upgradeAudit = d
 		}
 	}
-	if haveKey && !s.acceptKey(w, r, p, newKey, keyProof) {
-		return
+	approvedOld := ""
+	if haveKey {
+		var ok bool
+		if approvedOld, ok = s.acceptKey(w, r, p, newKey, keyProof); !ok {
+			return
+		}
 	}
 	keyChanged := false
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
@@ -471,12 +476,17 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			if err != nil {
 				return err
 			}
+			// The key the proof was checked against is still the node's.
+			if oldID != approvedOld {
+				return errKeyMoved
+			}
 			changed, rotated, err := tx.SetNodeKey(ctx, p.org, p.nodeID, seal.EncodePublic(newKey), seal.KeyID(newKey), now)
 			if err != nil {
 				return err
 			}
 			if changed {
 				keyChanged = true
+				s.challenges.forget(nodeKey(p.org, p.nodeID))
 				action, data := "node.key_set", map[string]any{"key_id": seal.KeyID(newKey)}
 				if rotated {
 					action, data = "node.key_rotate", map[string]any{"old_key_id": oldID, "new_key_id": seal.KeyID(newKey)}
@@ -511,13 +521,17 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		}
 		return s.track(ctx, tx, p, rep)
 	})
+	if errors.Is(err, errKeyMoved) {
+		writeError(w, http.StatusConflict, "the node's key changed while this report was handled; send it again")
+		return
+	}
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	if keyChanged {
 		if err := s.resealNode(ctx, p.org, p.nodeID); err != nil {
-			log.Printf("sheerglassd: node %s: reseal after a key change failed", p.nodeID)
+			log.Printf("sheerglassd: node %s: reseal after a key change failed: %v", p.nodeID, err)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
