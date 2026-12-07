@@ -371,7 +371,8 @@ func TestContextWithSource(t *testing.T) {
 }
 
 // BackupNights counts, per local night, the current jobs with a successful
-// backup run: runs on three of seven nights make three nights OK.
+// backup run: runs on three of seven nights make three nights OK, and a
+// night before the app's first deployment has no jobs.
 func TestBackupNights(t *testing.T) {
 	f := newBackupFixture(t, b2Conf)
 	ctx := context.Background()
@@ -390,6 +391,11 @@ func TestBackupNights(t *testing.T) {
 			Kind: kind, OK: ok, At: when}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The app was first deployed six nights ago: the night before, it
+	// had nothing to back up.
+	if _, err := f.st.Q().ExecContext(ctx, `UPDATE deployments SET started_at=? WHERE org_id=?`, at(5).UnixNano(), org); err != nil {
+		t.Fatal(err)
 	}
 	for _, d := range []int{0, 2, 5} {
 		post("db", true, backup.KindBackup, at(d))
@@ -413,8 +419,12 @@ func TestBackupNights(t *testing.T) {
 		if want := at(daysAgo).Format("2006-01-02"); n.Date != want {
 			t.Errorf("night %d date = %s, want %s", i, n.Date, want)
 		}
-		if n.Total != 2 {
-			t.Errorf("night %s total = %d, want 2", n.Date, n.Total)
+		wantTotal := 2
+		if daysAgo == 6 {
+			wantTotal = 0 // before the first deployment
+		}
+		if n.Total != wantTotal {
+			t.Errorf("night %s total = %d, want %d", n.Date, n.Total, wantTotal)
 		}
 		wantOK := 0
 		if daysAgo == 0 || daysAgo == 2 || daysAgo == 5 {
