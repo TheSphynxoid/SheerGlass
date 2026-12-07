@@ -24,6 +24,7 @@ func TestLogsPageFilters(t *testing.T) {
 		`aria-label="Log app"`, `aria-label="Log service"`, `aria-label="Log window"`,
 		`href="/logs?app=galerie&amp;service=api"`, `href="/logs?app=galerie&amp;service=web"`,
 		`href="/logs?app=galerie&amp;since=6h"`, "vendor/uPlot.iife.min",
+		`aria-busy="true"`, `data-log-wait>Waiting for log lines…</div>`,
 	} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the logs page lacks %q", want)

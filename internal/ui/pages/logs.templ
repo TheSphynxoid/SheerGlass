@@ -50,7 +50,7 @@ templ Logs(p LogsProps) {
 				if !p.Telemetry {
 					@pastLogsNote()
 				}
-				<div class="sg-log" data-log role="log" aria-label={ logTailLabel(p.Telemetry) } tabindex="0" hx-ext="sse" sse-connect={ p.LogsURL } sse-swap="line" sse-close="ended" hx-swap="beforeend"></div>
+				@logTail(p.LogsURL, p.Telemetry)
 			</section>
 		}
 	}

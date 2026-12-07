@@ -469,7 +469,7 @@ func TestAppPageTelemetryOff(t *testing.T) {
 	if strings.Contains(b, "data-metrics") || strings.Contains(b, "Live log tail") {
 		t.Error("telemetry is off but the page has a chart or a live tail")
 	}
-	for _, want := range []string{`sse-connect="/apps/galerie/logs/stream?since=1h"`, `aria-label="Past logs"`, "following needs telemetry"} {
+	for _, want := range []string{`sse-connect="/apps/galerie/logs/stream?since=1h"`, `aria-label="Past logs"`, "following needs telemetry", "data-log-wait"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the page lacks %q", want)
 		}

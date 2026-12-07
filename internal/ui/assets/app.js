@@ -162,8 +162,8 @@
     paused = [];
     els.forEach(function (el) {
       if (!document.contains(el)) return;
-      el.querySelectorAll("[data-log]").forEach(function (l) { l.replaceChildren(); });
-      if (el.matches("[data-log]")) el.replaceChildren();
+      el.querySelectorAll("[data-log]").forEach(logWaiting);
+      if (el.matches("[data-log]")) logWaiting(el);
       // A changed attribute makes htmx initialise the element again, and
       // the sse extension opens a new stream for it.
       el.setAttribute("data-sse-resumed", String(Date.now()));
@@ -392,6 +392,16 @@
   // appends it). Keep the last 500 lines, and follow the tail unless the
   // reader scrolled up.
   var logMax = 500;
+  // logWaiting empties a log panel down to its waiting line, which the
+  // first line or the stream's end replaces (watchLog).
+  function logWaiting(el) {
+    var w = document.createElement("div");
+    w.className = "sg-log-line sg-log-marker";
+    w.setAttribute("data-log-wait", "");
+    w.textContent = "Waiting for log lines…";
+    el.replaceChildren(w);
+    el.setAttribute("aria-busy", "true");
+  }
   function watchLog(el) {
     if (el._watched) return;
     el._watched = true;
@@ -405,12 +415,21 @@
     new MutationObserver(function (muts) {
       // A line starting with "# " is a note from the server (a node that
       // did not answer, a cut), not the app's output: dim it.
+      // Anything else arriving (a line, the end note) ends the wait.
+      var arrived = false;
       muts.forEach(function (m) {
         m.addedNodes.forEach(function (n) {
-          if (n.nodeType === 1 && n.classList.contains("sg-log-line") &&
+          if (n.nodeType !== 1 || n.hasAttribute("data-log-wait")) return;
+          arrived = true;
+          if (n.classList.contains("sg-log-line") &&
               n.textContent.indexOf("# ") === 0) n.classList.add("sg-log-marker");
         });
       });
+      if (arrived) {
+        var wait = el.querySelector("[data-log-wait]");
+        if (wait) wait.remove();
+        el.removeAttribute("aria-busy");
+      }
       while (el.childElementCount > logMax) el.removeChild(el.firstElementChild);
       if (follow) el.scrollTop = el.scrollHeight;
     }).observe(el, { childList: true });

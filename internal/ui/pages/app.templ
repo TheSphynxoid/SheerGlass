@@ -639,6 +639,16 @@ templ pastLogsNote() {
 }
 
 // logTailLabel names the log region: a live tail, or past lines.
+// logTail is a log panel reading the stream at url: one line per "line"
+// event. It starts with a waiting line, which the first line or the end
+// of the stream replaces (app.js): a read waits up to a minute for a slow
+// node.
+templ logTail(url string, telemetry bool) {
+	<div class="sg-log" data-log role="log" aria-label={ logTailLabel(telemetry) } aria-busy="true" tabindex="0" hx-ext="sse" sse-connect={ url } sse-swap="line" sse-close="ended" hx-swap="beforeend">
+		<div class="sg-log-line sg-log-marker" data-log-wait>Waiting for log lines…</div>
+	</div>
+}
+
 func logTailLabel(telemetry bool) string {
 	if telemetry {
 		return "Live log tail"

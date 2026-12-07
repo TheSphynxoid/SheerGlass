@@ -39,7 +39,7 @@ templ LogsPanel(p AppProps) {
 				<a class={ "log-filter", templ.KV("log-filter-on", f.Active) } href={ templ.SafeURL(f.Href) } aria-current={ currentIf(f.Active) }>{ f.Name }</a>
 			}
 		</nav>
-		<div class="sg-log" data-log role="log" aria-label={ logTailLabel(p.Telemetry) } tabindex="0" hx-ext="sse" sse-connect={ p.LogsURL } sse-swap="line" sse-close="ended" hx-swap="beforeend"></div>
+		@logTail(p.LogsURL, p.Telemetry)
 	</section>
 }
 
