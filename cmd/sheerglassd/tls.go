@@ -75,6 +75,7 @@ func runTLS(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("tls "+sub, flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	stage := fs.Bool("stage", false, "rotate: make the new key and certificate and print its pin, without serving it yet")
+	force := fs.Bool("force", false, "rotate --stage: replace a pair that is already staged")
 	activate := fs.Bool("activate", false, "rotate: serve the staged key and certificate")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -96,6 +97,9 @@ func runTLS(args []string, out io.Writer) error {
 	if (*stage || *activate) && (sub != "rotate" || *stage == *activate) {
 		return errors.New("tls: --stage and --activate go with rotate, one at a time")
 	}
+	if *force && !*stage {
+		return errors.New("tls: --force goes with rotate --stage")
+	}
 	switch sub {
 	case "fingerprint":
 		_, pin, err := api.EnsureServerCert(cfg.StateDir, host)
@@ -106,6 +110,10 @@ func runTLS(args []string, out io.Writer) error {
 		return nil
 	case "rotate":
 		if *stage {
+			if staged, ok := api.StagedPin(cfg.StateDir); ok && !*force {
+				return fmt.Errorf("tls: a rotation is already staged (pin %s); nodes and CLIs may hold it already. "+
+					"Run `sheerglassd tls rotate --activate` to use it, or `--stage --force` to replace it with a new one", staged)
+			}
 			_, curPin, err := api.EnsureServerCert(cfg.StateDir, host)
 			if err != nil {
 				curPin = "(unreadable)"

@@ -120,6 +120,24 @@ func StageServerCert(stateDir, listenHost string) (string, error) {
 	return pin, err
 }
 
+// StagedPin is the pin of the pair staged by StageServerCert, false when
+// none is staged (or it cannot be read).
+func StagedPin(stateDir string) (string, bool) {
+	b, err := os.ReadFile(filepath.Join(stateDir, tlsDir, nextDir, tlsCertFile))
+	if err != nil {
+		return "", false
+	}
+	blk, _ := pem.Decode(b)
+	if blk == nil {
+		return "", false
+	}
+	c, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		return "", false
+	}
+	return Pin(c), true
+}
+
 // ActivateServerCert makes the staged pair (StageServerCert) the one in use
 // and returns its pin. A running server serves it from its next handshake.
 func ActivateServerCert(stateDir string) (string, error) {

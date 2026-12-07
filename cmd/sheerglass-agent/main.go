@@ -37,6 +37,9 @@ subcommands:
   rotate-key [--config FILE]             stage a new node key pair (node.key.next); the running agent
                                          proves it holds the old key, the server re-seals this node's
                                          secrets to the new one, and the agent switches to it
+  pins list|add <pin>|remove <pin> [--config FILE]
+                                         the control plane's key pins saved by join (state_dir/server-pin);
+                                         for retiring the old pin after a certificate rotation
   version                                print the build's version
   release-config [--path FILE]           write /etc/sheerglass/release.yaml with this build's
                                          root keys, unless it exists (lets the agent follow the server)
@@ -68,6 +71,8 @@ func run(args []string, out io.Writer) error {
 		return runRun(args[1:])
 	case "rotate-key":
 		return runRotateKey(args[1:], out)
+	case "pins":
+		return runPins(args[1:], out)
 	case "version", "--version":
 		_, err := fmt.Fprintln(out, version)
 		return err
@@ -126,16 +131,18 @@ func runJoin(args []string, out io.Writer) error {
 	if err := agent.PrepareJoin(cfg.StateDir, resp.NodeID, *reset, time.Now()); err != nil {
 		return err
 	}
+	// The pin first: a join that stops half way never leaves a node token that
+	// has no pin to go with it.
+	if tokenPin != "" {
+		if err := agent.WriteFileAtomic(filepath.Join(cfg.StateDir, agent.ServerPinFile), []byte(tokenPin+"\n")); err != nil {
+			return fmt.Errorf("write server pin: %w", err)
+		}
+	}
 	if err := agent.WriteFileAtomic(cfg.TokenFile, []byte(resp.NodeToken+"\n")); err != nil {
 		return fmt.Errorf("write node token: %w", err)
 	}
 	if err := agent.WriteFileAtomic(filepath.Join(cfg.StateDir, agent.NodeIDFile), []byte(resp.NodeID+"\n")); err != nil {
 		return fmt.Errorf("write node id: %w", err)
-	}
-	if tokenPin != "" {
-		if err := agent.WriteFileAtomic(filepath.Join(cfg.StateDir, agent.ServerPinFile), []byte(tokenPin+"\n")); err != nil {
-			return fmt.Errorf("write server pin: %w", err)
-		}
 	}
 	fmt.Fprintf(out, "joined as %s (node %s); node token written to %s\nstart it with: sheerglass-agent run\n",
 		cfg.NodeName, resp.NodeID, cfg.TokenFile)

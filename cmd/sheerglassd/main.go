@@ -251,6 +251,10 @@ func runJoinToken(args []string, out io.Writer) error {
 	if *replace != "" {
 		what = fmt.Sprintf("re-registers node %s; its old node token stops working", *replace)
 	}
+	if staged, ok := api.StagedPin(cfg.StateDir); ok {
+		fmt.Fprintf(out, "A certificate rotation is staged (pin %s): this token carries only the current pin. "+
+			"An agent that joins with it needs the staged pin added (`sheerglass-agent pins add`) before the rotation is activated.\n", staged)
+	}
 	if p, _ := api.ParseJoinToken(tok); p != "" {
 		fmt.Fprintf(out, "The token carries this server's key pin (%s...): give the agent an https:// server URL.\n", p[:15])
 	}

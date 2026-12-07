@@ -174,3 +174,62 @@ func TestJoinTokenCommandCarriesThePin(t *testing.T) {
 		t.Errorf("token carries pin %q, server's is %q", pin, strings.TrimSpace(fp.String()))
 	}
 }
+
+func TestStageRefusesToReplaceAStagedPairWithoutForce(t *testing.T) {
+	cfg, _ := tlsConfig(t)
+	var first, second, forced bytes.Buffer
+	if err := run([]string{"tls", "rotate", "--stage", "--config", cfg}, &first); err != nil {
+		t.Fatal(err)
+	}
+	var staged string
+	for _, f := range strings.Fields(first.String()) {
+		if strings.HasPrefix(f, "sha256:") {
+			staged = f // the last one printed is the staged pin
+		}
+	}
+	err := run([]string{"tls", "rotate", "--stage", "--config", cfg}, &second)
+	if err == nil || !strings.Contains(err.Error(), staged) || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("restaging: err = %v, want a refusal naming the staged pin and --force", err)
+	}
+	// The staged pair is still the first.
+	var act bytes.Buffer
+	if err := run([]string{"tls", "rotate", "--activate", "--config", cfg}, &act); err != nil || !strings.Contains(act.String(), "new pin: "+staged) {
+		t.Fatalf("activate: %v\n%s", err, act.String())
+	}
+	// --force replaces.
+	run([]string{"tls", "rotate", "--stage", "--config", cfg}, &bytes.Buffer{})
+	if err := run([]string{"tls", "rotate", "--stage", "--force", "--config", cfg}, &forced); err != nil {
+		t.Fatalf("--force: %v", err)
+	}
+	if err := run([]string{"tls", "rotate", "--force", "--config", cfg}, &forced); err == nil {
+		t.Error("--force without --stage accepted")
+	}
+}
+
+func TestJoinTokenWarnsWhileARotationIsStaged(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := writeConfig(t, dir)
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	var plain, warned bytes.Buffer
+	if err := run([]string{"join-token", "-config", cfgPath}, &plain); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain.String(), "staged") {
+		t.Errorf("a warning with nothing staged: %q", plain.String())
+	}
+	if err := run([]string{"tls", "rotate", "--stage", "-config", cfgPath}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"join-token", "-config", cfgPath}, &warned); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warned.String(), "staged") || !strings.Contains(warned.String(), "only the current pin") {
+		t.Errorf("no warning: %q", warned.String())
+	}
+	fields := strings.Fields(warned.String())
+	if pin, secret := api.ParseJoinToken(fields[len(fields)-1]); pin == "" || secret == "" {
+		t.Error("the token is no longer the last field")
+	}
+}

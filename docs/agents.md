@@ -865,8 +865,19 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   on every node (`server_pins` in agent.yaml, restart the agent) and every
   CLI (`sheerglass login --pin NEW`, which adds it to `server_pins`);
   (3) `sheerglassd tls rotate --activate`; (4) once every node and CLI
-  works, remove the old pin from their lists. Pins are a list, any one
-  of which may match; a client with a pin never falls back to plain http.
+  works, retire the old pin: on a node, `sheerglass-agent pins remove <old>`
+  (the pin its join token saved in `<state_dir>/server-pin`; `pins list` shows
+  that file and agent.yaml's `server_pins`, and `pins add <new>` is how step 2
+  adds to the file), and edit `server_pins` in agent.yaml by hand if it lists
+  the old pin too; then restart the agent. On a CLI, edit `server_pins` in
+  cli.yaml. `pins remove` refuses the last pin (add the new one first, or
+  re-join with `sheerglassd join-token --replace <node>`). Pins are a list,
+  any one of which may match; a client with a pin never falls back to plain
+  http. `tls rotate --stage` refuses while a pair is already staged (it prints
+  that pair's pin; `--stage --force` replaces it, and the pin you gave out
+  is then void). A join token minted while a pair is staged carries only the
+  current pin: `sheerglassd join-token` says so, and that node needs
+  `pins add <staged pin>` before the activation.
 - `sheerglassd install-units` writes the systemd units, the update units
   (`sheerglass-update.path`/`.service`, `sheerglass-update-check.timer`/`.service`)
   included. It enables none of them.
@@ -930,6 +941,9 @@ On every node, `sheerglass-agent` runs as root:
   https (the system roots; this is how a tenant's CLI reaches the public
   hostname), and with `--pin` or `server_pins` it trusts exactly those keys and
   never the system roots; it never falls back to plain http on any TLS error.
+- `sheerglass-agent pins list|add <pin>|remove <pin>` edits the control
+  plane's pins saved in `<state_dir>/server-pin` (see `tls rotate --stage`
+  for the order); the file is written atomically, mode 0600.
 - `sheerglass-agent rotate-key` stages a new node key pair for sealed secrets
   (`node.key.next` in the state dir). The running agent asks the control plane
   for a challenge sealed to the old key, opens it, and sends the new public key
