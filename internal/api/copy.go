@@ -2,17 +2,13 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -61,68 +57,17 @@ const (
 // errCopyOwnerGone ends a node's upload when the owner stopped reading.
 var errCopyOwnerGone = errors.New("the owner stopped reading")
 
-// copyTable holds the pending copies, by org and id. Only CopyOut adds and
-// removes them.
-type copyTable struct {
-	mu sync.Mutex
-	m  map[string]*pendingCopy
-}
+// copyTable holds the pending copies. Only CopyOut adds and removes them.
+type copyTable = pendingTable[NodeCopy, copyAnswer]
 
-func newCopyTable() *copyTable { return &copyTable{m: map[string]*pendingCopy{}} }
+func newCopyTable() *copyTable { return newPendingTable[NodeCopy, copyAnswer]() }
 
 // pendingCopy is one copy between the owner's request and the node's
 // answer. The node's handler writes the body into pw; the owner reads pr.
-type pendingCopy struct {
-	org, node, id string
-	nc            NodeCopy
-	delivered     bool // handed to the node
-	answered      bool // the node's answer arrived (once)
-	answer        chan copyAnswer
-	pr            *io.PipeReader
-	pw            *io.PipeWriter
-}
+type pendingCopy = pending[NodeCopy, copyAnswer]
 
 // copyAnswer is the head of the node's answer: its kind, or its refusal.
 type copyAnswer struct{ kind, refusal string }
-
-func copyKey(org, id string) string { return org + "\x00" + id }
-
-func newCopyID() (string, error) {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return "cp-" + hex.EncodeToString(b), nil
-}
-
-// take hands out the node's undelivered copies, marking them delivered.
-func (t *copyTable) take(org, node string) []NodeCopy {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var out []NodeCopy
-	for _, pc := range t.m {
-		if pc.org == org && pc.node == node && !pc.delivered {
-			pc.delivered = true
-			out = append(out, pc.nc)
-		}
-	}
-	slices.SortFunc(out, func(a, b NodeCopy) int { return strings.Compare(a.ID, b.ID) })
-	return out
-}
-
-// claim takes the node's answer to copy id: only the node it was handed
-// to, once. nil when there is no such copy for this node.
-func (t *copyTable) claim(org, node, id string, a copyAnswer) *pendingCopy {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	pc, ok := t.m[copyKey(org, id)]
-	if !ok || pc.node != node || !pc.delivered || pc.answered {
-		return nil
-	}
-	pc.answered = true
-	pc.answer <- a // buffered: never blocks
-	return pc
-}
 
 // canReadVolume admits who may copy files out of a volume: PermRead and
 // PermSecrets, since a volume may hold keys and credentials.
@@ -228,7 +173,7 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if err != nil {
 		return err
 	}
-	id, err := newCopyID()
+	id, err := newPendingID("cp-")
 	if err != nil {
 		return err
 	}
@@ -241,17 +186,11 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 		return err
 	}
 
-	pr, pw := io.Pipe()
-	pc := &pendingCopy{org: a.Org, node: node, id: id, answer: make(chan copyAnswer, 1), pr: pr, pw: pw,
-		nc: NodeCopy{ID: id, Volume: vs, Path: clean, Max: max}}
-	key := copyKey(a.Org, id)
-	s.copies.mu.Lock()
-	s.copies.m[key] = pc
-	s.copies.mu.Unlock()
+	pc := newPending[NodeCopy, copyAnswer](a.Org, node, id, NodeCopy{ID: id, Volume: vs, Path: clean, Max: max})
+	pr := pc.pr
+	s.copies.add(pc)
 	defer func() {
-		s.copies.mu.Lock()
-		delete(s.copies.m, key)
-		s.copies.mu.Unlock()
+		s.copies.drop(pc)
 		pr.CloseWithError(errCopyOwnerGone) // the node's upload, if any, fails now
 	}()
 	// The owner leaving wakes a read blocked on a slow node at once.
@@ -272,11 +211,7 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 		return ctx.Err()
 	case <-timer.C:
 		// An answer may have been claimed just now: take it if so.
-		s.copies.mu.Lock()
-		delete(s.copies.m, key)
-		answered := pc.answered
-		s.copies.mu.Unlock()
-		if !answered {
+		if !s.copies.drop(pc) {
 			return serviceErr(KindUnavailable, "the node holding %s did not answer within %s; is its agent running?", app, wait)
 		}
 		ans = <-pc.answer
@@ -372,7 +307,7 @@ func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p prin
 		return
 	}
 	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-	body := &idleReader{r: http.MaxBytesReader(w, r.Body, pc.nc.Max+copySlack), rc: http.NewResponseController(w), idle: s.idle()}
+	body := &idleReader{r: http.MaxBytesReader(w, r.Body, pc.req.Max+copySlack), rc: http.NewResponseController(w), idle: s.idle()}
 	_, err := io.Copy(pc.pw, body)
 	var tooBig *http.MaxBytesError
 	switch {

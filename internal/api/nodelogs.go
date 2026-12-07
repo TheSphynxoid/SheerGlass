@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +11,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -71,76 +68,16 @@ func checkLogsSince(since time.Duration) error {
 	return nil
 }
 
-// logsTable holds the pending node log reads, by org and id. Only
-// readNodeLogs adds and removes them.
-type logsTable struct {
-	mu sync.Mutex
-	m  map[string]*pendingLogs
-}
+// logsTable holds the pending node log reads. Only readNodeLogs adds
+// and removes them.
+type logsTable = pendingTable[NodeLogs, string]
 
-func newLogsTable() *logsTable { return &logsTable{m: map[string]*pendingLogs{}} }
+func newLogsTable() *logsTable { return newPendingTable[NodeLogs, string]() }
 
 // pendingLogs is one node's part of a log read between the request and
-// the node's answer. The node's handler writes the lines into pw; the
-// merge reads pr.
-type pendingLogs struct {
-	org, node, id string
-	nl            NodeLogs
-	delivered     bool        // handed to the node
-	answered      bool        // the node's answer arrived (once)
-	answer        chan string // the node's refusal, "" for lines (buffered)
-	pr            *io.PipeReader
-	pw            *io.PipeWriter
-}
-
-func newLogsID() (string, error) {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return "lg-" + hex.EncodeToString(b), nil
-}
-
-// take hands out the node's undelivered reads, marking them delivered.
-func (t *logsTable) take(org, node string) []NodeLogs {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var out []NodeLogs
-	for _, pl := range t.m {
-		if pl.org == org && pl.node == node && !pl.delivered {
-			pl.delivered = true
-			out = append(out, pl.nl)
-		}
-	}
-	slices.SortFunc(out, func(a, b NodeLogs) int { return strings.Compare(a.ID, b.ID) })
-	return out
-}
-
-// claim takes the node's answer to read id: only the node it was handed
-// to, once. nil when there is no such read for this node.
-func (t *logsTable) claim(org, node, id, refusal string) *pendingLogs {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	pl, ok := t.m[copyKey(org, id)]
-	if !ok || pl.node != node || !pl.delivered || pl.answered {
-		return nil
-	}
-	pl.answered = true
-	pl.answer <- refusal // buffered: never blocks
-	return pl
-}
-
-// drop removes reads from the table and reports whether the last one was
-// answered (an answer claimed just before is still taken).
-func (t *logsTable) drop(pls ...*pendingLogs) (answered bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, pl := range pls {
-		delete(t.m, copyKey(pl.org, pl.id))
-		answered = pl.answered
-	}
-	return answered
-}
+// the node's answer (its refusal, "" for lines). The node's handler
+// writes the lines into pw; the merge reads pr.
+type pendingLogs = pending[NodeLogs, string]
 
 // AppLogContainers is the containers of a node's assignment a read of
 // app's logs names: app's own (managed, labelled with app, of service
@@ -248,21 +185,16 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 	share := MaxLogsRead / int64(len(asked))
 	var pls []*pendingLogs
 	for _, node := range asked {
-		id, err := newLogsID()
+		id, err := newPendingID("lg-")
 		if err != nil {
 			return nil, err
 		}
-		pr, pw := io.Pipe()
-		pls = append(pls, &pendingLogs{org: org, node: node, id: id, answer: make(chan string, 1), pr: pr, pw: pw,
-			nl: NodeLogs{ID: id, App: app, Containers: cs[node], Since: from, Max: share}})
+		pls = append(pls, newPending[NodeLogs, string](org, node, id,
+			NodeLogs{ID: id, App: app, Containers: cs[node], Since: from, Max: share}))
 	}
 
 	rctx, cancel := context.WithCancel(ctx)
-	s.logReads.mu.Lock()
-	for _, pl := range pls {
-		s.logReads.m[copyKey(org, pl.id)] = pl
-	}
-	s.logReads.mu.Unlock()
+	s.logReads.add(pls...)
 	deadline := time.Now().Add(wait)
 	srcs := make([]io.Reader, len(pls))
 	for i, pl := range pls {
@@ -658,7 +590,7 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 		return
 	}
 	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-	body := &idleReader{r: http.MaxBytesReader(w, r.Body, pl.nl.Max+logsSlack), rc: http.NewResponseController(w), idle: s.idle()}
+	body := &idleReader{r: http.MaxBytesReader(w, r.Body, pl.req.Max+logsSlack), rc: http.NewResponseController(w), idle: s.idle()}
 	_, err := io.Copy(pl.pw, body)
 	var tooBig *http.MaxBytesError
 	switch {
