@@ -430,15 +430,15 @@ func TestNodeLogsContainersOfTheApp(t *testing.T) {
 		c("sg-blog-web", resolve.LabelApp, "blog", resolve.LabelService, "web"),
 		c("unlabelled"),
 	}}
-	got := fmt.Sprint(appLogContainers(a, "galerie", ""))
+	got := fmt.Sprint(AppLogContainers(a, "galerie", ""))
 	if want := "[{sg-galerie-web web} {sg-galerie-api-1 api} {sg-galerie-db }]"; got != want {
 		t.Errorf("all: %s, want %s", got, want)
 	}
-	got = fmt.Sprint(appLogContainers(a, "galerie", "web"))
+	got = fmt.Sprint(AppLogContainers(a, "galerie", "web"))
 	if want := "[{sg-galerie-web web}]"; got != want {
 		t.Errorf("web: %s, want %s", got, want)
 	}
-	if got := appLogContainers(a, resolve.PlatformApp, ""); len(got) != 0 {
+	if got := AppLogContainers(a, resolve.PlatformApp, ""); len(got) != 0 {
 		t.Errorf("platform: %+v", got)
 	}
 

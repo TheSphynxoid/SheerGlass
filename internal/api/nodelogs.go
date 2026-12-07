@@ -142,10 +142,14 @@ func (t *logsTable) drop(pls ...*pendingLogs) (answered bool) {
 	return answered
 }
 
-// appLogContainers is the containers of a node's assignment a read of
+// AppLogContainers is the containers of a node's assignment a read of
 // app's logs names: app's own (managed, labelled with app, of service
-// when one is given), never a run's or a platform one.
-func appLogContainers(a model.Assignment, app, service string) []NodeLogsContainer {
+// when one is given), never a run's or a platform one. A resource's
+// container has Service "" and is named only when no service is given,
+// as the store's service filter matches the service label alone. It is
+// exported so the agent's tests can check the agent reads what the
+// server names.
+func AppLogContainers(a model.Assignment, app, service string) []NodeLogsContainer {
 	if app == resolve.PlatformApp {
 		return nil
 	}
@@ -184,7 +188,7 @@ func (s *Service) logContainers(ctx context.Context, org, app, service string) (
 		if err := json.Unmarshal([]byte(raw), &f); err != nil {
 			return nil, fmt.Errorf("fragment %s on %s: %w", app, node, err)
 		}
-		out[node] = appLogContainers(f, app, service)
+		out[node] = AppLogContainers(f, app, service)
 	}
 	return out, rows.Err()
 }

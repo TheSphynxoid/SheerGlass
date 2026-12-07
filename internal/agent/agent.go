@@ -87,6 +87,9 @@ type Agent struct {
 	logMu   sync.Mutex
 	logging map[string]bool // log reads in progress, by id
 	logWG   sync.WaitGroup  // their goroutines
+	// logReadTimeout bounds a log read's engine calls (defaultLogReadTimeout
+	// when 0).
+	logReadTimeout time.Duration
 }
 
 // New returns an Agent with the production intervals.

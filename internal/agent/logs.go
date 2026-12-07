@@ -17,17 +17,28 @@ import (
 
 // Log reads. The control plane hands out reads with the node's runs. For
 // each one the agent checks that every named container is a managed,
-// non-run container of the read's app and service (from the engine's own
-// labels, never from the read), reads each from Since, rewrites each line
-// to "<time> <service> <message>", merges the containers by time and keeps
-// the newest whole lines within Max. The answer is held in memory (at most
-// Max bytes per container while reading, Max bytes when merged) and sent in
-// one upload. The agent's log and its refusals name reads, apps and
-// containers only, never log content.
+// non-run container of the read's app and service, or of one of its
+// resources when the read names no service (from the engine's own labels,
+// never from the read), reads each from Since, rewrites each line to
+// "<time> <service> <message>" (a resource's container name in place of the
+// service), merges the containers by time and keeps the newest whole lines
+// within the read's max, clamped to api.MaxLogsRead. The answer is held in
+// memory, roughly two to three times that clamped max per read (the merged
+// lines, the container being read, and their merge), and sent in one
+// upload. The listing and the reading must end within the read timeout;
+// the upload need not. The agent's log and its refusals name reads, apps
+// and containers only, never log content.
 
 // maxActiveLogReads is how many log reads a node serves at once; more are
 // refused (the owner may try again).
 const maxActiveLogReads = 4
+
+// defaultLogReadTimeout bounds a read's engine calls (listing, then reading
+// every container). The server waits a minute for an answer to start
+// (defaultLogsWait, which is defaultCopyWait, in internal/api) and the
+// agent starts its answer only once everything is read and merged, so this
+// stays a little under that. The upload has no such short bound.
+const defaultLogReadTimeout = 50 * time.Second
 
 const (
 	// maxLogMessage is the longest message of one line sent; the rest of a
@@ -74,17 +85,24 @@ func (a *Agent) startLogReads(ctx context.Context, rs []api.NodeLogs) {
 }
 
 // ownedBy reports whether o is a managed, non-run container of app's
-// service.
+// service, or, when service is "", of one of app's resources (the resource
+// label set, no service label).
 func ownedBy(o runtime.Observed, app, service string) bool {
-	if app == "" || app == resolve.PlatformApp || service == "" {
+	if app == "" || app == resolve.PlatformApp {
 		return false
 	}
 	l := o.Labels
-	if l[resolve.LabelManaged] != "true" || l[resolve.LabelApp] != app || l[resolve.LabelService] != service {
+	if l[resolve.LabelManaged] != "true" || l[resolve.LabelApp] != app {
 		return false
 	}
-	_, isRun := l[resolve.LabelRun]
-	return !isRun
+	if _, isRun := l[resolve.LabelRun]; isRun {
+		return false
+	}
+	if service == "" {
+		_, hasService := l[resolve.LabelService]
+		return l[resolve.LabelResource] != "" && !hasService
+	}
+	return l[resolve.LabelService] == service
 }
 
 // answerLogs answers read r, or refuses it with refusal when that is set.
@@ -104,50 +122,12 @@ func (a *Agent) answerLogs(ctx context.Context, r api.NodeLogs, refusal error) {
 		refuse(errors.New("the read has no max"))
 		return
 	}
-	obs, err := a.Runtime.Running(ctx)
+	all, cut, err := a.readLogs(ctx, r)
 	if err != nil {
-		refuse(errors.New("the node could not list its containers"))
+		if ctx.Err() == nil {
+			refuse(err)
+		}
 		return
-	}
-	byName := make(map[string]runtime.Observed, len(obs))
-	for _, o := range obs {
-		byName[o.Name] = o
-	}
-	// Check every container before reading any.
-	var present []api.NodeLogsContainer
-	for _, c := range r.Containers {
-		o, ok := byName[c.Name]
-		if !ok {
-			continue // gone: skipped
-		}
-		if !ownedBy(o, r.App, c.Service) {
-			refuse(fmt.Errorf("container %s is not one of %s's", c.Name, r.App))
-			return
-		}
-		present = append(present, c)
-	}
-	// The server is trusted no further than the most one read may carry.
-	// (A Max of 0 or less was refused above.)
-	max := min(r.Max, api.MaxLogsRead)
-	var all []logLine
-	cut := false
-	for _, c := range present {
-		s := newLogSink(c.Service, r.Since, max)
-		err := a.Runtime.ContainerLogs(ctx, c.Name, r.Since, s)
-		s.flush()
-		if errors.Is(err, runtime.ErrNoContainer) {
-			continue // gone since it was listed
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			refuse(fmt.Errorf("the node could not read the logs of container %s", c.Name))
-			return
-		}
-		var dropped bool
-		all, dropped = mergeTrim(all, s.q, max)
-		cut = cut || s.dropped || dropped
 	}
 	var body bytes.Buffer
 	if cut {
@@ -164,6 +144,79 @@ func (a *Agent) answerLogs(ctx context.Context, r api.NodeLogs, refusal error) {
 		return
 	}
 	a.logf("sheerglass-agent: %s: sent (%d bytes)", what, n)
+}
+
+// errLogReadTooLong refuses a read whose engine calls outlast the read
+// timeout.
+var errLogReadTooLong = errors.New("the read took too long")
+
+// readLogs checks and reads r's containers within the read timeout and
+// returns their merged lines and whether any were cut. Its errors are
+// refusals naming containers only; when ctx ends the error is ctx's.
+func (a *Agent) readLogs(ctx context.Context, r api.NodeLogs) (all []logLine, cut bool, err error) {
+	timeout := a.logReadTimeout
+	if timeout <= 0 {
+		timeout = defaultLogReadTimeout
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// tooLong turns an error caused by the timeout into the fixed refusal.
+	tooLong := func(e error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if rctx.Err() != nil {
+			return errLogReadTooLong
+		}
+		return e
+	}
+	obs, err := a.Runtime.Running(rctx)
+	if err != nil {
+		return nil, false, tooLong(errors.New("the node could not list its containers"))
+	}
+	byName := make(map[string]runtime.Observed, len(obs))
+	for _, o := range obs {
+		byName[o.Name] = o
+	}
+	// Check every container before reading any.
+	var present []api.NodeLogsContainer
+	for _, c := range r.Containers {
+		o, ok := byName[c.Name]
+		if !ok {
+			continue // gone: skipped
+		}
+		if !ownedBy(o, r.App, c.Service) {
+			return nil, false, fmt.Errorf("container %s is not one of %s's", c.Name, r.App)
+		}
+		present = append(present, c)
+	}
+	// The server is trusted no further than the most one read may carry.
+	// (A Max of 0 or less was refused before.)
+	max := min(r.Max, api.MaxLogsRead)
+	for _, c := range present {
+		// A resource's lines carry its container name, as the store's do
+		// when a line has no service; the field is never empty.
+		label := c.Service
+		if label == "" {
+			label = c.Name
+		}
+		s := newLogSink(label, r.Since, max)
+		err := a.Runtime.ContainerLogs(rctx, c.Name, r.Since, s)
+		s.flush()
+		if errors.Is(err, runtime.ErrNoContainer) {
+			continue // gone since it was listed
+		}
+		if err != nil {
+			return nil, false, tooLong(fmt.Errorf("the node could not read the logs of container %s", c.Name))
+		}
+		if rctx.Err() != nil {
+			return nil, false, tooLong(errLogReadTooLong)
+		}
+		var dropped bool
+		all, dropped = mergeTrim(all, s.q, max)
+		cut = cut || s.dropped || dropped
+	}
+	return all, cut, nil
 }
 
 // mergeTrim merges add into acc by time and keeps the newest lines within
@@ -183,6 +236,7 @@ func mergeTrim(acc, add []logLine, max int64) (merged []logLine, dropped bool) {
 		size -= int64(len(merged[drop].text))
 		drop++
 	}
+	clear(merged[:drop]) // let the dropped strings go with the backing array
 	return merged[drop:], drop > 0
 }
 
@@ -281,6 +335,7 @@ func (s *logSink) flush() {
 	s.size += int64(len(text))
 	for s.size > s.max {
 		s.size -= int64(len(s.q[0].text))
+		s.q[0] = logLine{} // let the dropped string go with the backing array
 		s.q = s.q[1:]
 		s.dropped = true
 	}

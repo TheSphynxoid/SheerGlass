@@ -149,6 +149,45 @@ func TestAgentLogsRefusesForeignContainer(t *testing.T) {
 			}
 		})
 	}
+	// A container asked for with no service must be a resource's: one with
+	// the resource label and no service label, and otherwise of the app.
+	resource := func(name string, edit func(map[string]string)) runtime.Observed {
+		o := appObserved(name, "g", "")
+		delete(o.Labels, resolve.LabelService)
+		o.Labels[resolve.LabelResource] = "db"
+		edit(o.Labels)
+		return o
+	}
+	for _, o := range []runtime.Observed{
+		appObserved("sg-g-web-2", "g", "web"), // a service's container asked for as a resource
+		resource("no-resource-label", func(l map[string]string) { delete(l, resolve.LabelResource) }),
+		resource("empty-resource-label", func(l map[string]string) { l[resolve.LabelResource] = "" }),
+		resource("both-labels", func(l map[string]string) { l[resolve.LabelService] = "" }),
+		resource("other-app", func(l map[string]string) { l[resolve.LabelApp] = "h" }),
+		resource("run-resource", func(l map[string]string) { l[resolve.LabelRun] = "x" }),
+		resource("unmanaged-resource", func(l map[string]string) { delete(l, resolve.LabelManaged) }),
+	} {
+		t.Run("as resource "+o.Name, func(t *testing.T) {
+			rt := &fakeRuntime{running: []runtime.Observed{o}, logs: map[string][]string{o.Name: {ts(2) + " secret\n"}}}
+			s := newLogServer(t)
+			a := logsAgent(t, s, rt)
+			runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: o.Name}}})
+			got, ok := s.answer("r1")
+			if !ok || got.refusal != "container "+o.Name+" is not one of g's" || got.body != "" || len(rt.readNames) != 0 {
+				t.Fatalf("answer = %+v, %v, read %v", got, ok, rt.readNames)
+			}
+		})
+	}
+	t.Run("resource asked for as a service", func(t *testing.T) {
+		o := resource("sg-g-db", func(map[string]string) {})
+		rt := &fakeRuntime{running: []runtime.Observed{o}, logs: map[string][]string{o.Name: {ts(2) + " secret\n"}}}
+		s := newLogServer(t)
+		a := logsAgent(t, s, rt)
+		runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: o.Name, Service: "db"}}})
+		if got, _ := s.answer("r1"); got.refusal == "" || len(rt.readNames) != 0 {
+			t.Fatalf("answer = %+v, read %v", got, rt.readNames)
+		}
+	})
 	t.Run("platform", func(t *testing.T) {
 		rt := &fakeRuntime{running: []runtime.Observed{appObserved("ing", resolve.PlatformApp, "web")}, logs: map[string][]string{"ing": {ts(1) + " x\n"}}}
 		s := newLogServer(t)
@@ -278,5 +317,52 @@ func TestAgentLogsBusyRefused(t *testing.T) {
 		if got, ok := s.answer(fmt.Sprintf("r%d", i)); !ok || got.refusal != "" {
 			t.Fatalf("r%d = %+v, %v", i, got, ok)
 		}
+	}
+}
+
+// mergeTrim does not keep the lines it drops alive in the backing array.
+func TestMergeTrimReleasesDroppedLines(t *testing.T) {
+	base := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	acc := make([]logLine, 2, 8) // room, so the merge shares acc's array
+	acc[0] = logLine{t: base, text: "old-1\n"}
+	acc[1] = logLine{t: base.Add(time.Second), text: "old-2\n"}
+	got, dropped := mergeTrim(acc, []logLine{{t: base.Add(2 * time.Second), text: "new\n"}}, 4)
+	if !dropped || len(got) != 1 || got[0].text != "new\n" {
+		t.Fatalf("got %+v, dropped %v", got, dropped)
+	}
+	if acc[0].text != "" || acc[1].text != "" {
+		t.Fatalf("dropped lines still held: %+v", acc)
+	}
+}
+
+// A read whose engine calls do not finish within the read timeout is
+// refused with a fixed text, so a stuck Docker call does not hold a slot.
+func TestAgentLogsReadTimesOut(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	rt := &fakeRuntime{block: block, running: []runtime.Observed{appObserved("c", "g", "web")}, logs: map[string][]string{"c": {ts(1) + " secret\n"}}}
+	s := newLogServer(t)
+	a := logsAgent(t, s, rt)
+	a.logReadTimeout = 50 * time.Millisecond
+	done := make(chan struct{})
+	go func() {
+		runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read did not end")
+	}
+	if got, ok := s.answer("r1"); !ok || got.refusal != "the read took too long" || got.body != "" {
+		t.Fatalf("answer = %+v, %v", got, ok)
+	}
+}
+
+// The read timeout stays under the server's wait for an answer to start
+// (a minute), with room for the upload to begin.
+func TestLogReadTimeoutUnderTheServersWait(t *testing.T) {
+	if defaultLogReadTimeout >= time.Minute || defaultLogReadTimeout < 30*time.Second {
+		t.Fatalf("defaultLogReadTimeout = %s", defaultLogReadTimeout)
 	}
 }
