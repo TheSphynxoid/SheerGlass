@@ -100,9 +100,12 @@ gen
 # ".dirty" with uncommitted changes. Without any tag: v0.0.0+g<commit>.
 version=$(sh scripts/version.sh)
 
+# -s -w leaves out the symbol table and DWARF debug data: about a third of
+# each binary. Panics still print file and line (that table stays), and
+# `go version -m` still reads the build info.
 build() { # os arch cmd outname
 	mkdir -p "bin/$1-$2"
-	GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-X main.version=$version" -o "bin/$1-$2/$4" "./cmd/$3"
+	GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "bin/$1-$2/$4" "./cmd/$3"
 }
 for arch in amd64 arm64; do
 	build linux $arch sheerglassd sheerglassd
