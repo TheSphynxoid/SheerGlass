@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -251,11 +252,32 @@ func TestTLSOnlyEndToEnd(t *testing.T) {
 	}
 }
 
+// lockedBuffer is a bytes.Buffer safe for a writer and a reader at once.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestPinNeverSentAsCredentialNorLogged(t *testing.T) {
 	f := newPinFixture(t)
-	var logs bytes.Buffer
+	// The server's connection goroutines log (a refused handshake) while
+	// the test reads, so the buffer is shared under a lock.
+	var logs lockedBuffer
+	prev := log.Writer()
 	log.SetOutput(&logs)
-	defer log.SetOutput(log.Writer())
+	defer log.SetOutput(prev)
 	var sawAuth []string
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth = append(sawAuth, r.Header.Get("Authorization"))
