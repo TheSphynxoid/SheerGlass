@@ -318,9 +318,15 @@ func TestRotateKeyWhileStoppedStages(t *testing.T) {
 	})
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	for _, q := range fs.queries {
-		if !strings.Contains(q, "rotate=1") || !strings.Contains(q, "seal=1") {
-			t.Errorf("poll query %q: want seal=1 and rotate=1 with a staged key", q)
+	// Every poll asks for sealing; until the new key is reported (the
+	// rotation is done after that, and nothing is staged) it also asks for
+	// a challenge.
+	for i, q := range fs.queries {
+		if !strings.Contains(q, "seal=1") {
+			t.Errorf("poll query %q: want seal=1", q)
+		}
+		if !fs.keyedPoll[i] && !strings.Contains(q, "rotate=1") {
+			t.Errorf("poll query %q: want rotate=1 with a staged key", q)
 		}
 	}
 	// The first report with a key carries the staged key and the opened
