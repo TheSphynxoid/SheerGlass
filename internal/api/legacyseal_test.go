@@ -3,11 +3,15 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
@@ -358,5 +362,181 @@ func TestPre011VaultValueMatchSealsWhatTheSpecMisses(t *testing.T) {
 	}
 	if c, _ := container(storedPlain(t, f), "sg-galerie-web"); !slices.Contains(c.Sealed, "OLD_KEY") {
 		t.Errorf("OLD_KEY not sealed: sealed %v", c.Sealed)
+	}
+}
+
+// A fragment on a keyed node whose backfill cannot be written (the
+// database failing at start): its app's containers are still never served
+// in the clear. They are sealed whole as they are served, and nothing is
+// recreated.
+func TestPre011UncheckedFragmentIsNeverServedInTheClear(t *testing.T) {
+	f := sealedGalerie(t)
+	ctx := context.Background()
+	asPre011(t, f)
+	k := f.keyNode(t)
+	before := configHashes(storedPlain(t, f))
+	fail := func() error { return errors.New("the database is failing") }
+	f.srv.service.beforeBackfillWrite.Store(&fail)
+	if err := f.srv.service.ResealAll(ctx); err == nil {
+		t.Error("ResealAll: no error for a write that failed")
+	}
+	a, served := f.servedAssignment(t)
+	noneIn(t, "served assignment", served, legacySecrets)
+	opened := openedCopy(t, a, k)
+	if c, _ := container(opened, "sg-galerie-api"); c.Env["SESSION_SECRET"] != sessionSecret {
+		t.Error("the node would not be sent SESSION_SECRET")
+	}
+	if got := configHashes(opened); !maps.Equal(got, before) {
+		t.Errorf("config hashes moved: %v -> %v", before, got)
+	}
+	if apps := f.srv.service.unchecked.apps(org, f.nodeID); !slices.Equal(apps, []string{"galerie"}) {
+		t.Errorf("unchecked apps = %v", apps)
+	}
+	if msg := warningOf(t, f, WarnLegacyUnchecked); !strings.Contains(msg, "galerie") {
+		t.Errorf("warning = %q", msg)
+	}
+}
+
+// A fragment that does not parse on a keyed node: the node cannot be
+// composed, and what it is sent never holds the app's secrets.
+func TestPre011UnparseableFragmentIsNeverServedInTheClear(t *testing.T) {
+	f := sealedGalerie(t)
+	ctx := context.Background()
+	asPre011(t, f)
+	f.keyNode(t)
+	if _, err := f.st.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, "{not json", org, "galerie"); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.service.ResealAll(ctx)
+	_, body := f.nodeCall(t, http.MethodGet, "/v1/nodes/"+f.nodeID+"/assignment?after=0", true)
+	noneIn(t, "served answer", body, legacySecrets)
+}
+
+// pgGalerie is galerie deployed with the real postgres driver (its
+// password generated into the vault as DB_PASSWORD), stored as before 0.11,
+// on a keyed node. It returns the 0.11 secret env, the database password,
+// and the node's key.
+func pgGalerie(t *testing.T) (*fixture, map[string][]string, string) {
+	t.Helper()
+	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
+		o.Data = postgres.New(o.Vault, postgres.Options{})
+	})
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "galerie")
+	pw, err := f.vault.Resolve(ctx, org, "galerie", "DB_PASSWORD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := asPre011(t, f)
+	f.keyNode(t)
+	return f, want, pw
+}
+
+// The backfill never creates a secret: with the database password gone
+// from the vault, the driver is not let generate one, so the db container
+// cannot be told and is sealed whole, with nothing added to the vault.
+func TestPre011BackfillCreatesNoSecret(t *testing.T) {
+	f, _, pw := pgGalerie(t)
+	ctx := context.Background()
+	if _, err := f.vault.Delete(ctx, org, "galerie", "DB_PASSWORD", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	sets := countAction(f.auditActions(t), "secret.set")
+	if err := f.srv.service.ResealAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.vault.Resolve(ctx, org, "galerie", "DB_PASSWORD"); err == nil {
+		t.Error("the backfill created DB_PASSWORD")
+	}
+	if n := countAction(f.auditActions(t), "secret.set"); n != sets {
+		t.Errorf("secret.set entries %d -> %d", sets, n)
+	}
+	body, _ := f.storedBody(t)
+	noneIn(t, "stored assignment", body, []string{pw, sessionSecret})
+	db, _ := container(storedPlain(t, f), "sg-galerie-db")
+	if !slices.Equal(db.SecretEnv, slices.Sorted(maps.Keys(db.Env))) {
+		t.Errorf("db secret env %v, want every env name (sealed whole)", db.SecretEnv)
+	}
+}
+
+// A database password changed in the vault since the deploy: the stored
+// values match no vault value, so only the driver (POSTGRES_PASSWORD) and
+// the spec with the driver's secret outputs (DATABASE_URL) can tell them.
+func TestPre011RotatedDatabasePasswordIsToldByTheDriver(t *testing.T) {
+	f, want, pw := pgGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, org, "galerie", "DB_PASSWORD", "rotated-db-password", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.service.ResealAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := f.storedBody(t)
+	noneIn(t, "stored assignment", body, []string{pw, sessionSecret})
+	for _, c := range storedPlain(t, f).Containers {
+		if c.Labels[resolve.LabelApp] == "galerie" && !slices.Equal(c.SecretEnv, want[c.Name]) {
+			t.Errorf("%s: secret env %v, want %v", c.Name, c.SecretEnv, want[c.Name])
+		}
+	}
+}
+
+// Overrides that cannot be read make every container of the app one that
+// cannot be told: sealed whole, and warned of.
+func TestPre011UnreadableOverridesSealWhole(t *testing.T) {
+	f := sealedGalerie(t)
+	ctx := context.Background()
+	asPre011(t, f)
+	f.keyNode(t)
+	if _, err := f.st.Q().ExecContext(ctx, `ALTER TABLE overrides RENAME TO overrides_gone`); err != nil {
+		t.Fatal(err)
+	}
+	// The backfill alone while they cannot be read (the reseal reads them
+	// too), then the start's reseal.
+	if _, err := f.srv.service.backfillSecretEnv(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Q().ExecContext(ctx, `ALTER TABLE overrides_gone RENAME TO overrides`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.service.ResealAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := f.storedBody(t)
+	noneIn(t, "stored assignment", body, legacySecrets)
+	api, _ := container(storedPlain(t, f), "sg-galerie-api")
+	if !slices.Equal(api.SecretEnv, slices.Sorted(maps.Keys(api.Env))) {
+		t.Errorf("api secret env %v, want every env name", api.SecretEnv)
+	}
+	if msg := warningOf(t, f, WarnLegacySealedWhole); !strings.Contains(msg, "galerie") {
+		t.Errorf("warning = %q", msg)
+	}
+}
+
+// An app whose containers have no env, stored before 0.11 with a spec
+// that cannot be read: nothing to seal, so nothing is written, audited or
+// warned of, at any start.
+func TestPre011NothingToSealIsNotRecorded(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Q().ExecContext(ctx, `UPDATE deployments SET spec_version=999 WHERE org_id=? AND app=?`, org, "blog"); err != nil {
+		t.Fatal(err)
+	}
+	f.keyNode(t)
+	for i := 0; i < 2; i++ {
+		if err := f.srv.service.ResealAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countAction(f.auditActions(t), legacySealedAction); n != 0 {
+		t.Errorf("%d %s entries for an app with nothing to seal", n, legacySealedAction)
+	}
+	if msg := warningOf(t, f, WarnLegacySealedWhole); msg != "" {
+		t.Errorf("warning = %q", msg)
 	}
 }

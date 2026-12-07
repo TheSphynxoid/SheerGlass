@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
@@ -148,31 +149,77 @@ func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *m
 	if err != nil {
 		return nil, err
 	}
-	behind, err := sealedBehind(ctx, s.st, org, nodeID, a)
+	behind, err := s.checkedBehind(ctx, org, nodeID, a)
 	if err != nil {
 		return nil, err
 	}
-	if a.SealedTo == want && !behind {
-		return a, nil
-	}
-	if err := s.resealNode(ctx, org, nodeID); err != nil {
-		return nil, err
-	}
-	a, err = s.assignment(ctx, org, nodeID)
-	if err != nil {
-		return nil, err
-	}
-	if a != nil && a.SealedTo != want {
-		return nil, fmt.Errorf("assignment of %s is not sealed to its key", nodeID)
-	}
-	if a != nil {
-		if behind, err := sealedBehind(ctx, s.st, org, nodeID, a); err != nil {
+	if a.SealedTo != want || behind {
+		if err := s.resealNode(ctx, org, nodeID); err != nil {
 			return nil, err
-		} else if behind {
-			return nil, fmt.Errorf("assignment of %s leaves secret values unsealed", nodeID)
+		}
+		if a, err = s.assignment(ctx, org, nodeID); err != nil {
+			return nil, err
+		}
+		if a != nil && a.SealedTo != want {
+			return nil, fmt.Errorf("assignment of %s is not sealed to its key", nodeID)
+		}
+		if a != nil {
+			if behind, err := s.checkedBehind(ctx, org, nodeID, a); err != nil {
+				return nil, err
+			} else if behind {
+				return nil, fmt.Errorf("assignment of %s leaves secret values unsealed", nodeID)
+			}
 		}
 	}
-	return a, nil
+	if a == nil || a.SealedTo == "" {
+		return a, nil
+	}
+	return a, s.sealUnchecked(ctx, org, nodeID, a)
+}
+
+// sealChecks remembers, per node, the generation of the stored assignment
+// sealedBehind last found clean, so a node is not checked again at every
+// serve. A backfill clears it: it changes fragments without a new
+// generation.
+type sealChecks struct {
+	mu sync.Mutex
+	m  map[string]int64 // nodeKey -> clean generation
+}
+
+func (c *sealChecks) clean(k string, gen int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	g, ok := c.m[k]
+	return ok && g == gen
+}
+
+func (c *sealChecks) set(k string, gen int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]int64{}
+	}
+	c.m[k] = gen
+}
+
+func (c *sealChecks) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m = nil
+}
+
+// checkedBehind is sealedBehind, skipped for a generation already found
+// clean since the last backfill.
+func (s *Service) checkedBehind(ctx context.Context, org, nodeID string, a *model.Assignment) (bool, error) {
+	k := nodeKey(org, nodeID)
+	if a.Generation > 0 && s.sealChecked.clean(k, a.Generation) {
+		return false, nil
+	}
+	behind, err := sealedBehind(ctx, s.st, org, nodeID, a)
+	if err == nil && !behind && a.Generation > 0 {
+		s.sealChecked.set(k, a.Generation)
+	}
+	return behind, err
 }
 
 // sealedBehind reports whether a, nodeID's stored assignment, is sealed to
@@ -253,6 +300,7 @@ func (s *Service) ResealAll(ctx context.Context) error {
 		// The backfill comes first and does not need the node list: a
 		// failure to list nodes must not leave apps unfilled.
 		backfilled, err := s.backfillSecretEnv(ctx, o.ID)
+		s.sealChecked.reset() // fragments changed without a new generation
 		if err != nil {
 			// The cause names apps, nodes and containers, never values.
 			log.Printf("sheerglassd: org %s: filling in the secret env of apps deployed before sealing: %v", o.ID, err)

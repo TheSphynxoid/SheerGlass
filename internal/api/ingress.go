@@ -47,10 +47,6 @@ func (s *Service) publicEntry(org string, snap *settings.Snapshot) *ingress.Publ
 	if snap.Public.Mode != settings.PublicTunnel || snap.Public.Hostname == "" || s.publicListen == "" || org != s.settings.DefaultOrg() {
 		return nil
 	}
-	// Routed only to an address of this host (publiclocal.go); Status warns.
-	if s.publicListenProblem(snap.Ingress.EdgeSubnet) != "" {
-		return nil
-	}
 	return &ingress.PublicEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen}
 }
 
@@ -67,10 +63,6 @@ func (s *Service) publicEntry(org string, snap *settings.Snapshot) *ingress.Publ
 func (s *Service) directEntry(ctx context.Context, org string, snap *settings.Snapshot, nodeID string) (*ingress.DirectEntry, error) {
 	if snap.Public.Mode != settings.PublicDirect || snap.Public.Hostname == "" || s.publicListen == "" ||
 		nodeID == "" || org != s.settings.DefaultOrg() {
-		return nil, nil
-	}
-	// Routed only to an address of this host (publiclocal.go); Status warns.
-	if s.publicListenProblem(snap.Ingress.EdgeSubnet) != "" {
 		return nil, nil
 	}
 	d := &ingress.DirectEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen, DNS01: snap.Public.DNS01}

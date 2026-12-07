@@ -324,6 +324,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	// Routed only to sg-edge's reported gateway (publiclocal.go); decided
+	// before the transaction, which the stored assignment is read outside of.
+	gatedPub, direct, err := s.gatePublic(ctx, a.Org, ingID, s.publicEntry(a.Org, snap), direct)
+	if err != nil {
+		return DeployResponse{}, err
+	}
 	if h := s.beforeDeployTx.Load(); h != nil {
 		(*h)()
 	}
@@ -391,7 +397,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return errDeployRetry{"the app changed since the redeploy was planned; try again"}
 			}
 		}
-		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: s.publicEntry(a.Org, cur), direct: direct}
+		public := s.publicEntry(a.Org, cur)
+		if gatedPub == nil {
+			public = nil
+		}
+		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: public, direct: direct}
 		version, err := tx.PutSpec(ctx, a.Org, app, []byte(req.Spec), digest)
 		if err != nil {
 			return err

@@ -925,3 +925,25 @@ func (d *Driver) probeContainer(ctx context.Context, chk httpCheck, ip netip.Add
 	}
 	return probeHTTP(ctx, d.probe, "http://"+netip.AddrPortFrom(ip, uint16(chk.port)).String()+path)
 }
+
+// NetworkGateway returns the IPv4 gateway Docker gave the managed network
+// name ("" when there is none: no such network, or one SheerGlass does not
+// manage, whose gateway is never reported). It only inspects.
+func (d *Driver) NetworkGateway(ctx context.Context, name string) (string, error) {
+	n, err := d.cli.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect network %s: %w", name, err)
+	}
+	if n.Network.Name != name || !isManaged(n.Network.Labels, d.Selector) {
+		return "", nil
+	}
+	for _, c := range n.Network.IPAM.Config {
+		if c.Gateway.Is4() {
+			return c.Gateway.String(), nil
+		}
+	}
+	return "", nil
+}

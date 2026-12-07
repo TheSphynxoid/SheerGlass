@@ -498,14 +498,15 @@ listed.
   sealed.
 - **The edge network's gateway depends on when it was made.** An `sg-edge`
   created before 0.11.1 has its gateway at the first address of its dynamic
-  range (`.128`), a new one at the subnet's first host (`.1`); both pass
-  `CheckPublicListen`. What keeps the wrong one from being routed to is that
-  the public entry is routed only while `public_listen` is an address of
-  this host (sheerglassd runs on the ingress node). `upgrade` checks against
-  the default edge subnet only (it does not read the settings). The
-  docker-tagged tests in `internal/runtime/docker` (`edge_docker_test.go`)
-  cover the gateway against a real Docker; they run only with `-tags
-  docker`, not in `go test ./...`.
+  range (`.128`), a new one at the subnet's first host (`.1`). The public
+  entry is routed only to the gateway the ingress node's agent reports. That
+  gateway is kept in memory only: after a start, until the node reports, the
+  stored route is kept as it is, and an agent older than 0.11.1 never
+  reports it (its route is then never added or removed by the control
+  plane). `upgrade` checks the host's own address against the default edge
+  subnet only. The docker-tagged tests in `internal/runtime/docker`
+  (`edge_docker_test.go`) cover the gateway against a real Docker; they run
+  only with `-tags docker`, not in `go test ./...`.
 - **Apps deployed before 0.11 are sealed by names told after the fact.**
   At its start the control plane fills in their secret env names from the
   spec of the deployment, today's overrides, the data driver and the app's
@@ -514,6 +515,10 @@ listed.
   secret was then changed, is not found. A redeploy seals by the spec.
   Values those apps sent before 0.11.1 may remain in SQLite free pages and
   the WAL.
+- **An app the backfill could not check is stored unsealed.** Its
+  containers are sealed whole when served to a keyed node (in memory, for
+  the process that failed), but the stored assignment keeps the plaintext
+  until a redeploy or a start whose backfill succeeds.
 - **A fragment stored by 0.11 with no secret env looks like one stored
   before it.** Nothing in the fragment tells "never named" from "nothing
   secret", so such a fragment is checked again at every start (its app's

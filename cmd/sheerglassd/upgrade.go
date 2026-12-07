@@ -265,7 +265,7 @@ func runInstallUnits(args []string, out io.Writer) error {
 			return fmt.Errorf("%w (checked against ingress.edge_subnet %s; pass --edge-subnet if you changed it)", err, *edge)
 		}
 		if w := edgeListenWarning(cfg.PublicListen, *edge); w != "" {
-			fmt.Fprintf(out, "warning: %s; the public entry is not routed until it is\n", w)
+			fmt.Fprintf(out, "warning: %s; the control plane routes the public entry only to sg-edge's gateway\n", w)
 		}
 	}
 	all, err := units.All(cfg.Listen, cfg.PublicListen)
@@ -426,7 +426,7 @@ func usablePublicListen(cfg *config.Server, out io.Writer) string {
 	// Checked against the default edge subnet only: the setting is not read
 	// here, so a changed one goes unchecked (install-units takes it).
 	if w := edgeListenWarning(cfg.PublicListen, config.DefaultEdgeSubnet); w != "" {
-		fmt.Fprintf(out, "warning: %s; the public entry is not routed until it is\n", w)
+		fmt.Fprintf(out, "warning: %s; the control plane routes the public entry only to sg-edge's gateway\n", w)
 	}
 	return cfg.PublicListen
 }
@@ -434,17 +434,15 @@ func usablePublicListen(cfg *config.Server, out io.Writer) string {
 // localAddrs is this host's interface addresses (tests replace it).
 var localAddrs = api.InterfaceAddrs
 
-// edgeListenWarning is a warning when sg-edge exists on this host (one of
-// its addresses lies in edgeSubnet) and public_listen is not an address of
-// this host, "" otherwise: before sg-edge exists the socket still binds the
-// address at boot (FreeBind), so that is no problem yet.
+// edgeListenWarning is a warning when sg-edge exists on this host (its
+// gateway is the host's address in edgeSubnet) and public_listen is not
+// that address, "" otherwise: before sg-edge exists the socket still binds
+// the address at boot (FreeBind), so that is no problem yet. The control
+// plane routes the public entry only to the gateway the agent reports.
 func edgeListenWarning(listen, edgeSubnet string) string {
 	as, err := localAddrs()
 	if err != nil {
 		return ""
 	}
-	if _, ok := api.EdgeGatewayHere(edgeSubnet, as); !ok {
-		return ""
-	}
-	return api.PublicListenNotLocal(listen, edgeSubnet, as)
+	return api.PublicListenNotGatewayHere(listen, edgeSubnet, as)
 }

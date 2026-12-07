@@ -231,11 +231,17 @@ example):
   so use that address there. On a new box `.128` is wrong: it is the first
   address Docker gives a container on `sg-edge`, so routing to it would hand
   the public entry's traffic to that container. `sheerglassd` accepts only
-  those two addresses, and routes the public entry (and lets it be turned
-  on) only while `public_listen`'s address is one of this host's own:
-  otherwise `sheerglass status` warns `public-listen-not-local`, naming
-  sg-edge's gateway on this host when it exists, and `install-units` and
-  `upgrade` warn too. Changing `ingress.edge_subnet` recreates `sg-edge`
+  those two addresses, and routes the public entry only to the gateway the
+  ingress node's agent reports from Docker (0.11.1 agents report it with
+  every report). When the reported gateway is another address the public
+  entry is not routed, turning it on is refused, and `sheerglass status`
+  warns `public-listen-not-gateway`, naming the reported gateway. Until the
+  ingress node has reported one since sheerglassd started (an older agent
+  never does) the route is kept as it is, neither added nor removed, and
+  `status` warns `edge-gateway-unknown`. A report of a changed gateway (sg-edge
+  recreated, a reboot) re-routes at once, with no deploy. `install-units`
+  and `upgrade` warn too when this host's address in the edge subnet is not
+  `public_listen`'s. Changing `ingress.edge_subnet` recreates `sg-edge`
   with its gateway at the new subnet's first host (`.1`): set
   `public_listen` to that and check it again with the command above. Leave
   it out and there is no public listener (every box that has not opted
@@ -1217,9 +1223,9 @@ sealed: redeploy it to seal its secrets by its spec` until it is deployed
 again. The backfill only reads: it never creates or changes a secret. A
 stored app that cannot be checked at all is recorded as
 `app.legacy_unchecked` and warned of (kind `legacy-app-unchecked`: `App <app>
-was deployed before sealing and could not be checked for secret env values,
-so they may still travel and be stored unsealed: redeploy it to seal its
-secrets`); redeploy it. A node whose stored assignment holds in the clear a
+was deployed before sealing and could not be checked for secret env values:
+all of them are sealed when sent to a keyed node, but they may still be
+stored unsealed; redeploy it to seal its secrets`); redeploy it. A node whose stored assignment holds in the clear a
 value its apps name secret is sealed again at the next start, and is never
 served as it is.
 

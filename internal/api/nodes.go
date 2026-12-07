@@ -534,5 +534,6 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			log.Printf("sheerglassd: node %s: reseal after a key change failed: %v", p.nodeID, err)
 		}
 	}
+	s.noteEdgeGateway(ctx, p.org, p.nodeID, rep.EdgeGateway)
 	w.WriteHeader(http.StatusNoContent)
 }

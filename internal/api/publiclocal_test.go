@@ -5,7 +5,6 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 )
@@ -18,110 +17,162 @@ func addrs(ss ...string) []netip.Addr {
 	return out
 }
 
-func TestPublicListenNotLocal(t *testing.T) {
+func TestPublicListenNotGatewayHere(t *testing.T) {
 	const edge = "10.254.254.0/24"
-	if p := PublicListenNotLocal("10.254.254.128:7701", edge, addrs("127.0.0.1", "10.254.254.128")); p != "" {
-		t.Errorf("a local address: %q", p)
+	if p := PublicListenNotGatewayHere("10.254.254.128:7701", edge, addrs("127.0.0.1", "10.254.254.128")); p != "" {
+		t.Errorf("the gateway: %q", p)
 	}
 	// A new box: sg-edge's gateway is .1, and .128 is a container's.
-	p := PublicListenNotLocal("10.254.254.128:7701", edge, addrs("127.0.0.1", "10.254.254.1"))
-	if !strings.Contains(p, "not an address of this host") || !strings.Contains(p, "10.254.254.1:7701") {
+	p := PublicListenNotGatewayHere("10.254.254.128:7701", edge, addrs("127.0.0.1", "10.254.254.1"))
+	if !strings.Contains(p, "10.254.254.1:7701") {
 		t.Errorf("new box: %q, want it to name 10.254.254.1:7701", p)
 	}
-	// No sg-edge yet: the command that prints its gateway.
-	p = PublicListenNotLocal("10.254.254.1:7701", edge, addrs("127.0.0.1"))
-	if !strings.Contains(p, "docker network inspect sg-edge") {
-		t.Errorf("no sg-edge: %q", p)
+	// .128 held by another interface is not sg-edge's gateway.
+	if p := PublicListenNotGatewayHere("10.254.254.128:7701", edge, addrs("10.254.254.1", "192.168.9.9")); p == "" {
+		t.Error("an address of another interface passed")
 	}
-	if gw, ok := EdgeGatewayHere(edge, addrs("192.168.1.5", "10.254.254.128")); !ok || gw.String() != "10.254.254.128" {
-		t.Errorf("EdgeGatewayHere = %v %v", gw, ok)
+	// No sg-edge yet: nothing to say.
+	if p := PublicListenNotGatewayHere("10.254.254.1:7701", edge, addrs("127.0.0.1")); p != "" {
+		t.Errorf("no sg-edge: %q", p)
 	}
 }
 
-// localFixture is publicEntryFixture whose host holds the addresses *held.
-func localFixture(t *testing.T, listen string, held *[]netip.Addr) *fixture {
+// gatewayFixture is publicEntryFixture whose node has reported no gateway
+// (a server just started).
+func gatewayFixture(t *testing.T) *fixture {
 	t.Helper()
-	cf := newFakeCloudflare()
-	clock := &testClock{t: time.Now().UTC().Truncate(time.Second)}
-	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
-		o.Cloudflare = cf
-		o.PublicListen = listen
-		o.Now = clock.Now
-		o.LocalAddrs = func() ([]netip.Addr, error) { return *held, nil }
-	})
-	mustSaveSettings(t, f, map[string]any{"cloudflare.api_token": "cf-t0ken-value"}, false)
-	mustSaveSettings(t, f, map[string]any{"cloudflare.enabled": true, "cloudflare.account_id": "0123456789abcdef0123456789abcdef"}, false)
+	f, _, _ := publicEntryFixture(t)
+	f.srv.service.edgeGW = reportedGateways{}
 	return f
 }
 
-// On a new box (gateway .1) a public_listen of .128 is a container's
-// address: turning the public entry on is refused, naming the gateway.
-func TestPublicModeRefusedWhenPublicListenIsNotThisHosts(t *testing.T) {
-	held := addrs("127.0.0.1", "10.254.254.1")
-	f := localFixture(t, "10.254.254.128:7701", &held)
-	for _, mode := range []string{"tunnel", "direct"} {
-		_, err := enablePublic(t, f, mode)
-		if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "10.254.254.1:7701") {
-			t.Errorf("%s: err = %v, want a refusal naming 10.254.254.1:7701", mode, err)
-		}
-	}
-	if rows := storedPublicRows(t, f); len(rows) != 0 {
-		t.Errorf("rows stored: %v", rows)
+// reportGateway sends a report from the fixture's node with gw.
+func reportGateway(t *testing.T, f *fixture, gw string) {
+	t.Helper()
+	if err := f.node.Report(context.Background(), f.nodeID, Report{EdgeGateway: gw}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// An address that stops being this host's is no longer routed to, in
-// either mode, and Status says so; once it is back, the next compose
-// routes again.
-func TestPublicRouteNeedsPublicListenOnThisHost(t *testing.T) {
+// routed reports whether the stored assignment routes the public entry to
+// public_listen in mode.
+func routed(t *testing.T, f *fixture, mode string) bool {
+	t.Helper()
+	a, _ := storedAssignment(t, f)
+	if mode == "direct" {
+		c, ok := container(a, ingress.CaddyPublicName)
+		return ok && strings.Contains(string(c.Files[0].Content), publicListen)
+	}
+	_, conf := caddyJSON(t, a)
+	return strings.Contains(conf, `"dial": "`+publicListen+`"`)
+}
+
+func warningOf(t *testing.T, f *fixture, kind string) string {
+	t.Helper()
+	for _, w := range statusWarnings(t, f) {
+		if w.Kind == kind {
+			return w.Message
+		}
+	}
+	return ""
+}
+
+// With no gateway reported, turning the public entry on adds no route and
+// Status says why; the node's report adds it, with no deploy.
+func TestPublicRouteWaitsForTheReportedGateway(t *testing.T) {
 	for _, mode := range []string{"tunnel", "direct"} {
 		t.Run(mode, func(t *testing.T) {
-			held := addrs("127.0.0.1", "10.254.254.1")
-			f := localFixture(t, publicListen, &held)
+			f := gatewayFixture(t)
+			if _, err := enablePublic(t, f, mode); err != nil {
+				t.Fatal(err)
+			}
+			if routed(t, f, mode) {
+				t.Fatal("routed before the gateway was known")
+			}
+			if msg := warningOf(t, f, WarnEdgeGatewayUnknown); !strings.Contains(msg, "box") {
+				t.Errorf("unknown warning = %q", msg)
+			}
+			reportGateway(t, f, "10.254.254.1")
+			if !routed(t, f, mode) {
+				t.Error("not routed after the node reported the gateway")
+			}
+			if w := warningOf(t, f, WarnEdgeGatewayUnknown) + warningOf(t, f, WarnPublicListenNotGateway); w != "" {
+				t.Errorf("warning while routed: %s", w)
+			}
+		})
+	}
+}
+
+// sg-edge recreated with another gateway (.128 becomes a container's): the
+// node's report takes the route away at once, Status names the gateway,
+// and a report of the right one brings it back.
+func TestPublicRouteFollowsAChangedGateway(t *testing.T) {
+	for _, mode := range []string{"tunnel", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, _ := publicEntryFixture(t)
+			if _, err := enablePublic(t, f, mode); err != nil {
+				t.Fatal(err)
+			}
+			if !routed(t, f, mode) {
+				t.Fatal("fixture: not routed")
+			}
+			reportGateway(t, f, "10.254.254.128")
+			if routed(t, f, mode) {
+				t.Error("still routed to a gateway the node no longer has")
+			}
+			if msg := warningOf(t, f, WarnPublicListenNotGateway); !strings.Contains(msg, "10.254.254.128") {
+				t.Errorf("mismatch warning = %q", msg)
+			}
+			reportGateway(t, f, "10.254.254.1")
+			if !routed(t, f, mode) {
+				t.Error("not routed again")
+			}
+		})
+	}
+}
+
+// After a restart (nothing reported yet) a deploy keeps the stored route,
+// in either direction: it neither adds nor removes it.
+func TestUnknownGatewayKeepsTheStoredRoute(t *testing.T) {
+	for _, mode := range []string{"tunnel", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, _ := publicEntryFixture(t)
 			ctx := context.Background()
 			if _, err := enablePublic(t, f, mode); err != nil {
 				t.Fatal(err)
 			}
-			routed := func() bool {
-				a, _ := storedAssignment(t, f)
-				if mode == "direct" {
-					c, ok := container(a, ingress.CaddyPublicName)
-					return ok && strings.Contains(string(c.Files[0].Content), publicListen)
-				}
-				_, conf := caddyJSON(t, a)
-				return strings.Contains(conf, `"dial": "`+publicListen+`"`)
-			}
-			if !routed() {
-				t.Fatal("fixture: not routed while local")
-			}
-			held = addrs("127.0.0.1")
+			f.srv.service.edgeGW = reportedGateways{}
 			if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
 				t.Fatal(err)
 			}
-			if routed() {
-				t.Error("routed to an address that is not this host's")
+			if !routed(t, f, mode) {
+				t.Error("a deploy with the gateway unknown removed the route")
 			}
-			var msg string
-			for _, w := range statusWarnings(t, f) {
-				if w.Kind == WarnPublicListenNotLocal {
-					msg = w.Message
-				}
-			}
-			if !strings.Contains(msg, "docker network inspect sg-edge") || !strings.Contains(msg, "not routed") {
-				t.Errorf("warning = %q", msg)
-			}
-			held = addrs("127.0.0.1", "10.254.254.1")
-			if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+			// Not routed and unknown: a deploy does not add it.
+			reportGateway(t, f, "10.254.254.128")
+			f.srv.service.edgeGW = reportedGateways{}
+			if _, err := f.owner.Deploy(ctx, "shop", strings.Replace(shopSpec, "nginx:1.27", "nginx:1.28", 1), nil); err != nil {
 				t.Fatal(err)
 			}
-			if !routed() {
-				t.Error("not routed again once the address is back")
-			}
-			for _, w := range statusWarnings(t, f) {
-				if w.Kind == WarnPublicListenNotLocal {
-					t.Errorf("warning while local: %s", w.Message)
-				}
+			if routed(t, f, mode) {
+				t.Error("a deploy with the gateway unknown added the route")
 			}
 		})
+	}
+}
+
+// Turning the public entry on is refused when the reported gateway is
+// another address.
+func TestPublicModeRefusedWhenPublicListenIsNotTheReportedGateway(t *testing.T) {
+	f := gatewayFixture(t)
+	reportGateway(t, f, "10.254.254.128")
+	for _, mode := range []string{"tunnel", "direct"} {
+		_, err := enablePublic(t, f, mode)
+		if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "10.254.254.128:7701") {
+			t.Errorf("%s: err = %v, want a refusal naming 10.254.254.128:7701", mode, err)
+		}
+	}
+	if rows := storedPublicRows(t, f); len(rows) != 0 {
+		t.Errorf("rows stored: %v", rows)
 	}
 }

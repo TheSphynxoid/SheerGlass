@@ -110,8 +110,12 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 	if err != nil {
 		return nil, err
 	}
+	pub, direct, err := s.gatePublic(ctx, org, ingNode, s.publicEntry(org, snap), direct)
+	if err != nil {
+		return nil, err
+	}
 	plat := &platform{conf: snap.Ingress, nodeID: ingNode, token: token,
-		telemetry: telemetryNode(snap, nodes), public: s.publicEntry(org, snap), direct: direct}
+		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct}
 
 	var effects []NodeEffect
 	var woken []string

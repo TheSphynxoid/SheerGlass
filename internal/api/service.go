@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -71,10 +70,6 @@ type Options struct {
 	ReleaseHTTP *http.Client
 	// Now is the clock of sign-in, lockout and TOTP; nil means time.Now.
 	Now func() time.Time
-	// LocalAddrs returns this host's interface addresses: the public entry
-	// is routed to public_listen only while it is one of them. nil means
-	// InterfaceAddrs (tests inject one).
-	LocalAddrs func() ([]netip.Addr, error)
 }
 
 // Service is the control plane's operations over its dependencies.
@@ -92,8 +87,7 @@ type Service struct {
 	ignored      []string
 	version      string
 	updatePaths  UpdatePaths
-	publicListen string                       // Options.PublicListen
-	localAddrs   func() ([]netip.Addr, error) // Options.LocalAddrs
+	publicListen string // Options.PublicListen
 	updateMu     sync.Mutex
 	releaseHTTP  *http.Client
 	latestCache  latestCache
@@ -107,6 +101,9 @@ type Service struct {
 	logsRecheck  time.Duration    // how often a followed log stream checks its principal again (0: 5 s); tests shorten it
 	follow       followers        // agents' versions, and the one asked to follow
 	challenges   keyChallenges    // key-rotation challenges (keyproof.go)
+	edgeGW       reportedGateways // nodes' reported sg-edge gateways (publiclocal.go)
+	sealChecked  sealChecks       // nodes found sealed in full (sealing.go)
+	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
 	clock        func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem      chan struct{}    // argon2id slots (signin.go)
 	// Counts, for tests: password checks (dummy ones included), checks of
@@ -126,7 +123,8 @@ type Service struct {
 	// afterSettingsCommit runs in SaveSettings after the save commits and
 	// before the group is applied.
 	beforeDeployTx      atomic.Pointer[func()]
-	beforeGrantTx       atomic.Pointer[func()] // CreateToken and putInvite, before their transaction
+	beforeGrantTx       atomic.Pointer[func()]       // CreateToken and putInvite, before their transaction
+	beforeBackfillWrite atomic.Pointer[func() error] // backfillFragment, before its write; an error fails it
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
 }
@@ -136,7 +134,7 @@ func NewService(opts Options) *Service {
 	s := &Service{
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
-		publicListen: opts.PublicListen, localAddrs: opts.LocalAddrs, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
+		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
 		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {

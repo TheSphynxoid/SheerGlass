@@ -17,6 +17,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/registry"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
@@ -418,6 +419,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	r := api.Report{Generation: a.applied, Seen: a.seen, Containers: states, Events: a.pending,
 		Volumes: a.volumeUsage(ctx)}
 	r.RegistryHosts = a.registryHosts()
+	r.EdgeGateway = a.edgeGateway(ctx)
 	r.PublicKey, r.KeyProof = a.reportKey()
 	outcome, outcomeFile := a.upgradeOutcome()
 	if outcome != nil {
@@ -597,4 +599,25 @@ type failingTransport struct{ err error }
 
 func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, f.err
+}
+
+// edgeGatewayer is a runtime that can read a managed network's gateway.
+type edgeGatewayer interface {
+	NetworkGateway(ctx context.Context, name string) (string, error)
+}
+
+// edgeGateway is sg-edge's IPv4 gateway as the runtime has it, for the
+// report ("" when the runtime cannot tell or the network is not there): the
+// control plane routes the public entry only to it.
+func (a *Agent) edgeGateway(ctx context.Context) string {
+	g, ok := a.Runtime.(edgeGatewayer)
+	if !ok {
+		return ""
+	}
+	gw, err := g.NetworkGateway(ctx, ingress.EdgeNetwork)
+	if err != nil {
+		a.logf("sheerglass-agent: read %s's gateway: %v", ingress.EdgeNetwork, err)
+		return ""
+	}
+	return gw
 }

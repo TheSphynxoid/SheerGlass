@@ -43,6 +43,21 @@ func TestEdgeNetworkGatewayIsTheFirstHost(t *testing.T) {
 	if _, gw := e.gateway(spec.Name); gw != p.Addr().Next() {
 		t.Fatalf("gateway %s, want %s", gw, p.Addr().Next())
 	}
+	// What the agent reports.
+	if gw, err := e.d.NetworkGateway(e.ctx, spec.Name); err != nil || gw != p.Addr().Next().String() {
+		t.Errorf("NetworkGateway = %q, %v", gw, err)
+	}
+	if gw, err := e.d.NetworkGateway(e.ctx, e.name("missing")); err != nil || gw != "" {
+		t.Errorf("NetworkGateway of a missing network = %q, %v", gw, err)
+	}
+	// A network SheerGlass does not manage is never reported.
+	plain := e.name("plain")
+	if _, err := e.d.cli.NetworkCreate(e.ctx, plain, client.NetworkCreateOptions{Driver: "bridge", Labels: map[string]string{testLabel: e.id}}); err != nil {
+		t.Fatal(err)
+	}
+	if gw, err := e.d.NetworkGateway(e.ctx, plain); err != nil || gw != "" {
+		t.Errorf("NetworkGateway of an unmanaged network = %q, %v", gw, err)
+	}
 }
 
 // sg-edge as a server before 0.11.1 made it (a range, no gateway): Docker
@@ -60,8 +75,14 @@ func TestOlderEdgeNetworkIsNotRecreatedForItsGateway(t *testing.T) {
 	}
 	id, gw := e.gateway(spec.Name)
 	t.Logf("Docker gave an older sg-edge the gateway %s", gw)
-	// Docker 29 (the box's, and the WSL runner's) gives the range's first
-	// address; CheckPublicListen accepts it as the older sg-edge's gateway.
+	// A tripwire for Docker 29 (the box's, and the WSL runner's), which
+	// gives the range's first address; CheckPublicListen accepts it as the
+	// older sg-edge's gateway. Another Docker that gives the first host is
+	// skipped, not failed: it would need no special case.
+	if gw == p.Addr().Next() {
+		v, _ := e.d.cli.ServerVersion(e.ctx, client.ServerVersionOptions{})
+		t.Skipf("Docker %s gives a network with a range and no gateway the first host %s; this test pins Docker 29's %s", v.Version, gw, rng.Addr())
+	}
 	if gw != rng.Addr() {
 		t.Fatalf("gateway %s, want %s (the range's first address)", gw, rng.Addr())
 	}

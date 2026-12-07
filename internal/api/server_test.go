@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -146,12 +145,6 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		conf.Settings["cloudflare.zones"] = []config.ZoneConf{
 			{ID: zoneIDExample, Name: "example.com"}, {ID: zoneIDTest, Name: "example.test"}, {ID: zoneIDGalerie, Name: "example.net"}}
 	}
-	if conf.LocalAddrs == nil && conf.PublicListen != "" {
-		// The fixture's box holds its public_listen (sg-edge's gateway).
-		host, _, _ := net.SplitHostPort(conf.PublicListen)
-		ip, _ := netip.ParseAddr(host)
-		conf.LocalAddrs = func() ([]netip.Addr, error) { return []netip.Addr{ip}, nil }
-	}
 	seedSettings(t, ss, conf.Settings)
 	opts := conf.Options
 	srv := New(opts)
@@ -174,6 +167,11 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		t.Fatal(err)
 	}
 	f.nodeID = reg.NodeID
+	if conf.PublicListen != "" {
+		// The fixture's node reported its sg-edge gateway: public_listen's.
+		host, _, _ := net.SplitHostPort(conf.PublicListen)
+		srv.service.edgeGW.note(org, f.nodeID, host)
+	}
 	f.node = NewClient(hs.URL, reg.NodeToken)
 	f.nodeTok = reg.NodeToken
 	if err := vault.Set(ctx, org, "galerie", "SESSION_SECRET", sessionSecret, "owner"); err != nil {

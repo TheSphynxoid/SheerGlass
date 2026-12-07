@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
@@ -110,12 +111,15 @@ func (s *Service) backfillSecretEnv(ctx context.Context, org string) ([]string, 
 	apps := map[string]*legacyApp{}
 	var nodes []string
 	var errs []error
+	s.unchecked.clearOrg(org)
 	for _, r := range all {
 		updated, err := s.backfillFragment(ctx, org, r, apps)
 		if err != nil {
 			// The cause names apps, nodes and containers, never values.
 			err = fmt.Errorf("fragment %s on %s: %w", r.app, r.node, err)
 			errs = append(errs, err)
+			// Kept in memory too: the audit entry may fail with the write.
+			s.unchecked.add(org, r.node, r.app)
 			if rerr := s.recordUnchecked(ctx, org, r); rerr != nil {
 				errs = append(errs, fmt.Errorf("fragment %s on %s: recording that it could not be checked: %w", r.app, r.node, rerr))
 			}
@@ -168,6 +172,11 @@ func (s *Service) backfillFragment(ctx context.Context, org string, r legacyRow,
 	b, err := json.Marshal(&f)
 	if err != nil {
 		return false, err
+	}
+	if h := s.beforeBackfillWrite.Load(); h != nil {
+		if err := (*h)(); err != nil {
+			return false, err
+		}
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		res, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=? AND fragment=?`,
@@ -400,12 +409,17 @@ func (s *Service) legacyWarnings(ctx context.Context, org string) ([]Warning, er
 			unchecked = append(unchecked, e.Target)
 		}
 	}
+	for _, a := range s.unchecked.apps(org, "") {
+		if !slices.Contains(unchecked, a) {
+			unchecked = append(unchecked, a)
+		}
+	}
 	slices.Sort(whole)
 	slices.Sort(unchecked)
 	var out []Warning
 	for _, a := range unchecked {
 		out = append(out, Warning{Kind: WarnLegacyUnchecked, Message: "App " + a +
-			" was deployed before sealing and could not be checked for secret env values, so they may still travel and be stored unsealed: redeploy it to seal its secrets"})
+			" was deployed before sealing and could not be checked for secret env values: all of them are sealed when sent to a keyed node, but they may still be stored unsealed; redeploy it to seal its secrets"})
 	}
 	for _, a := range whole {
 		if slices.Contains(unchecked, a) {
@@ -415,4 +429,78 @@ func (s *Service) legacyWarnings(ctx context.Context, org string) ([]Warning, er
 			" was deployed before sealing and which of its env values are secret could not all be told, so all of them are sealed: redeploy it to seal its secrets by its spec"})
 	}
 	return out, nil
+}
+
+// uncheckedFrags are the fragments the backfill of this process could not
+// handle (by org, node and app). On a keyed node their app's containers
+// are served with every env value sealed (sealUnchecked), and Status warns
+// of the app even when its audit entry could not be written.
+type uncheckedFrags struct {
+	mu sync.Mutex
+	m  map[string]map[string][]string // org -> node -> apps
+}
+
+func (u *uncheckedFrags) clearOrg(org string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.m, org)
+}
+
+func (u *uncheckedFrags) add(org, node, app string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.m == nil {
+		u.m = map[string]map[string][]string{}
+	}
+	if u.m[org] == nil {
+		u.m[org] = map[string][]string{}
+	}
+	if !slices.Contains(u.m[org][node], app) {
+		u.m[org][node] = append(u.m[org][node], app)
+	}
+}
+
+// apps returns the apps unchecked on node, or on every node of org when
+// node is "".
+func (u *uncheckedFrags) apps(org, node string) []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var out []string
+	for n, as := range u.m[org] {
+		if node == "" || n == node {
+			for _, a := range as {
+				if !slices.Contains(out, a) {
+					out = append(out, a)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// sealUnchecked seals, in a (a keyed node's assignment about to be served,
+// a fresh copy), every env value of the containers of apps whose fragment
+// on nodeID could not be checked and that hold no sealed value: they are
+// never served in the clear. Nothing stored and no config hash changes.
+func (s *Service) sealUnchecked(ctx context.Context, org, nodeID string, a *model.Assignment) error {
+	apps := s.unchecked.apps(org, nodeID)
+	if len(apps) == 0 {
+		return nil
+	}
+	pub, ok, err := nodePublicKey(ctx, s.st, org, nodeID)
+	if err != nil || !ok {
+		return err
+	}
+	for i := range a.Containers {
+		c := &a.Containers[i]
+		if !slices.Contains(apps, c.Labels[resolve.LabelApp]) || len(c.Sealed) > 0 || len(c.Env) == 0 {
+			continue
+		}
+		c.Env = maps.Clone(c.Env)
+		c.SecretEnv = slices.Sorted(maps.Keys(c.Env))
+		if err := sealContainerEnv(pub, c); err != nil {
+			return fmt.Errorf("assignment of %s: %w", nodeID, err)
+		}
+	}
+	return nil
 }

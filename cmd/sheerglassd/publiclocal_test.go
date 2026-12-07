@@ -57,7 +57,7 @@ func TestPublicListenNotOnThisHostIsWarnedOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	usablePublicListen(cfg, &out)
-	if strings.Contains(out.String(), "not an address of this host") {
+	if strings.Contains(out.String(), "is not sg-edge's gateway") {
 		t.Errorf("warned before sg-edge exists: %q", out.String())
 	}
 
@@ -67,7 +67,7 @@ func TestPublicListenNotOnThisHostIsWarnedOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	usablePublicListen(cfg, &out)
-	if strings.Contains(out.String(), "not an address of this host") {
+	if strings.Contains(out.String(), "is not sg-edge's gateway") {
 		t.Errorf("warned for the real gateway: %q", out.String())
 	}
 }

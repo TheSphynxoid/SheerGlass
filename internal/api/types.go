@@ -324,10 +324,14 @@ const (
 	// be read or written), so its secret values may still travel and be
 	// stored unsealed until it is redeployed. Message names the app.
 	WarnLegacyUnchecked = "legacy-app-unchecked"
-	// WarnPublicListenNotLocal: the public entry is on but public_listen is
-	// not an address of this host (sg-edge's gateway), so it is not routed.
-	// Message names sg-edge's gateway here, or the command that prints it.
-	WarnPublicListenNotLocal = "public-listen-not-local"
+	// WarnPublicListenNotGateway: the public entry is on but public_listen
+	// is not sg-edge's gateway as the ingress node reported it, so it is not
+	// routed. Message names the reported gateway.
+	WarnPublicListenNotGateway = "public-listen-not-gateway"
+	// WarnEdgeGatewayUnknown: the public entry is on but the ingress node
+	// has not reported sg-edge's gateway since the server started, so the
+	// route is kept as stored. Message names the node.
+	WarnEdgeGatewayUnknown = "edge-gateway-unknown"
 	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
 	// Message names the node, never the key.
 	WarnNodeKeyChanged = "node-key-changed"
@@ -410,6 +414,10 @@ type Report struct {
 	// following its server), sent once: completed, rolled_back or failed.
 	// It is audited as upgrade.<event> with the node as target.
 	Upgrade *UpgradeRecord `json:"upgrade,omitempty"`
+	// EdgeGateway is sg-edge's IPv4 gateway as Docker has it on the node
+	// ("" when the network does not exist or the agent cannot tell; absent
+	// from an older agent). The public entry is routed only to it.
+	EdgeGateway string `json:"edge_gateway,omitempty"`
 }
 
 // VolumeUsage is one volume's measured use.

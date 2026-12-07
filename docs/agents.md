@@ -68,8 +68,9 @@ These come before everything else in this guide.
   gateway, from `docker network inspect sg-edge -f
   '{{(index .IPAM.Config 0).Gateway}}'`, port 7701: `.1` of the edge subnet
   on a new box, `.128` on an sg-edge made before 0.11.1; the public entry is
-  routed only while that address is the host's own, else `status` warns
-  `public-listen-not-local`), then
+  routed only to the gateway the ingress node's agent reports, else `status`
+  warns `public-listen-not-gateway`, or `edge-gateway-unknown` until it has
+  reported), then
   `sheerglassd install-units`, then `sheerglass settings set public.mode=...`.
 - **`sheerglass-agent`, one per machine, as root.** It long-polls the control
   plane for its **assignment** (the containers, networks, volumes and backup
@@ -994,8 +995,9 @@ What an operator does:
   status` warns `App <app> was deployed before sealing and which of its env
   values ...` (`legacy-app-sealed-whole`), its env values are all sealed and a
   redeploy of that app seals them by its spec. `... could not be checked for
-  secret env values ...` (`legacy-app-unchecked`) means its secrets may still
-  be unsealed: redeploy that app.
+  secret env values ...` (`legacy-app-unchecked`) means its secrets are sealed
+  whole on the way to a keyed node but may be stored unsealed: redeploy that
+  app.
 - **A keyed node refuses plaintext.** An agent too old to open sealed values
   gets 409 `agent too old to open sealed secrets` from the assignment, run and
   registry routes. Upgrade that agent.
