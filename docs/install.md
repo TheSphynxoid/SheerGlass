@@ -602,7 +602,12 @@ Steps, for either mode:
    (TOTP); turning the entry on is refused until they have, and names who is
    missing.
 5. Direct only: point an A (or AAAA) record at the box and keep ports 80 and
-   443 open. Tunnel: SheerGlass writes the record.
+   443 open. Tunnel: SheerGlass writes the record, and in the Cloudflare
+   dashboard turn on **SSL/TLS > Edge Certificates > Always Use HTTPS** for the
+   zone: Cloudflare serves the hostname over plain http until you do. (As a
+   second line, our Caddy redirects a request the tunnel reports as http to
+   https, and the public listener answers 426 "use https" to one that
+   reaches it.)
 
 To go back, `sheerglass settings set public.mode=off`: it removes the route or
 container (and, in tunnel mode, only the DNS record SheerGlass tagged). To also
@@ -622,6 +627,13 @@ the connection really comes from the ingress container. A header sent by a
 client is never believed. Sign-in, invite and every per-address limit count
 that address, IPv6 per /64. Session cookies on the public hostname are
 `Secure`, and HSTS is sent.
+
+The public listener is not retried after a failed start: if it cannot open
+(a missing socket, an address not yet on the edge network), the log says so,
+the private listener keeps serving, and the public hostname answers nothing
+until `sheerglassd` is restarted. Under systemd the socket unit holds the
+address, so a restart of the service is enough; outside systemd, restart the
+process once the address is usable.
 
 Every setting is listed in the reference at the end of this page.
 
@@ -1487,7 +1499,7 @@ Example: `sheerglass.example.net`
 
 Node routes on the public entry. Type: bool. Default: `false`. Scope: server. Applies: recompose.
 
-Whether nodes may reach the control plane through the public hostname. Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only.
+Whether nodes may reach the control plane through the public hostname. Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only. Turning this on is refused for now: it waits for bring-your-own-node.
 
 Example: `true`
 

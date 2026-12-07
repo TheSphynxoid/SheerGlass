@@ -664,3 +664,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   owner disabled it; only removing `public_listen` keeps it off.
 - `install-units` keeping the public socket's unit file when
   `disable --now` fails has no test (systemctl is not replaceable there).
+- `public.nodes=true` is refused at save: nodes cannot yet reach the control
+  plane through the public hostname. It waits for bring-your-own-node (its
+  node routes, guard and tests exist but stay unreachable).

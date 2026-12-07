@@ -359,3 +359,17 @@ func TestPublicSaveRetryApplyErrorIsAWarning(t *testing.T) {
 		t.Error("the failure was not recorded")
 	}
 }
+
+func TestPublicNodesIsRefusedUntilBringYourOwnNode(t *testing.T) {
+	f, _, _ := publicEntryFixture(t)
+	_, err := saveSettings(t, f, map[string]any{"public.nodes": true}, false)
+	if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "bring-your-own-node") {
+		t.Fatalf("err = %v", err)
+	}
+	if rows := storedPublicRows(t, f); len(rows) != 0 {
+		t.Errorf("rows stored: %v", rows)
+	}
+	if _, err := saveSettings(t, f, map[string]any{"public.nodes": false}, false); err != nil {
+		t.Errorf("public.nodes=false: %v", err)
+	}
+}

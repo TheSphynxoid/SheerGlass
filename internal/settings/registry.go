@@ -289,7 +289,8 @@ var registry = []Entry{
 		Key: "public.nodes", Title: "Node routes on the public entry", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
 		Type: "bool", Default: false, Example: "true",
 		Explain: "Whether nodes may reach the control plane through the public hostname. " +
-			"Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only.",
+			"Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only. " +
+			"Turning this on is refused for now: it waits for bring-your-own-node.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.Public.Nodes = v }),
 	def(Entry{
 		Key: "public.dns01", Title: "Certificates by DNS challenge", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,

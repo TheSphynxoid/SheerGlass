@@ -48,6 +48,9 @@ import (
 // safe. proposed is the snapshot the save would make. It is KindInvalid for
 // a refusal and an internal error when a check could not be made.
 func (s *Service) checkPublicSave(ctx context.Context, org string, keys []string, proposed *settings.Snapshot) error {
+	if slices.Contains(keys, "public.nodes") && proposed.Public.Nodes {
+		return serviceErr(KindInvalid, "public.nodes: node routes on the public hostname are not available yet; they wait for bring-your-own-node, so nodes reach the control plane on the private listener only")
+	}
 	if proposed.Public.Mode == settings.PublicOff {
 		return nil
 	}
