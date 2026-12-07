@@ -111,7 +111,7 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 		return nil, err
 	}
 	plat := &platform{conf: snap.Ingress, nodeID: ingNode, token: token,
-		telemetry: telemetryNode(snap, nodes), public: s.publicEntry(snap), direct: direct}
+		telemetry: telemetryNode(snap, nodes), public: s.publicEntry(org, snap), direct: direct}
 
 	var effects []NodeEffect
 	var woken []string

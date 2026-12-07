@@ -27,7 +27,7 @@ const (
 	// least. An app can never take this name, or mount the volume below.
 	CaddyPublicName = "sg-caddypublic"
 	// CaddyPublicConfigPath is where it reads its watched config.
-	CaddyPublicConfigPath = "/etc/sheerglass/caddy-public.json"
+	CaddyPublicConfigPath = "/etc/sheerglass/caddypublic.json"
 	// CaddyPublicVolume holds its certificates and ACME account (/data).
 	CaddyPublicVolume = "sg-acmedata"
 	// CFTokenEnv is the container env variable the DNS-01 provider reads
@@ -81,7 +81,7 @@ func DirectPlatform(cfg config.IngressConf, org, deployment string, d DirectEntr
 		IPv4:     map[string]string{EdgeNetwork: ip.String()},
 		Labels: map[string]string{
 			resolve.LabelManaged: "true", resolve.LabelOrg: org, resolve.LabelApp: PlatformApp,
-			resolve.LabelDeployment: deployment, resolve.LabelService: "caddy-public",
+			resolve.LabelDeployment: deployment, resolve.LabelService: "caddypublic",
 		},
 		Ports: []model.PortBinding{
 			{HostIP: "0.0.0.0", HostPort: 80, ContainerPort: 80},

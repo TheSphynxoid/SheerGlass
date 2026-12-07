@@ -379,3 +379,45 @@ func TestDirectDryRunSaysWhatItDoes(t *testing.T) {
 		t.Errorf("a dry run stored %v / touched %v", rows, cf.tunnels)
 	}
 }
+
+// The server's public hostname is the default org's: another org's deploy
+// (which shares the server-scoped settings) puts no public host in its
+// tunnel, no route in its Caddy and writes no record for it.
+func TestTunnelEntryIsTheDefaultOrgsOnly(t *testing.T) {
+	f, cf, _ := publicEntryFixture(t)
+	if _, err := enablePublic(t, f, "tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	svc := f.srv.Service()
+	ctx := context.Background()
+	o, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := svc.snapshot(ctx, o.ID)
+	if err != nil || snap.Public.Mode != "tunnel" || snap.Public.Hostname != publicHost {
+		t.Fatalf("tenant snapshot = %+v, %v", snap.Public, err)
+	}
+	if pe := svc.publicEntry(o.ID, snap); pe != nil {
+		t.Fatalf("another org got the public entry %+v", pe)
+	}
+	if pe := svc.publicEntry(org, snap); pe == nil {
+		t.Fatal("the default org lost it")
+	}
+	tun, _, err := svc.prepareTunnel(ctx, o.ID, snap, cf, true)
+	if err != nil || tun == nil || tun.publicHost != "" {
+		t.Fatalf("tunnel = %+v, %v", tun, err)
+	}
+	before := len(cf.cnames)
+	if ws := svc.publish(ctx, cf, o.ID, snap.Cloudflare.Zones, "n-1", tun, nil); len(ws) != 0 {
+		t.Errorf("warnings = %q", ws)
+	}
+	if _, ok := cf.cnames[publicHost]; len(cf.cnames) != before || ok && cf.cnames[publicHost] != tunnelCNAME {
+		t.Errorf("a record was written or moved: %v", cf.cnames)
+	}
+	for id, hosts := range cf.ingress {
+		if id != "tun-sheerglass-box" && slices.Contains(hosts, publicHost) {
+			t.Errorf("tunnel %s carries the public host", id)
+		}
+	}
+}

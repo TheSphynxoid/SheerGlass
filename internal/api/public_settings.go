@@ -104,7 +104,7 @@ const ingressNodeWarning = "The ingress node must be the box sheerglassd runs on
 // recomposed under cur, and the hostname is published or withdrawn at
 // Cloudflare. A dry run composes and reports without calling Cloudflare.
 func (s *Service) applyPublic(ctx context.Context, org string, old, cur *settings.Snapshot, dryRun bool) (applied, error) {
-	want, had := s.publicEntry(cur), s.publicEntry(old)
+	want, had := s.publicEntry(org, cur), s.publicEntry(org, old)
 	// In tunnel mode every save publishes (idempotently), so a publish that
 	// failed once is retried by saving the same values again.
 	moved := want != nil || had != nil

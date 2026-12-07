@@ -43,8 +43,8 @@ type platform struct {
 // publicEntry is the tunnel-mode public entry of snap: its hostname and the
 // public listener's address. nil unless public.mode is tunnel (direct mode
 // is its own container) and this server has a public_listen to route to.
-func (s *Service) publicEntry(snap *settings.Snapshot) *ingress.PublicEntry {
-	if snap.Public.Mode != settings.PublicTunnel || snap.Public.Hostname == "" || s.publicListen == "" {
+func (s *Service) publicEntry(org string, snap *settings.Snapshot) *ingress.PublicEntry {
+	if snap.Public.Mode != settings.PublicTunnel || snap.Public.Hostname == "" || s.publicListen == "" || org != s.settings.DefaultOrg() {
 		return nil
 	}
 	return &ingress.PublicEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen}
@@ -260,7 +260,7 @@ func (s *Service) prepareTunnel(ctx context.Context, org string, snap *settings.
 	var t *tunnel
 	if domains && cf != nil {
 		t = &tunnel{}
-		if pe := s.publicEntry(snap); pe != nil {
+		if pe := s.publicEntry(org, snap); pe != nil {
 			t.publicHost = pe.Hostname
 		}
 		name := ingress.TunnelName(snap.Ingress.Node)

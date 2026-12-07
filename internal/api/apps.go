@@ -391,7 +391,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return errDeployRetry{"the app changed since the redeploy was planned; try again"}
 			}
 		}
-		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: s.publicEntry(cur), direct: direct}
+		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: s.publicEntry(a.Org, cur), direct: direct}
 		version, err := tx.PutSpec(ctx, a.Org, app, []byte(req.Spec), digest)
 		if err != nil {
 			return err
