@@ -49,6 +49,8 @@ func TestLogsPageFilters(t *testing.T) {
 		"/logs?app=nope":              http.StatusNotFound,
 		"/logs?since=banana":          http.StatusBadRequest,
 		"/logs?since=25h":             http.StatusBadRequest,
+		"/logs?since=0s":              http.StatusBadRequest,
+		"/logs?since=-1h":             http.StatusBadRequest,
 		"/logs/stream":                http.StatusBadRequest, // no app
 		"/logs/stream?app=nope":       http.StatusNotFound,
 		"/logs/stream?app=A%20B":      http.StatusNotFound,

@@ -445,6 +445,7 @@ func TestLogStreamRefusals(t *testing.T) {
 		"/apps/galerie/logs/stream?since=banana":  http.StatusBadRequest,
 		"/apps/galerie/logs/stream?service=A%20B": http.StatusBadRequest,
 		"/apps/galerie/logs/stream?since=-1h":     http.StatusBadRequest,
+		"/apps/galerie/logs/stream?since=0s":      http.StatusBadRequest,
 		"/apps/galerie/logs/stream?since=25h":     http.StatusBadRequest,
 		"/apps/nope/metrics.json":                 http.StatusNotFound,
 		"/apps/nope/logs/stream":                  http.StatusNotFound,

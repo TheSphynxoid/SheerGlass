@@ -540,7 +540,7 @@ func (u *UI) logStream(w http.ResponseWriter, r *http.Request, q *request) {
 	u.streamLogs(w, r, q, r.PathValue("app"))
 }
 
-// logSince is ?since= (default 1h, at most maxLogSince); a bad one is
+// logSince is ?since= (default 1h, positive, at most maxLogSince); a bad one is
 // answered 400 and reported false.
 func logSince(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 	v := r.URL.Query().Get("since")
@@ -548,8 +548,8 @@ func logSince(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 		return defaultLogSince, true
 	}
 	d, err := time.ParseDuration(v)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("since %q must be a duration like 15m or 1h", v), http.StatusBadRequest)
+	if err != nil || d <= 0 {
+		http.Error(w, fmt.Sprintf("since %q must be a positive duration like 15m or 1h", v), http.StatusBadRequest)
 		return 0, false
 	}
 	if d > maxLogSince {
