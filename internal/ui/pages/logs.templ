@@ -4,7 +4,8 @@ import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
 
 // LogsProps is the Logs & metrics page. Apps, Services and Windows are the
 // filter rows (links that reload the page); MetricsURL and LogsURL are
-// empty without telemetry, or without an app.
+// empty without an app; MetricsURL is also empty without telemetry, when
+// the log panel reads the nodes' past lines and ends.
 type LogsProps struct {
 	Layout     components.LayoutProps
 	Telemetry  bool
@@ -21,12 +22,7 @@ type LogsProps struct {
 templ Logs(p LogsProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Logs & metrics", "")
-		if !p.Telemetry {
-			<section class="panel" aria-labelledby="logs-off-h">
-				<h2 id="logs-off-h" class="section-title">Logs and metrics</h2>
-				@telemetryOff("Logs and metrics")
-			</section>
-		} else if p.App == "" {
+		if p.App == "" {
 			<section class="panel" aria-labelledby="logs-none-h">
 				<h2 id="logs-none-h" class="section-title">Logs and metrics</h2>
 				<p class="panel-note">There are no apps yet, so there are no logs or metrics to read.</p>
@@ -38,13 +34,23 @@ templ Logs(p LogsProps) {
 				@logFilterRow("Log service", p.Services)
 				@logFilterRow("Log window", p.Windows)
 			</section>
-			<section class="panel" aria-labelledby="metrics-h">
-				<h2 id="metrics-h" class="section-title">Metrics, last { p.Window }</h2>
-				<div class="chart" data-metrics={ p.MetricsURL } role="img" aria-label={ "CPU and memory of the app over the last " + p.Window }></div>
-			</section>
+			if p.Telemetry {
+				<section class="panel" aria-labelledby="metrics-h">
+					<h2 id="metrics-h" class="section-title">Metrics, last { p.Window }</h2>
+					<div class="chart" data-metrics={ p.MetricsURL } role="img" aria-label={ "CPU and memory of the app over the last " + p.Window }></div>
+				</section>
+			} else {
+				<section class="panel" aria-labelledby="metrics-off-h">
+					<h2 id="metrics-off-h" class="section-title">Metrics</h2>
+					@telemetryOff("Metrics")
+				</section>
+			}
 			<section class="panel" aria-labelledby="logs-h">
 				<h2 id="logs-h" class="section-title">Logs</h2>
-				<div class="sg-log" data-log role="log" aria-label="Live log tail" tabindex="0" hx-ext="sse" sse-connect={ p.LogsURL } sse-swap="line" sse-close="ended" hx-swap="beforeend"></div>
+				if !p.Telemetry {
+					@pastLogsNote()
+				}
+				<div class="sg-log" data-log role="log" aria-label={ logTailLabel(p.Telemetry) } tabindex="0" hx-ext="sse" sse-connect={ p.LogsURL } sse-swap="line" sse-close="ended" hx-swap="beforeend"></div>
 			</section>
 		}
 	}

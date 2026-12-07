@@ -1205,6 +1205,10 @@
     word-break: break-word;
     color: var(--color-fg);
   }
+  .sg-log-line.sg-log-marker {
+    color: var(--color-muted);
+    font-style: italic;
+  }
   .panel-head {
     display: flex;
     flex-wrap: wrap;

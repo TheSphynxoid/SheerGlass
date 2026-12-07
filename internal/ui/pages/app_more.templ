@@ -31,16 +31,15 @@ templ MetricsPanel(p AppProps) {
 templ LogsPanel(p AppProps) {
 	<section class="panel" aria-labelledby="logs-h">
 		<h2 id="logs-h" class="section-title">Logs</h2>
-		if p.Telemetry {
-			<nav class="log-filters" aria-label="Log service">
-				for _, f := range p.LogFilters {
-					<a class={ "log-filter", templ.KV("log-filter-on", f.Active) } href={ templ.SafeURL(f.Href) } aria-current={ currentIf(f.Active) }>{ f.Name }</a>
-				}
-			</nav>
-			<div class="sg-log" data-log role="log" aria-label="Live log tail" tabindex="0" hx-ext="sse" sse-connect={ p.LogsURL } sse-swap="line" sse-close="ended" hx-swap="beforeend"></div>
-		} else {
-			@telemetryOff("Logs")
+		if !p.Telemetry {
+			@pastLogsNote()
 		}
+		<nav class="log-filters" aria-label="Log service">
+			for _, f := range p.LogFilters {
+				<a class={ "log-filter", templ.KV("log-filter-on", f.Active) } href={ templ.SafeURL(f.Href) } aria-current={ currentIf(f.Active) }>{ f.Name }</a>
+			}
+		</nav>
+		<div class="sg-log" data-log role="log" aria-label={ logTailLabel(p.Telemetry) } tabindex="0" hx-ext="sse" sse-connect={ p.LogsURL } sse-swap="line" sse-close="ended" hx-swap="beforeend"></div>
 	</section>
 }
 

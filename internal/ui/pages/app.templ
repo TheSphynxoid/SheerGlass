@@ -619,6 +619,26 @@ templ telemetryOff(what string) {
 	</p>
 }
 
+// pastLogsNote is what the log panels say without telemetry: the lines are
+// the past ones, read from the nodes; there is no live tail.
+templ pastLogsNote() {
+	<p class="panel-note">
+		Past logs, read from the nodes: following needs telemetry, which is off.
+		<a class="link" href="/settings/telemetry">
+			<span>Turn it on</span>
+			@components.Icon("arrow-right")
+		</a>
+	</p>
+}
+
+// logTailLabel names the log region: a live tail, or past lines.
+func logTailLabel(telemetry bool) string {
+	if telemetry {
+		return "Live log tail"
+	}
+	return "Past logs"
+}
+
 // TimelineProps is the deployment history: App and CSRF are for the
 // redeploy action of each row.
 type TimelineProps struct {
