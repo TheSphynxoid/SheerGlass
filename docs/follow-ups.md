@@ -139,6 +139,24 @@ listed.
   of the step.
 - **Metrics series keys can collide.** A service and a resource with the
   same name share a key. ±Inf values are untested.
+- **App logs without telemetry have gaps:**
+  - Following (`-f`) needs telemetry. Fix: follow a node's containers
+    directly.
+  - With telemetry on, following reads the store only; other nodes'
+    containers are not followed.
+  - Logs of containers a deploy removed are gone. An offline node's logs
+    cannot be read.
+  - A quiet node's unused share of the 10 MiB cap is not handed to the other
+    nodes.
+  - The store's stream is not held to the 10 MiB cap (it streams).
+  - Ingress containers' (caddy, cloudflared) logs are not capped.
+  - A service on the telemetry node started before telemetry was turned on,
+    and not redeployed since, ships to the store neither source covers.
+    Redeploy it.
+  - The UI shows no loading state while a slow node is awaited (up to 1m).
+  - A node answers for the managed containers it lists, which includes
+    stopped and exited ones, so a crashed container's logs are readable while
+    the container exists. Once it is removed they are gone.
 - **The registry-hosts report is unbounded.** It has no size cap (agent or
   server), and the report body is read in full per node.
 - **Join tokens can't be listed or revoked.** They now expire after 24h.
