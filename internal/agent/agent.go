@@ -189,7 +189,11 @@ func (a *Agent) Run(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				if err := a.wait(ctx, backoff, nil); err != nil {
+				// The reconcile tick keeps re-applying what is held.
+				if reconcile == nil {
+					reconcile = time.NewTicker(a.ReconcileEvery)
+				}
+				if err := a.wait(ctx, backoff, reconcile.C); err != nil {
 					return err
 				}
 				backoff = min(backoff*2, a.MaxBackoff)

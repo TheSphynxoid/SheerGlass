@@ -336,12 +336,26 @@ func (a *Agent) promoteStaged(pub string) {
 	}
 	a.setKeys(ring)
 	a.logf("sheerglass-agent: the control plane took the new node key %s", ring.Current.KeyID())
+	if a.current == nil {
+		// No assignment is held, so nothing is sealed to the old key and
+		// nothing would ever retire it: drop it now, or rotate-key would
+		// refuse for good.
+		a.dropRetiredKey()
+	}
 }
 
 // dropRetiredKeyFor deletes node.key.prev and forgets it once as, the
 // assignment kept, is sealed to the current key: nothing needs the old one.
 func (a *Agent) dropRetiredKeyFor(as *model.Assignment) {
 	if a.keys == nil || a.keys.Prev == nil || a.keys.Current == nil || as == nil || as.SealedTo != a.keys.Current.KeyID() {
+		return
+	}
+	a.dropRetiredKey()
+}
+
+// dropRetiredKey deletes node.key.prev and forgets it.
+func (a *Agent) dropRetiredKey() {
+	if a.keys == nil || a.keys.Prev == nil {
 		return
 	}
 	if err := os.Remove(filepath.Join(a.StateDir, KeyPrevFile)); err != nil && !errors.Is(err, os.ErrNotExist) {

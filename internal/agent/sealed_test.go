@@ -848,3 +848,47 @@ func TestUnackedKeyThenRotateSendsTheCurrentKeyFirst(t *testing.T) {
 		return err == nil && k.KeyID() == id
 	})
 }
+
+// A node that has never had an assignment has nothing sealed to its old key,
+// so once the server holds the new key the retired one goes, and rotate-key
+// is not blocked behind it.
+func TestRotationOnANodeWithNoAssignmentDropsTheRetiredKey(t *testing.T) {
+	dir := t.TempDir()
+	cur := nodeKey(t, dir)
+	id, err := RotateKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServer(t)
+	nonce := "bm9uY2Utbm9uY2Utbm9uY2Utbm9uY2Utbm9uY2U="
+	ch, _ := seal.Seal(cur.Public, seal.ChallengeBinding("n-1"), seal.ChallengeName, nonce)
+	fs.mu.Lock()
+	fs.challenge = ch
+	fs.mu.Unlock()
+	a := newTestAgent(t, fs.srv.URL, dir, &fakeRuntime{})
+	runFor(t, a, func() bool {
+		k, err := seal.Load(filepath.Join(dir, KeyFile))
+		_, perr := os.Stat(filepath.Join(dir, KeyPrevFile))
+		return err == nil && k.KeyID() == id && errors.Is(perr, os.ErrNotExist)
+	})
+	if _, err := RotateKey(dir); err != nil {
+		t.Errorf("rotate-key after the first rotation: %v", err)
+	}
+}
+
+// While a key waits for the server's acknowledgement the agent does not poll,
+// but it still re-applies what it holds on the reconcile tick.
+func TestReconcileContinuesWhileTheKeyIsUnacknowledged(t *testing.T) {
+	dir := t.TempDir()
+	nodeKey(t, dir)
+	if err := persist(dir, asg(1, "sg-a-web")); err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServer(t)
+	fs.failReports = 1000
+	rt := &fakeRuntime{}
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	a.Backoff, a.MaxBackoff = time.Hour, time.Hour
+	a.ReconcileEvery = 10 * time.Millisecond
+	runFor(t, a, func() bool { return count(rt.appliedGens(), 1) >= 3 })
+}
