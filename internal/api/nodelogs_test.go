@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -718,4 +719,40 @@ func (r repeatReader) Read(p []byte) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// A store that fails after it opened ends its own lines with one marker
+// (no detail); the nodes' lines all still arrive.
+func TestLogsStoreFailsMidReadKeepsNodeLines(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100000") // promised, never sent
+		io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"hello","sheerglass.service":"api"}`+"\n")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	})
+	vm, vl := httptest.NewServer(h), httptest.NewServer(h)
+	t.Cleanup(vm.Close)
+	t.Cleanup(vl.Close)
+	conf := telemetryConf
+	conf.VMPort, conf.VLPort = vm.Listener.Addr().(*net.TCPAddr).Port, vl.Listener.Addr().(*net.TCPAddr).Port
+	f, other, otherID := telemetryTwoNodes(t, conf)
+	ch := logsOf(context.Background(), f, false)
+	b := nextLogs(t, other, otherID)
+	answerAsync(other, otherID, b.ID, strings.NewReader(
+		"2026-12-02T09:00:00Z web n1\n2026-12-02T11:00:00Z web n2\n2026-12-02T12:00:00Z web n3\n"))
+	r := logsDone(t, ch)
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	for _, want := range []string{"web n1\n", "web n2\n", "web n3\n", "api hello\n"} {
+		if !strings.Contains(r.out, want) {
+			t.Errorf("output lacks %q: %q", want, r.out)
+		}
+	}
+	if n := strings.Count(r.out, logsStoreStopped); n != 1 {
+		t.Errorf("marker appears %d times: %q", n, r.out)
+	}
+	if strings.Contains(r.out, "unexpected EOF") || strings.Contains(r.out, "127.0.0.1") {
+		t.Errorf("error detail in the output: %q", r.out)
+	}
 }

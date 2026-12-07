@@ -342,7 +342,46 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 		store.Close()
 		return nil, err
 	}
-	return s.mergeStreams(ctx, store, nodeLines), nil
+	return s.mergeStreams(ctx, &storeSource{ReadCloser: store, ctx: ctx}, nodeLines), nil
+}
+
+// logsStoreStopped ends the store's lines when it fails after it opened.
+const logsStoreStopped = "# the telemetry store stopped answering; its lines may be incomplete\n"
+
+// storeSource is the telemetry store's lines in a merge. A failure after
+// the store opened is logged (storeError) and shows as one marker line,
+// without detail, ending the store's lines only: the nodes' go on.
+type storeSource struct {
+	io.ReadCloser
+	ctx  context.Context
+	next []byte // the marker still to give
+	last byte   // the last byte given
+	over bool   // the store's lines ended
+}
+
+func (s *storeSource) Read(p []byte) (int, error) {
+	if len(s.next) > 0 {
+		k := copy(p, s.next)
+		s.next = s.next[k:]
+		return k, nil
+	}
+	if s.over {
+		return 0, io.EOF
+	}
+	k, err := s.ReadCloser.Read(p)
+	if k > 0 {
+		s.last = p[k-1]
+	}
+	if err == nil || errors.Is(err, io.EOF) || s.ctx.Err() != nil || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, errLogsReaderGone) {
+		return k, err
+	}
+	storeError(err) // logged; the output carries no detail
+	s.over = true
+	if s.last != 0 && s.last != '\n' {
+		s.next = append(s.next, '\n')
+	}
+	s.next = append(s.next, logsStoreStopped...)
+	return k, nil
 }
 
 // prefixedLogs is a read with a line given before it.
