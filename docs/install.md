@@ -211,9 +211,20 @@ Edit `/etc/sheerglass/sheerglassd.yaml`. It keeps only what `sheerglassd`
 needs before it can open its database (every key is explained in the
 example):
 
-- `listen`: the box's Tailscale address and port 7700, for example
+- `listen`: a private address you choose and port 7700, such as your Tailscale
+  IP, for example
   `100.x.y.z:7700` (`tailscale ip -4`). Never `0.0.0.0`: sheerglassd refuses
   to listen on all interfaces.
+- `public_listen` (optional): where the public entry's listener binds: the
+  edge network's gateway address and port 7701, which is the first host
+  address of the `ingress.edge_subnet` setting, `10.254.254.1:7701` with the
+  default subnet. Leave it out and there is no public listener (every box
+  that has not opted in). `sheerglassd` refuses a wildcard, a host name or an
+  address outside the edge subnet, so the listener is never on all interfaces
+  and only the ingress containers can reach it. Run `sheerglassd install-units`
+  after setting it: it writes `sheerglassd-public.socket`, which you enable
+  like `sheerglassd.socket` (`systemctl enable --now sheerglassd-public.socket`).
+  The listener answers 404 to everything until the public entry is turned on.
 - `state_dir`: `/var/lib/sheerglassd`.
 - `org_default`: the organisation records belong to (default `default`).
 - `restic_path`: the restic binary (default `restic`).

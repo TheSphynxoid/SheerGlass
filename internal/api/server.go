@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"time"
@@ -252,29 +253,76 @@ func (s *Server) Handler() http.Handler {
 }
 
 // CheckListen refuses wildcard and empty hosts: the API must listen on one
-// specific address (on the box, its Tailscale IP).
+// specific address, a private address you choose, such as your Tailscale IP.
 func CheckListen(addr string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("listen %q: %w", addr, err)
 	}
 	if host == "" {
-		return fmt.Errorf("listen %q: a specific address is required (the Tailscale IP), not all interfaces", addr)
+		return fmt.Errorf("listen %q: a specific address is required (a private address you choose, such as your Tailscale IP), not all interfaces", addr)
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-		return fmt.Errorf("listen %q: %s means all interfaces; use the Tailscale IP", addr, host)
+		return fmt.Errorf("listen %q: %s means all interfaces; use a private address you choose, such as your Tailscale IP", addr, host)
 	}
 	return nil
 }
 
-// Serve serves h on addr until ctx ends. Wildcard and empty hosts are
-// refused (CheckListen). Under sheerglassd.socket it serves on the socket
-// systemd passes (listener).
+// CheckPublicListen refuses a public_listen that is not the edge network's
+// gateway address: a specific IPv4 address in the host range of edgeSubnet
+// (ingress.edge_subnet), with a port. Never a wildcard, a host name, or an
+// address outside that network: the public listener must be reachable only
+// from the ingress containers, so it never binds all interfaces.
+func CheckPublicListen(addr, edgeSubnet string) error {
+	bad := func(why string) error {
+		return fmt.Errorf("public_listen %q: %s; it must be the edge network's gateway address (the first host address of ingress.edge_subnet %s) and a port, never all interfaces", addr, why, edgeSubnet)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return bad("not host:port")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return bad("the port is not a number from 1 to 65535")
+	}
+	ap, err := netip.ParseAddr(host)
+	if err != nil || !ap.Is4() {
+		return bad("the host is not an IPv4 address")
+	}
+	if ap.IsUnspecified() {
+		return bad("that means all interfaces")
+	}
+	p, err := netip.ParsePrefix(edgeSubnet)
+	if err != nil || !p.Addr().Is4() {
+		return fmt.Errorf("public_listen %q: ingress.edge_subnet %q is not an IPv4 subnet", addr, edgeSubnet)
+	}
+	p = p.Masked()
+	// The network address and the broadcast address are no host's.
+	if !p.Contains(ap) || ap == p.Addr() || !p.Contains(ap.Next()) {
+		return bad("that address is not inside the edge network")
+	}
+	return nil
+}
+
+// Serve serves h on addr until ctx ends, on the private socket
+// (sheerglassd.socket when socket-activated). Wildcard and empty hosts are
+// refused (CheckListen).
 func Serve(ctx context.Context, addr string, h http.Handler) error {
 	if err := CheckListen(addr); err != nil {
 		return err
 	}
-	l, err := listener(addr)
+	return ServeNamed(ctx, PrivateSocketName, addr, h)
+}
+
+// ServeNamed serves h on the socket called name (PrivateSocketName or
+// PublicSocketName) until ctx ends: the one systemd passes under that name,
+// else a new one bound to addr. A wildcard or empty host is refused here
+// too, so no listener is ever on all interfaces; a caller that needs more
+// (CheckPublicListen) checks it first.
+func ServeNamed(ctx context.Context, name, addr string, h http.Handler) error {
+	if err := CheckListen(addr); err != nil {
+		return err
+	}
+	l, err := listener(name, addr)
 	if err != nil {
 		return err
 	}

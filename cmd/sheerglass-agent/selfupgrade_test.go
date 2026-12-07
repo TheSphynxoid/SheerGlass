@@ -109,7 +109,7 @@ func newSelfBox(t *testing.T, version string) *selfBox {
 	if err := os.WriteFile(filepath.Join(root, "bin", upgrade.AgentBin), []byte("\x7fELF agent v0.5.0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	all, err := units.All("127.0.0.1:7700")
+	all, err := units.All("127.0.0.1:7700", "")
 	if err != nil {
 		t.Fatal(err)
 	}

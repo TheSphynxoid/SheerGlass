@@ -25,3 +25,11 @@ state_dir: /var/lib/sheerglassd
 
 # The host restic binary for the control plane's own backup. (default: restic)
 restic_path: restic
+
+# The public listener: the edge network's gateway address and a port, for
+# the public entry (docs/install.md). Leave it out and there is no public
+# listener. It is the first host address of the ingress.edge_subnet setting
+# (10.254.254.1 with the default subnet) and port 7701; sheerglassd refuses
+# any other address, and never listens on all interfaces. Run
+# `sheerglassd install-units` after setting it.
+# public_listen: "10.254.254.1:7701"

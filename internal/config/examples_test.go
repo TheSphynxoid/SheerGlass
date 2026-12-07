@@ -22,7 +22,7 @@ func TestExampleConfigs(t *testing.T) {
 		load      func(string) error
 		commented []string
 	}{
-		{"../../deploy/sheerglassd.example.yaml", &Server{}, func(p string) error { _, err := LoadServer(p); return err }, nil},
+		{"../../deploy/sheerglassd.example.yaml", &Server{}, func(p string) error { _, err := LoadServer(p); return err }, []string{"public_listen"}},
 		{"../../deploy/agent.example.yaml", &Agent{}, func(p string) error { _, err := LoadAgent(p); return err }, nil},
 	} {
 		if err := c.load(c.path); err != nil {

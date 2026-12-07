@@ -423,7 +423,7 @@ func (u *Upgrader) preflight(ctx context.Context) (*plan, error) {
 	all := []units.Unit{units.AgentUnit()}
 	if u.Opts.Server {
 		var err error
-		if all, err = units.All(u.Opts.Listen); err != nil {
+		if all, err = units.All(u.Opts.Listen, ""); err != nil {
 			return nil, err
 		}
 	}

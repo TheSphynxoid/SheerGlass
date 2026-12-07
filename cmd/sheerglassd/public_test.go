@@ -1,0 +1,302 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// publicFixture is an initialised box over a temp state directory (never
+// the owner's config), with its two listeners on loopback ports.
+type publicFixture struct {
+	dir, cfgPath, box string
+	s                 *server
+	private, public   string // host:port
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+func newPublicFixture(t *testing.T, publicListen string) *publicFixture {
+	t.Helper()
+	dir := t.TempDir()
+	cfgPath := writeConfig(t, dir)
+	tokPath := filepath.Join(dir, "box.token")
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", tokPath}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(tokPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := openServer(context.Background(), cfgPath, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.st.Close() })
+	f := &publicFixture{dir: dir, cfgPath: cfgPath, box: strings.TrimSpace(string(b)), s: s, private: freeAddr(t)}
+	s.cfg.Listen = f.private
+	if publicListen == "auto" {
+		publicListen = freeAddr(t)
+	}
+	s.cfg.PublicListen = publicListen
+	f.public = publicListen
+	// The loopback client stands in for the ingress proxy.
+	s.public = publicState{
+		Mode:  func() string { return "tunnel" },
+		Host:  func() string { return "sheerglass.example.net" },
+		Peers: func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("127.0.0.1")} },
+	}
+	return f
+}
+
+// run serves both listeners until the test ends and waits for them.
+func (f *publicFixture) serve(t *testing.T) (stop func() error) {
+	t.Helper()
+	srv, _, err := f.s.start(context.Background(), &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := f.s.handler(srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ph http.Handler
+	if f.s.cfg.PublicListen != "" {
+		if ph, err = f.s.publicHandler(srv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.s.serveListeners(ctx, h, ph) }()
+	t.Cleanup(cancel)
+	return func() error { cancel(); return <-done }
+}
+
+func waitUp(t *testing.T, addr string) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s never came up", addr)
+}
+
+func (f *publicFixture) get(t *testing.T, addr, path string, hdr map[string]string) *http.Response {
+	t.Helper()
+	return f.do(t, http.MethodGet, addr, path, hdr)
+}
+
+func (f *publicFixture) do(t *testing.T, method, addr, path string, hdr map[string]string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, "http://"+addr+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	res, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	return res
+}
+
+// The Review Focus 1 test, one layer up: over real listeners, the public
+// one answers 404 for every private route and serves the public ones; the
+// private one serves both.
+func TestPublicListenerAnswers404ForPrivateRoutes(t *testing.T) {
+	f := newPublicFixture(t, "auto")
+	f.serve(t)
+	waitUp(t, f.private)
+	waitUp(t, f.public)
+	auth := map[string]string{"Authorization": "Bearer " + f.box, "X-Forwarded-For": "203.0.113.9"}
+	bearer := map[string]string{"Authorization": "Bearer " + f.box}
+	pub := func(path string) int { return f.get(t, f.public, path, auth).StatusCode }
+
+	// Private-only routes: present on the private listener (any answer but
+	// 404), absent on the public one.
+	for _, rt := range []struct{ method, path string }{
+		{"GET", "/v1/settings"}, {"GET", "/v1/zones"}, {"GET", "/v1/dns"}, {"GET", "/v1/platform/orgs"},
+		{"POST", "/v1/join-tokens"}, {"POST", "/v1/upgrades"}, {"POST", "/v1/nodes/register"},
+		{"GET", "/platform"}, {"GET", "/settings"}, {"GET", "/nodes"}, {"GET", "/dns"},
+	} {
+		if got := f.do(t, rt.method, f.public, rt.path, auth).StatusCode; got != http.StatusNotFound {
+			t.Errorf("public %s %s = %d, want 404", rt.method, rt.path, got)
+		}
+		if got := f.do(t, rt.method, f.private, rt.path, bearer).StatusCode; got == http.StatusNotFound && rt.path != "/v1/platform/orgs" {
+			t.Errorf("private %s %s = 404: the private listener lost a route", rt.method, rt.path)
+		}
+	}
+	for _, p := range []string{"/v1/info", "/sign-in", "/llms.txt", "/docs/agents.md"} {
+		if got := pub(p); got != http.StatusOK {
+			t.Errorf("public GET %s = %d, want 200", p, got)
+		}
+	}
+	res := f.get(t, f.public, "/sign-in", auth)
+	if res.Header.Get("Strict-Transport-Security") == "" || res.Header.Get("Content-Security-Policy") == "" {
+		t.Errorf("public sign-in headers: HSTS %q CSP %q", res.Header.Get("Strict-Transport-Security"), res.Header.Get("Content-Security-Policy"))
+	}
+	// Not from an ingress proxy: the entry refuses, and without the proxy's
+	// client address it refuses too.
+	if got := f.get(t, f.public, "/v1/info", map[string]string{"Authorization": "Bearer " + f.box}).StatusCode; got != http.StatusBadRequest {
+		t.Errorf("public GET without X-Forwarded-For = %d, want 400", got)
+	}
+	// The private listener does not treat a forwarded header as an address.
+	if got := f.get(t, f.private, "/sign-in", map[string]string{"X-Forwarded-For": "203.0.113.9"}).StatusCode; got != http.StatusOK {
+		t.Errorf("private GET /sign-in = %d", got)
+	}
+	// Assets are public too.
+	if got := pub("/assets/nope.css"); got != http.StatusNotFound {
+		t.Errorf("public GET unknown asset = %d", got)
+	}
+}
+
+// With public mode off the public listener exists but answers 404 to all.
+func TestPublicListenerIsDarkWhileModeIsOff(t *testing.T) {
+	f := newPublicFixture(t, "auto")
+	f.s.public.Mode = func() string { return "off" }
+	f.serve(t)
+	waitUp(t, f.public)
+	for _, p := range []string{"/sign-in", "/v1/info", "/llms.txt"} {
+		if got := f.get(t, f.public, p, map[string]string{"X-Forwarded-For": "203.0.113.9"}).StatusCode; got != http.StatusNotFound {
+			t.Errorf("GET %s = %d with mode off", p, got)
+		}
+	}
+}
+
+// The default public state (before the settings exist) is off: a box that
+// never opts in serves nothing publicly.
+func TestPublicStateDefaultsToOff(t *testing.T) {
+	f := newPublicFixture(t, "auto")
+	f.s.public = publicState{}
+	f.serve(t)
+	waitUp(t, f.public)
+	if got := f.get(t, f.public, "/sign-in", map[string]string{"X-Forwarded-For": "203.0.113.9"}).StatusCode; got != http.StatusNotFound {
+		t.Errorf("GET /sign-in = %d", got)
+	}
+}
+
+func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
+	// Not configured: one listener; a busy port elsewhere is of no concern.
+	f := newPublicFixture(t, "")
+	stop := f.serve(t)
+	waitUp(t, f.private)
+	if err := stop(); err != nil {
+		t.Errorf("serve: %v", err)
+	}
+
+	// Configured: both come up.
+	f = newPublicFixture(t, "auto")
+	stop = f.serve(t)
+	waitUp(t, f.private)
+	waitUp(t, f.public)
+	if err := stop(); err != nil {
+		t.Errorf("serve: %v", err)
+	}
+
+	// Configured and the public address is taken: serve exits with an error
+	// and the private listener goes down with it.
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	f = newPublicFixture(t, busy.Addr().String())
+	stop = f.serve(t)
+	select {
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve kept running with the public listener failed")
+	case err := <-func() chan error { c := make(chan error, 1); go func() { c <- stop() }(); return c }():
+		if err == nil {
+			t.Error("serve returned nil though the public listener failed")
+		}
+	}
+}
+
+func TestServeRefusesAPublicListenOutsideTheEdge(t *testing.T) {
+	for _, bad := range []string{"0.0.0.0:7701", ":7701", "[::]:7701", "100.64.0.9:7701", "203.0.113.9:7701", "example.net:7701"} {
+		dir := t.TempDir()
+		cfgPath := writeConfig(t, dir)
+		if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(cfgPath)
+		if err := os.WriteFile(cfgPath, append(b, []byte("public_listen: \""+bad+"\"\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := openServer(context.Background(), cfgPath, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "the edge network's gateway address") {
+			t.Errorf("public_listen %q: %v", bad, err)
+		}
+	}
+	// The gateway of the default edge subnet passes (nothing is bound).
+	dir := t.TempDir()
+	cfgPath := writeConfig(t, dir)
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(cfgPath)
+	os.WriteFile(cfgPath, append(b, []byte("public_listen: \"10.254.254.1:7701\"\n")...), 0o600)
+	s, err := openServer(context.Background(), cfgPath, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("the gateway was refused: %v", err)
+	}
+	s.st.Close()
+}
+
+// By default the proxies allowed to speak for a client are the pinned
+// addresses on the edge subnet.
+func TestPublicPeersArePinnedProxyAddresses(t *testing.T) {
+	f := newPublicFixture(t, "")
+	ps := defaultProxyPeers(f.s)()
+	if len(ps) != 2 || ps[0].String() != "10.254.254.3" || ps[1].String() != "10.254.254.4" {
+		t.Errorf("peers = %v", ps)
+	}
+}
+
+func TestInstallUnitsWritesThePublicSocketFromPublicListen(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "sheerglassd.yaml")
+	body := "listen: \"100.64.0.9:7700\"\npublic_listen: \"10.254.254.1:7701\"\nstate_dir: " + filepath.ToSlash(dir) + "\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"install-units", "-config", cfg, "-dir", dir}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	sock, err := os.ReadFile(filepath.Join(dir, "sheerglassd-public.socket"))
+	if err != nil || !strings.Contains(string(sock), "ListenStream=10.254.254.1:7701") {
+		t.Fatalf("public socket: %v %s", err, sock)
+	}
+	// A wildcard is refused before anything is written.
+	dir2 := t.TempDir()
+	cfg2 := filepath.Join(dir2, "sheerglassd.yaml")
+	os.WriteFile(cfg2, []byte("listen: \"100.64.0.9:7700\"\npublic_listen: \"0.0.0.0:7701\"\nstate_dir: "+filepath.ToSlash(dir2)+"\n"), 0o600)
+	if err := run([]string{"install-units", "-config", cfg2, "-dir", dir2}, &bytes.Buffer{}); err == nil {
+		t.Error("install-units accepted a wildcard public_listen")
+	}
+	if _, err := os.Stat(filepath.Join(dir2, "sheerglassd-public.socket")); err == nil {
+		t.Error("a public socket was written for a wildcard")
+	}
+}

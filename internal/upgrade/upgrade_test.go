@@ -160,7 +160,7 @@ func TestFirstUpgradeMovesServerOntoSocketThenAgent(t *testing.T) {
 	if !bytes.Equal(b.read(filepath.Join(b.paths.Bin, ServerBin)), newServer) || !bytes.Equal(b.read(filepath.Join(b.paths.Bin, AgentBin)), newAgent) {
 		t.Fatal("binaries not swapped")
 	}
-	want, _ := units.All(listen)
+	want, _ := units.All(listen, "")
 	for _, u := range want {
 		if string(b.read(filepath.Join(b.paths.UnitDir, u.Name))) != u.Content {
 			t.Errorf("%s not installed", u.Name)

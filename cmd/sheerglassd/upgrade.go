@@ -259,7 +259,7 @@ func runInstallUnits(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	all, err := units.All(cfg.Listen)
+	all, err := units.All(cfg.Listen, cfg.PublicListen)
 	if err != nil {
 		return err
 	}

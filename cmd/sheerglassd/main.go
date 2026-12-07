@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -289,11 +290,117 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	var ph http.Handler
+	if s.cfg.PublicListen != "" {
+		if ph, err = s.publicHandler(srv); err != nil {
+			return err
+		}
+	}
 	go loop.Run(ctx)
 	go runAutoUpdates(ctx, srv.Service(), s.cfg.OrgDefault, 5*time.Minute, time.Hour)
 	go runJobScheduler(ctx, srv.Service(), 30*time.Second)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on http://%s\n", s.cfg.Listen)
-	return api.Serve(ctx, s.cfg.Listen, h)
+	if ph != nil {
+		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (for the ingress proxies only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
+	}
+	return s.serveListeners(ctx, h, ph)
+}
+
+// serveListeners serves h on listen and, when ph is set, ph on public_listen,
+// until ctx ends. If either listener fails the other is stopped and the
+// error returned: a half-started server must not keep running.
+func (s *server) serveListeners(ctx context.Context, h, ph http.Handler) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errc := make(chan error, 2)
+	n := 1
+	go func() { errc <- api.Serve(ctx, s.cfg.Listen, h) }()
+	if ph != nil {
+		n++
+		go func() { errc <- api.ServeNamed(ctx, api.PublicSocketName, s.cfg.PublicListen, ph) }()
+	}
+	var first error
+	for i := 0; i < n; i++ {
+		if err := <-errc; err != nil && first == nil {
+			first = err
+		}
+		cancel()
+	}
+	return first
+}
+
+// publicState is where the public listener reads the public entry's state:
+// the mode (off, tunnel, direct), the hostname, whether node routes are on,
+// and the TCP peers that may speak for a client. A nil field is the safe
+// value: mode off, no hostname, no node routes, the ingress proxies' pinned
+// addresses.
+type publicState struct {
+	Mode, Host func() string
+	Nodes      func() bool
+	Peers      func() []netip.Addr
+}
+
+// defaultProxyPeers are the pinned addresses of the ingress proxies on the
+// edge subnet of the default org's current settings (none when the subnet
+// cannot be read: nothing then passes the peer check).
+func defaultProxyPeers(s *server) func() []netip.Addr {
+	return func() []netip.Addr {
+		snap, err := s.holder.For(context.Background(), s.cfg.OrgDefault)
+		if err != nil {
+			return nil
+		}
+		caddy, caddyPublic, err := ingress.ProxyAddresses(snap.Ingress.EdgeSubnet)
+		if err != nil {
+			return nil
+		}
+		return []netip.Addr{caddy, caddyPublic}
+	}
+}
+
+// publicHandler is everything the public listener answers: the same pieces
+// as handler, built on the public surface (only the public-class routes
+// exist, the rest are 404 by construction), behind the public entry's gate
+// (the peer must be an ingress proxy, the client address comes from it, HSTS).
+func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
+	assets, err := ui.LoadAssets()
+	if err != nil {
+		return nil, err
+	}
+	str := func(f func() string) func() string {
+		return func() string {
+			if f == nil {
+				return ""
+			}
+			return f()
+		}
+	}
+	mode, host := str(s.public.Mode), str(s.public.Host)
+	nodes := s.public.Nodes
+	if nodes == nil {
+		nodes = func() bool { return false }
+	}
+	peers := s.public.Peers
+	if peers == nil {
+		peers = defaultProxyPeers(s)
+	}
+	surface := api.PublicSurface(nodes)
+	u := ui.New(ui.Options{
+		Surface:    surface,
+		Service:    srv.Service(),
+		Sessions:   session.New(s.st, s.opts.Audit),
+		Assets:     assets,
+		Version:    version,
+		Shutdown:   s.shutdown,
+		PublicHost: host,
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/v1/", api.NewServer(srv.Service(), surface).Handler())
+	mux.Handle("/assets/", u.AssetHandler())
+	for _, m := range docs.Mounts {
+		mux.Handle(m, docs.Handler())
+	}
+	mux.Handle("/", u.Handler())
+	return api.PublicEntry{Peers: peers, Host: host, Mode: mode}.Wrap(mux), nil
 }
 
 // handler is everything serve answers on its one listener: the API under
@@ -402,6 +509,8 @@ type server struct {
 	// shutdown is cancelled when serve is told to stop; it ends the UI's
 	// event streams (nil in tests).
 	shutdown context.Context
+	// public is the public listener's state (the zero value: off).
+	public publicState
 }
 
 // openServer loads the bootstrap config at cfgPath, opens the state,
@@ -433,6 +542,16 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	if err != nil {
 		st.Close()
 		return nil, err
+	}
+	if cfg.PublicListen != "" {
+		snap, err := s.holder.For(ctx, cfg.OrgDefault)
+		if err == nil {
+			err = api.CheckPublicListen(cfg.PublicListen, snap.Ingress.EdgeSubnet)
+		}
+		if err != nil {
+			st.Close()
+			return nil, err
+		}
 	}
 	return s, nil
 }

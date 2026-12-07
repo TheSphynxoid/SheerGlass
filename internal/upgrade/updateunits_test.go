@@ -18,7 +18,7 @@ const enableUpdates = "enable --now " + units.UpdatePath + " " + units.CheckTime
 
 func updateUnits(t *testing.T) []units.Unit {
 	t.Helper()
-	all, err := units.All(listen)
+	all, err := units.All(listen, "")
 	must(t, err)
 	var out []units.Unit
 	for _, u := range all {

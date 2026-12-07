@@ -23,23 +23,23 @@ func TestActivatedOnlyForThisProcess(t *testing.T) {
 }
 
 func TestSameAddr(t *testing.T) {
-	if err := sameAddr("100.64.0.7:7700", "100.64.0.7:7700"); err != nil {
+	if err := sameAddr("n", "listen", "100.64.0.7:7700", "100.64.0.7:7700"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sameAddr("[fd7a::1]:7700", "[fd7a:0::1]:7700"); err != nil {
+	if err := sameAddr("n", "listen", "[fd7a::1]:7700", "[fd7a:0::1]:7700"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sameAddr("100.64.0.7:7701", "100.64.0.7:7700"); err == nil {
+	if err := sameAddr("n", "listen", "100.64.0.7:7701", "100.64.0.7:7700"); err == nil {
 		t.Fatal("other port accepted")
 	}
-	if err := sameAddr("100.64.0.8:7700", "100.64.0.7:7700"); err == nil {
+	if err := sameAddr("n", "listen", "100.64.0.8:7700", "100.64.0.7:7700"); err == nil {
 		t.Fatal("other host accepted")
 	}
 }
 
 func TestServeWithoutActivationBinds(t *testing.T) {
 	t.Setenv("LISTEN_PID", "")
-	l, err := listener("127.0.0.1:0")
+	l, err := listener(PrivateSocketName, "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

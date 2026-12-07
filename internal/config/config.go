@@ -100,7 +100,11 @@ var TelemetryImageKeys = []string{"otel", "victoriametrics", "victorialogs"}
 type Server struct {
 	OrgDefault string `yaml:"org_default"`
 	Listen     string `yaml:"listen"`
-	StateDir   string `yaml:"state_dir"`
+	// PublicListen is where the public listener binds: the edge network's
+	// gateway address and a port (conventionally the first host address of
+	// ingress.edge_subnet, port 7701). Empty: no public listener.
+	PublicListen string `yaml:"public_listen"`
+	StateDir     string `yaml:"state_dir"`
 	// ResticPath is the host restic binary for the self backup.
 	ResticPath string `yaml:"restic_path"`
 }

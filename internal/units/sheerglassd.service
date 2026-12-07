@@ -2,11 +2,13 @@
 # (docs/install.md).
 # Runs as the unprivileged user sheerglass; it does not need Docker.
 # sheerglassd.socket holds the listen address, so a restart or an upgrade
-# makes requests wait instead of refusing them.
+# makes requests wait instead of refusing them. sheerglassd-public.socket,
+# only when public_listen is set, does the same for the public listener; it is
+# wanted, not required, so a box without it starts as before.
 [Unit]
 Description=SheerGlass control plane (sheerglassd)
-After=network-online.target tailscaled.service sheerglassd.socket
-Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service sheerglassd.socket sheerglassd-public.socket
+Wants=network-online.target tailscaled.service sheerglassd-public.socket
 Requires=sheerglassd.socket
 
 [Service]

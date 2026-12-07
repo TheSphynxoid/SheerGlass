@@ -237,3 +237,14 @@ func TestLegacyPath(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadServerReadsPublicListen(t *testing.T) {
+	s, err := LoadServer(write(t, "listen: 127.0.0.1:8080\npublic_listen: 10.254.254.1:7701\n"))
+	if err != nil || s.PublicListen != "10.254.254.1:7701" {
+		t.Errorf("public_listen = %q, %v", s.PublicListen, err)
+	}
+	s, err = LoadServer(write(t, "listen: 127.0.0.1:8080\n"))
+	if err != nil || s.PublicListen != "" {
+		t.Errorf("unset public_listen = %q, %v", s.PublicListen, err)
+	}
+}

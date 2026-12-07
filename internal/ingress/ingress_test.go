@@ -145,3 +145,25 @@ func TestExposures(t *testing.T) {
 		t.Errorf("Exposures = %+v, want %+v", got, want)
 	}
 }
+
+func TestProxyAddresses(t *testing.T) {
+	for _, tc := range []struct{ subnet, caddy, public string }{
+		{"10.254.254.0/24", "10.254.254.3", "10.254.254.4"},
+		{"10.9.0.0/16", "10.9.0.3", "10.9.0.4"},
+		{"10.1.1.16/28", "10.1.1.19", "10.1.1.20"},
+	} {
+		c, p, err := ProxyAddresses(tc.subnet)
+		if err != nil || c.String() != tc.caddy || p.String() != tc.public {
+			t.Errorf("ProxyAddresses(%s) = %v %v %v, want %s %s", tc.subnet, c, p, err, tc.caddy, tc.public)
+		}
+		_, dyn, _ := EdgeAddresses(tc.subnet)
+		if dyn.Contains(c) || dyn.Contains(p) {
+			t.Errorf("%s: a proxy address is in Docker's allocation half %s", tc.subnet, dyn)
+		}
+	}
+	for _, bad := range []string{"10.1.1.8/29", "fd00::/64", "x"} {
+		if _, _, err := ProxyAddresses(bad); err == nil {
+			t.Errorf("ProxyAddresses(%s) succeeded", bad)
+		}
+	}
+}

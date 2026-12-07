@@ -6,7 +6,7 @@ import (
 )
 
 func TestAllHoldsListenInSocket(t *testing.T) {
-	us, err := All("100.64.0.7:7700")
+	us, err := All("100.64.0.7:7700", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestListenStreamReadsBackTheSocketAddress(t *testing.T) {
 }
 
 func TestAllUnits(t *testing.T) {
-	us, err := All("100.64.0.7:7700")
+	us, err := All("100.64.0.7:7700", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,5 +130,108 @@ func TestAllUnits(t *testing.T) {
 		if !strings.HasPrefix(c, "# ") {
 			t.Errorf("%s has no header comment", n)
 		}
+	}
+}
+
+func TestPublicSocketUnit(t *testing.T) {
+	s, err := PublicSocketUnit("172.30.0.1:7701")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ListenStream=172.30.0.1:7701\n", "FreeBind=yes\n", "NoDelay=yes\n", "FileDescriptorName=sheerglassd-public.socket\n",
+		"Service=sheerglassd.service\n", "gateway", "WantedBy=sockets.target"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("unit lacks %q:\n%s", want, s)
+		}
+	}
+	if ListenStream(s) != "172.30.0.1:7701" {
+		t.Errorf("ListenStream = %q", ListenStream(s))
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "After=") || strings.HasPrefix(line, "Requires=") || strings.HasPrefix(line, "Wants=") {
+			t.Errorf("a socket unit must not order on services: %q", line)
+		}
+	}
+	for _, bad := range []string{"", "172.30.0.1", "0.0.0.0:7701", ":7701", "[::]:7701", "[::]:80", "sheerglass.example.net:7701",
+		"172.30.0.1:7701\nExecStart=/bin/sh", "172.30.0.1:7701\r\nListenStream=0.0.0.0:80", "172.30.0.1:7701 "} {
+		if _, err := PublicSocketUnit(bad); err == nil {
+			t.Errorf("PublicSocketUnit(%q) accepted", bad)
+		}
+	}
+}
+
+// An existing box's unit set does not change when public_listen is unset.
+func TestAllOmitsThePublicSocketWhenUnset(t *testing.T) {
+	us, err := All("100.64.0.7:7700", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, u := range us {
+		names = append(names, u.Name)
+		if u.Name == PublicSocket {
+			t.Fatal("public socket present")
+		}
+	}
+	if strings.Join(names, ",") != strings.Join(Names, ",") {
+		t.Errorf("units = %v, want %v", names, Names)
+	}
+	sock, _ := SocketUnit("100.64.0.7:7700")
+	if us[0].Name != Socket || us[0].Content != sock {
+		t.Error("the private socket unit changed")
+	}
+	with, err := All("100.64.0.7:7700", "172.30.0.1:7701")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(with) != len(us)+1 || with[1].Name != PublicSocket || ListenStream(with[1].Content) != "172.30.0.1:7701" {
+		t.Errorf("with public: %v", with)
+	}
+	for i := range us { // everything else is the same
+		j := i
+		if i >= 1 {
+			j = i + 1
+		}
+		if with[j].Name != us[i].Name || with[j].Content != us[i].Content {
+			t.Errorf("%s differs when public is set", us[i].Name)
+		}
+	}
+	if _, err := All("100.64.0.7:7700", "0.0.0.0:7701"); err == nil {
+		t.Error("a wildcard public listen was accepted")
+	}
+}
+
+// The service wants the public socket (a missing unit is harmless to
+// Wants=) but never requires it: a box without public entry starts alone.
+func TestServerUnitWantsThePublicSocketOnly(t *testing.T) {
+	us, _ := All("100.64.0.7:7700", "")
+	var svc string
+	for _, u := range us {
+		if u.Name == Server {
+			svc = u.Content
+		}
+	}
+	if !strings.Contains(svc, "Wants=") || !strings.Contains(svc, PublicSocket) || strings.Contains(svc, "Requires="+PublicSocket) {
+		t.Errorf("service:\n%s", svc)
+	}
+	for _, l := range strings.Split(svc, "\n") {
+		if strings.HasPrefix(l, "Requires=") && strings.Contains(l, PublicSocket) {
+			t.Errorf("service requires the public socket: %q", l)
+		}
+	}
+}
+
+func TestListenMessagesDoNotRequireTailscale(t *testing.T) {
+	for _, f := range []func() error{
+		func() error { _, err := SocketUnit("example.net:7700"); return err },
+		func() error { _, err := PublicSocketUnit("example.net:7701"); return err },
+	} {
+		err := f()
+		if err == nil || strings.Contains(err.Error(), "the Tailscale IP") {
+			t.Errorf("err = %v", err)
+		}
+	}
+	if _, err := SocketUnit("example.net:7700"); !strings.Contains(err.Error(), "a private address you choose, such as your Tailscale IP") {
+		t.Errorf("err = %v", err)
 	}
 }
