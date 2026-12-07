@@ -1,0 +1,264 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"net/http"
+	"slices"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Sealing. A node that has a public key (its key row) is sent every secret
+// value sealed to that key (package seal): in the assignment it long-polls,
+// in a run it fetches and in the registry login it asks for. The same sealed
+// form is what the database holds in the node's stored assignment, so a copy
+// of the database does not hold the plaintext of those values. A node
+// without a key is sent plaintext, as before, and Status warns of it.
+//
+// What is sealed: every Env value named in the container's SecretEnv (the
+// prefix of a value is a hint at most: a value that already looks sealed is
+// sealed again), and every backup target password. Config hashes are of
+// plaintext and are set before sealing (resolve.SetConfigHash refuses a
+// sealed container).
+//
+// Errors and logs here name env names, containers and node ids only.
+
+// sealCapability is the query key a node sends (with value "1") to say it
+// can open sealed values.
+const sealCapability = "seal"
+
+// errAgentTooOld answers a keyed node that did not send the capability.
+const errAgentTooOld = "agent too old to open sealed secrets"
+
+// sealContainerEnv seals the Env values c names in SecretEnv to pub, bound to
+// c.Name and the env name, and sets c.Sealed to their names, sorted. A
+// container that is sealed already is refused. A name in SecretEnv with no
+// Env value is skipped.
+func sealContainerEnv(pub seal.PublicKey, c *model.Container) error {
+	if len(c.Sealed) != 0 {
+		return fmt.Errorf("container %s: already sealed", c.Name)
+	}
+	names := slices.Clone(c.SecretEnv)
+	slices.Sort(names)
+	names = slices.Compact(names)
+	var sealed []string
+	for _, n := range names {
+		v, ok := c.Env[n]
+		if !ok {
+			continue
+		}
+		sv, err := seal.Seal(pub, c.Name, n, v)
+		if err != nil {
+			return fmt.Errorf("container %s: sealing %s: %w", c.Name, n, err)
+		}
+		c.Env[n] = sv
+		sealed = append(sealed, n)
+	}
+	c.Sealed = sealed
+	return nil
+}
+
+// sealBackups seals the password of every backup target of jobs, bound to the
+// target's name.
+func sealBackups(pub seal.PublicKey, jobs []model.BackupJob) error {
+	for i := range jobs {
+		for j := range jobs[i].Targets {
+			t := &jobs[i].Targets[j]
+			if t.PasswordSealed {
+				return fmt.Errorf("backup target %s: already sealed", t.Name)
+			}
+			if t.Password == "" {
+				continue
+			}
+			sv, err := seal.Seal(pub, seal.BackupBinding(t.Name), seal.BackupPasswordName, t.Password)
+			if err != nil {
+				return fmt.Errorf("backup target %s: sealing its password: %w", t.Name, err)
+			}
+			t.Password, t.PasswordSealed = sv, true
+		}
+	}
+	return nil
+}
+
+// nodePublicKey returns the key stored for nodeID: ok is false when it has
+// none. A stored key that cannot be sealed to is an error (the caller must
+// not fall back to plaintext).
+func nodePublicKey(ctx context.Context, q *store.Store, org, nodeID string) (pub seal.PublicKey, ok bool, err error) {
+	enc, _, err := q.NodeKey(ctx, org, nodeID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && enc == "") {
+		return seal.PublicKey{}, false, nil
+	}
+	if err != nil {
+		return seal.PublicKey{}, false, err
+	}
+	pub, err = seal.DecodePublic(enc)
+	if err != nil {
+		return seal.PublicKey{}, false, fmt.Errorf("node %s: its stored key cannot be sealed to", nodeID)
+	}
+	return pub, true, nil
+}
+
+// sealAssignment seals the secret values of a, a freshly composed assignment
+// of nodeID, to the node's key, in place: every SecretEnv value of its
+// containers and every backup target password; a.SealedTo is then the key id.
+// A node with no key leaves a unchanged and reports false.
+func sealAssignment(ctx context.Context, tx *store.Store, org, nodeID string, a *model.Assignment) (sealed bool, err error) {
+	pub, ok, err := nodePublicKey(ctx, tx, org, nodeID)
+	if err != nil || !ok {
+		return false, err
+	}
+	if a.SealedTo != "" {
+		return false, fmt.Errorf("assignment of %s: already sealed", nodeID)
+	}
+	for i := range a.Containers {
+		if err := sealContainerEnv(pub, &a.Containers[i]); err != nil {
+			return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
+		}
+	}
+	if err := sealBackups(pub, a.Backups); err != nil {
+		return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
+	}
+	a.SealedTo = seal.KeyID(pub)
+	return true, nil
+}
+
+// wantSealedTo is the key id an assignment stored for nodeID must be sealed
+// to: "" for a node with no key.
+func (s *Service) wantSealedTo(ctx context.Context, org, nodeID string) (string, error) {
+	pub, ok, err := nodePublicKey(ctx, s.st, org, nodeID)
+	if err != nil || !ok {
+		return "", err
+	}
+	return seal.KeyID(pub), nil
+}
+
+// sealedAssignment returns a, nodeID's stored assignment, as the node may be
+// sent it: sealed to its key now (none: unsealed). One stored before its key
+// was set or changed is made again first, so the node is never sent
+// plaintext it holds a key for, nor values sealed to a key it no longer has.
+func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *model.Assignment) (*model.Assignment, error) {
+	want, err := s.wantSealedTo(ctx, org, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	if a.SealedTo == want {
+		return a, nil
+	}
+	if err := s.resealNode(ctx, org, nodeID); err != nil {
+		return nil, err
+	}
+	a, err = s.assignment(ctx, org, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	if a != nil && a.SealedTo != want {
+		return nil, fmt.Errorf("assignment of %s is not sealed to its key", nodeID)
+	}
+	return a, nil
+}
+
+// resealNode composes nodeID's assignment again from its fragments and
+// stores it sealed to its key now (or plain, with none) when that is not
+// what is stored: the generation then rises. It is a recompose; one that
+// changes nothing leaves the generation alone. A node with no stored
+// assignment is left without one.
+func (s *Service) resealNode(ctx context.Context, org, nodeID string) error {
+	// A node with nothing stored has nothing to seal; a recompose would
+	// make it the platform containers of its settings.
+	if _, _, err := s.st.Assignment(ctx, org, nodeID); errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err := s.recompose(ctx, org, []string{nodeID}, false)
+	return err
+}
+
+// ResealAll recomposes every node of every organisation, so a stored
+// assignment that is not sealed to its node's current key (a key set or
+// changed without the reseal that follows it: a crash between the two, or
+// nodes keyed before this version) is stored again sealed. sheerglassd runs
+// it once at start. A node whose assignment is right keeps its generation.
+func (s *Service) ResealAll(ctx context.Context) error {
+	orgs, err := s.st.Orgs(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, o := range orgs {
+		nodes, err := s.st.Nodes(ctx, o.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, n := range nodes {
+			if err := s.resealNode(ctx, o.ID, n.ID); err != nil {
+				log.Printf("sheerglassd: node %s: reseal failed", n.ID)
+				errs = append(errs, fmt.Errorf("node %s: %w", n.ID, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// requireSealCapability refuses (409) a node that has a stored key and did
+// not send seal=1: it cannot open what it would be sent, and is never sent
+// plaintext. It answers before anything is stored. ok is false when the
+// request was answered.
+func (s *Server) requireSealCapability(w http.ResponseWriter, r *http.Request, org, nodeID string) bool {
+	enc, _, err := s.st.NodeKey(r.Context(), org, nodeID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		internalError(w, err)
+		return false
+	}
+	if enc != "" && r.URL.Query().Get(sealCapability) != "1" {
+		writeError(w, http.StatusConflict, errAgentTooOld)
+		return false
+	}
+	return true
+}
+
+// plainView returns a copy of a with the sealed values taken out: sealed env
+// values, which names are sealed, sealed backup passwords. Sealed values are
+// random, so two assignments are the same when their plain views are; a
+// changed sealed env value shows in the container's config hash, which is of
+// plaintext. (A changed sealed backup password does not show: the next
+// deploy, or a change of the key, stores it. See docs/follow-ups.md.)
+func plainView(a *model.Assignment) model.Assignment {
+	out := *a
+	out.Containers = make([]model.Container, len(a.Containers))
+	for i, c := range a.Containers {
+		if len(c.Sealed) > 0 && c.Env != nil {
+			env := maps.Clone(c.Env)
+			for _, n := range c.Sealed {
+				if _, ok := env[n]; ok {
+					env[n] = ""
+				}
+			}
+			c.Env = env
+		}
+		c.Sealed = nil
+		out.Containers[i] = c
+	}
+	if a.Backups != nil {
+		out.Backups = make([]model.BackupJob, len(a.Backups))
+		for i, j := range a.Backups {
+			if j.Targets != nil {
+				j.Targets = slices.Clone(j.Targets)
+				for k := range j.Targets {
+					if j.Targets[k].PasswordSealed {
+						j.Targets[k].Password, j.Targets[k].PasswordSealed = "", false
+					}
+				}
+			}
+			out.Backups[i] = j
+		}
+	}
+	return out
+}

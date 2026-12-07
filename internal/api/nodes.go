@@ -142,11 +142,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		return
 	}
 	var resp RegisterResponse
+	var regOrg string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		org, replace, err := consumeJoinToken(ctx, tx, bearer(r))
 		if err != nil {
 			return err
 		}
+		regOrg = org
 		if replace != "" && replace != req.Node.Name {
 			return errNameTaken{fmt.Sprintf("this join token may only re-register node %q, not %q", replace, req.Node.Name)}
 		}
@@ -201,6 +203,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 	if err != nil {
 		internalError(w, err)
 		return
+	}
+	// A re-registration changes the node's key (or clears it): what is stored
+	// for it is sealed again. A failure is not the node's to see; the
+	// assignment route seals again before it serves anything.
+	if err := s.resealNode(ctx, regOrg, resp.NodeID); err != nil {
+		log.Printf("sheerglassd: node %s: reseal after registration failed", resp.NodeID)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -274,10 +282,28 @@ func (s *Server) handleRegistryLogin(w http.ResponseWriter, r *http.Request, p p
 		writeError(w, http.StatusBadRequest, "image is required")
 		return
 	}
+	if !s.requireSealCapability(w, r, p.org, p.nodeID) {
+		return
+	}
 	l, err := s.registryLogin(r.Context(), p.org, image)
 	if err != nil {
 		internalError(w, err)
 		return
+	}
+	if l != nil {
+		pub, keyed, err := nodePublicKey(r.Context(), s.st, p.org, p.nodeID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if keyed {
+			sv, err := seal.Seal(pub, seal.RegistryContainer, seal.RegistryPasswordName, l.Password)
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			l.Password, l.Sealed = sv, true
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if l == nil {
@@ -305,6 +331,9 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		}
 		after = n
 	}
+	if !s.requireSealCapability(w, r, p.org, p.nodeID) {
+		return
+	}
 	if err := s.touch(ctx, p.org, p.nodeID); err != nil {
 		internalError(w, err)
 		return
@@ -319,6 +348,13 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		if err != nil {
 			internalError(w, err)
 			return
+		}
+		if a != nil {
+			// Never serve what is not sealed to the node's key now.
+			if a, err = s.sealedAssignment(ctx, p.org, p.nodeID, a); err != nil {
+				internalError(w, err)
+				return
+			}
 		}
 		if a != nil && a.Generation > after {
 			s.setTarget(w, key)
@@ -387,6 +423,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			upgradeAudit = d
 		}
 	}
+	keyChanged := false
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		// A node may raise its counter (a control plane restored from an
 		// old backup meets an agent that is ahead), but only by a bounded
@@ -430,6 +467,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 				return err
 			}
 			if changed {
+				keyChanged = true
 				action, data := "node.key_set", map[string]any{"key_id": seal.KeyID(newKey)}
 				if rotated {
 					action, data = "node.key_rotate", map[string]any{"old_key_id": oldID, "new_key_id": seal.KeyID(newKey)}
@@ -467,6 +505,11 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	if err != nil {
 		internalError(w, err)
 		return
+	}
+	if keyChanged {
+		if err := s.resealNode(ctx, p.org, p.nodeID); err != nil {
+			log.Printf("sheerglassd: node %s: reseal after a key change failed", p.nodeID)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

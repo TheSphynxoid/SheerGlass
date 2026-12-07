@@ -51,6 +51,11 @@ const (
 	BackupPasswordName   = "backup-password"
 )
 
+// BackupBinding is the container a backup target's password is bound to: the
+// shared constant and the target's name, so a password sealed for one target
+// does not open as another's.
+func BackupBinding(target string) string { return BackupContainer + "/" + target }
+
 var b64 = base64.RawURLEncoding.Strict()
 
 // fixedScalar is any valid X25519 scalar; multiplying by it fails for
@@ -93,8 +98,8 @@ func KeyID(pub PublicKey) string {
 // bytes.
 func EncodePublic(pub PublicKey) string { return base64.StdEncoding.EncodeToString(pub[:]) }
 
-// DecodePublic reads the wire form. It refuses anything but 32 bytes, and the
-// all-zero key (which no honest node holds).
+// DecodePublic reads the wire form. It refuses anything but 32 bytes of a
+// key an honest node could hold (see checkPublic).
 func DecodePublic(s string) (PublicKey, error) {
 	var pub PublicKey
 	b, err := base64.StdEncoding.DecodeString(s)
@@ -102,13 +107,42 @@ func DecodePublic(s string) (PublicKey, error) {
 		return pub, errors.New("seal: public key is not 32 bytes of base64")
 	}
 	copy(pub[:], b)
-	if isZero(pub[:]) {
-		return PublicKey{}, errors.New("seal: public key is all zero")
-	}
-	if _, err := curve25519.X25519(fixedScalar[:], pub[:]); err != nil {
-		return PublicKey{}, errors.New("seal: public key is a low-order point")
+	if err := checkPublic(pub); err != nil {
+		return PublicKey{}, err
 	}
 	return pub, nil
+}
+
+// checkPublic refuses a key no honest node holds: all zero, a non-canonical
+// encoding (top bit set, or u >= p: the same point under another key id, which
+// the node could not open values for), or a low-order point. Seal and
+// DecodePublic both run it, so a key that did not come from DecodePublic is
+// still never sealed to.
+func checkPublic(pub PublicKey) error {
+	if isZero(pub[:]) {
+		return errors.New("seal: public key is all zero")
+	}
+	if pub[31]&0x80 != 0 || geP(pub[:]) {
+		return errors.New("seal: public key is not canonically encoded")
+	}
+	if _, err := curve25519.X25519(fixedScalar[:], pub[:]); err != nil {
+		return errors.New("seal: public key is a low-order point")
+	}
+	return nil
+}
+
+// geP reports whether the little-endian number b (top bit clear) is >= p =
+// 2^255-19.
+func geP(b []byte) bool {
+	if b[31] != 0x7f {
+		return false
+	}
+	for i := 30; i >= 1; i-- {
+		if b[i] != 0xff {
+			return false
+		}
+	}
+	return b[0] >= 0xed
 }
 
 func isZero(b []byte) bool {
@@ -122,8 +156,8 @@ func isZero(b []byte) bool {
 // Seal seals value to pub, bound to container and name. Neither may contain
 // NUL.
 func Seal(pub PublicKey, container, name, value string) (string, error) {
-	if isZero(pub[:]) {
-		return "", errors.New("seal: public key is all zero")
+	if err := checkPublic(pub); err != nil {
+		return "", err
 	}
 	if strings.IndexByte(name, 0) >= 0 || strings.IndexByte(container, 0) >= 0 {
 		return "", errors.New("seal: container or name holds a NUL byte")

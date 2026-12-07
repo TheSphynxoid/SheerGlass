@@ -90,9 +90,12 @@ func (d *Driver) Containers(ctx context.Context, org, app, name string, r spec.R
 			"POSTGRES_DB":       app,
 			"POSTGRES_PASSWORD": pw,
 		},
-		Mounts:   []model.Mount{{Volume: vol.Name, ContainerPath: dataDir}},
-		CPUs:     size.CPUs,
-		MemoryMB: size.MemoryMB,
+		// The password is a secret from the moment it is made: it is sealed
+		// to the node's key on its way (package seal).
+		SecretEnv: []string{"POSTGRES_PASSWORD"},
+		Mounts:    []model.Mount{{Volume: vol.Name, ContainerPath: dataDir}},
+		CPUs:      size.CPUs,
+		MemoryMB:  size.MemoryMB,
 		Health: &model.Health{
 			Cmd:      []string{"pg_isready", "-U", app, "-d", app},
 			Interval: 5 * time.Second, Timeout: 3 * time.Second, Retries: 10,

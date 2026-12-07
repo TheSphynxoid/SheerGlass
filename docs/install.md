@@ -192,9 +192,11 @@ The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 **The state database is secret-bearing.** The master key encrypts the
 secret vault, but the master key alone does not protect your secrets:
 `/var/lib/sheerglassd/state.db` also holds resolved secret values in
-plaintext, in the app fragments and node assignments it stores (the
-environment handed to each container). Sealing those is planned for a
-later milestone. Until then:
+plaintext, in the app fragments it stores and, for a node that has no key
+yet, in its assignment (the environment handed to each container). The
+assignment of a node that has a key holds those values sealed to the node's
+key, and so does every run and registry login sent to it; the fragments, and
+the pending env of a queued run, are not sealed yet. Until they are:
 
 - keep `state.db` (and its `-wal` and `-shm` files) mode 0600, owned by
   `sheerglass`, in the 0700 state directory; `sheerglassd` runs with

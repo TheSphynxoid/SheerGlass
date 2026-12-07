@@ -38,10 +38,11 @@ type fakeDriver struct{}
 func (fakeDriver) Containers(_ context.Context, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
 	vol := "sg-" + app + "-" + name + "-data"
 	return []model.Container{{
-			Name:   "sg-" + app + "-" + name,
-			Image:  "postgres:" + r.Postgres,
-			Env:    map[string]string{"POSTGRES_PASSWORD": dbPassword},
-			Mounts: []model.Mount{{Volume: vol, ContainerPath: "/var/lib/postgresql/data"}},
+			Name:      "sg-" + app + "-" + name,
+			Image:     "postgres:" + r.Postgres,
+			Env:       map[string]string{"POSTGRES_PASSWORD": dbPassword},
+			SecretEnv: []string{"POSTGRES_PASSWORD"},
+			Mounts:    []model.Mount{{Volume: vol, ContainerPath: "/var/lib/postgresql/data"}},
 		}},
 		[]model.VolumeSpec{{Name: vol, Path: org + "/" + app + "/" + name}}, nil
 }
@@ -80,6 +81,7 @@ type fixture struct {
 	owner    *Client
 	node     *Client
 	nodeID   string
+	nodeTok  string
 }
 
 func galerieSpec(t *testing.T) string {
@@ -166,6 +168,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	}
 	f.nodeID = reg.NodeID
 	f.node = NewClient(hs.URL, reg.NodeToken)
+	f.nodeTok = reg.NodeToken
 	if err := vault.Set(ctx, org, "galerie", "SESSION_SECRET", sessionSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}

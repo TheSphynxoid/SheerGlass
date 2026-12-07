@@ -373,3 +373,42 @@ func TestFixedNamesAreDistinct(t *testing.T) {
 		t.Fatal("fixed binding names collide")
 	}
 }
+
+// weakKeys are encodings no honest node holds: u=0, u=1, u=p-1, u=p+1 (the
+// non-canonical spelling of 1) and a key with the top bit set (the same point
+// as one without it, under a different key id).
+func weakKeys(t *testing.T) map[string]PublicKey {
+	t.Helper()
+	out := map[string]PublicKey{}
+	var k PublicKey
+	out["u=0"] = k
+	k = PublicKey{}
+	k[0] = 1
+	out["u=1"] = k
+	k = PublicKey{}
+	k[0] = 0xec
+	for i := 1; i < 31; i++ {
+		k[i] = 0xff
+	}
+	k[31] = 0x7f
+	out["u=p-1"] = k
+	k[0] = 0xee // p+1
+	out["u=p+1"] = k
+	k = mustKey(t).Public
+	k[31] |= 0x80
+	out["top bit set"] = k
+	return out
+}
+
+func TestSealRefusesWeakKeys(t *testing.T) {
+	for name, k := range weakKeys(t) {
+		if _, err := Seal(k, ctr, envName, secretValue); err == nil {
+			t.Errorf("Seal accepted %s", name)
+		} else if strings.Contains(err.Error(), secretValue) {
+			t.Errorf("error for %s holds the value", name)
+		}
+		if _, err := DecodePublic(EncodePublic(k)); err == nil {
+			t.Errorf("DecodePublic accepted %s", name)
+		}
+	}
+}

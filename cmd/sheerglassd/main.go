@@ -388,6 +388,11 @@ func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfB
 	for _, e := range effects {
 		fmt.Fprintf(logw, "sheerglassd: recomposed at start: %s\n", e.Text())
 	}
+	// Every keyed node's stored assignment is sealed to its key now; every
+	// other org is covered here too (RecomposeStale is the default org's).
+	if err := svc.ResealAll(ctx); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: sealing stored assignments at start failed: %v\n", err)
+	}
 	return srv, loop, nil
 }
 

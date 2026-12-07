@@ -469,6 +469,24 @@ listed.
 - Not yet rehearsed: a reboot on a box with tailscaled (the socket no longer
   orders after it; FreeBind covers the address), and the agent tier live.
 
+## Sealed secrets (a node's key)
+
+- **Fragments and queued runs are not sealed at rest.** `app_fragments.fragment`
+  and `runs.pending_env` still hold plaintext, and SQLite free pages and the
+  WAL may hold the plaintext of values stored before a node had a key. Fix:
+  seal fragments to a server key; clear the pending env when a run is
+  queued for a keyed node (seal it to the node's key at queue time).
+- **A changed backup password is not noticed by a recompose.** Sealed
+  passwords are random, so a recompose compares assignments without them; a
+  new password reaches a keyed node at its next deploy or key change. Fix:
+  store a keyed digest of each password beside it.
+- **A key rotation through a report is not yet challenged on the server.**
+  The server stores a new key from a report as the node's own and reseals
+  to it. Fix: the challenge of the rotation ruling (a challenge sealed to
+  the current key, answered with the new key).
+- **The first recompose after upgrading raises every node's generation once**
+  (the assignment gains `secret_env`); no container is recreated.
+
 ## Registry pull login (registry.pull_token)
 
 - The token is not bound to the registry host it was set for: an owner who
