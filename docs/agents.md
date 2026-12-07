@@ -922,9 +922,14 @@ On every node, `sheerglass-agent` runs as root:
   mismatch or any certificate error (the error names the first characters of
   the expected and the seen pin, and nothing is sent). An `https://` server
   with no pin at all is refused. A token from before pinning (no pin) still
-  joins over `http://`; a pinned token over `http://` works with a one-line
-  notice that the server speaks TLS (point `server` at `https://` and the
-  same host and port).
+  joins over `http://`. A pinned token means the server speaks TLS: given an
+  `http://` server, `join` uses `https://` on the same host and port instead
+  (with a one-line notice), pinned; if that fails it fails, and the token is
+  never sent over plain http. `run` does the same whenever a pin is known.
+  The CLI differs: an `https://` server with no pin configured is ordinary
+  https (the system roots; this is how a tenant's CLI reaches the public
+  hostname), and with `--pin` or `server_pins` it trusts exactly those keys and
+  never the system roots; it never falls back to plain http on any TLS error.
 - `sheerglass-agent rotate-key` stages a new node key pair for sealed secrets
   (`node.key.next` in the state dir). The running agent asks the control plane
   for a challenge sealed to the old key, opens it, and sends the new public key

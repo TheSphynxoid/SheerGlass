@@ -6,9 +6,12 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,19 +169,39 @@ func TestAgentHTTPSWithoutPinIsRefused(t *testing.T) {
 	}
 }
 
-func TestAgentJoinPinnedTokenOverHTTPWorksWithANotice(t *testing.T) {
-	cp := newControlPlane(t)
-	tok, err := api.CreateJoinToken(context.Background(), cp.st, cp.log, "default", "sheerglass", "sha256:"+strings.Repeat("cd", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, _ := agentConf(t, cp.srv.URL, "")
+func TestAgentJoinPinnedTokenGoesOverHTTPSEvenFromAnHTTPURL(t *testing.T) {
+	p := newTLSPlane(t)
+	var plainHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { plainHits.Add(1) }))
+	defer plain.Close()
+	tok := p.token(t, p.pin)
+	// The same host and port, as http://: the pinned token means TLS.
+	cfg, stateDir := agentConf(t, strings.Replace(p.url, "https://", "http://", 1), "")
 	var out bytes.Buffer
 	if err := run([]string{"join", "--config", cfg, "--token", tok}, &out); err != nil {
-		t.Fatal(err)
+		t.Fatalf("join from an http:// URL with a pinned token: %v", err)
 	}
-	if !strings.Contains(out.String(), "https://") || !strings.Contains(out.String(), "TLS") {
-		t.Errorf("no notice about re-pointing at https: %q", out.String())
+	if !strings.Contains(out.String(), "https://") {
+		t.Errorf("no notice that https:// was used: %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, agent.ServerPinFile)); err != nil {
+		t.Error("server-pin not written")
+	}
+	// A server that does not speak TLS gets nothing: the token is not sent in
+	// clear, and there is no fallback.
+	cfg2, _ := agentConf(t, plain.URL, "")
+	_, secret := api.ParseJoinToken(tok)
+	err := run([]string{"join", "--config", cfg2, "--token", tok}, &bytes.Buffer{})
+	if err == nil || plainHits.Load() != 0 || (err != nil && strings.Contains(err.Error(), secret)) {
+		t.Errorf("err = %v, plain hits %d: a pinned token reached a plain http server", err, plainHits.Load())
+	}
+}
+
+func TestAgentOldTokenStillJoinsOverHTTP(t *testing.T) {
+	cp := newControlPlane(t)
+	cfg, _ := agentConf(t, cp.srv.URL, "")
+	if err := run([]string{"join", "--config", cfg, "--token", cp.joinToken(t)}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
 	}
 }
 

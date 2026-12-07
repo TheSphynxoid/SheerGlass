@@ -370,7 +370,7 @@ func (c *CLI) configPath() (string, error) {
 // only through its pinned key (cfg.ServerPins, any one of them; the private
 // listener's certificate is self-signed and the system roots are never
 // consulted), with no fallback to plain http whatever goes wrong; with no pin
-// that is an error naming how to get one. An http:// server is plain as
+// it is ordinary https (the system roots: the public hostname). An http:// server is plain as
 // before, unless a pin is configured: a pin over http protects nothing, so
 // that is an error too rather than a quiet downgrade.
 func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
@@ -382,8 +382,7 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 	switch u.Scheme {
 	case "https":
 		if len(cfg.ServerPins) == 0 {
-			return nil, fmt.Errorf("server %s is https:// but no pin is set: pass --pin sha256:... (`login --pin` saves it) "+
-				"or list it under server_pins in the config; `sheerglassd tls fingerprint` on the box prints it", cfg.Server)
+			break // the web PKI (the system roots), as a tenant's CLI reaches the public hostname
 		}
 		hc, err := api.PinnedHTTPClient(cl.HTTP, cfg.ServerPins)
 		if err != nil {

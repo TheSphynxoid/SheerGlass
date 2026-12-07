@@ -29,26 +29,41 @@ func (s *signInServer) loginInput(t *testing.T, secret []byte) {
 	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
 }
 
-func TestHTTPSWithoutPinIsRefusedByCLI(t *testing.T) {
+func TestHTTPSWithoutPinUsesSystemRoots(t *testing.T) {
 	s, _ := tlsSignIn(t)
 	secret := s.account(t, "dana", api.RoleDeployer)
 	s.loginInput(t, secret)
+	// The server's self-signed certificate is in no root store: the web PKI
+	// refuses it, and nothing falls back to plain http.
 	if code := s.h.run("login"); code == 0 {
-		t.Fatal("login over https without a pin succeeded")
+		t.Fatal("login over https to an untrusted certificate succeeded")
 	}
-	if e := s.h.stderr.String(); !strings.Contains(e, "--pin") || !strings.Contains(e, "server_pins") {
-		t.Errorf("stderr = %q, want it to name --pin and server_pins", e)
+	if e := s.h.stderr.String(); !strings.Contains(e, "certificate") {
+		t.Errorf("stderr = %q, want a certificate error", e)
 	}
 	if _, err := os.Stat(s.h.tokenFile); err == nil {
 		t.Error("a token was written")
 	}
-	// A command with a token file says the same.
-	if err := os.WriteFile(s.h.tokenFile, []byte("tok\n"), 0o600); err != nil {
+	// The client of an unpinned https config is the ordinary one: it speaks
+	// plain http to nobody by itself, but it is not the pin-only client.
+	cl, err := s.h.cli.apiClient(Config{Server: "https://example.invalid"}, "t")
+	if err != nil {
 		t.Fatal(err)
 	}
-	s.h.stderr.Reset()
-	if code := s.h.run("apps"); code == 0 || !strings.Contains(s.h.stderr.String(), "--pin") {
-		t.Errorf("nodes: exit %d, stderr %q", code, s.h.stderr)
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer plain.Close()
+	if resp, err := cl.HTTP.Get(plain.URL); err != nil {
+		t.Errorf("an unpinned client is the pin-only one: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+	// With a pin, the system roots are never consulted.
+	pc, err := s.h.cli.apiClient(Config{Server: "https://example.invalid", ServerPins: []string{"sha256:" + strings.Repeat("ab", 32)}}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pc.HTTP.Get(plain.URL); err == nil {
+		t.Error("a pinned client spoke plain http")
 	}
 }
 

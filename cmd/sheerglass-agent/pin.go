@@ -81,11 +81,19 @@ func newClient(cfg *config.Agent, token, tokenPin string, notice io.Writer) (*ap
 		}
 		c.HTTP = agent.HTTPClient(pins...)
 	case "http":
-		if len(pins) > 0 && notice != nil {
-			fmt.Fprintf(notice, "notice: the control plane speaks TLS and this agent holds its pin, but the server URL is http://, "+
-				"so nothing is pinned or encrypted; point `server` at https://%s (agent.yaml, or --server on join) to use it\n", u.Host)
+		if len(pins) == 0 {
+			c.HTTP = agent.HTTPClient()
+			break
 		}
-		c.HTTP = agent.HTTPClient()
+		// A pin means the server speaks TLS (on the same port): speak it,
+		// pinned. A secret is never sent over plain http once a pin is known,
+		// and a failure is an error, not a fallback.
+		u.Scheme = "https"
+		c = api.NewClient(u.String(), token)
+		c.HTTP = agent.HTTPClient(pins...)
+		if notice != nil {
+			fmt.Fprintf(notice, "notice: the server has a pin, so it speaks TLS: using https://%s instead of http:// (set `server` to that in agent.yaml)\n", u.Host)
+		}
 	default:
 		return nil, fmt.Errorf("server %q must start with https:// or http://", cfg.Server)
 	}

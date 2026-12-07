@@ -226,7 +226,7 @@ sizes are platform settings. They live in the database and are set in step 11.
 Edit `/etc/sheerglass/agent.yaml`: `node_name`, `server`
 (`https://<tailscale-ip>:7700`: the join token carries the server's key pin,
 so the agent trusts exactly that key; `http://` still works and is what an
-agent from before pinning uses; for a token without a pin, list the server's
+agent from before pinning uses (a pinned token joins over https on the same host and port even then); for a token without a pin, list the server's
 pin under `server_pins`, see `sheerglassd tls fingerprint`), `data_root: /srv/sheerglass` (required, an
 absolute path), `location: datacenter`, `availability: always-on`.
 
