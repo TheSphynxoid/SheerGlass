@@ -200,6 +200,52 @@ func TestAgentLogsOddLines(t *testing.T) {
 	}
 }
 
+func TestMergeTrimStaysBoundedWhateverTheContainerCount(t *testing.T) {
+	const max = 1000
+	var acc []logLine
+	cut := false
+	for c := 0; c < 50; c++ {
+		s := newLogSink("svc", time.Time{}, max)
+		for i := 0; i < 30; i++ {
+			fmt.Fprintf(s, "%s line-%d-%d\n", ts((c+i)%60), c, i)
+		}
+		s.flush()
+		var d bool
+		acc, d = mergeTrim(acc, s.q, max)
+		cut = cut || s.dropped || d
+		var size int64
+		for _, l := range acc {
+			size += int64(len(l.text))
+		}
+		if size > max {
+			t.Fatalf("after container %d the result holds %d bytes, max %d", c, size, max)
+		}
+	}
+	if !cut || len(acc) == 0 {
+		t.Fatalf("cut = %v, %d lines", cut, len(acc))
+	}
+	for i := 1; i < len(acc); i++ {
+		if acc[i].t.Before(acc[i-1].t) {
+			t.Fatal("result is not in time order")
+		}
+	}
+}
+
+func TestAgentLogsClampsMax(t *testing.T) {
+	var lines []string
+	for i := 0; i < 200; i++ { // about 12.5 MiB
+		lines = append(lines, fmt.Sprintf("%s %s\n", time.Date(2026, 12, 6, 10, 0, 0, i, time.UTC).Format(time.RFC3339Nano), strings.Repeat("x", 64<<10-50)))
+	}
+	rt := &fakeRuntime{running: []runtime.Observed{appObserved("c", "g", "web")}, logs: map[string][]string{"c": lines}}
+	s := newLogServer(t)
+	a := logsAgent(t, s, rt)
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 40, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+	got, _ := s.answer("r1")
+	if !strings.HasPrefix(got.body, cutMarker+"\n") || int64(len(got.body)) > api.MaxLogsRead+int64(len(cutMarker))+1 {
+		t.Fatalf("answer of %d bytes, marker %v", len(got.body), strings.HasPrefix(got.body, cutMarker))
+	}
+}
+
 func TestAgentLogsBusyRefused(t *testing.T) {
 	block := make(chan struct{})
 	rt := &fakeRuntime{block: block, running: []runtime.Observed{appObserved("c", "g", "web")}, logs: map[string][]string{"c": {ts(1) + " x\n"}}}

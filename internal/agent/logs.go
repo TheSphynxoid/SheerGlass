@@ -126,10 +126,13 @@ func (a *Agent) answerLogs(ctx context.Context, r api.NodeLogs, refusal error) {
 		}
 		present = append(present, c)
 	}
+	// The server is trusted no further than the most one read may carry.
+	// (A Max of 0 or less was refused above.)
+	max := min(r.Max, api.MaxLogsRead)
 	var all []logLine
 	cut := false
 	for _, c := range present {
-		s := newLogSink(c.Service, r.Since, r.Max)
+		s := newLogSink(c.Service, r.Since, max)
 		err := a.Runtime.ContainerLogs(ctx, c.Name, r.Since, s)
 		s.flush()
 		if errors.Is(err, runtime.ErrNoContainer) {
@@ -142,28 +145,15 @@ func (a *Agent) answerLogs(ctx context.Context, r api.NodeLogs, refusal error) {
 			refuse(fmt.Errorf("the node could not read the logs of container %s", c.Name))
 			return
 		}
-		all = append(all, s.q...)
-		cut = cut || s.dropped
-	}
-	// Merge by time. The sort is stable, so equal times keep their
-	// container's order, and a line without a time (which took the time of
-	// the line before it) stays after that line.
-	sort.SliceStable(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
-	var size int64
-	for _, l := range all {
-		size += int64(len(l.text))
-	}
-	drop := 0
-	for size > r.Max && drop < len(all) {
-		size -= int64(len(all[drop].text))
-		drop++
-		cut = true
+		var dropped bool
+		all, dropped = mergeTrim(all, s.q, max)
+		cut = cut || s.dropped || dropped
 	}
 	var body bytes.Buffer
 	if cut {
 		body.WriteString(logCutMarker)
 	}
-	for _, l := range all[drop:] {
+	for _, l := range all {
 		body.WriteString(l.text)
 	}
 	n := body.Len()
@@ -174,6 +164,26 @@ func (a *Agent) answerLogs(ctx context.Context, r api.NodeLogs, refusal error) {
 		return
 	}
 	a.logf("sheerglass-agent: %s: sent (%d bytes)", what, n)
+}
+
+// mergeTrim merges add into acc by time and keeps the newest lines within
+// max bytes, so a read holds about two containers' worth whatever their
+// number. The sort is stable: equal times keep acc's lines first, then
+// add's, and a line without a time (which took the time of the line before
+// it) stays after that line. dropped reports lines cut from the front.
+func mergeTrim(acc, add []logLine, max int64) (merged []logLine, dropped bool) {
+	merged = append(acc, add...)
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].t.Before(merged[j].t) })
+	var size int64
+	for _, l := range merged {
+		size += int64(len(l.text))
+	}
+	drop := 0
+	for size > max && drop < len(merged) {
+		size -= int64(len(merged[drop].text))
+		drop++
+	}
+	return merged[drop:], drop > 0
 }
 
 // logLine is one rewritten line, newline included, and its time.
