@@ -158,6 +158,10 @@ listed.
   - When the `telemetry.node` setting no longer names a node (the node was
     renamed), a past read reads every node directly as well as the store,
     so the telemetry node's lines can show twice.
+  - A resource's lines (a Postgres container) cannot be asked for on their
+    own: the service filter never matches a resource, so they show only when
+    no service is named. Fix: let `sheerglass logs <app> <resource>` and the
+    Logs page pick a resource too.
   - The UI shows no loading state while a slow node is awaited (up to 1m).
   - A node answers for the managed containers it lists, which includes
     stopped and exited ones, so a crashed container's logs are readable while
