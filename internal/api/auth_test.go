@@ -14,6 +14,25 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
+// A token never starts with "-": invite and claim codes are typed as
+// command-line arguments, where a leading dash reads as a flag. URL-safe
+// base64 starts with "-" one time in 64, so 2000 draws all but surely hit
+// one if newToken allowed it.
+func TestNewTokenNeverStartsWithADash(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		tok, err := newToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(tok, "-") {
+			t.Fatalf("token %d starts with a dash", i)
+		}
+		if len(tok) != 43 {
+			t.Fatalf("token length = %d, want 43", len(tok))
+		}
+	}
+}
+
 // putToken stores tok's hash as an api token of kind for account (""
 // for none) in org with scopes and expiry.
 func putToken(t *testing.T, st *store.Store, org, account, kind, name string, scopes []string, expires time.Time) string {

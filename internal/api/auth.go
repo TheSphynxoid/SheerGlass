@@ -91,13 +91,20 @@ func (p principal) as(ctx context.Context) Actor {
 	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Perms: p.perms, Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash}
 }
 
-// newToken returns 32 random bytes, URL-safe base64 without padding.
+// newToken returns 32 random bytes, URL-safe base64 without padding, never
+// starting with "-": invite and claim codes are typed as command-line
+// arguments, where a leading dash reads as a flag. That happens one draw in
+// 64, so drawing again costs nothing and keeps the tokens uniform otherwise.
 func newToken() (string, error) {
 	b := make([]byte, tokenBytes)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("api: generate token: %w", err)
+	for {
+		if _, err := rand.Read(b); err != nil {
+			return "", fmt.Errorf("api: generate token: %w", err)
+		}
+		if tok := base64.RawURLEncoding.EncodeToString(b); tok[0] != '-' {
+			return tok, nil
+		}
 	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 // hashToken is the stored form of a token: sha256, hex.
