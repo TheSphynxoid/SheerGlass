@@ -88,6 +88,7 @@ type Service struct {
 	copyIdle    time.Duration    // how long a copy's peer may stall (0: 2 min); tests shorten it
 	logReads    *logsTable       // pending node log reads (nodelogs.go)
 	logsWait    time.Duration    // how long a log read waits for each node (0: 60 s); tests shorten it
+	logsRecheck time.Duration    // how often a followed log stream checks its principal again (0: 5 s); tests shorten it
 	follow      followers        // agents' versions, and the one asked to follow
 	clock       func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem     chan struct{}    // argon2id slots (signin.go)

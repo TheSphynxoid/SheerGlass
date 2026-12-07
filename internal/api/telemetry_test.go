@@ -330,9 +330,6 @@ func TestLogsFollowStreams(t *testing.T) {
 // A followed log stream ends once its token is revoked, or its account
 // stops being a member, while the stream is open.
 func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
-	old := logsRecheck
-	logsRecheck = 20 * time.Millisecond
-	t.Cleanup(func() { logsRecheck = old })
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"first","sheerglass.service":"web"}`+"\n")
 		w.(http.Flusher).Flush()
@@ -342,6 +339,7 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 	conf := telemetryConf
 	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	f.srv.Service().logsRecheck = 20 * time.Millisecond
 	vic := memberActor(t, f.st, org, "vic", RoleViewer)
 	for _, tc := range []struct {
 		name string

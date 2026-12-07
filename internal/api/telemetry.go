@@ -170,10 +170,14 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 	defer body.Close()
 	if follow {
 		// A followed stream outlives its token's checks: check again every
-		// logsRecheck and end the stream once they fail (a revoked or
-		// expired token, a lost permission, a removed member).
+		// recheck and end the stream once they fail (a revoked or expired
+		// token, a lost permission, a removed member).
+		recheck := s.logsRecheck
+		if recheck == 0 {
+			recheck = defaultLogsRecheck
+		}
 		go func() {
-			tick := time.NewTicker(logsRecheck)
+			tick := time.NewTicker(recheck)
 			defer tick.Stop()
 			for {
 				select {
@@ -212,9 +216,9 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 	}
 }
 
-// logsRecheck is how often a followed log stream checks its principal
-// again; tests shorten it.
-var logsRecheck = 5 * time.Second
+// defaultLogsRecheck is how often a followed log stream checks its
+// principal again, unless the service sets logsRecheck.
+const defaultLogsRecheck = 5 * time.Second
 
 // stillAllowed reports whether the request r, admitted as p by a route
 // needing need, would still be admitted, and still pass method's
