@@ -198,8 +198,15 @@ func (s *Service) ResealAll(ctx context.Context) error {
 			continue
 		}
 		for _, n := range nodes {
+			// One sealed to its key already is left alone (no recompose).
+			if a, err := s.assignment(ctx, o.ID, n.ID); err == nil && a != nil {
+				if want, err := s.wantSealedTo(ctx, o.ID, n.ID); err == nil && a.SealedTo == want {
+					continue
+				}
+			}
 			if err := s.resealNode(ctx, o.ID, n.ID); err != nil {
-				log.Printf("sheerglassd: node %s: reseal failed", n.ID)
+				// The cause names ids, containers and env names, never values.
+				log.Printf("sheerglassd: node %s: reseal failed: %v", n.ID, err)
 				errs = append(errs, fmt.Errorf("node %s: %w", n.ID, err))
 			}
 		}

@@ -340,6 +340,10 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	}
 	key := nodeKey(p.org, p.nodeID)
 	s.follow.seen(key, r.URL.Query().Get("version"), time.Now())
+	answered := func() {
+		s.setTarget(w, key)
+		s.setChallenge(w, r, p.org, p.nodeID)
+	}
 	timeout := time.NewTimer(s.poll)
 	defer timeout.Stop()
 	for woken := false; ; woken = true {
@@ -357,19 +361,19 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 			}
 		}
 		if a != nil && a.Generation > after {
-			s.setTarget(w, key)
+			answered()
 			writeJSON(w, http.StatusOK, a)
 			return
 		}
 		if woken {
-			s.setTarget(w, key)
+			answered()
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		select {
 		case <-changed:
 		case <-timeout.C:
-			s.setTarget(w, key)
+			answered()
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case <-ctx.Done():
@@ -403,6 +407,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	// report would hold back the node's state.
 	var newKey seal.PublicKey
 	haveKey := false
+	keyProof := rep.KeyProof
+	rep.KeyProof = ""
 	if rep.PublicKey != "" {
 		if k, err := seal.DecodePublic(rep.PublicKey); err != nil {
 			log.Printf("sheerglassd: node %s: invalid public key dropped", p.nodeID)
@@ -422,6 +428,9 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		case up.Event != "started": // started is the box's own record
 			upgradeAudit = d
 		}
+	}
+	if haveKey && !s.acceptKey(w, r, p, newKey, keyProof) {
+		return
 	}
 	keyChanged := false
 	err := s.st.Tx(ctx, func(tx *store.Store) error {

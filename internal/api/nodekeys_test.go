@@ -110,13 +110,14 @@ func TestReportSetsKeyOnce(t *testing.T) {
 func TestReportKeyChangeAuditsRotate(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	p1, id1 := newKey(t)
-	p2, id2 := newKey(t)
-	for _, p := range []string{p1, p2} {
-		if err := f.node.Report(ctx, f.nodeID, Report{PublicKey: p}); err != nil {
-			t.Fatal(err)
-		}
+	k1, _ := seal.GenerateKey()
+	k2, _ := seal.GenerateKey()
+	p1, id1 := seal.EncodePublic(k1.Public), k1.KeyID()
+	p2, id2 := seal.EncodePublic(k2.Public), k2.KeyID()
+	if err := f.node.Report(ctx, f.nodeID, Report{PublicKey: p1}); err != nil {
+		t.Fatal(err)
 	}
+	f.rotateTo(t, k1, k2)
 	e, ok := findEntry(f.auditActions(t), "node.key_rotate")
 	if !ok {
 		t.Fatal("no node.key_rotate entry")
@@ -234,17 +235,16 @@ func TestStatusWarnsOfARecentKeyRotation(t *testing.T) {
 		}
 		return nil
 	}
-	p1, _ := newKey(t)
-	p2, _ := newKey(t)
+	k1, _ := seal.GenerateKey()
+	k2, _ := seal.GenerateKey()
+	p1, p2 := seal.EncodePublic(k1.Public), seal.EncodePublic(k2.Public)
 	if err := f.node.Report(ctx, f.nodeID, Report{PublicKey: p1}); err != nil {
 		t.Fatal(err)
 	}
 	if has() != nil {
 		t.Fatal("a first key set raised the warning")
 	}
-	if err := f.node.Report(ctx, f.nodeID, Report{PublicKey: p2}); err != nil {
-		t.Fatal(err)
-	}
+	f.rotateTo(t, k1, k2)
 	w := has()
 	if w == nil || !strings.Contains(w.Message, "box") || strings.Contains(w.Message, p2) {
 		t.Fatalf("warning = %+v", w)

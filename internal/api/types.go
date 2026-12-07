@@ -368,6 +368,10 @@ type Report struct {
 	// PublicKey is the node's sealing key (base64 of 32 bytes). The control
 	// plane takes it from here and does not keep it in the stored report.
 	PublicKey string `json:"public_key,omitempty"`
+	// KeyProof answers the challenge of a poll (KeyChallengeHeader): the
+	// opened nonce, sent with a PublicKey that replaces the stored one. The
+	// control plane takes it from here and does not keep it.
+	KeyProof string `json:"key_proof,omitempty"`
 	// Seen is the highest generation the agent received, applied or
 	// rejected (>= Generation). A control plane whose counter is below it
 	// raises the counter, so its next assignment is one the agent fetches.

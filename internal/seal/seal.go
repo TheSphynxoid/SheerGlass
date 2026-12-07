@@ -56,6 +56,17 @@ const (
 // does not open as another's.
 func BackupBinding(target string) string { return BackupContainer + "/" + target }
 
+// Fixed binding for a key-rotation challenge: the server seals a random
+// nonce to the node's current key, bound to the node, and the agent opens it
+// to prove it holds that key.
+const (
+	ChallengeContainer = "key-challenge"
+	ChallengeName      = "challenge"
+)
+
+// ChallengeBinding is the container a node's rotation challenge is bound to.
+func ChallengeBinding(nodeID string) string { return ChallengeContainer + "/" + nodeID }
+
 var b64 = base64.RawURLEncoding.Strict()
 
 // fixedScalar is any valid X25519 scalar; multiplying by it fails for

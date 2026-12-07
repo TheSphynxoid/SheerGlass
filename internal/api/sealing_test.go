@@ -202,7 +202,7 @@ func TestStoredAssignmentHoldsNoPlaintextSecret(t *testing.T) {
 	noneIn(t, "after another deploy: stored assignment", body, secretsList)
 	// So does a recompose after a settings change.
 	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"ingress.local_port": 8081}), false); err != nil {
-		t.Logf("settings save: %v", err)
+		t.Fatalf("settings save: %v", err)
 	}
 	body, _ = f.storedBody(t)
 	noneIn(t, "after a settings save: stored assignment", body, secretsList)
@@ -264,7 +264,8 @@ func TestKeyChangeReSealsAndBumpsGeneration(t *testing.T) {
 	f := sealedGalerie(t)
 	k1 := f.keyNode(t)
 	_, g1 := f.storedBody(t)
-	k2 := f.keyNode(t)
+	k2, _ := seal.GenerateKey()
+	f.rotateTo(t, k1, k2)
 	body, g2 := f.storedBody(t)
 	if g2 <= g1 {
 		t.Errorf("generation %d -> %d, want a raise", g1, g2)
@@ -454,7 +455,6 @@ func TestNoSilentDowngrade(t *testing.T) {
 	if _, err := f.owner.StartRun(ctx, "galerie", migrateReq()); err != nil {
 		t.Fatal(err)
 	}
-	_ = f.owner.SetSecret // keep the client in scope for readers of the test
 	// The key row changes underneath a stored assignment (no reseal ran).
 	k2, _ := seal.GenerateKey()
 	if _, _, err := f.st.SetNodeKey(ctx, org, f.nodeID, seal.EncodePublic(k2.Public), k2.KeyID(), time.Now()); err != nil {
@@ -592,5 +592,31 @@ func TestResealAllSealsKeyedNodesAtStart(t *testing.T) {
 	}
 	if _, g2 := f.storedBody(t); g2 != g {
 		t.Errorf("a second ResealAll raised the generation %d -> %d", g, g2)
+	}
+}
+
+// A changed secret value on a keyed node is a changed assignment: the sealed
+// values differ in nonce only, so the generation must rise because the
+// container's config hash (of plaintext) moved, not because of the nonce.
+func TestChangedSealedEnvValueRaisesGenerationOnAKeyedNode(t *testing.T) {
+	f := sealedGalerie(t)
+	ctx := context.Background()
+	k := f.keyNode(t)
+	_, g1 := f.storedBody(t)
+	const rotated = "session-secret-rotated-value"
+	if err := f.vault.Set(ctx, org, "galerie", "SESSION_SECRET", rotated, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	body, g2 := f.storedBody(t)
+	if g2 <= g1 {
+		t.Fatalf("generation %d -> %d after a secret changed, want a raise", g1, g2)
+	}
+	noneIn(t, "stored assignment", body, append(secretValues(t, f), rotated))
+	a, _ := f.servedAssignment(t)
+	if c, _ := container(openedCopy(t, a, k), "sg-galerie-api"); c.Env["SESSION_SECRET"] != rotated {
+		t.Error("the node would not be sent the new secret value")
 	}
 }
