@@ -226,11 +226,13 @@ type runServer struct {
 	lose       map[string]bool
 	assignment *model.Assignment // served once
 	maxes      []int             // the max of every fetch
+	given      map[string]bool   // runs handed out by a fetch
+	over       []string          // fetches that asked for more than the node's free slots
 }
 
 func newRunServer(t *testing.T) *runServer {
 	s := &runServer{stops: map[string]bool{}, runs: map[string]*serverRun{}, unknown: map[string]bool{},
-		refuse: map[string]bool{}, lose: map[string]bool{}}
+		refuse: map[string]bool{}, lose: map[string]bool{}, given: map[string]bool{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.srv.Close)
 	return s
@@ -273,8 +275,22 @@ func (s *runServer) handle(w http.ResponseWriter, r *http.Request) {
 			m, _ := strconv.Atoi(v)
 			s.maxes = append(s.maxes, m)
 			n = min(n, m)
+			// Runs handed out and not finished still hold a slot on the
+			// node: a fetch may not ask for more than the slots left.
+			held := 0
+			for id := range s.given {
+				if rr, ok := s.runs[id]; !ok || rr.finish == nil {
+					held++
+				}
+			}
+			if m > 8-held {
+				s.over = append(s.over, fmt.Sprintf("max %d with %d runs held", m, held))
+			}
 		}
 		out := api.NodeRuns{Runs: s.queue[:n:n], Stops: []string{}}
+		for _, r := range out.Runs {
+			s.given[r.ID] = true
+		}
 		s.queue = s.queue[n:]
 		for id := range s.stops {
 			if rr, ok := s.runs[id]; !ok || rr.finish == nil {
@@ -630,16 +646,21 @@ func TestRunWorkerConcurrencyCap(t *testing.T) {
 		s.add(nodeRun(id, "sleep"))
 	}
 	a, _ := newRunAgent(t, s, rt)
+
 	go func() {
-		// Once 8 run, let them end one by one.
+		// Once 8 run and the agent has fetched while full, let them end
+		// one by one. Waiting for that fetch, not for a delay, keeps the
+		// test from depending on how fast the poll loop turns.
 		for {
 			starts, _, _ := rt.calls()
-			if len(starts) >= 8 {
+			s.mu.Lock()
+			full := slices.Contains(s.maxes, 0)
+			s.mu.Unlock()
+			if len(starts) >= 8 && full {
 				break
 			}
 			time.Sleep(time.Millisecond)
 		}
-		time.Sleep(50 * time.Millisecond)
 		for _, id := range ids {
 			for {
 				if _, ok := rt.get(id); ok {
@@ -662,6 +683,9 @@ func TestRunWorkerConcurrencyCap(t *testing.T) {
 	defer s.mu.Unlock()
 	if len(s.maxes) == 0 || s.maxes[0] != 8 || !slices.Contains(s.maxes, 0) {
 		t.Errorf("fetches asked for %v: want 8 first and 0 while full", s.maxes)
+	}
+	if len(s.over) > 0 {
+		t.Errorf("a fetch asked for more than the free slots: %v", s.over)
 	}
 }
 
