@@ -726,7 +726,8 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 // now (its pending env applied, then cleared from the row) and claimed so
 // it is delivered once; the others stay queued for a later fetch. It also
 // lists the ids of its running runs to stop, and hands out its pending
-// copy-outs (copy.go), which max does not cap. A queued run whose stop
+// copy-outs (copy.go) and log reads (nodelogs.go), which max does not
+// cap. A queued run whose stop
 // was asked for is finished as stopped instead; one that no longer
 // resolves is finished as failed, its error naming names only.
 func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (NodeRuns, error) {
@@ -782,6 +783,7 @@ func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (
 		out.Runs = append(out.Runs, nr)
 	}
 	out.Copies = s.copies.take(org, nodeID) // last: a failure above loses none
+	out.Logs = s.logReads.take(org, nodeID)
 	return out, nil
 }
 

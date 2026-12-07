@@ -92,6 +92,8 @@ const sseDeadline = 2 * time.Second
 type secretsFixture struct {
 	*uiFixture
 	secretValues map[string]string // what it is -> the value that must never be served
+	node         *api.Client       // the registered node "box", as its agent
+	nodeID       string
 }
 
 func newSecretsFixture(t *testing.T) *secretsFixture { return newSecretsFixtureUI(t, nil) }
@@ -149,7 +151,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 		save(k, pre[k])
 	}
 
-	s := &secretsFixture{uiFixture: f, secretValues: map[string]string{
+	s := &secretsFixture{uiFixture: f, node: api.NewClient(f.hs.URL, reg.NodeToken), nodeID: reg.NodeID, secretValues: map[string]string{
 		"app secret":      "app-s3cret-v4lue-0001",
 		"backup password": "b4ckup-p4ssword-0002",
 		"cloudflare":      "cf-t0ken-v4lue-0003",

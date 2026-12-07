@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -117,6 +118,8 @@ func TestDeployAddsTelemetryPlatform(t *testing.T) {
 	}
 }
 
+// Without telemetry, app containers log to the capped local driver; the
+// platform containers (sg-caddy) are not built by Resolve and keep the default.
 func TestNoTelemetryKeepsDefaultLogging(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
@@ -128,8 +131,46 @@ func TestNoTelemetryKeepsDefaultLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range a.Containers {
-		if c.Log != nil || c.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] != "" || strings.HasPrefix(c.Name, telemetry.OtelName) {
-			t.Errorf("%s has telemetry without telemetry configured: log %+v", c.Name, c.Log)
+		if c.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] != "" || strings.HasPrefix(c.Name, telemetry.OtelName) {
+			t.Errorf("%s has telemetry without telemetry configured", c.Name)
+		}
+		if c.Labels[resolve.LabelApp] == resolve.PlatformApp {
+			continue
+		}
+		if !reflect.DeepEqual(c.Log, resolve.CappedLog()) {
+			t.Errorf("%s log = %+v, want the capped local driver", c.Name, c.Log)
+		}
+	}
+}
+
+// With telemetry, fluentd still wins on the telemetry node's app containers,
+// and sg-otel and its stores keep the default driver.
+func TestTelemetryNodeStillShipsLogs(t *testing.T) {
+	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sg-galerie-api", "sg-galerie-web", "sg-galerie-db"} {
+		c, ok := container(a, name)
+		if !ok {
+			t.Fatalf("no container %s", name)
+		}
+		if c.Log == nil || c.Log.Driver != "fluentd" {
+			t.Errorf("%s log = %+v, want fluentd", name, c.Log)
+		}
+	}
+	for _, name := range []string{telemetry.VMName, telemetry.VLName, telemetry.OtelName} {
+		c, ok := container(a, name)
+		if !ok {
+			t.Fatalf("no container %s", name)
+		}
+		if c.Log != nil {
+			t.Errorf("%s log = %+v, want its own (default) driver", name, c.Log)
 		}
 	}
 }
@@ -222,8 +263,8 @@ func TestLogsAndMetricsNeedTelemetry(t *testing.T) {
 	if _, err := f.owner.Metrics(ctx, "galerie"); !isStatus(err, http.StatusConflict) || !strings.Contains(err.Error(), "telemetry") {
 		t.Errorf("metrics err = %v", err)
 	}
-	if _, err := f.owner.Logs(ctx, "galerie", "", time.Hour, false); !isStatus(err, http.StatusConflict) {
-		t.Errorf("logs err = %v", err)
+	if _, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true); !isStatus(err, http.StatusConflict) {
+		t.Errorf("logs follow err = %v", err)
 	}
 }
 
@@ -400,7 +441,7 @@ func TestTelemetryOnlyOnTelemetryNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range a.Containers {
-		if c.Log != nil || len(c.Env) != 0 {
+		if !reflect.DeepEqual(c.Log, resolve.CappedLog()) || len(c.Env) != 0 {
 			t.Errorf("%s off the telemetry node: log %+v, env names %d", c.Name, c.Log, len(c.Env))
 		}
 		if strings.HasPrefix(c.Name, telemetry.OtelName) {

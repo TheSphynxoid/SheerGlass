@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -263,9 +264,18 @@ func TestServiceLogsTelemetryOff(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	if _, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "", time.Hour, false); kindOf(err) != KindConflict {
-		t.Errorf("Logs: err = %v", err)
+	if _, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true); kindOf(err) != KindConflict {
+		t.Errorf("Logs follow: err = %v", err)
 	}
+	// A past read needs no telemetry: an app held by no node reads empty.
+	rc, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "", time.Hour, false)
+	if err != nil {
+		t.Fatalf("Logs past: %v", err)
+	}
+	if b, err := io.ReadAll(rc); err != nil || len(b) != 0 {
+		t.Errorf("Logs past = %q, %v", b, err)
+	}
+	rc.Close()
 	if _, err := svc.Metrics(ctx, org, "galerie"); kindOf(err) != KindConflict {
 		t.Errorf("Metrics: err = %v", err)
 	}

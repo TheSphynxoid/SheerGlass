@@ -107,6 +107,27 @@
     else streams.set(e.target, src);
   }
   document.addEventListener("htmx:sseOpen", track);
+
+  // A past-logs stream (telemetry off) sends one "end" event when its lines
+  // are done: show its text as a dimmed line and close the source. A closed
+  // EventSource does not reconnect, and the sse extension retries only a
+  // source that closed on an error, so the end is final; the stream is also
+  // dropped from the tabs' bookkeeping, so showing the tab does not reopen
+  // it.
+  document.addEventListener("htmx:sseOpen", function (e) {
+    var src = e.detail && e.detail.source, el = e.target;
+    if (!src || !el || !el.matches || !el.matches("[data-log]")) return;
+    src.addEventListener("end", function (ev) {
+      src.close();
+      streams.delete(el);
+      var i = paused.indexOf(el);
+      if (i >= 0) paused.splice(i, 1);
+      var note = document.createElement("div");
+      note.className = "sg-log-line sg-log-marker";
+      note.textContent = "# " + ev.data;
+      el.appendChild(note);
+    });
+  });
   // An error while hidden is left alone: closing that source here would
   // let the extension's own retry open a second, untracked stream when
   // the tab is shown. The retry's sseOpen pauses it instead.
@@ -362,7 +383,15 @@
     el.addEventListener("scroll", function () {
       follow = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
     });
-    new MutationObserver(function () {
+    new MutationObserver(function (muts) {
+      // A line starting with "# " is a note from the server (a node that
+      // did not answer, a cut), not the app's output: dim it.
+      muts.forEach(function (m) {
+        m.addedNodes.forEach(function (n) {
+          if (n.nodeType === 1 && n.classList.contains("sg-log-line") &&
+              n.textContent.indexOf("# ") === 0) n.classList.add("sg-log-marker");
+        });
+      });
       while (el.childElementCount > logMax) el.removeChild(el.firstElementChild);
       if (follow) el.scrollTop = el.scrollHeight;
     }).observe(el, { childList: true });

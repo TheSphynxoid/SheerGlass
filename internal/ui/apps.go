@@ -214,22 +214,23 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 
 	switch sec {
 	case pages.SecLogs:
+		// Without telemetry the panel reads the past hour from the nodes.
+		base := pages.SectionPath(app, pages.SecLogs)
 		if telemetry {
-			base := pages.SectionPath(app, pages.SecLogs)
 			p.MetricsURL = "/apps/" + url.PathEscape(app) + "/metrics.json?range=1h"
-			svc := r.URL.Query().Get("service")
-			if !contains(p.Services, svc) {
-				svc = ""
-			}
-			stream := url.Values{"since": {"1h"}}
-			if svc != "" {
-				stream.Set("service", svc)
-			}
-			p.LogsURL = "/apps/" + url.PathEscape(app) + "/logs/stream?" + stream.Encode()
-			p.LogFilters = append(p.LogFilters, pages.LogFilter{Name: "All", Href: base, Active: svc == ""})
-			for _, s := range p.Services {
-				p.LogFilters = append(p.LogFilters, pages.LogFilter{Name: s, Href: base + "?service=" + url.QueryEscape(s), Active: svc == s})
-			}
+		}
+		svc := r.URL.Query().Get("service")
+		if !contains(p.Services, svc) {
+			svc = ""
+		}
+		stream := url.Values{"since": {"1h"}}
+		if svc != "" {
+			stream.Set("service", svc)
+		}
+		p.LogsURL = "/apps/" + url.PathEscape(app) + "/logs/stream?" + stream.Encode()
+		p.LogFilters = append(p.LogFilters, pages.LogFilter{Name: "All", Href: base, Active: svc == ""})
+		for _, s := range p.Services {
+			p.LogFilters = append(p.LogFilters, pages.LogFilter{Name: s, Href: base + "?service=" + url.QueryEscape(s), Active: svc == s})
 		}
 	case pages.SecDomains:
 		u.domainsProps(r, q, &p, d)
@@ -552,6 +553,10 @@ func logSince(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 	return d, true
 }
 
+// logTailNeedsTelemetry is the data of the end event of a past-logs read:
+// the page shows it and closes the stream without a reconnect.
+const logTailNeedsTelemetry = "live tail needs telemetry"
+
 // streamLogs is logStream for app, shared with the Logs page's stream.
 func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app string) {
 	org := q.sess.Org
@@ -566,7 +571,14 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 	if !u.appKnown(w, r, org, app) {
 		return
 	}
-	body, err := u.svc.Logs(r.Context(), q.actor, app, r.URL.Query().Get("service"), since, true)
+	// Without telemetry there is no live tail: the stream is the nodes' past
+	// lines, then one end event the page stops on.
+	telemetry, err := u.svc.TelemetryOn(r.Context(), org)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	body, err := u.svc.Logs(r.Context(), q.actor, app, r.URL.Query().Get("service"), since, telemetry)
 	if err != nil {
 		serviceRefusal(w, err)
 		return
@@ -614,6 +626,13 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 			}
 		case l, ok := <-lines:
 			if !ok {
+				if !telemetry {
+					if scanErr != nil && r.Context().Err() == nil {
+						log.Printf("sheerglassd: ui: past logs of %s: %v", app, scanErr)
+					}
+					s.event("end", logTailNeedsTelemetry)
+					return
+				}
 				// The store ended the stream: say so and close the page's
 				// connection, so it does not reconnect and replay the logs.
 				if scanErr != nil && r.Context().Err() == nil {

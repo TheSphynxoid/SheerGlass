@@ -576,6 +576,23 @@ func TestLogsStreams(t *testing.T) {
 	}
 }
 
+// Following logs without telemetry is refused by the server; the command
+// exits non-zero and prints the reason as the server gave it.
+func TestLogsFollowWithoutTelemetryShowsReason(t *testing.T) {
+	h := newHarness(t)
+	const reason = "following logs needs telemetry (sheerglass settings set telemetry.enabled=true); without it, read past logs with --since"
+	h.mux.HandleFunc("GET /v1/apps/shop/logs", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, api.ErrorBody{Error: reason})
+	})
+	if code := h.run("logs", "shop", "-f"); code == 0 {
+		t.Fatal("exit 0, want non-zero")
+	}
+	if !strings.Contains(h.stderr.String(), reason) {
+		t.Errorf("stderr = %q, want the reason", h.stderr)
+	}
+}
+
 func TestBackupCommands(t *testing.T) {
 	h := newHarness(t)
 	var runs []api.BackupRunRequest

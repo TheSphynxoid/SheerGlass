@@ -149,7 +149,7 @@ sheerglass apps
 sheerglass app galerie            # one app: state, domains, resources, spec explained, live commit
 sheerglass env galerie            # every env value with its source; secrets masked
 sheerglass secret list galerie
-sheerglass logs galerie api --since 1h     # add -f to follow
+sheerglass logs galerie api --since 1h     # add -f to follow (needs telemetry)
 sheerglass metrics galerie
 sheerglass audit                  # the audit log
 sheerglass audit --verify         # also checks the hash chain
@@ -160,6 +160,16 @@ sheerglass version
 ```
 
 Most read commands take `--json`.
+
+`sheerglass logs` works with telemetry off: it reads past logs from the nodes
+(`--since` default 1h, at most 24h, larger is refused; at most 10 MiB per
+read, newest lines kept, with a `# older lines were cut at the size limit`
+line). Lines are `<time> <service> <message>`; lines starting with `# ` are
+notices (a node that did not answer, a refusal, the store not answering), so
+use `grep -v '^#'` to drop them. `-f` needs telemetry and is refused without
+it: `following logs needs telemetry (sheerglass settings set
+telemetry.enabled=true); without it, read past logs with --since`. Containers
+get a node log cap when the app is next deployed (see docs/install.md).
 
 The web UI shows the same. Inside an app the sidebar lists the app's
 sections, each at its own URL: `/apps/<app>` (overview: status, containers,

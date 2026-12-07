@@ -179,6 +179,9 @@ func (r *resolver) run() (map[string]*model.Assignment, map[string][]EnvVar, err
 		}
 		a.Containers = ordered
 		for i := range a.Containers {
+			if a.Containers[i].Log == nil {
+				a.Containers[i].Log = CappedLog()
+			}
 			if err := SetConfigHash(&a.Containers[i]); err != nil {
 				return nil, nil, err
 			}
@@ -318,6 +321,9 @@ func (r *resolver) serviceSetup(sn string) (ServiceSetup, error) {
 	c, _, err := r.service(sn)
 	if err != nil {
 		return ServiceSetup{}, err
+	}
+	if c.Log == nil {
+		c.Log = CappedLog()
 	}
 	if err := SetConfigHash(&c); err != nil {
 		return ServiceSetup{}, err
@@ -786,6 +792,14 @@ func order(cs []model.Container) ([]model.Container, error) {
 		out = append(out, byName[ready[0]])
 	}
 	return out, nil
+}
+
+// CappedLog is the log config of every container Resolve builds: Docker's
+// local driver with a size cap, so a node's log files stay bounded and past
+// logs can be read from Docker. A fresh value each call. It is part of the
+// config hash.
+func CappedLog() *model.LogConfig {
+	return &model.LogConfig{Driver: "local", Opts: map[string]string{"max-size": "10m", "max-file": "5"}}
 }
 
 // SetConfigHash hashes the container's resolved config, secret values

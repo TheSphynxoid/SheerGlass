@@ -86,6 +86,8 @@ type Service struct {
 	copies      *copyTable       // pending copy-outs (copy.go)
 	copyWait    time.Duration    // how long a copy-out waits for its node (0: 60 s); tests shorten it
 	copyIdle    time.Duration    // how long a copy's peer may stall (0: 2 min); tests shorten it
+	logReads    *logsTable       // pending node log reads (nodelogs.go)
+	logsWait    time.Duration    // how long a log read waits for each node (0: 60 s); tests shorten it
 	follow      followers        // agents' versions, and the one asked to follow
 	clock       func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem     chan struct{}    // argon2id slots (signin.go)
@@ -117,7 +119,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
-		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {

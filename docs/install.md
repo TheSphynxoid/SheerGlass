@@ -1199,6 +1199,51 @@ Example: `{"small": {"cpus": 0.5, "memory_mb": 512}, "medium": {"cpus": 1, "memo
 
 ## Notes
 
+**App logs, with and without telemetry.** `sheerglass logs <app> [service]
+[--since D]` and the UI's Logs page work with telemetry off. They read past
+logs from the nodes' own containers: `--since` defaults to 1h and is at most
+24h (a larger value is refused, not clamped), and one read returns at most
+10 MiB, split evenly across the nodes asked. At the cap the newest lines win
+and a `# older lines were cut at the size limit` line says so. The 24h limit
+on `--since` holds with telemetry on too: before this release a store read
+could reach further back, and now `sheerglass logs` never shows more than
+the last 24 hours. Lines are `<time> <service> <message>`; a resource's
+container (such as an app's Postgres) shows its container name in place of
+the service, and is shown only when no service is named. Lines starting
+with `# ` are notices (a node that did not answer within 1m, a node's
+refusal, the store not answering or stopping), and `grep -v '^#'` drops
+them. Telemetry adds following (`-f`), search, and, within those 24 hours,
+lines the nodes no longer hold (of containers a deploy removed, or rotated
+out of a node's log cap). Without it `-f` is refused
+(`following logs needs telemetry (sheerglass settings set
+telemetry.enabled=true); without it, read past logs with --since`) and the UI
+shows past lines with "live tail needs telemetry". With telemetry on, a past
+read takes the telemetry node's containers from the logs store and reads the
+other nodes directly, merged by time; if the store does not answer, that node
+is read directly too, with a notice. Following reads the store only, so
+other nodes' containers are not followed. An agent older than this release
+ignores log reads, so its node shows `# node <name> did not answer within
+1m0s`; upgrade that node's agent.
+
+**Node log cap.** App containers get Docker's `local` log driver with
+`max-size=10m` and `max-file=5`, about 50 MB per container. It is applied
+when the app is next deployed: redeploy an app to cap its logs. Upgrading
+SheerGlass does not recreate apps. Run containers keep `json-file` with 2
+files of 20 MB. The ingress containers (caddy, cloudflared) are not capped by
+this. On the telemetry node app containers keep the fluentd driver to feed
+the store; Docker's dual logging (Docker 20.10 and newer) keeps `docker logs`
+working there.
+
+**Minimum Docker version.** The agent's Docker client negotiates the API
+version with the daemon and refuses one below API 1.40, which is Docker
+Engine 19.03. The `local` driver is readable with `docker logs` since Docker
+18.09, so 19.03 is the floor for log capping and reading too. One exception:
+reading the telemetry node through the node when the store does not answer
+needs Docker 20.10 or newer there, for dual logging. On older Docker that
+node's fluentd containers cannot be read, so the node refuses the whole
+read and shows only `# node <name>: the node could not read the logs of
+container <container>`.
+
 **sg-otel and the Docker socket.** With telemetry on, the collector
 container `sg-otel` has `/var/run/docker.sock` mounted read-only to read
 container stats. Read-only refers to the file mount: anything that can talk

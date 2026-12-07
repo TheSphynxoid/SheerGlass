@@ -139,6 +139,29 @@ listed.
   of the step.
 - **Metrics series keys can collide.** A service and a resource with the
   same name share a key. ±Inf values are untested.
+- **App logs without telemetry have gaps:**
+  - Following (`-f`) needs telemetry. Fix: follow a node's containers
+    directly.
+  - With telemetry on, following reads the store only; other nodes'
+    containers are not followed.
+  - Logs of containers a deploy removed are gone. An offline node's logs
+    cannot be read.
+  - A quiet node's unused share of the 10 MiB cap is not handed to the other
+    nodes.
+  - The store's stream is not held to the 10 MiB cap (it streams).
+  - Ingress containers' (caddy, cloudflared) logs are not capped.
+  - A service on the telemetry node started before telemetry was turned on,
+    and not redeployed since, has its logs in neither the store nor a node
+    read. Redeploy it.
+  - The agent's log read checks the app label but not the organisation
+    label (`sheerglass.org`). Add that check with nodes per organisation.
+  - When the `telemetry.node` setting no longer names a node (the node was
+    renamed), a past read reads every node directly as well as the store,
+    so the telemetry node's lines can show twice.
+  - The UI shows no loading state while a slow node is awaited (up to 1m).
+  - A node answers for the managed containers it lists, which includes
+    stopped and exited ones, so a crashed container's logs are readable while
+    the container exists. Once it is removed they are gone.
 - **The registry-hosts report is unbounded.** It has no size cap (agent or
   server), and the report body is read in full per node.
 - **Join tokens can't be listed or revoked.** They now expire after 24h.
@@ -248,11 +271,12 @@ listed.
   sign-in. A lost password or authenticator is fixed by an operator
   (`platform accounts reset-totp`; there is no password reset yet).
   Fix: passkeys first, then GitHub as a second way in, then email.
-- **`docker ps` does not show an app's organisation.** The managed containers
-  carry `sheerglass.managed`, the app and the node, but no org label, so
-  on a box shared by organisations you cannot tell whose container is whose
-  from Docker alone. Fix: an org label on containers, networks and volumes,
-  in milestone A2 (nodes per organisation).
+- **Docker labels name the organisation, but nothing checks it yet.** App
+  containers and networks carry `sheerglass.org` (set by `resolve`), so
+  `docker ps --filter label=sheerglass.org=<org>` tells organisations apart.
+  The agent does not check that label: its log read, for one, matches the
+  app label only. Fix: check the org label on the agent, in milestone A2
+  (nodes per organisation).
 - **Name enumeration and timing.** Accepting an invite answers 409 for a
   taken account name, so a holder of a code can learn which names exist;
   `/v1/account/totp` differs by a few milliseconds between its refusals.

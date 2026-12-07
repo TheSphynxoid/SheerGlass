@@ -442,7 +442,6 @@ func TestLogStreamEnds(t *testing.T) {
 func TestLogStreamRefusals(t *testing.T) {
 	f := newSecretsFixture(t)
 	for path, want := range map[string]int{
-		"/apps/galerie/logs/stream":               http.StatusConflict, // telemetry off
 		"/apps/galerie/logs/stream?since=banana":  http.StatusBadRequest,
 		"/apps/galerie/logs/stream?service=A%20B": http.StatusBadRequest,
 		"/apps/galerie/logs/stream?since=-1h":     http.StatusBadRequest,
@@ -465,9 +464,13 @@ func TestAppPageTelemetryOff(t *testing.T) {
 	if strings.Count(b, `href="/settings/telemetry"`) < 2 {
 		t.Error("the logs and metrics panels do not both link to the telemetry settings")
 	}
-	for _, s := range []string{"data-metrics", "logs/stream", "sg-log"} {
-		if strings.Contains(b, s) {
-			t.Errorf("telemetry is off but the page has %q", s)
+	// The metrics need telemetry; the logs are the nodes' past lines.
+	if strings.Contains(b, "data-metrics") || strings.Contains(b, "Live log tail") {
+		t.Error("telemetry is off but the page has a chart or a live tail")
+	}
+	for _, want := range []string{`sse-connect="/apps/galerie/logs/stream?since=1h"`, `aria-label="Past logs"`, "following needs telemetry"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the page lacks %q", want)
 		}
 	}
 }

@@ -68,10 +68,6 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	p := pages.LogsProps{Layout: u.shell(r, q, "Logs & metrics", "logs"), Telemetry: telemetry}
-	if !telemetry {
-		render(w, r, http.StatusOK, pages.Logs(p))
-		return
-	}
 	apps, err := u.svc.Apps(ctx, org)
 	if err != nil {
 		internalError(w, err)
@@ -126,6 +122,8 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	stream.Set("since", sinceText)
 	p.LogsURL = "/logs/stream?" + stream.Encode()
-	p.MetricsURL = "/logs/metrics.json?" + url.Values{"app": {app}, "range": {sinceText}}.Encode()
+	if telemetry {
+		p.MetricsURL = "/logs/metrics.json?" + url.Values{"app": {app}, "range": {sinceText}}.Encode()
+	}
 	render(w, r, http.StatusOK, pages.Logs(p))
 }
