@@ -79,10 +79,18 @@ func (a *Agent) fetchBackupRequests(ctx context.Context) {
 }
 
 // setBackupJobs hands as's backup jobs to the scheduler.
+// The scheduler gets the passwords opened (it keeps them in memory only).
+// Jobs whose passwords cannot be opened leave the previous jobs in place.
 func (a *Agent) setBackupJobs(as *model.Assignment) {
-	if a.backups != nil {
-		a.backups.SetJobs(as.Backups)
+	if a.backups == nil {
+		return
 	}
+	opened, err := a.openAssignment(as)
+	if err != nil {
+		a.logf("sheerglass-agent: backup jobs of generation %d not set: %v", as.Generation, err)
+		return
+	}
+	a.backups.SetJobs(opened.Backups)
 }
 
 // runBackups starts the scheduler, if enabled; the returned func waits for

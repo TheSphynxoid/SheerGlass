@@ -299,7 +299,7 @@ func (c *Client) Register(ctx context.Context, joinToken string, node NodeInfo, 
 // returns nil, nil when nothing changed within the server's poll timeout.
 func (c *Client) Assignment(ctx context.Context, nodeID string, after int64) (*model.Assignment, error) {
 	var out model.Assignment
-	ok, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/assignment?after="+strconv.FormatInt(after, 10), c.Token, nil, &out)
+	ok, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/assignment?after="+strconv.FormatInt(after, 10)+"&"+sealCapability+"=1", c.Token, nil, &out)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -312,14 +312,28 @@ func (c *Client) Assignment(ctx context.Context, nodeID string, after int64) (*m
 type PollAnswer struct {
 	Assignment    *model.Assignment
 	TargetVersion string
+	// KeyChallenge is the sealed key-rotation challenge the server put on
+	// the answer ("" for none); see PollKey.
+	KeyChallenge string
 }
 
 // Poll long-polls like Assignment, telling the server the agent's version
 // (?version=); the answer's TargetVersionHeader asks it to follow the
 // server's version.
 func (c *Client) Poll(ctx context.Context, nodeID string, after int64, version string) (PollAnswer, error) {
+	return c.PollKey(ctx, nodeID, after, version, false)
+}
+
+// PollKey is Poll that, with rotate, also asks for a key-rotation challenge
+// (an agent with a staged key does): the answer's KeyChallenge is a nonce
+// sealed to the node's current key. Every poll says the agent can open
+// sealed values (seal=1).
+func (c *Client) PollKey(ctx context.Context, nodeID string, after int64, version string, rotate bool) (PollAnswer, error) {
 	var out model.Assignment
-	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10)
+	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1"
+	if rotate {
+		path += "&" + rotateQuery + "=1"
+	}
 	if version != "" {
 		path += "&version=" + url.QueryEscape(version)
 	}
@@ -333,6 +347,7 @@ func (c *Client) Poll(ctx context.Context, nodeID string, after int64, version s
 	}
 	if h != nil {
 		a.TargetVersion = h.Get(TargetVersionHeader)
+		a.KeyChallenge = h.Get(KeyChallengeHeader)
 	}
 	return a, nil
 }
@@ -341,7 +356,7 @@ func (c *Client) Poll(ctx context.Context, nodeID string, after int64, version s
 // there is none.
 func (c *Client) RegistryLogin(ctx context.Context, nodeID, image string) (*model.RegistryAuth, error) {
 	var out model.RegistryAuth
-	ok, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/registry-login?image="+url.QueryEscape(image), c.Token, nil, &out)
+	ok, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/registry-login?image="+url.QueryEscape(image)+"&"+sealCapability+"=1", c.Token, nil, &out)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -643,7 +658,7 @@ func (c *Client) StopRun(ctx context.Context, id string) error {
 // rest stay queued) and those it must stop.
 func (c *Client) NodeRuns(ctx context.Context, nodeID string, max int) (NodeRuns, error) {
 	var out NodeRuns
-	q := url.Values{"max": {strconv.Itoa(max)}}
+	q := url.Values{"max": {strconv.Itoa(max)}, sealCapability: {"1"}}
 	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/runs?"+q.Encode(), c.Token, nil, &out)
 	return out, err
 }

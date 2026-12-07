@@ -24,6 +24,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime/docker"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -33,6 +34,9 @@ subcommands:
   join --server URL --token JOIN_TOKEN [--reset-state]
                                          register this machine with the control plane
   run                                    pull and apply this machine's assignment
+  rotate-key [--config FILE]             stage a new node key pair (node.key.next); the running agent
+                                         proves it holds the old key, the server re-seals this node's
+                                         secrets to the new one, and the agent switches to it
   version                                print the build's version
   release-config [--path FILE]           write /etc/sheerglass/release.yaml with this build's
                                          root keys, unless it exists (lets the agent follow the server)
@@ -62,6 +66,8 @@ func run(args []string, out io.Writer) error {
 		return runJoin(args[1:], out)
 	case "run":
 		return runRun(args[1:])
+	case "rotate-key":
+		return runRotateKey(args[1:], out)
 	case "version", "--version":
 		_, err := fmt.Fprintln(out, version)
 		return err
@@ -99,9 +105,16 @@ func runJoin(args []string, out io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The node's sealing key is made (or the one in the state dir kept)
+	// before anything is sent or written: a node that cannot hold a key
+	// does not join.
+	key, _, err := seal.LoadOrCreate(filepath.Join(cfg.StateDir, agent.KeyFile))
+	if err != nil {
+		return fmt.Errorf("node key: %w", err)
+	}
 	c := api.NewClient(cfg.Server, "")
 	c.HTTP = agent.HTTPClient()
-	resp, err := c.Register(ctx, *token, agent.NodeInfo(facts), "")
+	resp, err := c.Register(ctx, *token, agent.NodeInfo(facts), seal.EncodePublic(key.Public))
 	if err != nil {
 		return fmt.Errorf("register: %w", err)
 	}
@@ -162,12 +175,13 @@ func runRun(args []string) error {
 	rt.AuthFile = cfg.RegistryAuthFile
 	c := api.NewClient(cfg.Server, tok)
 	c.HTTP = agent.HTTPClient()
+	ag := agent.New(c, id, cfg.StateDir, rt)
+	// The login comes sealed; the agent opens it with the node's key.
 	rt.PullLogin = func(ctx context.Context, ref string) (*model.RegistryAuth, error) {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		return c.RegistryLogin(ctx, id, ref)
+		return ag.RegistryLogin(ctx, ref)
 	}
-	ag := agent.New(c, id, cfg.StateDir, rt)
 	ag.DataRoot = cfg.DataRoot
 	ag.RsyncPath = cfg.RsyncPath
 	ag.ImportRoots = cfg.ImportRoots
@@ -180,6 +194,32 @@ func runRun(args []string) error {
 		return nil
 	}
 	return err
+}
+
+// runRotateKey stages a new node key pair. It changes nothing the control
+// plane holds: the running agent (or the next start) asks the server for a
+// challenge, answers it with the old key and sends the new public key.
+func runRotateKey(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("rotate-key", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "agent config file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("rotate-key: unexpected argument %q", fs.Arg(0))
+	}
+	cfg, err := config.LoadAgent(*cfgPath)
+	if err != nil {
+		return err
+	}
+	id, err := agent.RotateKey(cfg.StateDir)
+	if err != nil {
+		return fmt.Errorf("rotate-key: %w", err)
+	}
+	fmt.Fprintf(out, "staged node key %s in %s\n"+
+		"the running agent sends it, with proof of the old key, at its next poll; if it is stopped, at its next start\n",
+		id, filepath.Join(cfg.StateDir, agent.KeyNextFile))
+	return nil
 }
 
 // newFollower is the agent's Follower on this box: on Linux, it starts

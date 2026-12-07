@@ -140,6 +140,12 @@ type fakeServer struct {
 	// versions collects the version each poll sent.
 	target   string
 	versions []string
+	// queries collects the raw query of every poll; challenge, if set, is
+	// the sealed key challenge every poll answer carries; refuseKey makes
+	// a report that carries a public key answer 400 (no proof).
+	queries   []string
+	challenge string
+	refuseKey bool
 }
 
 func newFakeServer(t *testing.T, as ...*model.Assignment) *fakeServer {
@@ -156,6 +162,10 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		fs.mu.Lock()
 		fs.afters = append(fs.afters, after)
 		fs.versions = append(fs.versions, r.URL.Query().Get("version"))
+		fs.queries = append(fs.queries, r.URL.RawQuery)
+		if fs.challenge != "" {
+			w.Header().Set(api.KeyChallengeHeader, fs.challenge)
+		}
 		if fs.target != "" {
 			w.Header().Set(api.TargetVersionHeader, fs.target)
 		}
@@ -187,7 +197,14 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		fs.mu.Lock()
 		fs.reports = append(fs.reports, rep)
 		fs.raw = append(fs.raw, string(b))
+		refuse := fs.refuseKey && rep.PublicKey != ""
 		fs.mu.Unlock()
+		if refuse {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"a new node key needs a proof of possession of the current key"}`))
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(r.URL.Path, "/backup-requests"):
 		fs.mu.Lock()

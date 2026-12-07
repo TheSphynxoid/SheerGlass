@@ -13,6 +13,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/agent"
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -192,5 +193,95 @@ func TestJoinRefusesToDropStateForNewNodeID(t *testing.T) {
 	id, _ := os.ReadFile(filepath.Join(stateDir, agent.NodeIDFile))
 	if len(nodes) != 1 || strings.TrimSpace(string(id)) != nodes[0].ID {
 		t.Fatalf("node-id %q, nodes %+v", id, nodes)
+	}
+}
+
+func agentConfig(t *testing.T) (cfg, stateDir string) {
+	t.Helper()
+	dir := t.TempDir()
+	stateDir = filepath.Join(dir, "state")
+	cfg = filepath.Join(dir, "agent.yaml")
+	body := "node_name: box1\ndata_root: /srv/sheerglass\nserver: http://unused.invalid\nlocation: home\n" +
+		"state_dir: " + filepath.ToSlash(stateDir) + "\ntoken_file: " + filepath.ToSlash(filepath.Join(dir, "etc", "agent.token")) + "\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cfg, stateDir
+}
+
+func TestJoinGeneratesKeyAndSendsPublic(t *testing.T) {
+	cp := newControlPlane(t)
+	cfg, stateDir := agentConfig(t)
+	if err := run([]string{"join", "--config", cfg, "--server", cp.srv.URL, "--token", cp.joinToken(t)}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(stateDir, agent.KeyFile)
+	k, err := seal.Load(keyPath)
+	if err != nil {
+		t.Fatalf("node key: %v", err)
+	}
+	if goruntime.GOOS != "windows" {
+		if fi, _ := os.Stat(keyPath); fi.Mode().Perm() != 0o600 {
+			t.Errorf("node.key mode %v", fi.Mode().Perm())
+		}
+	}
+	nodes, err := cp.st.Nodes(context.Background(), "default")
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("nodes = %+v, %v", nodes, err)
+	}
+	enc, id, err := cp.st.NodeKey(context.Background(), "default", nodes[0].ID)
+	if err != nil || enc != seal.EncodePublic(k.Public) || id != k.KeyID() {
+		t.Errorf("the server saw key %q (%s), want the node's %q (%s): %v", enc, id, seal.EncodePublic(k.Public), k.KeyID(), err)
+	}
+}
+
+func TestJoinWithAnUnusableKeyFileWritesNothing(t *testing.T) {
+	cp := newControlPlane(t)
+	cfg, stateDir := agentConfig(t)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	junk := "short"
+	if err := os.WriteFile(filepath.Join(stateDir, agent.KeyFile), []byte(junk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := run([]string{"join", "--config", cfg, "--server", cp.srv.URL, "--token", cp.joinToken(t)}, &bytes.Buffer{})
+	if err == nil {
+		t.Fatal("join succeeded with an unusable node key")
+	}
+	if _, serr := os.Stat(filepath.Join(stateDir, agent.NodeIDFile)); serr == nil {
+		t.Error("node id written")
+	}
+	if b, _ := os.ReadFile(filepath.Join(stateDir, agent.KeyFile)); string(b) != junk {
+		t.Error("the key file was replaced")
+	}
+	if nodes, _ := cp.st.Nodes(context.Background(), "default"); len(nodes) != 0 {
+		t.Error("the node registered")
+	}
+}
+
+func TestRotateKeySubcommandStages(t *testing.T) {
+	cfg, stateDir := agentConfig(t)
+	var out bytes.Buffer
+	if err := run([]string{"rotate-key", "--config", cfg}, &out); err == nil {
+		t.Fatal("rotate-key without a node key succeeded")
+	}
+	k, _, err := seal.LoadOrCreate(filepath.Join(stateDir, agent.KeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"rotate-key", "--config", cfg}, &out); err != nil {
+		t.Fatal(err)
+	}
+	next, err := seal.Load(filepath.Join(stateDir, agent.KeyNextFile))
+	if err != nil || next.KeyID() == k.KeyID() {
+		t.Fatalf("staged %v, %v", next, err)
+	}
+	if !strings.Contains(out.String(), next.KeyID()) {
+		t.Errorf("output %q does not name the new key id", out.String())
+	}
+	priv, _ := os.ReadFile(filepath.Join(stateDir, agent.KeyNextFile))
+	if strings.Contains(out.String(), string(priv)) || strings.Contains(out.String(), seal.EncodePublic(next.Public)) {
+		t.Error("rotate-key printed key material")
 	}
 }

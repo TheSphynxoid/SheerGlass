@@ -882,6 +882,13 @@ On every node, `sheerglass-agent` runs as root:
 - `sheerglass-agent join --token T` registers the node; `sheerglass-agent run`
   is what `sheerglass-agent.service` runs; `sheerglass-agent version` prints
   the build's version.
+- `sheerglass-agent rotate-key` stages a new node key pair for sealed secrets
+  (`node.key.next` in the state dir). The running agent asks the control plane
+  for a challenge sealed to the old key, opens it, and sends the new public key
+  with that proof; the server then re-seals the node's secrets to the new key
+  and the agent switches to it once it applies that assignment. A key can be
+  replaced only this way: a node that lost `node.key` recovers by joining again
+  with a token made with `--replace`.
 - `sheerglass-agent release-config [--path FILE]` writes
   `/etc/sheerglass/release.yaml` if it is absent, like `sheerglassd
   release-config`. A node without it never follows the server's version.

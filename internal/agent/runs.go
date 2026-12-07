@@ -128,6 +128,17 @@ func (w *runWorker) add(ctx context.Context, nr api.NodeRun) {
 	if ctx.Err() != nil {
 		return
 	}
+	// The container's sealed env is opened here, so the task's redaction set
+	// is the opened values. A value that cannot be opened ends the run as
+	// failed, naming the container and env name only.
+	c := nr.Container
+	if err := w.a.openRunContainer(&c); err != nil {
+		if t, ok := w.claimLocked(nr.ID, c.Labels[resolve.LabelApp], nil); ok {
+			go w.finishOnly(ctx, t, api.RunFinish{State: runFailed, Error: err.Error()})
+		}
+		return
+	}
+	nr.Container = c
 	if t, ok := w.claimLocked(nr.ID, nr.Container.Labels[resolve.LabelApp], nr.Container.Env); ok {
 		go w.runNew(ctx, t, nr)
 	}

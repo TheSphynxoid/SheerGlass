@@ -480,10 +480,18 @@ listed.
   passwords are random, so a recompose compares assignments without them; a
   new password reaches a keyed node at its next deploy or key change. Fix:
   store a keyed digest of each password beside it.
-- **A key rotation through a report is not yet challenged on the server.**
-  The server stores a new key from a report as the node's own and reseals
-  to it. Fix: the challenge of the rotation ruling (a challenge sealed to
-  the current key, answered with the new key).
+- **A node's first key is trusted on first use.** A report with a key for a
+  node that has none is taken (an agent upgraded to sealing sends it at its
+  first report), so a stolen node token used before that moment can set the
+  key. A later key is taken only with proof of the current one (a challenge
+  sealed to it); a node that lost its key re-registers with `--replace`.
+  Challenges are kept in memory: a restart of the control plane drops them
+  and the agent asks again at its next poll.
+- **An agent that has never reported leaves its first assignment in the
+  clear.** A node upgraded to sealing with no assignment yet sends its key
+  with its first report, after the first assignment may have been served
+  plaintext (it is re-sealed at once). A joined agent sends its key at
+  registration and has no such window.
 - **The first recompose after upgrading raises every node's generation once**
   (the assignment gains `secret_env`); no container is recreated.
 

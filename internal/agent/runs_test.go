@@ -41,6 +41,7 @@ type runRuntime struct {
 	mu       sync.Mutex
 	runs     map[string]*fakeRun
 	starts   []string
+	startEnv map[string]map[string]string // the env each run was started with
 	stops    []string
 	removes  []string
 	startErr error
@@ -56,6 +57,10 @@ func (f *runRuntime) StartRun(_ context.Context, s runtime.RunSpec) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.starts = append(f.starts, s.ID)
+	if f.startEnv == nil {
+		f.startEnv = map[string]map[string]string{}
+	}
+	f.startEnv[s.ID] = s.Container.Env
 	if f.startErr != nil {
 		return f.startErr
 	}
