@@ -190,3 +190,63 @@ func TestNodeStatusSealingAndWarning(t *testing.T) {
 		}
 	}
 }
+
+// A registration with a non-canonical base64 spelling of a key stores the
+// canonical one, so a report with the canonical spelling is no rotation.
+func TestRegisterStoresCanonicalKey(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	pub, id := newKey(t)
+	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	last := strings.IndexByte(alpha, pub[42])
+	alt := pub[:42] + string(alpha[last+1]) + pub[43:]
+	if alt == pub {
+		t.Fatal("no alternative spelling")
+	}
+	reg, err := NewClient(f.http.URL, "").Register(ctx, joinFor(t, f), NodeInfo{Name: "edge", Arch: "arm64"}, alt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, k, _ := f.st.NodeKey(ctx, org, reg.NodeID); p != pub || k != id {
+		t.Fatalf("stored %q %q, want the canonical key", p, k)
+	}
+	edge := NewClient(f.http.URL, reg.NodeToken)
+	if err := edge.Report(ctx, reg.NodeID, Report{PublicKey: pub}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := findEntry(f.auditActions(t), "node.key_rotate"); ok {
+		t.Error("false rotation")
+	}
+}
+
+func TestStatusWarnsOfARecentKeyRotation(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	has := func() *Warning {
+		st, err := f.owner.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range st.Warnings {
+			if st.Warnings[i].Kind == WarnNodeKeyChanged {
+				return &st.Warnings[i]
+			}
+		}
+		return nil
+	}
+	p1, _ := newKey(t)
+	p2, _ := newKey(t)
+	if err := f.node.Report(ctx, f.nodeID, Report{PublicKey: p1}); err != nil {
+		t.Fatal(err)
+	}
+	if has() != nil {
+		t.Fatal("a first key set raised the warning")
+	}
+	if err := f.node.Report(ctx, f.nodeID, Report{PublicKey: p2}); err != nil {
+		t.Fatal(err)
+	}
+	w := has()
+	if w == nil || !strings.Contains(w.Message, "box") || strings.Contains(w.Message, p2) {
+		t.Fatalf("warning = %+v", w)
+	}
+}

@@ -312,6 +312,9 @@ const (
 	// WarnPlaintextSecrets: a node has no public key (an older agent), so
 	// the secrets bound for it are not sealed. Message names the nodes.
 	WarnPlaintextSecrets = "plaintext-secrets"
+	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
+	// Message names the node, never the key.
+	WarnNodeKeyChanged = "node-key-changed"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

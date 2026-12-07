@@ -134,6 +134,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 			return
 		}
 		keyID = seal.KeyID(k)
+		req.PublicKey = seal.EncodePublic(k) // canonical, so a later report compares equal
 	}
 	newID, err := newNodeID()
 	if err != nil {
