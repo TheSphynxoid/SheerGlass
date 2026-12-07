@@ -223,3 +223,14 @@ func TestPlatformTunnelModeAddsTheRouteAndPinsCaddy(t *testing.T) {
 		t.Error("a public hostname equal to an app domain was accepted")
 	}
 }
+
+func TestCloudflaredMarksItsTokenSecret(t *testing.T) {
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfd := cs[1]
+	if cfd.Name != CloudflaredName || !slices.Equal(cfd.SecretEnv, []string{"TUNNEL_TOKEN"}) {
+		t.Errorf("%s SecretEnv = %v", cfd.Name, cfd.SecretEnv)
+	}
+}

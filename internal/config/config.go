@@ -153,13 +153,19 @@ var legacyKeys = []struct{ path, key string }{
 }
 
 type Agent struct {
-	NodeName     string `yaml:"node_name"`
-	Server       string `yaml:"server"`
-	TokenFile    string `yaml:"token_file"`
-	StateDir     string `yaml:"state_dir"`
-	DataRoot     string `yaml:"data_root"`
-	Location     string `yaml:"location"`     // "datacenter" | "home"
-	Availability string `yaml:"availability"` // "always-on" | "best-effort"
+	NodeName string `yaml:"node_name"`
+	Server   string `yaml:"server"`
+	// ServerPins are the pins ("sha256:...", `sheerglassd tls fingerprint`)
+	// of the control plane's private listener key. With an https:// server
+	// the agent trusts exactly these (and the one in state_dir/server-pin,
+	// from its join token), never the system roots. During a `tls rotate`
+	// list the old and the new pin; drop the old one afterwards.
+	ServerPins   []string `yaml:"server_pins"`
+	TokenFile    string   `yaml:"token_file"`
+	StateDir     string   `yaml:"state_dir"`
+	DataRoot     string   `yaml:"data_root"`
+	Location     string   `yaml:"location"`     // "datacenter" | "home"
+	Availability string   `yaml:"availability"` // "always-on" | "best-effort"
 	// RegistryAuthFile is a docker config.json whose auths authenticate
 	// image pulls (private registries such as GHCR).
 	RegistryAuthFile string `yaml:"registry_auth_file"`

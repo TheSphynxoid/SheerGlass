@@ -264,3 +264,25 @@ func TestPostgresReadsSizePerDeploy(t *testing.T) {
 		t.Errorf("err = %v, want the size error", err)
 	}
 }
+
+// A resource driver's container marks its secret env where the value is made,
+// so it is sealed to the node's key on its way (package seal). Any env name
+// that looks like a credential must be marked.
+func TestDriverContainersMarkTheirSecretEnv(t *testing.T) {
+	cs, _, err := New(newFake(), Options{}).Containers(context.Background(), "default", "galerie", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cs {
+		if !slices.Contains(c.SecretEnv, "POSTGRES_PASSWORD") {
+			t.Errorf("%s: SecretEnv = %v, want POSTGRES_PASSWORD", c.Name, c.SecretEnv)
+		}
+		for name := range c.Env {
+			up := strings.ToUpper(name)
+			if (strings.Contains(up, "PASSWORD") || strings.Contains(up, "TOKEN") || strings.Contains(up, "SECRET") || strings.HasSuffix(up, "_KEY")) &&
+				!slices.Contains(c.SecretEnv, name) {
+				t.Errorf("%s: env %s looks secret but is not in SecretEnv", c.Name, name)
+			}
+		}
+	}
+}

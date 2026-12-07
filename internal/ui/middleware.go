@@ -113,6 +113,9 @@ func (u *UI) sameOriginRequest(r *http.Request) bool {
 	if u.listen != "" && r.Host != u.listen {
 		return false
 	}
+	if r.TLS != nil {
+		return o != "" && o == "https://"+r.Host
+	}
 	return o != "" && o == "http://"+r.Host
 }
 

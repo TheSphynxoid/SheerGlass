@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	loginUsage        = "login [--org slug] [--confirm]"
+	loginUsage        = "login [--org slug] [--confirm] [--pin sha256:...]"
 	orgUsage          = "org use <slug>"
-	acceptInviteUsage = "accept-invite <code>"
+	acceptInviteUsage = "accept-invite <code> [--pin sha256:...]"
 	// confirmTries is how many codes accept-invite asks for.
 	confirmTries = 3
 )
@@ -74,6 +74,20 @@ func (p *prompter) secret(prompt string) (string, error) {
 	return string(b), nil
 }
 
+// savePinIfAnswered saves --pin once the server has answered under it (the
+// answer may be a refusal: the handshake proved the key), never after a
+// failure to reach or to trust the server.
+func (c *CLI) savePinIfAnswered(f *flags, err error) error {
+	var ae *api.Error
+	if err != nil && !errors.As(err, &ae) {
+		return nil
+	}
+	if err := c.savePin(f); err != nil {
+		return fmt.Errorf("the pin worked but could not be saved to the config (add it under server_pins): %w", err)
+	}
+	return nil
+}
+
 // signInErr turns the server's 401 into errSignInRefused.
 func signInErr(err error) error {
 	var ae *api.Error
@@ -117,6 +131,7 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 	f := c.newFlags("login", loginUsage)
 	org := f.String("org", "", "organisation slug (default: your first by name)")
 	confirm := f.Bool("confirm", false, "confirm a new account's authenticator code (after accept-invite)")
+	f.addPinFlag()
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -165,13 +180,19 @@ func (c *CLI) signIn(ctx context.Context, f *flags, org string, confirm bool) er
 	if err != nil {
 		return err
 	}
-	cl := api.NewClient(cfg.Server, "")
+	cl, err := c.apiClient(cfg, "")
+	if err != nil {
+		return err
+	}
 	body := api.SignInBody{Account: name, Password: pw, TOTP: code, Org: org}
 	var res api.SignInResponse
 	if confirm {
 		res, err = cl.ConfirmTOTP(ctx, body)
 	} else {
 		res, err = cl.SignIn(ctx, body)
+	}
+	if perr := c.savePinIfAnswered(f, err); perr != nil {
+		return perr
 	}
 	if err != nil {
 		return signInErr(err)
@@ -215,6 +236,7 @@ func (c *CLI) confirmCodes(ctx context.Context, cl *api.Client, p *prompter, acc
 // from it, which confirms it and signs in.
 func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 	f := c.newFlags("accept-invite", acceptInviteUsage)
+	f.addPinFlag()
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -242,8 +264,14 @@ func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 	if pw != again {
 		return errors.New("the passwords do not match; nothing was sent")
 	}
-	cl := api.NewClient(cfg.Server, "")
+	cl, err := c.apiClient(cfg, "")
+	if err != nil {
+		return err
+	}
 	acc, err := cl.AcceptInvite(ctx, strings.TrimSpace(pos[0]), name, pw)
+	if perr := c.savePinIfAnswered(f, err); perr != nil {
+		return perr
+	}
 	if err != nil {
 		return noSavedToken(err)
 	}

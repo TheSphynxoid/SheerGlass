@@ -20,6 +20,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/registry"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
 )
 
 // Event kinds the agent reports.
@@ -62,6 +63,20 @@ type Agent struct {
 	// Follower, when set, acts on the version a poll's answer asks the
 	// agent to follow; nil ignores it.
 	Follower *Follower
+
+	// keys is the node's key ring (sealed.go), loaded by Run.
+	keys   *seal.KeyRing
+	keysMu sync.RWMutex // keys is replaced, never changed (setKeys, ring)
+	// keyRefused is set once the server refused the key (it is then not
+	// sent again until the agent restarts); keyProof is the opened answer to
+	// the server's latest challenge, spent by the next report.
+	keyRefused bool
+	keyAcked   bool // a report carrying the current key succeeded
+	// noChallenge: the last poll asked for a challenge and the server gave
+	// none (it holds no key for this node).
+	noChallenge bool
+	stagedBad   bool // an unusable node.key.next was logged
+	keyProof    string
 
 	current *model.Assignment // last applied (or attempted) assignment
 	applied int64             // its generation
@@ -113,20 +128,42 @@ func (a *Agent) logf(format string, args ...any) {
 // persisted assignment, so a crash between persisting and applying is
 // finished on the next start.
 func (a *Agent) Run(ctx context.Context) error {
+	ring, created, err := loadKeys(a.StateDir, a.logf)
+	if err != nil {
+		return err
+	}
+	a.setKeys(ring)
 	prev, err := loadPersisted(a.StateDir)
 	if err != nil {
 		return err
 	}
 	if prev != nil {
-		a.current, a.applied, a.seen = prev, prev.Generation, prev.Generation
-		a.setBackupJobs(prev)
+		a.applied = prev.Generation
+		if _, err := a.openAssignment(prev); err != nil {
+			// Sealed to a key this node no longer has. Its containers are
+			// left as they are (nothing is applied, nothing removed) and
+			// the node waits for an assignment sealed to its key now.
+			a.logf("sheerglass-agent: the persisted generation %d: %v; leaving its containers as they are and waiting for a new assignment", prev.Generation, err)
+			a.event(EventRejected, fmt.Sprintf("persisted generation %d: %v", prev.Generation, err))
+			prev, a.seen = nil, 0
+			a.report(ctx, nil) // so the control plane hears of it at once
+		} else {
+			a.current, a.seen = prev, prev.Generation
+			a.promoteFor(prev)
+			a.setBackupJobs(prev)
+		}
 	}
 	// One line so a control plane that lost state (it never answers above
 	// after) is easy to spot.
 	a.logf("sheerglass-agent: starting with persisted generation %d; first poll after=%d", a.applied, a.seen)
+	if created {
+		a.logf("sheerglass-agent: made this node's key %s; it is reported with the next report", ring.Current.KeyID())
+	}
 	if prev != nil {
 		a.apply(ctx, prev)
+		a.dropRetiredKeyFor(prev)
 	}
+
 	defer a.runBackups(ctx)()
 	a.runs = newRunWorker(a)
 	defer a.runs.wait()
@@ -143,6 +180,25 @@ func (a *Agent) Run(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		// A key not yet known to the control plane goes first, so nothing
+		// is served to this node in the clear once it has one.
+		if a.keyUnacked() {
+			if a.report(ctx, nil); a.keyUnacked() {
+				// Not acknowledged: do not fetch what may be sent in the clear.
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				// The reconcile tick keeps re-applying what is held.
+				if reconcile == nil {
+					reconcile = time.NewTicker(a.ReconcileEvery)
+				}
+				if err := a.wait(ctx, backoff, reconcile.C); err != nil {
+					return err
+				}
+				backoff = min(backoff*2, a.MaxBackoff)
+				continue
+			}
 		}
 		next, target, err := a.poll(ctx)
 		if err != nil {
@@ -165,8 +221,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		a.lastReport()
 		// A self-upgrade's outcome is reported at the first poll after
-		// it (report sends it).
-		if res, _ := a.upgradeOutcome(); res != nil {
+		// it (report sends it); so is a key not yet sent, and the new
+		// key with its proof when the server asked for one.
+		if res, _ := a.upgradeOutcome(); res != nil || a.keyDue() {
 			a.report(ctx, nil)
 		}
 		handled := next == nil || a.handle(ctx, next)
@@ -195,7 +252,13 @@ func (a *Agent) Run(ctx context.Context) error {
 func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
 	pctx, cancel := context.WithTimeout(ctx, a.PollTimeout)
 	defer cancel()
-	ans, err := a.Client.Poll(pctx, a.NodeID, a.seen, a.Version)
+	a.refreshStaged()
+	ans, err := a.Client.PollKey(pctx, a.NodeID, a.seen, a.Version, a.keys != nil && a.keys.Next != nil)
+	if err == nil {
+		rotate := a.keys != nil && a.keys.Next != nil
+		a.noChallenge = rotate && ans.KeyChallenge == ""
+		a.takeChallenge(ans.KeyChallenge)
+	}
 	return ans.Assignment, ans.TargetVersion, err
 }
 
@@ -253,7 +316,17 @@ func (a *Agent) reapplyHeld(ctx context.Context) {
 // because the runtime or the disk failed.
 func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 	if next.Generation <= a.applied {
+		// Not fetched again: a server that keeps answering with it (an
+		// assignment the node could not open, left behind) is not asked twice.
+		a.seen = max(a.seen, next.Generation)
 		a.reject(ctx, fmt.Sprintf("generation %d is not newer than applied generation %d", next.Generation, a.applied))
+		return true
+	}
+	if _, err := a.openAssignment(next); err != nil {
+		// Never applied, never persisted, and not fetched again: the
+		// control plane seals a new one when the node's key changes.
+		a.seen = max(a.seen, next.Generation)
+		a.reject(ctx, fmt.Sprintf("generation %d: %v", next.Generation, err))
 		return true
 	}
 	if next.RefusesRemoveAll() {
@@ -282,8 +355,12 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 		return false
 	}
 	a.current, a.applied, a.seen = next, next.Generation, max(a.seen, next.Generation)
+	// The persisted copy is sealed to the new key now: the old one is
+	// not needed to start again.
+	a.promoteFor(next)
 	a.setBackupJobs(next)
 	a.apply(ctx, next)
+	a.dropRetiredKeyFor(next)
 	return true
 }
 
@@ -306,7 +383,17 @@ func (a *Agent) event(kind, msg string) {
 
 // apply runs the runtime on as and reports the outcome.
 func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
-	rep, err := a.Runtime.Apply(ctx, as)
+	// The runtime gets an opened copy; as, and the persisted file, stay
+	// sealed.
+	opened, oerr := a.openAssignment(as)
+	if oerr != nil {
+		// Not applied, nothing removed: the containers run on as they are.
+		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, oerr)
+		a.event(EventApplyFailed, fmt.Sprintf("generation %d not applied: %v", as.Generation, oerr))
+		a.report(ctx, nil)
+		return
+	}
+	rep, err := a.Runtime.Apply(ctx, opened)
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		return
 	}
@@ -331,6 +418,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	r := api.Report{Generation: a.applied, Seen: a.seen, Containers: states, Events: a.pending,
 		Volumes: a.volumeUsage(ctx)}
 	r.RegistryHosts = a.registryHosts()
+	r.PublicKey, r.KeyProof = a.reportKey()
 	outcome, outcomeFile := a.upgradeOutcome()
 	if outcome != nil {
 		rec := outcome.UpgradeRecord
@@ -355,7 +443,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	}
 	err := a.Client.Report(ctx, a.NodeID, r)
 	var ae *api.Error
-	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest {
+	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message != api.ErrKeyProofRequired {
 		// The outcome must never block reports: send the same report
 		// without it at once, and offer the outcome again at the next poll,
 		// up to maxOutcomeRefusals times or outcomeMaxAge. A server older
@@ -375,12 +463,37 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 		r.Upgrade = nil
 		err = a.Client.Report(ctx, a.NodeID, r)
 	}
+	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message == api.ErrKeyProofRequired {
+		// The server holds another key for this node and will take a new
+		// one only from a node that can prove it holds that key. The
+		// node's state must still reach it: send the report without the key.
+		a.keyRefused = r.KeyProof == ""
+		a.keyProof = ""
+		if r.KeyProof == "" {
+			a.logf("sheerglass-agent: the server refused this node's key: it holds another for this node; if the old key is lost, re-register with `sheerglass-agent join --token ...` (a join token made with --replace)")
+		} else {
+			a.logf("sheerglass-agent: the server refused the new node key; it stays staged in %s", KeyNextFile)
+		}
+		r.PublicKey, r.KeyProof = "", ""
+		err = a.Client.Report(ctx, a.NodeID, r)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			a.logf("sheerglass-agent: report: %v", err)
 		}
 		return
 	}
+	if r.PublicKey != "" {
+		a.keyAcked = true
+		a.noChallenge = false
+		if r.KeyProof != "" {
+			// The server holds the new key now: it is the node's key. What
+			// is sealed to the old one still opens (the old key stays in
+			// the ring until an assignment sealed to the new one is kept).
+			a.promoteStaged(r.PublicKey)
+		}
+	}
+	a.keyProof = "" // a proof is good for one report
 	a.pending = nil
 	a.lastReport()
 	if outcome != nil {
@@ -443,10 +556,29 @@ func markFailed(states []api.ContainerState, as *model.Assignment, err error) []
 // fails fast (5 s dial and TLS handshake), while the response-header wait
 // outlasts the server's long-poll. It has no overall timeout; each request
 // is bounded by PollTimeout or ReportTimeout through its context.
-func HTTPClient() *http.Client {
+//
+// With pins ("sha256:..."; any one may match) it trusts exactly those server
+// keys and speaks https only (api.PinnedHTTPClient); an unusable pin gives a
+// client that fails every request. Without pins it is the plain client.
+func HTTPClient(pins ...string) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	tr.TLSHandshakeTimeout = 5 * time.Second
 	tr.ResponseHeaderTimeout = api.DefaultPollTimeout + 30*time.Second
-	return &http.Client{Transport: tr}
+	c := &http.Client{Transport: tr}
+	if len(pins) == 0 {
+		return c
+	}
+	pc, err := api.PinnedHTTPClient(c, pins)
+	if err != nil {
+		return &http.Client{Transport: failingTransport{err}}
+	}
+	return pc
+}
+
+// failingTransport answers every request with err.
+type failingTransport struct{ err error }
+
+func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
 }

@@ -72,6 +72,7 @@ func uriSecret(t *testing.T, uri string) []byte {
 // signInServer is a real API server with a vault and a fake clock, and a
 // CLI configured for it whose token file does not exist yet.
 type signInServer struct {
+	srv   *api.Server
 	h     *harness
 	svc   *api.Service
 	st    *store.Store
@@ -106,7 +107,7 @@ func newSignInServer(t *testing.T) *signInServer {
 	}
 	h := &harness{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, runner: &fakeRunner{}, url: hs.URL, tokenFile: tokenFile}
 	h.cli = &CLI{Stdin: strings.NewReader(""), Stdout: h.stdout, Stderr: h.stderr, Runner: h.runner, ConfigPath: cfg, PollInterval: time.Millisecond}
-	return &signInServer{h: h, svc: srv.Service(), st: st, clock: clock}
+	return &signInServer{srv: srv, h: h, svc: srv.Service(), st: st, clock: clock}
 }
 
 const loginPassword = "correct horse battery staple"

@@ -35,3 +35,16 @@ func TestAgentsDocNamesEverySubcommand(t *testing.T) {
 		}
 	}
 }
+
+// The guide names the steps of the TLS-only switch-over and of key handling.
+func TestAgentsDocNamesSwitchOverSteps(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "agents.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"plain_http", "rotate-key", "--pin", "tls rotate", "--replace", "are not sealed"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("docs/agents.md does not mention %q", want)
+		}
+	}
+}

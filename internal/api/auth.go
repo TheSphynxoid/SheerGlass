@@ -157,23 +157,42 @@ func CreateLegacyOwnerToken(ctx context.Context, st *store.Store, log *audit.Log
 
 // CreateJoinToken issues a single-use join token for org, stores its hash and
 // audits token.join.create as actor. The token is returned only here and is
-// never written to the audit log.
-func CreateJoinToken(ctx context.Context, st *store.Store, log *audit.Log, org, actor string) (string, error) {
-	return createToken(ctx, st, log, org, actor, "join_tokens", "token.join.create")
+// never written to the audit log. A non-empty pin (the private listener's,
+// "sha256:...") makes it the form that carries the pin (ParseJoinToken); ""
+// is a token as before pinning.
+func CreateJoinToken(ctx context.Context, st *store.Store, log *audit.Log, org, actor, pin string) (string, error) {
+	pin, err := optionalPin(pin)
+	if err != nil {
+		return "", err
+	}
+	return createToken(ctx, st, log, org, actor, "join_tokens", "token.join.create", pin)
+}
+
+// optionalPin normalises pin, "" staying "".
+func optionalPin(pin string) (string, error) {
+	if pin == "" {
+		return "", nil
+	}
+	return NormalizePin(pin)
 }
 
 // CreateReplaceJoinToken issues a single-use join token that may re-bind the
 // registered node name node (keeping its id; its old node token stops
 // working). Other join tokens are refused for registered names. A name no
 // node has fails with errNoSuchNode. The audit entry names actor.
-func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log, org, node, actor string) (string, error) {
+func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log, org, node, actor, pin string) (string, error) {
 	if org == "" {
 		return "", errors.New("api: org required")
 	}
-	tok, err := newToken()
+	pin, err := optionalPin(pin)
 	if err != nil {
 		return "", err
 	}
+	secret, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	tok := joinToken(pin, secret)
 	err = st.Tx(ctx, func(tx *store.Store) error {
 		var id string
 		err := tx.Q().QueryRowContext(ctx, `SELECT id FROM nodes WHERE org_id=? AND name=? ORDER BY id LIMIT 1`,
@@ -198,14 +217,15 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 	return tok, nil
 }
 
-func createToken(ctx context.Context, st *store.Store, log *audit.Log, org, actor, table, action string) (string, error) {
+func createToken(ctx context.Context, st *store.Store, log *audit.Log, org, actor, table, action, pin string) (string, error) {
 	if org == "" {
 		return "", errors.New("api: org required")
 	}
-	tok, err := newToken()
+	secret, err := newToken()
 	if err != nil {
 		return "", err
 	}
+	tok := joinToken(pin, secret)
 	err = st.Tx(ctx, func(tx *store.Store) error {
 		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO `+table+`(org_id, hash, created_at) VALUES(?,?,?)`,
 			org, hashToken(tok), time.Now().UnixNano()); err != nil {

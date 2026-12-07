@@ -86,9 +86,9 @@ func (s *Service) Checklist(ctx context.Context, org string) ([]ChecklistItem, e
 			Link:    "/settings/telemetry", Done: snap.TelemetryEnabled,
 		},
 		settings.ChecklistRegistryLogin: {
-			Title: "Log every node in to the registry",
+			Title:   "Log every node in to the registry",
 			Explain: "Set a registry pull token in Settings, or run docker login on each node.",
-			Link: "/settings/general", Done: loggedIn,
+			Link:    "/settings/general", Done: loggedIn,
 		},
 		settings.ChecklistFirstApp: {
 			Title:   "Deploy your first app",

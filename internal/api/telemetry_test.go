@@ -420,13 +420,13 @@ func TestRedeployKeepsConfigHashes(t *testing.T) {
 func TestTelemetryOnlyOnTelemetryNode(t *testing.T) {
 	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{
 		Name: "laptop", Arch: "amd64", Location: "home", Availability: "best-effort", CPUs: 4, MemoryMB: 8192,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

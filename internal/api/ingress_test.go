@@ -252,13 +252,13 @@ func TestDeployExposedDomainNeedsIngressNode(t *testing.T) {
 func TestDeployExposedServiceOffIngressNodeFails(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{
 		Name: "laptop", Arch: "amd64", Location: "home", Availability: "best-effort", CPUs: 4, MemoryMB: 8192,
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.owner.Deploy(ctx, "shop", shopSpec+"    placement:\n      node: laptop\n", nil)

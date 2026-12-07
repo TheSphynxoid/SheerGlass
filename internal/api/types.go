@@ -203,6 +203,9 @@ type NodeStatus struct {
 	// registry setting. Nil: unknown (no registry set, or an agent that does
 	// not report registry hosts).
 	RegistryLogin *bool `json:"registry_login,omitempty"`
+	// Sealing says the node has a public key, so secrets bound for it are
+	// sealed to it; false means they would travel in plaintext.
+	Sealing bool `json:"sealing"`
 }
 
 // BackupStatus is one resource's backup state; Resource is "<app>/<resource>".
@@ -307,6 +310,12 @@ const (
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.
 	WarnJobFailed = "job-failed"
+	// WarnPlaintextSecrets: a node has no public key (an older agent), so
+	// the secrets bound for it are not sealed. Message names the nodes.
+	WarnPlaintextSecrets = "plaintext-secrets"
+	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
+	// Message names the node, never the key.
+	WarnNodeKeyChanged = "node-key-changed"
 )
 
 // Warning is one thing in Status that needs attention. Its message never
@@ -321,6 +330,9 @@ type Warning struct {
 // in the Authorization header.
 type RegisterRequest struct {
 	Node NodeInfo `json:"node"`
+	// PublicKey is the node's sealing key (base64 of 32 bytes); absent from
+	// an older agent.
+	PublicKey string `json:"public_key,omitempty"`
 }
 
 // RegisterResponse answers a registration. NodeToken is shown only here.
@@ -354,6 +366,13 @@ type Event struct {
 // Report is the body of POST /v1/nodes/{id}/report.
 type Report struct {
 	Generation int64 `json:"generation"` // the assignment generation applied
+	// PublicKey is the node's sealing key (base64 of 32 bytes). The control
+	// plane takes it from here and does not keep it in the stored report.
+	PublicKey string `json:"public_key,omitempty"`
+	// KeyProof answers the challenge of a poll (KeyChallengeHeader): the
+	// opened nonce, sent with a PublicKey that replaces the stored one. The
+	// control plane takes it from here and does not keep it.
+	KeyProof string `json:"key_proof,omitempty"`
 	// Seen is the highest generation the agent received, applied or
 	// rejected (>= Generation). A control plane whose counter is below it
 	// raises the counter, so its next assignment is one the agent fetches.

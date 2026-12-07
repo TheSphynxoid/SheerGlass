@@ -3,7 +3,10 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
@@ -99,8 +102,39 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 	if out.Nodes, err = s.nodeStatuses(ctx, org, snap.Registry, nodes); err != nil {
 		return Status{}, err
 	}
+	var unkeyed []string
+	for _, n := range out.Nodes {
+		if !n.Sealing {
+			unkeyed = append(unkeyed, n.Name)
+		}
+	}
+	if len(unkeyed) > 0 {
+		out.Warnings = append(out.Warnings, Warning{Kind: WarnPlaintextSecrets,
+			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each"})
+	}
+	rot, err := s.log.List(ctx, org, audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
+	if err != nil {
+		return Status{}, err
+	}
+	names := map[string]string{}
+	for _, n := range out.Nodes {
+		names[n.ID] = n.Name
+	}
+	var changed []string
+	for _, e := range rot {
+		if nm, ok := names[e.Target]; ok && !slices.Contains(changed, nm) {
+			changed = append(changed, nm)
+		}
+	}
+	for _, nm := range changed {
+		out.Warnings = append(out.Warnings, Warning{Kind: WarnNodeKeyChanged,
+			Message: "The sealing key of node " + nm + " changed in the last 7 days; check that the change was yours"})
+	}
 	return out, nil
 }
+
+// keyChangeWindow is how long a recorded key rotation is a warning.
+const keyChangeWindow = 7 * 24 * time.Hour
 
 // checkAuditApp checks an audit query's app filter.
 func checkAuditApp(app string) error {

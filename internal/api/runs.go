@@ -713,6 +713,9 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 		}
 		limit = n
 	}
+	if !s.requireSealCapability(w, r, p.org, p.nodeID) {
+		return
+	}
 	out, err := s.nodeRuns(r.Context(), p.org, p.nodeID, limit)
 	if err != nil {
 		serviceError(w, err)
@@ -859,6 +862,19 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 		CPUs:     c.CPUs,
 		MemoryMB: c.MemoryMB,
 		Cmd:      slices.Clone(r.Command),
+	}
+	// Everything a run is given by name is sealed for a keyed node: the
+	// service's secrets, the run's own secrets and its --env values (not
+	// declared secret, but not for the wire in the clear either).
+	run.SecretEnv = slices.Sorted(maps.Keys(secretNames(c.SecretEnv, r.SecretNames, r.PendingEnv)))
+	pub, keyed, err := nodePublicKey(ctx, s.st, r.Org, r.NodeID)
+	if err != nil {
+		return NodeRun{}, "", err
+	}
+	if keyed {
+		if err := sealContainerEnv(pub, &run); err != nil {
+			return NodeRun{}, "", err
+		}
 	}
 	return NodeRun{ID: r.ID, Container: run, Networks: setup.Networks, Volumes: setup.Volumes, Deadline: deadline.UTC()}, "", nil
 }
@@ -1020,4 +1036,22 @@ func truncateText(s string, n int) string {
 		n--
 	}
 	return s[:n] + "..."
+}
+
+// secretNames is the set of the names in lists and the keys of env.
+func secretNames(lists ...any) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range lists {
+		switch v := l.(type) {
+		case []string:
+			for _, n := range v {
+				out[n] = true
+			}
+		case map[string]string:
+			for n := range v {
+				out[n] = true
+			}
+		}
+	}
+	return out
 }

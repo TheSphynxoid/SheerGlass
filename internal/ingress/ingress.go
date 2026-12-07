@@ -176,6 +176,7 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 			Image:     cfg.CloudflaredImage,
 			Cmd:       []string{"tunnel", "--no-autoupdate", "run"},
 			Env:       map[string]string{"TUNNEL_TOKEN": tunnelToken},
+			SecretEnv: []string{"TUNNEL_TOKEN"},
 			Networks:  []string{EdgeNetwork},
 			IPv4:      map[string]string{EdgeNetwork: cfdIP.String()},
 			Labels:    labels(resolve.LabelService, "cloudflared"),

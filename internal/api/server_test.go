@@ -38,10 +38,11 @@ type fakeDriver struct{}
 func (fakeDriver) Containers(_ context.Context, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
 	vol := "sg-" + app + "-" + name + "-data"
 	return []model.Container{{
-			Name:   "sg-" + app + "-" + name,
-			Image:  "postgres:" + r.Postgres,
-			Env:    map[string]string{"POSTGRES_PASSWORD": dbPassword},
-			Mounts: []model.Mount{{Volume: vol, ContainerPath: "/var/lib/postgresql/data"}},
+			Name:      "sg-" + app + "-" + name,
+			Image:     "postgres:" + r.Postgres,
+			Env:       map[string]string{"POSTGRES_PASSWORD": dbPassword},
+			SecretEnv: []string{"POSTGRES_PASSWORD"},
+			Mounts:    []model.Mount{{Volume: vol, ContainerPath: "/var/lib/postgresql/data"}},
 		}},
 		[]model.VolumeSpec{{Name: vol, Path: org + "/" + app + "/" + name}}, nil
 }
@@ -80,6 +81,7 @@ type fixture struct {
 	owner    *Client
 	node     *Client
 	nodeID   string
+	nodeTok  string
 }
 
 func galerieSpec(t *testing.T) string {
@@ -153,19 +155,20 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if err != nil {
 		t.Fatal(err)
 	}
-	joinTok, err := CreateJoinToken(ctx, st, log, org, "sheerglass")
+	joinTok, err := CreateJoinToken(ctx, st, log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: NewClient(hs.URL, ownerTok)}
 	reg, err := NewClient(hs.URL, "").Register(ctx, joinTok, NodeInfo{
 		Name: "box", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 4, MemoryMB: 8192,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.nodeID = reg.NodeID
 	f.node = NewClient(hs.URL, reg.NodeToken)
+	f.nodeTok = reg.NodeToken
 	if err := vault.Set(ctx, org, "galerie", "SESSION_SECRET", sessionSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -635,22 +638,22 @@ func TestSecretsAndEnvOverrides(t *testing.T) {
 func TestRegisterConsumesJoinToken(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := NewClient(f.http.URL, "")
-	reg, err := c.Register(ctx, join, NodeInfo{Name: "edge", Arch: "arm64", Location: "home"})
+	reg, err := c.Register(ctx, join, NodeInfo{Name: "edge", Arch: "arm64", Location: "home"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if reg.NodeID == "" || reg.NodeToken == "" || reg.NodeID == f.nodeID {
 		t.Fatalf("register = %+v", reg)
 	}
-	_, err = c.Register(ctx, join, NodeInfo{Name: "edge2", Arch: "arm64"})
+	_, err = c.Register(ctx, join, NodeInfo{Name: "edge2", Arch: "arm64"}, "")
 	wantStatus(t, err, http.StatusUnauthorized)
 	// The owner token is not a join token.
-	_, err = c.Register(ctx, f.owner.Token, NodeInfo{Name: "edge3", Arch: "arm64"})
+	_, err = c.Register(ctx, f.owner.Token, NodeInfo{Name: "edge3", Arch: "arm64"}, "")
 	wantStatus(t, err, http.StatusUnauthorized)
 
 	if e, ok := findEntry(f.auditActions(t), "node.register"); !ok || !strings.HasPrefix(e.Actor, "node:") {
@@ -681,11 +684,11 @@ func TestRegisterExistingNameNeedsReplaceToken(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	c := NewClient(f.http.URL, "")
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Register(ctx, join, NodeInfo{Name: "box", Arch: "amd64"})
+	_, err = c.Register(ctx, join, NodeInfo{Name: "box", Arch: "amd64"}, "")
 	wantStatus(t, err, http.StatusConflict)
 	var ae *Error
 	if errors.As(err, &ae) && !strings.Contains(ae.Message, "--replace box") {
@@ -695,23 +698,23 @@ func TestRegisterExistingNameNeedsReplaceToken(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, Report{}); err != nil {
 		t.Fatalf("node token after refused takeover: %v", err)
 	}
-	if reg, err := c.Register(ctx, join, NodeInfo{Name: "box2", Arch: "amd64"}); err != nil || reg.NodeID == f.nodeID {
+	if reg, err := c.Register(ctx, join, NodeInfo{Name: "box2", Arch: "amd64"}, ""); err != nil || reg.NodeID == f.nodeID {
 		t.Fatalf("refused token not reusable for a new name: %+v, %v", reg, err)
 	}
 
-	if _, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "nosuch", "sheerglass"); err == nil {
+	if _, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "nosuch", "sheerglass", ""); err == nil {
 		t.Error("replace token minted for an unknown node")
 	}
-	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass")
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A replace token binds only the name it was minted for.
-	_, err = c.Register(ctx, repl, NodeInfo{Name: "box2", Arch: "amd64"})
+	_, err = c.Register(ctx, repl, NodeInfo{Name: "box2", Arch: "amd64"}, "")
 	wantStatus(t, err, http.StatusConflict)
-	_, err = c.Register(ctx, repl, NodeInfo{Name: "box3", Arch: "amd64"})
+	_, err = c.Register(ctx, repl, NodeInfo{Name: "box3", Arch: "amd64"}, "")
 	wantStatus(t, err, http.StatusConflict)
-	reg, err := c.Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"})
+	reg, err := c.Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -720,7 +723,7 @@ func TestRegisterExistingNameNeedsReplaceToken(t *testing.T) {
 	}
 	err = f.node.Report(ctx, f.nodeID, Report{})
 	wantStatus(t, err, http.StatusUnauthorized)
-	if _, err := c.Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}); err == nil {
+	if _, err := c.Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, ""); err == nil {
 		t.Error("replace token used twice")
 	}
 	found := false
@@ -1134,9 +1137,9 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 		var join string
 		var err error
 		if replace {
-			join, err = CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass")
+			join, err = CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass", "")
 		} else {
-			join, err = CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+			join, err = CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -1149,7 +1152,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 		if replace {
 			name = "box"
 		}
-		_, err = c.Register(ctx, join, NodeInfo{Name: name, Arch: "arm64"})
+		_, err = c.Register(ctx, join, NodeInfo{Name: name, Arch: "arm64"}, "")
 		wantStatus(t, err, http.StatusUnauthorized)
 		var ae *Error
 		if !errors.As(err, &ae) || !strings.Contains(ae.Message, "expired") || !strings.Contains(ae.Message, "24 hours") ||
@@ -1162,7 +1165,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 		}
 	}
 	// A token just inside the window still works.
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1170,7 +1173,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 	if _, err := f.st.DB().Exec(`UPDATE join_tokens SET created_at=? WHERE hash=?`, fresh, hashToken(join)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Register(ctx, join, NodeInfo{Name: "edge", Arch: "arm64"}); err != nil {
+	if _, err := c.Register(ctx, join, NodeInfo{Name: "edge", Arch: "arm64"}, ""); err != nil {
 		t.Fatalf("a token inside the window: %v", err)
 	}
 }

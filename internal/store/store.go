@@ -280,6 +280,9 @@ type Node struct {
 	Disks                                  []Disk
 	GPUs                                   []GPU
 	LastSeen                               time.Time
+	// PublicKey (base64) and KeyID are the node's sealing key; empty for a
+	// node that sent none. UpsertNode never writes them (SetNodeKey does).
+	PublicKey, KeyID string
 }
 
 // UpsertNode inserts or replaces a node.
@@ -301,9 +304,38 @@ func (s *Store) UpsertNode(ctx context.Context, org string, n Node) error {
 	return err
 }
 
+// SetNodeKey stores a node's public key and its id, and reports whether that
+// changed what was stored and whether it replaced a different earlier key (a
+// rotation). An empty key clears it. The node must exist.
+func (s *Store) SetNodeKey(ctx context.Context, org, nodeID, publicKey, keyID string, at time.Time) (changed, rotated bool, err error) {
+	old, _, err := s.NodeKey(ctx, org, nodeID)
+	if err != nil {
+		return false, false, err
+	}
+	if old == publicKey {
+		return false, false, nil
+	}
+	if _, err := s.q.ExecContext(ctx, `UPDATE nodes SET public_key=?, key_id=?, key_at=? WHERE org_id=? AND id=?`,
+		publicKey, keyID, ts(at), org, nodeID); err != nil {
+		return false, false, err
+	}
+	return true, old != "" && publicKey != "", nil
+}
+
+// NodeKey returns a node's public key and its id, both empty when it has
+// none. A node that does not exist is ErrNotFound.
+func (s *Store) NodeKey(ctx context.Context, org, nodeID string) (publicKey, keyID string, err error) {
+	err = s.q.QueryRowContext(ctx, `SELECT public_key, key_id FROM nodes WHERE org_id=? AND id=?`, org, nodeID).
+		Scan(&publicKey, &keyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	return publicKey, keyID, err
+}
+
 // Nodes lists an organisation's nodes ordered by id.
 func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT id,name,arch,location,availability,cpus,memory_mb,disks,gpus,last_seen
+	rows, err := s.q.QueryContext(ctx, `SELECT id,name,arch,location,availability,cpus,memory_mb,disks,gpus,last_seen,public_key,key_id
 		FROM nodes WHERE org_id=? ORDER BY id`, org)
 	if err != nil {
 		return nil, err
@@ -314,7 +346,7 @@ func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
 		var n Node
 		var disks, gpus string
 		var seen int64
-		if err := rows.Scan(&n.ID, &n.Name, &n.Arch, &n.Location, &n.Availability, &n.CPUs, &n.MemoryMB, &disks, &gpus, &seen); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.Arch, &n.Location, &n.Availability, &n.CPUs, &n.MemoryMB, &disks, &gpus, &seen, &n.PublicKey, &n.KeyID); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(disks), &n.Disks); err != nil {

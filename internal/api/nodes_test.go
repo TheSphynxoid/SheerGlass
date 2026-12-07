@@ -19,7 +19,7 @@ func TestJoinTokenEndpoint(t *testing.T) {
 	if err != nil || tok == "" {
 		t.Fatalf("JoinToken = %q, %v", tok, err)
 	}
-	reg, err := NewClient(f.http.URL, "").Register(ctx, tok, NodeInfo{Name: "edge", Arch: "arm64", Location: "home"})
+	reg, err := NewClient(f.http.URL, "").Register(ctx, tok, NodeInfo{Name: "edge", Arch: "arm64", Location: "home"}, "")
 	if err != nil || reg.NodeID == "" {
 		t.Fatalf("register with the minted token: %+v, %v", reg, err)
 	}
@@ -68,7 +68,7 @@ func TestJoinTokenReplaceUnknown404(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := NewClient(f.http.URL, "").Register(ctx, tok, NodeInfo{Name: "box", Arch: "amd64"})
+	reg, err := NewClient(f.http.URL, "").Register(ctx, tok, NodeInfo{Name: "box", Arch: "amd64"}, "")
 	if err != nil || reg.NodeID != f.nodeID {
 		t.Errorf("replace register = %+v, %v", reg, err)
 	}

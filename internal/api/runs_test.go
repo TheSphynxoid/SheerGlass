@@ -282,13 +282,13 @@ func TestNodeRunsOnlyOwnNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	joinTok, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	joinTok, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg, err := NewClient(f.http.URL, "").Register(ctx, joinTok, NodeInfo{
 		Name: "other", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 2, MemoryMB: 4096,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -128,6 +128,9 @@ type fakeServer struct {
 	// always, if set, is served on every poll (like a server whose stored
 	// generation stays above after).
 	always *model.Assignment
+	// respectAfter makes always be served only when newer than ?after, as
+	// the real server does.
+	respectAfter bool
 	// backupReqs are served to every backup-requests poll; results
 	// collects posted backup results.
 	backupReqs []api.BackupRequest
@@ -140,6 +143,14 @@ type fakeServer struct {
 	// versions collects the version each poll sent.
 	target   string
 	versions []string
+	// queries collects the raw query of every poll; challenge, if set, is
+	// the sealed key challenge every poll answer carries; refuseKey makes
+	// a report that carries a public key answer 400 (no proof).
+	queries     []string
+	failReports int    // the next this many reports answer 500 and are not recorded
+	keyedPoll   []bool // per poll: had a report with a public key arrived before it
+	challenge   string
+	refuseKey   bool
 }
 
 func newFakeServer(t *testing.T, as ...*model.Assignment) *fakeServer {
@@ -156,13 +167,22 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		fs.mu.Lock()
 		fs.afters = append(fs.afters, after)
 		fs.versions = append(fs.versions, r.URL.Query().Get("version"))
+		fs.queries = append(fs.queries, r.URL.RawQuery)
+		keyed := false
+		for _, rp := range fs.reports {
+			keyed = keyed || rp.PublicKey != ""
+		}
+		fs.keyedPoll = append(fs.keyedPoll, keyed)
+		if fs.challenge != "" {
+			w.Header().Set(api.KeyChallengeHeader, fs.challenge)
+		}
 		if fs.target != "" {
 			w.Header().Set(api.TargetVersionHeader, fs.target)
 		}
 		var next *model.Assignment
 		if len(fs.queue) > 0 {
 			next, fs.queue = fs.queue[0], fs.queue[1:]
-		} else if fs.always != nil {
+		} else if fs.always != nil && !(fs.respectAfter && fs.always.Generation <= after) {
 			next = fs.always
 		}
 		fs.mu.Unlock()
@@ -185,9 +205,22 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		var rep api.Report
 		json.Unmarshal(b, &rep)
 		fs.mu.Lock()
+		if fs.failReports > 0 {
+			fs.failReports--
+			fs.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		fs.reports = append(fs.reports, rep)
 		fs.raw = append(fs.raw, string(b))
+		refuse := fs.refuseKey && rep.PublicKey != ""
 		fs.mu.Unlock()
+		if refuse {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(api.ErrorBody{Error: api.ErrKeyProofRequired})
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(r.URL.Path, "/backup-requests"):
 		fs.mu.Lock()
@@ -445,6 +478,17 @@ func TestPersistReplacesAtomically(t *testing.T) {
 	}
 }
 
+// applyReport is the first report that follows an apply (the agent's first
+// report of all may only announce its key).
+func applyReport(rs []api.Report) *api.Report {
+	for i := range rs {
+		if rs[i].Generation != 0 {
+			return &rs[i]
+		}
+	}
+	return nil
+}
+
 func TestReportsNeverContainSecrets(t *testing.T) {
 	const sentinel = "s3cr3t-SENTINEL-value"
 	dir := t.TempDir()
@@ -456,11 +500,11 @@ func TestReportsNeverContainSecrets(t *testing.T) {
 	runFor(t, a, func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return len(fs.reports) > 0
+		return applyReport(fs.reports) != nil
 	})
 	fs.mu.Lock()
 	raw := strings.Join(fs.raw, "\n")
-	rep := fs.reports[0]
+	rep := *applyReport(fs.reports)
 	fs.mu.Unlock()
 	if strings.Contains(raw, sentinel) {
 		t.Fatalf("report leaks secret: %s", raw)
@@ -490,11 +534,11 @@ func TestReportsAfterApply(t *testing.T) {
 	runFor(t, a, func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return len(fs.reports) > 0 && len(fs.afters) > 0 && fs.afters[len(fs.afters)-1] == 4
+		return applyReport(fs.reports) != nil && len(fs.afters) > 0 && fs.afters[len(fs.afters)-1] == 4
 	})
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	rep := fs.reports[0]
+	rep := *applyReport(fs.reports)
 	if rep.Generation != 4 || len(rep.Containers) != 2 || rep.Containers[0].State != api.StateRunning {
 		t.Fatalf("report = %+v", rep)
 	}
@@ -593,6 +637,7 @@ func TestReportTimeoutKeepsLoopGoing(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
 	a.ReportTimeout = 50 * time.Millisecond
+	a.keyAcked = true // the key is known; only reports hang
 	runFor(t, a, func() bool { return fs.polls() >= 3 })
 }
 
@@ -865,5 +910,31 @@ func TestReportRegistryHostsEmptyAndUnreadable(t *testing.T) {
 	defer fs2.mu.Unlock()
 	if !strings.Contains(fs2.raw[0], `"registry_hosts":null`) {
 		t.Errorf("unreadable auth file: report = %s; want registry_hosts null", fs2.raw[0])
+	}
+}
+
+func TestHTTPClientWithPinsIsPinned(t *testing.T) {
+	// No pins: the timeouts client as before.
+	if _, ok := HTTPClient().Transport.(*http.Transport); !ok {
+		t.Fatal("an unpinned client changed its transport")
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	good := api.Pin(srv.Certificate())
+	other := "sha256:" + strings.Repeat("ab", 32)
+	ok := HTTPClient(other, good)
+	resp, err := ok.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("a listed pin: %v", err)
+	}
+	resp.Body.Close()
+	_, err = HTTPClient(other).Get(srv.URL)
+	var pm *api.PinMismatchError
+	if !errors.As(err, &pm) {
+		t.Fatalf("err = %v, want a pin mismatch", err)
+	}
+	// A pin that is not one fails closed.
+	if _, err := HTTPClient("nonsense").Get(srv.URL); err == nil {
+		t.Error("a malformed pin trusted the server")
 	}
 }

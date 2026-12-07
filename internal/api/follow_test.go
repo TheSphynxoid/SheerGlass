@@ -84,11 +84,11 @@ func TestChooseFollowerOneNodeAtATime(t *testing.T) {
 func nodeClient(t *testing.T, f *fixture, name string) (string, *Client) {
 	t.Helper()
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{Name: name, Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 1, MemoryMB: 512})
+	reg, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{Name: name, Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 1, MemoryMB: 512}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

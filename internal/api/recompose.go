@@ -138,6 +138,10 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 			if err != nil {
 				return err
 			}
+			// Config hashes are set (of plaintext); now seal.
+			if _, err := sealAssignment(ctx, tx, org, id, a); err != nil {
+				return err
+			}
 			keepDeployments(old, a)
 			confirmPlatformRemoval(old, a)
 			e, err := diffAssignments(name, old, a)
@@ -226,6 +230,7 @@ func confirmPlatformRemoval(old, a *model.Assignment) {
 // volumes as wholes.
 func diffAssignments(node string, old, a *model.Assignment) (NodeEffect, error) {
 	e := NodeEffect{Node: node}
+	po, pa := plainView(old), plainView(a)
 	oldHash := map[string]string{}
 	for _, c := range old.Containers {
 		oldHash[c.Name] = c.ConfigHash
@@ -249,7 +254,7 @@ func diffAssignments(node string, old, a *model.Assignment) (NodeEffect, error) 
 	for _, p := range []struct {
 		what     string
 		old, new any
-	}{{"backup jobs", old.Backups, a.Backups}, {"networks", old.Networks, a.Networks}, {"volumes", old.Volumes, a.Volumes}} {
+	}{{"backup jobs", po.Backups, pa.Backups}, {"networks", old.Networks, a.Networks}, {"volumes", old.Volumes, a.Volumes}} {
 		same, err := sameJSON(p.old, p.new)
 		if err != nil {
 			return NodeEffect{}, err
@@ -284,7 +289,7 @@ func sameJSON(a, b any) (bool, error) {
 // sameAssignment reports whether a has old's body: the same JSON once
 // both are encoded the same way (generation aside).
 func sameAssignment(old, a *model.Assignment) (bool, error) {
-	o, n := *old, *a
+	o, n := plainView(old), plainView(a)
 	o.Generation, n.Generation = 0, 0
 	ob, err := json.Marshal(o)
 	if err != nil {

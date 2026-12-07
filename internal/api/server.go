@@ -310,26 +310,31 @@ func CheckPublicListen(addr, edgeSubnet string) error {
 
 // Serve serves h on addr until ctx ends, on the private socket
 // (sheerglassd.socket when socket-activated). Wildcard and empty hosts are
-// refused (CheckListen).
-func Serve(ctx context.Context, addr string, h http.Handler) error {
+// refused (CheckListen). Each wrap is applied to the listener before it
+// serves (TLSWrap).
+func Serve(ctx context.Context, addr string, h http.Handler, wrap ...func(net.Listener) net.Listener) error {
 	if err := CheckListen(addr); err != nil {
 		return err
 	}
-	return ServeNamed(ctx, PrivateSocketName, addr, h)
+	return ServeNamed(ctx, PrivateSocketName, addr, h, wrap...)
 }
 
 // ServeNamed serves h on the socket called name (PrivateSocketName or
 // PublicSocketName) until ctx ends: the one systemd passes under that name,
 // else a new one bound to addr. A wildcard or empty host is refused here
 // too, so no listener is ever on all interfaces; a caller that needs more
-// (CheckPublicListen) checks it first.
-func ServeNamed(ctx context.Context, name, addr string, h http.Handler) error {
+// (CheckPublicListen) checks it first. Each wrap is applied to the
+// listener before it serves.
+func ServeNamed(ctx context.Context, name, addr string, h http.Handler, wrap ...func(net.Listener) net.Listener) error {
 	if err := CheckListen(addr); err != nil {
 		return err
 	}
 	l, err := listener(name, addr)
 	if err != nil {
 		return err
+	}
+	for _, w := range wrap {
+		l = w(l)
 	}
 	hs := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)

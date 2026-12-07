@@ -15,10 +15,14 @@ func (s *Service) MintJoinToken(ctx context.Context, a Actor, replace string) (s
 	ctx = a.with(ctx)
 	var tok string
 	var err error
+	var pin string
+	if s.serverPin != nil {
+		pin = s.serverPin()
+	}
 	if replace == "" {
-		tok, err = CreateJoinToken(ctx, s.st, s.log, a.Org, a.Name)
+		tok, err = CreateJoinToken(ctx, s.st, s.log, a.Org, a.Name, pin)
 	} else {
-		tok, err = CreateReplaceJoinToken(ctx, s.st, s.log, a.Org, replace, a.Name)
+		tok, err = CreateReplaceJoinToken(ctx, s.st, s.log, a.Org, replace, a.Name, pin)
 	}
 	if errors.Is(err, errNoSuchNode) {
 		return "", serviceErr(KindNotFound, "no node named %q is registered", replace)

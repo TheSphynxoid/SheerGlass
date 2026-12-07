@@ -9,7 +9,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"slices"
 	"time"
 
 	"golang.org/x/term"
@@ -20,11 +22,12 @@ import (
 const usage = `usage: sheerglass <command> [flags] [args]
 
 commands:
-  login [--org slug] [--confirm]
+  login [--org slug] [--confirm] [--pin sha256:...]
                                  (sign in with your account, password and authenticator code; writes a 12-hour token)
   org use <slug>                 (sign in again, for another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
-  accept-invite <code>           (create your account from an invite and set up its authenticator)
+  accept-invite <code> [--pin sha256:...]
+                                 (create your account from an invite and set up its authenticator)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]
@@ -259,6 +262,13 @@ type flags struct {
 	usage             string
 	out               io.Writer
 	server, tokenFile string
+	pin               string // --pin, on the commands that take it
+}
+
+// addPinFlag gives the command --pin: the server key to trust, saved to the
+// config's server_pins once the command has worked.
+func (f *flags) addPinFlag() {
+	f.StringVar(&f.pin, "pin", "", "trust the server key with this pin (sha256:..., from `sheerglassd tls fingerprint`); saved to server_pins on success")
 }
 
 // newFlags returns the flags of the command used as usage ("deploy [--dir
@@ -303,12 +313,9 @@ func (f *flags) usageError() error { return fmt.Errorf("usage: sheerglass %s", f
 // config is the config file with the flags' overrides; it must name a
 // server and a token file.
 func (c *CLI) config(f *flags) (Config, error) {
-	path := c.ConfigPath
-	if path == "" {
-		var err error
-		if path, err = DefaultConfigPath(); err != nil {
-			return Config{}, err
-		}
+	path, err := c.configPath()
+	if err != nil {
+		return Config{}, err
 	}
 	cfg, err := loadConfig(path)
 	if err != nil {
@@ -319,6 +326,15 @@ func (c *CLI) config(f *flags) (Config, error) {
 	}
 	if f.tokenFile != "" {
 		cfg.TokenFile = f.tokenFile
+	}
+	if f.pin != "" {
+		pin, err := api.NormalizePin(f.pin)
+		if err != nil {
+			return Config{}, fmt.Errorf("--pin: %w", err)
+		}
+		if !slices.Contains(cfg.ServerPins, pin) {
+			cfg.ServerPins = append(cfg.ServerPins, pin)
+		}
 	}
 	if cfg.Server == "" {
 		return Config{}, fmt.Errorf("no server: set server in %s or pass --server", path)
@@ -339,7 +355,64 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return api.NewClient(cfg.Server, token), nil
+	return c.apiClient(cfg, token)
+}
+
+// configPath is the config file's path.
+func (c *CLI) configPath() (string, error) {
+	if c.ConfigPath != "" {
+		return c.ConfigPath, nil
+	}
+	return DefaultConfigPath()
+}
+
+// apiClient is the client for cfg.Server. An https:// server is spoken to
+// only through its pinned key (cfg.ServerPins, any one of them; the private
+// listener's certificate is self-signed and the system roots are never
+// consulted), with no fallback to plain http whatever goes wrong; with no pin
+// it is ordinary https (the system roots: the public hostname). An http:// server is plain as
+// before, unless a pin is configured: a pin over http protects nothing, so
+// that is an error too rather than a quiet downgrade.
+func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
+	u, err := url.Parse(cfg.Server)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("server %q is not a URL such as https://100.64.0.1:7700", cfg.Server)
+	}
+	cl := api.NewClient(cfg.Server, token)
+	switch u.Scheme {
+	case "https":
+		if len(cfg.ServerPins) == 0 {
+			break // the web PKI (the system roots), as a tenant's CLI reaches the public hostname
+		}
+		hc, err := api.PinnedHTTPClient(cl.HTTP, cfg.ServerPins)
+		if err != nil {
+			return nil, fmt.Errorf("server_pins: %w", err)
+		}
+		cl.HTTP = hc
+	case "http":
+		if len(cfg.ServerPins) > 0 {
+			return nil, fmt.Errorf("a pin is set but the server %s is http://, which no pin protects: use https://%s, or remove server_pins", cfg.Server, u.Host)
+		}
+	default:
+		return nil, fmt.Errorf("server %q must start with https:// or http://", cfg.Server)
+	}
+	return cl, nil
+}
+
+// savePin adds the --pin of a command that has worked to the config file.
+func (c *CLI) savePin(f *flags) error {
+	if f.pin == "" {
+		return nil
+	}
+	pin, err := api.NormalizePin(f.pin)
+	if err != nil {
+		return err
+	}
+	path, err := c.configPath()
+	if err != nil {
+		return err
+	}
+	return addServerPin(path, pin)
 }
 
 // isTerminal reports whether r is an interactive terminal.

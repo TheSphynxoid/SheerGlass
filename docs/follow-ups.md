@@ -469,6 +469,60 @@ listed.
 - Not yet rehearsed: a reboot on a box with tailscaled (the socket no longer
   orders after it; FreeBind covers the address), and the agent tier live.
 
+## Sealed secrets (a node's key)
+
+- **Fragments and queued runs are not sealed at rest.** `app_fragments.fragment`
+  and `runs.pending_env` still hold plaintext, and SQLite free pages and the
+  WAL may hold the plaintext of values stored before a node had a key. Fix:
+  seal fragments to a server key; clear the pending env when a run is
+  queued for a keyed node (seal it to the node's key at queue time).
+- **A changed backup password is not noticed by a recompose.** Sealed
+  passwords are random, so a recompose compares assignments without them; a
+  new password reaches a keyed node at its next deploy or key change. Fix:
+  store a keyed digest of each password beside it.
+- **A node's first key is trusted on first use.** A report with a key for a
+  node that has none is taken (an agent upgraded to sealing sends it at its
+  first report), so a stolen node token used before that moment can set the
+  key. A later key is taken only with proof of the current one (a challenge
+  sealed to it); a node that lost its key re-registers with `--replace`.
+  Challenges are kept in memory: a restart of the control plane drops them
+  and the agent asks again at its next poll.
+- **An agent that has never reported leaves its first assignment in the
+  clear.** A node upgraded to sealing with no assignment yet sends its key
+  with its first report, after the first assignment may have been served
+  plaintext (it is re-sealed at once). A joined agent sends its key at
+  registration and has no such window.
+- **`ConfigHash` is an unkeyed SHA-256 over the plaintext env.** Anyone who
+  can read the stored assignments can test a guess for a low-entropy secret
+  against it. Fix: key it (HMAC with a server secret) when fragments are
+  sealed.
+- **The refusal of a key without proof is matched on its message text.** A
+  stable error code would survive rewording across versions.
+- **The agent refuses `https://` without a pin.** That is right for the
+  private listener, but a node that reaches a public hostname (a tenant's own
+  node) needs system roots; add it with bring-your-own-node.
+- **Join tokens minted through the API, the CLI or the UI do not warn while a
+  certificate pair is staged** (only `sheerglassd join-token` does: the service
+  has no state directory). Such a token carries the old pin only; the node
+  needs `sheerglass-agent pins add <new pin>` before `tls rotate --activate`.
+- **The Nodes page does not show which transport a node used.** Turning
+  plain HTTP off is checked by hand (last seen, agent journals). Record the
+  transport per report and show it.
+- **TLS-only is not the default.** `listen.plain_http` defaults to true so an
+  upgrade changes nothing. Make TLS-only the default for new boxes, then
+  remove plain HTTP from the private listener.
+- **Existing CLI configs are not migrated to pins.** A laptop that signed in
+  over `http://` stays on it until it runs `sheerglass login --server https://...
+  --pin ...`. `login` could offer the pin of a listener it reaches.
+- **The self-backup does not hold `tls/server.key`.** A box rebuilt from
+  backup gets a new key and a new pin, and every client needs the new pin.
+- **SQLite free pages and the WAL** may hold plaintext secrets written before
+  a node had a key or before fragments are sealed. Run `VACUUM` (and
+  checkpoint the WAL) after every node is keyed and fragments are sealed;
+  nothing does it yet.
+- **The first recompose after upgrading raises every node's generation once**
+  (the assignment gains `secret_env`); no container is recreated.
+
 ## Registry pull login (registry.pull_token)
 
 - The token is not bound to the registry host it was set for: an owner who

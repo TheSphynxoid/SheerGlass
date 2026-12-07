@@ -91,7 +91,7 @@ func DirectPlatform(cfg config.IngressConf, org, deployment string, d DirectEntr
 		// The only container the internet reaches: capped so a flood
 		// cannot take the box's memory.
 		MemoryMB: 256,
-		Files:  []model.File{{Path: CaddyPublicConfigPath, Content: conf, Mode: 0o644, Reload: true}},
+		Files:    []model.File{{Path: CaddyPublicConfigPath, Content: conf, Mode: 0o644, Reload: true}},
 	}
 	if err := resolve.SetConfigHash(&c); err != nil {
 		return model.Container{}, model.VolumeSpec{}, fmt.Errorf("ingress: %w", err)

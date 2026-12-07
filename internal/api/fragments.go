@@ -62,6 +62,10 @@ func replaceFragments(ctx context.Context, tx *store.Store, org, app, deployment
 		if err != nil {
 			return nil, err
 		}
+		// Config hashes are set (of plaintext) by now; seal for the node's key.
+		if _, err := sealAssignment(ctx, tx, org, nodeID, a); err != nil {
+			return nil, err
+		}
 		b, err := json.Marshal(a)
 		if err != nil {
 			return nil, err

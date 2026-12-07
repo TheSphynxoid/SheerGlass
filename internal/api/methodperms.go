@@ -134,6 +134,7 @@ var MethodPerms = map[string]Perm{
 	// Whether the public hostname may be turned on (milestone D).
 	"PublicHostnameReady": PermOperator,
 	"RecomposeStale":      PermOperator,
+	"ResealAll":           PermOperator,
 	"RecordSelfBackup":    PermOperator,
 	"RecordUpgrade":       PermOperator,
 	"RequestUpdate":       PermOperator,

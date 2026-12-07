@@ -195,9 +195,11 @@ The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 **The state database is secret-bearing.** The master key encrypts the
 secret vault, but the master key alone does not protect your secrets:
 `/var/lib/sheerglassd/state.db` also holds resolved secret values in
-plaintext, in the app fragments and node assignments it stores (the
-environment handed to each container). Sealing those is planned for a
-later milestone. Until then:
+plaintext, in the app fragments it stores and, for a node that has no key
+yet, in its assignment (the environment handed to each container). The
+assignment of a node that has a key holds those values sealed to the node's
+key, and so does every run and registry login sent to it; the fragments, and
+the pending env of a queued run, are not sealed yet. Until they are:
 
 - keep `state.db` (and its `-wal` and `-shm` files) mode 0600, owned by
   `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
@@ -248,7 +250,10 @@ The domain, the registry, Cloudflare, ingress, backups, telemetry and service
 sizes are platform settings. They live in the database and are set in step 11.
 
 Edit `/etc/sheerglass/agent.yaml`: `node_name`, `server`
-(`http://<tailscale-ip>:7700`), `data_root: /srv/sheerglass` (required, an
+(`https://<tailscale-ip>:7700`: the join token carries the server's key pin,
+so the agent trusts exactly that key; `http://` still works and is what an
+agent from before pinning uses (a pinned token joins over https on the same host and port even then); for a token without a pin, list the server's
+pin under `server_pins`, see `sheerglassd tls fingerprint`), `data_root: /srv/sheerglass` (required, an
 absolute path), `location: datacenter`, `availability: always-on`.
 
 Leave `import_roots: []` for now. With it empty the agent refuses every
@@ -429,6 +434,15 @@ Tailscale IP), not a MagicDNS name or any other host name: sign-in and every
 other change made through another host name are refused, which guards
 against DNS rebinding. On the public listener it is the other way round: open
 it by the public hostname (`public.hostname`) only, over https.
+
+The private listener also answers TLS on the same port, with a certificate and key
+that sheerglassd makes on first start under `<state_dir>/tls` (the key is
+0600, owned like the state directory). `sudo -u sheerglass sheerglassd tls
+fingerprint` prints its pin; `sudo -u sheerglass sheerglassd tls rotate` makes
+a new one. Plain HTTP stays on until the setting `listen.plain_http` is turned
+off; the web UI and the upgrade health checks work over TLS (the browser
+must trust the certificate or be told to proceed). The self-backup does not
+include the key, so a box rebuilt from backup gets a new pin.
 
 ## 11. Settings
 
@@ -1106,6 +1120,214 @@ something once it is gone. A rollback to a release older than accounts
 restores a database without the box token or any account: see "Rolling
 back an upgrade" above for what to do then.
 
+## Sealed secrets, node keys and TLS on the private listener
+
+Two protections arrive together with the release that added them. Neither
+changes anything until you act, and nothing here restarts a container.
+
+### Sealed secrets: what is sealed, and where it is not
+
+Each node has a key pair. The agent makes it the first time it runs this
+release (`<state_dir>/node.key`, mode 0600, 32 raw bytes) and sends the
+public half to the control plane. From then on the control plane **seals**
+every secret value bound for that node to its public key: the container
+environment marked secret (env from the vault, resource passwords such as a
+database password, tunnel tokens), the registry pull login, backup
+passwords, and the secret values of runs sent to it. Only the agent holding
+`node.key` can open them, and it does so just before it hands them to Docker.
+What is stored in `state.db` for the node's assignment is the sealed form, so
+a copy of the database no longer shows those values for a keyed node.
+
+What is still plaintext, on purpose or for now:
+
+- the **app fragments** in `state.db` (`app_fragments.fragment`) and the
+  **pending env of a queued run** (`runs.pending_env`);
+- the assignment of a node that has **no key yet** (an agent not upgraded);
+- SQLite free pages and the write-ahead log may still hold values written
+  before a node had a key. `VACUUM` is not run for you.
+- the node itself: once opened, the values are in Docker's container config
+  and the running processes' environment, as with any Docker host.
+
+Each is listed in [follow-ups.md](follow-ups.md#sealed-secrets-a-nodes-key).
+Keep `state.db` private as step 5 says.
+
+### Upgrading a box and its nodes
+
+1. Upgrade the box (`sheerglass upgrade`, see "Upgrading"). The control plane
+   keeps working with agents that have no key: they get plaintext assignments,
+   as before, and `sheerglass status` and the UI warn
+   `Secrets bound for <node>, <node> are not sealed: upgrade the agent on
+   each`. The warning names exactly the nodes without a key.
+2. The agent on the box's own node is upgraded with it. Upgrade every other
+   node's agent (it follows the server by itself when `release.yaml` is set,
+   see "Agents follow the server"; otherwise copy the new `sheerglass-agent`
+   over and restart `sheerglass-agent`).
+3. On its first start the new agent makes `node.key` and reports the public
+   key. The control plane seals that node's assignment at once and raises its
+   generation once (the assignment gains the list of secret names). No
+   container is stopped or recreated for this.
+4. You know every node is keyed when `sheerglass status` shows no "are not
+   sealed" warning. For one node, `sheerglass status --json` has `"sealing":
+   true` under it.
+
+A node that has a key is never sent plaintext again: an agent too old to
+open sealed values (for example after a rollback of the agent) is refused with
+`agent too old to open sealed secrets` until it is upgraded. If the agent
+cannot open an assignment (it lost `node.key`), it leaves what is running
+alone, rejects the assignment and says so in its log and in the control
+plane's audit log.
+
+The first key a node reports is trusted when it arrives (there is nothing to
+check it against); a later key is accepted only with proof that the sender
+holds the current one. `sheerglass status` warns for 7 days after a key
+changed (`The sealing key of node <node> changed in the last 7 days; check
+that the change was yours`).
+
+### Rotating a node key
+
+On the node, as the user the agent runs as:
+
+```sh
+sheerglass-agent rotate-key
+```
+
+This stages a new key (`node.key.next`). The running agent notices it at its
+next poll, proves it holds the old key by opening a challenge the control
+plane sealed to it, and sends the new public key. The control plane re-seals
+the node's secrets to the new key; the agent switches when it has applied that
+assignment, keeps the old key (`node.key.prev`) until then and removes it
+afterwards. Check with `sheerglass status` (the key-changed warning names the
+node, as expected) and the agent's journal. If the agent is stopped when you
+run `rotate-key`, it does the same on its next start. `rotate-key` refuses
+while a previous rotation is still finishing.
+
+### Recovering a lost node key
+
+A node that lost `node.key` cannot open its sealed assignment. It leaves its
+containers running, applies nothing new, and logs that the key is gone.
+Nothing can replace a key without proof of the old one, so the recovery is to
+register the node again with a token that is allowed to replace it:
+
+```sh
+sudo -u sheerglass sheerglassd join-token --replace <node-name>     # on the box
+sheerglass-agent join --token <join-token>                          # on the node
+```
+
+(`sheerglass join-token --replace <node-name>` from your laptop does the
+same.) The node keeps its id, gets a new key, and receives its assignment
+sealed to it. Its previous node token stops working. This also covers a wiped
+state directory.
+
+### TLS on the private listener
+
+The private listener (the Tailscale address and port in `listen`) answers TLS
+and plain HTTP on the same port. The certificate (ECDSA P-256, valid ten
+years) and key are made on first start under `<state_dir>/tls`. Clients do not
+trust a certificate authority; they pin the certificate's **public key**,
+written `sha256:<64 hex>`. Nothing about that costs a domain or a public
+certificate.
+
+```sh
+sudo -u sheerglass sheerglassd tls fingerprint      # prints the pin
+```
+
+New join tokens look like `sgj1.<pin>.<secret>` and carry the pin, so a node
+that joins with one learns the pin by itself: it joins over `https://` on the
+same host and port (even if you gave it an `http://` URL), saves the pin in
+`<state_dir>/server-pin`, and from then on talks only to a server with that
+key. A token from before this release has no pin and still joins over plain
+HTTP. Join tokens minted from the CLI, the API or the UI carry the pin too.
+
+Turning TLS-only on is safe in this order. Nothing is cut off until the last
+step, and each step can be undone.
+
+1. **Upgrade every node** so each has a key (see above). This is not needed
+   for TLS itself, but a fully keyed installation is the one you want to
+   finish with.
+2. **Get the pin.** `sudo -u sheerglass sheerglassd tls fingerprint`. (Or
+   mint a join token and read the part between the first two dots.)
+3. **Pin every node.** A node that joined with a new token has its pin
+   already: `sheerglass-agent pins list` shows it. For an older node, set
+   the https address and the pin in `/etc/sheerglass/agent.yaml` and restart
+   the agent:
+
+   ```yaml
+   server: https://100.64.0.1:7700
+   server_pins:
+     - sha256:0123abcd...
+   ```
+
+   Alternatively run `sheerglass-agent pins add sha256:...` and set only
+   `server`. An agent configured with `https://` and no pin at all refuses to
+   start; an agent that knows a pin never talks plain HTTP.
+4. **Pin every CLI.** On each laptop:
+
+   ```sh
+   sheerglass login --server https://100.64.0.1:7700 --pin sha256:0123abcd...
+   ```
+
+   The pin is saved in `cli.yaml` (`server_pins`) once the server answered
+   under it. A CLI with a pin trusts only that key, never the system
+   certificate roots, and never falls back to plain HTTP. (Without `--pin`, an
+   `https://` server is checked against the system roots, which is what a
+   server on a public name wants.) An existing CLI config that points at
+   `http://` keeps working until step 6. See "Open the UI" for the browser:
+   it must be told to trust the certificate.
+5. **Check that everything arrived over TLS.** Restart each agent and see it
+   report: `sheerglass status` shows each node's LAST SEEN moving, and
+   `journalctl -u sheerglass-agent -n 20` on a node shows no connection
+   errors. Run `sheerglass status` from every laptop with the https address.
+   (SheerGlass does not yet record which transport a node used; see
+   follow-ups.)
+6. **Turn plain HTTP off.**
+
+   ```sh
+   sheerglass settings set listen.plain_http=false
+   ```
+
+   It takes effect at once. A plain connection is now answered with
+   `HTTP/1.1 426` and closed. The upgrade health checks, the web UI and
+   `sheerglass upgrade` work over TLS, so run one afterwards to confirm
+   (`sheerglass upgrade` with nothing newer says so, and a health check that
+   cannot reach the box over TLS fails and rolls the upgrade back). **To roll
+   back**, run `sheerglass settings set listen.plain_http=true` from a CLI
+   that is pinned. Do step 6 from a laptop you have just checked in step 4,
+   and keep that laptop to hand: once plain is off, only a pinned client can
+   turn it back on.
+
+If the certificate or key breaks while plain HTTP is off, the private
+listener refuses connections rather than quietly reopening plain HTTP. Repair
+it over SSH: `sudo -u sheerglass sheerglassd tls rotate`, then give clients
+the new pin.
+
+### Rotating the certificate
+
+`sheerglassd tls rotate` replaces the certificate and key at once, and every
+client pinned to the old key is refused until it has the new pin. To rotate
+without cutting anyone off, stage it:
+
+1. `sudo -u sheerglass sheerglassd tls rotate --stage` makes the new pair and
+   prints its pin; the server keeps serving the old one. (It refuses while a
+   pair is already staged; `--force` replaces it and voids the pin you gave
+   out.)
+2. Add the new pin next to the old one: on each node,
+   `sheerglass-agent pins add <new pin>` (or add it to `server_pins` in
+   `agent.yaml`) and restart the agent; on each CLI,
+   `sheerglass login --pin <new pin>`, which adds it to `server_pins`. A join
+   token minted while a pair is staged carries only the old pin; that node
+   needs `pins add <new pin>` before step 3.
+3. `sudo -u sheerglass sheerglassd tls rotate --activate`. The server serves
+   the new certificate from the next connection.
+4. Once every node and CLI works, retire the old pin so a leaked old key is
+   worthless: on a node `sheerglass-agent pins remove <old pin>` (it refuses
+   to remove the last pin), edit `server_pins` in `agent.yaml` by hand if it
+   lists the old one, and restart the agent; on a CLI, remove it from
+   `server_pins` in `cli.yaml`.
+
+The self-backup does not include `tls/server.key`. A box rebuilt from backup
+makes a new key and so a new pin, and every client needs the new pin. Keep the
+pin written down with your recovery key.
+
 ## Settings reference
 
 Generated from the settings registry; `go test ./internal/settings/ -run
@@ -1160,6 +1382,14 @@ Automatic patch updates. Type: bool. Default: `false`. Scope: server. Applies: l
 Install newer patch releases of the running version automatically.
 
 Example: `true`
+
+#### `listen.plain_http`
+
+Plain HTTP on the private listener. Type: bool. Default: `true`. Scope: server. Applies: live.
+
+Let clients that do not use TLS connect to the private listener. The listener always also answers TLS, with a certificate SheerGlass keeps; clients pin its key. Turn this off once every node and CLI has the pin: plain connections are then answered with HTTP 426 and closed. It takes effect at once, without a restart.
+
+Example: `false`
 
 ### Cloudflare
 

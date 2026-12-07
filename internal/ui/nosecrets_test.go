@@ -134,13 +134,13 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	}
 
 	// A node, and the settings a deploy needs.
-	join, err := api.CreateJoinToken(ctx, f.st, f.log, fixtureOrg, "sheerglass")
+	join, err := api.CreateJoinToken(ctx, f.st, f.log, fixtureOrg, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg, err := api.NewClient(f.hs.URL, "").Register(ctx, join, api.NodeInfo{
 		Name: "box", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 4, MemoryMB: 8192,
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

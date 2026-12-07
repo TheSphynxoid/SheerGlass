@@ -27,6 +27,10 @@ import (
 
 // Options are the service's dependencies.
 type Options struct {
+	// ServerPin returns the private listener's current pin ("sha256:...",
+	// or "" when it has none); join tokens minted by the service carry it.
+	// nil: tokens carry none (the form before pinning).
+	ServerPin   func() string
 	Store       *store.Store
 	Audit       *audit.Log
 	Vault       *secrets.Vault
@@ -70,6 +74,7 @@ type Options struct {
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
+	serverPin    func() string // Options.ServerPin
 	st           *store.Store
 	log          *audit.Log
 	vault        *secrets.Vault
@@ -95,6 +100,7 @@ type Service struct {
 	logsWait     time.Duration    // how long a log read waits for each node (0: 60 s); tests shorten it
 	logsRecheck  time.Duration    // how often a followed log stream checks its principal again (0: 5 s); tests shorten it
 	follow       followers        // agents' versions, and the one asked to follow
+	challenges   keyChallenges    // key-rotation challenges (keyproof.go)
 	clock        func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem      chan struct{}    // argon2id slots (signin.go)
 	// Counts, for tests: password checks (dummy ones included), checks of
@@ -124,7 +130,7 @@ func NewService(opts Options) *Service {
 	s := &Service{
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
-		publicListen: opts.PublicListen, reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
+		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
 		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {

@@ -69,7 +69,9 @@ type Snapshot struct {
 	TelemetryEnabled     bool
 	RecoveryKeyConfirmed bool
 	// AutoPatchUpdates: install newer patch releases automatically.
-	AutoPatchUpdates   bool
+	AutoPatchUpdates bool
+	// ListenPlainHTTP: the private listener also answers plain HTTP.
+	ListenPlainHTTP    bool
 	ChecklistDismissed []string
 }
 
