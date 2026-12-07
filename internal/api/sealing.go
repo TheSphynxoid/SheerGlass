@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -147,7 +148,11 @@ func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *m
 	if err != nil {
 		return nil, err
 	}
-	if a.SealedTo == want {
+	behind, err := sealedBehind(ctx, s.st, org, nodeID, a)
+	if err != nil {
+		return nil, err
+	}
+	if a.SealedTo == want && !behind {
 		return a, nil
 	}
 	if err := s.resealNode(ctx, org, nodeID); err != nil {
@@ -160,7 +165,57 @@ func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *m
 	if a != nil && a.SealedTo != want {
 		return nil, fmt.Errorf("assignment of %s is not sealed to its key", nodeID)
 	}
+	if a != nil {
+		if behind, err := sealedBehind(ctx, s.st, org, nodeID, a); err != nil {
+			return nil, err
+		} else if behind {
+			return nil, fmt.Errorf("assignment of %s leaves secret values unsealed", nodeID)
+		}
+	}
 	return a, nil
+}
+
+// sealedBehind reports whether a, nodeID's stored assignment, is sealed to
+// a key yet holds in the clear an env value that it, or one of the node's
+// fragments, names secret: stored before those names were known (an app
+// deployed before sealing whose fragment was backfilled, with the reseal
+// that follows it failed or cut short). Such an assignment is never served
+// as it is.
+func sealedBehind(ctx context.Context, q *store.Store, org, nodeID string, a *model.Assignment) (bool, error) {
+	if a.SealedTo == "" {
+		return false, nil
+	}
+	names := map[string][]string{}
+	rows, err := q.Q().QueryContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND node_id=?`, org, nodeID)
+	if err != nil {
+		return false, err
+	}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			rows.Close()
+			return false, err
+		}
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			continue // compose refuses it; nothing to compare
+		}
+		for _, c := range f.Containers {
+			names[c.Name] = append(names[c.Name], c.SecretEnv...)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, c := range a.Containers {
+		for _, n := range slices.Concat(c.SecretEnv, names[c.Name]) {
+			if _, ok := c.Env[n]; ok && !slices.Contains(c.Sealed, n) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // resealNode composes nodeID's assignment again from its fragments and
@@ -195,23 +250,28 @@ func (s *Service) ResealAll(ctx context.Context) error {
 	}
 	var errs []error
 	for _, o := range orgs {
+		// The backfill comes first and does not need the node list: a
+		// failure to list nodes must not leave apps unfilled.
+		backfilled, err := s.backfillSecretEnv(ctx, o.ID)
+		if err != nil {
+			// The cause names apps, nodes and containers, never values.
+			log.Printf("sheerglassd: org %s: filling in the secret env of apps deployed before sealing: %v", o.ID, err)
+			errs = append(errs, fmt.Errorf("org %s: %w", o.ID, err))
+		}
 		nodes, err := s.st.Nodes(ctx, o.ID)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		backfilled, err := s.backfillSecretEnv(ctx, o.ID)
-		if err != nil {
-			// The cause names apps, nodes and containers, never values.
-			log.Printf("sheerglassd: org %s: filling in the secret env of apps deployed before sealing failed: %v", o.ID, err)
-			errs = append(errs, fmt.Errorf("org %s: %w", o.ID, err))
-		}
 		for _, n := range nodes {
-			// One sealed to its key already is left alone (no recompose),
+			// One sealed to its key already, with every value its
+			// fragments name secret sealed, is left alone (no recompose),
 			// unless an app on it was just backfilled.
 			if !slices.Contains(backfilled, n.ID) {
 				if a, err := s.assignment(ctx, o.ID, n.ID); err == nil && a != nil {
-					if want, err := s.wantSealedTo(ctx, o.ID, n.ID); err == nil && a.SealedTo == want {
+					want, werr := s.wantSealedTo(ctx, o.ID, n.ID)
+					behind, berr := sealedBehind(ctx, s.st, o.ID, n.ID, a)
+					if werr == nil && berr == nil && a.SealedTo == want && !behind {
 						continue
 					}
 				}

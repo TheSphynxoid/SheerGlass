@@ -156,6 +156,9 @@ func (d *Driver) password(ctx context.Context, org, app, name string) (string, e
 	}
 	pw, err := d.secrets.Resolve(ctx, org, app, sn)
 	if errors.Is(err, store.ErrNotFound) {
+		if !data.CreateAllowed(ctx) {
+			return "", fmt.Errorf("resource %q: password %s: %w", name, sn, data.ErrNotCreated)
+		}
 		pw, err = d.secrets.Generate(ctx, org, app, sn, passwordBytes)
 	}
 	if err != nil {

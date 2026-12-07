@@ -513,6 +513,13 @@ listed.
   secret was then changed, is not found. A redeploy seals by the spec.
   Values those apps sent before 0.11.1 may remain in SQLite free pages and
   the WAL.
+- **A fragment stored by 0.11 with no secret env looks like one stored
+  before it.** Nothing in the fragment tells "never named" from "nothing
+  secret", so such a fragment is checked again at every start (its app's
+  vault values are decrypted), and if one of its env values happens to hold
+  a vault value it is sealed and recorded as `app.legacy_sealed` though it
+  was deployed under 0.11. Over-sealing is harmless; the audit entry
+  misleads. Fix: a marker in fragments written by 0.11.1 and later.
 - **The refusal of a key without proof is matched on its message text.** A
   stable error code would survive rewording across versions.
 - **The agent refuses `https://` without a pin.** That is right for the

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,10 +34,18 @@ import (
 // all be told that way (its spec or a resource output cannot be read, it
 // has no service or resource label) has every env value sealed, and the
 // backfill's audit entry (legacySealedAction) names it: Status then warns
-// of the app (WarnUnsealedLegacy) until it is deployed again.
+// of the app (WarnLegacySealedWhole) until it is deployed again. The
+// backfill only looks up: it never creates or changes a secret (a resource
+// whose password is missing is a container it cannot tell).
 //
 // Errors, logs and audit entries here carry app, node, container and env
 // names, never values.
+
+// legacyUncheckedAction is the audit action of a fragment the backfill
+// could not handle at all (it could not be read or written): its data, the
+// deployment and node. Status warns of the app while that fragment is
+// still stored and still legacy.
+const legacyUncheckedAction = "app.legacy_unchecked"
 
 // legacySealedAction is the audit action of a backfilled fragment. Its
 // data: the deployment and node of the fragment, and all_sealed, the
@@ -63,24 +72,29 @@ func legacyFragment(f *model.Assignment) bool {
 type legacyApp struct {
 	vault     []string // the app's vault values, non-empty
 	vaultOK   bool
+	ovrOK     bool // the overrides were read
 	ovr       []store.Override
 	specs     map[string]*spec.App // deployment id -> its spec; nil: unreadable
 	outputs   map[string]map[string]data.Output
 	resources map[string][]model.Container
 }
 
+// legacyRow is one stored fragment.
+type legacyRow struct{ app, node, raw, deployment string }
+
 // backfillSecretEnv fills in SecretEnv of org's fragments stored before
-// sealing, and returns the nodes whose fragments it changed. A fragment
-// another write changed meanwhile is left as it is.
+// sealing, and returns the nodes whose fragments it changed. Each fragment
+// is handled on its own: one that cannot be read or written is recorded
+// (legacyUncheckedAction, a Status warning) and the others go on. A
+// fragment another write changed meanwhile is left as it is.
 func (s *Service) backfillSecretEnv(ctx context.Context, org string) ([]string, error) {
-	type row struct{ app, node, raw, deployment string }
 	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, node_id, fragment, deployment FROM app_fragments WHERE org_id=? ORDER BY app, node_id`, org)
 	if err != nil {
 		return nil, err
 	}
-	var all []row
+	var all []legacyRow
 	for rows.Next() {
-		var r row
+		var r legacyRow
 		if err := rows.Scan(&r.app, &r.node, &r.raw, &r.deployment); err != nil {
 			rows.Close()
 			return nil, err
@@ -91,127 +105,151 @@ func (s *Service) backfillSecretEnv(ctx context.Context, org string) ([]string, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// Lookups only: nothing the backfill reads may create a secret.
+	ctx = data.NoCreate(ctx)
 	apps := map[string]*legacyApp{}
 	var nodes []string
+	var errs []error
 	for _, r := range all {
-		var f model.Assignment
-		if err := json.Unmarshal([]byte(r.raw), &f); err != nil {
-			return nodes, fmt.Errorf("fragment %s on %s: %w", r.app, r.node, err)
-		}
-		if !legacyFragment(&f) {
+		updated, err := s.backfillFragment(ctx, org, r, apps)
+		if err != nil {
+			// The cause names apps, nodes and containers, never values.
+			err = fmt.Errorf("fragment %s on %s: %w", r.app, r.node, err)
+			errs = append(errs, err)
+			if rerr := s.recordUnchecked(ctx, org, r); rerr != nil {
+				errs = append(errs, fmt.Errorf("fragment %s on %s: recording that it could not be checked: %w", r.app, r.node, rerr))
+			}
 			continue
-		}
-		la := apps[r.app]
-		if la == nil {
-			if la, err = s.readLegacyApp(ctx, org, r.app); err != nil {
-				return nodes, err
-			}
-			apps[r.app] = la
-		}
-		app, err := s.legacySpec(ctx, org, r.app, r.deployment, la)
-		if err != nil {
-			return nodes, err
-		}
-		var allSealed []string
-		changed := false
-		for i := range f.Containers {
-			c := &f.Containers[i]
-			names, exact := s.legacySecretEnv(ctx, org, r.app, app, la, c)
-			if !exact {
-				names = slices.Collect(maps.Keys(c.Env))
-				allSealed = append(allSealed, c.Name)
-			}
-			slices.Sort(names)
-			if len(names) > 0 {
-				c.SecretEnv, changed = names, true
-			}
-		}
-		if !changed && len(allSealed) == 0 {
-			continue
-		}
-		b, err := json.Marshal(&f)
-		if err != nil {
-			return nodes, err
-		}
-		updated := false
-		err = s.st.Tx(ctx, func(tx *store.Store) error {
-			res, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=? AND fragment=?`,
-				string(b), org, r.app, r.node, r.raw)
-			if err != nil {
-				return err
-			}
-			if n, err := res.RowsAffected(); err != nil || n == 0 {
-				return err
-			}
-			updated = true
-			_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacySealedAction, Target: r.app,
-				Data: map[string]any{"deployment": r.deployment, "node": r.node, "all_sealed": nonNil(allSealed)}})
-			return err
-		})
-		if err != nil {
-			return nodes, fmt.Errorf("fragment %s on %s: %w", r.app, r.node, err)
 		}
 		if updated && !slices.Contains(nodes, r.node) {
 			nodes = append(nodes, r.node)
 		}
 	}
-	return nodes, nil
+	return nodes, errors.Join(errs...)
 }
 
-// readLegacyApp reads app's vault values and overrides. A vault that
-// cannot be read leaves vaultOK false: no container is then told exactly.
-func (s *Service) readLegacyApp(ctx context.Context, org, app string) (*legacyApp, error) {
-	la := &legacyApp{specs: map[string]*spec.App{}, outputs: map[string]map[string]data.Output{}, resources: map[string][]model.Container{}}
-	ovr, err := s.st.Overrides(ctx, org, app)
-	if err != nil {
-		return nil, err
+// backfillFragment backfills one fragment; updated reports that it was
+// written.
+func (s *Service) backfillFragment(ctx context.Context, org string, r legacyRow, apps map[string]*legacyApp) (updated bool, err error) {
+	var f model.Assignment
+	if err := json.Unmarshal([]byte(r.raw), &f); err != nil {
+		return false, errors.New("it cannot be read")
 	}
-	la.ovr = ovr
+	if !legacyFragment(&f) {
+		return false, nil
+	}
+	la := apps[r.app]
+	if la == nil {
+		la = s.readLegacyApp(ctx, org, r.app)
+		apps[r.app] = la
+	}
+	app := s.legacySpec(ctx, org, r.app, r.deployment, la)
+	var allSealed []string
+	changed := false
+	for i := range f.Containers {
+		c := &f.Containers[i]
+		names, exact := s.legacySecretEnv(ctx, org, r.app, app, la, c)
+		if !exact {
+			names = slices.Collect(maps.Keys(c.Env))
+			if len(names) > 0 {
+				allSealed = append(allSealed, c.Name)
+			}
+		}
+		slices.Sort(names)
+		if len(names) > 0 {
+			c.SecretEnv, changed = names, true
+		}
+	}
+	// Nothing to seal (a container with no env): nothing is written, so
+	// nothing is recorded again at the next start.
+	if !changed {
+		return false, nil
+	}
+	b, err := json.Marshal(&f)
+	if err != nil {
+		return false, err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		res, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=? AND fragment=?`,
+			string(b), org, r.app, r.node, r.raw)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		updated = true
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacySealedAction, Target: r.app,
+			Data: map[string]any{"deployment": r.deployment, "node": r.node, "all_sealed": nonNil(allSealed)}})
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return updated, nil
+}
+
+// recordUnchecked appends legacyUncheckedAction for r, once per fragment
+// (app, node and deployment).
+func (s *Service) recordUnchecked(ctx context.Context, org string, r legacyRow) error {
+	es, err := s.log.List(ctx, org, audit.Filter{Action: legacyUncheckedAction, Target: r.app})
+	if err != nil {
+		return err
+	}
+	for _, e := range es {
+		if e.Data["deployment"] == r.deployment && e.Data["node"] == r.node {
+			return nil
+		}
+	}
+	_, err = s.log.Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacyUncheckedAction, Target: r.app,
+		Data: map[string]any{"deployment": r.deployment, "node": r.node}})
+	return err
+}
+
+// readLegacyApp reads app's vault values and overrides. A vault or
+// overrides that cannot be read leave vaultOK or ovrOK false: no container
+// of the app is then told exactly.
+func (s *Service) readLegacyApp(ctx context.Context, org, app string) *legacyApp {
+	la := &legacyApp{specs: map[string]*spec.App{}, outputs: map[string]map[string]data.Output{}, resources: map[string][]model.Container{}}
+	if ovr, err := s.st.Overrides(ctx, org, app); err == nil {
+		la.ovr, la.ovrOK = ovr, true
+	}
 	if s.vault == nil {
-		return la, nil
+		return la
 	}
 	list, err := s.vault.List(ctx, org, app)
 	if err != nil {
-		return la, nil
+		return la
 	}
 	for _, m := range list {
 		v, err := s.vault.Resolve(ctx, org, app, m.Name)
 		if err != nil {
-			return la, nil
+			return la
 		}
 		if v != "" {
 			la.vault = append(la.vault, v)
 		}
 	}
 	la.vaultOK = true
-	return la, nil
+	return la
 }
 
-// legacySpec returns the spec deployment ran (nil when it cannot be read).
-func (s *Service) legacySpec(ctx context.Context, org, app, deployment string, la *legacyApp) (*spec.App, error) {
+// legacySpec returns the spec deployment ran (nil when it cannot be read,
+// for any reason).
+func (s *Service) legacySpec(ctx context.Context, org, app, deployment string, la *legacyApp) *spec.App {
 	if a, ok := la.specs[deployment]; ok {
-		return a, nil
+		return a
 	}
 	var a *spec.App
-	d, err := s.st.Deployment(ctx, org, deployment)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-	case err != nil:
-		return nil, err
-	default:
-		raw, err := s.st.Spec(ctx, org, app, d.SpecVersion)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-		case err != nil:
-			return nil, err
-		default:
+	if d, err := s.st.Deployment(ctx, org, deployment); err == nil {
+		if raw, err := s.st.Spec(ctx, org, app, d.SpecVersion); err == nil {
 			if p, err := spec.Parse(raw); err == nil {
 				a = p
 			}
 		}
 	}
 	la.specs[deployment] = a
-	return a, nil
+	return a
 }
 
 // legacySecretEnv returns the names of c's env that are secret, and
@@ -219,7 +257,7 @@ func (s *Service) legacySpec(ctx context.Context, org, app, deployment string, l
 // has a value for are returned.
 func (s *Service) legacySecretEnv(ctx context.Context, org, appName string, app *spec.App, la *legacyApp, c *model.Container) ([]string, bool) {
 	set := map[string]bool{}
-	exact := la.vaultOK && app != nil
+	exact := la.vaultOK && la.ovrOK && app != nil
 	for k, v := range c.Env {
 		for _, sv := range la.vault {
 			if strings.Contains(v, sv) {
@@ -307,18 +345,22 @@ func (s *Service) legacyResource(ctx context.Context, org, appName string, app *
 	return cs, nil
 }
 
-// legacyWarnings are Status's warnings of org's apps whose stored
-// deployment was backfilled with containers sealed whole
-// (legacySealedAction with all_sealed), while that deployment is still
-// what their nodes run: one per app.
+// legacyWarnings are Status's warnings of org's apps deployed before
+// sealing that need a redeploy, one per app and kind:
+//   - WarnLegacySealedWhole: the backfill sealed some containers whole
+//     (legacySealedAction with all_sealed) and that deployment is still
+//     what their nodes run;
+//   - WarnLegacyUnchecked: the backfill could not handle a fragment
+//     (legacyUncheckedAction) and that fragment is still stored, from that
+//     deployment, and still names no secret env.
 func (s *Service) legacyWarnings(ctx context.Context, org string) ([]Warning, error) {
+	var whole, unchecked []string
 	es, err := s.log.List(ctx, org, audit.Filter{Action: legacySealedAction})
 	if err != nil {
 		return nil, err
 	}
-	var apps []string
 	for _, e := range es {
-		if slices.Contains(apps, e.Target) {
+		if slices.Contains(whole, e.Target) {
 			continue
 		}
 		if l, _ := e.Data["all_sealed"].([]any); len(l) == 0 {
@@ -331,13 +373,45 @@ func (s *Service) legacyWarnings(ctx context.Context, org string) ([]Warning, er
 			return nil, err
 		}
 		if n > 0 {
-			apps = append(apps, e.Target)
+			whole = append(whole, e.Target)
 		}
 	}
-	slices.Sort(apps)
+	es, err = s.log.List(ctx, org, audit.Filter{Action: legacyUncheckedAction})
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range es {
+		if slices.Contains(unchecked, e.Target) {
+			continue
+		}
+		dep, _ := e.Data["deployment"].(string)
+		node, _ := e.Data["node"].(string)
+		var raw string
+		err := s.st.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=? AND deployment=?`,
+			org, e.Target, node, dep).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var f model.Assignment
+		if json.Unmarshal([]byte(raw), &f) != nil || legacyFragment(&f) {
+			unchecked = append(unchecked, e.Target)
+		}
+	}
+	slices.Sort(whole)
+	slices.Sort(unchecked)
 	var out []Warning
-	for _, a := range apps {
-		out = append(out, Warning{Kind: WarnUnsealedLegacy, Message: "App " + a +
+	for _, a := range unchecked {
+		out = append(out, Warning{Kind: WarnLegacyUnchecked, Message: "App " + a +
+			" was deployed before sealing and could not be checked for secret env values, so they may still travel and be stored unsealed: redeploy it to seal its secrets"})
+	}
+	for _, a := range whole {
+		if slices.Contains(unchecked, a) {
+			continue
+		}
+		out = append(out, Warning{Kind: WarnLegacySealedWhole, Message: "App " + a +
 			" was deployed before sealing and which of its env values are secret could not all be told, so all of them are sealed: redeploy it to seal its secrets by its spec"})
 	}
 	return out, nil

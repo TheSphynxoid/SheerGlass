@@ -989,8 +989,11 @@ What an operator does:
   upgrading each agent does (it makes its key on first start).
 - **Apps deployed before 0.11** are sealed at the control plane's start
   (0.11.1 and later) with no redeploy; nothing is recreated. If `sheerglass
-  status` warns `App <app> was deployed before sealing ...`, its env values
-  are all sealed and a redeploy of that app seals them by its spec.
+  status` warns `App <app> was deployed before sealing and which of its env
+  values ...` (`legacy-app-sealed-whole`), its env values are all sealed and a
+  redeploy of that app seals them by its spec. `... could not be checked for
+  secret env values ...` (`legacy-app-unchecked`) means its secrets may still
+  be unsealed: redeploy that app.
 - **A keyed node refuses plaintext.** An agent too old to open sealed values
   gets 409 `agent too old to open sealed secrets` from the assignment, run and
   registry routes. Upgrade that agent.

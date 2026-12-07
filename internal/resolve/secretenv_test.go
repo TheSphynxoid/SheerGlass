@@ -12,7 +12,11 @@ import (
 // secret; an override that references a secret adds its name.
 func TestSecretEnvNamesMatchesResolve(t *testing.T) {
 	in := input(t)
-	in.Overrides = []store.Override{{Path: "web.env.API_KEY", Value: "k-${secrets.SESSION_SECRET}"}}
+	in.Overrides = []store.Override{
+		{Path: "web.env.API_KEY", Value: "k-${secrets.SESSION_SECRET}"},
+		{Path: "web.env.DB", Value: "${resources.db.url}"},       // a secret output
+		{Path: "web.env.DB_HOST", Value: "${resources.db.host}"}, // not secret
+	}
 	web := in.App.Services["web"]
 	web.Secrets = append(web.Secrets, "SESSION_SECRET")
 	in.App.Services["web"] = web
@@ -29,6 +33,13 @@ func TestSecretEnvNamesMatchesResolve(t *testing.T) {
 			t.Fatalf("resource %q", rn)
 		}
 		return outs[out].Secret, nil
+	}
+	webNames, err := SecretEnvNames(in.App, in.Overrides, "web", secretOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(webNames, "DB") || slices.Contains(webNames, "DB_HOST") {
+		t.Errorf("web: %v, want DB (a secret output) and not DB_HOST", webNames)
 	}
 	for _, sn := range []string{"api", "web", "caddy"} {
 		got, err := SecretEnvNames(in.App, in.Overrides, sn, secretOut)

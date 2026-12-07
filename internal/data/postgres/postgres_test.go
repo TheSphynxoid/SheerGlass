@@ -286,3 +286,24 @@ func TestDriverContainersMarkTheirSecretEnv(t *testing.T) {
 		}
 	}
 }
+
+// Under data.NoCreate a missing password is an error wrapping
+// data.ErrNotCreated, and nothing is generated; an existing one is read.
+func TestNoCreateNeverGeneratesAPassword(t *testing.T) {
+	ctx := data.NoCreate(context.Background())
+	f := newFake()
+	d := New(f, Options{})
+	if _, _, err := d.Containers(ctx, "default", "galerie", "db", res17); !errors.Is(err, data.ErrNotCreated) {
+		t.Errorf("Containers: %v, want ErrNotCreated", err)
+	}
+	if _, err := d.Outputs(ctx, "default", "galerie", "db", res17); !errors.Is(err, data.ErrNotCreated) {
+		t.Errorf("Outputs: %v, want ErrNotCreated", err)
+	}
+	if f.generated != 0 || len(f.vals) != 0 {
+		t.Fatalf("a lookup created a password (%d generated)", f.generated)
+	}
+	f.vals[key("default", "galerie", "DB_PASSWORD")] = sentinel
+	if _, _, err := d.Containers(ctx, "default", "galerie", "db", res17); err != nil {
+		t.Errorf("an existing password: %v", err)
+	}
+}

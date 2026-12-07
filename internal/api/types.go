@@ -313,11 +313,17 @@ const (
 	// WarnPlaintextSecrets: a node has no public key (an older agent), so
 	// the secrets bound for it are not sealed. Message names the nodes.
 	WarnPlaintextSecrets = "plaintext-secrets"
-	// WarnUnsealedLegacy: an app deployed before sealing (0.11) whose
-	// secret env names could not all be told from what is stored, so some
-	// of its values may travel and be stored unsealed until it is
-	// redeployed. Message names the apps.
-	WarnUnsealedLegacy = "unsealed-legacy-app"
+	// WarnLegacySealedWhole: an app deployed before sealing (0.11) had
+	// containers whose secret env names could not all be told from what is
+	// stored, so every env value of those containers is sealed (more than
+	// needed, nothing in the clear) until it is redeployed. Message names
+	// the app.
+	WarnLegacySealedWhole = "legacy-app-sealed-whole"
+	// WarnLegacyUnchecked: an app deployed before sealing could not be
+	// checked for its secret env names at all (its stored fragment could not
+	// be read or written), so its secret values may still travel and be
+	// stored unsealed until it is redeployed. Message names the app.
+	WarnLegacyUnchecked = "legacy-app-unchecked"
 	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
 	// Message names the node, never the key.
 	WarnNodeKeyChanged = "node-key-changed"

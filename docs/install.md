@@ -1199,10 +1199,19 @@ overrides, the data driver's resource containers and the app's vault values.
 It seals them and raises the generation of the nodes that run such an app
 once; the audit log records `app.legacy_sealed` for each. When the names
 cannot all be told (the spec of that deployment cannot be read, for
-example), every env value of the container is sealed instead and `sheerglass
-status` warns `App <app> was deployed before sealing and which of its env
-values are secret could not all be told, so all of them are sealed: redeploy
-it to seal its secrets by its spec` until it is deployed again.
+example, or a database password missing from the vault), every env value of
+the container is sealed instead and `sheerglass status` warns (kind
+`legacy-app-sealed-whole`) `App <app> was deployed before sealing and which
+of its env values are secret could not all be told, so all of them are
+sealed: redeploy it to seal its secrets by its spec` until it is deployed
+again. The backfill only reads: it never creates or changes a secret. A
+stored app that cannot be checked at all is recorded as
+`app.legacy_unchecked` and warned of (kind `legacy-app-unchecked`: `App <app>
+was deployed before sealing and could not be checked for secret env values,
+so they may still travel and be stored unsealed: redeploy it to seal its
+secrets`); redeploy it. A node whose stored assignment holds in the clear a
+value its apps name secret is sealed again at the next start, and is never
+served as it is.
 
 A node that has a key is never sent plaintext again: an agent too old to
 open sealed values (for example after a rollback of the agent) is refused with
