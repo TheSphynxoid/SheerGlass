@@ -334,13 +334,28 @@ func TestPublicSaveRetriesAFailedPublish(t *testing.T) {
 	}
 }
 
-func TestPublicDirectModeIsRefusedUntilItsTask(t *testing.T) {
+func TestPublicSaveRetryApplyErrorIsAWarning(t *testing.T) {
 	f, _, _ := publicEntryFixture(t)
-	_, err := enablePublic(t, f, "direct")
-	if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "direct mode is not available yet") {
-		t.Errorf("err = %v", err)
+	if _, err := enablePublic(t, f, "tunnel"); err != nil {
+		t.Fatal(err)
 	}
-	if rows := storedPublicRows(t, f); len(rows) != 0 {
-		t.Errorf("rows stored: %v", rows)
+	// The stored assignment becomes unreadable after the dry run, so the
+	// retry's recompose fails.
+	hook := func() {
+		if _, err := f.st.Q().ExecContext(context.Background(), `UPDATE assignments SET body = 'not json'`); err != nil {
+			t.Error(err)
+		}
+	}
+	f.srv.Service().beforeSettingsSave.Store(&hook)
+	defer f.srv.Service().beforeSettingsSave.Store(nil)
+	res, err := enablePublic(t, f, "tunnel") // identical values: the retry path
+	if err != nil {
+		t.Fatalf("a failed retry apply is a warning, got error %v", err)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, " "), "could not be applied now") {
+		t.Errorf("warnings = %q", res.Warnings)
+	}
+	if got := f.srv.Service().applyFailure(org, "public"); got == "" {
+		t.Error("the failure was not recorded")
 	}
 }

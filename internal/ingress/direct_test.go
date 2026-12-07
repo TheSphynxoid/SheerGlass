@@ -1,0 +1,281 @@
+package ingress
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+)
+
+const (
+	directHost   = "sheerglass.example.net"
+	directListen = "10.254.254.1:7701"
+	cfSecret     = "cf-t0ken-value"
+)
+
+func direct(t *testing.T, dns01 bool) (model.Container, model.VolumeSpec) {
+	t.Helper()
+	d := DirectEntry{Hostname: directHost, Listen: directListen}
+	if dns01 {
+		d.DNS01, d.CFToken = true, cfSecret
+	}
+	c, v, err := DirectPlatform(conf, "default", "d-1", d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, v
+}
+
+// decode is a generated config as nested maps.
+func decodeCfg(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("config is not JSON: %v\n%s", err, b)
+	}
+	return m
+}
+
+func servers(t *testing.T, cfg map[string]any) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for k, v := range cfg["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any) {
+		out[k] = v.(map[string]any)
+	}
+	return out
+}
+
+func TestDirectCaddyHasNoAppNetworksAndOnlyTheHostname(t *testing.T) {
+	c, _ := direct(t, false)
+	if !slices.Equal(c.Networks, []string{EdgeNetwork}) {
+		t.Errorf("networks = %v, want sg-edge alone", c.Networks)
+	}
+	if c.Name != "sg-caddy-public" || c.Image != "caddy:2" {
+		t.Errorf("name/image = %s %s", c.Name, c.Image)
+	}
+	if c.Labels[resolve.LabelManaged] != "true" || c.Labels[resolve.LabelApp] != PlatformApp {
+		t.Errorf("labels = %v", c.Labels)
+	}
+	proxy, pub, _ := ProxyAddresses(edge)
+	_ = proxy
+	if !maps.Equal(c.IPv4, map[string]string{EdgeNetwork: pub.String()}) {
+		t.Errorf("IPv4 = %v, want %s pinned on sg-edge", c.IPv4, pub)
+	}
+	if len(c.Files) != 1 || !c.Files[0].Reload || c.Files[0].Path != CaddyPublicConfigPath {
+		t.Fatalf("files = %+v", c.Files)
+	}
+	conf := string(c.Files[0].Content)
+	cfg := decodeCfg(t, c.Files[0].Content)
+	// Exactly one host appears: the hostname, in every matcher.
+	if n := strings.Count(conf, `"host"`); n != 2 { // one per server
+		t.Errorf("%d host matchers, want 2 (redirect, proxy)", n)
+	}
+	for _, s := range servers(t, cfg) {
+		if raw, _ := json.Marshal(s["routes"]); strings.Count(string(raw), directHost) < 1 {
+			t.Errorf("server has no route for the hostname: %s", raw)
+		}
+		if ah, ok := s["automatic_https"].(map[string]any); ok && ah["disable"] == true {
+			t.Error("automatic https is disabled")
+		}
+	}
+	if strings.Contains(conf, `"disable": true`) {
+		t.Error("something is disabled in the config")
+	}
+	// The last route of each server refuses any other host, with no proxy.
+	for name, s := range servers(t, cfg) {
+		routes := s["routes"].([]any)
+		last, _ := json.Marshal(routes[len(routes)-1])
+		if strings.Contains(string(last), "reverse_proxy") || !strings.Contains(string(last), "static_response") {
+			t.Errorf("%s: last route = %s, want a refusal", name, last)
+		}
+	}
+	// TLS: only the hostname's SNI is answered, and Host must match it.
+	https := servers(t, cfg)["sheerglass-https"]
+	if https["strict_sni_host"] != true {
+		t.Error("strict_sni_host is not on")
+	}
+	if raw, _ := json.Marshal(https["tls_connection_policies"]); !strings.Contains(string(raw), `"sni":["`+directHost+`"]`) {
+		t.Errorf("tls_connection_policies = %s, want only the hostname's SNI", raw)
+	}
+	// No default site and no admin endpoint beyond the container's loopback.
+	if cfg["admin"].(map[string]any)["listen"] != "localhost:2019" {
+		t.Errorf("admin = %v", cfg["admin"])
+	}
+	if !slices.Equal(c.Cmd, []string{"caddy", "run", "--config", CaddyPublicConfigPath, "--watch"}) {
+		t.Errorf("cmd = %v", c.Cmd)
+	}
+}
+
+func TestDirectCaddyIgnoresClientAddressHeaders(t *testing.T) {
+	c, _ := direct(t, false)
+	cfg := decodeCfg(t, c.Files[0].Content)
+	for name, s := range servers(t, cfg) {
+		if _, ok := s["trusted_proxies"]; ok {
+			t.Errorf("%s: trusted_proxies set: the TCP peer is the client", name)
+		}
+		if _, ok := s["client_ip_headers"]; ok {
+			t.Errorf("%s: client_ip_headers set", name)
+		}
+	}
+	raw, _ := json.Marshal(servers(t, cfg)["sheerglass-https"]["routes"])
+	conf := string(raw)
+	for _, want := range []string{`"X-Forwarded-For":["{http.vars.client_ip}"]`, `"X-Real-IP":["{http.vars.client_ip}"]`,
+		`"flush_interval":-1`, `"dial":"` + directListen + `"`} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("config lacks %s:\n%s", want, conf)
+		}
+	}
+	for _, h := range []string{"CF-Connecting-IP", "True-Client-IP", "Forwarded", "X-Client-IP"} {
+		if !strings.Contains(conf, `"`+h+`"`) {
+			t.Errorf("config does not delete %s", h)
+		}
+	}
+	if strings.Contains(conf, "read_timeout") || strings.Contains(conf, "write_timeout") || strings.Contains(conf, "response_header_timeout") {
+		t.Error("a timeout that cuts a body")
+	}
+	// Request URIs and Referer stay out of the logs.
+	full := string(c.Files[0].Content)
+	if !strings.Contains(full, `"request>uri"`) || !strings.Contains(full, `"request>headers>Referer"`) {
+		t.Error("logs keep URIs or Referer")
+	}
+}
+
+func TestDirectPublishesOnly80And443(t *testing.T) {
+	c, _ := direct(t, false)
+	want := []model.PortBinding{{HostIP: "0.0.0.0", HostPort: 80, ContainerPort: 80}, {HostIP: "0.0.0.0", HostPort: 443, ContainerPort: 443}}
+	if !slices.Equal(c.Ports, want) {
+		t.Errorf("ports = %v", c.Ports)
+	}
+	// HTTP/3 would need 443/udp: the server speaks h1 and h2 only.
+	cfg := decodeCfg(t, c.Files[0].Content)
+	if raw, _ := json.Marshal(servers(t, cfg)["sheerglass-https"]["protocols"]); string(raw) != `["h1","h2"]` {
+		t.Errorf("protocols = %s", raw)
+	}
+	// The loopback port stays on sg-caddy, which gets no public route.
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), nil, tunToken, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caddy := byName(t, cs, CaddyName); !slices.Equal(caddy.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 18080, ContainerPort: 80}}) {
+		t.Errorf("sg-caddy ports = %v", caddy.Ports)
+	}
+	if strings.Contains(string(byName(t, cs, CaddyName).Files[0].Content), directHost) {
+		t.Error("sg-caddy routes the public hostname in direct mode")
+	}
+}
+
+func TestDirectVolumeHoldsCertificates(t *testing.T) {
+	c, v := direct(t, false)
+	if v.Name == "" || !strings.Contains(v.Path, "default/_platform/") {
+		t.Errorf("volume = %+v", v)
+	}
+	if !slices.Contains(c.Mounts, model.Mount{Volume: v.Name, ContainerPath: "/data"}) {
+		t.Errorf("mounts = %+v", c.Mounts)
+	}
+	for _, m := range c.Mounts {
+		if m.HostPath != "" {
+			t.Errorf("host path mount %+v on the internet-facing container", m)
+		}
+	}
+}
+
+func TestDirectDNS01TokenReachesOnlyTheEnv(t *testing.T) {
+	c, _ := direct(t, true)
+	if c.Env["CF_API_TOKEN"] != cfSecret {
+		t.Errorf("env = %v", c.Env)
+	}
+	conf := string(c.Files[0].Content)
+	if strings.Contains(conf, cfSecret) || !strings.Contains(conf, "{env.CF_API_TOKEN}") || !strings.Contains(conf, `"cloudflare"`) {
+		t.Errorf("config must reference the env, never hold the token:\n%s", conf)
+	}
+	if strings.Contains(c.ConfigHash, cfSecret) {
+		t.Error("hash holds the token")
+	}
+	// HTTP-01 puts nothing in the env and no dns provider in the config.
+	h, _ := direct(t, false)
+	if len(h.Env) != 0 || strings.Contains(string(h.Files[0].Content), "cloudflare") {
+		t.Errorf("http-01: env %v", h.Env)
+	}
+	// DNS-01 needs the token.
+	if _, _, err := DirectPlatform(conf0(), "default", "d-1", DirectEntry{Hostname: directHost, Listen: directListen, DNS01: true}); err == nil {
+		t.Error("dns01 without a token was accepted")
+	}
+	// Errors never carry the token.
+	if _, _, err := DirectPlatform(conf0(), "default", "d-1", DirectEntry{Hostname: "Bad Host", Listen: directListen, DNS01: true, CFToken: cfSecret}); err == nil || strings.Contains(err.Error(), cfSecret) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDirectConfigRefusesBadInput(t *testing.T) {
+	for _, tc := range []struct{ host, up string }{
+		{"", directListen}, {"two words", directListen}, {"a.example.net,b.example.net", directListen},
+		{"*.example.net", directListen}, {directHost, ""}, {directHost, "nocolon"}, {directHost, "10.254.254.1:0"},
+	} {
+		if _, err := CaddyPublicConfig(tc.host, tc.up, false); err == nil {
+			t.Errorf("CaddyPublicConfig(%q, %q) accepted", tc.host, tc.up)
+		}
+	}
+}
+
+// The HTTP-01 config is pinned: a change is a decision, not an accident.
+func TestDirectCaddyConfigGolden(t *testing.T) {
+	b, err := CaddyPublicConfig(directHost, directListen, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hashOf(b); got != goldenDirectHTTP01 {
+		t.Errorf("HTTP-01 config hash = %s, want %s:\n%s", got, goldenDirectHTTP01, b)
+	}
+	b, err = CaddyPublicConfig(directHost, directListen, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hashOf(b); got != goldenDirectDNS01 {
+		t.Errorf("DNS-01 config hash = %s, want %s:\n%s", got, goldenDirectDNS01, b)
+	}
+}
+
+// With a caddy binary on the path, both generated configs validate.
+func TestCaddyValidateGeneratedConfigs(t *testing.T) {
+	bin, err := exec.LookPath("caddy")
+	if err != nil {
+		t.Skip("no caddy binary: validation runs on a box (see the task report)")
+	}
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	tun, _ := CaddyConfig(append(galerieRoutes(t), PublicRoute(directHost, directListen)), edge)
+	pub, _ := CaddyPublicConfig(directHost, directListen, false)
+	for name, b := range map[string][]byte{"tunnel.json": tun, "direct.json": pub} {
+		if out, err := exec.Command(bin, "validate", "--config", write(name, b)).CombinedOutput(); err != nil {
+			t.Errorf("caddy validate %s: %v\n%s", name, err, out)
+		}
+	}
+}
+
+func conf0() config.IngressConf { return conf }
+
+const (
+	goldenDirectHTTP01 = "e5e4814c26bad595284626074d00f24fff581f5cf422f15f0b339ed80622623a"
+	goldenDirectDNS01  = "6869a5433aa8e33d971b0969dc445ff003ea13fed8caddae92fc40489debf17d"
+)
+
+func hashOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}

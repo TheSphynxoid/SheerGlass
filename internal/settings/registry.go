@@ -283,6 +283,16 @@ var registry = []Entry{
 		Explain: "Whether nodes may reach the control plane through the public hostname. " +
 			"Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.Public.Nodes = v }),
+	def(Entry{
+		Key: "public.dns01", Title: "Certificates by DNS challenge", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "bool", Default: false, Example: "true",
+		Explain: "Direct mode only. Off (the default), the box's Caddy gets its certificate with the HTTP challenge, " +
+			"which needs port 80 reachable from the internet. On, it proves the host name through your Cloudflare zone " +
+			"instead, so the certificate does not depend on port 80. It needs Cloudflare on, public.hostname in cloudflare.zones " +
+			"and an ingress.caddy_image that includes the Cloudflare DNS module (the stock caddy image does not). " +
+			"The Cloudflare API token is then given to the internet-facing Caddy container's environment: " +
+			"use a token limited to DNS edit in your zones.",
+	}, "", anyBool, func(s *Snapshot, v bool) { s.Public.DNS01 = v }),
 
 	// Backups.
 	def(Entry{

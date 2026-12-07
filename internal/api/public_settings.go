@@ -34,18 +34,20 @@ import (
 // touched (a warning), and turning the mode off removes the route and
 // deletes only the tagged record.
 //
-// Direct mode (its own container, its own certificates) is applied by the
-// same path: publicEntry is nil for it, so only the checks above and the
-// listener's state apply until that container exists.
+// Direct mode (its own container, sg-caddy-public, with its own ACME
+// certificate on the box's ports 80 and 443) is applied by the same path
+// but publishes nothing at Cloudflare and writes no DNS record (it cannot
+// know the box's public address): the owner points the name at the box.
+// Leaving tunnel mode for direct removes the tunnel route and the tagged
+// record exactly as turning the entry off does; leaving direct removes the
+// container, its ports and its volume's assignment (the certificates stay
+// on disk).
 
 // checkPublicSave refuses a save of the public group that would turn the
 // entry on (or move its hostname) when it could not work or would not be
 // safe. proposed is the snapshot the save would make. It is KindInvalid for
 // a refusal and an internal error when a check could not be made.
 func (s *Service) checkPublicSave(ctx context.Context, org string, keys []string, proposed *settings.Snapshot) error {
-	if proposed.Public.Mode == settings.PublicDirect {
-		return serviceErr(KindInvalid, "public.mode: direct mode is not available yet (its container has not shipped); use tunnel, or leave the public entry off")
-	}
 	if proposed.Public.Mode == settings.PublicOff {
 		return nil
 	}
@@ -125,6 +127,14 @@ func (s *Service) applyPublic(ctx context.Context, org string, old, cur *setting
 	if cur.Public.Mode != settings.PublicOff {
 		out.warnings = append(out.warnings, ingressNodeWarning)
 	}
+	switch {
+	case cur.Public.Mode == settings.PublicDirect:
+		out.effects = append(out.effects, fmt.Sprintf("Runs %s on this box's ports 80 and 443; it gets its own certificate for %s.", ingress.CaddyPublicName, cur.Public.Hostname))
+		out.warnings = append(out.warnings, fmt.Sprintf("Direct mode: point the DNS record of %s (A or AAAA) at this box's public address yourself, "+
+			"SheerGlass does not write it; ports 80 and 443 must be reachable from the internet%s.", cur.Public.Hostname, challengeNote(cur.Public.DNS01)))
+	case old.Public.Mode == settings.PublicDirect:
+		out.effects = append(out.effects, fmt.Sprintf("Removes %s and closes its ports 80 and 443; its certificates stay on disk.", ingress.CaddyPublicName))
+	}
 	if !moved {
 		return out, nil
 	}
@@ -145,6 +155,15 @@ func (s *Service) applyPublic(ctx context.Context, org string, old, cur *setting
 		out.warnings = append(out.warnings, s.publishPublic(ctx, cf, org, old, cur, want, had, tun)...)
 	}
 	return out, nil
+}
+
+// challengeNote is the end of the direct-mode reminder: what port the
+// certificate challenge needs.
+func challengeNote(dns01 bool) string {
+	if dns01 {
+		return " (the certificate is proved through Cloudflare DNS, so only port 443 is needed for it)"
+	}
+	return " (the certificate is proved over port 80)"
 }
 
 // publishPublic sets the tunnel's hosts and the hostname's DNS record for

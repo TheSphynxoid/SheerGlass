@@ -581,6 +581,16 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   network, a missing two-factor sign-in or a hostname an app exposes. A
   public hostname on a different node's Caddy would route to a gateway
   that is not there.
-- `public.mode=direct` is accepted by the settings and opens the public
-  listener's gate, but nothing serves ports 80 and 443 until direct mode's
-  container exists.
+- Direct mode writes no DNS record (the box's public address is unknown to
+  the control plane); a warning on every save says so. A box with a second
+  public address, or an AAAA-only name, is the owner's DNS to write.
+- Direct mode does not check that ports 80 and 443 are free (the container
+  fails to start if they are not) or that the name resolves to the box; the
+  status page does not show certificate state. `public.dns01` cannot tell
+  whether a custom `ingress.caddy_image` really has the Cloudflare DNS
+  module (only the stock image is refused); Caddy rejects the config when
+  it does not. The DNS-01 token is the one Cloudflare API token SheerGlass
+  has, now in an internet-facing container's environment: a separate,
+  DNS-edit-only token for the challenge would limit that.
+- `sg-caddy-public` stays in the assignment while direct mode is on; its
+  certificates survive a switch to off (the volume stays on disk).

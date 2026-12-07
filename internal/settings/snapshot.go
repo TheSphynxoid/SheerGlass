@@ -38,10 +38,12 @@ const (
 
 // Public is the public entry's settings (the public.* keys): the mode (off,
 // tunnel or direct), the hostname people use, and whether node routes are
-// reachable through it.
+// reachable through it. DNS01 (direct mode) has the box's own Caddy prove
+// the hostname through Cloudflare DNS instead of the HTTP challenge.
 type Public struct {
 	Mode, Hostname string
 	Nodes          bool
+	DNS01          bool
 }
 
 // Snapshot is one org's settings, built by Build and never modified after:
@@ -170,6 +172,25 @@ func (s *Snapshot) Check() error {
 				h, strings.Join(s.Cloudflare.ZoneNames(), ", ")))
 		}
 	}
+	if s.Public.DNS01 && s.Public.Mode != PublicOff {
+		switch {
+		case s.Public.Mode != PublicDirect:
+			errs = append(errs, errors.New("public.dns01: only direct mode has certificates of its own; turn it off, or use public.mode direct"))
+		case !s.Cloudflare.Enabled:
+			errs = append(errs, errors.New("public.dns01: the DNS challenge goes through Cloudflare, so cloudflare.enabled must be on"))
+		default:
+			if h := s.Public.Hostname; h != "" && !slices.ContainsFunc(s.Cloudflare.Zones, func(z config.ZoneConf) bool {
+				return z.Name != "" && (h == z.Name || strings.HasSuffix(h, "."+z.Name))
+			}) {
+				errs = append(errs, fmt.Errorf("public.dns01: %q is in none of cloudflare.zones (%s); the DNS challenge needs a managed zone",
+					h, strings.Join(s.Cloudflare.ZoneNames(), ", ")))
+			}
+		}
+		if s.Public.Mode == PublicDirect && stockCaddyImage(s.Ingress.CaddyImage) {
+			errs = append(errs, fmt.Errorf("public.dns01: ingress.caddy_image %q is the stock Caddy image, which has no Cloudflare DNS module; "+
+				"build one with it (xcaddy build --with github.com/caddy-dns/cloudflare) and set ingress.caddy_image to it", s.Ingress.CaddyImage))
+		}
+	}
 	if s.TelemetryEnabled {
 		if s.Telemetry.Node == "" {
 			errs = append(errs, errors.New("telemetry.enabled: telemetry is on but there is no node (set telemetry.node or ingress.node)"))
@@ -199,4 +220,20 @@ func isAre(n int) string {
 		return "is"
 	}
 	return "are"
+}
+
+// stockCaddyImage reports whether image is the official Caddy image
+// (caddy, library/caddy, docker.io/library/caddy; any tag or digest), which
+// ships without DNS provider modules.
+func stockCaddyImage(image string) bool {
+	if i := strings.IndexByte(image, '@'); i >= 0 {
+		image = image[:i]
+	}
+	if i := strings.LastIndexByte(image, ':'); i >= 0 && !strings.Contains(image[i:], "/") {
+		image = image[:i]
+	}
+	for _, p := range []string{"docker.io/", "index.docker.io/", "registry-1.docker.io/"} {
+		image = strings.TrimPrefix(image, p)
+	}
+	return image == "caddy" || image == "library/caddy"
 }

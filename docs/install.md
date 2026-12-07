@@ -506,8 +506,47 @@ does not manage is left alone with a warning. `public.mode=off` removes the
 route and deletes only the record SheerGlass tagged. The ingress node must be
 this box. Turning it on is refused until every account that needs it has
 confirmed two-factor sign-in (the refusal names them). Node routes are on the
-public hostname only while `public.nodes` is true. Direct mode (the box
-answering on ports 80 and 443 itself) is not available yet.
+public hostname only while `public.nodes` is true.
+
+Direct mode answers on the box's own ports 80 and 443, from a second Caddy
+container, `sg-caddy-public`, with its own certificate from Let's Encrypt.
+Point an A (or AAAA) record for the hostname at the box's public address
+yourself (SheerGlass cannot know it and writes no record in this mode), keep
+ports 80 and 443 open to the internet, then:
+
+```sh
+sheerglass settings set --dry-run public.mode=direct public.hostname=sheerglass.example.net
+```
+
+`sg-caddy-public` is a SheerGlass container on the edge network alone (no
+app network), publishes only ports 80 and 443, and serves only the public
+hostname: any other host name gets a 404, and a TLS handshake for another
+name is refused. It proxies to the public listener and tells it the client's
+address (the TCP peer's; nothing a client sends can name it). The default
+certificate challenge is HTTP-01 over port 80. `public.dns01=true` proves the
+name through your Cloudflare zone instead; it needs a Caddy image with the
+Cloudflare DNS module (the stock `caddy` image does not have it, and the save
+is refused with it), set as `ingress.caddy_image`, and it puts the Cloudflare
+API token in that container's environment (never in its config file), so use
+a token limited to DNS edit in your zones. Certificates and the ACME account
+live in the managed volume `sg-caddy-public-data` under the `_platform`
+directory. Switching to `off` or `tunnel` removes the container and its
+ports; switching from tunnel to direct removes the tunnel route and the DNS
+record SheerGlass tagged. A port 80 or 443 that something else on the box
+already holds is not checked here: the container fails to start.
+
+Choosing between the two:
+
+| | Tunnel | Direct |
+|---|---|---|
+| Open ports on the box | none inbound (cloudflared dials out) | 80 and 443 |
+| The box's address | hidden behind Cloudflare | public in DNS |
+| Who absorbs abuse and floods | Cloudflare, before the box | the box and its network |
+| Who can read the traffic | Cloudflare terminates TLS and sees it | only the box (the TLS ends there) |
+| Certificates | Cloudflare's | Let's Encrypt, obtained and renewed by the box |
+| Behind NAT or CGNAT | works | needs port forwarding or a public address |
+| DNS | SheerGlass writes the tagged CNAME | you point the name at the box |
+| Needs Cloudflare | yes | no (only for DNS-01) |
 
 Every setting is listed in the reference at the end of this page.
 
@@ -1158,6 +1197,14 @@ Example: `sheerglass.example.net`
 Node routes on the public entry. Type: bool. Default: `false`. Scope: server. Applies: recompose.
 
 Whether nodes may reach the control plane through the public hostname. Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only.
+
+Example: `true`
+
+#### `public.dns01`
+
+Certificates by DNS challenge. Type: bool. Default: `false`. Scope: server. Applies: recompose.
+
+Direct mode only. Off (the default), the box's Caddy gets its certificate with the HTTP challenge, which needs port 80 reachable from the internet. On, it proves the host name through your Cloudflare zone instead, so the certificate does not depend on port 80. It needs Cloudflare on, public.hostname in cloudflare.zones and an ingress.caddy_image that includes the Cloudflare DNS module (the stock caddy image does not). The Cloudflare API token is then given to the internet-facing Caddy container's environment: use a token limited to DNS edit in your zones.
 
 Example: `true`
 

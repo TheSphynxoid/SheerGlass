@@ -165,12 +165,19 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		if err != nil {
 			return SettingsResult{}, err
 		}
-		out, err := s.applyGroup(context.WithoutCancel(ctx), a.Org, g, keys, cur, cur, false)
-		if err != nil {
-			log.Printf("sheerglassd: api: apply the %s settings of %s: %v", g, a.Org, err)
-			return SettingsResult{}, err
-		}
+		out, applyErr := s.applyGroup(context.WithoutCancel(ctx), a.Org, g, keys, cur, cur, false)
 		res.Effects, res.Warnings = out.effects, out.warnings
+		if applyErr != nil {
+			// As in the save's own apply: the settings are stored, so a
+			// failed apply is a warning and a recorded failure.
+			log.Printf("sheerglassd: api: apply the %s settings of %s: %v", g, a.Org, applyErr)
+			out.failed = fmt.Sprintf(
+				"the %s settings are saved but could not be applied now (see the server log); "+
+					"they apply when you save the %s settings again or restart sheerglassd",
+				g.Title(), g.Title())
+			res.Effects = []string{}
+			res.Warnings = append(res.Warnings, out.failed)
+		}
 		s.setApplyFailure(a.Org, g, out.failed)
 	}
 	return res, nil

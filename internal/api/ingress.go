@@ -35,6 +35,9 @@ type platform struct {
 	// public is the public entry's route and pin in tunnel mode; nil while
 	// the entry is off or direct.
 	public *ingress.PublicEntry
+	// direct is the public entry in direct mode: sg-caddy-public and its
+	// volume join the ingress node's assignment; nil in every other mode.
+	direct *ingress.DirectEntry
 }
 
 // publicEntry is the tunnel-mode public entry of snap: its hostname and the
@@ -45,6 +48,27 @@ func (s *Service) publicEntry(snap *settings.Snapshot) *ingress.PublicEntry {
 		return nil
 	}
 	return &ingress.PublicEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen}
+}
+
+// directEntry is the direct-mode public entry of snap: its hostname, the
+// public listener's address and, for DNS-01, the Cloudflare API token read
+// from the vault (it reaches only the container's env). nil unless
+// public.mode is direct and this server has a public_listen. An error is a
+// vault failure, or a missing token with DNS-01 on.
+func (s *Service) directEntry(ctx context.Context, org string, snap *settings.Snapshot) (*ingress.DirectEntry, error) {
+	if snap.Public.Mode != settings.PublicDirect || snap.Public.Hostname == "" || s.publicListen == "" {
+		return nil, nil
+	}
+	d := &ingress.DirectEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen, DNS01: snap.Public.DNS01}
+	if d.DNS01 {
+		e, _ := settings.Lookup("cloudflare.api_token")
+		tok, err := s.vault.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
+		if err != nil {
+			return nil, fmt.Errorf("the Cloudflare API token for the DNS challenge: %w", err)
+		}
+		d.CFToken = tok
+	}
+	return d, nil
 }
 
 // ingressNodeID is the id of snap's ingress node, "" when none is set or
@@ -144,6 +168,14 @@ func (p *platform) add(ctx context.Context, q *store.Store, org string, a *model
 	}
 	a.Containers = append(a.Containers, cs...)
 	a.Networks = append(a.Networks, ns...)
+	if p.direct != nil {
+		c, v, err := ingress.DirectPlatform(p.conf, org, p.deployment, *p.direct)
+		if err != nil {
+			return err
+		}
+		a.Containers = append(a.Containers, c)
+		a.Volumes = append(a.Volumes, v)
+	}
 	return nil
 }
 

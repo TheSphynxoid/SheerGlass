@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,7 +13,7 @@ func TestPublicSettingsDefaults(t *testing.T) {
 	if s.Public.Mode != "off" || s.Public.Hostname != "" || s.Public.Nodes {
 		t.Errorf("Public = %+v, want off, empty, false", s.Public)
 	}
-	for _, k := range []string{"public.mode", "public.hostname", "public.nodes"} {
+	for _, k := range []string{"public.mode", "public.hostname", "public.nodes", "public.dns01"} {
 		e, ok := Lookup(k)
 		if !ok || e.Group != GroupPublic || e.Scope != ScopeServer || e.Apply != ApplyRecompose {
 			t.Errorf("%s = %+v (found %v)", k, e, ok)
@@ -80,5 +81,50 @@ func TestPublicHostHeldByTheDefaultOrgOnly(t *testing.T) {
 	other := withServerScope(mustBuild(t, nil, nil), def)
 	if other.Public != def.Public {
 		t.Errorf("other org sees %+v, want the default org's %+v", other.Public, def.Public)
+	}
+}
+
+func TestPublicDNS01(t *testing.T) {
+	if s := mustBuild(t, nil, nil); s.Public.DNS01 {
+		t.Error("dns01 defaults to on")
+	}
+	if e, ok := Lookup("public.dns01"); !ok || e.Group != GroupPublic || e.Scope != ScopeServer || e.Apply != ApplyRecompose || e.Type != "bool" {
+		t.Errorf("public.dns01 = %+v (found %v)", e, ok)
+	}
+	zone := []config.ZoneConf{{ID: "fedcba9876543210fedcba9876543210", Name: "example.net"}}
+	cf := []any{"cloudflare.enabled", true, "cloudflare.account_id", "0123456789abcdef0123456789abcdef", "cloudflare.zones", zone}
+	secrets := map[string]bool{"cloudflare.api_token": true}
+	base := func(kv ...any) error {
+		_, err := Build(vals(t, kv...), secrets)
+		return err
+	}
+	custom := "registry.example/caddy-cloudflare:2"
+	direct := []any{"public.mode", "direct", "public.hostname", "sg.example.net", "ingress.node", "box", "public.dns01", true}
+	okAll := append(append(slices.Clone(direct), cf...), "ingress.caddy_image", custom)
+	if err := base(okAll...); err != nil {
+		t.Errorf("complete: %v", err)
+	}
+	// Only direct mode has certificates of its own.
+	tun := append(slices.Clone(okAll), "public.mode", "tunnel")
+	if err := base(tun...); err == nil || !strings.Contains(err.Error(), "public.dns01") || !strings.Contains(err.Error(), "direct") {
+		t.Errorf("tunnel: %v", err)
+	}
+	// Cloudflare on and the host in a managed zone.
+	if err := base(append(slices.Clone(direct), "ingress.caddy_image", custom)...); err == nil || !strings.Contains(err.Error(), "cloudflare.enabled") {
+		t.Errorf("Cloudflare off: %v", err)
+	}
+	if err := base(append(slices.Clone(okAll), "public.hostname", "sg.other.org")...); err == nil || !strings.Contains(err.Error(), "cloudflare.zones") {
+		t.Errorf("outside the zones: %v", err)
+	}
+	// The stock Caddy image has no Cloudflare DNS module.
+	for _, img := range []string{"caddy:2", "caddy", "caddy:2.8-alpine", "docker.io/library/caddy:2", "library/caddy:2@sha256:abc"} {
+		err := base(append(append(slices.Clone(direct), cf...), "ingress.caddy_image", img)...)
+		if err == nil || !strings.Contains(err.Error(), "ingress.caddy_image") || !strings.Contains(err.Error(), "Cloudflare DNS module") {
+			t.Errorf("image %q: %v", img, err)
+		}
+	}
+	// Off with the flag left set is allowed (nothing runs).
+	if err := base("public.dns01", true); err != nil {
+		t.Errorf("off with dns01: %v", err)
 	}
 }
