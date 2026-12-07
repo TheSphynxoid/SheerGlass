@@ -7,9 +7,10 @@
 // invented here. The sender holds no key; each value uses a fresh ephemeral
 // key, so two seals of one value differ.
 //
-// The plaintext is name + NUL + value. Open checks the embedded name against
-// the name the value was found under, so a sealed value cannot be moved to
-// another variable by anything that lacks the node's public key.
+// The plaintext is container + NUL + name + NUL + value. Open checks the
+// embedded container and name against where the value was found, so a sealed
+// value cannot be moved to another variable or another container by anything
+// that lacks the node's public key.
 //
 // Wire form: sgs1.<keyid>.<base64.RawURLEncoding(ciphertext)>, where keyid is
 // the first 8 bytes of SHA-256 of the public key, in hex.
@@ -37,6 +38,24 @@ import (
 
 // Prefix starts every sealed value.
 const Prefix = "sgs1."
+
+// maxSealed bounds what Open will parse.
+const maxSealed = 256 << 10
+
+// Fixed binding names for values that are not container env, shared by the
+// server (which seals) and the agent (which opens).
+const (
+	RegistryContainer    = "registry-login"
+	RegistryPasswordName = "registry-password"
+	BackupContainer      = "backup-target"
+	BackupPasswordName   = "backup-password"
+)
+
+var b64 = base64.RawURLEncoding.Strict()
+
+// fixedScalar is any valid X25519 scalar; multiplying by it fails for
+// low-order points.
+var fixedScalar = [32]byte{1: 1, 31: 64}
 
 // ErrCannotOpen is returned for every value Open refuses: malformed, sealed to
 // another key, bound to another name, or altered. The reasons are not told
@@ -86,6 +105,9 @@ func DecodePublic(s string) (PublicKey, error) {
 	if isZero(pub[:]) {
 		return PublicKey{}, errors.New("seal: public key is all zero")
 	}
+	if _, err := curve25519.X25519(fixedScalar[:], pub[:]); err != nil {
+		return PublicKey{}, errors.New("seal: public key is a low-order point")
+	}
 	return pub, nil
 }
 
@@ -97,15 +119,18 @@ func isZero(b []byte) bool {
 	return acc == 0
 }
 
-// Seal seals value to pub, bound to name. name must not contain NUL.
-func Seal(pub PublicKey, name, value string) (string, error) {
+// Seal seals value to pub, bound to container and name. Neither may contain
+// NUL.
+func Seal(pub PublicKey, container, name, value string) (string, error) {
 	if isZero(pub[:]) {
 		return "", errors.New("seal: public key is all zero")
 	}
-	if strings.IndexByte(name, 0) >= 0 {
-		return "", errors.New("seal: name holds a NUL byte")
+	if strings.IndexByte(name, 0) >= 0 || strings.IndexByte(container, 0) >= 0 {
+		return "", errors.New("seal: container or name holds a NUL byte")
 	}
-	pt := make([]byte, 0, len(name)+1+len(value))
+	pt := make([]byte, 0, len(container)+len(name)+2+len(value))
+	pt = append(pt, container...)
+	pt = append(pt, 0)
 	pt = append(pt, name...)
 	pt = append(pt, 0)
 	pt = append(pt, value...)
@@ -115,7 +140,7 @@ func Seal(pub PublicKey, name, value string) (string, error) {
 	if err != nil {
 		return "", errors.New("seal: sealing failed")
 	}
-	return Prefix + KeyID(pub) + "." + base64.RawURLEncoding.EncodeToString(ct), nil
+	return Prefix + KeyID(pub) + "." + b64.EncodeToString(ct), nil
 }
 
 // IsSealed reports whether v has the sealed wire form's prefix. It does not
@@ -128,16 +153,22 @@ type KeyRing struct {
 	Current, Next, Prev *KeyPair
 }
 
-// Open opens a sealed value found under name. It picks the key by key id; a
+// Open opens a sealed value found in container under name. It picks the key by key id; a
 // value sealed to no key in the ring, bound to another name, or altered in any
 // way returns ErrCannotOpen.
-func (r *KeyRing) Open(name, sealed string) (string, error) {
+func (r *KeyRing) Open(container, name, sealed string) (string, error) {
+	if len(sealed) > maxSealed || strings.IndexByte(name, 0) >= 0 || strings.IndexByte(container, 0) >= 0 {
+		return "", ErrCannotOpen
+	}
 	rest, ok := strings.CutPrefix(sealed, Prefix)
 	if !ok {
 		return "", ErrCannotOpen
 	}
 	id, enc, ok := strings.Cut(rest, ".")
 	if !ok {
+		return "", ErrCannotOpen
+	}
+	if !validKeyID(id) {
 		return "", ErrCannotOpen
 	}
 	var key *KeyPair
@@ -150,7 +181,7 @@ func (r *KeyRing) Open(name, sealed string) (string, error) {
 	if key == nil {
 		return "", ErrCannotOpen
 	}
-	ct, err := base64.RawURLEncoding.DecodeString(enc)
+	ct, err := b64.DecodeString(enc)
 	if err != nil {
 		return "", ErrCannotOpen
 	}
@@ -160,16 +191,45 @@ func (r *KeyRing) Open(name, sealed string) (string, error) {
 		return "", ErrCannotOpen
 	}
 	defer clear(pt)
-	n, v, ok := bytes.Cut(pt, []byte{0})
-	if !ok || subtle.ConstantTimeCompare(n, []byte(name)) != 1 {
+	c, rest2, ok := bytes.Cut(pt, []byte{0})
+	if !ok {
+		return "", ErrCannotOpen
+	}
+	n, v, ok := bytes.Cut(rest2, []byte{0})
+	if !ok {
+		return "", ErrCannotOpen
+	}
+	// Both comparisons always run.
+	good := subtle.ConstantTimeCompare(c, []byte(container)) & subtle.ConstantTimeCompare(n, []byte(name))
+	if good != 1 {
 		return "", ErrCannotOpen
 	}
 	return string(v), nil
 }
 
-// Load reads a private key file: exactly 32 raw bytes. Errors name the path
-// only, never the bytes.
+// validKeyID reports whether id is exactly 16 lowercase hex characters.
+func validKeyID(id string) bool {
+	if len(id) != 16 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// Load reads a private key file: exactly 32 raw bytes. Where the platform has
+// unix modes, a file readable by group or others is refused. Errors name the
+// path (and mode) only, never the bytes.
 func Load(path string) (*KeyPair, error) {
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("key file %s has mode %04o; it must not be accessible by group or others", path, st.Mode().Perm())
+		}
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

@@ -685,14 +685,28 @@ func TestConfigHashIgnoresSecretEnvAndSealed(t *testing.T) {
 	}
 	marked := base
 	marked.SecretEnv = []string{"A"}
-	marked.Sealed = []string{"A"}
 	if err := SetConfigHash(&marked); err != nil {
 		t.Fatal(err)
 	}
 	if plain.ConfigHash != marked.ConfigHash {
-		t.Fatalf("hash differs with SecretEnv/Sealed: %s vs %s", plain.ConfigHash, marked.ConfigHash)
+		t.Fatalf("hash differs with SecretEnv: %s vs %s", plain.ConfigHash, marked.ConfigHash)
 	}
-	if len(marked.SecretEnv) != 1 || len(marked.Sealed) != 1 {
-		t.Fatalf("SetConfigHash cleared the caller's lists: %v %v", marked.SecretEnv, marked.Sealed)
+	if len(marked.SecretEnv) != 1 {
+		t.Fatalf("SetConfigHash cleared the caller's SecretEnv: %v", marked.SecretEnv)
+	}
+	changed := model.Container{Name: "c", Image: "i", Env: map[string]string{"A": "2"}, SecretEnv: []string{"A"}}
+	if err := SetConfigHash(&changed); err != nil {
+		t.Fatal(err)
+	}
+	if changed.ConfigHash == plain.ConfigHash {
+		t.Fatal("a changed Env value did not change the hash")
+	}
+}
+
+func TestConfigHashRefusesSealedContainer(t *testing.T) {
+	c := model.Container{Name: "c", Image: "i", Env: map[string]string{"A": "sgs1.x.y"}, SecretEnv: []string{"A"}, Sealed: []string{"A"}}
+	err := SetConfigHash(&c)
+	if err == nil || strings.Contains(err.Error(), "sgs1") || c.ConfigHash != "" {
+		t.Fatalf("err = %v, hash = %q", err, c.ConfigHash)
 	}
 }

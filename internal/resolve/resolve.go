@@ -810,11 +810,16 @@ func CappedLog() *model.LogConfig {
 // deployment label is left out so an unchanged container survives redeploys,
 // and so is the content of Reload files: the runtime rewrites those in place.
 func SetConfigHash(c *model.Container) error {
+	if len(c.Sealed) != 0 {
+		// Sealed values are random; the hash is over plaintext, so it must be
+		// set before sealing.
+		return fmt.Errorf("container %s: config hash after sealing", c.Name)
+	}
 	h := *c
 	h.ConfigHash = ""
 	// Which values are secret, and whether they are sealed, describe how a
 	// value travels, not what runs: neither changes the container.
-	h.SecretEnv, h.Sealed = nil, nil
+	h.SecretEnv = nil
 	h.Labels = maps.Clone(c.Labels)
 	delete(h.Labels, LabelConfigHash)
 	delete(h.Labels, LabelDeployment)

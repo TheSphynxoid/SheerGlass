@@ -3,6 +3,7 @@ package seal
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 const (
 	secretValue = "hunter2-very-secret-value"
 	envName     = "DATABASE_PASSWORD"
+	ctr         = "sg-app-api"
 )
 
 func mustKey(t *testing.T) *KeyPair {
@@ -28,7 +30,7 @@ func ring(k *KeyPair) *KeyRing { return &KeyRing{Current: k} }
 
 func TestSealRoundTrip(t *testing.T) {
 	k := mustKey(t)
-	s, err := Seal(k.Public, envName, secretValue)
+	s, err := Seal(k.Public, ctr, envName, secretValue)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,17 +40,17 @@ func TestSealRoundTrip(t *testing.T) {
 	if strings.Contains(s, secretValue) {
 		t.Fatal("sealed value contains the plaintext")
 	}
-	got, err := ring(k).Open(envName, s)
+	got, err := ring(k).Open(ctr, envName, s)
 	if err != nil || got != secretValue {
 		t.Fatalf("Open = %q, %v", got, err)
 	}
 	// Empty values and values holding NUL round-trip too.
 	for _, v := range []string{"", "a\x00b"} {
-		s, err := Seal(k.Public, envName, v)
+		s, err := Seal(k.Public, ctr, envName, v)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := ring(k).Open(envName, s); err != nil || got != v {
+		if got, err := ring(k).Open(ctr, envName, s); err != nil || got != v {
 			t.Fatalf("Open(%q) = %q, %v", v, got, err)
 		}
 	}
@@ -56,8 +58,8 @@ func TestSealRoundTrip(t *testing.T) {
 
 func TestSealIsRandomised(t *testing.T) {
 	k := mustKey(t)
-	a, _ := Seal(k.Public, envName, secretValue)
-	b, _ := Seal(k.Public, envName, secretValue)
+	a, _ := Seal(k.Public, ctr, envName, secretValue)
+	b, _ := Seal(k.Public, ctr, envName, secretValue)
 	if a == b {
 		t.Fatal("two seals of one value are identical")
 	}
@@ -73,34 +75,34 @@ func TestKeyIDIsPrefixOfSHA256(t *testing.T) {
 
 func TestOpenRefusesWrongName(t *testing.T) {
 	k := mustKey(t)
-	s, _ := Seal(k.Public, envName, secretValue)
-	if _, err := ring(k).Open("OTHER_NAME", s); !errors.Is(err, ErrCannotOpen) {
+	s, _ := Seal(k.Public, ctr, envName, secretValue)
+	if _, err := ring(k).Open(ctr, "OTHER_NAME", s); !errors.Is(err, ErrCannotOpen) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestOpenRefusesWrongKeyID(t *testing.T) {
 	k, other := mustKey(t), mustKey(t)
-	s, _ := Seal(k.Public, envName, secretValue)
-	if _, err := ring(other).Open(envName, s); !errors.Is(err, ErrCannotOpen) {
+	s, _ := Seal(k.Public, ctr, envName, secretValue)
+	if _, err := ring(other).Open(ctr, envName, s); !errors.Is(err, ErrCannotOpen) {
 		t.Fatalf("err = %v", err)
 	}
 	// Rewriting the keyid to the other key's id must not open it either.
 	parts := strings.SplitN(s, ".", 3)
 	forged := parts[0] + "." + other.KeyID() + "." + parts[2]
-	if _, err := ring(other).Open(envName, forged); !errors.Is(err, ErrCannotOpen) {
+	if _, err := ring(other).Open(ctr, envName, forged); !errors.Is(err, ErrCannotOpen) {
 		t.Fatalf("forged keyid err = %v", err)
 	}
 }
 
 func TestOpenRefusesTamperedCiphertext(t *testing.T) {
 	k := mustKey(t)
-	s, _ := Seal(k.Public, envName, secretValue)
+	s, _ := Seal(k.Public, ctr, envName, secretValue)
 	parts := strings.SplitN(s, ".", 3)
 	raw, _ := base64.RawURLEncoding.DecodeString(parts[2])
 	raw[len(raw)-1] ^= 1
 	tampered := parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(raw)
-	if _, err := ring(k).Open(envName, tampered); !errors.Is(err, ErrCannotOpen) {
+	if _, err := ring(k).Open(ctr, envName, tampered); !errors.Is(err, ErrCannotOpen) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -108,7 +110,7 @@ func TestOpenRefusesTamperedCiphertext(t *testing.T) {
 func TestOpenRefusesMalformed(t *testing.T) {
 	k := mustKey(t)
 	for _, s := range []string{"", "plain", "sgs1.", "sgs1.x", "sgs1.x.y", "sgs1." + k.KeyID() + ".!!!", "sgs1." + k.KeyID() + ".", "sgs2." + k.KeyID() + ".AAAA"} {
-		if _, err := ring(k).Open(envName, s); !errors.Is(err, ErrCannotOpen) {
+		if _, err := ring(k).Open(ctr, envName, s); !errors.Is(err, ErrCannotOpen) {
 			t.Errorf("Open(%q) err = %v", s, err)
 		}
 	}
@@ -118,32 +120,32 @@ func TestKeyRingOpensByKeyID(t *testing.T) {
 	cur, next, prev := mustKey(t), mustKey(t), mustKey(t)
 	r := &KeyRing{Current: cur, Next: next, Prev: prev}
 	for _, k := range []*KeyPair{cur, next, prev} {
-		s, _ := Seal(k.Public, envName, secretValue)
-		if got, err := r.Open(envName, s); err != nil || got != secretValue {
+		s, _ := Seal(k.Public, ctr, envName, secretValue)
+		if got, err := r.Open(ctr, envName, s); err != nil || got != secretValue {
 			t.Fatalf("key %s: %q, %v", k.KeyID(), got, err)
 		}
 	}
 	var empty KeyRing
-	s, _ := Seal(cur.Public, envName, secretValue)
-	if _, err := empty.Open(envName, s); !errors.Is(err, ErrCannotOpen) {
+	s, _ := Seal(cur.Public, ctr, envName, secretValue)
+	if _, err := empty.Open(ctr, envName, s); !errors.Is(err, ErrCannotOpen) {
 		t.Fatalf("empty ring err = %v", err)
 	}
 }
 
 func TestSealRefusesBadInputWithoutEcho(t *testing.T) {
 	var zero PublicKey
-	if _, err := Seal(zero, envName, secretValue); err == nil || strings.Contains(err.Error(), secretValue) {
+	if _, err := Seal(zero, ctr, envName, secretValue); err == nil || strings.Contains(err.Error(), secretValue) {
 		t.Fatalf("zero key err = %v", err)
 	}
 	k := mustKey(t)
-	if _, err := Seal(k.Public, "BAD\x00NAME", secretValue); err == nil || strings.Contains(err.Error(), secretValue) {
+	if _, err := Seal(k.Public, ctr, "BAD\x00NAME", secretValue); err == nil || strings.Contains(err.Error(), secretValue) {
 		t.Fatalf("NUL name err = %v", err)
 	}
 }
 
 func TestErrorsNeverContainValue(t *testing.T) {
 	k, other := mustKey(t), mustKey(t)
-	s, _ := Seal(k.Public, envName, secretValue)
+	s, _ := Seal(k.Public, ctr, envName, secretValue)
 	parts := strings.SplitN(s, ".", 3)
 	raw, _ := base64.RawURLEncoding.DecodeString(parts[2])
 	raw[0] ^= 1
@@ -154,10 +156,10 @@ func TestErrorsNeverContainValue(t *testing.T) {
 		n string
 		s string
 	}{{ring(k), "X", s}, {ring(other), envName, s}, {ring(k), envName, tampered}, {ring(k), envName, "junk"}} {
-		_, err := c.r.Open(c.n, c.s)
+		_, err := c.r.Open(ctr, c.n, c.s)
 		errs = append(errs, err)
 	}
-	_, err := Seal(PublicKey{}, envName, secretValue)
+	_, err := Seal(PublicKey{}, ctr, envName, secretValue)
 	errs = append(errs, err)
 	dir := t.TempDir()
 	p := filepath.Join(dir, "node.key")
@@ -216,8 +218,8 @@ func TestKeyFileRoundTripAndLoadOrCreate(t *testing.T) {
 	if err != nil || loaded.Public != k.Public {
 		t.Fatalf("Load: %v", err)
 	}
-	s, _ := Seal(k.Public, envName, secretValue)
-	if got, err := ring(loaded).Open(envName, s); err != nil || got != secretValue {
+	s, _ := Seal(k.Public, ctr, envName, secretValue)
+	if got, err := ring(loaded).Open(ctr, envName, s); err != nil || got != secretValue {
 		t.Fatalf("loaded key cannot open: %v", err)
 	}
 	if b, _ := os.ReadFile(p); len(b) != 32 {
@@ -271,11 +273,103 @@ func TestKnownVector(t *testing.T) {
 	if k.KeyID() != "aaa8fff703b50b22" {
 		t.Fatalf("keyid = %s", k.KeyID())
 	}
-	const sealed = "sgs1.aaa8fff703b50b22.TvHtXdI36aJ-WwYsmfNdqhHtrOEmENFKxOfqc-JalXZowHwaVbbm0Eyyj7Bcez6r0PqO2e9M3XpjPLw2GMZUaysIEq8A"
-	if got, err := ring(k).Open("DB_PASSWORD", sealed); err != nil || got != "p4ss word" {
+	const sealed = "sgs1.aaa8fff703b50b22.cGIBBpc916I8Au1pJP1tKZ40L4UPYis4aP0xEN7X0Ffys4J7a0LVucu8hlEsHQ69gUfVyY16L1f6K1_vdQtMRUyuoQ93ncUn9qZAw0dqNWw"
+	if got, err := ring(k).Open("sg-app-api", "DB_PASSWORD", sealed); err != nil || got != "p4ss word" {
 		t.Fatalf("Open = %q, %v", got, err)
 	}
-	if _, err := ring(k).Open("OTHER", sealed); !errors.Is(err, ErrCannotOpen) {
+	if _, err := ring(k).Open(ctr, "OTHER", sealed); !errors.Is(err, ErrCannotOpen) {
 		t.Fatalf("wrong name err = %v", err)
+	}
+}
+
+func TestOpenRefusesWrongContainer(t *testing.T) {
+	k := mustKey(t)
+	s, _ := Seal(k.Public, ctr, envName, secretValue)
+	if _, err := ring(k).Open("sg-app-web", envName, s); !errors.Is(err, ErrCannotOpen) {
+		t.Fatalf("moved between containers: err = %v", err)
+	}
+	// "a\x00b" in the name must not be confusable with container a, name b.
+	if _, err := Seal(k.Public, "a\x00b", "c", "v"); err == nil {
+		t.Fatal("NUL in container accepted")
+	}
+	if _, err := ring(k).Open("a\x00b", "c", s); !errors.Is(err, ErrCannotOpen) {
+		t.Fatalf("NUL container err = %v", err)
+	}
+}
+
+func TestOpenIsStrict(t *testing.T) {
+	k := mustKey(t)
+	s, _ := Seal(k.Public, ctr, envName, secretValue)
+	parts := strings.SplitN(s, ".", 3)
+	// Uppercase key id, padding, non-canonical trailing bits and oversize
+	// input are all refused.
+	for _, bad := range []string{
+		parts[0] + "." + strings.ToUpper(parts[1]) + "." + parts[2],
+		parts[0] + "." + parts[1] + "." + parts[2] + "=",
+		parts[0] + "." + parts[1][:15] + "." + parts[2],
+		parts[0] + "." + parts[1] + "." + strings.Repeat("A", 300<<10),
+	} {
+		if _, err := ring(k).Open(ctr, envName, bad); !errors.Is(err, ErrCannotOpen) {
+			t.Errorf("accepted %.40q: %v", bad, err)
+		}
+	}
+	// Non-canonical encoding: flip an unused trailing bit of the last char.
+	enc := parts[2]
+	alpha := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alpha, enc[len(enc)-1])
+	if len(enc)%4 != 0 { // trailing bits exist
+		alt := enc[:len(enc)-1] + string(alpha[last^1])
+		if _, err := ring(k).Open(ctr, envName, parts[0]+"."+parts[1]+"."+alt); !errors.Is(err, ErrCannotOpen) {
+			t.Errorf("non-canonical base64 accepted: %v", err)
+		}
+	}
+}
+
+func TestDecodePublicRejectsLowOrderPoints(t *testing.T) {
+	one := make([]byte, 32)
+	one[0] = 1 // u = 1, order 4
+	minusOne := make([]byte, 32)
+	minusOne[0] = 0xec // u = p-1, order 4
+	for i := 1; i < 31; i++ {
+		minusOne[i] = 0xff
+	}
+	minusOne[31] = 0x7f
+	for _, b := range [][]byte{one, minusOne} {
+		if _, err := DecodePublic(base64.StdEncoding.EncodeToString(b)); err == nil {
+			t.Errorf("low-order point %x accepted", b[:2])
+		}
+	}
+	if _, err := DecodePublic(EncodePublic(mustKey(t).Public)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadRefusesLooseKeyFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no unix modes")
+	}
+	p := filepath.Join(t.TempDir(), "node.key")
+	k := mustKey(t)
+	if err := Save(p, k); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []os.FileMode{0o640, 0o604, 0o644} {
+		os.Chmod(p, m)
+		_, err := Load(p)
+		if err == nil || !strings.Contains(err.Error(), p) || !strings.Contains(err.Error(), "0"+strconvOct(m)) {
+			t.Errorf("mode %v: err = %v", m, err)
+		}
+	}
+	os.Chmod(p, 0o600)
+	if _, err := Load(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func strconvOct(m os.FileMode) string { return fmt.Sprintf("%o", m) }
+
+func TestFixedNamesAreDistinct(t *testing.T) {
+	if RegistryPasswordName == BackupPasswordName || RegistryContainer == BackupContainer {
+		t.Fatal("fixed binding names collide")
 	}
 }
