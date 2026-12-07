@@ -17,7 +17,7 @@ const hstsValue = "max-age=15552000"
 
 // forwardedHeaders are the headers that name a client address. After the
 // entry has read what it trusts, none reaches a handler.
-var forwardedHeaders = []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "Forwarded", "True-Client-IP", "X-Client-IP"}
+var forwardedHeaders = []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "Forwarded", "True-Client-IP", "X-Client-IP", "X-Forwarded-Host", "X-Forwarded-Proto"}
 
 // PublicEntry is the gate in front of the public listener's handler. Each
 // field is read on every request, so a change of setting takes effect at

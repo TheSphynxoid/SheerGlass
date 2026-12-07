@@ -134,7 +134,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	// the latest apply of the group wins. The apply runs on a context the
 	// client cannot cancel (it keeps the actor and source): once the save
 	// has committed, a closed tab or a Ctrl-C must not leave it unapplied.
+	ran := false
 	_, _, err = s.ss.Save(ctx, a.Name, a.Org, req.Values, s.settings, func(old, snap *settings.Snapshot, _ []settings.Change) {
+		ran = true
 		if h := s.afterSettingsCommit.Load(); h != nil {
 			(*h)()
 		}
@@ -154,6 +156,22 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	})
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
+	}
+	if !ran && g == settings.GroupPublic && proposed.Public.Mode != settings.PublicOff {
+		// Saving the same values changes nothing, so no apply ran; for the
+		// public entry it is how a failed publish is retried (publishing is
+		// idempotent).
+		cur, err := s.snapshot(ctx, a.Org)
+		if err != nil {
+			return SettingsResult{}, err
+		}
+		out, err := s.applyGroup(context.WithoutCancel(ctx), a.Org, g, keys, cur, cur, false)
+		if err != nil {
+			log.Printf("sheerglassd: api: apply the %s settings of %s: %v", g, a.Org, err)
+			return SettingsResult{}, err
+		}
+		res.Effects, res.Warnings = out.effects, out.warnings
+		s.setApplyFailure(a.Org, g, out.failed)
 	}
 	return res, nil
 }

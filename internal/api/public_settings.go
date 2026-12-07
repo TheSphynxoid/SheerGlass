@@ -43,6 +43,9 @@ import (
 // safe. proposed is the snapshot the save would make. It is KindInvalid for
 // a refusal and an internal error when a check could not be made.
 func (s *Service) checkPublicSave(ctx context.Context, org string, keys []string, proposed *settings.Snapshot) error {
+	if proposed.Public.Mode == settings.PublicDirect {
+		return serviceErr(KindInvalid, "public.mode: direct mode is not available yet (its container has not shipped); use tunnel, or leave the public entry off")
+	}
 	if proposed.Public.Mode == settings.PublicOff {
 		return nil
 	}
@@ -91,12 +94,18 @@ func suggestedPublicListen(edgeSubnet string) string {
 	return gw.String() + ":7701"
 }
 
+// ingressNodeWarning is on every save with the public entry on until the
+// control plane can tell which node it runs on.
+const ingressNodeWarning = "The ingress node must be the box sheerglassd runs on: the public listener is on this box's edge network, and SheerGlass cannot check that the ingress node is this box."
+
 // applyPublic applies a save of the public group: the ingress node is
 // recomposed under cur, and the hostname is published or withdrawn at
 // Cloudflare. A dry run composes and reports without calling Cloudflare.
 func (s *Service) applyPublic(ctx context.Context, org string, old, cur *settings.Snapshot, dryRun bool) (applied, error) {
 	want, had := s.publicEntry(cur), s.publicEntry(old)
-	moved := (want == nil) != (had == nil) || (want != nil && had != nil && want.Hostname != had.Hostname)
+	// In tunnel mode every save publishes (idempotently), so a publish that
+	// failed once is retried by saving the same values again.
+	moved := want != nil || had != nil
 	var cf ingress.Cloudflare
 	var tun *tunnel
 	if moved && !dryRun {
@@ -110,8 +119,14 @@ func (s *Service) applyPublic(ctx context.Context, org string, old, cur *setting
 		}
 	}
 	out, err := s.applyRecompose(ctx, org, old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
-	if err != nil || !moved {
+	if err != nil {
 		return out, err
+	}
+	if cur.Public.Mode != settings.PublicOff {
+		out.warnings = append(out.warnings, ingressNodeWarning)
+	}
+	if !moved {
+		return out, nil
 	}
 	switch {
 	case dryRun && want != nil:

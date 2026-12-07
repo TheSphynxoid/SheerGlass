@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -157,7 +158,7 @@ func TestPublicTunnelAddsTheRouteAndTheRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Warnings) != 0 || res.Group != "public" {
+	if len(res.Warnings) != 1 || res.Warnings[0] != ingressNodeWarning || res.Group != "public" {
 		t.Errorf("result = %+v", res)
 	}
 	if got := cf.ingress["tun-sheerglass-box"]; !slices.Equal(got, []string{publicHost}) {
@@ -202,7 +203,7 @@ func TestPublicDNSNeverOverwritesAForeignRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "not managed by SheerGlass") || !strings.Contains(res.Warnings[0], publicHost) {
+	if len(res.Warnings) != 2 || res.Warnings[0] != ingressNodeWarning || !strings.Contains(res.Warnings[1], "not managed by SheerGlass") || !strings.Contains(res.Warnings[1], publicHost) {
 		t.Errorf("warnings = %q", res.Warnings)
 	}
 	if _, ok := cf.cnames[publicHost]; ok {
@@ -300,5 +301,46 @@ func TestPublicOffComposesNoPublicRoute(t *testing.T) {
 	}
 	if len(cf.ingress["tun-sheerglass-box"]) != 1 {
 		t.Errorf("tunnel hosts = %v", cf.ingress)
+	}
+}
+
+// A publish that failed is retried by saving the same values again, and an
+// app deploy ensures the public record too.
+func TestPublicSaveRetriesAFailedPublish(t *testing.T) {
+	f, cf, _ := publicEntryFixture(t)
+	cf.dns[publicHost] = errors.New("cloudflare: boom")
+	res, err := enablePublic(t, f, "tunnel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, " "), "boom") || cf.cnames[publicHost] != "" {
+		t.Fatalf("first save: warnings %q cnames %v", res.Warnings, cf.cnames)
+	}
+	delete(cf.dns, publicHost)
+	res, err = enablePublic(t, f, "tunnel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cf.cnames[publicHost] != tunnelCNAME || strings.Contains(strings.Join(res.Warnings, " "), "boom") {
+		t.Errorf("second save: warnings %q cnames %v", res.Warnings, cf.cnames)
+	}
+	// A deploy ensures the record as well.
+	delete(cf.cnames, publicHost)
+	if _, err := f.owner.Deploy(context.Background(), "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if cf.cnames[publicHost] != tunnelCNAME {
+		t.Errorf("deploy did not ensure the public record: %v", cf.cnames)
+	}
+}
+
+func TestPublicDirectModeIsRefusedUntilItsTask(t *testing.T) {
+	f, _, _ := publicEntryFixture(t)
+	_, err := enablePublic(t, f, "direct")
+	if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "direct mode is not available yet") {
+		t.Errorf("err = %v", err)
+	}
+	if rows := storedPublicRows(t, f); len(rows) != 0 {
+		t.Errorf("rows stored: %v", rows)
 	}
 }

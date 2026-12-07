@@ -92,7 +92,7 @@ func TestPublicClientAddrOnlyFromPinnedPeer(t *testing.T) {
 	}
 	// Forged client-address headers are neither used nor passed on.
 	hdr := xff("203.0.113.9")
-	for _, h := range []string{"CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "Forwarded", "X-Client-IP"} {
+	for _, h := range []string{"CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "Forwarded", "X-Client-IP", "X-Forwarded-Host", "X-Forwarded-Proto"} {
 		hdr.Set(h, "192.0.2.66")
 	}
 	if w := serve(h, pinnedPeer, hdr); w.Code != 200 || got != "203.0.113.9" {

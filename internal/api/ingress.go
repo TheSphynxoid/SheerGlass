@@ -303,6 +303,9 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 				"tunnel": t.id, "action": "ingress", "outcome": "failed", "error": err.Error()})
 		}
 	}
+	if t.publicHost != "" && !slices.Contains(domains, t.publicHost) {
+		domains = append(slices.Clone(domains), t.publicHost) // the public hostname's record is ensured too
+	}
 	for _, d := range domains {
 		z, ok := zoneFor(zones, d)
 		if !ok {
