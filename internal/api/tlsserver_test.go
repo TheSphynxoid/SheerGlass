@@ -456,3 +456,26 @@ func TestUnloadablePairIsLoggedOnceAndTheOldOneKeepsServing(t *testing.T) {
 		t.Errorf("log (%d lines): %q", n, buf.String())
 	}
 }
+
+// Close ends the accept loop at once, even while it waits out an error.
+func TestCloseCancelsTheBackoffWait(t *testing.T) {
+	inner, _ := net.Listen("tcp", "127.0.0.1:0")
+	always := &failingListener{Listener: inner}
+	l := MuxListener(always, func() *tls.Certificate { return nil }, func() bool { return true })
+	time.Sleep(50 * time.Millisecond) // into the backoff
+	l.Close()
+	done := make(chan error, 1)
+	go func() { _, err := l.Accept(); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Accept returned no error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Accept did not end")
+	}
+}
+
+type failingListener struct{ net.Listener }
+
+func (f *failingListener) Accept() (net.Conn, error) { return nil, tempErr{} }

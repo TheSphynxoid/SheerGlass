@@ -27,9 +27,6 @@ import (
 // kept under <state_dir>/tls (directory 0700, key 0600). Clients pin the
 // SubjectPublicKeyInfo (Pin), not the certificate, so a renewal on the same
 // key changes nothing for them; only RotateServerCert does.
-// tlsNow is the clock certificates are dated by (tests move it).
-var tlsNow = time.Now
-
 const (
 	tlsDir        = "tls"
 	tlsCertFile   = "server.crt"
@@ -40,6 +37,9 @@ const (
 	// listener gives up on telling TLS from plain HTTP.
 	muxPeek = 10 * time.Second
 )
+
+// tlsNow is the clock certificates are dated by (tests move it).
+var tlsNow = time.Now
 
 // Pin is the form clients pin: "sha256:" and the hex SHA-256 of the
 // certificate's SubjectPublicKeyInfo.
@@ -80,7 +80,7 @@ func EnsureServerCert(stateDir, listenHost string) (*tls.Certificate, string, er
 	if c, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
 		if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil {
 			c.Leaf = leaf
-			if leaf.NotAfter.Sub(time.Now()) > tlsRenewAhead && leaf.VerifyHostname(sanName(listenHost)) == nil {
+			if leaf.NotAfter.Sub(tlsNow()) > tlsRenewAhead && leaf.VerifyHostname(sanName(listenHost)) == nil {
 				return &c, Pin(leaf), nil
 			}
 		}
@@ -313,8 +313,7 @@ func (m *muxListener) loop(cfg *tls.Config, plain func() bool) {
 		c, err := m.Listener.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
-				m.err = err
-				m.once.Do(func() { close(m.done) })
+				m.shutdown(err)
 				return
 			}
 			// Any other error (too many open files, a reset) is waited out,
@@ -385,7 +384,18 @@ func (m *muxListener) Accept() (net.Conn, error) {
 	}
 }
 
-func (m *muxListener) Close() error { return m.Listener.Close() }
+// shutdown ends Accept (and a backoff wait) with err, once.
+func (m *muxListener) shutdown(err error) {
+	m.once.Do(func() {
+		m.err = err
+		close(m.done)
+	})
+}
+
+func (m *muxListener) Close() error {
+	m.shutdown(net.ErrClosed)
+	return m.Listener.Close()
+}
 
 // peeked is a connection whose first byte has been looked at.
 type peeked struct {

@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,12 +51,14 @@ type pinnedOrPlain struct {
 }
 
 func (p *pinnedOrPlain) RoundTrip(req *http.Request) (*http.Response, error) {
+	var sawCert bool
 	secure := req.Clone(req.Context())
 	secure.URL.Scheme = "https"
 	tr := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		InsecureSkipVerify: true, // replaced by the pin check below
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			sawCert = len(raw) > 0
 			if len(raw) == 0 {
 				return errNoPeerCert
 			}
@@ -79,6 +82,13 @@ func (p *pinnedOrPlain) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := tr.RoundTrip(secure)
 	if err == nil {
 		return resp, nil
+	}
+	// Plain http only when the server did not speak TLS at all (it answered
+	// the handshake with plain HTTP). Anything after a certificate was seen,
+	// a pin mismatch above all, is the answer: the token is not sent in clear.
+	var rh tls.RecordHeaderError
+	if sawCert || !errors.As(err, &rh) {
+		return nil, err
 	}
 	plain := req.Clone(req.Context())
 	if req.GetBody != nil {

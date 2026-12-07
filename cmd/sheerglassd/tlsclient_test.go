@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -79,5 +80,42 @@ func TestUpgradeCheckFallsBackToPlainOnlyWhenTheServerHasNoTLS(t *testing.T) {
 	got, err = body(t, localAPIClient(t.TempDir(), strings.TrimPrefix(srv.URL, "http://"), "tok"))
 	if err != nil || got != "plain" {
 		t.Fatalf("no cert: got %q, %v", got, err)
+	}
+}
+
+// With plain HTTP on, a server whose key is not the pinned one fails the check;
+// the token is never sent in clear.
+func TestPinMismatchNeverFallsBackToPlain(t *testing.T) {
+	state := t.TempDir()
+	api.EnsureServerCert(state, "127.0.0.1")
+	var plainSeen, auth atomic.Int32
+	wrap, _, err := api.TLSWrap(t.TempDir(), "127.0.0.1", func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			plainSeen.Add(1)
+		}
+		if r.Header.Get("Authorization") != "" {
+			auth.Add(1)
+		}
+		io.WriteString(w, "x")
+	})}
+	go hs.Serve(wrap(inner))
+	defer hs.Close()
+	c := localAPIClient(state, inner.Addr().String(), "secret-token")
+	req, _ := http.NewRequest("GET", c.BaseURL+"/v1/info", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	if resp, err := c.HTTP.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("a server with another key answered")
+	}
+	if plainSeen.Load() != 0 || auth.Load() != 0 {
+		t.Errorf("plain requests %d, with a token %d", plainSeen.Load(), auth.Load())
 	}
 }
