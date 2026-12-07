@@ -169,7 +169,7 @@ func (c *CLI) exitCode(err error) int {
 	case errors.As(err, &ee):
 		return ee.Code
 	default:
-		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", err)
+		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", explain(err))
 		return 1
 	}
 }

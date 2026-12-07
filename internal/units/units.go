@@ -95,8 +95,9 @@ func AgentUnit() Unit { return Unit{Agent, agentUnit} }
 // SocketUnit is sheerglassd.socket for listen, which must be an IP literal
 // and a port (systemd's ListenStream takes no host names).
 //
-// FreeBind lets the socket bind the Tailscale address before tailscaled has
-// brought it up, so the socket is not ordered after tailscaled.service:
+// FreeBind lets the socket bind a private address that is not up yet (a
+// Tailscale IP before tailscaled has brought it up, say; it is harmless for
+// any other address), so the socket is not ordered after tailscaled.service:
 // sockets start before basic.target, which every normal service follows, so
 // that ordering would be a cycle at boot.
 func SocketUnit(listen string) (string, error) {

@@ -8,7 +8,7 @@ box. You should not need to read the code to do any of that. Agents that
 **Where to read it.** Every box serves this guide and the docs it links,
 for the release it runs, at `http://<box>:7700/llms.txt` and
 `http://<box>:7700/docs/agents.md` (no sign-in; the server listens only on
-the tailnet). `sheerglass docs` prints the same offline: `sheerglass docs`
+its private address). `sheerglass docs` prints the same offline: `sheerglass docs`
 lists the topics, and `sheerglass docs agents` prints this guide.
 
 A test keeps this guide in step with the CLI. Every `sheerglass` and
@@ -46,8 +46,8 @@ These come before everything else in this guide.
 ## How it fits together
 
 - **`sheerglassd`, the control plane.** It runs on a box as the user
-  `sheerglass`, behind `sheerglassd.socket`, and listens only on the box's
-  Tailscale IP, port 7700. It keeps:
+  `sheerglass`, behind `sheerglassd.socket`, and listens only on a private
+  address you choose (such as the box's Tailscale IP), port 7700. It keeps:
   - the desired state, settings and secrets vault in SQLite under
     `/var/lib/sheerglassd`;
   - a hash-chained audit log of every change.

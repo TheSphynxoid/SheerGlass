@@ -1,5 +1,5 @@
 // Command sheerglassd is the SheerGlass control plane: it holds desired state
-// and serves the API on the tailnet.
+// and serves the API on a private address you choose (such as your Tailscale IP).
 package main
 
 import (
@@ -48,7 +48,7 @@ subcommands:
   revoke-legacy-tokens         delete the owner tokens, once box.token works
   join-token [--replace NODE]  mint a single-use join token for sheerglass-agent join;
                                --replace lets it re-register the existing node NODE
-  serve                        serve the API and the web UI on the configured (Tailscale) address
+  serve                        serve the API and the web UI on the configured private address (such as your Tailscale IP)
   install-units                write the systemd units (the server's socket from listen, the update
                                units) and reload systemd
   release-config [--path FILE] write release.yaml (repo, API, this build's root keys) if it is absent

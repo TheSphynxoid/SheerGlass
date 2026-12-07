@@ -183,16 +183,16 @@ func SignInPage(p SignInProps) templ.Component {
 			}
 			if p.Version != "" {
 				var templ_7745c5c3_Var9 string
-				templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.JoinStringErrs("SheerGlass " + p.Version + " · tailnet only")
+				templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.JoinStringErrs("SheerGlass " + p.Version)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/signin.templ`, Line: 70, Col: 54}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/signin.templ`, Line: 70, Col: 33}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var9))
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 			} else {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "SheerGlass · tailnet only")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "SheerGlass")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

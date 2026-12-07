@@ -7,7 +7,8 @@
 # Required.
 node_name: "<node-name>"
 
-# The control plane, on the tailnet. Required.
+# The control plane, at the private address you chose for it (such as your
+# Tailscale IP). Required.
 server: "http://<tailscale-ip>:7700"
 
 # The node token `sheerglass-agent join` writes (mode 0600).

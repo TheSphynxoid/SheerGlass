@@ -232,3 +232,15 @@ func TestNavForPublicDropsTheBoxScreens(t *testing.T) {
 		}
 	}
 }
+
+func TestSidebarFootClaimsNoReachability(t *testing.T) {
+	for _, public := range []bool{false, true} {
+		got := renderString(t, SidebarWith("overview", "v1.2.3", false, false, public))
+		if !strings.Contains(got, "v1.2.3") || strings.Contains(strings.ToLower(got), "tailnet") {
+			t.Errorf("public=%v: foot = %q", public, got)
+		}
+	}
+	if got := renderString(t, SidebarWith("overview", "", false, false, true)); strings.Contains(strings.ToLower(got), "tailnet") {
+		t.Errorf("no version: %q", got)
+	}
+}

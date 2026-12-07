@@ -1,10 +1,13 @@
 # Installing SheerGlass on a box
 
 This installs the control plane (`sheerglassd`) and the agent
-(`sheerglass-agent`) on one Linux server that is on your tailnet, and points
+(`sheerglass-agent`) on one Linux server with a private address you choose (such as your
+Tailscale IP), and points
 the `sheerglass` CLI on your laptop at it. It assumes:
 
-- the box runs systemd, Docker and Tailscale, and you have root on it;
+- the box runs systemd and Docker, has a private address you choose for
+  `listen` (Tailscale is the usual choice, not a requirement), and you have
+  root on it;
 - the box has an LVM volume group with free space for SheerGlass's data;
 - you build the binaries on your laptop with `sh build.sh` (they land in
   `bin/linux-amd64/` or `bin/linux-arm64/`). `sh build.sh` first runs
@@ -416,7 +419,8 @@ The connection is plain HTTP inside the tailnet, which WireGuard encrypts,
 so the session cookie is not marked `Secure`. It is `HttpOnly` and
 `SameSite=Strict`, every change needs a per-session CSRF token from the same
 origin, and pages carry a strict Content-Security-Policy. Open the UI by
-exactly the address in `listen` (the Tailscale IP and port), not a MagicDNS
+exactly the address in `listen` (your private address and port, such as the
+Tailscale IP), not a MagicDNS
 name: sign-in and every other change made through any other host name are
 refused, which guards against DNS rebinding.
 

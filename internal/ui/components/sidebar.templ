@@ -127,7 +127,8 @@ templ navEntry(it NavItem, on bool) {
 }
 
 // sidebarShell is the sidebar around its nav (children): the wordmark on
-// top, the version at the foot.
+// top, the version at the foot (no claim about where the box is reachable:
+// the private and the public listener share this shell).
 templ sidebarShell(version string) {
 	<aside class="sidebar">
 		<a class="brand" href="/">
@@ -136,11 +137,9 @@ templ sidebarShell(version string) {
 		{ children... }
 		<div class="sidebar-foot">
 			if version != "" {
-				{ version + " · tailnet only" }
-			} else {
-				tailnet only
+				{ version }
+				{ " · " }
 			}
-			{ " · " }
 			<a class="sidebar-docs" href="/llms.txt">Docs</a>
 		</div>
 	</aside>

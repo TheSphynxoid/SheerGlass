@@ -5,6 +5,8 @@
 # makes requests wait instead of refusing them. sheerglassd-public.socket,
 # only when public_listen is set, does the same for the public listener; it is
 # wanted, not required, so a box without it starts as before.
+# tailscaled.service in After= and Wants= is for boxes that use a Tailscale
+# address; on a box without Tailscale it is harmless (a missing unit is skipped).
 [Unit]
 Description=SheerGlass control plane (sheerglassd)
 After=network-online.target tailscaled.service sheerglassd.socket sheerglassd-public.socket

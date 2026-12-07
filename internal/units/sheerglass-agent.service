@@ -1,6 +1,8 @@
 # SheerGlass agent. Installed by `sheerglassd install-units` (docs/install.md).
 # Runs as root: it talks to the Docker socket, chowns volume directories
 # and runs restic over the data root.
+# tailscaled.service in After= and Wants= is for boxes that use a Tailscale
+# address; on a box without Tailscale it is harmless (a missing unit is skipped).
 [Unit]
 Description=SheerGlass agent (sheerglass-agent)
 After=network-online.target tailscaled.service docker.service

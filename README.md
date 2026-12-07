@@ -29,7 +29,7 @@ cover the features and miss the point.
 
 - **`sheerglassd`** is the control plane: desired state, the secrets vault,
   the hash-chained audit log, the settings and the web UI. It runs as an
-  unprivileged user, listens only on the Tailscale address, and needs no
+  unprivileged user, listens only on a private address you choose (such as your Tailscale IP), and needs no
   Docker access.
 - **`sheerglass-agent`** runs on each machine as root. It polls the control
   plane for what should run, makes it so with Docker, and reports back.

@@ -1,5 +1,6 @@
-// Package api is the control plane HTTP JSON API served by sheerglassd on the
-// tailnet, and the Client used by the CLI (owner) and agents (nodes).
+// Package api is the control plane HTTP JSON API served by sheerglassd on a
+// private address its owner chooses (such as a Tailscale IP), and the Client
+// used by the CLI (owner) and agents (nodes).
 // Field names are snake_case on the wire; errors are {"error": "..."}.
 package api
 

@@ -14,7 +14,7 @@
 # The organisation records belong to. (default: default)
 org_default: default
 
-# The box's Tailscale address and port. Never 0.0.0.0 or an empty host:
+# A private address you choose, such as your Tailscale IP, and a port. Never 0.0.0.0 or an empty host:
 # sheerglassd refuses to listen on all interfaces.
 listen: "<tailscale-ip>:7700"
 
