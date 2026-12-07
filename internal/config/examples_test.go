@@ -23,7 +23,7 @@ func TestExampleConfigs(t *testing.T) {
 		commented []string
 	}{
 		{"../../deploy/sheerglassd.example.yaml", &Server{}, func(p string) error { _, err := LoadServer(p); return err }, nil},
-		{"../../deploy/agent.example.yaml", &Agent{}, func(p string) error { _, err := LoadAgent(p); return err }, nil},
+		{"../../deploy/agent.example.yaml", &Agent{}, func(p string) error { _, err := LoadAgent(p); return err }, []string{"server_pins"}},
 	} {
 		if err := c.load(c.path); err != nil {
 			t.Errorf("%s: %v", c.path, err)

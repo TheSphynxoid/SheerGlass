@@ -50,6 +50,22 @@ func (s *server) privateTLS(logw io.Writer) []func(net.Listener) net.Listener {
 	return []func(net.Listener) net.Listener{wrap}
 }
 
+// tokenPin is the pin a join token minted by init or join-token carries: the
+// certificate's, made now if there is none (the server makes the same one at
+// start). "" when none can be made; the token then has the form before
+// pinning and still works over plain http.
+func tokenPin(cfg *config.Server) string {
+	host, _, err := net.SplitHostPort(cfg.Listen)
+	if err != nil || cfg.StateDir == "" {
+		return ""
+	}
+	_, pin, err := api.EnsureServerCert(cfg.StateDir, host)
+	if err != nil {
+		return ""
+	}
+	return pin
+}
+
 // runTLS is `sheerglassd tls fingerprint|rotate`.
 func runTLS(args []string, out io.Writer) error {
 	if len(args) < 1 {
@@ -58,6 +74,8 @@ func runTLS(args []string, out io.Writer) error {
 	sub := args[0]
 	fs := flag.NewFlagSet("tls "+sub, flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
+	stage := fs.Bool("stage", false, "rotate: make the new key and certificate and print its pin, without serving it yet")
+	activate := fs.Bool("activate", false, "rotate: serve the staged key and certificate")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -75,6 +93,9 @@ func runTLS(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("tls: listen %q: %w", cfg.Listen, err)
 	}
+	if (*stage || *activate) && (sub != "rotate" || *stage == *activate) {
+		return errors.New("tls: --stage and --activate go with rotate, one at a time")
+	}
 	switch sub {
 	case "fingerprint":
 		_, pin, err := api.EnsureServerCert(cfg.StateDir, host)
@@ -84,6 +105,36 @@ func runTLS(args []string, out io.Writer) error {
 		fmt.Fprintln(out, pin)
 		return nil
 	case "rotate":
+		if *stage {
+			_, curPin, err := api.EnsureServerCert(cfg.StateDir, host)
+			if err != nil {
+				curPin = "(unreadable)"
+			}
+			pin, err := api.StageServerCert(cfg.StateDir, host)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "current pin: %s\nstaged pin:  %s\n\n"+
+				"Nothing the server serves has changed. The order for a rotation nobody is cut off by:\n"+
+				"  1. add the staged pin next to the current one on every node (server_pins in agent.yaml, then restart the agent)\n"+
+				"     and every CLI (sheerglass login --pin STAGED, which adds to server_pins);\n"+
+				"  2. run `sheerglassd tls rotate --activate` (as the server's user);\n"+
+				"  3. once every node and CLI works, remove the old pin from their lists.\n",
+				curPin, pin)
+			return nil
+		}
+		if *activate {
+			var old string
+			if _, p, err := api.EnsureServerCert(cfg.StateDir, host); err == nil {
+				old = p
+			}
+			pin, err := api.ActivateServerCert(cfg.StateDir)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "old pin: %s\nnew pin: %s\n\nA running sheerglassd serves it from its next connection. Remove the old pin from the nodes and CLIs once they all work.\n", old, pin)
+			return nil
+		}
 		var old string
 		if _, p, err := api.EnsureServerCert(cfg.StateDir, host); err == nil {
 			old = p
@@ -97,9 +148,10 @@ func runTLS(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "old pin: %s\nnew pin: %s\n\n"+
 			"A running sheerglassd serves the new certificate from its next connection, once it can read\n"+
 			"the files (run this as its user, `sudo -u sheerglass`; the server logs an ERROR if it cannot). Clients pinned to the old\n"+
-			"pin refuse it. The order to follow: add the new pin to every node and CLI (keeping the old one) before\n"+
-			"you rotate, then remove the old one. If you have rotated already, give them the new pin now:\n"+
-			"  sheerglass login --pin NEW ...     and      server_pins in agent.yaml\n",
+			"pin refuse it until they have the new one, so this immediate form cuts them off. Give them the new pin now:\n"+
+			"  sheerglass login --pin NEW ...     and      server_pins in agent.yaml\n"+
+			"Next time stage it: `sheerglassd tls rotate --stage` prints the new pin without serving it, so every node and\n"+
+			"CLI can hold the old and the new pin first; then `sheerglassd tls rotate --activate`.\n",
 			old, pin)
 		return nil
 	default:

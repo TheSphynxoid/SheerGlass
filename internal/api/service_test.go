@@ -722,7 +722,7 @@ func TestChecklistRegistryLoginAndFirstApp(t *testing.T) {
 		t.Error("registry-login not done with every node logged in")
 	}
 	// A second node that has not reported keeps it open.
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

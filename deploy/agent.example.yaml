@@ -10,6 +10,15 @@ node_name: "<node-name>"
 # The control plane, on the tailnet. Required.
 server: "http://<tailscale-ip>:7700"
 
+# The control plane's key pins (`sheerglassd tls fingerprint` on the box).
+# With an https:// server the agent trusts exactly these keys, never the
+# system roots, and never falls back to plain http. A join token minted by
+# this release carries the pin and `join` saves it in state_dir/server-pin, so
+# this list is for old tokens and for a certificate rotation: list the old
+# and the new pin (`sheerglassd tls rotate --stage`) until the rotation is
+# done, then drop the old.
+# server_pins: ["sha256:<64 hex digits>"]
+
 # The node token `sheerglass-agent join` writes (mode 0600).
 token_file: /etc/sheerglass/agent.token      # default
 

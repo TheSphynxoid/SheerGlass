@@ -22,7 +22,7 @@ func newKey(t *testing.T) (string, string) {
 
 func joinFor(t *testing.T, f *fixture) string {
 	t.Helper()
-	j, err := CreateJoinToken(context.Background(), f.st, f.log, org, "sheerglass")
+	j, err := CreateJoinToken(context.Background(), f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestReplaceRegistrationReplacesKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	p2, id2 := newKey(t)
-	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass")
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

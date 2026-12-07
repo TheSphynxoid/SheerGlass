@@ -252,7 +252,7 @@ func TestDeployExposedDomainNeedsIngressNode(t *testing.T) {
 func TestDeployExposedServiceOffIngressNodeFails(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

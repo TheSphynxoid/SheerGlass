@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 )
@@ -109,4 +110,67 @@ func (r *roundTripTo) RoundTrip(req *http.Request) (*http.Response, error) {
 	c := req.Clone(req.Context())
 	c.URL.Host = r.addr
 	return (&http.Transport{DisableKeepAlives: true}).RoundTrip(c)
+}
+
+func TestStageThenActivateRotation(t *testing.T) {
+	cfg, state := tlsConfig(t)
+	var cur, st, act, after bytes.Buffer
+	if err := run([]string{"tls", "fingerprint", "--config", cfg}, &cur); err != nil {
+		t.Fatal(err)
+	}
+	pin := strings.TrimSpace(cur.String())
+	if err := run([]string{"tls", "rotate", "--stage", "--config", cfg}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.String(), "current pin: "+pin) || strings.Count(st.String(), "sha256:") != 2 {
+		t.Fatalf("stage output:\n%s", st.String())
+	}
+	key, _ := os.ReadFile(filepath.Join(state, "tls", "next", "server.key"))
+	if len(key) == 0 || bytes.Contains(st.Bytes(), key) {
+		t.Error("no staged key, or the key is in the output")
+	}
+	run([]string{"tls", "fingerprint", "--config", cfg}, &after)
+	if after.String() != cur.String() {
+		t.Error("staging changed the pin in use")
+	}
+	if err := run([]string{"tls", "rotate", "--activate", "--config", cfg}, &act); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(act.String(), "old pin: "+pin) {
+		t.Errorf("activate output:\n%s", act.String())
+	}
+	after.Reset()
+	run([]string{"tls", "fingerprint", "--config", cfg}, &after)
+	if after.String() == cur.String() || !strings.Contains(st.String(), strings.TrimSpace(after.String())) {
+		t.Error("activation did not put the staged pin in use")
+	}
+	if err := run([]string{"tls", "rotate", "--activate", "--config", cfg}, &act); err == nil {
+		t.Error("a second activate succeeded")
+	}
+	if err := run([]string{"tls", "rotate", "--stage", "--activate", "--config", cfg}, &act); err == nil {
+		t.Error("--stage with --activate accepted")
+	}
+	if err := run([]string{"tls", "fingerprint", "--stage", "--config", cfg}, &act); err == nil {
+		t.Error("--stage on fingerprint accepted")
+	}
+}
+
+func TestJoinTokenCommandCarriesThePin(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := writeConfig(t, dir)
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	var fp, out bytes.Buffer
+	if err := run([]string{"tls", "fingerprint", "-config", cfgPath}, &fp); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"join-token", "-config", cfgPath}, &out); err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(out.String())
+	pin, secret := api.ParseJoinToken(fields[len(fields)-1])
+	if pin != strings.TrimSpace(fp.String()) || secret == "" {
+		t.Errorf("token carries pin %q, server's is %q", pin, strings.TrimSpace(fp.String()))
+	}
 }

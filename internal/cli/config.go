@@ -20,6 +20,11 @@ type Config struct {
 	// TokenFile holds the API token: one `sheerglass login` writes, or
 	// an owner or integration token.
 	TokenFile string `yaml:"token_file"`
+	// ServerPins are the pins ("sha256:...", from `sheerglassd tls
+	// fingerprint`) of the server's key. An https:// server is trusted only
+	// through them (any one; list the old and the new during `sheerglassd
+	// tls rotate`), never the system roots. `login --pin` adds one.
+	ServerPins []string `yaml:"server_pins"`
 }
 
 // DefaultConfigPath is cli.yaml under the user config directory:
@@ -98,5 +103,78 @@ func writeToken(path, token string) error {
 		return fmt.Errorf("token file %s: %w", path, err)
 	}
 	ok = true
+	return os.Chmod(path, 0o600)
+}
+
+// addServerPin adds pin to server_pins in the config file at path, keeping
+// the rest of the file (comments included) as it is, and does nothing when it
+// is listed already. The file is replaced through a temporary one, mode 0600.
+func addServerPin(path, pin string) error {
+	var doc yaml.Node
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("config: %w", err)
+	default:
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			return fmt.Errorf("config %s: %w", path, err)
+		}
+	}
+	if doc.Kind == 0 {
+		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("config %s: not a mapping", path)
+	}
+	var seq *yaml.Node
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "server_pins" {
+			seq = root.Content[i+1]
+		}
+	}
+	if seq == nil {
+		seq = &yaml.Node{Kind: yaml.SequenceNode}
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "server_pins"}, seq)
+	}
+	if seq.Kind != yaml.SequenceNode {
+		return fmt.Errorf("config %s: server_pins is not a list", path)
+	}
+	for _, n := range seq.Content {
+		if n.Value == pin {
+			return nil
+		}
+	}
+	seq.Style = 0
+	seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: pin})
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return fmt.Errorf("config %s: %w", path, err)
+	}
+	enc.Close()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".cli-*")
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return fmt.Errorf("config %s: write failed", path)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
+		return fmt.Errorf("config %s: %w", path, err)
+	}
 	return os.Chmod(path, 0o600)
 }

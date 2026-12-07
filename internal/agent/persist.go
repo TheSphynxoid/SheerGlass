@@ -19,6 +19,11 @@ const AssignmentFile = "assignment.json"
 // NodeIDFile holds the node id written by join.
 const NodeIDFile = "node-id"
 
+// ServerPinFile holds the control plane's pin(s), one per line, as the join
+// token carried it (written by join, read by run next to agent.yaml's
+// server_pins).
+const ServerPinFile = "server-pin"
+
 // persist writes a to <dir>/assignment.json.
 func persist(dir string, a *model.Assignment) error {
 	b, err := json.Marshal(a)

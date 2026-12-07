@@ -138,7 +138,7 @@ func TestSignInRefusals(t *testing.T) {
 func TestTokensCannotSignIn(t *testing.T) {
 	f := newUIFixture(t)
 	ctx := context.Background()
-	join, err := api.CreateJoinToken(ctx, f.st, f.log, fixtureOrg, "sheerglass")
+	join, err := api.CreateJoinToken(ctx, f.st, f.log, fixtureOrg, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

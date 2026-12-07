@@ -48,8 +48,10 @@ subcommands:
   join-token [--replace NODE]  mint a single-use join token for sheerglass-agent join;
                                --replace lets it re-register the existing node NODE
   serve                        serve the API and the web UI on the configured (Tailscale) address
-  tls fingerprint|rotate       print the private listener's server key pin; or make a new
-                               certificate and key and print the old and new pins
+  tls fingerprint|rotate [--stage|--activate]
+                               print the private listener's server key pin; or make a new
+                               certificate and key (--stage: print its pin, serve it only after
+                               --activate) and print the old and new pins
   install-units                write the systemd units (the server's socket from listen, the update
                                units) and reload systemd
   release-config [--path FILE] write release.yaml (repo, API, this build's root keys) if it is absent
@@ -173,7 +175,7 @@ func runInit(args []string, out io.Writer) error {
 	}); err != nil {
 		return err
 	}
-	join, err := api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass")
+	join, err := api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass", tokenPin(cfg))
 	if err != nil {
 		return err
 	}
@@ -238,9 +240,9 @@ func runJoinToken(args []string, out io.Writer) error {
 	log := audit.New(st)
 	var tok string
 	if *replace == "" {
-		tok, err = api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass")
+		tok, err = api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass", tokenPin(cfg))
 	} else {
-		tok, err = api.CreateReplaceJoinToken(ctx, st, log, cfg.OrgDefault, *replace, "sheerglass")
+		tok, err = api.CreateReplaceJoinToken(ctx, st, log, cfg.OrgDefault, *replace, "sheerglass", tokenPin(cfg))
 	}
 	if err != nil {
 		return err
@@ -248,6 +250,9 @@ func runJoinToken(args []string, out io.Writer) error {
 	what := "registers a new node name"
 	if *replace != "" {
 		what = fmt.Sprintf("re-registers node %s; its old node token stops working", *replace)
+	}
+	if p, _ := api.ParseJoinToken(tok); p != "" {
+		fmt.Fprintf(out, "The token carries this server's key pin (%s...): give the agent an https:// server URL.\n", p[:15])
 	}
 	fmt.Fprintf(out, "Join token (shown once; %s; %s).\nOn the machine, run: sheerglass-agent join --token <token>\n\n    %s\n",
 		api.JoinTokenValidity, what, tok)
@@ -477,6 +482,9 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		Store: st, Audit: log, Vault: vault, Data: newDataDriver(vault, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
 		UpdatePaths: serverUpdatePaths(cfg.StateDir),
+		// Join tokens carry the private listener's pin as it is on disk now,
+		// so a `tls rotate` is followed by the next token.
+		ServerPin: func() string { return localPin(cfg.StateDir) },
 		NewCloudflare: func(cf settings.Cloudflare, org string) ingress.Cloudflare {
 			// The token is read from the org's vault on every call.
 			e, _ := settings.Lookup("cloudflare.api_token")

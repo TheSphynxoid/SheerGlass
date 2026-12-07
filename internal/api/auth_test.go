@@ -265,7 +265,7 @@ func TestLastUsedFailureDoesNotFailTheRequest(t *testing.T) {
 // the agent its token is bad.
 func TestNodeLookupFailureIs500(t *testing.T) {
 	f := newFixture(t, time.Second)
-	reg, err := CreateJoinToken(context.Background(), f.st, f.log, org, "sheerglass")
+	reg, err := CreateJoinToken(context.Background(), f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

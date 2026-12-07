@@ -420,7 +420,7 @@ func TestRedeployKeepsConfigHashes(t *testing.T) {
 func TestTelemetryOnlyOnTelemetryNode(t *testing.T) {
 	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

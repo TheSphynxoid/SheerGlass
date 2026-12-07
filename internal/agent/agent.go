@@ -556,10 +556,29 @@ func markFailed(states []api.ContainerState, as *model.Assignment, err error) []
 // fails fast (5 s dial and TLS handshake), while the response-header wait
 // outlasts the server's long-poll. It has no overall timeout; each request
 // is bounded by PollTimeout or ReportTimeout through its context.
-func HTTPClient() *http.Client {
+//
+// With pins ("sha256:..."; any one may match) it trusts exactly those server
+// keys and speaks https only (api.PinnedHTTPClient); an unusable pin gives a
+// client that fails every request. Without pins it is the plain client.
+func HTTPClient(pins ...string) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	tr.TLSHandshakeTimeout = 5 * time.Second
 	tr.ResponseHeaderTimeout = api.DefaultPollTimeout + 30*time.Second
-	return &http.Client{Transport: tr}
+	c := &http.Client{Transport: tr}
+	if len(pins) == 0 {
+		return c
+	}
+	pc, err := api.PinnedHTTPClient(c, pins)
+	if err != nil {
+		return &http.Client{Transport: failingTransport{err}}
+	}
+	return pc
+}
+
+// failingTransport answers every request with err.
+type failingTransport struct{ err error }
+
+func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
 }

@@ -42,7 +42,7 @@ func twoNodesOf(t *testing.T, f *fixture) (*fixture, *Client, string) {
 func registerNodeNamed(t *testing.T, f *fixture, name string) (*Client, string) {
 	t.Helper()
 	ctx := context.Background()
-	joinTok, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	joinTok, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

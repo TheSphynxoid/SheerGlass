@@ -912,3 +912,29 @@ func TestReportRegistryHostsEmptyAndUnreadable(t *testing.T) {
 		t.Errorf("unreadable auth file: report = %s; want registry_hosts null", fs2.raw[0])
 	}
 }
+
+func TestHTTPClientWithPinsIsPinned(t *testing.T) {
+	// No pins: the timeouts client as before.
+	if _, ok := HTTPClient().Transport.(*http.Transport); !ok {
+		t.Fatal("an unpinned client changed its transport")
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	good := api.Pin(srv.Certificate())
+	other := "sha256:" + strings.Repeat("ab", 32)
+	ok := HTTPClient(other, good)
+	resp, err := ok.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("a listed pin: %v", err)
+	}
+	resp.Body.Close()
+	_, err = HTTPClient(other).Get(srv.URL)
+	var pm *api.PinMismatchError
+	if !errors.As(err, &pm) {
+		t.Fatalf("err = %v, want a pin mismatch", err)
+	}
+	// A pin that is not one fails closed.
+	if _, err := HTTPClient("nonsense").Get(srv.URL); err == nil {
+		t.Error("a malformed pin trusted the server")
+	}
+}

@@ -489,7 +489,7 @@ func TestReplaceClearsKeyAndFallsBackToPlaintext(t *testing.T) {
 	f := sealedGalerie(t)
 	ctx := context.Background()
 	f.keyNode(t)
-	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass")
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

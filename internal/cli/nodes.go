@@ -31,6 +31,9 @@ func (c *CLI) joinToken(ctx context.Context, args []string) error {
 	if *replace != "" {
 		what = fmt.Sprintf("re-registers node %s; its old node token stops working", *replace)
 	}
+	if p, _ := api.ParseJoinToken(tok); p != "" {
+		fmt.Fprintln(c.Stderr, "The token carries the server's key pin: give the agent an https:// server URL and it trusts exactly that key.")
+	}
 	fmt.Fprintf(c.Stdout, "Join token (shown once; %s; %s).\nOn the machine, run: sheerglass-agent join --token <token>\n\n    %s\n",
 		api.JoinTokenValidity, what, tok)
 	return nil

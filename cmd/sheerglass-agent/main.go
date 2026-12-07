@@ -112,8 +112,11 @@ func runJoin(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("node key: %w", err)
 	}
-	c := api.NewClient(cfg.Server, "")
-	c.HTTP = agent.HTTPClient()
+	tokenPin, _ := api.ParseJoinToken(*token)
+	c, err := newClient(cfg, "", tokenPin, out)
+	if err != nil {
+		return fmt.Errorf("join: %w", err)
+	}
 	resp, err := c.Register(ctx, *token, agent.NodeInfo(facts), seal.EncodePublic(key.Public))
 	if err != nil {
 		return fmt.Errorf("register: %w", err)
@@ -128,6 +131,11 @@ func runJoin(args []string, out io.Writer) error {
 	}
 	if err := agent.WriteFileAtomic(filepath.Join(cfg.StateDir, agent.NodeIDFile), []byte(resp.NodeID+"\n")); err != nil {
 		return fmt.Errorf("write node id: %w", err)
+	}
+	if tokenPin != "" {
+		if err := agent.WriteFileAtomic(filepath.Join(cfg.StateDir, agent.ServerPinFile), []byte(tokenPin+"\n")); err != nil {
+			return fmt.Errorf("write server pin: %w", err)
+		}
 	}
 	fmt.Fprintf(out, "joined as %s (node %s); node token written to %s\nstart it with: sheerglass-agent run\n",
 		cfg.NodeName, resp.NodeID, cfg.TokenFile)
@@ -173,8 +181,10 @@ func runRun(args []string) error {
 	}
 	defer rt.Close()
 	rt.AuthFile = cfg.RegistryAuthFile
-	c := api.NewClient(cfg.Server, tok)
-	c.HTTP = agent.HTTPClient()
+	c, err := newClient(cfg, tok, "", os.Stderr)
+	if err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
 	ag := agent.New(c, id, cfg.StateDir, rt)
 	// The login comes sealed; the agent opens it with the node's key.
 	rt.PullLogin = func(ctx context.Context, ref string) (*model.RegistryAuth, error) {

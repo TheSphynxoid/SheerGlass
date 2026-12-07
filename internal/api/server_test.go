@@ -155,7 +155,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if err != nil {
 		t.Fatal(err)
 	}
-	joinTok, err := CreateJoinToken(ctx, st, log, org, "sheerglass")
+	joinTok, err := CreateJoinToken(ctx, st, log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +638,7 @@ func TestSecretsAndEnvOverrides(t *testing.T) {
 func TestRegisterConsumesJoinToken(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +684,7 @@ func TestRegisterExistingNameNeedsReplaceToken(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	c := NewClient(f.http.URL, "")
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -702,10 +702,10 @@ func TestRegisterExistingNameNeedsReplaceToken(t *testing.T) {
 		t.Fatalf("refused token not reusable for a new name: %+v, %v", reg, err)
 	}
 
-	if _, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "nosuch", "sheerglass"); err == nil {
+	if _, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "nosuch", "sheerglass", ""); err == nil {
 		t.Error("replace token minted for an unknown node")
 	}
-	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass")
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1137,9 +1137,9 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 		var join string
 		var err error
 		if replace {
-			join, err = CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass")
+			join, err = CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass", "")
 		} else {
-			join, err = CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+			join, err = CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -1165,7 +1165,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 		}
 	}
 	// A token just inside the window still works.
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

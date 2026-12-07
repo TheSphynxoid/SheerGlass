@@ -27,6 +27,10 @@ import (
 
 // Options are the service's dependencies.
 type Options struct {
+	// ServerPin returns the private listener's current pin ("sha256:...",
+	// or "" when it has none); join tokens minted by the service carry it.
+	// nil: tokens carry none (the form before pinning).
+	ServerPin   func() string
 	Store       *store.Store
 	Audit       *audit.Log
 	Vault       *secrets.Vault
@@ -66,6 +70,7 @@ type Options struct {
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
+	serverPin   func() string // Options.ServerPin
 	st          *store.Store
 	log         *audit.Log
 	vault       *secrets.Vault
@@ -120,7 +125,7 @@ func NewService(opts Options) *Service {
 	s := &Service{
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
-		reschedule: opts.Reschedule, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
+		reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
 		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {

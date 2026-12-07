@@ -282,7 +282,7 @@ func TestNodeRunsOnlyOwnNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	joinTok, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	joinTok, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

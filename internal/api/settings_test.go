@@ -573,7 +573,7 @@ func TestRecomposeNamesBackupJobChange(t *testing.T) {
 func registerNode(t *testing.T, f *fixture, name string) string {
 	t.Helper()
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

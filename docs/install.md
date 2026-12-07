@@ -224,7 +224,10 @@ The domain, the registry, Cloudflare, ingress, backups, telemetry and service
 sizes are platform settings. They live in the database and are set in step 11.
 
 Edit `/etc/sheerglass/agent.yaml`: `node_name`, `server`
-(`http://<tailscale-ip>:7700`), `data_root: /srv/sheerglass` (required, an
+(`https://<tailscale-ip>:7700`: the join token carries the server's key pin,
+so the agent trusts exactly that key; `http://` still works and is what an
+agent from before pinning uses; for a token without a pin, list the server's
+pin under `server_pins`, see `sheerglassd tls fingerprint`), `data_root: /srv/sheerglass` (required, an
 absolute path), `location: datacenter`, `availability: always-on`.
 
 Leave `import_roots: []` for now. With it empty the agent refuses every

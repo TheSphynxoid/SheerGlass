@@ -34,7 +34,7 @@ func TestJoinRegistersAndWritesToken(t *testing.T) {
 	log := audit.New(st)
 	srv := httptest.NewServer(api.New(api.Options{Store: st, Audit: log}).Handler())
 	defer srv.Close()
-	join, err := api.CreateJoinToken(ctx, st, log, "default", "sheerglass")
+	join, err := api.CreateJoinToken(ctx, st, log, "default", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func newControlPlane(t *testing.T) *controlPlane {
 
 func (cp *controlPlane) joinToken(t *testing.T) string {
 	t.Helper()
-	tok, err := api.CreateJoinToken(context.Background(), cp.st, cp.log, "default", "sheerglass")
+	tok, err := api.CreateJoinToken(context.Background(), cp.st, cp.log, "default", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestJoinRefusesToDropStateForNewNodeID(t *testing.T) {
 	if err := join(cp1); err == nil || !strings.Contains(err.Error(), "--replace box1") {
 		t.Fatalf("rejoin with a plain join token: err = %v, want refusal naming --replace box1", err)
 	}
-	repl, err := api.CreateReplaceJoinToken(context.Background(), cp1.st, cp1.log, "default", "box1", "sheerglass")
+	repl, err := api.CreateReplaceJoinToken(context.Background(), cp1.st, cp1.log, "default", "box1", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestJoinRefusesToDropStateForNewNodeID(t *testing.T) {
 	}
 
 	// --reset-state moves the old assignment aside.
-	repl2, err := api.CreateReplaceJoinToken(context.Background(), cp2.st, cp2.log, "default", "box1", "sheerglass")
+	repl2, err := api.CreateReplaceJoinToken(context.Background(), cp2.st, cp2.log, "default", "box1", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

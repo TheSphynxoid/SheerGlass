@@ -102,6 +102,57 @@ func RotateServerCert(stateDir, listenHost string) (string, error) {
 	return pin, err
 }
 
+// nextDir is where a staged rotation's pair waits (state_dir/tls/next).
+const nextDir = "next"
+
+// StageServerCert makes a new key and certificate in state_dir/tls/next and
+// returns its pin, changing nothing the server uses. Give the pin to every
+// client (as an additional pin) first; ActivateServerCert then switches. A
+// staged pair already there is replaced.
+func StageServerCert(stateDir, listenHost string) (string, error) {
+	dir := filepath.Join(stateDir, tlsDir)
+	next := filepath.Join(dir, nextDir)
+	if err := os.MkdirAll(next, 0o700); err != nil {
+		return "", fmt.Errorf("tls: %w", err)
+	}
+	defer chownLike(stateDir, dir, next, filepath.Join(next, tlsKeyFile), filepath.Join(next, tlsCertFile))
+	_, pin, err := issue(next, listenHost, nil)
+	return pin, err
+}
+
+// ActivateServerCert makes the staged pair (StageServerCert) the one in use
+// and returns its pin. A running server serves it from its next handshake.
+func ActivateServerCert(stateDir string) (string, error) {
+	dir := filepath.Join(stateDir, tlsDir)
+	next := filepath.Join(dir, nextDir)
+	keyPEM, kerr := os.ReadFile(filepath.Join(next, tlsKeyFile))
+	certPEM, cerr := os.ReadFile(filepath.Join(next, tlsCertFile))
+	if kerr != nil || cerr != nil {
+		return "", errors.New("tls: nothing is staged (run `sheerglassd tls rotate --stage` first)")
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return "", errors.New("tls: the staged key and certificate do not match; stage again")
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return "", fmt.Errorf("tls: %w", err)
+	}
+	defer chownLike(stateDir, dir, filepath.Join(dir, tlsKeyFile), filepath.Join(dir, tlsCertFile))
+	// The key first, as issue does: a reader that sees the new key beside the
+	// old certificate keeps what it has until the certificate lands.
+	if err := writeAtomic(filepath.Join(dir, tlsKeyFile), keyPEM); err != nil {
+		return "", err
+	}
+	if err := writeAtomic(filepath.Join(dir, tlsCertFile), certPEM); err != nil {
+		return "", err
+	}
+	if err := os.RemoveAll(next); err != nil {
+		return "", fmt.Errorf("tls: %w", err)
+	}
+	return Pin(leaf), nil
+}
+
 // sanName is the name a certificate for host must verify for.
 func sanName(host string) string {
 	if host == "" {

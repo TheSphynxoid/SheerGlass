@@ -84,7 +84,7 @@ func TestChooseFollowerOneNodeAtATime(t *testing.T) {
 func nodeClient(t *testing.T, f *fixture, name string) (string, *Client) {
 	t.Helper()
 	ctx := context.Background()
-	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass")
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}

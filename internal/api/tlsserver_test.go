@@ -479,3 +479,43 @@ func TestCloseCancelsTheBackoffWait(t *testing.T) {
 type failingListener struct{ net.Listener }
 
 func (f *failingListener) Accept() (net.Conn, error) { return nil, tempErr{} }
+
+func TestStagedRotationChangesNothingUntilActivated(t *testing.T) {
+	dir := t.TempDir()
+	addr, pin, _ := serveTLS(t, dir, true)
+	staged, err := StageServerCert(dir, "127.0.0.1")
+	if err != nil || staged == pin || len(staged) != len("sha256:")+64 {
+		t.Fatalf("stage: %q, %v", staged, err)
+	}
+	// The running server and the next start still have the old key.
+	if _, _, err := get(tlsClient(pin), "https://"+addr+"/"); err != nil {
+		t.Fatalf("after staging, the old pin no longer works: %v", err)
+	}
+	if _, got, _ := EnsureServerCert(dir, "127.0.0.1"); got != pin {
+		t.Fatal("staging changed the certificate in use")
+	}
+	// Staging again replaces the staged pair.
+	again, err := StageServerCert(dir, "127.0.0.1")
+	if err != nil || again == staged {
+		t.Fatalf("restage: %q, %v", again, err)
+	}
+	got, err := ActivateServerCert(dir)
+	if err != nil || got != again {
+		t.Fatalf("activate: %q, %v; want %q", got, err, again)
+	}
+	var ok bool
+	for i := 0; i < 50 && !ok; i++ {
+		_, _, err := get(tlsClient(again), "https://"+addr+"/")
+		ok = err == nil
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !ok {
+		t.Error("the running server did not serve the activated certificate")
+	}
+	if _, err := ActivateServerCert(dir); err == nil {
+		t.Error("activate with nothing staged succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tls", "next")); err == nil {
+		t.Error("the staged pair was left behind")
+	}
+}

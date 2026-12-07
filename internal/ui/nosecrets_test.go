@@ -134,7 +134,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	}
 
 	// A node, and the settings a deploy needs.
-	join, err := api.CreateJoinToken(ctx, f.st, f.log, fixtureOrg, "sheerglass")
+	join, err := api.CreateJoinToken(ctx, f.st, f.log, fixtureOrg, "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
