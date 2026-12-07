@@ -245,7 +245,7 @@ func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 	cl := api.NewClient(cfg.Server, "")
 	acc, err := cl.AcceptInvite(ctx, strings.TrimSpace(pos[0]), name, pw)
 	if err != nil {
-		return err
+		return noSavedToken(err)
 	}
 	fmt.Fprintf(c.Stdout, "Account %s created. Add it to your authenticator app; it will not be shown again.\n", name)
 	if err := identity.WriteEnrolment(c.Stdout, acc.TOTPURI); err != nil {

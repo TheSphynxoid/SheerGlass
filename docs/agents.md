@@ -999,6 +999,8 @@ stalls before the upgrade starts, and the box keeps its old release.
 
 ## Where to look when something is wrong
 
+The CLI printing "your saved token no longer works" means the server refused the saved token (revoked, for example when the authenticator was reset or the token rotated): run `sheerglass login` (or `sheerglass login --confirm` after an authenticator reset).
+
 | Symptom | Look at |
 |---|---|
 | Which commit is live | `sheerglass app <app>` prints `commit: <short sha>` (`-dirty` when the work tree had changes) and a COMMIT column per deployment. A redeploy or rollback keeps the commit of the deployment it re-runs. None is recorded when the deploy ran outside a git repository. |

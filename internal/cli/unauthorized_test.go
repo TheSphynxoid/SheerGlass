@@ -65,3 +65,15 @@ func TestOtherStatusMessagesAreUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestInviteRefusalIsNotATokenMessage(t *testing.T) {
+	h := newHarness(t)
+	h.cli.Stdin = strings.NewReader("dana\nA password 12345\nA password 12345\n")
+	// The harness answers 401 to any request without the owner token.
+	if code := h.run("accept-invite", "bad-code"); code == 0 {
+		t.Fatal("accept-invite succeeded")
+	}
+	if got := h.stderr.String(); strings.Contains(got, "saved token") {
+		t.Errorf("stderr = %q", got)
+	}
+}
