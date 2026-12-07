@@ -124,6 +124,7 @@ type fakeServer struct {
 	reports []api.Report
 	raw     []string
 	afters  []int64
+	pollAt  []time.Time // when each poll arrived
 	srv     *httptest.Server
 	// always, if set, is served on every poll (like a server whose stored
 	// generation stays above after).
@@ -151,6 +152,27 @@ type fakeServer struct {
 	keyedPoll   []bool // per poll: had a report with a public key arrived before it
 	challenge   string
 	refuseKey   bool
+	// noKeyField makes a report that carries a key answer 400 "unknown
+	// field", as a server from before node keys does.
+	noKeyField bool
+}
+
+func (fs *fakeServer) reportCount() int {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return len(fs.reports)
+}
+
+// wantPollGapsAtLeast fails unless every two polls were at least d apart.
+func (fs *fakeServer) wantPollGapsAtLeast(t *testing.T, d time.Duration) {
+	t.Helper()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for i := 1; i < len(fs.pollAt); i++ {
+		if gap := fs.pollAt[i].Sub(fs.pollAt[i-1]); gap < d {
+			t.Errorf("polls %d and %d were %s apart, want a back-off of at least %s", i-1, i, gap, d)
+		}
+	}
 }
 
 func newFakeServer(t *testing.T, as ...*model.Assignment) *fakeServer {
@@ -166,6 +188,7 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		fs.mu.Lock()
 		fs.afters = append(fs.afters, after)
+		fs.pollAt = append(fs.pollAt, time.Now())
 		fs.versions = append(fs.versions, r.URL.Query().Get("version"))
 		fs.queries = append(fs.queries, r.URL.RawQuery)
 		keyed := false
@@ -214,7 +237,12 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		fs.reports = append(fs.reports, rep)
 		fs.raw = append(fs.raw, string(b))
 		refuse := fs.refuseKey && rep.PublicKey != ""
+		oldServer := fs.noKeyField && rep.PublicKey != ""
 		fs.mu.Unlock()
+		if oldServer {
+			http.Error(w, `{"error":"bad request body: json: unknown field \"public_key\""}`, http.StatusBadRequest)
+			return
+		}
 		if refuse {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -593,12 +621,9 @@ func TestBacksOffWhenRunningFails(t *testing.T) {
 	rt := &fakeRuntime{runningErr: errors.New("cannot connect to the Docker daemon")}
 	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
 	a.Backoff, a.MaxBackoff = 20*time.Millisecond, 40*time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	a.Run(ctx)
-	if n := fs.polls(); n > 15 || n < 2 {
-		t.Fatalf("%d polls in 300ms; want a backed-off retry (2..15)", n)
-	}
+	a.keyAcked = true // the key is known; only the runtime fails
+	runFor(t, a, func() bool { return fs.polls() >= 3 && fs.reportCount() >= 1 })
+	fs.wantPollGapsAtLeast(t, a.Backoff)
 	if got := rt.appliedGens(); len(got) != 0 {
 		t.Fatalf("applied %v while containers are unknown", got)
 	}
@@ -620,12 +645,9 @@ func TestBacksOffWhenPersistFails(t *testing.T) {
 	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
 	a.Backoff, a.MaxBackoff = 20*time.Millisecond, 40*time.Millisecond
 	a.persist = func(string, *model.Assignment) error { return errors.New("no space left on device") }
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	a.Run(ctx)
-	if n := fs.polls(); n > 15 || n < 2 {
-		t.Fatalf("%d polls in 300ms; want a backed-off retry (2..15)", n)
-	}
+	a.keyAcked = true
+	runFor(t, a, func() bool { return fs.polls() >= 3 })
+	fs.wantPollGapsAtLeast(t, a.Backoff)
 	if got := rt.appliedGens(); len(got) != 0 {
 		t.Fatalf("applied %v without persisting", got)
 	}

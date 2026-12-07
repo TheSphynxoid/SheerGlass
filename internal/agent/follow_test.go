@@ -197,17 +197,18 @@ func TestAgentSendsItsVersionWritesLastReportAndReportsTheOutcomeOnce(t *testing
 // outcome is dropped, not every report after it.
 func TestAnOutcomeTheServerRefusesIsDropped(t *testing.T) {
 	var mu sync.Mutex
-	refused := 0
+	refused, accepted := 0, 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/report") {
 			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			defer mu.Unlock()
 			if strings.Contains(string(b), `"upgrade"`) {
-				mu.Lock()
 				refused++
-				mu.Unlock()
 				http.Error(w, `{"error":"unknown field \"upgrade\""}`, http.StatusBadRequest)
 				return
 			}
+			accepted++
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -218,10 +219,18 @@ func TestAnOutcomeTheServerRefusesIsDropped(t *testing.T) {
 	if err := WriteUpgradeResult(p, UpgradeResult{UpgradeRecord: api.UpgradeRecord{Event: "completed", To: "v0.5.0"}}); err != nil {
 		t.Fatal(err)
 	}
+	// The condition is the server's own count (a refusal, then the report
+	// without the outcome); the agent is stopped before its result file is
+	// read once, so a read never races the file's atomic rewrite.
 	runFor(t, a, func() bool {
-		res, err := ReadUpgradeResult(p)
-		return err == nil && res.Reported
+		mu.Lock()
+		defer mu.Unlock()
+		return refused >= 1 && accepted >= 1
 	})
+	res, err := ReadUpgradeResult(p)
+	if err != nil || !res.Reported {
+		t.Fatalf("result after the refusal: %+v, %v", res, err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if refused != 1 {

@@ -448,6 +448,42 @@ func TestRefusedKeyIsDroppedFromReportsNotTheReport(t *testing.T) {
 	}
 }
 
+// A server from before node keys refuses a report that carries one for its
+// unknown field: the key is dropped for the run, the report goes again
+// without it, and polling goes on.
+func TestAServerWithoutNodeKeysIsReportedToWithoutOne(t *testing.T) {
+	dir := t.TempDir()
+	nodeKey(t, dir)
+	if err := persist(dir, asg(1, "sg-a-web")); err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServer(t)
+	fs.noKeyField = true
+	a := newTestAgent(t, fs.srv.URL, dir, &fakeRuntime{})
+	runFor(t, a, func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		n := 0
+		for _, r := range fs.reports {
+			if r.PublicKey == "" && r.Generation == 1 {
+				n++
+			}
+		}
+		return n >= 1 && len(fs.afters) >= 3
+	})
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	withKey := 0
+	for _, r := range fs.reports {
+		if r.PublicKey != "" {
+			withKey++ // the refused one, recorded before it was refused
+		}
+	}
+	if withKey != 1 {
+		t.Errorf("the key was sent %d times, want once", withKey)
+	}
+}
+
 func TestOpenAssignmentOpensOnlyListedNamesAndBackupPasswords(t *testing.T) {
 	dir := t.TempDir()
 	k := nodeKey(t, dir)

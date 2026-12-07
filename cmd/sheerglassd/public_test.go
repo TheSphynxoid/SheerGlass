@@ -368,33 +368,24 @@ func TestInstallUnitsRemovesThePublicSocketWhenUnset(t *testing.T) {
 	}
 }
 
-// public.nodes is read at each request: saving it opens or closes the node
-// routes on the running public listener, with no restart.
-func TestPublicNodesRoutesFollowTheSetting(t *testing.T) {
+// public.nodes cannot be turned on yet (it waits for bring-your-own-node):
+// the save is refused and the node routes stay closed on the public
+// listener. (The routes' own open case is covered in internal/api, with the
+// surface built for nodes=true.)
+func TestPublicNodesCannotBeTurnedOnYet(t *testing.T) {
 	f := newPublicFixture(t, "auto")
 	f.s.public.Nodes = nil // follow the settings
 	f.serve(t)
 	waitUp(t, f.public)
 	auth := map[string]string{"Authorization": "Bearer " + f.box, "X-Forwarded-For": "203.0.113.9"}
 	status := func() int { return f.get(t, f.public, "/v1/nodes/n1/assignment", auth).StatusCode }
+	v, _ := json.Marshal(true)
+	_, err := f.srv.Service().SaveSettings(context.Background(), api.OwnerActor(f.s.cfg.OrgDefault, api.SourceCLI),
+		api.SettingsRequest{Values: map[string]json.RawMessage{"public.nodes": v}}, false)
+	if err == nil || !strings.Contains(err.Error(), "bring-your-own-node") {
+		t.Fatalf("public.nodes=true: err = %v", err)
+	}
 	if got := status(); got != http.StatusNotFound {
-		t.Fatalf("node route with public.nodes unset = %d, want 404", got)
-	}
-	save := func(on bool) {
-		t.Helper()
-		v, _ := json.Marshal(on)
-		_, err := f.srv.Service().SaveSettings(context.Background(), api.OwnerActor(f.s.cfg.OrgDefault, api.SourceCLI),
-			api.SettingsRequest{Values: map[string]json.RawMessage{"public.nodes": v}}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	save(true)
-	if got := status(); got == http.StatusNotFound {
-		t.Errorf("node route after public.nodes=true = 404, want it served (any other answer)")
-	}
-	save(false)
-	if got := status(); got != http.StatusNotFound {
-		t.Errorf("node route after public.nodes=false = %d, want 404 again", got)
+		t.Errorf("node route after the refused save = %d, want 404", got)
 	}
 }

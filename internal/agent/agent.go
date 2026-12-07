@@ -443,6 +443,21 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	}
 	err := a.Client.Report(ctx, a.NodeID, r)
 	var ae *api.Error
+	// A server older than the key fields refuses the report for strict
+	// decoding: it knows no key, so this run offers none and the report goes
+	// on without it (as with "upgrade" below). Tried before and after that
+	// case, since a server reports only the first unknown field.
+	dropUnknownKey := func() {
+		if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			(strings.Contains(ae.Message, `unknown field "public_key"`) || strings.Contains(ae.Message, `unknown field "key_proof"`)) {
+			a.keyRefused = true
+			a.keyProof = ""
+			a.logf("sheerglass-agent: the server is older than node keys and refused this node's key; it is not offered again until the agent restarts (upgrade the server first)")
+			r.PublicKey, r.KeyProof = "", ""
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
+	dropUnknownKey()
 	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message != api.ErrKeyProofRequired {
 		// The outcome must never block reports: send the same report
 		// without it at once, and offer the outcome again at the next poll,
@@ -463,6 +478,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 		r.Upgrade = nil
 		err = a.Client.Report(ctx, a.NodeID, r)
 	}
+	dropUnknownKey()
 	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message == api.ErrKeyProofRequired {
 		// The server holds another key for this node and will take a new
 		// one only from a node that can prove it holds that key. The

@@ -83,7 +83,14 @@ func WriteFileAtomic(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	err = os.Rename(tmp, path)
+	// Windows refuses a rename over a file another process has open at that
+	// moment (a reader); the window is brief, so wait it out.
+	for i := 0; err != nil && isWindows && i < 20; i++ {
+		time.Sleep(5 * time.Millisecond)
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		return err
 	}
 	ok = true
