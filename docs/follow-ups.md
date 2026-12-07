@@ -492,6 +492,34 @@ listed.
   with its first report, after the first assignment may have been served
   plaintext (it is re-sealed at once). A joined agent sends its key at
   registration and has no such window.
+- **`ConfigHash` is an unkeyed SHA-256 over the plaintext env.** Anyone who
+  can read the stored assignments can test a guess for a low-entropy secret
+  against it. Fix: key it (HMAC with a server secret) when fragments are
+  sealed.
+- **The refusal of a key without proof is matched on its message text.** A
+  stable error code would survive rewording across versions.
+- **The agent refuses `https://` without a pin.** That is right for the
+  private listener, but a node that reaches a public hostname (a tenant's own
+  node) needs system roots; add it with bring-your-own-node.
+- **Join tokens minted through the API, the CLI or the UI do not warn while a
+  certificate pair is staged** (only `sheerglassd join-token` does: the service
+  has no state directory). Such a token carries the old pin only; the node
+  needs `sheerglass-agent pins add <new pin>` before `tls rotate --activate`.
+- **The Nodes page does not show which transport a node used.** Turning
+  plain HTTP off is checked by hand (last seen, agent journals). Record the
+  transport per report and show it.
+- **TLS-only is not the default.** `listen.plain_http` defaults to true so an
+  upgrade changes nothing. Make TLS-only the default for new boxes, then
+  remove plain HTTP from the private listener.
+- **Existing CLI configs are not migrated to pins.** A laptop that signed in
+  over `http://` stays on it until it runs `sheerglass login --server https://...
+  --pin ...`. `login` could offer the pin of a listener it reaches.
+- **The self-backup does not hold `tls/server.key`.** A box rebuilt from
+  backup gets a new key and a new pin, and every client needs the new pin.
+- **SQLite free pages and the WAL** may hold plaintext secrets written before
+  a node had a key or before fragments are sealed. Run `VACUUM` (and
+  checkpoint the WAL) after every node is keyed and fragments are sealed;
+  nothing does it yet.
 - **The first recompose after upgrading raises every node's generation once**
   (the assignment gains `secret_env`); no container is recreated.
 

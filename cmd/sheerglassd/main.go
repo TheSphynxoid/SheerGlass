@@ -188,7 +188,7 @@ It is the only way to decrypt the secret vault and backups if this machine is lo
 
 The master key alone does not protect secrets: the state database
 (%s) also holds resolved secret values in plaintext, in its app fragments
-and node assignments. Treat it and every copy of it as secret: keep it mode
+and in the assignments of nodes that have no key yet. Treat it and every copy of it as secret: keep it mode
 0600, readable only by the sheerglass user (chown -R sheerglass:sheerglass
 and chmod -R go= the state directory now), and back it up only to restic
 repositories, which encrypt.

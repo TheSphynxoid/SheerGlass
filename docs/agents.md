@@ -959,6 +959,55 @@ On every node, `sheerglass-agent` runs as root:
 
 Installing a new box follows [install.md](install.md) step by step.
 
+### Sealed secrets and the TLS-only switch-over
+
+Secret values bound for a node are sealed to that node's key (`node.key` in
+the agent's state directory); only that agent opens them. The full story is
+in [install.md](install.md#sealed-secrets-node-keys-and-tls-on-the-private-listener).
+What an operator does:
+
+- **Is every node keyed?** `sheerglass status` warns `Secrets bound for
+  <node>, ... are not sealed: upgrade the agent on each` and names the nodes
+  with no key; `sheerglass status --json` has `"sealing": true` per node. No
+  warning means every node is keyed. Upgrading a box does not key its nodes;
+  upgrading each agent does (it makes its key on first start).
+- **A keyed node refuses plaintext.** An agent too old to open sealed values
+  gets 409 `agent too old to open sealed secrets` from the assignment, run and
+  registry routes. Upgrade that agent.
+- **Rotate a node's key:** on the node, `sheerglass-agent rotate-key`. It needs
+  the running agent and the old key; the control plane re-seals to the new key
+  and `sheerglass status` warns for 7 days that the key changed.
+- **A node lost its key:** `sheerglass join-token --replace <node>`, then
+  `sheerglass-agent join --token <token>` on the node. Nothing else replaces a
+  key.
+- **Still plaintext in `state.db`:** app fragments, the pending env of queued
+  runs, and the assignment of an unkeyed node (see follow-ups.md).
+
+Switching the private listener to TLS only, in this order (each step can be
+undone; nothing is cut off before the last):
+
+1. Upgrade every agent; `sheerglass status` shows no "not sealed" warning.
+2. Read the pin: `sudo -u sheerglass sheerglassd tls fingerprint`, or the part
+   of a new join token between its first two dots.
+3. On each node, set `server: https://<host>:<port>` and `server_pins:
+   [sha256:...]` in agent.yaml (or `sheerglass-agent pins add sha256:...`)
+   and restart the agent. A node joined with a new token already has its pin
+   (`sheerglass-agent pins list`).
+4. On each CLI: `sheerglass login --server https://<host>:<port> --pin
+   sha256:...`.
+5. Confirm each node's LAST SEEN advances in `sheerglass status` and the
+   agents' journals show no connection errors, from every CLI.
+6. `sheerglass settings set listen.plain_http=false`. Plain clients now get
+   HTTP 426. Roll back with `listen.plain_http=true` from a pinned CLI. Run
+   `sheerglass upgrade` (nothing newer is fine) to see the health check
+   passes over TLS.
+
+To change the certificate without cutting anyone off: `sheerglassd tls rotate
+--stage`, add the printed pin on every node and CLI, `sheerglassd tls rotate
+--activate`, then retire the old pin (`sheerglass-agent pins remove <old>`).
+`sheerglassd tls rotate` alone cuts off every client that has only the old
+pin. `sheerglassd tls` reference: "Nodes and tokens" above.
+
 ### Upgrade and roll back a box
 
 ```sh
@@ -1075,6 +1124,9 @@ stalls before the upgrade starts, and the box keeps its old release.
 | A container keeps restarting | `sheerglass logs <app> <service> --since 10m` |
 | An image will not pull | `registry` and `registry.pull_token` (`settings get`), the node's `docker login` |
 | A node looks silent | `status` (its last-seen time); on the box, `journalctl -u sheerglass-agent` |
+| `status` warns a node's secrets "are not sealed" | That node's agent has no key: upgrade it (`sheerglass-agent version`), restart it, and see "Sealed secrets and the TLS-only switch-over" |
+| An agent says it cannot open an assignment, or 409 `agent too old to open sealed secrets` | Lost `node.key` (re-join with `sheerglass join-token --replace <node>`) or an agent older than sealing (upgrade it) |
+| An agent or the CLI says the server's pin does not match | The certificate changed (`sudo -u sheerglass sheerglassd tls fingerprint` shows the current pin); add it with `sheerglass-agent pins add` or `sheerglass login --pin` |
 | The API does not answer | on the box, `systemctl status sheerglassd.socket sheerglassd` and `journalctl -u sheerglassd` |
 | A run is `failed` "lost" | Its node took it and did not start it within an hour, did not report within 10 minutes of its deadline, or none fetched it for a day: `sheerglass runs show <id>`, `journalctl -u sheerglass-agent` on the node. Start it again by hand (its `--env` is gone). |
 | A run is `timed_out` | It reached its `--timeout` (default 1h, 24h at most): `sheerglass runs logs <id>`; run again with a longer `--timeout` |
