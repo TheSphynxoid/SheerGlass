@@ -308,3 +308,23 @@ func sortedKeys[V any](m map[string]V) []string {
 	slices.Sort(ks)
 	return ks
 }
+
+func validPublicMode(s string) error {
+	switch s {
+	case PublicOff, PublicTunnel, PublicDirect:
+		return nil
+	}
+	return fmt.Errorf("%q must be %s, %s or %s", s, PublicOff, PublicTunnel, PublicDirect)
+}
+
+// validPublicHostname accepts "" (no hostname) or a lowercase host name of
+// at least two labels.
+func validPublicHostname(s string) error {
+	if s == "" {
+		return nil
+	}
+	if err := validDomain(s); err != nil {
+		return fmt.Errorf("%q must be a lowercase host name such as sheerglass.example.net (no scheme, port or path)", s)
+	}
+	return nil
+}

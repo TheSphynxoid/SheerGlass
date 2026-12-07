@@ -485,6 +485,26 @@ sheerglass settings set --dry-run telemetry.enabled=true \
   'telemetry.images={"otel": "otel/opentelemetry-collector-contrib:<version>", "victoriametrics": "victoriametrics/victoria-metrics:<version>", "victorialogs": "victoriametrics/victoria-logs:<version>"}'
 ```
 
+**Public entry** (optional, off by default). Sign-in, invites and the tenant
+UI and API can be reached from the internet through a hostname of your own;
+Platform, settings, upgrades and node registration never are. First set
+`public_listen` (step 6) and make sure every owner, admin and operator has
+set up two-factor sign-in. Then, for a hostname in one of `cloudflare.zones`
+(Cloudflare must be on):
+
+```sh
+sheerglass settings set --dry-run public.mode=tunnel public.hostname=sheerglass.example.net
+```
+
+Tunnel mode routes the hostname through your Cloudflare tunnel to the public
+listener and writes the same tagged DNS record apps get; a record SheerGlass
+does not manage is left alone with a warning. `public.mode=off` removes the
+route and deletes only the record SheerGlass tagged. The ingress node must be
+this box. Turning it on is refused until every account that needs it has
+confirmed two-factor sign-in (the refusal names them). Node routes are on the
+public hostname only while `public.nodes` is true. Direct mode (the box
+answering on ports 80 and 443 itself) is not available yet.
+
 Every setting is listed in the reference at the end of this page.
 
 ## Upgrading
@@ -1110,6 +1130,32 @@ cloudflared image. Type: string. Default: `"cloudflare/cloudflared:latest"`. Sco
 The container image for cloudflared, which connects the ingress node to Cloudflare's tunnel.
 
 Example: `cloudflare/cloudflared:latest`
+
+### Public entry
+
+#### `public.mode`
+
+Public entry mode. Type: string. Default: `"off"`. Scope: server. Applies: recompose.
+
+Whether the sign-in page, invites and the tenant UI and API are reachable from the internet, and how: off (only the private listener), tunnel (a route for public.hostname through your Cloudflare tunnel) or direct (the box answers on its own ports 80 and 443 with its own certificate). It needs public.hostname and the ingress node, which must be the box sheerglassd runs on, and `public_listen` set in sheerglassd.yaml. Turning it on is refused until every owner, admin and operator account has confirmed two-factor sign-in. Platform, settings, upgrades and node registration stay on the private listener.
+
+Example: `tunnel`
+
+#### `public.hostname`
+
+Public hostname. Type: string. Default: `""`. Scope: server. Applies: recompose.
+
+The host name people use to reach SheerGlass from the internet. In tunnel mode it must be in one of cloudflare.zones (SheerGlass adds its tunnel route and a DNS record it tags, and never changes a record it does not manage); it must not be a domain an app exposes.
+
+Example: `sheerglass.example.net`
+
+#### `public.nodes`
+
+Node routes on the public entry. Type: bool. Default: `false`. Scope: server. Applies: recompose.
+
+Whether nodes may reach the control plane through the public hostname. Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only.
+
+Example: `true`
 
 ### Backups
 

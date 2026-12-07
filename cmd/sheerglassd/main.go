@@ -331,9 +331,10 @@ func (s *server) serveListeners(ctx context.Context, h, ph http.Handler) error {
 
 // publicState is where the public listener reads the public entry's state:
 // the mode (off, tunnel, direct), the hostname, whether node routes are on,
-// and the TCP peers that may speak for a client. A nil field is the safe
-// value: mode off, no hostname, no node routes, the ingress proxies' pinned
-// addresses.
+// and the TCP peers that may speak for a client. A nil field follows the
+// default org's settings at each request (public.mode, public.hostname,
+// public.nodes; off, empty and false until the owner opts in) and the
+// ingress proxies' pinned addresses.
 type publicState struct {
 	Mode, Host func() string
 	Nodes      func() bool
@@ -357,6 +358,18 @@ func defaultProxyPeers(s *server) func() []netip.Addr {
 	}
 }
 
+// publicSetting reads one of the default org's public.* settings at each
+// call; "" (off, no hostname) when they cannot be read.
+func (s *server) publicSetting(get func(settings.Public) string) func() string {
+	return func() string {
+		snap, err := s.holder.For(context.Background(), s.cfg.OrgDefault)
+		if err != nil {
+			return ""
+		}
+		return get(snap.Public)
+	}
+}
+
 // publicHandler is everything the public listener answers: the same pieces
 // as handler, built on the public surface (only the public-class routes
 // exist, the rest are 404 by construction), behind the public entry's gate
@@ -366,18 +379,18 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	str := func(f func() string) func() string {
-		return func() string {
-			if f == nil {
-				return ""
-			}
-			return f()
-		}
+	mode, host, nodes := s.public.Mode, s.public.Host, s.public.Nodes
+	if mode == nil {
+		mode = s.publicSetting(func(p settings.Public) string { return p.Mode })
 	}
-	mode, host := str(s.public.Mode), str(s.public.Host)
-	nodes := s.public.Nodes
+	if host == nil {
+		host = s.publicSetting(func(p settings.Public) string { return p.Hostname })
+	}
 	if nodes == nil {
-		nodes = func() bool { return false }
+		nodes = func() bool {
+			snap, err := s.holder.For(context.Background(), s.cfg.OrgDefault)
+			return err == nil && snap.Public.Nodes
+		}
 	}
 	peers := s.public.Peers
 	if peers == nil {

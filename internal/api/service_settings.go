@@ -26,7 +26,7 @@ import (
 // on the group's kind (settings.Apply):
 //   - live (General): read from the snapshot at each request;
 //   - next deploy (Sizes): read by each deploy;
-//   - recompose (Ingress, Telemetry): the nodes that hold the platform
+//   - recompose (Ingress, Public entry, Telemetry): the nodes that hold the platform
 //     containers, before or after the save, are recomposed;
 //   - reconnect (Cloudflare): the client is rebuilt from the snapshot at
 //     its next use;
@@ -111,6 +111,11 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	}
 	g := saveGroup(req.Values)
 	keys := slices.Sorted(maps.Keys(req.Values))
+	if g == settings.GroupPublic {
+		if err := s.checkPublicSave(ctx, a.Org, keys, proposed); err != nil {
+			return SettingsResult{}, err
+		}
+	}
 	res := SettingsResult{Group: string(g), DryRun: dryRun}
 	out, err := s.applyGroup(ctx, a.Org, g, keys, cur, proposed, true)
 	if err != nil {
@@ -277,6 +282,8 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 		return s.applyBackups(ctx, org, cur, dryRun)
 	case settings.GroupIngress:
 		return s.applyRecompose(ctx, org, old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
+	case settings.GroupPublic:
+		return s.applyPublic(ctx, org, old, cur, dryRun)
 	case settings.GroupTelemetry:
 		return s.applyRecompose(ctx, org, old, cur, []string{old.Telemetry.Node, cur.Telemetry.Node}, dryRun)
 	}

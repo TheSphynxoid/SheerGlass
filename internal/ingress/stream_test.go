@@ -226,7 +226,7 @@ func (r *rig) labels(svc string) map[string]string {
 func (r *rig) assignment(routes []ingress.Route) *model.Assignment {
 	r.t.Helper()
 	conf := config.IngressConf{EdgeSubnet: r.edgeSubnet, LocalPort: r.port, CaddyImage: "caddy:2"}
-	cs, nets, err := ingress.Platform(conf, "default", "dep1", routes, []string{r.appNet}, "")
+	cs, nets, err := ingress.Platform(conf, "default", "dep1", routes, []string{r.appNet}, "", nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -273,3 +273,58 @@ func TestCaddyConfigRefusesBadInput(t *testing.T) {
 		}
 	}
 }
+
+// Whatever a client (or a non-cloudflared peer) sends, the public route
+// passes the original Host and exactly one X-Forwarded-For: our Caddy's own
+// view of the client. The forgeable client-address headers are deleted.
+func TestCaddyOverwritesForgedClientHeaders(t *testing.T) {
+	routes := append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701"))
+	b, err := CaddyConfig(routes, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := decode(t, b)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
+	cfd := []any{"10.254.254.2/32"}
+	rs := srv["routes"].([]any)
+	// CF-Connecting-IP survives only from cloudflared.
+	wantStrip := map[string]any{
+		"match":  []any{map[string]any{"not": []any{map[string]any{"remote_ip": map[string]any{"ranges": cfd}}}}},
+		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{"delete": []any{"CF-Connecting-IP"}}}},
+	}
+	if !jsonEq(rs[0], wantStrip) {
+		t.Errorf("first route = %v", rs[0])
+	}
+	var pub map[string]any
+	for _, r := range rs {
+		if jsonEq(r.(map[string]any)["match"], []any{map[string]any{"host": []any{"sheerglass.example.net"}}}) {
+			pub = r.(map[string]any)
+		}
+	}
+	if pub == nil {
+		t.Fatal("no route for the public hostname")
+	}
+	h := pub["handle"].([]any)[0].(map[string]any)
+	if h["handler"] != "reverse_proxy" || !jsonEq(h["upstreams"], []any{map[string]any{"dial": "10.254.254.1:7701"}}) {
+		t.Errorf("public route handler = %v", h)
+	}
+	req := h["headers"].(map[string]any)["request"].(map[string]any)
+	set := req["set"].(map[string]any)
+	if !jsonEq(set["X-Forwarded-For"], []any{"{http.vars.client_ip}"}) {
+		t.Errorf("X-Forwarded-For = %v: not exactly one entry, the client's", set["X-Forwarded-For"])
+	}
+	if _, ok := set["Host"]; ok {
+		t.Error("the public route rewrites Host; the original must reach the listener")
+	}
+	if _, ok := h["rewrite"]; ok {
+		t.Error("the public route rewrites the request")
+	}
+	if !jsonEq(req["delete"], []any{"True-Client-IP", "Forwarded", "X-Client-IP"}) {
+		t.Errorf("public route deletes %v", req["delete"])
+	}
+	// Only cloudflared is trusted to name a client; the client IP comes
+	// from CF-Connecting-IP through it.
+	if !jsonEq(srv["trusted_proxies"], map[string]any{"source": "static", "ranges": cfd}) ||
+		!jsonEq(srv["client_ip_headers"], []any{"CF-Connecting-IP"}) {
+		t.Errorf("trusted_proxies %v, client_ip_headers %v", srv["trusted_proxies"], srv["client_ip_headers"])
+	}
+}

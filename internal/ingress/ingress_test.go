@@ -29,7 +29,7 @@ func byName(t *testing.T, cs []model.Container, name string) model.Container {
 
 func TestPlatform(t *testing.T) {
 	routes := galerieRoutes(t)
-	cs, nets, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default", "sg-blog-default", "sg-galerie-default"}, tunToken)
+	cs, nets, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default", "sg-blog-default", "sg-galerie-default"}, tunToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestPlatform(t *testing.T) {
 	// A route change rewrites caddy.json without changing Caddy's hash; the
 	// deployment id never changes it either.
 	more := append(slices.Clone(routes), Route{Domain: "b.example.test", Upstream: "sg-blog-site:80"})
-	cs2, _, err := Platform(conf, "default", "d-2", more, []string{"sg-galerie-default", "sg-blog-default"}, tunToken)
+	cs2, _, err := Platform(conf, "default", "d-2", more, []string{"sg-galerie-default", "sg-blog-default"}, tunToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestPlatform(t *testing.T) {
 	}
 
 	// No token: no cloudflared (Caddy still serves local checks).
-	cs3, _, err := Platform(conf, "default", "d-3", routes, nil, "")
+	cs3, _, err := Platform(conf, "default", "d-3", routes, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,5 +165,61 @@ func TestProxyAddresses(t *testing.T) {
 		if _, _, err := ProxyAddresses(bad); err == nil {
 			t.Errorf("ProxyAddresses(%s) succeeded", bad)
 		}
+	}
+}
+
+// With the public entry off the platform containers are exactly what boxes
+// ran before it existed: these hashes were taken from the release before
+// public.mode, so an unchanged hash means no recreate on upgrade.
+func TestPublicOffLeavesTodaysContainersUnchanged(t *testing.T) {
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		CaddyName:       "a88e060040baf3be28601ab11173b73fe87b7ad7c158cbc1c7d23f8fec7f81d3",
+		CloudflaredName: "db6611ab650b401361e0406a8a57d8c02d6d24e5b53e5bd33e4c91e8b0d55d48",
+	}
+	for _, c := range cs {
+		if c.ConfigHash != want[c.Name] {
+			t.Errorf("%s hash = %s, want %s", c.Name, c.ConfigHash, want[c.Name])
+		}
+	}
+}
+
+func TestPublicRoute(t *testing.T) {
+	r := PublicRoute("sheerglass.example.net", "10.254.254.1:7701")
+	if r != (Route{Domain: "sheerglass.example.net", Upstream: "10.254.254.1:7701"}) || r.LogPaths {
+		t.Errorf("PublicRoute = %+v", r)
+	}
+}
+
+// Tunnel mode adds the hostname's route to sg-caddy and pins sg-caddy at
+// the address the public listener trusts.
+func TestPlatformTunnelModeAddsTheRouteAndPinsCaddy(t *testing.T) {
+	routes := galerieRoutes(t)
+	pub := &PublicEntry{Hostname: "sheerglass.example.net", Listen: "10.254.254.1:7701"}
+	cs, _, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default"}, tunToken, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caddy := byName(t, cs, CaddyName)
+	want, _ := CaddyConfig(append(slices.Clone(routes), PublicRoute(pub.Hostname, pub.Listen)), edge)
+	if string(caddy.Files[0].Content) != string(want) {
+		t.Errorf("caddy.json lacks the public route:\n%s", caddy.Files[0].Content)
+	}
+	if !strings.Contains(string(caddy.Files[0].Content), `"10.254.254.1:7701"`) {
+		t.Error("no upstream at the gateway")
+	}
+	proxy, _, _ := ProxyAddresses(edge)
+	if !maps.Equal(caddy.IPv4, map[string]string{EdgeNetwork: proxy.String()}) {
+		t.Errorf("caddy IPv4 = %v, want %s pinned on sg-edge", caddy.IPv4, proxy)
+	}
+	if caddy.ConfigHash == "a88e060040baf3be28601ab11173b73fe87b7ad7c158cbc1c7d23f8fec7f81d3" {
+		t.Error("pinning did not change sg-caddy's hash")
+	}
+	// A public hostname that is also an app route is refused.
+	if _, _, err := Platform(conf, "default", "d-1", routes, nil, "", &PublicEntry{Hostname: "galerie.example.net", Listen: "10.254.254.1:7701"}); err == nil {
+		t.Error("a public hostname equal to an app domain was accepted")
 	}
 }

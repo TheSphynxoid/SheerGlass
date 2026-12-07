@@ -575,3 +575,12 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - An operator of no organisation cannot sign in on the public entry (they
   have only platform views, which are private); they use the private
   listener.
+- Nothing checks that the ingress node is the box sheerglassd runs on (the
+  control plane does not know its own node name): `public.mode` is refused
+  only for an unregistered ingress node, `public_listen` outside the edge
+  network, a missing two-factor sign-in or a hostname an app exposes. A
+  public hostname on a different node's Caddy would route to a gateway
+  that is not there.
+- `public.mode=direct` is accepted by the settings and opens the public
+  listener's gate, but nothing serves ports 80 and 443 until direct mode's
+  container exists.

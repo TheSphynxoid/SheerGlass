@@ -69,6 +69,7 @@ func TestImportLegacyYAML(t *testing.T) {
 			Zones: []config.ZoneConf{{ID: "fedcba9876543210fedcba9876543210", Name: "example.test"}}, TokenSet: true},
 		Ingress: config.IngressConf{Node: "box", EdgeSubnet: "10.9.9.0/24", LocalPort: 18081,
 			CaddyImage: "caddy:2.9", CloudflaredImage: "cloudflare/cloudflared:2025.1.0"},
+		Public: Public{Mode: PublicOff},
 		Sizes: map[string]config.Size{"small": {CPUs: 0.5, MemoryMB: 768}, "medium": {CPUs: 1, MemoryMB: 1024},
 			"large": {CPUs: 4, MemoryMB: 4096}},
 		Backup: config.BackupConf{SelfTarget: "offsite", Schedule: "30 2 * * *", Targets: []config.TargetConf{{

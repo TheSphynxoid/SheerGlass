@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/netip"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
 // publicFixture is an initialised box over a temp state directory (never
@@ -18,6 +21,7 @@ import (
 type publicFixture struct {
 	dir, cfgPath, box string
 	s                 *server
+	srv               *api.Server // set by serve
 	private, public   string // host:port
 }
 
@@ -71,6 +75,7 @@ func (f *publicFixture) serve(t *testing.T) (stop func() error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.srv = srv
 	h, err := f.s.handler(srv)
 	if err != nil {
 		t.Fatal(err)
@@ -360,5 +365,36 @@ func TestInstallUnitsRemovesThePublicSocketWhenUnset(t *testing.T) {
 	}
 	if _, err := os.Stat(pub); err == nil || !strings.Contains(out.String(), "removed") {
 		t.Errorf("public socket kept: %v %s", err, out)
+	}
+}
+
+// public.nodes is read at each request: saving it opens or closes the node
+// routes on the running public listener, with no restart.
+func TestPublicNodesRoutesFollowTheSetting(t *testing.T) {
+	f := newPublicFixture(t, "auto")
+	f.s.public.Nodes = nil // follow the settings
+	f.serve(t)
+	waitUp(t, f.public)
+	auth := map[string]string{"Authorization": "Bearer " + f.box, "X-Forwarded-For": "203.0.113.9"}
+	status := func() int { return f.get(t, f.public, "/v1/nodes/n1/assignment", auth).StatusCode }
+	if got := status(); got != http.StatusNotFound {
+		t.Fatalf("node route with public.nodes unset = %d, want 404", got)
+	}
+	save := func(on bool) {
+		t.Helper()
+		v, _ := json.Marshal(on)
+		_, err := f.srv.Service().SaveSettings(context.Background(), api.OwnerActor(f.s.cfg.OrgDefault, api.SourceCLI),
+			api.SettingsRequest{Values: map[string]json.RawMessage{"public.nodes": v}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(true)
+	if got := status(); got == http.StatusNotFound {
+		t.Errorf("node route after public.nodes=true = 404, want it served (any other answer)")
+	}
+	save(false)
+	if got := status(); got != http.StatusNotFound {
+		t.Errorf("node route after public.nodes=false = %d, want 404 again", got)
 	}
 }

@@ -29,6 +29,21 @@ func (c Cloudflare) ZoneNames() []string {
 	return names
 }
 
+// The values of public.mode.
+const (
+	PublicOff    = "off"
+	PublicTunnel = "tunnel"
+	PublicDirect = "direct"
+)
+
+// Public is the public entry's settings (the public.* keys): the mode (off,
+// tunnel or direct), the hostname people use, and whether node routes are
+// reachable through it.
+type Public struct {
+	Mode, Hostname string
+	Nodes          bool
+}
+
 // Snapshot is one org's settings, built by Build and never modified after:
 // share it, don't change it. Required settings that are unset are "".
 type Snapshot struct {
@@ -39,6 +54,7 @@ type Snapshot struct {
 	RegistryTokenSet bool
 	Cloudflare       Cloudflare
 	Ingress          config.IngressConf
+	Public           Public
 	Sizes            map[string]config.Size
 	Backup           config.BackupConf
 	// Telemetry.Node is "" while telemetry is off (the rest of the code
@@ -134,6 +150,24 @@ func (s *Snapshot) Check() error {
 			!slices.ContainsFunc(s.Cloudflare.Zones, func(z config.ZoneConf) bool { return z.Name == d }) {
 			errs = append(errs, fmt.Errorf("domain: %q is not one of cloudflare.zones (%s); with Cloudflare on, the default domain must be a managed zone",
 				d, strings.Join(s.Cloudflare.ZoneNames(), ", ")))
+		}
+	}
+	if s.Public.Mode != PublicOff {
+		if s.Public.Hostname == "" {
+			errs = append(errs, fmt.Errorf("public.mode: %s needs public.hostname", s.Public.Mode))
+		}
+		if s.Ingress.Node == "" {
+			errs = append(errs, fmt.Errorf("public.mode: %s needs ingress.node (the public entry runs on the ingress node)", s.Public.Mode))
+		}
+	}
+	if s.Public.Mode == PublicTunnel {
+		if !s.Cloudflare.Enabled {
+			errs = append(errs, errors.New("public.mode: tunnel needs Cloudflare on (cloudflare.enabled); use direct, or turn Cloudflare on first"))
+		} else if h := s.Public.Hostname; h != "" && !slices.ContainsFunc(s.Cloudflare.Zones, func(z config.ZoneConf) bool {
+			return z.Name != "" && (h == z.Name || strings.HasSuffix(h, "."+z.Name))
+		}) {
+			errs = append(errs, fmt.Errorf("public.hostname: %q is in none of cloudflare.zones (%s); tunnel mode writes DNS only in a managed zone",
+				h, strings.Join(s.Cloudflare.ZoneNames(), ", ")))
 		}
 	}
 	if s.TelemetryEnabled {

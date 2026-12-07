@@ -43,6 +43,23 @@ type Route struct {
 	LogPaths bool
 }
 
+// PublicEntry is the public entry as the ingress node's platform sees it in
+// tunnel mode: the hostname the tunnel carries, and the address of the
+// public listener (the edge network's gateway and port) that serves it.
+// A nil *PublicEntry is the public entry off. Direct mode is its own
+// container and does not use it.
+type PublicEntry struct {
+	Hostname string
+	Listen   string
+}
+
+// PublicRoute is the route from the public hostname to the public
+// listener: Caddy forwards the original Host and the client's address (the
+// one X-Forwarded-For entry every route sets), and never logs paths.
+func PublicRoute(hostname, publicListen string) Route {
+	return Route{Domain: hostname, Upstream: publicListen}
+}
+
 // Exposed is an app service published on a domain.
 type Exposed struct {
 	Service string
@@ -105,8 +122,23 @@ func TunnelName(node string) string { return "sheerglass-" + node }
 // services' networks) and, when tunnelToken is set, sg-cloudflared at its
 // pinned address (EdgeAddresses), the only peer Caddy trusts. The
 // token reaches only cloudflared's env. Caddy's config is a Reload file, so
-// a route change rewrites it without restarting Caddy.
-func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string) ([]model.Container, []model.NetworkSpec, error) {
+// a route change rewrites it without restarting Caddy. With public set
+// (tunnel mode) Caddy also routes the public hostname to the public
+// listener and is pinned at its ProxyAddresses address, the one that
+// listener accepts; with nil nothing about the containers differs from
+// before the public entry existed.
+func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry) ([]model.Container, []model.NetworkSpec, error) {
+	var caddyIP netip.Addr
+	if public != nil {
+		if public.Hostname == "" || public.Listen == "" {
+			return nil, nil, fmt.Errorf("ingress: the public entry needs a hostname and a listen address")
+		}
+		var err error
+		if caddyIP, _, err = ProxyAddresses(cfg.EdgeSubnet); err != nil {
+			return nil, nil, err
+		}
+		routes = append(slices.Clone(routes), PublicRoute(public.Hostname, public.Listen))
+	}
 	caddyJSON, err := CaddyConfig(routes, cfg.EdgeSubnet)
 	if err != nil {
 		return nil, nil, err
@@ -133,6 +165,9 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 		Labels:   labels(resolve.LabelService, "caddy"),
 		Ports:    []model.PortBinding{{HostIP: "127.0.0.1", HostPort: cfg.LocalPort, ContainerPort: 80}},
 		Files:    []model.File{{Path: CaddyConfigPath, Content: caddyJSON, Mode: 0o644, Reload: true}},
+	}
+	if public != nil {
+		caddy.IPv4 = map[string]string{EdgeNetwork: caddyIP.String()}
 	}
 	cs := []model.Container{caddy}
 	if tunnelToken != "" {

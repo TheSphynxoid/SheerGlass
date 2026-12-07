@@ -22,6 +22,7 @@ const (
 	GroupGeneral    Group = "general"
 	GroupCloudflare Group = "cloudflare"
 	GroupIngress    Group = "ingress"
+	GroupPublic     Group = "public"
 	GroupBackups    Group = "backups"
 	GroupTelemetry  Group = "telemetry"
 	GroupSizes      Group = "sizes"
@@ -31,6 +32,7 @@ var groupTitles = map[Group]string{
 	GroupGeneral:    "General",
 	GroupCloudflare: "Cloudflare",
 	GroupIngress:    "Ingress",
+	GroupPublic:     "Public entry",
 	GroupBackups:    "Backups",
 	GroupTelemetry:  "Telemetry",
 	GroupSizes:      "Sizes",
@@ -257,6 +259,31 @@ var registry = []Entry{
 		Explain: "The container image for cloudflared, which connects the ingress node to Cloudflare's tunnel.",
 	}, "", validImage, func(s *Snapshot, v string) { s.Ingress.CloudflaredImage = v }),
 
+	// Public entry.
+	def(Entry{
+		Key: "public.mode", Title: "Public entry mode", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: PublicOff, Example: PublicTunnel,
+		Explain: "Whether the sign-in page, invites and the tenant UI and API are reachable from the internet, and how: " +
+			"off (only the private listener), tunnel (a route for public.hostname through your Cloudflare tunnel) " +
+			"or direct (the box answers on its own ports 80 and 443 with its own certificate). " +
+			"It needs public.hostname and the ingress node, which must be the box sheerglassd runs on, and `public_listen` " +
+			"set in sheerglassd.yaml. Turning it on is refused until every owner, admin and operator account has confirmed " +
+			"two-factor sign-in. Platform, settings, upgrades and node registration stay on the private listener.",
+	}, "", validPublicMode, func(s *Snapshot, v string) { s.Public.Mode = v }),
+	def(Entry{
+		Key: "public.hostname", Title: "Public hostname", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: "", Example: "sheerglass.example.net",
+		Explain: "The host name people use to reach SheerGlass from the internet. In tunnel mode it must be in one of " +
+			"cloudflare.zones (SheerGlass adds its tunnel route and a DNS record it tags, and never changes a record it does not manage); " +
+			"it must not be a domain an app exposes.",
+	}, "", validPublicHostname, func(s *Snapshot, v string) { s.Public.Hostname = v }),
+	def(Entry{
+		Key: "public.nodes", Title: "Node routes on the public entry", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "bool", Default: false, Example: "true",
+		Explain: "Whether nodes may reach the control plane through the public hostname. " +
+			"Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only.",
+	}, "", anyBool, func(s *Snapshot, v bool) { s.Public.Nodes = v }),
+
 	// Backups.
 	def(Entry{
 		Key: "backup.schedule", Title: "Control plane backup schedule", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
@@ -372,7 +399,7 @@ func GroupKeys(g Group) []string {
 
 // Groups returns every group in display order.
 func Groups() []Group {
-	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupBackups, GroupTelemetry, GroupSizes}
+	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupTelemetry, GroupSizes}
 }
 
 // defaultJSON is e's default as JSON, decoded afresh for each snapshot so

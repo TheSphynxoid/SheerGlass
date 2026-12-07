@@ -32,6 +32,19 @@ type platform struct {
 	token      string // tunnel token; "" means no cloudflared yet
 	// telemetry places the telemetry containers; nil without telemetry.
 	telemetry *telemetryPlatform
+	// public is the public entry's route and pin in tunnel mode; nil while
+	// the entry is off or direct.
+	public *ingress.PublicEntry
+}
+
+// publicEntry is the tunnel-mode public entry of snap: its hostname and the
+// public listener's address. nil unless public.mode is tunnel (direct mode
+// is its own container) and this server has a public_listen to route to.
+func (s *Service) publicEntry(snap *settings.Snapshot) *ingress.PublicEntry {
+	if snap.Public.Mode != settings.PublicTunnel || snap.Public.Hostname == "" || s.publicListen == "" {
+		return nil
+	}
+	return &ingress.PublicEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen}
 }
 
 // ingressNodeID is the id of snap's ingress node, "" when none is set or
@@ -125,7 +138,7 @@ func (p *platform) add(ctx context.Context, q *store.Store, org string, a *model
 		routes = append(routes, h.route)
 		nets = append(nets, h.network)
 	}
-	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token)
+	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token, p.public)
 	if err != nil {
 		return err
 	}
@@ -151,6 +164,13 @@ func checkExposed(ctx context.Context, q *store.Store, org string, snap *setting
 	ingID := ingressNodeID(snap, nodes)
 	if ingID == "" {
 		return fmt.Sprintf("app %s exposes %s but the ingress node %s is not registered", a.Name, exps[0].Route.Domain, ing), nil
+	}
+	if h := snap.Public.Hostname; snap.Public.Mode != settings.PublicOff && h != "" {
+		for _, e := range exps {
+			if e.Route.Domain == h {
+				return fmt.Sprintf("domain %s is the public entry's hostname (public.hostname); choose another domain for app %s", h, a.Name), nil
+			}
+		}
 	}
 	names := map[string]string{}
 	for _, n := range nodes {
@@ -187,6 +207,10 @@ func checkExposed(ctx context.Context, q *store.Store, org string, snap *setting
 type tunnel struct {
 	id       string
 	warnings []string
+	// publicHost is the public entry's hostname when it is routed through
+	// the tunnel (tunnel mode), "" otherwise: publish keeps it in the
+	// tunnel's ingress beside the apps' hosts.
+	publicHost string
 }
 
 // prepareTunnel ensures the tunnel of snap's ingress node through cf (nil
@@ -198,6 +222,9 @@ func (s *Service) prepareTunnel(ctx context.Context, org string, snap *settings.
 	var t *tunnel
 	if domains && cf != nil {
 		t = &tunnel{}
+		if pe := s.publicEntry(snap); pe != nil {
+			t.publicHost = pe.Hostname
+		}
 		name := ingress.TunnelName(snap.Ingress.Node)
 		id, token, err := cf.EnsureTunnel(ctx, name)
 		if err != nil {
@@ -266,6 +293,9 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 		var hosts []string
 		for _, h := range hosted {
 			hosts = append(hosts, h.route.Domain)
+		}
+		if t.publicHost != "" {
+			hosts = append(hosts, t.publicHost)
 		}
 		if err := cf.PutTunnelIngress(ctx, t.id, hosts, ingress.CaddyService); err != nil {
 			warnings = append(warnings, fmt.Sprintf("tunnel routes: %v", err))

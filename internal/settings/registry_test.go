@@ -116,7 +116,7 @@ func TestRegistryComplete(t *testing.T) {
 	if len(inGroups) != len(seen) {
 		t.Errorf("GroupKeys lists %d keys, All has %d", len(inGroups), len(seen))
 	}
-	want := []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupBackups, GroupTelemetry, GroupSizes}
+	want := []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupTelemetry, GroupSizes}
 	if !reflect.DeepEqual(groups, want) {
 		t.Errorf("Groups() = %v, want %v", groups, want)
 	}
@@ -163,6 +163,9 @@ func TestRegistryShape(t *testing.T) {
 		"ingress.local_port":            {"int", GroupIngress, ScopeServer, ApplyRecompose},
 		"ingress.caddy_image":           {"string", GroupIngress, ScopeServer, ApplyRecompose},
 		"ingress.cloudflared_image":     {"string", GroupIngress, ScopeServer, ApplyRecompose},
+		"public.mode":                   {"string", GroupPublic, ScopeServer, ApplyRecompose},
+		"public.hostname":               {"string", GroupPublic, ScopeServer, ApplyRecompose},
+		"public.nodes":                  {"bool", GroupPublic, ScopeServer, ApplyRecompose},
 		"backup.schedule":               {"string", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.targets":                {"list", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.self_target":            {"string", GroupBackups, ScopeOrg, ApplyReschedule},

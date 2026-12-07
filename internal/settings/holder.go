@@ -93,10 +93,11 @@ func (h *Holder) Set(org string, s *Snapshot) {
 
 // withServerScope returns a copy of s whose server-scoped parts come from
 // def. The parts copied here must match the registry's ScopeServer keys
-// (TestServerScopeIsIngressTelemetryAndAutoPatch).
+// (TestServerScopeIsIngressPublicTelemetryAndAutoPatch).
 func withServerScope(s, def *Snapshot) *Snapshot {
 	c := *s
 	c.Ingress = def.Ingress
+	c.Public = def.Public
 	c.Telemetry = def.Telemetry
 	c.TelemetryEnabled = def.TelemetryEnabled
 	c.AutoPatchUpdates = def.AutoPatchUpdates

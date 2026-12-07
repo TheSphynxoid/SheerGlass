@@ -47,9 +47,12 @@ func (u *UI) loadSettings(ctx context.Context, a api.Actor) (settingsData, error
 	return d, nil
 }
 
-// groupTitle is a group's name on its tab: its id, capitalised ("backups"
-// is Backups).
+// groupTitle is a group's name on its tab: the registry's title for it
+// ("backups" is Backups, "public" is Public entry).
 func groupTitle(id string) string {
+	if t := api.GroupTitle(id); t != "" {
+		return t
+	}
 	if id == "" {
 		return ""
 	}

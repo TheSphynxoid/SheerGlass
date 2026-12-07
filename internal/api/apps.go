@@ -339,6 +339,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return errDeployRetry{fmt.Sprintf("the ingress node changed from %q to %q while app %s was deploying; deploy again",
 				snap.Ingress.Node, cur.Ingress.Node, app)}
 		}
+		if cur.Public.Mode != snap.Public.Mode || cur.Public.Hostname != snap.Public.Hostname {
+			return errDeployRetry{fmt.Sprintf("the public entry changed while app %s was deploying; deploy again", app)}
+		}
 		if cur.Telemetry.Node != snap.Telemetry.Node {
 			return errDeployRetry{fmt.Sprintf("the telemetry node changed from %q to %q while app %s was deploying; deploy again",
 				snap.Telemetry.Node, cur.Telemetry.Node, app)}
@@ -384,7 +387,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return errDeployRetry{"the app changed since the redeploy was planned; try again"}
 			}
 		}
-		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes)}
+		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: s.publicEntry(cur)}
 		version, err := tx.PutSpec(ctx, a.Org, app, []byte(req.Spec), digest)
 		if err != nil {
 			return err
