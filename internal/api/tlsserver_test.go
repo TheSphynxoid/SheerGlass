@@ -40,7 +40,7 @@ func serveTLS(t *testing.T, dir string, initialPlain bool) (addr, pin string, pl
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrap, err := TLSWrap(dir, "127.0.0.1", plain.Load)
+	wrap, _, err := TLSWrap(dir, "127.0.0.1", plain.Load)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,8 +232,8 @@ func TestUnreadableKeyIsAnErrorNotANewKey(t *testing.T) {
 	if _, _, err := EnsureServerCert(dir, "127.0.0.1"); err == nil {
 		t.Fatal("a corrupt key was accepted or replaced")
 	}
-	if _, err := TLSWrap(dir, "127.0.0.1", func() bool { return true }); err == nil {
-		t.Fatal("TLSWrap succeeded without a usable key")
+	if w, _, err := TLSWrap(dir, "127.0.0.1", func() bool { return true }); err == nil || w == nil {
+		t.Fatal("TLSWrap must report the bad key and still return a wrapper")
 	}
 	if b, _ := os.ReadFile(key); string(b) != "garbage" {
 		t.Error("the corrupt key was overwritten")
@@ -347,5 +347,112 @@ func TestSilentConnectionDoesNotBlockOthers(t *testing.T) {
 	defer idle.Close()
 	if code, _, err := get(&http.Client{Timeout: 3 * time.Second}, "http://"+addr+"/"); err != nil || code != 200 {
 		t.Fatalf("behind an idle connection: %d %v", code, err)
+	}
+}
+
+// flakyListener returns one temporary error, then works.
+type flakyListener struct {
+	net.Listener
+	failed atomic.Bool
+}
+
+type tempErr struct{}
+
+func (tempErr) Error() string   { return "too many open files" }
+func (tempErr) Timeout() bool   { return false }
+func (tempErr) Temporary() bool { return true }
+
+func (f *flakyListener) Accept() (net.Conn, error) {
+	if f.failed.CompareAndSwap(false, true) {
+		return nil, tempErr{}
+	}
+	return f.Listener.Accept()
+}
+
+func TestMuxSurvivesAnAcceptError(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := MuxListener(&flakyListener{Listener: inner}, func() *tls.Certificate { return nil }, func() bool { return true })
+	hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "hello") })}
+	go hs.Serve(l)
+	defer hs.Close()
+	if code, _, err := get(&http.Client{Timeout: 5 * time.Second}, "http://"+inner.Addr().String()+"/"); err != nil || code != 200 {
+		t.Fatalf("after one accept error: %d %v", code, err)
+	}
+}
+
+func TestMuxEndsWhenTheListenerIsClosed(t *testing.T) {
+	inner, _ := net.Listen("tcp", "127.0.0.1:0")
+	l := MuxListener(inner, func() *tls.Certificate { return nil }, func() bool { return true })
+	l.Close()
+	done := make(chan error, 1)
+	go func() { _, err := l.Accept(); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Accept returned no error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Accept did not end after Close")
+	}
+}
+
+// A certificate that is expired, or about to be, is issued again on the key
+// that is there: the pin holds.
+func TestRenewalOfExpiredAndNearlyExpiredCertificates(t *testing.T) {
+	for name, age := range map[string]time.Duration{
+		"expired":        tlsValidity + 24*time.Hour,
+		"within 30 days": tlsValidity - 10*24*time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			tlsNow = func() time.Time { return time.Now().Add(-age) }
+			_, pin, err := EnsureServerCert(dir, "127.0.0.1")
+			tlsNow = time.Now
+			if err != nil {
+				t.Fatal(err)
+			}
+			crt := filepath.Join(dir, "tls", "server.crt")
+			old, _ := os.ReadFile(crt)
+			c, renewed, err := EnsureServerCert(dir, "127.0.0.1")
+			if err != nil || renewed != pin {
+				t.Fatalf("renewed pin %s (%v), want %s", renewed, err, pin)
+			}
+			if now, _ := os.ReadFile(crt); bytes.Equal(now, old) {
+				t.Error("the certificate was not issued again")
+			}
+			if time.Until(c.Leaf.NotAfter) < 9*365*24*time.Hour {
+				t.Errorf("renewed certificate valid only until %v", c.Leaf.NotAfter)
+			}
+		})
+	}
+}
+
+// A pair that cannot be loaded after a change is logged once, and the
+// previous certificate keeps serving.
+func TestUnloadablePairIsLoggedOnceAndTheOldOneKeepsServing(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	dir := t.TempDir()
+	_, _, err := EnsureServerCert(dir, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &certSource{dir: filepath.Join(dir, "tls")}
+	if src.get() == nil {
+		t.Fatal("no certificate loaded")
+	}
+	first := src.get()
+	os.WriteFile(filepath.Join(dir, "tls", "server.key"), []byte("garbage-key-material"), 0o600)
+	for i := 0; i < 3; i++ {
+		if src.get() != first {
+			t.Fatal("the serving certificate changed")
+		}
+	}
+	if n := strings.Count(buf.String(), "cannot be loaded"); n != 1 || strings.Contains(buf.String(), "garbage-key-material") {
+		t.Errorf("log (%d lines): %q", n, buf.String())
 	}
 }

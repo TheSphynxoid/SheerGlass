@@ -99,6 +99,9 @@ func (u *UI) sameOriginRequest(r *http.Request) bool {
 		return false
 	}
 	o := r.Header.Get("Origin")
+	if r.TLS != nil {
+		return o != "" && o == "https://"+r.Host
+	}
 	return o != "" && o == "http://"+r.Host
 }
 

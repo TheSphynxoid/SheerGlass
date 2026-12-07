@@ -19,13 +19,16 @@ const tlsDirName = "tls"
 
 // privateTLS is the wrapper Serve applies to the private listener: TLS and
 // plain HTTP side by side, plain HTTP while listen.plain_http is on (read at
-// each connection; an unreadable setting counts as on, so a settings fault
-// never shuts clients out).
+// each connection). A settings holder that fails to load before it has ever
+// loaded counts as plain on (fail-open, at start only: once a snapshot has
+// loaded, its last value is kept by the holder).
 //
-// When the certificate cannot be made or read, the private listener is not
-// taken down: it serves plain HTTP only, and the reason is logged loudly.
-// Owners and nodes reach the control plane through this listener, so
-// locking them out would also lock out the fix (`sheerglassd tls`).
+// The listener is always wrapped. When the certificate cannot be made or
+// read, the ERROR is logged and TLS handshakes fail, but plain connections
+// still follow listen.plain_http: a broken certificate never reopens
+// plaintext the owner turned off, and with plain on, clients keep working
+// while `sheerglassd tls rotate` (as the server's user) makes a new one,
+// which is picked up without a restart.
 func (s *server) privateTLS(logw io.Writer) []func(net.Listener) net.Listener {
 	host, _, err := net.SplitHostPort(s.cfg.Listen)
 	if err != nil {
@@ -36,15 +39,14 @@ func (s *server) privateTLS(logw io.Writer) []func(net.Listener) net.Listener {
 		snap, err := s.holder.For(context.Background(), s.cfg.OrgDefault)
 		return err != nil || snap.ListenPlainHTTP
 	}
-	wrap, err := api.TLSWrap(s.cfg.StateDir, host, plain)
+	wrap, pin, err := api.TLSWrap(s.cfg.StateDir, host, plain)
 	if err != nil {
-		fmt.Fprintf(logw, "sheerglassd: ERROR: TLS is OFF on %s, serving plain HTTP only: %v\n"+
-			"sheerglassd: ERROR: fix %s (or `sheerglassd tls rotate` to make a new certificate) and restart\n",
+		fmt.Fprintf(logw, "sheerglassd: ERROR: no usable TLS certificate for %s, so TLS connections fail: %v\n"+
+			"sheerglassd: ERROR: plain HTTP still follows listen.plain_http; fix %s (or run `sheerglassd tls rotate` as the server's user, `sudo -u sheerglass`); no restart is needed\n",
 			s.cfg.Listen, err, filepath.Join(s.cfg.StateDir, tlsDirName))
-		return nil
+	} else {
+		fmt.Fprintf(logw, "sheerglassd: TLS on %s too; server key pin %s\n", s.cfg.Listen, pin)
 	}
-	_, pin, _ := api.EnsureServerCert(s.cfg.StateDir, host)
-	fmt.Fprintf(logw, "sheerglassd: TLS on %s too; server key pin %s\n", s.cfg.Listen, pin)
 	return []func(net.Listener) net.Listener{wrap}
 }
 
@@ -93,7 +95,8 @@ func runTLS(args []string, out io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(out, "old pin: %s\nnew pin: %s\n\n"+
-			"A running sheerglassd serves the new certificate from its next connection. Clients pinned to the old\n"+
+			"A running sheerglassd serves the new certificate from its next connection, once it can read\n"+
+			"the files (run this as its user, `sudo -u sheerglass`; the server logs an ERROR if it cannot). Clients pinned to the old\n"+
 			"pin refuse it. The order to follow: add the new pin to every node and CLI (keeping the old one) before\n"+
 			"you rotate, then remove the old one. If you have rotated already, give them the new pin now:\n"+
 			"  sheerglass login --pin NEW ...     and      server_pins in agent.yaml\n",

@@ -838,16 +838,26 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   (`sha256:` and the hex SHA-256 of the certificate's public key). The listener
   answers TLS and plain HTTP on the same port, told apart by the first byte;
   the certificate (ECDSA P-256, ten years) and its key are made on first start
-  under `<state_dir>/tls` (directory 0700, key 0600; the key is never shown,
-  logged or audited). The setting `listen.plain_http` (default on, live) turns
-  plain HTTP off: plain connections then get `HTTP/1.1 426` and are closed.
-  Turn it off only once every node and CLI trusts the pin. If the certificate
-  cannot be made or read at start, `serve` logs an ERROR and serves plain HTTP
-  only rather than going down.
+  under `<state_dir>/tls` (directory 0700, key 0600, owned like the state
+  directory; the key is never shown, logged or audited). Run `tls` commands as
+  the server's user (`sudo -u sheerglass sheerglassd tls ...`); as root they
+  still hand the files to the state directory's owner. The self-backup
+  (`backup.self_target`) copies the state database only, so the key is not in
+  it: a box rebuilt from a backup makes a new key, and so a new pin.
+  The setting `listen.plain_http` (default on, live) turns plain HTTP off:
+  plain connections then get `HTTP/1.1 426` and are closed. The upgrade
+  health checks and the web UI work over TLS, so turning it off is safe once
+  every node and CLI trusts the pin. The listener is always wrapped: if the
+  certificate cannot be made or read, `serve` logs an ERROR and TLS handshakes
+  fail, but plain connections still follow `listen.plain_http`, so a broken
+  certificate never reopens plaintext that was turned off. If the settings
+  cannot be loaded at the very start, plain HTTP counts as on (fail-open, at
+  start only). The listener also survives accept errors (it retries).
 - `sheerglassd tls rotate` makes a new certificate and key and prints the old and
   new pins. A running server serves the new certificate from its next
-  connection; clients pinned to the old pin refuse it, so give them the new pin
-  first (keep both pins until all have moved).
+  connection, once it can read the files (it logs an ERROR if it cannot);
+  clients pinned to the old pin refuse it, so give them the new pin first
+  (keep both pins until all have moved).
 - `sheerglassd install-units` writes the systemd units, the update units
   (`sheerglass-update.path`/`.service`, `sheerglass-update-check.timer`/`.service`)
   included. It enables none of them.

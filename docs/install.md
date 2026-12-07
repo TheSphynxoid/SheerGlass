@@ -402,6 +402,15 @@ exactly the address in `listen` (the Tailscale IP and port), not a MagicDNS
 name: sign-in and every other change made through any other host name are
 refused, which guards against DNS rebinding.
 
+The private listener also answers TLS on the same port, with a certificate and key
+that sheerglassd makes on first start under `<state_dir>/tls` (the key is
+0600, owned like the state directory). `sudo -u sheerglass sheerglassd tls
+fingerprint` prints its pin; `sudo -u sheerglass sheerglassd tls rotate` makes
+a new one. Plain HTTP stays on until the setting `listen.plain_http` is turned
+off; the web UI and the upgrade health checks work over TLS (the browser
+must trust the certificate or be told to proceed). The self-backup does not
+include the key, so a box rebuilt from backup gets a new pin.
+
 ## 11. Settings
 
 Platform settings are stored in the database, not in `sheerglassd.yaml`. Set

@@ -13,6 +13,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"math/big"
 	"net"
 	"os"
@@ -25,6 +27,9 @@ import (
 // kept under <state_dir>/tls (directory 0700, key 0600). Clients pin the
 // SubjectPublicKeyInfo (Pin), not the certificate, so a renewal on the same
 // key changes nothing for them; only RotateServerCert does.
+// tlsNow is the clock certificates are dated by (tests move it).
+var tlsNow = time.Now
+
 const (
 	tlsDir        = "tls"
 	tlsCertFile   = "server.crt"
@@ -57,6 +62,9 @@ func EnsureServerCert(stateDir, listenHost string) (*tls.Certificate, string, er
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, "", fmt.Errorf("tls: %w", err)
 	}
+	// Whoever runs this (root, for `sheerglassd tls`), the server's own
+	// user must be able to read the files: they follow the state dir.
+	defer chownLike(stateDir, dir, filepath.Join(dir, tlsKeyFile), filepath.Join(dir, tlsCertFile))
 	keyPath, certPath := filepath.Join(dir, tlsKeyFile), filepath.Join(dir, tlsCertFile)
 	keyPEM, err := os.ReadFile(keyPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -72,12 +80,12 @@ func EnsureServerCert(stateDir, listenHost string) (*tls.Certificate, string, er
 	if c, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
 		if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil {
 			c.Leaf = leaf
-			if time.Until(leaf.NotAfter) > tlsRenewAhead && leaf.VerifyHostname(sanName(listenHost)) == nil {
+			if leaf.NotAfter.Sub(time.Now()) > tlsRenewAhead && leaf.VerifyHostname(sanName(listenHost)) == nil {
 				return &c, Pin(leaf), nil
 			}
 		}
 	} else if _, serr := os.Stat(certPath); serr == nil {
-		return nil, "", fmt.Errorf("tls: the certificate does not match the key (%s): %v", certPath, err)
+		return nil, "", fmt.Errorf("tls: the certificate is unreadable or does not match the key (%s): %v", certPath, err)
 	}
 	return issue(dir, listenHost, key)
 }
@@ -89,6 +97,7 @@ func RotateServerCert(stateDir, listenHost string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("tls: %w", err)
 	}
+	defer chownLike(stateDir, dir, filepath.Join(dir, tlsKeyFile), filepath.Join(dir, tlsCertFile))
 	_, pin, err := issue(dir, listenHost, nil)
 	return pin, err
 }
@@ -132,7 +141,7 @@ func issue(dir, host string, key *ecdsa.PrivateKey) (*tls.Certificate, string, e
 	if err != nil {
 		return nil, "", fmt.Errorf("tls: %w", err)
 	}
-	now := time.Now()
+	now := tlsNow()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: "sheerglassd"},
@@ -214,6 +223,8 @@ type certSource struct {
 	mu   sync.Mutex
 	cert *tls.Certificate
 	sig  string
+	// bad is the signature of a pair that failed to load, logged once.
+	bad string
 }
 
 func (c *certSource) get() *tls.Certificate {
@@ -225,10 +236,22 @@ func (c *certSource) get() *tls.Certificate {
 	}
 	loaded, err := tls.LoadX509KeyPair(filepath.Join(c.dir, tlsCertFile), filepath.Join(c.dir, tlsKeyFile))
 	if err != nil {
+		if c.bad != sig {
+			c.bad = sig
+			// The error names a path, never key material.
+			log.Printf("sheerglassd: ERROR: the TLS files under %s changed but cannot be loaded (%v); %s", c.dir, err, c.keeping())
+		}
 		return c.cert
 	}
 	c.cert, c.sig = &loaded, sig
 	return c.cert
+}
+
+func (c *certSource) keeping() string {
+	if c.cert == nil {
+		return "TLS handshakes fail until they can be"
+	}
+	return "still serving the previous certificate"
 }
 
 func fileSig(p string) string {
@@ -241,16 +264,19 @@ func fileSig(p string) string {
 
 // TLSWrap makes the certificate (EnsureServerCert) and returns the wrapper
 // Serve applies to the private listener: TLS and plain HTTP side by side
-// (MuxListener), plain HTTP answered while plain() is true. An error means
-// there is no usable certificate; the caller decides whether to serve plain.
-func TLSWrap(stateDir, listenHost string, plain func() bool) (func(net.Listener) net.Listener, error) {
-	c, _, err := EnsureServerCert(stateDir, listenHost)
-	if err != nil {
-		return nil, err
-	}
+// (MuxListener), plain HTTP answered while plain() is true, and the pin.
+//
+// The wrapper is returned even with an error (no usable certificate): TLS
+// handshakes then fail, plain connections still follow plain() (so a broken
+// certificate never reopens plaintext that plain() refuses), and the
+// certificate is picked up as soon as the files can be loaded.
+func TLSWrap(stateDir, listenHost string, plain func() bool) (func(net.Listener) net.Listener, string, error) {
+	c, pin, err := EnsureServerCert(stateDir, listenHost)
 	src := &certSource{dir: filepath.Join(stateDir, tlsDir), cert: c}
-	src.sig = fileSig(filepath.Join(src.dir, tlsCertFile)) + fileSig(filepath.Join(src.dir, tlsKeyFile))
-	return func(l net.Listener) net.Listener { return MuxListener(l, src.get, plain) }, nil
+	if err == nil {
+		src.sig = fileSig(filepath.Join(src.dir, tlsCertFile)) + fileSig(filepath.Join(src.dir, tlsKeyFile))
+	}
+	return func(l net.Listener) net.Listener { return MuxListener(l, src.get, plain) }, pin, err
 }
 
 // MuxListener serves TLS and plain HTTP on l, told apart by the first byte
@@ -282,17 +308,32 @@ type muxListener struct {
 }
 
 func (m *muxListener) loop(cfg *tls.Config, plain func() bool) {
+	var delay time.Duration
 	for {
 		c, err := m.Listener.Accept()
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				continue
+			if errors.Is(err, net.ErrClosed) {
+				m.err = err
+				m.once.Do(func() { close(m.done) })
+				return
 			}
-			m.err = err
-			m.once.Do(func() { close(m.done) })
-			return
+			// Any other error (too many open files, a reset) is waited out,
+			// as net/http does: the private listener must not die for good
+			// while the process lives.
+			if delay == 0 {
+				delay = 5 * time.Millisecond
+			} else if delay *= 2; delay > time.Second {
+				delay = time.Second
+			}
+			log.Printf("sheerglassd: accept on the private listener: %v; retrying in %s", err, delay)
+			select {
+			case <-time.After(delay):
+			case <-m.done:
+				return
+			}
+			continue
 		}
+		delay = 0
 		go m.route(c, cfg, plain)
 	}
 }
@@ -314,7 +355,7 @@ func (m *muxListener) route(c net.Conn, cfg *tls.Config, plain func() bool) {
 		const body = "this server answers over TLS only\n"
 		c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		fmt.Fprintf(c, "HTTP/1.1 426 Upgrade Required\r\nUpgrade: TLS/1.2\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
-		c.Close()
+		drainAndClose(c)
 		return
 	}
 	select {
@@ -322,6 +363,17 @@ func (m *muxListener) route(c net.Conn, cfg *tls.Config, plain func() bool) {
 	case <-m.done:
 		out.Close()
 	}
+}
+
+// drainAndClose closes c after reading (a bounded amount of) what the client
+// already sent, so the close does not reset the connection under the answer.
+func drainAndClose(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		cw.CloseWrite()
+	}
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	io.CopyN(io.Discard, c, 8192)
+	c.Close()
 }
 
 func (m *muxListener) Accept() (net.Conn, error) {

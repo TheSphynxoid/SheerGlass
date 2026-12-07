@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -523,6 +524,40 @@ func TestHomeIsTheShell(t *testing.T) {
 	} {
 		if !strings.Contains(b, s) {
 			t.Errorf("home lacks %q", s)
+		}
+	}
+}
+
+// Over TLS the browser's Origin is https://host; over plain HTTP http://host.
+// Neither scheme is accepted for the other transport.
+func TestSameOriginRequestFollowsTheTransport(t *testing.T) {
+	u := &UI{listen: "100.64.0.7:7700"}
+	mk := func(origin string, tlsOn bool) *http.Request {
+		r := httptest.NewRequest("POST", "/x", nil)
+		r.Host = "100.64.0.7:7700"
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if tlsOn {
+			r.TLS = &tls.ConnectionState{}
+		}
+		return r
+	}
+	for _, c := range []struct {
+		origin string
+		tls    bool
+		want   bool
+	}{
+		{"http://100.64.0.7:7700", false, true},
+		{"https://100.64.0.7:7700", true, true},
+		{"http://100.64.0.7:7700", true, false},
+		{"https://100.64.0.7:7700", false, false},
+		{"https://evil.example", true, false},
+		{"", true, false},
+		{"null", true, false},
+	} {
+		if got := u.sameOriginRequest(mk(c.origin, c.tls)); got != c.want {
+			t.Errorf("origin %q tls=%v: %v, want %v", c.origin, c.tls, got, c.want)
 		}
 	}
 }

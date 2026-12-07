@@ -156,7 +156,7 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 			ReleaseConfig: config.DefaultReleaseFile,
 		},
 		Systemd: upgrade.Systemctl{},
-		Check:   apiCheck{c: api.NewClient("http://"+cfg.Listen, token)},
+		Check:   apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token)},
 		Opts:    upgrade.Options{Listen: cfg.Listen},
 		Log:     out,
 	}
@@ -164,7 +164,7 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 	// listen until a changed listen has been upgraded onto the socket.
 	if b, err := os.ReadFile(filepath.Join(units.Dir, units.Socket)); err == nil {
 		if cur := units.ListenStream(string(b)); cur != "" && cur != cfg.Listen {
-			u.Current = apiCheck{c: api.NewClient("http://"+cur, token)}
+			u.Current = apiCheck{c: localAPIClient(cfg.StateDir, cur, token)}
 		}
 	}
 	return u
