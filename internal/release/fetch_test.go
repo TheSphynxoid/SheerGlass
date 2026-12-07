@@ -264,7 +264,11 @@ func TestFetchOversize(t *testing.T) {
 	old := maxDownload
 	maxDownload = 4096
 	defer func() { maxDownload = old }()
-	big := make([]byte, 10<<20)
+	// The server may get ahead of the client by what the loopback socket
+	// buffers hold (several MiB on Linux, and it varies by runner), so the
+	// asset is much larger than that and the bound sits well between the
+	// two: a client that reads to the end is still caught.
+	big := make([]byte, 64<<20)
 	f.set("sheerglass-linux-amd64", big)
 	f.resign()
 	dir := t.TempDir()
@@ -275,8 +279,8 @@ func TestFetchOversize(t *testing.T) {
 	f.mu.Lock()
 	served := f.served
 	f.mu.Unlock()
-	if served > 1<<20 {
-		t.Fatalf("server sent %d bytes of a 10 MiB asset; reading did not stop at the limit", served)
+	if served > 16<<20 {
+		t.Fatalf("server sent %d bytes of a 64 MiB asset; reading did not stop at the limit", served)
 	}
 	if n := dirFiles(t, dir); len(n) != 0 {
 		t.Fatalf("left behind %v", n)
