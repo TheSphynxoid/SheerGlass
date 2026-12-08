@@ -473,7 +473,15 @@ func startFollowOf(t *testing.T, f *fixture, n fakeFollower, past string) (<-cha
 	t.Helper()
 	ch := followLines(openFollow(t, f))
 	p, live := nodeReads(t, n.c, n.id)
-	answerAsync(n.c, n.id, p.ID, strings.NewReader(past))
+	// A lost past answer would keep the follow's live part shut: wait for it.
+	select {
+	case err := <-answerAsync(n.c, n.id, p.ID, strings.NewReader(past)):
+		if err != nil {
+			t.Fatalf("past answer: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the past answer did not finish")
+	}
 	return ch, live
 }
 
@@ -857,6 +865,34 @@ func TestFollowOlderAgentNotReasked(t *testing.T) {
 	if r := nextLogs(t, f.node, f.nodeID); !r.Follow {
 		t.Fatalf("re-ask %+v, want a follow", r)
 	}
+}
+
+// An upgraded node whose first re-ask ends another way than a past read (a
+// refusal here) is not an old node any more: it is asked again.
+func TestFollowUpgradedNodeRefusedIsAskedAgain(t *testing.T) {
+	f := deployedGalerie(t)
+	svc := f.srv.Service()
+	svc.followEvery, svc.followBase = 5*time.Millisecond, 5*time.Millisecond
+	key := nodeKey(org, f.nodeID)
+	svc.follow.seen(key, "v0.10.0", time.Now())
+	ch, live := startFollowOf(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
+	answerAsync(f.node, f.nodeID, live.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))
+	wantLines(t, ch, "# node box: its agent cannot follow logs; upgrade it")
+
+	svc.follow.seen(key, "v0.12.0", time.Now())
+	r := nextLogs(t, f.node, f.nodeID)
+	if err := f.node.RefuseLogs(context.Background(), f.nodeID, r.ID, "the node is already following 8 log streams"); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, ch, "# node box: the node is already following 8 log streams")
+	// Asked again on a later check, though the version is the one it was asked at.
+	r = nextLogs(t, f.node, f.nodeID)
+	if !r.Follow {
+		t.Fatalf("re-ask %+v, want a follow", r)
+	}
+	x := live.Since.Add(time.Second)
+	answerLiveTo(t, fakeFollower{f.node, f.nodeID, "box"}, r, LogFollowHello+lineAt(x, "new")+"\n")
+	wantLines(t, ch, lineAt(x, "new"))
 }
 
 func TestFollowOrgCap(t *testing.T) {

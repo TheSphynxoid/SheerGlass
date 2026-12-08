@@ -146,6 +146,7 @@ func (l *liveLogs) ask(node, name string, sel NodeLogs, cs []NodeLogsContainer, 
 	pl := newPending[NodeLogs, string](l.org, node, id, req)
 	n.pl, n.active, n.left, n.endedAt = pl, true, false, time.Time{}
 	n.version = l.s.follow.version(nodeKey(l.org, node))
+	n.old = false // read sets it again only when this ask is answered as a past read
 	l.s.logReads.add(pl)
 	l.s.wake.notify(nodeKey(l.org, node))
 	l.wg.Add(1)

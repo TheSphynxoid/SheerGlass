@@ -196,6 +196,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
+	defer rc.SetWriteDeadline(time.Time{}) // a kept-alive connection serves on without it
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := body.Read(buf)

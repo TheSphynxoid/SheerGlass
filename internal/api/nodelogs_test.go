@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func registerNodeNamed(t *testing.T, f *fixture, name string) (*Client, string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewClient(f.http.URL, reg.NodeToken), reg.NodeID
+	return testClient(t, f.http.URL, reg.NodeToken), reg.NodeID
 }
 
 type logsResult struct {
@@ -725,6 +726,64 @@ func TestLogsHandlerCutsAClientThatReadsNothing(t *testing.T) {
 	all, _ := io.ReadAll(conn)
 	if len(all) == 0 || bytes.HasSuffix(all, []byte("0\r\n\r\n")) {
 		t.Errorf("the response ended cleanly (%d bytes): the handler was held until the client read", len(all))
+	}
+}
+
+// The handler's write deadline does not outlive its response: a kept-alive
+// connection serves a later request after the first one's deadline passed.
+func TestLogsHandlerClearsItsWriteDeadline(t *testing.T) {
+	f := deployedGalerie(t)
+	f.srv.Service().copyIdle = 100 * time.Millisecond
+	var reused []bool
+	read := func(line string) string {
+		t.Helper()
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			GotConn: func(i httptrace.GotConnInfo) { reused = append(reused, i.Reused) },
+		})
+		type res struct {
+			b   []byte
+			err error
+		}
+		ch := make(chan res, 1)
+		go func() {
+			rc, err := f.owner.Logs(ctx, "galerie", "", time.Hour, false)
+			if err != nil {
+				ch <- res{err: err}
+				return
+			}
+			defer rc.Close()
+			b, err := io.ReadAll(rc)
+			ch <- res{b, err}
+		}()
+		l := nextLogs(t, f.node, f.nodeID)
+		if err := <-answerAsync(f.node, f.nodeID, l.ID, strings.NewReader(line+"\n")); err != nil {
+			t.Fatalf("answer: %v", err)
+		}
+		select {
+		case r := <-ch:
+			if r.err != nil {
+				t.Fatalf("read: %v", r.err)
+			}
+			return string(r.b)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the read did not end")
+			return ""
+		}
+	}
+	first := "2026-12-07T10:00:00Z web one"
+	if got := read(first); !strings.Contains(got, "one") {
+		t.Fatalf("first read %q", got)
+	}
+	time.Sleep(400 * time.Millisecond) // past the first response's deadline
+	// A response that sets no deadline of its own, on the same connection.
+	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+		GotConn: func(i httptrace.GotConnInfo) { reused = append(reused, i.Reused) },
+	})
+	if _, err := f.owner.Apps(ctx); err != nil {
+		t.Fatalf("a later request on the connection: %v", err)
+	}
+	if len(reused) != 2 || !reused[1] {
+		t.Errorf("connection reuse %v, want the second read on a reused connection", reused)
 	}
 }
 
