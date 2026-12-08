@@ -12,6 +12,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 )
 
 // putSecret PUTs {"value": value} at path as tok and returns the status, the
@@ -205,21 +206,27 @@ func TestLocalPasswordNotReplacedOnAnyRoute(t *testing.T) {
 func TestPlatformSecretsNeverInOutput(t *testing.T) {
 	f := newBackupFixture(t, selfConf)
 	var logs bytes.Buffer
+	prev := log.Writer()
 	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(io.Discard) })
+	t.Cleanup(func() { log.SetOutput(prev) })
 	const v1, v2, v3 = "pl4tf0rm-secret-aaa", "pl4tf0rm-secret-bbb", "pl4tf0rm-secret-ccc"
 	tok := adminToken(t, f, org, "ann")
 	var seen strings.Builder
-	record := func(code int, notice, body string) {
+	call := func(want int, path, tok, value string) {
+		t.Helper()
+		code, notice, body := putSecret(t, f, path, tok, value)
+		if code != want {
+			t.Errorf("PUT %s = %d, want %d", path, code, want)
+		}
 		seen.WriteString(notice + "\n" + body + "\n")
-		_ = code
 	}
-	record(putSecret(t, f, "/v1/platform/secrets/TUNNEL_TOKEN", f.owner.Token, v1))
-	record(putSecret(t, f, "/v1/apps/_platform/secrets/OFFSITE_PW", f.owner.Token, v2))
-	record(putSecret(t, f, "/v1/backups/secrets/TUNNEL_TOKEN", f.owner.Token, v3))
-	record(putSecret(t, f, "/v1/apps/_platform/secrets/TUNNEL_TOKEN", tok, v3))
-	record(putSecret(t, f, "/v1/platform/secrets/B2_RESTIC_PASSWORD", f.owner.Token, v3))
-	record(putSecret(t, f, "/v1/backups/secrets/lower", tok, v3))
+	call(http.StatusNoContent, "/v1/platform/secrets/TUNNEL_TOKEN", f.owner.Token, v1)
+	call(http.StatusNoContent, "/v1/apps/_platform/secrets/OFFSITE_PW", f.owner.Token, v2)
+	call(http.StatusForbidden, "/v1/backups/secrets/TUNNEL_TOKEN", f.owner.Token, v3)
+	call(http.StatusForbidden, "/v1/apps/_platform/secrets/TUNNEL_TOKEN", tok, v3)
+	call(http.StatusBadRequest, "/v1/platform/secrets/B2_RESTIC_PASSWORD", f.owner.Token, v3)
+	call(http.StatusBadRequest, "/v1/backups/secrets/lower", tok, v3)
+	call(http.StatusBadRequest, "/v1/backups/secrets/CLOUDFLARE_API_TOKEN", tok, v3)
 	vs := []string{v1, v2, v3}
 	noneIn(t, "responses and notices", seen.String(), vs)
 	noneIn(t, "server log", logs.String(), vs)
@@ -230,5 +237,88 @@ func TestPlatformSecretsNeverInOutput(t *testing.T) {
 	noneIn(t, "audit log", strings.Join(texts, "\n"), vs)
 	if !strings.Contains(strings.Join(texts, "\n"), "secret.set") {
 		t.Error("no secret.set audit entry")
+	}
+}
+
+// A vault name a settings entry owns is set only through settings, which
+// applies the system-setting rule: both secrets routes refuse it, and the
+// vault keeps its value.
+func TestSettingsVaultNamesOnlyThroughSettings(t *testing.T) {
+	f := newBackupFixture(t, selfConf)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	tok := adminToken(t, f, org, "ann")
+	n := 0
+	for _, e := range settings.All() {
+		if e.VaultName == "" {
+			continue
+		}
+		n++
+		const was = "0riginal-value"
+		if err := f.vault.Set(ctx, org, backup.PlatformApp, e.VaultName, was, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/v1/backups/secrets/" + e.VaultName, "/v1/apps/_platform/secrets/" + e.VaultName} {
+			code, notice, body := putSecret(t, f, path, tok, "adm1n-value")
+			if code != http.StatusBadRequest {
+				t.Errorf("admin PUT %s = %d, body %s; want 400", path, code, body)
+			}
+			if !strings.Contains(body, "sheerglass settings set "+e.Key) {
+				t.Errorf("PUT %s: the refusal does not name `sheerglass settings set %s`: %s", path, e.Key, body)
+			}
+			if strings.Contains(body, "adm1n-value") || strings.Contains(notice, "adm1n-value") {
+				t.Errorf("PUT %s: the answer carries the value", path)
+			}
+		}
+		// An operator is refused too: the settings own the name.
+		if code, _, body := putSecret(t, f, "/v1/platform/secrets/"+e.VaultName, f.owner.Token, "0perat0r-value"); code != http.StatusBadRequest {
+			t.Errorf("operator PUT /v1/platform/secrets/%s = %d, body %s; want 400", e.VaultName, code, body)
+		}
+		if got, err := f.vault.Resolve(ctx, org, backup.PlatformApp, e.VaultName); err != nil || got != was {
+			t.Errorf("%s changed in the vault", e.VaultName)
+		}
+		notice := svc.platformSecretNotice(ctx, org, e.VaultName)
+		if strings.Contains(notice, "backup secret set") || !strings.Contains(notice, "sheerglass settings set "+e.Key) {
+			t.Errorf("notice for %s = %q", e.VaultName, notice)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no settings entry keeps a vault name")
+	}
+}
+
+// The local restic password is not replaced on the operator's route either,
+// when the off-box self target's password secret is that name.
+func TestLocalPasswordNotReplacedAsBoxSecret(t *testing.T) {
+	conf := config.BackupConf{Schedule: "0 3 * * *", SelfTarget: "offsite", Targets: []config.TargetConf{
+		{Name: "offsite", Repo: "s3:https://s3.example.com/self", PasswordSecret: backup.LocalPasswordSecret, Offbox: true},
+	}}
+	f := newBackupFixture(t, conf)
+	ctx := context.Background()
+	if box, err := f.srv.Service().boxSecret(ctx, org, backup.LocalPasswordSecret); err != nil || !box {
+		t.Fatalf("the configuration does not make %s a box secret: %v %v", backup.LocalPasswordSecret, box, err)
+	}
+	if err := f.vault.Set(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret, "l0cal-pw-value", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/platform/secrets/" + backup.LocalPasswordSecret, "/v1/apps/_platform/secrets/" + backup.LocalPasswordSecret} {
+		if code, _, body := putSecret(t, f, path, f.owner.Token, "n3w-value"); code != http.StatusConflict {
+			t.Errorf("PUT %s = %d %s, want 409", path, code, body)
+		}
+	}
+	if got, err := f.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret); err != nil || got != "l0cal-pw-value" {
+		t.Error("the local password changed")
+	}
+}
+
+// SetPlatformSecret's operator refusal does not call a name a box secret
+// (the route itself already needs an operator; the service is also reached
+// from the old apps route).
+func TestPlatformRouteRefusalWording(t *testing.T) {
+	f := newBackupFixture(t, selfConf)
+	err := f.srv.Service().SetPlatformSecret(context.Background(), adminOf(org), "B2_RESTIC_PASSWORD", "v")
+	wantForbidden(t, "admin", err, "setting a box secret needs an operator")
+	if err != nil && strings.Contains(err.Error(), "B2_RESTIC_PASSWORD is a box secret") {
+		t.Errorf("the refusal calls B2_RESTIC_PASSWORD a box secret: %v", err)
 	}
 }

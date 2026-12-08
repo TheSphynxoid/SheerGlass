@@ -705,7 +705,8 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 
 // SetSecret stores or rotates a secret; the vault audits secret.set. app
 // may also be the platform's own (tunnel token, backup target passwords),
-// so the owner can set them; revealing them is refused (RevealSecret).
+// so the owner can set them, but not a name a setting owns (KindInvalid);
+// revealing them is refused (RevealSecret).
 func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value string) error {
 	ctx = a.with(ctx)
 	if err := needSecrets(a); err != nil {
@@ -723,8 +724,13 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 		return serviceErr(KindInvalid, "secret value is empty")
 	}
 	if app == backup.PlatformApp {
-		// The platform's secrets have two owners: the box's (an operator)
-		// and the organisation's own (its PermSecrets).
+		// A name a setting owns is set with settings (the system-setting
+		// rule applies there). The rest have two owners: the box's (an
+		// operator; SetPlatformSecret checks it) and the organisation's own
+		// (its PermSecrets).
+		if err := refuseSettingsManaged(name); err != nil {
+			return err
+		}
 		box, err := s.boxSecret(ctx, a.Org, name)
 		if err != nil {
 			return err

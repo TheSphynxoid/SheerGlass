@@ -49,13 +49,20 @@ code:
   logs, secrets, settings and audit log. `TestSignInNeverLogsSecrets` keeps
   passwords, authenticator codes and tokens out of logs, errors and audit
   entries on the sign-in path.
+- `internal/api` guards the rings (what only an operator may change).
   `TestSystemSettingsNeedOperator` and `TestSelfTargetEntryNeedsOperator`
   keep the system settings (every server setting, the default
   organisation's backup schedule and control plane target, its Cloudflare
   settings, and the control plane target's entry in its backup targets)
   behind an operator. `TestBoxSecretNeedsOperator` does the same for the
-  box's own platform secrets (the tunnel token, the control plane's backup
-  target password). `TestPlatformRoutesNeedOperator` keeps every
+  box's own platform secrets (the tunnel token, the off-box control plane
+  target's password). `TestSettingsVaultNamesOnlyThroughSettings` keeps
+  the vault names a setting owns (the Cloudflare and DNS challenge tokens,
+  the registry pull token) off the secrets routes, so they are set only
+  through settings and its system-setting rule. A service method that needs
+  an operator checks it itself, even when a non-operator route reaches it
+  (as `SetSecret` reaches `SetPlatformSecret`): the route's permission does
+  not cover it. `TestPlatformRoutesNeedOperator` keeps every
   `/v1/platform/` route operator-only and private, and every other
   operator route on a fixed list; a new one fails it.
   `TestNodeRoutesActOnlyOnOwnWork` keeps a node, of the same organisation

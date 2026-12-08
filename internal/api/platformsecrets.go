@@ -6,6 +6,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 )
 
 // The platform's secrets (backup.PlatformApp, "_platform"). Two owners share
@@ -47,6 +48,29 @@ func (s *Service) boxSecret(ctx context.Context, org, name string) (bool, error)
 	return ok && t.PasswordSecret == name, nil
 }
 
+// settingKeyOf is the settings key whose secret the vault keeps under name
+// in _platform ("" when none does). Such a name is set only through
+// settings (sheerglass settings set <key>, PUT /v1/settings), which applies
+// the system-setting rule; the secrets routes refuse it.
+func settingKeyOf(name string) string {
+	for _, e := range settings.All() {
+		if e.VaultName != "" && e.VaultName == name {
+			return e.Key
+		}
+	}
+	return ""
+}
+
+// refuseSettingsManaged refuses (KindInvalid) a _platform name a setting
+// owns, naming the setting and its command, never a value.
+func refuseSettingsManaged(name string) error {
+	if key := settingKeyOf(name); key != "" {
+		return serviceErr(KindInvalid, "%s is kept by the setting %s: set it with `sheerglass settings set %s` (PUT /v1/settings), not as a secret",
+			name, key, key)
+	}
+	return nil
+}
+
 // handleSetPlatformSecret answers PUT /v1/platform/secrets/{name}
 // (Service.SetPlatformSecret).
 func (s *Server) handleSetPlatformSecret(w http.ResponseWriter, r *http.Request, p principal) {
@@ -65,18 +89,23 @@ func (s *Server) handleSetPlatformSecret(w http.ResponseWriter, r *http.Request,
 // (the tunnel token, the password of the self-backup target) in the default
 // organisation's _platform, whatever a's organisation is. It needs
 // PermOperator. A name that is not (or not yet) a box secret is KindInvalid:
-// it is an organisation's own. The vault audits secret.set; the value is
-// never audited.
+// it is an organisation's own; so is a name a setting owns (it is set with
+// settings). It checks PermOperator itself: the old apps route, which needs
+// only PermSecrets, reaches it. The local restic password cannot be replaced
+// once it exists. The vault audits secret.set; the value is never audited.
 func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value string) error {
 	ctx = a.with(ctx)
 	if !a.Perms.Has(PermOperator) {
-		return serviceErr(KindForbidden, "forbidden: %s is a box secret; setting it needs an operator", name)
+		return serviceErr(KindForbidden, "forbidden: setting a box secret needs an operator")
 	}
 	if err := checkSecretName(name); err != nil {
 		return err
 	}
 	if value == "" {
 		return serviceErr(KindInvalid, "secret value is empty")
+	}
+	if err := refuseSettingsManaged(name); err != nil {
+		return err
 	}
 	def := s.settings.DefaultOrg()
 	box, err := s.boxSecret(ctx, def, name)
@@ -88,6 +117,15 @@ func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value st
 			"it is the organisation's own, set it with PUT %s{name} (sheerglass backup secret set): the control plane's backup password is set there "+
 			"while no backup.self_target names its target; once one does it is the box's own, and only an operator replaces it here (sheerglass platform secret set)",
 			name, ingress.TunnelTokenSecret, backupSecretRoute)
+	}
+	if name == backup.LocalPasswordSecret {
+		// Stored in the default organisation's vault, so checked (and the
+		// refusal audited) there.
+		inDef := a
+		inDef.Org = def
+		if err := s.refuseLocalPasswordOverwrite(ctx, inDef); err != nil {
+			return err
+		}
 	}
 	return s.vault.Set(ctx, def, backup.PlatformApp, name, value, a.Name)
 }
@@ -108,8 +146,10 @@ func (s *Server) handleSetBackupSecret(w http.ResponseWriter, r *http.Request, p
 
 // SetBackupSecret stores or rotates one of a's organisation's own backup
 // secrets (a target's password) in its _platform. It needs PermSecrets. A
-// box secret is refused (KindForbidden): it is set at the platform route.
-// The local restic password cannot be replaced once it exists.
+// box secret is refused (KindForbidden): it is set at the platform route. A
+// name a setting owns is refused (KindInvalid): it is set with settings,
+// which applies the system-setting rule. The local restic password cannot
+// be replaced once it exists.
 func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value string) error {
 	ctx = a.with(ctx)
 	if err := needSecrets(a); err != nil {
@@ -120,6 +160,9 @@ func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value stri
 	}
 	if value == "" {
 		return serviceErr(KindInvalid, "secret value is empty")
+	}
+	if err := refuseSettingsManaged(name); err != nil {
+		return err
 	}
 	box, err := s.boxSecret(ctx, a.Org, name)
 	if err != nil {
@@ -137,8 +180,13 @@ func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value stri
 }
 
 // platformSecretNotice is the notice of a set through the old apps route
-// with app _platform: the route that applies to name for org now.
+// with app _platform: the route that applies to name for org now. A name a
+// setting owns points at its settings command.
 func (s *Service) platformSecretNotice(ctx context.Context, org, name string) string {
+	if key := settingKeyOf(name); key != "" {
+		return "platform secrets moved: " + name + " is kept by the setting " + key +
+			": use `sheerglass settings set " + key + "` (PUT /v1/settings)"
+	}
 	route, cmd := backupSecretRoute, "sheerglass backup secret set "
 	if box, err := s.boxSecret(ctx, org, name); err == nil && box {
 		route, cmd = platformSecretRoute, "sheerglass platform secret set "

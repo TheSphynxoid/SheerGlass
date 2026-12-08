@@ -96,11 +96,6 @@ listed.
   release), `serve` refuses to start and nothing offline can fix them. Fix:
   an offline `sheerglassd settings reset <key>`, or start with the bad key
   reset to its default plus a warning.
-- **Setting the Cloudflare token as a secret bypasses settings.**
-  `secret set _platform CLOUDFLARE_API_TOKEN` writes no `settings.change`
-  entry, and the token shows as unset until the next save or restart. Fix:
-  refuse settings-managed names in `SetSecret` and point to
-  `settings set cloudflare.api_token`.
 - **The legacy import isn't strictly once.** It writes no marker when the
   YAML has no legacy keys, so keys added to the YAML later are imported on
   the next start (into unset keys only). Fix: write the marker on the first

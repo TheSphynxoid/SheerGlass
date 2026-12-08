@@ -168,19 +168,25 @@ These come before everything else in this guide.
   settings need an operator to save**: every server setting, and in the
   default organisation `backup.schedule`, `backup.self_target`, the
   `cloudflare.*` keys and the `backup.targets` entry `backup.self_target`
-  names. A non-operator admin still saves its organisation's other settings.
+  names (that entry is guarded whether or not it is marked off-box). A
+  non-operator admin still saves its organisation's other settings.
 - **Platform secrets.** The box's own (`TUNNEL_TOKEN` and the password of the
-  target `backup.self_target` names) are set with
-  `sheerglass platform secret set <NAME>` and need an operator. An
+  target `backup.self_target` names, when that target is off-box) are set
+  with `sheerglass platform secret set <NAME>` and need an operator. An
   organisation's own backup passwords are set with
   `sheerglass backup secret set <NAME>` (the organisation's secrets
   permission). Both read the value from stdin, and neither can reveal one.
   Order for the control plane's backup target: set its password with
   `sheerglass backup secret set` while no `backup.self_target` names it;
-  once one does, it is the box's own and only
+  once one names it (off-box), it is the box's own and only
   `sheerglass platform secret set` (an operator) replaces it.
   `sheerglass secret set _platform <NAME>` still works this release and
   prints `notice: ...` on stderr naming the command to use instead.
+  **Settings-managed secrets** (`cloudflare.api_token`,
+  `public.dns01_token`, `registry.pull_token`) are set with
+  `sheerglass settings set <key>` (value on stdin), not with the secrets
+  commands: those refuse their vault names (`CLOUDFLARE_API_TOKEN`,
+  `PUBLIC_DNS01_TOKEN`, `REGISTRY_PULL_TOKEN`) and name the setting.
 
 ## Workflows
 
