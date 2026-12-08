@@ -163,30 +163,92 @@ func TestFollowDropsControlLines(t *testing.T) {
 	noLine(t, ch, 200*time.Millisecond)
 }
 
+// olderAgent answers the node's next log read as a released agent (v0.9.0
+// to v0.11.2) does: it knows nothing of Follow or Until, refuses a read
+// without a max, and otherwise answers a past read from Since with body.
+func olderAgent(t *testing.T, n fakeFollower, body string) <-chan error {
+	t.Helper()
+	r := nextLogs(t, n.c, n.id)
+	if r.Max <= 0 {
+		done := make(chan error, 1)
+		done <- n.c.RefuseLogs(context.Background(), n.id, r.ID, "the read has no max")
+		return done
+	}
+	return answerAsync(n.c, n.id, r.ID, strings.NewReader(body))
+}
+
 func TestFollowOlderAgentNotice(t *testing.T) {
-	f, other, otherID := twoNodes(t)
-	a, b := fakeFollower{f.node, f.nodeID, "box"}, fakeFollower{other, otherID, "box2"}
-	l := startFollow(t, f, a, b)
+	for _, tc := range []struct{ name, body string }{
+		{"lines", "2026-12-08T10:00:00Z web old1\n2026-12-08T10:00:01Z web old2\n"},
+		{"no lines", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, other, otherID := twoNodes(t)
+			a, b := fakeFollower{f.node, f.nodeID, "box"}, fakeFollower{other, otherID, "box2"}
+			l := startFollow(t, f, a, b)
+			ch := followLines(l)
+			da := olderAgent(t, a, tc.body)
+			ub := answerLive(t, b, LogFollowHello+"2026-12-08T10:00:02Z web b1\n")
+			got := []string{nextLine(t, ch), nextLine(t, ch)}
+			ub.write(t, "2026-12-08T10:00:03Z web b2\n")
+			got = append(got, nextLine(t, ch))
+			noLine(t, ch, 200*time.Millisecond)
+			joined := strings.Join(got, "\n")
+			if n := strings.Count(joined, "# node box: its agent cannot follow logs; upgrade it"); n != 1 {
+				t.Errorf("notice %d times in %q", n, joined)
+			}
+			if strings.Contains(joined, "old") || !strings.Contains(joined, "b1") || !strings.Contains(joined, "b2") {
+				t.Errorf("lines %q", joined)
+			}
+			if st := waitInactive(t, l, f.nodeID); !st.old {
+				t.Errorf("older node %+v", st)
+			}
+			select {
+			case <-da:
+			case <-time.After(5 * time.Second):
+				t.Error("the older agent's answer did not end")
+			}
+		})
+	}
+}
+
+// A follow whose upload ends (the agent stopped it) shows that it ended.
+func TestFollowEndShown(t *testing.T) {
+	f := deployedGalerie(t)
+	a := fakeFollower{f.node, f.nodeID, "box"}
+	l := startFollow(t, f, a)
 	ch := followLines(l)
-	// box answers as a past read: lines, no hello, then the end.
-	ua := answerLive(t, a, "2026-12-08T10:00:00Z web old1\n2026-12-08T10:00:01Z web old2\n")
-	ub := answerLive(t, b, LogFollowHello+"2026-12-08T10:00:02Z web b1\n")
-	got := []string{nextLine(t, ch), nextLine(t, ch)}
-	ub.write(t, "2026-12-08T10:00:03Z web b2\n")
-	got = append(got, nextLine(t, ch))
-	ua.pw.Close()
+	u := answerLive(t, a, LogFollowHello+"2026-12-08T10:00:00Z web a1\n")
+	if got := nextLine(t, ch); got != "2026-12-08T10:00:00Z web a1" {
+		t.Fatalf("line %q", got)
+	}
+	u.pw.Close()
+	if got := nextLine(t, ch); got != "# node box: its follow ended" {
+		t.Errorf("line %q", got)
+	}
+	if err := u.ended(t, 5*time.Second); err != nil {
+		t.Errorf("upload: %v", err)
+	}
+	waitInactive(t, l, f.nodeID)
+	if n := pendingLogReads(f); n != 0 {
+		t.Errorf("%d reads still pending", n)
+	}
+}
+
+// Leaving a node that has not answered yet shows only that it left, and
+// leaves nothing to hand out.
+func TestFollowLeaveBeforeAnswer(t *testing.T) {
+	f := deployedGalerie(t)
+	l := startFollow(t, f, fakeFollower{f.node, f.nodeID, "box"}) // never polls
+	ch := followLines(l)
+	l.leave(f.nodeID)
+	if got := nextLine(t, ch); got != "# node box left" {
+		t.Errorf("line %q", got)
+	}
 	noLine(t, ch, 200*time.Millisecond)
-	joined := strings.Join(got, "\n")
-	if n := strings.Count(joined, "# node box: its agent cannot follow logs; upgrade it"); n != 1 {
-		t.Errorf("notice %d times in %q", n, joined)
+	if n := pendingLogReads(f); n != 0 {
+		t.Errorf("%d reads still pending", n)
 	}
-	if strings.Contains(joined, "old") || !strings.Contains(joined, "b1") || !strings.Contains(joined, "b2") {
-		t.Errorf("lines %q", joined)
-	}
-	if st := waitInactive(t, l, f.nodeID); !st.old {
-		t.Errorf("older node %+v", st)
-	}
-	ua.ended(t, 5*time.Second)
 }
 
 func TestFollowQuietNodeIsNotCut(t *testing.T) {

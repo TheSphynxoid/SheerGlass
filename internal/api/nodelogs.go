@@ -42,8 +42,8 @@ const (
 	// node's own cut marker, a line's framing).
 	logsSlack = 64 << 10
 	// logsLineBuf is the buffer each source of a merge is read through: a
-	// line's head (a node caps a line at 64 KiB); a longer line is passed
-	// through in pieces.
+	// line's head (a node caps a line at 64 KiB). A past read passes a
+	// longer line through in pieces; a follow cuts it at the buffer.
 	logsLineBuf = 64<<10 + 4<<10
 )
 
@@ -186,13 +186,11 @@ func (s *Service) logContainers(ctx context.Context, org, app, name string) (map
 // readNodeLogs reads app's logs (of service, or all with "") from since
 // before until to until (since at most MaxLogsSince, else KindInvalid) on
 // nodes (node IDs), and returns their lines merged by time (mergeLogs) as
-// they arrive. A node
-// with none of app's containers is not asked; each node asked gets an
-// equal share of MaxLogsRead and one wait to answer. One that does not,
-// or refuses, or whose answer is cut, shows as a "# node <name> ..."
-// line. The read ends
-// when ctx ends or the caller closes it; the caller must do one of the
-// two (or read to the end).
+// they arrive. A node with none of app's containers is not asked; each
+// node asked gets an equal share of MaxLogsRead and one wait to answer.
+// One that does not, or refuses, or whose answer is cut, shows as a
+// "# node <name> ..." line. The read ends when ctx ends or the caller
+// closes it; the caller must do one of the two (or read to the end).
 func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, since time.Duration, until time.Time, nodes []string) (io.ReadCloser, error) {
 	if err := checkLogsTarget(app, service); err != nil {
 		return nil, err
@@ -288,12 +286,12 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 const logsStoreDown = "# the telemetry store did not answer; reading its node instead\n"
 
 // pastLogs reads app's past logs, from since before until to until: every
-// node holding it through readNodeLogs; with telemetry on (q not nil) the telemetry node's lines
-// come from the store instead, merged by time with the other nodes'. The
-// store is asked even when the telemetry node holds none of the app now,
-// for its history (an app removed or moved off the node). A store that
-// cannot be opened is logged, and the telemetry node is read like the
-// others, after logsStoreDown.
+// node holding it through readNodeLogs; with telemetry on (q not nil) the
+// telemetry node's lines come from the store instead, merged by time with
+// the other nodes'. The store is asked even when the telemetry node holds
+// none of the app now, for its history (an app removed or moved off the
+// node). A store that cannot be opened is logged, and the telemetry node
+// is read like the others, after logsStoreDown.
 func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, org, app, service string, since time.Duration, until time.Time) (io.ReadCloser, error) {
 	cs, lf, err := s.logContainers(ctx, org, app, service)
 	if err != nil {
@@ -629,12 +627,12 @@ func LogLineTime(line []byte) (time.Time, bool) {
 
 // handleLogsAnswer answers POST /v1/nodes/{id}/logs/{req}: the node's
 // answer to a log read it was handed, either X-SheerGlass-Error (no
-// body) or its lines, at most the read's max plus 64 KiB (a follow's have
-// no max). The lines go straight into the merge; 204 once all of them
-// went. 404 for a read that is not this node's, not handed out or already
-// answered; 410 when the reader stopped reading, at once, even while the
-// node sends nothing (a quiet follow), and without reading the rest of
-// the upload; 413 past the limit.
+// body) or its lines: a past read's at most its max plus 64 KiB, a
+// follow's without limit. The lines go straight into the merge; 204 once
+// all of them went. 404 for a read that is not this node's, not handed
+// out or already answered; 410 when the reader stopped reading, at once
+// (even while the node sends nothing, as a quiet follow does) and without
+// reading the rest of the upload; 413 past the limit.
 func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p principal) {
 	refusal := copyRefusal(r.Header.Get(HeaderCopyError))
 	pl := s.logReads.claim(p.org, p.nodeID, r.PathValue("req"), refusal)
@@ -657,6 +655,8 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 		// A cut upload keeps its read deadline in the past: the server then
 		// closes the connection after the answer instead of first draining
 		// the upload, which a quiet follow would hold until the idle cut.
+		// finish may already have been called (a whole upload): it then
+		// reports the same.
 		if !body.finish() {
 			_ = rc.SetReadDeadline(time.Time{})
 		}
@@ -674,6 +674,7 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 	var tooBig *http.MaxBytesError
 	switch {
 	case err == nil:
+		body.finish() // all read: a reader leaving now must not cut the connection
 		pl.pw.Close()
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, errLogsReaderGone), errors.Is(err, io.ErrClosedPipe):

@@ -17,10 +17,11 @@ import (
 // (LogKeepAlive) when quiet, and "# " notices. The server merges the
 // nodes' lines in arrival order, line by line, so a quiet node holds back
 // no other. Control lines ("#!") are dropped. A node whose first line is
-// not LogFollowHello runs an agent older than follows: its answer is
-// dropped whole and the reader is told once. A node's part ending (its
-// upload's end, a refusal, a cut, no answer in time) shows as today's
-// marker for that case; the others go on. The follow itself ends only
+// not LogFollowHello (or that ends before one) runs an agent older than
+// follows: its answer is dropped whole and the reader is told once. A
+// node's part ending shows a marker ("its follow ended" at its upload's
+// end, today's markers for a refusal, a cut, no answer in time); the
+// others go on. The follow itself ends only
 // when its reader goes (Close), which ends every node's upload at once.
 
 // liveLogs is the live part of one follow: the nodes' lines merged in
@@ -122,7 +123,11 @@ func (l *liveLogs) ask(node, name string, cs []NodeLogsContainer, since time.Tim
 	}
 	req := l.sel
 	req.ID, req.Org, req.App, req.Containers, req.Since, req.Follow = id, l.org, l.app, cs, since, true
-	req.Max, req.Until = 0, time.Time{}
+	// An agent older than follows refuses a read without a max, and would
+	// never answer as one that cannot follow; with a small max it answers a
+	// past read, told apart by its first line. A follow ignores Max, and
+	// the server caps no follow's upload.
+	req.Max, req.Until = logsSlack, time.Time{}
 	pl := newPending[NodeLogs, string](l.org, node, id, req)
 	n.pl, n.active, n.left, n.endedAt = pl, true, false, time.Time{}
 	l.s.logReads.add(pl)
@@ -187,6 +192,8 @@ func (l *liveLogs) read(n *liveNode, pl *pendingLogs, name string) string {
 	case refusal = <-pl.answer:
 	case <-l.ctx.Done():
 		return ""
+	case <-pl.gone: // leave: no marker, the source shows "left"
+		return ""
 	case <-timer.C:
 		if !l.s.logReads.drop(pl) {
 			return fmt.Sprintf(" did not answer within %s", l.wait)
@@ -232,7 +239,7 @@ func (l *liveLogs) read(n *liveNode, pl *pendingLogs, name string) string {
 		switch {
 		case err == nil:
 		case errors.Is(err, io.EOF):
-			return ""
+			return ": its follow ended"
 		default:
 			return l.cutMarker(err)
 		}
