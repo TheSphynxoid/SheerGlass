@@ -120,7 +120,7 @@ func TestApplyOpensSealedEnvBeforeRuntime(t *testing.T) {
 	if a.current == nil || strings.Contains(a.current.Containers[0].Env["SECRET"], secretValue) {
 		t.Error("the agent's kept assignment is not the sealed form")
 	}
-	for _, r := range fs.raw {
+	for _, r := range fs.rawReports() {
 		if strings.Contains(r, secretValue) {
 			t.Error("a report carries the secret")
 		}
@@ -156,7 +156,7 @@ func TestUnopenableAssignmentIsRejectedNotApplied(t *testing.T) {
 			t.Errorf("rejection %q does not name %s", ev.Message, want)
 		}
 	}
-	all := strings.Join(fs.raw, "\n")
+	all := strings.Join(fs.rawReports(), "\n")
 	if strings.Contains(all, secretValue) || strings.Contains(all, bad.Containers[0].Env["SECRET"]) {
 		t.Error("a report carries the value or its ciphertext")
 	}

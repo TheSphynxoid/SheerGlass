@@ -74,7 +74,7 @@ func TestAgentRunsRequestedBackups(t *testing.T) {
 	if polls < 1 {
 		t.Errorf("backup requests fetched %d times", polls)
 	}
-	for _, raw := range fs.raw {
+	for _, raw := range fs.rawReports() {
 		if strings.Contains(raw, pw) {
 			t.Errorf("restic password in a report: %s", raw)
 		}

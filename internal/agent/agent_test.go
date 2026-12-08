@@ -151,6 +151,14 @@ func (f *fakeRuntime) appliedGens() []int64 {
 
 // fakeServer serves queued assignments (each once, if newer than ?after)
 // and records reports.
+// rawReports returns a copy of the raw report bodies, taken under the lock:
+// a handler may still be appending when a test reads.
+func (fs *fakeServer) rawReports() []string {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return append([]string(nil), fs.raw...)
+}
+
 type fakeServer struct {
 	mu      sync.Mutex
 	queue   []*model.Assignment
