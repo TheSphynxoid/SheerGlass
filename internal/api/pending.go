@@ -13,7 +13,8 @@ import (
 // log read) between the caller and the node's answer: req goes to the
 // node with its next poll, the head of its answer (A) arrives on answer,
 // and the node's handler writes the body into pw while the caller reads
-// pr.
+// pr. The caller may stop reading with stop, which the handler watches
+// (gone) to end the node's upload without waiting for its next byte.
 type pending[R, A any] struct {
 	org, node, id string
 	req           R
@@ -22,13 +23,22 @@ type pending[R, A any] struct {
 	answer        chan A
 	pr            *io.PipeReader
 	pw            *io.PipeWriter
+	gone          chan struct{} // closed by stop
+	stopOnce      sync.Once
 }
 
 // newPending returns a pending request of org's node with a fresh pipe
 // and a buffered answer channel.
 func newPending[R, A any](org, node, id string, req R) *pending[R, A] {
 	pr, pw := io.Pipe()
-	return &pending[R, A]{org: org, node: node, id: id, req: req, answer: make(chan A, 1), pr: pr, pw: pw}
+	return &pending[R, A]{org: org, node: node, id: id, req: req, answer: make(chan A, 1), pr: pr, pw: pw, gone: make(chan struct{})}
+}
+
+// stop ends the caller's reading: the handler's next write into pw fails
+// with err (the first err given stays), and gone is closed.
+func (p *pending[R, A]) stop(err error) {
+	p.pr.CloseWithError(err)
+	p.stopOnce.Do(func() { close(p.gone) })
 }
 
 // pendingTable holds the pending requests of one kind, by org and id.
@@ -83,6 +93,20 @@ func (t *pendingTable[R, A]) take(org, node string) []R {
 		return nil
 	}
 	return out
+}
+
+// count is how many of org's node's requests keep admits, handed out or
+// not, answered or not: a request counts until its caller drops it.
+func (t *pendingTable[R, A]) count(org, node string, keep func(R) bool) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := 0
+	for _, p := range t.m {
+		if p.org == org && p.node == node && keep(p.req) {
+			n++
+		}
+	}
+	return n
 }
 
 // claim takes the node's answer a to request id: only the node it was

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -347,14 +348,57 @@ func (s *Service) idle() time.Duration {
 }
 
 // idleReader reads a node's upload, failing a read that waits more than
-// idle for a byte: a stalled node does not hold the owner forever.
+// idle for a byte: a stalled node does not hold the owner forever. cut
+// fails the read in progress and every later one at once.
 type idleReader struct {
 	r    io.Reader
 	rc   *http.ResponseController
 	idle time.Duration
+
+	mu       sync.Mutex
+	cutErr   error // set by cut
+	finished bool  // the handler is done: cut does nothing
 }
 
 func (i *idleReader) Read(p []byte) (int, error) {
+	i.mu.Lock()
+	if i.cutErr != nil {
+		i.mu.Unlock()
+		return 0, i.cutErr
+	}
 	_ = i.rc.SetReadDeadline(time.Now().Add(i.idle))
-	return i.r.Read(p)
+	i.mu.Unlock()
+	k, err := i.r.Read(p)
+	if err != nil {
+		i.mu.Lock()
+		if i.cutErr != nil {
+			err = i.cutErr
+		}
+		i.mu.Unlock()
+	}
+	return k, err
+}
+
+// cut makes the read in progress and every later one fail with err, by
+// moving the connection's read deadline to now: the connection is closed
+// after the answer rather than its unread body drained. It does nothing
+// once finish was called.
+func (i *idleReader) cut(err error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.finished || i.cutErr != nil {
+		return
+	}
+	i.cutErr = err
+	_ = i.rc.SetReadDeadline(time.Now())
+}
+
+// finish ends cut's effect for the handler's return; it reports whether
+// the upload was cut, when the read deadline must stay in the past so the
+// server does not drain the rest of the upload before answering.
+func (i *idleReader) finish() (wasCut bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.finished = true
+	return i.cutErr != nil
 }

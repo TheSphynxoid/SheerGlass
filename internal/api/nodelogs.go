@@ -184,15 +184,16 @@ func (s *Service) logContainers(ctx context.Context, org, app, name string) (map
 }
 
 // readNodeLogs reads app's logs (of service, or all with "") from since
-// ago (at most MaxLogsSince, else KindInvalid) on nodes (node IDs), and
-// returns their lines merged by time (mergeLogs) as they arrive. A node
+// before until to until (since at most MaxLogsSince, else KindInvalid) on
+// nodes (node IDs), and returns their lines merged by time (mergeLogs) as
+// they arrive. A node
 // with none of app's containers is not asked; each node asked gets an
 // equal share of MaxLogsRead and one wait to answer. One that does not,
 // or refuses, or whose answer is cut, shows as a "# node <name> ..."
 // line. The read ends
 // when ctx ends or the caller closes it; the caller must do one of the
 // two (or read to the end).
-func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, since time.Duration, nodes []string) (io.ReadCloser, error) {
+func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, since time.Duration, until time.Time, nodes []string) (io.ReadCloser, error) {
 	if err := checkLogsTarget(app, service); err != nil {
 		return nil, err
 	}
@@ -224,7 +225,7 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 	if wait <= 0 {
 		wait = defaultLogsWait
 	}
-	from := s.now().Add(-since)
+	from := until.Add(-since)
 
 	var asked []string // the nodes read: those holding any of the containers
 	for _, node := range uniq {
@@ -243,7 +244,7 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 			return nil, err
 		}
 		pls = append(pls, newPending[NodeLogs, string](org, node, id,
-			NodeLogs{ID: id, App: app, Containers: cs[node], Since: from, Max: share}))
+			NodeLogs{ID: id, App: app, Containers: cs[node], Since: from, Max: share, Org: org, Until: until}))
 	}
 
 	rctx, cancel := context.WithCancel(ctx)
@@ -264,7 +265,7 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 	// unblocks the merge at once, wherever it waits.
 	context.AfterFunc(rctx, func() {
 		for _, pl := range pls {
-			pl.pr.CloseWithError(errLogsReaderGone)
+			pl.stop(errLogsReaderGone)
 		}
 		merged.CloseWithError(errLogsReaderGone) // no-op once the merge ended
 	})
@@ -275,7 +276,7 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 		merged.CloseWithError(err) // nil: the reader gets EOF
 		s.logReads.drop(pls...)
 		for _, pl := range pls {
-			pl.pr.CloseWithError(errLogsReaderGone) // an upload still going fails now
+			pl.stop(errLogsReaderGone) // an upload still going fails now
 		}
 	}()
 	return &logsReader{PipeReader: out, cancel: cancel}, nil
@@ -286,14 +287,14 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 // node. It carries no detail of the failure (the server log does).
 const logsStoreDown = "# the telemetry store did not answer; reading its node instead\n"
 
-// pastLogs reads app's past logs: every node holding it through
-// readNodeLogs; with telemetry on (q not nil) the telemetry node's lines
+// pastLogs reads app's past logs, from since before until to until: every
+// node holding it through readNodeLogs; with telemetry on (q not nil) the telemetry node's lines
 // come from the store instead, merged by time with the other nodes'. The
 // store is asked even when the telemetry node holds none of the app now,
 // for its history (an app removed or moved off the node). A store that
 // cannot be opened is logged, and the telemetry node is read like the
 // others, after logsStoreDown.
-func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, org, app, service string, since time.Duration) (io.ReadCloser, error) {
+func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, org, app, service string, since time.Duration, until time.Time) (io.ReadCloser, error) {
 	cs, lf, err := s.logContainers(ctx, org, app, service)
 	if err != nil {
 		return nil, err
@@ -306,12 +307,12 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	}
 	slices.Sort(holding)
 	if q == nil {
-		return s.readNodeLogs(ctx, org, app, service, since, holding)
+		return s.readNodeLogs(ctx, org, app, service, since, until, holding)
 	}
-	store, err := q.Logs(ctx, org, app, lf, since, s.now(), false)
+	store, err := q.Logs(ctx, org, app, lf, since, until, false)
 	if err != nil {
 		storeError(err) // logged; the output carries no detail
-		rc, err := s.readNodeLogs(ctx, org, app, service, since, holding)
+		rc, err := s.readNodeLogs(ctx, org, app, service, since, until, holding)
 		if err != nil {
 			return nil, err
 		}
@@ -326,7 +327,7 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	if tp := telemetryNode(snap, nodes); tp != nil {
 		others = slices.DeleteFunc(slices.Clone(holding), func(n string) bool { return n == tp.nodeID })
 	}
-	nodeLines, err := s.readNodeLogs(ctx, org, app, service, since, others)
+	nodeLines, err := s.readNodeLogs(ctx, org, app, service, since, until, others)
 	if err != nil {
 		store.Close()
 		return nil, err
@@ -628,10 +629,12 @@ func LogLineTime(line []byte) (time.Time, bool) {
 
 // handleLogsAnswer answers POST /v1/nodes/{id}/logs/{req}: the node's
 // answer to a log read it was handed, either X-SheerGlass-Error (no
-// body) or its lines, at most the read's max plus 64 KiB. The lines go
-// straight into the merge; 204 once all of them went. 404 for a read
-// that is not this node's, not handed out or already answered; 410 when
-// the reader stopped reading; 413 past the limit.
+// body) or its lines, at most the read's max plus 64 KiB (a follow's have
+// no max). The lines go straight into the merge; 204 once all of them
+// went. 404 for a read that is not this node's, not handed out or already
+// answered; 410 when the reader stopped reading, at once, even while the
+// node sends nothing (a quiet follow), and without reading the rest of
+// the upload; 413 past the limit.
 func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p principal) {
 	refusal := copyRefusal(r.Header.Get(HeaderCopyError))
 	pl := s.logReads.claim(p.org, p.nodeID, r.PathValue("req"), refusal)
@@ -644,8 +647,29 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-	body := &idleReader{r: http.MaxBytesReader(w, r.Body, pl.req.Max+logsSlack), rc: http.NewResponseController(w), idle: s.idle()}
+	rc := http.NewResponseController(w)
+	var upload io.Reader = r.Body
+	if !pl.req.Follow {
+		upload = http.MaxBytesReader(w, r.Body, pl.req.Max+logsSlack)
+	}
+	body := &idleReader{r: upload, rc: rc, idle: s.idle()}
+	defer func() {
+		// A cut upload keeps its read deadline in the past: the server then
+		// closes the connection after the answer instead of first draining
+		// the upload, which a quiet follow would hold until the idle cut.
+		if !body.finish() {
+			_ = rc.SetReadDeadline(time.Time{})
+		}
+	}()
+	watched := make(chan struct{})
+	defer close(watched)
+	go func() {
+		select {
+		case <-pl.gone: // the reader stopped reading: stop waiting for the node
+			body.cut(errLogsReaderGone)
+		case <-watched:
+		}
+	}()
 	_, err := io.Copy(pl.pw, body)
 	var tooBig *http.MaxBytesError
 	switch {
@@ -653,6 +677,7 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 		pl.pw.Close()
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, errLogsReaderGone), errors.Is(err, io.ErrClosedPipe):
+		body.cut(errLogsReaderGone) // a write that failed first: do not drain
 		writeError(w, http.StatusGone, "the reader stopped reading")
 	case errors.As(err, &tooBig):
 		pl.pw.CloseWithError(err)

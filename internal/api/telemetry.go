@@ -284,7 +284,7 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 		}
 		return body, nil
 	}
-	return s.pastLogs(ctx, snap, q, org, app, service, since)
+	return s.pastLogs(ctx, snap, q, org, app, service, since, s.now())
 }
 
 // handleMetrics answers GET /v1/apps/{app}/metrics (Service.Metrics).

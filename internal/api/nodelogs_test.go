@@ -64,7 +64,7 @@ type logsResult struct {
 func startLogs(ctx context.Context, f *fixture, service string, nodes ...string) <-chan logsResult {
 	ch := make(chan logsResult, 1)
 	go func() {
-		rc, err := f.srv.Service().readNodeLogs(ctx, org, "galerie", service, time.Hour, nodes)
+		rc, err := f.srv.Service().readNodeLogs(ctx, org, "galerie", service, time.Hour, f.srv.Service().now(), nodes)
 		if err != nil {
 			ch <- logsResult{err: err}
 			return
@@ -215,7 +215,7 @@ func TestNodeLogsReaderGoneEndsUpload(t *testing.T) {
 	defer cancel()
 	got := make(chan error, 1)
 	go func() {
-		rc, err := f.srv.Service().readNodeLogs(ctx, org, "galerie", "", time.Hour, []string{f.nodeID})
+		rc, err := f.srv.Service().readNodeLogs(ctx, org, "galerie", "", time.Hour, f.srv.Service().now(), []string{f.nodeID})
 		if err != nil {
 			got <- err
 			return
@@ -258,7 +258,7 @@ func TestNodeLogsIdleReaderIsCut(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	go func() {
-		rc, err := f.srv.Service().readNodeLogs(context.Background(), org, "galerie", "", time.Hour, []string{f.nodeID})
+		rc, err := f.srv.Service().readNodeLogs(context.Background(), org, "galerie", "", time.Hour, f.srv.Service().now(), []string{f.nodeID})
 		if err != nil {
 			got <- err
 			return
@@ -479,7 +479,7 @@ func TestNodeLogsContainersOfTheApp(t *testing.T) {
 func TestNodeLogsSinceLimit(t *testing.T) {
 	f := deployedGalerie(t)
 	for _, since := range []time.Duration{25 * time.Hour, 0, -time.Second} {
-		_, err := f.srv.Service().readNodeLogs(context.Background(), org, "galerie", "", since, []string{f.nodeID})
+		_, err := f.srv.Service().readNodeLogs(context.Background(), org, "galerie", "", since, f.srv.Service().now(), []string{f.nodeID})
 		var se *ServiceError
 		if !errors.As(err, &se) || se.Kind != KindInvalid {
 			t.Errorf("since %s: %v, want KindInvalid", since, err)
