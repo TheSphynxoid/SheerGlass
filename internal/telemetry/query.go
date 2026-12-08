@@ -351,9 +351,11 @@ func seconds(d time.Duration) string {
 
 // Logs streams app's logs (those f keeps) from
 // VictoriaLogs as text lines "<time> <service> <message>", oldest first,
-// from since ago. With follow it keeps streaming new lines (VictoriaLogs'
-// tail) until the reader is closed or ctx ends.
-func (q *Query) Logs(ctx context.Context, org, app string, f LogsFilter, since time.Duration, follow bool) (io.ReadCloser, error) {
+// from since before until (a zero until is now); the read stops at until,
+// which is excluded. With follow it keeps streaming new lines
+// (VictoriaLogs' tail, which ignores until) until the reader is closed or
+// ctx ends.
+func (q *Query) Logs(ctx context.Context, org, app string, f LogsFilter, since time.Duration, until time.Time, follow bool) (io.ReadCloser, error) {
 	if since <= 0 {
 		return nil, errors.New("telemetry: logs: since must be positive")
 	}
@@ -364,8 +366,13 @@ func (q *Query) Logs(ctx context.Context, org, app string, f LogsFilter, since t
 			"query": {logsQuery(org, app, f)}, "start_offset": {seconds(since)},
 		}.Encode()
 	} else {
+		if until.IsZero() {
+			until = time.Now()
+		}
+		until = until.UTC()
+		window := "_time:[" + until.Add(-since).Format(time.RFC3339Nano) + ", " + until.Format(time.RFC3339Nano) + ")"
 		u = base + "/select/logsql/query?" + url.Values{
-			"query": {logsQuery(org, app, f) + " _time:" + seconds(since) + " | sort by (_time)"},
+			"query": {logsQuery(org, app, f) + " " + window + " | sort by (_time)"},
 		}.Encode()
 	}
 	resp, err := q.get(ctx, u, "logs")

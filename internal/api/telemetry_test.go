@@ -223,7 +223,7 @@ func TestLogsAndMetricsEndpoints(t *testing.T) {
 	if string(b) != "2026-12-02T10:00:00Z api hello\n" {
 		t.Errorf("logs = %q", b)
 	}
-	if q := (*queries)[0]; !strings.Contains(q, "_time%3A7200s") || !strings.Contains(q, "sheerglass.service") {
+	if q := (*queries)[0]; !strings.Contains(q, "_time%3A%5B") || !strings.Contains(q, "sheerglass.service") {
 		t.Errorf("logs query = %s", q)
 	}
 

@@ -308,7 +308,7 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	if q == nil {
 		return s.readNodeLogs(ctx, org, app, service, since, holding)
 	}
-	store, err := q.Logs(ctx, org, app, lf, since, false)
+	store, err := q.Logs(ctx, org, app, lf, since, s.now(), false)
 	if err != nil {
 		storeError(err) // logged; the output carries no detail
 		rc, err := s.readNodeLogs(ctx, org, app, service, since, holding)

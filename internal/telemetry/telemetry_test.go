@@ -394,7 +394,7 @@ func TestLogs(t *testing.T) {
 		`{"_time":"2026-12-02T10:00:01Z","_msg":"ready","container_name":"/sg-shop-db"}`,
 	})
 	q := &Query{LogsURL: hs.URL, HTTP: hs.Client()}
-	rc, err := q.Logs(context.Background(), "default", "shop", LogsFilter{Service: "web"}, 90*time.Minute, false)
+	rc, err := q.Logs(context.Background(), "default", "shop", LogsFilter{Service: "web"}, 90*time.Minute, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,14 +409,14 @@ func TestLogs(t *testing.T) {
 		t.Errorf("path = %s", r.URL.Path)
 	}
 	query := r.FormValue("query")
-	for _, part := range []string{`"sheerglass.org":="default"`, `"sheerglass.app":="shop"`, `"sheerglass.service":="web"`, "_time:5400s", "sort by (_time)"} {
+	for _, part := range []string{`"sheerglass.org":="default"`, `"sheerglass.app":="shop"`, `"sheerglass.service":="web"`, "_time:[2026-12-02T09:30:00Z, 2026-12-02T11:00:00Z)", "sort by (_time)"} {
 		if !strings.Contains(query, part) {
 			t.Errorf("query %q lacks %s", query, part)
 		}
 	}
 
 	// Follow tails from since ago; no service means the whole app.
-	if _, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, true); err != nil {
+	if _, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, time.Time{}, true); err != nil {
 		t.Fatal(err)
 	}
 	r = (*reqs)[1]
@@ -429,12 +429,28 @@ func TestLogs(t *testing.T) {
 
 	// A resource's lines carry no service label: they are its containers'
 	// (Docker names them with or without a leading slash).
-	if _, err := q.Logs(context.Background(), "default", "shop", LogsFilter{Containers: []string{"sg-shop-db"}}, time.Hour, false); err != nil {
+	if _, err := q.Logs(context.Background(), "default", "shop", LogsFilter{Containers: []string{"sg-shop-db"}}, time.Hour, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC), false); err != nil {
 		t.Fatal(err)
 	}
 	query = (*reqs)[2].FormValue("query")
 	if want := `"container_name":in("/sg-shop-db","sg-shop-db")`; !strings.Contains(query, want) || strings.Contains(query, "sheerglass.service") {
 		t.Errorf("resource query = %q, want %s and no service", query, want)
+	}
+}
+
+func TestLogsQueryBoundsTime(t *testing.T) {
+	hs, reqs := fakeVL(t, nil)
+	q := &Query{LogsURL: hs.URL, HTTP: hs.Client()}
+	until := time.Date(2026, 12, 8, 12, 0, 0, 0, time.FixedZone("x", 3600)) // 11:00Z in another zone
+	rc, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, until, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(rc)
+	rc.Close()
+	query := (*reqs)[0].FormValue("query")
+	if want := "_time:[2026-12-08T10:00:00Z, 2026-12-08T11:00:00Z)"; !strings.Contains(query, want) {
+		t.Errorf("query %q lacks %s", query, want)
 	}
 }
 
@@ -444,7 +460,7 @@ func TestLogsErrorHidesBody(t *testing.T) {
 	}))
 	defer hs.Close()
 	q := &Query{LogsURL: hs.URL, HTTP: hs.Client()}
-	_, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, false)
+	_, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC), false)
 	if err == nil || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("err = %v", err)
 	}

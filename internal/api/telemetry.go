@@ -278,7 +278,7 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 		if err != nil {
 			return nil, err
 		}
-		body, err := q.Logs(ctx, org, app, lf, since, true)
+		body, err := q.Logs(ctx, org, app, lf, since, time.Time{}, true)
 		if err != nil {
 			return nil, storeError(err)
 		}
