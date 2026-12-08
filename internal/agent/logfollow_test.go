@@ -500,6 +500,31 @@ func TestFollowEndsWhenUploadFails(t *testing.T) {
 	}
 }
 
+// The server closing a follow because its reader left (410) is the
+// follow's normal end, logged as a plain end, not a failure.
+func TestFollowServerCloseLogsPlainEnd(t *testing.T) {
+	rt := &fakeRuntime{running: []runtime.Observed{orgObserved("c", "o1", "g", "web")}, logs: map[string][]string{"c": {ts(1) + " one\n"}}}
+	s := newFollowServer(t)
+	a := followAgent(t, s, rt)
+	var mu sync.Mutex
+	var logged []string
+	a.Logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logged = append(logged, fmt.Sprintf(format, args...))
+	}
+	a.startLogReads(context.Background(), []api.NodeLogs{followOf("f1", "c")})
+	s.expect(t, "f1", hello, ts(1)+" web one")
+	s.answer("f1")
+	waitLogWG(t, a, 5*time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	last := logged[len(logged)-1]
+	if last != "sheerglass-agent: log follow f1 (g): ended" {
+		t.Fatalf("last log %q", last)
+	}
+}
+
 // A connection dropped with no answer is seen when the next write fails
 // (the HTTP client waits for the upload's write in progress): at the
 // latest at the next keep-alive.
@@ -543,4 +568,50 @@ func TestFollowNeverLogsContent(t *testing.T) {
 	if strings.Contains(logged.String(), secret) || logged.Len() == 0 {
 		t.Fatalf("agent log:\n%s", logged.String())
 	}
+}
+
+// A container that is listed but not running (exited, crash-looping
+// between restarts) is followed once, whether listed at the start or new
+// at a relist; later relists do not follow it again while it is not
+// running, so its notices do not repeat at every relist.
+func TestFollowNotRunningContainerFollowedOnce(t *testing.T) {
+	exited := func(name string) runtime.Observed {
+		o := orgObserved(name, "o1", "g", "web")
+		o.State = "exited"
+		return o
+	}
+	done := make(chan struct{})
+	close(done)
+	rt := &fakeRuntime{
+		running:   []runtime.Observed{exited("sg-g-web-1")},
+		logs:      map[string][]string{"sg-g-web-1": {ts(1) + " one\n"}},
+		followEnd: map[string]chan struct{}{"sg-g-web-1": done},
+	}
+	s := newFollowServer(t)
+	a := followAgent(t, s, rt)
+	a.logRelist = 5 * time.Millisecond
+	startFollows(t, a, followOf("f1", "sg-g-web-1"))
+	s.expect(t, "f1", hello, ts(1)+" web one", "# sg-g-web-1 stopped")
+	rt.mu.Lock()
+	rt.running = append(rt.running, exited("sg-g-web-2"))
+	rt.logs["sg-g-web-2"] = []string{ts(2) + " two\n"}
+	rt.followEnd["sg-g-web-2"] = done
+	rt.mu.Unlock()
+	s.expect(t, "f1", "# following sg-g-web-2", ts(2)+" web two", "# sg-g-web-2 stopped")
+	time.Sleep(100 * time.Millisecond) // many relists
+	if n := len(s.ch("f1")); n != 0 {
+		t.Fatalf("%d more lines, first %q", n, s.next(t, "f1"))
+	}
+	rt.mu.Lock()
+	got := fmt.Sprint(rt.followNames)
+	rt.mu.Unlock()
+	if got != "[sg-g-web-1 sg-g-web-2]" {
+		t.Fatalf("followed %s", got)
+	}
+	// Running again, it is followed again.
+	rt.mu.Lock()
+	rt.running[0].State = runtime.StateRunning
+	rt.followEnd["sg-g-web-1"] = make(chan struct{})
+	rt.mu.Unlock()
+	s.expect(t, "f1", "# following sg-g-web-1")
 }

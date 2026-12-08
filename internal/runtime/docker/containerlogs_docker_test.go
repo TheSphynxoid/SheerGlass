@@ -105,6 +105,7 @@ func TestFollowLogsStreamsNewLines(t *testing.T) {
 	pr, pw := io.Pipe()
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()
+	defer pr.Close() // after the select: a FollowLogs write in progress returns
 	done := make(chan error, 1)
 	go func() { done <- e.d.FollowLogs(ctx, name, time.Time{}, pw) }()
 	got := make(chan string, 1)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -24,9 +25,10 @@ import (
 // as a past read's are, the organisation included (a failing one refuses
 // the whole follow); every relist interval the agent lists its containers
 // again and follows any new one the read's selector admits ("# following
-// <name>"). A container whose stream ends is "# <name> stopped"; if it runs
-// again under the same name it is followed from just after its last line
-// sent. A follow with no container left stays open, writing only
+// <name>"). A container whose stream ends is "# <name> stopped"; once it
+// runs again under the same name it is followed from just after its last
+// line sent (one listed but not running is followed once, then left until
+// it runs). A follow with no container left stays open, writing only
 // keep-alives (api.LogKeepAlive, after the keep-alive interval with nothing
 // written): the server decides when it ends. It ends when the upload ends
 // (the server answers or closes it) or ctx does, and ending it ends every
@@ -129,7 +131,10 @@ func (a *Agent) followLogs(ctx context.Context, r api.NodeLogs) {
 	f.relist(fctx, &wg)
 	wg.Wait()
 	pw.Close()
-	if err := <-uploaded; err != nil && ctx.Err() == nil {
+	// A 410 is the server closing the follow because its reader left: the
+	// follow's normal end.
+	var gone *api.Error
+	if err := <-uploaded; err != nil && ctx.Err() == nil && !(errors.As(err, &gone) && gone.Status == http.StatusGone) {
 		a.logf("sheerglass-agent: %s: ended: %v", what, err)
 		return
 	}
@@ -300,11 +305,26 @@ func (f *logFollow) relist(ctx context.Context, wg *sync.WaitGroup) {
 		}
 		slices.SortFunc(obs, func(x, y runtime.Observed) int { return strings.Compare(x.Name, y.Name) })
 		for _, o := range obs {
-			if followAdmits(f.r, o) {
-				f.follow(ctx, wg, o, true)
+			if !followAdmits(f.r, o) {
+				continue
 			}
+			// The list holds containers that are not running too (exited,
+			// created, between restarts), whose engine stream ends at once:
+			// one followed before is followed again only once it runs, so
+			// its notices do not repeat at every relist.
+			if o.State != runtime.StateRunning && f.seen(o.Name) {
+				continue
+			}
+			f.follow(ctx, wg, o, true)
 		}
 	}
+}
+
+// seen reports whether the follow has followed container name.
+func (f *logFollow) seen(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.followed[name] != nil
 }
 
 // keepAlive writes a keep-alive whenever nothing was written for the
