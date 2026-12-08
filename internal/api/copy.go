@@ -358,6 +358,7 @@ type idleReader struct {
 	mu       sync.Mutex
 	cutErr   error // set by cut
 	finished bool  // the handler is done: cut does nothing
+	eof      bool  // the upload was read whole: cut does nothing
 }
 
 func (i *idleReader) Read(p []byte) (int, error) {
@@ -373,6 +374,11 @@ func (i *idleReader) Read(p []byte) (int, error) {
 		i.mu.Lock()
 		if i.cutErr != nil {
 			err = i.cutErr
+		} else if err == io.EOF {
+			// The whole upload is read (the server's background read starts
+			// now): a cut from here on would only leave a past read deadline
+			// that cancels the connection's context, so cut does nothing.
+			i.eof = true
 		}
 		i.mu.Unlock()
 	}
@@ -386,7 +392,7 @@ func (i *idleReader) Read(p []byte) (int, error) {
 func (i *idleReader) cut(err error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.finished || i.cutErr != nil {
+	if i.finished || i.eof || i.cutErr != nil {
 		return
 	}
 	i.cutErr = err

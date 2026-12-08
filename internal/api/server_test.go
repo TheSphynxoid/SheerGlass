@@ -93,6 +93,17 @@ func galerieSpec(t *testing.T) string {
 	return string(b)
 }
 
+// testClient is a Client of its own HTTP transport (not
+// http.DefaultTransport, which tests share), closed when the test ends.
+func testClient(t *testing.T, url, token string) *Client {
+	t.Helper()
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	c := NewClient(url, token)
+	c.HTTP = &http.Client{Transport: tr}
+	return c
+}
+
 func newFixture(t *testing.T, poll time.Duration) *fixture {
 	t.Helper()
 	return newFixtureWith(t, poll, nil)
@@ -159,7 +170,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: NewClient(hs.URL, ownerTok)}
+	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: testClient(t, hs.URL, ownerTok)}
 	reg, err := NewClient(hs.URL, "").Register(ctx, joinTok, NodeInfo{
 		Name: "box", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 4, MemoryMB: 8192,
 	}, "")
@@ -172,7 +183,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		host, _, _ := net.SplitHostPort(conf.PublicListen)
 		srv.service.edgeGW.note(org, f.nodeID, host)
 	}
-	f.node = NewClient(hs.URL, reg.NodeToken)
+	f.node = testClient(t, hs.URL, reg.NodeToken)
 	f.nodeTok = reg.NodeToken
 	if err := vault.Set(ctx, org, "galerie", "SESSION_SECRET", sessionSecret, "owner"); err != nil {
 		t.Fatal(err)

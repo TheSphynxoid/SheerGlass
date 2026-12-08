@@ -686,12 +686,18 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 		pl.pw.Close()
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, errLogsReaderGone), errors.Is(err, io.ErrClosedPipe):
+		// A cut moved the read deadline: the connection is not reused, whether
+		// the server's background read saw the deadline or not (it cancels the
+		// connection's context, which every later request on it would inherit).
+		w.Header().Set("Connection", "close")
 		body.cut(errLogsReaderGone) // a write that failed first: do not drain
 		writeError(w, http.StatusGone, "the reader stopped reading")
 	case errors.As(err, &tooBig):
+		w.Header().Set("Connection", "close")
 		pl.pw.CloseWithError(err)
 		writeError(w, http.StatusRequestEntityTooLarge, "the answer is over the read's max")
 	default:
+		w.Header().Set("Connection", "close")
 		pl.pw.CloseWithError(err)
 		writeError(w, http.StatusBadRequest, "could not read the answer (stalled, or cut short)")
 	}

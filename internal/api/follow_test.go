@@ -92,7 +92,7 @@ func nodeClient(t *testing.T, f *fixture, name string) (string, *Client) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return reg.NodeID, NewClient(f.http.URL, reg.NodeToken)
+	return reg.NodeID, testClient(t, f.http.URL, reg.NodeToken)
 }
 
 func TestPollTargetsOneOlderAgent(t *testing.T) {
