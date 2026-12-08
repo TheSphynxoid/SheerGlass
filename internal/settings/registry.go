@@ -85,7 +85,10 @@ type Entry struct {
 	Secret bool
 	// ReadOnly settings are changed by their own action, not a save.
 	// Action is the command that does it; a save's refusal names it.
-	ReadOnly  bool
+	ReadOnly bool
+	// System marks an org-scoped setting the installation itself runs on:
+	// in the default organisation only an operator saves it (IsSystem).
+	System    bool
 	Action    string
 	VaultName string
 	Explain   string // plain language, a sentence or two
@@ -211,18 +214,18 @@ var registry = []Entry{
 
 	// Cloudflare.
 	def(Entry{
-		Key: "cloudflare.enabled", Title: "Use Cloudflare", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
+		Key: "cloudflare.enabled", Title: "Use Cloudflare", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect, System: true,
 		Type: "bool", Default: false, Example: "true",
 		Explain: "Turns on Cloudflare: deploys then create tunnel routes and DNS records for exposed domains. " +
 			"When it is off, exposed domains still deploy, with a warning that routes and DNS were not set.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.Cloudflare.Enabled = v }),
 	def(Entry{
-		Key: "cloudflare.account_id", Title: "Account ID", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
+		Key: "cloudflare.account_id", Title: "Account ID", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect, System: true,
 		Type: "string", Default: "", Example: "0123456789abcdef0123456789abcdef",
 		Explain: "The Cloudflare account that owns the tunnel. It is shown on the account's overview page in the Cloudflare dashboard.",
 	}, "", validCloudflareID, func(s *Snapshot, v string) { s.Cloudflare.AccountID = v }),
 	def(Entry{
-		Key: "cloudflare.zones", Title: "Managed zones", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
+		Key: "cloudflare.zones", Title: "Managed zones", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect, System: true,
 		Type: "list", Default: []config.ZoneConf{},
 		Example: `[{"id": "0123456789abcdef0123456789abcdef", "name": "example.com"}]`,
 		Explain: "The Cloudflare zones (your domains) SheerGlass may write DNS records in, each as its id and name. " +
@@ -230,7 +233,7 @@ var registry = []Entry{
 			"Cloudflare needs at least one to be on.",
 	}, "a list of zones, each {id, name}", validZones, func(s *Snapshot, v []config.ZoneConf) { s.Cloudflare.Zones = v }),
 	def(Entry{
-		Key: "cloudflare.api_token", Title: "API token", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect,
+		Key: "cloudflare.api_token", Title: "API token", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect, System: true,
 		Type: "secret", Secret: true, Default: "", VaultName: "CLOUDFLARE_API_TOKEN",
 		Explain: "A Cloudflare API token allowed to read the account's zones (Zone:Read), edit DNS in the managed zones " +
 			"(DNS:Edit) and edit the account's Cloudflare Tunnel. " +
@@ -312,7 +315,7 @@ var registry = []Entry{
 
 	// Backups.
 	def(Entry{
-		Key: "backup.schedule", Title: "Control plane backup schedule", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
+		Key: "backup.schedule", Title: "Control plane backup schedule", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: config.DefaultBackupSchedule, Example: "30 2 * * *",
 		Explain: "When the control plane backs up its own state, as a cron schedule in the box's local time. " +
 			"It schedules only that backup: apps' volumes and databases follow the schedule in each app's spec.",
@@ -325,7 +328,7 @@ var registry = []Entry{
 			"Each names the _platform secret holding its password; mark the ones off the box with offbox.",
 	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
 	def(Entry{
-		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
+		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: "", Example: "offsite",
 		Explain: "The backup target the control plane's own state goes to; it must be one of the targets above. " +
 			"While it is empty, the status warns that the state is not backed up off the box.",
@@ -410,6 +413,12 @@ func Lookup(key string) (Entry, bool) {
 		return Entry{}, false
 	}
 	return registry[i], true
+}
+
+// IsSystem reports whether saving e in org needs an operator: a server-scoped
+// setting always, a System one in the default organisation.
+func (e Entry) IsSystem(org, defaultOrg string) bool {
+	return e.Scope == ScopeServer || (e.System && org == defaultOrg)
 }
 
 // GroupKeys returns g's keys in display order.

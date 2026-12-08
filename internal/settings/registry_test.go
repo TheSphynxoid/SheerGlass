@@ -140,6 +140,33 @@ func TestDefaultsValidate(t *testing.T) {
 	}
 }
 
+func TestSystemMarks(t *testing.T) {
+	var got []string
+	for _, e := range All() {
+		if e.System {
+			got = append(got, e.Key)
+		}
+	}
+	slices.Sort(got)
+	want := []string{"backup.schedule", "backup.self_target", "cloudflare.account_id", "cloudflare.api_token",
+		"cloudflare.enabled", "cloudflare.zones"}
+	if !slices.Equal(got, want) {
+		t.Errorf("System entries = %v, want %v", got, want)
+	}
+	e, _ := Lookup("backup.schedule")
+	if !e.IsSystem("default", "default") || e.IsSystem("acme", "default") {
+		t.Error("a System entry is system in the default org only")
+	}
+	e, _ = Lookup("ingress.local_port")
+	if !e.IsSystem("acme", "default") {
+		t.Error("a server-scoped entry is always system")
+	}
+	e, _ = Lookup("domain")
+	if e.IsSystem("default", "default") {
+		t.Error("domain is not system")
+	}
+}
+
 // The registry as the brief lists it: type, group, scope, apply.
 func TestRegistryShape(t *testing.T) {
 	type row struct {

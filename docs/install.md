@@ -1528,6 +1528,8 @@ Use Cloudflare. Type: bool. Default: `false`. Scope: org. Applies: reconnect.
 
 Turns on Cloudflare: deploys then create tunnel routes and DNS records for exposed domains. When it is off, exposed domains still deploy, with a warning that routes and DNS were not set.
 
+System setting: an operator saves it.
+
 Example: `true`
 
 #### `cloudflare.account_id`
@@ -1535,6 +1537,8 @@ Example: `true`
 Account ID. Type: string. Default: `""`. Scope: org. Applies: reconnect.
 
 The Cloudflare account that owns the tunnel. It is shown on the account's overview page in the Cloudflare dashboard.
+
+System setting: an operator saves it.
 
 Example: `0123456789abcdef0123456789abcdef`
 
@@ -1544,6 +1548,8 @@ Managed zones. Type: list. Default: `[]`. Scope: org. Applies: reconnect.
 
 The Cloudflare zones (your domains) SheerGlass may write DNS records in, each as its id and name. Zones are opt-in: a zone the token can see is left alone until it is listed here. Cloudflare needs at least one to be on.
 
+System setting: an operator saves it.
+
 Example: `[{"id": "0123456789abcdef0123456789abcdef", "name": "example.com"}]`
 
 #### `cloudflare.api_token`
@@ -1551,6 +1557,8 @@ Example: `[{"id": "0123456789abcdef0123456789abcdef", "name": "example.com"}]`
 API token. Type: secret. Default: secret, set-only. Scope: org. Applies: reconnect.
 
 A Cloudflare API token allowed to read the account's zones (Zone:Read), edit DNS in the managed zones (DNS:Edit) and edit the account's Cloudflare Tunnel. It is kept in the vault and can be replaced but never shown or cleared; turn Cloudflare off instead.
+
+System setting: an operator saves it.
 
 ### Ingress
 
@@ -1642,6 +1650,8 @@ Control plane backup schedule. Type: string. Default: `"0 3 * * *"`. Scope: org.
 
 When the control plane backs up its own state, as a cron schedule in the box's local time. It schedules only that backup: apps' volumes and databases follow the schedule in each app's spec.
 
+System setting: an operator saves it.
+
 Example: `30 2 * * *`
 
 #### `backup.targets`
@@ -1657,6 +1667,8 @@ Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "p
 Control plane backup target. Type: string. Default: `""`. Scope: org. Applies: reschedule.
 
 The backup target the control plane's own state goes to; it must be one of the targets above. While it is empty, the status warns that the state is not backed up off the box.
+
+System setting: an operator saves it.
 
 Example: `offsite`
 

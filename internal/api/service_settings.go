@@ -9,6 +9,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -97,6 +100,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	// compares with the snapshot it replaces, read under the save lock.
 	cur, err := s.snapshot(ctx, a.Org)
 	if err != nil {
+		return SettingsResult{}, err
+	}
+	if err := s.checkSystemSave(ctx, a, req.Values, cur); err != nil {
 		return SettingsResult{}, err
 	}
 	proposed, _, err := s.ss.Propose(ctx, a.Org, req.Values)
@@ -181,6 +187,71 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		s.setApplyFailure(a.Org, g, out.failed)
 	}
 	return res, nil
+}
+
+// checkSystemSave refuses a save that touches what the installation runs on
+// unless a holds PermOperator: a system setting (settings.Entry.IsSystem),
+// and in the default organisation a change to the backup target entry that
+// holds the control plane's own backup (the one backup.self_target names now
+// or in this save). cur is the org's current snapshot. The refusal is
+// audited as settings.refused in a's organisation with the key only, never a
+// value; a value that does not decode is left for Propose to report.
+func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[string]json.RawMessage, cur *settings.Snapshot) error {
+	if a.Perms.Has(PermOperator) {
+		return nil
+	}
+	def := s.settings.DefaultOrg()
+	refuse := func(key, format string, args ...any) error {
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "settings.refused", Target: key,
+			Data: map[string]any{"key": key}}); err != nil {
+			return fmt.Errorf("api: audit settings refusal: %w", err)
+		}
+		return serviceErr(KindForbidden, format, args...)
+	}
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		if e, ok := settings.Lookup(k); ok && e.IsSystem(a.Org, def) {
+			return refuse(k, "%s is a system setting: saving it needs an operator", k)
+		}
+	}
+	rawTargets, ok := values["backup.targets"]
+	if !ok || a.Org != def {
+		return nil
+	}
+	var saved []config.TargetConf
+	if string(rawTargets) != "null" {
+		if err := json.Unmarshal(rawTargets, &saved); err != nil {
+			return nil
+		}
+	}
+	var names []string
+	if cur.Backup.SelfTarget != "" {
+		names = append(names, cur.Backup.SelfTarget)
+	}
+	if raw, ok := values["backup.self_target"]; ok {
+		var n string
+		if string(raw) != "null" && json.Unmarshal(raw, &n) == nil && n != "" && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	find := func(ts []config.TargetConf, name string) (config.TargetConf, bool) {
+		i := slices.IndexFunc(ts, func(t config.TargetConf) bool { return t.Name == name })
+		if i < 0 {
+			return config.TargetConf{}, false
+		}
+		return ts[i], true
+	}
+	for _, n := range names {
+		old, hadOld := find(cur.Backup.Targets, n)
+		now, hasNow := find(saved, n)
+		if hasNow && hadOld && now.Repo == settings.MaskRepo(old.Repo) {
+			now.Repo = old.Repo // sent back masked: it keeps the stored one
+		}
+		if hadOld != hasNow || !reflect.DeepEqual(old, now) {
+			return refuse("backup.targets",
+				"backup.targets: the target %s holds the control plane's backup: changing it needs an operator", n)
+		}
+	}
+	return nil
 }
 
 // applied is what applying a group did: its effects, its warnings, and
