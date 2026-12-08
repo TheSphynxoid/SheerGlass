@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	platformUsage         = "platform orgs | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit"
+	platformUsage         = "platform orgs | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit"
 	platformAccountsUsage = "platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] [--json] [--reason \"...\"]"
 )
 
@@ -31,6 +31,8 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 		return c.platformAccounts(ctx, args[1:])
 	case "audit":
 		return c.platformAudit(ctx, args[1:])
+	case "secret":
+		return c.secretScoped(ctx, "platform secret", args[1:], (*api.Client).SetPlatformSecret)
 	}
 	return errors.New("usage: sheerglass " + platformUsage)
 }

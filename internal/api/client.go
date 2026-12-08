@@ -30,6 +30,9 @@ type Client struct {
 	// HTTP is the client used; it must not time out before a long-poll
 	// (30 s). Cancel through the context instead.
 	HTTP *http.Client
+	// Notice, if set, receives a "notice: <text>" line for every
+	// Sheerglass-Notice header of a successful answer (the CLI's stderr).
+	Notice io.Writer
 }
 
 // NewClient returns a Client for baseURL (e.g. "http://100.64.0.1:7700").
@@ -71,6 +74,11 @@ func (c *Client) doHeader(ctx context.Context, method, path, token string, in, o
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return false, nil, responseError(resp)
+	}
+	if c.Notice != nil {
+		if n := strings.TrimSpace(resp.Header.Get("Sheerglass-Notice")); n != "" {
+			fmt.Fprintf(c.Notice, "notice: %s\n", n)
+		}
 	}
 	if resp.StatusCode == http.StatusNoContent {
 		return false, resp.Header, nil

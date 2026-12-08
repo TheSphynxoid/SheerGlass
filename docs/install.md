@@ -400,9 +400,11 @@ until the state has an off-box backup, the warning
 `SheerGlass state: not backed up off-box`.
 
 To back the state up off-box: store the target's repository password with
-`sheerglass secret set _platform <PASSWORD_SECRET>` (read from stdin), then
+`sheerglass backup secret set <PASSWORD_SECRET>` (read from stdin), then
 add the target to `backup.targets` and set `backup.self_target` to its name
-(step 11 and the reference below). No restart is needed. The off-box copy of
+(step 11 and the reference below). Once `backup.self_target` names the
+target its password is the box's own, and only an operator replaces it, with
+`sheerglass platform secret set <PASSWORD_SECRET>`. No restart is needed. The off-box copy of
 `state.db` is a restic
 snapshot, encrypted with that password; it is as secret-bearing as the
 database itself. An

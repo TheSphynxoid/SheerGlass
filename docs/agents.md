@@ -164,7 +164,23 @@ These come before everything else in this guide.
   telemetry, sizes) live in the database. They are edited with
   `sheerglass settings` or on the UI's Settings pages.
   `sheerglass settings explain <key>` says what each one does. The full
-  reference is in [install.md](install.md#settings-reference).
+  reference is in [install.md](install.md#settings-reference). **System
+  settings need an operator to save**: every server setting, and in the
+  default organisation `backup.schedule`, `backup.self_target`, the
+  `cloudflare.*` keys and the `backup.targets` entry `backup.self_target`
+  names. A non-operator admin still saves its organisation's other settings.
+- **Platform secrets.** The box's own (`TUNNEL_TOKEN` and the password of the
+  target `backup.self_target` names) are set with
+  `sheerglass platform secret set <NAME>` and need an operator. An
+  organisation's own backup passwords are set with
+  `sheerglass backup secret set <NAME>` (the organisation's secrets
+  permission). Both read the value from stdin, and neither can reveal one.
+  Order for the control plane's backup target: set its password with
+  `sheerglass backup secret set` while no `backup.self_target` names it;
+  once one does, it is the box's own and only
+  `sheerglass platform secret set` (an operator) replaces it.
+  `sheerglass secret set _platform <NAME>` still works this release and
+  prints `notice: ...` on stderr naming the command to use instead.
 
 ## Workflows
 
@@ -407,6 +423,15 @@ sheerglass backup check --full galerie/db   # restores into a scratch database (
 Runs and checks are queued on the node, and `backup list` shows their
 outcome. The state `on-box-only` means it was verified but there is no
 off-box target yet (`backup.targets`, `backup.self_target`).
+
+Backup passwords (value on stdin, never an argument):
+
+```sh
+printf '%s' "$VALUE" | sheerglass backup secret set OFFSITE_PW
+```
+
+An organisation's own backup passwords only; a box secret is refused there
+(see the order under "The settings" above).
 
 ### Import an existing app's data
 
@@ -784,6 +809,7 @@ sheerglass platform accounts operator dana on --reason "second operator"   # or 
 sheerglass platform accounts unlock dana --reason "ticket 42"
 sheerglass platform accounts reset-totp dana --reason "lost phone"
 sheerglass platform audit [--action account.unlock]   # the _platform audit log
+printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box secret; value on stdin
 ```
 
 - All need the operator permission: an operator account's token scoped

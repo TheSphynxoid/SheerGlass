@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"golang.org/x/term"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
 // maxSecret caps a secret value read from stdin.
@@ -58,6 +60,41 @@ func (c *CLI) secretSet(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.Stdout, "secret %s of %s set\n", name, app)
+	return nil
+}
+
+// secretScoped is "<what> set <NAME>" (what is "backup secret" or "platform
+// secret"): the value is read from stdin, never from arguments, and sent
+// through set. Anything that could carry the value is refused before
+// anything is sent, and the refusal does not repeat it.
+func (c *CLI) secretScoped(ctx context.Context, what string, args []string, set func(*api.Client, context.Context, string, string) error) error {
+	if len(args) == 0 || args[0] != "set" {
+		return errors.New("usage: sheerglass " + what + " set <NAME> (value on stdin)")
+	}
+	f := c.newFlags(what+" set", what+" set <NAME> (value on stdin)")
+	pos, err := f.parse(args[1:])
+	if errors.Is(err, errHelpShown) {
+		return err
+	}
+	if err != nil || len(pos) > 1 || (len(pos) == 1 && strings.Contains(pos[0], "=")) {
+		return fmt.Errorf("%s set reads the value from stdin, never from arguments: sheerglass %s set <NAME> < file", what, what)
+	}
+	if len(pos) != 1 {
+		return f.usageError()
+	}
+	name := pos[0]
+	value, err := c.readSecret(name)
+	if err != nil {
+		return err
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	if err := set(cl, ctx, name, value); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "%s %s set\n", what, name)
 	return nil
 }
 

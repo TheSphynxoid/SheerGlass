@@ -92,7 +92,7 @@ func TestBoxSecretNeedsOperator(t *testing.T) {
 	// An operator may also go through the old route (with a notice naming the new one).
 	owner := f.owner.Token
 	code, notice, _ := putSecret(t, f, "/v1/apps/_platform/secrets/OFFSITE_PW", owner, "0perat0r-value2")
-	if code != http.StatusNoContent || notice != "platform secrets moved: use PUT /v1/platform/secrets/OFFSITE_PW" {
+	if code != http.StatusNoContent || notice != "platform secrets moved: use `sheerglass platform secret set OFFSITE_PW` (PUT /v1/platform/secrets/OFFSITE_PW)" {
 		t.Errorf("operator via the apps route = %d, notice %q", code, notice)
 	}
 	// The backups route refuses a box secret for an operator too.
@@ -166,7 +166,7 @@ func TestOrgBackupSecretKeepsWorking(t *testing.T) {
 	if code != http.StatusNoContent {
 		t.Fatalf("apps route = %d %s", code, body)
 	}
-	if notice != "platform secrets moved: use PUT /v1/backups/secrets/OFFSITE_PW" {
+	if notice != "platform secrets moved: use `sheerglass backup secret set OFFSITE_PW` (PUT /v1/backups/secrets/OFFSITE_PW)" {
 		t.Errorf("notice = %q", notice)
 	}
 	if code, notice, body := putSecret(t, f, "/v1/backups/secrets/OFFSITE_PW", tok, "acme-pw-2"); code != http.StatusNoContent || notice != "" {

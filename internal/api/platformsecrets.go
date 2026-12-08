@@ -85,7 +85,8 @@ func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value st
 	}
 	if !box {
 		return serviceErr(KindInvalid, "%s is not a box secret: the box's are %s and the password of the target backup.self_target names; "+
-			"it is the organisation's own, set it with PUT %s{name} (an organisation's backup password is set there while no backup.self_target names its target)",
+			"it is the organisation's own, set it with PUT %s{name} (sheerglass backup secret set): the control plane's backup password is set there "+
+			"while no backup.self_target names its target; once one does it is the box's own, and only an operator replaces it here (sheerglass platform secret set)",
 			name, ingress.TunnelTokenSecret, backupSecretRoute)
 	}
 	return s.vault.Set(ctx, def, backup.PlatformApp, name, value, a.Name)
@@ -138,9 +139,9 @@ func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value stri
 // platformSecretNotice is the notice of a set through the old apps route
 // with app _platform: the route that applies to name for org now.
 func (s *Service) platformSecretNotice(ctx context.Context, org, name string) string {
-	route := backupSecretRoute
+	route, cmd := backupSecretRoute, "sheerglass backup secret set "
 	if box, err := s.boxSecret(ctx, org, name); err == nil && box {
-		route = platformSecretRoute
+		route, cmd = platformSecretRoute, "sheerglass platform secret set "
 	}
-	return "platform secrets moved: use PUT " + route + name
+	return "platform secrets moved: use `" + cmd + name + "` (PUT " + route + name + ")"
 }

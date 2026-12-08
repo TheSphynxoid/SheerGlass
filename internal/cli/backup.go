@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
 func (c *CLI) backup(ctx context.Context, args []string) error {
@@ -16,9 +18,11 @@ func (c *CLI) backup(ctx context.Context, args []string) error {
 			return c.backupRun(ctx, args[1:], false)
 		case "check":
 			return c.backupRun(ctx, args[1:], true)
+		case "secret":
+			return c.secretScoped(ctx, "backup secret", args[1:], (*api.Client).SetBackupSecret)
 		}
 	}
-	return errors.New("usage: sheerglass backup list|run|check")
+	return errors.New("usage: sheerglass backup list|run|check|secret set")
 }
 
 // backupList prints every resource's backup state.

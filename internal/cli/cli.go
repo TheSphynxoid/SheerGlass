@@ -78,8 +78,10 @@ commands:
   platform accounts unlock <account> --reason "..."
   platform accounts reset-totp <account> --reason "..."
                                  (a lost device: ends its sessions and tokens; it sets TOTP up again)
+  platform secret set <NAME>     (operators: one of the box's own secrets; the value is read from stdin)
   platform audit [--action A]    (operators: the platform audit log)
   backup list [--json]
+  backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
   backup run <app>/<resource>
   backup check [--full] <app>/<resource>
   resource import postgres <app>/<db> --from-container <name> --database <name> --user <user> [--replace]
@@ -381,6 +383,7 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 		return nil, fmt.Errorf("server %q is not a URL such as https://100.64.0.1:7700", cfg.Server)
 	}
 	cl := api.NewClient(cfg.Server, token)
+	cl.Notice = c.Stderr
 	switch u.Scheme {
 	case "https":
 		if len(cfg.ServerPins) == 0 {
