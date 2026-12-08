@@ -49,6 +49,19 @@ code:
   logs, secrets, settings and audit log. `TestSignInNeverLogsSecrets` keeps
   passwords, authenticator codes and tokens out of logs, errors and audit
   entries on the sign-in path.
+  `TestSystemSettingsNeedOperator` and `TestSelfTargetEntryNeedsOperator`
+  keep the system settings (every server setting, the default
+  organisation's backup schedule and control plane target, its Cloudflare
+  settings, and the control plane target's entry in its backup targets)
+  behind an operator. `TestBoxSecretNeedsOperator` does the same for the
+  box's own platform secrets (the tunnel token, the control plane's backup
+  target password). `TestPlatformRoutesNeedOperator` keeps every
+  `/v1/platform/` route operator-only and private, and every other
+  operator route on a fixed list; a new one fails it.
+  `TestNodeRoutesActOnlyOnOwnWork` keeps a node, of the same organisation
+  or another, away from the runs, copies, log reads, imports and backup
+  results of another node; a new `nodeOnly` route that takes an id besides
+  the node's own must be added to its table.
 - `internal/store` guards the migrations: `TestMigrationNumbering` (names
   `NNNN_name.sql`, contiguous from 0001), `TestMigrationsAreNotEdited`
   (every file's hash is in `internal/store/migrations.sum`) and

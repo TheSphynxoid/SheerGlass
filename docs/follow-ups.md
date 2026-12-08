@@ -751,3 +751,17 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - `public.nodes=true` is refused at save: nodes cannot yet reach the control
   plane through the public hostname. It waits for bring-your-own-node (its
   node routes, guard and tests exist but stay unreachable).
+- **The operator routes outside `/v1/platform/` move in R2.** `POST
+  /v1/upgrades`, `POST /v1/update` and `POST /v1/join-tokens` need an
+  operator but live outside the prefix; `TestPlatformRoutesNeedOperator`
+  lists them and fails on any other. Fix: move them under `/v1/platform/`.
+- **`_platform` on the apps secrets route stops being accepted in R2.** It
+  still works, with a notice naming the new route. Fix: refuse it and use
+  `sheerglass platform secret set` or `sheerglass backup secret set`.
+- **The component registry arrives with the builder (B1).** Until then the
+  rings are fixed in code (the route table and the system settings list),
+  not declared by components.
+- **The box's edge depends on the default organisation's Cloudflare
+  settings until R2.** They are system settings meanwhile (an operator
+  saves them). Fix: an edge provider of the ingress component, Cloudflare
+  first; those settings then stop being system settings.
