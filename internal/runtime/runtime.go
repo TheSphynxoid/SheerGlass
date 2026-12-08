@@ -67,6 +67,11 @@ type Runtime interface {
 	// reading, a container that is not managed or is a run container; the
 	// error carries no log output. A missing container wraps ErrNoContainer.
 	ContainerLogs(ctx context.Context, name string, since time.Time, w io.Writer) error
+	// FollowLogs is ContainerLogs that keeps going: after the output from
+	// since (to the nanosecond) it writes each new line as it arrives. It
+	// returns nil when the container's stream ends and ctx's error when ctx
+	// ends; the checks, framing and errors are ContainerLogs's.
+	FollowLogs(ctx context.Context, name string, since time.Time, w io.Writer) error
 }
 
 // ErrNoContainer is wrapped by ContainerLogs when there is no such container.

@@ -38,6 +38,33 @@ func (d *Driver) checkLogsReadable(name string, labels map[string]string) error 
 // since, as lines "<RFC3339Nano time> <message>\n" in Docker's order.
 // Errors never carry log output.
 func (d *Driver) ContainerLogs(ctx context.Context, name string, since time.Time, w io.Writer) error {
+	opts := client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Timestamps: true}
+	if !since.IsZero() {
+		opts.Since = strconv.FormatInt(since.Unix(), 10)
+	}
+	return d.copyLogs(ctx, name, opts, w)
+}
+
+// FollowLogs is ContainerLogs that keeps going: it writes the output of
+// managed container name from since (to the nanosecond), then each new line
+// as it arrives. It returns nil when the container's stream ends (the
+// container stopped) and ctx's error when ctx ends. Errors never carry log
+// output.
+func (d *Driver) FollowLogs(ctx context.Context, name string, since time.Time, w io.Writer) error {
+	opts := client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Timestamps: true, Follow: true}
+	if !since.IsZero() {
+		opts.Since = fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond())
+	}
+	err := d.copyLogs(ctx, name, opts, w)
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("logs of %s: %w", name, ctx.Err())
+	}
+	return err
+}
+
+// copyLogs checks that container name may be read, then frames its logs
+// (read with opts) onto w.
+func (d *Driver) copyLogs(ctx context.Context, name string, opts client.ContainerLogsOptions, w io.Writer) error {
 	ins, err := d.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err != nil {
 		if cerrdefs.IsNotFound(err) {
@@ -51,10 +78,6 @@ func (d *Driver) ContainerLogs(ctx context.Context, name string, since time.Time
 	}
 	if err := d.checkLogsReadable(name, cfg.Labels); err != nil {
 		return err
-	}
-	opts := client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Timestamps: true}
-	if !since.IsZero() {
-		opts.Since = strconv.FormatInt(since.Unix(), 10)
 	}
 	rc, err := d.cli.ContainerLogs(ctx, ins.Container.ID, opts)
 	if err != nil {

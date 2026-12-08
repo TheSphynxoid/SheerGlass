@@ -35,6 +35,10 @@ type fakeRuntime struct {
 	logs       map[string][]string // ContainerLogs: container name -> text written
 	block      chan struct{}       // if set, ContainerLogs waits for it to close
 	readNames  []string            // containers ContainerLogs was asked for
+
+	followEnd   map[string]chan struct{} // FollowLogs ends (nil) when its container's channel closes
+	followNames []string                 // containers FollowLogs was asked for
+	followSince map[string]time.Time     // the since FollowLogs was last given, by container
 }
 
 func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Report, error) {
@@ -91,6 +95,35 @@ func (f *fakeRuntime) ContainerLogs(ctx context.Context, name string, _ time.Tim
 		}
 	}
 	return nil
+}
+
+// FollowLogs writes the configured text of container name, then waits until
+// ctx ends or f.followEnd[name] is closed. A name not in f.logs reports
+// runtime.ErrNoContainer.
+func (f *fakeRuntime) FollowLogs(ctx context.Context, name string, since time.Time, w io.Writer) error {
+	f.mu.Lock()
+	lines, ok := f.logs[name]
+	f.followNames = append(f.followNames, name)
+	if f.followSince == nil {
+		f.followSince = map[string]time.Time{}
+	}
+	f.followSince[name] = since
+	end := f.followEnd[name]
+	f.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("container %s: %w", name, runtime.ErrNoContainer)
+	}
+	for _, l := range lines {
+		if _, err := io.WriteString(w, l); err != nil {
+			return err
+		}
+	}
+	select {
+	case <-end:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (f *fakeRuntime) WaitRun(context.Context, string) (int, error) { return 0, nil }
