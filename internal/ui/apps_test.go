@@ -339,7 +339,7 @@ func TestDeploymentTimelineSSEUnknownApp(t *testing.T) {
 // fakeTelemetry serves VictoriaMetrics' range endpoint and VictoriaLogs'
 // tail (and query) with logLines, held open until the client goes; it
 // returns the telemetry settings that point at it.
-func fakeTelemetry(t *testing.T, logLines []string, endTail ...bool) map[string]any {
+func fakeTelemetry(t *testing.T, logLines []string) map[string]any {
 	t.Helper()
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -353,7 +353,7 @@ func fakeTelemetry(t *testing.T, logLines []string, endTail ...bool) map[string]
 			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"result": []any{
 				map[string]any{"metric": map[string]string{"sheerglass_service": "api"}, "values": pts},
 			}}})
-		case "/select/logsql/tail", "/select/logsql/query":
+		case "/select/logsql/query":
 			for _, l := range logLines {
 				// "<RFC 3339 time>|<message>" gives a line its own time.
 				at := "2026-12-03T10:00:00Z"
@@ -366,9 +366,6 @@ func fakeTelemetry(t *testing.T, logLines []string, endTail ...bool) map[string]
 				w.Write(append(b, '\n'))
 			}
 			w.(http.Flusher).Flush()
-			if r.URL.Path == "/select/logsql/tail" && len(endTail) == 0 {
-				<-r.Context().Done()
-			}
 		default:
 			http.Error(w, "nope", http.StatusTeapot)
 		}
@@ -462,10 +459,11 @@ func TestLogStreamResumesAfterLastEventID(t *testing.T) {
 	}
 }
 
-// When the store ends the log stream, the page is told and closes.
-func TestLogStreamEnds(t *testing.T) {
+// With telemetry on the stream is a follow: the store's past lines, then
+// the nodes' new ones. It does not end with the store's lines.
+func TestLogStreamStaysOpenAfterThePast(t *testing.T) {
 	f := newSecretsFixture(t)
-	saveSettings(t, f, fakeTelemetry(t, []string{"one"}, true))
+	saveSettings(t, f, fakeTelemetry(t, []string{"one"}))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/apps/galerie/logs/stream", nil)
@@ -478,14 +476,10 @@ func TestLogStreamEnds(t *testing.T) {
 	if ev := nextEvent(t, ch); ev.name != "line" || !strings.Contains(ev.data, "one") {
 		t.Fatalf("first = %+v", ev)
 	}
-	if ev := nextEvent(t, ch); ev.name != "line" || !strings.Contains(ev.data, "Log stream ended") {
-		t.Fatalf("notice = %+v", ev)
-	}
-	if ev := nextEvent(t, ch); ev.name != "ended" {
-		t.Fatalf("last = %+v", ev)
-	}
-	if _, ok := <-ch; ok {
-		t.Error("the stream stayed open")
+	select {
+	case ev, ok := <-ch:
+		t.Fatalf("after the past lines: %+v (open %v)", ev, ok)
+	case <-time.After(300 * time.Millisecond):
 	}
 	if !strings.Contains(getPage(t, f, "/apps/galerie/logs"), "sse-close=\"ended\"") {
 		t.Error("the log panel does not close on ended")

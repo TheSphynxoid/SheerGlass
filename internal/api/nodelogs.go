@@ -211,13 +211,9 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 	if err != nil {
 		return nil, err
 	}
-	known, err := s.st.Nodes(ctx, org)
+	names, err := s.nodeNames(ctx, org)
 	if err != nil {
 		return nil, err
-	}
-	names := map[string]string{}
-	for _, n := range known {
-		names[n.ID] = n.Name
 	}
 	wait := s.logsWait
 	if wait <= 0 {
@@ -250,11 +246,7 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 	deadline := time.Now().Add(wait)
 	srcs := make([]io.Reader, len(pls))
 	for i, pl := range pls {
-		name := names[pl.node]
-		if name == "" {
-			name = pl.node
-		}
-		srcs[i] = &nodeLogSource{ctx: rctx, t: s.logReads, pl: pl, name: name, wait: wait, deadline: deadline}
+		srcs[i] = &nodeLogSource{ctx: rctx, t: s.logReads, pl: pl, name: names.of(pl.node), wait: wait, deadline: deadline}
 		s.wake.notify(nodeKey(org, pl.node))
 	}
 
@@ -307,7 +299,7 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	if q == nil {
 		return s.readNodeLogs(ctx, org, app, service, since, until, holding)
 	}
-	store, err := q.Logs(ctx, org, app, lf, since, until, false)
+	store, err := q.Logs(ctx, org, app, lf, since, until)
 	if err != nil {
 		storeError(err) // logged; the output carries no detail
 		rc, err := s.readNodeLogs(ctx, org, app, service, since, until, holding)
@@ -637,6 +629,12 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 	refusal := copyRefusal(r.Header.Get(HeaderCopyError))
 	pl := s.logReads.claim(p.org, p.nodeID, r.PathValue("req"), refusal)
 	if pl == nil {
+		// Close the connection after the answer rather than drain the
+		// upload: a follow's (one the reader left before it came) never
+		// ends by itself. The connection is not reused, so its read
+		// deadline stays in the past and the server's drain fails at once.
+		w.Header().Set("Connection", "close")
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		writeError(w, http.StatusNotFound, "no such log read")
 		return
 	}

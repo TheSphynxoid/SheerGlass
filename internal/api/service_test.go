@@ -264,10 +264,13 @@ func TestServiceLogsTelemetryOff(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	if _, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true); kindOf(err) != KindConflict {
-		t.Errorf("Logs follow: err = %v", err)
+	// Neither a follow nor a past read needs telemetry: an app held by no
+	// node reads empty (a follow then waits for a node to hold it).
+	follow, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true)
+	if err != nil {
+		t.Fatalf("Logs follow: %v", err)
 	}
-	// A past read needs no telemetry: an app held by no node reads empty.
+	follow.Close()
 	rc, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "galerie", "", time.Hour, false)
 	if err != nil {
 		t.Fatalf("Logs past: %v", err)

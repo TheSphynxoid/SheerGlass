@@ -367,14 +367,14 @@ func mapsEqual(a, b map[string]string) bool {
 	return true
 }
 
-// fakeVL serves VictoriaLogs' query and tail endpoints, recording queries.
+// fakeVL serves VictoriaLogs' query endpoint, recording queries.
 func fakeVL(t *testing.T, lines []string) (*httptest.Server, *[]*http.Request) {
 	t.Helper()
 	var reqs []*http.Request
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqs = append(reqs, r.Clone(context.Background()))
 		switch r.URL.Path {
-		case "/select/logsql/query", "/select/logsql/tail":
+		case "/select/logsql/query":
 		default:
 			http.NotFound(w, r)
 			return
@@ -394,7 +394,7 @@ func TestLogs(t *testing.T) {
 		`{"_time":"2026-12-02T10:00:01Z","_msg":"ready","container_name":"/sg-shop-db"}`,
 	})
 	q := &Query{LogsURL: hs.URL, HTTP: hs.Client()}
-	rc, err := q.Logs(context.Background(), "default", "shop", LogsFilter{Service: "web"}, 90*time.Minute, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC), false)
+	rc, err := q.Logs(context.Background(), "default", "shop", LogsFilter{Service: "web"}, 90*time.Minute, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,21 +415,18 @@ func TestLogs(t *testing.T) {
 		}
 	}
 
-	// Follow tails from since ago; no service means the whole app.
-	if _, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, time.Time{}, true); err != nil {
+	// No service means the whole app.
+	if _, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	r = (*reqs)[1]
-	if r.URL.Path != "/select/logsql/tail" || r.FormValue("start_offset") != "3600s" {
-		t.Errorf("tail request %s %v", r.URL.Path, r.URL.Query())
-	}
-	if query := r.FormValue("query"); strings.Contains(query, "sheerglass.service") || strings.Contains(query, "_time") {
-		t.Errorf("tail query = %q", query)
+	if query := r.FormValue("query"); r.URL.Path != "/select/logsql/query" || strings.Contains(query, "sheerglass.service") || !strings.Contains(query, "_time:[") {
+		t.Errorf("whole-app request %s, query %q", r.URL.Path, query)
 	}
 
 	// A resource's lines carry no service label: they are its containers'
 	// (Docker names them with or without a leading slash).
-	if _, err := q.Logs(context.Background(), "default", "shop", LogsFilter{Containers: []string{"sg-shop-db"}}, time.Hour, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC), false); err != nil {
+	if _, err := q.Logs(context.Background(), "default", "shop", LogsFilter{Containers: []string{"sg-shop-db"}}, time.Hour, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	query = (*reqs)[2].FormValue("query")
@@ -442,7 +439,7 @@ func TestLogsQueryBoundsTime(t *testing.T) {
 	hs, reqs := fakeVL(t, nil)
 	q := &Query{LogsURL: hs.URL, HTTP: hs.Client()}
 	until := time.Date(2026, 12, 8, 12, 0, 0, 0, time.FixedZone("x", 3600)) // 11:00Z in another zone
-	rc, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, until, false)
+	rc, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, until)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +457,7 @@ func TestLogsErrorHidesBody(t *testing.T) {
 	}))
 	defer hs.Close()
 	q := &Query{LogsURL: hs.URL, HTTP: hs.Client()}
-	_, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC), false)
+	_, err := q.Logs(context.Background(), "default", "shop", LogsFilter{}, time.Hour, time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC))
 	if err == nil || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("err = %v", err)
 	}

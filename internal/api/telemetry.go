@@ -245,13 +245,14 @@ func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal
 
 // Logs opens app's log lines (of one service or resource, or all with
 // service "": a service wins a name it shares with a resource) from
-// since ago (a positive duration of at most 24 h). A past read needs no
-// telemetry: it reads the app's nodes, and with telemetry on it reads the
-// telemetry node's containers from the store instead (pastLogs). With
-// follow the stream stays open for new lines until ctx ends; that needs
-// telemetry (KindConflict without it) and reads the store only. The caller
-// closes it. The store not answering a follow is KindUnavailable. It is
-// member-only.
+// since ago (a positive duration of at most 24 h). Neither a past read nor
+// a follow needs telemetry. A past read reads the app's nodes, and with
+// telemetry on it reads the telemetry node's containers from the store
+// instead (pastLogs). With follow the same past part is read up to now,
+// then the stream stays open for the nodes' new lines (every node holding
+// the app, the telemetry node included) until ctx ends or the caller
+// closes it (followLogs); too many open follows is KindConflict. The
+// caller closes it. It is member-only.
 func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Logs"); err != nil {
@@ -270,19 +271,7 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 	}
 	q := s.telemetryQuery(org, snap)
 	if follow {
-		if q == nil {
-			return nil, serviceErr(KindConflict, "following logs needs telemetry (sheerglass settings set telemetry.enabled=true); "+
-				"without it, read past logs with --since")
-		}
-		_, lf, err := s.logContainers(ctx, org, app, service)
-		if err != nil {
-			return nil, err
-		}
-		body, err := q.Logs(ctx, org, app, lf, since, time.Time{}, true)
-		if err != nil {
-			return nil, storeError(err)
-		}
-		return body, nil
+		return s.followLogs(ctx, snap, q, org, app, service, since)
 	}
 	return s.pastLogs(ctx, snap, q, org, app, service, since, s.now())
 }

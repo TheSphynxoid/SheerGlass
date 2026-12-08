@@ -97,10 +97,11 @@ func TestLogTailEscapesHTML(t *testing.T) {
 	}
 }
 
-// A logs stream the store ends is told the same way as the app page's.
-func TestLogsStreamEnds(t *testing.T) {
+// A logs stream with telemetry on is a follow, as the app page's: it
+// does not end with the store's lines.
+func TestLogsStreamStaysOpenAfterThePast(t *testing.T) {
 	f := newSecretsFixture(t)
-	saveSettings(t, f, fakeTelemetry(t, []string{"one"}, true))
+	saveSettings(t, f, fakeTelemetry(t, []string{"one"}))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/logs/stream?app=galerie", nil)
@@ -110,12 +111,13 @@ func TestLogsStreamEnds(t *testing.T) {
 	}
 	defer res.Body.Close()
 	ch := readEvents(res)
-	var names []string
-	for ev := range ch {
-		names = append(names, ev.name)
+	if ev := nextEvent(t, ch); ev.name != "line" || !strings.Contains(ev.data, "one") {
+		t.Fatalf("first = %+v", ev)
 	}
-	if got := strings.Join(names, ","); got != "line,line,ended" {
-		t.Errorf("events %q, want line,line,ended", got)
+	select {
+	case ev, ok := <-ch:
+		t.Fatalf("after the past lines: %+v (open %v)", ev, ok)
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 

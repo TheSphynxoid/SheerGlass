@@ -673,15 +673,6 @@ func TestLogsTelemetryNodeWithoutTheAppStillReadsStoreHistory(t *testing.T) {
 	}
 }
 
-func TestLogsFollowWithoutTelemetryRefused(t *testing.T) {
-	f := deployedGalerie(t)
-	_, err := f.srv.Service().Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true)
-	want := "following logs needs telemetry (sheerglass settings set telemetry.enabled=true); without it, read past logs with --since"
-	if kindOf(err) != KindConflict || err.Error() != want {
-		t.Fatalf("err = %v (%v), want a conflict saying %q", err, kindOf(err), want)
-	}
-}
-
 func TestLogsSinceOverADayIsInvalid(t *testing.T) {
 	for _, opt := range []func(*fixtureConf){func(*fixtureConf) {}, withTelemetry(telemetryConf)} {
 		f := newFixtureWith(t, time.Second, opt)

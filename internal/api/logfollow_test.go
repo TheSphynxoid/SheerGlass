@@ -26,7 +26,7 @@ func startFollow(t *testing.T, f *fixture, nodes ...fakeFollower) *liveLogs {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLiveLogs(svc, org, "galerie", NodeLogs{Org: org, App: "galerie"})
+	l := newLiveLogs(svc, org, "galerie", NodeLogs{Org: org, App: "galerie"}, nil)
 	t.Cleanup(func() { l.Close() })
 	for _, n := range nodes {
 		l.ask(n.id, n.name, cs[n.id], svc.now(), false)
@@ -34,12 +34,12 @@ func startFollow(t *testing.T, f *fixture, nodes ...fakeFollower) *liveLogs {
 	return l
 }
 
-// followLines reads l's lines as they come.
-func followLines(l *liveLogs) <-chan string {
+// followLines reads r's lines as they come.
+func followLines(r io.Reader) <-chan string {
 	ch := make(chan string, 64)
 	go func() {
 		defer close(ch)
-		sc := bufio.NewScanner(l)
+		sc := bufio.NewScanner(r)
 		for sc.Scan() {
 			ch <- sc.Text()
 		}
@@ -84,7 +84,12 @@ type liveUpload struct {
 // first.
 func answerLive(t *testing.T, n fakeFollower, first string) *liveUpload {
 	t.Helper()
-	r := nextLogs(t, n.c, n.id)
+	return answerLiveTo(t, n, nextLogs(t, n.c, n.id), first)
+}
+
+// answerLiveTo starts the node's answer to its follow r, writing first.
+func answerLiveTo(t *testing.T, n fakeFollower, r NodeLogs, first string) *liveUpload {
+	t.Helper()
 	if !r.Follow || r.Org != org || r.App != "galerie" || r.Since.IsZero() {
 		t.Fatalf("follow request %+v", r)
 	}
@@ -401,4 +406,383 @@ func TestPastReadUntilGoesToNodes(t *testing.T) {
 	}
 	cancel()
 	<-ch
+}
+
+// openFollow follows galerie's logs (all its containers, the past hour
+// first) through Service.Logs; the test's end closes it.
+func openFollow(t *testing.T, f *fixture) io.ReadCloser {
+	t.Helper()
+	rc, err := f.srv.Service().Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rc.Close() })
+	return rc
+}
+
+// nodeReads waits for the node's past read and its follow, which a
+// follow's start asks for together.
+func nodeReads(t *testing.T, c *Client, nodeID string) (past, live NodeLogs) {
+	t.Helper()
+	var havePast, haveLive bool
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		nr, err := c.NodeRuns(context.Background(), nodeID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range nr.Logs {
+			switch {
+			case r.Follow && !haveLive:
+				live, haveLive = r, true
+			case !r.Follow && !havePast:
+				past, havePast = r, true
+			default:
+				t.Fatalf("another read %+v", r)
+			}
+		}
+		if havePast && haveLive {
+			return past, live
+		}
+	}
+	t.Fatalf("past read handed out: %v, follow: %v", havePast, haveLive)
+	return past, live
+}
+
+// lineAt is a node's line of web at tm.
+func lineAt(tm time.Time, msg string) string {
+	return tm.UTC().Format(time.RFC3339Nano) + " web " + msg
+}
+
+func openFollows(f *fixture) int {
+	s := f.srv.Service()
+	s.followMu.Lock()
+	defer s.followMu.Unlock()
+	return s.followsOpen[org]
+}
+
+// startFollowOf opens a follow and answers the node's past read with
+// past; it returns the follow's lines and the node's follow request.
+func startFollowOf(t *testing.T, f *fixture, n fakeFollower, past string) (<-chan string, NodeLogs) {
+	t.Helper()
+	ch := followLines(openFollow(t, f))
+	p, live := nodeReads(t, n.c, n.id)
+	answerAsync(n.c, n.id, p.ID, strings.NewReader(past))
+	return ch, live
+}
+
+func wantLines(t *testing.T, ch <-chan string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if got := nextLine(t, ch); got != w {
+			t.Fatalf("line %q, want %q", got, w)
+		}
+	}
+}
+
+func TestFollowWithoutTelemetry(t *testing.T) {
+	f := deployedGalerie(t)
+	a := fakeFollower{f.node, f.nodeID, "box"}
+	rc := openFollow(t, f)
+	ch := followLines(rc)
+	past, live := nodeReads(t, f.node, f.nodeID)
+	before, after := lineAt(past.Until.Add(-time.Second), "before"), lineAt(live.Since.Add(time.Second), "after")
+	pd := answerAsync(f.node, f.nodeID, past.ID, strings.NewReader(before+"\n"))
+	u := answerLiveTo(t, a, live, LogFollowHello+after+"\n")
+	wantLines(t, ch, before, after)
+	noLine(t, ch, 100*time.Millisecond) // the follow stays open
+	if err := <-pd; err != nil {
+		t.Errorf("past answer: %v", err)
+	}
+	if n := openFollows(f); n != 1 {
+		t.Errorf("%d follows open, want 1", n)
+	}
+	rc.Close()
+	wantStatus(t, u.ended(t, time.Second), http.StatusGone)
+	if n := pendingLogReads(f); n != 0 {
+		t.Errorf("%d reads still pending", n)
+	}
+	if n := openFollows(f); n != 0 {
+		t.Errorf("%d follows open after Close", n)
+	}
+}
+
+func TestFollowPastAndLiveMeetAtT0(t *testing.T) {
+	f := deployedGalerie(t)
+	a := fakeFollower{f.node, f.nodeID, "box"}
+	ch := followLines(openFollow(t, f))
+	past, live := nodeReads(t, f.node, f.nodeID)
+	t0 := live.Since
+	if t0.IsZero() || !past.Until.Equal(t0) || !past.Since.Equal(t0.Add(-time.Hour)) {
+		t.Fatalf("past %v..%v, live from %v", past.Since, past.Until, live.Since)
+	}
+	want := []string{lineAt(t0.Add(-2*time.Second), "p1"), lineAt(t0.Add(-time.Nanosecond), "p2"),
+		lineAt(t0, "l1"), lineAt(t0.Add(time.Second), "l2")}
+	answerAsync(f.node, f.nodeID, past.ID, strings.NewReader(want[0]+"\n"+want[1]+"\n"))
+	answerLiveTo(t, a, live, LogFollowHello+want[2]+"\n"+want[3]+"\n")
+	wantLines(t, ch, want...)
+	noLine(t, ch, 100*time.Millisecond)
+}
+
+// The live part is not read, and so not cut as idle, while the reader
+// still takes the past part, however long that lasts.
+func TestFollowLiveNotCutWhilePastDrains(t *testing.T) {
+	f := deployedGalerie(t)
+	f.srv.Service().copyIdle = 50 * time.Millisecond
+	a := fakeFollower{f.node, f.nodeID, "box"}
+	ch := followLines(openFollow(t, f))
+	past, live := nodeReads(t, f.node, f.nodeID)
+	live1 := lineAt(live.Since.Add(time.Second), "live1")
+	u := answerLiveTo(t, a, live, LogFollowHello+live1+"\n")
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // the agent's keep-alives, at the test's idle scale
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				io.WriteString(u.pw, LogKeepAlive)
+			}
+		}
+	}()
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	answerAsync(f.node, f.nodeID, past.ID, pr)
+	start := past.Until.Add(-time.Minute)
+	for i := 0; i < 15; i++ { // 300 ms of past lines
+		l := lineAt(start.Add(time.Duration(i)*time.Second), "past")
+		io.WriteString(pw, l+"\n")
+		wantLines(t, ch, l)
+		time.Sleep(20 * time.Millisecond)
+	}
+	pw.Close()
+	wantLines(t, ch, live1)
+	live2 := lineAt(live.Since.Add(2*time.Second), "live2")
+	u.write(t, live2+"\n")
+	wantLines(t, ch, live2)
+}
+
+func TestFollowNodeJoins(t *testing.T) {
+	f := deployedGalerie(t)
+	f.srv.Service().followEvery = 10 * time.Millisecond
+	other, otherID := registerNodeNamed(t, f, "box2")
+	a, b := fakeFollower{f.node, f.nodeID, "box"}, fakeFollower{other, otherID, "box2"}
+	ch, live := startFollowOf(t, f, a, "")
+	answerLiveTo(t, a, live, LogFollowHello)
+	if _, err := f.st.DB().ExecContext(context.Background(), `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+		SELECT org_id, app, ?, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
+		otherID, org, "galerie", f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	r := nextLogs(t, other, otherID) // a follow only: no past read
+	if !r.Follow || r.Since.Before(live.Since) || len(r.Containers) == 0 {
+		t.Fatalf("join %+v", r)
+	}
+	b1 := lineAt(r.Since.Add(time.Second), "b1")
+	answerLiveTo(t, b, r, LogFollowHello+b1+"\n")
+	wantLines(t, ch, "# node box2 joined", b1)
+}
+
+func TestFollowNodeLeaves(t *testing.T) {
+	f, other, otherID := twoNodes(t)
+	f.srv.Service().followEvery = 10 * time.Millisecond
+	a, b := fakeFollower{f.node, f.nodeID, "box"}, fakeFollower{other, otherID, "box2"}
+	ch := followLines(openFollow(t, f))
+	var ub *liveUpload
+	for _, n := range []fakeFollower{a, b} {
+		past, live := nodeReads(t, n.c, n.id)
+		answerAsync(n.c, n.id, past.ID, strings.NewReader(""))
+		ub = answerLiveTo(t, n, live, LogFollowHello)
+	}
+	b1 := lineAt(time.Now(), "b1")
+	ub.write(t, b1+"\n")
+	wantLines(t, ch, b1) // box2's upload is under way
+	if _, err := f.st.DB().ExecContext(context.Background(), `DELETE FROM app_fragments WHERE node_id=?`, otherID); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, ch, "# node box2 left")
+	wantStatus(t, ub.ended(t, time.Second), http.StatusGone)
+	noLine(t, ch, 100*time.Millisecond)
+}
+
+// A node left after its follow was handed out, before its answer came,
+// has its answer refused at once, without the server waiting for the rest
+// of the upload (a follow's never ends by itself).
+func TestFollowLeaveBeforeClaimEndsTheUpload(t *testing.T) {
+	f := deployedGalerie(t)
+	a := fakeFollower{f.node, f.nodeID, "box"}
+	l := startFollow(t, f, a)
+	ch := followLines(l)
+	r := nextLogs(t, a.c, a.id)
+	l.leave(a.id)
+	wantLines(t, ch, "# node box left")
+	waitNotPending(t, f)
+	u := answerLiveTo(t, a, r, LogFollowHello)
+	wantStatus(t, u.ended(t, time.Second), http.StatusNotFound)
+}
+
+func waitNotPending(t *testing.T, f *fixture) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if pendingLogReads(f) == 0 {
+			return
+		}
+	}
+	t.Fatalf("%d reads still pending", pendingLogReads(f))
+}
+
+// A node whose follow ended (its agent restarted) is asked again from
+// just past the last line it sent.
+func TestFollowReasksEndedNodeAfterLastLine(t *testing.T) {
+	f := deployedGalerie(t)
+	svc := f.srv.Service()
+	svc.followEvery, svc.followBase = 10*time.Millisecond, 10*time.Millisecond
+	a := fakeFollower{f.node, f.nodeID, "box"}
+	ch, live := startFollowOf(t, f, a, "")
+	x := live.Since.Add(1500*time.Millisecond + 1234*time.Nanosecond)
+	u := answerLiveTo(t, a, live, LogFollowHello+lineAt(x, "a1")+"\n")
+	wantLines(t, ch, lineAt(x, "a1"))
+	u.pw.Close()
+	wantLines(t, ch, "# node box: its follow ended")
+	r := nextLogs(t, f.node, f.nodeID)
+	if !r.Follow || !r.Since.Equal(x.Add(time.Nanosecond)) {
+		t.Fatalf("re-ask %+v, want a follow since %v", r, x.Add(time.Nanosecond))
+	}
+	a2 := lineAt(x.Add(time.Second), "a2")
+	answerLiveTo(t, a, r, LogFollowHello+a2+"\n")
+	wantLines(t, ch, a2) // no "joined": the node never left
+}
+
+// A node that ends its follow at once is asked again with a growing
+// backoff, never in a tight loop; with no line sent, from T0.
+func TestFollowReaskBackoff(t *testing.T) {
+	f := deployedGalerie(t)
+	svc := f.srv.Service()
+	svc.followEvery, svc.followBase = 5*time.Millisecond, 50*time.Millisecond
+	start := time.Now()
+	_, live := startFollowOf(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
+	t0 := live.Since
+	refuse := func(id string) {
+		if err := f.node.RefuseLogs(context.Background(), f.nodeID, id, "the node is already following 8 log streams"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuse(live.ID)
+	asks := 1
+	for time.Since(start) < 250*time.Millisecond {
+		nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range nr.Logs {
+			if !r.Follow || !r.Since.Equal(t0) {
+				t.Fatalf("re-ask %+v, want a follow since T0 %v", r, t0)
+			}
+			asks++
+			refuse(r.ID)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if asks < 2 || asks > 3 {
+		t.Errorf("asked %d times in 250ms, want 2 or 3", asks)
+	}
+}
+
+func TestFollowOlderAgentNotReasked(t *testing.T) {
+	f := deployedGalerie(t)
+	svc := f.srv.Service()
+	svc.followEvery, svc.followBase = 5*time.Millisecond, 5*time.Millisecond
+	ch, live := startFollowOf(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
+	// A released agent answers the follow as a past read.
+	answerAsync(f.node, f.nodeID, live.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))
+	wantLines(t, ch, "# node box: its agent cannot follow logs; upgrade it")
+	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(nr.Logs) > 0 {
+			t.Fatalf("the older agent was asked again: %+v", nr.Logs)
+		}
+	}
+	noLine(t, ch, 0)
+}
+
+func TestFollowOrgCap(t *testing.T) {
+	f := newFixture(t, time.Second) // nothing deployed: a follow asks no node
+	svc := f.srv.Service()
+	open := func() (io.ReadCloser, error) {
+		return svc.Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true)
+	}
+	var rcs []io.ReadCloser
+	t.Cleanup(func() {
+		for _, rc := range rcs {
+			rc.Close()
+		}
+	})
+	for i := 0; i < 16; i++ {
+		rc, err := open()
+		if err != nil {
+			t.Fatalf("follow %d: %v", i+1, err)
+		}
+		rcs = append(rcs, rc)
+	}
+	const want = "too many log streams are open; close one"
+	if _, err := open(); kindOf(err) != KindConflict || err.Error() != want {
+		t.Fatalf("17th follow: %v (%v), want a conflict saying %q", err, kindOf(err), want)
+	}
+	rcs[0].Close()
+	rcs[0].Close() // counted once
+	rc, err := open()
+	if err != nil {
+		t.Fatalf("after closing one: %v", err)
+	}
+	rcs = append(rcs, rc)
+	if _, err := open(); kindOf(err) != KindConflict {
+		t.Fatalf("17th follow again: %v", err)
+	}
+	for _, rc := range rcs {
+		rc.Close()
+	}
+	if n := openFollows(f); n != 0 {
+		t.Errorf("%d follows open after closing all", n)
+	}
+}
+
+func TestFollowNodeCap(t *testing.T) {
+	f := deployedGalerie(t)
+	for i := 0; i < 8; i++ {
+		openFollow(t, f)
+	}
+	_, err := f.srv.Service().Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true)
+	const want = "node box is already following 8 log streams; close one"
+	if kindOf(err) != KindConflict || err.Error() != want {
+		t.Fatalf("9th follow: %v (%v), want a conflict saying %q", err, kindOf(err), want)
+	}
+	if n := openFollows(f); n != 8 {
+		t.Errorf("%d follows open, want 8 (the refused one not counted)", n)
+	}
+}
+
+// With telemetry on the store gives the telemetry node's past part only:
+// its live lines come from the node itself, as every other node's.
+func TestFollowWithTelemetryReadsTelemetryNodeLive(t *testing.T) {
+	conf, queries := fakeStores(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	ch := followLines(openFollow(t, f))
+	r := nextLogs(t, f.node, f.nodeID) // its follow only: the store has its past
+	if !r.Follow {
+		t.Fatalf("read %+v, want a follow", r)
+	}
+	l := lineAt(r.Since.Add(time.Second), "live")
+	answerLiveTo(t, fakeFollower{f.node, f.nodeID, "box"}, r, LogFollowHello+l+"\n")
+	wantLines(t, ch, "2026-12-02T10:00:00Z api hello", l)
+	for _, q := range *queries {
+		if !strings.HasPrefix(q, "/select/logsql/query?") {
+			t.Errorf("store asked %s, want its past query only", q)
+		}
+	}
 }

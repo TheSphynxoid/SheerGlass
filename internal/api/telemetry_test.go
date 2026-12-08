@@ -257,27 +257,35 @@ func TestLogsAndMetricsEndpoints(t *testing.T) {
 	}
 }
 
-func TestLogsAndMetricsNeedTelemetry(t *testing.T) {
+// Metrics need telemetry; logs, followed or not, do not (the nodes are
+// read: TestFollowWithoutTelemetry).
+func TestMetricsNeedTelemetry(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	if _, err := f.owner.Metrics(ctx, "galerie"); !isStatus(err, http.StatusConflict) || !strings.Contains(err.Error(), "telemetry") {
 		t.Errorf("metrics err = %v", err)
 	}
-	if _, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true); !isStatus(err, http.StatusConflict) {
-		t.Errorf("logs follow err = %v", err)
-	}
 }
 
+// A store that does not answer is a bad gateway for metrics; a follow's
+// past part reads the telemetry node instead, saying so.
 func TestStoreFailureIsBadGateway(t *testing.T) {
 	conf := telemetryConf
 	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	if _, err := f.owner.Metrics(ctx, "galerie"); !isStatus(err, http.StatusBadGateway) {
 		t.Errorf("metrics err = %v", err)
 	}
-	if _, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true); !isStatus(err, http.StatusBadGateway) {
-		t.Errorf("logs err = %v", err)
+	rc, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true)
+	if err != nil {
+		t.Fatalf("logs follow err = %v", err)
+	}
+	defer rc.Close()
+	line := make([]byte, len(logsStoreDown))
+	if _, err := io.ReadFull(rc, line); err != nil || string(line) != logsStoreDown {
+		t.Errorf("first line %q (%v), want %q", line, err, logsStoreDown)
 	}
 }
 
@@ -297,15 +305,15 @@ func isStatus(err error, code int) bool {
 	return errors.As(err, &e) && e.Status == code
 }
 
+// A follow over HTTP streams the store's past lines, then stays open
+// (for the nodes' live lines) once they end.
 func TestLogsFollowStreams(t *testing.T) {
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/select/logsql/tail" {
+		if r.URL.Path != "/select/logsql/query" {
 			http.NotFound(w, r)
 			return
 		}
 		io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"first","sheerglass.service":"web"}`+"\n")
-		w.(http.Flusher).Flush()
-		<-r.Context().Done() // a tail never ends by itself
 	}))
 	t.Cleanup(hs.Close)
 	conf := telemetryConf
@@ -320,10 +328,17 @@ func TestLogsFollowStreams(t *testing.T) {
 	defer rc.Close()
 	line := make([]byte, len("2026-12-02T10:00:00Z web first\n"))
 	if _, err := io.ReadFull(rc, line); err != nil {
-		t.Fatalf("first line not streamed before the tail ended: %v", err)
+		t.Fatalf("first line: %v", err)
 	}
 	if string(line) != "2026-12-02T10:00:00Z web first\n" {
 		t.Errorf("line = %q", line)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := rc.Read(make([]byte, 1)); done <- err }()
+	select {
+	case err := <-done:
+		t.Errorf("the follow ended with its past part: %v", err)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 

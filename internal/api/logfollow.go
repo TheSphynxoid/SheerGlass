@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
 // The live part of a log follow. Each node holding the app is asked to
@@ -34,6 +38,7 @@ type liveLogs struct {
 	sel      NodeLogs // the follow's selector: Org, App, Service or Resource
 	idle     time.Duration
 	wait     time.Duration
+	gate     <-chan struct{} // nothing is written before it closes (nil: open)
 	ctx      context.Context // ends with Close, or a reader cut as idle
 	cancel   context.CancelFunc
 	out      *io.PipeReader
@@ -58,8 +63,11 @@ type liveNode struct {
 
 // newLiveLogs returns the live part of a follow of org's app, with the
 // selector sel (Org, App, and Service or Resource: both empty for all the
-// app's containers). It asks no node yet. It ends only with Close.
-func newLiveLogs(s *Service, org, app string, sel NodeLogs) *liveLogs {
+// app's containers). It asks no node yet. It ends only with Close. Until
+// gate closes (a nil gate is open) no line is written, so none waits on
+// the reader and the idle time does not run: the nodes' uploads wait
+// (the follow's past part is read first).
+func newLiveLogs(s *Service, org, app string, sel NodeLogs, gate <-chan struct{}) *liveLogs {
 	ctx, cancel := context.WithCancel(context.Background())
 	out, merged := io.Pipe()
 	wait := s.logsWait
@@ -67,7 +75,7 @@ func newLiveLogs(s *Service, org, app string, sel NodeLogs) *liveLogs {
 		wait = defaultLogsWait
 	}
 	l := &liveLogs{
-		s: s, org: org, app: app, sel: sel, idle: s.idle(), wait: wait,
+		s: s, org: org, app: app, sel: sel, idle: s.idle(), wait: wait, gate: gate,
 		ctx: ctx, cancel: cancel, out: out, merged: merged, nodes: map[string]*liveNode{},
 	}
 	context.AfterFunc(ctx, func() {
@@ -256,8 +264,16 @@ func (l *liveLogs) cutMarker(err error) string {
 }
 
 // write sends line to the reader whole, ending in a newline. A reader
-// that takes nothing for the idle time, or left, ends the follow.
+// that takes nothing for the idle time, or left, ends the follow. It waits
+// for the gate first, without the idle time running.
 func (l *liveLogs) write(line []byte) error {
+	if l.gate != nil {
+		select {
+		case <-l.gate:
+		case <-l.ctx.Done():
+			return errLogsReaderGone
+		}
+	}
 	l.wmu.Lock()
 	defer l.wmu.Unlock()
 	w := idleWriter{pw: l.merged, idle: l.idle}
@@ -274,4 +290,291 @@ func (l *liveLogs) write(line []byte) error {
 // notice sends a "# " line of the server's own (format ends in "\n").
 func (l *liveLogs) notice(format string, args ...any) {
 	_ = l.write(fmt.Appendf(nil, format, args...))
+}
+
+// states is a copy of the nodes' states, by node ID.
+func (l *liveLogs) states() map[string]liveNode {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make(map[string]liveNode, len(l.nodes))
+	for id, n := range l.nodes {
+		out[id] = *n
+	}
+	return out
+}
+
+// A follow's caps and tracking.
+const (
+	// maxOrgLogFollows is how many follows an organisation may have open.
+	maxOrgLogFollows = 16
+	// maxNodeLogFollows is how many follows a node serves at most (the
+	// agent's own limit, which stays as a backstop).
+	maxNodeLogFollows = 8
+	// defaultFollowEvery is how often a follow checks which nodes hold its
+	// app, unless the service sets followEvery.
+	defaultFollowEvery = 10 * time.Second
+	// defaultFollowBackoff is how long a node whose follow ended waits
+	// before it is asked again, unless the service sets followBase. It
+	// doubles, up to maxFollowBackoff, while the node's follows last less
+	// than followSettled, and starts again once one lasts that long.
+	defaultFollowBackoff = 10 * time.Second
+	maxFollowBackoff     = time.Minute
+	followSettled        = time.Minute
+)
+
+// followLogs opens a follow of org's app (of service, or all with ""):
+// the past part, from since before T0 (now) to T0 (pastLogs: the store
+// for the telemetry node when q is not nil), then the live part from T0,
+// every node holding the app following it (liveLogs), the telemetry node
+// included. The live requests go out with the past read; their lines are
+// taken only once the past part ended. The follow tracks the app's nodes
+// every followEvery (followTracker) and ends only when ctx ends or the
+// caller closes it. It is refused (KindConflict) when org already has
+// maxOrgLogFollows open, or a node it would ask already serves
+// maxNodeLogFollows.
+func (s *Service) followLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, org, app, service string, since time.Duration) (io.ReadCloser, error) {
+	cs, _, err := s.logContainers(ctx, org, app, service)
+	if err != nil {
+		return nil, err
+	}
+	names, err := s.nodeNames(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	var holding []string
+	for node, c := range cs {
+		if len(c) > 0 {
+			holding = append(holding, node)
+		}
+	}
+	slices.Sort(holding)
+	if err := s.admitFollow(org, holding, names); err != nil {
+		return nil, err
+	}
+	t0 := s.now()
+	past, err := s.pastLogs(ctx, snap, q, org, app, service, since, t0)
+	if err != nil {
+		s.releaseFollow(org)
+		return nil, err
+	}
+	// The live selector: a service wins a name it shares with a resource
+	// (logSelection), and a resource's containers carry no service.
+	sel := NodeLogs{Org: org, App: app}
+	if service != "" {
+		sel.Resource = service
+		for _, c := range cs {
+			if slices.ContainsFunc(c, func(c NodeLogsContainer) bool { return c.Service == service }) {
+				sel.Service, sel.Resource = service, ""
+				break
+			}
+		}
+	}
+	pastEnded := make(chan struct{})
+	live := newLiveLogs(s, org, app, sel, pastEnded)
+	every := s.followEvery
+	if every <= 0 {
+		every = defaultFollowEvery
+	}
+	base := s.followBase
+	if base <= 0 {
+		base = defaultFollowBackoff
+	}
+	tr := &followTracker{s: s, live: live, org: org, app: app, service: service, t0: t0, base: base, nodes: map[string]*trackedNode{}}
+	for _, node := range holding {
+		live.ask(node, names.of(node), cs[node], t0, false)
+		tr.nodes[node] = &trackedNode{askedAt: t0, delay: base}
+	}
+	tctx, stopTrack := context.WithCancel(context.WithoutCancel(ctx))
+	f := &followReader{
+		Reader: io.MultiReader(&pastPart{Reader: past, ended: pastEnded}, live),
+		past:   past, live: live, stopTrack: stopTrack, tracked: make(chan struct{}),
+		release: func() { s.releaseFollow(org) },
+	}
+	go tr.run(tctx, every, f.tracked)
+	// The hook stays until ctx ends (the request's end); after Close it
+	// does nothing.
+	context.AfterFunc(ctx, func() { f.Close() })
+	return f, nil
+}
+
+// admitFollow counts a new follow of org that asks nodes, or refuses it
+// when org has maxOrgLogFollows open or a node already serves
+// maxNodeLogFollows. releaseFollow undoes it.
+func (s *Service) admitFollow(org string, nodes []string, names nodeNames) error {
+	s.followMu.Lock()
+	defer s.followMu.Unlock()
+	if s.followsOpen[org] >= maxOrgLogFollows {
+		return serviceErr(KindConflict, "too many log streams are open; close one")
+	}
+	follows := func(r NodeLogs) bool { return r.Follow }
+	for _, node := range nodes {
+		if s.logReads.count(org, node, follows) >= maxNodeLogFollows {
+			return serviceErr(KindConflict, "node %s is already following %d log streams; close one", names.of(node), maxNodeLogFollows)
+		}
+	}
+	s.followsOpen[org]++
+	return nil
+}
+
+// releaseFollow ends the count of a follow admitFollow admitted.
+func (s *Service) releaseFollow(org string) {
+	s.followMu.Lock()
+	defer s.followMu.Unlock()
+	if s.followsOpen[org]--; s.followsOpen[org] <= 0 {
+		delete(s.followsOpen, org)
+	}
+}
+
+// nodeNames is org's node names by node ID.
+type nodeNames map[string]string
+
+// of is node's name, or its ID when it has none (a node since removed).
+func (n nodeNames) of(node string) string {
+	if name := n[node]; name != "" {
+		return name
+	}
+	return node
+}
+
+func (s *Service) nodeNames(ctx context.Context, org string) (nodeNames, error) {
+	known, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	names := nodeNames{}
+	for _, n := range known {
+		names[n.ID] = n.Name
+	}
+	return names, nil
+}
+
+// pastPart is a follow's past part; ended closes once it ended (its first
+// error, io.EOF included), opening the live part's gate.
+type pastPart struct {
+	io.Reader
+	ended chan struct{}
+	once  sync.Once
+}
+
+func (p *pastPart) Read(b []byte) (int, error) {
+	k, err := p.Reader.Read(b)
+	if err != nil {
+		p.once.Do(func() { close(p.ended) })
+	}
+	return k, err
+}
+
+// followReader is a follow: its past part, then its live part. Close
+// ends both and the tracking, once.
+type followReader struct {
+	io.Reader
+	past      io.Closer
+	live      *liveLogs
+	stopTrack context.CancelFunc
+	tracked   chan struct{} // closed when the tracking ended
+	release   func()        // the follow's count
+	once      sync.Once
+}
+
+func (f *followReader) Close() error {
+	f.once.Do(func() {
+		f.stopTrack()
+		<-f.tracked // no ask after this
+		f.live.Close()
+		f.past.Close()
+		f.release()
+	})
+	return nil
+}
+
+// followTracker keeps a follow's live part on the nodes holding its app.
+// Only its run goroutine uses it once the follow started.
+type followTracker struct {
+	s                 *Service
+	live              *liveLogs
+	org, app, service string
+	t0                time.Time
+	base              time.Duration
+	nodes             map[string]*trackedNode // by node ID: the nodes asked and not left
+}
+
+// trackedNode is when a node was last asked, and its backoff.
+type trackedNode struct {
+	askedAt time.Time
+	delay   time.Duration
+}
+
+// run checks the app's nodes every every until ctx ends, then closes
+// done.
+func (tr *followTracker) run(ctx context.Context, every time.Duration, done chan<- struct{}) {
+	defer close(done)
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			tr.check(ctx)
+		}
+	}
+}
+
+// check matches the live part to the nodes holding the app now: a node
+// no longer holding it leaves; a node newly holding it joins from now; a
+// node whose follow ended, and whose agent can follow, is asked again
+// past the last line it sent (from T0 when it sent none) once its backoff
+// passed. A failed lookup waits for the next check.
+func (tr *followTracker) check(ctx context.Context) {
+	cs, _, err := tr.s.logContainers(ctx, tr.org, tr.app, tr.service)
+	if err != nil {
+		return
+	}
+	names, err := tr.s.nodeNames(ctx, tr.org)
+	if err != nil {
+		return
+	}
+	now := tr.s.now()
+	states := tr.live.states()
+	for node := range states {
+		if len(cs[node]) == 0 {
+			tr.live.leave(node)
+			delete(tr.nodes, node)
+		}
+	}
+	for node, c := range cs {
+		if len(c) == 0 {
+			continue
+		}
+		st, known := states[node]
+		if !known {
+			tr.live.ask(node, names.of(node), c, now, true)
+			tr.nodes[node] = &trackedNode{askedAt: now, delay: tr.base}
+			continue
+		}
+		tn := tr.nodes[node]
+		if tn == nil { // not expected: the two maps change together
+			tn = &trackedNode{askedAt: st.endedAt, delay: tr.base}
+			tr.nodes[node] = tn
+		}
+		if st.active || st.old {
+			continue
+		}
+		short := st.endedAt.Sub(tn.askedAt) < followSettled
+		if !short {
+			tn.delay = tr.base
+		}
+		if now.Before(st.endedAt.Add(tn.delay)) {
+			continue
+		}
+		from := tr.t0
+		if !st.lastLine.IsZero() {
+			from = st.lastLine.Add(time.Nanosecond)
+		}
+		tr.live.ask(node, names.of(node), c, from, false)
+		if short {
+			tn.delay = min(2*tn.delay, maxFollowBackoff)
+		}
+		tn.askedAt = now
+	}
 }

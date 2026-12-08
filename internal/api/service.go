@@ -107,6 +107,10 @@ type Service struct {
 	logReads     *logsTable       // pending node log reads (nodelogs.go)
 	logsWait     time.Duration    // how long a log read waits for each node (0: 60 s); tests shorten it
 	logsRecheck  time.Duration    // how often a followed log stream checks its principal again (0: 5 s); tests shorten it
+	followEvery  time.Duration    // how often a log follow checks the app's nodes (0: 10 s); tests shorten it
+	followBase   time.Duration    // a log follow's first re-ask delay, its backoff's base (0: 10 s); tests shorten it
+	followMu     sync.Mutex       // guards followsOpen
+	followsOpen  map[string]int   // open log follows by org, guarded by followMu (logfollow.go)
 	follow       followers        // agents' versions, and the one asked to follow
 	challenges   keyChallenges    // key-rotation challenges (keyproof.go)
 	edgeGW       reportedGateways // nodes' reported sg-edge gateways (publiclocal.go)
@@ -145,7 +149,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
-		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {
