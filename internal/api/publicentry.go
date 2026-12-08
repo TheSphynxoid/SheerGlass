@@ -28,6 +28,9 @@ type PublicEntry struct {
 	Peers func() []netip.Addr
 	// Host is public.hostname; Mode is public.mode (off, tunnel, direct).
 	Host, Mode func() string
+	// Activity, when set, is told of each request from a pinned peer
+	// (Status warns when none comes; publicquiet.go).
+	Activity *PublicActivity
 }
 
 // Wrap is next behind the gate. A request is served only when the public
@@ -50,6 +53,7 @@ func (e PublicEntry) Wrap(next http.Handler) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		e.Activity.Seen(time.Now())
 		client, ok := rightmostForwarded(r.Header.Values("X-Forwarded-For"))
 		if !ok {
 			http.Error(w, "bad request: no client address", http.StatusBadRequest)

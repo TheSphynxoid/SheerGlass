@@ -117,6 +117,11 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 	} else if kind != "" {
 		out.Warnings = append(out.Warnings, Warning{Kind: kind, Message: msg})
 	}
+	if kind, msg, err := s.publicQuietProblem(ctx, org, snap); err != nil {
+		return Status{}, err
+	} else if kind != "" {
+		out.Warnings = append(out.Warnings, Warning{Kind: kind, Message: msg})
+	}
 	legacy, err := s.legacyWarnings(ctx, org)
 	if err != nil {
 		return Status{}, err

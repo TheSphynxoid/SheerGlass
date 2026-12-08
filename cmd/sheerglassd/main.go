@@ -427,7 +427,7 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 		mux.Handle(m, docs.Handler())
 	}
 	mux.Handle("/", u.Handler())
-	return api.PublicEntry{Peers: peers, Host: host, Mode: mode}.Wrap(mux), nil
+	return api.PublicEntry{Peers: peers, Host: host, Mode: mode, Activity: s.opts.PublicActivity}.Wrap(mux), nil
 }
 
 // handler is everything serve answers on its one listener: the API under
@@ -623,6 +623,8 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		Store: st, Audit: log, Vault: vault, Data: newDataDriver(vault, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
 		UpdatePaths: serverUpdatePaths(cfg.StateDir),
+		// The public listener tells Status whether the proxies reach it.
+		PublicActivity: &api.PublicActivity{},
 		// Join tokens carry the private listener's pin as it is on disk now,
 		// so a `tls rotate` is followed by the next token.
 		ServerPin: func() string { return localPin(cfg.StateDir) },
@@ -633,6 +635,10 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 				return vault.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
 			}, log, org)
 		},
+	}
+	if cfg.StateDir != "" {
+		// The gateways the nodes reported outlive a restart.
+		opts.EdgeGatewaysFile = filepath.Join(cfg.StateDir, api.EdgeGatewaysFile)
 	}
 	return &server{cfg: cfg, st: st, holder: holder, opts: opts}, nil
 }

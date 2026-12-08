@@ -83,6 +83,9 @@ type Agent struct {
 	// none (it holds no key for this node).
 	noChallenge bool
 	stagedBad   bool // an unusable node.key.next was logged
+	// reportAsked: the last poll's answer asked for a report
+	// (api.ReportRequestHeader).
+	reportAsked bool
 	keyProof    string
 
 	current *model.Assignment // last applied (or attempted) assignment
@@ -229,8 +232,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.lastReport()
 		// A self-upgrade's outcome is reported at the first poll after
 		// it (report sends it); so is a key not yet sent, and the new
-		// key with its proof when the server asked for one.
-		if res, _ := a.upgradeOutcome(); res != nil || a.keyDue() {
+		// key with its proof when the server asked for one. A server that
+		// asked for a report gets one (a new assignment reports anyway).
+		if res, _ := a.upgradeOutcome(); res != nil || a.keyDue() || (a.reportAsked && next == nil) {
 			a.report(ctx, nil)
 		}
 		handled := next == nil || a.handle(ctx, next)
@@ -266,6 +270,7 @@ func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
 		a.noChallenge = rotate && ans.KeyChallenge == ""
 		a.takeChallenge(ans.KeyChallenge)
 	}
+	a.reportAsked = err == nil && ans.ReportRequested
 	return ans.Assignment, ans.TargetVersion, err
 }
 

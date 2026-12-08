@@ -315,6 +315,9 @@ type PollAnswer struct {
 	// KeyChallenge is the sealed key-rotation challenge the server put on
 	// the answer ("" for none); see PollKey.
 	KeyChallenge string
+	// ReportRequested: the server asks the agent to report after this poll
+	// (ReportRequestHeader).
+	ReportRequested bool
 }
 
 // Poll long-polls like Assignment, telling the server the agent's version
@@ -348,6 +351,7 @@ func (c *Client) PollKey(ctx context.Context, nodeID string, after int64, versio
 	if h != nil {
 		a.TargetVersion = h.Get(TargetVersionHeader)
 		a.KeyChallenge = h.Get(KeyChallengeHeader)
+		a.ReportRequested = h.Get(ReportRequestHeader) == "1"
 	}
 	return a, nil
 }

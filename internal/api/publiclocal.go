@@ -2,12 +2,18 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -29,17 +35,144 @@ import (
 //
 // A report whose gateway differs from the last known one recomposes the
 // ingress node, so a recreated sg-edge or a reboot heals without a deploy.
-// The gateways are kept in memory only: a node reports within seconds of a
-// start. Cloudflare's side (the tunnel's route to Caddy, the DNS record)
-// does not depend on it: Caddy answers 404 for a host it does not route.
+// The gateways are kept in state_dir (EdgeGatewaysFile), so a restart of
+// sheerglassd starts with the last ones known; a node that has not reported
+// since this server started is asked to (ReportRequestHeader on its poll's
+// answer), so a gateway that moved while the server was down is heard
+// without waiting for the node's next event. Cloudflare's side (the
+// tunnel's route to Caddy, the DNS record) does not depend on it: Caddy
+// answers 404 for a host it does not route.
 
-// reportedGateways is the last sg-edge gateway each node reported since start.
+// EdgeGatewaysFile is the file in state_dir that keeps the gateways the
+// nodes last reported (Options.EdgeGatewaysFile).
+const EdgeGatewaysFile = "edge-gateways.json"
+
+// ReportRequestHeader, set to "1" on a poll's answer, asks the agent to
+// report after the poll: the server has not heard from the node since it
+// started. An agent older than it ignores it.
+const ReportRequestHeader = "Sheerglass-Report-Request"
+
+// reportAskEvery is how often a node that has not reported since start is
+// asked again (an agent older than the request never answers it).
+const reportAskEvery = time.Minute
+
+// reportedGateways is the last sg-edge gateway each node reported, loaded
+// from file at start and written to it at each change.
 type reportedGateways struct {
 	mu sync.Mutex
 	m  map[string]netip.Addr // nodeKey(org, node) -> gateway; absent: unknown
 	// changes counts the changes note reported, so a decision made from
 	// get can tell whether a gateway moved since (see epoch).
 	changes uint64
+	// file is where m is kept ("": memory only).
+	file string
+	// heard holds the nodes that reported since start; asked, when each
+	// node not heard from was last asked to report.
+	heard map[string]bool
+	asked map[string]time.Time
+}
+
+// gatewaysFile is the form of EdgeGatewaysFile.
+type gatewaysFile struct {
+	Gateways []gatewayEntry `json:"gateways"`
+}
+
+type gatewayEntry struct {
+	Org     string `json:"org"`
+	Node    string `json:"node"`
+	Gateway string `json:"gateway"`
+}
+
+// load reads the gateways kept in file into g, which then keeps them there.
+// A missing file is none known; an unreadable or malformed one is logged
+// (by path) and none known: the gateways are then unknown, as before the
+// file existed. Called before g is used.
+func (g *reportedGateways) load(file string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.file = file
+	if file == "" {
+		return
+	}
+	b, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	var f gatewaysFile
+	if err == nil {
+		err = json.Unmarshal(b, &f)
+	}
+	if err != nil {
+		log.Printf("sheerglassd: %s is not usable, so sg-edge's gateway is unknown until the ingress node reports it: %v", file, err)
+		return
+	}
+	for _, e := range f.Gateways {
+		a, err := netip.ParseAddr(e.Gateway)
+		if err != nil || !a.Is4() || e.Org == "" || e.Node == "" {
+			continue
+		}
+		if g.m == nil {
+			g.m = map[string]netip.Addr{}
+		}
+		g.m[nodeKey(e.Org, e.Node)] = a
+	}
+}
+
+// save writes m to file (atomically, 0600, owned like the state directory
+// when run as root). Called with mu held. A failure is logged: the gateway
+// is known in memory all the same.
+func (g *reportedGateways) save() {
+	if g.file == "" {
+		return
+	}
+	f := gatewaysFile{Gateways: []gatewayEntry{}}
+	for k, a := range g.m {
+		org, node, _ := strings.Cut(k, "\x00")
+		f.Gateways = append(f.Gateways, gatewayEntry{Org: org, Node: node, Gateway: a.String()})
+	}
+	slices.SortFunc(f.Gateways, func(a, b gatewayEntry) int {
+		return strings.Compare(a.Org+"\x00"+a.Node, b.Org+"\x00"+b.Node)
+	})
+	b, err := json.MarshalIndent(f, "", "  ")
+	if err == nil {
+		err = writeFileAtomic("edge gateways", g.file, append(b, '\n'))
+	}
+	if err != nil {
+		log.Printf("sheerglassd: keep the reported sg-edge gateways: %v", err)
+		return
+	}
+	chownLike(filepath.Dir(g.file), g.file)
+}
+
+// heardFrom records that org's node reported since start.
+func (g *reportedGateways) heardFrom(org, nodeID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.heard == nil {
+		g.heard = map[string]bool{}
+	}
+	g.heard[nodeKey(org, nodeID)] = true
+	delete(g.asked, nodeKey(org, nodeID))
+}
+
+// askReport reports whether a poll's answer to org's node should ask it to
+// report: it has not reported since start and was not asked within
+// reportAskEvery. It records the ask.
+func (g *reportedGateways) askReport(org, nodeID string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	k := nodeKey(org, nodeID)
+	if g.heard[k] {
+		return false
+	}
+	if t, ok := g.asked[k]; ok && now.Sub(t) < reportAskEvery && now.Sub(t) >= 0 {
+		return false
+	}
+	if g.asked == nil {
+		g.asked = map[string]time.Time{}
+	}
+	g.asked[k] = now
+	return true
 }
 
 // note records gw for org's node and reports whether it is a gateway that
@@ -61,6 +194,7 @@ func (g *reportedGateways) note(org, nodeID, gw string) bool {
 	g.m[k] = a
 	if !ok || old != a {
 		g.changes++
+		g.save()
 		return true
 	}
 	return false
@@ -171,6 +305,7 @@ func (s *Service) noteEdgeGateway(ctx context.Context, org, nodeID, gw string) {
 	if !s.edgeGW.note(org, nodeID, gw) {
 		return
 	}
+	s.watchPublic()
 	snap, err := s.snapshot(ctx, org)
 	if err != nil || snap.Public.Mode == settings.PublicOff || s.publicListen == "" {
 		return

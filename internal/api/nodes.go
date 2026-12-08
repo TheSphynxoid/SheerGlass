@@ -344,6 +344,12 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	answered := func() {
 		s.setTarget(w, key)
 		s.setChallenge(w, r, p.org, p.nodeID)
+		// A node not heard from since this server started is asked to
+		// report, so its sg-edge gateway (publiclocal.go) is known without
+		// waiting for its next event.
+		if s.edgeGW.askReport(p.org, p.nodeID, s.now()) {
+			w.Header().Set(ReportRequestHeader, "1")
+		}
 	}
 	timeout := time.NewTimer(s.poll)
 	defer timeout.Stop()
@@ -534,6 +540,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			log.Printf("sheerglassd: node %s: reseal after a key change failed: %v", p.nodeID, err)
 		}
 	}
+	s.edgeGW.heardFrom(p.org, p.nodeID)
 	s.noteEdgeGateway(ctx, p.org, p.nodeID, rep.EdgeGateway)
 	w.WriteHeader(http.StatusNoContent)
 }

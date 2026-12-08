@@ -332,6 +332,12 @@ const (
 	// has not reported sg-edge's gateway since the server started, so the
 	// route is kept as stored. Message names the node.
 	WarnEdgeGatewayUnknown = "edge-gateway-unknown"
+	// WarnPublicEntryNoRequest: the public entry is on and routed, but no
+	// request has reached the public listener from the ingress proxies for
+	// 10 minutes since it was routed: nobody visited, or a host firewall
+	// drops the proxies' traffic to public_listen. Message says which to
+	// check.
+	WarnPublicEntryNoRequest = "public-entry-no-request"
 	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
 	// Message names the node, never the key.
 	WarnNodeKeyChanged = "node-key-changed"

@@ -134,6 +134,9 @@ func (s *Service) applyPublic(ctx context.Context, org string, old, cur *setting
 	if err != nil {
 		return out, err
 	}
+	if !dryRun {
+		s.watchPublic()
+	}
 	if cur.Public.Mode != settings.PublicOff {
 		out.warnings = append(out.warnings, ingressNodeWarning)
 	}

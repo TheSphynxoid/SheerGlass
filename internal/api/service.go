@@ -60,6 +60,14 @@ type Options struct {
 	// save of ingress.edge_subnet that would leave it outside the new
 	// subnet's gateway is refused.
 	PublicListen string
+	// EdgeGatewaysFile keeps the sg-edge gateways the nodes reported
+	// (state_dir/EdgeGatewaysFile), so a restart starts with them; ""
+	// keeps them in memory only.
+	EdgeGatewaysFile string
+	// PublicActivity is told of each request a pinned ingress proxy sends
+	// to the public listener (PublicEntry.Activity); Status warns when
+	// none came while the entry is on. nil: no such warning.
+	PublicActivity *PublicActivity
 	// Version is served by GET /v1/info.
 	Version string
 	// UpdatePaths are the box-side update files; empty paths mean the
@@ -102,6 +110,8 @@ type Service struct {
 	follow       followers        // agents' versions, and the one asked to follow
 	challenges   keyChallenges    // key-rotation challenges (keyproof.go)
 	edgeGW       reportedGateways // nodes' reported sg-edge gateways (publiclocal.go)
+	publicAct    *PublicActivity  // Options.PublicActivity
+	publicWatch  atomic.Int64     // when the public entry's quiet window began, unix ns (publicquiet.go)
 	sealChecked  sealChecks       // nodes found sealed in full (sealing.go)
 	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
 	clock        func() time.Time // Options.Now; nil means time.Now (now)
@@ -145,6 +155,9 @@ func NewService(opts Options) *Service {
 	if s.poll <= 0 {
 		s.poll = DefaultPollTimeout
 	}
+	s.edgeGW.load(opts.EdgeGatewaysFile)
+	s.publicAct = opts.PublicActivity
+	s.publicWatch.Store(s.now().UnixNano())
 	return s
 }
 

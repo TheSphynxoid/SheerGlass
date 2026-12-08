@@ -151,3 +151,57 @@ func TestEdgeGatewayErrorIsLoggedOncePerChange(t *testing.T) {
 		t.Errorf("%d log lines after the error changed, want 2", len(lines))
 	}
 }
+
+// askServer answers polls with nothing new, asking for a report when ask
+// is set (api.ReportRequestHeader), and counts polls and reports.
+type askServer struct {
+	mu             sync.Mutex
+	ask            bool
+	polls, reports int
+}
+
+func (s *askServer) handle(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/report") {
+		io.Copy(io.Discard, r.Body)
+		s.mu.Lock()
+		s.reports++
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.mu.Lock()
+	s.polls++
+	ask := s.ask
+	s.mu.Unlock()
+	select { // a short long-poll
+	case <-time.After(10 * time.Millisecond):
+	case <-r.Context().Done():
+	}
+	if ask {
+		w.Header().Set(api.ReportRequestHeader, "1")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// A server that has not heard from the node since it started asks for a
+// report on a poll's answer, and gets one without waiting for an event (a
+// new assignment, a key change). Without the ask, polls bring no reports.
+func TestAgentReportsWhenAPollAsks(t *testing.T) {
+	for _, ask := range []bool{true, false} {
+		s := &askServer{ask: ask}
+		srv := httptest.NewServer(http.HandlerFunc(s.handle))
+		a := newTestAgent(t, srv.URL, t.TempDir(), &gatewayRuntime{})
+		runFor(t, a, func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if ask {
+				return s.reports >= 3
+			}
+			return s.polls >= 10
+		})
+		srv.Close()
+		if !ask && s.reports > 1 {
+			t.Errorf("%d reports in %d polls nobody asked for (want the start's key report only)", s.reports, s.polls)
+		}
+	}
+}

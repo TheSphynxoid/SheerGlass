@@ -252,15 +252,20 @@ func issue(dir, host string, key *ecdsa.PrivateKey) (*tls.Certificate, string, e
 // writeAtomic writes data to path through a 0600 temporary file and a
 // rename. Errors name the path, never the content.
 func writeAtomic(path string, data []byte) error {
+	return writeFileAtomic("tls", path, data)
+}
+
+// writeFileAtomic is writeAtomic whose errors start with what.
+func writeFileAtomic(what, path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
 	if err != nil {
-		return fmt.Errorf("tls: %w", err)
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	name := f.Name()
 	fail := func(err error) error {
 		f.Close()
 		os.Remove(name)
-		return fmt.Errorf("tls: writing %s: %w", path, err)
+		return fmt.Errorf("%s: writing %s: %w", what, path, err)
 	}
 	if err := f.Chmod(0o600); err != nil && !isWindows() {
 		return fail(err)
@@ -273,11 +278,11 @@ func writeAtomic(path string, data []byte) error {
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(name)
-		return fmt.Errorf("tls: writing %s: %w", path, err)
+		return fmt.Errorf("%s: writing %s: %w", what, path, err)
 	}
 	if err := os.Rename(name, path); err != nil {
 		os.Remove(name)
-		return fmt.Errorf("tls: writing %s: %w", path, err)
+		return fmt.Errorf("%s: writing %s: %w", what, path, err)
 	}
 	return nil
 }
