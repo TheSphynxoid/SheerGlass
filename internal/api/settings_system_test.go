@@ -199,3 +199,92 @@ func TestSelfTargetEntryNeedsOperator(t *testing.T) {
 		t.Errorf("acme targets: %v", err)
 	}
 }
+
+// targetsFixture is a fixture whose default organisation has the targets
+// offsite (a repository URL with a password) and other, both with their
+// passwords stored, and backup.self_target set to self.
+func targetsFixture(t *testing.T, self string) (*fixture, config.TargetConf, config.TargetConf) {
+	t.Helper()
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	offsite := config.TargetConf{Name: "offsite", Repo: "rest:https://backup:r3po-pw@backup.example.com/restic",
+		PasswordSecret: "OFFSITE_RESTIC_PASSWORD", Offbox: true}
+	other := config.TargetConf{Name: "other", Repo: "sftp:backup@example.com:/srv/other",
+		PasswordSecret: "OTHER_RESTIC_PASSWORD", Offbox: true}
+	for _, tc := range []config.TargetConf{offsite, other} {
+		if err := f.vault.Set(ctx, org, backup.PlatformApp, tc.PasswordSecret, "p4ssword-"+tc.Name, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.srv.Service().SaveSettings(ctx, OwnerActor(org, SourceCLI), settingsRequest(t, map[string]any{
+		"backup.targets": []config.TargetConf{offsite, other}, "backup.self_target": self}), false); err != nil {
+		t.Fatal(err)
+	}
+	return f, offsite, other
+}
+
+func storedTargets(t *testing.T, f *fixture) []config.TargetConf {
+	t.Helper()
+	snap, err := f.holder.For(context.Background(), org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap.Backup.Targets
+}
+
+// The UI sends the self target back with its repository password masked: a
+// re-save that changes nothing else is not a change to it; changing another
+// field of the masked entry is.
+func TestSelfTargetMaskedRepoResave(t *testing.T) {
+	f, offsite, other := targetsFixture(t, "offsite")
+	masked := offsite
+	masked.Repo = settings.MaskRepo(offsite.Repo)
+	if masked.Repo == offsite.Repo {
+		t.Fatal("the repository has no password to mask")
+	}
+	other2 := other
+	other2.Repo = "sftp:backup@example.com:/srv/other2"
+	if err := saveAs(t, f, adminOf(org), map[string]any{"backup.targets": []config.TargetConf{masked, other2}}, false); err != nil {
+		t.Errorf("re-saving the masked self target: %v", err)
+	}
+	if got := storedTargets(t, f); len(got) != 2 || got[0].Repo != offsite.Repo || got[1].Repo != other2.Repo {
+		t.Error("the stored targets are not offsite unchanged and other2") // no repo printed: it carries a password
+	}
+	changed := masked
+	changed.PasswordSecret = "OTHER_RESTIC_PASSWORD"
+	for _, dry := range []bool{true, false} {
+		wantForbidden(t, "masked and changed", saveAs(t, f, adminOf(org), map[string]any{
+			"backup.targets": []config.TargetConf{changed, other2}}, dry), "operator", "offsite")
+	}
+	if got := storedTargets(t, f); got[0].PasswordSecret != offsite.PasswordSecret {
+		t.Errorf("a refused save changed the self target's password secret to %s", got[0].PasswordSecret)
+	}
+}
+
+// The check runs again under the save lock against the snapshot the save
+// replaces: an operator naming offsite the self target between the admin's
+// check and its save still stops the admin's change to offsite.
+func TestSelfTargetCheckUnderSaveLock(t *testing.T) {
+	f, offsite, other := targetsFixture(t, "other")
+	svc := f.srv.Service()
+	hook := func() {
+		svc.beforeSettingsSave.Store(nil)
+		if err := saveAs(t, f, operatorOf(org), map[string]any{"backup.self_target": "offsite"}, false); err != nil {
+			t.Errorf("operator: %v", err)
+		}
+	}
+	svc.beforeSettingsSave.Store(&hook)
+	defer svc.beforeSettingsSave.Store(nil)
+	changed := offsite
+	changed.Repo = "sftp:backup@example.com:/srv/elsewhere"
+	wantForbidden(t, "raced", saveAs(t, f, adminOf(org), map[string]any{
+		"backup.targets": []config.TargetConf{changed, other}}, false), "operator", "offsite")
+	if got := storedTargets(t, f); got[0].Repo != offsite.Repo {
+		t.Error("the admin changed the self target") // no repo printed: it carries a password
+	}
+	if es := f.auditActions(t); len(es) == 0 {
+		t.Fatal("no audit entries")
+	} else if _, ok := findEntry(es, "settings.refused"); !ok {
+		t.Error("the refusal under the lock is not audited")
+	}
+}

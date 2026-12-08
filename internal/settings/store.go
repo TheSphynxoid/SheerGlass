@@ -167,6 +167,16 @@ func (s *Store) Commit(ctx context.Context, actor, org string, values map[string
 // swap nor then runs when the commit fails or changes nothing.
 func (s *Store) Save(ctx context.Context, actor, org string, values map[string]json.RawMessage,
 	h *Holder, then func(old, snap *Snapshot, changes []Change)) (*Snapshot, []Change, error) {
+	return s.SaveChecked(ctx, actor, org, values, h, nil, then)
+}
+
+// SaveChecked is Save with check (when not nil) run under the lock on old,
+// the snapshot the save replaces, before the commit: a check that depends
+// on the current settings cannot be raced by another save of org. When
+// check fails nothing is written and its error is returned as it is. check
+// must not save settings of the same org.
+func (s *Store) SaveChecked(ctx context.Context, actor, org string, values map[string]json.RawMessage,
+	h *Holder, check func(old *Snapshot) error, then func(old, snap *Snapshot, changes []Change)) (*Snapshot, []Change, error) {
 	defer s.lock(org)()
 	var old *Snapshot
 	var err error
@@ -177,6 +187,11 @@ func (s *Store) Save(ctx context.Context, actor, org string, values map[string]j
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if check != nil {
+		if err := check(old); err != nil {
+			return nil, nil, err
+		}
 	}
 	snap, changes, err := s.commit(ctx, actor, org, values)
 	if err != nil {

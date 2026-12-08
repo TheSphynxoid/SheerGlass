@@ -141,7 +141,11 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	// client cannot cancel (it keeps the actor and source): once the save
 	// has committed, a closed tab or a Ctrl-C must not leave it unapplied.
 	ran := false
-	_, _, err = s.ss.Save(ctx, a.Name, a.Org, req.Values, s.settings, func(old, snap *settings.Snapshot, _ []settings.Change) {
+	// The system check runs again under the save lock, against the
+	// snapshot the save replaces: a save that changed backup.self_target
+	// since the check above cannot let this one through.
+	check := func(old *settings.Snapshot) error { return s.checkSystemSave(ctx, a, req.Values, old) }
+	_, _, err = s.ss.SaveChecked(ctx, a.Name, a.Org, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
 		ran = true
 		if h := s.afterSettingsCommit.Load(); h != nil {
 			(*h)()
