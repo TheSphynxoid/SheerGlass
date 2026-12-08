@@ -242,7 +242,12 @@ example):
   `edge-gateway-unknown`, saying the entry is on and waiting for the
   gateway. A 0.11.1 agent talking to an older server stops sending the
   gateway after the server's first refusal, until it restarts. A report of a changed gateway (sg-edge
-  recreated, a reboot) re-routes at once, with no deploy. `install-units`
+  recreated, a reboot) re-routes at once, with no deploy. Since 0.11.2
+  `sheerglassd` keeps the last reported gateway in
+  `<state_dir>/edge-gateways.json` (0600), so a restart of `sheerglassd`
+  routes as before at once, and it asks a node that has not reported since
+  it started to report on its next poll (a 0.11.2 agent does; an older one
+  reports at its next event, such as a deploy). `install-units`
   and `upgrade` warn too when this host's address in the edge subnet is not
   `public_listen`'s. Changing `ingress.edge_subnet` recreates `sg-edge`
   with its gateway at the new subnet's first host (`.1`): set
@@ -255,9 +260,20 @@ example):
   proxies' pinned addresses on it and answers 403 to anyone else. After
   setting or removing it, run `sheerglassd install-units` and
   `systemctl daemon-reload` *before* restarting: install-units writes (or
-  removes) `sheerglassd-public.socket`, which you enable like
-  `sheerglassd.socket` (`systemctl enable --now sheerglassd-public.socket`),
-  then `systemctl restart sheerglassd.socket sheerglassd`. While its unit file
+  removes) `sheerglassd-public.socket`. Enable it, then restart
+  `sheerglassd` so it takes the socket:
+
+  ```sh
+  systemctl enable sheerglassd-public.socket
+  systemctl restart sheerglassd.socket sheerglassd
+  ```
+
+  Not `systemctl enable --now sheerglassd-public.socket` while `sheerglassd`
+  runs: systemd refuses to start a socket whose service is already active
+  ("Socket service sheerglassd.service already active, refusing") and
+  reports a failed job. It is harmless (the restart above starts it), but
+  it looks like an error. On a host firewall, also allow the edge network
+  to reach `public_listen` (see "Host firewall" in step 11). While its unit file
   exists, starting `sheerglassd.service` also starts the public socket (the
   service `Wants=` it), and a rollback starts the service again, which
   starts the public socket again even if you had disabled it, because the
@@ -619,8 +635,12 @@ Steps, for either mode:
 2. Set `public_listen` in `sheerglassd.yaml` (step 6: the address
    `docker network inspect sg-edge -f '{{(index .IPAM.Config 0).Gateway}}'`
    prints, port 7701), run
-   `sheerglassd install-units`, `systemctl daemon-reload`, enable
-   `sheerglassd-public.socket` and restart `sheerglassd.socket sheerglassd`.
+   `sheerglassd install-units`, `systemctl daemon-reload`,
+   `systemctl enable sheerglassd-public.socket` and
+   `systemctl restart sheerglassd.socket sheerglassd` (not `enable --now`
+   while `sheerglassd` runs; see step 6).
+   On a host with a firewall, allow the edge network to reach
+   `public_listen` (below, "Host firewall").
 3. Set the mode and hostname with `sheerglass settings set --dry-run
    public.mode=<tunnel|direct> public.hostname=<name>`, read the plan, then
    run it again without `--dry-run`.
@@ -634,6 +654,45 @@ Steps, for either mode:
    second line, our Caddy redirects a request the tunnel reports as http to
    https, and the public listener answers 426 "use https" to one that
    reaches it.)
+
+### Host firewall
+
+The ingress proxies (`sg-caddy` in tunnel mode, `sg-caddypublic` in direct
+mode) run in containers on `sg-edge` and connect to `public_listen` on the
+host. A host firewall that drops incoming traffic by default (ufw with its
+default `deny (incoming)`, an INPUT policy of DROP, firewalld's default
+zone) drops those connections too: the site answers 502 while everything
+in SheerGlass looks right. Allow TCP from the edge subnet (the
+`ingress.edge_subnet` setting, `10.254.254.0/24` by default) to
+`public_listen`'s address and port, and nothing more. Replace
+`<edge_subnet>`, `<gateway>` and `<port>` with yours (for example
+`10.254.254.0/24`, `10.254.254.1` and `7701`):
+
+```sh
+# ufw
+ufw allow proto tcp from <edge_subnet> to <gateway> port <port>
+
+# firewalld (Docker 20.10 and later already put its bridges in the
+# accepting `docker` zone; add this only if the connection is still dropped)
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<edge_subnet>" destination address="<gateway>" port port="<port>" protocol="tcp" accept'
+firewall-cmd --reload
+
+# nftables (an inet filter table with an input chain; make it persistent in
+# /etc/nftables.conf)
+nft add rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <port> accept
+```
+
+This is safe: the rule admits only the edge network, which holds only
+SheerGlass's own containers, not the internet, and only to that one port.
+The listener itself answers only the ingress proxies' pinned addresses
+(403 to any other peer on `sg-edge`), and only the public routes. Nothing
+else on the host is opened.
+
+`sheerglass status` warns `public-entry-no-request` when the public entry
+has been on and routed for 10 minutes and no request has reached the
+listener from the proxies since it was routed (or since `sheerglassd`
+started). That is expected if nobody has visited the hostname yet; if a
+visit fails with 502, check this firewall step first.
 
 To go back, `sheerglass settings set public.mode=off`: it removes the route or
 container (and, in tunnel mode, only the DNS record SheerGlass tagged). To also

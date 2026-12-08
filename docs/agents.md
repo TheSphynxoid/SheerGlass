@@ -70,8 +70,16 @@ These come before everything else in this guide.
   on a new box, `.128` on an sg-edge made before 0.11.1; the public entry is
   routed only to the gateway the ingress node's agent reports, else `status`
   warns `public-listen-not-gateway`, or `edge-gateway-unknown` until it has
-  reported), then
-  `sheerglassd install-units`, then `sheerglass settings set public.mode=...`.
+  reported; the last reported gateway is kept in
+  `<state_dir>/edge-gateways.json` across restarts), then
+  `sheerglassd install-units`, `systemctl enable sheerglassd-public.socket`
+  and `systemctl restart sheerglassd.socket sheerglassd` (not `enable --now`
+  while sheerglassd runs: systemd refuses it with a harmless failed job),
+  then `sheerglass settings set public.mode=...`. A host firewall must allow
+  TCP from `ingress.edge_subnet` to `public_listen` (docs/install.md, "Host
+  firewall"); `status` warns `public-entry-no-request` when the entry has
+  been routed 10 minutes with no request from the proxies (no visit yet, or
+  a firewall dropping them).
 - **`sheerglass-agent`, one per machine, as root.** It long-polls the control
   plane for its **assignment** (the containers, networks, volumes and backup
   jobs it should run), makes Docker match it, and reports back. Its config is

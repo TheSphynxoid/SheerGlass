@@ -500,10 +500,12 @@ listed.
   created before 0.11.1 has its gateway at the first address of its dynamic
   range (`.128`), a new one at the subnet's first host (`.1`). The public
   entry is routed only to the gateway the ingress node's agent reports. That
-  gateway is kept in memory only: after a start, until the node reports, the
-  stored route is kept as it is, and an agent older than 0.11.1 never
-  reports it (its route is then never added or removed by the control
-  plane). `upgrade` checks the host's own address against the default edge
+  gateway is kept in `<state_dir>/edge-gateways.json` (0.11.2); with no file
+  (a first start), until the node reports, the stored route is kept as it
+  is, and an agent older than 0.11.1 never reports it (its route is then
+  never added or removed by the control plane). A gateway that moved while
+  sheerglassd was down is heard at the node's first poll after the start
+  (0.11.2 agents report when asked; older ones at their next event). `upgrade` checks the host's own address against the default edge
   subnet only. The docker-tagged tests in `internal/runtime/docker`
   (`edge_docker_test.go`) cover the gateway against a real Docker; they run
   only with `-tags docker`, not in `go test ./...`.
@@ -694,6 +696,21 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   owner disabled it; only removing `public_listen` keeps it off.
 - `install-units` keeping the public socket's unit file when
   `disable --now` fails has no test (systemctl is not replaceable there).
+- **The public listener should be a unix socket (planned for v0.12).**
+  Today it is a TCP address on sg-edge's gateway, which brings three
+  steps that can each go wrong on a box: `public_listen` must be the
+  gateway Docker really gave sg-edge (hence the agent's gateway report and
+  `edge-gateways.json`), and a host firewall must allow the edge subnet to
+  reach it (an INPUT policy of DROP gave a 502 on a real box until a ufw
+  rule was added). Fix: serve the public listener on a unix socket (a
+  systemd socket unit, mode 0660) mounted only into `sg-caddy` and
+  `sg-caddypublic`, which dial it instead of an address; then retire
+  `public_listen`'s IP, the gateway report and its file, and the firewall
+  step. The peer check becomes the mount: only those two containers can
+  reach the socket.
+- No request through the public entry is only a hint: `status` warns
+  `public-entry-no-request` after 10 quiet minutes, which a firewall and an
+  unvisited site both cause; sheerglassd cannot see a dropped packet.
 - `public.nodes=true` is refused at save: nodes cannot yet reach the control
   plane through the public hostname. It waits for bring-your-own-node (its
   node routes, guard and tests exist but stay unreachable).
