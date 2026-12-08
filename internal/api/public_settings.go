@@ -259,3 +259,11 @@ func (s *Service) removePublicRecord(ctx context.Context, cf ingress.Cloudflare,
 // GroupTitle is the display name of the settings group with id ("public" is
 // "Public entry"), "" for an unknown id.
 func GroupTitle(id string) string { return settings.Group(id).Title() }
+
+// IsSystemSetting reports whether key is a system setting in org, whose
+// default organisation is defaultOrg (settings.Entry.IsSystem): saving it
+// needs an operator. False for an unknown key.
+func IsSystemSetting(key, org, defaultOrg string) bool {
+	e, ok := settings.Lookup(key)
+	return ok && e.IsSystem(org, defaultOrg)
+}

@@ -47,6 +47,10 @@ type SettingField struct {
 	SecretSet bool
 	// CanReset: the value is set and may go back to its default.
 	CanReset bool
+	// Locked: a system setting the session may not change (it is no
+	// operator's): shown as its value, with a note, never as an input.
+	// Value holds the text (a secret's, only whether it is set).
+	Locked bool
 	// Err is the refusal that names this key.
 	Err string
 	// Zones are the picker's rows (FieldZones).
@@ -269,16 +273,36 @@ templ SettingsPreviewPanel(v SettingsPreview) {
 templ settingField(f SettingField) {
 	@components.SettingRow(components.SettingProps{Title: f.Title, Help: f.Explain, Key: f.Key, Default: f.Default}) {
 		<div class="field">
-			switch f.Kind {
-				case FieldBool:
+			switch {
+				case f.Locked:
+					switch f.Kind {
+						case FieldSecret:
+							if f.SecretSet {
+								@components.Badge(components.BadgeOK, "Set")
+							} else {
+								@components.Badge(components.BadgeNeutral, "Not set")
+							}
+						case FieldBool:
+							if f.On {
+								@components.Badge(components.BadgeOK, "On")
+							} else {
+								@components.Badge(components.BadgeNeutral, "Off")
+							}
+						case FieldJSON, FieldZones:
+							<pre class="input json" id={ "f-" + f.Key } aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key }>{ f.Value }</pre>
+						default:
+							<code id={ "f-" + f.Key }>{ f.Value }</code>
+					}
+					<span class="cell-muted">Only an operator can change this.</span>
+				case f.Kind == FieldBool:
 					<input type="hidden" name={ "v." + f.Key } value="false"/>
 					<label class="check">
 						<input type="checkbox" name={ "v." + f.Key } value="true" checked?={ f.On } aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key }/>
 						<span>On</span>
 					</label>
-				case FieldJSON:
+				case f.Kind == FieldJSON:
 					<textarea class="input json" id={ "f-" + f.Key } name={ "v." + f.Key } rows={ strconv.Itoa(jsonRows(f.Value)) } spellcheck="false" aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key } { invalid(f.Err)... }>{ f.Value }</textarea>
-				case FieldZones:
+				case f.Kind == FieldZones:
 					<input type="hidden" name="zones.picker" value="1"/>
 					if len(f.Zones) == 0 {
 						<span class="cell-muted">The API token sees no zones.</span>
@@ -298,7 +322,7 @@ templ settingField(f SettingField) {
 							</li>
 						}
 					</ul>
-				case FieldSecret:
+				case f.Kind == FieldSecret:
 					<div class="input-group">
 						<input class="input" type="password" id={ "f-" + f.Key } name={ "v." + f.Key } value="" autocomplete="new-password" placeholder="New value" aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key } { invalid(f.Err)... }/>
 						<span class="input-suffix">
@@ -310,7 +334,7 @@ templ settingField(f SettingField) {
 						</span>
 					</div>
 					<span class="cell-muted">Leave empty to keep it. It is never shown.</span>
-				case FieldReadOnly:
+				case f.Kind == FieldReadOnly:
 					if f.On {
 						@components.Badge(components.BadgeOK, "Yes")
 					} else {

@@ -459,3 +459,65 @@ func TestBackupRepoPasswordMasked(t *testing.T) {
 		t.Errorf("preview: status %d, shows a repo password: %s", res.StatusCode, b)
 	}
 }
+
+// A non-operator admin of the default organisation sees the system settings
+// as values with a note, not as inputs, and a post of one is refused and
+// stores nothing; an operator gets the inputs. The organisation's own
+// settings stay editable.
+func TestSettingsSystemReadOnlyForNonOperator(t *testing.T) {
+	f := newFreshFixture(t) // signed in as dana, an operator
+	var systemKeys []string
+	for _, e := range settings.All() {
+		if e.IsSystem(fixtureOrg, fixtureOrg) && !e.ReadOnly {
+			systemKeys = append(systemKeys, e.Key)
+		}
+	}
+	if len(systemKeys) == 0 {
+		t.Fatal("no system keys in the registry")
+	}
+	pageOf := func(c *http.Client, key string) string {
+		e, _ := settings.Lookup(key)
+		return body(t, f.get(t, c, "/settings/"+string(e.Group), nil))
+	}
+	opClient := f.client
+
+	// The operator has the inputs.
+	for _, k := range systemKeys {
+		page := pageOf(opClient, k)
+		if !strings.Contains(page, `name="v.`+k+`"`) && k != "cloudflare.zones" {
+			t.Errorf("operator: no input for %s", k)
+		}
+		if strings.Contains(page, "Only an operator can change this") {
+			t.Errorf("operator: the page carries the read-only note")
+		}
+	}
+
+	vera := f.account(t, "vera", api.RoleOwner) // owner of the default organisation, not an operator
+	c := f.signInAs(t, vera)
+	for _, k := range systemKeys {
+		page := pageOf(c, k)
+		if strings.Contains(page, `name="v.`+k+`"`) {
+			t.Errorf("non-operator: an input for the system key %s", k)
+		}
+		if !strings.Contains(page, "Only an operator can change this") {
+			t.Errorf("non-operator: no note on the page of %s", k)
+		}
+	}
+	// An organisation's own setting keeps its input.
+	if page := pageOf(c, "backup.targets"); !strings.Contains(page, `name="v.backup.targets"`) {
+		t.Error("non-operator: backup.targets lost its input")
+	}
+
+	// A post of a system key is refused, and stores nothing.
+	before := settingValue(t, f, "backup.schedule")
+	res := f.post(t, "/settings/backups", url.Values{"v.backup.schedule": {"0 5 * * *"}})
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("POST of a system key: status %d, want 403", res.StatusCode)
+	}
+	if page := body(t, res); !strings.Contains(page, "system setting") {
+		t.Error("the refusal does not say it is a system setting")
+	}
+	if after := settingValue(t, f, "backup.schedule"); string(after.Value) != string(before.Value) || after.Source != before.Source {
+		t.Error("a refused save stored the value")
+	}
+}

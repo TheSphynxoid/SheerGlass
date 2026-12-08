@@ -246,9 +246,11 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 			g.Failed = failed
 		}
 	}
-	// The Cloudflare page picks zones from the registrar's list.
+	locked := u.systemLocked(q)
+	// The Cloudflare page picks zones from the registrar's list (unless the
+	// session may not change them: it shows the saved ones).
 	var zones *api.ZonesView
-	if id == zonesGroup {
+	if id == zonesGroup && !locked(zonesKey) {
 		var notices []pages.WarnLine
 		zones, notices = u.zonePicker(r.Context(), q.sess.Org)
 		g.Notices = append(g.Notices, notices...)
@@ -257,6 +259,12 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 		f := fieldFor(v, a.form, a.errMsg)
 		if v.Key == zonesKey && zones != nil {
 			f.Kind, f.Zones = pages.FieldZones, zoneChoices(zones, a.form)
+		}
+		if !v.ReadOnly && locked(v.Key) {
+			f.Locked, f.CanReset, f.Err = true, false, ""
+			if v.Key == zonesKey {
+				f.Kind, f.Value = pages.FieldZones, zoneNames(v.Value)
+			}
 		}
 		g.Fields = append(g.Fields, f)
 	}
@@ -271,6 +279,23 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 	render(w, r, a.code, pages.Settings(pages.SettingsProps{
 		Layout: u.shell(r, q, "Settings", "settings"), Tabs: tabs, Group: g, UpdatesTab: u.svc.UpdatesOrg(q.sess.Org),
 	}))
+}
+
+// systemLocked says whether a key is one the session may see but not change:
+// a system setting (settings.Entry.IsSystem) when the session holds no
+// PermOperator. The service refuses such a save too; this keeps the page
+// from offering it. The default organisation is the one UpdatesOrg names.
+func (u *UI) systemLocked(q *request) func(key string) bool {
+	if q.actor.Perms.Has(api.PermOperator) {
+		return func(string) bool { return false }
+	}
+	org, def := q.sess.Org, ""
+	if u.svc.UpdatesOrg(org) {
+		def = org
+	}
+	return func(key string) bool {
+		return api.IsSystemSetting(key, org, def)
+	}
 }
 
 // fieldFor is v as the page shows it. form, when set, is what was last
