@@ -46,7 +46,7 @@ var serviceReads = []string{
 var serviceWrites = []string{
 	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "ResealAll", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
-	"SetSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
+	"SetSecret", "SetBackupSecret", "SetPlatformSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
 	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
 	"CreateToken", "RevokeToken", "LeaveOrg",
 	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps

@@ -692,9 +692,13 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if err := s.SetSecret(r.Context(), p.as(r.Context()), r.PathValue("app"), r.PathValue("name"), req.Value); err != nil {
+	app, name := r.PathValue("app"), r.PathValue("name")
+	if err := s.SetSecret(r.Context(), p.as(r.Context()), app, name, req.Value); err != nil {
 		serviceError(w, err)
 		return
+	}
+	if app == backup.PlatformApp {
+		w.Header().Set(noticeHeader, s.platformSecretNotice(r.Context(), p.org, name))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -718,10 +722,17 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 	if value == "" {
 		return serviceErr(KindInvalid, "secret value is empty")
 	}
-	if app == backup.PlatformApp && name == backup.LocalPasswordSecret {
-		if err := s.refuseLocalPasswordOverwrite(ctx, a); err != nil {
+	if app == backup.PlatformApp {
+		// The platform's secrets have two owners: the box's (an operator)
+		// and the organisation's own (its PermSecrets).
+		box, err := s.boxSecret(ctx, a.Org, name)
+		if err != nil {
 			return err
 		}
+		if box {
+			return s.SetPlatformSecret(ctx, a, name, value)
+		}
+		return s.SetBackupSecret(ctx, a, name, value)
 	}
 	return s.vault.Set(ctx, a.Org, app, name, value, a.Name)
 }

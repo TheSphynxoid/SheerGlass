@@ -578,6 +578,9 @@ type SecretInfo struct {
 	// ManagedBy is the Settings group that owns a platform secret ("" for any
 	// other); replace it there, not here.
 	ManagedBy string `json:"managed_by,omitempty"`
+	// Box is true for a platform secret that is the box's own (the tunnel
+	// token, the self-backup target's password): setting it needs an operator.
+	Box bool `json:"box,omitempty"`
 }
 
 // JoinTokenRequest is the body of POST /v1/join-tokens. Replace, a

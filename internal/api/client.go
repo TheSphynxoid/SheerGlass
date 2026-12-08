@@ -222,6 +222,18 @@ func (c *Client) SetSecret(ctx context.Context, app, name, value string) error {
 	return err
 }
 
+// SetPlatformSecret sets one of the box's own platform secrets (an operator).
+func (c *Client) SetPlatformSecret(ctx context.Context, name, value string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/platform/secrets/"+seg(name), c.Token, ValueRequest{Value: value}, nil)
+	return err
+}
+
+// SetBackupSecret sets one of the organisation's own backup secrets.
+func (c *Client) SetBackupSecret(ctx context.Context, name, value string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/backups/secrets/"+seg(name), c.Token, ValueRequest{Value: value}, nil)
+	return err
+}
+
 // RevealSecret returns a secret's value (owner only; audited).
 func (c *Client) RevealSecret(ctx context.Context, app, name string) (string, error) {
 	var out RevealResponse

@@ -294,6 +294,9 @@ func (s *Service) ListSecrets(ctx context.Context, a Actor, app string) ([]Secre
 		out[i] = SecretInfo{Name: m.Name, UpdatedAt: m.SetAt}
 		if app == backup.PlatformApp {
 			out[i].ManagedBy = settingsGroupOf(m.Name)
+			if out[i].Box, err = s.boxSecret(ctx, org, m.Name); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil

@@ -103,6 +103,9 @@ var MethodPerms = map[string]Perm{
 	"CopyOut":      PermSecrets, // a volume may hold keys and credentials
 	"RevealSecret": PermSecrets,
 	"SetSecret":    PermSecrets,
+	// An organisation's own backup passwords; the box's own are the
+	// operator's (SetPlatformSecret, below).
+	"SetBackupSecret": PermSecrets,
 
 	// Membership and the organisation itself: owners only.
 	"DeleteOrg":     PermDeleteOrg,
@@ -124,6 +127,9 @@ var MethodPerms = map[string]Perm{
 	"RotateTOTP":        0,
 	"ConfirmRotateTOTP": 0,
 	"SetOperator":       PermOperator,
+	// The box's own platform secrets: the tunnel token and the self-backup
+	// target's password.
+	"SetPlatformSecret": PermOperator,
 	"UnlockAccount":     PermOperator,
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": PermOperator,

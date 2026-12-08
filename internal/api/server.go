@@ -147,6 +147,8 @@ var routeTable = []route{
 	{"POST /v1/platform/accounts/{account}/unlock", operatorOnly, ClassPrivate, (*Server).handleUnlockAccount},
 	{"POST /v1/platform/accounts/{account}/reset-totp", operatorOnly, ClassPrivate, (*Server).handleResetTOTP},
 	{"GET /v1/platform/audit", operatorOnly, ClassPrivate, (*Server).handlePlatformAudit},
+	{"PUT /v1/platform/secrets/{name}", operatorOnly, ClassPrivate, (*Server).handleSetPlatformSecret},
+	{"PUT /v1/backups/secrets/{name}", needs(PermSecrets), ClassPublic, (*Server).handleSetBackupSecret},
 	{"GET /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleTokens},
 	{"POST /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleCreateToken},
 	{"DELETE /v1/tokens/{id}", needs(PermRead), ClassPublic, (*Server).handleRevokeToken},
