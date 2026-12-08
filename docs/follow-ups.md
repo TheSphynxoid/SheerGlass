@@ -149,8 +149,12 @@ listed.
   - A service on the telemetry node started before telemetry was turned on,
     and not redeployed since, has its logs in neither the store nor a node
     read. Redeploy it.
-  - The agent's log read checks the app label but not the organisation
-    label (`sheerglass.org`). Add that check with nodes per organisation.
+  - A node holding a container of the app without the organisation label
+    (`sheerglass.org`: deployed before v0.6.0 and never redeployed) refuses
+    the app's past reads and follows, naming the container. Redeploy it.
+  - A refusal that will not change (e.g. a container without the
+    organisation label) is re-asked on backoff, so its notice repeats about
+    once a minute.
   - When the `telemetry.node` setting no longer names a node (the node was
     renamed), a past read reads every node directly as well as the store,
     so the telemetry node's lines can show twice.
@@ -169,8 +173,13 @@ listed.
     later or asked again are bounded only by the agent's own limit of 8.
   - A dropped connection with no reply ends the agent's follow only at its
     next keep-alive (up to 30 s), holding one of its 8 slots until then.
-  - A container whose log stream fails at once but stays listed shows
-    "# following" and "# stopped" every 10 s.
+  - A running container whose log stream fails at once shows "# following"
+    and "# stopped" every 10 s. (One listed but not running, such as an
+    exited or crash-looping container between restarts, is followed once,
+    then again only once it runs.)
+  - A node that leaves and rejoins within a check interval while its old
+    part is still draining can show a line twice, and "left" after
+    "joined".
   - The past part's store window is bounded by the control plane's clock
     (T0); a skewed node or store clock shifts the meeting point.
 - **The registry-hosts report is unbounded.** It has no size cap (agent or
@@ -285,9 +294,9 @@ listed.
 - **Docker labels name the organisation, but nothing checks it yet.** App
   containers and networks carry `sheerglass.org` (set by `resolve`), so
   `docker ps --filter label=sheerglass.org=<org>` tells organisations apart.
-  The agent does not check that label: its log read, for one, matches the
-  app label only. Fix: check the org label on the agent, in milestone A2
-  (nodes per organisation).
+  The agent's log reads and follows check it; nothing else on the agent
+  does yet. Fix: check the org label on the agent everywhere, in milestone
+  A2 (nodes per organisation).
 - **Name enumeration and timing.** Accepting an invite answers 409 for a
   taken account name, so a holder of a code can learn which names exist;
   `/v1/account/totp` differs by a few milliseconds between its refusals.
