@@ -267,17 +267,24 @@ func TestMetricsNeedTelemetry(t *testing.T) {
 	}
 }
 
-// A store that does not answer is a bad gateway for metrics; a follow's
-// past part reads the telemetry node instead, saying so.
-func TestStoreFailureIsBadGateway(t *testing.T) {
+// A metrics store that does not answer is a bad gateway.
+func TestMetricsStoreFailureIsBadGateway(t *testing.T) {
+	conf := telemetryConf
+	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	if _, err := f.owner.Metrics(context.Background(), "galerie"); !isStatus(err, http.StatusBadGateway) {
+		t.Errorf("metrics err = %v", err)
+	}
+}
+
+// A follow whose logs store does not answer opens: its past part reads the
+// telemetry node instead, saying so.
+func TestFollowStoreDownReadsTheNode(t *testing.T) {
 	conf := telemetryConf
 	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := f.owner.Metrics(ctx, "galerie"); !isStatus(err, http.StatusBadGateway) {
-		t.Errorf("metrics err = %v", err)
-	}
 	rc, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true)
 	if err != nil {
 		t.Fatalf("logs follow err = %v", err)

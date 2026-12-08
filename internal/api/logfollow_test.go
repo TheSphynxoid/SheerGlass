@@ -22,14 +22,14 @@ type fakeFollower struct {
 func startFollow(t *testing.T, f *fixture, nodes ...fakeFollower) *liveLogs {
 	t.Helper()
 	svc := f.srv.Service()
-	cs, _, err := svc.logContainers(context.Background(), org, "galerie", "")
+	cs, _, sel, err := svc.logContainers(context.Background(), org, "galerie", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLiveLogs(svc, org, "galerie", NodeLogs{Org: org, App: "galerie"}, nil)
+	l := newLiveLogs(svc, org, "galerie", nil)
 	t.Cleanup(func() { l.Close() })
 	for _, n := range nodes {
-		l.ask(n.id, n.name, cs[n.id], svc.now(), false)
+		l.ask(n.id, n.name, sel, cs[n.id], svc.now(), false)
 	}
 	return l
 }
@@ -412,7 +412,13 @@ func TestPastReadUntilGoesToNodes(t *testing.T) {
 // first) through Service.Logs; the test's end closes it.
 func openFollow(t *testing.T, f *fixture) io.ReadCloser {
 	t.Helper()
-	rc, err := f.srv.Service().Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true)
+	return openFollowOf(t, f, "")
+}
+
+// openFollowOf is openFollow of galerie's service or resource name.
+func openFollowOf(t *testing.T, f *fixture, name string) io.ReadCloser {
+	t.Helper()
+	rc, err := f.srv.Service().Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", name, time.Hour, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,8 +581,9 @@ func TestFollowNodeJoins(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := nextLogs(t, other, otherID) // a follow only: no past read
-	if !r.Follow || r.Since.Before(live.Since) || len(r.Containers) == 0 {
-		t.Fatalf("join %+v", r)
+	// The follow never had a source on box2: it joins from T0.
+	if !r.Follow || !r.Since.Equal(live.Since) || len(r.Containers) == 0 {
+		t.Fatalf("join %+v, want a follow from T0 %v", r, live.Since)
 	}
 	b1 := lineAt(r.Since.Add(time.Second), "b1")
 	answerLiveTo(t, b, r, LogFollowHello+b1+"\n")
@@ -603,6 +610,103 @@ func TestFollowNodeLeaves(t *testing.T) {
 	wantLines(t, ch, "# node box2 left")
 	wantStatus(t, ub.ended(t, time.Second), http.StatusGone)
 	noLine(t, ch, 100*time.Millisecond)
+}
+
+// A node that left and holds the app again rejoins past the largest line
+// time it sent before it left: nothing is shown twice.
+func TestFollowNodeRejoinsAfterItsLargestLine(t *testing.T) {
+	f, other, otherID := twoNodes(t)
+	f.srv.Service().followEvery = 10 * time.Millisecond
+	a, b := fakeFollower{f.node, f.nodeID, "box"}, fakeFollower{other, otherID, "box2"}
+	ch := followLines(openFollow(t, f))
+	var ub *liveUpload
+	var t0 time.Time
+	for _, n := range []fakeFollower{a, b} {
+		past, live := nodeReads(t, n.c, n.id)
+		answerAsync(n.c, n.id, past.ID, strings.NewReader(""))
+		ub, t0 = answerLiveTo(t, n, live, LogFollowHello), live.Since
+	}
+	x := t0.Add(3*time.Second + 7*time.Nanosecond)
+	ub.write(t, lineAt(x, "b1")+"\n"+lineAt(x.Add(-time.Second), "b0")+"\n")
+	wantLines(t, ch, lineAt(x, "b1"), lineAt(x.Add(-time.Second), "b0"))
+	if _, err := f.st.DB().ExecContext(context.Background(), `UPDATE app_fragments SET app='hidden' WHERE node_id=?`, otherID); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, ch, "# node box2 left")
+	wantStatus(t, ub.ended(t, time.Second), http.StatusGone)
+	if _, err := f.st.DB().ExecContext(context.Background(), `UPDATE app_fragments SET app='galerie' WHERE node_id=?`, otherID); err != nil {
+		t.Fatal(err)
+	}
+	r := nextLogs(t, other, otherID)
+	if !r.Follow || !r.Since.Equal(x.Add(time.Nanosecond)) {
+		t.Fatalf("rejoin %+v, want a follow since %v", r, x.Add(time.Nanosecond))
+	}
+	b2 := lineAt(x.Add(time.Second), "b2")
+	answerLiveTo(t, b, r, LogFollowHello+b2+"\n")
+	wantLines(t, ch, "# node box2 joined", b2)
+}
+
+// A service named before it is deployed: the nodes that then hold it
+// join with the service's selector, not a resource's, from T0.
+func TestFollowNamedServiceDeployedMidFollow(t *testing.T) {
+	f := deployedGalerie(t)
+	f.srv.Service().followEvery = 10 * time.Millisecond
+	if _, err := f.st.DB().ExecContext(context.Background(), `UPDATE app_fragments SET app='hidden' WHERE app='galerie'`); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	ch := followLines(openFollowOf(t, f, "web"))
+	after := time.Now()
+	if _, err := f.st.DB().ExecContext(context.Background(), `UPDATE app_fragments SET app='galerie' WHERE app='hidden'`); err != nil {
+		t.Fatal(err)
+	}
+	r := nextLogs(t, f.node, f.nodeID) // a follow only: nothing held the app at T0
+	if !r.Follow || r.Service != "web" || r.Resource != "" || len(r.Containers) == 0 {
+		t.Fatalf("join %+v, want a follow of service web", r)
+	}
+	if r.Since.Before(before) || r.Since.After(after) {
+		t.Errorf("join since %v, want T0 (between %v and %v)", r.Since, before, after)
+	}
+	l := lineAt(r.Since.Add(time.Second), "w")
+	answerLiveTo(t, fakeFollower{f.node, f.nodeID, "box"}, r, LogFollowHello+l+"\n")
+	wantLines(t, ch, "# node box joined", l)
+}
+
+// A re-ask resumes after the largest line time the node sent, not the
+// last one: its containers' lines come in arrival order.
+func TestFollowReasksAfterLargestLineTime(t *testing.T) {
+	f := deployedGalerie(t)
+	svc := f.srv.Service()
+	svc.followEvery, svc.followBase = 10*time.Millisecond, 10*time.Millisecond
+	a := fakeFollower{f.node, f.nodeID, "box"}
+	ch, live := startFollowOf(t, f, a, "")
+	t2 := live.Since.Add(2*time.Second + 5*time.Nanosecond)
+	t1 := t2.Add(-time.Second)
+	u := answerLiveTo(t, a, live, LogFollowHello+lineAt(t2, "c2")+"\n"+lineAt(t1, "c1")+"\n")
+	wantLines(t, ch, lineAt(t2, "c2"), lineAt(t1, "c1"))
+	u.pw.Close()
+	wantLines(t, ch, "# node box: its follow ended")
+	r := nextLogs(t, f.node, f.nodeID)
+	if !r.Follow || !r.Since.Equal(t2.Add(time.Nanosecond)) {
+		t.Fatalf("re-ask %+v, want a follow since %v", r, t2.Add(time.Nanosecond))
+	}
+}
+
+// Closing a follow stops its request context's hook: a context that
+// never ends does not keep a closed follow.
+func TestFollowCloseStopsTheContextHook(t *testing.T) {
+	f := newFixture(t, time.Second)
+	rc, err := f.srv.Service().Logs(context.Background(), OwnerActor(org, SourceCLI), "galerie", "", time.Hour, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Close()
+	fr := rc.(*followReader)
+	fr.hookMu.Lock()
+	defer fr.hookMu.Unlock()
+	if fr.unhook == nil || fr.unhook() { // true: it was still armed
+		t.Error("the context hook was not stopped by Close")
+	}
 }
 
 // A node left after its follow was handed out, before its answer came,

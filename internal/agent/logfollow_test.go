@@ -359,6 +359,33 @@ func TestFollowSelectorResource(t *testing.T) {
 	}
 }
 
+// A follow with a Service selector (the server's join of a service named
+// before it was deployed) takes its listed service container, and picks
+// up the service's other containers, never another service's or a
+// resource's.
+func TestFollowSelectorService(t *testing.T) {
+	rt := &fakeRuntime{
+		running: []runtime.Observed{orgObserved("sg-g-web-1", "o1", "g", "web"), orgObserved("sg-g-api-1", "o1", "g", "api"), resourceObserved("sg-g-web", "o1", "g", "web")},
+		logs:    map[string][]string{"sg-g-web-1": {ts(1) + " w\n"}, "sg-g-api-1": {ts(2) + " a\n"}, "sg-g-web": {ts(3) + " r\n"}},
+	}
+	s := newFollowServer(t)
+	a := followAgent(t, s, rt)
+	a.logRelist = 10 * time.Millisecond
+	startFollows(t, a, api.NodeLogs{ID: "f1", App: "g", Org: "o1", Service: "web", Follow: true, Containers: []api.NodeLogsContainer{{Name: "sg-g-web-1", Service: "web"}}})
+	s.expect(t, "f1", hello, ts(1)+" web w")
+	rt.mu.Lock()
+	rt.running = append(rt.running, orgObserved("sg-g-web-2", "o1", "g", "web"))
+	rt.logs["sg-g-web-2"] = []string{ts(5) + " w2\n"}
+	rt.mu.Unlock()
+	s.expect(t, "f1", "# following sg-g-web-2", ts(5)+" web w2")
+	time.Sleep(50 * time.Millisecond)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if got := fmt.Sprint(rt.followNames); got != "[sg-g-web-1 sg-g-web-2]" {
+		t.Fatalf("followed %s", got)
+	}
+}
+
 func TestFollowStoppedContainerNotice(t *testing.T) {
 	end := make(chan struct{})
 	rt := &fakeRuntime{
