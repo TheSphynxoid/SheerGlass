@@ -662,10 +662,12 @@ type NodeRuns struct {
 // kept within Max bytes, as "<RFC3339Nano time> <service> <message>"
 // lines merged by time. Answer with POST /v1/nodes/{id}/logs/{ID}.
 //
-// A follow (Follow set, Max 0) instead streams the lines of Containers,
-// and of any container its selector (Org, App, and Service or Resource,
-// both empty for all of App's) admits later, from Since until the answer
-// ends. Its first line is LogFollowHello.
+// A follow (Follow set) instead streams the lines of Containers, and of
+// any container its selector (Org, App, and Service or Resource, both
+// empty for all of App's) admits later, from Since until the answer
+// ends. Its first line is LogFollowHello. A follow ignores Max; it carries
+// a small one (logsSlack) so an agent older than follows answers it as a
+// past read, told apart by its first line.
 type NodeLogs struct {
 	ID         string              `json:"id"`
 	App        string              `json:"app"`

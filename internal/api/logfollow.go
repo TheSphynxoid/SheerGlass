@@ -22,7 +22,8 @@ import (
 // nodes' lines in arrival order, line by line, so a quiet node holds back
 // no other. Control lines ("#!") are dropped. A node whose first line is
 // not LogFollowHello (or that ends before one) runs an agent older than
-// follows: its answer is dropped whole and the reader is told once. A
+// follows: its answer is dropped whole and the reader is told once (it is
+// asked again once the version it polls with changes). A
 // node's part ending shows a marker ("its follow ended" at its upload's
 // end, today's markers for a refusal, a cut, no answer in time); the
 // others go on. The follow itself ends only
@@ -60,7 +61,9 @@ type liveNode struct {
 	pl       *pendingLogs // the node's current follow (nil before its first)
 	lastLine time.Time    // the largest line time it sent in this follow (sent)
 	endedAt  time.Time    // when its last follow ended (zero while active)
-	old      bool         // its agent cannot follow (its notice was shown)
+	version  string       // the agent version the server knew when it was last asked
+	old      bool         // its agent answered its last follow as one that cannot follow
+	oldShown bool         // the "cannot follow" notice was shown (once per node)
 	active   bool         // its follow is asked or running
 	left     bool         // leave closed it: its end shows "# node <name> left"
 }
@@ -142,6 +145,7 @@ func (l *liveLogs) ask(node, name string, sel NodeLogs, cs []NodeLogsContainer, 
 	req.Max = logsSlack
 	pl := newPending[NodeLogs, string](l.org, node, id, req)
 	n.pl, n.active, n.left, n.endedAt = pl, true, false, time.Time{}
+	n.version = l.s.follow.version(nodeKey(l.org, node))
 	l.s.logReads.add(pl)
 	l.s.wake.notify(nodeKey(l.org, node))
 	l.wg.Add(1)
@@ -223,14 +227,17 @@ func (l *liveLogs) read(n *liveNode, pl *pendingLogs, name string) string {
 		}
 		// An older agent answered as a past read: drop the rest unread.
 		l.mu.Lock()
-		shown := n.old
-		n.old = true
+		shown := n.oldShown
+		n.old, n.oldShown = true, true
 		l.mu.Unlock()
 		if shown {
 			return ""
 		}
 		return ": its agent cannot follow logs; upgrade it"
 	}
+	l.mu.Lock()
+	n.old = false // upgraded: its ends are re-asked as any node's
+	l.mu.Unlock()
 	for {
 		line, err = br.ReadSlice('\n')
 		more := errors.Is(err, bufio.ErrBufferFull)
@@ -553,8 +560,10 @@ func (tr *followTracker) run(ctx context.Context, every time.Duration, done chan
 
 // check matches the live part to the nodes holding the app now: a node
 // no longer holding it leaves; a node newly holding it joins; a node
-// whose follow ended, and whose agent can follow, is asked again once its
-// backoff passed. A join or re-ask starts past the largest line time the
+// whose follow ended is asked again once its backoff passed, unless its
+// agent cannot follow and still polls with the version it had when it was
+// asked (an upgraded agent is asked again; the "cannot follow" notice is
+// shown once per node). A join or re-ask starts past the largest line time the
 // follow showed from the node, or from T0 when it showed none (a first
 // deploy's startup lines are kept). Each ask takes the selector the
 // app's nodes call for now: a service named before it was deployed is a
@@ -591,7 +600,12 @@ func (tr *followTracker) check(ctx context.Context) {
 			tn = &trackedNode{askedAt: st.endedAt, delay: tr.base}
 			tr.nodes[node] = tn
 		}
-		if st.active || st.old {
+		if st.active {
+			continue
+		}
+		// An agent that cannot follow is asked again only once the version
+		// it polls with changed (it was upgraded).
+		if st.old && tr.s.follow.version(nodeKey(tr.org, node)) == st.version {
 			continue
 		}
 		short := st.endedAt.Sub(tn.askedAt) < followSettled

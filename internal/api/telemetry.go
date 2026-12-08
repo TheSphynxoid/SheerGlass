@@ -200,11 +200,10 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
-			if !follow {
-				// A past read ends: a client that takes nothing for the idle
-				// time is cut, not held. (A follow waits on a quiet app.)
-				_ = rc.SetWriteDeadline(time.Now().Add(s.idle()))
-			}
+			// A client that takes nothing of a write for the idle time is
+			// cut, not held until TCP gives up. The deadline is set before
+			// each write, so a quiet follow, writing nothing, is not cut.
+			_ = rc.SetWriteDeadline(time.Now().Add(s.idle()))
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}

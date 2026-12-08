@@ -149,6 +149,14 @@ func (f *followers) seen(key, version string, now time.Time) {
 	f.nodes[key] = followNode{Key: key, Version: version, LastSeen: now}
 }
 
+// version is the release version key last polled with ("" for none, or
+// not heard from since this server started).
+func (f *followers) version(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.nodes[key].Version
+}
+
 // target returns the version key is asked to follow now ("" for none).
 func (f *followers) target(server, key string, now time.Time) string {
 	f.mu.Lock()

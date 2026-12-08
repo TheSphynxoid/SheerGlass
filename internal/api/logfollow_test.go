@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -792,24 +793,70 @@ func TestFollowReaskBackoff(t *testing.T) {
 	}
 }
 
+// An agent that cannot follow is not asked again while the version it
+// polls with is unchanged; once it changes (the agent was upgraded) the
+// node is asked again, and the "cannot follow" notice is shown only once.
 func TestFollowOlderAgentNotReasked(t *testing.T) {
 	f := deployedGalerie(t)
 	svc := f.srv.Service()
 	svc.followEvery, svc.followBase = 5*time.Millisecond, 5*time.Millisecond
+	key := nodeKey(org, f.nodeID)
+	svc.follow.seen(key, "v0.10.0", time.Now())
 	ch, live := startFollowOf(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
 	// A released agent answers the follow as a past read.
 	answerAsync(f.node, f.nodeID, live.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))
 	wantLines(t, ch, "# node box: its agent cannot follow logs; upgrade it")
+	noReask := func() {
+		t.Helper()
+		for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			svc.follow.seen(key, "v0.10.0", time.Now()) // its polls go on
+			nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(nr.Logs) > 0 {
+				t.Fatalf("the older agent was asked again: %+v", nr.Logs)
+			}
+		}
+	}
+	noReask()
+	noLine(t, ch, 0)
+
+	// Still old after a version change (a downgrade, say): asked again, no
+	// second notice, and not asked again while that version stays.
+	svc.follow.seen(key, "v0.10.1", time.Now())
+	r := nextLogs(t, f.node, f.nodeID)
+	if !r.Follow {
+		t.Fatalf("re-ask %+v, want a follow", r)
+	}
+	answerAsync(f.node, f.nodeID, r.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))
 	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		svc.follow.seen(key, "v0.10.1", time.Now())
 		nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(nr.Logs) > 0 {
-			t.Fatalf("the older agent was asked again: %+v", nr.Logs)
+			t.Fatalf("asked again with the version unchanged: %+v", nr.Logs)
 		}
 	}
 	noLine(t, ch, 0)
+
+	// Upgraded: asked again, and its lines are shown.
+	svc.follow.seen(key, "v0.12.0", time.Now())
+	r = nextLogs(t, f.node, f.nodeID)
+	if !r.Follow {
+		t.Fatalf("re-ask %+v, want a follow", r)
+	}
+	x := live.Since.Add(time.Second)
+	u := answerLiveTo(t, fakeFollower{f.node, f.nodeID, "box"}, r, LogFollowHello+lineAt(x, "new")+"\n")
+	wantLines(t, ch, lineAt(x, "new"))
+	// Its follow ending later is re-asked as any other node's.
+	u.pw.Close()
+	wantLines(t, ch, "# node box: its follow ended")
+	if r := nextLogs(t, f.node, f.nodeID); !r.Follow {
+		t.Fatalf("re-ask %+v, want a follow", r)
+	}
 }
 
 func TestFollowOrgCap(t *testing.T) {
@@ -887,6 +934,49 @@ func TestFollowWithTelemetryReadsTelemetryNodeLive(t *testing.T) {
 	for _, q := range *queries {
 		if !strings.HasPrefix(q, "/select/logsql/query?") {
 			t.Errorf("store asked %s, want its past query only", q)
+		}
+	}
+}
+
+// A follow's HTTP client that stops reading (its TCP window full) is cut
+// after the idle time of a write, not held until TCP gives up: the
+// follow, its tracking and its organisation's slot end.
+func TestFollowStalledClientIsCut(t *testing.T) {
+	f := deployedGalerie(t)
+	f.srv.Service().copyIdle = 300 * time.Millisecond
+	c := NewClient(f.owner.BaseURL, f.owner.Token)
+	c.HTTP = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetReadBuffer(4 << 10)
+		}
+		return conn, err
+	}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		// The answer's header comes with its first write: wait in the
+		// background. The body is never read.
+		if body, err := c.Logs(ctx, "galerie", "", time.Hour, true); err == nil {
+			<-ctx.Done()
+			body.Close()
+		}
+	}()
+	a := fakeFollower{f.node, f.nodeID, "box"}
+	p, live := nodeReads(t, a.c, a.id)
+	answerAsync(a.c, a.id, p.ID, strings.NewReader(""))
+	u := answerLiveTo(t, a, live, LogFollowHello)
+	go func() {
+		msg := strings.Repeat("x", 8<<10)
+		for i := 0; i < 8<<10; i++ { // at most 64 MiB
+			if _, err := io.WriteString(u.pw, lineAt(live.Since.Add(time.Duration(i)), msg)+"\n"); err != nil {
+				return
+			}
+		}
+	}()
+	for end := time.Now().Add(20 * time.Second); openFollows(f) != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the stalled client's follow is still open")
 		}
 	}
 }
