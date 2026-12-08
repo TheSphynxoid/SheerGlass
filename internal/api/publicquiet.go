@@ -82,8 +82,9 @@ func (s *Service) publicQuietProblem(ctx context.Context, org string, snap *sett
 	if now.Sub(since) < publicQuietAfter || !s.publicAct.Last().Before(since) {
 		return "", "", nil
 	}
-	return WarnPublicEntryNoRequest, fmt.Sprintf("No request has reached the public listener %s from the ingress proxies yet, %d minutes after the public entry %s was routed. "+
-		"That is expected if nobody has visited it. If a visit fails (Cloudflare or the browser shows 502), the proxies may not reach public_listen: "+
-		"the likely cause is a host firewall dropping TCP from ingress.edge_subnet %s to %s; allow it (see \"Host firewall\" in docs/install.md)",
+	return WarnPublicEntryNoRequest, fmt.Sprintf("No request has reached the public listener %s from the ingress proxies yet, in the %d minutes since the public entry %s was routed or sheerglassd started. "+
+		"That is expected if nobody has visited it. If a visit fails (Cloudflare or the browser shows 502), the proxies may not reach public_listen. "+
+		"Check that the public listener is running (`systemctl status sheerglassd-public.socket`, and sheerglassd's journal for an error about the public listener), "+
+		"then whether a host firewall drops TCP from ingress.edge_subnet %s to %s; allow it (see \"Host firewall\" in docs/install.md)",
 		s.publicListen, int(now.Sub(since)/time.Minute), snap.Public.Hostname, snap.Ingress.EdgeSubnet, s.publicListen), nil
 }

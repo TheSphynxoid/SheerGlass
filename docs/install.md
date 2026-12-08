@@ -677,9 +677,15 @@ ufw allow proto tcp from <edge_subnet> to <gateway> port <port>
 firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<edge_subnet>" destination address="<gateway>" port port="<port>" protocol="tcp" accept'
 firewall-cmd --reload
 
-# nftables (an inet filter table with an input chain; make it persistent in
-# /etc/nftables.conf)
-nft add rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <port> accept
+# nftables (an inet filter table with an input chain). `insert` puts the
+# rule first, before any final drop or reject rule; make it persistent in
+# /etc/nftables.conf
+nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <port> accept
+
+# iptables (INPUT policy DROP). `-I` puts the rule first; make it
+# persistent with `netfilter-persistent save` or your distribution's
+# equivalent
+iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <port> -j ACCEPT
 ```
 
 This is safe: the rule admits only the edge network, which holds only
@@ -691,8 +697,10 @@ else on the host is opened.
 `sheerglass status` warns `public-entry-no-request` when the public entry
 has been on and routed for 10 minutes and no request has reached the
 listener from the proxies since it was routed (or since `sheerglassd`
-started). That is expected if nobody has visited the hostname yet; if a
-visit fails with 502, check this firewall step first.
+started). That is expected if nobody has visited the hostname yet. If a
+visit fails with 502, check that the public listener is running
+(`systemctl status sheerglassd-public.socket`, and sheerglassd's journal
+for an error about the public listener), then this firewall step.
 
 To go back, `sheerglass settings set public.mode=off`: it removes the route or
 container (and, in tunnel mode, only the DNS record SheerGlass tagged). To also

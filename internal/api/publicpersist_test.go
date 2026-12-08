@@ -165,7 +165,7 @@ func TestStatusWarnsWhenNoProxyReachesThePublicListener(t *testing.T) {
 	}
 	clock.Add(2 * time.Minute)
 	msg := warningOf(t, f, WarnPublicEntryNoRequest)
-	for _, want := range []string{"No request", "yet", "firewall", "10.254.254.0/24", publicListen, "docs/install.md"} {
+	for _, want := range []string{"No request", "yet", "or sheerglassd started", "sheerglassd-public.socket", "firewall", "10.254.254.0/24", publicListen, "docs/install.md"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("warning %q does not say %q", msg, want)
 		}
@@ -222,5 +222,69 @@ func TestPublicEntryRecordsOnlyPinnedRequests(t *testing.T) {
 	serve(h, "172.30.0.3:1", hdr)
 	if act.Last().IsZero() {
 		t.Error("a pinned peer's request not recorded")
+	}
+}
+
+// A save that fails must not leave the file saying an older gateway: the
+// next start would trust it. The file is removed, so the next start waits
+// for a report.
+func TestFailedGatewaySaveLeavesNoStaleFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), EdgeGatewaysFile)
+	f, _ := publicFixtureWith(t, time.Second, func(o *fixtureConf) { o.EdgeGatewaysFile = file })
+	reportGateway(t, f, "10.254.254.128")
+	if gw, ok := restarted(f, file).edgeGW.get(org, f.nodeID); !ok || gw.String() != "10.254.254.128" {
+		t.Fatalf("fixture: kept %v %v", gw, ok)
+	}
+	old := writeGateways
+	writeGateways = func(string, []byte) error { return os.ErrPermission }
+	t.Cleanup(func() { writeGateways = old })
+	reportGateway(t, f, "10.254.254.1")
+	if gw, ok := restarted(f, file).edgeGW.get(org, f.nodeID); ok {
+		t.Errorf("after a failed save the next start trusts %v", gw)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the stale file is still there: %v", err)
+	}
+}
+
+// Only the public entry's own route moving restarts the quiet window: a
+// gateway change of another node, or of a node of another org, does not
+// hide the warning.
+func TestOnlyTheIngressNodeRestartsTheQuietWindow(t *testing.T) {
+	act := &PublicActivity{}
+	f, clock := publicFixtureWith(t, time.Second, func(o *fixtureConf) { o.PublicActivity = act })
+	if _, err := enablePublic(t, f, "tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(11 * time.Minute)
+	s := f.srv.Service()
+	ctx := context.Background()
+	s.noteEdgeGateway(ctx, org, "another-node", "10.0.0.1")
+	s.noteEdgeGateway(ctx, "another-org", f.nodeID, "10.0.0.2")
+	if msg := warningOf(t, f, WarnPublicEntryNoRequest); msg == "" {
+		t.Error("another node's gateway change restarted the quiet window")
+	}
+}
+
+// A report without a gateway (an older agent, sg-edge unreadable) does not
+// answer the ask: the node is asked again.
+func TestAReportWithoutAGatewayKeepsTheAsk(t *testing.T) {
+	f, clock := publicFixtureWith(t, 50*time.Millisecond, nil)
+	ctx := context.Background()
+	poll := func() bool {
+		t.Helper()
+		ans, err := f.node.Poll(ctx, f.nodeID, 1<<40, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ans.ReportRequested
+	}
+	if !poll() {
+		t.Fatal("not asked")
+	}
+	reportGateway(t, f, "")
+	clock.Add(2 * time.Minute)
+	if !poll() {
+		t.Error("a report without a gateway stopped the asks")
 	}
 }

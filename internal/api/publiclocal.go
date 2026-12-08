@@ -135,13 +135,25 @@ func (g *reportedGateways) save() {
 	})
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err == nil {
-		err = writeFileAtomic("edge gateways", g.file, append(b, '\n'))
+		err = writeGateways(g.file, append(b, '\n'))
 	}
 	if err != nil {
-		log.Printf("sheerglassd: keep the reported sg-edge gateways: %v", err)
+		// The file no longer says what is known: remove it, so the next
+		// start treats the gateways as unknown rather than trusting a
+		// stale one.
+		if rerr := os.Remove(g.file); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			log.Printf("sheerglassd: keep the reported sg-edge gateways: %v; removing the stale %s also failed: %v", err, g.file, rerr)
+			return
+		}
+		log.Printf("sheerglassd: keep the reported sg-edge gateways: %v; removed %s, so the next start waits for a report", err, g.file)
 		return
 	}
 	chownLike(filepath.Dir(g.file), g.file)
+}
+
+// writeGateways writes EdgeGatewaysFile (a test may make it fail).
+var writeGateways = func(path string, data []byte) error {
+	return writeFileAtomic("edge gateways", path, data)
 }
 
 // heardFrom records that org's node reported since start.
@@ -305,7 +317,6 @@ func (s *Service) noteEdgeGateway(ctx context.Context, org, nodeID, gw string) {
 	if !s.edgeGW.note(org, nodeID, gw) {
 		return
 	}
-	s.watchPublic()
 	snap, err := s.snapshot(ctx, org)
 	if err != nil || snap.Public.Mode == settings.PublicOff || s.publicListen == "" {
 		return
@@ -313,6 +324,11 @@ func (s *Service) noteEdgeGateway(ctx context.Context, org, nodeID, gw string) {
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil || ingressNodeID(snap, nodes) != nodeID {
 		return
+	}
+	if org == s.settings.DefaultOrg() {
+		// Only the public entry's own route moving restarts its quiet
+		// window (publicquiet.go).
+		s.watchPublic()
 	}
 	if _, err := s.recompose(ctx, org, []string{nodeID}, false); err != nil {
 		log.Printf("sheerglassd: node %s: recompose after its sg-edge gateway changed: %v", nodeID, err)

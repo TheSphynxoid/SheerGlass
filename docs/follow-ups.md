@@ -710,7 +710,23 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   reach the socket.
 - No request through the public entry is only a hint: `status` warns
   `public-entry-no-request` after 10 quiet minutes, which a firewall and an
-  unvisited site both cause; sheerglassd cannot see a dropped packet.
+  unvisited site both cause; sheerglassd cannot see a dropped packet. It
+  also does not know whether its own public listener started (a socket
+  not enabled, a failed `ServeNamed`); the warning names both checks.
+  Fix: have serveListeners record the failure and let Status say so.
+- **Turning the public entry on right after a restart trusts the kept
+  gateway.** Before 0.11.2 a save turning it on while the gateway was
+  unknown routed nothing; now the gateway loaded from
+  `edge-gateways.json` routes it at once, before the node confirms it
+  (seconds with a 0.11.2 agent, which is asked on its first poll; until
+  its next event with a 0.11.1 one). The worst case is a 502 to an sg-edge
+  address that is no longer the gateway. Fix if needed: while the ingress
+  node has not reported since start, add a warning to the plan of a save
+  that turns the entry on.
+- **`edge-gateways.json` keeps the entries of deleted nodes.** Growth is
+  bounded by the nodes ever seen; a node id registered again on another
+  machine inherits the old gateway until its first report (it is asked at
+  its first poll). Fix: drop the entry when the node is deleted.
 - `public.nodes=true` is refused at save: nodes cannot yet reach the control
   plane through the public hostname. It waits for bring-your-own-node (its
   node routes, guard and tests exist but stay unreachable).

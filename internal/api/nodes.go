@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"time"
@@ -540,7 +541,11 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			log.Printf("sheerglassd: node %s: reseal after a key change failed: %v", p.nodeID, err)
 		}
 	}
-	s.edgeGW.heardFrom(p.org, p.nodeID)
+	if gw, err := netip.ParseAddr(rep.EdgeGateway); err == nil && gw.Is4() {
+		// Only a report carrying a gateway answers the ask: one without
+		// (an older agent, sg-edge not readable now) leaves it asked.
+		s.edgeGW.heardFrom(p.org, p.nodeID)
+	}
 	s.noteEdgeGateway(ctx, p.org, p.nodeID, rep.EdgeGateway)
 	w.WriteHeader(http.StatusNoContent)
 }
