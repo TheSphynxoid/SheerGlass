@@ -366,3 +366,64 @@ func TestLogReadTimeoutUnderTheServersWait(t *testing.T) {
 		t.Fatalf("defaultLogReadTimeout = %s", defaultLogReadTimeout)
 	}
 }
+
+// A past read with an end bound drops lines at or after it: the follow
+// that goes with it sends those.
+func TestLogSinkDropsAtOrAfterUntil(t *testing.T) {
+	until := time.Date(2026, 12, 6, 10, 0, 5, 0, time.UTC)
+	s := newLogSink("web", time.Time{}, 1<<20)
+	s.until = until
+	fmt.Fprintf(s, "%s before\n", until.Add(-time.Nanosecond).Format(time.RFC3339Nano))
+	fmt.Fprintf(s, "%s at\n", until.Format(time.RFC3339Nano))
+	fmt.Fprintf(s, "continued\n") // takes the dropped line's time
+	fmt.Fprintf(s, "%s after\n", until.Add(time.Second).Format(time.RFC3339Nano))
+	s.flush()
+	if len(s.q) != 1 || !strings.HasSuffix(s.q[0].text, " web before\n") {
+		t.Fatalf("kept %+v", s.q)
+	}
+}
+
+// A follow's sink hands each line on as it is read, keeping nothing.
+func TestLogSinkEmitsToOut(t *testing.T) {
+	var got []string
+	s := newLogSink("web", time.Time{}, 0)
+	s.out = func(l logLine) { got = append(got, l.text) }
+	fmt.Fprintf(s, "%s one\n%s two\n", ts(1), ts(2))
+	fmt.Fprintf(s, "%s three", ts(3))
+	s.flush()
+	want := []string{ts(1) + " web one\n", ts(2) + " web two\n", ts(3) + " web three\n"}
+	if fmt.Sprint(got) != fmt.Sprint(want) || len(s.q) != 0 || s.size != 0 {
+		t.Fatalf("out %q, queued %d", got, len(s.q))
+	}
+}
+
+// A past read naming its organisation refuses a container of another (or
+// of none, deployed before the label existed); one naming none, from an
+// older server, does not check it.
+func TestAgentLogsChecksOrgWhenNamed(t *testing.T) {
+	mine := orgObserved("sg-g-web-1", "o1", "g", "web")
+	other := orgObserved("sg-g-web-2", "o2", "g", "web")
+	none := appObserved("sg-g-web-3", "g", "web")
+	for _, o := range []runtime.Observed{other, none} {
+		rt := &fakeRuntime{running: []runtime.Observed{mine, o}, logs: map[string][]string{mine.Name: {ts(1) + " x\n"}, o.Name: {ts(2) + " y\n"}}}
+		s := newLogServer(t)
+		a := logsAgent(t, s, rt)
+		runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 100, Containers: []api.NodeLogsContainer{{Name: mine.Name, Service: "web"}, {Name: o.Name, Service: "web"}}})
+		if got, _ := s.answer("r1"); got.refusal != "container "+o.Name+" is not one of g's" || len(rt.readNames) != 0 {
+			t.Fatalf("%s: answer = %+v, read %v", o.Name, got, rt.readNames)
+		}
+	}
+	rt := &fakeRuntime{running: []runtime.Observed{other}, logs: map[string][]string{other.Name: {ts(2) + " y\n"}}}
+	s := newLogServer(t)
+	a := logsAgent(t, s, rt)
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: other.Name, Service: "web"}}})
+	if got, _ := s.answer("r1"); got.refusal != "" || got.body != ts(2)+" web y\n" {
+		t.Fatalf("answer = %+v", got)
+	}
+}
+
+func orgObserved(name, org, app, service string) runtime.Observed {
+	o := appObserved(name, app, service)
+	o.Labels[resolve.LabelOrg] = org
+	return o
+}

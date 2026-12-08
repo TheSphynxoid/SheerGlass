@@ -661,12 +661,28 @@ type NodeRuns struct {
 // of App's, named from the node's own assignment) from Since, newest
 // kept within Max bytes, as "<RFC3339Nano time> <service> <message>"
 // lines merged by time. Answer with POST /v1/nodes/{id}/logs/{ID}.
+//
+// A follow (Follow set, Max 0) instead streams the lines of Containers,
+// and of any container its selector (Org, App, and Service or Resource,
+// both empty for all of App's) admits later, from Since until the answer
+// ends. Its first line is LogFollowHello.
 type NodeLogs struct {
 	ID         string              `json:"id"`
 	App        string              `json:"app"`
 	Containers []NodeLogsContainer `json:"containers"`
 	Since      time.Time           `json:"since"`
 	Max        int64               `json:"max"`
+	// Org is the app's organisation. When set, the node checks its
+	// containers' sheerglass.org label against it (an older server leaves
+	// it empty); a follow must name it.
+	Org string `json:"org,omitempty"`
+	// Service or Resource narrows a follow's selector.
+	Service  string `json:"service,omitempty"`
+	Resource string `json:"resource,omitempty"`
+	// Until ends a past read: only lines before it are sent (zero: none).
+	Until time.Time `json:"until,omitzero"`
+	// Follow asks the node to follow from Since rather than read the past.
+	Follow bool `json:"follow,omitempty"`
 }
 
 // NodeLogsContainer is one container of a log read: its name and its

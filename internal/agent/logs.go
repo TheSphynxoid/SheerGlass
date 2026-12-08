@@ -15,11 +15,13 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
 
-// Log reads. The control plane hands out reads with the node's runs. For
-// each one the agent checks that every named container is a managed,
-// non-run container of the read's app and service, or of one of its
-// resources when the read names no service (from the engine's own labels,
-// never from the read), reads each from Since, rewrites each line to
+// Log reads. The control plane hands out reads with the node's runs (a
+// follow, Follow set, is served by logfollow.go). For each one the agent
+// checks that every named container is a managed, non-run container of the
+// read's organisation (when the read names one), app and service, or of one
+// of its resources when the read names no service (from the engine's own
+// labels, never from the read), reads each from Since (and before Until
+// when set), rewrites each line to
 // "<time> <service> <message>" (a resource's container name in place of the
 // service), merges the containers by time and keeps the newest whole lines
 // within the read's max, clamped to api.MaxLogsRead. The answer is held in
@@ -56,6 +58,10 @@ const (
 // is answered or ctx ends, and logWG waits for them.
 func (a *Agent) startLogReads(ctx context.Context, rs []api.NodeLogs) {
 	for _, r := range rs {
+		if r.Follow {
+			a.startLogFollow(ctx, r)
+			continue
+		}
 		a.logMu.Lock()
 		if a.logging == nil {
 			a.logging = map[string]bool{}
@@ -86,13 +92,17 @@ func (a *Agent) startLogReads(ctx context.Context, rs []api.NodeLogs) {
 
 // ownedBy reports whether o is a managed, non-run container of app's
 // service, or, when service is "", of one of app's resources (the resource
-// label set, no service label).
-func ownedBy(o runtime.Observed, app, service string) bool {
+// label set, no service label). When org is set, o must also carry it as
+// its organisation (a container deployed before the label is refused).
+func ownedBy(o runtime.Observed, org, app, service string) bool {
 	if app == "" || app == resolve.PlatformApp {
 		return false
 	}
 	l := o.Labels
 	if l[resolve.LabelManaged] != "true" || l[resolve.LabelApp] != app {
+		return false
+	}
+	if org != "" && l[resolve.LabelOrg] != org {
 		return false
 	}
 	if _, isRun := l[resolve.LabelRun]; isRun {
@@ -108,12 +118,7 @@ func ownedBy(o runtime.Observed, app, service string) bool {
 // answerLogs answers read r, or refuses it with refusal when that is set.
 func (a *Agent) answerLogs(ctx context.Context, r api.NodeLogs, refusal error) {
 	what := fmt.Sprintf("log read %s (%s)", r.ID, r.App)
-	refuse := func(why error) {
-		a.logf("sheerglass-agent: %s: refused: %v", what, why)
-		if err := a.Client.RefuseLogs(ctx, a.NodeID, r.ID, why.Error()); err != nil && ctx.Err() == nil {
-			a.logf("sheerglass-agent: %s: answer: %v", what, err)
-		}
-	}
+	refuse := func(why error) { a.refuseLogs(ctx, what, r.ID, why) }
 	if refusal != nil {
 		refuse(refusal)
 		return
@@ -144,6 +149,15 @@ func (a *Agent) answerLogs(ctx context.Context, r api.NodeLogs, refusal error) {
 		return
 	}
 	a.logf("sheerglass-agent: %s: sent (%d bytes)", what, n)
+}
+
+// refuseLogs refuses read (or follow) id, named what in the agent's log,
+// with why: a short reason naming containers only.
+func (a *Agent) refuseLogs(ctx context.Context, what, id string, why error) {
+	a.logf("sheerglass-agent: %s: refused: %v", what, why)
+	if err := a.Client.RefuseLogs(ctx, a.NodeID, id, why.Error()); err != nil && ctx.Err() == nil {
+		a.logf("sheerglass-agent: %s: answer: %v", what, err)
+	}
 }
 
 // errLogReadTooLong refuses a read whose engine calls outlast the read
@@ -185,7 +199,7 @@ func (a *Agent) readLogs(ctx context.Context, r api.NodeLogs) (all []logLine, cu
 		if !ok {
 			continue // gone: skipped
 		}
-		if !ownedBy(o, r.App, c.Service) {
+		if !ownedBy(o, r.Org, r.App, c.Service) {
 			return nil, false, fmt.Errorf("container %s is not one of %s's", c.Name, r.App)
 		}
 		present = append(present, c)
@@ -194,13 +208,8 @@ func (a *Agent) readLogs(ctx context.Context, r api.NodeLogs) (all []logLine, cu
 	// (A Max of 0 or less was refused before.)
 	max := min(r.Max, api.MaxLogsRead)
 	for _, c := range present {
-		// A resource's lines carry its container name, as the store's do
-		// when a line has no service; the field is never empty.
-		label := c.Service
-		if label == "" {
-			label = c.Name
-		}
-		s := newLogSink(label, r.Since, max)
+		s := newLogSink(logLabel(c), r.Since, max)
+		s.until = r.Until
 		err := a.Runtime.ContainerLogs(rctx, c.Name, r.Since, s)
 		s.flush()
 		if errors.Is(err, runtime.ErrNoContainer) {
@@ -217,6 +226,16 @@ func (a *Agent) readLogs(ctx context.Context, r api.NodeLogs) (all []logLine, cu
 		cut = cut || s.dropped || dropped
 	}
 	return all, cut, nil
+}
+
+// logLabel is the field c's lines carry in place of a service: its service,
+// or for a resource its container name, as the store's lines do when a
+// line has no service. It is never empty.
+func logLabel(c api.NodeLogsContainer) string {
+	if c.Service == "" {
+		return c.Name
+	}
+	return c.Service
 }
 
 // mergeTrim merges add into acc by time and keeps the newest lines within
@@ -251,7 +270,11 @@ type logLine struct {
 type logSink struct {
 	service string
 	since   time.Time
+	until   time.Time // when set, lines at or after it are dropped
 	max     int64
+	// out, when set, takes each line as it is read instead of the queue
+	// (a follow's); max does not apply.
+	out func(logLine)
 
 	q       []logLine
 	size    int64
@@ -319,6 +342,9 @@ func (s *logSink) flush() {
 		}
 		s.lastT, s.lastTS = t, field
 	}
+	if !s.until.IsZero() && !t.Before(s.until) {
+		return // the follow sends it; a line without a time goes with the one before it
+	}
 	msg = strings.ToValidUTF8(msg, "�")
 	if len(msg) > maxLogMessage {
 		msg = msg[:maxLogMessage]
@@ -327,6 +353,10 @@ func (s *logSink) flush() {
 		}
 	}
 	text := ts + " " + s.service + " " + msg + "\n"
+	if s.out != nil {
+		s.out(logLine{t: t, text: text})
+		return
+	}
 	if int64(len(text)) > s.max {
 		s.dropped = true // a line over the max is not sent
 		return

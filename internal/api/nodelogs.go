@@ -47,6 +47,17 @@ const (
 	logsLineBuf = 64<<10 + 4<<10
 )
 
+// Control lines of a follow's answer start with "#!" (an app's line starts
+// with its time): the server reads them and never shows them.
+const (
+	// LogFollowHello is a follow's first line, saying the node follows. An
+	// agent older than follows answers a follow as a past read, without it.
+	LogFollowHello = "#! follow\n"
+	// LogKeepAlive is written when a follow wrote nothing for a while, so
+	// a quiet follow is not cut as idle.
+	LogKeepAlive = "#!\n"
+)
+
 var (
 	// errLogsReaderGone ends a node's upload when the reader stopped
 	// reading (or the read ended).

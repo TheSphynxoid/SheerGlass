@@ -109,9 +109,15 @@ type Agent struct {
 	copying map[string]bool // copy-outs in progress, by id
 	copyWG  sync.WaitGroup  // their goroutines
 
-	logMu   sync.Mutex
-	logging map[string]bool // log reads in progress, by id
-	logWG   sync.WaitGroup  // their goroutines
+	logMu     sync.Mutex
+	logging   map[string]bool // log reads in progress, by id
+	following map[string]bool // log follows in progress, by id
+	logWG     sync.WaitGroup  // their goroutines
+	// logKeepAlive is how long a follow may write nothing before it writes
+	// a keep-alive (defaultLogKeepAlive when 0); logRelist how often it
+	// lists the node's containers for new ones (defaultLogRelist when 0).
+	logKeepAlive time.Duration
+	logRelist    time.Duration
 	// logReadTimeout bounds a log read's engine calls (defaultLogReadTimeout
 	// when 0).
 	logReadTimeout time.Duration
