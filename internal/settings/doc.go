@@ -28,8 +28,11 @@ func writeEntry(b *strings.Builder, e Entry) {
 	fmt.Fprintf(b, "%s. Type: %s. Default: %s. Scope: %s. Applies: %s.\n\n",
 		e.Title, e.Type, defaultText(e), e.Scope, e.Apply)
 	fmt.Fprintf(b, "%s\n\n", e.Explain)
-	if e.System {
+	switch {
+	case e.Scope == ScopeServer:
 		fmt.Fprintf(b, "System setting: an operator saves it.\n\n")
+	case e.System:
+		fmt.Fprintf(b, "System setting in the default organisation: an operator saves it there.\n\n")
 	}
 	if e.Example != "" {
 		fmt.Fprintf(b, "Example: `%s`\n\n", e.Example)

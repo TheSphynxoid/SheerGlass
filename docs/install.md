@@ -403,8 +403,11 @@ To back the state up off-box: store the target's repository password with
 `sheerglass backup secret set <PASSWORD_SECRET>` (read from stdin), then
 add the target to `backup.targets` and set `backup.self_target` to its name
 (step 11 and the reference below). Once `backup.self_target` names the
-target its password is the box's own, and only an operator replaces it, with
-`sheerglass platform secret set <PASSWORD_SECRET>`. No restart is needed. The off-box copy of
+target, and it is marked off-box (`"offbox": true`), its password is the
+box's own, and only an operator replaces it, with
+`sheerglass platform secret set <PASSWORD_SECRET>`. Its entry in
+`backup.targets` needs an operator to change or remove whether or not it is
+marked off-box. No restart is needed. The off-box copy of
 `state.db` is a restic
 snapshot, encrypted with that password; it is as secret-bearing as the
 database itself. An
@@ -1512,6 +1515,8 @@ Automatic patch updates. Type: bool. Default: `false`. Scope: server. Applies: l
 
 Install newer patch releases of the running version automatically.
 
+System setting: an operator saves it.
+
 Example: `true`
 
 #### `listen.plain_http`
@@ -1519,6 +1524,8 @@ Example: `true`
 Plain HTTP on the private listener. Type: bool. Default: `true`. Scope: server. Applies: live.
 
 Let clients that do not use TLS connect to the private listener. The listener always also answers TLS, with a certificate SheerGlass keeps; clients pin its key. Turn this off once every node and CLI has the pin: plain connections are then answered with HTTP 426 and closed. It takes effect at once, without a restart.
+
+System setting: an operator saves it.
 
 Example: `false`
 
@@ -1530,7 +1537,7 @@ Use Cloudflare. Type: bool. Default: `false`. Scope: org. Applies: reconnect.
 
 Turns on Cloudflare: deploys then create tunnel routes and DNS records for exposed domains. When it is off, exposed domains still deploy, with a warning that routes and DNS were not set.
 
-System setting: an operator saves it.
+System setting in the default organisation: an operator saves it there.
 
 Example: `true`
 
@@ -1540,7 +1547,7 @@ Account ID. Type: string. Default: `""`. Scope: org. Applies: reconnect.
 
 The Cloudflare account that owns the tunnel. It is shown on the account's overview page in the Cloudflare dashboard.
 
-System setting: an operator saves it.
+System setting in the default organisation: an operator saves it there.
 
 Example: `0123456789abcdef0123456789abcdef`
 
@@ -1550,7 +1557,7 @@ Managed zones. Type: list. Default: `[]`. Scope: org. Applies: reconnect.
 
 The Cloudflare zones (your domains) SheerGlass may write DNS records in, each as its id and name. Zones are opt-in: a zone the token can see is left alone until it is listed here. Cloudflare needs at least one to be on.
 
-System setting: an operator saves it.
+System setting in the default organisation: an operator saves it there.
 
 Example: `[{"id": "0123456789abcdef0123456789abcdef", "name": "example.com"}]`
 
@@ -1560,7 +1567,7 @@ API token. Type: secret. Default: secret, set-only. Scope: org. Applies: reconne
 
 A Cloudflare API token allowed to read the account's zones (Zone:Read), edit DNS in the managed zones (DNS:Edit) and edit the account's Cloudflare Tunnel. It is kept in the vault and can be replaced but never shown or cleared; turn Cloudflare off instead.
 
-System setting: an operator saves it.
+System setting in the default organisation: an operator saves it there.
 
 ### Ingress
 
@@ -1570,6 +1577,8 @@ Ingress node. Type: string. Default: `""`. Scope: server. Applies: recompose.
 
 The node that runs public ingress (Caddy and cloudflared). Empty means no ingress, and deploying an app that exposes a domain fails.
 
+System setting: an operator saves it.
+
 Example: `box`
 
 #### `ingress.edge_subnet`
@@ -1577,6 +1586,8 @@ Example: `box`
 Edge subnet. Type: string. Default: `"10.254.254.0/24"`. Scope: server. Applies: recompose.
 
 The private IPv4 subnet of the Docker network between cloudflared, Caddy and your apps; /29 or larger. It must not overlap any other Docker network on the ingress node.
+
+System setting: an operator saves it.
 
 Example: `10.254.254.0/24`
 
@@ -1586,6 +1597,8 @@ Local port. Type: int. Default: `18080`. Scope: server. Applies: recompose.
 
 The port Caddy listens on at 127.0.0.1 on the ingress node, for checking routes from the box itself. It is never reachable from outside.
 
+System setting: an operator saves it.
+
 Example: `18080`
 
 #### `ingress.caddy_image`
@@ -1594,6 +1607,8 @@ Caddy image. Type: string. Default: `"caddy:2"`. Scope: server. Applies: recompo
 
 The container image for Caddy, the web server that routes each domain to its app.
 
+System setting: an operator saves it.
+
 Example: `caddy:2`
 
 #### `ingress.cloudflared_image`
@@ -1601,6 +1616,8 @@ Example: `caddy:2`
 cloudflared image. Type: string. Default: `"cloudflare/cloudflared:latest"`. Scope: server. Applies: recompose.
 
 The container image for cloudflared, which connects the ingress node to Cloudflare's tunnel.
+
+System setting: an operator saves it.
 
 Example: `cloudflare/cloudflared:latest`
 
@@ -1612,6 +1629,8 @@ Public entry mode. Type: string. Default: `"off"`. Scope: server. Applies: recom
 
 Whether the sign-in page, invites and the tenant UI and API are reachable from the internet, and how: off (only the private listener), tunnel (a route for public.hostname through your Cloudflare tunnel) or direct (the box answers on its own ports 80 and 443 with its own certificate). It needs public.hostname and the ingress node, which must be the box sheerglassd runs on, and `public_listen` set in sheerglassd.yaml. Turning it on is refused until every owner, admin and operator account has confirmed two-factor sign-in. Platform, settings, upgrades and node registration stay on the private listener.
 
+System setting: an operator saves it.
+
 Example: `tunnel`
 
 #### `public.hostname`
@@ -1619,6 +1638,8 @@ Example: `tunnel`
 Public hostname. Type: string. Default: `""`. Scope: server. Applies: recompose.
 
 The host name people use to reach SheerGlass from the internet. In tunnel mode it must be in one of cloudflare.zones (SheerGlass adds its tunnel route and a DNS record it tags, and never changes a record it does not manage); it must not be a domain an app exposes.
+
+System setting: an operator saves it.
 
 Example: `sheerglass.example.net`
 
@@ -1628,6 +1649,8 @@ Node routes on the public entry. Type: bool. Default: `false`. Scope: server. Ap
 
 Whether nodes may reach the control plane through the public hostname. Off, node routes exist only on the private listener (a node over Tailscale or a LAN). Registering a node stays private-only. Turning this on is refused for now: it waits for bring-your-own-node.
 
+System setting: an operator saves it.
+
 Example: `true`
 
 #### `public.dns01`
@@ -1635,6 +1658,8 @@ Example: `true`
 Certificates by DNS challenge. Type: bool. Default: `false`. Scope: server. Applies: recompose.
 
 Direct mode only. Off (the default), the box's Caddy gets its certificate with the HTTP challenge, which needs port 80 reachable from the internet. On, it proves the host name through your Cloudflare zone instead, so the certificate does not depend on port 80. It needs Cloudflare on, public.hostname in cloudflare.zones, public.dns01_token, and an ingress.caddy_image that includes the Cloudflare DNS module (the stock caddy image does not). Note that ingress.caddy_image runs both Caddy containers.
+
+System setting: an operator saves it.
 
 Example: `true`
 
@@ -1644,6 +1669,8 @@ DNS challenge token. Type: secret. Default: secret, set-only. Scope: server. App
 
 A Cloudflare API token for the certificate's DNS challenge (public.dns01), with one permission only: Zone > DNS > Edit, on the zone that holds public.hostname alone. It is the only secret given to the internet-facing Caddy container (its environment, never its config file); SheerGlass never uses cloudflare.api_token for this. It is kept in the vault and can be replaced but never shown or cleared; saving it recreates that container.
 
+System setting: an operator saves it.
+
 ### Backups
 
 #### `backup.schedule`
@@ -1652,7 +1679,7 @@ Control plane backup schedule. Type: string. Default: `"0 3 * * *"`. Scope: org.
 
 When the control plane backs up its own state, as a cron schedule in the box's local time. It schedules only that backup: apps' volumes and databases follow the schedule in each app's spec.
 
-System setting: an operator saves it.
+System setting in the default organisation: an operator saves it there.
 
 Example: `30 2 * * *`
 
@@ -1670,7 +1697,7 @@ Control plane backup target. Type: string. Default: `""`. Scope: org. Applies: r
 
 The backup target the control plane's own state goes to; it must be one of the targets above. While it is empty, the status warns that the state is not backed up off the box.
 
-System setting: an operator saves it.
+System setting in the default organisation: an operator saves it there.
 
 Example: `offsite`
 
@@ -1688,6 +1715,8 @@ Collect telemetry. Type: bool. Default: `false`. Scope: server. Applies: recompo
 
 Turns on logs and metrics: a collector and two stores run on the telemetry node. It needs all three images pinned below.
 
+System setting: an operator saves it.
+
 Example: `true`
 
 #### `telemetry.node`
@@ -1695,6 +1724,8 @@ Example: `true`
 Telemetry node. Type: string. Default: `""`. Scope: server. Applies: recompose.
 
 The node that runs the telemetry containers. Empty means the ingress node. It must be the node sheerglassd runs on, which reads the stores on 127.0.0.1.
+
+System setting: an operator saves it.
 
 Example: `box`
 
@@ -1704,6 +1735,8 @@ Telemetry images. Type: map. Default: `{}`. Scope: server. Applies: recompose.
 
 The pinned container images for otel, victoriametrics and victorialogs. SheerGlass never picks versions for you, so all three are needed to turn telemetry on.
 
+System setting: an operator saves it.
+
 Example: `{"otel": "otel/opentelemetry-collector-contrib:<version>", "victoriametrics": "victoriametrics/victoria-metrics:<version>", "victorialogs": "victoriametrics/victoria-logs:<version>"}`
 
 #### `telemetry.metrics_retention`
@@ -1711,6 +1744,8 @@ Example: `{"otel": "otel/opentelemetry-collector-contrib:<version>", "victoriame
 Metrics retention. Type: string. Default: `"30d"`. Scope: server. Applies: recompose.
 
 How long metrics are kept, as a number and a unit: h, d, w or y (30d is thirty days).
+
+System setting: an operator saves it.
 
 Example: `90d`
 
@@ -1720,6 +1755,8 @@ Logs retention. Type: string. Default: `"14d"`. Scope: server. Applies: recompos
 
 How long logs are kept, as a number and a unit: h, d, w or y (14d is two weeks).
 
+System setting: an operator saves it.
+
 Example: `4w`
 
 #### `telemetry.vm_port`
@@ -1728,6 +1765,8 @@ Metrics store port. Type: int. Default: `18428`. Scope: server. Applies: recompo
 
 The port VictoriaMetrics, the metrics store, listens on at 127.0.0.1 on the telemetry node. Change it only if another program already uses it.
 
+System setting: an operator saves it.
+
 Example: `18428`
 
 #### `telemetry.vl_port`
@@ -1735,6 +1774,8 @@ Example: `18428`
 Logs store port. Type: int. Default: `19428`. Scope: server. Applies: recompose.
 
 The port VictoriaLogs, the logs store, listens on at 127.0.0.1 on the telemetry node. It must differ from the metrics store port.
+
+System setting: an operator saves it.
 
 Example: `19428`
 
