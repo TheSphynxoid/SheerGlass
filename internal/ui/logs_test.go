@@ -121,17 +121,19 @@ func TestLogsStreamStaysOpenAfterThePast(t *testing.T) {
 	}
 }
 
-// answerNodeLogs plays the agent of node "box": it takes the next log read
-// handed to the node and answers it with text.
+// answerNodeLogs plays the agent of node "box": it takes the next past log
+// read handed to the node and answers it with text; a follow is not answered.
 func answerNodeLogs(t *testing.T, f *secretsFixture, text string) {
 	t.Helper()
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
 			nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
-			if err == nil && len(nr.Logs) > 0 {
-				f.node.AnswerLogs(context.Background(), f.nodeID, nr.Logs[0].ID, strings.NewReader(text))
-				return
+			for _, r := range nr.Logs {
+				if err == nil && !r.Follow { // a follow's request is left unanswered
+					f.node.AnswerLogs(context.Background(), f.nodeID, r.ID, strings.NewReader(text))
+					return
+				}
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -156,52 +158,59 @@ func telemetryOffFixture(t *testing.T) (*secretsFixture, *atomic.Int64) {
 	return f, &hits
 }
 
-// streamEvents opens path as the signed-in client and reads its events to
-// the end of the response.
-func streamEvents(t *testing.T, f *secretsFixture, path string) []sseEvent {
+// openLogStream opens path as the signed-in client and returns its events;
+// the stream is closed with the test.
+func openLogStream(t *testing.T, f *secretsFixture, path string) <-chan sseEvent {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+path, nil)
 	res, err := f.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	t.Cleanup(func() { res.Body.Close() })
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("%s: status %d", path, res.StatusCode)
 	}
-	var evs []sseEvent
-	for ev := range readEvents(res) {
-		if ev.name != "" {
-			evs = append(evs, ev)
-		}
-	}
-	if ctx.Err() != nil {
-		t.Fatal("the stream did not end")
-	}
-	return evs
+	return readEvents(res)
 }
 
-// Without telemetry the stream is the nodes' past lines, then one end
-// event, then the response ends.
-func TestLogStreamWithoutTelemetryEnds(t *testing.T) {
+// nextLine is the next "line" event of ch (a comment is skipped).
+func nextLine(t *testing.T, ch <-chan sseEvent) sseEvent {
+	t.Helper()
+	for {
+		if ev := nextEvent(t, ch); ev.name == "line" {
+			return ev
+		} else if ev.name != "" {
+			t.Fatalf("unexpected event %+v", ev)
+		}
+	}
+}
+
+// Without telemetry the stream follows too: the nodes' past lines, then it
+// stays open and sends no end event; the telemetry stores are not touched.
+func TestLogStreamFollowsWithoutTelemetry(t *testing.T) {
 	f, hits := telemetryOffFixture(t)
 	for _, path := range []string{"/apps/galerie/logs/stream?since=1h", "/logs/stream?app=galerie&since=1h"} {
 		answerNodeLogs(t, f, "2026-12-07T10:00:00Z api one\n2026-12-07T10:00:01Z api two\n")
-		evs := streamEvents(t, f, path)
-		var names []string
-		for _, ev := range evs {
-			names = append(names, ev.name)
+		ch := openLogStream(t, f, path)
+		for _, want := range []string{"api one", "api two"} {
+			if ev := nextLine(t, ch); !strings.Contains(ev.data, want) {
+				t.Fatalf("%s: line %q, want %q", path, ev.data, want)
+			}
 		}
-		if got := strings.Join(names, ","); got != "line,line,end" {
-			t.Fatalf("%s: events %q, want line,line,end", path, got)
-		}
-		if !strings.Contains(evs[0].data, "api one") || !strings.Contains(evs[1].data, "api two") {
-			t.Errorf("%s: lines %q, %q", path, evs[0].data, evs[1].data)
-		}
-		if evs[2].data != "live tail needs telemetry" {
-			t.Errorf("%s: end data %q", path, evs[2].data)
+		deadline := time.After(300 * time.Millisecond)
+	quiet:
+		for {
+			select {
+			case ev, ok := <-ch:
+				if !ok || ev.name != "" {
+					t.Fatalf("%s: after the past lines: %+v (open %v)", path, ev, ok)
+				}
+			case <-deadline:
+				break quiet
+			}
 		}
 	}
 	if n := hits.Load(); n != 0 {
@@ -213,15 +222,10 @@ func TestLogStreamWithoutTelemetryEnds(t *testing.T) {
 func TestLogStreamMarkerLineEscaped(t *testing.T) {
 	f, _ := telemetryOffFixture(t)
 	answerNodeLogs(t, f, "# <img src=x onerror=alert(1)>\n2026-12-07T10:00:00Z api ok\n")
-	evs := streamEvents(t, f, "/logs/stream?app=galerie")
-	var marker string
-	for _, ev := range evs {
-		if ev.name == "line" && strings.Contains(ev.data, "# ") {
-			marker = ev.data
-		}
-	}
-	if marker == "" {
-		t.Fatalf("no marker line in %+v", evs)
+	ch := openLogStream(t, f, "/logs/stream?app=galerie")
+	marker := nextLine(t, ch).data
+	if !strings.Contains(marker, "# ") {
+		t.Fatalf("the first line is not the marker: %q", marker)
 	}
 	if strings.Contains(marker, "<img") || !strings.Contains(marker, "# &lt;img src=x onerror=alert(1)&gt;") {
 		t.Errorf("the marker line is not escaped: %q", marker)
@@ -229,7 +233,7 @@ func TestLogStreamMarkerLineEscaped(t *testing.T) {
 }
 
 // Without telemetry the page still has the app picker, the services, the
-// windows and a log panel for the past lines; only the charts are gone.
+// windows and a log panel that follows; only the charts are gone.
 func TestLogsPageWithoutTelemetryHasAppPicker(t *testing.T) {
 	f, hits := telemetryOffFixture(t)
 	b := getPage(t, f, "/logs?since=6h")
@@ -237,7 +241,7 @@ func TestLogsPageWithoutTelemetryHasAppPicker(t *testing.T) {
 		`aria-label="Log app"`, `aria-label="Log service"`, `aria-label="Log window"`,
 		`href="/logs?app=galerie&amp;service=api&amp;since=6h"`,
 		`sse-connect="/logs/stream?app=galerie&amp;since=6h"`,
-		`href="/settings/telemetry"`, "telemetry, which is off", "following needs telemetry",
+		`href="/settings/telemetry"`, "telemetry, which is off",
 	} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the logs page lacks %q", want)
@@ -245,6 +249,9 @@ func TestLogsPageWithoutTelemetryHasAppPicker(t *testing.T) {
 	}
 	if strings.Contains(b, "data-metrics") {
 		t.Error("telemetry is off but the page has a chart")
+	}
+	if strings.Contains(b, "following needs telemetry") {
+		t.Error("the logs page still says following needs telemetry")
 	}
 	if res := f.get(t, f.client, "/logs?app=nope", nil); res.StatusCode != http.StatusNotFound {
 		t.Errorf("unknown app: %d", res.StatusCode)

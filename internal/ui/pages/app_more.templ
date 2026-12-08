@@ -31,15 +31,12 @@ templ MetricsPanel(p AppProps) {
 templ LogsPanel(p AppProps) {
 	<section class="panel" aria-labelledby="logs-h">
 		<h2 id="logs-h" class="section-title">Logs</h2>
-		if !p.Telemetry {
-			@pastLogsNote()
-		}
 		<nav class="log-filters" aria-label="Log service">
 			for _, f := range p.LogFilters {
 				<a class={ "log-filter", templ.KV("log-filter-on", f.Active) } href={ templ.SafeURL(f.Href) } aria-current={ currentIf(f.Active) }>{ f.Name }</a>
 			}
 		</nav>
-		@logTail(p.LogsURL, p.Telemetry)
+		@logTail(p.LogsURL)
 	</section>
 }
 

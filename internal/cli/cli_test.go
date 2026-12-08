@@ -573,11 +573,11 @@ func TestLogsStreams(t *testing.T) {
 	}
 }
 
-// Following logs without telemetry is refused by the server; the command
-// exits non-zero and prints the reason as the server gave it.
-func TestLogsFollowWithoutTelemetryShowsReason(t *testing.T) {
+// A follow the server refuses (too many streams open): the command exits
+// non-zero and prints the reason as the server gave it.
+func TestLogsFollowRefusedShowsReason(t *testing.T) {
 	h := newHarness(t)
-	const reason = "following logs needs telemetry (sheerglass settings set telemetry.enabled=true); without it, read past logs with --since"
+	const reason = "too many log streams are open; close one"
 	h.mux.HandleFunc("GET /v1/apps/shop/logs", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)
 		writeJSON(w, api.ErrorBody{Error: reason})

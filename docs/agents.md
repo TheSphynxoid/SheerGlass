@@ -176,7 +176,7 @@ sheerglass apps
 sheerglass app galerie            # one app: state, domains, resources, spec explained, live commit
 sheerglass env galerie            # every env value with its source; secrets masked
 sheerglass secret list galerie
-sheerglass logs galerie api --since 1h     # add -f to follow (needs telemetry)
+sheerglass logs galerie api --since 1h     # add -f to follow
 sheerglass metrics galerie
 sheerglass audit                  # the audit log
 sheerglass audit --verify         # also checks the hash chain
@@ -195,10 +195,16 @@ line). Name a service or a resource that runs a container (`sheerglass logs
 galerie db` reads the database's lines alone; a service of the same name
 wins). Lines are `<time> <service> <message>`; lines starting with `# ` are
 notices (a node that did not answer, a refusal, the store not answering), so
-use `grep -v '^#'` to drop them. `-f` needs telemetry and is refused without
-it: `following logs needs telemetry (sheerglass settings set
-telemetry.enabled=true); without it, read past logs with --since`. Containers
-get a node log cap when the app is next deployed (see docs/install.md).
+use `grep -v '^#'` to drop them. `-f` works with or without telemetry: the
+past lines, then every node holding the app, followed live; a node the app
+moves to joins and one that no longer holds it leaves (`# node <name>
+joined`, `# node <name> left`), an ended follow is asked again, and `#
+following <container>` and `# <container> stopped` mark a container's
+follow. At most 16 streams are open per organisation and 8 per node (`too
+many log streams are open; close one`, `node <name> is already following 8
+log streams; close one`). A node whose agent is older than this release shows
+`# node <name>: its agent cannot follow logs; upgrade it`. Containers get a
+node log cap when the app is next deployed (see docs/install.md).
 
 The web UI shows the same. Inside an app the sidebar lists the app's
 sections, each at its own URL: `/apps/<app>` (overview: status, containers,

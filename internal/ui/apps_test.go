@@ -509,17 +509,20 @@ func TestLogStreamRefusals(t *testing.T) {
 func TestAppPageTelemetryOff(t *testing.T) {
 	f := newSecretsFixture(t)
 	b := getPage(t, f, "/apps/galerie/logs")
-	if strings.Count(b, `href="/settings/telemetry"`) < 2 {
-		t.Error("the logs and metrics panels do not both link to the telemetry settings")
+	if !strings.Contains(b, `href="/settings/telemetry"`) {
+		t.Error("the metrics panel does not link to the telemetry settings")
 	}
-	// The metrics need telemetry; the logs are the nodes' past lines.
-	if strings.Contains(b, "data-metrics") || strings.Contains(b, "Live log tail") {
-		t.Error("telemetry is off but the page has a chart or a live tail")
+	// The metrics need telemetry; the logs follow without it.
+	if strings.Contains(b, "data-metrics") {
+		t.Error("telemetry is off but the page has a chart")
 	}
-	for _, want := range []string{`sse-connect="/apps/galerie/logs/stream?since=1h"`, `aria-label="Past logs"`, "following needs telemetry", "data-log-wait"} {
+	for _, want := range []string{`sse-connect="/apps/galerie/logs/stream?since=1h"`, `aria-label="Live log tail"`, "data-log-wait"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the page lacks %q", want)
 		}
+	}
+	if strings.Contains(b, "following needs telemetry") || strings.Contains(b, "Past logs") {
+		t.Error("the page still says following needs telemetry")
 	}
 	// The database's lines can be read on their own; a volume has none.
 	if !strings.Contains(b, `href="/apps/galerie/logs?service=db"`) || strings.Contains(b, "service=media") {

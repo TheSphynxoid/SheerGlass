@@ -47,10 +47,7 @@ templ Logs(p LogsProps) {
 			}
 			<section class="panel" aria-labelledby="logs-h">
 				<h2 id="logs-h" class="section-title">Logs</h2>
-				if !p.Telemetry {
-					@pastLogsNote()
-				}
-				@logTail(p.LogsURL, p.Telemetry)
+				@logTail(p.LogsURL)
 			</section>
 		}
 	}

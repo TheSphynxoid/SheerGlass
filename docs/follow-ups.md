@@ -140,10 +140,6 @@ listed.
 - **Metrics series keys can collide.** A service and a resource with the
   same name share a key. ±Inf values are untested.
 - **App logs without telemetry have gaps:**
-  - Following (`-f`) needs telemetry. Fix: follow a node's containers
-    directly.
-  - With telemetry on, following reads the store only; other nodes'
-    containers are not followed.
   - Logs of containers a deploy removed are gone. An offline node's logs
     cannot be read.
   - A quiet node's unused share of the 10 MiB cap is not handed to the other
@@ -161,6 +157,22 @@ listed.
   - A node answers for the managed containers it lists, which includes
     stopped and exited ones, so a crashed container's logs are readable while
     the container exists. Once it is removed they are gone.
+  - A log stream's resume after a blip can miss a lagging node's lines from
+    those few seconds (lines arrive in arrival order; the resume skips lines
+    not after the last id).
+  - A node asked again resumes after the largest line time it sent, so a
+    slower container's lines from that sub-second window can be missed
+    (never shown twice).
+  - A node joining a follow is read from the follow's start, which can be a
+    burst when its containers have run a long time.
+  - The server's follow caps are checked when a follow opens; nodes joining
+    later or asked again are bounded only by the agent's own limit of 8.
+  - A dropped connection with no reply ends the agent's follow only at its
+    next keep-alive (up to 30 s), holding one of its 8 slots until then.
+  - A container whose log stream fails at once but stays listed shows
+    "# following" and "# stopped" every 10 s.
+  - The past part's store window is bounded by the control plane's clock
+    (T0); a skewed node or store clock shifts the meeting point.
 - **The registry-hosts report is unbounded.** It has no size cap (agent or
   server), and the report body is read in full per node.
 - **Join tokens can't be listed or revoked.** They now expire after 24h.

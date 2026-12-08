@@ -586,10 +586,6 @@ func lastLogTime(r *http.Request) (time.Time, bool) {
 	return t, err == nil
 }
 
-// logTailNeedsTelemetry is the data of the end event of a past-logs read:
-// the page shows it and closes the stream without a reconnect.
-const logTailNeedsTelemetry = "live tail needs telemetry"
-
 // streamLogs is logStream for app, shared with the Logs page's stream.
 func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app string) {
 	org := q.sess.Org
@@ -611,14 +607,9 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 	if !u.appKnown(w, r, org, app) {
 		return
 	}
-	// Without telemetry there is no live tail: the stream is the nodes' past
-	// lines, then one end event the page stops on.
-	telemetry, err := u.svc.TelemetryOn(r.Context(), org)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	body, err := u.svc.Logs(r.Context(), q.actor, app, r.URL.Query().Get("service"), since, telemetry)
+	// The stream follows with or without telemetry: the past lines, then
+	// the nodes' live ones.
+	body, err := u.svc.Logs(r.Context(), q.actor, app, r.URL.Query().Get("service"), since, true)
 	if err != nil {
 		serviceRefusal(w, err)
 		return
@@ -666,15 +657,9 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 			}
 		case l, ok := <-lines:
 			if !ok {
-				if !telemetry {
-					if scanErr != nil && r.Context().Err() == nil {
-						log.Printf("sheerglassd: ui: past logs of %s: %v", app, scanErr)
-					}
-					s.event("end", logTailNeedsTelemetry)
-					return
-				}
-				// The store ended the stream: say so and close the page's
-				// connection, so it does not reconnect and replay the logs.
+				// The follow ended (a server error or shutdown): say so and
+				// close the page's connection, so it does not reconnect and
+				// replay the logs.
 				if scanErr != nil && r.Context().Err() == nil {
 					log.Printf("sheerglassd: ui: log stream of %s: %v", app, scanErr)
 				}

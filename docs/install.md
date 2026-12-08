@@ -1752,18 +1752,29 @@ container name in place of the service. Name a resource to read its lines
 alone (`sheerglass logs galerie db`, or `db` on the Logs page); a service of
 the same name wins. Lines starting with `# ` are notices (a node that did
 not answer within 1m, a node's refusal, the store not answering or
-stopping), and `grep -v '^#'` drops them. Telemetry adds following (`-f`),
-search, and, within those 24 hours, lines the nodes no longer hold (of
-containers a deploy removed, or rotated out of a node's log cap). Without it
-`-f` is refused (`following logs needs telemetry (sheerglass settings set
-telemetry.enabled=true); without it, read past logs with --since`) and the
-UI shows past lines with "live tail needs telemetry". With telemetry on, a
-past read takes the telemetry node's containers from the logs store and
-reads the other nodes directly, merged by time; if the store does not
-answer, that node is read directly too, with a notice. Following reads the
-store only, so other nodes' containers are not followed. An agent older than
-this release ignores log reads, so its node shows `# node <name> did not
-answer within 1m0s`; upgrade that node's agent.
+stopping), and `grep -v '^#'` drops them. Telemetry adds search and, within
+those 24 hours, lines the nodes no longer hold (of containers a deploy
+removed, or rotated out of a node's log cap). With telemetry on, a past
+read takes the telemetry node's containers from the logs store and reads
+the other nodes directly, merged by time; if the store does not answer,
+that node is read directly too, with a notice.
+
+Following (`-f`, and the live tail of the UI's log panels) works with or
+without telemetry. The follow shows the past lines up to the moment it
+opened, then follows every node holding the app, the telemetry node too
+(the store is read for the past only). Every 10 seconds it checks the app's
+nodes: a node the app moves to joins (`# node <name> joined`), a node that
+no longer holds it leaves (`# node <name> left`), and a node whose follow
+ended is asked again after the last line it showed (`# node <name>: its
+follow ended`). Each container shows `# following <container>` when its
+follow starts and `# <container> stopped` when it ends. At most 16 log
+streams are open per organisation (`too many log streams are open; close
+one`) and a node follows at most 8 (`node <name> is already following 8 log
+streams; close one`); close a tab or a `-f` to free one. A follow needs the
+node's agent to be at this release: an older agent shows `# node <name>:
+its agent cannot follow logs; upgrade it`, and its past lines are still
+read. An agent older than v0.9.0 ignores log reads, so its node shows `# node
+<name> did not answer within 1m0s`; upgrade that node's agent.
 
 **Node log cap.** App containers get Docker's `local` log driver with
 `max-size=10m` and `max-file=5`, about 50 MB per container. It is applied
