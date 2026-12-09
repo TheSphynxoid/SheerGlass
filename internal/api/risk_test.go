@@ -151,6 +151,23 @@ func TestDeployRisk(t *testing.T) {
 		t.Errorf("added secret name: %+v", r)
 	}
 
+	// Dropping a service that has a domain takes its host away; dropping
+	// one without a domain, with the images otherwise as they are, does not.
+	g := galerieSpec(t)
+	cut := func(from, to string) string {
+		i, j := strings.Index(g, from), strings.Index(g, to)
+		if i < 0 || j < i {
+			t.Fatalf("galerie spec has no %q..%q", from, to)
+		}
+		return g[:i] + g[j:]
+	}
+	if r := deploy(cut("  caddy:\n", "\nresources:"), galerieImages); !r.Risky || !strings.Contains(r.Summary, "caddy") {
+		t.Errorf("dropping the service with a domain: %+v", r)
+	}
+	if r := deploy(cut("  web:\n", "  caddy:\n"), galerieImages); r.Risky {
+		t.Errorf("dropping a service with no domain: risky (%s)", r.Summary)
+	}
+
 	// A redeploy of the latest deployment changes nothing; of an older
 	// one it puts old images back.
 	rd := func(id string) Risk {
@@ -187,7 +204,7 @@ func TestRunRisk(t *testing.T) {
 	if r := run(req); !r.Risky {
 		t.Error("an argv never run: not risky")
 	}
-	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", argvHash(req.Command)); err != nil {
+	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", argvHash(req.Command, req.Secrets)); err != nil {
 		t.Fatal(err)
 	}
 	r := run(req)
@@ -196,6 +213,21 @@ func TestRunRisk(t *testing.T) {
 	}
 	if !slices.Equal(r.SecretFields, []string{"env.TOKEN"}) {
 		t.Errorf("secret fields = %v, want [env.TOKEN]", r.SecretFields)
+	}
+	// The same argv is a new command when it receives a new secret; the
+	// order of the secrets does not matter.
+	withSecret := RunRequest{Service: "api", Command: req.Command, Secrets: []string{"DB_PASSWORD"}}
+	if !run(withSecret).Risky {
+		t.Error("a known argv given a new secret: not risky")
+	}
+	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", argvHash(req.Command, []string{"B", "A"})); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(RunRequest{Service: "api", Command: req.Command, Secrets: []string{"A", "B"}}); r.Risky {
+		t.Errorf("the recorded argv and secret set, in another order: risky (%s)", r.Summary)
+	}
+	if !run(RunRequest{Service: "api", Command: req.Command, Secrets: []string{"A"}}).Risky {
+		t.Error("a subset of the recorded secrets: not risky")
 	}
 	if !run(RunRequest{Service: "api", Command: []string{"sh", "-c", "x "}}).Risky {
 		t.Error("argv with a trailing space is taken as the known one")
@@ -224,7 +256,7 @@ func TestStartRunRecordsTheCommand(t *testing.T) {
 	a := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "test", Perms: PermRead | PermDeploy | PermSecrets}
 	req := RunRequest{Service: "api", Command: []string{"rake", "db:migrate"}}
 	known := func() bool {
-		ok, err := f.st.KnownCommand(ctx, org, acc.ID, "galerie", argvHash(req.Command))
+		ok, err := f.st.KnownCommand(ctx, org, acc.ID, "galerie", argvHash(req.Command, req.Secrets))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -261,15 +293,18 @@ func TestSettingsRisk(t *testing.T) {
 		return assess(t, f, a, "SaveSettings", held(t, "PUT", "PUT /v1/settings", nil, q, SettingsRequest{Values: vals}))
 	}
 	for _, k := range []string{"domain", "cloudflare.enabled", "cloudflare.zones", "public.hostname", "ingress.node",
-		"listen.plain_http", "backup.targets", "backup.self_target"} {
+		"listen.plain_http", "backup.targets", "backup.self_target", "agents.max_grant_days", "agents.extra_risky"} {
 		if r := save(nil, map[string]any{k: "x"}); !r.Risky {
 			t.Errorf("saving %s: not risky", k)
 		}
 	}
-	for _, k := range []string{"registry", "registry.username", "ui.checklist.dismissed", "backup.schedule", "agents.max_grant_days"} {
+	for _, k := range []string{"registry", "registry.username", "ui.checklist.dismissed", "backup.schedule"} {
 		if r := save(nil, map[string]any{k: "x"}); r.Risky {
 			t.Errorf("saving %s: risky (%s)", k, r.Summary)
 		}
+	}
+	if r := save(nil, map[string]any{"agents.extra_risky": []string{}}); !r.Risky {
+		t.Error("emptying agents.extra_risky is not risky")
 	}
 	if r := save(url.Values{"dry_run": {"true"}}, map[string]any{"domain": "x"}); r.Risky {
 		t.Error("a dry run is risky")

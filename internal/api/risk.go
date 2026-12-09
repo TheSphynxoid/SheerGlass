@@ -219,10 +219,13 @@ func secretPaths(prefix string, m map[string]string) []string {
 }
 
 // argvHash is what KnownCommand and RecordCommand key a command by: the
-// SHA-256 of its argv as a JSON array, so no two argvs share a hash by
-// where their words split ("sh -c x" is not "sh -c x ").
-func argvHash(argv []string) string {
-	b, _ := json.Marshal(argv)
+// SHA-256 of its argv and the sorted set of secret names the run receives,
+// as JSON, so no two commands share a hash by where their words split
+// ("sh -c x" is not "sh -c x "), and a known argv given a new secret is a
+// new command (it could print it).
+func argvHash(argv, secretNames []string) string {
+	names := slices.Compact(slices.Sorted(slices.Values(secretNames)))
+	b, _ := json.Marshal([2][]string{argv, names})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -308,6 +311,13 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		was = prev.Services
 	}
 	var changes []string
+	// A service with a domain that the new spec drops loses its public
+	// host: the ingress is rewritten on every deploy.
+	for _, sn := range slices.Sorted(maps.Keys(was)) {
+		if _, ok := next.Services[sn]; !ok && domainOf(was[sn]) != "" {
+			changes = append(changes, fmt.Sprintf("%s is removed and its domain %s goes", sn, domainOf(was[sn])))
+		}
+	}
 	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
 		svc := next.Services[sn]
 		img := images[sn]
@@ -376,7 +386,7 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	known := false
 	if a.Account != "" {
 		var err error
-		if known, err = s.st.KnownCommand(ctx, a.Org, a.Account, app, argvHash(body.Command)); err != nil {
+		if known, err = s.st.KnownCommand(ctx, a.Org, a.Account, app, argvHash(body.Command, body.Secrets)); err != nil {
 			return Risk{}, err
 		}
 	}
@@ -432,7 +442,7 @@ func riskySetting(key string) bool {
 	case "domain", "backup.targets", "backup.self_target":
 		return true
 	}
-	for _, p := range []string{"cloudflare.", "public.", "ingress.", "listen."} {
+	for _, p := range []string{"cloudflare.", "public.", "ingress.", "listen.", "agents."} {
 		if strings.HasPrefix(key, p) {
 			return true
 		}
