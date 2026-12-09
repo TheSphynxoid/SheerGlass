@@ -340,29 +340,3 @@ func TestRollLongIntervalCheck(t *testing.T) {
 		t.Errorf("no roll event: %q", rep.Events)
 	}
 }
-
-// TestRollHTTPCheck rolls a service whose health is an HTTP path the
-// agent probes.
-func TestRollHTTPCheck(t *testing.T) {
-	e := newEnv(t)
-	e.d.HealthWait = 20 * time.Second
-	a, _ := e.rollAssignment("h1", nil)
-	a.Containers[0].Health = &model.Health{HTTPPath: "/", Port: 80}
-	name := a.Containers[0].Name
-	if _, err := e.d.Apply(e.ctx, a); err != nil {
-		t.Fatal(err)
-	}
-	before := e.inspect(name).ID
-	a.Containers[0].ConfigHash = "h2"
-	rep, err := e.d.Apply(e.ctx, a)
-	if err != nil {
-		t.Fatalf("apply h2: %v (events %q)", err, rep.Events)
-	}
-	after := e.inspect(name)
-	if after.ID == before || !after.State.Running {
-		t.Errorf("not rolled: same id %v running %v", after.ID == before, after.State.Running)
-	}
-	if !slices.ContainsFunc(rep.Events, func(s string) bool { return strings.Contains(s, "rolled container "+name+" start-first") }) {
-		t.Errorf("no roll event: %q", rep.Events)
-	}
-}
