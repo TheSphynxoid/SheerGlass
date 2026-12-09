@@ -276,19 +276,84 @@ func TestParseOwner(t *testing.T) {
 }
 
 func TestHealthConfig(t *testing.T) {
-	if healthConfig(nil) != nil {
+	if healthConfig(nil, 0) != nil {
 		t.Error("nil health: want no healthcheck")
 	}
-	if healthConfig(&model.Health{HTTPPath: "/healthz", Port: 8080}) != nil {
+	if healthConfig(&model.Health{HTTPPath: "/healthz", Port: 8080}, time.Minute) != nil {
 		t.Error("http health is probed by the agent, not Docker")
 	}
-	h := healthConfig(&model.Health{Cmd: []string{"pg_isready", "-U", "app"}, Retries: 3})
+	h := healthConfig(&model.Health{Cmd: []string{"pg_isready", "-U", "app"}, Retries: 3}, 0)
 	if h == nil || !slices.Equal(h.Test, []string{"CMD", "pg_isready", "-U", "app"}) || h.Retries != 3 {
 		t.Errorf("exec form: %+v", h)
 	}
-	h = healthConfig(&model.Health{Cmd: []string{"CMD-SHELL", "curl -f localhost"}})
+	if h.StartPeriod != 0 || h.StartInterval != 0 {
+		t.Errorf("no start period asked: %+v", h)
+	}
+	h = healthConfig(&model.Health{Cmd: []string{"CMD-SHELL", "curl -f localhost"}}, 2*time.Minute)
 	if h == nil || !slices.Equal(h.Test, []string{"CMD-SHELL", "curl -f localhost"}) {
 		t.Errorf("explicit form: %+v", h)
+	}
+	if h.StartPeriod != 2*time.Minute || h.StartInterval != 2*time.Second {
+		t.Errorf("start period: %v interval %v", h.StartPeriod, h.StartInterval)
+	}
+}
+
+func TestRollMode(t *testing.T) {
+	health := &model.Health{HTTPPath: "/", Port: 80}
+	cases := []struct {
+		name  string
+		c     model.Container
+		start bool
+		why   string
+	}{
+		{"health and no ports", model.Container{Health: health}, true, "health check"},
+		{"update stop-first", model.Container{Health: health, Update: model.UpdateStopFirst}, false, "update: stop-first"},
+		{"update start-first", model.Container{Health: health, Update: model.UpdateStartFirst}, true, "health check"},
+		{"resource", model.Container{Health: health, Labels: map[string]string{resolve.LabelResource: "db"}}, false, "a resource keeps one writer"},
+		{"stop-first before resource", model.Container{Health: health, Update: model.UpdateStopFirst,
+			Labels: map[string]string{resolve.LabelResource: "db"}}, false, "update: stop-first"},
+		{"host port", model.Container{Health: health, Ports: []model.PortBinding{{HostPort: 0, ContainerPort: 80}, {HostPort: 8443, ContainerPort: 443}}},
+			false, "publishes host port 8443"},
+		{"host port 0", model.Container{Health: health, Ports: []model.PortBinding{{HostPort: 0, ContainerPort: 80}}}, true, "health check"},
+		{"pinned address", model.Container{Health: health, IPv4: map[string]string{"sg-edge": "10.0.0.2"}}, false, "pinned address on sg-edge"},
+		{"pinned address with alt", model.Container{Health: health, IPv4: map[string]string{"sg-edge": "10.0.0.2"},
+			IPv4Alt: map[string]string{"sg-edge": "10.0.0.5"}}, true, "health check"},
+		{"alt on another network", model.Container{Health: health, IPv4: map[string]string{"sg-edge": "10.0.0.2"},
+			IPv4Alt: map[string]string{"other": "10.0.0.5"}}, false, "pinned address on sg-edge"},
+		{"no health", model.Container{}, false, "no health check"},
+	}
+	for _, tc := range cases {
+		start, why := rollMode(tc.c)
+		if start != tc.start || why != tc.why {
+			t.Errorf("%s: rollMode = %v, %q; want %v, %q", tc.name, start, why, tc.start, tc.why)
+		}
+	}
+}
+
+func TestNextContainer(t *testing.T) {
+	c := model.Container{Name: "sg-a-web", Aliases: []string{"web"}, Labels: map[string]string{resolve.LabelConfigHash: "h"}}
+	n := nextContainer(c, "0123abcd")
+	if n.Name != "sg-a-web-next-0123abcd" {
+		t.Errorf("name %q", n.Name)
+	}
+	if !slices.Equal(n.Aliases, []string{"web", "sg-a-web"}) {
+		t.Errorf("aliases %q", n.Aliases)
+	}
+	if n.Labels[resolve.LabelNextOf] != "sg-a-web" || n.Labels[resolve.LabelConfigHash] != "h" {
+		t.Errorf("labels %v", n.Labels)
+	}
+	if !slices.Equal(c.Aliases, []string{"web"}) {
+		t.Errorf("c.Aliases changed: %q", c.Aliases)
+	}
+	if _, ok := c.Labels[resolve.LabelNextOf]; ok {
+		t.Error("c.Labels changed")
+	}
+}
+
+func TestRollSuffix(t *testing.T) {
+	a, b := rollSuffix(), rollSuffix()
+	if len(a) != 8 || strings.Trim(a, "0123456789abcdef") != "" || a == b {
+		t.Errorf("rollSuffix: %q, %q", a, b)
 	}
 }
 

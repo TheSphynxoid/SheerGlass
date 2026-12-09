@@ -28,6 +28,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/versions"
 
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -307,19 +308,32 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			}
 			event("started container %s (was %s)", c.Name, ex.State)
 		case actRecreate:
+			// A running container that can run twice is rolled: its
+			// replacement starts, and it stops only once that is healthy.
+			// Anything else (and a container not running, which serves
+			// nothing) is removed first.
+			startFirst, mode := rollMode(c)
+			if startFirst && ex.State == container.StateRunning {
+				if err := d.roll(ctx, c, *ex, dirs, files[c.Name], event); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := d.remove(ctx, ex.ID, stopGrace(c)); err != nil {
 				return &containerErr{c.Name, err}
 			}
-			fallthrough
-		case actCreate:
-			if err := d.create(ctx, c, dirs, files[c.Name]); err != nil {
+			if _, err := d.create(ctx, c, dirs, files[c.Name]); err != nil {
 				return &containerErr{c.Name, err}
 			}
-			if act == actRecreate {
-				event("recreated container %s (%s)", c.Name, why)
-			} else {
-				event("created container %s", c.Name)
+			if startFirst {
+				mode = "not running"
 			}
+			event("recreated container %s stop-first (%s; %s)", c.Name, why, mode)
+		case actCreate:
+			if _, err := d.create(ctx, c, dirs, files[c.Name]); err != nil {
+				return &containerErr{c.Name, err}
+			}
+			event("created container %s", c.Name)
 		}
 	}
 
@@ -596,15 +610,16 @@ func (d *Driver) pull(ctx context.Context, ref, auth string) error {
 }
 
 // create creates and starts c, mounting its files directory (if it has
-// files) read-only. Its env goes to Docker and nowhere else.
-func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]string, files fileSet) error {
+// files) read-only, and returns its id (also when only the start failed).
+// Its env goes to Docker and nowhere else.
+func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]string, files fileSet) (string, error) {
 	labels := withLabels(c.Labels, d.Selector)
 	if h := wantHash(c); h != "" {
 		labels[resolve.LabelConfigHash] = h
 	}
 	cfg := &container.Config{
 		Image: c.Image, Cmd: c.Cmd, Env: envList(c.Env), Labels: labels,
-		Healthcheck: healthConfig(c.Health), ExposedPorts: network.PortSet{},
+		Healthcheck: healthConfig(c.Health, d.healthStartPeriod()), ExposedPorts: network.PortSet{},
 	}
 	hc := &container.HostConfig{
 		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
@@ -614,13 +629,13 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	for _, p := range c.Ports {
 		cp, ok := network.PortFrom(uint16(p.ContainerPort), network.TCP)
 		if !ok || p.ContainerPort <= 0 || p.ContainerPort > 65535 || p.HostPort < 0 || p.HostPort > 65535 {
-			return fmt.Errorf("invalid port binding %d->%d", p.HostPort, p.ContainerPort)
+			return "", fmt.Errorf("invalid port binding %d->%d", p.HostPort, p.ContainerPort)
 		}
 		b := network.PortBinding{HostPort: strconv.Itoa(p.HostPort)}
 		if p.HostIP != "" {
 			ip, err := netip.ParseAddr(p.HostIP)
 			if err != nil {
-				return fmt.Errorf("port %d: host ip %q: %w", p.HostPort, p.HostIP, err)
+				return "", fmt.Errorf("port %d: host ip %q: %w", p.HostPort, p.HostIP, err)
 			}
 			b.HostIP = ip
 		}
@@ -652,7 +667,7 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 			if addr, ok := c.IPv4[n]; ok {
 				ip, err := netip.ParseAddr(addr)
 				if err != nil {
-					return fmt.Errorf("network %s: address %q: %w", n, addr, err)
+					return "", fmt.Errorf("network %s: address %q: %w", n, addr, err)
 				}
 				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
 			}
@@ -661,12 +676,158 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	}
 	r, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Name: c.Name, Config: cfg, HostConfig: hc, NetworkingConfig: nc})
 	if err != nil {
-		return fmt.Errorf("create: %w", err)
+		return "", fmt.Errorf("create: %w", err)
 	}
 	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {
-		return fmt.Errorf("start: %w", err)
+		return r.ID, fmt.Errorf("start: %w", err)
 	}
+	return r.ID, nil
+}
+
+// healthStartPeriod is the StartPeriod given to Docker health checks:
+// HealthWait when the negotiated API is 1.44 or newer (which knows
+// StartInterval), else 0 (none).
+func (d *Driver) healthStartPeriod() time.Duration {
+	if v := d.cli.ClientVersion(); v != "" && versions.GreaterThanOrEqualTo(v, "1.44") {
+		return d.healthWait()
+	}
+	return 0
+}
+
+// healthWait is HealthWait, or DefaultHealthWait when unset.
+func (d *Driver) healthWait() time.Duration {
+	if d.HealthWait > 0 {
+		return d.HealthWait
+	}
+	return DefaultHealthWait
+}
+
+// roll replaces the running managed container ex with c, start-first:
+//
+//  1. c starts as <name>-next-<suffix>, answering to <name> as an alias;
+//  2. once it is healthy (waitHealthy) ex is renamed <name>-old-<suffix>
+//     and the new one takes <name>;
+//  3. ex stops (stop_grace) and is removed. It keeps its aliases until it
+//     exits, and in-flight requests finish.
+//
+// At every failure the name is left on a running container: a new
+// container that never gets healthy (or cannot be created) is removed and
+// ex keeps serving; a failed rename is undone. Rollback steps run even
+// when ctx is cancelled. Errors are containerErrs for c.
+func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summary, dirs map[string]string, files fileSet, event func(string, ...any)) error {
+	_, why := rollMode(c)
+	suffix := rollSuffix()
+	n := nextContainer(c, suffix)
+	oldName := c.Name + "-old-" + suffix
+	fail := func(format string, args ...any) error {
+		return &containerErr{c.Name, fmt.Errorf(format, args...)}
+	}
+	undo := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	}
+	// dropNext force-removes the new container, by id when known, else by
+	// its name when that names a managed container of this roll.
+	dropNext := func(id string) error {
+		uctx, cancel := undo()
+		defer cancel()
+		if id == "" {
+			r, err := d.cli.ContainerInspect(uctx, n.Name, client.ContainerInspectOptions{})
+			if cerrdefs.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if r.Container.Config == nil || !isManaged(r.Container.Config.Labels, d.Selector) ||
+				r.Container.Config.Labels[resolve.LabelNextOf] != c.Name {
+				return fmt.Errorf("container %s is not this update's", n.Name)
+			}
+			id = r.Container.ID
+		}
+		if _, err := d.cli.ContainerRemove(uctx, id, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+			return err
+		}
+		return nil
+	}
+	// kept describes the outcome of dropping the new container.
+	kept := func(err error) string {
+		if err != nil {
+			return fmt.Sprintf("removing %s failed (%v); the running one is kept", n.Name, err)
+		}
+		return "removed it, the running one is kept"
+	}
+
+	// The new container is probed with c's HTTP check, if any, while it
+	// has its temporary name.
+	d.mu.Lock()
+	if chk, ok := d.checks[c.Name]; ok {
+		d.checks[n.Name] = chk
+	}
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.checks, n.Name)
+		d.mu.Unlock()
+	}()
+
+	id, err := d.create(ctx, n, dirs, files)
+	if err != nil {
+		return fail("new container %s: %v; %s", n.Name, err, kept(dropNext(id)))
+	}
+	if err := d.waitHealthy(ctx, id, n.Name); err != nil {
+		return fail("new container %v; %s", err, kept(dropNext(id)))
+	}
+
+	if _, err := d.cli.ContainerRename(ctx, ex.ID, client.ContainerRenameOptions{NewName: oldName}); err != nil {
+		return fail("rename the running container to %s: %v; new container %s", oldName, err, kept(dropNext(id)))
+	}
+	if _, err := d.cli.ContainerRename(ctx, id, client.ContainerRenameOptions{NewName: c.Name}); err != nil {
+		uctx, cancel := undo()
+		_, berr := d.cli.ContainerRename(uctx, ex.ID, client.ContainerRenameOptions{NewName: c.Name})
+		cancel()
+		if berr != nil {
+			// Neither holds the name; the healthy new container still
+			// answers to it as an alias, so it is kept.
+			return fail("rename %s to %s: %v; renaming the old container back failed too (%v): "+
+				"%s and %s both run, and the next apply recreates %s", n.Name, c.Name, err, berr, oldName, n.Name, c.Name)
+		}
+		return fail("rename %s to %s: %v; renamed the old container back, new container %s", n.Name, c.Name, err, kept(dropNext(id)))
+	}
+
+	if err := d.remove(ctx, ex.ID, stopGrace(c)); err != nil {
+		return fail("rolled start-first, but the old container %s was not removed: %v", oldName, err)
+	}
+	event("rolled container %s start-first (%s)", c.Name, why)
 	return nil
+}
+
+// waitHealthy waits, up to HealthWait, until container id runs and is
+// healthy: Docker's health check, or else the HTTP check registered under
+// checkName. A container with neither is healthy once it runs.
+func (d *Driver) waitHealthy(ctx context.Context, id, checkName string) error {
+	wait := d.healthWait()
+	poll := d.PollEvery
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		ok, state, err := d.readyRef(ctx, id, checkName)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("not healthy after %v (%s)", wait, state)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("not healthy (%s): %w", state, ctx.Err())
+		case <-time.After(poll):
+		}
+	}
 }
 
 // remove stops (gracefully, waiting up to grace before killing; 0 leaves
@@ -694,10 +855,7 @@ func (d *Driver) waitReady(ctx context.Context, name string, deps []string) erro
 	if len(deps) == 0 {
 		return nil
 	}
-	wait := d.HealthWait
-	if wait <= 0 {
-		wait = DefaultHealthWait
-	}
+	wait := d.healthWait()
 	poll := d.PollEvery
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
@@ -728,7 +886,13 @@ func (d *Driver) waitReady(ctx context.Context, name string, deps []string) erro
 // ready reports whether container name is running and, if it has a health
 // check, healthy; state describes it otherwise.
 func (d *Driver) ready(ctx context.Context, name string) (bool, string, error) {
-	r, err := d.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	return d.readyRef(ctx, name, name)
+}
+
+// readyRef is ready for the container ref (a name or an id), probed with
+// the HTTP check registered under checkName.
+func (d *Driver) readyRef(ctx context.Context, ref, checkName string) (bool, string, error) {
+	r, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
 	if err != nil {
 		return false, "", fmt.Errorf("inspect: %w", err)
 	}
@@ -740,7 +904,7 @@ func (d *Driver) ready(ctx context.Context, name string) (bool, string, error) {
 		return st.Health.Status == container.Healthy, "health " + string(st.Health.Status), nil
 	}
 	d.mu.Lock()
-	chk, ok := d.checks[name]
+	chk, ok := d.checks[checkName]
 	d.mu.Unlock()
 	if ok {
 		var ip netip.Addr

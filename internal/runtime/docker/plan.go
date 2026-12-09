@@ -1,6 +1,8 @@
 package docker
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -308,8 +310,12 @@ func parseOwner(s string) (uid, gid int, err error) {
 }
 
 // healthConfig is the Docker healthcheck for h. HTTP checks are probed by
-// the agent instead, so they get none.
-func healthConfig(h *model.Health) *container.HealthConfig {
+// the agent instead, so they get none. A startPeriod above 0 (the driver
+// passes HealthWait when the daemon's API is 1.44 or newer) gives the
+// container that long before failures count, checked every 2 s
+// (StartInterval), so a roll sees its first healthy check soon after
+// start rather than after a full Interval.
+func healthConfig(h *model.Health, startPeriod time.Duration) *container.HealthConfig {
 	if h == nil || len(h.Cmd) == 0 {
 		return nil
 	}
@@ -319,7 +325,65 @@ func healthConfig(h *model.Health) *container.HealthConfig {
 	default:
 		test = append([]string{"CMD"}, h.Cmd...)
 	}
-	return &container.HealthConfig{Test: slices.Clone(test), Interval: h.Interval, Timeout: h.Timeout, Retries: h.Retries}
+	hc := &container.HealthConfig{Test: slices.Clone(test), Interval: h.Interval, Timeout: h.Timeout, Retries: h.Retries}
+	if startPeriod > 0 {
+		hc.StartPeriod = startPeriod
+		hc.StartInterval = 2 * time.Second
+	}
+	return hc
+}
+
+// rollMode reports whether c is replaced start-first (the new container
+// runs and is healthy before the old one stops) and why. Anything that
+// cannot run twice at once, or whose readiness cannot be told, is
+// replaced stop-first.
+func rollMode(c model.Container) (startFirst bool, why string) {
+	if c.Update == model.UpdateStopFirst {
+		return false, "update: stop-first"
+	}
+	if _, ok := c.Labels[resolve.LabelResource]; ok {
+		return false, "a resource keeps one writer"
+	}
+	for _, p := range c.Ports {
+		if p.HostPort != 0 {
+			return false, fmt.Sprintf("publishes host port %d", p.HostPort)
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(c.IPv4)) {
+		if c.IPv4Alt[n] == "" {
+			return false, fmt.Sprintf("pinned address on %s", n)
+		}
+	}
+	if c.Health == nil {
+		return false, "no health check"
+	}
+	return true, "health check"
+}
+
+// nextContainer is c under its temporary roll name, <name>-next-<suffix>:
+// it also answers to c's name as an alias, so the name resolves to it from
+// the moment it starts, and carries LabelNextOf=c.Name. c is not changed.
+func nextContainer(c model.Container, suffix string) model.Container {
+	n := c
+	n.Name = c.Name + "-next-" + suffix
+	n.Aliases = slices.Clone(c.Aliases)
+	if !slices.Contains(n.Aliases, c.Name) {
+		n.Aliases = append(n.Aliases, c.Name)
+	}
+	n.Labels = maps.Clone(c.Labels)
+	if n.Labels == nil {
+		n.Labels = map[string]string{}
+	}
+	n.Labels[resolve.LabelNextOf] = c.Name
+	n.IPv4 = maps.Clone(c.IPv4)
+	return n
+}
+
+// rollSuffix is 8 random hex digits for a roll's temporary names.
+func rollSuffix() string {
+	b := make([]byte, 4)
+	rand.Read(b) // never fails (it panics instead), since Go 1.24
+	return hex.EncodeToString(b)
 }
 
 // checkEnv refuses env Docker would reject, before Docker sees it: Docker's

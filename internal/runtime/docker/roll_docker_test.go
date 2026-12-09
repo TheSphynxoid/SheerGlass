@@ -1,0 +1,247 @@
+//go:build docker
+
+package docker
+
+import (
+	"bytes"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+)
+
+// rollAssignment is web (nginx, health by wget every second) with hash h
+// on its own network.
+func (e *env) rollAssignment(hash string, health []string) (*model.Assignment, string) {
+	v4, _ := subnet()
+	net := e.name("n")
+	web := e.web(hash)
+	web.Networks, web.Aliases = []string{net}, []string{"web"}
+	web.Health = &model.Health{Cmd: health, Interval: time.Second, Timeout: 2 * time.Second, Retries: 2}
+	return &model.Assignment{
+		Containers: []model.Container{web},
+		Networks:   []model.NetworkSpec{{Name: net, IPv4Subnet: v4, Labels: e.labels(resolve.LabelNetwork, "n")}},
+	}, net
+}
+
+var wgetHealth = []string{"wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"}
+
+// probe starts an unmanaged busybox on net (only the test label) that GETs
+// url every 100 ms and prints FAIL for each failure, OK for each success.
+func (e *env) probe(name, net, url string) string {
+	e.t.Helper()
+	if _, err := e.d.ensureImage(e.ctx, plainImage); err != nil {
+		e.t.Fatal(err)
+	}
+	script := "while true; do if wget -q -T 2 -O /dev/null " + url + " 2>/tmp/err; then echo OK; else echo FAIL $(date +%s) $(cat /tmp/err); fi; sleep 0.1; done"
+	r, err := e.d.cli.ContainerCreate(e.ctx, client.ContainerCreateOptions{Name: name,
+		Config:     &container.Config{Image: plainImage, Cmd: []string{"sh", "-c", script}, Labels: map[string]string{testLabel: e.id}},
+		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(net)}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.d.cli.ContainerStart(e.ctx, r.ID, client.ContainerStartOptions{}); err != nil {
+		e.t.Fatal(err)
+	}
+	return r.ID
+}
+
+func (e *env) logs(id string) string {
+	e.t.Helper()
+	rc, err := e.d.cli.ContainerLogs(e.ctx, id, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer rc.Close()
+	var out bytes.Buffer
+	if _, err := stdcopy.StdCopy(&out, &out, rc); err != nil && err != io.EOF {
+		e.t.Fatal(err)
+	}
+	return out.String()
+}
+
+// nextLeft lists the containers of this test carrying LabelNextOf.
+func (e *env) nextLeft() []string {
+	e.t.Helper()
+	f := make(client.Filters).Add("label", testLabel+"="+e.id)
+	cs, err := e.d.cli.ContainerList(e.ctx, client.ContainerListOptions{All: true, Filters: f})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var out []string
+	for _, c := range cs.Items {
+		if _, ok := c.Labels[resolve.LabelNextOf]; ok {
+			out = append(out, containerName(c))
+		}
+	}
+	return out
+}
+
+var ipv4RE = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
+
+func TestRollStartsNewBeforeStoppingOld(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, net := e.rollAssignment("h1", wgetHealth)
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	before := e.inspect(name).ID
+	probe := e.probe(e.name("probe"), net, "http://"+name+"/")
+	// The probe reaches web before the roll starts.
+	deadline := time.Now().Add(20 * time.Second)
+	for !strings.Contains(e.logs(probe), "OK") {
+		if time.Now().After(deadline) {
+			t.Fatalf("probe never reached web: %q", e.logs(probe))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	a.Containers[0].ConfigHash = "h2"
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply h2: %v (events %q)", err, rep.Events)
+	}
+	t.Logf("events: %q (roll ended %d)", rep.Events, time.Now().Unix())
+	time.Sleep(time.Second) // the probe keeps going after the roll
+
+	after := e.inspect(name)
+	if after.ID == before {
+		t.Fatal("not rolled: same id")
+	}
+	if e.exists(before) {
+		t.Error("the old container still exists")
+	}
+	if !after.State.Running || after.Config.Labels[resolve.LabelConfigHash] != "h2" {
+		t.Errorf("new container: running %v hash %q", after.State.Running, after.Config.Labels[resolve.LabelConfigHash])
+	}
+	if !slices.ContainsFunc(rep.Events, func(s string) bool { return strings.Contains(s, "rolled container "+name+" start-first") }) {
+		t.Errorf("no roll event: %q", rep.Events)
+	}
+	// The rolled container keeps LabelNextOf (its own name now, which a
+	// leftover never has); no temporary name is left.
+	for _, n := range e.nextLeft() {
+		if n != name {
+			t.Errorf("temporary container left: %s", n)
+		}
+	}
+	logs := e.logs(probe)
+	if n := strings.Count(logs, "FAIL"); n != 0 {
+		var fails []string
+		for _, l := range strings.Split(logs, "\n") {
+			if strings.HasPrefix(l, "FAIL") {
+				fails = append(fails, l)
+			}
+		}
+		t.Errorf("probe failed %d times during the roll (OK %d): %q", n, strings.Count(logs, "OK"), fails)
+	}
+
+	newIP := after.NetworkSettings.Networks[net].IPAddress.String()
+	code, out := e.rawExec(probe, []string{"sh", "-c", "getent hosts " + name + " 2>/dev/null || nslookup " + name})
+	if code != 0 {
+		t.Fatalf("resolve %s: exit %d: %s", name, code, out)
+	}
+	var ips []string
+	for _, ip := range ipv4RE.FindAllString(out, -1) {
+		if ip != "127.0.0.11" && !slices.Contains(ips, ip) {
+			ips = append(ips, ip)
+		}
+	}
+	if !slices.Equal(ips, []string{newIP}) {
+		t.Errorf("%s resolves to %q, want only the new container's %s (output %q)", name, ips, newIP, out)
+	}
+}
+
+func TestRollUnhealthyKeepsOld(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 10 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	before := e.inspect(name).ID
+
+	a.Containers[0].ConfigHash = "h2"
+	a.Containers[0].Health.Cmd = []string{"false"}
+	rep, err := e.d.Apply(e.ctx, a)
+	if err == nil || !strings.Contains(err.Error(), "not healthy after") {
+		t.Fatalf("apply h2: err %v, want not healthy after", err)
+	}
+	t.Logf("error: %v; events %q", err, rep.Events)
+	now := e.inspect(name)
+	if now.ID != before || !now.State.Running {
+		t.Errorf("old container: same id %v running %v", now.ID == before, now.State.Running)
+	}
+	if left := e.nextLeft(); len(left) > 0 {
+		t.Errorf("-next- containers left: %q", left)
+	}
+	found := false
+	for _, o := range rep.Containers {
+		if o.Name == name {
+			found = true
+			if o.Error == "" {
+				t.Errorf("report for %s carries no error: %+v", name, o)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no report entry for %s: %+v", name, rep.Containers)
+	}
+}
+
+func TestStopFirstForResource(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	a.Containers[0].Labels = e.labels(resolve.LabelResource, "db")
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	before := e.inspect(name).ID
+	a.Containers[0].ConfigHash = "h2"
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "recreated container " + name + " stop-first (config changed; a resource keeps one writer)"
+	if !slices.Contains(rep.Events, want) {
+		t.Errorf("events %q, want %q", rep.Events, want)
+	}
+	if after := e.inspect(name); after.ID == before || !after.State.Running {
+		t.Errorf("not recreated: same id %v running %v", after.ID == before, after.State.Running)
+	}
+}
+
+func TestStopFirstWhenNotRunning(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.d.cli.ContainerStop(e.ctx, name, client.ContainerStopOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	a.Containers[0].ConfigHash = "h2"
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "recreated container " + name + " stop-first (config changed; not running)"
+	if !slices.Contains(rep.Events, want) {
+		t.Errorf("events %q, want %q", rep.Events, want)
+	}
+}
