@@ -766,3 +766,24 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   settings until R2.** They are system settings meanwhile (an operator
   saves them). Fix: an edge provider of the ingress component, Cloudflare
   first; those settings then stop being system settings.
+
+## Agent access
+
+- **Milestones 3 and 4 are not built.** Agent access ships the OAuth server,
+  consent, holds and approvals, pipes and `login --agent` (milestones 1 and
+  2); milestones 3 and 4 of the design come later.
+- **Pipes take references to app secrets only.** SheerGlass has no
+  organisation-level secrets yet. Fix: references to them once they exist.
+- **Approvals re-authenticate with the account's authenticator code only.**
+  A provider re-authentication (`max_age=0` at the sign-in provider) comes
+  with milestone 3.
+- **An approval does not show the app profile** (B1): it says what the call
+  does, not which profile or component it belongs to.
+- **`login --agent --org` is advisory.** The person picks the organisation
+  on the consent page.
+- **No token renewal in the middle of a command.** A command that outlives
+  the one-hour access token (`logs -f`, `run`) ends when the token does.
+  Fix: renew mid-command and resume the stream.
+- **A ticket's target-generation check runs before the handler.** A deploy
+  that lands between the check and the handler is not caught; the window is
+  narrow. Fix: check again inside the handler's own transaction.

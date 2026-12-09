@@ -137,7 +137,7 @@ var RiskRules = map[string]RiskRule{
 	"UnlockAccount":        always("unlock an account"),
 	"MintJoinToken":        always("let a machine join the box"),
 	"RequestUpdate":        always("update the box"),
-	"SetPlatformSecret":    always("set a secret of the box itself"),
+	"SetPlatformSecret":    setPlatformSecretRule,
 
 	// The sign-in and OAuth protocol: the caller has no principal yet, so
 	// an agent cannot be the caller.
@@ -494,6 +494,13 @@ func setSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Ris
 // value or a copy; the value is a secret field.
 func setBackupSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
 	return secretWriteRule(req, "the backup secret "+req.Path["name"], true, "set the password of a backup target"), nil
+}
+
+// setPlatformSecretRule holds every write of a secret of the box itself.
+// Agents cannot reach the route (it is the operator's), but a held request
+// must never store the value: it is a secret field, masked and hashed.
+func setPlatformSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+	return Risk{Risky: true, Summary: "set the platform secret " + req.Path["name"], SecretFields: []string{"value"}}, nil
 }
 
 // revokeTokenRule holds revoking a token that is not the person's own.

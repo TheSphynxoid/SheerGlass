@@ -49,6 +49,18 @@ code:
   logs, secrets, settings and audit log. `TestSignInNeverLogsSecrets` keeps
   passwords, authenticator codes and tokens out of logs, errors and audit
   entries on the sign-in path.
+- `internal/api` guards agent access. A new exported `*Service` method needs
+  a risk rule in `RiskRules` (`TestEveryMethodHasARiskRule`), and a new perm
+  route a `routeMethod` entry (`TestAgentRoutesAllRuled`). `TestNeverForAgents`
+  keeps minting tokens, invites, authenticator rotation, consent and
+  approving holds out of an agent's hands whatever it asks.
+  `TestTicketRefusesChangedRequest` and `TestTicketRechecksRoleAndGrant`
+  keep an approval single-use, bound to the exact request (a secret's value
+  included), and void once the person's role or the grant changes.
+  `TestAgentNeverReachesPlatform` keeps an agent token off every platform
+  and operator route. `TestOAuthPathsNeverLogSecrets` keeps tokens, codes,
+  refresh tokens, verifiers and secret values (held, piped or typed) out of
+  the log and the audit entries.
 - `internal/api` guards the rings (what only an operator may change).
   `TestSystemSettingsNeedOperator` and `TestSelfTargetEntryNeedsOperator`
   keep the system settings (every server setting, the default

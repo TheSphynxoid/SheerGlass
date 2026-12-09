@@ -735,6 +735,24 @@ process once the address is usable.
 
 Every setting is listed in the reference at the end of this page.
 
+### Agent access
+
+An AI agent can ask the box for access of its own, with the person's role at
+most. This needs the public entry above: the agent registers and signs in at
+`https://<public.hostname>`, and the box refuses the OAuth paths on the
+private listener. The `agents.max_grant_days` and `agents.extra_risky`
+settings (reference below) bound how long a grant may last and add actions
+that wait for approval.
+
+The person approves in the web UI: the consent page when an agent connects,
+then the Approvals page for each risky request the agent makes (revealing a
+secret, deleting, changing domains or members, and so on). An approval needs
+a fresh authenticator code. From a terminal, run `sheerglass login --agent`
+with the server set to the public address; it shows a short code to type on
+the consent page. Granted access is listed on the Tokens page, where it can
+be revoked. Agents never mint tokens or invites, approve their own requests
+or reach the platform routes.
+
 ## Upgrading
 
 Releases are numbered `vMAJOR.MINOR.PATCH` (docs/releasing.md), built and

@@ -424,7 +424,8 @@ func TestSummariesCarryNoValues(t *testing.T) {
 	reqs := map[string]HeldRequest{
 		"StartRun": held(t, "POST", "POST /v1/apps/{app}/runs", map[string]string{"app": "galerie"}, nil,
 			RunRequest{Service: "api", Image: "x/y:1", Command: []string{"sh"}, Env: map[string]string{"K": v}}),
-		"SetSecret": held(t, "PUT", "PUT /v1/apps/{app}/secrets/{name}", map[string]string{"app": "_platform", "name": "N"}, nil, ValueRequest{Value: v}),
+		"SetSecret":         held(t, "PUT", "PUT /v1/apps/{app}/secrets/{name}", map[string]string{"app": "_platform", "name": "N"}, nil, ValueRequest{Value: v}),
+		"SetPlatformSecret": held(t, "PUT", "PUT /v1/platform/secrets/{name}", map[string]string{"name": "TUNNEL_TOKEN"}, nil, ValueRequest{Value: v}),
 		"SaveSettings": held(t, "PUT", "PUT /v1/settings", nil, nil,
 			SettingsRequest{Values: map[string]json.RawMessage{"cloudflare.api_token": json.RawMessage(`"` + v + `"`)}}),
 	}
