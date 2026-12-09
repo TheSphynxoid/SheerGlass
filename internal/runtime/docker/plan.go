@@ -634,3 +634,37 @@ func checkMounts(c model.Container) error {
 	}
 	return nil
 }
+
+// builtinNetworks are Docker's own networks: never joined or left by a
+// network sync, whatever their labels.
+var builtinNetworks = map[string]bool{"bridge": true, "host": true, "none": true}
+
+// networkDiff is what a kept container ex must join and leave to be on
+// exactly c's networks, each sorted. It joins every wanted network it is
+// not on, and leaves only the managed networks (managedNets) c does not
+// want: Docker's own and any network SheerGlass does not manage are never
+// left.
+func networkDiff(c model.Container, ex container.Summary, managedNets map[string]bool) (connect, disconnect []string) {
+	on := map[string]bool{}
+	if ex.NetworkSettings != nil {
+		for n := range ex.NetworkSettings.Networks {
+			on[n] = true
+		}
+	}
+	want := map[string]bool{}
+	for _, n := range c.Networks {
+		want[n] = true
+		if !on[n] && !builtinNetworks[n] {
+			connect = append(connect, n)
+		}
+	}
+	for n := range on {
+		if !want[n] && managedNets[n] && !builtinNetworks[n] {
+			disconnect = append(disconnect, n)
+		}
+	}
+	slices.Sort(connect)
+	connect = slices.Compact(connect)
+	slices.Sort(disconnect)
+	return connect, disconnect
+}

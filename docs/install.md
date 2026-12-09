@@ -513,6 +513,10 @@ docker network inspect $(docker network ls -q) \
 sheerglass settings set ingress.node=box
 ```
 
+Caddy (`sg-caddy`) joins each app's network while it runs. Deploying or
+removing an app connects or disconnects it and does not restart it, so other
+apps' routes stay up.
+
 **Cloudflare.** Create a Cloudflare API token with these permissions, nothing
 else:
 
@@ -552,6 +556,8 @@ the state is not backed up off-box.
 shows the shape). `telemetry.node` must be the node sheerglassd runs on (this
 box), because sheerglassd reads the metrics and logs stores on `127.0.0.1`;
 left empty it follows `ingress.node`.
+The collector (`sg-otel`) joins every app network the same way: deploying or
+removing an app does not restart it.
 
 ```sh
 sheerglass settings set --dry-run telemetry.enabled=true \

@@ -795,3 +795,37 @@ func TestCheckMounts(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkDiff(t *testing.T) {
+	ex := container.Summary{ID: "id-caddy", NetworkSettings: &container.NetworkSettingsSummary{
+		Networks: map[string]*network.EndpointSettings{"sg-edge": {}, "sg-a-default": {}, "bridge": {}},
+	}}
+	managedNets := map[string]bool{"sg-edge": true, "sg-a-default": true}
+	c := model.Container{Name: "sg-caddy", Networks: []string{"sg-edge", "sg-b-default"}}
+	connect, disconnect := networkDiff(c, ex, managedNets)
+	if !slices.Equal(connect, []string{"sg-b-default"}) {
+		t.Errorf("connect = %q, want [sg-b-default]", connect)
+	}
+	if !slices.Equal(disconnect, []string{"sg-a-default"}) {
+		t.Errorf("disconnect = %q, want [sg-a-default]", disconnect)
+	}
+	// Docker's own networks are never left, even if called managed, and
+	// an unmanaged network is never left.
+	ex.NetworkSettings.Networks["host"] = &network.EndpointSettings{}
+	ex.NetworkSettings.Networks["theirs"] = &network.EndpointSettings{}
+	managedNets["bridge"], managedNets["host"] = true, true
+	_, disconnect = networkDiff(c, ex, managedNets)
+	if !slices.Equal(disconnect, []string{"sg-a-default"}) {
+		t.Errorf("disconnect = %q, want [sg-a-default] only", disconnect)
+	}
+	// Already on exactly its networks: nothing to do.
+	c.Networks = []string{"sg-a-default", "sg-edge"}
+	delete(ex.NetworkSettings.Networks, "theirs")
+	if connect, disconnect := networkDiff(c, ex, managedNets); len(connect)+len(disconnect) != 0 {
+		t.Errorf("diff = %q, %q, want none", connect, disconnect)
+	}
+	// No network settings listed: every wanted network is joined, sorted.
+	if connect, _ := networkDiff(model.Container{Networks: []string{"sg-b", "sg-a"}}, container.Summary{}, nil); !slices.Equal(connect, []string{"sg-a", "sg-b"}) {
+		t.Errorf("connect = %q, want [sg-a sg-b]", connect)
+	}
+}

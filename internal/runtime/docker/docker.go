@@ -290,6 +290,14 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		return err
 	}
 
+	// The networks a kept container may leave: the managed ones, every
+	// one of which still exists (stale ones go only after the containers).
+	managedNets := maps.Clone(wantNet)
+	for _, n := range nets.Items {
+		if isManaged(n.Labels, d.Selector) {
+			managedNets[n.Name] = true
+		}
+	}
 	inAssignment := map[string]bool{}
 	for _, c := range cs {
 		inAssignment[c.Name] = true
@@ -304,6 +312,15 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			force = force || forced[n]
 		}
 		act, why := decide(c, ex, images[c.Image], force)
+		// A kept container joins and leaves networks live: the deploy hash
+		// leaves networks out, so an app coming or going restarts nothing
+		// that shares a network with it (the box's Caddy and collector). A
+		// stopped one is synced before it starts.
+		if act == actKeep || act == actStart {
+			if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
+				return err
+			}
+		}
 		if act == actKeep {
 			continue
 		}
@@ -765,13 +782,9 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 		hc.NetworkMode = container.NetworkMode(c.Networks[0])
 		nc = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{}}
 		for _, n := range c.Networks {
-			es := &network.EndpointSettings{Aliases: append([]string(nil), c.Aliases...)}
-			if addr, ok := c.IPv4[n]; ok {
-				ip, err := netip.ParseAddr(addr)
-				if err != nil {
-					return "", fmt.Errorf("network %s: address %q: %w", n, addr, err)
-				}
-				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
+			es, err := endpointSettings(c, n)
+			if err != nil {
+				return "", err
 			}
 			nc.EndpointsConfig[n] = es
 		}
@@ -784,6 +797,49 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 		return r.ID, fmt.Errorf("start: %w", err)
 	}
 	return r.ID, nil
+}
+
+// endpointSettings is how c joins network n: answering to c's aliases, at
+// its pinned address there if it has one.
+func endpointSettings(c model.Container, n string) (*network.EndpointSettings, error) {
+	es := &network.EndpointSettings{Aliases: slices.Clone(c.Aliases)}
+	if addr, ok := c.IPv4[n]; ok {
+		ip, err := netip.ParseAddr(addr)
+		if err != nil {
+			return nil, fmt.Errorf("network %s: address %q: %w", n, addr, err)
+		}
+		es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
+	}
+	return es, nil
+}
+
+// syncNetworks puts the kept container ex on exactly c's networks, live,
+// without restarting it (networkDiff): it joins each network it lacks
+// (endpointSettings), then leaves each managed network c no longer wants.
+// A failed join fails the container; a failed leave is reported in an
+// event and the container stays on that network (which is then not
+// removed either). Leaving is never forced, and Docker's own networks and
+// unmanaged ones are never left.
+func (d *Driver) syncNetworks(ctx context.Context, c model.Container, ex container.Summary, managedNets map[string]bool, event func(string, ...any)) error {
+	connect, disconnect := networkDiff(c, ex, managedNets)
+	for _, n := range connect {
+		es, err := endpointSettings(c, n)
+		if err != nil {
+			return &containerErr{c.Name, err}
+		}
+		if _, err := d.cli.NetworkConnect(ctx, n, client.NetworkConnectOptions{Container: ex.ID, EndpointConfig: es}); err != nil {
+			return &containerErr{c.Name, fmt.Errorf("join network %s: %w", n, err)}
+		}
+		event("connected container %s to network %s", c.Name, n)
+	}
+	for _, n := range disconnect {
+		if _, err := d.cli.NetworkDisconnect(ctx, n, client.NetworkDisconnectOptions{Container: ex.ID}); err != nil {
+			event("container %s could not leave network %s: %v", c.Name, n, err)
+			continue
+		}
+		event("disconnected container %s from network %s", c.Name, n)
+	}
+	return nil
 }
 
 // healthStartPeriod is the StartPeriod given to a roll's new container's

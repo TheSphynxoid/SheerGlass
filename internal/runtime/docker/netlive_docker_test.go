@@ -1,0 +1,84 @@
+//go:build docker
+
+package docker
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+)
+
+// A kept container (same hash) joins and leaves networks live, as the
+// box's Caddy does when an app comes or goes: it is never recreated, and a
+// network it leaves is removed.
+func TestNetworkJoinsLive(t *testing.T) {
+	e := newEnv(t)
+	n1, n2 := e.name("n1"), e.name("n2")
+	caddy := model.Container{
+		Name: e.name("caddy"), Image: nginxImage, Networks: []string{n1}, Aliases: []string{"caddy"},
+		Labels: e.labels(resolve.LabelService, "caddy"), CPUs: 0.25, MemoryMB: 32, ConfigHash: "h",
+	}
+	spec := func(n, kind string) model.NetworkSpec {
+		return model.NetworkSpec{Name: n, Labels: e.labels(resolve.LabelNetwork, kind)}
+	}
+	a := &model.Assignment{Containers: []model.Container{caddy}, Networks: []model.NetworkSpec{spec(n1, "n1")}}
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	id := e.inspect(caddy.Name).ID
+
+	// Joins n2 live.
+	a.Containers[0].Networks = []string{n1, n2}
+	a.Networks = []model.NetworkSpec{spec(n1, "n1"), spec(n2, "n2")}
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply [n1 n2]: %v (events %q)", err, rep.Events)
+	}
+	t.Logf("join events: %q", rep.Events)
+	ci := e.inspect(caddy.Name)
+	if ci.ID != id || !ci.State.Running {
+		t.Fatalf("container recreated or stopped joining n2: id changed=%v running=%v", ci.ID != id, ci.State.Running)
+	}
+	for _, n := range []string{n1, n2} {
+		if ep := ci.NetworkSettings.Networks[n]; ep == nil || !containsStr(ep.Aliases, "caddy") {
+			t.Errorf("endpoint on %s: %+v", n, ep)
+		}
+	}
+	if !hasEvent(rep.Events, "connected container "+caddy.Name+" to network "+n2) {
+		t.Errorf("no connected event: %q", rep.Events)
+	}
+
+	// Applied again: nothing to do, nothing joined twice.
+	if rep, err := e.d.Apply(e.ctx, a); err != nil || len(rep.Events) != 0 {
+		t.Fatalf("apply again: %v (events %q)", err, rep.Events)
+	}
+
+	// Leaves n2 live, and n2, now unused, is removed.
+	a.Containers[0].Networks = []string{n1}
+	a.Networks = []model.NetworkSpec{spec(n1, "n1")}
+	rep, err = e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply [n1]: %v (events %q)", err, rep.Events)
+	}
+	t.Logf("leave events: %q", rep.Events)
+	ci = e.inspect(caddy.Name)
+	if ci.ID != id || !ci.State.Running {
+		t.Fatalf("container recreated or stopped leaving n2: id changed=%v running=%v", ci.ID != id, ci.State.Running)
+	}
+	if _, on := ci.NetworkSettings.Networks[n2]; on {
+		t.Errorf("still on %s", n2)
+	}
+	if !hasEvent(rep.Events, "disconnected container "+caddy.Name+" from network "+n2) {
+		t.Errorf("no disconnected event: %q", rep.Events)
+	}
+	if !hasEvent(rep.Events, "removed network "+n2) {
+		t.Errorf("no removed network event: %q", rep.Events)
+	}
+	for _, ev := range rep.Events {
+		if strings.Contains(ev, "was not removed") {
+			t.Errorf("event %q", ev)
+		}
+	}
+}
