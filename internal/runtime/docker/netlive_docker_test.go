@@ -130,3 +130,45 @@ func TestLeavingFirstNetworkRecreates(t *testing.T) {
 		t.Errorf("networks %+v", ci.NetworkSettings.Networks)
 	}
 }
+
+// A stopped container whose config did not change (actStart) joins the
+// networks it lacks before it starts, then runs on them, the same one.
+func TestStoppedContainerJoinsThenStarts(t *testing.T) {
+	e := newEnv(t)
+	n1, n2 := e.name("n1"), e.name("n2")
+	web := model.Container{
+		Name: e.name("web"), Image: nginxImage, Networks: []string{n1}, Aliases: []string{"web"},
+		Labels: e.labels(resolve.LabelService, "web"), CPUs: 0.25, MemoryMB: 32, ConfigHash: "h",
+	}
+	spec := func(n, kind string) model.NetworkSpec {
+		return model.NetworkSpec{Name: n, Labels: e.labels(resolve.LabelNetwork, kind)}
+	}
+	a := &model.Assignment{Containers: []model.Container{web}, Networks: []model.NetworkSpec{spec(n1, "n1")}}
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	id := e.inspect(web.Name).ID
+	if _, err := e.d.cli.ContainerStop(e.ctx, web.Name, client.ContainerStopOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	a.Containers[0].Networks = []string{n1, n2}
+	a.Networks = []model.NetworkSpec{spec(n1, "n1"), spec(n2, "n2")}
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply [n1 n2] to a stopped container: %v (events %q)", err, rep.Events)
+	}
+	t.Logf("events: %q", rep.Events)
+	if !hasEvent(rep.Events, "connected container "+web.Name+" to network "+n2) ||
+		!hasEvent(rep.Events, "started container "+web.Name) {
+		t.Errorf("want a join then a start: %q", rep.Events)
+	}
+	ci := e.inspect(web.Name)
+	if ci.ID != id || !ci.State.Running {
+		t.Fatalf("id changed=%v running=%v", ci.ID != id, ci.State.Running)
+	}
+	for _, n := range []string{n1, n2} {
+		if ep := ci.NetworkSettings.Networks[n]; ep == nil || !containsStr(ep.Aliases, "web") {
+			t.Errorf("endpoint on %s: %+v", n, ep)
+		}
+	}
+}
