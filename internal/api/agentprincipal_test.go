@@ -136,6 +136,24 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
 		t.Errorf("token and grant of different accounts: %v, want errNoToken", err)
 	}
+	// A grant with no expiry, and an agent token with no expiry, fail closed.
+	c = putAgent(t, f.st, org, eve.ID, []string{"read"}, time.Time{})
+	if _, err := svc.authenticate(ctx, c.Token); err != nil {
+		t.Fatalf("live grant: %v", err)
+	}
+	if _, err := f.st.Q().ExecContext(ctx, `UPDATE agent_grants SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
+		t.Errorf("grant with no expiry: %v, want errNoToken", err)
+	}
+	c = putAgent(t, f.st, org, eve.ID, []string{"read"}, time.Time{})
+	if _, err := f.st.Q().ExecContext(ctx, `UPDATE api_tokens SET expires_at=0 WHERE grant_id=?`, c.GrantID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
+		t.Errorf("agent token with no expiry: %v, want errNoToken", err)
+	}
 	// An agent token with no grant id.
 	tok := putToken(t, f.st, org, eve.ID, kindAgent, "agent", []string{"read"}, time.Time{})
 	if _, err := svc.authenticate(ctx, tok); !errors.Is(err, errNoToken) {

@@ -335,6 +335,9 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 		return p, nil
 	case (t.Kind == kindPersonal || t.Kind == kindLegacyOwner) && t.AccountID != "":
 	case t.Kind == kindAgent && t.AccountID != "" && t.OrgID != "" && t.GrantID != "":
+		if t.ExpiresAt.IsZero() { // an agent token always expires: fail closed
+			return principal{}, errNoToken
+		}
 		return s.agentPrincipal(ctx, t, now)
 	default:
 		return principal{}, errNoToken
@@ -382,7 +385,7 @@ func (s *Service) agentPrincipal(ctx context.Context, t store.APIToken, now time
 	if err != nil {
 		return principal{}, err
 	}
-	if g.AccountID != t.AccountID || g.OrgID != t.OrgID || (!g.ExpiresAt.IsZero() && !g.ExpiresAt.After(now)) {
+	if g.AccountID != t.AccountID || g.OrgID != t.OrgID || !g.ExpiresAt.After(now) { // no expiry reads as expired: fail closed
 		return principal{}, errNoToken
 	}
 	scopes, err := ParseScopes(g.Scopes)
