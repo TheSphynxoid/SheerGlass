@@ -110,9 +110,12 @@ func (s *Server) noteRolling(ctx context.Context, org, nodeID string, on bool) e
 		}
 		return err
 	}
+	// The change is made: a failed audit append is logged, not returned,
+	// since failing the poll would not bring the entry back (the next poll
+	// sees no change).
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: s.nodeActor(ctx, org, nodeID), Action: "node.rolling",
 		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
-		return err
+		log.Printf("sheerglassd: api: node %s: audit node.rolling (on=%v): %v", nodeID, on, err)
 	}
 	return nil
 }

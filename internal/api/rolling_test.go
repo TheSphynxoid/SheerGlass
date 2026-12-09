@@ -327,3 +327,23 @@ func trustedProxies(t *testing.T, caddy model.Container) []string {
 	}
 	return nil
 }
+
+// A failed node.rolling audit append does not fail the poll that made the
+// change: the flag is stored and the node is recomposed all the same.
+func TestRollingPollSurvivesAFailedAudit(t *testing.T) {
+	f, _, g := rollingFixture(t)
+	if _, err := f.st.Q().ExecContext(context.Background(),
+		`CREATE TRIGGER audit_down BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'audit down'); END`); err != nil {
+		t.Fatal(err)
+	}
+	code, a, body := f.poll(t, g, true)
+	if code != http.StatusOK {
+		t.Fatalf("rolling poll with the audit down: %d %s", code, body)
+	}
+	if a.Generation <= g {
+		t.Errorf("generation %d, want above %d (recomposed)", a.Generation, g)
+	}
+	if on, err := f.st.NodeRolling(context.Background(), org, f.nodeID); err != nil || !on {
+		t.Errorf("rolling flag %v (%v), want set", on, err)
+	}
+}
