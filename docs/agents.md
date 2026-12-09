@@ -315,7 +315,8 @@ A node gets this once its agent runs this release; an older agent replaces
 every container stop-first, as before. A container built by an older
 SheerGlass keeps running until the app's next deploy applies the new build:
 `sheerglass status` says `<app>: built by an older SheerGlass; applies at
-the next deploy`, and so does the app's page in the UI.
+the next deploy`, and so does the app's page in the UI. A container whose
+config changes before then is recreated with the new build.
 
 ### Env and secrets
 

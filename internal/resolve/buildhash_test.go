@@ -188,15 +188,21 @@ func TestStripU1(t *testing.T) {
 	}
 }
 
-// A new build version is stamped only on a container new to the assignment
-// or of the app being deployed now (its deployment label moved); any other
-// keeps the stored one, a container stored without one counting as build 1.
+// A new build version is stamped only on a container new to the
+// assignment, one whose hash changed (the agent recreates it, so it is
+// built by this release), or one of the app being deployed now (its
+// deployment label moved); any other keeps the stored one, a container
+// stored without one counting as build 1. An unchanged hash is never
+// restamped outside its app's deploy, so an older agent rebuilds nothing.
 func TestStampBuildKeepsBuildOutsideADeploy(t *testing.T) {
 	old := BuildVersion
 	BuildVersion = 2
 	t.Cleanup(func() { BuildVersion = old })
-	stored := func(build int, dep, app string) *model.Container {
-		return &model.Container{BuildVersion: build, Labels: map[string]string{LabelDeployment: dep, LabelApp: app}}
+	const changed = "a hash it no longer has"
+	// stored is the stored container: with build 0 it carries the legacy
+	// hash, else the deploy hash; hash, when set, replaces either.
+	stored := func(build int, dep, app, hash string) *model.Container {
+		return &model.Container{BuildVersion: build, ConfigHash: hash, Labels: map[string]string{LabelDeployment: dep, LabelApp: app}}
 	}
 	cases := []struct {
 		name     string
@@ -205,17 +211,26 @@ func TestStampBuildKeepsBuildOutsideADeploy(t *testing.T) {
 		want     int
 	}{
 		{"new container", "dep1", "a", nil, 2},
-		{"recompose", "dep1", "a", stored(1, "dep1", "a"), 1},
-		{"recompose, stored without a build", "dep1", "a", stored(0, "dep1", "a"), 1},
-		{"recompose, stored newer", "dep1", "a", stored(3, "dep1", "a"), 3},
-		{"deploy of its app", "dep2", "a", stored(1, "dep1", "a"), 2},
-		{"platform at a deploy", "dep2", PlatformApp, stored(1, "dep1", PlatformApp), 1},
+		{"recompose", "dep1", "a", stored(1, "dep1", "a", ""), 1},
+		{"recompose, stored without a build", "dep1", "a", stored(0, "dep1", "a", ""), 1},
+		{"recompose, stored newer", "dep1", "a", stored(3, "dep1", "a", ""), 3},
+		{"recompose that changes its hash", "dep1", "a", stored(1, "dep1", "a", changed), 2},
+		{"recompose that changes its hash, stored without a build", "dep1", "a", stored(0, "dep1", "a", changed), 2},
+		{"deploy of its app", "dep2", "a", stored(1, "dep1", "a", ""), 2},
+		{"platform at a deploy", "dep2", PlatformApp, stored(1, "dep1", PlatformApp, ""), 1},
+		{"platform whose hash changes", "dep2", PlatformApp, stored(1, "dep1", PlatformApp, changed), 2},
 	}
 	for _, tc := range cases {
 		c := goldenContainer()
 		c.Labels = map[string]string{LabelDeployment: tc.dep, LabelApp: tc.app}
 		if err := SetConfigHash(&c); err != nil {
 			t.Fatal(err)
+		}
+		if tc.old != nil && tc.old.ConfigHash == "" {
+			tc.old.ConfigHash = mustDeploy(t, c)
+			if tc.old.BuildVersion == 0 {
+				tc.old.ConfigHash = c.ConfigHash // the legacy hash
+			}
 		}
 		if err := StampBuild(&c, tc.old); err != nil {
 			t.Fatal(err)

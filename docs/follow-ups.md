@@ -157,7 +157,8 @@ listed.
 - **A build change reaches only the app being deployed, and never the
   platform's containers.** The server stamps a new build version only on
   the containers of the app being deployed (and on a container new to a
-  node); a recompose, or another app's deploy, keeps each container's
+  node, or one whose config changed, which is recreated anyway); a
+  recompose, or another app's deploy, keeps each unchanged container's
   stored one, so an upgrade that bumps it raises no node and rebuilds
   nothing. Caddy, the connector and the collector are never rebuilt for a
   build change; they change only when their config does. Fix if a build
@@ -184,9 +185,6 @@ listed.
   command ends; a check that hangs leaves one such process per attempt.
   Fix: run the check under `timeout` in the container where it has one,
   or kill the exec's process by its pid.
-- **A container recreated at a recompose keeps its stored build version.**
-  It shows "built by an older SheerGlass" and is rebuilt once more at its
-  app's next deploy. Harmless.
 
 ## Settings
 

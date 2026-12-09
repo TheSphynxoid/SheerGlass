@@ -102,15 +102,15 @@ func StampBuild(c *model.Container, old *model.Container) error {
 	if err != nil {
 		return err
 	}
-	prior := ""
+	prior, same := "", false
 	switch {
 	case old == nil:
 	case old.BuildVersion == 0 && old.ConfigHash == legacy:
-		prior = legacy
+		prior, same = legacy, true
 	case old.BuildVersion > 0 && old.ConfigHash == d:
-		prior = old.PriorHash
+		prior, same = old.PriorHash, true
 	}
-	build := buildFor(c, old)
+	build := buildFor(c, old, same)
 	c.PriorHash = prior
 	c.ConfigHash = d
 	c.BuildVersion = build
@@ -124,17 +124,21 @@ func StampBuild(c *model.Container, old *model.Container) error {
 	return nil
 }
 
-// buildFor is the build version c is stamped with. A container new to the
-// assignment (old nil) and a container of the app being deployed now (its
-// deployment label differs from old's) take BuildVersion. Every other
-// container (a recompose, another app's deploy, the platform's) keeps old's,
-// one stored without it (built before U1, or for a node that did not roll)
-// counting as build 1. So an upgrade that bumps BuildVersion asks no agent
-// to rebuild a container: an agent rebuilds one for its build only when
-// the build it is sent is above the container's and its deployment label
-// moved, which now happen together only at that app's own deploy.
-func buildFor(c, old *model.Container) int {
-	if old == nil {
+// buildFor is the build version c is stamped with. same reports whether
+// c's hash is the one stored for it (old's), so that the agent keeps the
+// container it has. A container new to the assignment (old nil), one
+// whose hash changed (the agent recreates it, so this release builds it),
+// and a container of the app being deployed now (its deployment label
+// differs from old's) take BuildVersion. Every other container (an
+// unchanged one at a recompose, at another app's deploy, the platform's)
+// keeps old's, one stored without it (built before U1, or for a node that
+// did not roll) counting as build 1. So an upgrade that bumps BuildVersion
+// asks no agent to rebuild a container: an agent rebuilds one for its
+// build only when the build it is sent is above the container's and its
+// deployment label moved, which now happen together only at that app's
+// own deploy (or with a hash change, which recreates it anyway).
+func buildFor(c, old *model.Container, same bool) int {
+	if old == nil || !same {
 		return BuildVersion
 	}
 	if c.Labels[LabelApp] != PlatformApp && c.Labels[LabelDeployment] != old.Labels[LabelDeployment] {
