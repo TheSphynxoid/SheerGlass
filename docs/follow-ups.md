@@ -183,6 +183,19 @@ listed.
   command ends; a check that hangs leaves one such process per attempt.
   Fix: run the check under `timeout` in the container where it has one,
   or kill the exec's process by its pid.
+- **On Docker older than 25 (API 1.44), a roll waits out the first health
+  check with no ceiling.** A check with a long `interval` (say 6h) holds the
+  roll, and the node's whole apply, that long. Fix: a ceiling, with
+  stop-first above it.
+- **A rejoin Docker refuses at its IPv6 address also drops the kept IPv4
+  address** (it rejoins unpinned). This needs a daemon that turns IPv6 on
+  by default. Fix: retry with the IPv4 address alone first.
+- **After a crash, the rename-back of an `-old-` container matches on the
+  name only.** A removed service named like `web-old-x` could be taken for
+  `web`. Fix: match its app and service labels too.
+- **A container recreated at a recompose keeps its stored build version.**
+  It shows "built by an older SheerGlass" and is rebuilt once more at its
+  app's next deploy. Harmless.
 
 ## Settings
 
