@@ -174,6 +174,13 @@ listed.
   rejoins with whatever address Docker gives. The Docker tested (API 1.54)
   takes the address, so that path never ran. Fix: a test against a daemon
   that refuses it, or a fake client.
+- **A timed-out fresh check keeps running in the new container.** After
+  the rejoin, the service's Docker health check is run once by exec, each
+  attempt bounded by its timeout. Docker cannot cancel an exec, so an
+  attempt that times out keeps running inside the new container until the
+  command ends; a check that hangs leaves one such process per attempt.
+  Fix: run the check under `timeout` in the container where it has one,
+  or kill the exec's process by its pid.
 
 ## Settings
 

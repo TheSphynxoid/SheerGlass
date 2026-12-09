@@ -515,7 +515,9 @@ sheerglass settings set ingress.node=box
 
 Caddy (`sg-caddy`) joins each app's network while it runs. Deploying or
 removing an app connects or disconnects it and does not restart it, so other
-apps' routes stay up.
+apps' routes stay up. This needs the ingress node's agent to run v0.14.0 or
+later: with an older agent, Caddy is still recreated when an app's network
+comes or goes.
 
 The tunnel connector (`sg-cloudflared`) is replaced without a gap once the
 ingress node's agent can roll containers: a new cloudflared image or tunnel
@@ -571,7 +573,8 @@ shows the shape). `telemetry.node` must be the node sheerglassd runs on (this
 box), because sheerglassd reads the metrics and logs stores on `127.0.0.1`;
 left empty it follows `ingress.node`.
 The collector (`sg-otel`) joins every app network the same way: deploying or
-removing an app does not restart it.
+removing an app does not restart it (with an agent older than v0.14.0 on
+its node, it is still recreated then).
 
 ```sh
 sheerglass settings set --dry-run telemetry.enabled=true \

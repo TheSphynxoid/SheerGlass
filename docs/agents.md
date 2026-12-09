@@ -278,11 +278,17 @@ of two ways:
   keeps one writer). The new container has 2 minutes to get healthy;
   otherwise it is removed and the old one keeps serving. Once healthy it
   rejoins its networks under the service's name and must pass a second
-  check, then the old one stops.
+  check, with up to 2 minutes more, then the old one stops: a roll can
+  wait about twice the health wait before it gives up.
 - **stop-first**: the old container stops, then the new one starts. This is
   used for everything else, and for `update: stop-first`. A container that
   is not running is always replaced stop-first, and a published host port
   forces stop-first even with `update: start-first`.
+
+A container whose config did not change still joins and leaves networks
+in place, without a restart. One that would leave the network it was
+created on (Docker keeps that network as its own) is recreated instead,
+rolled start-first where it can be.
 
 The deploy's events say which, and why: `rolled container sg-a-web
 start-first (health check)`, or `recreated container sg-a-web stop-first
