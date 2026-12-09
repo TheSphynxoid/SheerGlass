@@ -335,7 +335,11 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			continue
 		}
 		if st.act == actKeep || st.act == actStart {
-			fset, _ = mountedDir(*st.ex, fset)
+			ms, err := d.createdMounts(ctx, st.ex.ID)
+			if err != nil {
+				return &containerErr{c.Name, fmt.Errorf("files directory: inspect: %w", err)}
+			}
+			fset, _ = mountedDir(ms, fset)
 		}
 		changed, err := writeFiles(c, fset)
 		if err != nil {
@@ -1035,7 +1039,13 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 	n := nextContainer(c, ex, suffix)
 	// The new container's files go to a directory of its own; ex's are
 	// left as they are until ex is gone.
-	oldFiles, oldOwn := mountedDir(ex, files)
+	var oldFiles fileSet
+	oldOwn := false
+	if files.dir != "" {
+		if ms, err := d.createdMounts(ctx, ex.ID); err == nil {
+			oldFiles, oldOwn = mountedDir(ms, files)
+		} // else the next apply's sweepFiles removes it
+	}
 	files = files.rollDir(suffix)
 	// dropped is set once the new container is gone (or never was): its
 	// files directory then goes too.

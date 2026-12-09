@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -63,12 +64,13 @@ func (fset fileSet) ownDir(src string) bool {
 	return ok && rest != "" && !strings.ContainsAny(rest, `/\`)
 }
 
-// mountedDir is fset with dir set to the files directory ex mounts at
-// fset.mountAt, and true; or fset as planned (<container>/), and false,
-// when ex mounts none of the container's directories there.
-func mountedDir(ex container.Summary, fset fileSet) (fileSet, bool) {
-	for _, m := range ex.Mounts {
-		if m.Type == mount.TypeBind && m.Destination == fset.mountAt && fset.ownDir(m.Source) {
+// mountedDir is fset with dir set to the files directory mounted at
+// fset.mountAt among ms (the mounts a container was created with,
+// createdMounts), and true; or fset as planned (<container>/), and false,
+// when none of the container's directories is mounted there.
+func mountedDir(ms []mount.Mount, fset fileSet) (fileSet, bool) {
+	for _, m := range ms {
+		if m.Type == mount.TypeBind && m.Target == fset.mountAt && fset.ownDir(m.Source) {
 			fset.dir = filepath.Clean(m.Source)
 			return fset, true
 		}
@@ -76,11 +78,26 @@ func mountedDir(ex container.Summary, fset fileSet) (fileSet, bool) {
 	return fset, false
 }
 
+// createdMounts are the mounts container id was created with, their
+// sources as given. The listing's (and the inspect's) mount points are
+// not used: Docker Desktop reports a bind's source there by another path.
+func (d *Driver) createdMounts(ctx context.Context, id string) ([]mount.Mount, error) {
+	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if r.Container.HostConfig == nil {
+		return nil, nil
+	}
+	return r.Container.HostConfig.Mounts, nil
+}
+
 // sweepFiles removes the files directories of cs's containers that no
-// container mounts, once the container that holds the name mounts one of
-// its own (mountedDir): those a finished roll left behind, a roll that
-// stopped before it began, or a crash. A container whose mount is not
-// recognised keeps every directory. Nothing here fails the apply: a
+// managed container mounts, once the container that holds the name mounts
+// one of its own (mountedDir): those a finished roll left behind, a roll
+// that stopped before it began, or a crash. A container whose mount is not
+// recognised keeps every directory, and so does each when a managed
+// container's mounts cannot be read. Nothing here fails the apply: a
 // directory that cannot be removed is reported in an event.
 func (d *Driver) sweepFiles(ctx context.Context, files map[string]fileSet, event func(string, ...any)) {
 	if len(files) == 0 {
@@ -107,22 +124,30 @@ func (d *Driver) sweepFiles(ctx context.Context, files map[string]fileSet, event
 		event("files directories were not swept: list containers: %v", err)
 		return
 	}
+	// Only a managed container mounts a files directory.
 	mounted := map[string]bool{}
-	holder := map[string]container.Summary{}
+	holder := map[string][]mount.Mount{}
 	for _, c := range list.Items {
-		for _, m := range c.Mounts {
+		if !isManaged(c.Labels, d.Selector) || !slices.ContainsFunc(c.Mounts, func(m container.MountPoint) bool { return m.Type == mount.TypeBind }) {
+			continue
+		}
+		ms, err := d.createdMounts(ctx, c.ID)
+		if cerrdefs.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			event("files directories were not swept: inspect %s: %v", containerName(c), err)
+			return
+		}
+		for _, m := range ms {
 			if m.Type == mount.TypeBind {
 				mounted[filepath.Clean(m.Source)] = true
 			}
 		}
-		holder[containerName(c)] = c
+		holder[containerName(c)] = ms
 	}
 	for _, name := range slices.Sorted(maps.Keys(extra)) {
-		h, ok := holder[name]
-		if !ok || !isManaged(h.Labels, d.Selector) {
-			continue
-		}
-		if _, ok := mountedDir(h, files[name]); !ok {
+		if _, ok := mountedDir(holder[name], files[name]); !ok {
 			continue
 		}
 		for _, dir := range extra[name] {

@@ -18,19 +18,24 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
 
-// listDaemon answers a container listing with list; anything else fails
-// the test.
-func listDaemon(t *testing.T, list []container.Summary) *client.Client {
+// listDaemon answers a container listing with list, each container's
+// bind reported by another path (as Docker Desktop does), and an inspect
+// of each with the mounts it was created with (created, by id); anything
+// else fails the test.
+func listDaemon(t *testing.T, list []container.Summary, created map[string][]mount.Mount) *client.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := versioned.ReplaceAllString(r.URL.Path, "")
 		w.Header().Set("Api-Version", "1.52")
 		w.Header().Set("Content-Type", "application/json")
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/json")
 		switch {
 		case p == "/_ping":
 			w.Write([]byte("OK"))
 		case r.Method == http.MethodGet && p == "/containers/json":
 			json.NewEncoder(w).Encode(list)
+		case r.Method == http.MethodGet && created[id] != nil:
+			json.NewEncoder(w).Encode(container.InspectResponse{ID: id, HostConfig: &container.HostConfig{Mounts: created[id]}})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, p)
 			w.WriteHeader(http.StatusNotFound)
@@ -68,14 +73,19 @@ func TestSweepFilesKeepsOnlyMountedDirectories(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			bind := func(src, dst string) container.MountPoint {
-				return container.MountPoint{Type: mount.TypeBind, Source: filepath.Join(base, src), Destination: dst}
+			managed := map[string]string{resolve.LabelManaged: "true"}
+			bind := func(src, dst string) []mount.Mount {
+				return []mount.Mount{{Type: mount.TypeBind, Source: filepath.Join(base, src), Target: dst, ReadOnly: true}}
 			}
-			web := container.Summary{ID: "web", Names: []string{"/sg-a-web"}, State: container.StateRunning,
-				Labels: map[string]string{resolve.LabelManaged: "true"}, Mounts: []container.MountPoint{bind(tc.mounts, "/etc/web")}}
-			// An unrelated container (a draining one, say) still mounts @c.
-			other := container.Summary{ID: "x", Names: []string{"/sg-x"}, Mounts: []container.MountPoint{bind("sg-a-web@c", "/etc/x")}}
-			d := newDriver(listDaemon(t, []container.Summary{web, other}), root)
+			listed := func(id, name string) container.Summary {
+				return container.Summary{ID: id, Names: []string{"/" + name}, State: container.StateRunning, Labels: managed,
+					Mounts: []container.MountPoint{{Type: mount.TypeBind, Source: "/run/desktop/mnt/host/" + id}}}
+			}
+			// A draining old container still mounts @c; a container that
+			// is not managed mounts nothing of SheerGlass's (it is not read).
+			unmanaged := container.Summary{ID: "u", Names: []string{"/u"}, Mounts: []container.MountPoint{{Type: mount.TypeBind, Source: "/x"}}}
+			d := newDriver(listDaemon(t, []container.Summary{listed("web", "sg-a-web"), listed("old", "sg-a-web-old-1"), unmanaged},
+				map[string][]mount.Mount{"web": bind(tc.mounts, "/etc/web"), "old": bind("sg-a-web@c", "/etc/web")}), root)
 			files := map[string]fileSet{
 				"sg-a-web": {dir: filepath.Join(base, "sg-a-web"), mountAt: "/etc/web"},
 				"sg-other": {dir: filepath.Join(base, "sg-other"), mountAt: "/etc/other"},
