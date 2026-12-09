@@ -11,10 +11,12 @@ git tag -a v0.3.0 -m "v0.3.0: one-command upgrade"
 git push origin v0.3.0
 ```
 
-Before tagging a release that changes the tunnel connector (its image,
-command, health check or addresses) or how it is rolled, upgrade a box to
-the release candidate and roll a real connector there while a client
-sends requests through the tunnel without pause: no request may fail.
+A release that changes the tunnel connector (its image, command, health
+check or addresses) or how it is rolled gets one more check before it is
+called done. A box installs only signed releases, so the check follows
+the release: upgrade a box to it, then roll a real connector there while a
+client sends requests through the tunnel without pause. No request may
+fail; if one does, the next patch release fixes it.
 
 `sh build.sh` stamps the version into every binary (`scripts/version.sh`):
 
