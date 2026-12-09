@@ -417,8 +417,8 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 // left out, as stale does.
 //
 // Then, for each c whose name no managed container holds, the newest
-// running roll's old container (<c>-old-<suffix>) is renamed back to c's
-// name, so decide rolls from it start-first rather than creating c beside
+// running roll's old container (<c>-old-<suffix>, of c's app and
+// service) is renamed back to c's name, so decide rolls from it start-first rather than creating c beside
 // a container that still serves (and, for the connector, still holds its
 // address). Only with neither is c created as usual.
 func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, managed map[string]container.Summary, event func(string, ...any)) (map[string]bool, error) {
@@ -480,8 +480,8 @@ func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, man
 		for _, name := range slices.Sorted(maps.Keys(managed)) {
 			s := managed[name]
 			_, wanted := byName[name]
-			if !wanted && strings.HasPrefix(name, c.Name+"-old-") && s.State == container.StateRunning &&
-				(back == nil || s.Created > back.Created) {
+			if !wanted && strings.HasPrefix(name, c.Name+"-old-") && sameService(s.Labels, c.Labels) &&
+				s.State == container.StateRunning && (back == nil || s.Created > back.Created) {
 				back = &s
 			}
 		}
@@ -505,6 +505,19 @@ func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, man
 		event("renamed container %s back to %s (an unfinished update)", old, c.Name)
 	}
 	return skip, nil
+}
+
+// sameService reports whether a container labelled have belongs to the same
+// app and service as one labelled want: a container of another
+// service whose name only starts like c's (a removed service web-old-x
+// for web) is not c's old container.
+func sameService(have, want map[string]string) bool {
+	for _, k := range []string{resolve.LabelApp, resolve.LabelService} {
+		if have[k] != want[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // adoptable reports whether leftover container id may take c's name. It

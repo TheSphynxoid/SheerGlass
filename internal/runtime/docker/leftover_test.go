@@ -131,3 +131,50 @@ func TestUnaddressedLeftoverIsAdoptedOrTheOldOneRenamedBack(t *testing.T) {
 		})
 	}
 }
+
+// With sg-a-web absent, only a running sg-a-web-old-… of the web service
+// itself is renamed back to sg-a-web. A removed service named web-old-x
+// (container sg-a-web-old-x) is not taken for web: it is left to stale.
+func TestRenameBackMatchesTheService(t *testing.T) {
+	web := model.Container{
+		Name: "sg-a-web", Image: "web", Networks: []string{"sg-a-default"},
+		Labels: map[string]string{resolve.LabelOrg: "o", resolve.LabelApp: "a", resolve.LabelService: "web"},
+	}
+	summary := func(id, name, service string) container.Summary {
+		s := on("sg-a-default", "10.1.0.3")
+		s.ID, s.Names, s.State, s.Created = id, []string{"/" + name}, container.StateRunning, 100
+		s.Labels = map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: "o", resolve.LabelApp: "a", resolve.LabelService: service}
+		return s
+	}
+	for _, tc := range []struct {
+		name    string
+		service string
+		renamed bool
+	}{
+		{"another service", "web-old-x", false},
+		{"the service's old container", "web", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli, got := leftoverDaemon(t, "healthy")
+			d := newDriver(cli, t.TempDir())
+			managed := map[string]container.Summary{"sg-a-web-old-x": summary("old", "sg-a-web-old-x", tc.service)}
+			skip, err := d.recoverLeftovers(context.Background(), []model.Container{web}, managed, func(string, ...any) {})
+			if err != nil {
+				t.Fatalf("recoverLeftovers: %v", err)
+			}
+			s, ok := managed[web.Name]
+			if !tc.renamed {
+				if ok || len(got()) != 0 || skip["old"] {
+					t.Errorf("renamed back: managed %v, requests %q, skip %v", managed, got(), skip)
+				}
+				if _, ok := managed["sg-a-web-old-x"]; !ok {
+					t.Errorf("sg-a-web-old-x is no longer left to stale")
+				}
+				return
+			}
+			if !ok || s.ID != "old" || !skip["old"] || !slices.Equal(got(), []string{"POST /containers/old/rename"}) {
+				t.Errorf("not renamed back: managed %v, requests %q, skip %v", managed, got(), skip)
+			}
+		})
+	}
+}

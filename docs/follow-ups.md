@@ -184,9 +184,6 @@ listed.
   command ends; a check that hangs leaves one such process per attempt.
   Fix: run the check under `timeout` in the container where it has one,
   or kill the exec's process by its pid.
-- **After a crash, the rename-back of an `-old-` container matches on the
-  name only.** A removed service named like `web-old-x` could be taken for
-  `web`. Fix: match its app and service labels too.
 - **A container recreated at a recompose keeps its stored build version.**
   It shows "built by an older SheerGlass" and is rebuilt once more at its
   app's next deploy. Harmless.
