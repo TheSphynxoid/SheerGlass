@@ -224,16 +224,28 @@ func secretPaths(prefix string, m map[string]string) []string {
 	return out
 }
 
-// argvHash is what KnownCommand and RecordCommand key a command by: the
-// SHA-256 of its argv and the sorted set of secret names the run receives,
-// as JSON, so no two commands share a hash by where their words split
-// ("sh -c x" is not "sh -c x "), and a known argv given a new secret is a
-// new command (it could print it).
-func argvHash(argv, secretNames []string) string {
+// commandKey is what KnownCommand and RecordCommand key a command by: the
+// SHA-256, as JSON, of the argv, the sorted secret names, the service it
+// runs in and the env pairs (each name with the SHA-256 of its value). No
+// two commands share a key by where their words split ("sh -c x" is not
+// "sh -c x "); a known argv in another service, with a new secret or with
+// another env value is a new command (it could print or send what it
+// receives). The values are never kept, only their hashes.
+func commandKey(service string, argv, secretNames []string, env map[string]string) string {
 	names := slices.Compact(slices.Sorted(slices.Values(secretNames)))
-	b, _ := json.Marshal([2][]string{argv, names})
+	pairs := make([][2]string, 0, len(env))
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		h := sha256.Sum256([]byte(env[k]))
+		pairs = append(pairs, [2]string{k, hex.EncodeToString(h[:])})
+	}
+	b, _ := json.Marshal([]any{argv, names, service, pairs})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// reqKey is the commandKey of a run request.
+func reqKey(req RunRequest) string {
+	return commandKey(req.Service, req.Command, req.Secrets, req.Env)
 }
 
 // refusedAnyway reports whether err is the call's own refusal (an unknown
@@ -322,6 +334,23 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			changes = append(changes, fmt.Sprintf("the secret names of %s change", sn))
 		}
 	}
+	// Code that runs and data it reaches: a job added or changed (it runs
+	// with its secrets, free of approval once stored), a health command or
+	// a mount changed. A removed job is not a change.
+	for _, jn := range slices.Sorted(maps.Keys(next.Jobs)) {
+		if c := jobChange(next.Jobs[jn], pl.jobs, jn); c != "" {
+			changes = append(changes, c)
+		}
+	}
+	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
+		svc, old := next.Services[sn], was[sn]
+		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
+			changes = append(changes, fmt.Sprintf("the health command of %s changes", sn))
+		}
+		if !maps.Equal(svc.Mounts, old.Mounts) {
+			changes = append(changes, fmt.Sprintf("the mounts of %s change", sn))
+		}
+	}
 	r := Risk{Risky: len(changes) > 0}
 	if len(deps) > 0 {
 		r.TargetGen = deps[0].ID
@@ -329,7 +358,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain or secret", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command or mount", verb, app)
 	}
 	return r, nil
 }
@@ -343,6 +372,7 @@ type deployPlan struct {
 	deps []store.Deployment
 	live map[string]string
 	was  map[string]spec.Service
+	jobs map[string]spec.Job // the jobs of the spec stored last
 	next *spec.App
 }
 
@@ -373,6 +403,7 @@ func (s *Service) planDeploy(ctx context.Context, org, app string, sp *spec.App)
 			prev = eff
 		}
 		pl.was = prev.Services
+		pl.jobs = prev.Jobs
 	}
 	return pl, nil
 }
@@ -421,6 +452,39 @@ func deployImages(pl deployPlan, images map[string]string) []HoldImage {
 	return out
 }
 
+// jobChange says how job j (named jn) differs from the stored jobs in what
+// it runs or receives, by names only; "" when it does not.
+func jobChange(j spec.Job, was map[string]spec.Job, jn string) string {
+	old, ok := was[jn]
+	if !ok {
+		return fmt.Sprintf("job %s is added", jn)
+	}
+	var what []string
+	if j.Service != old.Service {
+		what = append(what, "service")
+	}
+	if !slices.Equal(j.Command, old.Command) {
+		what = append(what, "command")
+	}
+	if !slices.Equal(specSecretNames(spec.Service{Secrets: j.Secrets}), specSecretNames(spec.Service{Secrets: old.Secrets})) {
+		what = append(what, "secrets")
+	}
+	if !maps.Equal(j.Env, old.Env) {
+		what = append(what, "env")
+	}
+	if len(what) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("job %s changes (%s)", jn, strings.Join(what, ", "))
+}
+
+func healthCmd(s spec.Service) []string {
+	if s.Health == nil {
+		return nil
+	}
+	return s.Health.Cmd
+}
+
 func domainOf(s spec.Service) string {
 	if s.Expose == nil {
 		return ""
@@ -460,7 +524,7 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	known := false
 	if a.Account != "" {
 		var err error
-		if known, err = s.st.KnownCommand(ctx, a.Org, a.Account, app, argvHash(body.Command, body.Secrets)); err != nil {
+		if known, err = s.st.KnownCommand(ctx, a.Org, a.Account, app, reqKey(body)); err != nil {
 			return Risk{}, err
 		}
 	}
@@ -519,13 +583,14 @@ func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) 
 }
 
 // riskySetting reports whether changing key can move the box's traffic,
-// DNS, entry points or backups.
+// DNS, entry points or backups, repoint where the registry token goes, or
+// change which images the box runs as its own telemetry.
 func riskySetting(key string) bool {
 	switch key {
-	case "domain", "backup.targets", "backup.self_target":
+	case "domain", "backup.targets", "backup.self_target", "registry", "telemetry.images":
 		return true
 	}
-	for _, p := range []string{"cloudflare.", "public.", "ingress.", "listen.", "agents."} {
+	for _, p := range []string{"cloudflare.", "public.", "ingress.", "listen.", "agents.", "registry."} {
 		if strings.HasPrefix(key, p) {
 			return true
 		}

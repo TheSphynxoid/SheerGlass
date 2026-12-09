@@ -204,7 +204,7 @@ func TestRunRisk(t *testing.T) {
 	if r := run(req); !r.Risky {
 		t.Error("an argv never run: not risky")
 	}
-	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", argvHash(req.Command, req.Secrets)); err != nil {
+	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", reqKey(req)); err != nil {
 		t.Fatal(err)
 	}
 	r := run(req)
@@ -220,7 +220,7 @@ func TestRunRisk(t *testing.T) {
 	if !run(withSecret).Risky {
 		t.Error("a known argv given a new secret: not risky")
 	}
-	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", argvHash(req.Command, []string{"B", "A"})); err != nil {
+	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", commandKey("api", req.Command, []string{"B", "A"}, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if r := run(RunRequest{Service: "api", Command: req.Command, Secrets: []string{"A", "B"}}); r.Risky {
@@ -256,7 +256,7 @@ func TestStartRunRecordsTheCommand(t *testing.T) {
 	a := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "test", Perms: PermRead | PermDeploy | PermSecrets}
 	req := RunRequest{Service: "api", Command: []string{"rake", "db:migrate"}}
 	known := func() bool {
-		ok, err := f.st.KnownCommand(ctx, org, acc.ID, "galerie", argvHash(req.Command, req.Secrets))
+		ok, err := f.st.KnownCommand(ctx, org, acc.ID, "galerie", reqKey(req))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,12 +293,12 @@ func TestSettingsRisk(t *testing.T) {
 		return assess(t, f, a, "SaveSettings", held(t, "PUT", "PUT /v1/settings", nil, q, SettingsRequest{Values: vals}))
 	}
 	for _, k := range []string{"domain", "cloudflare.enabled", "cloudflare.zones", "public.hostname", "ingress.node",
-		"listen.plain_http", "backup.targets", "backup.self_target", "agents.max_grant_days", "agents.extra_risky"} {
+		"listen.plain_http", "backup.targets", "backup.self_target", "agents.max_grant_days", "agents.extra_risky", "registry", "registry.username", "registry.pull_token", "telemetry.images"} {
 		if r := save(nil, map[string]any{k: "x"}); !r.Risky {
 			t.Errorf("saving %s: not risky", k)
 		}
 	}
-	for _, k := range []string{"registry", "registry.username", "ui.checklist.dismissed", "backup.schedule"} {
+	for _, k := range []string{"ui.checklist.dismissed", "backup.schedule"} {
 		if r := save(nil, map[string]any{k: "x"}); r.Risky {
 			t.Errorf("saving %s: risky (%s)", k, r.Summary)
 		}
@@ -313,8 +313,8 @@ func TestSettingsRisk(t *testing.T) {
 	if !slices.Equal(r.SecretFields, []string{"values.registry.pull_token"}) {
 		t.Errorf("secret fields = %v", r.SecretFields)
 	}
-	if r.Risky {
-		t.Error("a pull token alone is risky")
+	if !r.Risky {
+		t.Error("a pull token with the registry host is not risky")
 	}
 	r = save(nil, map[string]any{"cloudflare.api_token": "tok-123"})
 	if !r.Risky || strings.Contains(r.Summary, "tok-123") {

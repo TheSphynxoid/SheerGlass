@@ -255,7 +255,7 @@ func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequ
 	// says nothing about the app's, so it is not recorded. Failing to
 	// record costs only a later question, never the run.
 	if a.Account != "" && req.Image == "" {
-		if err := s.st.RecordCommand(ctx, a.Org, a.Account, app, argvHash(req.Command, req.Secrets)); err != nil {
+		if err := s.st.RecordCommand(ctx, a.Org, a.Account, app, reqKey(req)); err != nil {
 			log.Printf("sheerglassd: api: record a command of %s: %v", app, err)
 		}
 	}
