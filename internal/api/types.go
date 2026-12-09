@@ -387,7 +387,11 @@ type ContainerState struct {
 	// its resolve.LabelBuildVersion, 1 when it has none (built before U1,
 	// as build 1 builds it), 0 when the label does not parse. A pre-U1
 	// server (a box rolled back from U1) refuses the field; the agent then
-	// drops it and stops sending it (dropUnknownBuild).
+	// drops it and stops sending it (dropUnknownBuild). A pre-U1 agent
+	// (one not yet upgraded, with a U1 server) never sends it, so the
+	// server reads 0; olderContainers reads only rolling nodes' reports,
+	// and such a node does not roll, so that is no false older-build
+	// warning.
 	BuildVersion int `json:"build_version,omitempty"`
 }
 
