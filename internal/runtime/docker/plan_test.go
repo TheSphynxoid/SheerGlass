@@ -225,9 +225,112 @@ func TestStaleListsOnlyManagedContainersNotWanted(t *testing.T) {
 		summary("sg-a-hand", nil, container.StateRunning),
 		summary("sg-b-other-test", managedLabels, container.StateRunning),
 	}
-	got := stale(cs, []model.Container{{Name: "sg-a-web"}}, sel)
+	got := stale(cs, []model.Container{{Name: "sg-a-web"}}, sel, nil)
 	if len(got) != 1 || containerName(got[0]) != "sg-a-old" {
 		t.Fatalf("stale = %v, want only sg-a-old", got)
+	}
+	// An adopted (or already removed) container, listed under its old
+	// name, is skipped by id.
+	if got := stale(cs, []model.Container{{Name: "sg-a-web"}}, sel, map[string]bool{"id-sg-a-old": true}); len(got) != 0 {
+		t.Fatalf("stale with skip = %v, want none", got)
+	}
+}
+
+func TestLeftovers(t *testing.T) {
+	sel := map[string]string{"sheerglass.test": "t1"}
+	lab := func(kv ...string) map[string]string {
+		l := map[string]string{resolve.LabelManaged: "true", "sheerglass.test": "t1"}
+		for i := 0; i+1 < len(kv); i += 2 {
+			l[kv[i]] = kv[i+1]
+		}
+		return l
+	}
+	next := func(name, of, hash string, state container.ContainerState) container.Summary {
+		return summary(name, lab(resolve.LabelNextOf, of, resolve.LabelConfigHash, hash), state)
+	}
+	want := []model.Container{{Name: "sg-a-web", ConfigHash: "h1"}, {Name: "sg-a-api", ConfigHash: "a1"}}
+	web := summary("sg-a-web", lab(resolve.LabelConfigHash, "h0"), container.StateRunning)
+	cases := []struct {
+		name  string
+		all   []container.Summary
+		adopt map[string]string // wanted name -> adopted container name
+		drop  []string
+	}{
+		{"a: web absent, running, hash matches", []container.Summary{
+			next("sg-a-web-next-deadbeef", "sg-a-web", "h1", container.StateRunning),
+		}, map[string]string{"sg-a-web": "sg-a-web-next-deadbeef"}, nil},
+		{"b: web present", []container.Summary{
+			web, next("sg-a-web-next-deadbeef", "sg-a-web", "h1", container.StateRunning),
+		}, nil, []string{"sg-a-web-next-deadbeef"}},
+		{"c: hash differs", []container.Summary{
+			next("sg-a-web-next-deadbeef", "sg-a-web", "h0", container.StateRunning),
+		}, nil, []string{"sg-a-web-next-deadbeef"}},
+		{"d: unmanaged with the label", []container.Summary{
+			summary("sg-a-web-next-deadbeef", map[string]string{resolve.LabelNextOf: "sg-a-web", resolve.LabelConfigHash: "h1"}, container.StateRunning),
+		}, nil, nil},
+		{"e: a run container", []container.Summary{
+			summary("sg-a-web-next-deadbeef", lab(resolve.LabelNextOf, "sg-a-web", resolve.LabelConfigHash, "h1", resolve.LabelRun, "r1"), container.StateRunning),
+		}, nil, nil},
+		{"f: next name without the label", []container.Summary{
+			summary("sg-a-web-next-deadbeef", lab(resolve.LabelConfigHash, "h1"), container.StateRunning),
+		}, nil, nil},
+		{"g: label equal to its own name", []container.Summary{
+			next("sg-a-web", "sg-a-web", "h1", container.StateRunning),
+		}, nil, nil},
+		{"not running", []container.Summary{
+			next("sg-a-web-next-deadbeef", "sg-a-web", "h1", container.StateExited),
+		}, nil, []string{"sg-a-web-next-deadbeef"}},
+		{"next of a service not wanted", []container.Summary{
+			next("sg-a-gone-next-deadbeef", "sg-a-gone", "h1", container.StateRunning),
+		}, nil, []string{"sg-a-gone-next-deadbeef"}},
+		{"an -old- container is never adopted nor dropped (stale removes it)", []container.Summary{
+			next("sg-a-web-old-deadbeef", "sg-a-web", "h1", container.StateRunning),
+		}, nil, nil},
+	}
+	for _, c := range cases {
+		adopt, drop := leftovers(c.all, want, sel)
+		got := map[string]string{}
+		for x, s := range adopt {
+			got[x] = containerName(s)
+		}
+		if !maps.Equal(got, c.adopt) {
+			t.Errorf("%s: adopt = %v, want %v", c.name, got, c.adopt)
+		}
+		var dropped []string
+		for _, s := range drop {
+			dropped = append(dropped, containerName(s))
+		}
+		if !slices.Equal(dropped, c.drop) {
+			t.Errorf("%s: drop = %v, want %v", c.name, dropped, c.drop)
+		}
+	}
+
+	// Several: the newest is adopted, the others dropped.
+	older := next("sg-a-web-next-00000001", "sg-a-web", "h1", container.StateRunning)
+	older.Created = 100
+	newer := next("sg-a-web-next-00000002", "sg-a-web", "h1", container.StateRunning)
+	newer.Created = 200
+	adopt, drop := leftovers([]container.Summary{newer, older}, want, sel)
+	if s, ok := adopt["sg-a-web"]; !ok || s.ID != newer.ID {
+		t.Errorf("adopt = %v, want the newer", adopt)
+	}
+	if len(drop) != 1 || drop[0].ID != older.ID {
+		t.Errorf("drop = %v, want the older", drop)
+	}
+}
+
+func TestStaleGrace(t *testing.T) {
+	want := []model.Container{{Name: "sg-a-web", StopGrace: 45 * time.Second}, {Name: "sg-a-api"}}
+	cases := map[string]time.Duration{
+		"sg-a-web-old-deadbeef": 45 * time.Second,
+		"sg-a-api-old-deadbeef": DefaultStopGrace,
+		"sg-a-gone":             0,
+		"sg-a-gone-old-x":       0,
+	}
+	for name, g := range cases {
+		if got := staleGrace(summary(name, nil, container.StateRunning), want); got != g {
+			t.Errorf("staleGrace(%s) = %v, want %v", name, got, g)
+		}
 	}
 }
 

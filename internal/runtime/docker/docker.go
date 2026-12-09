@@ -280,6 +280,16 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	d.checks = checks
 	d.mu.Unlock()
 
+	// A crash in the middle of a roll can leave its new container under its
+	// temporary name. One that could have finished (leftovers) and already
+	// answers to the service's aliases takes the name it was made for; any
+	// other is removed. Both are skipped by stale, which sees them under
+	// the names listed before.
+	skip, err := d.recoverLeftovers(ctx, cs, managed, event)
+	if err != nil {
+		return err
+	}
+
 	inAssignment := map[string]bool{}
 	for _, c := range cs {
 		inAssignment[c.Name] = true
@@ -343,8 +353,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 
 	// The new containers are up: retire what the assignment no longer has.
-	for _, s := range stale(all, cs, d.Selector) {
-		if err := d.remove(ctx, s.ID, 0); err != nil {
+	// A roll's old container left by a crash drains with its service's
+	// stop_grace (staleGrace).
+	for _, s := range stale(all, cs, d.Selector, skip) {
+		if err := d.remove(ctx, s.ID, staleGrace(s, cs)); err != nil {
 			if cerrdefs.IsNotFound(err) {
 				continue // removed with a recreated network
 			}
@@ -370,6 +382,75 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	d.volumes = dirs
 	d.mu.Unlock()
 	return nil
+}
+
+// recoverLeftovers adopts or removes the unfinished roll containers among
+// managed (leftovers), updating managed to match, and returns their ids.
+// An adoptable one must also answer to rollAliases(c) on each of c's
+// networks, as a roll's new container does once it is healthy (a crash
+// before that leaves it with none): one that does not is removed instead,
+// and c is created as usual. A removed one may hold the aliases and be
+// serving, so it stops with DefaultStopGrace.
+func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, managed map[string]container.Summary, event func(string, ...any)) (map[string]bool, error) {
+	byName := map[string]model.Container{}
+	for _, c := range cs {
+		byName[c.Name] = c
+	}
+	list := slices.Collect(maps.Values(managed))
+	slices.SortFunc(list, func(a, b container.Summary) int { return strings.Compare(a.ID, b.ID) })
+	adopt, drop := leftovers(list, cs, d.Selector)
+	skip := map[string]bool{}
+	for _, x := range slices.Sorted(maps.Keys(adopt)) {
+		s := adopt[x]
+		old := containerName(s)
+		ok, err := d.holdsAliases(ctx, s.ID, byName[x])
+		if err != nil {
+			return nil, &containerErr{x, fmt.Errorf("leftover container %s: %w", old, err)}
+		}
+		if !ok {
+			drop = append(drop, s)
+			continue
+		}
+		if _, err := d.cli.ContainerRename(ctx, s.ID, client.ContainerRenameOptions{NewName: x}); err != nil {
+			return nil, &containerErr{x, fmt.Errorf("adopt leftover container %s: rename: %w", old, err)}
+		}
+		delete(managed, old)
+		s.Names = []string{"/" + x}
+		managed[x] = s
+		skip[s.ID] = true
+		event("adopted container %s as %s", old, x)
+	}
+	for _, s := range drop {
+		name, of := containerName(s), s.Labels[resolve.LabelNextOf]
+		if err := d.remove(ctx, s.ID, DefaultStopGrace); err != nil {
+			return nil, &containerErr{name, fmt.Errorf("remove leftover container: %w", err)}
+		}
+		delete(managed, name)
+		skip[s.ID] = true
+		event("removed leftover container %s (an unfinished update of %s)", name, of)
+	}
+	return skip, nil
+}
+
+// holdsAliases reports whether container id is on each of c's networks
+// answering to every one of rollAliases(c).
+func (d *Driver) holdsAliases(ctx context.Context, id string, c model.Container) (bool, error) {
+	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return false, fmt.Errorf("inspect: %w", err)
+	}
+	ns := r.Container.NetworkSettings
+	for _, n := range c.Networks {
+		if ns == nil || ns.Networks[n] == nil {
+			return false, nil
+		}
+		for _, a := range rollAliases(c) {
+			if !slices.Contains(ns.Networks[n].Aliases, a) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // planNetworks decides which wanted networks to create or recreate. A

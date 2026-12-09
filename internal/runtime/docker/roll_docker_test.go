@@ -5,6 +5,7 @@ package docker
 import (
 	"bytes"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -338,5 +339,164 @@ func TestRollLongIntervalCheck(t *testing.T) {
 	}
 	if !slices.ContainsFunc(rep.Events, func(s string) bool { return strings.Contains(s, "rolled container "+name+" start-first") }) {
 		t.Errorf("no roll event: %q", rep.Events)
+	}
+}
+
+// leftoverNext creates (and starts) c's roll container under
+// <name>-next-<suffix> with hash h, as a roll left it when it crashed:
+// answering to the service's aliases (after it rejoined its networks) when
+// withAliases, else with none (before). c's network must exist.
+func (e *env) leftoverNext(c model.Container, suffix, h string, withAliases bool) (string, string) {
+	e.t.Helper()
+	c.ConfigHash = h
+	n := nextContainer(c, suffix)
+	if withAliases {
+		n.Aliases = rollAliases(c)
+	}
+	id, err := e.d.create(e.ctx, n, nil, fileSet{}, 0)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return id, n.Name
+}
+
+func hasEvent(events []string, prefix string) bool {
+	return slices.ContainsFunc(events, func(s string) bool { return strings.HasPrefix(s, prefix) })
+}
+
+func TestApplyAdoptsUnfinishedNext(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, net := e.rollAssignment("h1", wgetHealth)
+	name := a.Containers[0].Name
+	// The network only: web is absent, as after a crash between the roll's
+	// two renames.
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Networks: a.Networks}); err != nil {
+		t.Fatal(err)
+	}
+	id, next := e.leftoverNext(a.Containers[0], "deadbeef", "h1", true)
+
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply: %v (events %q)", err, rep.Events)
+	}
+	if want := "adopted container " + next + " as " + name; !slices.Contains(rep.Events, want) {
+		t.Errorf("events %q, want %q", rep.Events, want)
+	}
+	if hasEvent(rep.Events, "created container") || hasEvent(rep.Events, "removed") {
+		t.Errorf("adoption also created or removed: %q", rep.Events)
+	}
+	got := e.inspect(name)
+	if got.ID != id || !got.State.Running {
+		t.Errorf("%s: same id %v running %v", name, got.ID == id, got.State.Running)
+	}
+	if ep := got.NetworkSettings.Networks[net]; ep == nil || !containsStr(ep.Aliases, "web") {
+		t.Errorf("endpoint %+v", ep)
+	}
+	if e.exists(next) {
+		t.Errorf("%s still exists", next)
+	}
+	for _, n := range e.nextLeft() {
+		if n != name {
+			t.Errorf("temporary container left: %s", n)
+		}
+	}
+	// It stays: the next apply keeps it.
+	rep, err = e.d.Apply(e.ctx, a)
+	if err != nil || len(rep.Events) != 0 || e.inspect(name).ID != id {
+		t.Errorf("second apply: %v %q", err, rep.Events)
+	}
+}
+
+// TestApplyRemovesUnfinishedNextWithoutAliases: a leftover that never took
+// the service's aliases (a crash before it was healthy) is not adopted;
+// the service is created as usual.
+func TestApplyRemovesUnfinishedNextWithoutAliases(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Networks: a.Networks}); err != nil {
+		t.Fatal(err)
+	}
+	id, next := e.leftoverNext(a.Containers[0], "deadbeef", "h1", false)
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply: %v (events %q)", err, rep.Events)
+	}
+	want := "removed leftover container " + next + " (an unfinished update of " + name + ")"
+	if !slices.Contains(rep.Events, want) || !slices.Contains(rep.Events, "created container "+name) {
+		t.Errorf("events %q, want %q and created", rep.Events, want)
+	}
+	if e.exists(id) || e.inspect(name).ID == id {
+		t.Error("the leftover was kept")
+	}
+}
+
+func TestApplyDropsUnfinishedNext(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	before := e.inspect(name).ID
+	id, next := e.leftoverNext(a.Containers[0], "deadbeef", "h2", true)
+
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply: %v (events %q)", err, rep.Events)
+	}
+	want := "removed leftover container " + next + " (an unfinished update of " + name + ")"
+	if !slices.Contains(rep.Events, want) {
+		t.Errorf("events %q, want %q", rep.Events, want)
+	}
+	if hasEvent(rep.Events, "removed container") {
+		t.Errorf("stale removed the leftover again: %q", rep.Events)
+	}
+	if e.exists(id) {
+		t.Error("the leftover still exists")
+	}
+	if got := e.inspect(name); got.ID != before || !got.State.Running {
+		t.Errorf("web: same id %v running %v", got.ID == before, got.State.Running)
+	}
+}
+
+// TestApplyRemovesLeftoverOld: a roll's old container left running beside
+// a working web (a crash before it was removed) is removed as stale, never
+// adopted, and web is kept.
+func TestApplyRemovesLeftoverOld(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	before := e.inspect(name).ID
+	// An old container that had itself been rolled carries LabelNextOf.
+	old := a.Containers[0]
+	old.ConfigHash = "h1"
+	old.Name = name + "-old-deadbeef"
+	old.Labels = maps.Clone(old.Labels)
+	old.Labels[resolve.LabelNextOf] = name
+	oldID, err := e.d.create(e.ctx, old, nil, fileSet{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply: %v (events %q)", err, rep.Events)
+	}
+	if want := "removed container " + old.Name + " (not in the assignment)"; !slices.Equal(rep.Events, []string{want}) {
+		t.Errorf("events %q, want only %q", rep.Events, want)
+	}
+	if e.exists(oldID) {
+		t.Error("the old container still exists")
+	}
+	if got := e.inspect(name); got.ID != before || !got.State.Running {
+		t.Errorf("web: same id %v running %v", got.ID == before, got.State.Running)
 	}
 }

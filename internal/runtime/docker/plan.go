@@ -206,20 +206,79 @@ func decide(c model.Container, ex *container.Summary, imageID string, force bool
 	}
 }
 
-// stale lists the managed containers that the assignment does not want.
-// Run containers are never stale: only the Run methods remove them.
-func stale(cs []container.Summary, want []model.Container, selector map[string]string) []container.Summary {
+// stale lists the managed containers that the assignment does not want,
+// except those whose id is in skip (adopted under a wanted name, or
+// already removed, since cs was listed). Run containers are never stale:
+// only the Run methods remove them.
+func stale(cs []container.Summary, want []model.Container, selector map[string]string, skip map[string]bool) []container.Summary {
 	wanted := map[string]bool{}
 	for _, c := range want {
 		wanted[c.Name] = true
 	}
 	var out []container.Summary
 	for _, c := range cs {
-		if isManaged(c.Labels, selector) && !isRun(c.Labels) && !wanted[containerName(c)] {
+		if isManaged(c.Labels, selector) && !isRun(c.Labels) && !wanted[containerName(c)] && !skip[c.ID] {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// staleGrace is how long a stale container may take to stop: a roll's old
+// container (<name>-old-<suffix>, left by a crash) drains with its
+// service's stop_grace; anything else gets 0, which leaves it to Docker.
+func staleGrace(s container.Summary, want []model.Container) time.Duration {
+	name := containerName(s)
+	for _, c := range want {
+		if strings.HasPrefix(name, c.Name+"-old-") {
+			return stopGrace(c)
+		}
+	}
+	return 0
+}
+
+// leftovers splits the unfinished roll containers a crash left behind:
+// managed, not a run, labelled LabelNextOf=X and named <X>-next-<suffix>.
+// One is adopted as X (adopt[X]) when X is wanted, no managed container is
+// named X, it runs and its config-hash label is wantHash(X); the newest
+// when several are. Every other one is in drop. A roll's old container
+// (<X>-old-<suffix>), which may carry LabelNextOf=X from an earlier roll,
+// is neither: it is never adopted, and stale removes it. A rolled
+// container keeps LabelNextOf equal to its own name and is neither too.
+func leftovers(all []container.Summary, want []model.Container, selector map[string]string) (adopt map[string]container.Summary, drop []container.Summary) {
+	wanted := map[string]model.Container{}
+	for _, c := range want {
+		wanted[c.Name] = c
+	}
+	present := map[string]bool{}
+	var nexts []container.Summary
+	for _, s := range all {
+		if !isManaged(s.Labels, selector) {
+			continue
+		}
+		name := containerName(s)
+		present[name] = true
+		if isRun(s.Labels) {
+			continue
+		}
+		if x := s.Labels[resolve.LabelNextOf]; x != "" && name != x && strings.HasPrefix(name, x+"-next-") {
+			nexts = append(nexts, s)
+		}
+	}
+	// Newest first, so the first adoptable one of each X is adopted.
+	sort.SliceStable(nexts, func(i, j int) bool { return nexts[i].Created > nexts[j].Created })
+	adopt = map[string]container.Summary{}
+	for _, s := range nexts {
+		x := s.Labels[resolve.LabelNextOf]
+		c, ok := wanted[x]
+		_, taken := adopt[x]
+		if ok && !taken && !present[x] && s.State == container.StateRunning && s.Labels[resolve.LabelConfigHash] == wantHash(c) {
+			adopt[x] = s
+			continue
+		}
+		drop = append(drop, s)
+	}
+	return adopt, drop
 }
 
 // networkMatches reports whether an existing network has the subnets and

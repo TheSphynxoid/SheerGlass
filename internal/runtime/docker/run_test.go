@@ -33,12 +33,12 @@ func TestStaleSkipsRunContainers(t *testing.T) {
 		summary("sg-shop_run_0a1b", runLabels, container.StateRunning),
 		summary("sg-shop_run_0a1c", runLabels, container.StateExited),
 	}
-	got := stale(cs, []model.Container{{Name: "sg-shop-web"}}, nil)
+	got := stale(cs, []model.Container{{Name: "sg-shop-web"}}, nil, nil)
 	if len(got) != 1 || containerName(got[0]) != "sg-shop-old" {
 		t.Fatalf("stale = %v, want only sg-shop-old", got)
 	}
 	// An assignment with no containers at all still leaves runs alone.
-	for _, s := range stale(cs, nil, nil) {
+	for _, s := range stale(cs, nil, nil, nil) {
 		if isRun(s.Labels) {
 			t.Fatalf("stale lists run container %s", containerName(s))
 		}

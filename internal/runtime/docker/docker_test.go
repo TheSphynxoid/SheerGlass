@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -58,6 +59,7 @@ func newEnv(t *testing.T) *env {
 	d.Selector = map[string]string{testLabel: id}
 	d.HealthWait = 90 * time.Second
 	d.AuthFile = filepath.Join(root, "no-such-config.json") // missing: anonymous pulls
+	sweepOnce.Do(func() { sweep(d) })
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	e := &env{t: t, d: d, id: id, ctx: ctx, root: root}
 	t.Cleanup(func() {
@@ -67,25 +69,48 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-// cleanup removes every container and network carrying this test's label
-// (managed or not): only objects this test made.
+// cleanup removes every container (with its anonymous volumes) and network
+// carrying this test's label (managed or not): only objects this test made.
 func (e *env) cleanup() {
+	removeTestObjects(e.d, testLabel+"="+e.id, time.Time{})
+	e.d.cli.Close()
+}
+
+var sweepOnce sync.Once
+
+// sweepAge is how old a test object must be for sweep to remove it: far
+// longer than any test run (testTimeout, go test's 10 minute default), so
+// a run in progress elsewhere on the machine is never touched.
+const sweepAge = time.Hour
+
+// sweep removes test objects (any sheerglass.test value) older than
+// sweepAge: those of an earlier run killed before its cleanup ran (a go
+// test timeout, an interrupt).
+func sweep(d *Driver) { removeTestObjects(d, testLabel, time.Now().Add(-sweepAge)) }
+
+// removeTestObjects removes the containers, with their anonymous volumes,
+// and the networks that carry label (a key, or key=value) and, when before
+// is set, were created before it.
+func removeTestObjects(d *Driver, label string, before time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	f := make(client.Filters).Add("label", testLabel+"="+e.id)
-	cs, err := e.d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
+	f := make(client.Filters).Add("label", label)
+	cs, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
 	if err == nil {
 		for _, c := range cs.Items {
-			e.d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
+			if before.IsZero() || time.Unix(c.Created, 0).Before(before) {
+				d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+			}
 		}
 	}
-	ns, err := e.d.cli.NetworkList(ctx, client.NetworkListOptions{Filters: f})
+	ns, err := d.cli.NetworkList(ctx, client.NetworkListOptions{Filters: f})
 	if err == nil {
 		for _, n := range ns.Items {
-			e.d.cli.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{})
+			if before.IsZero() || n.Created.Before(before) {
+				d.cli.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{})
+			}
 		}
 	}
-	e.d.cli.Close()
 }
 
 func (e *env) name(s string) string { return "sg-t" + e.id + "-" + s }
