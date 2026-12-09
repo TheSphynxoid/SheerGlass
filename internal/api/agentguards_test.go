@@ -39,12 +39,14 @@ func TestAgentNeverReachesPlatform(t *testing.T) {
 	op := putMember(t, h.st, org, "opal", RoleOwner, true)
 	agent := putAgent(t, h.st, org, op.ID, []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
 	n := 0
+	checked := map[string]bool{}
 	for _, rt := range routeTable {
 		_, path, _ := strings.Cut(rt.pattern, " ")
-		if rt.access.kind != byOperator && !strings.HasPrefix(path, "/v1/platform/") {
+		if rt.access.kind != byOperator && !rt.access.need.Has(PermOperator) && !strings.HasPrefix(path, "/v1/platform/") {
 			continue
 		}
 		n++
+		checked[rt.pattern] = true
 		method, p := concretePath(rt.pattern)
 		body := ""
 		if method != "GET" && method != "DELETE" {
@@ -59,6 +61,11 @@ func TestAgentNeverReachesPlatform(t *testing.T) {
 				t.Errorf("%s as an agent was held, not refused: %s", rt.pattern, out)
 			}
 			_ = hdr
+		}
+	}
+	for _, p := range []string{"POST /v1/upgrades", "POST /v1/update", "POST /v1/join-tokens"} {
+		if !checked[p] {
+			t.Errorf("%s is not among the routes checked", p)
 		}
 	}
 	if n < 8 {
