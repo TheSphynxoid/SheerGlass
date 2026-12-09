@@ -214,6 +214,11 @@ func TestHealthForms(t *testing.T) {
 	ok(`{path: /healthz, port: 8080}`)
 	wantErr(t, strings.Replace(base, "%s", "    health: {cmd: [a], path: /x}", 1), "health")
 	wantErr(t, strings.Replace(base, "%s", "    health: {interval: 5s}", 1), "health")
+	// An empty health block is no check: refused, not taken as one (it
+	// would leave a service that asks for start-first going stop-first).
+	wantErr(t, strings.Replace(base, "%s", "    health: {}", 1), "health needs exactly one of cmd or path")
+	wantErr(t, strings.Replace(base, "%s", "    health: {cmd: []}", 1), "health needs exactly one of cmd or path")
+	wantErr(t, updateSpec("    update: start-first\n    health: {}\n"), "health needs exactly one of cmd or path")
 	wantErr(t, strings.Replace(base, "%s", "    health: {path: /x, interval: soon}", 1), "interval")
 	wantErr(t, strings.Replace(base, "%s", "    health: {path: /x, timeout: -1}", 1), "timeout")
 }
