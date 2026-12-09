@@ -28,3 +28,26 @@ func runJobScheduler(ctx context.Context, svc jobTicker, every time.Duration) {
 		}
 	}
 }
+
+// oauthSweeper is what the OAuth sweep calls.
+type oauthSweeper interface {
+	SweepOAuth(ctx context.Context) error
+}
+
+// runOAuthSweep cleans up agent access every every, until ctx ends:
+// clients never granted, expired holds and tickets, spent codes
+// (api.Service.SweepOAuth). A failure is logged; the next sweep goes on.
+func runOAuthSweep(ctx context.Context, svc oauthSweeper, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := svc.SweepOAuth(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("sheerglassd: agent access sweep: %v", err)
+			}
+		}
+	}
+}

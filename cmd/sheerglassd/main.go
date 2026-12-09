@@ -312,6 +312,7 @@ func runServe(args []string) error {
 	go loop.Run(ctx)
 	go runAutoUpdates(ctx, srv.Service(), s.cfg.OrgDefault, 5*time.Minute, time.Hour)
 	go runJobScheduler(ctx, srv.Service(), 30*time.Second)
+	go runOAuthSweep(ctx, srv.Service(), time.Hour)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
 	if ph != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
@@ -422,6 +423,16 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", api.NewServer(srv.Service(), surface).Handler())
+	// Agent access: the OAuth endpoints and their discovery documents, on
+	// the public entry only. The issuer follows public.hostname live.
+	oauth := api.RequireClientAddr(api.OAuthHandler(srv.Service(), func() string {
+		if h := host(); h != "" {
+			return "https://" + h
+		}
+		return ""
+	}))
+	mux.Handle("/oauth/", oauth)
+	mux.Handle("/.well-known/", oauth)
 	mux.Handle("/assets/", u.AssetHandler())
 	for _, m := range docs.Mounts {
 		mux.Handle(m, docs.Handler())
@@ -449,6 +460,9 @@ func (s *server) handler(srv *api.Server) (http.Handler, error) {
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", srv.Handler())
+	// Agent access is the public entry's: here, a 404 that says so.
+	mux.Handle("/oauth/", api.OAuthPrivateHandler())
+	mux.Handle("/.well-known/", api.OAuthPrivateHandler())
 	mux.Handle("/assets/", u.AssetHandler())
 	for _, m := range docs.Mounts {
 		mux.Handle(m, docs.Handler())

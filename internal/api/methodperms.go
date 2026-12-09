@@ -23,6 +23,16 @@ var MethodPerms = map[string]Perm{
 	"AccountOrgs":  0,
 	"HasAccounts":  0,
 	"SessionActor": 0,
+	// The OAuth protocol (oauth.go): the caller is a client with no
+	// principal yet. Each checks its own credential (a code and its PKCE
+	// verifier, a device code, a refresh token) or is limited per address
+	// (registration). Consent is the person's, through the UI.
+	"RegisterClient":   0,
+	"StartDevice":      0,
+	"ExchangeCode":     0,
+	"PollDevice":       0,
+	"RefreshGrant":     0,
+	"RevokeOAuthToken": 0,
 
 	// Reads.
 	"App":                PermRead,
@@ -134,6 +144,8 @@ var MethodPerms = map[string]Perm{
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": PermOperator,
 	"JobTick":              PermOperator,
+	// The hourly clean-up of agent access (the scheduler's).
+	"SweepOAuth": PermOperator,
 	// A join token (with replace, for a registered name) can take over a
 	// node, which then receives the registry, tunnel and backup secrets.
 	"MintJoinToken": PermOperator,

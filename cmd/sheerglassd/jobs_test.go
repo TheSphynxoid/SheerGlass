@@ -41,3 +41,33 @@ func TestJobSchedulerTicksUntilCancelled(t *testing.T) {
 		t.Fatal("the scheduler did not stop")
 	}
 }
+
+type fakeSweeper chan struct{}
+
+func (f fakeSweeper) SweepOAuth(context.Context) error {
+	f <- struct{}{}
+	return errors.New("the store is busy")
+}
+
+func TestOAuthSweepRunsUntilCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	f := make(fakeSweeper, 8)
+	done := make(chan struct{})
+	go func() {
+		runOAuthSweep(ctx, f, 10*time.Millisecond)
+		close(done)
+	}()
+	for i := 0; i < 3; i++ { // an error does not stop the loop
+		select {
+		case <-f:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the sweep did not run")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep did not stop")
+	}
+}

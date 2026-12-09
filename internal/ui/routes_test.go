@@ -52,6 +52,8 @@ var serviceWrites = []string{
 	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
 	"SetOperator", "UnlockAccount", "ResetTOTP",
 	"RotateTOTP", "ConfirmRotateTOTP", // the first returns the new seed, shown once
+	// The OAuth protocol: each stores or uses a client, code or token.
+	"RegisterClient", "StartDevice", "ExchangeCode", "PollDevice", "RefreshGrant", "RevokeOAuthToken", "SweepOAuth",
 }
 
 // publicRoutes are the routes a visitor without a session uses: signing in,
