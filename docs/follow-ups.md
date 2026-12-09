@@ -105,6 +105,19 @@ listed.
   container name are not affected. Fix: drain, then disconnect the old
   container once it has no request in flight; or have apps call each
   other by container name.
+- **After a crash in a roll, a service left only with its old container
+  is replaced without waiting for health.** A crash between a roll's two
+  renames leaves `<name>-next-…` serving and `<name>-old-…` draining; the
+  next apply adopts the new one, so nothing stops serving. If the new one
+  is gone too (a second failure, or removed by hand), only `<name>-old-…`
+  remains: the apply creates `<name>` at once, with the service's aliases
+  and no health wait, and removes the old container at its end (with
+  `stop_grace`). Until the new container is ready, calls through an alias
+  can reach it and fail; if it is still not ready when the old one exits,
+  nothing ready serves, for about its startup time less the rest of the
+  apply and the drain. Calls by container name reach only the new one.
+  Fix: treat a running `-old-` like a running `<name>` and roll from it
+  start-first.
 - **On Docker API older than 1.44 a long health interval never rolls.**
   Without `StartInterval` the first check runs after `Interval`, so a
   Docker health check whose `Interval` is at least the agent's health wait

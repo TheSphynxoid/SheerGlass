@@ -390,7 +390,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 // networks, as a roll's new container does once it is healthy (a crash
 // before that leaves it with none): one that does not is removed instead,
 // and c is created as usual. A removed one may hold the aliases and be
-// serving, so it stops with DefaultStopGrace.
+// serving, so it stops with DefaultStopGrace. One that is gone by the time
+// it is inspected, renamed or removed (NotFound) is left out, as stale
+// does: c is then created as usual.
 func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, managed map[string]container.Summary, event func(string, ...any)) (map[string]bool, error) {
 	byName := map[string]model.Container{}
 	for _, c := range cs {
@@ -403,7 +405,15 @@ func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, man
 	for _, x := range slices.Sorted(maps.Keys(adopt)) {
 		s := adopt[x]
 		old := containerName(s)
+		gone := func() {
+			delete(managed, old)
+			skip[s.ID] = true
+		}
 		ok, err := d.holdsAliases(ctx, s.ID, byName[x])
+		if cerrdefs.IsNotFound(err) {
+			gone()
+			continue
+		}
 		if err != nil {
 			return nil, &containerErr{x, fmt.Errorf("leftover container %s: %w", old, err)}
 		}
@@ -412,6 +422,10 @@ func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, man
 			continue
 		}
 		if _, err := d.cli.ContainerRename(ctx, s.ID, client.ContainerRenameOptions{NewName: x}); err != nil {
+			if cerrdefs.IsNotFound(err) {
+				gone()
+				continue
+			}
 			return nil, &containerErr{x, fmt.Errorf("adopt leftover container %s: rename: %w", old, err)}
 		}
 		delete(managed, old)
@@ -422,6 +436,7 @@ func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, man
 	}
 	for _, s := range drop {
 		name, of := containerName(s), s.Labels[resolve.LabelNextOf]
+		// remove already treats NotFound as removed.
 		if err := d.remove(ctx, s.ID, DefaultStopGrace); err != nil {
 			return nil, &containerErr{name, fmt.Errorf("remove leftover container: %w", err)}
 		}

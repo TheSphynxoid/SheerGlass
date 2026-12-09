@@ -408,6 +408,43 @@ func TestApplyAdoptsUnfinishedNext(t *testing.T) {
 	}
 }
 
+// TestApplyAdoptsUnfinishedNextThenRolls: with web absent, a serving
+// leftover of an older hash is adopted all the same, then rolled
+// start-first to the wanted hash.
+func TestApplyAdoptsUnfinishedNextThenRolls(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Networks: a.Networks}); err != nil {
+		t.Fatal(err)
+	}
+	id, next := e.leftoverNext(a.Containers[0], "deadbeef", "h2", true)
+
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply: %v (events %q)", err, rep.Events)
+	}
+	if want := "adopted container " + next + " as " + name; !slices.Contains(rep.Events, want) {
+		t.Errorf("events %q, want %q", rep.Events, want)
+	}
+	if !hasEvent(rep.Events, "rolled container "+name+" start-first") {
+		t.Errorf("events %q, want a start-first roll", rep.Events)
+	}
+	got := e.inspect(name)
+	if got.ID == id || !got.State.Running || got.Config.Labels[resolve.LabelConfigHash] != "h1" {
+		t.Errorf("%s: same id %v running %v hash %q", name, got.ID == id, got.State.Running, got.Config.Labels[resolve.LabelConfigHash])
+	}
+	if e.exists(id) {
+		t.Error("the adopted leftover still exists after the roll")
+	}
+	for _, n := range e.nextLeft() {
+		if n != name {
+			t.Errorf("temporary container left: %s", n)
+		}
+	}
+}
+
 // TestApplyRemovesUnfinishedNextWithoutAliases: a leftover that never took
 // the service's aliases (a crash before it was healthy) is not adopted;
 // the service is created as usual.

@@ -262,9 +262,12 @@ func TestLeftovers(t *testing.T) {
 		{"b: web present", []container.Summary{
 			web, next("sg-a-web-next-deadbeef", "sg-a-web", "h1", container.StateRunning),
 		}, nil, []string{"sg-a-web-next-deadbeef"}},
-		{"c: hash differs", []container.Summary{
-			next("sg-a-web-next-deadbeef", "sg-a-web", "h0", container.StateRunning),
+		{"c: web present, hash differs", []container.Summary{
+			web, next("sg-a-web-next-deadbeef", "sg-a-web", "h0", container.StateRunning),
 		}, nil, []string{"sg-a-web-next-deadbeef"}},
+		{"web absent, hash differs: adopted (then rolled)", []container.Summary{
+			next("sg-a-web-next-deadbeef", "sg-a-web", "h0", container.StateRunning),
+		}, map[string]string{"sg-a-web": "sg-a-web-next-deadbeef"}, nil},
 		{"d: unmanaged with the label", []container.Summary{
 			summary("sg-a-web-next-deadbeef", map[string]string{resolve.LabelNextOf: "sg-a-web", resolve.LabelConfigHash: "h1"}, container.StateRunning),
 		}, nil, nil},

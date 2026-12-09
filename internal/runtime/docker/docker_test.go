@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -72,7 +73,7 @@ func newEnv(t *testing.T) *env {
 // cleanup removes every container (with its anonymous volumes) and network
 // carrying this test's label (managed or not): only objects this test made.
 func (e *env) cleanup() {
-	removeTestObjects(e.d, testLabel+"="+e.id, time.Time{})
+	removeTestObjects(e.d, testLabel+"="+e.id, nil)
 	e.d.cli.Close()
 }
 
@@ -83,22 +84,44 @@ var sweepOnce sync.Once
 // a run in progress elsewhere on the machine is never touched.
 const sweepAge = time.Hour
 
-// sweep removes test objects (any sheerglass.test value) older than
-// sweepAge: those of an earlier run killed before its cleanup ran (a go
-// test timeout, an interrupt).
-func sweep(d *Driver) { removeTestObjects(d, testLabel, time.Now().Add(-sweepAge)) }
+// sweepName matches the names test objects get, capturing the test id:
+// e.name ("sg-t<id>-…", runs "sg-t<id>_run_…"), export_test's
+// "sgtest-<kind>-<id>", and the ingress stream test's "sg-caddy-test-<id>"
+// and "sg-edge-test-<id>".
+var sweepName = regexp.MustCompile(`^(?:sg-t([0-9a-f]{8})[-_]|sgtest-(?:src|lbl|stopped)-([0-9a-f]{8})$|sg-(?:caddy|edge)-test-([0-9a-f]{8})$)`)
+
+// sweepable reports whether an object is a test object for sweep: its name
+// is a test name whose id is its sheerglass.test label's value. A label
+// alone is never enough.
+func sweepable(name string, labels map[string]string) bool {
+	m := sweepName.FindStringSubmatch(name)
+	if m == nil {
+		return false
+	}
+	id := m[1] + m[2] + m[3]
+	return labels[testLabel] == id
+}
+
+// sweep removes test objects (sweepable) older than sweepAge: those of an
+// earlier run killed before its cleanup ran (a go test timeout, an
+// interrupt).
+func sweep(d *Driver) {
+	removeTestObjects(d, testLabel, func(name string, labels map[string]string, created time.Time) bool {
+		return sweepable(name, labels) && created.Before(time.Now().Add(-sweepAge))
+	})
+}
 
 // removeTestObjects removes the containers, with their anonymous volumes,
-// and the networks that carry label (a key, or key=value) and, when before
-// is set, were created before it.
-func removeTestObjects(d *Driver, label string, before time.Time) {
+// and the networks that carry label (a key, or key=value) and that match
+// accepts (nil: all of them).
+func removeTestObjects(d *Driver, label string, match func(name string, labels map[string]string, created time.Time) bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	f := make(client.Filters).Add("label", label)
 	cs, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
 	if err == nil {
 		for _, c := range cs.Items {
-			if before.IsZero() || time.Unix(c.Created, 0).Before(before) {
+			if match == nil || match(containerName(c), c.Labels, time.Unix(c.Created, 0)) {
 				d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 			}
 		}
@@ -106,7 +129,7 @@ func removeTestObjects(d *Driver, label string, before time.Time) {
 	ns, err := d.cli.NetworkList(ctx, client.NetworkListOptions{Filters: f})
 	if err == nil {
 		for _, n := range ns.Items {
-			if before.IsZero() || n.Created.Before(before) {
+			if match == nil || match(n.Name, n.Labels, n.Created) {
 				d.cli.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{})
 			}
 		}
@@ -656,5 +679,33 @@ func TestFilesReadableByNonRootUser(t *testing.T) {
 	}
 	if got := strings.TrimSpace(out.String()); got != "readable" {
 		t.Errorf("non-root read %q", got)
+	}
+}
+
+func TestSweepableNeedsATestNameAndItsLabel(t *testing.T) {
+	lab := func(id string) map[string]string { return map[string]string{testLabel: id} }
+	cases := []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{"sg-tdeadbeef-web", lab("deadbeef"), true},
+		{"sg-tdeadbeef-web-old-01234567", lab("deadbeef"), true},
+		{"sg-tdeadbeef_run_0a1b", lab("deadbeef"), true},
+		{"sgtest-src-deadbeef", lab("deadbeef"), true},
+		{"sg-caddy-test-deadbeef", lab("deadbeef"), true},
+		{"sg-edge-test-deadbeef", lab("deadbeef"), true},
+		{"sg-tdeadbeef-web", lab("cafef00d"), false}, // another test's id
+		{"sg-tdeadbeef-web", nil, false},
+		{"sg-tools-web", lab("deadbeef"), false}, // a real app named t…
+		{"sg-caddy", lab("deadbeef"), false},
+		{"sg-edge", lab("deadbeef"), false},
+		{"galerie-postgres-1", lab("deadbeef"), false},
+		{"sg-caddy-test-deadbeef-x", lab("deadbeef"), false},
+	}
+	for _, c := range cases {
+		if got := sweepable(c.name, c.labels); got != c.want {
+			t.Errorf("sweepable(%q, %v) = %v, want %v", c.name, c.labels, got, c.want)
+		}
 	}
 }

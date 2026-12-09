@@ -240,8 +240,11 @@ func staleGrace(s container.Summary, want []model.Container) time.Duration {
 // leftovers splits the unfinished roll containers a crash left behind:
 // managed, not a run, labelled LabelNextOf=X and named <X>-next-<suffix>.
 // One is adopted as X (adopt[X]) when X is wanted, no managed container is
-// named X, it runs and its config-hash label is wantHash(X); the newest
-// when several are. Every other one is in drop. A roll's old container
+// named X and it runs, whatever its config hash: the newest when several
+// are. With no X, it is the one serving (a crash between the roll's
+// renames), and a different hash is rolled start-first to the wanted one
+// once it holds X, rather than leaving the service to a container created
+// stop-first. Every other one is in drop. A roll's old container
 // (<X>-old-<suffix>), which may carry LabelNextOf=X from an earlier roll,
 // is neither: it is never adopted, and stale removes it. A rolled
 // container keeps LabelNextOf equal to its own name and is neither too.
@@ -270,9 +273,9 @@ func leftovers(all []container.Summary, want []model.Container, selector map[str
 	adopt = map[string]container.Summary{}
 	for _, s := range nexts {
 		x := s.Labels[resolve.LabelNextOf]
-		c, ok := wanted[x]
+		_, ok := wanted[x]
 		_, taken := adopt[x]
-		if ok && !taken && !present[x] && s.State == container.StateRunning && s.Labels[resolve.LabelConfigHash] == wantHash(c) {
+		if ok && !taken && !present[x] && s.State == container.StateRunning {
 			adopt[x] = s
 			continue
 		}
