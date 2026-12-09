@@ -254,6 +254,14 @@
     height: 15px;
     stroke-width: 1.6;
   }
+  .nav-count {
+    margin-left: auto;
+    padding: 0 6px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--color-warn);
+    border: 1px solid color-mix(in srgb, var(--color-warn) 45%, transparent);
+  }
   /* Inside an app: the way back (its label carries the arrow; the icon
      shows only on the narrow rail) and the app's name over its sections. */
   .nav-back .icon {

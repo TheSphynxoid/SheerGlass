@@ -463,6 +463,13 @@ listed.
 - **The stream code depends on vendored htmx and sse-extension internals.**
   The hidden-tab pause and focus restore rely on htmx 2.0.11 and sse 2.2.4.
   Re-check them on any upgrade.
+- **The Approvals page re-authenticates with the authenticator code only.**
+  Provider sign-in (OIDC, `max_age=0`) comes with milestone 3. A code that
+  signed the session in cannot be used again, so a person who approves right
+  after signing in waits for the next code.
+- **The Approvals page does not yet show a deploy's old and new image
+  references per service.** It shows the request's summary and its masked
+  body. The per-service view comes with the app profile (builds, B1).
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 

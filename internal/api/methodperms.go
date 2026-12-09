@@ -40,6 +40,12 @@ var MethodPerms = map[string]Perm{
 	"PendingAuthorize": PermRead,
 	"ConsentDevice":    PermRead,
 	"ConsentCode":      PermRead,
+	// Approvals (holds.go): a person in a web session decides their own
+	// agents' held requests; an agent may never call them.
+	"Approvals":      PermRead,
+	"Reauthenticate": PermRead,
+	"ApproveHold":    PermRead,
+	"DenyHold":       PermRead,
 
 	// Reads.
 	"App":                PermRead,
@@ -205,6 +211,10 @@ var neverForAgents = map[string]bool{
 	"ConsentDevice":        true,
 	"ConsentCode":          true,
 	"RevokeGrant":          true,
+	"Approvals":            true,
+	"Reauthenticate":       true,
+	"ApproveHold":          true,
+	"DenyHold":             true,
 }
 
 // neverForAgentsWhat is what each method does, for the refusal: "agents
@@ -221,6 +231,10 @@ var neverForAgentsWhat = map[string]string{
 	"ConsentDevice":        "grant consent",
 	"ConsentCode":          "grant consent",
 	"RevokeGrant":          "revoke grants",
+	"Approvals":            "list requests waiting for approval",
+	"Reauthenticate":       "confirm a person with their authenticator",
+	"ApproveHold":          "approve requests",
+	"DenyHold":             "deny requests",
 }
 
 // refuseAgent is the KindForbidden refusal when a is an agent calling

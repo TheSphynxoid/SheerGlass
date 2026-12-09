@@ -640,6 +640,24 @@ func (s *Store) KnownCommand(ctx context.Context, org, account, app, argvHash st
 
 // ---- sessions ----
 
+// SessionReauth is when the session whose stored (hashed) id is sessionHash
+// last proved its person's authenticator: the zero time if never;
+// ErrNotFound if there is no such session.
+func (s *Store) SessionReauth(ctx context.Context, sessionHash string) (time.Time, error) {
+	var at int64
+	err := s.q.QueryRowContext(ctx, `SELECT reauth_at FROM sessions WHERE id_hash=?`, sessionHash).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrNotFound
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	if at == 0 {
+		return time.Time{}, nil
+	}
+	return time.Unix(0, at).UTC(), nil
+}
+
 // SetReauth records when the session whose stored (hashed) id is
 // sessionHash last proved its person's authenticator; ErrNotFound if there
 // is no such session.

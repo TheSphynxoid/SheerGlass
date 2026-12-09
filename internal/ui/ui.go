@@ -155,6 +155,14 @@ var routes = []struct {
 	{Route{http.MethodPost, "/device", api.ClassPublic}, action, needRead, (*UI).deviceConsent},
 	{Route{http.MethodGet, "/oauth/authorize", api.ClassPublic}, page, needRead, (*UI).authorizePage},
 	{Route{http.MethodPost, "/oauth/authorize", api.ClassPublic}, action, needRead, (*UI).authorizeConsent},
+	// Approvals: a person decides their agents' held requests, after
+	// proving their authenticator. Served on both listeners: a hold's
+	// approval_url names the public hostname.
+	{Route{http.MethodGet, "/approvals", api.ClassPublic}, page, needRead, (*UI).approvalsPage},
+	{Route{http.MethodGet, "/approvals/{id}", api.ClassPublic}, page, needRead, (*UI).approvalPage},
+	{Route{http.MethodPost, "/approvals/reauth", api.ClassPublic}, action, needRead, (*UI).approvalReauth},
+	{Route{http.MethodPost, "/approvals/{id}/approve", api.ClassPublic}, action, needRead, (*UI).approveHold},
+	{Route{http.MethodPost, "/approvals/{id}/deny", api.ClassPublic}, action, needRead, (*UI).denyHold},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},

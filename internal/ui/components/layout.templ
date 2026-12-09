@@ -38,6 +38,9 @@ type LayoutProps struct {
 	// caller leaves Operator and UpdateNotice unset too).
 	Operator, PlatformOnly bool
 	Public bool
+	// Pending is how many requests wait for the signed-in person's
+	// approval; the sidebar shows it beside Approvals.
+	Pending int
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form
@@ -86,7 +89,7 @@ templ Layout(p LayoutProps) {
 			if p.Context != nil {
 				@ContextSidebar(*p.Context, p.Version)
 			} else {
-				@SidebarWith(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public)
+				@SidebarPending(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.Pending)
 			}
 			<div class="shell-main">
 				@Topbar(p)

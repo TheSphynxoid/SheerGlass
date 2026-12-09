@@ -32,9 +32,9 @@ var notServiceCalls = map[string]string{
 }
 
 // shellReads are the read-level methods (*UI).shell reaches (the breadcrumb's
-// node, the update notice); a platform route renders it only for a session
+// node, the update notice, the pending approvals count); a platform route renders it only for a session
 // with an organisation.
-var shellReads = []string{"Nodes", "UpdateAvailable"}
+var shellReads = []string{"Nodes", "UpdateAvailable", "Approvals"}
 
 // Every route's need covers every *api.Service method its handler reaches
 // (api.MethodPerms). Routes without a session need nothing and reach only

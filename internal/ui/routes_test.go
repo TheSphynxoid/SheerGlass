@@ -26,6 +26,7 @@ var readRouteExempt = map[string]string{
 	// pages carry no credential.
 	"GET /device":          "public entry only; consent_test.go checks the page carries no credential",
 	"GET /oauth/authorize": "public entry only; consent_test.go checks the page carries no credential",
+	"GET /approvals/{id}":  "needs a hold; approvals_test.go checks the page shows only the masked request",
 }
 
 // serviceReads are the *api.Service methods that change nothing: no row,
@@ -42,7 +43,7 @@ var serviceReads = []string{
 	// entries (the operator's reads are recorded in the platform log), and a read
 	// which only writes audit entries counts as a read.
 	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites",
-	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "Grants", "ApprovalState", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
+	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "Grants", "ApprovalState", "Approvals", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
 // serviceWrites are the *api.Service methods that change state or write an
@@ -63,6 +64,8 @@ var serviceWrites = []string{
 	// Consent: PendingCode counts wrong codes; the others approve or deny
 	// a code and audit it.
 	"PendingCode", "ConsentDevice", "ConsentCode",
+	// Approvals: re-authentication counts failures and records the session's time; deciding changes a hold.
+	"Reauthenticate", "ApproveHold", "DenyHold",
 }
 
 // publicRoutes are the routes a visitor without a session uses: signing in,

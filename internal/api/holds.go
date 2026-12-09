@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -256,6 +257,231 @@ func (s *Service) ApprovalState(ctx context.Context, a Actor, id string) (Approv
 		state = "expired"
 	}
 	return ApprovalStateView{ID: h.ID, State: state, Summary: h.Summary, ExpiresAt: h.ExpiresAt, TicketUntil: h.TicketUntil}, nil
+}
+
+const (
+	// reauthFor is how long one authenticator code covers approving: an
+	// approval needs the session's last code to be no older than this.
+	reauthFor = 5 * time.Minute
+	// ticketFor is how long an approved hold's ticket works.
+	ticketFor = 5 * time.Minute
+)
+
+var (
+	errReauthNeeded = serviceErr(KindForbidden, "Enter a code from your authenticator first: approving needs one from the last 5 minutes.")
+	errReauthRefuse = serviceErr(KindForbidden, "That code was not accepted.")
+	errReauthLocked = serviceErr(KindForbidden, "Too many wrong codes. Try again in 15 minutes.")
+	errHoldDecided  = serviceErr(KindConflict, "This request is no longer waiting for a decision: it was decided, or it ran out.")
+)
+
+// HoldView is a pending hold as the Approvals page shows it. Masked is the
+// request with every secret value replaced (canonicalRequest): never a
+// value. CanDecide is set for the hold's own person only.
+type HoldView struct {
+	ID, Agent, Person, Summary string
+	Masked                     json.RawMessage
+	Created, Expires           time.Time
+	CanDecide                  bool
+}
+
+// Approvals lists the pending holds of the person's agents; an owner also
+// sees the organisation's, marked by their person and not decidable. Oldest
+// first.
+func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
+	if err := refuseAgent(a, "Approvals"); err != nil {
+		return nil, err
+	}
+	if err := needPerm(a, PermRead); err != nil {
+		return nil, err
+	}
+	if a.Account == "" {
+		return []HoldView{}, nil // an integration token has no agents
+	}
+	account := a.Account
+	if role, err := s.callerRole(ctx, s.st, a); err == nil && role == RoleOwner {
+		account = ""
+	}
+	hs, err := s.st.Holds(ctx, a.Org, account, "pending")
+	if err != nil {
+		return nil, fmt.Errorf("api: approvals: %w", err)
+	}
+	now := s.now()
+	people, agents := map[string]string{}, map[string]string{}
+	out := []HoldView{}
+	for _, h := range hs {
+		if !h.ExpiresAt.After(now) {
+			continue
+		}
+		person, ok := people[h.AccountID]
+		if !ok {
+			if acc, err := s.st.Account(ctx, h.AccountID); err == nil {
+				person = acc.Name
+			}
+			people[h.AccountID] = person
+		}
+		agent, ok := agents[h.GrantID]
+		if !ok {
+			agent = "an agent"
+			if g, err := s.st.Grant(ctx, h.GrantID); err == nil {
+				agent = g.ClientID
+				if c, err := s.st.OAuthClient(ctx, g.ClientID); err == nil {
+					agent = c.Name
+				}
+			}
+			agents[h.GrantID] = agent
+		}
+		out = append(out, HoldView{ID: h.ID, Agent: agent, Person: person, Summary: h.Summary, Masked: h.MaskedRequest,
+			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account})
+	}
+	return out, nil
+}
+
+// decider checks that a is a person in a web session whose hash is
+// sessionHash (the browser that is deciding).
+func decider(a Actor, method, sessionHash string) error {
+	if err := refuseAgent(a, method); err != nil {
+		return err
+	}
+	if err := needPerm(a, PermRead); err != nil {
+		return err
+	}
+	if a.Account == "" || a.SessionHash == "" || a.SessionHash != sessionHash {
+		return serviceErr(KindForbidden, "forbidden: approvals are decided by a person signed in to the web UI")
+	}
+	return nil
+}
+
+// Reauthenticate proves the person at the session sessionHash holds their
+// authenticator: a current code, counted against the account's sign-in lock
+// as a sign-in's are, and never accepted twice. It records the time on the
+// session, which covers approving for reauthFor. The code reaches no log,
+// error or audit entry.
+func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code string) error {
+	if err := decider(a, "Reauthenticate", sessionHash); err != nil {
+		return err
+	}
+	ctx = a.with(ctx)
+	acc, err := s.st.Account(ctx, a.Account)
+	if err != nil {
+		return fmt.Errorf("api: reauthenticate: %w", err)
+	}
+	now := s.now()
+	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
+	if err != nil {
+		return err
+	}
+	refuse := func(reason string, e error) error {
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.reauth.refused", Target: a.Name,
+			Data: map[string]any{"reason": reason}}); err != nil {
+			return fmt.Errorf("api: reauthenticate: %w", err)
+		}
+		return e
+	}
+	if !ok {
+		return refuse("locked", errReauthLocked)
+	}
+	good := false
+	if acc.TOTP == totpConfirmed {
+		if good, err = s.useCode(ctx, acc, code, now); err != nil {
+			return err
+		}
+	}
+	if !good {
+		if err := s.failed(ctx, acc, n, now); err != nil {
+			return err
+		}
+		return refuse("code", errReauthRefuse)
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := tx.SetReauth(ctx, sessionHash, now); err != nil {
+			return err
+		}
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.reauth", Target: a.Name})
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return serviceErr(KindForbidden, "forbidden: this session has ended")
+	}
+	return memberErr("reauthenticate", err)
+}
+
+// ownHold is the pending, unexpired hold id of a's own agents; anyone
+// else's is not found, and one no longer waiting is a conflict.
+func (s *Service) ownHold(ctx context.Context, tx *store.Store, a Actor, id string, now time.Time) (store.ApprovalHold, error) {
+	h, err := tx.Hold(ctx, id)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (h.OrgID != a.Org || h.AccountID != a.Account)) {
+		return store.ApprovalHold{}, serviceErr(KindNotFound, "no approval %q", id)
+	}
+	if err != nil {
+		return store.ApprovalHold{}, err
+	}
+	if h.State != "pending" || !h.ExpiresAt.After(now) {
+		return store.ApprovalHold{}, errHoldDecided
+	}
+	return h, nil
+}
+
+// decide moves a's own hold id to state and audits action, with the
+// method and summary, never the request.
+func (s *Service) decide(ctx context.Context, a Actor, id, state, action string, ticket time.Duration, check func(tx *store.Store, now time.Time) error) error {
+	ctx = a.with(ctx)
+	now := s.now()
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		h, err := s.ownHold(ctx, tx, a, id, now)
+		if err != nil {
+			return err
+		}
+		if check != nil {
+			if err := check(tx, now); err != nil {
+				return err
+			}
+		}
+		var until time.Time
+		if ticket > 0 {
+			until = now.Add(ticket)
+		}
+		if err := tx.DecideHold(ctx, id, state, until); err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: id,
+			Data: map[string]any{"method": h.Method, "summary": h.Summary, "grant": h.GrantID}})
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return errHoldDecided
+	}
+	return memberErr("decide hold", err)
+}
+
+// ApproveHold approves the person's own pending hold: the session must
+// have re-authenticated in the last reauthFor, and the hold gives its agent
+// a ticket for ticketFor. Audited as approval.approve.
+func (s *Service) ApproveHold(ctx context.Context, a Actor, sessionHash, id string) error {
+	if err := decider(a, "ApproveHold", sessionHash); err != nil {
+		return err
+	}
+	return s.decide(ctx, a, id, "approved", "approval.approve", ticketFor, func(tx *store.Store, now time.Time) error {
+		at, err := tx.SessionReauth(ctx, sessionHash)
+		if errors.Is(err, store.ErrNotFound) {
+			return serviceErr(KindForbidden, "forbidden: this session has ended")
+		}
+		if err != nil {
+			return err
+		}
+		if at.IsZero() || now.Sub(at) > reauthFor || at.After(now) {
+			return errReauthNeeded
+		}
+		return nil
+	})
+}
+
+// DenyHold denies the person's own pending hold. It needs no code: saying
+// no is always safe. Audited as approval.deny.
+func (s *Service) DenyHold(ctx context.Context, a Actor, sessionHash, id string) error {
+	if err := decider(a, "DenyHold", sessionHash); err != nil {
+		return err
+	}
+	return s.decide(ctx, a, id, "denied", "approval.deny", 0, nil)
 }
 
 func (s *Server) handleApprovalState(w http.ResponseWriter, r *http.Request, p principal) {

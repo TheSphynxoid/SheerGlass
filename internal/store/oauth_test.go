@@ -410,9 +410,18 @@ func TestSetReauth(t *testing.T) {
 	if _, err := s.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES('o','sh',1,1,'a')`); err != nil {
 		t.Fatal(err)
 	}
+	if got, err := s.SessionReauth(ctx, "sh"); err != nil || !got.IsZero() {
+		t.Errorf("before = %v, %v; want zero", got, err)
+	}
 	at := time.Now()
 	if err := s.SetReauth(ctx, "sh", at); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := s.SessionReauth(ctx, "sh"); err != nil || !got.Equal(at) {
+		t.Errorf("after = %v, %v; want %v", got, err, at)
+	}
+	if _, err := s.SessionReauth(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing session = %v", err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM sessions WHERE reauth_at=?`, at.UnixNano()); n != 1 {
 		t.Error("reauth not stored")

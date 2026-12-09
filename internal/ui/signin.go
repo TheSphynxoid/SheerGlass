@@ -213,6 +213,16 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 		// no node name.
 		l.Public, l.Operator, l.UpdateNotice, l.Node = true, false, "", ""
 	}
+	if q.sess.Org != "" {
+		// The requests waiting for this person (not an owner's view of others').
+		if hs, err := u.svc.Approvals(r.Context(), q.actor); err == nil {
+			for _, h := range hs {
+				if h.CanDecide {
+					l.Pending++
+				}
+			}
+		}
+	}
 	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
 	if err != nil {
 		log.Printf("sheerglassd: ui: organisations for the switcher: %v", err)

@@ -1,5 +1,7 @@
 package components
 
+import "strconv"
+
 // NavItem is one sidebar entry.
 type NavItem struct {
 	Key, Label, Href, Icon string
@@ -18,6 +20,7 @@ var Nav = []NavItem{
 	{"audit", "Audit", "/audit", "file-text"},
 	{"members", "Members", "/members", "users"},
 	{"tokens", "Tokens", "/tokens", "key"},
+	{"approvals", "Approvals", "/approvals", "check"},
 }
 
 // PlatformNav is the operator's group of the sidebar, in order: what an
@@ -82,17 +85,23 @@ templ Sidebar(active, version string) {
 // screens (an operator of no organisation has none);
 // public drops the screens only the box's owner has (NavFor).
 templ SidebarWith(active, version string, platform, only, public bool) {
+	@SidebarPending(active, version, platform, only, public, 0)
+}
+
+// SidebarPending is SidebarWith with the number of requests waiting for the
+// signed-in person's approval shown beside Approvals (nothing when 0).
+templ SidebarPending(active, version string, platform, only, public bool, pending int) {
 	@sidebarShell(version) {
 		<nav class="nav" aria-label="Main">
 			if !only {
 				for _, it := range NavFor(public) {
-					@navEntry(it, it.Key == active)
+					@navEntry(it, it.Key == active, pending)
 				}
 			}
 			if platform {
 				<div class="nav-title nav-group" id="nav-platform">Platform</div>
 				for _, it := range PlatformNav {
-					@navEntry(it, it.Key == active)
+					@navEntry(it, it.Key == active, 0)
 				}
 			}
 		</nav>
@@ -112,17 +121,23 @@ templ ContextSidebar(c NavContext, version string) {
 			</a>
 			<div class="nav-title" title={ c.Title }>{ c.Title }</div>
 			for _, it := range c.Items {
-				@navEntry(it, it.Key == c.Active)
+				@navEntry(it, it.Key == c.Active, 0)
 			}
 		</nav>
 	}
 }
 
 // navEntry is one sidebar entry.
-templ navEntry(it NavItem, on bool) {
+templ navEntry(it NavItem, on bool, pending int) {
 	<a class="nav-item" href={ templ.SafeURL(it.Href) } title={ it.Label } { current(on)... }>
 		@Icon(it.Icon)
 		<span class="nav-label">{ it.Label }</span>
+		if it.Key == "approvals" && pending > 0 {
+			<span class="nav-count">
+				{ strconv.Itoa(pending) }
+				<span class="sr-only">{ " pending" }</span>
+			</span>
+		}
 	</a>
 }
 

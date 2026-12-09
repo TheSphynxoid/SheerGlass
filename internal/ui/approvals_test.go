@@ -1,0 +1,320 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// The Approvals page: a person re-proves their authenticator, then approves
+// or denies the risky requests their agents hold.
+
+const maskedBody = `{"method":"POST","pattern":"PUT /v1/apps/{app}/secrets/{name}","path":{"app":"_platform","name":"TUNNEL"},"query":{},"body":{"value":"••••"}}`
+
+// putHold stores a pending hold of grantID's agent for account.
+func putHold(t *testing.T, f *uiFixture, id, grant, account, masked string) {
+	t.Helper()
+	now := time.Now().UTC()
+	err := f.st.PutHold(context.Background(), store.ApprovalHold{ID: id, OrgID: fixtureOrg, GrantID: grant, AccountID: account,
+		Method: "SetSecret", Pattern: "PUT /v1/apps/{app}/secrets/{name}", Summary: "set the secret TUNNEL of the platform itself",
+		RequestHash: "hash-" + id, MaskedRequest: json.RawMessage(masked), State: "pending",
+		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *uiFixture) advance(d time.Duration) {
+	f.clock.mu.Lock()
+	f.clock.t = f.clock.t.Add(d)
+	f.clock.mu.Unlock()
+}
+
+// reauth posts a fresh authenticator code of a.
+func (f *uiFixture) reauth(t *testing.T, a *testAccount, id string, code string) *http.Response {
+	t.Helper()
+	if code == "" {
+		code = totpAt(a.Secret, f.clock.next())
+	}
+	return f.post(t, "/approvals/reauth", url.Values{"code": {code}, "id": {id}})
+}
+
+func holdState(t *testing.T, f *uiFixture, id string) store.ApprovalHold {
+	t.Helper()
+	h, err := f.st.Hold(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestApproveNeedsFreshCode(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read", "write"})
+	putHold(t, f, "h1", "g1", dana.ID, maskedBody)
+	putHold(t, f, "h2", "g1", dana.ID, maskedBody)
+	f.signIn(t)
+
+	// No re-authentication yet: refused, the hold untouched.
+	res := f.post(t, "/approvals/h1/approve", nil)
+	if res.StatusCode == http.StatusSeeOther || res.StatusCode < 400 {
+		t.Fatalf("approve without a code: %d", res.StatusCode)
+	}
+	if s := holdState(t, f, "h1").State; s != "pending" {
+		t.Fatalf("state after a refused approve = %s", s)
+	}
+
+	// A wrong code does not count.
+	if res := f.reauth(t, dana, "h1", "000000"); res.StatusCode < 400 {
+		t.Fatalf("reauth with a wrong code: %d", res.StatusCode)
+	}
+	if res := f.post(t, "/approvals/h1/approve", nil); res.StatusCode < 400 {
+		t.Fatalf("approve after a wrong code: %d", res.StatusCode)
+	}
+
+	// A fresh code, then approve: the hold gets a 5 minute ticket.
+	if res := f.reauth(t, dana, "h1", ""); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/approvals/h1" {
+		t.Fatalf("reauth: %d to %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if res := f.post(t, "/approvals/h1/approve", nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("approve after a fresh code: %d", res.StatusCode)
+	}
+	h := holdState(t, f, "h1")
+	if h.State != "approved" {
+		t.Fatalf("state = %s, want approved", h.State)
+	}
+	if d := h.TicketUntil.Sub(f.clock.Now()); d < 4*time.Minute+50*time.Second || d > 5*time.Minute+time.Second {
+		t.Errorf("ticket lasts %v, want 5 minutes", d)
+	}
+
+	// One code covers the next approval within 5 minutes...
+	f.advance(4 * time.Minute)
+	if res := f.post(t, "/approvals/h2/approve", nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("second approve within 5 minutes: %d", res.StatusCode)
+	}
+
+	// ...but not one 6 minutes on.
+	putHold(t, f, "h3", "g1", dana.ID, maskedBody)
+	f.advance(6 * time.Minute)
+	if res := f.post(t, "/approvals/h3/approve", nil); res.StatusCode < 400 {
+		t.Fatalf("approve with a 6 minute old code: %d", res.StatusCode)
+	}
+	if s := holdState(t, f, "h3").State; s != "pending" {
+		t.Fatalf("state after a stale approve = %s", s)
+	}
+	f.reauth(t, dana, "h3", "")
+	if res := f.post(t, "/approvals/h3/approve", nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("approve after a new code: %d", res.StatusCode)
+	}
+
+	// A decided hold cannot be decided again.
+	if res := f.post(t, "/approvals/h3/deny", nil); res.StatusCode < 400 {
+		t.Errorf("deny of an approved hold: %d", res.StatusCode)
+	}
+}
+
+func TestApprovalReauthReplayAndLock(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read"})
+	putHold(t, f, "h1", "g1", dana.ID, maskedBody)
+	f.signIn(t)
+	// The code that signed this session in is spent: it cannot re-authenticate.
+	f.clock.mu.Lock()
+	used := totpAt(dana.Secret, f.clock.t)
+	f.clock.mu.Unlock()
+	if res := f.reauth(t, dana, "h1", used); res.StatusCode < 400 {
+		t.Errorf("replayed code: %d", res.StatusCode)
+	}
+	// Wrong codes count toward the account's lock, as sign-in's do.
+	for range 12 {
+		f.reauth(t, dana, "h1", "000000")
+	}
+	if res := f.reauth(t, dana, "h1", ""); res.StatusCode < 400 {
+		t.Errorf("a right code after many wrong ones: %d", res.StatusCode)
+	}
+	if res := f.post(t, "/approvals/h1/approve", nil); res.StatusCode < 400 {
+		t.Errorf("approve with no re-authentication: %d", res.StatusCode)
+	}
+}
+
+func TestApprovalOnlyTheHoldsPersonDecides(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	eli := f.account(t, "eli", api.RoleDeployer)
+	putUIGrant(t, f, "g-eli", eli.ID, []string{"read"})
+	putHold(t, f, "h-eli", "g-eli", eli.ID, maskedBody)
+	_ = dana
+
+	f.signIn(t) // dana, the owner
+	f.reauth(t, dana, "", "")
+	for _, act := range []string{"approve", "deny"} {
+		if res := f.post(t, "/approvals/h-eli/"+act, nil); res.StatusCode < 400 {
+			t.Errorf("owner %s of eli's hold: %d", act, res.StatusCode)
+		}
+	}
+	if s := holdState(t, f, "h-eli").State; s != "pending" {
+		t.Fatalf("eli's hold = %s", s)
+	}
+
+	// Another member does not even see it.
+	other := f.account(t, "fay", api.RoleDeployer)
+	f.signInAs(t, other)
+	if b := f.pageText(t, f.client, "/approvals"); strings.Contains(b, "h-eli") {
+		t.Error("fay sees eli's hold")
+	}
+	if res := f.get(t, f.client, "/approvals/h-eli", nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("fay's GET of eli's hold: %d", res.StatusCode)
+	}
+}
+
+func TestOwnerSeesButCannotApprove(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	eli := f.account(t, "eli", api.RoleDeployer)
+	putUIGrant(t, f, "g-eli", eli.ID, []string{"read"})
+	putUIGrant(t, f, "g-dana", dana.ID, []string{"read"})
+	putHold(t, f, "h-eli", "g-eli", eli.ID, maskedBody)
+	putHold(t, f, "h-dana", "g-dana", dana.ID, maskedBody)
+
+	f.signIn(t)
+	b := f.pageText(t, f.client, "/approvals")
+	for _, want := range []string{"h-eli", "for eli", "h-dana", "/approvals/h-dana"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the owner's approvals page lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "/approvals/h-eli/approve") || strings.Contains(b, "/approvals/h-eli/deny") {
+		t.Error("the owner's list has buttons for eli's hold")
+	}
+	d := f.pageText(t, f.client, "/approvals/h-eli")
+	if !strings.Contains(d, "for eli") || strings.Contains(d, "/approvals/h-eli/approve") || strings.Contains(d, "/approvals/h-eli/deny") {
+		t.Errorf("the owner's page of eli's hold has buttons or no name:\n%s", d)
+	}
+	mine := f.pageText(t, f.client, "/approvals/h-dana")
+	if !strings.Contains(mine, "/approvals/h-dana/approve") || !strings.Contains(mine, "/approvals/h-dana/deny") || !strings.Contains(mine, `action="/approvals/reauth"`) {
+		t.Errorf("dana's own hold page lacks its forms:\n%s", mine)
+	}
+	if strings.Contains(mine, "for dana") {
+		t.Error("a person's own hold is marked for someone else")
+	}
+
+	// The service says the same.
+	vs, err := f.svc.Approvals(context.Background(), apiActor(f, dana))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vs {
+		if v.CanDecide != (v.Person == "dana") {
+			t.Errorf("hold %s for %s: CanDecide = %v", v.ID, v.Person, v.CanDecide)
+		}
+	}
+	if len(vs) != 2 {
+		t.Errorf("owner sees %d holds, want 2", len(vs))
+	}
+}
+
+// apiActor is a's actor in the fixture's organisation, as a session has it.
+func apiActor(f *uiFixture, a *testAccount) api.Actor {
+	act, err := f.svc.SessionActor(context.Background(), a.ID, fixtureOrg)
+	if err != nil {
+		panic(err)
+	}
+	return act
+}
+
+func TestApprovalsPageMasksSecrets(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read"})
+	putHold(t, f, "h1", "g1", dana.ID, maskedBody)
+	// A body that is not JSON is held by its hash only: the page says it
+	// is not shown, and shows no empty area.
+	putHold(t, f, "h2", "g1", dana.ID, `{"method":"POST","pattern":"POST /v1/x","path":{},"query":{},"body_sha256":"`+strings.Repeat("ab", 32)+`"}`)
+	f.signIn(t)
+
+	b := f.pageText(t, f.client, "/approvals/h1")
+	for _, want := range []string{"set the secret TUNNEL of the platform itself", "••••", "Claude Code"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the hold page lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "request body is not shown") {
+		t.Error("a JSON body is reported as not shown")
+	}
+	b = f.pageText(t, f.client, "/approvals/h2")
+	if !strings.Contains(b, "request body is not shown") {
+		t.Errorf("a non-JSON body is not reported:\n%s", b)
+	}
+	l := f.pageText(t, f.client, "/approvals")
+	if !strings.Contains(l, "set the secret TUNNEL of the platform itself") {
+		t.Error("the list lacks the summary")
+	}
+}
+
+func TestApprovalAuditNoValues(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read"})
+	putHold(t, f, "h1", "g1", dana.ID, maskedBody)
+	putHold(t, f, "h2", "g1", dana.ID, maskedBody)
+	f.signIn(t)
+	code := totpAt(dana.Secret, f.clock.next())
+	f.reauth(t, dana, "h1", code)
+	f.post(t, "/approvals/h1/approve", nil)
+	f.post(t, "/approvals/h2/deny", nil)
+
+	entries, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		raw, _ := json.Marshal(e)
+		if strings.Contains(string(raw), code) || strings.Contains(string(raw), "••••") || strings.Contains(string(raw), "TUNNEL\"") && strings.Contains(string(raw), "value") {
+			t.Errorf("audit entry %s carries a code or a request: %s", e.Action, raw)
+		}
+		if strings.HasPrefix(e.Action, "approval.") {
+			seen[e.Action] = true
+			if e.Actor != "dana" {
+				t.Errorf("%s actor = %q, want the person", e.Action, e.Actor)
+			}
+		}
+	}
+	for _, a := range []string{"approval.approve", "approval.deny"} {
+		if !seen[a] {
+			t.Errorf("no %s entry", a)
+		}
+	}
+	// Denied holds stay denied; the denial needed no code.
+	if s := holdState(t, f, "h2").State; s != "denied" {
+		t.Errorf("h2 = %s, want denied", s)
+	}
+}
+
+func TestApprovalsNavCount(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	eli := f.account(t, "eli", api.RoleDeployer)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read"})
+	putUIGrant(t, f, "g-eli", eli.ID, []string{"read"})
+	f.signIn(t)
+	if b := f.pageText(t, f.client, "/apps"); strings.Contains(b, `class="nav-count"`) {
+		t.Error("the nav shows a count with nothing pending")
+	}
+	putHold(t, f, "h1", "g1", dana.ID, maskedBody)
+	putHold(t, f, "h2", "g1", dana.ID, maskedBody)
+	putHold(t, f, "h-eli", "g-eli", eli.ID, maskedBody)
+	if b := f.pageText(t, f.client, "/apps"); !strings.Contains(b, `class="nav-count"`) || !strings.Contains(b, `nav-count">2 `) {
+		t.Error("the nav does not count dana's two pending holds (not eli's)")
+	}
+}

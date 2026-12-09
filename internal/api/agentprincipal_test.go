@@ -275,6 +275,13 @@ func TestNeverForAgents(t *testing.T) {
 			return svc.ConsentDevice(ctx, a, "BCDF-GHJK", Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
 		},
 		"RevokeGrant": func() error { return svc.RevokeGrant(ctx, a, "g1") },
+		"Approvals": func() error {
+			_, err := svc.Approvals(ctx, a)
+			return err
+		},
+		"Reauthenticate": func() error { return svc.Reauthenticate(ctx, a, "sh", "123456") },
+		"ApproveHold":    func() error { return svc.ApproveHold(ctx, a, "sh", "h1") },
+		"DenyHold":       func() error { return svc.DenyHold(ctx, a, "sh", "h1") },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

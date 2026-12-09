@@ -1,0 +1,157 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// ApprovalRow is one request an agent holds for approval. Body is the
+// request as a person may see it: every secret value is already masked.
+type ApprovalRow struct {
+	ID, Agent, Person, Summary string
+	Created, Expires           string
+	// CanDecide: the session is the hold's own person and may approve or
+	// deny it. For someone else's hold the page has no buttons.
+	CanDecide bool
+	// Body is the masked request, formatted; "" when none is shown.
+	Body string
+	// BodyHidden: the request had a body that is not shown (it is not JSON,
+	// so it could not be masked); only its hash is held.
+	BodyHidden bool
+}
+
+// ApprovalsProps is the Approvals page.
+type ApprovalsProps struct {
+	Layout components.LayoutProps
+	Rows   []ApprovalRow
+	Notice *Notice
+}
+
+// ApprovalProps is one request's page. Row is nil when the request is no
+// longer waiting; State then says what became of it (approved, denied,
+// used or expired).
+type ApprovalProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	ID     string
+	Row    *ApprovalRow
+	State  string
+	// Summary of a request that is no longer waiting.
+	Summary string
+	Notice  *Notice
+}
+
+// Approvals lists the requests waiting for a decision.
+templ Approvals(p ApprovalsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Approvals", p.Layout.Org)
+		@SectionNotice(p.Notice, "approvals")
+		<section class="panel" aria-labelledby="approvals-h">
+			<h2 id="approvals-h" class="section-title">Waiting for a decision</h2>
+			<p class="panel-note">An agent asked to do something that needs your say. Nothing runs until you approve it, and a request that nobody decides runs out after 15 minutes.</p>
+			if len(p.Rows) == 0 {
+				<p class="panel-note">Nothing is waiting.</p>
+			} else {
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Request</th>
+							<th scope="col">Agent</th>
+							<th scope="col">Asked</th>
+							<th scope="col">Runs out</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, r := range p.Rows {
+							<tr>
+								<td>
+									<b>{ r.Summary }</b>
+									<div class="cell-muted">{ r.ID }</div>
+									if !r.CanDecide {
+										<div class="cell-sub">{ "for " + r.Person }</div>
+									}
+								</td>
+								<td>{ r.Agent }</td>
+								<td class="cell-muted whitespace-nowrap">{ r.Created }</td>
+								<td class="cell-muted whitespace-nowrap">{ r.Expires }</td>
+								<td class="cell-end whitespace-nowrap">
+									if r.CanDecide {
+										<a class="btn btn-primary" href={ templ.SafeURL("/approvals/" + r.ID) }>
+											@components.Icon("arrow-right")
+											<span>Review</span>
+										</a>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+		</section>
+	}
+}
+
+// Approval is one request: what will run, and the forms that decide it.
+templ Approval(p ApprovalProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Approval", p.Layout.Org)
+		@SectionNotice(p.Notice, "approvals")
+		if p.Row == nil {
+			<section class="panel" aria-labelledby="approval-h">
+				<h2 id="approval-h" class="section-title">{ p.Summary }</h2>
+				<p class="panel-note">{ "This request is " + p.State + "." }</p>
+				<p><a class="link" href="/approvals">Back to approvals</a></p>
+			</section>
+		} else {
+			<section class="panel" aria-labelledby="approval-h">
+				<h2 id="approval-h" class="section-title">{ p.Row.Summary }</h2>
+				<dl class="kv">
+					<dt>Agent</dt>
+					<dd>{ p.Row.Agent }</dd>
+					<dt>Asked</dt>
+					<dd>{ p.Row.Created }</dd>
+					<dt>Runs out</dt>
+					<dd>{ p.Row.Expires }</dd>
+				</dl>
+				if !p.Row.CanDecide {
+					<p class="panel-note">{ "for " + p.Row.Person + ": only they can approve or deny it." }</p>
+				}
+				<h3 class="section-title">What will run</h3>
+				if p.Row.BodyHidden {
+					<p class="panel-note">The request body is not shown: it is not JSON, so SheerGlass could not hide any secret in it. It is approved by its hash: the agent can send only exactly what it asked.</p>
+				}
+				<pre class="input json" tabindex="0">{ p.Row.Body }</pre>
+				<p class="panel-note">Secret values are never shown: they appear as ••••. The agent sends them again with the approval.</p>
+			</section>
+			if p.Row.CanDecide {
+				<section class="panel" aria-labelledby="decide-h">
+					<h2 id="decide-h" class="section-title">Decide</h2>
+					<form class="action-form" method="post" action="/approvals/reauth">
+						<input type="hidden" name="csrf" value={ p.CSRF }/>
+						<input type="hidden" name="id" value={ p.ID }/>
+						<label class="field">
+							<span class="label">Authenticator code</span>
+							<input class="input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required/>
+						</label>
+						<p class="panel-note">Approving needs a code from your authenticator app. One code covers approvals for 5 minutes. A code that signed you in cannot be used again: wait for the next one.</p>
+						<button type="submit" class="btn">Confirm it is you</button>
+					</form>
+					<div>
+						<form class="action-form" method="post" action={ templ.SafeURL("/approvals/" + p.ID + "/approve") }>
+							<input type="hidden" name="csrf" value={ p.CSRF }/>
+							<button type="submit" class="btn btn-primary">
+								@components.Icon("check")
+								<span>Approve</span>
+							</button>
+						</form>
+						<form class="action-form" method="post" action={ templ.SafeURL("/approvals/" + p.ID + "/deny") }>
+							<input type="hidden" name="csrf" value={ p.CSRF }/>
+							<button type="submit" class="btn">
+								@components.Icon("x")
+								<span>Deny</span>
+							</button>
+						</form>
+					</div>
+				</section>
+			}
+		}
+	}
+}

@@ -66,6 +66,7 @@ var readRoutes = map[string]string{
 	"GET /settings/{group}":        "/settings/cloudflare",
 	"GET /members":                 "/members",
 	"GET /tokens":                  "/tokens",
+	"GET /approvals":               "/approvals",
 	"GET /account":                 "/account",
 	"GET /invite":                  "/invite",
 	"GET /invite/{code}":           "/invite/sample-invite-code",
