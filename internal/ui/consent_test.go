@@ -209,6 +209,7 @@ func TestDeviceConsentIssues(t *testing.T) {
 			t.Errorf("the consent page lacks %q", want)
 		}
 	}
+	assertFactsLarge(t, body, "Access goes to the terminal or program that shows this code")
 	if strings.Contains(body, device) || strings.Contains(body, c.cookie) {
 		t.Error("the consent page carries the device code or the session cookie")
 	}
@@ -403,6 +404,7 @@ func TestAuthorizeCSPAllowsOnlyThatOrigin(t *testing.T) {
 			t.Errorf("the authorize page lacks %q", s)
 		}
 	}
+	assertFactsLarge(t, body, "Access goes to app.example.net")
 	if strings.Contains(body, c.cookie) {
 		t.Error("the authorize page carries the session cookie")
 	}

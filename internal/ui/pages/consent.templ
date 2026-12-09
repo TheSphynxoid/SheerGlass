@@ -51,16 +51,17 @@ type AuthorizeProps struct {
 	Request       [][2]string
 }
 
-// consentFacts is who asks and where access goes.
+// consentFacts is who asks and where access goes. The destination and the
+// "named by itself, unverified" label are the main defence against consent
+// phishing, so they come first at lede size, bold, above the fields; the
+// rest is a small note.
 templ consentFacts(v *ConsentProps) {
-	<p class="signin-lede">
-		<b>{ v.ClientName }</b>
-		{ " (" + v.Label + ")" }
-		{ " asks to act for you." }
-	</p>
+	<p class="signin-lede"><b>{ "Access goes to " + v.Destination }</b></p>
+	<p class="signin-lede"><b>{ v.ClientName }</b></p>
+	<p class="signin-lede"><b>{ v.Label }</b></p>
+	<p class="signin-lede">{ "This client asks to act for you." }</p>
 	<p class="panel-note">{ "Client id: " + v.ClientID }</p>
 	<p class="panel-note">{ "Registered " + v.Registered }</p>
-	<p class="panel-note">{ "Access goes to: " + v.Destination }</p>
 }
 
 // consentFields are the choices of the consent form, and its two buttons.
