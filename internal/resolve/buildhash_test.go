@@ -27,6 +27,23 @@ func TestDeployHashGolden(t *testing.T) {
 	}
 }
 
+// TestDeployHashGoldenNested pins the deploy hash of a container with
+// every nested type the hash marshals as it is (Mount, PortBinding, a
+// non-Reload File, a Docker-command Health) filled in: a field added to
+// one of them without omitempty moves it, and with it every container's
+// hash at the next upgrade.
+func TestDeployHashGoldenNested(t *testing.T) {
+	c := goldenContainer()
+	c.Mounts = []model.Mount{{Volume: "data", ContainerPath: "/data", ReadOnly: true}}
+	c.Ports = []model.PortBinding{{HostIP: "0.0.0.0", HostPort: 8080, ContainerPort: 80}}
+	c.Files = []model.File{{Path: "/etc/a/a.conf", Content: []byte("x=1"), Mode: 0o600}}
+	c.Health = &model.Health{Cmd: []string{"CMD", "true"}, Interval: 5 * time.Second, Timeout: 2 * time.Second, Retries: 4}
+	const want = "39a7d1fc720d14cb751e0914c05ef7c3a828681bc8815ff2ec46f238dee9f232"
+	if got := mustDeploy(t, c); got != want {
+		t.Fatalf("deploy hash = %s, want %s", got, want)
+	}
+}
+
 func TestDeployHashIgnores(t *testing.T) {
 	base := func() model.Container {
 		c := goldenContainer()

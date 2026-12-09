@@ -149,6 +149,10 @@ type LogConfig struct {
 // (0755) and the file gets its declared Mode (0644 when unset), so that
 // containers running as a non-root user can read it. Secrets go in
 // Container.Env.
+//
+// The deploy hash (resolve.DeployHash) marshals this type as it is: a field
+// added to it must be omitempty, or every container's hash moves and the
+// next upgrade recreates every container.
 type File struct {
 	Path    string `json:"path"` // absolute path inside the container
 	Content []byte `json:"content"`
@@ -176,6 +180,10 @@ type VolumeSpec struct {
 // Mount binds a volume of the assignment, or (HostPath, platform
 // containers only) an allowlisted host path, at ContainerPath. Exactly one
 // of Volume and HostPath is set; the runtime enforces the HostPath rules.
+//
+// The deploy hash (resolve.DeployHash) marshals this type as it is: a field
+// added to it must be omitempty, or every container's hash moves and the
+// next upgrade recreates every container.
 type Mount struct {
 	Volume        string `json:"volume"`
 	HostPath      string `json:"host_path,omitempty"`
@@ -183,6 +191,11 @@ type Mount struct {
 	ReadOnly      bool   `json:"read_only"`
 }
 
+// PortBinding publishes ContainerPort on the host at HostIP:HostPort.
+//
+// The deploy hash (resolve.DeployHash) marshals this type as it is: a field
+// added to it must be omitempty, or every container's hash moves and the
+// next upgrade recreates every container.
 type PortBinding struct {
 	HostIP        string `json:"host_ip"`
 	HostPort      int    `json:"host_port"`
@@ -191,6 +204,10 @@ type PortBinding struct {
 
 // Health is a container health check. Exactly one of Cmd and HTTPPath is set;
 // HTTPPath is probed on Port. Durations are nanoseconds on the wire.
+//
+// The deploy hash (resolve.DeployHash) marshals this type as it is: a field
+// added to it must be omitempty, or every container's hash moves and the
+// next upgrade recreates every container.
 type Health struct {
 	Cmd      []string      `json:"cmd"`
 	HTTPPath string        `json:"http_path"`
