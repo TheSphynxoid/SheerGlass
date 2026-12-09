@@ -33,6 +33,13 @@ var MethodPerms = map[string]Perm{
 	"PollDevice":       0,
 	"RefreshGrant":     0,
 	"RevokeOAuthToken": 0,
+	// Consent (consent.go): a person signed in to the web UI, on the
+	// public entry. Each checks the person's membership of the
+	// organisation it grants in; an agent may never call them.
+	"PendingCode":      PermRead,
+	"PendingAuthorize": PermRead,
+	"ConsentDevice":    PermRead,
+	"ConsentCode":      PermRead,
 
 	// Reads.
 	"App":                PermRead,
@@ -189,6 +196,10 @@ var neverForAgents = map[string]bool{
 	"RotateTOTP":           true,
 	"ConfirmRotateTOTP":    true,
 	"AcceptInvite":         true,
+	"PendingCode":          true,
+	"PendingAuthorize":     true,
+	"ConsentDevice":        true,
+	"ConsentCode":          true,
 }
 
 // neverForAgentsWhat is what each method does, for the refusal: "agents
@@ -200,6 +211,10 @@ var neverForAgentsWhat = map[string]string{
 	"RotateTOTP":           "replace an authenticator",
 	"ConfirmRotateTOTP":    "replace an authenticator",
 	"AcceptInvite":         "accept an invitation",
+	"PendingCode":          "look up a consent request",
+	"PendingAuthorize":     "look up a consent request",
+	"ConsentDevice":        "grant consent",
+	"ConsentCode":          "grant consent",
 }
 
 // refuseAgent is the KindForbidden refusal when a is an agent calling

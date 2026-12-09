@@ -265,6 +265,20 @@ func TestNeverForAgents(t *testing.T) {
 		// principal: its refusal is structural (checked below by its
 		// signature), and it has no call here.
 		"AcceptInvite": nil,
+		// Consent: an agent can never grant itself (or another) access.
+		"PendingCode": func() error { _, err := svc.PendingCode(ctx, a, "BCDF-GHJK"); return err },
+		"PendingAuthorize": func() error {
+			_, err := svc.PendingAuthorize(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID})
+			return err
+		},
+		"ConsentDevice": func() error {
+			return svc.ConsentDevice(ctx, a, "BCDF-GHJK", Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
+		},
+		"ConsentCode": func() error {
+			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
+				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
+			return err
+		},
 	}
 	typ := reflect.TypeOf(svc)
 	for name := range neverForAgents {

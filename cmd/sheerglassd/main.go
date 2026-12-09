@@ -433,6 +433,9 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 	}))
 	mux.Handle("/oauth/", oauth)
 	mux.Handle("/.well-known/", oauth)
+	// The authorization endpoint is a consent page: the UI's (as /device
+	// is), behind the same session, CSRF and Origin checks.
+	mux.Handle("/oauth/authorize", u.Handler())
 	mux.Handle("/assets/", u.AssetHandler())
 	for _, m := range docs.Mounts {
 		mux.Handle(m, docs.Handler())

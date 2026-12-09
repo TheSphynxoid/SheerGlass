@@ -118,6 +118,8 @@ var parityExempt = map[string]string{
 	"POST /sign-out-everywhere": "ends every browser session of the account; the API and CLI have no session",
 	"POST /enrol":               "the first sign-in of an account whose authenticator is not confirmed (or was reset); the API and CLI do it with `sheerglass login --confirm` (POST /v1/account/totp)",
 	"POST /org/switch":          "moves this browser's session to another of the account's organisations; the API's and CLI's token is bound to one (`sheerglass org use`)",
+	"POST /device":              "a person's consent to an agent's device code: given in the browser only, on purpose (a token, an agent's above all, never grants consent); `sheerglass login --agent` sends the person here",
+	"POST /oauth/authorize":     "a person's consent to a browser or MCP client: the OAuth authorization endpoint, browser only by its nature (a token never grants consent)",
 }
 
 // parityForm is the valid input of a parity route for the no-secrets
@@ -368,6 +370,9 @@ func TestCSRFSweep(t *testing.T) {
 
 	for _, r := range mutationRoutes(t, f.ui) {
 		key := routeKey(r)
+		if publicOnly[r.Pattern] { // not on this private UI: TestConsentCSRF
+			continue
+		}
 		path := samplePath(r.Pattern)
 		var form url.Values
 		if v, ok := parityForm[key]; ok {

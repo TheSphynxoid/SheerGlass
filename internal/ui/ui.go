@@ -149,6 +149,11 @@ var routes = []struct {
 	{Route{http.MethodGet, "/tokens", api.ClassPublic}, page, needRead, (*UI).tokensPage},
 	{Route{http.MethodPost, "/tokens", api.ClassPublic}, action, needRead, (*UI).createToken},
 	{Route{http.MethodPost, "/tokens/{id}/revoke", api.ClassPublic}, action, needRead, (*UI).revokeToken},
+	// The consent pages for agent access: public entry only (publicOnly).
+	{Route{http.MethodGet, "/device", api.ClassPublic}, page, needRead, (*UI).devicePage},
+	{Route{http.MethodPost, "/device", api.ClassPublic}, action, needRead, (*UI).deviceConsent},
+	{Route{http.MethodGet, "/oauth/authorize", api.ClassPublic}, page, needRead, (*UI).authorizePage},
+	{Route{http.MethodPost, "/oauth/authorize", api.ClassPublic}, action, needRead, (*UI).authorizeConsent},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},
@@ -242,7 +247,7 @@ func New(o Options) *UI {
 		if !rt.Class.Valid() {
 			panic("ui: route " + rt.Method + " " + rt.Pattern + ": no class")
 		}
-		if !u.surface.Admits(rt.Class) {
+		if !u.serves(rt.Route) {
 			continue
 		}
 		u.mux.Handle(rt.Method+" "+rt.Pattern, u.wrap(rt.Route, rt.guard, rt.need, rt.h))
@@ -264,11 +269,17 @@ func (u *UI) Routes() []Route {
 func (u *UI) Served() []Route {
 	var out []Route
 	for _, rt := range routes {
-		if u.surface.Admits(rt.Class) {
+		if u.serves(rt.Route) {
 			out = append(out, rt.Route)
 		}
 	}
 	return out
+}
+
+// serves reports whether this UI's surface registers rt: its class admits
+// it, and a publicOnly route only on a public surface.
+func (u *UI) serves(rt Route) bool {
+	return u.surface.Admits(rt.Class) && (!publicOnly[rt.Pattern] || u.surface.IsPublic())
 }
 
 // Handler serves the UI's pages and actions, with the security headers on

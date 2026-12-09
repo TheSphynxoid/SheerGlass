@@ -1,0 +1,176 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// DeviceWarning is what the device page says above the code field: device
+// codes are a phishing route, and a code someone else sent is theirs.
+const DeviceWarning = "Only approve a code you started yourself, just now."
+
+// ConsentChoice is one option of the consent form: a value and its label.
+type ConsentChoice struct {
+	Value, Label string
+	Selected     bool
+}
+
+// ConsentProps is what a consent page shows of a request: who asks (the
+// name the client gave itself, labelled unverified, its id, when and from
+// where it registered), where access goes, and the organisation, scopes
+// and lifetime the person chooses.
+type ConsentProps struct {
+	ClientName, Label, ClientID string
+	Registered                  string
+	Destination                 string
+	Scopes                      []ConsentChoice
+	Orgs                        []ConsentChoice
+	Lifetimes                   []ConsentChoice
+}
+
+// DeviceProps is the device page: the code form, or, once a code is found,
+// the consent form for it, or the outcome. Code is put back in the field
+// only after a refused decision (the person typed it); the page never
+// takes it from the URL.
+type DeviceProps struct {
+	Assets          components.AssetPaths
+	Version         string
+	CSRF, Account   string
+	Message         string
+	Code            string
+	View            *ConsentProps
+	Done, DoneTitle string
+}
+
+// AuthorizeProps is the authorize page: the consent form for a checked
+// authorization request, carrying the request in hidden fields, or the
+// error that stopped it (no form then, and no redirect).
+type AuthorizeProps struct {
+	Assets        components.AssetPaths
+	Version       string
+	CSRF, Account string
+	Message       string
+	View          *ConsentProps
+	Request       [][2]string
+}
+
+// consentFacts is who asks and where access goes.
+templ consentFacts(v *ConsentProps) {
+	<p class="signin-lede">
+		<b>{ v.ClientName }</b>
+		{ " (" + v.Label + ")" }
+		{ " asks to act for you." }
+	</p>
+	<p class="panel-note">{ "Client id: " + v.ClientID }</p>
+	<p class="panel-note">{ "Registered " + v.Registered }</p>
+	<p class="panel-note">{ "Access goes to: " + v.Destination }</p>
+}
+
+// consentFields are the choices of the consent form, and its two buttons.
+templ consentFields(v *ConsentProps) {
+	<label class="field">
+		<span class="label">Organisation</span>
+		<select class="input" name="org">
+			for _, o := range v.Orgs {
+				<option value={ o.Value } selected?={ o.Selected }>{ o.Label }</option>
+			}
+		</select>
+	</label>
+	<fieldset class="field">
+		<legend class="label">Scopes (the ones ticked were asked for; untick to narrow)</legend>
+		for _, s := range v.Scopes {
+			<label class="check">
+				<input type="checkbox" name="grant_scope" value={ s.Value } checked?={ s.Selected }/>
+				<span>{ s.Label }</span>
+			</label>
+		}
+	</fieldset>
+	<label class="field">
+		<span class="label">For</span>
+		<select class="input" name="lifetime">
+			for _, l := range v.Lifetimes {
+				<option value={ l.Value } selected?={ l.Selected }>{ l.Label }</option>
+			}
+		</select>
+	</label>
+	<button type="submit" name="decision" value="approve" class="btn btn-primary justify-center">Approve</button>
+	<button type="submit" name="decision" value="deny" class="btn justify-center">Deny</button>
+}
+
+// consentFoot names the signed-in account and the version.
+templ consentFoot(account, version string) {
+	<p class="signin-foot">{ "Signed in as " + account }</p>
+	<p class="signin-foot">
+		if version != "" {
+			{ "SheerGlass " + version }
+		} else {
+			SheerGlass
+		}
+	</p>
+}
+
+// DevicePage is /device: the person types the code their terminal shows,
+// then approves or denies what asked for it.
+templ DevicePage(p DeviceProps) {
+	@components.Document("Approve a device", p.Assets, "") {
+		<main class="signin">
+			<form method="post" action="/device" class="panel signin-card">
+				<div class="brand brand-lg">
+					@components.Wordmark()
+				</div>
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				if p.Message != "" {
+					@components.Banner(components.BannerErr, "Refused", nil) {
+						{ p.Message }
+					}
+				}
+				if p.Done != "" {
+					<p class="signin-lede"><b>{ p.DoneTitle }</b></p>
+					<p class="signin-lede">{ p.Done }</p>
+				} else if p.View != nil {
+					@consentFacts(p.View)
+					<p class="panel-note"><b>{ DeviceWarning }</b></p>
+					<input type="hidden" name="user_code" value={ p.Code }/>
+					<input type="hidden" name="step" value="decide"/>
+					@consentFields(p.View)
+				} else {
+					<p class="signin-lede">Enter the code your terminal shows.</p>
+					<p class="signin-lede"><b>{ DeviceWarning }</b></p>
+					<label class="field">
+						<span class="label">Code</span>
+						<input class="input" type="text" name="user_code" value={ p.Code } required autofocus autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" placeholder="XXXX-XXXX"/>
+					</label>
+					<button type="submit" class="btn btn-primary justify-center">Continue</button>
+				}
+				@consentFoot(p.Account, p.Version)
+			</form>
+		</main>
+	}
+}
+
+// AuthorizePage is /oauth/authorize: the consent form for a browser or
+// MCP client's request, or the error that stopped it.
+templ AuthorizePage(p AuthorizeProps) {
+	@components.Document("Approve access", p.Assets, "") {
+		<main class="signin">
+			<form method="post" action="/oauth/authorize" class="panel signin-card">
+				<div class="brand brand-lg">
+					@components.Wordmark()
+				</div>
+				if p.Message != "" {
+					@components.Banner(components.BannerErr, "Refused", nil) {
+						{ p.Message }
+					}
+				}
+				if p.View != nil {
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					for _, kv := range p.Request {
+						<input type="hidden" name={ kv[0] } value={ kv[1] }/>
+					}
+					@consentFacts(p.View)
+					@consentFields(p.View)
+				} else {
+					<p class="signin-lede">Nothing was approved, and you were not sent anywhere. Go back to the program that sent you here.</p>
+				}
+				@consentFoot(p.Account, p.Version)
+			</form>
+		</main>
+	}
+}

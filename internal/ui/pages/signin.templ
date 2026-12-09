@@ -16,6 +16,9 @@ type SignInProps struct {
 	// NoAccounts is set when the box has no account yet: the page then
 	// points its owner at `sheerglassd claim-owner`.
 	NoAccounts bool
+	// Next is the consent page to return to after signing in (checked by
+	// the handler: a path of this server, never an address elsewhere).
+	Next string
 }
 
 // ClaimOwnerCommand is what a box owner runs on the box to get the first
@@ -54,6 +57,9 @@ templ SignInPage(p SignInProps) {
 					<span class="label">Code</span>
 					<input class="input" type="text" name="code" required inputmode="numeric" pattern="[0-9 ]*" maxlength="8" autocomplete="one-time-code" spellcheck="false"/>
 				</label>
+				if p.Next != "" {
+					<input type="hidden" name="next" value={ p.Next }/>
+				}
 				<button type="submit" class="btn btn-primary justify-center">Sign in</button>
 				if p.NoAccounts {
 					<p class="signin-lede">

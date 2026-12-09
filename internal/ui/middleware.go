@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -15,6 +16,18 @@ import (
 // csp allows only this origin: no inline script or style, no third-party
 // origins, no framing.
 const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+// cspWithFormAction is csp with origin (a redirect origin the service
+// validated) added to form-action, nothing else changed: the authorize
+// page's policy. A browser applies form-action to the redirect that
+// follows a form, so the consent form's answer could not reach the client
+// otherwise. frame-ancestors 'none' stays.
+func cspWithFormAction(origin string) (string, error) {
+	if origin == "" || strings.ContainsAny(origin, " \t\r\n;,'\"") {
+		return "", errors.New("ui: redirect origin unfit for a CSP")
+	}
+	return strings.Replace(csp, "form-action 'self'", "form-action 'self' "+origin, 1), nil
+}
 
 // maxForm bounds a form body.
 const maxForm = 64 << 10
@@ -80,14 +93,20 @@ func redirect(w http.ResponseWriter, r *http.Request, path string) {
 }
 
 // toSignIn answers a request without a valid session: pages redirect to
-// the sign-in page; htmx gets 401 with HX-Redirect.
+// the sign-in page; htmx gets 401 with HX-Redirect. A GET of a page
+// sign-in may return to (returnAfterSignIn: the consent pages) carries its
+// path and query as next.
 func toSignIn(w http.ResponseWriter, r *http.Request) {
 	if isHTMX(r) {
 		w.Header().Set("HX-Redirect", signInPath)
 		http.Error(w, "sign in again", http.StatusUnauthorized)
 		return
 	}
-	http.Redirect(w, r, signInPath, http.StatusSeeOther)
+	to := signInPath
+	if next := r.URL.RequestURI(); r.Method == http.MethodGet && safeNext(next) != "" {
+		to += "?next=" + url.QueryEscape(next)
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // sameOriginRequest reports whether r's Origin is this server, as the

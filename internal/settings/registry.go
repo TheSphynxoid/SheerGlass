@@ -199,6 +199,14 @@ var registry = []Entry{
 	}, "a list of checklist item ids", validDismissed, func(s *Snapshot, v []string) { s.ChecklistDismissed = v }),
 
 	def(Entry{
+		Key: "agents.max_grant_days", Title: "Longest agent access", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
+		Type: "int", Default: DefaultMaxGrantDays, Example: "7",
+		Explain: "The longest a person may let an AI agent act for them in this organisation, in days (1 to 365). " +
+			"The consent page offers 8 hours, 24 hours, 7 days and this maximum, never more. " +
+			"Lowering it does not shorten access already given.",
+	}, "", validMaxGrantDays, func(s *Snapshot, v int) { s.AgentMaxGrantDays = v }),
+
+	def(Entry{
 		Key: "updates.auto_patch", Title: "Automatic patch updates", Group: GroupGeneral, Scope: ScopeServer, Apply: ApplyLive,
 		Type: "bool", Default: false, Example: "true",
 		Explain: "Install newer patch releases of the running version automatically.",

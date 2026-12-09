@@ -46,15 +46,23 @@ func (u *UI) signInProps(r *http.Request) pages.SignInProps {
 	return p
 }
 
-// signInPage shows the sign-in form, or sends a signed-in browser home.
+// signInPage shows the sign-in form, or sends a signed-in browser home (or
+// back to the consent page it came from: next, checked by safeNext).
 func (u *UI) signInPage(w http.ResponseWriter, r *http.Request, _ *request) {
+	next := safeNext(r.URL.Query().Get("next"))
 	if c := cookieValue(r); c != "" {
 		if _, err := u.sessions.Lookup(r.Context(), c); err == nil {
-			http.Redirect(w, r, "/", http.StatusSeeOther)
+			to := "/"
+			if next != "" {
+				to = next
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
 	}
-	render(w, r, http.StatusOK, pages.SignInPage(u.signInProps(r)))
+	p := u.signInProps(r)
+	p.Next = next
+	render(w, r, http.StatusOK, pages.SignInPage(p))
 }
 
 // remoteIP is the address r came from, without its port: what sign-in and
@@ -81,12 +89,16 @@ var errNoOrganisation = errors.New("This account is not a member of any organisa
 // replaces it) and starts one for the account in the first of its
 // organisations (by name), setting the cookie; an operator with no
 // organisation gets a platform session and lands on /platform. name is the account's name
-// as the sign-in checked it.
-func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignInResult, name string) error {
+// as the sign-in checked it. next, when set (already checked by safeNext),
+// is where a session in an organisation lands instead of the Overview.
+func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignInResult, name, next string) error {
 	org, to := "", "/"
 	switch {
 	case len(res.Orgs) > 0:
 		org = res.Orgs[0].ID
+		if next != "" {
+			to = next
+		}
 	case res.Operator && !api.IsPublic(r.Context()):
 		// (Not on the public listener: the platform views are private, so a
 		// session of no organisation would have nothing to show there.)
@@ -123,7 +135,7 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 	req := signInRequest(r)
 	res, err := u.svc.SignIn(r.Context(), req)
 	p := u.signInProps(r)
-	p.Account = req.Account
+	p.Account, p.Next = req.Account, safeNext(r.PostFormValue("next"))
 	switch {
 	case api.IsUnauthenticated(err):
 		log.Printf("sheerglassd: ui: refused a sign-in from %s", remoteIP(r))
@@ -134,7 +146,7 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 		internalError(w, err)
 		return
 	}
-	switch err := u.startSession(w, r, res, req.Account); {
+	switch err := u.startSession(w, r, res, req.Account, p.Next); {
 	case errors.Is(err, errNoOrganisation):
 		p.Message = err.Error()
 		render(w, r, http.StatusForbidden, pages.SignInPage(p))

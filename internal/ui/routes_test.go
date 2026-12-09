@@ -21,6 +21,11 @@ import (
 // with the reason. The others are in readRoutes.
 var readRouteExempt = map[string]string{
 	"GET /apps/{app}/runs/{id}/output": "run output is the command's own output, like logs; a run given secrets needs the secrets permission",
+	// The consent pages are on the public entry only (publicOnly): the
+	// sweep's private UI answers them 404. consent_test.go checks their
+	// pages carry no credential.
+	"GET /device":          "public entry only; consent_test.go checks the page carries no credential",
+	"GET /oauth/authorize": "public entry only; consent_test.go checks the page carries no credential",
 }
 
 // serviceReads are the *api.Service methods that change nothing: no row,
@@ -32,6 +37,7 @@ var serviceReads = []string{
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
 	"ListSecrets", "Logs", "Members", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
 	"AccountOrgs", "HasAccounts", "SessionActor", // a session's account: what it may switch to, whether any exists, what it acts as
+	"PendingAuthorize", // checks an authorization request and shows who asks: stores nothing
 	// The operator's reads. PlatformOrgs, Accounts and PlatformAudit write audit
 	// entries (the operator's reads are recorded in the platform log), and a read
 	// which only writes audit entries counts as a read.
@@ -54,6 +60,9 @@ var serviceWrites = []string{
 	"RotateTOTP", "ConfirmRotateTOTP", // the first returns the new seed, shown once
 	// The OAuth protocol: each stores or uses a client, code or token.
 	"RegisterClient", "StartDevice", "ExchangeCode", "PollDevice", "RefreshGrant", "RevokeOAuthToken", "SweepOAuth",
+	// Consent: PendingCode counts wrong codes; the others approve or deny
+	// a code and audit it.
+	"PendingCode", "ConsentDevice", "ConsentCode",
 }
 
 // publicRoutes are the routes a visitor without a session uses: signing in,
@@ -183,7 +192,7 @@ func TestSignedOutSweep(t *testing.T) {
 		key := routeKey(rt.Route)
 		// Skipped by route, not by guard: a route marked public by
 		// mistake must fail here.
-		if publicRoutes[key] {
+		if publicRoutes[key] || publicOnly[rt.Pattern] { // publicOnly: TestConsentPagesSignedOut
 			continue
 		}
 		path := samplePath(rt.Pattern)

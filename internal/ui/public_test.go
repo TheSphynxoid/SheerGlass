@@ -40,12 +40,23 @@ func (v viaProxy) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func newPublicFixture(t *testing.T) *publicFixture {
 	t.Helper()
-	f := newUIFixture(t)
+	return newPublicFixtureOver(t, newUIFixture(t))
+}
+
+// newPublicFixtureOver is newPublicFixture over f's service and sessions,
+// with the OAuth endpoints mounted as sheerglassd mounts them (the issuer
+// is https://<public host>; /oauth/authorize is the UI's).
+func newPublicFixtureOver(t *testing.T, f *uiFixture) *publicFixture {
+	t.Helper()
 	p := &publicFixture{uiFixture: f, mode: "tunnel"}
 	u := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Version: "test",
 		Surface: api.PublicSurface(nil), PublicHost: func() string { return p.host }})
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", api.NewServer(f.svc, api.PublicSurface(nil)).Handler())
+	oauth := api.RequireClientAddr(api.OAuthHandler(f.svc, func() string { return "https://" + p.host }))
+	mux.Handle("/oauth/", oauth)
+	mux.Handle("/.well-known/", oauth)
+	mux.Handle("/oauth/authorize", u.Handler())
 	mux.Handle("/assets/", u.AssetHandler())
 	for _, m := range docs.Mounts {
 		mux.Handle(m, docs.Handler())

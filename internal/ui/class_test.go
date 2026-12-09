@@ -108,8 +108,9 @@ func TestPublicSurfaceListsOnlyPublicRoutes(t *testing.T) {
 func TestPrivateSurfaceServesEverything(t *testing.T) {
 	f := newUIFixture(t)
 	u := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PrivateSurface()})
-	if got := u.Served(); len(got) != len(routes) {
-		t.Errorf("private Served() = %d routes, want all %d", len(got), len(routes))
+	// All of them but the public-entry-only consent pages.
+	if got := u.Served(); len(got) != len(routes)-len(publicOnly)*2 {
+		t.Errorf("private Served() = %d routes, want all %d but the %d public-only ones", len(got), len(routes), len(publicOnly)*2)
 	}
 }
 

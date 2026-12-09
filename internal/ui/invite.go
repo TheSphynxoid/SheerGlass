@@ -69,7 +69,7 @@ func (u *UI) enrol(w http.ResponseWriter, r *http.Request, _ *request) {
 		u.renderEnrol(w, r, http.StatusOK, pages.EnrolProps{Account: req.Account, URI: res.TOTPURI})
 		return
 	}
-	switch err := u.startSession(w, r, res, req.Account); {
+	switch err := u.startSession(w, r, res, req.Account, ""); {
 	case errors.Is(err, errNoOrganisation):
 		u.renderEnrol(w, r, http.StatusForbidden, pages.EnrolProps{Account: req.Account, Message: err.Error()})
 	case err != nil:

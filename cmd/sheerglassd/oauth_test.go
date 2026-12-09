@@ -34,6 +34,19 @@ func TestOAuthOnlyOnPublicListener(t *testing.T) {
 		t.Errorf("public POST /oauth/token = %d, want 400", got)
 	}
 
+	// The consent pages are the UI's, on the public entry: signed out, they
+	// send the browser to sign in and back.
+	for _, path := range []string{"/oauth/authorize?client_id=x", "/device"} {
+		res := f.get(t, f.public, path, fwd)
+		if res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(res.Header.Get("Location"), "/sign-in?next=") {
+			t.Errorf("public GET %s = %d %q, want 303 to sign-in", path, res.StatusCode, res.Header.Get("Location"))
+		}
+	}
+	// On the private listener /device is not served at all.
+	if got := f.get(t, f.private, "/device", nil).StatusCode; got != http.StatusNotFound {
+		t.Errorf("private GET /device = %d, want 404", got)
+	}
+
 	for _, rt := range []struct{ method, path string }{
 		{"GET", "/.well-known/oauth-authorization-server"}, {"GET", "/.well-known/oauth-protected-resource"},
 		{"POST", "/oauth/register"}, {"POST", "/oauth/token"}, {"POST", "/oauth/device_authorization"},

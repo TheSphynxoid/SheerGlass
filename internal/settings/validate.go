@@ -328,3 +328,14 @@ func validPublicHostname(s string) error {
 	}
 	return nil
 }
+
+// DefaultMaxGrantDays is agents.max_grant_days unset: 30 days.
+const DefaultMaxGrantDays = 30
+
+// validMaxGrantDays allows 1 to 365 days.
+func validMaxGrantDays(d int) error {
+	if d < 1 || d > 365 {
+		return errors.New("must be between 1 and 365 days")
+	}
+	return nil
+}

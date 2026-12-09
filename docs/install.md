@@ -1509,6 +1509,14 @@ First-run checklist items you chose to skip, so the Overview stops listing them.
 
 Example: `["telemetry"]`
 
+#### `agents.max_grant_days`
+
+Longest agent access. Type: int. Default: `30`. Scope: org. Applies: live.
+
+The longest a person may let an AI agent act for them in this organisation, in days (1 to 365). The consent page offers 8 hours, 24 hours, 7 days and this maximum, never more. Lowering it does not shorten access already given.
+
+Example: `7`
+
 #### `updates.auto_patch`
 
 Automatic patch updates. Type: bool. Default: `false`. Scope: server. Applies: live.

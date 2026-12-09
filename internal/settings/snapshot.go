@@ -73,6 +73,9 @@ type Snapshot struct {
 	// ListenPlainHTTP: the private listener also answers plain HTTP.
 	ListenPlainHTTP    bool
 	ChecklistDismissed []string
+	// AgentMaxGrantDays is the longest grant a person may give an agent
+	// in the org, in days (agents.max_grant_days).
+	AgentMaxGrantDays int
 }
 
 // Build makes a snapshot from stored values (setting key to JSON). An
