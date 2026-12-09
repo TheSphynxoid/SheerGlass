@@ -200,7 +200,7 @@ func (r *rig) cleanup() {
 	f := make(client.Filters).Add("label", testLabel+"="+r.id)
 	if cs, err := r.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f}); err == nil {
 		for _, c := range cs.Items {
-			r.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
+			r.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 		}
 	}
 	if ns, err := r.cli.NetworkList(ctx, client.NetworkListOptions{Filters: f}); err == nil {
