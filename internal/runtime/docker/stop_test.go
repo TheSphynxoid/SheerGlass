@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,7 +15,7 @@ import (
 )
 
 // stopDaemon answers container stop and remove on an httptest server and
-// records each as "METHOD path?query".
+// records each as "METHOD path?query". Anything else fails the test.
 func stopDaemon(t *testing.T) (*client.Client, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -33,6 +35,7 @@ func stopDaemon(t *testing.T) (*client.Client, func() []string) {
 			r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/containers/abc"):
 			w.WriteHeader(http.StatusNoContent)
 		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`{"message":"unexpected"}`))
 		}
@@ -60,11 +63,11 @@ func TestRemoveSendsStopGrace(t *testing.T) {
 		t.Fatalf("requests %q, want a stop then a remove", reqs)
 	}
 	if !strings.HasPrefix(reqs[0], "POST ") || !strings.Contains(reqs[0], "/containers/abc/stop?") ||
-		!hasQuery(reqs[0], "t=45") {
+		!hasQuery(reqs[0], "t", "45") {
 		t.Errorf("stop request %q, want POST …/containers/abc/stop with t=45", reqs[0])
 	}
 	if !strings.HasPrefix(reqs[1], "DELETE ") || !strings.Contains(reqs[1], "/containers/abc?") ||
-		!hasQuery(reqs[1], "force=1") {
+		!hasQuery(reqs[1], "force", "1") {
 		t.Errorf("remove request %q, want DELETE …/containers/abc with force=1", reqs[1])
 	}
 
@@ -82,23 +85,22 @@ func TestRemoveSendsStopGrace(t *testing.T) {
 	}
 }
 
-// hasQuery reports whether the recorded request's query holds kv.
-func hasQuery(req, kv string) bool {
+// query is the recorded request's parsed query (empty when it does not
+// parse).
+func query(req string) url.Values {
 	_, q, _ := strings.Cut(req, "?")
-	for _, p := range strings.Split(q, "&") {
-		if p == kv {
-			return true
-		}
+	v, err := url.ParseQuery(q)
+	if err != nil {
+		return url.Values{}
 	}
-	return false
+	return v
+}
+
+// hasQuery reports whether the recorded request's query holds key=value.
+func hasQuery(req, key, value string) bool {
+	return slices.Contains(query(req)[key], value)
 }
 
 func hasQueryKey(req, key string) bool {
-	_, q, _ := strings.Cut(req, "?")
-	for _, p := range strings.Split(q, "&") {
-		if k, _, _ := strings.Cut(p, "="); k == key {
-			return true
-		}
-	}
-	return false
+	return query(req).Has(key)
 }

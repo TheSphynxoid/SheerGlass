@@ -16,7 +16,7 @@ import (
 
 // rollDaemon answers what a roll of an Unaddressed container needs (create,
 // start, a healthy inspect, renames, stop and remove of the old one) and
-// records every request as "METHOD path". Anything else gets a 404.
+// records every request as "METHOD path". Anything else fails the test.
 func rollDaemon(t *testing.T) (*client.Client, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -44,6 +44,7 @@ func rollDaemon(t *testing.T) (*client.Client, func() []string) {
 			r.Method == http.MethodDelete && p == "/containers/old":
 			w.WriteHeader(http.StatusNoContent)
 		default:
+			t.Errorf("unexpected request %s %s", r.Method, p)
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`{"message":"unexpected"}`))
 		}

@@ -20,7 +20,7 @@ import (
 // leftoverDaemon answers the inspect of container "next" (on sg-edge at
 // .5, Docker health nextHealth), its rename, stop and removal, and the
 // rename of "old"; it records every request as "METHOD path". Anything
-// else gets a 404.
+// else fails the test.
 func leftoverDaemon(t *testing.T, nextHealth string) (*client.Client, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -45,6 +45,7 @@ func leftoverDaemon(t *testing.T, nextHealth string) (*client.Client, func() []s
 			r.Method == http.MethodDelete && p == "/containers/next":
 			w.WriteHeader(http.StatusNoContent)
 		default:
+			t.Errorf("unexpected request %s %s", r.Method, p)
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`{"message":"unexpected"}`))
 		}
