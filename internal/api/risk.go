@@ -99,7 +99,12 @@ var RiskRules = map[string]RiskRule{
 	// command the person has run, an env value, a backup now) or they only
 	// start what the spec already says.
 	"CheckBackup": notRisky, "ConfirmRecoveryKey": notRisky, "CreateOrg": notRisky, "RenameOrg": notRisky,
-	"ResetEnv": notRisky, "RunBackup": notRisky, "RunJob": notRisky, "SetEnv": notRisky, "StopRun": notRisky,
+	"RunBackup": notRisky, "RunJob": notRisky, "StopRun": notRisky,
+
+	// Held for an app that holds secrets: an env value could repoint the
+	// app's outbound URL so that it sends them elsewhere.
+	"SetEnv":   envRule("set"),
+	"ResetEnv": envRule("reset"),
 
 	// Always held.
 	"RevealSecret":    always("reveal a secret's value"),
@@ -342,8 +347,20 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			changes = append(changes, c)
 		}
 	}
+	// An app that holds secrets: a changed env could repoint where they go.
+	// Any app: a service moved to another network reaches other services.
+	secrets, err := s.appHoldsSecrets(ctx, a.Org, app, next, pl.prev)
+	if err != nil {
+		return Risk{}, err
+	}
 	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
 		svc, old := next.Services[sn], was[sn]
+		if secrets && !maps.Equal(svc.Env, old.Env) {
+			changes = append(changes, fmt.Sprintf("the env of %s changes", sn))
+		}
+		if _, existed := was[sn]; existed && netOf(svc) != netOf(old) {
+			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", sn, netOf(svc)))
+		}
 		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
 			changes = append(changes, fmt.Sprintf("the health command of %s changes", sn))
 		}
@@ -358,7 +375,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command or mount", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, mount, network or (with secrets) env", verb, app)
 	}
 	return r, nil
 }
@@ -373,6 +390,7 @@ type deployPlan struct {
 	live map[string]string
 	was  map[string]spec.Service
 	jobs map[string]spec.Job // the jobs of the spec stored last
+	prev *spec.App           // the spec stored last, nil for a new app
 	next *spec.App
 }
 
@@ -404,6 +422,7 @@ func (s *Service) planDeploy(ctx context.Context, org, app string, sp *spec.App)
 		}
 		pl.was = prev.Services
 		pl.jobs = prev.Jobs
+		pl.prev = prev
 	}
 	return pl, nil
 }
@@ -500,6 +519,67 @@ func orNone(s string) string {
 }
 
 // specSecretNames are a service's secret names, sorted and without repeats.
+// netOf is the network a service is on, "default" when the spec names none.
+func netOf(s spec.Service) string {
+	if s.Network == "" {
+		return "default"
+	}
+	return s.Network
+}
+
+// appHoldsSecrets reports whether app holds secrets: any in the vault, or
+// any named by a service or job of the given specs (nil ones skipped), the
+// stored spec too when none is given. A failed read is an error, so a
+// rule that asks never takes an app for secretless when it cannot tell.
+func (s *Service) appHoldsSecrets(ctx context.Context, org, app string, specs ...*spec.App) (bool, error) {
+	ms, err := s.vault.List(ctx, org, app)
+	if err != nil {
+		return false, err
+	}
+	if len(ms) > 0 {
+		return true, nil
+	}
+	if len(specs) == 0 {
+		prev, err := s.storedApp(ctx, org, app)
+		if err != nil {
+			return false, err
+		}
+		specs = []*spec.App{prev}
+	}
+	for _, sp := range specs {
+		if sp == nil {
+			continue
+		}
+		for _, svc := range sp.Services {
+			if len(svc.Secrets) > 0 {
+				return true, nil
+			}
+		}
+		for _, j := range sp.Jobs {
+			if len(j.Secrets) > 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// envRule holds setting or resetting an env override of an app that holds
+// secrets. The summary names the variable, never its value.
+func envRule(verb string) RiskRule {
+	return func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+		app, name := req.Path["app"], req.Path["name"]
+		if checkApp(app) != nil {
+			return Risk{}, nil
+		}
+		held, err := s.appHoldsSecrets(ctx, a.Org, app)
+		if err != nil || !held {
+			return Risk{}, err
+		}
+		return Risk{Risky: true, Summary: fmt.Sprintf("%s the env variable %s of %s, an app that holds secrets", verb, name, app)}, nil
+	}
+}
+
 func specSecretNames(s spec.Service) []string {
 	return slices.Compact(slices.Sorted(slices.Values(s.Secrets)))
 }

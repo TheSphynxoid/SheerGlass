@@ -789,14 +789,12 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **A ticket's target-generation check runs before the handler.** A deploy
   that lands between the check and the handler is not caught; the window is
   narrow. Fix: check again inside the handler's own transaction.
-- **Env writes are not held, and can send an app's credentials elsewhere.**
-  `SetEnv` and `ResetEnv` run without approval for an agent (controller
-  ruling), and a value such as `DATABASE_HOST`, `SMTP_HOST` or
-  `S3_ENDPOINT` set to an outside host makes the app send its own secret
-  there once applied. An organisation holds them with `agents.extra_risky:
-  ["SetEnv", "ResetEnv"]` (documented in `docs/agents.md` and
-  `docs/install.md`). Fix if the owner decides: hold an env change that
-  sets a host-like value, or all of them, by default.
+- **Env writes to a secretless app are not held.** An app with no secret
+  has none to send elsewhere, but an env value could still point it at an
+  outside host that the person did not mean (a webhook, a storage
+  endpoint holding user data). An organisation holds every env change with
+  `agents.extra_risky: ["SetEnv", "ResetEnv"]`. Fix if it bites: hold a
+  host-like value in any app.
 - **The risk table's remaining gaps.** `CreateOrg` is not held (the person
   becomes owner; check it against any per-account organisation limit).
   `Logs` is not held (an app that logs its secrets leaks them; accepted as

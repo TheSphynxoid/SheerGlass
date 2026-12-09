@@ -803,8 +803,9 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   member's role, removes a member, leaves or deletes the organisation;
   creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
-  or changed (its service, command, secrets or env), or a changed health
-  command or mounts of a service; runs a one-off command with an image of
+  or changed (its service, command, secrets or env), a changed health
+  command, mounts or network of a service, or (in an app that holds
+  secrets) a changed env of a service; runs a one-off command with an image of
   its own, or one the person has not run in that app before (the same
   words, in the same service, with the same secret names and env values);
   replaces an import; revokes a token that is not the person's own; or
@@ -814,11 +815,13 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   goes (`registry`, `registry.*`), the box's telemetry images
   (`telemetry.images`) or `agents.*`. A summary names what changes, never
   values.
-- **Env changes are not held.** `env set` and `env reset` run without
-  approval, and an env value can point an app's own hosts (a database,
-  SMTP or storage endpoint) somewhere else, so that the app sends its
-  credentials there. An organisation that wants them held adds `SetEnv` and
-  `ResetEnv` to its `agents.extra_risky` setting (see
+- **Env changes are held for an app that holds secrets.** An env value
+  can point an app's own hosts (a database, SMTP or storage endpoint)
+  somewhere else, so that the app sends its credentials there. So `env set`
+  and `env reset` wait for approval when the app has a secret in the vault
+  or its spec names one; for an app with no secrets they run without
+  approval. An organisation that wants every env change held adds `SetEnv`
+  and `ResetEnv` to its `agents.extra_risky` setting (see
   `docs/install.md`).
 - **What the agent does.** When the CLI is signed in as an agent
   (`login --agent`) it waits for you: it prints `approval needed: <url>` on

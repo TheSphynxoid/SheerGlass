@@ -195,7 +195,7 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 	ctx := context.Background()
 	dana := putMember(t, f.st, org, "dana", RoleAdmin, false)
 	c := putAgent(t, f.st, org, dana.ID, []string{"deploy"}, time.Time{})
-	if err := testClient(t, f.http.URL, c.Token).SetEnv(ctx, "galerie", "api.WARN_DAYS", "45"); err != nil {
+	if err := testClient(t, f.http.URL, c.Token).SetEnv(ctx, "plain", "web.WARN_DAYS", "45"); err != nil { // an app with no secrets: not held
 		t.Fatal(err)
 	}
 	var es []audit.Entry

@@ -752,11 +752,13 @@ with the server set to the public address; it shows a short code to type on
 the consent page. Granted access is listed on the Tokens page, where it can
 be revoked.
 
-Changes to an app's environment (`SetEnv`, `ResetEnv`) are not held: they run
-without approval, and an env value can point an app's own hosts (a database,
-SMTP or storage endpoint) elsewhere, so the app sends its credentials there.
-To hold them, add `SetEnv` and `ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites, approve their own requests
-or reach the platform routes.
+Changes to an app's environment (`SetEnv`, `ResetEnv`, or a deploy that
+changes a service's env) are held when the app holds secrets, since an env
+value can point the app's own hosts (a database, SMTP or storage endpoint)
+elsewhere and the app would send its credentials there. For an app with no
+secrets they run without approval; to hold those too, add `SetEnv` and
+`ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites,
+approve their own requests or reach the platform routes.
 
 ## Upgrading
 
