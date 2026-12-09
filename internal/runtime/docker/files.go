@@ -2,13 +2,20 @@ package docker
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
@@ -17,11 +24,118 @@ import (
 // which is bind-mounted read-only at the files' parent directory. The
 // directory, not each file, is mounted so an atomic rename is seen inside
 // the container. File contents are never logged or put in errors.
+//
+// A roll's new container gets a directory of its own,
+// <DataRoot>/platform/<container>@<suffix>/ ('@' is never in a container
+// name, so no other container's directory looks like one), so the old
+// container, kept when the roll fails, never sees the new files. The
+// container keeps that directory under its own name: a container's files
+// are always written to the directory its mount points at (mountedDir).
+// Once a roll is done, and at the end of each apply (sweepFiles), the
+// directories of a container that nothing mounts any more are removed.
 
 // fileSet is where a container's files are written and mounted.
 type fileSet struct {
 	dir     string // host directory
 	mountAt string // container directory
+}
+
+// rollDir is the files directory of a roll's new container: fset.dir with
+// "@<suffix>". The zero fileSet (no files) stays so.
+func (fset fileSet) rollDir(suffix string) fileSet {
+	if fset.dir != "" {
+		fset.dir += "@" + suffix
+	}
+	return fset
+}
+
+// ownDir reports whether src is one of the files directories of the
+// container whose plain directory is dir: dir itself, or dir@<suffix>.
+func (fset fileSet) ownDir(src string) bool {
+	if fset.dir == "" {
+		return false
+	}
+	src = filepath.Clean(src)
+	if src == fset.dir {
+		return true
+	}
+	rest, ok := strings.CutPrefix(src, fset.dir+"@")
+	return ok && rest != "" && !strings.ContainsAny(rest, `/\`)
+}
+
+// mountedDir is fset with dir set to the files directory ex mounts at
+// fset.mountAt, and true; or fset as planned (<container>/), and false,
+// when ex mounts none of the container's directories there.
+func mountedDir(ex container.Summary, fset fileSet) (fileSet, bool) {
+	for _, m := range ex.Mounts {
+		if m.Type == mount.TypeBind && m.Destination == fset.mountAt && fset.ownDir(m.Source) {
+			fset.dir = filepath.Clean(m.Source)
+			return fset, true
+		}
+	}
+	return fset, false
+}
+
+// sweepFiles removes the files directories of cs's containers that no
+// container mounts, once the container that holds the name mounts one of
+// its own (mountedDir): those a finished roll left behind, a roll that
+// stopped before it began, or a crash. A container whose mount is not
+// recognised keeps every directory. Nothing here fails the apply: a
+// directory that cannot be removed is reported in an event.
+func (d *Driver) sweepFiles(ctx context.Context, files map[string]fileSet, event func(string, ...any)) {
+	if len(files) == 0 {
+		return
+	}
+	base := filepath.Clean(filepath.Join(d.DataRoot, "platform"))
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	extra := map[string][]string{} // container name -> its directories
+	for _, e := range entries {
+		owner, _, _ := strings.Cut(e.Name(), "@")
+		if _, ok := files[owner]; ok && e.IsDir() {
+			extra[owner] = append(extra[owner], filepath.Join(base, e.Name()))
+		}
+	}
+	maps.DeleteFunc(extra, func(_ string, dirs []string) bool { return len(dirs) < 2 })
+	if len(extra) == 0 {
+		return
+	}
+	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		event("files directories were not swept: list containers: %v", err)
+		return
+	}
+	mounted := map[string]bool{}
+	holder := map[string]container.Summary{}
+	for _, c := range list.Items {
+		for _, m := range c.Mounts {
+			if m.Type == mount.TypeBind {
+				mounted[filepath.Clean(m.Source)] = true
+			}
+		}
+		holder[containerName(c)] = c
+	}
+	for _, name := range slices.Sorted(maps.Keys(extra)) {
+		h, ok := holder[name]
+		if !ok || !isManaged(h.Labels, d.Selector) {
+			continue
+		}
+		if _, ok := mountedDir(h, files[name]); !ok {
+			continue
+		}
+		for _, dir := range extra[name] {
+			if mounted[dir] {
+				continue
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				event("files directory %s of container %s was not removed: %v", dir, name, err)
+				continue
+			}
+			event("removed files directory %s of container %s (no container mounts it)", dir, name)
+		}
+	}
 }
 
 // planFiles validates every container's files before anything changes and

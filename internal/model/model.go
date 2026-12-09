@@ -138,7 +138,8 @@ type LogConfig struct {
 }
 
 // File is a config file the runtime writes under
-// <DataRoot>/platform/<container>/ and bind-mounts read-only at the file's
+// <DataRoot>/platform/<container>/ (a rolled container's under
+// <container>@<suffix>/, its own) and bind-mounts read-only at the file's
 // parent directory. All of a container's files share one parent directory.
 // A Reload file's content is left out of the config hash (its path and
 // mode, which shape the mount, are not): changing the content rewrites the

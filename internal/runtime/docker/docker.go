@@ -254,22 +254,6 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			event("created volume directory %s for %s", dirs[v.Name], v.Name)
 		}
 	}
-	// Files are written before containers start; a changed Reload file of a
-	// kept container is picked up by the program watching it.
-	for _, c := range cs {
-		fset, ok := files[c.Name]
-		if !ok {
-			continue
-		}
-		changed, err := writeFiles(c, fset)
-		if err != nil {
-			return &containerErr{c.Name, err}
-		}
-		for _, p := range changed {
-			event("wrote file %s of container %s", p, c.Name)
-		}
-	}
-
 	checks := map[string]httpCheck{}
 	for _, c := range cs {
 		if h := c.Health; h != nil && h.HTTPPath != "" && len(h.Cmd) == 0 && len(c.Networks) > 0 {
@@ -304,7 +288,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	for _, c := range cs {
 		inAssignment[c.Name] = true
 	}
-	for _, c := range cs {
+	// What becomes of each container is decided before anything changes.
+	steps := make([]step, len(cs))
+	for i, c := range cs {
 		var ex *container.Summary
 		if s, ok := managed[c.Name]; ok {
 			ex = &s
@@ -323,6 +309,44 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		if (act == actKeep || act == actStart) && leavesNetworkMode(c, *ex, managedNets) {
 			act, why = actRecreate, "it leaves the network it was created on"
 		}
+		st := step{act: act, why: why, ex: ex}
+		if act == actRecreate {
+			// A running container that can run twice is rolled: its
+			// replacement starts, and it stops only once that is healthy.
+			// Anything else (and a container not running, which serves
+			// nothing) is removed first.
+			startFirst, mode := d.rollMode(c)
+			st.roll, st.mode = startFirst && ex.State == container.StateRunning, mode
+			if startFirst && !st.roll {
+				st.mode = "not running"
+			}
+		}
+		steps[i] = st
+	}
+	// Files are written before containers start; a changed Reload file of a
+	// kept container is picked up by the program watching it, in the
+	// directory it mounts. A rolled container's are written by the roll, to
+	// a directory of the new container's own, so the old one never sees
+	// them.
+	for i, c := range cs {
+		fset, ok := files[c.Name]
+		st := steps[i]
+		if !ok || st.roll {
+			continue
+		}
+		if st.act == actKeep || st.act == actStart {
+			fset, _ = mountedDir(*st.ex, fset)
+		}
+		changed, err := writeFiles(c, fset)
+		if err != nil {
+			return &containerErr{c.Name, err}
+		}
+		for _, p := range changed {
+			event("wrote file %s of container %s", p, c.Name)
+		}
+	}
+	for i, c := range cs {
+		act, why, ex := steps[i].act, steps[i].why, steps[i].ex
 		if act == actKeep || act == actStart {
 			if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
 				return err
@@ -347,12 +371,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			}
 			event("started container %s (was %s)", c.Name, ex.State)
 		case actRecreate:
-			// A running container that can run twice is rolled: its
-			// replacement starts, and it stops only once that is healthy.
-			// Anything else (and a container not running, which serves
-			// nothing) is removed first.
-			startFirst, mode := d.rollMode(c)
-			if startFirst && ex.State == container.StateRunning {
+			if steps[i].roll {
 				if err := d.roll(ctx, c, *ex, dirs, files[c.Name], event); err != nil {
 					return err
 				}
@@ -364,10 +383,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			if _, err := d.create(ctx, c, dirs, files[c.Name], 0); err != nil {
 				return &containerErr{c.Name, err}
 			}
-			if startFirst {
-				mode = "not running"
-			}
-			event("recreated container %s stop-first (%s; %s)", c.Name, why, mode)
+			event("recreated container %s stop-first (%s; %s)", c.Name, why, steps[i].mode)
 		case actCreate:
 			if _, err := d.create(ctx, c, dirs, files[c.Name], 0); err != nil {
 				return &containerErr{c.Name, err}
@@ -388,6 +404,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 		event("removed container %s (not in the assignment)", containerName(s))
 	}
+	d.sweepFiles(ctx, files, event)
 	for _, n := range nets.Items {
 		if isManaged(n.Labels, d.Selector) && !wantNet[n.Name] {
 			if _, err := d.cli.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{}); err != nil {
@@ -406,6 +423,16 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	d.volumes = dirs
 	d.mu.Unlock()
 	return nil
+}
+
+// step is what apply does with one container: act (why), rolled
+// start-first when roll, else for actRecreate stop-first (mode). ex is the
+// managed container holding its name, nil for none.
+type step struct {
+	act       action
+	why, mode string
+	roll      bool
+	ex        *container.Summary
 }
 
 // recoverLeftovers adopts or removes the unfinished roll containers among
@@ -1002,10 +1029,22 @@ func (d *Driver) healthWait() time.Duration {
 // removed forcibly before it rejoins with the aliases and with stop_grace
 // after. Rollback steps run even when ctx is cancelled. Errors are
 // containerErrs for c.
-func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summary, dirs map[string]string, files fileSet, event func(string, ...any)) error {
+func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summary, dirs map[string]string, files fileSet, event func(string, ...any)) (err error) {
 	_, why := rollMode(c)
 	suffix := rollSuffix()
 	n := nextContainer(c, ex, suffix)
+	// The new container's files go to a directory of its own; ex's are
+	// left as they are until ex is gone.
+	oldFiles, oldOwn := mountedDir(ex, files)
+	files = files.rollDir(suffix)
+	// dropped is set once the new container is gone (or never was): its
+	// files directory then goes too.
+	dropped := false
+	defer func() {
+		if err != nil && dropped && files.dir != "" {
+			os.RemoveAll(files.dir)
+		}
+	}()
 	oldName := c.Name + "-old-" + suffix
 	grace := stopGrace(c)
 	fail := func(format string, args ...any) error {
@@ -1026,6 +1065,7 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		if id == "" {
 			r, err := d.cli.ContainerInspect(uctx, n.Name, client.ContainerInspectOptions{})
 			if cerrdefs.IsNotFound(err) {
+				dropped = true
 				return nil
 			}
 			if err != nil {
@@ -1038,11 +1078,16 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 			id = r.Container.ID
 		}
 		if serving {
-			return d.remove(uctx, id, grace)
+			if err := d.remove(uctx, id, grace); err != nil {
+				return err
+			}
+			dropped = true
+			return nil
 		}
 		if _, err := d.cli.ContainerRemove(uctx, id, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			return err
 		}
+		dropped = true
 		return nil
 	}
 	// kept describes the outcome of dropping the new container.
@@ -1066,6 +1111,12 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		d.mu.Unlock()
 	}()
 
+	if files.dir != "" {
+		if _, err := writeFiles(c, files); err != nil {
+			dropped = true // there is no new container
+			return fail("new container %s: %v", n.Name, err)
+		}
+	}
 	id, err := d.create(ctx, n, dirs, files, d.healthStartPeriod())
 	if err != nil {
 		return fail("new container %s: %v; %s", n.Name, err, kept(dropNext(id)))
@@ -1171,6 +1222,12 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		return fail("rolled start-first, but the old container %s was not removed: %v", oldName, err)
 	}
 	event("rolled container %s start-first (%s)", c.Name, why)
+	// The old container's files directory goes with it.
+	if oldOwn && oldFiles.dir != files.dir {
+		if err := os.RemoveAll(oldFiles.dir); err != nil {
+			event("files directory %s of container %s was not removed: %v", oldFiles.dir, c.Name, err)
+		}
+	}
 	return nil
 }
 

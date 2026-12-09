@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"io"
 	"maps"
+	"os"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -535,5 +538,120 @@ func TestApplyRemovesLeftoverOld(t *testing.T) {
 	}
 	if got := e.inspect(name); got.ID != before || !got.State.Running {
 		t.Errorf("web: same id %v running %v", got.ID == before, got.State.Running)
+	}
+}
+
+// filesDirs lists the files directories of container name under the data
+// root: <name> and <name>@<suffix>.
+func (e *env) filesDirs(name string) []string {
+	e.t.Helper()
+	entries, err := os.ReadDir(filepath.Join(e.root, "platform"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var out []string
+	for _, en := range entries {
+		if en.Name() == name || strings.HasPrefix(en.Name(), name+"@") {
+			out = append(out, filepath.Join(e.root, "platform", en.Name()))
+		}
+	}
+	return out
+}
+
+// A roll writes the new container's files to a directory of its own. One
+// whose new container never gets healthy leaves the old container's files
+// as they were; a successful one leaves exactly one files directory for
+// the service, the one the container mounts, where a Reload file of the
+// kept container is then rewritten.
+func TestRollFilesDirectory(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 15 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	const page = "/usr/share/nginx/html/index.html"
+	setPage := func(content string) {
+		a.Containers[0].Files = []model.File{{Path: page, Content: []byte(content), Reload: true}}
+	}
+	setPage("v1")
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	cat := func(id string) string {
+		t.Helper()
+		code, out := e.rawExec(id, []string{"cat", page})
+		if code != 0 {
+			t.Fatalf("cat %s in %s: exit %d: %s", page, id, code, out)
+		}
+		return out
+	}
+	mountOf := func(id string) string {
+		t.Helper()
+		for _, m := range e.inspect(id).Mounts {
+			if m.Destination == path.Dir(page) {
+				return filepath.Clean(m.Source)
+			}
+		}
+		t.Fatalf("%s mounts nothing at %s", id, path.Dir(page))
+		return ""
+	}
+	before := e.inspect(name).ID
+	if dirs := e.filesDirs(name); len(dirs) != 1 || dirs[0] != mountOf(before) {
+		t.Fatalf("files directories %q, the container mounts %s", dirs, mountOf(before))
+	}
+
+	// A roll that fails: the old container's files are untouched.
+	a.Containers[0].ConfigHash = "h2"
+	a.Containers[0].Health.Cmd = []string{"false"}
+	setPage("v2")
+	if _, err := e.d.Apply(e.ctx, a); err == nil || !strings.Contains(err.Error(), "not healthy after") {
+		t.Fatalf("apply h2: err %v, want not healthy after", err)
+	}
+	if now := e.inspect(name); now.ID != before || !now.State.Running {
+		t.Fatalf("old container not kept: same id %v, running %v", now.ID == before, now.State.Running)
+	}
+	if got := cat(before); got != "v1" {
+		t.Errorf("the kept container sees %q, want v1", got)
+	}
+	dirs := e.filesDirs(name)
+	if len(dirs) != 1 || dirs[0] != mountOf(before) {
+		t.Errorf("after the failed roll: files directories %q, the container mounts %s", dirs, mountOf(before))
+	}
+	if b, err := os.ReadFile(filepath.Join(mountOf(before), "index.html")); err != nil || string(b) != "v1" {
+		t.Errorf("the old container's file on the host: %q, %v", b, err)
+	}
+
+	// A roll that succeeds: one directory, the new container's.
+	a.Containers[0].ConfigHash = "h3"
+	a.Containers[0].Health.Cmd = wgetHealth
+	setPage("v3")
+	if rep, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatalf("apply h3: %v (events %q)", err, rep.Events)
+	}
+	after := e.inspect(name).ID
+	if after == before {
+		t.Fatal("not rolled")
+	}
+	dirs = e.filesDirs(name)
+	if len(dirs) != 1 || dirs[0] != mountOf(after) || !strings.Contains(filepath.Base(dirs[0]), "@") {
+		t.Fatalf("after the roll: files directories %q, the container mounts %s", dirs, mountOf(after))
+	}
+	if got := cat(after); got != "v3" {
+		t.Errorf("the new container sees %q, want v3", got)
+	}
+
+	// A Reload change keeps the container and rewrites its own directory.
+	setPage("v4")
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply v4: %v", err)
+	}
+	if e.inspect(name).ID != after {
+		t.Fatalf("a Reload change replaced the container (events %q)", rep.Events)
+	}
+	if got := cat(after); got != "v4" {
+		t.Errorf("the kept container sees %q after a Reload change, want v4 (events %q)", got, rep.Events)
+	}
+	if dirs := e.filesDirs(name); len(dirs) != 1 {
+		t.Errorf("after the Reload change: files directories %q", dirs)
 	}
 }

@@ -276,7 +276,9 @@ of two ways:
   serving. It is used when the service has a health check, publishes no
   host port, holds no pinned address, and is not a resource (a database
   keeps one writer). The new container has 2 minutes to get healthy;
-  otherwise it is removed and the old one keeps serving. Once healthy it
+  otherwise it is removed and the old one keeps serving. The new container
+  gets its own copy of the service's config files, so a failed roll leaves
+  the old one's as they were. Once healthy it
   rejoins its networks under the service's name and must pass a second
   check, with up to 2 minutes more, then the old one stops: a roll can
   wait about twice the health wait before it gives up.

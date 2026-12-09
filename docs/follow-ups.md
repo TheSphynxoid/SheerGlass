@@ -121,12 +121,6 @@ listed.
   to pass its check after it rejoins its networks; a deploy with several
   rolled services waits for each in turn. Fix if it matters: one deadline
   for both waits.
-- **Container files are rewritten before a roll.** A service's files
-  directory is bind-mounted, and the new files are written in place before
-  the new container starts. When the new container never gets healthy, the
-  kept old container already sees the new files, and reads them on its
-  next reload or restart. Fix: give the new container its own files
-  directory and switch only after the roll.
 - **A /29 edge keeps one connector slot.** Below a /28 the lower half of
   `sg-edge` holds no fifth host address, so `sg-cloudflared` has no second
   slot and is replaced stop-first: a cloudflared image or token change
