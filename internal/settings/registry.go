@@ -205,6 +205,14 @@ var registry = []Entry{
 			"The consent page offers 8 hours, 24 hours, 7 days and this maximum, never more. " +
 			"Lowering it does not shorten access already given.",
 	}, "", validMaxGrantDays, func(s *Snapshot, v int) { s.AgentMaxGrantDays = v }),
+	def(Entry{
+		Key: "agents.extra_risky", Title: "More actions held for approval", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
+		Type: "list", Default: []string{}, Example: `["Deploy", "RunJob"]`,
+		Explain: "Actions an AI agent may only do after the person approves them, on top of the built-in ones " +
+			"(revealing a secret, deleting, changing domains and members, and so on). " +
+			"Each is the name of an API action, such as RunJob; an unknown name is refused. " +
+			"The built-in ones cannot be removed.",
+	}, "a list of action names", validExtraRisky, func(s *Snapshot, v []string) { s.AgentExtraRisky = v }),
 
 	def(Entry{
 		Key: "updates.auto_patch", Title: "Automatic patch updates", Group: GroupGeneral, Scope: ScopeServer, Apply: ApplyLive,

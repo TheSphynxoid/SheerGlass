@@ -1517,6 +1517,14 @@ The longest a person may let an AI agent act for them in this organisation, in d
 
 Example: `7`
 
+#### `agents.extra_risky`
+
+More actions held for approval. Type: list. Default: `[]`. Scope: org. Applies: live.
+
+Actions an AI agent may only do after the person approves them, on top of the built-in ones (revealing a secret, deleting, changing domains and members, and so on). Each is the name of an API action, such as RunJob; an unknown name is refused. The built-in ones cannot be removed.
+
+Example: `["Deploy", "RunJob"]`
+
 #### `updates.auto_patch`
 
 Automatic patch updates. Type: bool. Default: `false`. Scope: server. Applies: live.

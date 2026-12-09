@@ -1,0 +1,471 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Risky actions. An agent acts with the person's own permissions, so what
+// it may do on its own is bounded by what is easy to undo or contain: the
+// rest waits for the person to approve it. This file says, per *Service
+// method and per request, whether an agent's call is risky. It holds
+// nothing itself: the API's choke point asks assessRisk and holds the call.
+//
+// A rule reads the request as the handler would (path values, query, JSON
+// body) and the state it would change. It never reads a secret's value
+// into anything it returns: Summary is words, and SecretFields name the
+// JSON paths whose values are secret, so that whoever holds the request
+// hashes and masks them.
+
+// HeldRequest is an API request as the risk rules read it: the method and
+// route pattern, the path values the pattern names, the query and the
+// body as sent.
+type HeldRequest struct {
+	Method, Pattern string
+	Path            map[string]string
+	Query           url.Values
+	Body            json.RawMessage
+}
+
+// Risk is a rule's verdict on one request. Summary says in plain words what
+// the call would do ("deploy galerie: web image changes to ..."), never a
+// value. TargetGen is the generation of what the call acts on when it was
+// judged (the app's current deployment id for a deploy), so that an
+// approval is void once the target moves. SecretFields are the JSON paths
+// (such as "value" or "env.TOKEN") whose values are secret.
+type Risk struct {
+	Risky        bool
+	Summary      string
+	TargetGen    string
+	SecretFields []string
+}
+
+// RiskRule judges a request to one *Service method made by actor a. An
+// error means the request could not be judged (the store failed), not that
+// it is refused: a request its method would refuse anyway (a body that does
+// not parse, an unknown app) is not risky, since it does nothing.
+type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
+
+// always makes a rule that holds every request of its method.
+func always(summary string) RiskRule {
+	return func(context.Context, *Service, Actor, HeldRequest) (Risk, error) {
+		return Risk{Risky: true, Summary: summary}, nil
+	}
+}
+
+// notRisky is the rule of reads and of writes an agent may do on its own.
+func notRisky(context.Context, *Service, Actor, HeldRequest) (Risk, error) { return Risk{}, nil }
+
+// ruleIsNotRisky reports whether r is notRisky itself.
+func ruleIsNotRisky(r RiskRule) bool {
+	return reflect.ValueOf(r).Pointer() == reflect.ValueOf(RiskRule(notRisky)).Pointer()
+}
+
+// RiskRules is the risk rule of each exported *Service method
+// (TestEveryMethodHasARiskRule). An organisation adds methods to the risky
+// ones with agents.extra_risky (assessRisk); it cannot take one away.
+var RiskRules = map[string]RiskRule{
+	// Reads, and what only the box's own scheduler and upgrade reach.
+	"Authenticate": notRisky, "AuditRefusal": notRisky, "AccountOrgs": notRisky, "HasAccounts": notRisky, "SessionActor": notRisky,
+	"App": notRisky, "AppContainerStates": notRisky, "AppDomains": notRisky, "Apps": notRisky, "Audit": notRisky,
+	"BackupNights": notRisky, "Backups": notRisky, "Checklist": notRisky, "DataVolumes": notRisky, "Deployment": notRisky,
+	"Deployments": notRisky, "DNS": notRisky, "Env": notRisky, "Grants": notRisky, "IgnoredKeys": notRisky, "ImportStatus": notRisky,
+	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,
+	"Nodes": notRisky, "PlanDomainChange": notRisky, "PlanRedeploy": notRisky, "ReportedContainers": notRisky, "RunInfo": notRisky,
+	"RunOutput": notRisky, "Runs": notRisky, "SecretApps": notRisky, "Setting": notRisky, "Settings": notRisky, "Status": notRisky,
+	"TelemetryOn": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
+	"VerifyAudit": notRisky, "Zones": notRisky,
+	"AutoUpdate": notRisky, "JobTick": notRisky, "PublicHostnameReady": notRisky, "RecomposeStale": notRisky, "RecordSelfBackup": notRisky,
+	"RecordUpgrade": notRisky, "ResealAll": notRisky, "SelfBackupTarget": notRisky, "SweepOAuth": notRisky,
+	"Accounts": notRisky, "PendingInvites": notRisky, "PlatformAudit": notRisky, "PlatformOrgs": notRisky,
+
+	// Writes an agent may do on its own: they are bounded (a run of a
+	// command the person has run, an env value, a backup now) or they only
+	// start what the spec already says.
+	"CheckBackup": notRisky, "ConfirmRecoveryKey": notRisky, "CreateOrg": notRisky, "RenameOrg": notRisky,
+	"ResetEnv": notRisky, "RunBackup": notRisky, "RunJob": notRisky, "SetEnv": notRisky, "StopRun": notRisky,
+
+	// Always held.
+	"RevealSecret":    always("reveal a secret's value"),
+	"CopyOut":         always("copy files out of an app's volume"),
+	"SetBackupSecret": always("set the password of a backup target"),
+	"DeleteOrg":       always("delete the organisation and everything in it"),
+	"SetMemberRole":   always("change a member's role"),
+	"RemoveMember":    always("remove a member from the organisation"),
+	"LeaveOrg":        always("leave the organisation"),
+	"SetDomain":       always("change the domain an app is served on"),
+	"ResetDomain":     always("reset the domain an app is served on to the one in its spec"),
+	"DeleteDNS":       always("delete a DNS record"),
+
+	// Refused to agents whatever they ask (neverForAgents); held too, so a
+	// loosened refusal would not let them through. And the operator's own
+	// account and box controls, which an agent's grant never carries.
+	"CreateToken":          always("create an access token"),
+	"CreateInvite":         always("invite someone to the organisation"),
+	"CreatePlatformInvite": always("invite someone to the box"),
+	"RotateTOTP":           always("replace the account's authenticator"),
+	"ConfirmRotateTOTP":    always("replace the account's authenticator"),
+	"AcceptInvite":         always("accept an invitation"),
+	"PendingCode":          always("look up a consent request"),
+	"PendingAuthorize":     always("look up a consent request"),
+	"ConsentDevice":        always("grant an agent access"),
+	"ConsentCode":          always("grant an agent access"),
+	"RevokeGrant":          always("revoke an agent's access"),
+	"SetOperator":          always("change who operates the box"),
+	"ResetTOTP":            always("reset an account's authenticator"),
+	"UnlockAccount":        always("unlock an account"),
+	"MintJoinToken":        always("let a machine join the box"),
+	"RequestUpdate":        always("update the box"),
+	"SetPlatformSecret":    always("set a secret of the box itself"),
+
+	// The sign-in and OAuth protocol: the caller has no principal yet, so
+	// an agent cannot be the caller.
+	"SignIn": notRisky, "ConfirmSignIn": notRisky, "RegisterClient": notRisky, "StartDevice": notRisky, "ExchangeCode": notRisky,
+	"PollDevice": notRisky, "RefreshGrant": notRisky, "RevokeOAuthToken": notRisky,
+
+	// Held when the request makes them so.
+	"Deploy":       deployRule,
+	"Redeploy":     redeployRule,
+	"StartRun":     startRunRule,
+	"Import":       importRule,
+	"SaveSettings": saveSettingsRule,
+	"SetSecret":    setSecretRule,
+	"RevokeToken":  revokeTokenRule,
+}
+
+// assessRisk judges req, a request to method made by a. The method's rule
+// speaks first; an organisation's agents.extra_risky then makes the method
+// risky when the rule did not. An unknown method is an error: nothing may
+// pass unjudged.
+func (s *Service) assessRisk(ctx context.Context, a Actor, method string, req HeldRequest) (Risk, error) {
+	rule := RiskRules[method]
+	if rule == nil {
+		return Risk{}, fmt.Errorf("risk: no rule for %s", method)
+	}
+	r, err := rule(ctx, s, a, req)
+	if err != nil || r.Risky || a.Org == "" {
+		return r, err
+	}
+	snap, err := s.snapshot(ctx, a.Org)
+	if err != nil {
+		return Risk{}, err
+	}
+	if slices.Contains(snap.AgentExtraRisky, method) {
+		r.Risky = true
+		if r.Summary == "" {
+			r.Summary = method
+		}
+		r.Summary += " (this organisation holds this kind of action for approval)"
+	}
+	return r, nil
+}
+
+// checkExtraRisky refuses an agents.extra_risky save that names something
+// that is not an API action, so a typo does not read as protection.
+func checkExtraRisky(values map[string]json.RawMessage) error {
+	raw, ok := values["agents.extra_risky"]
+	if !ok {
+		return nil
+	}
+	var names []string
+	if json.Unmarshal(raw, &names) != nil {
+		return nil // null resets it; a wrong shape is the registry's to refuse
+	}
+	for _, n := range names {
+		if RiskRules[n] == nil {
+			return serviceErr(KindInvalid, "agents.extra_risky: %q is not an API action (names look like RunJob or Deploy)", n)
+		}
+	}
+	return nil
+}
+
+// decodeBody reads req's body into v as the handlers do (unknown fields
+// refused); false when a handler would refuse it, so the call does nothing.
+func decodeBody(req HeldRequest, v any) bool {
+	dec := json.NewDecoder(bytes.NewReader(req.Body))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v) == nil
+}
+
+// dryRun reports the request's ?dry_run=true.
+func dryRun(req HeldRequest) bool {
+	v, err := strconv.ParseBool(req.Query.Get("dry_run"))
+	return err == nil && v
+}
+
+// secretPaths are the JSON paths of the entries of m, under prefix, sorted.
+func secretPaths(prefix string, m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		out = append(out, prefix+"."+k)
+	}
+	return out
+}
+
+// argvHash is what KnownCommand and RecordCommand key a command by: the
+// SHA-256 of its argv as a JSON array, so no two argvs share a hash by
+// where their words split ("sh -c x" is not "sh -c x ").
+func argvHash(argv []string) string {
+	b, _ := json.Marshal(argv)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// refusedAnyway reports whether err is the call's own refusal (an unknown
+// app, an invalid request), which means the call does nothing.
+func refusedAnyway(err error) bool {
+	var se *ServiceError
+	var ref errRefused
+	return errors.As(err, &se) || errors.As(err, &ref)
+}
+
+// ---- deploys ----
+
+func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+	var body DeployRequest
+	if !decodeBody(req, &body) {
+		return Risk{}, nil
+	}
+	sp, err := spec.Parse([]byte(body.Spec))
+	if err != nil {
+		return Risk{}, nil
+	}
+	return s.deployRisk(ctx, a, req.Path["app"], "deploy", sp, body.Images)
+}
+
+func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+	if dryRun(req) {
+		return Risk{}, nil // the plan only
+	}
+	var body RedeployRequest
+	if !decodeBody(req, &body) {
+		return Risk{}, nil
+	}
+	app := req.Path["app"]
+	in, err := s.planRedeploy(ctx, a.Org, app, body.DeploymentID)
+	if refusedAnyway(err) {
+		return Risk{}, nil
+	}
+	if err != nil {
+		return Risk{}, err
+	}
+	sp, err := spec.Parse(in.spec)
+	if err != nil {
+		return Risk{}, nil
+	}
+	return s.deployRisk(ctx, a, app, "redeploy", sp, in.images)
+}
+
+// deployRisk judges putting sp (the spec as sent, before the domain
+// overrides) with images live in app: risky when a service's image is not
+// one running now, a service's domain changes, or the set of secret names
+// of a service changes. TargetGen is the app's current deployment.
+func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
+	if checkApp(app) != nil {
+		return Risk{}, nil
+	}
+	deps, err := s.st.Deployments(ctx, a.Org, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	live, err := s.liveImages(ctx, a.Org, app, deps)
+	if err != nil {
+		return Risk{}, err
+	}
+	ovr, err := s.st.Overrides(ctx, a.Org, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	prev, err := s.storedApp(ctx, a.Org, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	next, err := effectiveApp(sp, ovr)
+	if err != nil {
+		return Risk{}, nil // the deploy refuses it
+	}
+	var was map[string]spec.Service
+	if prev != nil {
+		if eff, err := effectiveApp(prev, ovr); err == nil {
+			prev = eff
+		}
+		was = prev.Services
+	}
+	var changes []string
+	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
+		svc := next.Services[sn]
+		img := images[sn]
+		if img == "" {
+			img = svc.Image
+		}
+		if img != "" && img != live[sn] {
+			changes = append(changes, fmt.Sprintf("%s image changes to %s", sn, img))
+		}
+		old := was[sn]
+		if domainOf(svc) != domainOf(old) {
+			changes = append(changes, fmt.Sprintf("%s domain changes to %s", sn, orNone(domainOf(svc))))
+		}
+		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
+			changes = append(changes, fmt.Sprintf("the secret names of %s change", sn))
+		}
+	}
+	r := Risk{Risky: len(changes) > 0}
+	if len(deps) > 0 {
+		r.TargetGen = deps[0].ID
+	}
+	if r.Risky {
+		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
+	} else {
+		r.Summary = fmt.Sprintf("%s %s: no new image, domain or secret", verb, app)
+	}
+	return r, nil
+}
+
+func domainOf(s spec.Service) string {
+	if s.Expose == nil {
+		return ""
+	}
+	return s.Expose.Domain
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
+// specSecretNames are a service's secret names, sorted and without repeats.
+func specSecretNames(s spec.Service) []string {
+	return slices.Compact(slices.Sorted(slices.Values(s.Secrets)))
+}
+
+// ---- runs ----
+
+// startRunRule holds a run with an image of its own, or of a command the
+// person has not run in the app before (RecordCommand, by StartRun). The
+// env values are secret fields.
+func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+	var body RunRequest
+	if !decodeBody(req, &body) || len(body.Command) == 0 {
+		return Risk{}, nil
+	}
+	app := req.Path["app"]
+	r := Risk{SecretFields: secretPaths("env", body.Env)}
+	target := app + "/" + body.Service
+	if body.Image != "" {
+		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s", target, body.Image)
+		return r, nil
+	}
+	known := false
+	if a.Account != "" {
+		var err error
+		if known, err = s.st.KnownCommand(ctx, a.Org, a.Account, app, argvHash(body.Command)); err != nil {
+			return Risk{}, err
+		}
+	}
+	if known {
+		r.Summary = fmt.Sprintf("run a command in %s that has run before", target)
+		return r, nil
+	}
+	r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s that has not run before", target)
+	return r, nil
+}
+
+// ---- imports, secrets, tokens, settings ----
+
+func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+	var body backup.ImportSpec
+	if !decodeBody(req, &body) || !body.Replace {
+		return Risk{}, nil
+	}
+	return Risk{Risky: true, Summary: fmt.Sprintf("import into %s/%s, replacing what it holds", req.Path["app"], req.Path["resource"])}, nil
+}
+
+// setSecretRule holds the secrets of the platform itself (the tunnel token,
+// backup passwords). The value is a secret field. A value that is a
+// reference to another app's secret will be risky here too, once
+// references exist.
+func setSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+	r := Risk{SecretFields: []string{"value"}}
+	if req.Path["app"] == backup.PlatformApp {
+		r.Risky, r.Summary = true, "set the secret "+req.Path["name"]+" of the platform itself"
+	}
+	return r, nil
+}
+
+// revokeTokenRule holds revoking a token that is not the person's own.
+func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+	t, err := s.st.APITokenByID(ctx, a.Org, req.Path["id"])
+	if errors.Is(err, store.ErrNotFound) {
+		return Risk{}, nil
+	}
+	if err != nil {
+		return Risk{}, err
+	}
+	if a.Account != "" && t.AccountID == a.Account {
+		return Risk{}, nil
+	}
+	return Risk{Risky: true, Summary: "revoke an access token that is not the person's own"}, nil
+}
+
+// riskySetting reports whether changing key can move the box's traffic,
+// DNS, entry points or backups.
+func riskySetting(key string) bool {
+	switch key {
+	case "domain", "backup.targets", "backup.self_target":
+		return true
+	}
+	for _, p := range []string{"cloudflare.", "public.", "ingress.", "listen."} {
+		if strings.HasPrefix(key, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// saveSettingsRule holds a save of a setting that moves traffic, DNS or
+// backups. The value of each secret setting is a secret field; the summary
+// names settings, never their values.
+func saveSettingsRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+	var body SettingsRequest
+	if !decodeBody(req, &body) || len(body.Values) == 0 {
+		return Risk{}, nil
+	}
+	var r Risk
+	var risky, all []string
+	for _, k := range slices.Sorted(maps.Keys(body.Values)) {
+		all = append(all, k)
+		if riskySetting(k) {
+			risky = append(risky, k)
+		}
+		if e, ok := settings.Lookup(k); ok && e.Secret {
+			r.SecretFields = append(r.SecretFields, "values."+k)
+		}
+	}
+	if dryRun(req) {
+		return r, nil // nothing is saved
+	}
+	if len(risky) > 0 {
+		r.Risky, r.Summary = true, "change the settings "+strings.Join(risky, ", ")
+	} else {
+		r.Summary = "change the settings " + strings.Join(all, ", ")
+	}
+	return r, nil
+}

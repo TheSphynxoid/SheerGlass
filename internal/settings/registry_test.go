@@ -207,6 +207,7 @@ func TestRegistryShape(t *testing.T) {
 		"telemetry.vm_port":             {"int", GroupTelemetry, ScopeServer, ApplyRecompose},
 		"telemetry.vl_port":             {"int", GroupTelemetry, ScopeServer, ApplyRecompose},
 		"agents.max_grant_days":         {"int", GroupGeneral, ScopeOrg, ApplyLive},
+		"agents.extra_risky":            {"list", GroupGeneral, ScopeOrg, ApplyLive},
 		"updates.auto_patch":            {"bool", GroupGeneral, ScopeServer, ApplyLive},
 		"listen.plain_http":             {"bool", GroupGeneral, ScopeServer, ApplyLive},
 		"sizes":                         {"map", GroupSizes, ScopeOrg, ApplyNextDeploy},

@@ -84,6 +84,7 @@ func TestImportLegacyYAML(t *testing.T) {
 		ListenPlainHTTP:    true,
 		ChecklistDismissed: []string{},
 		AgentMaxGrantDays:  DefaultMaxGrantDays,
+		AgentExtraRisky:    []string{},
 	}
 	if !reflect.DeepEqual(snap, want) {
 		t.Errorf("snapshot =\n%+v\nwant\n%+v", snap, want)

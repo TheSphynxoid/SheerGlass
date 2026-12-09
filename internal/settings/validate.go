@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/robfig/cron/v3"
 
@@ -336,6 +337,23 @@ const DefaultMaxGrantDays = 30
 func validMaxGrantDays(d int) error {
 	if d < 1 || d > 365 {
 		return errors.New("must be between 1 and 365 days")
+	}
+	return nil
+}
+
+// validExtraRisky checks the shape of agents.extra_risky: names of API
+// actions, each once. Whether a name is a real action is checked by the API
+// at save (the settings package does not know the actions).
+func validExtraRisky(names []string) error {
+	seen := map[string]bool{}
+	for _, n := range names {
+		switch {
+		case n == "" || len(n) > 64 || strings.ContainsFunc(n, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }):
+			return fmt.Errorf("%q is not an action name", n)
+		case seen[n]:
+			return fmt.Errorf("%q is listed twice", n)
+		}
+		seen[n] = true
 	}
 	return nil
 }

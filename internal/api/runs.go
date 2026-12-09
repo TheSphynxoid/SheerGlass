@@ -246,7 +246,20 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request, p princi
 // (KindInvalid). A service that cannot be resolved, or whose placement no
 // longer matches the app's last deploy, is KindConflict.
 func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequest) (RunInfo, error) {
-	return s.startRun(ctx, a, app, req, runOpts{trigger: store.TriggerManual})
+	info, err := s.startRun(ctx, a, app, req, runOpts{trigger: store.TriggerManual})
+	if err != nil {
+		return info, err
+	}
+	// The person has now run this command in the app: an agent may run it
+	// again without asking (startRunRule). A run with an image of its own
+	// says nothing about the app's, so it is not recorded. Failing to
+	// record costs only a later question, never the run.
+	if a.Account != "" && req.Image == "" {
+		if err := s.st.RecordCommand(ctx, a.Org, a.Account, app, argvHash(req.Command)); err != nil {
+			log.Printf("sheerglassd: api: record a command of %s: %v", app, err)
+		}
+	}
+	return info, nil
 }
 
 func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequest, o runOpts) (RunInfo, error) {

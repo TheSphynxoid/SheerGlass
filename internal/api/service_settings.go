@@ -96,6 +96,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 				"%s: server settings belong to the default org; save them there", k)
 		}
 	}
+	if err := checkExtraRisky(req.Values); err != nil {
+		return SettingsResult{}, err
+	}
 	// The dry run compares with the settings as they are now; a save
 	// compares with the snapshot it replaces, read under the save lock.
 	cur, err := s.snapshot(ctx, a.Org)

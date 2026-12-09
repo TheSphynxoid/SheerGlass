@@ -76,6 +76,9 @@ type Snapshot struct {
 	// AgentMaxGrantDays is the longest grant a person may give an agent
 	// in the org, in days (agents.max_grant_days).
 	AgentMaxGrantDays int
+	// AgentExtraRisky are the API actions the org holds for approval when
+	// an agent calls them, beyond the built-in ones (agents.extra_risky).
+	AgentExtraRisky []string
 }
 
 // Build makes a snapshot from stored values (setting key to JSON). An
