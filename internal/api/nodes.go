@@ -338,7 +338,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	}
 	// A change of the agent's rolling capability recomposes the node; the
 	// raised generation answers this poll.
-	if err := s.noteRolling(ctx, p.org, p.nodeID, r.URL.Query().Get(rollingCapability) == "1"); err != nil {
+	if err := s.noteRolling(ctx, p.org, p.nodeID, p.actor(), r.URL.Query().Get(rollingCapability) == "1"); err != nil {
 		internalError(w, err)
 		return
 	}

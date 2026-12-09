@@ -347,3 +347,35 @@ func TestRollingPollSurvivesAFailedAudit(t *testing.T) {
 		t.Errorf("rolling flag %v (%v), want set", on, err)
 	}
 }
+
+// The trigger is state-based: a stored rolling flag whose recompose never
+// happened (two failures in a row) is caught at the next poll by the
+// assignment's form, both ways.
+func TestRollingPollRecomposesAnAssignmentOfTheWrongForm(t *testing.T) {
+	f, k, g := rollingFixture(t)
+	ctx := context.Background()
+	if _, err := f.st.SetNodeRolling(ctx, org, f.nodeID, true); err != nil {
+		t.Fatal(err)
+	}
+	code, a, body := f.poll(t, g, true)
+	if code != http.StatusOK || a.Generation != g+1 {
+		t.Fatalf("rolling poll over a legacy assignment: %d %s", code, body)
+	}
+	for _, c := range openedCopy(t, a, k).Containers {
+		if c.BuildVersion != 1 {
+			t.Errorf("%s: build version %d, want stamped", c.Name, c.BuildVersion)
+		}
+	}
+	if code, _, body := f.poll(t, g+1, true); code != http.StatusNoContent {
+		t.Fatalf("a poll of the right form recomposed: %d %s", code, body)
+	}
+
+	if _, err := f.st.SetNodeRolling(ctx, org, f.nodeID, false); err != nil {
+		t.Fatal(err)
+	}
+	code, _, body = f.poll(t, g+1, false)
+	if code != http.StatusOK {
+		t.Fatalf("legacy poll over a stamped assignment: %d %s", code, body)
+	}
+	noU1Fields(t, body)
+}

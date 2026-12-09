@@ -69,7 +69,9 @@ func finishAssignment(ctx context.Context, q *store.Store, org, nodeID string, r
 
 // normaliseEmpty makes c's empty env, mounts, aliases and ports nil, so the
 // deploy hash of c is the one an agent computes of the container it is sent
-// whichever way it was built.
+// whichever way it was built. They then go on the wire as null where a node
+// that does not roll gets {} or []: left so, since Go agents read both the
+// same.
 func normaliseEmpty(c *model.Container) {
 	if len(c.Env) == 0 {
 		c.Env = nil
@@ -95,16 +97,27 @@ func nodeRolling(ctx context.Context, q *store.Store, org, nodeID string) (bool,
 }
 
 // noteRolling stores whether nodeID's agent said it can roll (on). When that
-// changes it audits node.rolling and recomposes the node, so its assignment
-// gains or loses the U1 fields under a raised generation, which answers the
-// poll that said so.
-func (s *Server) noteRolling(ctx context.Context, org, nodeID string, on bool) error {
+// changes it audits node.rolling (as actor) and recomposes the node, so its
+// assignment gains or loses the U1 fields under a raised generation, which
+// answers the poll that said so. When it does not change but the stored
+// assignment's form disagrees with it (formDisagrees: a recompose lost to
+// two failures, say), the node is recomposed all the same. A poll that
+// changes nothing only reads.
+func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on bool) error {
 	changed, err := s.st.SetNodeRolling(ctx, org, nodeID, on)
-	if err != nil || !changed {
+	if err != nil {
+		return err
+	}
+	if !changed {
+		stale, err := formDisagrees(ctx, s.st, org, nodeID, on)
+		if err != nil || !stale {
+			return err
+		}
+		_, err = s.recompose(ctx, org, []string{nodeID}, false)
 		return err
 	}
 	if _, err := s.recompose(ctx, org, []string{nodeID}, false); err != nil {
-		// Put the flag back, so the next poll tries again.
+		// Put the flag back, so the next poll tries again (and audits).
 		if _, rerr := s.st.SetNodeRolling(ctx, org, nodeID, !on); rerr != nil {
 			log.Printf("sheerglassd: api: node %s: restoring its rolling flag: %v", nodeID, rerr)
 		}
@@ -113,20 +126,41 @@ func (s *Server) noteRolling(ctx context.Context, org, nodeID string, on bool) e
 	// The change is made: a failed audit append is logged, not returned,
 	// since failing the poll would not bring the entry back (the next poll
 	// sees no change).
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: s.nodeActor(ctx, org, nodeID), Action: "node.rolling",
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "node.rolling",
 		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
 		log.Printf("sheerglassd: api: node %s: audit node.rolling (on=%v): %v", nodeID, on, err)
 	}
 	return nil
 }
 
-// nodeActor is the audit actor of nodeID, as principal.actor gives it.
-func (s *Server) nodeActor(ctx context.Context, org, nodeID string) string {
-	var name string
-	if err := s.st.Q().QueryRowContext(ctx, `SELECT name FROM nodes WHERE org_id=? AND id=?`, org, nodeID).Scan(&name); err != nil || name == "" {
-		return "node:" + nodeID
+// formDisagrees reports whether nodeID's stored assignment is not in the
+// form its rolling flag (on) calls for: a container stamped with a build
+// version while the flag is off, or, while it is on, containers none of
+// which is stamped. A node with no stored assignment, or one with no
+// container, agrees with either.
+func formDisagrees(ctx context.Context, q *store.Store, org, nodeID string, on bool) (bool, error) {
+	body, _, err := q.Assignment(ctx, org, nodeID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
 	}
-	return "node:" + name
+	if err != nil {
+		return false, err
+	}
+	// Only each container's build version is read: none is sealed.
+	type built struct {
+		BuildVersion int `json:"build_version"`
+	}
+	var a struct {
+		Containers []built `json:"containers"`
+	}
+	if err := json.Unmarshal(body, &a); err != nil {
+		return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
+	}
+	stamped := slices.ContainsFunc(a.Containers, func(c built) bool { return c.BuildVersion > 0 })
+	if on {
+		return len(a.Containers) > 0 && !stamped, nil
+	}
+	return stamped, nil
 }
 
 // olderBuildMessage is the WarnOlderBuild message.

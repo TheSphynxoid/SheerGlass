@@ -337,11 +337,17 @@ func (s *Store) NodeKey(ctx context.Context, org, nodeID string) (publicKey, key
 // says so on its assignment poll), and reports whether that changed what was
 // stored. A node that does not exist is ErrNotFound.
 func (s *Store) SetNodeRolling(ctx context.Context, org, nodeID string, on bool) (changed bool, err error) {
+	// Read first, so a poll that changes nothing writes nothing.
+	cur, err := s.NodeRolling(ctx, org, nodeID)
+	if err != nil || cur == on {
+		return false, err
+	}
 	v := 0
 	if on {
 		v = 1
 	}
-	// One statement, so two polls at once cannot both see a change.
+	// One conditional statement, so two polls at once cannot both see a
+	// change.
 	res, err := s.q.ExecContext(ctx, `UPDATE nodes SET rolling=? WHERE org_id=? AND id=? AND rolling<>?`, v, org, nodeID, v)
 	if err != nil {
 		return false, err
@@ -350,13 +356,7 @@ func (s *Store) SetNodeRolling(ctx context.Context, org, nodeID string, on bool)
 	if err != nil {
 		return false, err
 	}
-	if n > 0 {
-		return true, nil
-	}
-	if _, err := s.NodeRolling(ctx, org, nodeID); err != nil {
-		return false, err
-	}
-	return false, nil
+	return n > 0, nil
 }
 
 // NodeRolling reports whether a node's agent said it can roll a container.
