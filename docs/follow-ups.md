@@ -16,6 +16,14 @@ listed.
 - **There is one root key, held in one place.** Fix: a second root key kept
   in another place (see docs/releasing.md, "Keys"), so losing one does not
   strand every box on a pinned key.
+- **The seal and the release signatures are not post-quantum.** TLS is
+  (X25519MLKEM768, pinned by `TestTLSNegotiatesPostQuantumKeyExchange`), and
+  the vault (AES-256) and tokens (random, SHA-256) need no change. The seal
+  (X25519) could be opened by a future quantum computer from a recorded
+  copy; release signatures (Ed25519) could then be forged. Fix: a hybrid
+  X25519 + ML-KEM-768 seal (a new sealed-file version, old ones still
+  read), and hybrid Ed25519 + ML-DSA release signatures once Go's standard
+  library carries ML-DSA (a new root key, rolled out like a key rotation).
 - **The CLI does not update itself.** Download a new one from the release
   (`gh release download` while the repository is private) and replace it.
   Fix: `sheerglass self-update`, verified like the box side.
