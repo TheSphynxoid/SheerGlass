@@ -302,8 +302,10 @@ service:
   before it is killed (1s to 10m). Without it a container gets 30 s, not
   Docker's 10 s.
 
-When an agent token deploys a change to a service's `update`, the deploy
-is held for a person's approval.
+When an agent token deploys a change to how a service is replaced, the
+deploy is held for a person's approval. No `update` counts as the mode it
+gives (start-first with a health check, stop-first without), so removing
+`update: start-first` from a service with a health check is not held.
 
 A node gets this once its agent runs this release; an older agent replaces
 every container stop-first, as before. A container built by an older

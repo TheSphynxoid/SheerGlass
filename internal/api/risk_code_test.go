@@ -117,3 +117,37 @@ func TestAgentDeployChangingUpdateIsHeld(t *testing.T) {
 		t.Errorf("changed update mode: %+v", r)
 	}
 }
+
+// The update mode is compared as the mode it gives: no update on a service
+// with a health check is start-first, so a change between the two is not
+// held, while one to stop-first is.
+func TestAgentDeployComparesTheEffectiveUpdateMode(t *testing.T) {
+	f := newFixture(t, time.Second)
+	at := "    mounts:\n      /data: media\n"
+	with := func(update string) string {
+		s := galerieSpec(t)
+		if !strings.Contains(s, at) {
+			t.Fatal("galerie spec has no api mounts")
+		}
+		add := at + "    health:\n      cmd: [\"true\"]\n"
+		if update != "" {
+			add += "    update: " + update + "\n"
+		}
+		return strings.Replace(s, at, add, 1)
+	}
+	if _, err := f.owner.Deploy(context.Background(), "galerie", with("start-first"), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "galerie")
+	a := agentOf("acct")
+	path := map[string]string{"app": "galerie"}
+	deploy := func(spec string) Risk {
+		return assess(t, f, a, "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", path, nil, DeployRequest{Spec: spec, Images: galerieImages}))
+	}
+	if r := deploy(with("")); r.Risky {
+		t.Errorf("start-first to none (start-first with a health check): risky (%s)", r.Summary)
+	}
+	if r := deploy(with("stop-first")); !r.Risky || !strings.Contains(r.Summary, "the update mode of api changes") {
+		t.Errorf("start-first to stop-first: %+v", r)
+	}
+}

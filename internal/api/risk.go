@@ -361,7 +361,10 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		if _, existed := was[sn]; existed && netOf(svc) != netOf(old) {
 			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", sn, netOf(svc)))
 		}
-		if svc.Update != old.Update {
+		// A service that existed is compared by the mode its spec gives
+		// (updateMode), so a change from no update to the mode it already
+		// had is no change; a new one, by what it sets.
+		if _, existed := was[sn]; (existed && updateMode(svc) != updateMode(old)) || (!existed && svc.Update != "") {
 			changes = append(changes, fmt.Sprintf("the update mode of %s changes", sn))
 		}
 		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
@@ -498,6 +501,19 @@ func jobChange(j spec.Job, was map[string]spec.Job, jn string) string {
 		return ""
 	}
 	return fmt.Sprintf("job %s changes (%s)", jn, strings.Join(what, ", "))
+}
+
+// updateMode is how the spec has s replaced: its update, or with none,
+// start-first when it has a health check and stop-first otherwise (the
+// agent may still go stop-first, for a host port or a resource).
+func updateMode(s spec.Service) string {
+	switch {
+	case s.Update != "":
+		return s.Update
+	case s.Health != nil:
+		return "start-first"
+	}
+	return "stop-first"
 }
 
 func healthCmd(s spec.Service) []string {
