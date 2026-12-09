@@ -23,6 +23,7 @@ type publicFixture struct {
 	s                 *server
 	srv               *api.Server // set by serve
 	private, public   string      // host:port
+	done              chan error  // the latest serve's result, set by serve
 }
 
 func freeAddr(t *testing.T) string {
@@ -88,21 +89,30 @@ func (f *publicFixture) serve(t *testing.T) (stop func() error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	f.done = done
 	go func() { done <- f.s.serveListeners(ctx, h, ph) }()
 	t.Cleanup(cancel)
 	return func() error { cancel(); return <-done }
 }
 
-func waitUp(t *testing.T, addr string) {
+// waitUp waits for addr to accept connections. It fails at once with the
+// server's own error if serveListeners returns first, and otherwise gives a
+// slow runner (the race detector on a busy CI machine) 15 seconds.
+func (f *publicFixture) waitUp(t *testing.T, addr string) {
 	t.Helper()
-	for i := 0; i < 100; i++ {
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
 		if c, err := net.Dial("tcp", addr); err == nil {
 			c.Close()
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case err := <-f.done:
+			t.Fatalf("%s never came up: the server stopped: %v", addr, err)
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	t.Fatalf("%s never came up", addr)
+	t.Fatalf("%s never came up within 15s", addr)
 }
 
 func (f *publicFixture) get(t *testing.T, addr, path string, hdr map[string]string) *http.Response {
@@ -133,8 +143,8 @@ func (f *publicFixture) do(t *testing.T, method, addr, path string, hdr map[stri
 func TestPublicListenerAnswers404ForPrivateRoutes(t *testing.T) {
 	f := newPublicFixture(t, "auto")
 	f.serve(t)
-	waitUp(t, f.private)
-	waitUp(t, f.public)
+	f.waitUp(t, f.private)
+	f.waitUp(t, f.public)
 	auth := map[string]string{"Authorization": "Bearer " + f.box, "X-Forwarded-For": "203.0.113.9"}
 	bearer := map[string]string{"Authorization": "Bearer " + f.box}
 	pub := func(path string) int { return f.get(t, f.public, path, auth).StatusCode }
@@ -184,7 +194,7 @@ func TestPublicListenerIsDarkWhileModeIsOff(t *testing.T) {
 	f := newPublicFixture(t, "auto")
 	f.s.public.Mode = func() string { return "off" }
 	f.serve(t)
-	waitUp(t, f.public)
+	f.waitUp(t, f.public)
 	for _, p := range []string{"/sign-in", "/v1/info", "/llms.txt"} {
 		if got := f.get(t, f.public, p, map[string]string{"X-Forwarded-For": "203.0.113.9"}).StatusCode; got != http.StatusNotFound {
 			t.Errorf("GET %s = %d with mode off", p, got)
@@ -198,7 +208,7 @@ func TestPublicStateDefaultsToOff(t *testing.T) {
 	f := newPublicFixture(t, "auto")
 	f.s.public = publicState{}
 	f.serve(t)
-	waitUp(t, f.public)
+	f.waitUp(t, f.public)
 	if got := f.get(t, f.public, "/sign-in", map[string]string{"X-Forwarded-For": "203.0.113.9"}).StatusCode; got != http.StatusNotFound {
 		t.Errorf("GET /sign-in = %d", got)
 	}
@@ -208,7 +218,7 @@ func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
 	// Not configured: one listener; a busy port elsewhere is of no concern.
 	f := newPublicFixture(t, "")
 	stop := f.serve(t)
-	waitUp(t, f.private)
+	f.waitUp(t, f.private)
 	if err := stop(); err != nil {
 		t.Errorf("serve: %v", err)
 	}
@@ -216,8 +226,8 @@ func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
 	// Configured: both come up.
 	f = newPublicFixture(t, "auto")
 	stop = f.serve(t)
-	waitUp(t, f.private)
-	waitUp(t, f.public)
+	f.waitUp(t, f.private)
+	f.waitUp(t, f.public)
 	if err := stop(); err != nil {
 		t.Errorf("serve: %v", err)
 	}
@@ -232,7 +242,7 @@ func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
 	f = newPublicFixture(t, busy.Addr().String())
 	stop = f.serve(t)
 	time.Sleep(300 * time.Millisecond)
-	waitUp(t, f.private)
+	f.waitUp(t, f.private)
 	if got := f.get(t, f.private, "/sign-in", nil).StatusCode; got != http.StatusOK {
 		t.Errorf("private /sign-in = %d with the public listener down", got)
 	}
@@ -376,7 +386,7 @@ func TestPublicNodesCannotBeTurnedOnYet(t *testing.T) {
 	f := newPublicFixture(t, "auto")
 	f.s.public.Nodes = nil // follow the settings
 	f.serve(t)
-	waitUp(t, f.public)
+	f.waitUp(t, f.public)
 	auth := map[string]string{"Authorization": "Bearer " + f.box, "X-Forwarded-For": "203.0.113.9"}
 	status := func() int { return f.get(t, f.public, "/v1/nodes/n1/assignment", auth).StatusCode }
 	v, _ := json.Marshal(true)

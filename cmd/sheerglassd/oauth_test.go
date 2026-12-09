@@ -14,8 +14,8 @@ import (
 func TestOAuthOnlyOnPublicListener(t *testing.T) {
 	f := newPublicFixture(t, "auto")
 	f.serve(t)
-	waitUp(t, f.private)
-	waitUp(t, f.public)
+	f.waitUp(t, f.private)
+	f.waitUp(t, f.public)
 	fwd := map[string]string{"X-Forwarded-For": "203.0.113.9"}
 
 	res := f.get(t, f.public, "/.well-known/oauth-authorization-server", fwd)
