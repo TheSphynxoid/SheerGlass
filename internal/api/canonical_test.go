@@ -49,3 +49,32 @@ func TestCanonicalRequestStable(t *testing.T) {
 		t.Errorf("raw body: %s", m1)
 	}
 }
+
+func TestCanonicalSecretKeysIgnoreCase(t *testing.T) {
+	_, base := canon(t, `{"value":"s3cret"}`, "value")
+	cases := []struct {
+		name, a, b string
+		fields     []string
+	}{
+		{"Value", `{"Value":"s3cret"}`, `{"Value":"s3cres"}`, []string{"value"}},
+		{"VALUE", `{"VALUE":"s3cret"}`, `{"VALUE":"s3cres"}`, []string{"value"}},
+		{"ENV", `{"ENV":{"TOKEN":"s3cret"}}`, `{"ENV":{"TOKEN":"s3cres"}}`, []string{"env.TOKEN"}},
+		{"Values", `{"Values":{"Cloudflare.API_token":"s3cret"}}`, `{"Values":{"Cloudflare.API_token":"s3cres"}}`, []string{"values.cloudflare.api_token"}},
+		{"both", `{"value":"s3cret","Value":"s3cret"}`, `{"value":"s3cret","Value":"s3cres"}`, []string{"value"}},
+	}
+	for _, c := range cases {
+		m, h := canon(t, c.a, c.fields...)
+		if strings.Contains(m, "s3cret") {
+			t.Errorf("%s: masked carries the secret: %s", c.name, m)
+		}
+		if _, h2 := canon(t, c.b, c.fields...); h == h2 {
+			t.Errorf("%s: hash ignores a changed secret", c.name)
+		}
+	}
+	// With both spellings, changing the first one changes the hash too.
+	_, h1 := canon(t, `{"value":"s3cret","Value":"s3cret"}`, "value")
+	_, h2 := canon(t, `{"value":"s3cres","Value":"s3cret"}`, "value")
+	if h1 == h2 || h1 == base {
+		t.Errorf("both-keys hashes: %s %s %s", h1, h2, base)
+	}
+}

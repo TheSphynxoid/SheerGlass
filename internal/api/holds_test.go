@@ -377,3 +377,23 @@ func TestApprovalStateOwnGrantOnly(t *testing.T) {
 		t.Errorf("unknown = %d", code)
 	}
 }
+
+func TestStoredHoldCarriesNoSecretWhateverTheCase(t *testing.T) {
+	h := newHoldFixture(t)
+	for _, body := range []string{`{"Value":"c4se-s3cret"}`, `{"VALUE":"c4se-s3cret"}`, `{"value":"c4se-s3cret","Value":"c4se-s3cret"}`} {
+		code, _, _ := h.call(t, h.agent.Token, "PUT", "/v1/apps/"+backup.PlatformApp+"/secrets/TUNNEL_TOKEN", body, nil)
+		if code != 403 {
+			t.Fatalf("%s = %d", body, code)
+		}
+	}
+	hs, err := h.st.Holds(context.Background(), org, "")
+	if err != nil || len(hs) != 3 {
+		t.Fatalf("holds = %d, %v", len(hs), err)
+	}
+	for _, hd := range hs {
+		raw, _ := json.Marshal(hd)
+		if strings.Contains(string(raw), "c4se-s3cret") {
+			t.Errorf("a stored hold carries the secret: %s", raw)
+		}
+	}
+}

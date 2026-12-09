@@ -94,7 +94,7 @@ func replaceAt(v any, path []string, fn func(any) any) any {
 		}
 		match := true
 		for i, p := range parts {
-			if path[i] != p {
+			if !strings.EqualFold(path[i], p) {
 				match = false
 				break
 			}
