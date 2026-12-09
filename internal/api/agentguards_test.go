@@ -179,7 +179,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	reqs := []struct{ method, path, body string }{
 		{"POST", revealPath, ""},
 		{"PUT", "/v1/apps/web/secrets/KEY", `{"from":"api/KEY"}`},
-		{"PUT", "/v1/apps/_platform/secrets/TUNNEL_TOKEN", `{"value":"` + typedVal + `"}`},
+		{"PUT", "/v1/backups/secrets/TARGET_PASSWORD", `{"value":"` + typedVal + `"}`},
 	}
 	for _, rq := range reqs {
 		code, _, out := f.call(t, agent, rq.method, rq.path, rq.body, nil)
@@ -190,7 +190,11 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		if err := svc.ApproveHold(ctx, person, "sh", hb.ApprovalID); err != nil {
 			t.Fatal(err)
 		}
-		f.call(t, agent, rq.method, rq.path, rq.body, map[string]string{"Approval": hb.ApprovalID})
+		// The approved re-send must succeed, or the secret-bearing success
+		// path is never exercised.
+		if code, _, out := f.call(t, agent, rq.method, rq.path, rq.body, map[string]string{"Approval": hb.ApprovalID}); code < 200 || code > 299 {
+			t.Fatalf("approved %s %s = %d %s, want 2xx", rq.method, rq.path, code, out)
+		}
 	}
 
 	e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.str("refresh_token")}, "client_id": {client}})
