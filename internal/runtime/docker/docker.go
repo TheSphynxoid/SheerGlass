@@ -449,9 +449,10 @@ type step struct {
 //
 // Then, for each c whose name no managed container holds, the newest
 // running roll's old container (<c>-old-<suffix>, of c's app and
-// service) is renamed back to c's name, so decide rolls from it start-first rather than creating c beside
-// a container that still serves (and, for the connector, still holds its
-// address). Only with neither is c created as usual.
+// service) is renamed back to c's name, so decide rolls from it
+// start-first rather than creating c beside a container that still
+// serves (and, for the connector, still holds its address). Only with
+// neither is c created as usual.
 func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, managed map[string]container.Summary, event func(string, ...any)) (map[string]bool, error) {
 	byName := map[string]model.Container{}
 	for _, c := range cs {
@@ -958,8 +959,8 @@ func alreadyJoined(err error) bool {
 }
 
 // healthStartPeriod is the StartPeriod given to a roll's new container's
-// Docker health check: HealthWait when the negotiated API is 1.44 or newer (which knows
-// StartInterval), else 0 (none).
+// Docker health check: HealthWait when the negotiated API is 1.44 or
+// newer (which knows StartInterval), else 0 (none).
 func (d *Driver) healthStartPeriod() time.Duration {
 	if v := d.cli.ClientVersion(); v != "" && versions.GreaterThanOrEqualTo(v, "1.44") {
 		return d.healthWait()
