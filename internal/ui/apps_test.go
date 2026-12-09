@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
@@ -604,19 +605,38 @@ func TestUPlotDataShape(t *testing.T) {
 }
 
 // TestAppPageShowsOlderBuild: once the node says it can roll, a container
-// it reports with no build version is named as built by an older
+// it reports at a build below the server's is named as built by an older
 // SheerGlass on the app's page.
 func TestAppPageShowsOlderBuild(t *testing.T) {
+	was := resolve.BuildVersion
+	resolve.BuildVersion = 2 // before the fixture, so it is restored after the server stops
+	t.Cleanup(func() { resolve.BuildVersion = was })
 	f := newSecretsFixture(t)
 	c, id := overviewNode(t, f)
+	ctx := context.Background()
 	const msg = "built by an older SheerGlass; applies at the next deploy"
 	if b := getPage(t, f, "/apps/galerie"); strings.Contains(b, msg) {
 		t.Fatal("a legacy node's containers are named as older")
 	}
-	if _, err := c.Poll(context.Background(), id, 0, ""); err != nil { // says rolling=1
+	ans, err := c.Poll(ctx, id, 0, "") // says rolling=1
+	if err != nil || ans.Assignment == nil {
+		t.Fatalf("poll: %+v, %v", ans, err)
+	}
+	rep := api.Report{Generation: ans.Assignment.Generation, Containers: []api.ContainerState{
+		{Name: "sg-galerie-api", State: "running", Health: "healthy", BuildVersion: 1},
+		{Name: "sg-galerie-web", State: "running", BuildVersion: 2},
+	}}
+	if err := c.Report(ctx, id, rep); err != nil {
 		t.Fatal(err)
 	}
 	if b := getPage(t, f, "/apps/galerie"); !strings.Contains(b, msg) {
 		t.Error("the app page does not say its containers were built by an older SheerGlass")
+	}
+	rep.Containers[0].BuildVersion = 2
+	if err := c.Report(ctx, id, rep); err != nil {
+		t.Fatal(err)
+	}
+	if b := getPage(t, f, "/apps/galerie"); strings.Contains(b, msg) {
+		t.Error("named as older after every container reports the current build")
 	}
 }

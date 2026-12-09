@@ -155,11 +155,17 @@ func hashMatches(c model.Container, ex *container.Summary) bool {
 // rebuildDue reports whether the existing container was built by an older
 // SheerGlass and a deploy (not a recompose) now asks for it: a build
 // change never restarts a container on its own. Platform containers are
-// never rebuilt for it. A missing or unreadable build version is 0.
+// never rebuilt for it. A missing build version is 1 (a container built
+// before U1 is built exactly as build 1 builds it, and its prior hash proves
+// its config); an unreadable one is 0.
 func rebuildDue(c model.Container, ex *container.Summary) bool {
-	have, err := strconv.Atoi(ex.Labels[resolve.LabelBuildVersion])
-	if err != nil {
-		have = 0
+	have := 1
+	if v, ok := ex.Labels[resolve.LabelBuildVersion]; ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			n = 0
+		}
+		have = n
 	}
 	return c.BuildVersion > 0 && have < c.BuildVersion &&
 		c.Labels[resolve.LabelApp] != resolve.PlatformApp &&

@@ -383,10 +383,11 @@ type ContainerState struct {
 	State  string `json:"state"`            // docker state: "running", "exited", ...
 	Health string `json:"health,omitempty"` // "" (no check), "starting", "healthy", "unhealthy"
 	Error  string `json:"error,omitempty"`  // why it could not be applied or started
-	// BuildVersion is the container's resolve.LabelBuildVersion (0 when it
-	// has none or it does not parse): the build of SheerGlass that composed
-	// it. Only a U1 server stamps the label, so a pre-U1 server never
-	// receives it.
+	// BuildVersion is the build of SheerGlass that composed the container:
+	// its resolve.LabelBuildVersion, 1 when it has none (built before U1,
+	// as build 1 builds it), 0 when the label does not parse. A pre-U1
+	// server (a box rolled back from U1) refuses the field; the agent then
+	// drops it and stops sending it (dropUnknownBuild).
 	BuildVersion int `json:"build_version,omitempty"`
 }
 

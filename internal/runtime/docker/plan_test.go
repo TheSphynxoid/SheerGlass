@@ -175,7 +175,12 @@ func TestDecide(t *testing.T) {
 		{"older build, platform", wantC("D", "", 2, "dep2", resolve.PlatformApp),
 			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "1",
 				resolve.LabelDeployment: "dep1", resolve.LabelApp: resolve.PlatformApp}), actKeep, ""},
+		// A pre-U1 container (no build label) is build 1: kept at build 1,
+		// rebuilt at a deploy of a later build.
 		{"legacy at a deploy", wantC("D", "L", 1, "dep2", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "L",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actKeep, ""},
+		{"legacy at a deploy of build 2", wantC("D", "L", 2, "dep2", "a"),
 			running(map[string]string{resolve.LabelConfigHash: "L",
 				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actRecreate, "built by an older SheerGlass"},
 		{"legacy at a recompose", wantC("D", "L", 1, "dep1", "a"),

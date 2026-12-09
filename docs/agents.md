@@ -269,7 +269,9 @@ Nodes pull the images using the `registry.pull_token` setting (and
 they use a `docker login` on the node.
 
 **How a service is replaced.** A deploy changes only the containers whose
-config changed, and each is replaced one of two ways:
+config changed; a change in how SheerGlass builds containers, made by a
+later release, also applies at each app's next deploy. Each is replaced one
+of two ways:
 - **start-first**: the new container starts beside the old one, which keeps
   serving. It is used when the service has a health check, publishes no
   host port, holds no pinned address, and is not a resource (a database
@@ -278,7 +280,9 @@ config changed, and each is replaced one of two ways:
   rejoins its networks under the service's name and must pass a second
   check, then the old one stops.
 - **stop-first**: the old container stops, then the new one starts. This is
-  used for everything else, and for `update: stop-first`.
+  used for everything else, and for `update: stop-first`. A container that
+  is not running is always replaced stop-first, and a published host port
+  forces stop-first even with `update: start-first`.
 
 The deploy's events say which, and why: `rolled container sg-a-web
 start-first (health check)`, or `recreated container sg-a-web stop-first

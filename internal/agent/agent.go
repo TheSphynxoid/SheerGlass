@@ -81,6 +81,10 @@ type Agent struct {
 	// change).
 	edgeRefused bool
 	edgeErr     string
+	// buildRefused is set once a server older than the field (a box rolled
+	// back from U1) refused build_version: it is not sent again until the
+	// agent restarts.
+	buildRefused bool
 	// noChallenge: the last poll asked for a challenge and the server gave
 	// none (it holds no key for this node).
 	noChallenge bool
@@ -454,6 +458,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 			r.Containers = toStates(obs)
 		}
 	}
+	if a.buildRefused {
+		clearBuild(r.Containers)
+	}
 	if r.Events == nil {
 		r.Events = []api.Event{}
 	}
@@ -489,8 +496,21 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	// A server older than build_version (a box rolled back from U1 while
+	// this node's containers keep the label it stamped) refuses it the same
+	// way: this run stops sending it and the report goes on.
+	dropUnknownBuild := func() {
+		if err != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "build_version"`) {
+			a.buildRefused = true
+			a.logf("sheerglass-agent: the server is older than build_version and refused it; it is not sent again until the agent restarts")
+			clearBuild(r.Containers)
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknownKey()
 	dropUnknownGateway()
+	dropUnknownBuild()
 	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message != api.ErrKeyProofRequired {
 		// The outcome must never block reports: send the same report
 		// without it at once, and offer the outcome again at the next poll,
@@ -513,6 +533,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	}
 	dropUnknownKey()
 	dropUnknownGateway()
+	dropUnknownBuild()
 	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message == api.ErrKeyProofRequired {
 		// The server holds another key for this node and will take a new
 		// one only from a node that can prove it holds that key. The
@@ -573,18 +594,31 @@ func (a *Agent) registryHosts() []string {
 }
 
 // toStates converts observed containers. It copies only names, states,
-// engine messages and the build version label (0 when missing or not a
-// number): nothing from a model.Container's Env reaches a report.
+// engine messages and the build version label: nothing from a
+// model.Container's Env reaches a report. A container without the label
+// (built before U1, exactly as build 1 builds it) is build 1; an unreadable
+// label is 0.
 func toStates(obs []runtime.Observed) []api.ContainerState {
 	out := make([]api.ContainerState, 0, len(obs))
 	for _, o := range obs {
-		bv, err := strconv.Atoi(o.Labels[resolve.LabelBuildVersion])
-		if err != nil || bv < 0 {
-			bv = 0
+		bv := 1
+		if v, ok := o.Labels[resolve.LabelBuildVersion]; ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				n = 0
+			}
+			bv = n
 		}
 		out = append(out, api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv})
 	}
 	return out
+}
+
+// clearBuild zeroes the build version of every state, so none is sent.
+func clearBuild(states []api.ContainerState) {
+	for i := range states {
+		states[i].BuildVersion = 0
+	}
 }
 
 // markFailed gives every container of as that has no reported error the

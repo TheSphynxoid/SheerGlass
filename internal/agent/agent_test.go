@@ -1025,16 +1025,77 @@ func TestPollSendsRollingCapability(t *testing.T) {
 func TestToStatesCarriesBuildVersion(t *testing.T) {
 	got := toStates([]runtime.Observed{
 		{Name: "one", State: "running", Labels: map[string]string{resolve.LabelBuildVersion: "1"}},
-		{Name: "none", State: "running"},
+		{Name: "two", State: "running", Labels: map[string]string{resolve.LabelBuildVersion: "2"}},
+		{Name: "none", State: "running"}, // built before U1: build 1
 		{Name: "bad", State: "running", Labels: map[string]string{resolve.LabelBuildVersion: "x"}},
 	})
-	want := map[string]int{"one": 1, "none": 0, "bad": 0}
+	want := map[string]int{"one": 1, "two": 2, "none": 1, "bad": 0}
 	if len(got) != len(want) {
 		t.Fatalf("states %v", got)
 	}
 	for _, s := range got {
 		if s.BuildVersion != want[s.Name] {
 			t.Errorf("%s: build version %d, want %d", s.Name, s.BuildVersion, want[s.Name])
+		}
+	}
+}
+
+// buildRuntime reports one container labelled with build version 1.
+type buildRuntime struct{ fakeRuntime }
+
+func (b *buildRuntime) Running(context.Context) ([]runtime.Observed, error) {
+	return []runtime.Observed{{Name: "sg-a-web", State: "running",
+		Labels: map[string]string{resolve.LabelBuildVersion: "1"}}}, nil
+}
+
+// A server older than build_version (a box rolled back from U1) decodes
+// reports strictly and refuses the field: the report must still arrive,
+// without it, and the field is not sent again.
+func TestAnOlderServerRefusingBuildVersionStillGetsReports(t *testing.T) {
+	var mu sync.Mutex
+	var raw []string
+	refused := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/report") {
+			select {
+			case <-time.After(20 * time.Millisecond):
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(string(b), `"build_version"`) {
+			// What a pre-U1 server's strict readJSON answers.
+			refused++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(api.ErrorBody{Error: `bad request body: json: unknown field "build_version"`})
+			return
+		}
+		raw = append(raw, string(b))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestAgent(t, srv.URL, t.TempDir(), &buildRuntime{})
+	runFor(t, a, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(raw) >= 1
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if refused != 1 {
+		t.Errorf("%d reports refused, want 1 (the same report sent again without the field)", refused)
+	}
+	if !a.buildRefused {
+		t.Error("the field would be sent to this server again")
+	}
+	for _, b := range raw {
+		if !strings.Contains(b, "sg-a-web") {
+			t.Errorf("a report lacks the container: %s", b)
 		}
 	}
 }

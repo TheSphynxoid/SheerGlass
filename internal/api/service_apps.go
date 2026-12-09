@@ -233,14 +233,8 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 	if d.Deployments, err = s.Deployments(ctx, org, app, DefaultDeployments); err != nil {
 		return AppDetail{}, err
 	}
-	older, err := olderBuildWarnings(ctx, s.st, org)
-	if err != nil {
+	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, org, app); err != nil {
 		return AppDetail{}, err
-	}
-	for _, w := range older {
-		if w.Key == app {
-			d.Warnings = append(d.Warnings, w)
-		}
 	}
 	return d, nil
 }
