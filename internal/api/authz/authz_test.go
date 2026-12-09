@@ -124,6 +124,8 @@ func canCases() []canCase {
 		Limits: []Limit{{Perms: deploySet, Apps: []string{"a1"}}}}
 	permLimited := Principal{Org: "o", Account: "u", Bindings: []Binding{orgB(Owner)},
 		Limits: []Limit{{Perms: SetOf(AppRead)}}}
+	writeA1 := Principal{Org: "o", Account: "u", Bindings: []Binding{orgB(Owner)},
+		Limits: []Limit{{Perms: ScopeSet([]string{"write"}, false), Apps: []string{"a1"}}}}
 	integ := Principal{Org: "o", Account: "u", Bindings: []Binding{orgB(Owner)}, Integration: true}
 	ownerOrg := Principal{Org: "o", Account: "u", Bindings: []Binding{orgB(Owner)}, Operator: true}
 	none := Principal{Org: "o", Account: "u"}
@@ -145,6 +147,11 @@ func canCases() []canCase {
 		{"limited owner not a2", limited, Deploy, "o", "a2", false},
 		{"limited owner not org.write", limited, OrgWrite, "o", "", false},
 		{"limited owner not org scope", limited, AppRead, "o", "", false},
+		{"write token on a1 not org.write via a1", writeA1, OrgWrite, "o", "a1", false},
+		{"write token on a1 not dns.write via a1", writeA1, DNSWrite, "o", "a1", false},
+		{"write token on a1 not members.invite via a1", writeA1, MembersInvite, "o", "a1", false},
+		{"write token on a1 not tokens.manage via a1", writeA1, TokensManage, "o", "a1", false},
+		{"write token on a1 manages a1", writeA1, AppManage, "o", "a1", true},
 		{"perm-limited owner reads", permLimited, AppRead, "o", "a1", true},
 		{"perm-limited owner cannot deploy", permLimited, Deploy, "o", "a1", false},
 		{"other org denied", ownerOrg, AppRead, "other", "a1", false},
@@ -152,6 +159,7 @@ func canCases() []canCase {
 		{"no bindings denied", none, AppRead, "o", "a1", false},
 		{"unknown role holds nothing", Principal{Org: "o", Bindings: []Binding{orgB("root")}}, AppRead, "o", "a1", false},
 		{"unknown permission denied", ownerOrg, "root", "o", "", false},
+		{"unknown permission on an app denied", ownerOrg, "root", "o", "a1", false},
 		{"owner deletes org", ownerOrg, OrgDelete, "o", "", true},
 		{"integration not tokens.manage", integ, TokensManage, "o", "", false},
 		{"integration not members.manage", integ, MembersManage, "o", "", false},
@@ -176,20 +184,39 @@ func TestCanScopes(t *testing.T) {
 
 func TestReasonOrganisationScope(t *testing.T) {
 	az := Builtin()
+	deploySet, _ := BuiltinRole(Deployer)
 	depA1 := Principal{Org: "o", Bindings: []Binding{appB(Deployer, "a1")}}
+	ownerA1 := Principal{Org: "o", Bindings: []Binding{orgB(Owner)}, Limits: []Limit{{Perms: deploySet, Apps: []string{"a1"}}}}
+	viewerOrgDepA1 := Principal{Org: "o", Bindings: []Binding{orgB(Viewer), appB(Deployer, "a1")}}
+	viewerOrg := Principal{Org: "o", Bindings: []Binding{orgB(Viewer)}}
+	integA1 := Principal{Org: "o", Bindings: []Binding{orgB(Owner)}, Integration: true,
+		Limits: []Limit{{Perms: ScopeSet([]string{"admin"}, true), Apps: []string{"a1"}}}}
+	const sfx = " at organisation scope"
 	for _, c := range []struct {
+		name string
+		p    Principal
 		perm Permission
 		app  string
 		want string
 	}{
-		{OrgRead, "", "this needs the org.read permission at organisation scope"},
-		{Deploy, "", "this needs the deploy permission at organisation scope"},
-		{Deploy, "a2", "this needs the deploy permission"},
-		{TokensManage, "", "this needs the tokens.manage permission"},
+		{"app binding, org-only", depA1, OrgRead, "", "this needs the org.read permission" + sfx},
+		{"app binding, org-only named with an app", depA1, OrgWrite, "a1", "this needs the org.write permission" + sfx},
+		{"app binding, app perm at org scope", depA1, Deploy, "", "this needs the deploy permission" + sfx},
+		{"app binding, role lacks it too", depA1, TokensManage, "", "this needs the tokens.manage permission" + sfx},
+		{"app binding, other app", depA1, Deploy, "a2", "this needs the deploy permission"},
+		{"app binding, unknown app", depA1, Deploy, "nosuch", "this needs the deploy permission"},
+		{"app limit, org scope", ownerA1, Deploy, "", "this needs the deploy permission" + sfx},
+		{"app limit, limit lacks it", ownerA1, OrgWrite, "", "this needs the org.write permission"},
+		{"app limit, other app", ownerA1, Deploy, "a2", "this needs the deploy permission"},
+		{"org viewer + app deployer, deploy at org", viewerOrgDepA1, Deploy, "", "this needs the deploy permission" + sfx},
+		{"org viewer + app deployer, org.write", viewerOrgDepA1, OrgWrite, "", "this needs the org.write permission" + sfx},
+		{"org viewer only", viewerOrg, OrgWrite, "", "this needs the org.write permission"},
+		{"integration refusal names itself", integA1, TokensManage, "", "this needs the tokens.manage permission"},
+		{"unknown permission never echoed", viewerOrg, "secret-value-xyz", "", "this needs a permission"},
 	} {
-		d := az.Can(context.Background(), Request{Principal: depA1, Permission: c.perm, Org: "o", App: c.app})
+		d := az.Can(context.Background(), Request{Principal: c.p, Permission: c.perm, Org: "o", App: c.app})
 		if d.Allow || d.Reason != c.want {
-			t.Errorf("%s on %q: %+v, want reason %q", c.perm, c.app, d, c.want)
+			t.Errorf("%s: %+v, want reason %q", c.name, d, c.want)
 		}
 	}
 }
@@ -233,24 +260,78 @@ func TestAppsSet(t *testing.T) {
 	}
 }
 
-// TestAppsAgreesWithCan keeps Apps the same rule as Can, turned into a set.
+// TestAppsAgreesWithCan keeps Apps the same rule as Can, turned into a set,
+// over every permission, and keeps org-only permissions away from
+// app-scoped principals and app-restricting limits.
 func TestAppsAgreesWithCan(t *testing.T) {
 	az := Builtin()
 	ctx := context.Background()
-	apps := []string{"a1", "a2", "a3"}
-	for _, c := range canCases() {
-		all, ids := az.Apps(ctx, c.p, c.perm, c.org)
-		for _, app := range apps {
-			can := az.Can(ctx, Request{Principal: c.p, Permission: c.perm, Org: c.org, App: app}).Allow
-			if in := all || slices.Contains(ids, app); in != can {
-				t.Errorf("%s: %s on %s: Apps says %v, Can says %v", c.name, c.perm, app, in, can)
+	writeScope := ScopeSet([]string{"write"}, false)
+	adminScope := ScopeSet([]string{"admin"}, false)
+	principals := []struct {
+		name     string
+		p        Principal
+		appBound bool // app-scoped: may never hold an org-only permission
+	}{
+		{"org owner", Principal{Org: "o", Bindings: []Binding{orgB(Owner)}}, false},
+		{"org viewer", Principal{Org: "o", Bindings: []Binding{orgB(Viewer)}}, false},
+		{"app owner a1", Principal{Org: "o", Bindings: []Binding{appB(Owner, "a1")}}, true},
+		{"app deployer a1 + viewer a2", Principal{Org: "o", Bindings: []Binding{appB(Deployer, "a1"), appB(Viewer, "a2")}}, true},
+		{"org viewer + app admin a1", Principal{Org: "o", Bindings: []Binding{orgB(Viewer), appB(Admin, "a1")}}, false},
+		{"org owner, write token on a1", Principal{Org: "o", Bindings: []Binding{orgB(Owner)},
+			Limits: []Limit{{Perms: writeScope, Apps: []string{"a1"}}}}, true},
+		{"org owner, admin token on no app", Principal{Org: "o", Bindings: []Binding{orgB(Owner)},
+			Limits: []Limit{{Perms: adminScope, Apps: []string{}}}}, true},
+		{"org owner, admin token, no app limit", Principal{Org: "o", Bindings: []Binding{orgB(Owner)},
+			Limits: []Limit{{Perms: adminScope}}}, false},
+		{"app owner a1, admin token on a1 a2", Principal{Org: "o", Bindings: []Binding{appB(Owner, "a1")},
+			Limits: []Limit{{Perms: adminScope, Apps: []string{"a1", "a2"}}}}, true},
+		{"app owner a1 a2, limit on a2", Principal{Org: "o", Bindings: []Binding{appB(Owner, "a1"), appB(Owner, "a2")},
+			Limits: []Limit{{Perms: adminScope, Apps: []string{"a2"}}}}, true},
+		{"integration admin", Principal{Org: "o", Bindings: []Binding{orgB(Owner)}, Integration: true,
+			Limits: []Limit{{Perms: ScopeSet([]string{"admin"}, true)}}}, false},
+		{"integration admin on a1", Principal{Org: "o", Bindings: []Binding{orgB(Owner)}, Integration: true,
+			Limits: []Limit{{Perms: ScopeSet([]string{"admin"}, true), Apps: []string{"a1"}}}}, true},
+		{"no bindings", Principal{Org: "o"}, true},
+	}
+	apps := []string{"", "a1", "a2"}
+	for _, pr := range principals {
+		for _, perm := range All() {
+			all, ids := az.Apps(ctx, pr.p, perm, "o")
+			if !all && ids == nil {
+				t.Errorf("%s %s: Apps gave nil ids", pr.name, perm)
+			}
+			for _, app := range apps {
+				d := az.Can(ctx, Request{Principal: pr.p, Permission: perm, Org: "o", App: app})
+				if app != "" && !perm.OrgOnly() {
+					if in := all || slices.Contains(ids, app); in != d.Allow {
+						t.Errorf("%s: %s on %s: Apps says %v, Can says %v", pr.name, perm, app, in, d.Allow)
+					}
+				}
+				if app == "" && d.Allow && !all {
+					t.Errorf("%s: %s allowed at org scope but Apps is not all", pr.name, perm)
+				}
+				if perm.OrgOnly() {
+					if d.Allow != all {
+						t.Errorf("%s: org-only %s on %q: Can says %v, Apps all %v", pr.name, perm, app, d.Allow, all)
+					}
+					if pr.appBound && d.Allow {
+						t.Errorf("%s: app-scoped principal allowed org-only %s on %q", pr.name, perm, app)
+					}
+				}
+				if pr.appBound && app == "" && d.Allow {
+					t.Errorf("%s: app-scoped principal allowed %s at org scope", pr.name, perm)
+				}
+			}
+			if perm.OrgOnly() && !all && len(ids) != 0 {
+				t.Errorf("%s: org-only %s lists apps %v", pr.name, perm, ids)
 			}
 		}
 	}
 }
 
 func TestReasonNeverNamesCredential(t *testing.T) {
-	re := regexp.MustCompile(`^this needs the [a-z.]+ permission( at organisation scope)?$`)
+	re := regexp.MustCompile(`^this needs (a permission|the [a-z.]+ permission( at organisation scope)?)$`)
 	az := Builtin()
 	denials := 0
 	for _, c := range canCases() {

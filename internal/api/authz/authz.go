@@ -75,9 +75,15 @@ type Binding struct {
 
 // Limit narrows a principal, as a token's or agent grant's scopes and apps
 // do. A request must be covered by every limit as well as by a binding.
+//
+// Apps == nil means every app; a non-nil empty slice means no app at all.
+// A loader must never turn zero rows into nil: a limit whose apps were all
+// removed is []string{}, or it would widen to every app. A limit with
+// non-nil Apps never acts at organisation scope, so it never passes an
+// org-only permission.
 type Limit struct {
 	Perms Set
-	Apps  []string // nil: every app
+	Apps  []string // nil: every app; empty: none
 }
 
 // Principal is who asks: an account in an organisation, its bindings
@@ -125,27 +131,28 @@ type builtin struct{}
 
 func (builtin) Can(_ context.Context, r Request) Decision {
 	p, perm := r.Principal, r.Permission
+	if _, known := index[perm]; !known {
+		return Decision{Reason: unknownPermission}
+	}
+	// orgScope: the request acts on the organisation, not on one app. An
+	// org-only permission does so whatever App names.
 	orgScope := r.App == "" || perm.OrgOnly()
-	deny := func() Decision {
-		reason := "this needs the " + string(perm) + " permission"
-		if orgScope && heldAtAppScope(p, perm) {
-			reason += " at organisation scope"
-		}
-		if r.App == "" {
-			for _, l := range p.Limits {
-				if l.Apps != nil {
-					reason = "this needs the " + string(perm) + " permission at organisation scope"
-					break
-				}
-			}
-		}
-		return Decision{Reason: reason}
+	needs := Decision{Reason: "this needs the " + string(perm) + " permission"}
+	if r.Org == "" || r.Org != p.Org {
+		return needs
 	}
-	if _, known := index[perm]; !known || r.Org == "" || r.Org != p.Org {
-		return deny()
-	}
+	// The integration refusal and a limit that lacks the permission are the
+	// real causes whatever the scope: they get the plain reason.
 	if p.Integration && integrationDenied.Has(perm) {
-		return deny()
+		return needs
+	}
+	for _, l := range p.Limits {
+		if !l.Perms.Has(perm) {
+			return needs
+		}
+	}
+	if orgScope && appScoped(p, perm) {
+		return Decision{Reason: needs.Reason + " at organisation scope"}
 	}
 	covered := false
 	for _, b := range p.Bindings {
@@ -155,18 +162,19 @@ func (builtin) Can(_ context.Context, r Request) Decision {
 		}
 	}
 	if !covered {
-		return deny()
+		return needs
 	}
 	for _, l := range p.Limits {
-		if !l.Perms.Has(perm) {
-			return deny()
-		}
-		if l.Apps != nil && (r.App == "" || !slices.Contains(l.Apps, r.App)) {
-			return deny()
+		if l.Apps != nil && (orgScope || !slices.Contains(l.Apps, r.App)) {
+			return needs
 		}
 	}
 	return Decision{Allow: true}
 }
+
+// unknownPermission is the fixed reason for a permission this package does
+// not know: the asked-for string is never echoed.
+const unknownPermission = "this needs a permission"
 
 func (builtin) Apps(_ context.Context, p Principal, perm Permission, org string) (bool, []string) {
 	if _, known := index[perm]; !known || org == "" || org != p.Org {
@@ -196,6 +204,10 @@ func (builtin) Apps(_ context.Context, p Principal, perm Permission, org string)
 		}
 		if l.Apps == nil {
 			continue
+		}
+		if perm.OrgOnly() {
+			// An app-restricted limit never acts at organisation scope.
+			return false, []string{}
 		}
 		if everyApp {
 			everyApp = false
@@ -234,11 +246,29 @@ func scopeCovers(scope BindingScope, perm Permission, app string) bool {
 	return false
 }
 
-// heldAtAppScope reports whether one of p's app bindings has a role holding
-// perm: the principal would have it, but not at organisation scope.
-func heldAtAppScope(p Principal, perm Permission) bool {
+// appScoped reports whether p reaches the organisation only through apps
+// for perm: it has an app binding or an app-restricting limit, and no
+// org-scope binding whose role holds perm. It looks only at the principal,
+// never at whether an app exists.
+func appScoped(p Principal, perm Permission) bool {
+	narrowed := false
 	for _, b := range p.Bindings {
-		if b.Scope.Kind == ScopeApp && roleSet(b.Role).Has(perm) {
+		switch b.Scope.Kind {
+		case ScopeApp:
+			narrowed = true
+		case ScopeOrg:
+			if roleSet(b.Role).Has(perm) && !limitedToApps(p) {
+				return false
+			}
+		}
+	}
+	return narrowed || limitedToApps(p)
+}
+
+// limitedToApps reports whether one of p's limits restricts it to apps.
+func limitedToApps(p Principal) bool {
+	for _, l := range p.Limits {
+		if l.Apps != nil {
 			return true
 		}
 	}
