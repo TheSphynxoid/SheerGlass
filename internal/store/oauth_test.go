@@ -420,3 +420,111 @@ func TestSetReauth(t *testing.T) {
 		t.Errorf("missing = %v", err)
 	}
 }
+
+// Two device codes never share a user code: the second is ErrExists, so
+// the caller draws again.
+func TestUserCodeHashUnique(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	exp := time.Now().Add(time.Minute)
+	if err := s.PutCode(ctx, OAuthCode{Hash: "d1", Kind: "device", UserCodeHash: "u", ClientID: "c", State: "pending", ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutCode(ctx, OAuthCode{Hash: "d2", Kind: "device", UserCodeHash: "u", ClientID: "c", State: "pending", ExpiresAt: exp}); !errors.Is(err, ErrExists) {
+		t.Errorf("second code with the same user code: %v, want ErrExists", err)
+	}
+	// Authorisation codes have no user code: many may have "".
+	for _, h := range []string{"a1", "a2"} {
+		if err := s.PutCode(ctx, OAuthCode{Hash: h, Kind: "code", ClientID: "c", State: "approved", ExpiresAt: exp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestApproveCode(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if err := s.PutCode(ctx, OAuthCode{Hash: "d", Kind: "device", UserCodeHash: "u", ClientID: "c", Scopes: []string{"deploy", "secrets"},
+		State: "pending", ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApproveCode(ctx, "d", "o1", "a1", []string{"deploy"}, 3600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.CodeByHash(ctx, "d")
+	if err != nil || c.State != "approved" || c.OrgID != "o1" || c.AccountID != "a1" || len(c.Scopes) != 1 || c.Scopes[0] != "deploy" || c.LifetimeS != 3600 {
+		t.Fatalf("approved code = %+v %v", c, err)
+	}
+	// Only a pending code is approved.
+	if err := s.ApproveCode(ctx, "d", "o2", "a2", []string{"admin"}, 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("approve twice: %v, want ErrNotFound", err)
+	}
+	if err := s.ApproveCode(ctx, "none", "o1", "a1", nil, 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("approve unknown: %v, want ErrNotFound", err)
+	}
+}
+
+func TestRefreshTokenLookup(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if err := s.PutRefresh(ctx, "r1", "g1"); err != nil {
+		t.Fatal(err)
+	}
+	g, used, err := s.RefreshToken(ctx, "r1")
+	if err != nil || g != "g1" || used {
+		t.Fatalf("refresh = %q %v %v", g, used, err)
+	}
+	if _, _, err := s.RotateRefresh(ctx, "r1", "r2", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if g, used, err := s.RefreshToken(ctx, "r1"); err != nil || g != "g1" || !used {
+		t.Errorf("rotated refresh = %q %v %v", g, used, err)
+	}
+	if _, _, err := s.RefreshToken(ctx, "zz"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown refresh: %v", err)
+	}
+}
+
+// The sweep's store half: approved holds whose ticket time has passed
+// expire, and codes an hour past their expiry are deleted.
+func TestSweepTicketsAndCodes(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	for _, h := range []ApprovalHold{
+		{ID: "late", State: "approved", TicketUntil: now.Add(-time.Second)},
+		{ID: "live", State: "approved", TicketUntil: now.Add(time.Minute)},
+		{ID: "used", State: "used", TicketUntil: now.Add(-time.Second)},
+	} {
+		h.OrgID, h.GrantID, h.AccountID, h.Method, h.RequestHash = "o1", "g1", "a1", "M", "x"
+		h.CreatedAt, h.ExpiresAt = now.Add(-time.Hour), now.Add(time.Hour)
+		if err := s.PutHold(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.ExpireTickets(ctx, now); err != nil || n != 1 {
+		t.Fatalf("expire tickets = %d %v", n, err)
+	}
+	for id, want := range map[string]string{"late": "expired", "live": "approved", "used": "used"} {
+		if h, _ := s.Hold(ctx, id); h.State != want {
+			t.Errorf("hold %s = %s, want %s", id, h.State, want)
+		}
+	}
+	for _, c := range []OAuthCode{
+		{Hash: "old", ExpiresAt: now.Add(-2 * time.Hour)},
+		{Hash: "oldused", ExpiresAt: now.Add(-2 * time.Hour), Used: true},
+		{Hash: "recent", ExpiresAt: now.Add(-time.Minute), Used: true},
+		{Hash: "live", ExpiresAt: now.Add(time.Minute)},
+	} {
+		c.Kind, c.ClientID, c.State = "code", "c", "approved"
+		if err := s.PutCode(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.DeleteExpiredCodes(ctx, now.Add(-time.Hour)); err != nil || n != 2 {
+		t.Fatalf("delete codes = %d %v", n, err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM oauth_codes`); n != 2 {
+		t.Errorf("codes left = %d, want 2", n)
+	}
+}

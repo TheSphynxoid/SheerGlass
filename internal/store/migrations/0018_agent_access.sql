@@ -52,7 +52,7 @@ CREATE TABLE oauth_codes (
     expires_at     INTEGER NOT NULL,
     last_poll      INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX oauth_codes_user ON oauth_codes (user_code_hash) WHERE user_code_hash <> '';
+CREATE UNIQUE INDEX oauth_codes_user ON oauth_codes (user_code_hash) WHERE user_code_hash <> '';
 CREATE INDEX oauth_codes_org ON oauth_codes (org_id);
 
 -- Refresh tokens rotate; a used one stays (used_at set) so its reuse is seen.

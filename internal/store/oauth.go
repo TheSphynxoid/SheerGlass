@@ -284,6 +284,9 @@ func (s *Store) PutCode(ctx context.Context, c OAuthCode) error {
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.Hash, c.Kind, c.UserCodeHash, c.ClientID, c.OrgID, c.AccountID, joinScopes(c.Scopes), c.RedirectURI, c.Challenge, c.Resource,
 		c.LifetimeS, c.State, c.GrantID, c.Used, ts(c.ExpiresAt), ts(c.LastPoll))
+	if isUnique(err) { // a taken code or user code: the caller draws again
+		return fmt.Errorf("%w: code", ErrExists)
+	}
 	if err != nil {
 		return fmt.Errorf("store: put code: %w", err)
 	}
@@ -359,6 +362,28 @@ func (s *Store) SetCodeState(ctx context.Context, h, state, grantID string) erro
 	return nil
 }
 
+// ApproveCode approves a pending code for a person: the organisation, the
+// account, the scopes they allowed and the grant's lifetime in seconds.
+// A code that is not pending (or unknown) is ErrNotFound.
+func (s *Store) ApproveCode(ctx context.Context, h, org, account string, scopes []string, lifetimeS int64) error {
+	n, err := s.execCount(ctx, `UPDATE oauth_codes SET state='approved', org_id=?, account_id=?, scopes=?, lifetime_s=?
+		WHERE hash=? AND state='pending'`, org, account, joinScopes(scopes), lifetimeS, h)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteExpiredCodes deletes the codes, used or not, that expired before
+// before, and returns how many there were. A used code is kept until then
+// so that its reuse is still seen.
+func (s *Store) DeleteExpiredCodes(ctx context.Context, before time.Time) (int, error) {
+	return s.execCount(ctx, `DELETE FROM oauth_codes WHERE expires_at<?`, before.UnixNano())
+}
+
 // TouchCodePoll records when a device code was last polled.
 func (s *Store) TouchCodePoll(ctx context.Context, h string, now time.Time) error {
 	_, err := s.q.ExecContext(ctx, `UPDATE oauth_codes SET last_poll=? WHERE hash=?`, ts(now), h)
@@ -375,6 +400,20 @@ func (s *Store) PutRefresh(ctx context.Context, hash, grantID string) error {
 		return fmt.Errorf("store: put refresh token: %w", err)
 	}
 	return nil
+}
+
+// RefreshToken returns the grant a refresh token (by hash) belongs to and
+// whether it was used; ErrNotFound if there is none.
+func (s *Store) RefreshToken(ctx context.Context, hash string) (grantID string, used bool, err error) {
+	var usedAt int64
+	err = s.q.QueryRowContext(ctx, `SELECT grant_id, used_at FROM refresh_tokens WHERE hash=?`, hash).Scan(&grantID, &usedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, ErrNotFound
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return grantID, usedAt != 0, nil
 }
 
 // RotateRefresh, in one transaction, marks oldHash used and stores newHash
@@ -531,6 +570,12 @@ func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.
 // returns how many there were.
 func (s *Store) ExpireHolds(ctx context.Context, now time.Time) (int, error) {
 	return s.execCount(ctx, `UPDATE approval_holds SET state='expired' WHERE state='pending' AND expires_at<=?`, now.UnixNano())
+}
+
+// ExpireTickets marks the approved holds whose ticket time has passed as
+// expired and returns how many there were.
+func (s *Store) ExpireTickets(ctx context.Context, now time.Time) (int, error) {
+	return s.execCount(ctx, `UPDATE approval_holds SET state='expired' WHERE state='approved' AND ticket_until<=?`, now.UnixNano())
 }
 
 // ---- known commands ----
