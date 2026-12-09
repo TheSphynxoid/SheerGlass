@@ -36,8 +36,15 @@ type oauthSweeper interface {
 
 // runOAuthSweep cleans up agent access every every, until ctx ends:
 // clients never granted, expired holds and tickets, spent codes
-// (api.Service.SweepOAuth). A failure is logged; the next sweep goes on.
+// (api.Service.SweepOAuth), once at start and then every every. A failure
+// is logged; the next sweep goes on.
 func runOAuthSweep(ctx context.Context, svc oauthSweeper, every time.Duration) {
+	sweep := func() {
+		if err := svc.SweepOAuth(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("sheerglassd: agent access sweep: %v", err)
+		}
+	}
+	sweep()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -45,9 +52,7 @@ func runOAuthSweep(ctx context.Context, svc oauthSweeper, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := svc.SweepOAuth(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("sheerglassd: agent access sweep: %v", err)
-			}
+			sweep()
 		}
 	}
 }

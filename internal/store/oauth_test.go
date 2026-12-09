@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -526,5 +527,78 @@ func TestSweepTicketsAndCodes(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM oauth_codes`); n != 2 {
 		t.Errorf("codes left = %d, want 2", n)
+	}
+}
+
+// Only unexpired, unused, pending device codes count toward the cap.
+func TestCountPendingDeviceCodes(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	for _, c := range []OAuthCode{
+		{Hash: "p1", Kind: "device", UserCodeHash: "u1", State: "pending", ExpiresAt: now.Add(time.Minute)},
+		{Hash: "p2", Kind: "device", UserCodeHash: "u2", State: "pending", ExpiresAt: now.Add(time.Minute)},
+		{Hash: "old", Kind: "device", UserCodeHash: "u3", State: "pending", ExpiresAt: now.Add(-time.Minute)},
+		{Hash: "ok", Kind: "device", UserCodeHash: "u4", State: "approved", ExpiresAt: now.Add(time.Minute)},
+		{Hash: "used", Kind: "device", UserCodeHash: "u5", State: "pending", Used: true, ExpiresAt: now.Add(time.Minute)},
+		{Hash: "code", Kind: "code", State: "pending", ExpiresAt: now.Add(time.Minute)},
+	} {
+		c.ClientID = "c"
+		if err := s.PutCode(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.CountPendingDeviceCodes(ctx, now); err != nil || n != 2 {
+		t.Errorf("pending device codes = %d %v, want 2", n, err)
+	}
+}
+
+// Expired grants go with everything they issued; expired agent tokens of
+// a live grant go on their own.
+func TestDeleteExpiredGrantsAndAgentTokens(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	old := mkGrant(t, s, "gold", "o1", "a1", "c1")
+	live := mkGrant(t, s, "glive", "o1", "a1", "c1")
+	if _, err := s.Q().ExecContext(ctx, `UPDATE agent_grants SET expires_at=? WHERE id=?`, now.Add(-time.Second).UnixNano(), old.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i, tok := range []APIToken{
+		{Hash: "t-old", GrantID: old.ID, ExpiresAt: now.Add(time.Hour)},
+		{Hash: "t-live", GrantID: live.ID, ExpiresAt: now.Add(time.Hour)},
+		{Hash: "t-spent", GrantID: live.ID, ExpiresAt: now.Add(-time.Second)},
+		{Hash: "t-personal", Kind: "personal", ExpiresAt: now.Add(-time.Second)},
+	} {
+		tok.ID, tok.OrgID, tok.AccountID, tok.Name = fmt.Sprint("id", i), "o1", "a1", "t"
+		if tok.Kind == "" {
+			tok.Kind = "agent"
+		}
+		if _, err := s.PutAPIToken(ctx, tok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for h, g := range map[string]string{"r-old": old.ID, "r-live": live.ID} {
+		if err := s.PutRefresh(ctx, h, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.DeleteExpiredGrants(ctx, now); err != nil || n != 1 {
+		t.Fatalf("expired grants = %d %v", n, err)
+	}
+	if n, err := s.DeleteExpiredAgentTokens(ctx, now); err != nil || n != 1 {
+		t.Fatalf("expired agent tokens = %d %v", n, err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants WHERE id=?`, old.ID) + count(t, s, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`, old.ID) +
+		count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, old.ID); n != 0 {
+		t.Errorf("rows left of the expired grant = %d", n)
+	}
+	for _, h := range []string{"t-live", "t-personal"} {
+		if n := count(t, s, `SELECT COUNT(*) FROM api_tokens WHERE hash=?`, h); n != 1 {
+			t.Errorf("token %s was swept", h)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, live.ID); n != 1 {
+		t.Error("the live grant's refresh token was swept")
 	}
 }

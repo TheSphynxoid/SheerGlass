@@ -49,6 +49,19 @@ func (f fakeSweeper) SweepOAuth(context.Context) error {
 	return errors.New("the store is busy")
 }
 
+// The sweep runs once at start, not only after the first hour.
+func TestOAuthSweepRunsAtStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := make(fakeSweeper, 8)
+	go runOAuthSweep(ctx, f, time.Hour)
+	select {
+	case <-f:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep did not run at start")
+	}
+}
+
 func TestOAuthSweepRunsUntilCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := make(fakeSweeper, 8)

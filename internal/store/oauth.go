@@ -261,6 +261,20 @@ func (s *Store) revokeGrantsWhere(ctx context.Context, where string, args ...any
 	return n, err
 }
 
+// DeleteExpiredGrants deletes the grants that ended by now (one with no
+// end counts as ended), with everything they issued, and returns how many
+// there were.
+func (s *Store) DeleteExpiredGrants(ctx context.Context, now time.Time) (int, error) {
+	return s.revokeGrantsWhere(ctx, `expires_at<=?`, now.UnixNano())
+}
+
+// DeleteExpiredAgentTokens deletes the agent access tokens that expired
+// by now and returns how many there were. (Their grant's refresh tokens
+// stay while the grant lives, so a reused one is still seen.)
+func (s *Store) DeleteExpiredAgentTokens(ctx context.Context, now time.Time) (int, error) {
+	return s.execCount(ctx, `DELETE FROM api_tokens WHERE kind='agent' AND expires_at<=?`, now.UnixNano())
+}
+
 // RevokeGrants deletes an account's grants in one organisation, with their
 // tokens, and returns how many there were.
 func (s *Store) RevokeGrants(ctx context.Context, org, account string) (int, error) {
@@ -375,6 +389,15 @@ func (s *Store) ApproveCode(ctx context.Context, h, org, account string, scopes 
 		return ErrNotFound
 	}
 	return nil
+}
+
+// CountPendingDeviceCodes counts the device codes waiting for a person at
+// now: pending, unused and unexpired (what device authorisation caps).
+func (s *Store) CountPendingDeviceCodes(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_codes WHERE kind='device' AND state='pending' AND used=0 AND expires_at>?`,
+		now.UnixNano()).Scan(&n)
+	return n, err
 }
 
 // DeleteExpiredCodes deletes the codes, used or not, that expired before

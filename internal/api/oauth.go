@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -53,6 +54,11 @@ const (
 	// keeps before registration is refused for everyone.
 	registrationsPerHour = 10
 	maxUngrantedClients  = 1000
+	// devicesPerHour is how many device authorisations one address may
+	// start an hour; maxPendingDeviceCodes how many may wait for a person
+	// at once, box-wide (the CLI's client id is public: anyone may ask).
+	devicesPerHour        = 30
+	maxPendingDeviceCodes = 1000
 	// userCodeAlphabet is a device flow user code's letters: consonants
 	// only, so a code spells no word, and none easily misread.
 	userCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ"
@@ -80,6 +86,8 @@ type OAuthError struct {
 	Status      int
 	Code        string
 	Description string
+	// RetryAfter, when set, is sent as Retry-After (seconds).
+	RetryAfter int
 }
 
 func (e *OAuthError) Error() string { return "oauth: " + e.Code + ": " + e.Description }
@@ -300,8 +308,9 @@ func (s *Service) RegisterClient(ctx context.Context, addr string, req ClientReg
 		return OAuthClientInfo{}, fmt.Errorf("api: register client: %w", err)
 	}
 	if n > registrationsPerHour {
-		return OAuthClientInfo{}, oauthErr(http.StatusTooManyRequests, "invalid_request",
-			"too many registrations from this address; try again in an hour")
+		e := oauthErr(http.StatusTooManyRequests, "invalid_request", "too many registrations from this address; try again in an hour")
+		e.RetryAfter = int(time.Hour / time.Second)
+		return OAuthClientInfo{}, e
 	}
 	release := func() {
 		if err := s.st.ReleaseLoginAttempt(ctx, key); err != nil {
@@ -358,14 +367,44 @@ func (s *Service) oauthClient(ctx context.Context, id string) (store.OAuthClient
 // StartDevice starts a device authorisation (RFC 8628) for client with
 // the scopes asked (none is read) and the resource (already checked to be
 // this box, or ""). The device code and user code are returned only here;
-// both are stored hashed.
-func (s *Service) StartDevice(ctx context.Context, clientID, scope, resource string) (DeviceStart, error) {
+// both are stored hashed. Each request writes a row, and the CLI's client
+// id is public: devicesPerHour succeed per address (from addr) an hour,
+// and none while maxPendingDeviceCodes codes wait for a person.
+func (s *Service) StartDevice(ctx context.Context, addr, clientID, scope, resource string) (DeviceStart, error) {
 	if _, err := s.oauthClient(ctx, clientID); err != nil {
 		return DeviceStart{}, err
 	}
 	scopes, err := parseOAuthScope(scope)
 	if err != nil {
 		return DeviceStart{}, err
+	}
+	now := s.now()
+	key := "dev:" + limitAddr(ctx, addr)
+	n, err := s.st.ReserveLoginAttempt(ctx, key, now, time.Hour, devicesPerHour)
+	if err != nil {
+		return DeviceStart{}, fmt.Errorf("api: device authorization: %w", err)
+	}
+	if n > devicesPerHour {
+		e := oauthErr(http.StatusTooManyRequests, "temporarily_unavailable", "too many device authorizations from this address; try again in an hour")
+		e.RetryAfter = int(time.Hour / time.Second)
+		return DeviceStart{}, e
+	}
+	ok := false
+	defer func() {
+		if !ok { // only a code handed out counts against the address
+			if err := s.st.ReleaseLoginAttempt(ctx, key); err != nil {
+				log.Printf("sheerglassd: oauth: release device count: %v", err)
+			}
+		}
+	}()
+	waiting, err := s.st.CountPendingDeviceCodes(ctx, now)
+	if err != nil {
+		return DeviceStart{}, fmt.Errorf("api: device authorization: %w", err)
+	}
+	if waiting >= maxPendingDeviceCodes {
+		e := oauthErr(http.StatusBadRequest, "temporarily_unavailable", "too many device codes are waiting for a person; try again later")
+		e.RetryAfter = int(deviceTTL / time.Second)
+		return DeviceStart{}, e
 	}
 	device, err := newToken()
 	if err != nil {
@@ -377,13 +416,14 @@ func (s *Service) StartDevice(ctx context.Context, clientID, scope, resource str
 			return DeviceStart{}, err
 		}
 		err = s.st.PutCode(ctx, store.OAuthCode{Hash: hashToken(device), Kind: "device", UserCodeHash: userCodeHash(user),
-			ClientID: clientID, Scopes: scopes, Resource: resource, State: "pending", ExpiresAt: s.now().Add(deviceTTL).UTC()})
+			ClientID: clientID, Scopes: scopes, Resource: resource, State: "pending", ExpiresAt: now.Add(deviceTTL).UTC()})
 		if errors.Is(err, store.ErrExists) {
 			continue
 		}
 		if err != nil {
 			return DeviceStart{}, fmt.Errorf("api: device authorization: %w", err)
 		}
+		ok = true
 		return DeviceStart{DeviceCode: device, UserCode: user[:4] + "-" + user[4:],
 			ExpiresIn: int(deviceTTL / time.Second), Interval: int(pollInterval / time.Second)}, nil
 	}
@@ -536,7 +576,15 @@ func (s *Service) ExchangeCode(ctx context.Context, req CodeExchange) (OAuthToke
 		return OAuthTokens{}, oauthErr(http.StatusBadRequest, "invalid_request", "code is required")
 	}
 	now := s.now()
-	c, first, err := s.st.UseCode(ctx, hashToken(req.Code))
+	h := hashToken(req.Code)
+	// Only an authorisation code is used here: a device code sent as one
+	// is refused and left as it was.
+	if peek, err := s.st.CodeByHash(ctx, h); errors.Is(err, store.ErrNotFound) || err == nil && peek.Kind != "code" {
+		return OAuthTokens{}, invalidGrant("unknown or used code")
+	} else if err != nil {
+		return OAuthTokens{}, fmt.Errorf("api: exchange code: %w", err)
+	}
+	c, first, err := s.st.UseCode(ctx, h)
 	if err != nil {
 		return OAuthTokens{}, fmt.Errorf("api: exchange code: %w", err)
 	}
@@ -776,11 +824,21 @@ func (s *Service) RevokeOAuthToken(ctx context.Context, clientID, token string) 
 	})
 }
 
-// SweepOAuth is the hourly clean-up: clients that got no grant within a
-// day are deleted, holds past their expiry and approved holds past their
+// SweepOAuth is the hourly clean-up: ended grants are deleted with all
+// they issued, expired agent access tokens are deleted (a live grant's
+// used refresh tokens stay while it lives, so their reuse is still seen),
+// clients with no grant a day after registering are deleted, holds past their expiry and approved holds past their
 // ticket time expire, and codes expired over codeKeep ago are deleted.
 func (s *Service) SweepOAuth(ctx context.Context) error {
 	now := s.now()
+	// Ended grants first (with their tokens, refresh tokens, codes and
+	// holds), so that a client whose grants all ended is stale too.
+	if _, err := s.st.DeleteExpiredGrants(ctx, now); err != nil {
+		return fmt.Errorf("api: sweep grants: %w", err)
+	}
+	if _, err := s.st.DeleteExpiredAgentTokens(ctx, now); err != nil {
+		return fmt.Errorf("api: sweep agent tokens: %w", err)
+	}
 	if _, err := s.st.DeleteStaleClients(ctx, now.Add(-staleClientAge)); err != nil {
 		return fmt.Errorf("api: sweep oauth clients: %w", err)
 	}
@@ -856,6 +914,9 @@ func oauthError(w http.ResponseWriter, err error) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
+	if oe.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(oe.RetryAfter))
+	}
 	body := map[string]string{"error": oe.Code}
 	if oe.Description != "" {
 		body["error_description"] = oe.Description
@@ -950,7 +1011,7 @@ func (h *oauthHandler) device(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, err)
 		return
 	}
-	d, err := h.s.StartDevice(r.Context(), get("client_id"), get("scope"), res)
+	d, err := h.s.StartDevice(r.Context(), ClientAddr(r), get("client_id"), get("scope"), res)
 	if err != nil {
 		oauthError(w, err)
 		return

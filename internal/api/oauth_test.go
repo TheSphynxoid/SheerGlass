@@ -446,6 +446,10 @@ func TestDeviceFlowPolling(t *testing.T) {
 	e.clk.Add(pollInterval)
 	wantOAuthError(t, "pending after the interval", e.pollDevice(t, cliClientID, dc), http.StatusBadRequest, "authorization_pending")
 	wantOAuthError(t, "unknown device code", e.pollDevice(t, cliClientID, "nope"), http.StatusBadRequest, "invalid_grant")
+	// Sent as an authorisation code it is refused, and not used up: the
+	// approved poll below still succeeds.
+	wantOAuthError(t, "device code as an authorization code", e.redeem(t, cliClientID, dc, testVerifier, "", ""),
+		http.StatusBadRequest, "invalid_grant")
 	other := e.register(t, "Other agent", "http://127.0.0.1/cb")
 	e.clk.Add(pollInterval)
 	wantOAuthError(t, "other client", e.pollDevice(t, other, dc), http.StatusBadRequest, "invalid_grant")
@@ -680,6 +684,68 @@ func TestOAuthNeverLogsSecrets(t *testing.T) {
 	}
 }
 
+// Device authorisation writes a row for anyone who knows the CLI's public
+// client id: 30 an hour per address, and none while 1000 device codes wait.
+func TestDeviceAuthorizationLimits(t *testing.T) {
+	e := newOAuthEnv(t)
+	ctx := context.Background()
+	start := func(addr string) oauthResp {
+		t.Helper()
+		return e.do(t, http.MethodPost, "/oauth/device_authorization", "application/x-www-form-urlencoded",
+			url.Values{"client_id": {cliClientID}}.Encode(), addr)
+	}
+	for i := 0; i < devicesPerHour; i++ {
+		if r := start("198.51.100.7"); r.status != http.StatusOK {
+			t.Fatalf("device authorization %d: %d %s", i+1, r.status, r.raw)
+		}
+	}
+	// A refused request (unknown client) does not count.
+	if r := e.do(t, http.MethodPost, "/oauth/device_authorization", "application/x-www-form-urlencoded",
+		url.Values{"client_id": {"nope"}}.Encode(), "198.51.100.8"); r.status != http.StatusUnauthorized {
+		t.Fatalf("unknown client: %d", r.status)
+	}
+	r := start("198.51.100.7")
+	wantOAuthError(t, "over the address limit", r, http.StatusTooManyRequests, "temporarily_unavailable")
+	if r.hdr.Get("Retry-After") == "" {
+		t.Error("429 without Retry-After")
+	}
+	if r := start("198.51.100.8"); r.status != http.StatusOK {
+		t.Errorf("another address: %d %s", r.status, r.raw)
+	}
+	e.clk.Add(time.Hour + time.Second)
+	if r := start("198.51.100.7"); r.status != http.StatusOK {
+		t.Errorf("an hour later: %d %s", r.status, r.raw)
+	}
+	// 1000 device codes waiting: refused for everyone.
+	if err := e.f.st.Tx(ctx, func(tx *store.Store) error {
+		n, err := tx.CountPendingDeviceCodes(ctx, e.clk.Now())
+		if err != nil {
+			return err
+		}
+		for i := n; i < maxPendingDeviceCodes; i++ {
+			if err := tx.PutCode(ctx, store.OAuthCode{Hash: "bulk-" + strconv.Itoa(i), Kind: "device", UserCodeHash: "u-" + strconv.Itoa(i),
+				ClientID: cliClientID, State: "pending", ExpiresAt: e.clk.Now().Add(deviceTTL)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r = start("198.51.100.9")
+	wantOAuthError(t, "at the box cap", r, http.StatusBadRequest, "temporarily_unavailable")
+	if r.hdr.Get("Retry-After") == "" {
+		t.Error("box cap without Retry-After")
+	}
+	// The refusal at the cap did not use up the address's allowance.
+	e.clk.Add(deviceTTL + time.Second)
+	for i := 0; i < devicesPerHour; i++ {
+		if r := start("198.51.100.9"); r.status != http.StatusOK {
+			t.Fatalf("after the codes expired, request %d: %d %s", i+1, r.status, r.raw)
+		}
+	}
+}
+
 // SweepOAuth deletes clients with no grant after a day, expires holds and
 // spent tickets, and deletes long-expired codes.
 func TestSweepOAuth(t *testing.T) {
@@ -691,9 +757,67 @@ func TestSweepOAuth(t *testing.T) {
 		State: "pending", CreatedAt: e.clk.Now(), ExpiresAt: e.clk.Now().Add(15 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
+	// A client whose one grant (an hour) ends, after a refresh; and a
+	// two-day grant whose access tokens expire meanwhile.
+	dana := putMember(t, e.f.st, org, "dana", RoleAdmin, false)
+	ended := e.register(t, "Ended agent", "http://127.0.0.1/cb")
+	grantOf := func(client string, life time.Duration) (string, oauthResp) {
+		t.Helper()
+		dc, _ := e.startDevice(t, client, "read")
+		e.approveDevice(t, dc, dana.ID, []string{"read"}, life)
+		e.clk.Add(pollInterval)
+		r := e.pollDevice(t, client, dc)
+		a, err := e.svc.Authenticate(ctx, r.str("access_token"))
+		if err != nil {
+			t.Fatalf("token: %v %s", err, r.raw)
+		}
+		r = e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {r.str("refresh_token")}, "client_id": {client}})
+		if r.status != http.StatusOK {
+			t.Fatalf("refresh: %s", r.raw)
+		}
+		return a.GrantID, r
+	}
+	endedGrant, _ := grantOf(ended, time.Hour)
+	liveGrant, live := grantOf(cliClientID, 48*time.Hour)
+	rowsOf := func(g string) int {
+		t.Helper()
+		var n int
+		for _, q := range []string{`SELECT COUNT(*) FROM agent_grants WHERE id=?`, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`,
+			`SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, `SELECT COUNT(*) FROM oauth_codes WHERE grant_id=?`} {
+			var c int
+			if err := e.f.st.Q().QueryRowContext(ctx, q, g).Scan(&c); err != nil {
+				t.Fatal(err)
+			}
+			n += c
+		}
+		return n
+	}
+	if rowsOf(endedGrant) == 0 {
+		t.Fatal("the grant has no rows before the sweep")
+	}
+
 	e.clk.Add(25 * time.Hour)
 	if err := e.svc.SweepOAuth(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if n := rowsOf(endedGrant); n != 0 {
+		t.Errorf("rows left of the ended grant: %d", n)
+	}
+	if _, err := e.f.st.OAuthClient(ctx, ended); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the client whose grant ended: %v, want swept", err)
+	}
+	if _, err := e.f.st.Grant(ctx, liveGrant); err != nil {
+		t.Errorf("the live grant was swept: %v", err)
+	}
+	var tokens, refresh int
+	_ = e.f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`, liveGrant).Scan(&tokens)
+	_ = e.f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, liveGrant).Scan(&refresh)
+	if tokens != 0 || refresh != 2 {
+		t.Errorf("live grant after the sweep: %d access tokens (want 0: all expired), %d refresh tokens (want 2: kept while it lives)", tokens, refresh)
+	}
+	if r := e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {live.str("refresh_token")},
+		"client_id": {cliClientID}}); r.status != http.StatusOK {
+		t.Errorf("refresh after the sweep: %d %s", r.status, r.raw)
 	}
 	if _, err := e.f.st.OAuthClient(ctx, stale); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("stale client: %v", err)
