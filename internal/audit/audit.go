@@ -24,6 +24,8 @@ const (
 	SourceUI     = "ui"
 	SourceAgent  = "agent"
 	SourceSystem = "system"
+	// SourceOAuth is an agent acting under a person's OAuth grant.
+	SourceOAuth = "oauth"
 )
 
 // Digest versions. v1 does not cover the source; v2 does.
@@ -43,6 +45,18 @@ func WithSource(ctx context.Context, source string) context.Context {
 func SourceFrom(ctx context.Context) string {
 	s, _ := ctx.Value(sourceKey{}).(string)
 	return s
+}
+
+type agentKey struct{}
+
+// agentInfo is who an agent's entry is attributed to besides the person.
+type agentInfo struct{ clientID, clientName, grant string }
+
+// WithAgent returns ctx carrying the client and grant Append adds to an
+// entry's Data as client_id, client_name and grant: ids and names, never a
+// token.
+func WithAgent(ctx context.Context, clientID, clientName, grantID string) context.Context {
+	return context.WithValue(ctx, agentKey{}, agentInfo{clientID, clientName, grantID})
 }
 
 // DerivedSource derives the source of an entry from its actor: owner is the
@@ -120,6 +134,15 @@ func digest(version int, prev string, seq int64, org, actor, source, action, tar
 func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 	if e.OrgID == "" {
 		return Entry{}, errors.New("audit: org_id required")
+	}
+	if ag, ok := ctx.Value(agentKey{}).(agentInfo); ok && ag.grant != "" {
+		// A copy: the caller's map is not ours to change.
+		data := make(map[string]any, len(e.Data)+3)
+		for k, v := range e.Data {
+			data[k] = v
+		}
+		data["client_id"], data["client_name"], data["grant"] = ag.clientID, ag.clientName, ag.grant
+		e.Data = data
 	}
 	if e.Data == nil {
 		e.Data = map[string]any{}

@@ -162,3 +162,39 @@ var memberOnly = map[string]bool{
 	"Setting":      true,
 	"Settings":     true,
 }
+
+// neverForAgents are the methods an agent may not call, whatever its
+// grant's scopes and even with an approval: minting credentials or
+// invitations, replacing an authenticator, accepting an invite, and (as
+// they are added) deciding holds and granting consent. Each method that
+// takes an Actor calls refuseAgent first; TestNeverForAgents calls each as
+// an agent and fails if a name here is not an exported *Service method.
+// AcceptInvite takes no Actor, so no agent can reach it as a principal.
+var neverForAgents = map[string]bool{
+	"CreateToken":          true,
+	"CreateInvite":         true,
+	"CreatePlatformInvite": true,
+	"RotateTOTP":           true,
+	"ConfirmRotateTOTP":    true,
+	"AcceptInvite":         true,
+}
+
+// neverForAgentsWhat is what each method does, for the refusal: "agents
+// cannot <what>; ask the person to do it".
+var neverForAgentsWhat = map[string]string{
+	"CreateToken":          "create tokens",
+	"CreateInvite":         "create invitations",
+	"CreatePlatformInvite": "create platform invitations",
+	"RotateTOTP":           "replace an authenticator",
+	"ConfirmRotateTOTP":    "replace an authenticator",
+	"AcceptInvite":         "accept an invitation",
+}
+
+// refuseAgent is the KindForbidden refusal when a is an agent calling
+// method, one of neverForAgents; nil for anyone else.
+func refuseAgent(a Actor, method string) error {
+	if !a.IsAgent() {
+		return nil
+	}
+	return serviceErr(KindForbidden, "forbidden: agents cannot %s; ask the person to do it", neverForAgentsWhat[method])
+}

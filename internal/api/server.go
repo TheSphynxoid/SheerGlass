@@ -417,6 +417,9 @@ func (s *Server) perm(pattern string, need Perm, platform bool, h handler) http.
 			return
 		}
 		ctx := audit.WithSource(r.Context(), audit.SourceCLI)
+		if p.kind == kindAgent {
+			ctx = audit.WithAgent(audit.WithSource(r.Context(), audit.SourceOAuth), p.clientID, p.clientName, p.grantID)
+		}
 		if p.kind == kindBox && !slices.Contains(boxRoutes, pattern) {
 			// The box token reaches the upgrade path's routes only.
 			if err := s.auditRefusal(ctx, p.org, p.actor(), pattern, need); err != nil {

@@ -228,6 +228,7 @@ const (
 	SourceCLI    = audit.SourceCLI
 	SourceUI     = audit.SourceUI
 	SourceAgent  = audit.SourceAgent
+	SourceOAuth  = audit.SourceOAuth
 	SourceSystem = audit.SourceSystem
 )
 
@@ -243,7 +244,16 @@ type Actor struct {
 	// audited.
 	TokenHash   string `json:"-"`
 	SessionHash string `json:"-"`
+	// GrantID, ClientID and ClientName are set when an agent holds the
+	// grant the call acts under: the person is Name and Account, the agent
+	// is the client. Never serialised.
+	GrantID    string `json:"-"`
+	ClientID   string `json:"-"`
+	ClientName string `json:"-"`
 }
+
+// IsAgent reports whether a is an agent acting under a person's grant.
+func (a Actor) IsAgent() bool { return a.GrantID != "" }
 
 // OwnerActor is the org's legacy owner (today's owner token, linked to no
 // account) acting through source: every perm, PermOperator included, under
@@ -260,8 +270,13 @@ func ContextWithSource(ctx context.Context, source string) context.Context {
 }
 
 // with returns ctx carrying a's audit source.
+// and, for an agent, the client and grant its entries are attributed to.
 func (a Actor) with(ctx context.Context) context.Context {
-	return audit.WithSource(ctx, a.Source)
+	ctx = audit.WithSource(ctx, a.Source)
+	if a.IsAgent() {
+		ctx = audit.WithAgent(ctx, a.ClientID, a.ClientName, a.GrantID)
+	}
+	return ctx
 }
 
 // Kind classifies a ServiceError.

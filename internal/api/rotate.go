@@ -60,6 +60,9 @@ func (a Actor) credential() string {
 // session) may call it, and only while its authenticator is confirmed.
 // Audited as account.totp.rotate.start in the platform log.
 func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string) (string, error) {
+	if err := refuseAgent(a, "RotateTOTP"); err != nil {
+		return "", err
+	}
 	ctx = a.with(ctx)
 	acc, err := s.rotatingAccount(ctx, a)
 	if err != nil {
@@ -142,6 +145,9 @@ func (s *Service) readPending(ctx context.Context, v interface {
 // with nothing pending too, is errRotateRefused. Audited as
 // account.totp.rotate.confirm in the platform log.
 func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (integrationKept int, err error) {
+	if err := refuseAgent(a, "ConfirmRotateTOTP"); err != nil {
+		return 0, err
+	}
 	ctx = a.with(ctx)
 	acc, err := s.rotatingAccount(ctx, a)
 	if err != nil {
@@ -193,11 +199,16 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		if err != nil {
 			return err
 		}
+		// Agents hold the old authenticator's trust too: their grants end.
+		grants, err := tx.RevokeAccountGrants(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
 		if integrationKept, err = tx.IntegrationTokensBy(ctx, acc.ID); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.rotate.confirm",
-			Target: acc.Name, Data: map[string]any{"sessions_ended": sess, "tokens_revoked": toks, "integration_tokens_kept": integrationKept}})
+			Target: acc.Name, Data: map[string]any{"sessions_ended": sess, "tokens_revoked": toks, "grants_revoked": grants, "integration_tokens_kept": integrationKept}})
 		return err
 	})
 	if errors.Is(err, errRotateRefused) {

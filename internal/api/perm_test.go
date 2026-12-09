@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRolePerms(t *testing.T) {
@@ -42,6 +44,30 @@ func TestScopesNeverExceedRole(t *testing.T) {
 			}
 			if got&^r.Perms() != 0 || got.Has(PermOperator) {
 				t.Errorf("Clamp(%s,%v) exceeds role", r, sc)
+			}
+		}
+	}
+	// An agent principal is the person's role clamped to the grant's scopes:
+	// never more than the role, never PermOperator, for an operator
+	// account too.
+	f := newFixture(t, time.Second)
+	for _, r := range []Role{RoleOwner, RoleAdmin, RoleDeployer, RoleViewer} {
+		acc := putMember(t, f.st, org, "agent-"+string(r), r, true)
+		for mask := 1; mask < 1<<len(all); mask += 3 {
+			var names []string
+			var sc []Scope
+			for i, s := range all {
+				if mask&(1<<i) != 0 {
+					sc, names = append(sc, s), append(names, string(s))
+				}
+			}
+			c := putAgent(t, f.st, org, acc.ID, names, time.Time{})
+			p, err := f.srv.Service().authenticate(context.Background(), c.Token)
+			if err != nil {
+				t.Fatalf("agent %s %v: %v", r, names, err)
+			}
+			if p.perms != Clamp(r, sc) || p.perms&^r.Perms() != 0 || p.perms.Has(PermOperator) || p.operator || p.tokenHash != "" {
+				t.Errorf("agent %s %v: perms %v, operator %v, tokenHash %q; want Clamp and no operator", r, names, p.perms, p.operator, p.tokenHash)
 			}
 		}
 	}

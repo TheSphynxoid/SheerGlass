@@ -456,17 +456,20 @@ func (s *Store) TouchAPIToken(ctx context.Context, hash string, now time.Time, e
 	return err
 }
 
-// RevokeTokens deletes an account's tokens in one organisation and returns
-// how many there were. Its tokens in other organisations stay.
+// RevokeTokens deletes an account's tokens in one organisation, agent tokens
+// included, and returns how many there were. Its tokens in other organisations stay.
 func (s *Store) RevokeTokens(ctx context.Context, org, account string) (int, error) {
 	var n int
 	err := s.Tx(ctx, func(tx *Store) error {
-		// The person's agent grants end with their tokens.
+		// The count is taken first: the person's agent grants end with
+		// their tokens, and their agent tokens go with the grants.
+		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE org_id=? AND account_id=?`, org, account).Scan(&n); err != nil {
+			return err
+		}
 		if _, err := tx.RevokeGrants(ctx, org, account); err != nil {
 			return err
 		}
-		var err error
-		n, err = tx.execCount(ctx, `DELETE FROM api_tokens WHERE org_id=? AND account_id=?`, org, account)
+		_, err := tx.q.ExecContext(ctx, `DELETE FROM api_tokens WHERE org_id=? AND account_id=?`, org, account)
 		return err
 	})
 	return n, err
@@ -694,12 +697,15 @@ func (s *Store) OperatorCount(ctx context.Context) (int, error) {
 func (s *Store) RevokeAccountTokens(ctx context.Context, account string) (int, error) {
 	var n int
 	err := s.Tx(ctx, func(tx *Store) error {
-		// The account's agent grants end with its tokens.
+		// Counted first, as RevokeTokens does: the agent tokens go with the
+		// account's grants.
+		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE account_id=? AND account_id<>''`, account).Scan(&n); err != nil {
+			return err
+		}
 		if _, err := tx.RevokeAccountGrants(ctx, account); err != nil {
 			return err
 		}
-		var err error
-		n, err = tx.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>''`, account)
+		_, err := tx.q.ExecContext(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>''`, account)
 		return err
 	})
 	return n, err

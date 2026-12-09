@@ -59,6 +59,9 @@ const (
 	kindLegacyOwner = "legacy-owner"
 	kindBox         = "box"
 	kindNode        = "node"
+	// kindAgent is an OAuth access token of an agent grant: its person,
+	// bounded by the grant's scopes, never with a credential's powers.
+	kindAgent = "agent"
 )
 
 // lastUsedEvery is how often a token's last_used is written at most.
@@ -73,6 +76,9 @@ type principal struct {
 	operator             bool
 	kind                 string
 	nodeID, nodeName     string
+	// An agent principal (kindAgent) names its grant and client; it never
+	// carries tokenHash or PermOperator.
+	grantID, clientID, clientName string
 }
 
 // actor is p's audit actor name: the account's name, token:<name> for an
@@ -88,7 +94,8 @@ func (p principal) actor() string {
 // as is p as a service Actor, with the audit source its transport put on
 // ctx.
 func (p principal) as(ctx context.Context) Actor {
-	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Perms: p.perms, Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash}
+	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Perms: p.perms, Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash,
+		GrantID: p.grantID, ClientID: p.clientID, ClientName: p.clientName}
 }
 
 // newToken returns 32 random bytes, URL-safe base64 without padding, never
@@ -327,6 +334,8 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 		p.name, p.perms = "token:"+t.Name, ScopePerms(scopes)&RoleAdmin.Perms()
 		return p, nil
 	case (t.Kind == kindPersonal || t.Kind == kindLegacyOwner) && t.AccountID != "":
+	case t.Kind == kindAgent && t.AccountID != "" && t.OrgID != "" && t.GrantID != "":
+		return s.agentPrincipal(ctx, t, now)
 	default:
 		return principal{}, errNoToken
 	}
@@ -357,6 +366,52 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 		p.perms, p.operator = p.perms|PermOperator, true
 	}
 	return p, nil
+}
+
+// agentPrincipal is the principal of agent token t: the person of its
+// grant, in the grant's org, with their role clamped to the grant's scopes.
+// The grant must exist, be unexpired and be the token's own (same account
+// and org), and the person must still be a member. It never holds
+// PermOperator, even for an operator account with the admin scope, and
+// never carries a token hash.
+func (s *Service) agentPrincipal(ctx context.Context, t store.APIToken, now time.Time) (principal, error) {
+	g, err := s.st.Grant(ctx, t.GrantID)
+	if errors.Is(err, store.ErrNotFound) {
+		return principal{}, errNoToken
+	}
+	if err != nil {
+		return principal{}, err
+	}
+	if g.AccountID != t.AccountID || g.OrgID != t.OrgID || (!g.ExpiresAt.IsZero() && !g.ExpiresAt.After(now)) {
+		return principal{}, errNoToken
+	}
+	scopes, err := ParseScopes(g.Scopes)
+	if err != nil {
+		return principal{}, errNoToken
+	}
+	acc, err := s.st.Account(ctx, g.AccountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return principal{}, errNoToken
+	}
+	if err != nil {
+		return principal{}, err
+	}
+	m, err := s.st.Member(ctx, g.OrgID, g.AccountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return principal{}, errNoToken
+	}
+	if err != nil {
+		return principal{}, err
+	}
+	// The client's name is for the audit log; a client row that is gone
+	// does not end the grant.
+	c, err := s.st.OAuthClient(ctx, g.ClientID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return principal{}, err
+	}
+	return principal{org: g.OrgID, accountID: g.AccountID, name: acc.Name, kind: kindAgent,
+		perms:   Clamp(Role(m.Role), scopes) &^ PermOperator,
+		grantID: g.ID, clientID: g.ClientID, clientName: c.Name}, nil
 }
 
 // touchToken records that t was used at now, at most once per

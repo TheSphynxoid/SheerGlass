@@ -584,6 +584,9 @@ func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, audi
 // only its hash is stored. Audited as invite.create with the role and the
 // inviter.
 func (s *Service) CreateInvite(ctx context.Context, a Actor, r Role) (string, error) {
+	if err := refuseAgent(a, "CreateInvite"); err != nil {
+		return "", err
+	}
 	ctx = a.with(ctx)
 	if err := needPerm(a, PermWrite); err != nil {
 		return "", err
@@ -615,6 +618,9 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, r Role) (string, er
 // like an account action's and recorded. Audited as invite.platform.create
 // in the platform log.
 func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason string) (string, error) {
+	if err := refuseAgent(a, "CreatePlatformInvite"); err != nil {
+		return "", err
+	}
 	ctx = a.with(ctx)
 	if err := needPerm(a, PermOperator); err != nil {
 		return "", err
@@ -643,6 +649,9 @@ func scopeNeeds(sc Scope) Perm {
 // is returned only here; audited as token.create with its id, name, kind
 // and scopes.
 func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (string, error) {
+	if err := refuseAgent(a, "CreateToken"); err != nil {
+		return "", err
+	}
 	ctx = a.with(ctx)
 	if err := needPerm(a, PermRead); err != nil {
 		return "", err
