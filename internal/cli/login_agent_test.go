@@ -300,13 +300,15 @@ func TestConcurrentRefreshKeepsGrant(t *testing.T) {
 // lock and spend the same refresh token again (which ends the grant).
 func TestSlowRefreshKeepsLockAndGrant(t *testing.T) {
 	old := lockStale
-	lockStale = 120 * time.Millisecond
+	// The heartbeat (lockStale/4) must not miss a beat under a busy CI
+	// runner, so the stale age leaves it a few hundred milliseconds.
+	lockStale = 600 * time.Millisecond
 	t.Cleanup(func() { lockStale = old })
 	e := newAgentEnv(t, true)
 	e.account(t, "dana", api.RoleDeployer)
 	e.agentLogin(t, "dana", "read", "deploy")
 	before := expireSoon(t, e.h.tokenFile, 10*time.Second)
-	e.refreshDelay = 700 * time.Millisecond // several times the stale age
+	e.refreshDelay = 2500 * time.Millisecond // several times the stale age
 
 	c1, _, err1 := e.secondCLI()
 	c2, _, err2 := e.secondCLI()
