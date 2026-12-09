@@ -1,6 +1,10 @@
 package pages
 
-import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+import (
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
 
 // DNSRecordRow is one DNS record of the DNS page.
 type DNSRecordRow struct {
@@ -64,23 +68,24 @@ templ DNS(p DNSProps) {
 					<thead>
 						<tr>
 							<th scope="col">Host</th>
-							<th scope="col">Type</th>
-							<th scope="col">Target</th>
-							<th scope="col">Zone</th>
 							<th scope="col">State</th>
 							<th scope="col">Last written by</th>
-							<th scope="col">Created</th>
 							<th scope="col">Updated</th>
 							<th scope="col"><span class="sr-only">Actions</span></th>
 						</tr>
 					</thead>
 					<tbody>
-						for _, r := range p.Records {
+						for i, r := range p.Records {
+							if i == 0 || p.Records[i-1].Zone != r.Zone {
+								<tr class="zone-row">
+									<th scope="colgroup" colspan="5">{ r.Zone }</th>
+								</tr>
+							}
 							<tr>
-								<td><b>{ r.Host }</b></td>
-								<td class="cell-muted">{ r.Type }</td>
-								<td class="cell-muted">{ r.Target }</td>
-								<td class="cell-muted">{ r.Zone }</td>
+								<td>
+									<b>{ r.Host }</b>
+									<div class="cell-sub cell-muted" title={ r.Target }>{ r.Type } → { shortTarget(r.Target) }</div>
+								</td>
 								<td>@components.Badge(r.Kind, r.State)</td>
 								<td class="cell-muted">
 									if r.App != "" {
@@ -94,8 +99,7 @@ templ DNS(p DNSProps) {
 										—
 									}
 								</td>
-								<td class="cell-muted whitespace-nowrap">{ r.Created }</td>
-								<td class="cell-muted whitespace-nowrap">{ r.Updated }</td>
+								<td class="cell-muted whitespace-nowrap" title={ createdTitle(r.Created) }>{ orDashStr(r.Updated) }</td>
 								<td class="cell-end">
 									if r.Deletable {
 										<details class="row-action">
@@ -162,4 +166,34 @@ templ DNS(p DNSProps) {
 			}
 		</section>
 	}
+}
+
+// shortTarget shortens a record target's first label when it is a long id
+// (a tunnel's UUID): its first and last four characters around "…". The
+// page shows the whole target on hover.
+func shortTarget(t string) string {
+	label, rest, _ := strings.Cut(t, ".")
+	if len(label) <= 16 {
+		return t
+	}
+	out := label[:4] + "…" + label[len(label)-4:]
+	if rest != "" {
+		out += "." + rest
+	}
+	return out
+}
+
+// createdTitle is the hover text of the updated cell.
+func createdTitle(created string) string {
+	if created == "" {
+		return ""
+	}
+	return "Created " + created
+}
+
+func orDashStr(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
 }

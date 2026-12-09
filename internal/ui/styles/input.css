@@ -529,6 +529,19 @@
     font-size: 13px;
     border-bottom: 1px solid var(--color-edge);
   }
+  /* A group heading inside a table (the DNS page's zones). */
+  .tbl .zone-row th {
+    height: 30px;
+    padding: 12px 16px 4px;
+    font-size: 11px;
+    letter-spacing: 0.6px;
+    text-transform: none;
+    color: var(--color-accent);
+    border-bottom: 1px solid var(--color-edge);
+  }
+  .tbl .zone-row:hover {
+    background: none;
+  }
   .tbl tbody tr:last-child td {
     border-bottom: 0;
   }

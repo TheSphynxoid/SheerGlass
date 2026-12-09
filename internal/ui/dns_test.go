@@ -161,3 +161,45 @@ func TestDNSPageNamesThePublicEntry(t *testing.T) {
 		t.Error("the public entry's record has a delete form")
 	}
 }
+
+// The records table fits without scrolling sideways: five columns, the
+// type and target under the host (a long tunnel id shortened in the
+// middle, whole on hover), and one heading per zone instead of a column.
+func TestDNSPageStacksRecordDetails(t *testing.T) {
+	assets, err := LoadAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tunnel = "1f3c5d7e-aaaa-bbbb-cccc-0123456789ab.cfargotunnel.com"
+	p := pages.DNSProps{Layout: components.LayoutProps{Assets: assets}, CSRF: "c",
+		Records: []pages.DNSRecordRow{
+			{Zone: "example.net", Host: "a.example.net", Type: "CNAME", Target: tunnel, Kind: components.BadgeOK, State: "In use",
+				Created: "1 Dec", Updated: "2 Dec"},
+			{Zone: "example.net", Host: "b.example.net", Type: "CNAME", Target: tunnel, Kind: components.BadgeWarn, State: "Unused", Deletable: true},
+			{Zone: "example.org", Host: "c.example.org", Type: "A", Target: "192.0.2.1", Kind: components.BadgeNeutral, State: "Not managed"},
+		}}
+	var b strings.Builder
+	if err := pages.DNS(p).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	page := b.String()
+	records := page[strings.Index(page, `id="dns-h"`):strings.Index(page, `id="routes-h"`)]
+	if n := strings.Count(records, `<th scope="col"`); n != 5 {
+		t.Errorf("record columns = %d, want 5", n)
+	}
+	if strings.Contains(records, `<th scope="col">Zone</th>`) || strings.Contains(records, `<th scope="col">Target</th>`) {
+		t.Error("zone or target is still a column")
+	}
+	if n := strings.Count(records, `class="zone-row"`); n != 2 {
+		t.Errorf("zone headings = %d, want 2 (one per zone)", n)
+	}
+	if !strings.Contains(records, "CNAME → 1f3c…89ab.cfargotunnel.com") || !strings.Contains(records, `title="`+tunnel+`"`) {
+		t.Error("the tunnel target is not shortened with the whole one on hover")
+	}
+	if !strings.Contains(records, "A → 192.0.2.1") {
+		t.Error("a short target is not shown whole")
+	}
+	if !strings.Contains(records, `title="Created 1 Dec"`) {
+		t.Error("the created date is not on the updated cell's hover")
+	}
+}
