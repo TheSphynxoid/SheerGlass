@@ -64,8 +64,16 @@ func TestUpgradeKeepsEveryHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The new build version is stamped, so each node's assignment may be
-	// raised once (docs/follow-ups.md); nothing in it changes a container.
+	// The new build version is stamped, so the node's assignment is raised
+	// once (docs/follow-ups.md); nothing in it changes a container.
+	if len(es) != 1 {
+		t.Errorf("%d effects, want the rolling node's one: %+v", len(es), es)
+	}
+	for _, c := range storedPlain(t, f).Containers {
+		if c.BuildVersion != 2 || c.Labels[resolve.LabelBuildVersion] != "2" {
+			t.Errorf("%s: build version %d, label %q after the recompose", c.Name, c.BuildVersion, c.Labels[resolve.LabelBuildVersion])
+		}
+	}
 	for _, e := range es {
 		if len(e.Recreated)+len(e.Started)+len(e.Removed)+len(e.Updated) != 0 {
 			t.Errorf("an upgrade changes containers: %+v", e)

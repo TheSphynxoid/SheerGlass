@@ -856,10 +856,13 @@ each app's next deploy (`sheerglass status` names the apps still waiting).
 The box's platform containers are left running too, unless the release
 changes one of their images: a new Caddy image restarts `sg-caddy`, and
 routes drop for its restart (a few seconds). The release's notes in
-docs/releasing.md name such a change. The first time a node's agent can
-roll containers (v0.14.0 or later), the ingress node's tunnel connector
-(`sg-cloudflared`) is replaced once, start-first, to take its two
-addresses.
+docs/releasing.md name such a change. In tunnel mode with an edge subnet
+(`sg-edge`) of /28 or larger (the default is a /24), the first time the
+ingress node's agent can roll containers (v0.14.0 or later), the tunnel
+connector (`sg-cloudflared`) is replaced once, start-first, to take its two
+addresses. A /29 edge keeps the connector's single address, so it is not
+replaced then, and later changes to it are stop-first (docs/follow-ups.md,
+"A /29 edge keeps one connector slot").
 
 **When a step fails, it rolls back on its own, and the previous release
 stays intact.** A failed upgrade never changes the previous release's
