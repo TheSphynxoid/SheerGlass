@@ -9,7 +9,7 @@ It is built rather than bought on purpose: every layer can be read,
 overridden and eventually replaced. Coolify, Dokploy, Kamal or Dokku would
 cover the features and miss the point.
 
-**Status:** v0.10.1, pre-1.0, in daily use on one box. See
+**Status:** v0.14.0, pre-1.0, in daily use on one box. See
 [releases](docs/releasing.md).
 
 ## How it fits together
@@ -29,8 +29,9 @@ cover the features and miss the point.
 
 - **`sheerglassd`** is the control plane: desired state, the secrets vault,
   the hash-chained audit log, the settings and the web UI. It runs as an
-  unprivileged user, listens only on a private address you choose (such as your Tailscale IP), and needs no
-  Docker access.
+  unprivileged user, listens on a private address you choose (such as your
+  Tailscale IP), and needs no Docker access. An optional public entry also
+  serves sign-in and the tenant UI on a hostname of your own.
 - **`sheerglass-agent`** runs on each machine as root. It polls the control
   plane for what should run, makes it so with Docker, and reports back.
 - **`sheerglass`** is the CLI: deploy, inspect, set env and secrets, read logs
@@ -42,6 +43,11 @@ cover the features and miss the point.
   services (an image or a build), sizes, env vars, secrets by reference,
   managed resources (PostgreSQL, volumes), health checks and the public
   domain. `sheerglass deploy` builds, pushes to the registry and rolls it out.
+- **Deploys and upgrades without downtime.** A service with a health check is
+  replaced start-first: the new container must pass its check before it takes
+  the service's name and the old one stops (`update` and `stop_grace` in the
+  spec). Upgrading SheerGlass restarts no app container, and an app coming or
+  going no longer restarts the box's Caddy.
 - **Env and secrets in one view.** Every value an app runs with is shown with
   where it came from. Secrets are encrypted at rest, masked, and revealing one
   is audited.
@@ -54,7 +60,8 @@ cover the features and miss the point.
 - **Backups.** restic for volumes and Postgres dumps, verified by
   `backup check` (a full check restores into a scratch database), plus
   backups of SheerGlass's own state.
-- **Logs and metrics** per app, in the CLI and the UI.
+- **Logs and metrics** per app, in the CLI and the UI. `sheerglass logs -f`
+  and the UI's live tail follow an app across every node that holds it.
 - **Accounts, organisations and roles.** People sign in with a password and
   an authenticator code (no shared owner token): each belongs to one or more
   organisations as owner, admin, deployer or viewer, and API tokens are
@@ -62,6 +69,15 @@ cover the features and miss the point.
   platform without seeing an organisation's content. A box from before
   accounts moves over with `sheerglassd claim-owner`
   ([upgrading](docs/install.md#upgrading-a-box-that-has-an-owner-token)).
+- **Public entry.** Off by default. `public.mode` puts sign-in, invites and
+  the tenant UI and API on a hostname of your own, through the Cloudflare
+  tunnel or directly on the box, for people who are not on the tailnet.
+  Platform pages, settings, upgrades and node registration are never on it.
+- **Agent access.** An AI agent signs in as you through OAuth
+  (`sheerglass login --agent`, or an MCP client on the public entry) after you
+  consent with a fresh authenticator code, and acts with your permissions.
+  Risky requests wait for your approval, and some things (tokens, invites,
+  approving its own holds) are never open to it.
 - **Audit log.** Every change, deploy, reveal and upgrade, hash-chained;
   `sheerglass audit --verify` checks it.
 - **Web UI.** Server-rendered, over the same API as the CLI, with each app's
@@ -81,6 +97,7 @@ cover the features and miss the point.
   - the server first, behind a systemd socket, so requests wait instead of
     failing;
   - then the agent;
+  - no app container restarts;
   - each part is health-checked and rolled back on its own if it fails,
     database included;
   - every release is kept in its own directory, so a failed upgrade never
