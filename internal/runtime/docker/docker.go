@@ -868,7 +868,8 @@ func (d *Driver) healthWait() time.Duration {
 // roll replaces the running managed container ex with c, start-first:
 //
 //  1. c starts as <name>-next-<suffix> with no aliases, so nothing is
-//     sent to it before it is ready;
+//     sent to it before it is ready, at the pinned slots ex does not hold
+//     (slotFor);
 //  2. once it is healthy (waitHealthy) it is reconnected to each of its
 //     networks, keeping its address there, answering to c's aliases and
 //     <name> (rollAliases), so the name resolves to it from then on; it
@@ -886,7 +887,7 @@ func (d *Driver) healthWait() time.Duration {
 func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summary, dirs map[string]string, files fileSet, event func(string, ...any)) error {
 	_, why := rollMode(c)
 	suffix := rollSuffix()
-	n := nextContainer(c, suffix)
+	n := nextContainer(c, ex, suffix)
 	oldName := c.Name + "-old-" + suffix
 	grace := stopGrace(c)
 	fail := func(format string, args ...any) error {

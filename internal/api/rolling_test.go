@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
@@ -242,5 +243,48 @@ func TestRollingAuditsOnce(t *testing.T) {
 	e, _ := findEntry(f.auditActions(t), "node.rolling")
 	if e.Data["on"] != true || e.Target != f.nodeID {
 		t.Errorf("entry: target %q data %v", e.Target, e.Data)
+	}
+}
+
+// The ingress node's connector gets its second slot only once the node's
+// agent can roll; a legacy node's has none, and Caddy then trusts only the
+// first. The token is never asserted on or printed.
+func TestIngressRollingNodeGetsTwoSlots(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(o *fixtureConf) { o.Cloudflare = newFakeCloudflare() })
+	f.keyNode(t)
+	if _, err := f.owner.Deploy(context.Background(), "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, g := f.storedBody(t)
+	code, legacy, _ := f.poll(t, 0, false)
+	if code != http.StatusOK {
+		t.Fatalf("legacy poll: %d", code)
+	}
+	cfd, ok := container(legacy, ingress.CloudflaredName)
+	if !ok {
+		t.Fatalf("no sg-cloudflared in %v", containerNames(legacy))
+	}
+	if cfd.IPv4Alt != nil || cfd.Health != nil {
+		t.Errorf("legacy connector: alt %v health %+v", cfd.IPv4Alt, cfd.Health)
+	}
+	caddy, _ := container(legacy, ingress.CaddyName)
+	if s := string(caddy.Files[0].Content); strings.Contains(s, "10.254.254.5/32") {
+		t.Error("a legacy node's Caddy trusts a second slot")
+	}
+	code, rolled, _ := f.poll(t, g, true)
+	if code != http.StatusOK {
+		t.Fatalf("rolling poll: %d", code)
+	}
+	cfd, _ = container(rolled, ingress.CloudflaredName)
+	if !maps.Equal(cfd.IPv4Alt, map[string]string{ingress.EdgeNetwork: "10.254.254.5"}) ||
+		!maps.Equal(cfd.IPv4, map[string]string{ingress.EdgeNetwork: "10.254.254.2"}) {
+		t.Errorf("rolling connector: IPv4 %v alt %v", cfd.IPv4, cfd.IPv4Alt)
+	}
+	if cfd.Health == nil || cfd.Health.HTTPPath != "/ready" || cfd.Health.Port != ingress.ConnectorMetricsPort || cfd.StopGrace != 35*time.Second {
+		t.Errorf("rolling connector: health %+v stop grace %v", cfd.Health, cfd.StopGrace)
+	}
+	caddy, _ = container(rolled, ingress.CaddyName)
+	if s := string(caddy.Files[0].Content); !strings.Contains(s, `"10.254.254.2/32",`) || !strings.Contains(s, `"10.254.254.5/32"`) {
+		t.Error("a rolling node's Caddy does not trust both slots")
 	}
 }

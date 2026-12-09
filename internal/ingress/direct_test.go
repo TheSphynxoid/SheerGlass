@@ -162,7 +162,7 @@ func TestDirectPublishesOnly80And443(t *testing.T) {
 		t.Errorf("protocols = %s", raw)
 	}
 	// The loopback port stays on sg-caddy, which gets no public route.
-	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), nil, tunToken, nil)
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), nil, tunToken, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 		}
 		return p
 	}
-	tun, _ := CaddyConfig(append(galerieRoutes(t), PublicRoute(directHost, directListen)), edge)
+	tun, _ := CaddyConfig(append(galerieRoutes(t), PublicRoute(directHost, directListen)), edge, false)
 	pub, _ := CaddyPublicConfig(directHost, directListen, false)
 	for name, b := range map[string][]byte{"tunnel.json": tun, "direct.json": pub} {
 		if out, err := exec.Command(bin, "validate", "--config", write(name, b)).CombinedOutput(); err != nil {

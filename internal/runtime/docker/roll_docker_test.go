@@ -349,7 +349,7 @@ func TestRollLongIntervalCheck(t *testing.T) {
 func (e *env) leftoverNext(c model.Container, suffix, h string, withAliases bool) (string, string) {
 	e.t.Helper()
 	c.ConfigHash = h
-	n := nextContainer(c, suffix)
+	n := nextContainer(c, container.Summary{}, suffix)
 	if withAliases {
 		n.Aliases = rollAliases(c)
 	}

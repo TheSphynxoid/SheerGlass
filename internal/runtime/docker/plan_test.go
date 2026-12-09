@@ -444,7 +444,7 @@ func TestRollMode(t *testing.T) {
 func TestNextContainer(t *testing.T) {
 	c := model.Container{Name: "sg-a-web", Aliases: []string{"web"}, Labels: map[string]string{resolve.LabelConfigHash: "h"},
 		IPv4: map[string]string{"n": "10.0.0.2"}}
-	n := nextContainer(c, "0123abcd")
+	n := nextContainer(c, container.Summary{}, "0123abcd")
 	if n.Name != "sg-a-web-next-0123abcd" {
 		t.Errorf("name %q", n.Name)
 	}
@@ -758,6 +758,73 @@ func TestCheckStaticIPs(t *testing.T) {
 	if err := checkStaticIPs([]model.Container{ok, {Name: "twin", Networks: []string{"edge"}, IPv4: ok.IPv4}}, nets); err == nil ||
 		!strings.Contains(err.Error(), "also") {
 		t.Errorf("same address twice: err = %v", err)
+	}
+}
+
+// on is a container summary holding addr on network n.
+func on(n, addr string) container.Summary {
+	return container.Summary{NetworkSettings: &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{
+		n: {IPAddress: netip.MustParseAddr(addr)},
+	}}}
+}
+
+// A rolled container takes the slot its running one does not hold.
+func TestSlotFor(t *testing.T) {
+	c := model.Container{Name: "sg-cloudflared", Networks: []string{"sg-edge"},
+		IPv4: map[string]string{"sg-edge": "10.254.254.2"}, IPv4Alt: map[string]string{"sg-edge": "10.254.254.5"}}
+	if got := slotFor(c, on("sg-edge", "10.254.254.2")); !maps.Equal(got, map[string]string{"sg-edge": "10.254.254.5"}) {
+		t.Errorf("ex on .2: slot %v, want .5", got)
+	}
+	if got := slotFor(c, on("sg-edge", "10.254.254.5")); !maps.Equal(got, map[string]string{"sg-edge": "10.254.254.2"}) {
+		t.Errorf("ex on .5: slot %v, want .2", got)
+	}
+	if got := slotFor(c, container.Summary{}); !maps.Equal(got, c.IPv4) {
+		t.Errorf("no ex network: slot %v, want the primary", got)
+	}
+	one := c
+	one.IPv4Alt = nil
+	if got := slotFor(one, on("sg-edge", "10.254.254.2")); !maps.Equal(got, c.IPv4) {
+		t.Errorf("no alternate: slot %v, want the primary", got)
+	}
+	if got := slotFor(model.Container{}, on("sg-edge", "10.254.254.2")); got != nil {
+		t.Errorf("nothing pinned: slot %v, want nil", got)
+	}
+	if n := nextContainer(c, on("sg-edge", "10.254.254.2"), "0123abcd"); !maps.Equal(n.IPv4, map[string]string{"sg-edge": "10.254.254.5"}) ||
+		c.IPv4["sg-edge"] != "10.254.254.2" {
+		t.Errorf("nextContainer IPv4 %v (c's %v)", n.IPv4, c.IPv4)
+	}
+}
+
+// An alternate slot is checked as a pinned address is.
+func TestCheckStaticIPsAlt(t *testing.T) {
+	nets := []model.NetworkSpec{{Name: "edge", IPv4Subnet: "10.254.254.0/24", IPv4Range: "10.254.254.128/25"}}
+	cfd := model.Container{Name: "cfd", Networks: []string{"edge"},
+		IPv4: map[string]string{"edge": "10.254.254.2"}, IPv4Alt: map[string]string{"edge": "10.254.254.5"}}
+	caddy := model.Container{Name: "caddy", Networks: []string{"edge"}, IPv4: map[string]string{"edge": "10.254.254.3"}}
+	if err := checkStaticIPs([]model.Container{cfd, caddy}, nets); err != nil {
+		t.Fatal(err)
+	}
+	dyn := cfd
+	dyn.IPv4Alt = map[string]string{"edge": "10.254.254.200"}
+	if err := checkStaticIPs([]model.Container{dyn}, nets); err == nil || !strings.Contains(err.Error(), "inside the dynamic range") {
+		t.Errorf("alt in the dynamic range: err = %v", err)
+	}
+	clash := cfd
+	clash.IPv4Alt = map[string]string{"edge": "10.254.254.3"}
+	for _, cs := range [][]model.Container{{clash, caddy}, {caddy, clash}} {
+		if err := checkStaticIPs(cs, nets); err == nil || !strings.Contains(err.Error(), "also wanted by") {
+			t.Errorf("alt on caddy's address: err = %v", err)
+		}
+	}
+	self := cfd
+	self.IPv4Alt = map[string]string{"edge": "10.254.254.2"}
+	if err := checkStaticIPs([]model.Container{self}, nets); err == nil {
+		t.Error("alt equal to its own primary was accepted")
+	}
+	stray := cfd
+	stray.IPv4Alt = map[string]string{"loose": "10.254.254.6"}
+	if err := checkStaticIPs([]model.Container{stray}, nets); err == nil || !strings.Contains(err.Error(), "does not join") {
+		t.Errorf("alt on a network it does not join: err = %v", err)
 	}
 }
 

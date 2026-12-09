@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -33,6 +34,13 @@ const (
 	CaddyService = "http://" + CaddyName + ":80"
 	// CaddyConfigPath is where Caddy reads its watched config.
 	CaddyConfigPath = "/etc/sheerglass/caddy.json"
+	// ConnectorMetricsPort is where a rolling node's cloudflared serves its
+	// metrics and /ready, on sg-edge only (no host port is published).
+	ConnectorMetricsPort = 20241
+	// connectorStopGrace is a rolling cloudflared's stop grace: beyond its
+	// own 30 s --grace-period, so in-flight requests finish before it is
+	// killed.
+	connectorStopGrace = 35 * time.Second
 )
 
 // Route sends a domain to an upstream ("container:port"). LogPaths lets
@@ -119,6 +127,24 @@ func EdgeAddresses(edgeSubnet string) (cloudflared netip.Addr, dynamic netip.Pre
 	return cloudflared, netip.PrefixFrom(half, p.Bits()+1), nil
 }
 
+// ConnectorAddresses are cloudflared's two pinned slots on the sg-edge
+// subnet, between which it rolls start-first: a is its EdgeAddresses
+// address and b the fifth host address, after the gateway, a and the two
+// proxies (ProxyAddresses), in the lower half Docker never allocates from.
+// two is false when b does not fit there (below a /28): cloudflared then
+// keeps its one slot.
+func ConnectorAddresses(edgeSubnet string) (a, b netip.Addr, two bool, err error) {
+	a, dynamic, err := EdgeAddresses(edgeSubnet)
+	if err != nil {
+		return netip.Addr{}, netip.Addr{}, false, err
+	}
+	b = a.Next().Next().Next()
+	if dynamic.Contains(b) || !netip.MustParsePrefix(edgeSubnet).Masked().Contains(b) {
+		return a, netip.Addr{}, false, nil
+	}
+	return a, b, true, nil
+}
+
 // TunnelName is the Cloudflare tunnel of the ingress node.
 func TunnelName(node string) string { return "sheerglass-" + node }
 
@@ -132,7 +158,13 @@ func TunnelName(node string) string { return "sheerglass-" + node }
 // listener and is pinned at its ProxyAddresses address, the one that
 // listener accepts; with nil nothing about the containers differs from
 // before the public entry existed.
-func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry) ([]model.Container, []model.NetworkSpec, error) {
+//
+// With rolling (the node's agent can roll a container) and an edge of /28
+// or larger, cloudflared has a second slot (ConnectorAddresses) to roll
+// start-first into, its readiness (/ready on ConnectorMetricsPort, on
+// sg-edge only) as its health check and a stop grace beyond its own; Caddy
+// trusts both slots. Without rolling the output is what it was before.
+func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry, rolling bool) ([]model.Container, []model.NetworkSpec, error) {
 	var caddyIP netip.Addr
 	if public != nil {
 		if public.Hostname == "" || public.Listen == "" {
@@ -144,7 +176,15 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 		}
 		routes = append(slices.Clone(routes), PublicRoute(public.Hostname, public.Listen))
 	}
-	caddyJSON, err := CaddyConfig(routes, cfg.EdgeSubnet)
+	var cfdAlt netip.Addr
+	twoSlots := false
+	if rolling {
+		var err error
+		if _, cfdAlt, twoSlots, err = ConnectorAddresses(cfg.EdgeSubnet); err != nil {
+			return nil, nil, err
+		}
+	}
+	caddyJSON, err := CaddyConfig(routes, cfg.EdgeSubnet, twoSlots)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -176,7 +216,7 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 	}
 	cs := []model.Container{caddy}
 	if tunnelToken != "" {
-		cs = append(cs, model.Container{
+		cfd := model.Container{
 			Name:      CloudflaredName,
 			Image:     cfg.CloudflaredImage,
 			Cmd:       []string{"tunnel", "--no-autoupdate", "run"},
@@ -186,7 +226,14 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 			IPv4:      map[string]string{EdgeNetwork: cfdIP.String()},
 			Labels:    labels(resolve.LabelService, "cloudflared"),
 			DependsOn: []string{CaddyName},
-		})
+		}
+		if twoSlots {
+			cfd.Cmd = []string{"tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:" + strconv.Itoa(ConnectorMetricsPort), "run"}
+			cfd.Health = &model.Health{HTTPPath: "/ready", Port: ConnectorMetricsPort}
+			cfd.IPv4Alt = map[string]string{EdgeNetwork: cfdAlt.String()}
+			cfd.StopGrace = connectorStopGrace
+		}
+		cs = append(cs, cfd)
 	}
 	for i := range cs {
 		if err := resolve.SetConfigHash(&cs[i]); err != nil {

@@ -156,8 +156,9 @@ func nodeRoutes(ctx context.Context, q *store.Store, org, nodeID, skip string) (
 }
 
 // add appends the platform containers and network to a, the composed
-// assignment of the ingress node.
-func (p *platform) add(ctx context.Context, q *store.Store, org string, a *model.Assignment) error {
+// assignment of the ingress node. rolling is whether the node's agent can
+// roll a container: its connector then has two slots (ingress.Platform).
+func (p *platform) add(ctx context.Context, q *store.Store, org string, rolling bool, a *model.Assignment) error {
 	hosted, err := nodeRoutes(ctx, q, org, p.nodeID, "")
 	if err != nil {
 		return err
@@ -168,7 +169,7 @@ func (p *platform) add(ctx context.Context, q *store.Store, org string, a *model
 		routes = append(routes, h.route)
 		nets = append(nets, h.network)
 	}
-	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token, p.public)
+	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token, p.public, rolling)
 	if err != nil {
 		return err
 	}

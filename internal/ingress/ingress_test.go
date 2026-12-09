@@ -1,11 +1,14 @@
 package ingress
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -29,7 +32,7 @@ func byName(t *testing.T, cs []model.Container, name string) model.Container {
 
 func TestPlatform(t *testing.T) {
 	routes := galerieRoutes(t)
-	cs, nets, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default", "sg-blog-default", "sg-galerie-default"}, tunToken, nil)
+	cs, nets, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default", "sg-blog-default", "sg-galerie-default"}, tunToken, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +49,7 @@ func TestPlatform(t *testing.T) {
 	if !slices.Equal(caddy.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 18080, ContainerPort: 80}}) {
 		t.Errorf("caddy ports = %v", caddy.Ports)
 	}
-	want, _ := CaddyConfig(routes, edge)
+	want, _ := CaddyConfig(routes, edge, false)
 	if len(caddy.Files) != 1 || caddy.Files[0].Path != "/etc/sheerglass/caddy.json" || !caddy.Files[0].Reload ||
 		string(caddy.Files[0].Content) != string(want) {
 		t.Errorf("caddy files = %+v", caddy.Files)
@@ -85,7 +88,7 @@ func TestPlatform(t *testing.T) {
 	// A route change rewrites caddy.json without changing Caddy's hash; the
 	// deployment id never changes it either.
 	more := append(slices.Clone(routes), Route{Domain: "b.example.test", Upstream: "sg-blog-site:80"})
-	cs2, _, err := Platform(conf, "default", "d-2", more, []string{"sg-galerie-default", "sg-blog-default"}, tunToken, nil)
+	cs2, _, err := Platform(conf, "default", "d-2", more, []string{"sg-galerie-default", "sg-blog-default"}, tunToken, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +100,7 @@ func TestPlatform(t *testing.T) {
 	}
 
 	// No token: no cloudflared (Caddy still serves local checks).
-	cs3, _, err := Platform(conf, "default", "d-3", routes, nil, "", nil)
+	cs3, _, err := Platform(conf, "default", "d-3", routes, nil, "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +175,7 @@ func TestProxyAddresses(t *testing.T) {
 // ran before it existed: these hashes were taken from the release before
 // public.mode, so an unchanged hash means no recreate on upgrade.
 func TestPublicOffLeavesTodaysContainersUnchanged(t *testing.T) {
-	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil)
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,12 +202,12 @@ func TestPublicRoute(t *testing.T) {
 func TestPlatformTunnelModeAddsTheRouteAndPinsCaddy(t *testing.T) {
 	routes := galerieRoutes(t)
 	pub := &PublicEntry{Hostname: "sheerglass.example.net", Listen: "10.254.254.1:7701"}
-	cs, _, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default"}, tunToken, pub)
+	cs, _, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default"}, tunToken, pub, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	caddy := byName(t, cs, CaddyName)
-	want, _ := CaddyConfig(append(slices.Clone(routes), PublicRoute(pub.Hostname, pub.Listen)), edge)
+	want, _ := CaddyConfig(append(slices.Clone(routes), PublicRoute(pub.Hostname, pub.Listen)), edge, false)
 	if string(caddy.Files[0].Content) != string(want) {
 		t.Errorf("caddy.json lacks the public route:\n%s", caddy.Files[0].Content)
 	}
@@ -219,18 +222,123 @@ func TestPlatformTunnelModeAddsTheRouteAndPinsCaddy(t *testing.T) {
 		t.Error("pinning did not change sg-caddy's hash")
 	}
 	// A public hostname that is also an app route is refused.
-	if _, _, err := Platform(conf, "default", "d-1", routes, nil, "", &PublicEntry{Hostname: "galerie.example.net", Listen: "10.254.254.1:7701"}); err == nil {
+	if _, _, err := Platform(conf, "default", "d-1", routes, nil, "", &PublicEntry{Hostname: "galerie.example.net", Listen: "10.254.254.1:7701"}, false); err == nil {
 		t.Error("a public hostname equal to an app domain was accepted")
 	}
 }
 
 func TestCloudflaredMarksItsTokenSecret(t *testing.T) {
-	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil)
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfd := cs[1]
 	if cfd.Name != CloudflaredName || !slices.Equal(cfd.SecretEnv, []string{"TUNNEL_TOKEN"}) {
 		t.Errorf("%s SecretEnv = %v", cfd.Name, cfd.SecretEnv)
+	}
+}
+
+// A node that cannot roll gets exactly today's platform: the sha256 of its
+// JSON was taken before the connector had a second slot.
+func TestPlatformLegacyUnchanged(t *testing.T) {
+	pub := &PublicEntry{Hostname: "sheerglass.example.net", Listen: "10.254.254.1:7701"}
+	cs, nets, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, pub, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(struct {
+		Containers []model.Container
+		Networks   []model.NetworkSpec
+	}{cs, nets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "cb1145af64b0fe7fdd0af029a5d389926116fb3517f16958c24405ea0d95a172"
+	if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != want {
+		t.Errorf("legacy platform sha256 = %s, want %s", got, want)
+	}
+}
+
+func TestConnectorAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		subnet, a, b string
+		two          bool
+	}{
+		{"10.254.254.0/24", "10.254.254.2", "10.254.254.5", true},
+		{"10.9.0.0/16", "10.9.0.2", "10.9.0.5", true},
+		{"10.1.1.0/28", "10.1.1.2", "10.1.1.5", true},
+		{"10.1.1.16/28", "10.1.1.18", "10.1.1.21", true},
+		{"10.1.1.8/29", "10.1.1.10", "", false},
+	} {
+		a, b, two, err := ConnectorAddresses(tc.subnet)
+		if err != nil || a.String() != tc.a || two != tc.two || (two && b.String() != tc.b) {
+			t.Errorf("ConnectorAddresses(%s) = %v %v %v %v, want %s %s %v", tc.subnet, a, b, two, err, tc.a, tc.b, tc.two)
+		}
+		if !two {
+			continue
+		}
+		cfd, dyn, _ := EdgeAddresses(tc.subnet)
+		caddy, caddyPublic, _ := ProxyAddresses(tc.subnet)
+		if a != cfd || b == caddy || b == caddyPublic || b == a || dyn.Contains(b) {
+			t.Errorf("%s: b %s clashes (cloudflared %s, caddy %s, caddypublic %s, dynamic %s)", tc.subnet, b, cfd, caddy, caddyPublic, dyn)
+		}
+	}
+	for _, bad := range []string{"10.0.0.0/30", "fd00::/64", "x"} {
+		if _, _, _, err := ConnectorAddresses(bad); err == nil {
+			t.Errorf("ConnectorAddresses(%s) succeeded", bad)
+		}
+	}
+}
+
+// A rolling node's connector has a second slot to roll into, its
+// readiness as its health check, and a stop grace beyond its own; Caddy
+// trusts both slots. The token stays in its env alone.
+func TestPlatformRollingConnector(t *testing.T) {
+	routes := galerieRoutes(t)
+	cs, _, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default"}, tunToken, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfd := byName(t, cs, CloudflaredName)
+	if !slices.Equal(cfd.Cmd, []string{"tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:20241", "run"}) {
+		t.Errorf("cmd = %v", cfd.Cmd)
+	}
+	if h := cfd.Health; h == nil || h.HTTPPath != "/ready" || h.Port != 20241 || h.Cmd != nil || h.Interval != 0 || h.Timeout != 0 || h.Retries != 0 {
+		t.Errorf("health = %+v", cfd.Health)
+	}
+	if !maps.Equal(cfd.IPv4, map[string]string{EdgeNetwork: "10.254.254.2"}) || !maps.Equal(cfd.IPv4Alt, map[string]string{EdgeNetwork: "10.254.254.5"}) {
+		t.Errorf("IPv4 = %v, IPv4Alt = %v", cfd.IPv4, cfd.IPv4Alt)
+	}
+	if cfd.StopGrace != 35*time.Second {
+		t.Errorf("stop grace = %v", cfd.StopGrace)
+	}
+	if len(cfd.Ports) != 0 || !slices.Equal(cfd.Networks, []string{EdgeNetwork}) {
+		t.Errorf("metrics must stay on sg-edge: ports %v, networks %v", cfd.Ports, cfd.Networks)
+	}
+	caddy := byName(t, cs, CaddyName)
+	want, _ := CaddyConfig(routes, edge, true)
+	if string(caddy.Files[0].Content) != string(want) {
+		t.Errorf("caddy does not trust both slots:\n%s", caddy.Files[0].Content)
+	}
+	for _, c := range cs {
+		b, _ := json.Marshal(struct {
+			Cmd    []string
+			Labels map[string]string
+			Health *model.Health
+			Files  []model.File
+		}{c.Cmd, c.Labels, c.Health, c.Files})
+		if strings.Contains(string(b), tunToken) {
+			t.Errorf("%s carries the token outside its env", c.Name)
+		}
+	}
+	// A /29 edge keeps one slot: the connector is as on a legacy node.
+	small := conf
+	small.EdgeSubnet = "10.1.1.8/29"
+	cs, _, err = Platform(small, "default", "d-1", routes, nil, tunToken, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfd := byName(t, cs, CloudflaredName); cfd.IPv4Alt != nil || cfd.Health != nil || !slices.Equal(cfd.Cmd, []string{"tunnel", "--no-autoupdate", "run"}) {
+		t.Errorf("/29 connector = %+v %+v %v", cfd.IPv4Alt, cfd.Health, cfd.Cmd)
 	}
 }

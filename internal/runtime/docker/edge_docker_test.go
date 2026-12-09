@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -91,5 +92,64 @@ func TestOlderEdgeNetworkIsNotRecreatedForItsGateway(t *testing.T) {
 	}
 	if id2, gw2 := e.gateway(spec.Name); id2 != id || gw2 != gw {
 		t.Fatalf("network recreated or its gateway moved: %s %s -> %s %s", id, gw, id2, gw2)
+	}
+}
+
+// The tunnel connector rolls start-first between its two pinned slots: a
+// busybox httpd stands in for cloudflared, serving /ready on the metrics
+// port. Each roll's new container takes the slot the running one does not
+// hold, and the old one goes.
+func TestConnectorRollsBetweenSlots(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 30 * time.Second
+	spec, p := e.edgeSpec("edge")
+	base := p.Addr().As4()
+	addr := func(last byte) string {
+		b := base
+		b[3] = last
+		return netip.AddrFrom4(b).String()
+	}
+	a, b := addr(2), addr(5)
+	cfd := model.Container{
+		Name: e.name("cloudflared"), Image: plainImage,
+		Cmd:       []string{"sh", "-c", "mkdir -p /www && echo ok > /www/ready && exec httpd -f -p 20241 -h /www"},
+		Networks:  []string{spec.Name},
+		IPv4:      map[string]string{spec.Name: a},
+		IPv4Alt:   map[string]string{spec.Name: b},
+		Health:    &model.Health{HTTPPath: "/ready", Port: 20241},
+		Labels:    e.labels(resolve.LabelService, "cloudflared"),
+		StopGrace: 2 * time.Second,
+	}
+	apply := func(hash, wantIP string) string {
+		t.Helper()
+		c := cfd
+		c.ConfigHash = hash
+		rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}, Networks: []model.NetworkSpec{spec}})
+		if err != nil {
+			t.Fatalf("apply %s: %v (events %q)", hash, err, rep.Events)
+		}
+		got := e.inspect(cfd.Name)
+		if ep := got.NetworkSettings.Networks[spec.Name]; ep == nil || ep.IPAddress.String() != wantIP {
+			t.Fatalf("%s: %s on %s, want %s (events %q)", hash, cfd.Name, spec.Name, wantIP, rep.Events)
+		}
+		if got.Config.Labels[resolve.LabelConfigHash] != hash || !got.State.Running {
+			t.Errorf("%s: hash %q running %v", hash, got.Config.Labels[resolve.LabelConfigHash], got.State.Running)
+		}
+		if hash != "h1" && !hasEvent(rep.Events, "rolled container "+cfd.Name+" start-first") {
+			t.Errorf("%s: not rolled start-first: %q", hash, rep.Events)
+		}
+		if left := e.nextLeft(); len(left) > 0 && !(len(left) == 1 && left[0] == cfd.Name) {
+			t.Errorf("%s: temporary containers left: %q", hash, left)
+		}
+		return got.ID
+	}
+	first := apply("h1", a)
+	second := apply("h2", b)
+	if second == first || e.exists(first) {
+		t.Errorf("h2: old container %s still exists (new %s)", first, second)
+	}
+	third := apply("h3", a)
+	if third == second || e.exists(second) {
+		t.Errorf("h3: old container %s still exists (new %s)", second, third)
 	}
 }

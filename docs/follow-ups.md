@@ -135,6 +135,23 @@ listed.
   dual-stack network its IPv6 address can change, and connections it
   opened over IPv6 during startup are lost. Fix: pass its IPv6 address
   too when it rejoins.
+- **A /29 edge keeps one connector slot.** Below a /28 the lower half of
+  `sg-edge` holds no fifth host address, so `sg-cloudflared` has no second
+  slot and is replaced stop-first: a cloudflared image or token change
+  drops the tunnel for its startup time. Fix: a /28 or larger edge (the
+  default is a /24), or a slot taken from the dynamic range.
+- **Caddy has one slot.** In tunnel mode `sg-caddy` is pinned at the one
+  address the public listener trusts, with no alternate, so a Caddy image
+  change is replaced stop-first and routes drop for its restart (a route
+  change does not: the config is reloaded). Fix: a second Caddy slot, which
+  the public listener and cloudflared's origin would both have to accept.
+- **The connector briefly loses trust when a node stops rolling.** When
+  the ingress node's agent goes back to one without rolling, Caddy's
+  config (rewritten before containers change) trusts only the first slot,
+  while a connector rolled onto the second still serves until it is
+  recreated at the first: for that moment the visitor's address is the
+  connector's. Fix: drop the second slot from Caddy only after the
+  connector has moved.
 - **The unpinned rejoin is untested.** When Docker refuses the new
   container's own address on a network without a configured subnet, it
   rejoins with whatever address Docker gives. The Docker tested (API 1.54)

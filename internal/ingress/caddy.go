@@ -36,7 +36,8 @@ var untrustedClientIPHeaders = []string{"True-Client-IP", "Forwarded", "X-Client
 //     explicit. No read, write or response-header timeout exists, so
 //     nothing cuts a request or response body in flight;
 //   - the client address: only cloudflared, at its pinned address on sg-edge
-//     (EdgeAddresses), is a trusted proxy; not the rest of sg-edge, whose
+//     (EdgeAddresses), and with twoSlots at its second slot too
+//     (ConnectorAddresses), is a trusted proxy; not the rest of sg-edge, whose
 //     gateway carries traffic from the host. From cloudflared, the client IP
 //     is CF-Connecting-IP, which passes to the upstream unchanged. From any
 //     other peer CF-Connecting-IP is deleted and the client IP is the peer
@@ -47,12 +48,18 @@ var untrustedClientIPHeaders = []string{"True-Client-IP", "Forwarded", "X-Client
 //     the peer;
 //   - logs: request URIs (paths and query strings) and Referer are deleted
 //     from every log, except access logs of LogPaths routes.
-func CaddyConfig(routes []Route, edgeSubnet string) ([]byte, error) {
-	cfdIP, _, err := EdgeAddresses(edgeSubnet)
+func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, error) {
+	cfdIP, alt, two, err := ConnectorAddresses(edgeSubnet)
 	if err != nil {
 		return nil, err
 	}
 	trusted := []string{netip.PrefixFrom(cfdIP, 32).String()}
+	if twoSlots {
+		if !two {
+			return nil, fmt.Errorf("ingress: edge subnet %q is too small for a second connector slot; use a /28 or larger", edgeSubnet)
+		}
+		trusted = append(trusted, netip.PrefixFrom(alt, 32).String())
+	}
 	seen := map[string]bool{}
 	loud := map[string]any{}
 	caddyRoutes := []any{map[string]any{

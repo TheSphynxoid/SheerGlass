@@ -517,6 +517,17 @@ Caddy (`sg-caddy`) joins each app's network while it runs. Deploying or
 removing an app connects or disconnects it and does not restart it, so other
 apps' routes stay up.
 
+The tunnel connector (`sg-cloudflared`) is replaced without a gap once the
+ingress node's agent can roll containers: a new cloudflared image or tunnel
+token starts a second connector beside the running one, and the old one
+stops (with 35 seconds to finish its requests) only after the new one
+reports ready to Cloudflare. The two take turns at two fixed addresses on
+`sg-edge` (with the default subnet `10.254.254.2` and `10.254.254.5`), the
+only peers Caddy trusts for the visitor's address. Its readiness and
+metrics are served on port 20241 on `sg-edge` only, never on a host port.
+On an edge subnet smaller than /28, or with an older agent, it keeps one
+address and is stopped before its replacement starts, as before.
+
 **Cloudflare.** Create a Cloudflare API token with these permissions, nothing
 else:
 

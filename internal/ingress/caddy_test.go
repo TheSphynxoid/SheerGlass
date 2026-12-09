@@ -36,7 +36,7 @@ func galerieRoutes(t *testing.T) []Route {
 }
 
 func TestCaddyGolden(t *testing.T) {
-	got, err := CaddyConfig(galerieRoutes(t), edge)
+	got, err := CaddyConfig(galerieRoutes(t), edge, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func decode(t *testing.T, b []byte) map[string]any {
 
 func TestNoTimeoutsAndNoBuffering(t *testing.T) {
 	routes := append(galerieRoutes(t), Route{Domain: "b.example.test", Upstream: "sg-b-web:8080", LogPaths: true})
-	b, err := CaddyConfig(routes, edge)
+	b, err := CaddyConfig(routes, edge, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestNoURIInLogsByDefault(t *testing.T) {
 		{Domain: "quiet.example.test", Upstream: "sg-q-web:80"},
 		{Domain: "loud.example.test", Upstream: "sg-l-web:80", LogPaths: true},
 	}
-	b, err := CaddyConfig(routes, edge)
+	b, err := CaddyConfig(routes, edge, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestNoURIInLogsByDefault(t *testing.T) {
 	}
 
 	// Without LogPaths routes there is no paths log at all.
-	b, err = CaddyConfig(routes[:1], edge)
+	b, err = CaddyConfig(routes[:1], edge, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func jsonEq(a, b any) bool {
 }
 
 func TestCaddyPins(t *testing.T) {
-	b, err := CaddyConfig(galerieRoutes(t), edge)
+	b, err := CaddyConfig(galerieRoutes(t), edge, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestCaddyConfigRefusesBadInput(t *testing.T) {
 		{[]Route{{Domain: "a.test", Upstream: "x"}}, edge},
 		{[]Route{{Domain: "a.test", Upstream: "x:80"}, {Domain: "a.test", Upstream: "y:80"}}, edge},
 	} {
-		if _, err := CaddyConfig(tc.routes, tc.edge); err == nil {
+		if _, err := CaddyConfig(tc.routes, tc.edge, false); err == nil {
 			t.Errorf("CaddyConfig(%+v, %q) succeeded", tc.routes, tc.edge)
 		}
 	}
@@ -279,7 +279,7 @@ func TestCaddyConfigRefusesBadInput(t *testing.T) {
 // view of the client. The forgeable client-address headers are deleted.
 func TestCaddyOverwritesForgedClientHeaders(t *testing.T) {
 	routes := append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701"))
-	b, err := CaddyConfig(routes, edge)
+	b, err := CaddyConfig(routes, edge, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestCaddyOverwritesForgedClientHeaders(t *testing.T) {
 // no other) answers such a request with a redirect to https, ahead of the
 // proxy, believing only cloudflared's report of the scheme.
 func TestPublicRouteRedirectsPlainHTTPFromTheTunnel(t *testing.T) {
-	b, err := CaddyConfig(append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701")), edge)
+	b, err := CaddyConfig(append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701")), edge, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,8 +366,51 @@ func TestPublicRouteRedirectsPlainHTTPFromTheTunnel(t *testing.T) {
 		t.Errorf("redirects %d at %d, proxy at %d", redirects, redirectAt, proxyAt)
 	}
 	// Without the public route nothing changes.
-	off, _ := CaddyConfig(galerieRoutes(t), edge)
+	off, _ := CaddyConfig(galerieRoutes(t), edge, false)
 	if strings.Contains(string(off), "308") {
 		t.Error("a redirect appears with the public entry off")
+	}
+}
+
+// With two connector slots Caddy trusts exactly both, everywhere it
+// trusts cloudflared: as a proxy, for CF-Connecting-IP and for its report
+// of plain http; without, only the first.
+func TestCaddyTrustsBothConnectors(t *testing.T) {
+	routes := append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701"))
+	for _, tc := range []struct {
+		two  bool
+		want []any
+	}{
+		{true, []any{"10.254.254.2/32", "10.254.254.5/32"}},
+		{false, []any{"10.254.254.2/32"}},
+	} {
+		b, err := CaddyConfig(routes, edge, tc.two)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := decode(t, b)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
+		if got := srv["trusted_proxies"].(map[string]any)["ranges"]; !jsonEq(got, tc.want) {
+			t.Errorf("twoSlots=%v: trusted_proxies.ranges = %v, want %v", tc.two, got, tc.want)
+		}
+		rs := srv["routes"].([]any)
+		not := rs[0].(map[string]any)["match"].([]any)[0].(map[string]any)["not"].([]any)[0].(map[string]any)["remote_ip"].(map[string]any)["ranges"]
+		if !jsonEq(not, tc.want) {
+			t.Errorf("twoSlots=%v: not remote_ip ranges = %v, want %v", tc.two, not, tc.want)
+		}
+		n := 0
+		walk(srv, "", func(_, key string, val any) {
+			if key == "remote_ip" {
+				n++
+				if r := val.(map[string]any)["ranges"]; !jsonEq(r, tc.want) {
+					t.Errorf("twoSlots=%v: a remote_ip matcher has ranges %v, want %v", tc.two, r, tc.want)
+				}
+			}
+		})
+		if n < 3 {
+			t.Errorf("twoSlots=%v: %d remote_ip matchers, want the strip and both redirect matchers", tc.two, n)
+		}
+	}
+	if _, err := CaddyConfig(routes, "10.1.1.8/29", true); err == nil {
+		t.Error("two slots on a /29 edge were accepted")
 	}
 }

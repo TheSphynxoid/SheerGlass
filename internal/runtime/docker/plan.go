@@ -310,21 +310,30 @@ func networkMatches(spec model.NetworkSpec, n network.Network) bool {
 	return true
 }
 
-// checkStaticIPs validates every pinned container address before anything
-// changes: an IPv4 address on a network the container joins, inside that
-// network's pinned subnet, not its network address, outside its dynamic
-// range, and wanted by one container only.
+// checkStaticIPs validates every pinned container address, and every
+// alternate slot (IPv4Alt), before anything changes: an IPv4 address on a
+// network the container joins, inside that network's pinned subnet, not its
+// network address, outside its dynamic range, and wanted once only (by one
+// container, as its address or its alternate slot).
 func checkStaticIPs(cs []model.Container, nets []model.NetworkSpec) error {
 	specs := map[string]model.NetworkSpec{}
 	for _, n := range nets {
 		specs[n.Name] = n
 	}
 	owner := map[string]string{} // network/address -> container
+	type pin struct{ net, addr, what string }
 	for _, c := range cs {
-		for _, netName := range slices.Sorted(maps.Keys(c.IPv4)) {
-			addr := c.IPv4[netName]
+		var pins []pin
+		for _, n := range slices.Sorted(maps.Keys(c.IPv4)) {
+			pins = append(pins, pin{n, c.IPv4[n], "address"})
+		}
+		for _, n := range slices.Sorted(maps.Keys(c.IPv4Alt)) {
+			pins = append(pins, pin{n, c.IPv4Alt[n], "alternate address"})
+		}
+		for _, p := range pins {
+			netName, addr := p.net, p.addr
 			fail := func(format string, args ...any) error {
-				return &containerErr{c.Name, fmt.Errorf("address %s on %s: "+format, append([]any{addr, netName}, args...)...)}
+				return &containerErr{c.Name, fmt.Errorf("%s %s on %s: "+format, append([]any{p.what, addr, netName}, args...)...)}
 			}
 			if !slices.Contains(c.Networks, netName) {
 				return fail("the container does not join that network")
@@ -453,8 +462,9 @@ func hasCheck(c model.Container) bool {
 // nextContainer is c under its temporary roll name, <name>-next-<suffix>,
 // carrying LabelNextOf=c.Name and no aliases: nothing is sent to it until
 // it is healthy and the roll gives it c's aliases and name (rollAliases).
-// c is not changed.
-func nextContainer(c model.Container, suffix string) model.Container {
+// Its pinned addresses are the slots the running ex does not hold
+// (slotFor). c is not changed.
+func nextContainer(c model.Container, ex container.Summary, suffix string) model.Container {
 	n := c
 	n.Name = c.Name + "-next-" + suffix
 	n.Aliases = nil
@@ -463,8 +473,31 @@ func nextContainer(c model.Container, suffix string) model.Container {
 		n.Labels = map[string]string{}
 	}
 	n.Labels[resolve.LabelNextOf] = c.Name
-	n.IPv4 = maps.Clone(c.IPv4)
+	n.IPv4 = slotFor(c, ex)
 	return n
+}
+
+// slotFor is the pinned address, per network in c.IPv4, that a new
+// container replacing the running ex takes while ex still runs: c's
+// alternate slot (IPv4Alt) where ex holds c's address on that network, else
+// c's address. nil when c pins none.
+func slotFor(c model.Container, ex container.Summary) map[string]string {
+	if len(c.IPv4) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(c.IPv4))
+	for n, addr := range c.IPv4 {
+		out[n] = addr
+		alt := c.IPv4Alt[n]
+		if alt == "" || ex.NetworkSettings == nil {
+			continue
+		}
+		ep := ex.NetworkSettings.Networks[n]
+		if ip, err := netip.ParseAddr(addr); err == nil && ep != nil && ep.IPAddress == ip {
+			out[n] = alt
+		}
+	}
+	return out
 }
 
 // rollAliases are the aliases a rolled container answers to once healthy:
