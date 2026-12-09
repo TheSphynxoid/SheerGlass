@@ -2,12 +2,15 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -20,9 +23,6 @@ import (
 const (
 	// renewWindow is how long before expiry the CLI renews.
 	renewWindow = 60 * time.Second
-	// lockStale is how old a refresh lock must be to be taken as left
-	// behind by a process that died.
-	lockStale = 30 * time.Second
 	// lockWait is how long a command waits for another's refresh.
 	lockWait = 2 * time.Minute
 	// lockStep is how often it looks again.
@@ -30,6 +30,13 @@ const (
 	// refreshTimeout bounds one refresh request.
 	refreshTimeout = 30 * time.Second
 )
+
+// lockStale is how long a refresh lock may go untouched before it is taken
+// as left behind by a process that died. The holder touches the lock every
+// lockStale/4 while it works, and the refresh is bounded by refreshTimeout,
+// well under lockStale, so a live lock is never stale. A variable so tests
+// can shrink it.
+var lockStale = 4 * refreshTimeout
 
 // errAgentAccessEnded is what a refresh the server refuses (the grant was
 // revoked, replaced or ended) tells the person to do.
@@ -114,22 +121,64 @@ func (c *CLI) sleep(ctx context.Context, d time.Duration) error {
 }
 
 // lockTokenFile takes <path>.lock (created exclusively) and returns its
-// release. A lock older than lockStale is a dead process's: it is removed
-// and the take retried. Waits up to lockWait for a live one.
+// release. The lock holds a random owner id and the holder refreshes its
+// timestamp while it works; a lock untouched for lockStale is a dead
+// process's: it is removed (if still the one checked) and the take retried.
+// The release removes only this holder's lock. Waits up to lockWait.
 func lockTokenFile(ctx context.Context, path string) (func(), error) {
 	lock := path + ".lock"
+	var idb [16]byte
+	if _, err := rand.Read(idb[:]); err != nil {
+		return nil, err
+	}
+	id := hex.EncodeToString(idb[:])
 	deadline := time.Now().Add(lockWait)
 	for {
 		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
+			_, werr := f.WriteString(id)
 			f.Close()
-			return func() { os.Remove(lock) }, nil
+			if werr != nil {
+				removeLockIf(lock, id)
+				return nil, fmt.Errorf("token file lock %s: %w", lock, werr)
+			}
+			stop := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				t := time.NewTicker(lockStale / 4)
+				defer t.Stop()
+				for {
+					select {
+					case <-stop:
+						return
+					case <-t.C:
+						if lockOwner(lock) == id {
+							now := time.Now()
+							os.Chtimes(lock, now, now)
+						}
+					}
+				}
+			}()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					close(stop)
+					<-done
+					removeLockIf(lock, id)
+				})
+			}, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("token file lock %s: %w", lock, err)
 		}
 		if fi, err := os.Stat(lock); err == nil && time.Since(fi.ModTime()) > lockStale {
-			os.Remove(lock)
+			owner := lockOwner(lock)
+			// Remove it only if it is still the lock that was checked: the
+			// same owner and timestamp just before the removal.
+			if fi2, err := os.Stat(lock); err == nil && fi2.ModTime().Equal(fi.ModTime()) && lockOwner(lock) == owner {
+				os.Remove(lock)
+			}
 			continue
 		}
 		if time.Now().After(deadline) {
@@ -140,6 +189,22 @@ func lockTokenFile(ctx context.Context, path string) (func(), error) {
 			return nil, ctx.Err()
 		case <-time.After(lockStep):
 		}
+	}
+}
+
+// lockOwner is the owner id in a lock file ("" if it cannot be read).
+func lockOwner(lock string) string {
+	b, err := os.ReadFile(lock)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// removeLockIf removes the lock only if it still holds id.
+func removeLockIf(lock, id string) {
+	if lockOwner(lock) == id {
+		os.Remove(lock)
 	}
 }
 

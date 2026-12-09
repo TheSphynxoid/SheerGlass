@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -293,6 +294,67 @@ func TestConcurrentRefreshKeepsGrant(t *testing.T) {
 	if code := e.h.run("grants"); code != 0 {
 		t.Errorf("grants with the renewed token: exit %d: %s", code, e.h.stderr)
 	}
+}
+
+// A refresh slower than the stale age must not let a waiter take the live
+// lock and spend the same refresh token again (which ends the grant).
+func TestSlowRefreshKeepsLockAndGrant(t *testing.T) {
+	old := lockStale
+	lockStale = 120 * time.Millisecond
+	t.Cleanup(func() { lockStale = old })
+	e := newAgentEnv(t, true)
+	e.account(t, "dana", api.RoleDeployer)
+	e.agentLogin(t, "dana", "read", "deploy")
+	before := expireSoon(t, e.h.tokenFile, 10*time.Second)
+	e.refreshDelay = 700 * time.Millisecond // several times the stale age
+
+	c1, _, err1 := e.secondCLI()
+	c2, _, err2 := e.secondCLI()
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	start := make(chan struct{})
+	for i, c := range []*CLI{c1, c2} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			codes[i] = c.Run(context.Background(), []string{"grants", "--json"})
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for i, errb := range []*bytes.Buffer{err1, err2} {
+		if codes[i] != 0 {
+			t.Errorf("command %d: exit %d: %s", i+1, codes[i], errb)
+		}
+	}
+	if n := e.refreshes.Load(); n != 1 {
+		t.Errorf("refreshes = %d, want 1", n)
+	}
+	if gs, err := e.st.Grants(context.Background(), api.DefaultOrg, ""); err != nil || len(gs) != 1 {
+		t.Errorf("the grant did not survive: %v, %v", gs, err)
+	}
+	if after := readAgentFile(t, e.h.tokenFile); after.Refresh == before.Refresh {
+		t.Error("the token was not renewed")
+	}
+}
+
+func TestUnlockLeavesAnotherHoldersLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	unlock, err := lockTokenFile(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := path + ".lock"
+	// The lock was broken and taken by someone else meanwhile.
+	if err := os.WriteFile(lock, []byte("someone-else"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if b, err := os.ReadFile(lock); err != nil || string(b) != "someone-else" {
+		t.Errorf("the other holder's lock was removed or changed: %q, %v", b, err)
+	}
+	unlock() // twice is harmless
 }
 
 func TestRefreshBreaksStaleLock(t *testing.T) {
