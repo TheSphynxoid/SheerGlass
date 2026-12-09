@@ -166,13 +166,15 @@ listed.
   but not a security fix. Fix: a marker in the signed `release.json` that
   the change is urgent, and after the upgrade is confirmed healthy, a
   rolling, audited redeploy of each app in turn.
-- **A build version bump raises every rolling node's assignment once.**
-  The recompose after such an upgrade stamps the new build version on
-  every container, so each rolling node gets one new generation. The agent
-  applies it as a no-op: no hash moves, and a build change never
-  rebuilds a container at a recompose. Fix if the extra poll matters:
-  keep the stored build version at a recompose and stamp the new one only
-  at a deploy.
+- **A build change reaches only the app being deployed, and never the
+  platform's containers.** The server stamps a new build version only on
+  the containers of the app being deployed (and on a container new to a
+  node); a recompose, or another app's deploy, keeps each container's
+  stored one, so an upgrade that bumps it raises no node and rebuilds
+  nothing. Caddy, the connector and the collector are never rebuilt for a
+  build change; they change only when their config does. Fix if a build
+  change must reach them: a platform build version of their own, applied
+  the way the connector is replaced.
 - **A node that stops rolling recreates its containers once.** When a
   node's agent is replaced by one without rolling (a rollback to a release
   before v0.14.0), the server sends it the full config hash again, which

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -51,36 +52,64 @@ func rollingBox(t *testing.T) (*fixture, int64) {
 }
 
 // The design's rule, server side: an upgrade that changes how containers
-// are built (a new build version) changes no container and moves no config
-// hash; the change waits for each app's next deploy.
+// are built (a new build version) changes no container, moves no config
+// hash and restamps nothing, even for containers kept across earlier
+// deploys; the change waits for each app's next deploy, and reaches only
+// that app's containers.
 func TestUpgradeKeepsEveryHash(t *testing.T) {
 	f, _ := rollingBox(t)
-	before := configHashes(storedPlain(t, f))
+	ctx := context.Background()
+	// Deploy A, then B, with the node rolling: B's deploy is no deploy of
+	// A's containers.
+	for _, app := range []string{"shop", "blog"} {
+		if _, err := f.owner.Deploy(ctx, app, exposedSpec(app, app+".example.test"), nil); err != nil {
+			t.Fatal(err)
+		}
+		markDone(t, f, app)
+	}
+	stored := storedPlain(t, f)
+	before := configHashes(stored)
+	for _, c := range stored.Containers {
+		if c.BuildVersion != 1 || c.Labels[resolve.LabelBuildVersion] != "1" {
+			t.Errorf("%s: build version %d, label %q before the upgrade", c.Name, c.BuildVersion, c.Labels[resolve.LabelBuildVersion])
+		}
+	}
 	old := resolve.BuildVersion
 	resolve.BuildVersion = 2
 	t.Cleanup(func() { resolve.BuildVersion = old })
 
-	es, err := f.srv.service.RecomposeStale(context.Background(), org)
+	es, err := f.srv.service.RecomposeStale(ctx, org)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The new build version is stamped, so the node's assignment is raised
-	// once (docs/follow-ups.md); nothing in it changes a container.
-	if len(es) != 1 {
-		t.Errorf("%d effects, want the rolling node's one: %+v", len(es), es)
+	if len(es) != 0 {
+		t.Errorf("an upgrade raised %d nodes, want none: %+v", len(es), es)
 	}
 	for _, c := range storedPlain(t, f).Containers {
-		if c.BuildVersion != 2 || c.Labels[resolve.LabelBuildVersion] != "2" {
-			t.Errorf("%s: build version %d, label %q after the recompose", c.Name, c.BuildVersion, c.Labels[resolve.LabelBuildVersion])
-		}
-	}
-	for _, e := range es {
-		if len(e.Recreated)+len(e.Started)+len(e.Removed)+len(e.Updated) != 0 {
-			t.Errorf("an upgrade changes containers: %+v", e)
+		if c.BuildVersion != 1 || c.Labels[resolve.LabelBuildVersion] != "1" {
+			t.Errorf("%s: build version %d, label %q after the recompose, want 1 kept", c.Name, c.BuildVersion, c.Labels[resolve.LabelBuildVersion])
 		}
 	}
 	if got := configHashes(storedPlain(t, f)); !maps.Equal(got, before) {
 		t.Errorf("config hashes moved on an upgrade: %v -> %v", before, got)
+	}
+
+	// The next deploy of A stamps the new build on A's containers alone.
+	if _, err := f.owner.Deploy(ctx, "shop", exposedSpec("shop", "shop.example.test"), nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "shop")
+	for _, c := range storedPlain(t, f).Containers {
+		want := 1
+		if c.Labels[resolve.LabelApp] == "shop" {
+			want = 2
+		}
+		if c.BuildVersion != want || c.Labels[resolve.LabelBuildVersion] != strconv.Itoa(want) {
+			t.Errorf("%s: build version %d, label %q after shop's deploy, want %d", c.Name, c.BuildVersion, c.Labels[resolve.LabelBuildVersion], want)
+		}
+	}
+	if _, ok := container(storedPlain(t, f), "sg-shop-web"); !ok {
+		t.Fatalf("no sg-shop-web in %v", containerNames(storedPlain(t, f)))
 	}
 }
 

@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,5 +165,43 @@ func TestStripU1(t *testing.T) {
 	}
 	if c.ConfigHash != "h" {
 		t.Fatal("ConfigHash touched")
+	}
+}
+
+// A new build version is stamped only on a container new to the assignment
+// or of the app being deployed now (its deployment label moved); any other
+// keeps the stored one, a container stored without one counting as build 1.
+func TestStampBuildKeepsBuildOutsideADeploy(t *testing.T) {
+	old := BuildVersion
+	BuildVersion = 2
+	t.Cleanup(func() { BuildVersion = old })
+	stored := func(build int, dep, app string) *model.Container {
+		return &model.Container{BuildVersion: build, Labels: map[string]string{LabelDeployment: dep, LabelApp: app}}
+	}
+	cases := []struct {
+		name     string
+		dep, app string
+		old      *model.Container
+		want     int
+	}{
+		{"new container", "dep1", "a", nil, 2},
+		{"recompose", "dep1", "a", stored(1, "dep1", "a"), 1},
+		{"recompose, stored without a build", "dep1", "a", stored(0, "dep1", "a"), 1},
+		{"recompose, stored newer", "dep1", "a", stored(3, "dep1", "a"), 3},
+		{"deploy of its app", "dep2", "a", stored(1, "dep1", "a"), 2},
+		{"platform at a deploy", "dep2", PlatformApp, stored(1, "dep1", PlatformApp), 1},
+	}
+	for _, tc := range cases {
+		c := goldenContainer()
+		c.Labels = map[string]string{LabelDeployment: tc.dep, LabelApp: tc.app}
+		if err := SetConfigHash(&c); err != nil {
+			t.Fatal(err)
+		}
+		if err := StampBuild(&c, tc.old); err != nil {
+			t.Fatal(err)
+		}
+		if c.BuildVersion != tc.want || c.Labels[LabelBuildVersion] != strconv.Itoa(tc.want) {
+			t.Errorf("%s: build version %d, label %q, want %d", tc.name, c.BuildVersion, c.Labels[LabelBuildVersion], tc.want)
+		}
 	}
 }

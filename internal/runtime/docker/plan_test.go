@@ -172,6 +172,13 @@ func TestDecide(t *testing.T) {
 		{"older build at a recompose", wantC("D", "", 2, "dep1", "a"),
 			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "1",
 				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actKeep, ""},
+		// A container kept across an earlier deploy keeps the deployment
+		// label it was created with, while the server sends the app's
+		// latest: at a recompose the server carries the stored build, so
+		// it is kept.
+		{"kept across a deploy, at a recompose", wantC("D", "", 1, "dep2", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "1",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actKeep, ""},
 		{"older build, platform", wantC("D", "", 2, "dep2", resolve.PlatformApp),
 			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "1",
 				resolve.LabelDeployment: "dep1", resolve.LabelApp: resolve.PlatformApp}), actKeep, ""},

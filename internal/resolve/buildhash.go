@@ -83,8 +83,9 @@ func DeployHash(c model.Container) (string, error) {
 
 // StampBuild switches c from the legacy config hash (in c.ConfigHash on
 // entry, as SetConfigHash leaves it) to the deploy hash, records the build
-// version, and carries the prior hash so a container built before U1 (or by
-// an older build) still matches its replacement.
+// version (see buildFor), and carries the prior hash so a container built
+// before U1 (or by an older build) still matches its replacement. old is the
+// stored assignment's container of the same name, nil for none.
 func StampBuild(c *model.Container, old *model.Container) error {
 	legacy := c.ConfigHash
 	d, err := DeployHash(*c)
@@ -99,15 +100,38 @@ func StampBuild(c *model.Container, old *model.Container) error {
 	case old.BuildVersion > 0 && old.ConfigHash == d:
 		prior = old.PriorHash
 	}
+	build := buildFor(c, old)
 	c.PriorHash = prior
 	c.ConfigHash = d
-	c.BuildVersion = BuildVersion
+	c.BuildVersion = build
 	if c.Labels == nil {
 		c.Labels = map[string]string{}
 	}
 	c.Labels[LabelConfigHash] = d
-	c.Labels[LabelBuildVersion] = strconv.Itoa(BuildVersion)
+	c.Labels[LabelBuildVersion] = strconv.Itoa(build)
 	return nil
+}
+
+// buildFor is the build version c is stamped with. A container new to the
+// assignment (old nil) and a container of the app being deployed now (its
+// deployment label differs from old's) take BuildVersion. Every other
+// container (a recompose, another app's deploy, the platform's) keeps old's,
+// one stored without it (built before U1, or for a node that did not roll)
+// counting as build 1. So an upgrade that bumps BuildVersion asks no agent
+// to rebuild a container: an agent rebuilds one for its build only when
+// the build it is sent is above the container's and its deployment label
+// moved, which now happen together only at that app's own deploy.
+func buildFor(c, old *model.Container) int {
+	if old == nil {
+		return BuildVersion
+	}
+	if c.Labels[LabelApp] != PlatformApp && c.Labels[LabelDeployment] != old.Labels[LabelDeployment] {
+		return BuildVersion
+	}
+	if old.BuildVersion > 0 {
+		return old.BuildVersion
+	}
+	return 1
 }
 
 // StripU1 removes the fields U1 added, for a container sent where they are
