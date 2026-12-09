@@ -195,9 +195,17 @@ func (d *Driver) sweepFiles(ctx context.Context, files map[string]fileSet, event
 	}
 }
 
-// planFiles validates every container's files before anything changes and
-// returns, for each container with files, its fileSet.
+// planFiles validates every container's name and files before anything
+// changes and returns, for each container with files, its fileSet. A name
+// becomes a directory under <DataRoot>/platform, so one that is empty, .
+// or .., or holds a path separator, is refused whether or not the
+// container has files: the agent does not rely on the server's names.
 func planFiles(dataRoot string, cs []model.Container) (map[string]fileSet, error) {
+	for _, c := range cs {
+		if c.Name == "" || c.Name == "." || c.Name == ".." || strings.ContainsAny(c.Name, `/\`) {
+			return nil, &containerErr{c.Name, fmt.Errorf("container name %q is not a single path element", c.Name)}
+		}
+	}
 	out := map[string]fileSet{}
 	base := filepath.Clean(filepath.Join(dataRoot, "platform"))
 	for _, c := range cs {

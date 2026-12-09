@@ -119,13 +119,32 @@ func TestPlanFiles(t *testing.T) {
 		{"root", model.Container{Name: "sg-a", Files: []model.File{{Path: "/a"}}}, "directory"},
 		{"two parents", model.Container{Name: "sg-a", Files: []model.File{{Path: "/etc/a/x"}, {Path: "/etc/b/y"}}}, "one directory"},
 		{"twice", model.Container{Name: "sg-a", Files: []model.File{{Path: "/etc/a/x"}, {Path: "/etc/a/x"}}}, "twice"},
-		{"escaping name", model.Container{Name: "../evil", Files: []model.File{{Path: "/etc/a/x"}}}, "not inside"},
-		{"nested name", model.Container{Name: "a/b", Files: []model.File{{Path: "/etc/a/x"}}}, "not inside"},
+		{"escaping name", model.Container{Name: "../evil", Files: []model.File{{Path: "/etc/a/x"}}}, "single path element"},
+		{"nested name", model.Container{Name: "a/b", Files: []model.File{{Path: "/etc/a/x"}}}, "single path element"},
 	}
 	for _, tc := range bad {
 		_, err := planFiles(root, []model.Container{tc.c})
 		if err == nil || !strings.Contains(err.Error(), tc.error) {
 			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.error)
+		}
+	}
+}
+
+// A container name becomes a directory under <DataRoot>/platform, so the
+// agent refuses one that is not a single path element, files or not, and
+// before anything is written.
+func TestPlanFilesRefusesUnsafeNames(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "a/b", `a\b`, "/", `\`} {
+		for _, files := range [][]model.File{nil, {{Path: "/etc/a/x", Content: []byte("x")}}} {
+			root := t.TempDir()
+			cs := []model.Container{{Name: "sg-ok", Files: []model.File{{Path: "/etc/b/y"}}}, {Name: name, Files: files}}
+			_, err := planFiles(root, cs)
+			if err == nil || !strings.Contains(err.Error(), "single path element") {
+				t.Errorf("name %q (files %d): err = %v", name, len(files), err)
+			}
+			if entries, _ := os.ReadDir(root); len(entries) != 0 {
+				t.Errorf("name %q: %d entries written to the data root", name, len(entries))
+			}
 		}
 	}
 }
