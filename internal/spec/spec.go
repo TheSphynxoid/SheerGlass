@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -16,6 +17,8 @@ const (
 	SourceDashboardOnly = "dashboard-only"
 	KindService         = "service"
 	DefaultBackupCron   = "0 3 * * *"
+	// MaxStopGrace is the longest stop_grace a service may ask for.
+	MaxStopGrace = 10 * time.Minute
 )
 
 type App struct {
@@ -41,6 +44,8 @@ type Service struct {
 	DependsOn []string          `yaml:"depends_on"`
 	Placement Placement         `yaml:"placement"`
 	Network   string            `yaml:"network"`
+	Update    string            `yaml:"update"`     // "", start-first or stop-first
+	StopGrace string            `yaml:"stop_grace"` // a duration, 1s to MaxStopGrace
 }
 
 // Build builds an image from the app's repo. Exactly one of Dockerfile and

@@ -357,3 +357,36 @@ func TestFieldsFlattensSetValues(t *testing.T) {
 		}
 	}
 }
+
+func updateSpec(extra string) string {
+	return "name: a\nservices:\n  web:\n    image: x\n" + extra
+}
+
+func TestValidateUpdate(t *testing.T) {
+	ok := func(y string) {
+		t.Helper()
+		a, err := Parse([]byte(y))
+		if err == nil {
+			err = a.Validate(sizes)
+		}
+		if err != nil {
+			t.Errorf("%q: %v", y, err)
+		}
+	}
+	ok(updateSpec("    update: start-first\n    health:\n      path: /h\n"))
+	ok(updateSpec("    update: stop-first\n"))
+	wantErr(t, updateSpec("    update: start-first\n"), `service "web": update start-first needs a health check`)
+	wantErr(t, updateSpec("    update: blue-green\n"), `update "blue-green" must be "start-first" or "stop-first"`)
+}
+
+func TestValidateStopGrace(t *testing.T) {
+	for _, g := range []string{"30s", "10m"} {
+		a := mustParse(t, updateSpec("    stop_grace: "+g+"\n"))
+		if err := a.Validate(sizes); err != nil {
+			t.Errorf("%s: %v", g, err)
+		}
+	}
+	for _, g := range []string{"0s", "-1s", "11m", "soon"} {
+		wantErr(t, updateSpec("    stop_grace: "+g+"\n"), "stop_grace", "between 1s and 10m")
+	}
+}

@@ -102,6 +102,20 @@ func (a *App) Validate(sizes []string) error {
 				}
 			}
 		}
+		switch s.Update {
+		case "", "stop-first":
+		case "start-first":
+			if s.Health == nil {
+				add("service %q: update start-first needs a health check", sn)
+			}
+		default:
+			add("service %q: update %q must be \"start-first\" or \"stop-first\"", sn, s.Update)
+		}
+		if s.StopGrace != "" {
+			if d, err := time.ParseDuration(s.StopGrace); err != nil || d < time.Second || d > MaxStopGrace {
+				add("service %q: stop_grace %q must be a duration between 1s and 10m", sn, s.StopGrace)
+			}
+		}
 		if s.Placement.Arch != "" && s.Placement.Arch != "amd64" && s.Placement.Arch != "arm64" {
 			add("service %q: placement arch %q must be amd64 or arm64", sn, s.Placement.Arch)
 		}

@@ -710,3 +710,75 @@ func TestConfigHashRefusesSealedContainer(t *testing.T) {
 		t.Fatalf("err = %v, hash = %q", err, c.ConfigHash)
 	}
 }
+
+func goldenContainer() model.Container {
+	return model.Container{
+		Name:     "sg-a-web",
+		Image:    "img@sha256:00",
+		Env:      map[string]string{"A": "1"},
+		Networks: []string{"sg-a-default"},
+		Aliases:  []string{"web"},
+		Labels: map[string]string{
+			LabelManaged: "true", LabelOrg: "o", LabelApp: "a",
+			LabelService: "web", LabelDeployment: "d1",
+		},
+		CPUs:     0.5,
+		MemoryMB: 256,
+		Log:      CappedLog(),
+		Health:   &model.Health{HTTPPath: "/h", Port: 80},
+	}
+}
+
+// TestSetConfigHashGolden pins the hash of a fixed container: a change to it
+// restarts every container on every node.
+func TestSetConfigHashGolden(t *testing.T) {
+	c := goldenContainer()
+	if err := SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	const want = "857ff52246bf68f263b257dd82f0467b761e3e236af77602d89da05b5dfc17de"
+	if c.ConfigHash != want {
+		t.Fatalf("config hash = %s, want %s", c.ConfigHash, want)
+	}
+}
+
+// TestSetConfigHashIgnoresU1Fields: the update mode, stop grace and the
+// fields the roll adds are not part of what runs, so they leave the hash.
+func TestSetConfigHashIgnoresU1Fields(t *testing.T) {
+	c := goldenContainer()
+	c.Update = model.UpdateStopFirst
+	c.StopGrace = 45 * time.Second
+	c.BuildVersion = 1
+	c.PriorHash = "p"
+	c.IPv4Alt = map[string]string{"n": "10.0.0.5"}
+	c.Labels[LabelBuildVersion] = "1"
+	if err := SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	g := goldenContainer()
+	if err := SetConfigHash(&g); err != nil {
+		t.Fatal(err)
+	}
+	if c.ConfigHash != g.ConfigHash {
+		t.Fatalf("hash changed with the U1 fields: %s vs %s", c.ConfigHash, g.ConfigHash)
+	}
+}
+
+func TestResolveCarriesUpdateAndStopGrace(t *testing.T) {
+	in := input(t)
+	web := in.App.Services["web"]
+	web.Update = "stop-first"
+	web.StopGrace = "45s"
+	in.App.Services["web"] = web
+	as, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := container(t, as["n1"], "sg-galerie-web")
+	if c.Update != "stop-first" || c.StopGrace != 45*time.Second {
+		t.Errorf("web update %q, stop grace %v", c.Update, c.StopGrace)
+	}
+	if db := container(t, as["n1"], "sg-galerie-db"); db.Update != model.UpdateStopFirst {
+		t.Errorf("postgres update = %q, want stop-first", db.Update)
+	}
+}

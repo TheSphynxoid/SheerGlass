@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A deploy that adds a job or changes what a job runs or receives, or a
@@ -86,5 +87,33 @@ func TestRunRiskServiceAndEnv(t *testing.T) {
 	other.Env = nil
 	if !run(other).Risky {
 		t.Error("the same argv without the env: not risky")
+	}
+}
+
+// A deploy that changes how a service is replaced is held.
+func TestAgentDeployChangingUpdateIsHeld(t *testing.T) {
+	f := newFixture(t, time.Second)
+	at := "    mounts:\n      /data: media\n"
+	with := func(update string) string {
+		s := galerieSpec(t)
+		if !strings.Contains(s, at) {
+			t.Fatal("galerie spec has no api mounts")
+		}
+		return strings.Replace(s, at, at+"    health:\n      cmd: [\"true\"]\n    update: "+update+"\n", 1)
+	}
+	if _, err := f.owner.Deploy(context.Background(), "galerie", with("stop-first"), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "galerie")
+	a := agentOf("acct")
+	path := map[string]string{"app": "galerie"}
+	deploy := func(spec string) Risk {
+		return assess(t, f, a, "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", path, nil, DeployRequest{Spec: spec, Images: galerieImages}))
+	}
+	if r := deploy(with("stop-first")); r.Risky {
+		t.Errorf("unchanged update mode: risky (%s)", r.Summary)
+	}
+	if r := deploy(with("start-first")); !r.Risky || !strings.Contains(r.Summary, "the update mode of api changes") {
+		t.Errorf("changed update mode: %+v", r)
 	}
 }

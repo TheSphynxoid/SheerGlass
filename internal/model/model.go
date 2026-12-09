@@ -78,6 +78,12 @@ type BackupTarget struct {
 	PasswordSealed bool `json:"password_sealed,omitempty"`
 }
 
+// How a new version replaces the running container.
+const (
+	UpdateStartFirst = "start-first"
+	UpdateStopFirst  = "stop-first"
+)
+
 // Container is one container to run. Env holds resolved values, including
 // secret values; it is never shown to users (see resolve.EnvView).
 type Container struct {
@@ -110,6 +116,15 @@ type Container struct {
 	// Neither is part of the config hash.
 	SecretEnv []string `json:"secret_env,omitempty"`
 	Sealed    []string `json:"sealed,omitempty"`
+	// Update is how a new version replaces this container; StopGrace is how
+	// long it may take to stop (0: the runtime default, 30 s). BuildVersion,
+	// PriorHash and IPv4Alt serve the start-first roll. None is part of the
+	// config hash.
+	Update       string            `json:"update,omitempty"` // "", start-first, stop-first
+	StopGrace    time.Duration     `json:"stop_grace,omitempty"`
+	BuildVersion int               `json:"build_version,omitempty"`
+	PriorHash    string            `json:"prior_hash,omitempty"`
+	IPv4Alt      map[string]string `json:"ipv4_alt,omitempty"` // a second pinned slot per network
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

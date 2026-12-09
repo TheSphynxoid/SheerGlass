@@ -71,6 +71,8 @@ const (
 	LabelNetwork    = "sheerglass.network"
 	LabelDeployment = "sheerglass.deployment"
 	LabelConfigHash = "sheerglass.config-hash"
+	// LabelBuildVersion is not part of the config hash.
+	LabelBuildVersion = "sheerglass.build-version"
 	// LabelRun marks a throwaway run container with its run id; reconcile
 	// never stops, recreates or removes a container carrying it.
 	LabelRun = "sheerglass.run"
@@ -252,6 +254,7 @@ func (r *resolver) prepareResource(rn string, a *model.Assignment, users []strin
 		nets := r.resourceNetworks(users)
 		for _, c := range cs {
 			c.Labels = r.labels(c.Labels, LabelResource, rn)
+			c.Update = model.UpdateStopFirst
 			if len(c.Networks) == 0 {
 				c.Networks = nets
 			}
@@ -561,6 +564,12 @@ func (r *resolver) service(sn string) (model.Container, []EnvVar, error) {
 	for _, p := range sortedKeys(s.Mounts) {
 		c.Mounts = append(c.Mounts, model.Mount{Volume: r.prefix + s.Mounts[p], ContainerPath: p})
 	}
+	c.Update = s.Update
+	if s.StopGrace != "" {
+		if c.StopGrace, err = time.ParseDuration(s.StopGrace); err != nil {
+			return model.Container{}, nil, fmt.Errorf("stop_grace: %w", err)
+		}
+	}
 	if c.Health, err = health(s); err != nil {
 		return model.Container{}, nil, err
 	}
@@ -823,6 +832,9 @@ func SetConfigHash(c *model.Container) error {
 	h.Labels = maps.Clone(c.Labels)
 	delete(h.Labels, LabelConfigHash)
 	delete(h.Labels, LabelDeployment)
+	delete(h.Labels, LabelBuildVersion)
+	// The U1 fields describe how a container is replaced, not what runs.
+	h.Update, h.StopGrace, h.BuildVersion, h.PriorHash, h.IPv4Alt = "", 0, 0, "", nil
 	h.Files = slices.Clone(c.Files)
 	for i := range h.Files {
 		if h.Files[i].Reload {

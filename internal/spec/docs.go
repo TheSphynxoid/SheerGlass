@@ -53,6 +53,8 @@ func FieldDocs() map[string]string {
 		"services.*.placement.needs":         "Hardware the machine must have, for example gpu.",
 		"services.*.placement.location":      "Runs the service on a machine in this place, datacenter or home.",
 		"services.*.network":                 "The private network the service joins; the app's default network unless you name another.",
+		"services.*.update":                  "How a new version replaces the running one: start-first starts the new container and waits for its health check before the old one stops (the default for a service with a health check); stop-first stops the old one first, for a program that must never run twice at once.",
+		"services.*.stop_grace":              "How long a stopping container may finish what it is doing before it is killed, like 30s (the default); at most 10m.",
 
 		"resources":                   "The data the app keeps: databases and volumes, which are backed up for you.",
 		"resources.*":                 "One database or volume of the app.",

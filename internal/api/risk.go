@@ -361,6 +361,9 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		if _, existed := was[sn]; existed && netOf(svc) != netOf(old) {
 			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", sn, netOf(svc)))
 		}
+		if svc.Update != old.Update {
+			changes = append(changes, fmt.Sprintf("the update mode of %s changes", sn))
+		}
 		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
 			changes = append(changes, fmt.Sprintf("the health command of %s changes", sn))
 		}
@@ -375,7 +378,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, mount, network or (with secrets) env", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network or (with secrets) env", verb, app)
 	}
 	return r, nil
 }
