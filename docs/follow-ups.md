@@ -117,6 +117,16 @@ listed.
   kept old container already sees the new files, and reads them on its
   next reload or restart. Fix: give the new container its own files
   directory and switch only after the roll.
+- **A rolled container keeps only its IPv4 address when it takes the
+  aliases.** It leaves and rejoins each network to gain them; on a
+  dual-stack network its IPv6 address can change, and connections it
+  opened over IPv6 during startup are lost. Fix: pass its IPv6 address
+  too when it rejoins.
+- **The unpinned rejoin is untested.** When Docker refuses the new
+  container's own address on a network without a configured subnet, it
+  rejoins with whatever address Docker gives. The Docker tested (API 1.54)
+  takes the address, so that path never ran. Fix: a test against a daemon
+  that refuses it, or a fake client.
 
 ## Settings
 

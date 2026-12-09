@@ -333,6 +333,19 @@ func healthConfig(h *model.Health, startPeriod time.Duration) *container.HealthC
 	return hc
 }
 
+// checkCommand is the command a Docker health check test runs, for an
+// exec: ["CMD", args...] runs args; ["CMD-SHELL", s] runs s under
+// /bin/sh -c. Anything else (NONE, empty) is nil.
+func checkCommand(test []string) []string {
+	switch {
+	case len(test) > 1 && test[0] == "CMD":
+		return slices.Clone(test[1:])
+	case len(test) > 1 && test[0] == "CMD-SHELL":
+		return []string{"/bin/sh", "-c", strings.Join(test[1:], " ")}
+	}
+	return nil
+}
+
 // rollMode reports whether c is replaced start-first (the new container
 // runs and is healthy before the old one stops) and why. Anything that
 // cannot run twice at once, or whose readiness cannot be told, is

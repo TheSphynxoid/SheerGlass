@@ -369,6 +369,24 @@ func TestNextContainer(t *testing.T) {
 	}
 }
 
+func TestCheckCommand(t *testing.T) {
+	cases := []struct {
+		h    *model.Health
+		want []string
+	}{
+		{&model.Health{Cmd: []string{"wget", "-q", "http://127.0.0.1/"}}, []string{"wget", "-q", "http://127.0.0.1/"}},
+		{&model.Health{Cmd: []string{"CMD", "pg_isready"}}, []string{"pg_isready"}},
+		{&model.Health{Cmd: []string{"CMD-SHELL", "curl -f localhost || exit 1"}}, []string{"/bin/sh", "-c", "curl -f localhost || exit 1"}},
+		{&model.Health{Cmd: []string{"NONE"}}, nil},
+	}
+	for _, tc := range cases {
+		hc := healthConfig(tc.h, 0)
+		if got := checkCommand(hc.Test); !slices.Equal(got, tc.want) {
+			t.Errorf("checkCommand(%q) = %q, want %q", hc.Test, got, tc.want)
+		}
+	}
+}
+
 func TestRollSuffix(t *testing.T) {
 	a, b := rollSuffix(), rollSuffix()
 	if len(a) != 8 || strings.Trim(a, "0123456789abcdef") != "" || a == b {

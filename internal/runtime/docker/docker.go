@@ -818,7 +818,6 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		d.beforeReconnect(id)
 	}
 	aliases := rollAliases(c)
-	var rejoined time.Time
 	for _, net := range n.Networks {
 		ip, pinned := had[net], false
 		if addr, ok := n.IPv4[net]; ok {
@@ -846,10 +845,9 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 			return fail("new container %s: rejoin network %s with the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
 		}
 		serving = true
-		rejoined = time.Now()
 	}
 	// It must be healthy again after rejoining, before the old one goes.
-	if err := d.waitFresh(ctx, id, n.Name, rejoined); err != nil {
+	if err := d.waitFresh(ctx, id, n.Name, c.Health); err != nil {
 		return fail("new container after rejoining its networks: %v; %s", err, kept(dropNext(id)))
 	}
 
@@ -880,19 +878,61 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 	return nil
 }
 
-// waitFresh waits, up to HealthWait, for a passing health result that
-// started after since: one successful HTTP probe, or a Docker health log
-// entry that started after since with exit code 0. Running alone is never
-// enough (errNoCheck).
-func (d *Driver) waitFresh(ctx context.Context, id, checkName string, since time.Time) error {
-	wait := d.healthWait()
+// waitFresh requires, within HealthWait, a passing health result taken
+// after the new container rejoined its networks. A Docker check is not
+// waited for on Docker's schedule (once healthy, it runs only every
+// Interval): its command (checkCommand) is run once by exec, each attempt
+// bounded by the check's Timeout (30 s unset), retried at 1 s up to its
+// Retries (3 unset); exit 0 passes. An HTTP check needs one successful
+// probe by the container's address. Running alone is never enough
+// (errNoCheck). Errors name the container and an exit code only: the
+// command's output is never read.
+func (d *Driver) waitFresh(ctx context.Context, id, name string, h *model.Health) error {
+	deadline := time.Now().Add(d.healthWait())
+	if hc := healthConfig(h, 0); hc != nil {
+		cmd := checkCommand(hc.Test)
+		if cmd == nil {
+			return errNoCheck
+		}
+		timeout := h.Timeout
+		if timeout <= 0 {
+			timeout = 30 * time.Second
+		}
+		tries := h.Retries
+		if tries <= 0 {
+			tries = 3
+		}
+		last := "it did not run"
+		for i := 0; i < tries; i++ {
+			if i > 0 {
+				select {
+				case <-ctx.Done():
+					return fmt.Errorf("health check in %s: %w", name, ctx.Err())
+				case <-time.After(time.Second):
+				}
+			}
+			left := time.Until(deadline)
+			if left <= 0 {
+				break
+			}
+			code, err := d.execCode(ctx, id, cmd, min(timeout, left))
+			switch {
+			case err != nil:
+				last = err.Error()
+			case code == 0:
+				return nil
+			default:
+				last = fmt.Sprintf("exit code %d", code)
+			}
+		}
+		return fmt.Errorf("health check in %s failed (%s)", name, last)
+	}
 	poll := d.PollEvery
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
 	}
-	deadline := time.Now().Add(wait)
 	for {
-		ok, state, err := d.freshHealthy(ctx, id, checkName, since)
+		ok, state, err := d.probeOnce(ctx, id, name)
 		if err != nil {
 			return err
 		}
@@ -900,7 +940,7 @@ func (d *Driver) waitFresh(ctx context.Context, id, checkName string, since time
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("not healthy after %v (%s)", wait, state)
+			return fmt.Errorf("not healthy after %v (%s)", d.healthWait(), state)
 		}
 		select {
 		case <-ctx.Done():
@@ -910,29 +950,21 @@ func (d *Driver) waitFresh(ctx context.Context, id, checkName string, since time
 	}
 }
 
-// freshHealthy is one waitFresh check.
-func (d *Driver) freshHealthy(ctx context.Context, id, checkName string, since time.Time) (bool, string, error) {
+// probeOnce probes container id with the HTTP check registered under
+// name, by its address on the check's network.
+func (d *Driver) probeOnce(ctx context.Context, id, name string) (bool, string, error) {
+	d.mu.Lock()
+	chk, ok := d.checks[name]
+	d.mu.Unlock()
+	if !ok {
+		return false, "", errNoCheck
+	}
 	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return false, "", fmt.Errorf("inspect: %w", err)
 	}
-	st := r.Container.State
-	if st == nil || !st.Running {
+	if st := r.Container.State; st == nil || !st.Running {
 		return false, "not running", nil
-	}
-	if st.Health != nil && st.Health.Status != container.NoHealthcheck {
-		for _, l := range st.Health.Log {
-			if l != nil && l.Start.After(since) && l.ExitCode == 0 {
-				return true, "", nil
-			}
-		}
-		return false, "no passing check since rejoining; health " + string(st.Health.Status), nil
-	}
-	d.mu.Lock()
-	chk, ok := d.checks[checkName]
-	d.mu.Unlock()
-	if !ok {
-		return false, "", errNoCheck
 	}
 	var ip netip.Addr
 	if ns := r.Container.NetworkSettings; ns != nil && ns.Networks[chk.network] != nil {
@@ -940,6 +972,33 @@ func (d *Driver) freshHealthy(ctx context.Context, id, checkName string, since t
 	}
 	h := d.probeContainer(ctx, chk, ip)
 	return h == runtime.HealthOK, "health " + h, nil
+}
+
+// execCode runs cmd in container id, detached and with no stream
+// attached, and returns its exit code once it ends (within timeout). Its
+// output is never read; errors carry no Docker text, which could quote
+// the command.
+func (d *Driver) execCode(ctx context.Context, id string, cmd []string, timeout time.Duration) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ex, err := d.cli.ExecCreate(ctx, id, client.ExecCreateOptions{Cmd: cmd})
+	if err != nil {
+		return 0, errors.New("the check could not be started")
+	}
+	if _, err := d.cli.ExecStart(ctx, ex.ID, client.ExecStartOptions{Detach: true}); err != nil {
+		return 0, errors.New("the check could not be started")
+	}
+	for {
+		st, err := d.cli.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
+		if err == nil && !st.Running {
+			return st.ExitCode, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("the check did not finish within %v", timeout)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // waitHealthy waits, up to HealthWait, until container id runs and is

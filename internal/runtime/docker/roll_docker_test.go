@@ -311,3 +311,58 @@ func TestRollOnNetworkWithoutSubnet(t *testing.T) {
 	}
 	t.Logf("address before rejoining %s, after %s", nextIP, ep.IPAddress)
 }
+
+// TestRollLongIntervalCheck rolls a service whose Docker check runs every
+// 5 minutes: StartInterval gets it healthy, and the fresh check after it
+// rejoins its networks is run by exec rather than waited for.
+func TestRollLongIntervalCheck(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, _ := e.rollAssignment("h1", wgetHealth)
+	a.Containers[0].Health.Interval = 5 * time.Minute
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	before := e.inspect(name).ID
+	a.Containers[0].ConfigHash = "h2"
+	start := time.Now()
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply h2: %v (events %q)", err, rep.Events)
+	}
+	t.Logf("rolled in %v", time.Since(start).Round(time.Millisecond))
+	after := e.inspect(name)
+	if after.ID == before || after.Config.Labels[resolve.LabelConfigHash] != "h2" || !after.State.Running {
+		t.Errorf("not rolled: same id %v hash %q running %v", after.ID == before, after.Config.Labels[resolve.LabelConfigHash], after.State.Running)
+	}
+	if !slices.ContainsFunc(rep.Events, func(s string) bool { return strings.Contains(s, "rolled container "+name+" start-first") }) {
+		t.Errorf("no roll event: %q", rep.Events)
+	}
+}
+
+// TestRollHTTPCheck rolls a service whose health is an HTTP path the
+// agent probes.
+func TestRollHTTPCheck(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, _ := e.rollAssignment("h1", nil)
+	a.Containers[0].Health = &model.Health{HTTPPath: "/", Port: 80}
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	before := e.inspect(name).ID
+	a.Containers[0].ConfigHash = "h2"
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply h2: %v (events %q)", err, rep.Events)
+	}
+	after := e.inspect(name)
+	if after.ID == before || !after.State.Running {
+		t.Errorf("not rolled: same id %v running %v", after.ID == before, after.State.Running)
+	}
+	if !slices.ContainsFunc(rep.Events, func(s string) bool { return strings.Contains(s, "rolled container "+name+" start-first") }) {
+		t.Errorf("no roll event: %q", rep.Events)
+	}
+}
