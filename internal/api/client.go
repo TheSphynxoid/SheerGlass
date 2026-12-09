@@ -851,18 +851,35 @@ func (c *Client) CopyOut(ctx context.Context, app, volume, path string, max int6
 		q.Set("max", strconv.FormatInt(max, 10))
 	}
 	u := c.BaseURL + "/v1/apps/" + seg(app) + "/volumes/" + seg(volume) + "/files?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		return nil, "", responseError(resp)
+	// A copy is always held for an agent: wait for the approval as every
+	// other call does, then send the same request again with the ticket.
+	approval := ""
+	var resp *http.Response
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+		if approval != "" {
+			req.Header.Set("Approval", approval)
+		}
+		if resp, err = c.HTTP.Do(req); err != nil {
+			return nil, "", err
+		}
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+		rerr := responseError(resp)
+		resp.Body.Close()
+		if c.ApprovalWait == nil || approval != "" || rerr.held == nil {
+			return nil, "", rerr
+		}
+		id, err := c.awaitApproval(ctx, c.Token, rerr.held)
+		if err != nil {
+			return nil, "", err
+		}
+		approval = id
 	}
 	kind := resp.Header.Get(HeaderCopyKind)
 	if kind != CopyFile && kind != CopyTar {
