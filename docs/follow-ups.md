@@ -179,6 +179,23 @@ listed.
   command ends; a check that hangs leaves one such process per attempt.
   Fix: run the check under `timeout` in the container where it has one,
   or kill the exec's process by its pid.
+- **A finished roll removes the old files directory unchecked.** Once a
+  roll is done and its old container removed, the old container's files
+  directory is removed without the end-of-apply sweep's check that no
+  other container mounts it. Only a stale `<name>-old-*` container can
+  still mount it, and only after a crash, a stop-first recreate and a
+  failed removal of that stale container; it is draining and the same
+  apply removes it, so this is harmless. Fix if it matters: the sweep's
+  check before that removal too.
+- **The build stamp trusts the stored assignment, not the node.** The
+  server keeps a container's build version when its hash equals the stored
+  one, not the one the node runs. If a stored hash never reached the node
+  and the config is then reverted, a container still running the reverted
+  hash is stamped with the new build while the agent keeps it; a platform
+  container, whose deployment label moves at every deploy, can then be
+  rebuilt once by a later agent. This needs an assignment never applied
+  plus a revert, and the prior-hash match rests on the same assumption.
+  Fix if it matters: compare against what the node reports it runs.
 
 ## Settings
 
