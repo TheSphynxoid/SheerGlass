@@ -525,6 +525,9 @@ reports ready to Cloudflare. The two take turns at two fixed addresses on
 `sg-edge` (with the default subnet `10.254.254.2` and `10.254.254.5`), the
 only peers Caddy trusts for the visitor's address. Its readiness and
 metrics are served on port 20241 on `sg-edge` only, never on a host port.
+That port also serves cloudflared's `/metrics`, `/debug/pprof` and `/config`
+(the tunnel's hostnames and origins, never the token), and only the platform
+containers on `sg-edge` and the host itself can reach it.
 On an edge subnet smaller than /28, or with an older agent, it keeps one
 address and is stopped before its replacement starts, as before.
 

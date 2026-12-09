@@ -873,7 +873,9 @@ func (d *Driver) healthWait() time.Duration {
 //  2. once it is healthy (waitHealthy) it is reconnected to each of its
 //     networks, keeping its address there, answering to c's aliases and
 //     <name> (rollAliases), so the name resolves to it from then on; it
-//     must pass a fresh health check after that (waitFresh);
+//     must pass a fresh health check after that (waitFresh). An
+//     Unaddressed c (nothing resolves its name) skips this step: it stays
+//     on its networks as it started;
 //  3. ex is renamed <name>-old-<suffix> and the new one takes <name>;
 //  4. ex stops (stop_grace) and is removed, even if ctx is cancelled. It
 //     keeps its aliases until it exits, and in-flight requests finish.
@@ -956,57 +958,63 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		return fail("new container: %v; %s", err, kept(dropNext(id)))
 	}
 
-	// Healthy: it takes c's aliases and name by leaving and rejoining each
-	// network (Docker cannot add an alias to a live endpoint). It has had
-	// no inbound traffic, and it keeps the address it has on each network,
-	// so connections it opened itself see the same local address again.
-	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
-	if err != nil {
-		return fail("new container %s: inspect: %v; %s", n.Name, err, kept(dropNext(id)))
-	}
-	had := map[string]netip.Addr{}
-	if ns := r.Container.NetworkSettings; ns != nil {
-		for net, ep := range ns.Networks {
-			if ep != nil && ep.IPAddress.IsValid() {
-				had[net] = ep.IPAddress
-			}
-		}
-	}
-	if d.beforeReconnect != nil {
-		d.beforeReconnect(id)
-	}
-	aliases := rollAliases(c)
-	for _, net := range n.Networks {
-		ip, pinned := had[net], false
-		if addr, ok := n.IPv4[net]; ok {
-			p, err := netip.ParseAddr(addr)
-			if err != nil {
-				return fail("new container %s: network %s: address %q: %v; %s", n.Name, net, addr, err, kept(dropNext(id)))
-			}
-			ip, pinned = p, true
-		}
-		if _, err := d.cli.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: id}); err != nil {
-			return fail("new container %s: leave network %s to take the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
-		}
-		es := &network.EndpointSettings{Aliases: slices.Clone(aliases)}
-		if ip.IsValid() {
-			es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
-		}
-		_, err := d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
-		if err != nil && !pinned && ip.IsValid() && cerrdefs.IsInvalidArgument(err) {
-			// Docker takes an address only on a network with a configured
-			// subnet; on any other, the container rejoins unpinned.
-			es.IPAMConfig = nil
-			_, err = d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
-		}
-		if err != nil {
-			return fail("new container %s: rejoin network %s with the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
-		}
+	if c.Unaddressed {
+		// Nothing resolves its name or aliases: it keeps the networks it
+		// started on (never left, even for a moment) and serves from now on.
 		serving = true
-	}
-	// It must be healthy again after rejoining, before the old one goes.
-	if err := d.waitFresh(ctx, id, n.Name, c.Health); err != nil {
-		return fail("new container after rejoining its networks: %v; %s", err, kept(dropNext(id)))
+	} else {
+		// Healthy: it takes c's aliases and name by leaving and rejoining each
+		// network (Docker cannot add an alias to a live endpoint). It has had
+		// no inbound traffic, and it keeps the address it has on each network,
+		// so connections it opened itself see the same local address again.
+		r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+		if err != nil {
+			return fail("new container %s: inspect: %v; %s", n.Name, err, kept(dropNext(id)))
+		}
+		had := map[string]netip.Addr{}
+		if ns := r.Container.NetworkSettings; ns != nil {
+			for net, ep := range ns.Networks {
+				if ep != nil && ep.IPAddress.IsValid() {
+					had[net] = ep.IPAddress
+				}
+			}
+		}
+		if d.beforeReconnect != nil {
+			d.beforeReconnect(id)
+		}
+		aliases := rollAliases(c)
+		for _, net := range n.Networks {
+			ip, pinned := had[net], false
+			if addr, ok := n.IPv4[net]; ok {
+				p, err := netip.ParseAddr(addr)
+				if err != nil {
+					return fail("new container %s: network %s: address %q: %v; %s", n.Name, net, addr, err, kept(dropNext(id)))
+				}
+				ip, pinned = p, true
+			}
+			if _, err := d.cli.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: id}); err != nil {
+				return fail("new container %s: leave network %s to take the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
+			}
+			es := &network.EndpointSettings{Aliases: slices.Clone(aliases)}
+			if ip.IsValid() {
+				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
+			}
+			_, err := d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
+			if err != nil && !pinned && ip.IsValid() && cerrdefs.IsInvalidArgument(err) {
+				// Docker takes an address only on a network with a configured
+				// subnet; on any other, the container rejoins unpinned.
+				es.IPAMConfig = nil
+				_, err = d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
+			}
+			if err != nil {
+				return fail("new container %s: rejoin network %s with the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
+			}
+			serving = true
+		}
+		// It must be healthy again after rejoining, before the old one goes.
+		if err := d.waitFresh(ctx, id, n.Name, c.Health); err != nil {
+			return fail("new container after rejoining its networks: %v; %s", err, kept(dropNext(id)))
+		}
 	}
 
 	if _, err := d.cli.ContainerRename(ctx, ex.ID, client.ContainerRenameOptions{NewName: oldName}); err != nil {

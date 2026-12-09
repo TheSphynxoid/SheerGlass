@@ -138,8 +138,9 @@ func ConnectorAddresses(edgeSubnet string) (a, b netip.Addr, two bool, err error
 	if err != nil {
 		return netip.Addr{}, netip.Addr{}, false, err
 	}
+	// EdgeAddresses allows a /29 or larger, so b always lies in the subnet.
 	b = a.Next().Next().Next()
-	if dynamic.Contains(b) || !netip.MustParsePrefix(edgeSubnet).Masked().Contains(b) {
+	if dynamic.Contains(b) {
 		return a, netip.Addr{}, false, nil
 	}
 	return a, b, true, nil
@@ -162,8 +163,9 @@ func TunnelName(node string) string { return "sheerglass-" + node }
 // With rolling (the node's agent can roll a container) and an edge of /28
 // or larger, cloudflared has a second slot (ConnectorAddresses) to roll
 // start-first into, its readiness (/ready on ConnectorMetricsPort, on
-// sg-edge only) as its health check and a stop grace beyond its own; Caddy
-// trusts both slots. Without rolling the output is what it was before.
+// sg-edge only) as its health check and a stop grace beyond its own. It is
+// Unaddressed, so a roll keeps it on sg-edge throughout. Caddy trusts both
+// slots. Without rolling the output is what it was before.
 func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry, rolling bool) ([]model.Container, []model.NetworkSpec, error) {
 	var caddyIP netip.Addr
 	if public != nil {
@@ -232,6 +234,9 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 			cfd.Health = &model.Health{HTTPPath: "/ready", Port: ConnectorMetricsPort}
 			cfd.IPv4Alt = map[string]string{EdgeNetwork: cfdAlt.String()}
 			cfd.StopGrace = connectorStopGrace
+			// Nothing calls the connector by name (it calls Caddy), so a roll
+			// never takes its only network away to move aliases.
+			cfd.Unaddressed = true
 		}
 		cs = append(cs, cfd)
 	}

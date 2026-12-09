@@ -38,6 +38,7 @@ func TestDeployHashIgnores(t *testing.T) {
 		"deployment":  func(c *model.Container) { c.Labels[LabelDeployment] = "d2" },
 		"build label": func(c *model.Container) { c.Labels[LabelBuildVersion] = "9" },
 		"hash label":  func(c *model.Container) { c.Labels[LabelConfigHash] = "zz" },
+		"unaddressed": func(c *model.Container) { c.Unaddressed = true },
 		"org label":   func(c *model.Container) { c.Labels[LabelOrg] = "other" },
 		"log opts":    func(c *model.Container) { c.Log.Opts["max-size"] = "20m" },
 		"update":      func(c *model.Container) { c.Update = model.UpdateStopFirst },
@@ -151,10 +152,11 @@ func TestStripU1(t *testing.T) {
 	c.BuildVersion = 1
 	c.PriorHash = "p"
 	c.IPv4Alt = map[string]string{"n": "10.0.0.5"}
+	c.Unaddressed = true
 	c.ConfigHash = "h"
 	c.Labels[LabelBuildVersion] = "1"
 	StripU1(&c)
-	if c.Update != "" || c.StopGrace != 0 || c.BuildVersion != 0 || c.PriorHash != "" || c.IPv4Alt != nil {
+	if c.Update != "" || c.StopGrace != 0 || c.BuildVersion != 0 || c.PriorHash != "" || c.IPv4Alt != nil || c.Unaddressed {
 		t.Fatalf("not stripped: %+v", c)
 	}
 	if _, ok := c.Labels[LabelBuildVersion]; ok {

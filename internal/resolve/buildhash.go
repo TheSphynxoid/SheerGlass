@@ -113,6 +113,6 @@ func StampBuild(c *model.Container, old *model.Container) error {
 // StripU1 removes the fields U1 added, for a container sent where they are
 // unknown. ConfigHash is left as is.
 func StripU1(c *model.Container) {
-	c.Update, c.StopGrace, c.BuildVersion, c.PriorHash, c.IPv4Alt = "", 0, 0, "", nil
+	c.Update, c.StopGrace, c.BuildVersion, c.PriorHash, c.IPv4Alt, c.Unaddressed = "", 0, 0, "", nil, false
 	delete(c.Labels, LabelBuildVersion)
 }

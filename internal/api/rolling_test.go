@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,7 +79,7 @@ func (f *fixture) poll(t *testing.T, after int64, rolling bool) (int, *model.Ass
 // noU1Fields fails when body carries any field U1 added.
 func noU1Fields(t *testing.T, body string) {
 	t.Helper()
-	for _, s := range []string{`"build_version"`, `"prior_hash"`, `"update"`, `"stop_grace"`, `"ipv4_alt"`, resolve.LabelBuildVersion} {
+	for _, s := range []string{`"build_version"`, `"prior_hash"`, `"update"`, `"stop_grace"`, `"ipv4_alt"`, `"unaddressed"`, resolve.LabelBuildVersion} {
 		if strings.Contains(body, s) {
 			t.Errorf("assignment holds %s", s)
 		}
@@ -268,8 +269,8 @@ func TestIngressRollingNodeGetsTwoSlots(t *testing.T) {
 		t.Errorf("legacy connector: alt %v health %+v", cfd.IPv4Alt, cfd.Health)
 	}
 	caddy, _ := container(legacy, ingress.CaddyName)
-	if s := string(caddy.Files[0].Content); strings.Contains(s, "10.254.254.5/32") {
-		t.Error("a legacy node's Caddy trusts a second slot")
+	if got := trustedProxies(t, caddy); !slices.Equal(got, []string{"10.254.254.2/32"}) {
+		t.Errorf("a legacy node's Caddy trusts %q", got)
 	}
 	code, rolled, _ := f.poll(t, g, true)
 	if code != http.StatusOK {
@@ -283,8 +284,46 @@ func TestIngressRollingNodeGetsTwoSlots(t *testing.T) {
 	if cfd.Health == nil || cfd.Health.HTTPPath != "/ready" || cfd.Health.Port != ingress.ConnectorMetricsPort || cfd.StopGrace != 35*time.Second {
 		t.Errorf("rolling connector: health %+v stop grace %v", cfd.Health, cfd.StopGrace)
 	}
-	caddy, _ = container(rolled, ingress.CaddyName)
-	if s := string(caddy.Files[0].Content); !strings.Contains(s, `"10.254.254.2/32",`) || !strings.Contains(s, `"10.254.254.5/32"`) {
-		t.Error("a rolling node's Caddy does not trust both slots")
+	if !cfd.Unaddressed || legacyUnaddressed(legacy) {
+		t.Errorf("unaddressed: rolling %v, legacy %v", cfd.Unaddressed, legacyUnaddressed(legacy))
 	}
+	caddy, _ = container(rolled, ingress.CaddyName)
+	if got := trustedProxies(t, caddy); !slices.Equal(got, []string{"10.254.254.2/32", "10.254.254.5/32"}) {
+		t.Errorf("a rolling node's Caddy trusts %q", got)
+	}
+}
+
+// legacyUnaddressed reports whether a's connector is Unaddressed.
+func legacyUnaddressed(a *model.Assignment) bool {
+	c, _ := container(a, ingress.CloudflaredName)
+	return c.Unaddressed
+}
+
+// trustedProxies decodes Caddy's trusted_proxies.ranges from its config.
+func trustedProxies(t *testing.T, caddy model.Container) []string {
+	t.Helper()
+	if len(caddy.Files) != 1 {
+		t.Fatalf("caddy files: %d", len(caddy.Files))
+	}
+	var cfg struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					TrustedProxies struct {
+						Ranges []string `json:"ranges"`
+					} `json:"trusted_proxies"`
+				} `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(caddy.Files[0].Content, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Apps.HTTP.Servers) != 1 {
+		t.Fatalf("caddy servers: %d", len(cfg.Apps.HTTP.Servers))
+	}
+	for _, s := range cfg.Apps.HTTP.Servers {
+		return s.TrustedProxies.Ranges
+	}
+	return nil
 }

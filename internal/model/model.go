@@ -118,13 +118,16 @@ type Container struct {
 	Sealed    []string `json:"sealed,omitempty"`
 	// Update is how a new version replaces this container; StopGrace is how
 	// long it may take to stop (0: the runtime default, 30 s). BuildVersion,
-	// PriorHash and IPv4Alt serve the start-first roll. None is part of the
-	// config hash.
+	// PriorHash and IPv4Alt serve the start-first roll. Unaddressed says
+	// nothing resolves the container's name or aliases, so a roll does not
+	// move them to the new container (no leave and rejoin). None is part of
+	// the config hash.
 	Update       string            `json:"update,omitempty"` // "", start-first, stop-first
 	StopGrace    time.Duration     `json:"stop_grace,omitempty"`
 	BuildVersion int               `json:"build_version,omitempty"`
 	PriorHash    string            `json:"prior_hash,omitempty"`
 	IPv4Alt      map[string]string `json:"ipv4_alt,omitempty"` // a second pinned slot per network
+	Unaddressed  bool              `json:"unaddressed,omitempty"`
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

@@ -834,7 +834,7 @@ func SetConfigHash(c *model.Container) error {
 	delete(h.Labels, LabelDeployment)
 	delete(h.Labels, LabelBuildVersion)
 	// The U1 fields describe how a container is replaced, not what runs.
-	h.Update, h.StopGrace, h.BuildVersion, h.PriorHash, h.IPv4Alt = "", 0, 0, "", nil
+	h.Update, h.StopGrace, h.BuildVersion, h.PriorHash, h.IPv4Alt, h.Unaddressed = "", 0, 0, "", nil, false
 	h.Files = slices.Clone(c.Files)
 	for i := range h.Files {
 		if h.Files[i].Reload {

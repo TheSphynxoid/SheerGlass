@@ -140,11 +140,15 @@ listed.
   slot and is replaced stop-first: a cloudflared image or token change
   drops the tunnel for its startup time. Fix: a /28 or larger edge (the
   default is a /24), or a slot taken from the dynamic range.
-- **Caddy has one slot.** In tunnel mode `sg-caddy` is pinned at the one
-  address the public listener trusts, with no alternate, so a Caddy image
-  change is replaced stop-first and routes drop for its restart (a route
-  change does not: the config is reloaded). Fix: a second Caddy slot, which
-  the public listener and cloudflared's origin would both have to accept.
+- **Caddy is replaced stop-first.** `sg-caddy` publishes the host port
+  `127.0.0.1:18080` (`ingress.local_port`), which two containers cannot
+  hold at once, and in tunnel mode it is also pinned at the one address the
+  public listener trusts, with no alternate. So a Caddy image change stops
+  it before its replacement starts, and routes drop for its restart (a
+  route change does not: the config is reloaded). Fix: a second Caddy slot,
+  which the public listener and cloudflared's origin would both have to
+  accept, and the local port moved off the container (or served by
+  another).
 - **The connector briefly loses trust when a node stops rolling.** When
   the ingress node's agent goes back to one without rolling, Caddy's
   config (rewritten before containers change) trusts only the first slot,

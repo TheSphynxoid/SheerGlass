@@ -751,6 +751,7 @@ func TestSetConfigHashIgnoresU1Fields(t *testing.T) {
 	c.BuildVersion = 1
 	c.PriorHash = "p"
 	c.IPv4Alt = map[string]string{"n": "10.0.0.5"}
+	c.Unaddressed = true
 	c.Labels[LabelBuildVersion] = "1"
 	if err := SetConfigHash(&c); err != nil {
 		t.Fatal(err)

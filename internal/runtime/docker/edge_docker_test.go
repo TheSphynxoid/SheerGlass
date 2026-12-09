@@ -98,7 +98,8 @@ func TestOlderEdgeNetworkIsNotRecreatedForItsGateway(t *testing.T) {
 // The tunnel connector rolls start-first between its two pinned slots: a
 // busybox httpd stands in for cloudflared, serving /ready on the metrics
 // port. Each roll's new container takes the slot the running one does not
-// hold, and the old one goes. /ready is checked from inside the container
+// hold, and the old one goes; being Unaddressed, the new one never leaves
+// sg-edge. /ready is checked from inside the container
 // (a Docker check), not by the agent's HTTP probe as on a box: under Docker
 // Desktop (the WSL runner) the host cannot reach container addresses.
 func TestConnectorRollsBetweenSlots(t *testing.T) {
@@ -120,9 +121,12 @@ func TestConnectorRollsBetweenSlots(t *testing.T) {
 		IPv4Alt:  map[string]string{spec.Name: b},
 		Health: &model.Health{Cmd: []string{"wget", "-q", "-O", "/dev/null", "http://127.0.0.1:20241/ready"},
 			Interval: time.Second, Timeout: 2 * time.Second, Retries: 2},
-		Labels:    e.labels(resolve.LabelService, "cloudflared"),
-		StopGrace: 2 * time.Second,
+		Labels:      e.labels(resolve.LabelService, "cloudflared"),
+		StopGrace:   2 * time.Second,
+		Unaddressed: true,
 	}
+	// The connector is never taken off sg-edge to move aliases.
+	e.d.beforeReconnect = func(string) { t.Error("the connector's roll left and rejoined its network") }
 	apply := func(hash, wantIP string) string {
 		t.Helper()
 		c := cfd

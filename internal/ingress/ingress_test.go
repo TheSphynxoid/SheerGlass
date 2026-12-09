@@ -309,8 +309,11 @@ func TestPlatformRollingConnector(t *testing.T) {
 	if !maps.Equal(cfd.IPv4, map[string]string{EdgeNetwork: "10.254.254.2"}) || !maps.Equal(cfd.IPv4Alt, map[string]string{EdgeNetwork: "10.254.254.5"}) {
 		t.Errorf("IPv4 = %v, IPv4Alt = %v", cfd.IPv4, cfd.IPv4Alt)
 	}
-	if cfd.StopGrace != 35*time.Second {
-		t.Errorf("stop grace = %v", cfd.StopGrace)
+	if cfd.StopGrace != 35*time.Second || !cfd.Unaddressed {
+		t.Errorf("stop grace = %v, unaddressed = %v", cfd.StopGrace, cfd.Unaddressed)
+	}
+	if byName(t, cs, CaddyName).Unaddressed {
+		t.Error("caddy is Unaddressed")
 	}
 	if len(cfd.Ports) != 0 || !slices.Equal(cfd.Networks, []string{EdgeNetwork}) {
 		t.Errorf("metrics must stay on sg-edge: ports %v, networks %v", cfd.Ports, cfd.Networks)
@@ -338,7 +341,7 @@ func TestPlatformRollingConnector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfd := byName(t, cs, CloudflaredName); cfd.IPv4Alt != nil || cfd.Health != nil || !slices.Equal(cfd.Cmd, []string{"tunnel", "--no-autoupdate", "run"}) {
+	if cfd := byName(t, cs, CloudflaredName); cfd.IPv4Alt != nil || cfd.Health != nil || cfd.Unaddressed || !slices.Equal(cfd.Cmd, []string{"tunnel", "--no-autoupdate", "run"}) {
 		t.Errorf("/29 connector = %+v %+v %v", cfd.IPv4Alt, cfd.Health, cfd.Cmd)
 	}
 }
