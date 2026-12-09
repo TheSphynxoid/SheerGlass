@@ -1050,7 +1050,8 @@ func (b *buildRuntime) Running(context.Context) ([]runtime.Observed, error) {
 
 // A server older than build_version (a box rolled back from U1) decodes
 // reports strictly and refuses the field: the report must still arrive,
-// without it, and the field is not sent again.
+// without it, and the field is not sent again: a later report goes out
+// without it, at once.
 func TestAnOlderServerRefusingBuildVersionStillGetsReports(t *testing.T) {
 	var mu sync.Mutex
 	var raw []string
@@ -1061,6 +1062,8 @@ func TestAnOlderServerRefusingBuildVersionStillGetsReports(t *testing.T) {
 			case <-time.After(20 * time.Millisecond):
 			case <-r.Context().Done():
 			}
+			// Each poll asks for a report, so a second one follows.
+			w.Header().Set(api.ReportRequestHeader, "1")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -1083,10 +1086,13 @@ func TestAnOlderServerRefusingBuildVersionStillGetsReports(t *testing.T) {
 	runFor(t, a, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(raw) >= 1
+		return len(raw) >= 2
 	})
 	mu.Lock()
 	defer mu.Unlock()
+	if len(raw) < 2 {
+		t.Fatalf("%d reports arrived, want a second one", len(raw))
+	}
 	if refused != 1 {
 		t.Errorf("%d reports refused, want 1 (the same report sent again without the field)", refused)
 	}
