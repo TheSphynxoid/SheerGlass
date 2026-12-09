@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
-	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
@@ -93,12 +92,19 @@ func (d *Driver) createdMounts(ctx context.Context, id string) ([]mount.Mount, e
 }
 
 // sweepFiles removes the files directories of cs's containers that no
-// managed container mounts, once the container that holds the name mounts
+// container mounts, once the managed container that holds the name mounts
 // one of its own (mountedDir): those a finished roll left behind, a roll
-// that stopped before it began, or a crash. A container whose mount is not
-// recognised keeps every directory, and so does each when a managed
-// container's mounts cannot be read. Nothing here fails the apply: a
-// directory that cannot be removed is reported in an event.
+// that stopped before it began, or a crash. It fails closed:
+//   - A directory any listed container mounts, managed or not, stays. An
+//     unmanaged container is only read from the listing, never inspected.
+//   - Each managed container with a mount is inspected for the mounts it
+//     was created with; an error other than NotFound stops the sweep.
+//   - A mount of the platform directory itself stops the sweep.
+//   - A name whose holder mounts none of its directories, or has no
+//     holder, keeps every directory.
+//
+// Nothing here fails the apply: a directory that cannot be removed is
+// reported in an event.
 func (d *Driver) sweepFiles(ctx context.Context, files map[string]fileSet, event func(string, ...any)) {
 	if len(files) == 0 {
 		return
@@ -124,27 +130,53 @@ func (d *Driver) sweepFiles(ctx context.Context, files map[string]fileSet, event
 		event("files directories were not swept: list containers: %v", err)
 		return
 	}
-	// Only a managed container mounts a files directory.
-	mounted := map[string]bool{}
+	mounted := map[string]bool{} // directories in base that a container mounts
+	escapes := func(rel string) bool { return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) }
+	// note records src, the source of one of container name's mounts, when
+	// it is in base. It reports false, with an event, when src is base
+	// itself: then every directory is mounted. A directory above base (a
+	// monitoring agent's /) does not count: it is not a use of the files.
+	note := func(name, src string) bool {
+		if !filepath.IsAbs(src) {
+			return true // a volume's name, or a path from another host
+		}
+		rel, err := filepath.Rel(base, filepath.Clean(src))
+		switch {
+		case err != nil || escapes(rel):
+			return true
+		case rel == ".":
+			event("files directories were not swept: container %s mounts %s", name, base)
+			return false
+		}
+		first, _, _ := strings.Cut(rel, string(filepath.Separator))
+		mounted[filepath.Join(base, first)] = true
+		return true
+	}
 	holder := map[string][]mount.Mount{}
 	for _, c := range list.Items {
-		if !isManaged(c.Labels, d.Selector) || !slices.ContainsFunc(c.Mounts, func(m container.MountPoint) bool { return m.Type == mount.TypeBind }) {
-			continue
+		name := containerName(c)
+		for _, m := range c.Mounts {
+			if !note(name, m.Source) {
+				return
+			}
+		}
+		if !isManaged(c.Labels, d.Selector) || len(c.Mounts) == 0 {
+			continue // an unmanaged container is never inspected
 		}
 		ms, err := d.createdMounts(ctx, c.ID)
 		if cerrdefs.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
-			event("files directories were not swept: inspect %s: %v", containerName(c), err)
+			event("files directories were not swept: inspect %s: %v", name, err)
 			return
 		}
 		for _, m := range ms {
-			if m.Type == mount.TypeBind {
-				mounted[filepath.Clean(m.Source)] = true
+			if !note(name, m.Source) {
+				return
 			}
 		}
-		holder[containerName(c)] = ms
+		holder[name] = ms
 	}
 	for _, name := range slices.Sorted(maps.Keys(extra)) {
 		if _, ok := mountedDir(holder[name], files[name]); !ok {
