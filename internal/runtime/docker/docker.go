@@ -874,7 +874,9 @@ func endpointSettings(c model.Container, n string) (*network.EndpointSettings, e
 // syncNetworks puts the kept container ex on exactly c's networks, live,
 // without restarting it (networkDiff): it joins each network it lacks
 // (endpointSettings), then leaves each managed network c no longer wants.
-// A failed join fails the container; a failed leave is reported in an
+// A join Docker refuses because the container is on the network already
+// (the listing was stale) counts as joined. Any other failed join fails
+// the container; a failed leave is reported in an
 // event and the container stays on that network (which is then not
 // removed either). Leaving is never forced, and Docker's own networks and
 // unmanaged ones are never left.
@@ -886,6 +888,10 @@ func (d *Driver) syncNetworks(ctx context.Context, c model.Container, ex contain
 			return &containerErr{c.Name, err}
 		}
 		if _, err := d.cli.NetworkConnect(ctx, n, client.NetworkConnectOptions{Container: ex.ID, EndpointConfig: es}); err != nil {
+			if alreadyJoined(err) {
+				// The listing was stale: it is on the network already.
+				continue
+			}
 			return &containerErr{c.Name, fmt.Errorf("join network %s: %w", n, err)}
 		}
 		event("connected container %s to network %s", c.Name, n)
@@ -898,6 +904,13 @@ func (d *Driver) syncNetworks(ctx context.Context, c model.Container, ex contain
 		event("disconnected container %s from network %s", c.Name, n)
 	}
 	return nil
+}
+
+// alreadyJoined reports whether err is Docker refusing a network connect
+// because the container is on that network already ("endpoint with name
+// ... already exists in network ...").
+func alreadyJoined(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "already exists in network")
 }
 
 // healthStartPeriod is the StartPeriod given to a roll's new container's
