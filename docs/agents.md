@@ -283,7 +283,11 @@ of two ways:
 - **stop-first**: the old container stops, then the new one starts. This is
   used for everything else, and for `update: stop-first`. A container that
   is not running is always replaced stop-first, and a published host port
-  forces stop-first even with `update: start-first`.
+  forces stop-first even with `update: start-first`. On Docker older than
+  25 (API 1.44) the first health check runs only after the check's
+  `interval`; a service whose first check would come after 10 minutes is
+  replaced stop-first (`health interval too long to roll on this
+  Docker`).
 
 A container whose config did not change still joins and leaves networks
 in place, without a restart. One that would leave the network it was

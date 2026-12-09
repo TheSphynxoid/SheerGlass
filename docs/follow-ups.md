@@ -113,8 +113,9 @@ listed.
   slow.** Without `StartInterval` the first check runs only after
   `Interval`, so the new container's wait to get healthy is stretched to
   at least `Interval` + `Timeout` + 5 s (Docker's 30 s for each unset):
-  a 5-minute interval holds the deploy that long. Fix if it matters: go
-  stop-first in that case, or clamp the interval of the new container.
+  a 5-minute interval holds the deploy that long. Above 10 minutes the
+  service is replaced stop-first instead. Fix if it matters: clamp the
+  interval of the new container.
 - **A roll can wait about twice the health wait.** The new container has
   the health wait (2 min) to get healthy, then up to the health wait again
   to pass its check after it rejoins its networks; a deploy with several
@@ -183,10 +184,6 @@ listed.
   command ends; a check that hangs leaves one such process per attempt.
   Fix: run the check under `timeout` in the container where it has one,
   or kill the exec's process by its pid.
-- **On Docker older than 25 (API 1.44), a roll waits out the first health
-  check with no ceiling.** A check with a long `interval` (say 6h) holds the
-  roll, and the node's whole apply, that long. Fix: a ceiling, with
-  stop-first above it.
 - **A rejoin Docker refuses at its IPv6 address also drops the kept IPv4
   address** (it rejoins unpinned). This needs a daemon that turns IPv6 on
   by default. Fix: retry with the IPv4 address alone first.

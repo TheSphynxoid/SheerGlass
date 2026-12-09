@@ -186,3 +186,42 @@ func TestFirstCheckWait(t *testing.T) {
 		}
 	}
 }
+
+// On a Docker API older than 1.44 a service whose first health check
+// would come after maxFirstCheckWait is replaced stop-first, with a reason;
+// below the ceiling, or on a newer API, it still rolls.
+func TestLongIntervalGoesStopFirstOnOldDocker(t *testing.T) {
+	driver := func(version string) *Driver {
+		cli, err := client.New(client.WithHost("tcp://127.0.0.1:1"), client.WithVersion(version))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return newDriver(cli, t.TempDir())
+	}
+	svc := func(interval time.Duration) model.Container {
+		return model.Container{Name: "sg-a-web", Networks: []string{"sg-a-default"},
+			Health: &model.Health{Cmd: []string{"true"}, Interval: interval, Timeout: 10 * time.Second}}
+	}
+	for _, tc := range []struct {
+		version  string
+		interval time.Duration
+		start    bool
+		why      string
+	}{
+		{"1.43", 6 * time.Hour, false, "health interval too long to roll on this Docker"},
+		{"1.43", 10 * time.Minute, false, "health interval too long to roll on this Docker"},
+		{"1.43", 9 * time.Minute, true, "health check"},
+		{"1.44", 6 * time.Hour, true, "health check"},
+	} {
+		start, why := driver(tc.version).rollMode(svc(tc.interval))
+		if start != tc.start || why != tc.why {
+			t.Errorf("API %s, interval %v: %v, %q; want %v, %q", tc.version, tc.interval, start, why, tc.start, tc.why)
+		}
+	}
+	// A service that is stop-first anyway keeps its own reason.
+	c := svc(6 * time.Hour)
+	c.Update = model.UpdateStopFirst
+	if start, why := driver("1.43").rollMode(c); start || why != "update: stop-first" {
+		t.Errorf("update: stop-first: %v, %q", start, why)
+	}
+}

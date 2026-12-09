@@ -351,7 +351,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			// replacement starts, and it stops only once that is healthy.
 			// Anything else (and a container not running, which serves
 			// nothing) is removed first.
-			startFirst, mode := rollMode(c)
+			startFirst, mode := d.rollMode(c)
 			if startFirst && ex.State == container.StateRunning {
 				if err := d.roll(ctx, c, *ex, dirs, files[c.Name], event); err != nil {
 					return err
@@ -941,6 +941,23 @@ func (d *Driver) firstCheckWait(h *model.Health) time.Duration {
 		timeout = 30 * time.Second
 	}
 	return max(wait, interval+timeout+5*time.Second)
+}
+
+// maxFirstCheckWait is the longest a roll waits for its new container's
+// first health check. A service whose first check would come later (a long
+// interval on a Docker API older than 1.44) is replaced stop-first rather
+// than holding the node's apply for that long.
+const maxFirstCheckWait = 10 * time.Minute
+
+// rollMode is rollMode(c) on this Docker: a service that would roll
+// start-first is replaced stop-first when its new container's first health
+// check could not come within maxFirstCheckWait (firstCheckWait).
+func (d *Driver) rollMode(c model.Container) (startFirst bool, why string) {
+	startFirst, why = rollMode(c)
+	if startFirst && d.firstCheckWait(c.Health) > maxFirstCheckWait {
+		return false, "health interval too long to roll on this Docker"
+	}
+	return startFirst, why
 }
 
 // healthWait is HealthWait, or DefaultHealthWait when unset.
