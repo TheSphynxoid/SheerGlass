@@ -109,23 +109,23 @@ listed.
   calling the old container's address until they resolve again, and fail
   once it exits; reload them after a deploy, or set them to re-resolve
   (nginx: a `resolver` and a variable in `proxy_pass`).
-- **On Docker API older than 1.44 a long health interval never rolls.**
-  Without `StartInterval` the first check runs after `Interval`, so a
-  Docker health check whose `Interval` is at least the agent's health wait
-  (2 min) never passes in time: every deploy of that service fails and
-  keeps the old container. Fix: go stop-first in that case, or clamp the
-  interval.
+- **On Docker API older than 1.44 a long health interval makes a roll
+  slow.** Without `StartInterval` the first check runs only after
+  `Interval`, so the new container's wait to get healthy is stretched to
+  at least `Interval` + `Timeout` + 5 s (Docker's 30 s for each unset):
+  a 5-minute interval holds the deploy that long. Fix if it matters: go
+  stop-first in that case, or clamp the interval of the new container.
+- **A roll can wait about twice the health wait.** The new container has
+  the health wait (2 min) to get healthy, then up to the health wait again
+  to pass its check after it rejoins its networks; a deploy with several
+  rolled services waits for each in turn. Fix if it matters: one deadline
+  for both waits.
 - **Container files are rewritten before a roll.** A service's files
   directory is bind-mounted, and the new files are written in place before
   the new container starts. When the new container never gets healthy, the
   kept old container already sees the new files, and reads them on its
   next reload or restart. Fix: give the new container its own files
   directory and switch only after the roll.
-- **A rolled container keeps only its IPv4 address when it takes the
-  aliases.** It leaves and rejoins each network to gain them; on a
-  dual-stack network its IPv6 address can change, and connections it
-  opened over IPv6 during startup are lost. Fix: pass its IPv6 address
-  too when it rejoins.
 - **A /29 edge keeps one connector slot.** Below a /28 the lower half of
   `sg-edge` holds no fifth host address, so `sg-cloudflared` has no second
   slot and is replaced stop-first: a cloudflared image or token change

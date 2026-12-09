@@ -20,7 +20,8 @@ const quotedCmd = "check-cmd --token=s3cr3t-value"
 
 // execDaemon fakes Docker's exec API for container "new": create answers
 // createStatus (an error quoting the command unless 201), start answers
-// startStatus likewise, and the exec then exits with exit. The container
+// startStatus likewise, and the exec then exits with exit (runs for ever
+// when exit is below 0). The container
 // inspect gives it 127.0.0.1 on network "n".
 func execDaemon(t *testing.T, createStatus, startStatus, exit int) *client.Client {
 	t.Helper()
@@ -49,6 +50,10 @@ func execDaemon(t *testing.T, createStatus, startStatus, exit int) *client.Clien
 			}
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && p == "/exec/e1/json":
+			if exit < 0 {
+				w.Write([]byte(`{"ID":"e1","Running":true}`))
+				return
+			}
 			w.Write([]byte(`{"ID":"e1","Running":false,"ExitCode":` + strconv.Itoa(exit) + `}`))
 		case r.Method == http.MethodGet && p == "/containers/new/json":
 			w.Write([]byte(`{"Id":"new","State":{"Status":"running","Running":true},` +
@@ -134,5 +139,50 @@ func TestWaitFreshHTTP(t *testing.T) {
 				t.Errorf("error %q carries the response", err)
 			}
 		})
+	}
+}
+
+// A check cut short by the apply's cancellation says so; one that runs out
+// its own timeout says that.
+func TestExecCodeCancelledIsNotATimeout(t *testing.T) {
+	d := newDriver(execDaemon(t, http.StatusCreated, http.StatusOK, -1), t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	if _, err := d.execCode(ctx, "new", []string{"true"}, time.Minute); err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Errorf("cancelled: %v", err)
+	}
+	if _, err := d.execCode(context.Background(), "new", []string{"true"}, 300*time.Millisecond); err == nil || !strings.Contains(err.Error(), "did not finish within") {
+		t.Errorf("timed out: %v", err)
+	}
+}
+
+// On a Docker API older than 1.44 the first check runs only after its
+// interval, so a roll waits for at least Interval+Timeout+5s; on a newer
+// one, and for an HTTP check, the health wait.
+func TestFirstCheckWait(t *testing.T) {
+	driver := func(version string) *Driver {
+		cli, err := client.New(client.WithHost("tcp://127.0.0.1:1"), client.WithVersion(version))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := newDriver(cli, t.TempDir())
+		d.HealthWait = 2 * time.Minute
+		return d
+	}
+	long := &model.Health{Cmd: []string{"true"}, Interval: 5 * time.Minute, Timeout: 10 * time.Second}
+	for _, tc := range []struct {
+		version string
+		h       *model.Health
+		want    time.Duration
+	}{
+		{"1.43", long, 5*time.Minute + 15*time.Second},
+		{"1.43", &model.Health{Cmd: []string{"true"}}, 2 * time.Minute},
+		{"1.43", &model.Health{Cmd: []string{"true"}, Interval: 2 * time.Minute}, 2*time.Minute + 35*time.Second},
+		{"1.43", &model.Health{HTTPPath: "/h", Port: 80}, 2 * time.Minute},
+		{"1.44", long, 2 * time.Minute},
+	} {
+		if got := driver(tc.version).firstCheckWait(tc.h); got != tc.want {
+			t.Errorf("API %s, %+v: wait %v, want %v", tc.version, tc.h, got, tc.want)
+		}
 	}
 }

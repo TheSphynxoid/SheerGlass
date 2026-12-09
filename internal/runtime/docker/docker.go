@@ -923,6 +923,26 @@ func (d *Driver) healthStartPeriod() time.Duration {
 	return 0
 }
 
+// firstCheckWait is how long a roll's new container with health check h may
+// take to get healthy: HealthWait, or on a Docker API older than 1.44
+// (which knows no StartInterval, so the first check runs only after
+// Interval) at least Interval+Timeout+5s (Docker's 30 s for each unset),
+// so a long-interval check can still pass its first run.
+func (d *Driver) firstCheckWait(h *model.Health) time.Duration {
+	wait := d.healthWait()
+	if d.healthStartPeriod() > 0 || healthConfig(h, 0) == nil {
+		return wait
+	}
+	interval, timeout := h.Interval, h.Timeout
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return max(wait, interval+timeout+5*time.Second)
+}
+
 // healthWait is HealthWait, or DefaultHealthWait when unset.
 func (d *Driver) healthWait() time.Duration {
 	if d.HealthWait > 0 {
@@ -1020,7 +1040,7 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 	if err != nil {
 		return fail("new container %s: %v; %s", n.Name, err, kept(dropNext(id)))
 	}
-	if err := d.waitHealthy(ctx, id, n.Name); err != nil {
+	if err := d.waitHealthy(ctx, id, n.Name, d.firstCheckWait(c.Health)); err != nil {
 		return fail("new container: %v; %s", err, kept(dropNext(id)))
 	}
 
@@ -1037,11 +1057,14 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		if err != nil {
 			return fail("new container %s: inspect: %v; %s", n.Name, err, kept(dropNext(id)))
 		}
-		had := map[string]netip.Addr{}
+		had, had6 := map[string]netip.Addr{}, map[string]netip.Addr{}
 		if ns := r.Container.NetworkSettings; ns != nil {
 			for net, ep := range ns.Networks {
 				if ep != nil && ep.IPAddress.IsValid() {
 					had[net] = ep.IPAddress
+				}
+				if ep != nil && ep.GlobalIPv6Address.IsValid() {
+					had6[net] = ep.GlobalIPv6Address
 				}
 			}
 		}
@@ -1062,11 +1085,12 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 				return fail("new container %s: leave network %s to take the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
 			}
 			es := &network.EndpointSettings{Aliases: slices.Clone(aliases)}
-			if ip.IsValid() {
-				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
+			if ip.IsValid() || had6[net].IsValid() {
+				// The IPv6 address too, where the network gave it one.
+				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip, IPv6Address: had6[net]}
 			}
 			_, err := d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
-			if err != nil && !pinned && ip.IsValid() && cerrdefs.IsInvalidArgument(err) {
+			if err != nil && !pinned && es.IPAMConfig != nil && cerrdefs.IsInvalidArgument(err) {
 				// Docker takes an address only on a network with a configured
 				// subnet; on any other, the container rejoins unpinned.
 				es.IPAMConfig = nil
@@ -1214,8 +1238,8 @@ func (d *Driver) probeOnce(ctx context.Context, id, name string) (bool, string, 
 // attached, and returns its exit code once it ends (within timeout). Its
 // output is never read; errors carry no Docker text, which could quote
 // the command.
-func (d *Driver) execCode(ctx context.Context, id string, cmd []string, timeout time.Duration) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func (d *Driver) execCode(parent context.Context, id string, cmd []string, timeout time.Duration) (int, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	ex, err := d.cli.ExecCreate(ctx, id, client.ExecCreateOptions{Cmd: cmd})
 	if err != nil {
@@ -1231,18 +1255,20 @@ func (d *Driver) execCode(ctx context.Context, id string, cmd []string, timeout 
 		}
 		select {
 		case <-ctx.Done():
+			if parent.Err() != nil {
+				return 0, errors.New("the check was cancelled")
+			}
 			return 0, fmt.Errorf("the check did not finish within %v", timeout)
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
 
-// waitHealthy waits, up to HealthWait, until container id runs and is
+// waitHealthy waits, up to wait, until container id runs and is
 // healthy: Docker's health check, or else the HTTP check registered under
 // checkName. Running alone is never healthy: a container with neither
 // check fails at once (errNoCheck).
-func (d *Driver) waitHealthy(ctx context.Context, id, checkName string) error {
-	wait := d.healthWait()
+func (d *Driver) waitHealthy(ctx context.Context, id, checkName string, wait time.Duration) error {
 	poll := d.PollEvery
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
