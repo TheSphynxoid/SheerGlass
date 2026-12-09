@@ -184,9 +184,6 @@ listed.
   command ends; a check that hangs leaves one such process per attempt.
   Fix: run the check under `timeout` in the container where it has one,
   or kill the exec's process by its pid.
-- **A rejoin Docker refuses at its IPv6 address also drops the kept IPv4
-  address** (it rejoins unpinned). This needs a daemon that turns IPv6 on
-  by default. Fix: retry with the IPv4 address alone first.
 - **After a crash, the rename-back of an `-old-` container matches on the
   name only.** A removed service named like `web-old-x` could be taken for
   `web`. Fix: match its app and service labels too.

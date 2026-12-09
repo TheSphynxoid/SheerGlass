@@ -1107,9 +1107,15 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip, IPv6Address: had6[net]}
 			}
 			_, err := d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
+			if err != nil && ip.IsValid() && had6[net].IsValid() && cerrdefs.IsInvalidArgument(err) {
+				// Docker takes an address only for a family with a configured
+				// subnet: a refused IPv6 address does not drop the IPv4 one.
+				es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
+				_, err = d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
+			}
 			if err != nil && !pinned && es.IPAMConfig != nil && cerrdefs.IsInvalidArgument(err) {
-				// Docker takes an address only on a network with a configured
-				// subnet; on any other, the container rejoins unpinned.
+				// On a network with no configured subnet at all, the container
+				// rejoins unpinned.
 				es.IPAMConfig = nil
 				_, err = d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
 			}
