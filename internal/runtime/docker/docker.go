@@ -72,6 +72,10 @@ type Driver struct {
 	// may join it, and a run never starts against half-applied state.
 	applyMu sync.Mutex
 
+	// beforeReconnect, when set (tests), is called with a roll's new
+	// container's id once it is healthy, before it rejoins its networks.
+	beforeReconnect func(id string)
+
 	mu      sync.Mutex
 	checks  map[string]httpCheck // container -> HTTP health check, from the last Apply
 	volumes map[string]string    // volume -> directory, from the last Apply
@@ -709,31 +713,39 @@ func (d *Driver) healthWait() time.Duration {
 //  1. c starts as <name>-next-<suffix> with no aliases, so nothing is
 //     sent to it before it is ready;
 //  2. once it is healthy (waitHealthy) it is reconnected to each of its
-//     networks answering to c's aliases and <name> (rollAliases), so the
-//     name resolves to it from then on;
+//     networks, keeping its address there, answering to c's aliases and
+//     <name> (rollAliases), so the name resolves to it from then on; it
+//     must pass a fresh health check after that (waitFresh);
 //  3. ex is renamed <name>-old-<suffix> and the new one takes <name>;
-//  4. ex stops (stop_grace) and is removed. It keeps its aliases until it
-//     exits, and in-flight requests finish.
+//  4. ex stops (stop_grace) and is removed, even if ctx is cancelled. It
+//     keeps its aliases until it exits, and in-flight requests finish.
 //
 // At every failure the name is left on a running container: a new
 // container that never gets healthy (or cannot be created) is removed and
-// ex keeps serving; a failed rename is undone. Rollback steps run even
-// when ctx is cancelled. Errors are containerErrs for c.
+// ex keeps serving; a failed rename is undone. The new container is
+// removed forcibly before it rejoins with the aliases and with stop_grace
+// after. Rollback steps run even when ctx is cancelled. Errors are
+// containerErrs for c.
 func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summary, dirs map[string]string, files fileSet, event func(string, ...any)) error {
 	_, why := rollMode(c)
 	suffix := rollSuffix()
 	n := nextContainer(c, suffix)
 	oldName := c.Name + "-old-" + suffix
+	grace := stopGrace(c)
 	fail := func(format string, args ...any) error {
 		return &containerErr{c.Name, fmt.Errorf(format, args...)}
 	}
-	undo := func() (context.Context, context.CancelFunc) {
-		return context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	undo := func(limit time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), limit)
 	}
-	// dropNext force-removes the new container, by id when known, else by
-	// its name when that names a managed container of this roll.
+	// serving is set once the new container has rejoined a network with
+	// c's aliases: from then on it may hold requests.
+	serving := false
+	// dropNext removes the new container, by id when known, else by its
+	// name when that names a managed container of this roll: forcibly
+	// while it has served nothing, with stop_grace once it may have.
 	dropNext := func(id string) error {
-		uctx, cancel := undo()
+		uctx, cancel := undo(grace + 30*time.Second)
 		defer cancel()
 		if id == "" {
 			r, err := d.cli.ContainerInspect(uctx, n.Name, client.ContainerInspectOptions{})
@@ -748,6 +760,9 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 				return fmt.Errorf("container %s is not this update's", n.Name)
 			}
 			id = r.Container.ID
+		}
+		if serving {
+			return d.remove(uctx, id, grace)
 		}
 		if _, err := d.cli.ContainerRemove(uctx, id, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			return err
@@ -780,33 +795,69 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		return fail("new container %s: %v; %s", n.Name, err, kept(dropNext(id)))
 	}
 	if err := d.waitHealthy(ctx, id, n.Name); err != nil {
-		return fail("new container %v; %s", err, kept(dropNext(id)))
+		return fail("new container: %v; %s", err, kept(dropNext(id)))
 	}
-	// Healthy: it takes c's aliases and name. It has served nothing yet,
-	// so leaving and rejoining its networks cuts no connection.
+
+	// Healthy: it takes c's aliases and name by leaving and rejoining each
+	// network (Docker cannot add an alias to a live endpoint). It has had
+	// no inbound traffic, and it keeps the address it has on each network,
+	// so connections it opened itself see the same local address again.
+	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return fail("new container %s: inspect: %v; %s", n.Name, err, kept(dropNext(id)))
+	}
+	had := map[string]netip.Addr{}
+	if ns := r.Container.NetworkSettings; ns != nil {
+		for net, ep := range ns.Networks {
+			if ep != nil && ep.IPAddress.IsValid() {
+				had[net] = ep.IPAddress
+			}
+		}
+	}
+	if d.beforeReconnect != nil {
+		d.beforeReconnect(id)
+	}
 	aliases := rollAliases(c)
+	var rejoined time.Time
 	for _, net := range n.Networks {
+		ip, pinned := had[net], false
+		if addr, ok := n.IPv4[net]; ok {
+			p, err := netip.ParseAddr(addr)
+			if err != nil {
+				return fail("new container %s: network %s: address %q: %v; %s", n.Name, net, addr, err, kept(dropNext(id)))
+			}
+			ip, pinned = p, true
+		}
 		if _, err := d.cli.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: id}); err != nil {
 			return fail("new container %s: leave network %s to take the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
 		}
 		es := &network.EndpointSettings{Aliases: slices.Clone(aliases)}
-		if addr, ok := n.IPv4[net]; ok {
-			ip, err := netip.ParseAddr(addr)
-			if err != nil {
-				return fail("new container %s: network %s: address %q: %v; %s", n.Name, net, addr, err, kept(dropNext(id)))
-			}
+		if ip.IsValid() {
 			es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
 		}
-		if _, err := d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es}); err != nil {
+		_, err := d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
+		if err != nil && !pinned && ip.IsValid() && cerrdefs.IsInvalidArgument(err) {
+			// Docker takes an address only on a network with a configured
+			// subnet; on any other, the container rejoins unpinned.
+			es.IPAMConfig = nil
+			_, err = d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es})
+		}
+		if err != nil {
 			return fail("new container %s: rejoin network %s with the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
 		}
+		serving = true
+		rejoined = time.Now()
+	}
+	// It must be healthy again after rejoining, before the old one goes.
+	if err := d.waitFresh(ctx, id, n.Name, rejoined); err != nil {
+		return fail("new container after rejoining its networks: %v; %s", err, kept(dropNext(id)))
 	}
 
 	if _, err := d.cli.ContainerRename(ctx, ex.ID, client.ContainerRenameOptions{NewName: oldName}); err != nil {
 		return fail("rename the running container to %s: %v; new container %s", oldName, err, kept(dropNext(id)))
 	}
 	if _, err := d.cli.ContainerRename(ctx, id, client.ContainerRenameOptions{NewName: c.Name}); err != nil {
-		uctx, cancel := undo()
+		uctx, cancel := undo(time.Minute)
 		_, berr := d.cli.ContainerRename(uctx, ex.ID, client.ContainerRenameOptions{NewName: c.Name})
 		cancel()
 		if berr != nil {
@@ -818,11 +869,77 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		return fail("rename %s to %s: %v; renamed the old container back, new container %s", n.Name, c.Name, err, kept(dropNext(id)))
 	}
 
-	if err := d.remove(ctx, ex.ID, stopGrace(c)); err != nil {
+	// The drain finishes even if the apply is cancelled (agent shutdown).
+	uctx, cancel := undo(grace + 30*time.Second)
+	err = d.remove(uctx, ex.ID, grace)
+	cancel()
+	if err != nil {
 		return fail("rolled start-first, but the old container %s was not removed: %v", oldName, err)
 	}
 	event("rolled container %s start-first (%s)", c.Name, why)
 	return nil
+}
+
+// waitFresh waits, up to HealthWait, for a passing health result that
+// started after since: one successful HTTP probe, or a Docker health log
+// entry that started after since with exit code 0. Running alone is never
+// enough (errNoCheck).
+func (d *Driver) waitFresh(ctx context.Context, id, checkName string, since time.Time) error {
+	wait := d.healthWait()
+	poll := d.PollEvery
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		ok, state, err := d.freshHealthy(ctx, id, checkName, since)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("not healthy after %v (%s)", wait, state)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("not healthy (%s): %w", state, ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
+// freshHealthy is one waitFresh check.
+func (d *Driver) freshHealthy(ctx context.Context, id, checkName string, since time.Time) (bool, string, error) {
+	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return false, "", fmt.Errorf("inspect: %w", err)
+	}
+	st := r.Container.State
+	if st == nil || !st.Running {
+		return false, "not running", nil
+	}
+	if st.Health != nil && st.Health.Status != container.NoHealthcheck {
+		for _, l := range st.Health.Log {
+			if l != nil && l.Start.After(since) && l.ExitCode == 0 {
+				return true, "", nil
+			}
+		}
+		return false, "no passing check since rejoining; health " + string(st.Health.Status), nil
+	}
+	d.mu.Lock()
+	chk, ok := d.checks[checkName]
+	d.mu.Unlock()
+	if !ok {
+		return false, "", errNoCheck
+	}
+	var ip netip.Addr
+	if ns := r.Container.NetworkSettings; ns != nil && ns.Networks[chk.network] != nil {
+		ip = ns.Networks[chk.network].IPAddress
+	}
+	h := d.probeContainer(ctx, chk, ip)
+	return h == runtime.HealthOK, "health " + h, nil
 }
 
 // waitHealthy waits, up to HealthWait, until container id runs and is

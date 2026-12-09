@@ -96,6 +96,27 @@ listed.
   upgrade first" without naming `--agent-only`.
 - **The register refusal names only the box-side command.** Also name
   `sheerglass join-token --replace <node>` and the Nodes page.
+- **A start-first roll drains the old container with its aliases.** Once
+  the new container holds the service's name, the old one is renamed and
+  stopped but keeps its network aliases until it exits (up to
+  `stop_grace`). App-to-app calls through an alias (`web`, `api`) can still
+  reach it, and a server that closes its listener on the stop signal
+  refuses them; clients that do not try the next address fail. Calls by
+  container name are not affected. Fix: drain, then disconnect the old
+  container once it has no request in flight; or have apps call each
+  other by container name.
+- **On Docker API older than 1.44 a long health interval never rolls.**
+  Without `StartInterval` the first check runs after `Interval`, so a
+  Docker health check whose `Interval` is at least the agent's health wait
+  (2 min) never passes in time: every deploy of that service fails and
+  keeps the old container. Fix: go stop-first in that case, or clamp the
+  interval.
+- **Container files are rewritten before a roll.** A service's files
+  directory is bind-mounted, and the new files are written in place before
+  the new container starts. When the new container never gets healthy, the
+  kept old container already sees the new files, and reads them on its
+  next reload or restart. Fix: give the new container its own files
+  directory and switch only after the roll.
 
 ## Settings
 

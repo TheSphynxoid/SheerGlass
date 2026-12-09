@@ -23,6 +23,12 @@ import (
 // on its own network.
 func (e *env) rollAssignment(hash string, health []string) (*model.Assignment, string) {
 	v4, _ := subnet()
+	return e.rollAssignmentOn(hash, health, v4)
+}
+
+// rollAssignmentOn is rollAssignment on a network with IPv4 subnet v4
+// ("" lets Docker pick one).
+func (e *env) rollAssignmentOn(hash string, health []string, v4 string) (*model.Assignment, string) {
 	net := e.name("n")
 	web := e.web(hash)
 	web.Networks, web.Aliases = []string{net}, []string{"web"}
@@ -98,13 +104,23 @@ func TestRollStartsNewBeforeStoppingOld(t *testing.T) {
 	}
 	before := e.inspect(name).ID
 	probe := e.probe(e.name("probe"), net, "http://"+name+"/")
-	// The probe reaches web before the roll starts.
+	// The alias probe measures the accepted drain gap: the old container
+	// keeps its aliases until it exits (docs/follow-ups.md).
+	aliasProbe := e.probe(e.name("aprobe"), net, "http://web/")
+	// The probes reach web before the roll starts.
 	deadline := time.Now().Add(20 * time.Second)
-	for !strings.Contains(e.logs(probe), "OK") {
+	for !strings.Contains(e.logs(probe), "OK") || !strings.Contains(e.logs(aliasProbe), "OK") {
 		if time.Now().After(deadline) {
-			t.Fatalf("probe never reached web: %q", e.logs(probe))
+			t.Fatalf("probes never reached web: %q / %q", e.logs(probe), e.logs(aliasProbe))
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+	// The new container keeps its address when it rejoins with the aliases.
+	var nextIP string
+	e.d.beforeReconnect = func(id string) {
+		if ep := e.inspect(id).NetworkSettings.Networks[net]; ep != nil {
+			nextIP = ep.IPAddress.String()
+		}
 	}
 
 	a.Containers[0].ConfigHash = "h2"
@@ -153,7 +169,13 @@ func TestRollStartsNewBeforeStoppingOld(t *testing.T) {
 		t.Errorf("probe failed %d times during the roll (OK %d): %q", n, strings.Count(logs, "OK"), fails)
 	}
 
+	alogs := e.logs(aliasProbe)
+	t.Logf("alias probe (not asserted): %d FAIL, %d OK", strings.Count(alogs, "FAIL"), strings.Count(alogs, "OK"))
+
 	newIP := after.NetworkSettings.Networks[net].IPAddress.String()
+	if nextIP == "" || nextIP != newIP {
+		t.Errorf("new container's address before rejoining %q, after %q", nextIP, newIP)
+	}
 	code, out := e.rawExec(probe, []string{"sh", "-c", "getent hosts " + name + " 2>/dev/null || nslookup " + name})
 	if code != 0 {
 		t.Fatalf("resolve %s: exit %d: %s", name, code, out)
@@ -255,4 +277,37 @@ func TestStopFirstWhenNotRunning(t *testing.T) {
 	if !slices.Contains(rep.Events, want) {
 		t.Errorf("events %q, want %q", rep.Events, want)
 	}
+}
+
+// TestRollOnNetworkWithoutSubnet rolls on a network whose subnet Docker
+// picked: the new container rejoins (with its address where Docker takes
+// one, else unpinned) and the roll succeeds.
+func TestRollOnNetworkWithoutSubnet(t *testing.T) {
+	e := newEnv(t)
+	e.d.HealthWait = 20 * time.Second
+	a, net := e.rollAssignmentOn("h1", wgetHealth, "")
+	name := a.Containers[0].Name
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	var nextIP string
+	e.d.beforeReconnect = func(id string) {
+		if ep := e.inspect(id).NetworkSettings.Networks[net]; ep != nil {
+			nextIP = ep.IPAddress.String()
+		}
+	}
+	a.Containers[0].ConfigHash = "h2"
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply h2: %v (events %q)", err, rep.Events)
+	}
+	after := e.inspect(name)
+	if !after.State.Running || after.Config.Labels[resolve.LabelConfigHash] != "h2" {
+		t.Fatalf("new container: running %v hash %q", after.State.Running, after.Config.Labels[resolve.LabelConfigHash])
+	}
+	ep := after.NetworkSettings.Networks[net]
+	if ep == nil || !containsStr(ep.Aliases, name) {
+		t.Fatalf("endpoint %+v", ep)
+	}
+	t.Logf("address before rejoining %s, after %s", nextIP, ep.IPAddress)
 }
