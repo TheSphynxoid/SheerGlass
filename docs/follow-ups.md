@@ -104,7 +104,11 @@ listed.
   refuses them; clients that do not try the next address fail. Calls by
   container name are not affected. Fix: drain, then disconnect the old
   container once it has no request in flight; or have apps call each
-  other by container name.
+  other by container name. Apps that resolve a name once and cache the
+  address (nginx with a static `upstream`, some connection pools) keep
+  calling the old container's address until they resolve again, and fail
+  once it exits; reload them after a deploy, or set them to re-resolve
+  (nginx: a `resolver` and a variable in `proxy_pass`).
 - **After a crash in a roll, a service left only with its old container
   is replaced without waiting for health.** A crash between a roll's two
   renames leaves `<name>-next-…` serving and `<name>-old-…` draining; the
@@ -156,6 +160,26 @@ listed.
   recreated at the first: for that moment the visitor's address is the
   connector's. Fix: drop the second slot from Caddy only after the
   connector has moved.
+- **An urgent build change cannot be applied before the next deploy.** A
+  release that changes how containers are built (a new build version)
+  applies only at each app's next deploy, which suits a cosmetic change
+  but not a security fix. Fix: a marker in the signed `release.json` that
+  the change is urgent, and after the upgrade is confirmed healthy, a
+  rolling, audited redeploy of each app in turn.
+- **A build version bump raises every rolling node's assignment once.**
+  The recompose after such an upgrade stamps the new build version on
+  every container, so each rolling node gets one new generation. The agent
+  applies it as a no-op: no hash moves, and a build change never
+  rebuilds a container at a recompose. Fix if the extra poll matters:
+  keep the stored build version at a recompose and stamp the new one only
+  at a deploy.
+- **A node that stops rolling recreates its containers once.** When a
+  node's agent is replaced by one without rolling (a rollback to a release
+  before v0.14.0), the server sends it the full config hash again, which
+  no container built with the deploy hash carries: every container on that
+  node is recreated once, stop-first, and returns to the full hash. Fix if
+  needed: have such an agent also match a container on the deploy hash it
+  carries.
 - **The unpinned rejoin is untested.** When Docker refuses the new
   container's own address on a network without a configured subnet, it
   rejoins with whatever address Docker gives. The Docker tested (API 1.54)

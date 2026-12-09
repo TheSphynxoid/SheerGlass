@@ -850,7 +850,16 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    before these records cannot write them; `upgrade.log` still has them.
 
 Apps keep running throughout: they run in Docker, not inside sheerglassd or
-the agent.
+the agent. **What an upgrade restarts:** sheerglassd and the agent, and no
+app container. A release that changes how containers are built applies at
+each app's next deploy (`sheerglass status` names the apps still waiting).
+The box's platform containers are left running too, unless the release
+changes one of their images: a new Caddy image restarts `sg-caddy`, and
+routes drop for its restart (a few seconds). The release's notes in
+docs/releasing.md name such a change. The first time a node's agent can
+roll containers (v0.14.0 or later), the ingress node's tunnel connector
+(`sg-cloudflared`) is replaced once, start-first, to take its two
+addresses.
 
 **When a step fails, it rolls back on its own, and the previous release
 stays intact.** A failed upgrade never changes the previous release's
