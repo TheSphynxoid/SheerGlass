@@ -341,6 +341,11 @@ const (
 	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
 	// Message names the node, never the key.
 	WarnNodeKeyChanged = "node-key-changed"
+	// WarnOlderBuild: a rolling node reports a container of the app (Key)
+	// composed by an older SheerGlass build (ContainerState.BuildVersion
+	// below resolve.BuildVersion); the newer build applies at the app's next
+	// deploy.
+	WarnOlderBuild = "older-build"
 )
 
 // Warning is one thing in Status that needs attention. Its message never
@@ -378,6 +383,11 @@ type ContainerState struct {
 	State  string `json:"state"`            // docker state: "running", "exited", ...
 	Health string `json:"health,omitempty"` // "" (no check), "starting", "healthy", "unhealthy"
 	Error  string `json:"error,omitempty"`  // why it could not be applied or started
+	// BuildVersion is the container's resolve.LabelBuildVersion (0 when it
+	// has none or it does not parse): the build of SheerGlass that composed
+	// it. Only a U1 server stamps the label, so a pre-U1 server never
+	// receives it.
+	BuildVersion int `json:"build_version,omitempty"`
 }
 
 // Event is something the agent wants the owner to know, e.g. a rejected
@@ -556,6 +566,8 @@ type AppDetail struct {
 	LogResources []string `json:"log_resources,omitempty"`
 	// Jobs are the spec's scheduled jobs, by name.
 	Jobs []JobInfo `json:"jobs,omitempty"`
+	// Warnings are the app's own Status warnings (WarnOlderBuild).
+	Warnings []Warning `json:"warnings,omitempty"`
 }
 
 // JobInfo is one scheduled job of the app's latest spec. Next is the next

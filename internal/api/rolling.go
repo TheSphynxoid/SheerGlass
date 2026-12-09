@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"slices"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -123,4 +124,79 @@ func (s *Server) nodeActor(ctx context.Context, org, nodeID string) string {
 		return "node:" + nodeID
 	}
 	return "node:" + name
+}
+
+// olderBuildMessage is the WarnOlderBuild message.
+const olderBuildMessage = "built by an older SheerGlass; applies at the next deploy"
+
+// olderBuildWarnings are Status's WarnOlderBuild warnings of org, one per
+// app (Key) that has a container reported, in the latest report of a
+// rolling node, with a build version below resolve.BuildVersion. It reads
+// only what the nodes last reported and their stored fragments: no Docker
+// call, and the fragments only when some container is older.
+func olderBuildWarnings(ctx context.Context, q *store.Store, org string) ([]Warning, error) {
+	rows, err := q.Q().QueryContext(ctx, `SELECT r.node_id, r.body FROM node_reports r
+		JOIN nodes n ON n.org_id=r.org_id AND n.id=r.node_id
+		WHERE r.org_id=? AND n.rolling<>0`, org)
+	if err != nil {
+		return nil, err
+	}
+	older := map[string][]string{} // node -> older containers
+	for rows.Next() {
+		var node, body string
+		if err := rows.Scan(&node, &body); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var rep Report
+		if json.Unmarshal([]byte(body), &rep) != nil || rep.ContainersUnknown {
+			continue
+		}
+		for _, c := range rep.Containers {
+			// A container reported only with an apply error (no state) is
+			// not one the node runs.
+			if c.State != "" && c.BuildVersion < resolve.BuildVersion {
+				older[node] = append(older[node], c.Name)
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(older) == 0 {
+		return nil, err
+	}
+	rows, err = q.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var apps []string
+	for rows.Next() {
+		var app, node, raw string
+		if err := rows.Scan(&app, &node, &raw); err != nil {
+			return nil, err
+		}
+		if len(older[node]) == 0 || slices.Contains(apps, app) {
+			continue
+		}
+		// Only the container names are read: none is sealed.
+		var f model.Assignment
+		if json.Unmarshal([]byte(raw), &f) != nil {
+			continue
+		}
+		for _, c := range f.Containers {
+			if slices.Contains(older[node], c.Name) {
+				apps = append(apps, app)
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.Sort(apps)
+	out := make([]Warning, 0, len(apps))
+	for _, a := range apps {
+		out = append(out, Warning{Kind: WarnOlderBuild, Key: a, Message: olderBuildMessage})
+	}
+	return out, nil
 }

@@ -268,6 +268,39 @@ Nodes pull the images using the `registry.pull_token` setting (and
 `registry.username`, needed on any registry but ghcr.io). If neither is set,
 they use a `docker login` on the node.
 
+**How a service is replaced.** A deploy changes only the containers whose
+config changed, and each is replaced one of two ways:
+- **start-first**: the new container starts beside the old one, which keeps
+  serving. It is used when the service has a health check, publishes no
+  host port, holds no pinned address, and is not a resource (a database
+  keeps one writer). The new container has 2 minutes to get healthy;
+  otherwise it is removed and the old one keeps serving. Once healthy it
+  rejoins its networks under the service's name and must pass a second
+  check, then the old one stops.
+- **stop-first**: the old container stops, then the new one starts. This is
+  used for everything else, and for `update: stop-first`.
+
+The deploy's events say which, and why: `rolled container sg-a-web
+start-first (health check)`, or `recreated container sg-a-web stop-first
+(config changed; publishes host port 80)`. Two spec fields set it per
+service:
+- `update: start-first` or `update: stop-first`. Without it a service with
+  a health check rolls start-first when it can; `stop-first` is for a
+  program that must never run twice at once. `start-first` needs a health
+  check.
+- `stop_grace: 45s` is how long a stopping container may finish its work
+  before it is killed (1s to 10m). Without it a container gets 30 s, not
+  Docker's 10 s.
+
+When an agent token deploys a change to a service's `update`, the deploy
+is held for a person's approval.
+
+A node gets this once its agent runs this release; an older agent replaces
+every container stop-first, as before. A container built by an older
+SheerGlass keeps running until the app's next deploy applies the new build:
+`sheerglass status` says `<app>: built by an older SheerGlass; applies at
+the next deploy`, and so does the app's page in the UI.
+
 ### Env and secrets
 
 ```sh
@@ -804,10 +837,11 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
-  command, mounts or network of a service, or (in an app that holds
-  secrets) a changed env of a service; runs a one-off command with an image of
-  its own, or one the person has not run in that app before (the same
-  words, in the same service, with the same secret names and env values);
+  command, update mode (`update`), mounts or network of a service, or (in
+  an app that holds secrets) a changed env of a service; runs a one-off
+  command with an image of its own, or one the person has not run in that
+  app before (the same words, in the same service, with the same secret
+  names and env values);
   replaces an import; revokes a token that is not the person's own; or
   saves a setting that moves traffic, DNS, entry points or backups
   (`domain`, `cloudflare.*`, `public.*`, `ingress.*`, `listen.*`,
@@ -1285,6 +1319,11 @@ each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
    database included.
 5. Records `upgrade.started`, then `upgrade.completed` or `upgrade.failed`,
    in the audit log.
+
+An upgrade of SheerGlass, of the server or of an agent, restarts no app
+container. A change in how SheerGlass builds containers applies to an app
+at its next deploy; until then `sheerglass status` names the app (`built by
+an older SheerGlass; applies at the next deploy`).
 
 **Agents follow the server.** Nothing to run: once the server runs a
 release, the agents on the other nodes upgrade to it themselves, one node at

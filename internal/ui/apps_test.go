@@ -602,3 +602,21 @@ func TestUPlotDataShape(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", b, want)
 	}
 }
+
+// TestAppPageShowsOlderBuild: once the node says it can roll, a container
+// it reports with no build version is named as built by an older
+// SheerGlass on the app's page.
+func TestAppPageShowsOlderBuild(t *testing.T) {
+	f := newSecretsFixture(t)
+	c, id := overviewNode(t, f)
+	const msg = "built by an older SheerGlass; applies at the next deploy"
+	if b := getPage(t, f, "/apps/galerie"); strings.Contains(b, msg) {
+		t.Fatal("a legacy node's containers are named as older")
+	}
+	if _, err := c.Poll(context.Background(), id, 0, ""); err != nil { // says rolling=1
+		t.Fatal(err)
+	}
+	if b := getPage(t, f, "/apps/galerie"); !strings.Contains(b, msg) {
+		t.Error("the app page does not say its containers were built by an older SheerGlass")
+	}
+}

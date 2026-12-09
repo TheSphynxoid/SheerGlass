@@ -21,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
 
@@ -999,5 +1000,41 @@ func TestHTTPClientWithPinsIsPinned(t *testing.T) {
 	// A pin that is not one fails closed.
 	if _, err := HTTPClient("nonsense").Get(srv.URL); err == nil {
 		t.Error("a malformed pin trusted the server")
+	}
+}
+
+// TestPollSendsRollingCapability: every poll says the agent can roll a
+// container (rolling=1), so the server turns U1 on for its node.
+func TestPollSendsRollingCapability(t *testing.T) {
+	fs := newFakeServer(t)
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), &fakeRuntime{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, func() bool { return fs.polls() >= 2 })
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for _, q := range fs.queries {
+		if !strings.Contains(q, "rolling=1") {
+			t.Errorf("poll query %q: want rolling=1", q)
+		}
+	}
+}
+
+func TestToStatesCarriesBuildVersion(t *testing.T) {
+	got := toStates([]runtime.Observed{
+		{Name: "one", State: "running", Labels: map[string]string{resolve.LabelBuildVersion: "1"}},
+		{Name: "none", State: "running"},
+		{Name: "bad", State: "running", Labels: map[string]string{resolve.LabelBuildVersion: "x"}},
+	})
+	want := map[string]int{"one": 1, "none": 0, "bad": 0}
+	if len(got) != len(want) {
+		t.Fatalf("states %v", got)
+	}
+	for _, s := range got {
+		if s.BuildVersion != want[s.Name] {
+			t.Errorf("%s: build version %d, want %d", s.Name, s.BuildVersion, want[s.Name])
+		}
 	}
 }

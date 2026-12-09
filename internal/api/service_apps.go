@@ -154,8 +154,8 @@ func (s *Service) Apps(ctx context.Context, org string) ([]AppSummary, error) {
 }
 
 // App returns one app: its summary, the latest spec with an explanation
-// of each value, the containers its nodes report and its last
-// DefaultDeployments deployments.
+// of each value, the containers its nodes report, its last
+// DefaultDeployments deployments and its own warnings (WarnOlderBuild).
 func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 	raw, version, err := s.st.LatestSpec(ctx, org, app)
 	if errors.Is(err, store.ErrNotFound) {
@@ -232,6 +232,15 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 	}
 	if d.Deployments, err = s.Deployments(ctx, org, app, DefaultDeployments); err != nil {
 		return AppDetail{}, err
+	}
+	older, err := olderBuildWarnings(ctx, s.st, org)
+	if err != nil {
+		return AppDetail{}, err
+	}
+	for _, w := range older {
+		if w.Key == app {
+			d.Warnings = append(d.Warnings, w)
+		}
 	}
 	return d, nil
 }

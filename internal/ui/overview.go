@@ -278,6 +278,8 @@ func warnLine(w api.Warning) pages.WarnLine {
 		return pages.WarnLine{Word: "Settings", Message: w.Message}
 	case api.WarnRecoveryKey:
 		return pages.WarnLine{Word: "Recovery key", Message: w.Message}
+	case api.WarnOlderBuild:
+		return pages.WarnLine{Word: "Build", Message: w.Key + ": " + w.Message}
 	}
 	return pages.WarnLine{Word: "Warning", Message: w.Message}
 }

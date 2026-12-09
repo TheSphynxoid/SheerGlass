@@ -181,6 +181,11 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	for _, c := range d.Containers {
 		p.Containers = append(p.Containers, pages.ContainerRow{Node: c.Node, Name: c.Name, State: c.State, Health: c.Health, Error: c.Error})
 	}
+	for _, w := range d.Warnings {
+		if w.Kind == api.WarnOlderBuild {
+			p.OlderBuild = w.Message
+		}
+	}
 	ds, err := u.svc.Deployments(ctx, org, app, timelineDeployments)
 	if err != nil {
 		return p, err

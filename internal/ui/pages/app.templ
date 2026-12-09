@@ -111,6 +111,9 @@ type AppProps struct {
 	Node        string
 	Spec        []SpecRow
 	Containers  []ContainerRow
+	// OlderBuild is the WarnOlderBuild message when a container of the app
+	// was built by an older SheerGlass ("" otherwise).
+	OlderBuild  string
 	Deployments []DeployRow
 	// Live is whether the latest deployment is still running: only then
 	// does the timeline connect to its event stream.

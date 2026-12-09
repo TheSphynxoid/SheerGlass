@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/registry"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 )
@@ -570,12 +572,17 @@ func (a *Agent) registryHosts() []string {
 	return hosts
 }
 
-// toStates converts observed containers. It copies only names, states and
-// engine messages: nothing from a model.Container's Env reaches a report.
+// toStates converts observed containers. It copies only names, states,
+// engine messages and the build version label (0 when missing or not a
+// number): nothing from a model.Container's Env reaches a report.
 func toStates(obs []runtime.Observed) []api.ContainerState {
 	out := make([]api.ContainerState, 0, len(obs))
 	for _, o := range obs {
-		out = append(out, api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error})
+		bv, err := strconv.Atoi(o.Labels[resolve.LabelBuildVersion])
+		if err != nil || bv < 0 {
+			bv = 0
+		}
+		out = append(out, api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv})
 	}
 	return out
 }

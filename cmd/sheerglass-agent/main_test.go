@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -324,7 +326,14 @@ func newKeyPlane(t *testing.T) *keyPlane {
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
 	kp := &keyPlane{}
-	h := api.New(api.Options{Store: st, Audit: log, PollTimeout: 100 * time.Millisecond}).Handler()
+	// A poll says rolling=1, which recomposes the node: that reads the
+	// vault (the local backup target's password).
+	master := make([]byte, secrets.KeySize)
+	if _, err := rand.Read(master); err != nil {
+		t.Fatal(err)
+	}
+	vault := secrets.New(st, log, master)
+	h := api.New(api.Options{Store: st, Audit: log, Vault: vault, PollTimeout: 100 * time.Millisecond}).Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/assignment") {
 			kp.polls.Add(1)

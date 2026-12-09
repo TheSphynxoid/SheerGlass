@@ -39,8 +39,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, p principa
 // the control plane's own off-box backup; then the warnings: the state not
 // backed up off-box, each failed backup job, each settings group whose
 // latest apply failed, an update available, each job whose latest finished
-// run failed or timed out and, until ConfirmRecoveryKey, the recovery key
-// not confirmed.
+// run failed or timed out, each app with a container built by an older
+// SheerGlass (WarnOlderBuild) and, until ConfirmRecoveryKey, the recovery
+// key not confirmed.
 func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 	out := Status{Apps: []AppStatus{}, Nodes: []NodeStatus{}, Warnings: []Warning{}}
 	var err error
@@ -127,6 +128,11 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, legacy...)
+	older, err := olderBuildWarnings(ctx, s.st, org)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, older...)
 	rot, err := s.log.List(ctx, org, audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
 	if err != nil {
 		return Status{}, err

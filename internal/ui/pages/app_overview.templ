@@ -64,6 +64,11 @@ templ AppOverview(p AppProps) {
 templ ContainersPanel(p AppProps) {
 	<section class="panel" aria-labelledby="containers-h">
 		<h2 id="containers-h" class="section-title">Containers</h2>
+		if p.OlderBuild != "" {
+			@components.Banner(components.BannerWarn, "Build", nil) {
+				{ "Some containers: " + p.OlderBuild }
+			}
+		}
 		if len(p.Containers) == 0 {
 			<p class="panel-note">No node has reported a container for this app yet.</p>
 		} else {

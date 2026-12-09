@@ -466,10 +466,10 @@ func (c *Client) Poll(ctx context.Context, nodeID string, after int64, version s
 // PollKey is Poll that, with rotate, also asks for a key-rotation challenge
 // (an agent with a staged key does): the answer's KeyChallenge is a nonce
 // sealed to the node's current key. Every poll says the agent can open
-// sealed values (seal=1).
+// sealed values (seal=1) and roll a container (rolling=1).
 func (c *Client) PollKey(ctx context.Context, nodeID string, after int64, version string, rotate bool) (PollAnswer, error) {
 	var out model.Assignment
-	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1"
+	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1&" + rollingCapability + "=1"
 	if rotate {
 		path += "&" + rotateQuery + "=1"
 	}
