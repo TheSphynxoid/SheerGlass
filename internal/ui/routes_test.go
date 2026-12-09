@@ -42,7 +42,7 @@ var serviceReads = []string{
 	// entries (the operator's reads are recorded in the platform log), and a read
 	// which only writes audit entries counts as a read.
 	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites",
-	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
+	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "Grants", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
 // serviceWrites are the *api.Service methods that change state or write an
@@ -54,7 +54,7 @@ var serviceWrites = []string{
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
 	"SetSecret", "SetBackupSecret", "SetPlatformSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
 	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
-	"CreateToken", "RevokeToken", "LeaveOrg",
+	"CreateToken", "RevokeToken", "RevokeGrant", "LeaveOrg",
 	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
 	"SetOperator", "UnlockAccount", "ResetTOTP",
 	"RotateTOTP", "ConfirmRotateTOTP", // the first returns the new seed, shown once

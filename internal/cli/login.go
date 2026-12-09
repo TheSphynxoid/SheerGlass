@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	loginUsage        = "login [--org slug] [--confirm] [--pin sha256:...]"
+	loginUsage        = "login [--org slug] [--confirm] [--pin sha256:...] | login --agent [--org slug] [--scope S ...]"
 	orgUsage          = "org use <slug>"
 	acceptInviteUsage = "accept-invite <code> [--pin sha256:...]"
 	// confirmTries is how many codes accept-invite asks for.
@@ -131,6 +132,9 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 	f := c.newFlags("login", loginUsage)
 	org := f.String("org", "", "organisation slug (default: your first by name)")
 	confirm := f.Bool("confirm", false, "confirm a new account's authenticator code (after accept-invite)")
+	agent := f.Bool("agent", false, "sign in as an agent: a person approves a code in the browser (needs the public address as the server)")
+	var scopes listFlags
+	f.Var(&scopes, "scope", "with --agent: a scope to ask for (read, deploy, write, secrets, admin; repeatable; default read)")
 	f.addPinFlag()
 	pos, err := f.parse(args)
 	if err != nil {
@@ -139,7 +143,101 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 	if len(pos) != 0 {
 		return f.usageError()
 	}
+	if *agent {
+		if *confirm {
+			return errors.New("--agent and --confirm do not go together")
+		}
+		return c.loginAgent(ctx, f, *org, scopes)
+	}
+	if len(scopes) > 0 {
+		return errors.New("--scope is for --agent")
+	}
 	return c.signIn(ctx, f, *org, *confirm)
+}
+
+// loginAgent is the device flow for an agent (RFC 8628): it prints the
+// address and code the person enters in a browser, polls until they
+// decide, and writes the agent token file (access token, refresh token,
+// expiry). The device code never leaves this function; nothing secret is
+// printed. The organisation is chosen by the person on the approval page
+// (org is only said to them here).
+func (c *CLI) loginAgent(ctx context.Context, f *flags, org string, scopes []string) error {
+	cfg, err := c.config(f)
+	if err != nil {
+		return err
+	}
+	if len(scopes) == 0 {
+		scopes = []string{string(api.ScopeRead)}
+	}
+	if _, err := api.ParseScopes(scopes); err != nil {
+		return err
+	}
+	cl, err := c.apiClient(cfg, "")
+	if err != nil {
+		return err
+	}
+	da, err := cl.StartDevice(ctx, strings.Join(scopes, " "))
+	if perr := c.savePinIfAnswered(f, err); perr != nil {
+		return perr
+	}
+	if err != nil {
+		return deviceErr(err)
+	}
+	fmt.Fprintf(c.Stdout, "Ask the person to open\n\n    %s\n\nand enter the code\n\n    %s\n\n", da.VerificationURI, da.UserCode)
+	if org != "" {
+		fmt.Fprintf(c.Stdout, "They should choose the organisation %s on that page.\n", org)
+	}
+	fmt.Fprintf(c.Stdout, "The code works for %d minutes. Waiting for approval...\n", max(da.ExpiresIn/60, 1))
+	interval := time.Duration(da.Interval) * time.Second
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(da.ExpiresIn)*time.Second+time.Minute)
+	defer cancel()
+	for {
+		if err := c.sleep(ctx, interval); err != nil {
+			return errors.New("gave up waiting for the approval; nothing was written")
+		}
+		res, err := cl.PollDevice(ctx, da.DeviceCode)
+		var oe *api.OAuthError
+		switch {
+		case err == nil:
+			tf := tokenFile{Access: res.AccessToken, Refresh: res.RefreshToken, Expires: c.now().Add(time.Duration(res.ExpiresIn) * time.Second)}
+			if tf.Access == "" || tf.Refresh == "" {
+				return errors.New("the server sent no token")
+			}
+			if err := writeAgentToken(cfg.TokenFile, tf); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.Stdout, "approved: agent token written to %s; it lasts an hour and renews itself while the approval lasts\n", cfg.TokenFile)
+			return nil
+		case errors.As(err, &oe) && oe.Code == "authorization_pending":
+		case errors.As(err, &oe) && oe.Code == "slow_down":
+			interval += 5 * time.Second
+		case errors.As(err, &oe) && oe.Code == "access_denied":
+			return errors.New("the person denied the request; nothing was written")
+		case errors.As(err, &oe) && oe.Code == "expired_token":
+			return errors.New("the code expired before it was approved; run `sheerglass login --agent` again")
+		default:
+			return deviceErr(err)
+		}
+	}
+}
+
+// deviceErr words a refusal of the device endpoints for the person.
+func deviceErr(err error) error {
+	var oe *api.OAuthError
+	if errors.As(err, &oe) {
+		if oe.Code == "temporarily_unavailable" {
+			wait := ""
+			if oe.RetryAfter > 0 {
+				wait = fmt.Sprintf(" in %d minutes", max(oe.RetryAfter/60, 1))
+			}
+			return fmt.Errorf("agent sign-in is busy or limited: try again%s", wait)
+		}
+		return fmt.Errorf("agent sign-in refused: %s", oe.Code)
+	}
+	return err
 }
 
 // orgUse signs in again for another organisation.

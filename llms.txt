@@ -14,9 +14,22 @@ To operate SheerGlass (deploy, env and secrets, imports, backups, upgrades),
 read docs/agents.md first. It is enough on its own and is kept in step with the
 CLI by a test. To change the code, read AGENTS.md.
 
+## Getting access as an agent
+
+An agent needs no password. Point the CLI at the box's public address
+(`https://<public hostname>`; agent access needs the public entry, not the
+private listener) and run `sheerglass login --agent`: it prints a code, a
+person approves it in a browser (choosing the organisation, scopes and how
+long it lasts), and the CLI keeps the token renewed. An OAuth client (an MCP
+client, say) finds the endpoints from
+`https://<public hostname>/.well-known/oauth-authorization-server`. The
+person sees and revokes it on the Tokens page or with `sheerglass grants`.
+See [Agent access](docs/agents.md#agent-access).
+
 ## Operating
 
 - [Operating guide for agents](docs/agents.md): rules, workflows and commands
+- [Agent access](docs/agents.md#agent-access): `sheerglass login --agent`, grants, revoking
 - [Runs, jobs and copying files out](docs/agents.md#runs-jobs-and-copying-files-out): one-off commands, scheduled jobs and `sheerglass cp`
 - [DNS and domains](docs/agents.md#cloudflare-zones): managed Cloudflare zones, and changing an app's domain with `sheerglass domain set` (see [An app's domain](docs/agents.md#an-apps-domain)), and listing or deleting the DNS records SheerGlass created with `sheerglass dns list` and `sheerglass dns delete` (see [DNS records and tunnel routes](docs/agents.md#dns-records-and-tunnel-routes))
 - [Installing, upgrading, rolling back, settings reference](docs/install.md)

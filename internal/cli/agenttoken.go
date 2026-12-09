@@ -1,0 +1,187 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+)
+
+// An agent's token file is JSON, not a bare token (the first byte is
+// `{`): the access token (one hour), the refresh token that renews it, and
+// when the access token expires. Mode 0600, like any token file.
+
+const (
+	// renewWindow is how long before expiry the CLI renews.
+	renewWindow = 60 * time.Second
+	// lockStale is how old a refresh lock must be to be taken as left
+	// behind by a process that died.
+	lockStale = 30 * time.Second
+	// lockWait is how long a command waits for another's refresh.
+	lockWait = 2 * time.Minute
+	// lockStep is how often it looks again.
+	lockStep = 25 * time.Millisecond
+	// refreshTimeout bounds one refresh request.
+	refreshTimeout = 30 * time.Second
+)
+
+// errAgentAccessEnded is what a refresh the server refuses (the grant was
+// revoked, replaced or ended) tells the person to do.
+var errAgentAccessEnded = errors.New("agent access ended (it was revoked, replaced or ran out): " +
+	"run `sheerglass login --agent` again and have the person approve it")
+
+// tokenFile is a token file's content: a plain token, or an agent's pair.
+type tokenFile struct {
+	Access  string
+	Refresh string // "" for a plain token
+	Expires time.Time
+}
+
+// agentFileJSON is the JSON an agent's token file holds.
+type agentFileJSON struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+func (t tokenFile) agent() bool { return t.Refresh != "" }
+
+// needsRenewal: an agent's access token that expires within renewWindow
+// (or has).
+func (t tokenFile) needsRenewal(now time.Time) bool {
+	return t.agent() && !now.Add(renewWindow).Before(t.Expires)
+}
+
+// readTokenFile reads the token file at path: a JSON object (first byte
+// `{`) is an agent's, anything else a plain token. Errors name the file,
+// never its content.
+func readTokenFile(path string) (tokenFile, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return tokenFile{}, fmt.Errorf("owner token: %w", err)
+	}
+	s := strings.TrimSpace(string(b))
+	if s == "" {
+		return tokenFile{}, fmt.Errorf("owner token file %s is empty", path)
+	}
+	if s[0] != '{' {
+		return tokenFile{Access: s}, nil
+	}
+	var j agentFileJSON
+	if err := json.Unmarshal([]byte(s), &j); err != nil || j.AccessToken == "" {
+		return tokenFile{}, fmt.Errorf("token file %s is not a valid agent token file: run `sheerglass login --agent` again", path)
+	}
+	return tokenFile{Access: j.AccessToken, Refresh: j.RefreshToken, Expires: j.ExpiresAt}, nil
+}
+
+// writeAgentToken replaces the token file with an agent's JSON, atomically,
+// mode 0600.
+func writeAgentToken(path string, t tokenFile) error {
+	b, err := json.Marshal(agentFileJSON{AccessToken: t.Access, RefreshToken: t.Refresh, ExpiresAt: t.Expires.UTC()})
+	if err != nil {
+		return err
+	}
+	return writeTokenContent(path, string(b))
+}
+
+// now is the CLI's clock.
+func (c *CLI) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+// sleep waits d, or until ctx ends.
+func (c *CLI) sleep(ctx context.Context, d time.Duration) error {
+	if c.Sleep != nil {
+		return c.Sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// lockTokenFile takes <path>.lock (created exclusively) and returns its
+// release. A lock older than lockStale is a dead process's: it is removed
+// and the take retried. Waits up to lockWait for a live one.
+func lockTokenFile(ctx context.Context, path string) (func(), error) {
+	lock := path + ".lock"
+	deadline := time.Now().Add(lockWait)
+	for {
+		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			f.Close()
+			return func() { os.Remove(lock) }, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, fmt.Errorf("token file lock %s: %w", lock, err)
+		}
+		if fi, err := os.Stat(lock); err == nil && time.Since(fi.ModTime()) > lockStale {
+			os.Remove(lock)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("token file lock %s: another sheerglass command is still renewing the token; remove the file if none is", lock)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(lockStep):
+		}
+	}
+}
+
+// renewAgentToken renews the agent token in cfg's token file: it takes the
+// lock, reads the file again (another command may have renewed it while it
+// waited), and only if it still needs it exchanges the refresh token and
+// writes the new pair. Never prints or returns a token in an error.
+func (c *CLI) renewAgentToken(cfg Config) (tokenFile, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), lockWait+refreshTimeout)
+	defer cancel()
+	unlock, err := lockTokenFile(ctx, cfg.TokenFile)
+	if err != nil {
+		return tokenFile{}, err
+	}
+	defer unlock()
+	tf, err := readTokenFile(cfg.TokenFile)
+	if err != nil {
+		return tokenFile{}, err
+	}
+	if !tf.needsRenewal(c.now()) {
+		return tf, nil
+	}
+	cl, err := c.apiClient(cfg, "")
+	if err != nil {
+		return tokenFile{}, err
+	}
+	rctx, rcancel := context.WithTimeout(ctx, refreshTimeout)
+	defer rcancel()
+	res, err := cl.RefreshOAuth(rctx, tf.Refresh)
+	if err != nil {
+		var oe *api.OAuthError
+		if errors.As(err, &oe) && (oe.Code == "invalid_grant" || oe.Code == "invalid_client") {
+			return tokenFile{}, errAgentAccessEnded
+		}
+		return tokenFile{}, fmt.Errorf("renewing the agent token: %w", err)
+	}
+	tf = tokenFile{Access: res.AccessToken, Refresh: res.RefreshToken, Expires: c.now().Add(time.Duration(res.ExpiresIn) * time.Second)}
+	if tf.Refresh == "" || tf.Access == "" {
+		return tokenFile{}, errors.New("renewing the agent token: the server sent no token")
+	}
+	if err := writeAgentToken(cfg.TokenFile, tf); err != nil {
+		return tokenFile{}, err
+	}
+	return tf, nil
+}

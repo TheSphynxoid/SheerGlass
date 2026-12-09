@@ -152,6 +152,8 @@ var routeTable = []route{
 	{"GET /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleTokens},
 	{"POST /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleCreateToken},
 	{"DELETE /v1/tokens/{id}", needs(PermRead), ClassPublic, (*Server).handleRevokeToken},
+	{"GET /v1/grants", needs(PermRead), ClassPublic, (*Server).handleGrants},
+	{"DELETE /v1/grants/{id}", needs(PermRead), ClassPublic, (*Server).handleRevokeGrant},
 	{"POST /v1/signin", anyone, ClassPublic, (*Server).handleSignIn},
 	{"POST /v1/invites/accept", anyone, ClassPublic, (*Server).handleAcceptInvite},
 	{"POST /v1/account/totp", anyone, ClassPublic, (*Server).handleConfirmTOTP},

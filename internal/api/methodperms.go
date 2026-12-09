@@ -74,6 +74,7 @@ var MethodPerms = map[string]Perm{
 	"Settings":           PermRead,
 	"Status":             PermRead,
 	"Tokens":             PermRead, // the caller's own, and integration tokens for owners and admins
+	"Grants":             PermRead, // the caller's own agent grants; the organisation's for owners and admins
 	"TelemetryOn":        PermRead,
 	"UpdateAvailable":    PermRead,
 	"UpdateInfo":         PermRead,
@@ -85,6 +86,8 @@ var MethodPerms = map[string]Perm{
 	// RevokeToken refuses others' tokens to all but owners and admins.
 	"LeaveOrg":    PermRead,
 	"RevokeToken": PermRead,
+	// Likewise for grants: RevokeGrant checks own-or-manager itself.
+	"RevokeGrant": PermRead,
 	// Any member may create its own tokens: CreateToken bounds each scope
 	// by the caller's role and the calling token's perms.
 	"CreateToken": PermRead,
@@ -200,6 +203,7 @@ var neverForAgents = map[string]bool{
 	"PendingAuthorize":     true,
 	"ConsentDevice":        true,
 	"ConsentCode":          true,
+	"RevokeGrant":          true,
 }
 
 // neverForAgentsWhat is what each method does, for the refusal: "agents
@@ -215,6 +219,7 @@ var neverForAgentsWhat = map[string]string{
 	"PendingAuthorize":     "look up a consent request",
 	"ConsentDevice":        "grant consent",
 	"ConsentCode":          "grant consent",
+	"RevokeGrant":          "revoke grants",
 }
 
 // refuseAgent is the KindForbidden refusal when a is an agent calling

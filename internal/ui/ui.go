@@ -149,6 +149,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/tokens", api.ClassPublic}, page, needRead, (*UI).tokensPage},
 	{Route{http.MethodPost, "/tokens", api.ClassPublic}, action, needRead, (*UI).createToken},
 	{Route{http.MethodPost, "/tokens/{id}/revoke", api.ClassPublic}, action, needRead, (*UI).revokeToken},
+	{Route{http.MethodPost, "/grants/{id}/revoke", api.ClassPublic}, action, needRead, (*UI).revokeGrant},
 	// The consent pages for agent access: public entry only (publicOnly).
 	{Route{http.MethodGet, "/device", api.ClassPublic}, page, needRead, (*UI).devicePage},
 	{Route{http.MethodPost, "/device", api.ClassPublic}, action, needRead, (*UI).deviceConsent},

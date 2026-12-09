@@ -898,6 +898,20 @@ func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	return err
 }
 
+// Grants lists the caller's agent grants (the organisation's, for owners
+// and admins).
+func (c *Client) Grants(ctx context.Context) ([]GrantView, error) {
+	var out []GrantView
+	_, err := c.do(ctx, http.MethodGet, "/v1/grants", c.Token, nil, &out)
+	return out, err
+}
+
+// RevokeGrant ends an agent grant by id, with its tokens.
+func (c *Client) RevokeGrant(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/grants/"+seg(id), c.Token, nil, nil)
+	return err
+}
+
 // SignIn signs in with an account's password and TOTP code and returns a
 // token for body.Org (the first organisation by name when empty), shown
 // once. It needs no token.

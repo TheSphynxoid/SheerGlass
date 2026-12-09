@@ -11,6 +11,14 @@ type TokenRow struct {
 	CanRevoke bool
 }
 
+// GrantRow is one agent grant of the Tokens page. Never a token.
+type GrantRow struct {
+	ID, Client, Account, Scopes string
+	Created, Expires, LastUsed  string
+	// CanRevoke: the session may revoke this grant.
+	CanRevoke bool
+}
+
 // NewToken is a token just made: shown once, in the answer to the post
 // that made it, and on no other page.
 type NewToken struct {
@@ -34,6 +42,7 @@ type TokensProps struct {
 	Layout      components.LayoutProps
 	CSRF        string
 	Rows        []TokenRow
+	Grants      []GrantRow
 	Scopes      []ScopeChoice
 	Expiries    []ExpiryChoice
 	Integration bool
@@ -91,6 +100,54 @@ templ Tokens(p TokensProps) {
 											<label class="check">
 												<input type="checkbox" name="confirm" value="yes"/>
 												<span>{ "Revoke " + t.Name }</span>
+											</label>
+											<button type="submit" class="btn">Revoke</button>
+										</form>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+		</section>
+		<section class="panel" aria-labelledby="grants-h">
+			<h2 id="grants-h" class="section-title">Agent access</h2>
+			<p class="panel-note">Each row is one person's approval for an agent (a coding assistant or another client) to act for them. Revoking it ends the agent's access at once.</p>
+			if len(p.Grants) == 0 {
+				<p class="panel-note">No agent has access.</p>
+			} else {
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Agent</th>
+							<th scope="col">Acts as</th>
+							<th scope="col">Scopes</th>
+							<th scope="col">Approved</th>
+							<th scope="col">Expires</th>
+							<th scope="col">Last used</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, g := range p.Grants {
+							<tr>
+								<td>
+									<b>{ g.Client }</b>
+									<div class="cell-muted">{ g.ID }</div>
+								</td>
+								<td>{ g.Account }</td>
+								<td class="cell-muted">{ g.Scopes }</td>
+								<td class="cell-muted whitespace-nowrap">{ g.Created }</td>
+								<td class="cell-muted whitespace-nowrap">{ g.Expires }</td>
+								<td class="cell-muted whitespace-nowrap">{ g.LastUsed }</td>
+								<td class="cell-end whitespace-nowrap">
+									if g.CanRevoke {
+										<form class="action-form" method="post" action={ templ.SafeURL("/grants/" + g.ID + "/revoke") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<label class="check">
+												<input type="checkbox" name="confirm" value="yes"/>
+												<span>{ "Revoke access of " + g.Client }</span>
 											</label>
 											<button type="submit" class="btn">Revoke</button>
 										</form>

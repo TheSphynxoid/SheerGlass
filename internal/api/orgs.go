@@ -764,6 +764,9 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 		if t.Kind == kindBox {
 			continue // the box's own: sheerglassd box-token replaces it
 		}
+		if t.Kind == kindAgent {
+			continue // an agent's hourly access token: Grants lists the grant
+		}
 		own := a.Account != "" && t.AccountID == a.Account
 		if !own && !manager {
 			continue

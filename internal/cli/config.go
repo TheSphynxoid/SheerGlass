@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -58,22 +57,19 @@ func loadConfig(path string) (Config, error) {
 
 // readToken reads the owner token from path; errors name the file, never
 // its content.
+// A JSON file (an agent's, see readTokenFile) yields its access token.
 func readToken(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("owner token: %w", err)
-	}
-	token := strings.TrimSpace(string(b))
-	if token == "" {
-		return "", fmt.Errorf("owner token file %s is empty", path)
-	}
-	return token, nil
+	t, err := readTokenFile(path)
+	return t.Access, err
 }
 
 // writeToken replaces the token file's content with token, mode 0600,
 // through a temporary file in the same directory (made 0700 if missing).
 // Errors name the file, never the token.
-func writeToken(path, token string) error {
+func writeToken(path, token string) error { return writeTokenContent(path, token) }
+
+// writeTokenContent is writeToken for any content of a token file.
+func writeTokenContent(path, token string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("token file: %w", err)

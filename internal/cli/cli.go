@@ -26,6 +26,8 @@ const usage = `usage: sheerglass <command> [flags] [args]
 commands:
   login [--org slug] [--confirm] [--pin sha256:...]
                                  (sign in with your account, password and authenticator code; writes a 12-hour token)
+  login --agent [--org slug] [--scope S ...]
+                                 (for an agent: prints a code for the person to approve in the browser; the token renews itself)
   org use <slug>                 (sign in again, for another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
   accept-invite <code> [--pin sha256:...]
@@ -72,6 +74,8 @@ commands:
   tokens create --name N --scope S... [--integration] [--expires D]
                                  (an API token, shown once)
   tokens revoke <id>
+  grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
+  grants revoke <id>             (end an agent's access at once)
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
   platform accounts [--json]     (operators: every account, its TOTP, lock and organisations)
   platform accounts operator <account> on|off --reason "..."
@@ -132,6 +136,10 @@ type CLI struct {
 	RunRetry, RunCall time.Duration
 	// Version is this build's version ("" prints "dev").
 	Version string
+	// Now is the clock for token renewal and expiry (nil: time.Now); Sleep
+	// waits between agent sign-in polls (nil: a timer).
+	Now   func() time.Time
+	Sleep func(context.Context, time.Duration) error
 }
 
 func (c *CLI) version() string {
@@ -228,6 +236,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.invite(ctx, args)
 	case "tokens":
 		return c.tokens(ctx, args)
+	case "grants":
+		return c.grants(ctx, args)
 	case "platform":
 		return c.platform(ctx, args)
 	case "login":
@@ -355,11 +365,16 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	token, err := readToken(cfg.TokenFile)
+	tf, err := readTokenFile(cfg.TokenFile)
 	if err != nil {
 		return nil, err
 	}
-	return c.apiClient(cfg, token)
+	if tf.needsRenewal(c.now()) {
+		if tf, err = c.renewAgentToken(cfg); err != nil {
+			return nil, err
+		}
+	}
+	return c.apiClient(cfg, tf.Access)
 }
 
 // configPath is the config file's path.

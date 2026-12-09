@@ -75,6 +75,16 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 			Scopes: joinScopes(t.Scopes), Created: stamp(t.CreatedAt, ""), Expires: stamp(t.ExpiresAt, "never"), LastUsed: stamp(t.LastUsed, "never"),
 			CanRevoke: manager || (t.Account != "" && t.Account == q.actor.Name)})
 	}
+	gs, err := u.svc.Grants(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	for _, g := range gs {
+		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Account: g.Account, Scopes: joinScopes(g.Scopes),
+			Created: stamp(g.Created, ""), Expires: stamp(g.Expires, "never"), LastUsed: stamp(g.LastUsed, "never"),
+			CanRevoke: manager || g.Account == q.actor.Name})
+	}
 	for _, s := range scopeHints {
 		if q.actor.Perms.Has(scopeNeed(s.scope)) {
 			p.Scopes = append(p.Scopes, pages.ScopeChoice{Name: string(s.scope), Hint: s.hint})
@@ -92,6 +102,21 @@ func joinScopes(ss []string) string {
 		out += s
 	}
 	return out
+}
+
+// revokeGrant ends an agent grant, after the box was ticked.
+func (u *UI) revokeGrant(w http.ResponseWriter, r *http.Request, q *request) {
+	var err error
+	if formValue(r, "confirm") != "yes" {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to revoke the agent's access. Nothing was changed."}
+	} else {
+		err = u.svc.RevokeGrant(r.Context(), u.actor(q), r.PathValue("id"))
+	}
+	if err != nil {
+		u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }
 
 // createToken makes a token and answers with it, once: this response is the

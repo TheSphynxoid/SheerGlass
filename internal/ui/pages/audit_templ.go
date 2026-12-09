@@ -44,7 +44,7 @@ type AuditProps struct {
 	NewestHref string
 }
 
-var auditSources = []string{"cli", "ui", "agent", "system"}
+var auditSources = []string{"cli", "ui", "agent", "oauth", "system"}
 
 // auditSourceOptions is the known sources, plus cur when the URL names another.
 func auditSourceOptions(cur string) []string {

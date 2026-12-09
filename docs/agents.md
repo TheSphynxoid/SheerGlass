@@ -22,13 +22,15 @@ These come before everything else in this guide.
    the session, and an approval covers only what it named. Read-only commands
    are fine without asking: `status`, `apps`, `app`, `env`, `secret list`,
    `settings list|get|explain`, `logs`, `metrics`, `audit`, `backup list`,
-   `dns list`, `zones`, `docs`, `members`, `tokens`.
+   `dns list`, `zones`, `docs`, `members`, `tokens`, `grants`.
 2. **Never print a secret.** Secret values go in on stdin
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
    so don't run it unless the owner asks for that value to be shown.
    `login`, `org use` and `accept-invite` ask for a person's password and
-   authenticator code: leave them to that person.
+   authenticator code: leave them to that person. An agent signs in with
+   `login --agent` instead (see Agent access): a person approves it in a
+   browser.
 3. **Touch only SheerGlass's own things.** On a box, SheerGlass's containers,
    networks and volumes carry the label `sheerglass.managed=true` and are
    named `sg-*`. Leave every other container alone, and treat other projects'
@@ -705,6 +707,70 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   and no token, and the next call with a code confirms it). A refusal is
   401 with one body for every reason. Answers carrying a token or the URI are
   `Cache-Control: no-store`.
+
+### Agent access
+
+An agent gets access without a person's password: the agent runs
+`login --agent`, the person approves a code in a browser, and the agent
+holds a token that acts as that person, limited to what they approved.
+
+```sh
+sheerglass login --agent [--org acme] [--scope deploy ...]   # the agent runs this; the person approves in a browser
+sheerglass grants [--json]                                   # the agent access people approved (yours; owners and admins: the organisation's)
+sheerglass grants revoke <id>                                # end an agent's access at once (a person runs it, not an agent)
+```
+
+- **It needs the public entry.** Agent sign-in is served on
+  `https://<public hostname>` only. Set `server` (or `--server`) to that
+  address first; against the private listener the command stops with
+  "agent sign-in needs the public entry: set the server to https://<public
+  hostname>". The same address serves the discovery documents
+  (`/.well-known/oauth-authorization-server` and
+  `/.well-known/oauth-protected-resource`) that an OAuth client (an MCP
+  client, say) reads to find the rest.
+- **What the agent does.** `login --agent` prints an address
+  (`https://<public hostname>/device`) and a code (`XXXX-XXXX`), then waits
+  (the code works for 10 minutes). Tell the person to open the address,
+  sign in, check that the code is the one you printed, and approve; they
+  should approve only a code you started just now. `--scope` (repeatable;
+  default `read`) is what you ask for; the person can narrow it, never
+  widen it. They also choose the organisation (`--org` names the one to
+  choose; it is a hint, the person decides) and how long the access lasts
+  (8 hours, 24 hours, 7 days or the organisation's maximum, setting
+  `agents.max_grant_days`, default 30 days). Nothing secret is printed.
+- **The token file** (`token_file`) then holds JSON, not a bare token:
+  `{"access_token","refresh_token","expires_at"}`, mode 0600. The access
+  token lasts one hour; every command renews it by itself when it expires
+  within a minute, holding `<token file>.lock` while it does (a second
+  command waits and uses the renewed token). If the renewal is refused
+  (revoked, replaced, ended) the command says to run `sheerglass login
+  --agent` again. Never print or copy the file's content.
+- **What the token can do.** It acts as the person, in the organisation they
+  chose, with the scopes they approved, and never more than their role
+  allows today (a demotion applies at once). It works on both listeners. It
+  never holds the operator permission. Whatever the scopes, an agent cannot
+  mint tokens, invites or platform invites, replace an authenticator, accept
+  an invite, grant consent or revoke grants: those answer 403 "agents
+  cannot ...; ask the person to do it".
+- **A new approval replaces the old one.** When a person approves the same
+  agent again, the earlier grant ends (audited `oauth.grant_replaced`).
+- **Seeing and revoking.** The Tokens page of the web UI has an "Agent
+  access" table, and `sheerglass grants` lists the same: who approved, which
+  agent, scopes, when it ends, when it was last used. A person revokes
+  their own with `grants revoke <id>` (or the Revoke button); owners and
+  admins revoke any of the organisation's. Revoking ends the access token and
+  the refresh token at once. The agent's hourly access tokens are not
+  listed by `tokens`. Removing a member, lowering their role, replacing
+  their authenticator or ending their tokens ends their grants too.
+- Audit: grant, refresh, replace and revoke entries have source `oauth`,
+  the person as actor, and the client and grant ids in the data. The audit
+  page's source filter has `oauth`.
+- API (a person's token; an agent may list but not revoke):
+  `GET /v1/grants` (answers `[{"id","client_id","client","account","scopes",
+  "created","last_used","expires"}]`), `DELETE /v1/grants/{id}`. The OAuth
+  endpoints are `POST /oauth/device_authorization`, `POST /oauth/token`,
+  `POST /oauth/register`, `POST /oauth/revoke` and the browser's
+  `/oauth/authorize`, all on the public entry.
 
 ### Organisations, members and tokens
 

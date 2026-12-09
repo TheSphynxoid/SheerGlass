@@ -547,6 +547,24 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 	}
 	var res OAuthTokens
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		// A new consent replaces the live grant of the same client, person
+		// and organisation: its scopes and tokens end with it.
+		old, err := tx.Grants(ctx, g.OrgID, g.AccountID)
+		if err != nil {
+			return err
+		}
+		for _, o := range old {
+			if o.ClientID != g.ClientID || !o.ExpiresAt.After(now) {
+				continue
+			}
+			if err := tx.DeleteGrant(ctx, o.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if _, err := s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.grant_replaced", Target: g.ID,
+				Data: map[string]any{"old_grant": o.ID, "new_grant": g.ID}}); err != nil {
+				return err
+			}
+		}
 		if err := tx.PutGrant(ctx, g); err != nil {
 			return err
 		}
@@ -556,7 +574,7 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 		if res, err = s.issueTokens(ctx, tx, g, "", now); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.grant.issue", Target: g.ID,
+		_, err = s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.grant.issue", Target: g.ID,
 			Data: map[string]any{"kind": c.Kind, "scopes": g.Scopes, "expires_at": g.ExpiresAt.Format(time.RFC3339)}})
 		return err
 	})

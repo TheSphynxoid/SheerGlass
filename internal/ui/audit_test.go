@@ -28,7 +28,7 @@ func TestAuditPageNewestFirstAndFilters(t *testing.T) {
 	if i1 < 0 || i2 < 0 || i2 > i1 {
 		t.Errorf("not newest first: first at %d, second at %d", i1, i2)
 	}
-	for _, want := range []string{"Chain verified", `name="source"`, `name="actor"`, `name="action"`, `name="app"`} {
+	for _, want := range []string{"Chain verified", `name="source"`, `name="actor"`, `name="action"`, `name="app"`, `<option value="oauth"`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the audit page lacks %q", want)
 		}
