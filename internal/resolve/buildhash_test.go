@@ -143,6 +143,9 @@ func TestStampBuildPriorHash(t *testing.T) {
 		{"legacy other", &model.Container{ConfigHash: "other"}, ""},
 		{"u1 carry", &model.Container{BuildVersion: 1, ConfigHash: d, PriorHash: "p0"}, "p0"},
 		{"u1 changed", &model.Container{BuildVersion: 1, ConfigHash: "other", PriorHash: "p0"}, ""},
+		// A U1 container carries the deploy hash: one whose hash is the
+		// legacy L is no proof of anything.
+		{"u1 with the legacy hash", &model.Container{BuildVersion: 1, ConfigHash: l, PriorHash: "p0"}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,5 +223,24 @@ func TestStampBuildKeepsBuildOutsideADeploy(t *testing.T) {
 		if c.BuildVersion != tc.want || c.Labels[LabelBuildVersion] != strconv.Itoa(tc.want) {
 			t.Errorf("%s: build version %d, label %q, want %d", tc.name, c.BuildVersion, c.Labels[LabelBuildVersion], tc.want)
 		}
+	}
+}
+
+// StampBuild writes its labels to a copy: the map it was given (a stored
+// fragment's, say) is left as it was.
+func TestStampBuildClonesLabels(t *testing.T) {
+	c := goldenContainer()
+	if err := SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	shared := c.Labels
+	if err := StampBuild(&c, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := shared[LabelBuildVersion]; ok {
+		t.Error("StampBuild wrote the build version into the map it was given")
+	}
+	if c.Labels[LabelBuildVersion] != "1" {
+		t.Errorf("stamped labels %v", c.Labels)
 	}
 }

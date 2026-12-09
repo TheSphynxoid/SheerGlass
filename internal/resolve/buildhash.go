@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -40,9 +41,18 @@ type deployView struct {
 	Labels    map[string]string   `json:"labels,omitempty"`
 }
 
-// DeployHash hashes what a container runs, and nothing about how it is
-// rolled, networked or logged beyond the driver. It is stable across a
-// change in how SheerGlass builds containers (see BuildVersion).
+// DeployHash is the config hash of a container on a rolling node: a change
+// in it recreates the container. It covers what the container runs (the
+// fields of deployView: image, env, mounts, aliases, limits, ports, health,
+// command, files, pinned addresses, log driver, and the labels outside
+// sheerglass.*) and nothing about how it is rolled (update, stop_grace),
+// which networks it joins (those are joined and left live), its build
+// version or prior hash, its log options, or a Reload file's content
+// (rewritten in place). It is stable across a change in how SheerGlass
+// builds containers (see BuildVersion), and across releases as long as
+// deployView and the model types it marshals (Mount, PortBinding, Health,
+// File) only gain omitempty fields. A sealed container has no deploy
+// hash: it is taken of plaintext.
 func DeployHash(c model.Container) (string, error) {
 	if len(c.Sealed) != 0 {
 		return "", fmt.Errorf("container %s: deploy hash after sealing", c.Name)
@@ -104,6 +114,8 @@ func StampBuild(c *model.Container, old *model.Container) error {
 	c.PriorHash = prior
 	c.ConfigHash = d
 	c.BuildVersion = build
+	// A copy: c's labels map may be shared (a fragment's, say).
+	c.Labels = maps.Clone(c.Labels)
 	if c.Labels == nil {
 		c.Labels = map[string]string{}
 	}
