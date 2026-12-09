@@ -124,6 +124,12 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string
 	if !risk.Risky {
 		return r, true
 	}
+	if trailingJSON(body) {
+		// The handlers read the first value; the approver would be shown
+		// no body. Refuse before anything is held.
+		writeError(w, http.StatusBadRequest, "the request body has data after its JSON value")
+		return nil, false
+	}
 	masked, hash, err := canonicalRequest(req, risk.SecretFields)
 	if err != nil {
 		internalError(w, err)
@@ -564,4 +570,16 @@ func (s *Server) handleApprovalState(w http.ResponseWriter, r *http.Request, p p
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
+}
+
+// trailingJSON reports whether body starts with a JSON value and has more
+// than whitespace after it.
+func trailingJSON(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var v json.RawMessage
+	if dec.Decode(&v) != nil {
+		return false
+	}
+	var rest json.RawMessage
+	return dec.Decode(&rest) != io.EOF
 }
