@@ -1,0 +1,166 @@
+package resolve
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+)
+
+func mustDeploy(t *testing.T, c model.Container) string {
+	t.Helper()
+	h, err := DeployHash(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// TestDeployHashGolden pins the deploy hash of a fixed container. It may
+// never change: a change would recreate every container on every node.
+func TestDeployHashGolden(t *testing.T) {
+	const want = "2bc1228ae54a248072fb26e3b1d0f773a241c0d85dca9c8ca6f453135cf804de"
+	if got := mustDeploy(t, goldenContainer()); got != want {
+		t.Fatalf("deploy hash = %s, want %s", got, want)
+	}
+}
+
+func TestDeployHashIgnores(t *testing.T) {
+	base := func() model.Container {
+		c := goldenContainer()
+		c.Files = []model.File{{Path: "/etc/x/c.conf", Content: []byte("a"), Reload: true}}
+		return c
+	}
+	want := mustDeploy(t, base())
+	cases := map[string]func(c *model.Container){
+		"networks":    func(c *model.Container) { c.Networks = []string{"sg-a-default", "sg-edge"} },
+		"deployment":  func(c *model.Container) { c.Labels[LabelDeployment] = "d2" },
+		"build label": func(c *model.Container) { c.Labels[LabelBuildVersion] = "9" },
+		"hash label":  func(c *model.Container) { c.Labels[LabelConfigHash] = "zz" },
+		"org label":   func(c *model.Container) { c.Labels[LabelOrg] = "other" },
+		"log opts":    func(c *model.Container) { c.Log.Opts["max-size"] = "20m" },
+		"update":      func(c *model.Container) { c.Update = model.UpdateStopFirst },
+		"stop grace":  func(c *model.Container) { c.StopGrace = time.Minute },
+		"prior hash":  func(c *model.Container) { c.PriorHash = "p" },
+		"build ver":   func(c *model.Container) { c.BuildVersion = 3 },
+		"secret env":  func(c *model.Container) { c.SecretEnv = []string{"A"} },
+		"reload file": func(c *model.Container) { c.Files[0].Content = []byte("b") },
+	}
+	for name, f := range cases {
+		c := base()
+		f(&c)
+		if got := mustDeploy(t, c); got != want {
+			t.Errorf("%s changed the deploy hash", name)
+		}
+	}
+}
+
+func TestDeployHashCovers(t *testing.T) {
+	base := func() model.Container {
+		c := goldenContainer()
+		c.Files = []model.File{{Path: "/etc/x/c.conf", Content: []byte("a")}}
+		return c
+	}
+	want := mustDeploy(t, base())
+	cases := map[string]func(c *model.Container){
+		"image":      func(c *model.Container) { c.Image = "img@sha256:01" },
+		"env":        func(c *model.Container) { c.Env["A"] = "2" },
+		"cmd":        func(c *model.Container) { c.Cmd = []string{"run"} },
+		"mounts":     func(c *model.Container) { c.Mounts = []model.Mount{{Volume: "v", ContainerPath: "/d"}} },
+		"aliases":    func(c *model.Container) { c.Aliases = []string{"web", "w2"} },
+		"health":     func(c *model.Container) { c.Health.HTTPPath = "/x" },
+		"cpus":       func(c *model.Container) { c.CPUs = 1 },
+		"memory":     func(c *model.Container) { c.MemoryMB = 512 },
+		"ports":      func(c *model.Container) { c.Ports = []model.PortBinding{{HostPort: 80, ContainerPort: 80}} },
+		"ipv4":       func(c *model.Container) { c.IPv4 = map[string]string{"n": "10.0.0.2"} },
+		"ipv4 alt":   func(c *model.Container) { c.IPv4Alt = map[string]string{"n": "10.0.0.3"} },
+		"log driver": func(c *model.Container) { c.Log.Driver = "fluentd" },
+		"file":       func(c *model.Container) { c.Files[0].Content = []byte("b") },
+		"label":      func(c *model.Container) { c.Labels["x"] = "y" },
+	}
+	for name, f := range cases {
+		c := base()
+		f(&c)
+		if got := mustDeploy(t, c); got == want {
+			t.Errorf("%s did not change the deploy hash", name)
+		}
+	}
+}
+
+func TestDeployHashRefusesSealed(t *testing.T) {
+	c := model.Container{Name: "c", Image: "i", Env: map[string]string{"A": "sgs1.secretvalue", "B": "plainvalue"}, SecretEnv: []string{"A"}, Sealed: []string{"A"}}
+	_, err := DeployHash(c)
+	if err == nil || !strings.Contains(err.Error(), "deploy hash after sealing") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, v := range c.Env {
+		if strings.Contains(err.Error(), v) {
+			t.Fatalf("error carries an env value: %v", err)
+		}
+	}
+}
+
+func TestStampBuildPriorHash(t *testing.T) {
+	fresh := func() model.Container {
+		c := goldenContainer()
+		if err := SetConfigHash(&c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	l := fresh().ConfigHash
+	d := mustDeploy(t, goldenContainer())
+	if l == d {
+		t.Fatal("legacy and deploy hash coincide; the test proves nothing")
+	}
+	cases := []struct {
+		name string
+		old  *model.Container
+		want string
+	}{
+		{"nil old", nil, ""},
+		{"legacy matching", &model.Container{ConfigHash: l}, l},
+		{"legacy other", &model.Container{ConfigHash: "other"}, ""},
+		{"u1 carry", &model.Container{BuildVersion: 1, ConfigHash: d, PriorHash: "p0"}, "p0"},
+		{"u1 changed", &model.Container{BuildVersion: 1, ConfigHash: "other", PriorHash: "p0"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fresh()
+			if err := StampBuild(&c, tc.old); err != nil {
+				t.Fatal(err)
+			}
+			if c.PriorHash != tc.want {
+				t.Errorf("PriorHash = %q, want %q", c.PriorHash, tc.want)
+			}
+			if c.ConfigHash != d || c.Labels[LabelConfigHash] != c.ConfigHash {
+				t.Errorf("config hash %q, label %q, want %q", c.ConfigHash, c.Labels[LabelConfigHash], d)
+			}
+			if c.Labels[LabelBuildVersion] != "1" || c.BuildVersion != 1 {
+				t.Errorf("build version %d, label %q", c.BuildVersion, c.Labels[LabelBuildVersion])
+			}
+		})
+	}
+}
+
+func TestStripU1(t *testing.T) {
+	c := goldenContainer()
+	c.Update = model.UpdateStartFirst
+	c.StopGrace = time.Second
+	c.BuildVersion = 1
+	c.PriorHash = "p"
+	c.IPv4Alt = map[string]string{"n": "10.0.0.5"}
+	c.ConfigHash = "h"
+	c.Labels[LabelBuildVersion] = "1"
+	StripU1(&c)
+	if c.Update != "" || c.StopGrace != 0 || c.BuildVersion != 0 || c.PriorHash != "" || c.IPv4Alt != nil {
+		t.Fatalf("not stripped: %+v", c)
+	}
+	if _, ok := c.Labels[LabelBuildVersion]; ok {
+		t.Fatal("build-version label kept")
+	}
+	if c.ConfigHash != "h" {
+		t.Fatal("ConfigHash touched")
+	}
+}
