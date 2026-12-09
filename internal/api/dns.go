@@ -41,8 +41,12 @@ type DNSRow struct {
 	// dns.change entry that names them), or the app using it now.
 	App        string `json:"app,omitempty"`
 	Deployment string `json:"deployment,omitempty"`
-	// InUse: a deployed app is routed on this host.
-	InUse    bool      `json:"in_use"`
+	// InUse: a deployed app is routed on this host, or SheerGlass itself
+	// uses it (UsedBy).
+	InUse bool `json:"in_use"`
+	// UsedBy names what of SheerGlass's own uses the host when no app
+	// does: UsedByPublicEntry for the public entry's hostname.
+	UsedBy   string    `json:"used_by,omitempty"`
 	Created  time.Time `json:"created,omitempty"`
 	Modified time.Time `json:"modified,omitempty"`
 	ID       string    `json:"id"`
@@ -51,9 +55,26 @@ type DNSRow struct {
 
 // RouteRow is one host in the tunnel's ingress.
 type RouteRow struct {
-	Host  string `json:"host"`
-	App   string `json:"app,omitempty"`
-	InUse bool   `json:"in_use"`
+	Host   string `json:"host"`
+	App    string `json:"app,omitempty"`
+	UsedBy string `json:"used_by,omitempty"`
+	InUse  bool   `json:"in_use"`
+}
+
+// UsedByPublicEntry marks the public entry's hostname (public.hostname):
+// SheerGlass routes it to its own sign-in and agent endpoints.
+const UsedByPublicEntry = "public entry"
+
+// platformHosts maps each host SheerGlass itself uses in org to what uses
+// it: the public entry's hostname, in the default organisation, while the
+// public entry is on (tunnel or direct). Such a host is in use even though
+// no app is routed on it, so its record is never offered for deletion.
+func (s *Service) platformHosts(org string, snap *settings.Snapshot) map[string]string {
+	out := map[string]string{}
+	if org == s.settings.DefaultOrg() && snap.Public.Mode != settings.PublicOff && snap.Public.Hostname != "" {
+		out[normHost(snap.Public.Hostname)] = UsedByPublicEntry
+	}
+	return out
 }
 
 // DNSView is the DNS and routes page. Warnings say what could not be
@@ -207,6 +228,7 @@ func (s *Service) DNS(ctx context.Context, org string) (DNSView, error) {
 	if err != nil {
 		return v, err
 	}
+	platform := s.platformHosts(org, snap)
 	for _, z := range zones {
 		recs, err := cf.ManagedRecords(ctx, z.ID)
 		if err != nil {
@@ -222,11 +244,18 @@ func (s *Service) DNS(ctx context.Context, org string) (DNSView, error) {
 		for _, r := range recs {
 			h := normHost(r.Name)
 			app, inUse := used[h]
-			if !r.Managed && !inUse && !tagged[h] {
+			by := ""
+			if !inUse {
+				by = platform[h]
+			}
+			if !r.Managed && !inUse && by == "" && !tagged[h] {
 				continue
 			}
 			row := DNSRow{Zone: z.Name, Host: h, Type: r.Type, Target: r.Content, Managed: r.Managed,
-				InUse: r.Managed && inUse, Created: r.Created, Modified: r.Modified, ID: r.ID, ZoneID: z.ID}
+				InUse: r.Managed && (inUse || by != ""), Created: r.Created, Modified: r.Modified, ID: r.ID, ZoneID: z.ID}
+			if r.Managed && by != "" {
+				row.UsedBy = by
+			}
 			if r.Managed {
 				row.App, row.Deployment = s.lastWriter(ctx, org, r.Name)
 				if inUse {
@@ -255,7 +284,11 @@ func (s *Service) DNS(ctx context.Context, org string) (DNSView, error) {
 		}
 		for _, h := range hosts {
 			app, ok := used[normHost(h)]
-			v.Routes = append(v.Routes, RouteRow{Host: h, App: app, InUse: ok})
+			row := RouteRow{Host: h, App: app, InUse: ok}
+			if by := platform[normHost(h)]; !ok && by != "" {
+				row.UsedBy, row.InUse = by, true
+			}
+			v.Routes = append(v.Routes, row)
 		}
 		slices.SortFunc(v.Routes, func(a, b RouteRow) int { return strings.Compare(a.Host, b.Host) })
 	}
@@ -315,6 +348,10 @@ func (s *Service) DeleteDNS(ctx context.Context, a Actor, zoneID, id string) err
 	if err != nil {
 		note(host, "refused", "cannot tell whether the record is in use: "+err.Error())
 		return serviceErr(KindUnavailable, "cannot tell whether %s is in use, so it was not deleted (%v); fix the app's spec or overrides first", host, err)
+	}
+	if by := s.platformHosts(a.Org, snap)[host]; by != "" {
+		note(host, "refused", "in use by the "+by)
+		return serviceErr(KindConflict, "%s is the public entry's hostname (public.hostname), so SheerGlass uses it: turn the public entry off (public.mode off) before deleting its record", host)
 	}
 	if app, ok := used[host]; ok {
 		note(host, "refused", "in use by app "+app)

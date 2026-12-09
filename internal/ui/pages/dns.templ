@@ -8,6 +8,9 @@ type DNSRecordRow struct {
 	Kind                     components.BadgeKind
 	State                    string // in use, unused or not managed
 	App, Deployment          string
+	// UsedBy names what of SheerGlass's own uses the host (the public
+	// entry) when no app does.
+	UsedBy                   string
 	Created, Updated         string
 	ZoneID, ID               string
 	// Deletable: a tagged record no deployed app uses.
@@ -16,8 +19,8 @@ type DNSRecordRow struct {
 
 // DNSRouteRow is one host in the tunnel's ingress.
 type DNSRouteRow struct {
-	Host, App, State string
-	Kind             components.BadgeKind
+	Host, App, UsedBy, State string
+	Kind                     components.BadgeKind
 }
 
 // DNSProps is the DNS page.
@@ -56,6 +59,7 @@ templ DNS(p DNSProps) {
 					<p class="panel-note">No DNS record yet. Records appear once an app with a domain is deployed in a managed zone.</p>
 				}
 			} else {
+				<div class="table-wrap">
 				<table class="tbl">
 					<thead>
 						<tr>
@@ -84,30 +88,36 @@ templ DNS(p DNSProps) {
 										if r.Deployment != "" {
 											<div class="cell-sub">{ r.Deployment }</div>
 										}
+									} else if r.UsedBy != "" {
+										SheerGlass ({ r.UsedBy })
 									} else {
 										—
 									}
 								</td>
 								<td class="cell-muted whitespace-nowrap">{ r.Created }</td>
 								<td class="cell-muted whitespace-nowrap">{ r.Updated }</td>
-								<td class="cell-end whitespace-nowrap">
+								<td class="cell-end">
 									if r.Deletable {
-										<form class="action-form" method="post" action="/dns/delete">
-											<input type="hidden" name="csrf" value={ p.CSRF }/>
-											<input type="hidden" name="zone" value={ r.ZoneID }/>
-											<input type="hidden" name="id" value={ r.ID }/>
-											<label class="check">
-												<input type="checkbox" name="confirm" value="yes"/>
-												<span>Delete the record of { r.Host }</span>
-											</label>
-											<button type="submit" class="btn">Delete record</button>
-										</form>
+										<details class="row-action">
+											<summary class="btn"><span class="when-closed">Delete…</span><span class="when-open">Cancel</span></summary>
+											<form class="confirm-form" method="post" action="/dns/delete">
+												<input type="hidden" name="csrf" value={ p.CSRF }/>
+												<input type="hidden" name="zone" value={ r.ZoneID }/>
+												<input type="hidden" name="id" value={ r.ID }/>
+												<label class="check">
+													<input type="checkbox" name="confirm" value="yes"/>
+													<span>Delete the record of { r.Host }</span>
+												</label>
+												<button type="submit" class="btn btn-danger">Delete record</button>
+											</form>
+										</details>
 									}
 								</td>
 							</tr>
 						}
 					</tbody>
 				</table>
+				</div>
 				<p class="panel-note">A record that a deployed app uses cannot be deleted: change the app's domain first. Records marked "not managed" were not created by SheerGlass and are shown read-only.</p>
 			}
 		</section>
@@ -120,6 +130,7 @@ templ DNS(p DNSProps) {
 					<p class="panel-note">No route in the tunnel yet.</p>
 				}
 			} else {
+				<div class="table-wrap">
 				<table class="tbl">
 					<thead>
 						<tr>
@@ -136,6 +147,8 @@ templ DNS(p DNSProps) {
 								<td class="cell-muted">
 									if r.App != "" {
 										{ r.App }
+									} else if r.UsedBy != "" {
+										SheerGlass ({ r.UsedBy })
 									} else {
 										—
 									}
@@ -144,6 +157,7 @@ templ DNS(p DNSProps) {
 						}
 					</tbody>
 				</table>
+				</div>
 				<p class="panel-note">Routes follow the deployed apps: every deploy rewrites them, so a route that no app uses disappears at the next deploy.</p>
 			}
 		</section>

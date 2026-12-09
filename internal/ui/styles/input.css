@@ -390,6 +390,42 @@
   .rotate[open] > summary .when-open {
     display: inline;
   }
+  /* A row's destructive action: a "Delete…" disclosure that opens a small
+     confirmation under it, stacked so the row never grows past its table. */
+  .row-action {
+    display: inline-block;
+    text-align: right;
+  }
+  .row-action > summary {
+    list-style: none;
+    display: inline-flex;
+    cursor: pointer;
+  }
+  .row-action > summary::-webkit-details-marker {
+    display: none;
+  }
+  .row-action > summary .when-open,
+  .row-action[open] > summary .when-closed {
+    display: none;
+  }
+  .row-action[open] > summary .when-open {
+    display: inline;
+  }
+  .confirm-form {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--color-err) 35%, transparent);
+    background: color-mix(in srgb, var(--color-err) 6%, transparent);
+  }
+  .confirm-form .check {
+    max-width: 28ch;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
   .menu-list {
     position: absolute;
     right: 0;
@@ -648,6 +684,23 @@
   }
   .btn-primary:hover {
     background: color-mix(in srgb, var(--color-accent) 32%, transparent);
+  }
+  /* Error-tinted frosted glass: a destructive action, shown only once
+     the person has asked for it (behind a disclosure or a confirmation). */
+  .btn-danger {
+    color: #fff;
+    font-weight: 600;
+    background: color-mix(in srgb, var(--color-err) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color-err) 55%, transparent);
+    backdrop-filter: blur(12px) saturate(140%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+  .btn-danger:hover {
+    background: color-mix(in srgb, var(--color-err) 28%, transparent);
+  }
+  .btn:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
   }
 
   /* ---------- badges ---------- */
@@ -1418,7 +1471,8 @@
   .menu-list,
   .banner,
   .btn,
-  .btn-primary {
+  .btn-primary,
+  .btn-danger {
     backdrop-filter: none;
   }
   .panel,
@@ -1438,6 +1492,9 @@
   }
   .btn-primary {
     background: var(--color-accent-3);
+  }
+  .btn-danger {
+    background: color-mix(in srgb, var(--color-err) 22%, var(--color-surface-1));
   }
   .modal {
     background: var(--color-surface-1);

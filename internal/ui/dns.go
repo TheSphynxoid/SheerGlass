@@ -47,7 +47,7 @@ func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 	}
 	for _, rec := range v.Records {
 		row := pages.DNSRecordRow{Zone: rec.Zone, Host: rec.Host, Type: rec.Type, Target: rec.Target,
-			App: rec.App, Deployment: rec.Deployment, Created: when(rec.Created), Updated: when(rec.Modified), ZoneID: rec.ZoneID, ID: rec.ID}
+			App: rec.App, Deployment: rec.Deployment, UsedBy: rec.UsedBy, Created: when(rec.Created), Updated: when(rec.Modified), ZoneID: rec.ZoneID, ID: rec.ID}
 		switch {
 		case !rec.Managed:
 			row.Kind, row.State = components.BadgeNeutral, "Not managed"
@@ -59,7 +59,7 @@ func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 		p.Records = append(p.Records, row)
 	}
 	for _, rt := range v.Routes {
-		row := pages.DNSRouteRow{Host: rt.Host, App: rt.App, Kind: components.BadgeWarn, State: "Unused"}
+		row := pages.DNSRouteRow{Host: rt.Host, App: rt.App, UsedBy: rt.UsedBy, Kind: components.BadgeWarn, State: "Unused"}
 		if rt.InUse {
 			row.Kind, row.State = components.BadgeOK, "In use"
 		}

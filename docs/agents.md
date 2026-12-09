@@ -402,7 +402,10 @@ sheerglass dns delete old.example.com --yes
 
 - **What is listed:** the tagged records in the managed zones, with the app
   and deployment that last wrote each and whether a deployed app still
-  routes that host ("in use" or "unused"; domain overrides count). Other
+  routes that host ("in use" or "unused"; domain overrides count). The
+  public entry's hostname (`public.hostname`), while the public entry is
+  on, is in use by SheerGlass itself and shown as "SheerGlass (public
+  entry)"; to delete its record, turn the public entry off first. Other
   records for the same hosts are shown as "not managed", read-only. The
   tunnel's routes follow, read-only.
 - **Deleting needs the owner's yes** (rule 4), and only an unused, tagged

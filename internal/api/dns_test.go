@@ -289,3 +289,69 @@ func TestDNSViewDropsAnotherAppsDeployment(t *testing.T) {
 		t.Errorf("row = %+v", r)
 	}
 }
+
+// publicDNSFixture is a box with the public entry on in tunnel mode and a
+// tagged record for its hostname, the record SheerGlass made for it.
+func publicDNSFixture(t *testing.T) (*fixture, *fakeCloudflare) {
+	t.Helper()
+	f, cf, _ := publicEntryFixture(t)
+	if _, err := enablePublic(t, f, "tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	cf.records = map[string][]ingress.Record{zoneIDGalerie: {
+		{ID: "r-public", ZoneID: zoneIDGalerie, Name: publicHost, Type: "CNAME", Content: tunnelCNAME,
+			Managed: true, Comment: ingress.ManagedComment},
+	}}
+	return f, cf
+}
+
+// The public entry's hostname is used by SheerGlass itself, not by an app:
+// its record and route are in use, never offered for deletion.
+func TestDNSViewMarksThePublicEntryInUse(t *testing.T) {
+	f, cf := publicDNSFixture(t)
+	ctx := context.Background()
+	tok := "eyJhIjoiYWNjdCIsInQiOiJ0dW4tOSIsInMiOiJzZWNyZXQifQ==" // {"a":"acct","t":"tun-9","s":"secret"}
+	if err := f.vault.Set(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret, tok, "sheerglass"); err != nil {
+		t.Fatal(err)
+	}
+	cf.routes = []string{publicHost}
+	v, err := f.srv.Service().DNS(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := dnsRow(v, "r-public")
+	if !ok || !r.InUse || r.App != "" || r.UsedBy != UsedByPublicEntry {
+		t.Errorf("public entry row = %+v (found %v)", r, ok)
+	}
+	if len(v.Routes) != 1 || !v.Routes[0].InUse || v.Routes[0].UsedBy != UsedByPublicEntry {
+		t.Errorf("routes = %+v", v.Routes)
+	}
+}
+
+func TestDeleteDNSRefusesThePublicEntry(t *testing.T) {
+	f, cf := publicDNSFixture(t)
+	err := f.srv.Service().DeleteDNS(context.Background(), ownerActor(), zoneIDGalerie, "r-public")
+	if kindOf(err) != KindConflict || !strings.Contains(err.Error(), "public entry") || !strings.Contains(err.Error(), "public.mode") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(cf.deleted) != 0 {
+		t.Errorf("deleted %v", cf.deleted)
+	}
+	e, ok := findEntry(f.auditActions(t), "dns.delete")
+	if !ok || e.Data["outcome"] != "refused" || e.Data["host"] != publicHost {
+		t.Errorf("entry = %+v (found %v)", e, ok)
+	}
+}
+
+// With the public entry off, its old record is like any other unused one.
+func TestDNSViewPublicEntryOffIsUnused(t *testing.T) {
+	f, _ := publicDNSFixture(t)
+	mustSaveSettings(t, f, map[string]any{"public.mode": "off"}, false)
+	v, err := f.srv.Service().DNS(context.Background(), org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := dnsRow(v, "r-public"); ok && (r.InUse || r.UsedBy != "") {
+		t.Errorf("row = %+v", r)
+	}
+}

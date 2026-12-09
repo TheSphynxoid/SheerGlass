@@ -35,6 +35,15 @@ func dnsState(r api.DNSRow) string {
 	return "unused"
 }
 
+// dnsUser is who uses a host: the app, SheerGlass itself (the public
+// entry), or a dash.
+func dnsUser(app, usedBy string) string {
+	if app == "" && usedBy != "" {
+		return "SheerGlass (" + usedBy + ")"
+	}
+	return orDash(app)
+}
+
 func (c *CLI) dnsList(ctx context.Context, args []string) error {
 	f := c.newFlags("dns list", "dns list [--json]")
 	jsonOut := f.Bool("json", false, "print JSON")
@@ -63,7 +72,7 @@ func (c *CLI) dnsList(ctx context.Context, args []string) error {
 		fmt.Fprintln(t, "ZONE\tHOST\tTYPE\tTARGET\tSTATE\tAPP\tDEPLOYMENT\tCREATED\tUPDATED")
 		for _, r := range v.Records {
 			fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Zone, r.Host, r.Type, r.Target, dnsState(r),
-				orDash(r.App), orDash(r.Deployment), when(r.Created), when(r.Modified))
+				dnsUser(r.App, r.UsedBy), orDash(r.Deployment), when(r.Created), when(r.Modified))
 		}
 		if err := t.Flush(); err != nil {
 			return err
@@ -78,7 +87,7 @@ func (c *CLI) dnsList(ctx context.Context, args []string) error {
 			if r.InUse {
 				state = "in use"
 			}
-			fmt.Fprintf(t, "%s\t%s\t%s\n", r.Host, state, orDash(r.App))
+			fmt.Fprintf(t, "%s\t%s\t%s\n", r.Host, state, dnsUser(r.App, r.UsedBy))
 		}
 		if err := t.Flush(); err != nil {
 			return err
@@ -135,6 +144,9 @@ func (c *CLI) dnsDelete(ctx context.Context, args []string) error {
 		return fmt.Errorf("%s has %d records managed by SheerGlass, so none is deleted: %s", host, len(tagged), strings.Join(ids, "; "))
 	}
 	r := tagged[0]
+	if r.InUse && r.App == "" && r.UsedBy == api.UsedByPublicEntry {
+		return fmt.Errorf("%s is the public entry's hostname (public.hostname), so SheerGlass uses it: turn the public entry off (public.mode off) before deleting its record", host)
+	}
 	if r.InUse {
 		return fmt.Errorf("%s is in use by app %s: change the app's domain first (sheerglass domain set), then delete the record", host, r.App)
 	}

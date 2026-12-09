@@ -11,6 +11,8 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
 // dnsFixture is a signed-in UI with galerie deployed on example.com and a
@@ -116,5 +118,46 @@ func TestDNSPageTimesOut(t *testing.T) {
 	}
 	if !strings.Contains(page, "banner-warn") || !strings.Contains(page, "DNS records") || strings.Contains(page, pickerToken) {
 		t.Errorf("timed-out page: %.600s", page)
+	}
+}
+
+// The delete is folded behind a "Delete…" disclosure with a danger button,
+// and the tables scroll inside their panel instead of overflowing it.
+func TestDNSPageActionsFitTheirRow(t *testing.T) {
+	f, _ := dnsFixture(t, nil)
+	deployGalerie(t, f)
+	page := getPage(t, f, "/dns")
+	for _, s := range []string{`<details class="row-action"`, `btn btn-danger`, `class="table-wrap"`} {
+		if !strings.Contains(page, s) {
+			t.Errorf("the page lacks %q", s)
+		}
+	}
+	if strings.Contains(page, `cell-end whitespace-nowrap`) {
+		t.Error("the actions cell still refuses to wrap")
+	}
+}
+
+// A host SheerGlass itself uses (the public entry) says so, in use and
+// with no delete form.
+func TestDNSPageNamesThePublicEntry(t *testing.T) {
+	assets, err := LoadAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	p := pages.DNSProps{Layout: components.LayoutProps{Assets: assets},
+		Records: []pages.DNSRecordRow{{Zone: "example.net", Host: "sheerglass.example.net", Type: "CNAME",
+			Kind: components.BadgeOK, State: "In use", UsedBy: "public entry", ZoneID: "z", ID: "r-public"}},
+		Routes: []pages.DNSRouteRow{{Host: "sheerglass.example.net", UsedBy: "public entry", Kind: components.BadgeOK, State: "In use"}},
+	}
+	if err := pages.DNS(p).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	page := b.String()
+	if n := strings.Count(page, "SheerGlass (public entry)"); n != 2 {
+		t.Errorf("the public entry is named %d times, want 2 (record and route)", n)
+	}
+	if strings.Contains(page, `action="/dns/delete"`) {
+		t.Error("the public entry's record has a delete form")
 	}
 }

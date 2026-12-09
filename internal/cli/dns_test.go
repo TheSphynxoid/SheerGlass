@@ -126,3 +126,24 @@ func TestDNSDeleteRefusals(t *testing.T) {
 		t.Errorf("untagged: exit %d, stderr %q", code, h2.stderr)
 	}
 }
+
+// The public entry's record is SheerGlass's own: listed as used by it, and
+// its delete refused before any call, naming the setting to change.
+func TestDNSPublicEntry(t *testing.T) {
+	h := newHarness(t)
+	pub := api.DNSRow{Zone: "example.net", Host: "sheerglass.example.net", Type: "CNAME", Target: "t.cfargotunnel.com",
+		Managed: true, InUse: true, UsedBy: api.UsedByPublicEntry, ID: "rp", ZoneID: "z1"}
+	deleted := serveDNS(t, h, pub)
+	if code := h.run("dns", "list"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "SheerGlass (public entry)") {
+		t.Errorf("the public entry is not named:\n%s", out)
+	}
+	if code := h.run("dns", "delete", "sheerglass.example.net", "--yes"); code == 0 || len(*deleted) != 0 {
+		t.Fatalf("exit %d, deleted %v", code, *deleted)
+	}
+	if e := h.stderr.String(); !strings.Contains(e, "public entry") || !strings.Contains(e, "public.mode") || strings.Contains(e, "by app") {
+		t.Errorf("stderr = %s", e)
+	}
+}
