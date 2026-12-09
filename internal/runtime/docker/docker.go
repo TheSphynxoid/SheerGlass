@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -322,7 +323,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			if err := d.remove(ctx, ex.ID, stopGrace(c)); err != nil {
 				return &containerErr{c.Name, err}
 			}
-			if _, err := d.create(ctx, c, dirs, files[c.Name]); err != nil {
+			if _, err := d.create(ctx, c, dirs, files[c.Name], 0); err != nil {
 				return &containerErr{c.Name, err}
 			}
 			if startFirst {
@@ -330,7 +331,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			}
 			event("recreated container %s stop-first (%s; %s)", c.Name, why, mode)
 		case actCreate:
-			if _, err := d.create(ctx, c, dirs, files[c.Name]); err != nil {
+			if _, err := d.create(ctx, c, dirs, files[c.Name], 0); err != nil {
 				return &containerErr{c.Name, err}
 			}
 			event("created container %s", c.Name)
@@ -611,15 +612,16 @@ func (d *Driver) pull(ctx context.Context, ref, auth string) error {
 
 // create creates and starts c, mounting its files directory (if it has
 // files) read-only, and returns its id (also when only the start failed).
-// Its env goes to Docker and nowhere else.
-func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]string, files fileSet) (string, error) {
+// startPeriod is its Docker health check's start period (0: none; only a
+// roll's new container gets one). Its env goes to Docker and nowhere else.
+func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]string, files fileSet, startPeriod time.Duration) (string, error) {
 	labels := withLabels(c.Labels, d.Selector)
 	if h := wantHash(c); h != "" {
 		labels[resolve.LabelConfigHash] = h
 	}
 	cfg := &container.Config{
 		Image: c.Image, Cmd: c.Cmd, Env: envList(c.Env), Labels: labels,
-		Healthcheck: healthConfig(c.Health, d.healthStartPeriod()), ExposedPorts: network.PortSet{},
+		Healthcheck: healthConfig(c.Health, startPeriod), ExposedPorts: network.PortSet{},
 	}
 	hc := &container.HostConfig{
 		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
@@ -684,8 +686,8 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	return r.ID, nil
 }
 
-// healthStartPeriod is the StartPeriod given to Docker health checks:
-// HealthWait when the negotiated API is 1.44 or newer (which knows
+// healthStartPeriod is the StartPeriod given to a roll's new container's
+// Docker health check: HealthWait when the negotiated API is 1.44 or newer (which knows
 // StartInterval), else 0 (none).
 func (d *Driver) healthStartPeriod() time.Duration {
 	if v := d.cli.ClientVersion(); v != "" && versions.GreaterThanOrEqualTo(v, "1.44") {
@@ -704,10 +706,13 @@ func (d *Driver) healthWait() time.Duration {
 
 // roll replaces the running managed container ex with c, start-first:
 //
-//  1. c starts as <name>-next-<suffix>, answering to <name> as an alias;
-//  2. once it is healthy (waitHealthy) ex is renamed <name>-old-<suffix>
-//     and the new one takes <name>;
-//  3. ex stops (stop_grace) and is removed. It keeps its aliases until it
+//  1. c starts as <name>-next-<suffix> with no aliases, so nothing is
+//     sent to it before it is ready;
+//  2. once it is healthy (waitHealthy) it is reconnected to each of its
+//     networks answering to c's aliases and <name> (rollAliases), so the
+//     name resolves to it from then on;
+//  3. ex is renamed <name>-old-<suffix> and the new one takes <name>;
+//  4. ex stops (stop_grace) and is removed. It keeps its aliases until it
 //     exits, and in-flight requests finish.
 //
 // At every failure the name is left on a running container: a new
@@ -770,12 +775,31 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		d.mu.Unlock()
 	}()
 
-	id, err := d.create(ctx, n, dirs, files)
+	id, err := d.create(ctx, n, dirs, files, d.healthStartPeriod())
 	if err != nil {
 		return fail("new container %s: %v; %s", n.Name, err, kept(dropNext(id)))
 	}
 	if err := d.waitHealthy(ctx, id, n.Name); err != nil {
 		return fail("new container %v; %s", err, kept(dropNext(id)))
+	}
+	// Healthy: it takes c's aliases and name. It has served nothing yet,
+	// so leaving and rejoining its networks cuts no connection.
+	aliases := rollAliases(c)
+	for _, net := range n.Networks {
+		if _, err := d.cli.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: id}); err != nil {
+			return fail("new container %s: leave network %s to take the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
+		}
+		es := &network.EndpointSettings{Aliases: slices.Clone(aliases)}
+		if addr, ok := n.IPv4[net]; ok {
+			ip, err := netip.ParseAddr(addr)
+			if err != nil {
+				return fail("new container %s: network %s: address %q: %v; %s", n.Name, net, addr, err, kept(dropNext(id)))
+			}
+			es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
+		}
+		if _, err := d.cli.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: id, EndpointConfig: es}); err != nil {
+			return fail("new container %s: rejoin network %s with the aliases: %v; %s", n.Name, net, err, kept(dropNext(id)))
+		}
 	}
 
 	if _, err := d.cli.ContainerRename(ctx, ex.ID, client.ContainerRenameOptions{NewName: oldName}); err != nil {
@@ -803,7 +827,8 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 
 // waitHealthy waits, up to HealthWait, until container id runs and is
 // healthy: Docker's health check, or else the HTTP check registered under
-// checkName. A container with neither is healthy once it runs.
+// checkName. Running alone is never healthy: a container with neither
+// check fails at once (errNoCheck).
 func (d *Driver) waitHealthy(ctx context.Context, id, checkName string) error {
 	wait := d.healthWait()
 	poll := d.PollEvery
@@ -812,7 +837,7 @@ func (d *Driver) waitHealthy(ctx context.Context, id, checkName string) error {
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		ok, state, err := d.readyRef(ctx, id, checkName)
+		ok, state, err := d.readyRef(ctx, id, checkName, true)
 		if err != nil {
 			return err
 		}
@@ -886,12 +911,18 @@ func (d *Driver) waitReady(ctx context.Context, name string, deps []string) erro
 // ready reports whether container name is running and, if it has a health
 // check, healthy; state describes it otherwise.
 func (d *Driver) ready(ctx context.Context, name string) (bool, string, error) {
-	return d.readyRef(ctx, name, name)
+	return d.readyRef(ctx, name, name, false)
 }
 
+// errNoCheck is readyRef's error when a check is required and the
+// container has none.
+var errNoCheck = errors.New("no health check: running is not healthy")
+
 // readyRef is ready for the container ref (a name or an id), probed with
-// the HTTP check registered under checkName.
-func (d *Driver) readyRef(ctx context.Context, ref, checkName string) (bool, string, error) {
+// the HTTP check registered under checkName. With requireCheck, a
+// container with neither check fails with errNoCheck instead of counting
+// as ready once it runs.
+func (d *Driver) readyRef(ctx context.Context, ref, checkName string, requireCheck bool) (bool, string, error) {
 	r, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
 	if err != nil {
 		return false, "", fmt.Errorf("inspect: %w", err)
@@ -913,6 +944,9 @@ func (d *Driver) readyRef(ctx context.Context, ref, checkName string) (bool, str
 		}
 		h := d.probeContainer(ctx, chk, ip)
 		return h == runtime.HealthOK, "health " + h, nil
+	}
+	if requireCheck {
+		return false, "", errNoCheck
 	}
 	return true, "running", nil
 }

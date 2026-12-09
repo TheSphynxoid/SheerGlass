@@ -354,22 +354,35 @@ func rollMode(c model.Container) (startFirst bool, why string) {
 			return false, fmt.Sprintf("pinned address on %s", n)
 		}
 	}
-	if c.Health == nil {
+	if !hasCheck(c) {
 		return false, "no health check"
 	}
 	return true, "health check"
 }
 
-// nextContainer is c under its temporary roll name, <name>-next-<suffix>:
-// it also answers to c's name as an alias, so the name resolves to it from
-// the moment it starts, and carries LabelNextOf=c.Name. c is not changed.
+// hasCheck reports whether c has a health check that can tell it ready:
+// a Docker command (not NONE), or an HTTP path the agent probes on c's
+// first network. Running alone never counts as healthy for a roll.
+func hasCheck(c model.Container) bool {
+	h := c.Health
+	switch {
+	case h == nil:
+		return false
+	case len(h.Cmd) > 0:
+		return h.Cmd[0] != "NONE"
+	default:
+		return h.HTTPPath != "" && len(c.Networks) > 0
+	}
+}
+
+// nextContainer is c under its temporary roll name, <name>-next-<suffix>,
+// carrying LabelNextOf=c.Name and no aliases: nothing is sent to it until
+// it is healthy and the roll gives it c's aliases and name (rollAliases).
+// c is not changed.
 func nextContainer(c model.Container, suffix string) model.Container {
 	n := c
 	n.Name = c.Name + "-next-" + suffix
-	n.Aliases = slices.Clone(c.Aliases)
-	if !slices.Contains(n.Aliases, c.Name) {
-		n.Aliases = append(n.Aliases, c.Name)
-	}
+	n.Aliases = nil
 	n.Labels = maps.Clone(c.Labels)
 	if n.Labels == nil {
 		n.Labels = map[string]string{}
@@ -377,6 +390,17 @@ func nextContainer(c model.Container, suffix string) model.Container {
 	n.Labels[resolve.LabelNextOf] = c.Name
 	n.IPv4 = maps.Clone(c.IPv4)
 	return n
+}
+
+// rollAliases are the aliases a rolled container answers to once healthy:
+// c's aliases and c's name, so the name resolves to it before the old
+// container gives the name up.
+func rollAliases(c model.Container) []string {
+	a := slices.Clone(c.Aliases)
+	if !slices.Contains(a, c.Name) {
+		a = append(a, c.Name)
+	}
+	return a
 }
 
 // rollSuffix is 8 random hex digits for a roll's temporary names.

@@ -300,27 +300,32 @@ func TestHealthConfig(t *testing.T) {
 
 func TestRollMode(t *testing.T) {
 	health := &model.Health{HTTPPath: "/", Port: 80}
+	nets := []string{"n"}
 	cases := []struct {
 		name  string
 		c     model.Container
 		start bool
 		why   string
 	}{
-		{"health and no ports", model.Container{Health: health}, true, "health check"},
-		{"update stop-first", model.Container{Health: health, Update: model.UpdateStopFirst}, false, "update: stop-first"},
-		{"update start-first", model.Container{Health: health, Update: model.UpdateStartFirst}, true, "health check"},
-		{"resource", model.Container{Health: health, Labels: map[string]string{resolve.LabelResource: "db"}}, false, "a resource keeps one writer"},
-		{"stop-first before resource", model.Container{Health: health, Update: model.UpdateStopFirst,
+		{"health and no ports", model.Container{Health: health, Networks: nets}, true, "health check"},
+		{"cmd health without networks", model.Container{Health: &model.Health{Cmd: []string{"true"}}}, true, "health check"},
+		{"update stop-first", model.Container{Health: health, Networks: nets, Update: model.UpdateStopFirst}, false, "update: stop-first"},
+		{"update start-first", model.Container{Health: health, Networks: nets, Update: model.UpdateStartFirst}, true, "health check"},
+		{"resource", model.Container{Health: health, Networks: nets, Labels: map[string]string{resolve.LabelResource: "db"}}, false, "a resource keeps one writer"},
+		{"stop-first before resource", model.Container{Health: health, Networks: nets, Update: model.UpdateStopFirst,
 			Labels: map[string]string{resolve.LabelResource: "db"}}, false, "update: stop-first"},
-		{"host port", model.Container{Health: health, Ports: []model.PortBinding{{HostPort: 0, ContainerPort: 80}, {HostPort: 8443, ContainerPort: 443}}},
+		{"host port", model.Container{Health: health, Networks: nets, Ports: []model.PortBinding{{HostPort: 0, ContainerPort: 80}, {HostPort: 8443, ContainerPort: 443}}},
 			false, "publishes host port 8443"},
-		{"host port 0", model.Container{Health: health, Ports: []model.PortBinding{{HostPort: 0, ContainerPort: 80}}}, true, "health check"},
-		{"pinned address", model.Container{Health: health, IPv4: map[string]string{"sg-edge": "10.0.0.2"}}, false, "pinned address on sg-edge"},
-		{"pinned address with alt", model.Container{Health: health, IPv4: map[string]string{"sg-edge": "10.0.0.2"},
+		{"host port 0", model.Container{Health: health, Networks: nets, Ports: []model.PortBinding{{HostPort: 0, ContainerPort: 80}}}, true, "health check"},
+		{"pinned address", model.Container{Health: health, Networks: nets, IPv4: map[string]string{"sg-edge": "10.0.0.2"}}, false, "pinned address on sg-edge"},
+		{"pinned address with alt", model.Container{Health: health, Networks: nets, IPv4: map[string]string{"sg-edge": "10.0.0.2"},
 			IPv4Alt: map[string]string{"sg-edge": "10.0.0.5"}}, true, "health check"},
-		{"alt on another network", model.Container{Health: health, IPv4: map[string]string{"sg-edge": "10.0.0.2"},
+		{"alt on another network", model.Container{Health: health, Networks: nets, IPv4: map[string]string{"sg-edge": "10.0.0.2"},
 			IPv4Alt: map[string]string{"other": "10.0.0.5"}}, false, "pinned address on sg-edge"},
-		{"no health", model.Container{}, false, "no health check"},
+		{"no health", model.Container{Networks: nets}, false, "no health check"},
+		{"empty health", model.Container{Health: &model.Health{}, Networks: nets}, false, "no health check"},
+		{"health NONE", model.Container{Health: &model.Health{Cmd: []string{"NONE"}}, Networks: nets}, false, "no health check"},
+		{"http health without networks", model.Container{Health: health}, false, "no health check"},
 	}
 	for _, tc := range cases {
 		start, why := rollMode(tc.c)
@@ -331,22 +336,36 @@ func TestRollMode(t *testing.T) {
 }
 
 func TestNextContainer(t *testing.T) {
-	c := model.Container{Name: "sg-a-web", Aliases: []string{"web"}, Labels: map[string]string{resolve.LabelConfigHash: "h"}}
+	c := model.Container{Name: "sg-a-web", Aliases: []string{"web"}, Labels: map[string]string{resolve.LabelConfigHash: "h"},
+		IPv4: map[string]string{"n": "10.0.0.2"}}
 	n := nextContainer(c, "0123abcd")
 	if n.Name != "sg-a-web-next-0123abcd" {
 		t.Errorf("name %q", n.Name)
 	}
-	if !slices.Equal(n.Aliases, []string{"web", "sg-a-web"}) {
-		t.Errorf("aliases %q", n.Aliases)
+	if len(n.Aliases) != 0 {
+		t.Errorf("aliases at create %q, want none", n.Aliases)
 	}
 	if n.Labels[resolve.LabelNextOf] != "sg-a-web" || n.Labels[resolve.LabelConfigHash] != "h" {
 		t.Errorf("labels %v", n.Labels)
+	}
+	if n.IPv4["n"] != "10.0.0.2" {
+		t.Errorf("ipv4 %v", n.IPv4)
 	}
 	if !slices.Equal(c.Aliases, []string{"web"}) {
 		t.Errorf("c.Aliases changed: %q", c.Aliases)
 	}
 	if _, ok := c.Labels[resolve.LabelNextOf]; ok {
 		t.Error("c.Labels changed")
+	}
+	if got := rollAliases(c); !slices.Equal(got, []string{"web", "sg-a-web"}) {
+		t.Errorf("rollAliases %q", got)
+	}
+	if !slices.Equal(c.Aliases, []string{"web"}) {
+		t.Errorf("rollAliases changed c.Aliases: %q", c.Aliases)
+	}
+	c.Aliases = []string{"sg-a-web"}
+	if got := rollAliases(c); !slices.Equal(got, []string{"sg-a-web"}) {
+		t.Errorf("rollAliases with the name already an alias: %q", got)
 	}
 }
 

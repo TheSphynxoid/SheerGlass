@@ -128,6 +128,13 @@ func TestRollStartsNewBeforeStoppingOld(t *testing.T) {
 	if !slices.ContainsFunc(rep.Events, func(s string) bool { return strings.Contains(s, "rolled container "+name+" start-first") }) {
 		t.Errorf("no roll event: %q", rep.Events)
 	}
+	if ep := after.NetworkSettings.Networks[net]; ep == nil || !containsStr(ep.Aliases, "web") || !containsStr(ep.Aliases, name) {
+		t.Errorf("new container's endpoint on %s: %+v", net, ep)
+	}
+	// Only a roll's new container gets a start period.
+	if hc := after.Config.Healthcheck; hc == nil || hc.StartPeriod != e.d.HealthWait || hc.StartInterval != 2*time.Second {
+		t.Errorf("new container's healthcheck: %+v", hc)
+	}
 	// The rolled container keeps LabelNextOf (its own name now, which a
 	// leftover never has); no temporary name is left.
 	for _, n := range e.nextLeft() {
@@ -219,8 +226,12 @@ func TestStopFirstForResource(t *testing.T) {
 	if !slices.Contains(rep.Events, want) {
 		t.Errorf("events %q, want %q", rep.Events, want)
 	}
-	if after := e.inspect(name); after.ID == before || !after.State.Running {
+	after := e.inspect(name)
+	if after.ID == before || !after.State.Running {
 		t.Errorf("not recreated: same id %v running %v", after.ID == before, after.State.Running)
+	}
+	if hc := after.Config.Healthcheck; hc == nil || hc.StartPeriod != 0 || hc.StartInterval != 0 {
+		t.Errorf("a stop-first container got a start period: %+v", hc)
 	}
 }
 
