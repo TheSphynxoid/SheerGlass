@@ -1,0 +1,568 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ErrTicketRefused is returned by UseTicket when the hold cannot be used:
+// it is unknown, not approved, already used, past its ticket time, or the
+// request hash differs. It says which of these only by not saying.
+var ErrTicketRefused = errors.New("store: approval ticket refused")
+
+// OAuthClient is a registered OAuth client. Clients are box-wide. The
+// first-party CLI client (id sheerglass-cli) has no redirect URIs.
+type OAuthClient struct {
+	ID, Name, CreatedAddr string
+	RedirectURIs          []string
+	FirstParty            bool
+	CreatedAt             time.Time
+}
+
+// AgentGrant is one person's consent for one client in one organisation.
+type AgentGrant struct {
+	ID, OrgID, AccountID, ClientID string
+	Scopes                         []string
+	CreatedAt, ExpiresAt, LastUsed time.Time
+}
+
+// OAuthCode is an authorisation code (Kind "code") or a device code (Kind
+// "device"). Hash is the sha256 of the code; UserCodeHash that of the
+// device flow's user code. State is pending, approved or denied. Used is
+// set once by UseCode.
+type OAuthCode struct {
+	Hash, Kind, UserCodeHash, ClientID, OrgID, AccountID string
+	Scopes                                               []string
+	RedirectURI, Challenge, Resource, State, GrantID     string
+	LifetimeS                                            int64
+	Used                                                 bool
+	ExpiresAt, LastPoll                                  time.Time
+}
+
+// ApprovalHold is a held risky request. State is pending, approved,
+// denied, used or expired. RequestHash covers the canonical request with
+// secret values replaced by their hashes; MaskedRequest is the JSON the
+// person is shown. No secret value is stored.
+type ApprovalHold struct {
+	ID, OrgID, GrantID, AccountID, Method, Pattern, Summary string
+	RequestHash, State                                      string
+	MaskedRequest                                           json.RawMessage
+	TargetGen                                               int64
+	CreatedAt, ExpiresAt, DecidedAt, TicketUntil            time.Time
+}
+
+func joinScopes(s []string) string { return strings.Join(s, ",") }
+
+func splitScopes(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
+}
+
+// ---- clients ----
+
+// PutOAuthClient stores a client; a taken id is ErrExists.
+func (s *Store) PutOAuthClient(ctx context.Context, c OAuthClient) error {
+	uris := c.RedirectURIs
+	if uris == nil {
+		uris = []string{}
+	}
+	b, err := json.Marshal(uris)
+	if err != nil {
+		return err
+	}
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = time.Now().UTC()
+	}
+	_, err = s.q.ExecContext(ctx, `INSERT INTO oauth_clients(id,name,redirect_uris,first_party,created_at,created_addr) VALUES(?,?,?,?,?,?)`,
+		c.ID, c.Name, string(b), c.FirstParty, ts(c.CreatedAt), c.CreatedAddr)
+	if isUnique(err) {
+		return fmt.Errorf("%w: oauth client", ErrExists)
+	}
+	if err != nil {
+		return fmt.Errorf("store: put oauth client: %w", err)
+	}
+	return nil
+}
+
+// OAuthClient returns a client by id; ErrNotFound if there is none.
+func (s *Store) OAuthClient(ctx context.Context, id string) (OAuthClient, error) {
+	var c OAuthClient
+	var uris string
+	var created int64
+	err := s.q.QueryRowContext(ctx, `SELECT id,name,redirect_uris,first_party,created_at,created_addr FROM oauth_clients WHERE id=?`, id).
+		Scan(&c.ID, &c.Name, &uris, &c.FirstParty, &created, &c.CreatedAddr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OAuthClient{}, ErrNotFound
+	}
+	if err != nil {
+		return OAuthClient{}, err
+	}
+	if err := json.Unmarshal([]byte(uris), &c.RedirectURIs); err != nil {
+		return OAuthClient{}, fmt.Errorf("store: oauth client redirect uris: %w", err)
+	}
+	if len(c.RedirectURIs) == 0 {
+		c.RedirectURIs = nil
+	}
+	c.CreatedAt = fromTS(created)
+	return c, nil
+}
+
+// CountUngrantedClients counts the clients that are not first-party and
+// have no grant (what registration caps).
+func (s *Store) CountUngrantedClients(ctx context.Context) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_clients WHERE first_party=0
+		AND id NOT IN (SELECT client_id FROM agent_grants)`).Scan(&n)
+	return n, err
+}
+
+// DeleteStaleClients deletes the clients with no grant, not first-party,
+// created before before, and returns how many there were.
+func (s *Store) DeleteStaleClients(ctx context.Context, before time.Time) (int, error) {
+	return s.execCount(ctx, `DELETE FROM oauth_clients WHERE first_party=0 AND created_at<?
+		AND id NOT IN (SELECT client_id FROM agent_grants)`, before.UnixNano())
+}
+
+// ---- grants ----
+
+// PutGrant stores a grant.
+func (s *Store) PutGrant(ctx context.Context, g AgentGrant) error {
+	if g.CreatedAt.IsZero() {
+		g.CreatedAt = time.Now().UTC()
+	}
+	_, err := s.q.ExecContext(ctx, `INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used) VALUES(?,?,?,?,?,?,?,?)`,
+		g.ID, g.OrgID, g.AccountID, g.ClientID, joinScopes(g.Scopes), ts(g.CreatedAt), ts(g.ExpiresAt), ts(g.LastUsed))
+	if isUnique(err) {
+		return fmt.Errorf("%w: grant", ErrExists)
+	}
+	if err != nil {
+		return fmt.Errorf("store: put grant: %w", err)
+	}
+	return nil
+}
+
+const grantCols = `id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used`
+
+func scanGrant(r rowScanner) (AgentGrant, error) {
+	var g AgentGrant
+	var scopes string
+	var created, exp, used int64
+	if err := r.Scan(&g.ID, &g.OrgID, &g.AccountID, &g.ClientID, &scopes, &created, &exp, &used); err != nil {
+		return AgentGrant{}, err
+	}
+	g.Scopes = splitScopes(scopes)
+	g.CreatedAt, g.ExpiresAt, g.LastUsed = fromTS(created), fromTS(exp), fromTS(used)
+	return g, nil
+}
+
+// Grant returns a grant by id; ErrNotFound if there is none.
+func (s *Store) Grant(ctx context.Context, id string) (AgentGrant, error) {
+	g, err := scanGrant(s.q.QueryRowContext(ctx, `SELECT `+grantCols+` FROM agent_grants WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgentGrant{}, ErrNotFound
+	}
+	return g, err
+}
+
+// Grants lists an organisation's grants, oldest first; account "" lists
+// all of the organisation's.
+func (s *Store) Grants(ctx context.Context, org, account string) ([]AgentGrant, error) {
+	q := `SELECT ` + grantCols + ` FROM agent_grants WHERE org_id=?`
+	args := []any{org}
+	if account != "" {
+		q += ` AND account_id=?`
+		args = append(args, account)
+	}
+	rows, err := s.q.QueryContext(ctx, q+` ORDER BY created_at, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentGrant
+	for rows.Next() {
+		g, err := scanGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// deleteGrantRows deletes a grant's agent tokens, refresh tokens, codes
+// and open holds, then the grant, in the current executor.
+func (s *Store) deleteGrantRows(ctx context.Context, id string) error {
+	for _, q := range []string{
+		`DELETE FROM api_tokens WHERE grant_id=?`,
+		`DELETE FROM refresh_tokens WHERE grant_id=?`,
+		`DELETE FROM oauth_codes WHERE grant_id=?`,
+		`UPDATE approval_holds SET state='expired' WHERE grant_id=? AND state IN ('pending','approved')`,
+		`DELETE FROM agent_grants WHERE id=?`,
+	} {
+		if _, err := s.q.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteGrant deletes a grant with its agent tokens and refresh tokens, in
+// one transaction; ErrNotFound if there is no such grant.
+func (s *Store) DeleteGrant(ctx context.Context, id string) error {
+	return s.Tx(ctx, func(tx *Store) error {
+		var n int
+		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_grants WHERE id=?`, id).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return tx.deleteGrantRows(ctx, id)
+	})
+}
+
+// revokeGrantsWhere deletes every grant matching a WHERE clause, with what
+// each one issued, and returns how many grants there were.
+func (s *Store) revokeGrantsWhere(ctx context.Context, where string, args ...any) (int, error) {
+	var n int
+	err := s.Tx(ctx, func(tx *Store) error {
+		rows, err := tx.q.QueryContext(ctx, `SELECT id FROM agent_grants WHERE `+where, args...)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := tx.deleteGrantRows(ctx, id); err != nil {
+				return err
+			}
+		}
+		n = len(ids)
+		return nil
+	})
+	return n, err
+}
+
+// RevokeGrants deletes an account's grants in one organisation, with their
+// tokens, and returns how many there were.
+func (s *Store) RevokeGrants(ctx context.Context, org, account string) (int, error) {
+	return s.revokeGrantsWhere(ctx, `org_id=? AND account_id=?`, org, account)
+}
+
+// RevokeAccountGrants deletes an account's grants in every organisation,
+// with their tokens, and returns how many there were.
+func (s *Store) RevokeAccountGrants(ctx context.Context, account string) (int, error) {
+	if account == "" {
+		return 0, nil
+	}
+	return s.revokeGrantsWhere(ctx, `account_id=?`, account)
+}
+
+// ---- codes ----
+
+// PutCode stores an authorisation or device code (already hashed).
+func (s *Store) PutCode(ctx context.Context, c OAuthCode) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.Hash, c.Kind, c.UserCodeHash, c.ClientID, c.OrgID, c.AccountID, joinScopes(c.Scopes), c.RedirectURI, c.Challenge, c.Resource,
+		c.LifetimeS, c.State, c.GrantID, c.Used, ts(c.ExpiresAt), ts(c.LastPoll))
+	if err != nil {
+		return fmt.Errorf("store: put code: %w", err)
+	}
+	return nil
+}
+
+const codeCols = `hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll`
+
+func scanCode(r rowScanner) (OAuthCode, error) {
+	var c OAuthCode
+	var scopes string
+	var exp, poll int64
+	if err := r.Scan(&c.Hash, &c.Kind, &c.UserCodeHash, &c.ClientID, &c.OrgID, &c.AccountID, &scopes, &c.RedirectURI,
+		&c.Challenge, &c.Resource, &c.LifetimeS, &c.State, &c.GrantID, &c.Used, &exp, &poll); err != nil {
+		return OAuthCode{}, err
+	}
+	c.Scopes = splitScopes(scopes)
+	c.ExpiresAt, c.LastPoll = fromTS(exp), fromTS(poll)
+	return c, nil
+}
+
+// CodeByHash returns a code by its hash; ErrNotFound if there is none.
+func (s *Store) CodeByHash(ctx context.Context, h string) (OAuthCode, error) {
+	c, err := scanCode(s.q.QueryRowContext(ctx, `SELECT `+codeCols+` FROM oauth_codes WHERE hash=?`, h))
+	if errors.Is(err, sql.ErrNoRows) {
+		return OAuthCode{}, ErrNotFound
+	}
+	return c, err
+}
+
+// CodeByUserCode returns a device code by the hash of its user code;
+// ErrNotFound if there is none.
+func (s *Store) CodeByUserCode(ctx context.Context, h string) (OAuthCode, error) {
+	if h == "" {
+		return OAuthCode{}, ErrNotFound
+	}
+	c, err := scanCode(s.q.QueryRowContext(ctx, `SELECT `+codeCols+` FROM oauth_codes WHERE user_code_hash=?`, h))
+	if errors.Is(err, sql.ErrNoRows) {
+		return OAuthCode{}, ErrNotFound
+	}
+	return c, err
+}
+
+// UseCode marks a code used, atomically. It returns the code and true the
+// first time. When the code was already used it returns the code (so the
+// caller can revoke what it issued) and false; for an unknown code it
+// returns false and a zero code.
+func (s *Store) UseCode(ctx context.Context, h string) (OAuthCode, bool, error) {
+	c, err := scanCode(s.q.QueryRowContext(ctx, `UPDATE oauth_codes SET used=1 WHERE hash=? AND used=0 RETURNING `+codeCols, h))
+	if err == nil {
+		return c, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return OAuthCode{}, false, err
+	}
+	c, err = s.CodeByHash(ctx, h)
+	if errors.Is(err, ErrNotFound) {
+		return OAuthCode{}, false, nil
+	}
+	return c, false, err
+}
+
+// SetCodeState sets a code's state (pending, approved or denied) and the
+// grant it issued; ErrNotFound if there is no such code.
+func (s *Store) SetCodeState(ctx context.Context, h, state, grantID string) error {
+	n, err := s.execCount(ctx, `UPDATE oauth_codes SET state=?, grant_id=? WHERE hash=?`, state, grantID, h)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// TouchCodePoll records when a device code was last polled.
+func (s *Store) TouchCodePoll(ctx context.Context, h string, now time.Time) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE oauth_codes SET last_poll=? WHERE hash=?`, ts(now), h)
+	return err
+}
+
+// ---- refresh tokens ----
+
+// PutRefresh stores a refresh token (already hashed) for a grant.
+func (s *Store) PutRefresh(ctx context.Context, hash, grantID string) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO refresh_tokens(hash,grant_id,created_at) VALUES(?,?,?)`,
+		hash, grantID, time.Now().UnixNano())
+	if err != nil {
+		return fmt.Errorf("store: put refresh token: %w", err)
+	}
+	return nil
+}
+
+// RotateRefresh, in one transaction, marks oldHash used and stores newHash
+// for the same grant. When oldHash was already used it changes nothing and
+// returns reused=true with the grant id, so the caller ends the grant. An
+// unknown oldHash is ErrNotFound.
+func (s *Store) RotateRefresh(ctx context.Context, oldHash, newHash string, now time.Time) (grantID string, reused bool, err error) {
+	err = s.Tx(ctx, func(tx *Store) error {
+		var used int64
+		err := tx.q.QueryRowContext(ctx, `SELECT grant_id, used_at FROM refresh_tokens WHERE hash=?`, oldHash).Scan(&grantID, &used)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if used != 0 {
+			reused = true
+			return nil
+		}
+		n, err := tx.execCount(ctx, `UPDATE refresh_tokens SET used_at=? WHERE hash=? AND used_at=0`, now.UnixNano(), oldHash)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			reused = true
+			return nil
+		}
+		_, err = tx.q.ExecContext(ctx, `INSERT INTO refresh_tokens(hash,grant_id,created_at) VALUES(?,?,?)`, newHash, grantID, now.UnixNano())
+		return err
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return grantID, reused, nil
+}
+
+// ---- holds ----
+
+// PutHold stores a hold.
+func (s *Store) PutHold(ctx context.Context, h ApprovalHold) error {
+	masked := h.MaskedRequest
+	if len(masked) == 0 {
+		masked = json.RawMessage(`{}`)
+	}
+	_, err := s.q.ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		h.ID, h.OrgID, h.GrantID, h.AccountID, h.Method, h.Pattern, h.Summary, h.RequestHash, string(masked), h.TargetGen,
+		h.State, ts(h.CreatedAt), ts(h.ExpiresAt), ts(h.DecidedAt), ts(h.TicketUntil))
+	if err != nil {
+		return fmt.Errorf("store: put hold: %w", err)
+	}
+	return nil
+}
+
+const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until`
+
+func scanHold(r rowScanner) (ApprovalHold, error) {
+	var h ApprovalHold
+	var masked string
+	var created, exp, decided, ticket int64
+	if err := r.Scan(&h.ID, &h.OrgID, &h.GrantID, &h.AccountID, &h.Method, &h.Pattern, &h.Summary, &h.RequestHash, &masked,
+		&h.TargetGen, &h.State, &created, &exp, &decided, &ticket); err != nil {
+		return ApprovalHold{}, err
+	}
+	h.MaskedRequest = json.RawMessage(masked)
+	h.CreatedAt, h.ExpiresAt, h.DecidedAt, h.TicketUntil = fromTS(created), fromTS(exp), fromTS(decided), fromTS(ticket)
+	return h, nil
+}
+
+// Hold returns a hold by id; ErrNotFound if there is none.
+func (s *Store) Hold(ctx context.Context, id string) (ApprovalHold, error) {
+	h, err := scanHold(s.q.QueryRowContext(ctx, `SELECT `+holdCols+` FROM approval_holds WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ApprovalHold{}, ErrNotFound
+	}
+	return h, err
+}
+
+// Holds lists an organisation's holds, oldest first, optionally of one
+// account ("" for all) and in the given states (none for any).
+func (s *Store) Holds(ctx context.Context, org, account string, states ...string) ([]ApprovalHold, error) {
+	q := `SELECT ` + holdCols + ` FROM approval_holds WHERE org_id=?`
+	args := []any{org}
+	if account != "" {
+		q += ` AND account_id=?`
+		args = append(args, account)
+	}
+	if len(states) > 0 {
+		q += ` AND state IN (?` + strings.Repeat(",?", len(states)-1) + `)`
+		for _, st := range states {
+			args = append(args, st)
+		}
+	}
+	rows, err := s.q.QueryContext(ctx, q+` ORDER BY created_at, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ApprovalHold
+	for rows.Next() {
+		h, err := scanHold(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// CountPendingHolds counts a grant's pending holds.
+func (s *Store) CountPendingHolds(ctx context.Context, grantID string) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds WHERE grant_id=? AND state='pending'`, grantID).Scan(&n)
+	return n, err
+}
+
+// DecideHold moves a pending hold to approved or denied. An approved hold
+// carries a ticket usable until ticketUntil. A hold that is not pending
+// (or unknown) is ErrNotFound. The decision time is the store's clock.
+func (s *Store) DecideHold(ctx context.Context, id, state string, ticketUntil time.Time) error {
+	if state != "approved" && state != "denied" {
+		return fmt.Errorf("store: hold state %q is not a decision", state)
+	}
+	n, err := s.execCount(ctx, `UPDATE approval_holds SET state=?, decided_at=?, ticket_until=? WHERE id=? AND state='pending'`,
+		state, time.Now().UnixNano(), ts(ticketUntil), id)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UseTicket spends an approved hold's ticket: the hold must be approved,
+// its request hash must equal requestHash and now must be before its ticket
+// time. It sets the hold used (once) and returns it; otherwise
+// ErrTicketRefused and nothing changes.
+func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.Time) (ApprovalHold, error) {
+	h, err := scanHold(s.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
+		WHERE id=? AND state='approved' AND request_hash=? AND ticket_until>? RETURNING `+holdCols,
+		id, requestHash, now.UnixNano()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ApprovalHold{}, ErrTicketRefused
+	}
+	if err != nil {
+		return ApprovalHold{}, err
+	}
+	return h, nil
+}
+
+// ExpireHolds marks the pending holds past their expiry as expired and
+// returns how many there were.
+func (s *Store) ExpireHolds(ctx context.Context, now time.Time) (int, error) {
+	return s.execCount(ctx, `UPDATE approval_holds SET state='expired' WHERE state='pending' AND expires_at<=?`, now.UnixNano())
+}
+
+// ---- known commands ----
+
+// RecordCommand remembers that an account has run a command (by the hash
+// of its argv) in an app. Recording twice is fine.
+func (s *Store) RecordCommand(ctx context.Context, org, account, app, argvHash string) error {
+	_, err := s.q.ExecContext(ctx, `INSERT OR IGNORE INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(?,?,?,?)`,
+		org, account, app, argvHash)
+	return err
+}
+
+// KnownCommand reports whether RecordCommand has seen the command.
+func (s *Store) KnownCommand(ctx context.Context, org, account, app, argvHash string) (bool, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM approved_commands WHERE org_id=? AND account_id=? AND app=? AND argv_hash=?`,
+		org, account, app, argvHash).Scan(&n)
+	return n > 0, err
+}
+
+// ---- sessions ----
+
+// SetReauth records when the session whose stored (hashed) id is
+// sessionHash last proved its person's authenticator; ErrNotFound if there
+// is no such session.
+func (s *Store) SetReauth(ctx context.Context, sessionHash string, at time.Time) error {
+	n, err := s.execCount(ctx, `UPDATE sessions SET reauth_at=? WHERE id_hash=?`, ts(at), sessionHash)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

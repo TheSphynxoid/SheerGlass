@@ -67,6 +67,9 @@ var (
 type Session struct {
 	Org, AccountID, IDHash string
 	CreatedAt, LastSeen    time.Time
+	// ReauthAt is when the person last proved their authenticator in this
+	// session (zero: never).
+	ReauthAt time.Time
 }
 
 // Store keeps sessions in the state database and audits sign-in and
@@ -151,9 +154,9 @@ func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session,
 	}
 	h := hashID(cookie)
 	var org, account string
-	var created, seen int64
-	err := s.st.Q().QueryRowContext(ctx, `SELECT org_id, account_id, created_at, last_seen FROM sessions WHERE id_hash=?`, h).
-		Scan(&org, &account, &created, &seen)
+	var created, seen, reauth int64
+	err := s.st.Q().QueryRowContext(ctx, `SELECT org_id, account_id, created_at, last_seen, reauth_at FROM sessions WHERE id_hash=?`, h).
+		Scan(&org, &account, &created, &seen, &reauth)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNoSession
 	}
@@ -162,6 +165,9 @@ func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session,
 	}
 	now := s.Now()
 	sess := Session{Org: org, AccountID: account, IDHash: h, CreatedAt: time.Unix(0, created), LastSeen: time.Unix(0, seen)}
+	if reauth != 0 {
+		sess.ReauthAt = time.Unix(0, reauth)
+	}
 	if expired(now, sess.CreatedAt, sess.LastSeen) {
 		if _, err := s.st.Q().ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
 			return Session{}, fmt.Errorf("session: delete expired: %w", err)

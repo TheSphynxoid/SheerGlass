@@ -1,0 +1,422 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func count(t *testing.T, s *Store, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := s.Q().QueryRowContext(context.Background(), q, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func mkGrant(t *testing.T, s *Store, id, org, account, client string) AgentGrant {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.OAuthClient(ctx, client); errors.Is(err, ErrNotFound) {
+		if err := s.PutOAuthClient(ctx, OAuthClient{ID: client, Name: client, RedirectURIs: []string{"http://127.0.0.1/cb"}, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := AgentGrant{ID: id, OrgID: org, AccountID: account, ClientID: client, Scopes: []string{"read", "deploy"},
+		CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
+	if err := s.PutGrant(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func TestGrantDeleteTakesTokens(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	mkGrant(t, s, "g1", "o1", "a1", "c1")
+	mkGrant(t, s, "g2", "o1", "a1", "c1")
+	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "t1", OrgID: "o1", AccountID: "a1", Kind: "agent", GrantID: "g1", Scopes: []string{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "t2", OrgID: "o1", AccountID: "a1", Kind: "agent", GrantID: "g2", Scopes: []string{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"r1", "r2"} {
+		if err := s.PutRefresh(ctx, h, "g1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PutRefresh(ctx, "r3", "g2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteGrant(ctx, "g1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM api_tokens WHERE grant_id='g1'`); n != 0 {
+		t.Errorf("tokens left = %d", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id='g1'`); n != 0 {
+		t.Errorf("refresh left = %d", n)
+	}
+	if _, err := s.Grant(ctx, "g1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("grant = %v", err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM api_tokens`) + count(t, s, `SELECT COUNT(*) FROM refresh_tokens`); n != 2 {
+		t.Errorf("other grant's rows = %d, want 2", n)
+	}
+	if err := s.DeleteGrant(ctx, "g1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("second delete = %v", err)
+	}
+	tok, err := s.APIToken(ctx, "t2")
+	if err != nil || tok.GrantID != "g2" {
+		t.Errorf("token = %+v, %v", tok, err)
+	}
+}
+
+func TestRotateRefreshDetectsReuse(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	mkGrant(t, s, "g1", "o1", "a1", "c1")
+	if err := s.PutRefresh(ctx, "A", "g1"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	g, reused, err := s.RotateRefresh(ctx, "A", "B", now)
+	if err != nil || reused || g != "g1" {
+		t.Fatalf("rotate = %q %v %v", g, reused, err)
+	}
+	g, reused, err = s.RotateRefresh(ctx, "A", "C", now)
+	if err != nil || !reused || g != "g1" {
+		t.Fatalf("reuse = %q %v %v", g, reused, err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE hash='C'`); n != 0 {
+		t.Error("reuse issued a token")
+	}
+	if _, _, err := s.RotateRefresh(ctx, "nope", "D", now); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown = %v", err)
+	}
+	if _, reused, err := s.RotateRefresh(ctx, "B", "E", now); err != nil || reused {
+		t.Errorf("rotate B = %v %v", reused, err)
+	}
+}
+
+func TestUseCodeOnce(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	c := OAuthCode{Hash: "h", Kind: "code", ClientID: "c1", OrgID: "o1", AccountID: "a1", Scopes: []string{"read"},
+		RedirectURI: "http://127.0.0.1/cb", Challenge: "ch", Resource: "https://x", State: "approved", GrantID: "g1",
+		ExpiresAt: time.Now().Add(time.Minute)}
+	if err := s.PutCode(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.UseCode(ctx, "h")
+	if err != nil || !ok || got.Challenge != "ch" || got.GrantID != "g1" || got.Scopes[0] != "read" {
+		t.Fatalf("first use = %+v %v %v", got, ok, err)
+	}
+	got, ok, err = s.UseCode(ctx, "h")
+	if err != nil || ok {
+		t.Fatalf("second use = %v %v", ok, err)
+	}
+	if got.GrantID != "g1" {
+		t.Errorf("reused code should still say what it issued: %+v", got)
+	}
+	if _, ok, err := s.UseCode(ctx, "none"); err != nil || ok {
+		t.Errorf("unknown = %v %v", ok, err)
+	}
+}
+
+func TestCodeStateAndLookup(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	c := OAuthCode{Hash: "d", Kind: "device", UserCodeHash: "u", ClientID: "c1", LifetimeS: 3600, State: "pending",
+		ExpiresAt: time.Now().Add(time.Minute)}
+	if err := s.PutCode(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CodeByUserCode(ctx, "u"); err != nil || got.Hash != "d" {
+		t.Fatalf("by user code = %+v %v", got, err)
+	}
+	now := time.Now()
+	if err := s.TouchCodePoll(ctx, "d", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCodeState(ctx, "d", "approved", "g9"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.CodeByHash(ctx, "d")
+	if err != nil || got.State != "approved" || got.GrantID != "g9" || got.LastPoll.UnixNano() != now.UnixNano() {
+		t.Fatalf("code = %+v %v", got, err)
+	}
+	if _, err := s.CodeByHash(ctx, "zz"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing = %v", err)
+	}
+}
+
+func TestUseTicketBindsHashAndTime(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	put := func(id string) {
+		if err := s.PutHold(ctx, ApprovalHold{ID: id, OrgID: "o1", GrantID: "g1", AccountID: "a1", Method: "Deploy",
+			RequestHash: "rh", MaskedRequest: []byte(`{"a":1}`), TargetGen: 4, State: "pending",
+			CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("h1")
+	if err := s.DecideHold(ctx, "h1", "approved", now.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UseTicket(ctx, "h1", "other", now); err == nil {
+		t.Error("wrong hash accepted")
+	}
+	if _, err := s.UseTicket(ctx, "h1", "rh", now.Add(6*time.Minute)); err == nil {
+		t.Error("expired ticket accepted")
+	}
+	h, err := s.UseTicket(ctx, "h1", "rh", now.Add(time.Minute))
+	if err != nil || h.TargetGen != 4 || string(h.MaskedRequest) != `{"a":1}` {
+		t.Fatalf("use = %+v %v", h, err)
+	}
+	if _, err := s.UseTicket(ctx, "h1", "rh", now.Add(time.Minute)); err == nil {
+		t.Error("second use accepted")
+	}
+	if got, _ := s.Hold(ctx, "h1"); got.State != "used" {
+		t.Errorf("state = %q", got.State)
+	}
+	// Failed attempts leave a still-approved hold untouched.
+	put("h2")
+	if err := s.DecideHold(ctx, "h2", "approved", now.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.UseTicket(ctx, "h2", "bad", now)
+	if got, _ := s.Hold(ctx, "h2"); got.State != "approved" {
+		t.Errorf("h2 state = %q", got.State)
+	}
+	// A pending hold has no ticket.
+	put("h3")
+	if _, err := s.UseTicket(ctx, "h3", "rh", now); err == nil {
+		t.Error("pending hold accepted")
+	}
+	// A decided hold cannot be decided again.
+	if err := s.DecideHold(ctx, "h1", "denied", time.Time{}); err == nil {
+		t.Error("redecided")
+	}
+}
+
+func TestHoldsListCountExpire(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	for i, id := range []string{"a", "b", "c"} {
+		acct := "a1"
+		if i == 2 {
+			acct = "a2"
+		}
+		if err := s.PutHold(ctx, ApprovalHold{ID: id, OrgID: "o1", GrantID: "g1", AccountID: acct, Method: "M", RequestHash: "x",
+			State: "pending", CreatedAt: now.Add(time.Duration(i)), ExpiresAt: now.Add(time.Duration(i+1) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, _ := s.CountPendingHolds(ctx, "g1"); n != 3 {
+		t.Errorf("pending = %d", n)
+	}
+	if hs, _ := s.Holds(ctx, "o1", "a1"); len(hs) != 2 {
+		t.Errorf("a1 holds = %d", len(hs))
+	}
+	if hs, _ := s.Holds(ctx, "o1", ""); len(hs) != 3 {
+		t.Errorf("all holds = %d", len(hs))
+	}
+	if n, err := s.ExpireHolds(ctx, now.Add(90*time.Second)); err != nil || n != 1 {
+		t.Fatalf("expire = %d %v", n, err)
+	}
+	if hs, _ := s.Holds(ctx, "o1", "", "expired"); len(hs) != 1 || hs[0].ID != "a" {
+		t.Errorf("expired = %+v", hs)
+	}
+	if hs, _ := s.Holds(ctx, "o1", "", "pending", "denied"); len(hs) != 2 {
+		t.Errorf("pending+denied = %d", len(hs))
+	}
+}
+
+func TestKnownCommand(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if ok, err := s.KnownCommand(ctx, "o", "a", "app", "h"); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	for range 2 {
+		if err := s.RecordCommand(ctx, "o", "a", "app", "h"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, _ := s.KnownCommand(ctx, "o", "a", "app", "h"); !ok {
+		t.Error("not known")
+	}
+	if ok, _ := s.KnownCommand(ctx, "o", "b", "app", "h"); ok {
+		t.Error("known for another account")
+	}
+}
+
+func TestDeleteOrgTakesAgentTables(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	o, err := s.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.CreateOrg(ctx, "other", "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, org := range []string{o.ID, other.ID} {
+		g := mkGrant(t, s, "g-"+org, org, "a1", "c1")
+		if err := s.PutRefresh(ctx, "r-"+org, g.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutCode(ctx, OAuthCode{Hash: "c-" + org, Kind: "code", ClientID: "c1", OrgID: org, State: "approved", GrantID: g.ID, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutHold(ctx, ApprovalHold{ID: "h-" + org, OrgID: org, GrantID: g.ID, AccountID: "a1", Method: "M", RequestHash: "x", State: "pending",
+			CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordCommand(ctx, org, "a1", "app", "h"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteOrg(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"agent_grants", "oauth_codes", "approval_holds", "approved_commands"} {
+		if n := count(t, s, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID); n != 0 {
+			t.Errorf("%s: %d rows left", table, n)
+		}
+		if n := count(t, s, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, other.ID); n != 1 {
+			t.Errorf("%s: other org has %d rows", table, n)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, "g-"+o.ID); n != 0 {
+		t.Errorf("refresh tokens left = %d", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, "g-"+other.ID); n != 1 {
+		t.Errorf("other refresh tokens = %d", n)
+	}
+}
+
+func TestRevokeAccountGrants(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	mkGrant(t, s, "g1", "o1", "a1", "c1")
+	mkGrant(t, s, "g2", "o2", "a1", "c1")
+	mkGrant(t, s, "g3", "o1", "a2", "c1")
+	for _, g := range []string{"g1", "g2", "g3"} {
+		if err := s.PutRefresh(ctx, "r-"+g, g); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutAPIToken(ctx, APIToken{Hash: "t-" + g, OrgID: "o1", AccountID: "x", Kind: "agent", GrantID: g, Scopes: []string{"read"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gs, _ := s.Grants(ctx, "o1", ""); len(gs) != 2 {
+		t.Errorf("org grants = %d", len(gs))
+	}
+	if gs, _ := s.Grants(ctx, "o1", "a1"); len(gs) != 1 {
+		t.Errorf("account grants = %d", len(gs))
+	}
+	if n, err := s.RevokeGrants(ctx, "o1", "a1"); err != nil || n != 1 {
+		t.Fatalf("revoke grants = %d %v", n, err)
+	}
+	if n, err := s.RevokeAccountGrants(ctx, "a1"); err != nil || n != 1 {
+		t.Fatalf("revoke account = %d %v", n, err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants`); n != 1 {
+		t.Errorf("grants = %d", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens`); n != 1 {
+		t.Errorf("refresh = %d", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM api_tokens`); n != 1 {
+		t.Errorf("tokens = %d", n)
+	}
+}
+
+func TestPersonRevocationEndsGrants(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	mkGrant(t, s, "g1", "o1", "a1", "c1")
+	mkGrant(t, s, "g2", "o2", "a1", "c1")
+	if err := s.PutRefresh(ctx, "r1", "g1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokeTokens(ctx, "o1", "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants`); n != 1 {
+		t.Errorf("grants after RevokeTokens = %d", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens`); n != 0 {
+		t.Errorf("refresh = %d", n)
+	}
+	if _, err := s.RevokeAccountTokens(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants`); n != 0 {
+		t.Errorf("grants after RevokeAccountTokens = %d", n)
+	}
+}
+
+func TestStaleClientsSweep(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	old := time.Now().Add(-48 * time.Hour)
+	for _, id := range []string{"stale", "granted", "fresh"} {
+		at := old
+		if id == "fresh" {
+			at = time.Now()
+		}
+		if err := s.PutOAuthClient(ctx, OAuthClient{ID: id, Name: id, RedirectURIs: []string{"https://a.example/cb"}, CreatedAt: at, CreatedAddr: "1.2.3.4"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkGrant(t, s, "g1", "o1", "a1", "granted")
+	c, err := s.OAuthClient(ctx, "sheerglass-cli")
+	if err != nil || !c.FirstParty || len(c.RedirectURIs) != 0 {
+		t.Fatalf("cli client = %+v %v", c, err)
+	}
+	if n, err := s.CountUngrantedClients(ctx); err != nil || n != 2 {
+		t.Fatalf("ungranted = %d %v", n, err)
+	}
+	n, err := s.DeleteStaleClients(ctx, time.Now().Add(-24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("swept = %d %v", n, err)
+	}
+	for id, want := range map[string]bool{"stale": false, "granted": true, "fresh": true, "sheerglass-cli": true} {
+		_, err := s.OAuthClient(ctx, id)
+		if (err == nil) != want {
+			t.Errorf("client %s present=%v want %v", id, err == nil, want)
+		}
+	}
+	got, _ := s.OAuthClient(ctx, "fresh")
+	if len(got.RedirectURIs) != 1 || got.RedirectURIs[0] != "https://a.example/cb" || got.CreatedAddr != "1.2.3.4" {
+		t.Errorf("fresh = %+v", got)
+	}
+}
+
+func TestSetReauth(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if _, err := s.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES('o','sh',1,1,'a')`); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	if err := s.SetReauth(ctx, "sh", at); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM sessions WHERE reauth_at=?`, at.UnixNano()); n != 1 {
+		t.Error("reauth not stored")
+	}
+	if err := s.SetReauth(ctx, "missing", at); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing = %v", err)
+	}
+}

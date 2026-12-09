@@ -64,8 +64,10 @@ type Invite struct {
 // or box.
 type APIToken struct {
 	ID, Hash, OrgID, AccountID, Kind, Name, CreatedBy string
-	Scopes                                            []string
-	ExpiresAt, CreatedAt, LastUsed                    time.Time
+	// GrantID is the agent grant an agent token belongs to; "" otherwise.
+	GrantID                        string
+	Scopes                         []string
+	ExpiresAt, CreatedAt, LastUsed time.Time
 }
 
 func randHex(n int) (string, error) {
@@ -416,9 +418,9 @@ func (s *Store) PutAPIToken(ctx context.Context, t APIToken) (APIToken, error) {
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = time.Now().UTC()
 	}
-	_, err := s.q.ExecContext(ctx, `INSERT INTO api_tokens(hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, t.Hash, t.ID, t.OrgID, t.AccountID, t.Kind, t.Name,
-		strings.Join(t.Scopes, ","), ts(t.ExpiresAt), t.CreatedBy, ts(t.CreatedAt), ts(t.LastUsed))
+	_, err := s.q.ExecContext(ctx, `INSERT INTO api_tokens(hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, t.Hash, t.ID, t.OrgID, t.AccountID, t.Kind, t.Name,
+		strings.Join(t.Scopes, ","), ts(t.ExpiresAt), t.CreatedBy, ts(t.CreatedAt), ts(t.LastUsed), t.GrantID)
 	if err != nil {
 		return APIToken{}, fmt.Errorf("store: put api token: %w", err)
 	}
@@ -430,9 +432,9 @@ func (s *Store) APIToken(ctx context.Context, hash string) (APIToken, error) {
 	var t APIToken
 	var scopes string
 	var exp, created, used int64
-	err := s.q.QueryRowContext(ctx, `SELECT hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used
+	err := s.q.QueryRowContext(ctx, `SELECT hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id
 		FROM api_tokens WHERE hash=?`, hash).Scan(&t.Hash, &t.ID, &t.OrgID, &t.AccountID, &t.Kind, &t.Name,
-		&scopes, &exp, &t.CreatedBy, &created, &used)
+		&scopes, &exp, &t.CreatedBy, &created, &used, &t.GrantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIToken{}, ErrNotFound
 	}
@@ -457,22 +459,27 @@ func (s *Store) TouchAPIToken(ctx context.Context, hash string, now time.Time, e
 // RevokeTokens deletes an account's tokens in one organisation and returns
 // how many there were. Its tokens in other organisations stay.
 func (s *Store) RevokeTokens(ctx context.Context, org, account string) (int, error) {
-	res, err := s.q.ExecContext(ctx, `DELETE FROM api_tokens WHERE org_id=? AND account_id=?`, org, account)
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	return int(n), err
+	var n int
+	err := s.Tx(ctx, func(tx *Store) error {
+		// The person's agent grants end with their tokens.
+		if _, err := tx.RevokeGrants(ctx, org, account); err != nil {
+			return err
+		}
+		var err error
+		n, err = tx.execCount(ctx, `DELETE FROM api_tokens WHERE org_id=? AND account_id=?`, org, account)
+		return err
+	})
+	return n, err
 }
 
-const tokenListCols = `id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used`
+const tokenListCols = `id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id`
 
 // scanTokenRow scans tokenListCols; the hash is left empty.
 func scanTokenRow(r rowScanner) (APIToken, error) {
 	var t APIToken
 	var scopes string
 	var exp, created, used int64
-	if err := r.Scan(&t.ID, &t.OrgID, &t.AccountID, &t.Kind, &t.Name, &scopes, &exp, &t.CreatedBy, &created, &used); err != nil {
+	if err := r.Scan(&t.ID, &t.OrgID, &t.AccountID, &t.Kind, &t.Name, &scopes, &exp, &t.CreatedBy, &created, &used, &t.GrantID); err != nil {
 		return APIToken{}, err
 	}
 	if scopes != "" {
@@ -581,7 +588,8 @@ func (s *Store) RevokeIntegrationTokens(ctx context.Context, org, createdBy stri
 }
 
 // DeleteOrg deletes an organisation with its settings, vault secrets and
-// data key, members, invites, API tokens, join tokens and UI sessions, in
+// data key, members, invites, API tokens, join tokens, UI sessions and agent
+// access records (grants, codes, refresh tokens, holds, known commands), in
 // one transaction; ErrNotFound if there is none. Its audit log stays. The
 // caller checks it has no apps and no nodes.
 func (s *Store) DeleteOrg(ctx context.Context, id string) error {
@@ -595,8 +603,12 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 		} else if n == 0 {
 			return ErrNotFound
 		}
+		// Grants first: they take their refresh tokens and agent tokens.
+		if _, err := tx.revokeGrantsWhere(ctx, `org_id=?`, id); err != nil {
+			return err
+		}
 		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
-			"join_tokens", "sessions"} {
+			"join_tokens", "sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands"} {
 			if _, err := tx.q.ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, id); err != nil {
 				return err
 			}
@@ -680,7 +692,17 @@ func (s *Store) OperatorCount(ctx context.Context) (int, error) {
 // RevokeAccountTokens deletes every API token of an account, in every
 // organisation and none (platform tokens), and returns how many there were.
 func (s *Store) RevokeAccountTokens(ctx context.Context, account string) (int, error) {
-	return s.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>''`, account)
+	var n int
+	err := s.Tx(ctx, func(tx *Store) error {
+		// The account's agent grants end with its tokens.
+		if _, err := tx.RevokeAccountGrants(ctx, account); err != nil {
+			return err
+		}
+		var err error
+		n, err = tx.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>''`, account)
+		return err
+	})
+	return n, err
 }
 
 // RevokePlatformTokens deletes an account's platform tokens (organisation
