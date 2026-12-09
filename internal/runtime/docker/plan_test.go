@@ -829,3 +829,26 @@ func TestNetworkDiff(t *testing.T) {
 		t.Errorf("connect = %q, want [sg-a sg-b]", connect)
 	}
 }
+
+func TestLeavesNetworkMode(t *testing.T) {
+	ex := container.Summary{ID: "id-web", NetworkSettings: &container.NetworkSettingsSummary{
+		Networks: map[string]*network.EndpointSettings{"sg-a-default": {}, "sg-edge": {}},
+	}}
+	ex.HostConfig.NetworkMode = "sg-a-default"
+	managedNets := map[string]bool{"sg-edge": true, "sg-a-default": true}
+	if leavesNetworkMode(model.Container{Networks: []string{"sg-a-default"}}, ex, managedNets) {
+		t.Error("leaving another network counts as leaving the network mode")
+	}
+	if !leavesNetworkMode(model.Container{Networks: []string{"sg-edge"}}, ex, managedNets) {
+		t.Error("leaving the network mode not reported")
+	}
+	// A network mode SheerGlass does not manage is never left.
+	delete(managedNets, "sg-a-default")
+	if leavesNetworkMode(model.Container{Networks: []string{"sg-edge"}}, ex, managedNets) {
+		t.Error("an unmanaged network mode counts as left")
+	}
+	ex.HostConfig.NetworkMode = ""
+	if leavesNetworkMode(model.Container{}, ex, map[string]bool{"sg-edge": true, "sg-a-default": true}) {
+		t.Error("no network mode counts as left")
+	}
+}

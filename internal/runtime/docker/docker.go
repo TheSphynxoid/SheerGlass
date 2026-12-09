@@ -315,7 +315,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		// A kept container joins and leaves networks live: the deploy hash
 		// leaves networks out, so an app coming or going restarts nothing
 		// that shares a network with it (the box's Caddy and collector). A
-		// stopped one is synced before it starts.
+		// stopped one is synced before it starts. One that would leave the
+		// network it was created on is recreated instead: Docker keeps that
+		// network as its network mode and cannot start it once it is gone.
+		if (act == actKeep || act == actStart) && leavesNetworkMode(c, *ex, managedNets) {
+			act, why = actRecreate, "it leaves the network it was created on"
+		}
 		if act == actKeep || act == actStart {
 			if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
 				return err

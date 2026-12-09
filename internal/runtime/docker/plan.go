@@ -668,3 +668,16 @@ func networkDiff(c model.Container, ex container.Summary, managedNets map[string
 	slices.Sort(disconnect)
 	return connect, disconnect
 }
+
+// leavesNetworkMode reports whether syncing ex to c's networks would take
+// it off the network it was created on (its network mode). Docker keeps
+// that network in the container's config, so the container could not
+// start again once the network is removed: it is recreated instead.
+func leavesNetworkMode(c model.Container, ex container.Summary, managedNets map[string]bool) bool {
+	mode := ex.HostConfig.NetworkMode
+	if mode == "" {
+		return false
+	}
+	_, disconnect := networkDiff(c, ex, managedNets)
+	return slices.Contains(disconnect, mode)
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/moby/moby/client"
 )
 
 // A kept container (same hash) joins and leaves networks live, as the
@@ -80,5 +81,52 @@ func TestNetworkJoinsLive(t *testing.T) {
 		if strings.Contains(ev, "was not removed") {
 			t.Errorf("event %q", ev)
 		}
+	}
+}
+
+// A container that leaves the network it was created on (its network
+// mode) is recreated rather than synced: Docker could not start it again
+// once that network is removed.
+func TestLeavingFirstNetworkRecreates(t *testing.T) {
+	e := newEnv(t)
+	n1, n2 := e.name("n1"), e.name("n2")
+	web := model.Container{
+		Name: e.name("web"), Image: nginxImage, Networks: []string{n1}, Aliases: []string{"web"},
+		Labels: e.labels(resolve.LabelService, "web"), CPUs: 0.25, MemoryMB: 32, ConfigHash: "h",
+	}
+	spec := func(n, kind string) model.NetworkSpec {
+		return model.NetworkSpec{Name: n, Labels: e.labels(resolve.LabelNetwork, kind)}
+	}
+	a := &model.Assignment{Containers: []model.Container{web}, Networks: []model.NetworkSpec{spec(n1, "n1")}}
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	id := e.inspect(web.Name).ID
+	a.Containers[0].Networks = []string{n2}
+	a.Networks = []model.NetworkSpec{spec(n2, "n2")}
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply [n2]: %v (events %q)", err, rep.Events)
+	}
+	t.Logf("move events: %q", rep.Events)
+	if !hasEvent(rep.Events, "removed network "+n1) {
+		t.Errorf("no removed network event: %q", rep.Events)
+	}
+	if !hasEvent(rep.Events, "recreated container "+web.Name) {
+		t.Errorf("no recreated event: %q", rep.Events)
+	}
+	id = e.inspect(web.Name).ID
+	if _, err := e.d.cli.ContainerStop(e.ctx, web.Name, client.ContainerStopOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatalf("apply after stop: %v (events %q)", err, rep.Events)
+	}
+	ci := e.inspect(web.Name)
+	if ci.ID != id || !ci.State.Running {
+		t.Fatalf("id changed=%v running=%v", ci.ID != id, ci.State.Running)
+	}
+	if ep := ci.NetworkSettings.Networks[n2]; ep == nil || !containsStr(ep.Aliases, "web") || len(ci.NetworkSettings.Networks) != 1 {
+		t.Errorf("networks %+v", ci.NetworkSettings.Networks)
 	}
 }
