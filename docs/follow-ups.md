@@ -463,12 +463,6 @@ listed.
 - **The stream code depends on vendored htmx and sse-extension internals.**
   The hidden-tab pause and focus restore rely on htmx 2.0.11 and sse 2.2.4.
   Re-check them on any upgrade.
-- **The Approvals page re-authenticates with the authenticator code only.**
-  Provider sign-in (OIDC, `max_age=0`) comes with milestone 3. A code that
-  signed the session in cannot be used again, so a person who approves right
-  after signing in waits for the next code.
-- **The Approvals page shows a deploy's images, not its app profile.** The
-  profile view (what the app is, per service) comes with builds (B1).
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 
@@ -787,3 +781,104 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **A ticket's target-generation check runs before the handler.** A deploy
   that lands between the check and the handler is not caught; the window is
   narrow. Fix: check again inside the handler's own transaction.
+- **Env writes are not held, and can send an app's credentials elsewhere.**
+  `SetEnv` and `ResetEnv` run without approval for an agent (controller
+  ruling), and a value such as `DATABASE_HOST`, `SMTP_HOST` or
+  `S3_ENDPOINT` set to an outside host makes the app send its own secret
+  there once applied. An organisation holds them with `agents.extra_risky:
+  ["SetEnv", "ResetEnv"]` (documented in `docs/agents.md` and
+  `docs/install.md`). Fix if the owner decides: hold an env change that
+  sets a host-like value, or all of them, by default.
+- **The risk table's remaining gaps.** `CreateOrg` is not held (the person
+  becomes owner; check it against any per-account organisation limit).
+  `Logs` is not held (an app that logs its secrets leaks them; accepted as
+  day-to-day work). A job's schedule alone changing is not a change that
+  holds a deploy.
+- **Clocks.** `DecideHold`, `FinishHold`, `FillSecret` and `holdGate` use
+  `time.Now` where the rest of the service uses `s.now`. Fix: one clock.
+- **Agent audit and principal details.** `refuseAgent` has an empty
+  fallback (every name has an entry today); agent Data keys can overwrite the
+  caller's (no caller passes those keys under an agent context);
+  `tokens_revoked` has another meaning on a rotate; the token row's scopes
+  are ignored in perms (they equal the grant's); the `tokenPrincipal`
+  comment is out of date. Ended grants are swept without an audit entry, and
+  refused ticket uses are not audited (add `approval.refused`).
+- **OAuth registration and token endpoint.**
+  - The `client_name` "sheerglass" check is bypassed by spacing or
+    homoglyphs. Fix: compare a skeleton (NFKC, drop non-letters, fold
+    confusables). The "unverified" label is the mitigation meanwhile.
+  - Registered `grant_types` are not enforced; registration error codes do
+    not all follow RFC 7591 names.
+  - A concurrent reuse of a code has a small window; a wrong `grant_type`
+    burns the code.
+  - The caps on clients and pending device codes count, then insert, so a
+    burst can exceed them; there is no lever to close registration.
+  - A device poll after success ends the grant (safe, and RFC-consistent).
+  - `/oauth/*` has no CORS: milestone 4 needs it for browser MCP clients.
+  - The AGENTS.md sentence on credential-returning methods should read "not
+    called by a UI handler" (the UI holds `*api.Service`; `CreateToken` and
+    `RotateTOTP` set the precedent).
+- **Consent pages.**
+  - Authorize errors are shown, not redirected. This is deliberate: under
+    open registration an error redirect would send a person to an address
+    the client chose.
+  - Registration accepts redirect hosts that authorize refuses.
+  - Lifetime labels depend on organisation order; an admin's request has
+    thin scope options; the consent tests have gaps; a private `/device`
+    answers a bare 404; `publicOnly`'s route count is brittle.
+  - Show the device request's start time and address (RFC 8628 section
+    5.4), an anti-phishing aid. Do this soon.
+- **CLI sign-in.**
+  - The CLI device test approves through the store, not the page.
+  - A transient refresh failure inside the 60-second window fails the
+    command; the lock has a residual stale-lock race; a test margin of 90 ms
+    should be wider; Windows can fail to remove the lock during a read; a
+    `Chtimes` error is ignored; the test helper hardcodes scopes.
+  - The wait for an approval can outlive the access token: renewal runs at
+    command start only, and a hold waits up to 15 minutes plus 5 for the
+    ticket, so a 401 mid-poll ends the command. Fix: renew when under about
+    20 minutes remain before waiting, or on a 401. The client wait also
+    gives up on one failed poll; retry a few times.
+  - An extra `--scope` flag is accepted and the `--org` hint is advisory.
+- **Risk rules and holds.**
+  - `TargetGen` is the newest deployment row (consistent between the judge
+    and the ticket); `target_gen INTEGER` holds a truncated hash. Fix: make
+    it TEXT and drop `genNumber` (0018 is unreleased until the release).
+  - `checkExtraRisky` accepts names that no route reaches; restrict it to
+    `routeMethod` values. The `effectiveApp` error is dropped in `planDeploy`
+    (safe: `Deploy` refuses the same error). Comment the reflection on func
+    pointers.
+  - A relative `approval_url` is shown without `public.hostname`.
+    `ApprovalState` admits the account's integration tokens (read-only).
+  - `approval_holds` rows are never deleted, so used, denied and expired
+    holds and those of ended grants stay with their masked requests. Fix: a
+    `SweepOAuth` delete after about 30 days, and an index on
+    `(state, expires_at)` for the sweeps.
+  - `approved_commands` survive a member's removal. Fix: delete them with
+    the member, as grants are.
+  - `Grants` lists ended grants until the hourly sweep. Fix: filter on
+    `expires_at`.
+  - A canonical form with case-variant duplicate keys runs one and shows
+    both; the hash binds them, so it is safe. Consider refusing them.
+  - Weak assertions remain in some hold tests.
+- **Approvals page.**
+  - The Shell calls the full Approvals on every render, including
+    `holdImages` and a re-plan per pending deploy hold. Fix soon: a count
+    query for the badge.
+  - Errors are swallowed in Approvals; there is no sign that the
+    re-authentication is fresh on the form; tests are missing for the
+    5-minute boundary, a hand-made masked document, a refused
+    re-authentication audit, and the deploy-images rendering.
+- **Pipes and fill-in requests.** `SecretValueRequest` lives in `pipes.go`;
+  the summary repeats "as X"; the never-shown test lacks a log assertion;
+  `secret.pipe` is audited before the write's checks; `resolveRef` names
+  `SetSecret`; the parity exemption names a `sheerglass approvals wait`
+  command that does not exist; a goroutine outlives its test; there is no
+  deployer-role test.
+- **Audit view.** The audit page does not show "agent X for person Y": it
+  shows the person as actor, `oauth` as source and the client name inside the
+  raw data. Fix: render the client name next to the actor when the source is
+  `oauth`.
+- **Log test and test helpers.** The code flow and consent in the log test
+  bypass the HTTP handlers; `_ = hdr`, a duplicate test and
+  `setPlatformSecretRule`'s unused `from` remain.

@@ -750,7 +750,12 @@ secret, deleting, changing domains or members, and so on). An approval needs
 a fresh authenticator code. From a terminal, run `sheerglass login --agent`
 with the server set to the public address; it shows a short code to type on
 the consent page. Granted access is listed on the Tokens page, where it can
-be revoked. Agents never mint tokens or invites, approve their own requests
+be revoked.
+
+Changes to an app's environment (`SetEnv`, `ResetEnv`) are not held: they run
+without approval, and an env value can point an app's own hosts (a database,
+SMTP or storage endpoint) elsewhere, so the app sends its credentials there.
+To hold them, add `SetEnv` and `ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites, approve their own requests
 or reach the platform routes.
 
 ## Upgrading

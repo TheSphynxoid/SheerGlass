@@ -762,9 +762,11 @@ sheerglass grants revoke <id>                                # end an agent's ac
   the refresh token at once. The agent's hourly access tokens are not
   listed by `tokens`. Removing a member, lowering their role, replacing
   their authenticator or ending their tokens ends their grants too.
-- Audit: grant, refresh, replace and revoke entries have source `oauth`,
-  the person as actor, and the client and grant ids in the data. The audit
-  page's source filter has `oauth`.
+- Audit: grant, refresh and replace entries, and a revoke made by the
+  agent's own token (`/oauth/revoke`), have source `oauth`; a person's
+  revoke (`grants revoke` or the Revoke button) keeps their own source
+  (`cli` or `ui`). All name the person as actor and carry the client and
+  grant ids in the data. The audit page's source filter has `oauth`.
 - API (a person's token; an agent may list but not revoke):
   `GET /v1/grants` (answers `[{"id","client_id","client","account","scopes",
   "created","last_used","expires"}]`), `DELETE /v1/grants/{id}`. The OAuth
@@ -791,6 +793,30 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `GET /v1/approvals/{id}` answers `{"id","state","summary","expires_at",
   "ticket_until"}` with state `pending`, `approved`, `denied`, `used`,
   `expired`, or `set` (a fill-in request that was answered).
+- **What is held.** An agent's request waits for approval when it:
+  reveals a secret; sets a secret of the platform or a backup target, or
+  copies one secret into another; copies files out of a volume (`cp`);
+  changes or resets an app's domain, or deletes a DNS record; changes a
+  member's role, removes a member, leaves or deletes the organisation;
+  creates a token or an invite; deploys or redeploys with a new image, a
+  changed domain, a changed set of secret names for a service, a job added
+  or changed (its service, command, secrets or env), or a changed health
+  command or mounts of a service; runs a one-off command with an image of
+  its own, or one the person has not run in that app before (the same
+  words, in the same service, with the same secret names and env values);
+  replaces an import; revokes a token that is not the person's own; or
+  saves a setting that moves traffic, DNS, entry points or backups
+  (`domain`, `cloudflare.*`, `public.*`, `ingress.*`, `listen.*`,
+  `backup.targets`, `backup.self_target`), changes where the registry token
+  goes (`registry`, `registry.*`), the box's telemetry images
+  (`telemetry.images`) or `agents.*`. A summary names what changes, never
+  values.
+- **Env changes are not held.** `env set` and `env reset` run without
+  approval, and an env value can point an app's own hosts (a database,
+  SMTP or storage endpoint) somewhere else, so that the app sends its
+  credentials there. An organisation that wants them held adds `SetEnv` and
+  `ResetEnv` to its `agents.extra_risky` setting (see
+  `docs/install.md`).
 - **What the agent does.** When the CLI is signed in as an agent
   (`login --agent`) it waits for you: it prints `approval needed: <url>` on
   stderr, asks every 3 seconds, and sends the same request again with the
