@@ -56,7 +56,9 @@ type Member struct {
 type Invite struct {
 	Hash, OrgID, Role, CreatedBy string
 	Operator                     bool
-	ExpiresAt, UsedAt            time.Time
+	// Apps limits the invite's role to these app ids; nil is every app.
+	Apps              []string
+	ExpiresAt, UsedAt time.Time
 }
 
 // APIToken is a stored token. ID is what listings and revocation use; Hash
@@ -65,8 +67,11 @@ type Invite struct {
 type APIToken struct {
 	ID, Hash, OrgID, AccountID, Kind, Name, CreatedBy string
 	// GrantID is the agent grant an agent token belongs to; "" otherwise.
-	GrantID                        string
-	Scopes                         []string
+	GrantID string
+	Scopes  []string
+	// Apps limits the token to these app ids. nil is every app; an empty,
+	// non-nil slice is no app at all.
+	Apps                           []string
 	ExpiresAt, CreatedAt, LastUsed time.Time
 }
 
@@ -290,26 +295,30 @@ func (s *Store) AccountByName(ctx context.Context, name string) (Account, error)
 	return a, err
 }
 
-// SetMember adds an account to an organisation or changes its role.
+// SetMember adds an account to an organisation or changes its role: its
+// bindings there become one org-scope binding of role, and members.role
+// is kept in step (see SetBindings).
 func (s *Store) SetMember(ctx context.Context, org, account, role string) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO members(org_id,account_id,role) VALUES(?,?,?)
-		ON CONFLICT(org_id,account_id) DO UPDATE SET role=excluded.role`, org, account, role)
-	return err
+	return s.SetBindings(ctx, org, account, []RoleBinding{{RoleID: role, ScopeKind: "org"}})
 }
 
-// RemoveMember removes an account from an organisation; ErrNotFound if it
-// was not a member.
+// RemoveMember removes an account from an organisation, with its role
+// bindings there; ErrNotFound if it was not a member.
 func (s *Store) RemoveMember(ctx context.Context, org, account string) error {
-	res, err := s.q.ExecContext(ctx, `DELETE FROM members WHERE org_id=? AND account_id=?`, org, account)
-	if err != nil {
+	return s.Tx(ctx, func(tx *Store) error {
+		res, err := tx.q.ExecContext(ctx, `DELETE FROM members WHERE org_id=? AND account_id=?`, org, account)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotFound
+		}
+		_, err = tx.q.ExecContext(ctx, `DELETE FROM role_bindings WHERE org_id=? AND principal_kind=? AND principal_id=?`,
+			org, PrincipalAccount, account)
 		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	})
 }
 
 func (s *Store) members(ctx context.Context, where, arg string) ([]Member, error) {
@@ -359,8 +368,8 @@ func (s *Store) PutInvite(ctx context.Context, inv Invite) error {
 	if inv.ExpiresAt.IsZero() {
 		return errors.New("store: put invite: an invite needs an expiry")
 	}
-	_, err := s.q.ExecContext(ctx, `INSERT INTO invites(hash,org_id,role,operator,created_by,expires_at,used_at)
-		VALUES(?,?,?,?,?,?,0)`, inv.Hash, inv.OrgID, inv.Role, boolInt(inv.Operator), inv.CreatedBy, ts(inv.ExpiresAt))
+	_, err := s.q.ExecContext(ctx, `INSERT INTO invites(hash,org_id,role,operator,created_by,expires_at,used_at,apps)
+		VALUES(?,?,?,?,?,?,0,?)`, inv.Hash, inv.OrgID, inv.Role, boolInt(inv.Operator), inv.CreatedBy, ts(inv.ExpiresAt), joinApps(inv.Apps))
 	return err
 }
 
@@ -373,12 +382,16 @@ func (s *Store) TakeInvite(ctx context.Context, hash string, now time.Time) (Inv
 	err := s.Tx(ctx, func(tx *Store) error {
 		var op int
 		var exp, used int64
-		err := tx.q.QueryRowContext(ctx, `SELECT hash,org_id,role,operator,created_by,expires_at,used_at FROM invites WHERE hash=?`,
-			hash).Scan(&inv.Hash, &inv.OrgID, &inv.Role, &op, &inv.CreatedBy, &exp, &used)
+		var apps string
+		err := tx.q.QueryRowContext(ctx, `SELECT hash,org_id,role,operator,created_by,expires_at,used_at,apps FROM invites WHERE hash=?`,
+			hash).Scan(&inv.Hash, &inv.OrgID, &inv.Role, &op, &inv.CreatedBy, &exp, &used, &apps)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInviteInvalid
 		}
 		if err != nil {
+			return err
+		}
+		if inv.Apps, err = splitApps(apps); err != nil {
 			return err
 		}
 		if used != 0 {
@@ -418,9 +431,9 @@ func (s *Store) PutAPIToken(ctx context.Context, t APIToken) (APIToken, error) {
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = time.Now().UTC()
 	}
-	_, err := s.q.ExecContext(ctx, `INSERT INTO api_tokens(hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, t.Hash, t.ID, t.OrgID, t.AccountID, t.Kind, t.Name,
-		strings.Join(t.Scopes, ","), ts(t.ExpiresAt), t.CreatedBy, ts(t.CreatedAt), ts(t.LastUsed), t.GrantID)
+	_, err := s.q.ExecContext(ctx, `INSERT INTO api_tokens(hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id,apps)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.Hash, t.ID, t.OrgID, t.AccountID, t.Kind, t.Name,
+		strings.Join(t.Scopes, ","), ts(t.ExpiresAt), t.CreatedBy, ts(t.CreatedAt), ts(t.LastUsed), t.GrantID, joinApps(t.Apps))
 	if err != nil {
 		return APIToken{}, fmt.Errorf("store: put api token: %w", err)
 	}
@@ -430,15 +443,18 @@ func (s *Store) PutAPIToken(ctx context.Context, t APIToken) (APIToken, error) {
 // APIToken returns a token by its hash; ErrNotFound if there is none.
 func (s *Store) APIToken(ctx context.Context, hash string) (APIToken, error) {
 	var t APIToken
-	var scopes string
+	var scopes, apps string
 	var exp, created, used int64
-	err := s.q.QueryRowContext(ctx, `SELECT hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id
+	err := s.q.QueryRowContext(ctx, `SELECT hash,id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id,apps
 		FROM api_tokens WHERE hash=?`, hash).Scan(&t.Hash, &t.ID, &t.OrgID, &t.AccountID, &t.Kind, &t.Name,
-		&scopes, &exp, &t.CreatedBy, &created, &used, &t.GrantID)
+		&scopes, &exp, &t.CreatedBy, &created, &used, &t.GrantID, &apps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIToken{}, ErrNotFound
 	}
 	if err != nil {
+		return APIToken{}, err
+	}
+	if t.Apps, err = splitApps(apps); err != nil {
 		return APIToken{}, err
 	}
 	if scopes != "" {
@@ -475,14 +491,18 @@ func (s *Store) RevokeTokens(ctx context.Context, org, account string) (int, err
 	return n, err
 }
 
-const tokenListCols = `id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id`
+const tokenListCols = `id,org_id,account_id,kind,name,scopes,expires_at,created_by,created_at,last_used,grant_id,apps`
 
 // scanTokenRow scans tokenListCols; the hash is left empty.
 func scanTokenRow(r rowScanner) (APIToken, error) {
 	var t APIToken
-	var scopes string
+	var scopes, apps string
 	var exp, created, used int64
-	if err := r.Scan(&t.ID, &t.OrgID, &t.AccountID, &t.Kind, &t.Name, &scopes, &exp, &t.CreatedBy, &created, &used, &t.GrantID); err != nil {
+	if err := r.Scan(&t.ID, &t.OrgID, &t.AccountID, &t.Kind, &t.Name, &scopes, &exp, &t.CreatedBy, &created, &used, &t.GrantID, &apps); err != nil {
+		return APIToken{}, err
+	}
+	var err error
+	if t.Apps, err = splitApps(apps); err != nil {
 		return APIToken{}, err
 	}
 	if scopes != "" {
@@ -591,9 +611,10 @@ func (s *Store) RevokeIntegrationTokens(ctx context.Context, org, createdBy stri
 }
 
 // DeleteOrg deletes an organisation with its settings, vault secrets and
-// data key, members, invites, API tokens, join tokens, UI sessions and agent
-// access records (grants, codes, refresh tokens, holds, known commands), in
-// one transaction; ErrNotFound if there is none. Its audit log stays. The
+// data key, members, invites, API tokens, join tokens, UI sessions, agent
+// access records (grants, codes, refresh tokens, holds, known commands),
+// apps, custom roles with their permissions and role bindings, in one
+// transaction; ErrNotFound if there is none. Its audit log stays. The
 // caller checks it has no apps and no nodes.
 func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 	return s.Tx(ctx, func(tx *Store) error {
@@ -610,8 +631,12 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 		if _, err := tx.revokeGrantsWhere(ctx, `org_id=?`, id); err != nil {
 			return err
 		}
+		if _, err := tx.q.ExecContext(ctx, `DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE org_id=?)`, id); err != nil {
+			return err
+		}
 		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
-			"join_tokens", "sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands"} {
+			"join_tokens", "sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands",
+			"apps", "roles", "role_bindings"} {
 			if _, err := tx.q.ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, id); err != nil {
 				return err
 			}

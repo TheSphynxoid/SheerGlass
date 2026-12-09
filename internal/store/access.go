@@ -1,0 +1,162 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+)
+
+// App is an app's stable identity: ID is random and never reused, Name is
+// what specs, secrets and routes call it.
+type App struct {
+	ID, OrgID, Name string
+	CreatedAt       time.Time
+}
+
+// RoleBinding gives a principal a role at a scope. PrincipalKind is
+// account; ScopeKind is org (ScopeID "") or app (ScopeID the app's id).
+type RoleBinding struct {
+	OrgID, PrincipalKind, PrincipalID, RoleID, ScopeKind, ScopeID, CreatedBy string
+	CreatedAt                                                                time.Time
+}
+
+// PrincipalAccount is the principal kind of a person's binding.
+const PrincipalAccount = "account"
+
+// EnsureApp returns org's app called name, giving it an id the first time.
+func (s *Store) EnsureApp(ctx context.Context, org, name string) (App, error) {
+	if org == "" || name == "" {
+		return App{}, errors.New("store: ensure app: an app needs an organisation and a name")
+	}
+	if _, err := s.q.ExecContext(ctx, `INSERT OR IGNORE INTO apps(id,org_id,name,created_at)
+		VALUES(lower(hex(randomblob(8))),?,?,?)`, org, name, time.Now().UnixNano()); err != nil {
+		return App{}, fmt.Errorf("store: ensure app: %w", err)
+	}
+	a := App{OrgID: org, Name: name}
+	var at int64
+	if err := s.q.QueryRowContext(ctx, `SELECT id,created_at FROM apps WHERE org_id=? AND name=?`, org, name).Scan(&a.ID, &at); err != nil {
+		return App{}, fmt.Errorf("store: ensure app: %w", err)
+	}
+	a.CreatedAt = fromTS(at)
+	return a, nil
+}
+
+// AppIDByName returns the id of org's app called name; ErrNotFound if
+// there is none.
+func (s *Store) AppIDByName(ctx context.Context, org, name string) (string, error) {
+	var id string
+	err := s.q.QueryRowContext(ctx, `SELECT id FROM apps WHERE org_id=? AND name=?`, org, name).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
+// Bindings lists an account's role bindings in org.
+func (s *Store) Bindings(ctx context.Context, org, account string) ([]RoleBinding, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT org_id,principal_kind,principal_id,role_id,scope_kind,scope_id,created_at,created_by
+		FROM role_bindings WHERE org_id=? AND principal_kind=? AND principal_id=?
+		ORDER BY scope_kind DESC, scope_id, role_id`, org, PrincipalAccount, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoleBinding
+	for rows.Next() {
+		var b RoleBinding
+		var at int64
+		if err := rows.Scan(&b.OrgID, &b.PrincipalKind, &b.PrincipalID, &b.RoleID, &b.ScopeKind, &b.ScopeID, &at, &b.CreatedBy); err != nil {
+			return nil, err
+		}
+		b.CreatedAt = fromTS(at)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// SetBindings replaces an account's bindings in org with bs, in one
+// transaction, and makes the account a member. Each binding's org and
+// principal are org and the account, whatever bs says. members.role is
+// kept in step for a rollback: the account's one org-scope built-in role,
+// or "" when there is not exactly one. At least one binding is needed: a
+// member is removed with RemoveMember.
+func (s *Store) SetBindings(ctx context.Context, org, account string, bs []RoleBinding) error {
+	if org == "" || account == "" {
+		return errors.New("store: set bindings: needs an organisation and an account")
+	}
+	if len(bs) == 0 {
+		return errors.New("store: set bindings: a member needs at least one binding")
+	}
+	now := time.Now().UTC()
+	builtin := 0
+	role := ""
+	for _, b := range bs {
+		switch {
+		case b.RoleID == "":
+			return errors.New("store: set bindings: a binding needs a role")
+		case b.ScopeKind == string(authz.ScopeOrg) && b.ScopeID == "":
+			if _, ok := authz.BuiltinRole(authz.RoleID(b.RoleID)); ok {
+				builtin++
+				role = b.RoleID
+			}
+		case b.ScopeKind == string(authz.ScopeApp) && b.ScopeID != "":
+		default:
+			return fmt.Errorf("store: set bindings: scope %q is neither the organisation nor an app", b.ScopeKind)
+		}
+	}
+	if builtin != 1 {
+		role = ""
+	}
+	return s.Tx(ctx, func(tx *Store) error {
+		if _, err := tx.q.ExecContext(ctx, `DELETE FROM role_bindings WHERE org_id=? AND principal_kind=? AND principal_id=?`,
+			org, PrincipalAccount, account); err != nil {
+			return err
+		}
+		for _, b := range bs {
+			at := b.CreatedAt
+			if at.IsZero() {
+				at = now
+			}
+			if _, err := tx.q.ExecContext(ctx, `INSERT OR IGNORE INTO role_bindings(org_id,principal_kind,principal_id,role_id,scope_kind,scope_id,created_at,created_by)
+				VALUES(?,?,?,?,?,?,?,?)`, org, PrincipalAccount, account, b.RoleID, b.ScopeKind, b.ScopeID, ts(at), b.CreatedBy); err != nil {
+				return err
+			}
+		}
+		_, err := tx.q.ExecContext(ctx, `INSERT INTO members(org_id,account_id,role) VALUES(?,?,?)
+			ON CONFLICT(org_id,account_id) DO UPDATE SET role=excluded.role`, org, account, role)
+		return err
+	})
+}
+
+// joinApps stores an app limit: "" for every app (nil), else a JSON array
+// of app ids ("[]" for none).
+func joinApps(apps []string) string {
+	if apps == nil {
+		return ""
+	}
+	b, _ := json.Marshal(apps) // a []string always marshals
+	return string(b)
+}
+
+// splitApps reads an app limit. "" is every app (nil); anything else is a
+// JSON array and loads as a non-nil slice, so a limit with no app left is
+// []string{} and never widens to every app. A value that does not parse is
+// an error: it fails closed.
+func splitApps(s string) ([]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	apps := []string{}
+	if err := json.Unmarshal([]byte(s), &apps); err != nil {
+		return nil, errors.New("store: an app limit does not parse")
+	}
+	if apps == nil { // "null"
+		return nil, errors.New("store: an app limit does not parse")
+	}
+	return apps, nil
+}

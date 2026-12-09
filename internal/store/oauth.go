@@ -28,6 +28,9 @@ type OAuthClient struct {
 type AgentGrant struct {
 	ID, OrgID, AccountID, ClientID string
 	Scopes                         []string
+	// Apps limits the grant to these app ids. nil is every app; an empty,
+	// non-nil slice is no app at all.
+	Apps                           []string
 	CreatedAt, ExpiresAt, LastUsed time.Time
 }
 
@@ -38,6 +41,7 @@ type AgentGrant struct {
 type OAuthCode struct {
 	Hash, Kind, UserCodeHash, ClientID, OrgID, AccountID string
 	Scopes                                               []string
+	Apps                                                 []string // app ids; nil is every app
 	RedirectURI, Challenge, Resource, State, GrantID     string
 	LifetimeS                                            int64
 	Used                                                 bool
@@ -51,6 +55,7 @@ type OAuthCode struct {
 type ApprovalHold struct {
 	ID, OrgID, GrantID, AccountID, Method, Pattern, Summary string
 	RequestHash, State                                      string
+	AppID                                                   string // the app it acts on; "" for none
 	MaskedRequest                                           json.RawMessage
 	TargetGen                                               int64
 	CreatedAt, ExpiresAt, DecidedAt, TicketUntil            time.Time
@@ -137,8 +142,8 @@ func (s *Store) PutGrant(ctx context.Context, g AgentGrant) error {
 	if g.CreatedAt.IsZero() {
 		g.CreatedAt = time.Now().UTC()
 	}
-	_, err := s.q.ExecContext(ctx, `INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used) VALUES(?,?,?,?,?,?,?,?)`,
-		g.ID, g.OrgID, g.AccountID, g.ClientID, joinScopes(g.Scopes), ts(g.CreatedAt), ts(g.ExpiresAt), ts(g.LastUsed))
+	_, err := s.q.ExecContext(ctx, `INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps) VALUES(?,?,?,?,?,?,?,?,?)`,
+		g.ID, g.OrgID, g.AccountID, g.ClientID, joinScopes(g.Scopes), ts(g.CreatedAt), ts(g.ExpiresAt), ts(g.LastUsed), joinApps(g.Apps))
 	if isUnique(err) {
 		return fmt.Errorf("%w: grant", ErrExists)
 	}
@@ -148,16 +153,20 @@ func (s *Store) PutGrant(ctx context.Context, g AgentGrant) error {
 	return nil
 }
 
-const grantCols = `id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used`
+const grantCols = `id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps`
 
 func scanGrant(r rowScanner) (AgentGrant, error) {
 	var g AgentGrant
-	var scopes string
+	var scopes, apps string
 	var created, exp, used int64
-	if err := r.Scan(&g.ID, &g.OrgID, &g.AccountID, &g.ClientID, &scopes, &created, &exp, &used); err != nil {
+	if err := r.Scan(&g.ID, &g.OrgID, &g.AccountID, &g.ClientID, &scopes, &created, &exp, &used, &apps); err != nil {
 		return AgentGrant{}, err
 	}
 	g.Scopes = splitScopes(scopes)
+	var err error
+	if g.Apps, err = splitApps(apps); err != nil {
+		return AgentGrant{}, err
+	}
 	g.CreatedAt, g.ExpiresAt, g.LastUsed = fromTS(created), fromTS(exp), fromTS(used)
 	return g, nil
 }
@@ -294,10 +303,10 @@ func (s *Store) RevokeAccountGrants(ctx context.Context, account string) (int, e
 
 // PutCode stores an authorisation or device code (already hashed).
 func (s *Store) PutCode(ctx context.Context, c OAuthCode) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.Hash, c.Kind, c.UserCodeHash, c.ClientID, c.OrgID, c.AccountID, joinScopes(c.Scopes), c.RedirectURI, c.Challenge, c.Resource,
-		c.LifetimeS, c.State, c.GrantID, c.Used, ts(c.ExpiresAt), ts(c.LastPoll))
+		c.LifetimeS, c.State, c.GrantID, c.Used, ts(c.ExpiresAt), ts(c.LastPoll), joinApps(c.Apps))
 	if isUnique(err) { // a taken code or user code: the caller draws again
 		return fmt.Errorf("%w: code", ErrExists)
 	}
@@ -307,17 +316,21 @@ func (s *Store) PutCode(ctx context.Context, c OAuthCode) error {
 	return nil
 }
 
-const codeCols = `hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll`
+const codeCols = `hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps`
 
 func scanCode(r rowScanner) (OAuthCode, error) {
 	var c OAuthCode
-	var scopes string
+	var scopes, apps string
 	var exp, poll int64
 	if err := r.Scan(&c.Hash, &c.Kind, &c.UserCodeHash, &c.ClientID, &c.OrgID, &c.AccountID, &scopes, &c.RedirectURI,
-		&c.Challenge, &c.Resource, &c.LifetimeS, &c.State, &c.GrantID, &c.Used, &exp, &poll); err != nil {
+		&c.Challenge, &c.Resource, &c.LifetimeS, &c.State, &c.GrantID, &c.Used, &exp, &poll, &apps); err != nil {
 		return OAuthCode{}, err
 	}
 	c.Scopes = splitScopes(scopes)
+	var err error
+	if c.Apps, err = splitApps(apps); err != nil {
+		return OAuthCode{}, err
+	}
 	c.ExpiresAt, c.LastPoll = fromTS(exp), fromTS(poll)
 	return c, nil
 }
@@ -482,10 +495,10 @@ func (s *Store) PutHold(ctx context.Context, h ApprovalHold) error {
 	if len(masked) == 0 {
 		masked = json.RawMessage(`{}`)
 	}
-	_, err := s.q.ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.q.ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		h.ID, h.OrgID, h.GrantID, h.AccountID, h.Method, h.Pattern, h.Summary, h.RequestHash, string(masked), h.TargetGen,
-		h.State, ts(h.CreatedAt), ts(h.ExpiresAt), ts(h.DecidedAt), ts(h.TicketUntil))
+		h.State, ts(h.CreatedAt), ts(h.ExpiresAt), ts(h.DecidedAt), ts(h.TicketUntil), h.AppID)
 	if err != nil {
 		return fmt.Errorf("store: put hold: %w", err)
 	}
@@ -501,24 +514,24 @@ func (s *Store) PutHoldCapped(ctx context.Context, h ApprovalHold, max int) (boo
 	if len(masked) == 0 {
 		masked = json.RawMessage(`{}`)
 	}
-	n, err := s.execCount(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until)
-		SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM approval_holds WHERE grant_id=? AND state='pending' AND expires_at>?) < ?`,
+	n, err := s.execCount(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
+		SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM approval_holds WHERE grant_id=? AND state='pending' AND expires_at>?) < ?`,
 		h.ID, h.OrgID, h.GrantID, h.AccountID, h.Method, h.Pattern, h.Summary, h.RequestHash, string(masked), h.TargetGen,
-		h.State, ts(h.CreatedAt), ts(h.ExpiresAt), ts(h.DecidedAt), ts(h.TicketUntil), h.GrantID, time.Now().UnixNano(), max)
+		h.State, ts(h.CreatedAt), ts(h.ExpiresAt), ts(h.DecidedAt), ts(h.TicketUntil), h.AppID, h.GrantID, time.Now().UnixNano(), max)
 	if err != nil {
 		return false, fmt.Errorf("store: put hold: %w", err)
 	}
 	return n > 0, nil
 }
 
-const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until`
+const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id`
 
 func scanHold(r rowScanner) (ApprovalHold, error) {
 	var h ApprovalHold
 	var masked string
 	var created, exp, decided, ticket int64
 	if err := r.Scan(&h.ID, &h.OrgID, &h.GrantID, &h.AccountID, &h.Method, &h.Pattern, &h.Summary, &h.RequestHash, &masked,
-		&h.TargetGen, &h.State, &created, &exp, &decided, &ticket); err != nil {
+		&h.TargetGen, &h.State, &created, &exp, &decided, &ticket, &h.AppID); err != nil {
 		return ApprovalHold{}, err
 	}
 	h.MaskedRequest = json.RawMessage(masked)

@@ -1,0 +1,342 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func memberRole(t *testing.T, s *Store, org, account string) string {
+	t.Helper()
+	m, err := s.Member(context.Background(), org, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.Role
+}
+
+func TestSetBindingsKeepsMembersRole(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	for _, c := range []struct {
+		name string
+		bs   []RoleBinding
+		want string
+	}{
+		{"viewer@org", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}}, "viewer"},
+		{"deployer@app", []RoleBinding{{RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}, ""},
+		{"viewer@org+deployer@app", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}, "viewer"},
+		{"custom@org", []RoleBinding{{RoleID: "r-custom", ScopeKind: "org"}}, ""},
+		{"two built-ins@org", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "admin", ScopeKind: "org"}}, ""},
+	} {
+		if err := s.SetBindings(ctx, "o", "acc", c.bs); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := memberRole(t, s, "o", "acc"); got != c.want {
+			t.Errorf("%s: members.role = %q, want %q", c.name, got, c.want)
+		}
+		got, err := s.Bindings(ctx, "o", "acc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(c.bs) {
+			t.Errorf("%s: bindings = %+v, want %d (replaced, not added to)", c.name, got, len(c.bs))
+		}
+		for _, b := range got {
+			if b.OrgID != "o" || b.PrincipalKind != "account" || b.PrincipalID != "acc" || b.CreatedAt.IsZero() {
+				t.Errorf("%s: binding = %+v", c.name, b)
+			}
+		}
+	}
+	if ms, _ := s.Members(ctx, "o"); len(ms) != 1 {
+		t.Errorf("members = %+v, want one", ms)
+	}
+}
+
+func TestSetBindingsRefusesBadBindings(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if err := s.SetMember(ctx, "o", "acc", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	for name, bs := range map[string][]RoleBinding{
+		"none":           nil,
+		"no role":        {{ScopeKind: "org"}},
+		"app without id": {{RoleID: "viewer", ScopeKind: "app"}},
+		"org with an id": {{RoleID: "viewer", ScopeKind: "org", ScopeID: "x"}},
+		"unknown scope":  {{RoleID: "viewer", ScopeKind: "env", ScopeID: "x"}},
+	} {
+		if err := s.SetBindings(ctx, "o", "acc", bs); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A refused change leaves what was there.
+	if bs, _ := s.Bindings(ctx, "o", "acc"); len(bs) != 1 || bs[0].RoleID != "admin" {
+		t.Errorf("bindings = %+v", bs)
+	}
+	if got := memberRole(t, s, "o", "acc"); got != "admin" {
+		t.Errorf("members.role = %q", got)
+	}
+}
+
+func TestSetMemberWritesTheOrgBinding(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if err := s.SetBindings(ctx, "o", "acc", []RoleBinding{{RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMember(ctx, "o", "acc", "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	bs, err := s.Bindings(ctx, "o", "acc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bs) != 1 || bs[0].RoleID != "viewer" || bs[0].ScopeKind != "org" || bs[0].ScopeID != "" {
+		t.Errorf("bindings = %+v, want one viewer@org", bs)
+	}
+	if got := memberRole(t, s, "o", "acc"); got != "viewer" {
+		t.Errorf("members.role = %q", got)
+	}
+	// Another organisation's bindings are its own.
+	if err := s.SetMember(ctx, "p", "acc", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if bs, _ := s.Bindings(ctx, "o", "acc"); len(bs) != 1 || bs[0].RoleID != "viewer" {
+		t.Errorf("o's bindings = %+v", bs)
+	}
+}
+
+func TestRemoveMemberTakesItsBindings(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if err := s.SetBindings(ctx, "o", "acc", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMember(ctx, "p", "acc", "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveMember(ctx, "o", "acc"); err != nil {
+		t.Fatal(err)
+	}
+	if bs, err := s.Bindings(ctx, "o", "acc"); err != nil || len(bs) != 0 {
+		t.Errorf("bindings left = %+v, %v", bs, err)
+	}
+	if bs, _ := s.Bindings(ctx, "p", "acc"); len(bs) != 1 {
+		t.Errorf("p's bindings = %+v", bs)
+	}
+	if err := s.RemoveMember(ctx, "o", "acc"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("remove again = %v", err)
+	}
+}
+
+func TestEnsureAppStable(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	a, err := s.EnsureApp(ctx, "o", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.EnsureApp(ctx, "o", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID == "" || a.ID != b.ID || !a.CreatedAt.Equal(b.CreatedAt) || a.OrgID != "o" || a.Name != "web" {
+		t.Errorf("first %+v, second %+v", a, b)
+	}
+	c, err := s.EnsureApp(ctx, "p", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID == a.ID {
+		t.Errorf("another org's web got the same id %q", c.ID)
+	}
+	if id, err := s.AppIDByName(ctx, "o", "web"); err != nil || id != a.ID {
+		t.Errorf("AppIDByName = %q, %v", id, err)
+	}
+	if _, err := s.AppIDByName(ctx, "o", "nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown app = %v", err)
+	}
+	if _, err := s.EnsureApp(ctx, "o", ""); err == nil {
+		t.Error("an app with no name was made")
+	}
+}
+
+// A limit with no app left loads as an empty, non-nil slice: nil would
+// mean every app and widen the token or grant.
+func TestAppLimitWithNoAppsLoadsEmptyNotNil(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	exp := time.Now().Add(time.Hour)
+
+	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "none", OrgID: "o", Kind: "personal", Scopes: []string{"read"}, Apps: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "all", OrgID: "o", Kind: "personal", Scopes: []string{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "two", OrgID: "o", Kind: "personal", Scopes: []string{"read"}, Apps: []string{"a1", "a2"}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, got []string, want []string) {
+		t.Helper()
+		if (got == nil) != (want == nil) || !slices.Equal(got, want) {
+			t.Errorf("%s: apps = %#v, want %#v", what, got, want)
+		}
+	}
+	for hash, want := range map[string][]string{"none": {}, "all": nil, "two": {"a1", "a2"}} {
+		tok, err := s.APIToken(ctx, hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("token "+hash, tok.Apps, want)
+	}
+	toks, err := s.APITokens(ctx, "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var empty, every, two int
+	for _, tok := range toks {
+		switch {
+		case tok.Apps == nil:
+			every++
+		case len(tok.Apps) == 0:
+			empty++
+		case slices.Equal(tok.Apps, []string{"a1", "a2"}):
+			two++
+		}
+	}
+	if len(toks) != 3 || empty != 1 || every != 1 || two != 1 {
+		t.Errorf("listing apps: %d tokens, %d none, %d every, %d two", len(toks), empty, every, two)
+	}
+	// A limit whose rows were all taken away in SQL ('[]') is still none.
+	if _, err := s.Q().ExecContext(ctx, `UPDATE api_tokens SET apps='[]' WHERE hash='two'`); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := s.APIToken(ctx, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("token two emptied", tok.Apps, []string{})
+	if got, err := s.APITokenByID(ctx, "o", tok.ID); err != nil {
+		t.Fatal(err)
+	} else {
+		check("token two by id", got.Apps, []string{})
+	}
+
+	if err := s.PutGrant(ctx, AgentGrant{ID: "g", OrgID: "o", AccountID: "acc", ClientID: "c", Scopes: []string{"read"}, Apps: []string{}, ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	g, err := s.Grant(ctx, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("grant", g.Apps, []string{})
+
+	if err := s.PutCode(ctx, OAuthCode{Hash: "c", Kind: "code", ClientID: "c", State: "pending", Apps: []string{}, ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.CodeByHash(ctx, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("code", c.Apps, []string{})
+
+	if err := s.PutInvite(ctx, Invite{Hash: "i", OrgID: "o", Role: "viewer", CreatedBy: "acc", Apps: []string{}, ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.TakeInvite(ctx, "i", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("invite", inv.Apps, []string{})
+
+	// A value that does not parse fails closed, and its error names no value.
+	if _, err := s.Q().ExecContext(ctx, `UPDATE api_tokens SET apps='not json' WHERE hash='all'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.APIToken(ctx, "all"); err == nil {
+		t.Error("a malformed app limit loaded")
+	}
+	if _, err := s.Q().ExecContext(ctx, `UPDATE api_tokens SET apps='null' WHERE hash='all'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.APIToken(ctx, "all"); err == nil {
+		t.Error("a null app limit loaded")
+	}
+}
+
+func TestHoldKeepsItsApp(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	h := ApprovalHold{ID: "h1", OrgID: "o", GrantID: "g", AccountID: "acc", Method: "Deploy", RequestHash: "r",
+		State: "pending", AppID: "app1", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := s.PutHold(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	h.ID = "h2"
+	if ok, err := s.PutHoldCapped(ctx, h, 5); err != nil || !ok {
+		t.Fatalf("capped = %v, %v", ok, err)
+	}
+	for _, id := range []string{"h1", "h2"} {
+		got, err := s.Hold(ctx, id)
+		if err != nil || got.AppID != "app1" {
+			t.Errorf("%s: app = %q, %v", id, got.AppID, err)
+		}
+	}
+}
+
+func TestDeleteOrgTakesAccessRecords(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	o, err := s.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.CreateOrg(ctx, "other", "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, org := range []string{o.ID, other.ID} {
+		if _, err := s.EnsureApp(ctx, org, "web"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetMember(ctx, org, "acc", "owner"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Q().ExecContext(ctx, `INSERT INTO roles(id,org_id,name,created_at,created_by) VALUES(?,?,'ops',1,'acc')`, "r-"+org, org); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Q().ExecContext(ctx, `INSERT INTO role_permissions(role_id,permission) VALUES(?,'deploy')`, "r-"+org); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteOrg(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	count := func(q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := s.Q().QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, table := range []string{"apps", "roles", "role_bindings"} {
+		if n := count(`SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID); n != 0 {
+			t.Errorf("%s: %d rows left", table, n)
+		}
+		if n := count(`SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, other.ID); n != 1 {
+			t.Errorf("%s: other org has %d rows, want 1", table, n)
+		}
+	}
+	if n := count(`SELECT COUNT(*) FROM role_permissions WHERE role_id=?`, "r-"+o.ID); n != 0 {
+		t.Errorf("role_permissions: %d rows left", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM role_permissions WHERE role_id=?`, "r-"+other.ID); n != 1 {
+		t.Errorf("other org's role_permissions: %d rows", n)
+	}
+}
