@@ -307,7 +307,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			}
 			event("started container %s (was %s)", c.Name, ex.State)
 		case actRecreate:
-			if err := d.remove(ctx, ex.ID); err != nil {
+			if err := d.remove(ctx, ex.ID, stopGrace(c)); err != nil {
 				return &containerErr{c.Name, err}
 			}
 			fallthrough
@@ -325,7 +325,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 
 	// The new containers are up: retire what the assignment no longer has.
 	for _, s := range stale(all, cs, d.Selector) {
-		if err := d.remove(ctx, s.ID); err != nil {
+		if err := d.remove(ctx, s.ID, 0); err != nil {
 			if cerrdefs.IsNotFound(err) {
 				continue // removed with a recreated network
 			}
@@ -452,7 +452,7 @@ func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed ma
 		if isRun(u.Labels) {
 			continue // refused above; never removed here
 		}
-		if err := d.remove(ctx, u.ID); err != nil {
+		if err := d.remove(ctx, u.ID, 0); err != nil {
 			return &containerErr{containerName(u), err}
 		}
 		delete(managed, containerName(u))
@@ -669,9 +669,14 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	return nil
 }
 
-// remove stops (gracefully) and removes a managed container by id.
-func (d *Driver) remove(ctx context.Context, id string) error {
-	if _, err := d.cli.ContainerStop(ctx, id, client.ContainerStopOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
+// remove stops (gracefully, waiting up to grace before killing; 0 leaves
+// the wait to Docker, 10 s) and removes a managed container by id.
+func (d *Driver) remove(ctx context.Context, id string, grace time.Duration) error {
+	var opts client.ContainerStopOptions
+	if s := graceSeconds(grace); s > 0 {
+		opts.Timeout = &s
+	}
+	if _, err := d.cli.ContainerStop(ctx, id, opts); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("stop: %w", err)
 	}
 	if _, err := d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil {

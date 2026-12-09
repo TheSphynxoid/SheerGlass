@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -132,6 +133,55 @@ func wantHash(c model.Container) string {
 	return c.Labels[resolve.LabelConfigHash]
 }
 
+// DefaultStopGrace is how long a container may take to stop when its
+// service sets no stop_grace.
+const DefaultStopGrace = 30 * time.Second
+
+// hashMatches reports whether the existing container carries the config
+// hash c wants. A container created before U1 (no build-version label)
+// also matches when it carries c's prior hash: the hash it was created
+// with, before the server switched to the deploy hash.
+func hashMatches(c model.Container, ex *container.Summary) bool {
+	label := ex.Labels[resolve.LabelConfigHash]
+	if label == wantHash(c) {
+		return true
+	}
+	_, hasBuild := ex.Labels[resolve.LabelBuildVersion]
+	return !hasBuild && c.PriorHash != "" && label == c.PriorHash
+}
+
+// rebuildDue reports whether the existing container was built by an older
+// SheerGlass and a deploy (not a recompose) now asks for it: a build
+// change never restarts a container on its own. Platform containers are
+// never rebuilt for it. A missing or unreadable build version is 0.
+func rebuildDue(c model.Container, ex *container.Summary) bool {
+	have, err := strconv.Atoi(ex.Labels[resolve.LabelBuildVersion])
+	if err != nil {
+		have = 0
+	}
+	return c.BuildVersion > 0 && have < c.BuildVersion &&
+		c.Labels[resolve.LabelApp] != resolve.PlatformApp &&
+		ex.Labels[resolve.LabelApp] != resolve.PlatformApp &&
+		ex.Labels[resolve.LabelDeployment] != c.Labels[resolve.LabelDeployment]
+}
+
+// stopGrace is how long c may take to stop.
+func stopGrace(c model.Container) time.Duration {
+	if c.StopGrace > 0 {
+		return c.StopGrace
+	}
+	return DefaultStopGrace
+}
+
+// graceSeconds is d in whole seconds, rounded up; 0 (or less) stays 0,
+// which leaves the stop timeout to Docker.
+func graceSeconds(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	return int((d + time.Second - 1) / time.Second)
+}
+
 // decide picks what to do for wanted container c given the managed container
 // of that name (nil if none) and the local id of c's image. force recreates
 // regardless (its network was recreated).
@@ -141,10 +191,12 @@ func decide(c model.Container, ex *container.Summary, imageID string, force bool
 		return actCreate, ""
 	case force:
 		return actRecreate, "its network was recreated"
-	case ex.Labels[resolve.LabelConfigHash] != wantHash(c):
+	case !hashMatches(c, ex):
 		return actRecreate, "config changed"
 	case imageID != "" && ex.ImageID != imageID:
 		return actRecreate, "image changed"
+	case rebuildDue(c, ex):
+		return actRecreate, "built by an older SheerGlass"
 	case ex.State == container.StateRunning:
 		return actKeep, ""
 	default:

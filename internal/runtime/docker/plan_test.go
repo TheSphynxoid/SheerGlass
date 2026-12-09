@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -133,6 +135,84 @@ func TestDecide(t *testing.T) {
 		if got, _ := decide(c, tc.ex, "sha256:i1", tc.force); got != tc.want {
 			t.Errorf("%s: decide = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+
+	// U1: a pre-U1 container matches its prior hash; a build change waits
+	// for a deploy, and never touches the platform.
+	running := func(labels map[string]string) *container.Summary {
+		l := map[string]string{resolve.LabelManaged: "true"}
+		maps.Copy(l, labels)
+		s := summary("sg-a-web", l, container.StateRunning)
+		s.ImageID = "sha256:i1"
+		return &s
+	}
+	wantC := func(hash, prior string, build int, dep, app string) model.Container {
+		return model.Container{Name: "sg-a-web", ConfigHash: hash, PriorHash: prior, BuildVersion: build,
+			Labels: map[string]string{resolve.LabelDeployment: dep, resolve.LabelApp: app}}
+	}
+	u1 := []struct {
+		name string
+		c    model.Container
+		ex   *container.Summary
+		want action
+		why  string
+	}{
+		{"legacy label matches prior",
+			model.Container{Name: "sg-a-web", ConfigHash: "D", PriorHash: "L", BuildVersion: 1},
+			running(map[string]string{resolve.LabelConfigHash: "L"}), actKeep, ""},
+		{"legacy, no prior",
+			model.Container{Name: "sg-a-web", ConfigHash: "D", BuildVersion: 1},
+			running(map[string]string{resolve.LabelConfigHash: "L"}), actRecreate, "config changed"},
+		{"U1 label ignores prior",
+			model.Container{Name: "sg-a-web", ConfigHash: "D", PriorHash: "L", BuildVersion: 1},
+			running(map[string]string{resolve.LabelConfigHash: "L", resolve.LabelBuildVersion: "1"}), actRecreate, "config changed"},
+		{"older build at a deploy", wantC("D", "", 2, "dep2", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "1",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actRecreate, "built by an older SheerGlass"},
+		{"older build at a recompose", wantC("D", "", 2, "dep1", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "1",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actKeep, ""},
+		{"older build, platform", wantC("D", "", 2, "dep2", resolve.PlatformApp),
+			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "1",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: resolve.PlatformApp}), actKeep, ""},
+		{"legacy at a deploy", wantC("D", "L", 1, "dep2", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "L",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actRecreate, "built by an older SheerGlass"},
+		{"legacy at a recompose", wantC("D", "L", 1, "dep1", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "L",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actKeep, ""},
+		{"unreadable build at a deploy", wantC("D", "", 1, "dep2", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "x",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actRecreate, "built by an older SheerGlass"},
+		{"current build at a deploy", wantC("D", "", 1, "dep2", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "D", resolve.LabelBuildVersion: "1",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actKeep, ""},
+		{"pre-U1 server, no build version", wantC("D", "", 0, "dep2", "a"),
+			running(map[string]string{resolve.LabelConfigHash: "D",
+				resolve.LabelDeployment: "dep1", resolve.LabelApp: "a"}), actKeep, ""},
+	}
+	for _, tc := range u1 {
+		got, why := decide(tc.c, tc.ex, "sha256:i1", false)
+		if got != tc.want || why != tc.why {
+			t.Errorf("%s: decide = %v %q, want %v %q", tc.name, got, why, tc.want, tc.why)
+		}
+	}
+}
+
+func TestGraceSeconds(t *testing.T) {
+	for _, tc := range []struct {
+		d    time.Duration
+		want int
+	}{{0, 0}, {1500 * time.Millisecond, 2}, {45 * time.Second, 45}, {time.Second, 1}} {
+		if got := graceSeconds(tc.d); got != tc.want {
+			t.Errorf("graceSeconds(%v) = %d, want %d", tc.d, got, tc.want)
+		}
+	}
+	if stopGrace(model.Container{}) != DefaultStopGrace || DefaultStopGrace != 30*time.Second {
+		t.Errorf("stopGrace of no stop_grace = %v, want 30s", stopGrace(model.Container{}))
+	}
+	if g := stopGrace(model.Container{StopGrace: 45 * time.Second}); g != 45*time.Second {
+		t.Errorf("stopGrace = %v, want 45s", g)
 	}
 }
 
