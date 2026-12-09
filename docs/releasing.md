@@ -12,8 +12,8 @@ git push origin v0.3.0
 ```
 
 Before tagging a release that changes the tunnel connector (its image,
-command, health check or addresses) or how it is rolled, upgrade a test box
-to the release candidate and roll a real connector there while a client
+command, health check or addresses) or how it is rolled, upgrade a box to
+the release candidate and roll a real connector there while a client
 sends requests through the tunnel without pause: no request may fail.
 
 `sh build.sh` stamps the version into every binary (`scripts/version.sh`):

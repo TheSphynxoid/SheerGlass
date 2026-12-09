@@ -165,9 +165,11 @@ listed.
 - **A node that stops rolling recreates its containers once.** When a
   node's agent is replaced by one without rolling (a rollback to a release
   before v0.14.0), the server sends it the full config hash again, which
-  no container built with the deploy hash carries: every container on that
-  node is recreated once, stop-first, and returns to the full hash. Fix if
-  needed: have such an agent also match a container on the deploy hash it
+  no container built with the deploy hash carries: every container built
+  or recreated since the node started rolling (the connector included) is
+  recreated once, stop-first, and returns to the full hash. Containers
+  that still carry the full hash they had before are kept. Fix if needed:
+  have such an agent also match a container on the deploy hash it
   carries.
 - **The unpinned rejoin is untested.** When Docker refuses the new
   container's own address on a network without a configured subnet, it
