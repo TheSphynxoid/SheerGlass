@@ -736,11 +736,13 @@ func TestSetConfigHashGolden(t *testing.T) {
 	if err := SetConfigHash(&c); err != nil {
 		t.Fatal(err)
 	}
-	const want = "857ff52246bf68f263b257dd82f0467b761e3e236af77602d89da05b5dfc17de"
-	if c.ConfigHash != want {
-		t.Fatalf("config hash = %s, want %s", c.ConfigHash, want)
+	if c.ConfigHash != goldenConfigHash {
+		t.Fatalf("config hash = %s, want %s", c.ConfigHash, goldenConfigHash)
 	}
 }
+
+// goldenConfigHash is the legacy config hash of goldenContainer.
+const goldenConfigHash = "857ff52246bf68f263b257dd82f0467b761e3e236af77602d89da05b5dfc17de"
 
 // TestSetConfigHashIgnoresU1Fields: the update mode, stop grace and the
 // fields the roll adds are not part of what runs, so they leave the hash.
@@ -756,12 +758,8 @@ func TestSetConfigHashIgnoresU1Fields(t *testing.T) {
 	if err := SetConfigHash(&c); err != nil {
 		t.Fatal(err)
 	}
-	g := goldenContainer()
-	if err := SetConfigHash(&g); err != nil {
-		t.Fatal(err)
-	}
-	if c.ConfigHash != g.ConfigHash {
-		t.Fatalf("hash changed with the U1 fields: %s vs %s", c.ConfigHash, g.ConfigHash)
+	if c.ConfigHash != goldenConfigHash {
+		t.Fatalf("hash changed with the U1 fields: %s, want the golden %s", c.ConfigHash, goldenConfigHash)
 	}
 }
 
