@@ -688,12 +688,12 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 // handleSetSecret answers PUT /v1/apps/{app}/secrets/{name}
 // (Service.SetSecret).
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p principal) {
-	var req ValueRequest
-	if !readJSON(w, r, &req) {
+	ctx, value, ok := readSecretBody(w, r)
+	if !ok {
 		return
 	}
 	app, name := r.PathValue("app"), r.PathValue("name")
-	if err := s.SetSecret(r.Context(), p.as(r.Context()), app, name, req.Value); err != nil {
+	if err := s.SetSecret(ctx, p.as(ctx), app, name, value); err != nil {
 		serviceError(w, err)
 		return
 	}
@@ -719,6 +719,18 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 	}
 	if err := checkSecretName(name); err != nil {
 		return err
+	}
+	if ref, piped := secretRefOf(ctx); piped {
+		// A reference is resolved now, as the request runs (after any
+		// approval), with the person's own rights.
+		if value != "" {
+			return serviceErr(KindInvalid, "give a value or a reference to another secret (from), not both")
+		}
+		v, err := s.resolveRef(ctx, a, ref)
+		if err != nil {
+			return err
+		}
+		value, ctx = v, withoutSecretRef(ctx)
 	}
 	if value == "" {
 		return serviceErr(KindInvalid, "secret value is empty")

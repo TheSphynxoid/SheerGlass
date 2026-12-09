@@ -46,6 +46,11 @@ var MethodPerms = map[string]Perm{
 	"Reauthenticate": PermRead,
 	"ApproveHold":    PermRead,
 	"DenyHold":       PermRead,
+	// A person types the value an agent asked for (FillSecret): it needs
+	// secrets too, as setting one does. RequestSecretFill is the agent's
+	// route, which only ever holds.
+	"FillSecret":        PermSecrets,
+	"RequestSecretFill": PermSecrets,
 
 	// Reads.
 	"App":                PermRead,
@@ -215,6 +220,7 @@ var neverForAgents = map[string]bool{
 	"Reauthenticate":       true,
 	"ApproveHold":          true,
 	"DenyHold":             true,
+	"FillSecret":           true,
 }
 
 // neverForAgentsWhat is what each method does, for the refusal: "agents
@@ -235,6 +241,7 @@ var neverForAgentsWhat = map[string]string{
 	"Reauthenticate":       "confirm a person with their authenticator",
 	"ApproveHold":          "approve requests",
 	"DenyHold":             "deny requests",
+	"FillSecret":           "type the value of a requested secret",
 }
 
 // refuseAgent is the KindForbidden refusal when a is an agent calling

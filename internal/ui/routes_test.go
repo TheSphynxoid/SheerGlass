@@ -66,6 +66,9 @@ var serviceWrites = []string{
 	"PendingCode", "ConsentDevice", "ConsentCode",
 	// Approvals: re-authentication counts failures and records the session's time; deciding changes a hold.
 	"Reauthenticate", "ApproveHold", "DenyHold",
+	// Fill-in requests: the person types the value, which goes to the vault;
+	// the request route holds an agent's call.
+	"FillSecret", "RequestSecretFill",
 }
 
 // publicRoutes are the routes a visitor without a session uses: signing in,

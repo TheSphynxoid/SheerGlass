@@ -772,6 +772,57 @@ sheerglass grants revoke <id>                                # end an agent's ac
   `POST /oauth/register`, `POST /oauth/revoke` and the browser's
   `/oauth/authorize`, all on the public entry.
 
+### Approvals, secret pipes and fill-in requests
+
+An agent's risky request does not run: the API holds it, and a person
+decides. Anything else it asks runs at once.
+
+```sh
+sheerglass secret set <app> <NAME> --from <app>/<NAME>   # copy one of the organisation's secrets into another; the value never leaves SheerGlass
+sheerglass secret fill <app> <NAME>                      # ask the person to type a value you do not have
+```
+
+- **A held request** answers `403` with
+  `{"error":"approval_required","approval_id":"…","approval_url":"…"}` (no
+  `WWW-Authenticate`). A hold waits 15 minutes; one grant has at most 20
+  waiting. The person opens `approval_url` (the Approvals page), enters a
+  code from their authenticator (one code covers 5 minutes), and approves or
+  denies. Only the grant's own person decides; an agent never does.
+  `GET /v1/approvals/{id}` answers `{"id","state","summary","expires_at",
+  "ticket_until"}` with state `pending`, `approved`, `denied`, `used`,
+  `expired`, or `set` (a fill-in request that was answered).
+- **What the agent does.** When the CLI is signed in as an agent
+  (`login --agent`) it waits for you: it prints `approval needed: <url>` on
+  stderr, asks every 3 seconds, and sends the same request again with the
+  header `Approval: <id>` once the person approves. Tell the person to open
+  that address. A refusal ends the command with "the person refused";
+  Ctrl-C ends the wait without spending anything. Over the API, send the
+  same request again with `Approval: <id>`: it works once, within 5 minutes,
+  only for exactly the same request (any changed byte, including a secret
+  value, is refused), and only if the role, the grant and what it acts on
+  are as they were. A secret value in a held request is never stored: the
+  person sees `••••`, and you send the value again with the ticket.
+- **Secret pipes.** A secret write takes `{"value":"…"}` or
+  `{"from":"<app>/<NAME>"}` (`PUT /v1/apps/{app}/secrets/{name}` and
+  `PUT /v1/backups/secrets/{name}`); not both. The source is a secret of the
+  same organisation (platform secrets are never copied), read when the
+  request runs, with the person's own rights (they need the secrets
+  permission and membership). A copy by an agent is always held, with the
+  summary "copy KEY from api to web"; nobody, agent or person, sees the
+  value. A pipe goes only into a secret of SheerGlass: no URL, registry or
+  webhook setting takes a reference.
+- **Fill-in requests.** For a value you do not have, `secret fill <app>
+  <NAME>` (`POST /v1/apps/{app}/secrets/{name}/fill`, no body) is held
+  like any request, but its page shows a password field instead of Approve.
+  The person re-enters an authenticator code, types the value, and it goes
+  straight to the vault; the request becomes `set` and the command ends. The
+  value never passes through you or a ticket. A person calling `fill` for
+  themselves is told to use `secret set`.
+- Audit: `approval.held`, `approval.approve`, `approval.deny`,
+  `approval.used`, `approval.fill` (the app and name, never the value),
+  `secret.pipe` (the source's name) and `approval.reauth[.refused]`, all
+  without values or codes.
+
 ### Organisations, members and tokens
 
 ```sh

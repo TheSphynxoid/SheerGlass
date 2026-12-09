@@ -10,6 +10,10 @@ type ApprovalRow struct {
 	// CanDecide: the session is the hold's own person and may approve or
 	// deny it. For someone else's hold the page has no buttons.
 	CanDecide bool
+	// Fill: the agent asks the person to type the value of the secret Name
+	// of App; there is nothing to approve. The value goes to the vault.
+	Fill      bool
+	App, Name string
 	// Body is the masked request, formatted; "" when none is shown.
 	Body string
 	// BodyHidden: the request had a body that is not shown (it is not JSON,
@@ -191,13 +195,28 @@ templ Approval(p ApprovalProps) {
 						<button type="submit" class="btn">Confirm it is you</button>
 					</form>
 					<div>
-						<form class="action-form" method="post" action={ templ.SafeURL("/approvals/" + p.ID + "/approve") }>
-							<input type="hidden" name="csrf" value={ p.CSRF }/>
-							<button type="submit" class="btn btn-primary">
-								@components.Icon("check")
-								<span>Approve</span>
-							</button>
-						</form>
+						if p.Row.Fill {
+							<form class="action-form" method="post" action={ templ.SafeURL("/approvals/" + p.ID + "/fill") } autocomplete="off">
+								<input type="hidden" name="csrf" value={ p.CSRF }/>
+								<label class="field">
+									<span class="label">{ "Value of " + p.Row.Name + " in " + p.Row.App }</span>
+									<input class="input" type="password" name="value" autocomplete="off" required/>
+								</label>
+								<p class="panel-note">It is stored in the vault and goes nowhere else. The agent never sees it. Confirm it is you above first.</p>
+								<button type="submit" class="btn btn-primary">
+									@components.Icon("check")
+									<span>Set the secret</span>
+								</button>
+							</form>
+						} else {
+							<form class="action-form" method="post" action={ templ.SafeURL("/approvals/" + p.ID + "/approve") }>
+								<input type="hidden" name="csrf" value={ p.CSRF }/>
+								<button type="submit" class="btn btn-primary">
+									@components.Icon("check")
+									<span>Approve</span>
+								</button>
+							</form>
+						}
 						<form class="action-form" method="post" action={ templ.SafeURL("/approvals/" + p.ID + "/deny") }>
 							<input type="hidden" name="csrf" value={ p.CSRF }/>
 							<button type="submit" class="btn">

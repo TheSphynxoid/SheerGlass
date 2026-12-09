@@ -49,6 +49,9 @@ commands:
   zones [--json]                 (the Cloudflare zones the API token sees, and which are managed)
   docs [<topic>]                 (the shipped docs, offline: the operating guide, install, runbooks)
   secret set <app> <NAME>       (the value is read from stdin)
+  secret set <app> <NAME> --from <app>/<NAME>
+                                 (copy another secret of the organisation: the value never leaves SheerGlass)
+  secret fill <app> <NAME>      (an agent asks the person to type the value in the web UI)
   secret list <app>
   secret reveal <app> <NAME>
   settings list [--json]
@@ -374,8 +377,23 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 			return nil, err
 		}
 	}
-	return c.apiClient(cfg, tf.Access)
+	cl, err := c.apiClient(cfg, tf.Access)
+	if err != nil {
+		return nil, err
+	}
+	if tf.agent() {
+		// An agent's request may be held for a person's approval: say where
+		// to approve it (on stderr, never stdout) and wait for the answer.
+		// Ctrl-C ends the wait through the command's context.
+		cl.ApprovalWait = c.Stderr
+		cl.ApprovalPoll = approvalPoll
+	}
+	return cl, nil
 }
+
+// approvalPoll is how often a waiting command asks about its approval; zero
+// is the client's 3 seconds. A variable so tests need not wait.
+var approvalPoll time.Duration
 
 // configPath is the config file's path.
 func (c *CLI) configPath() (string, error) {

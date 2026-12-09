@@ -104,7 +104,7 @@ var RiskRules = map[string]RiskRule{
 	// Always held.
 	"RevealSecret":    always("reveal a secret's value"),
 	"CopyOut":         always("copy files out of an app's volume"),
-	"SetBackupSecret": always("set the password of a backup target"),
+	"SetBackupSecret": setBackupSecretRule,
 	"DeleteOrg":       always("delete the organisation and everything in it"),
 	"SetMemberRole":   always("change a member's role"),
 	"RemoveMember":    always("remove a member from the organisation"),
@@ -129,6 +129,7 @@ var RiskRules = map[string]RiskRule{
 	"RevokeGrant":          always("revoke an agent's access"),
 	"Approvals":            always("list the requests waiting for approval"),
 	"Reauthenticate":       always("confirm a person with their authenticator"),
+	"FillSecret":           always("type the value of a requested secret"),
 	"ApproveHold":          always("approve a held request"),
 	"DenyHold":             always("deny a held request"),
 	"SetOperator":          always("change who operates the box"),
@@ -144,13 +145,14 @@ var RiskRules = map[string]RiskRule{
 	"PollDevice": notRisky, "RefreshGrant": notRisky, "RevokeOAuthToken": notRisky,
 
 	// Held when the request makes them so.
-	"Deploy":       deployRule,
-	"Redeploy":     redeployRule,
-	"StartRun":     startRunRule,
-	"Import":       importRule,
-	"SaveSettings": saveSettingsRule,
-	"SetSecret":    setSecretRule,
-	"RevokeToken":  revokeTokenRule,
+	"Deploy":            deployRule,
+	"Redeploy":          redeployRule,
+	"StartRun":          startRunRule,
+	"Import":            importRule,
+	"SaveSettings":      saveSettingsRule,
+	"SetSecret":         setSecretRule,
+	"RequestSecretFill": fillRule,
+	"RevokeToken":       revokeTokenRule,
 }
 
 // assessRisk judges req, a request to method made by a. The method's rule
@@ -481,15 +483,17 @@ func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 }
 
 // setSecretRule holds the secrets of the platform itself (the tunnel token,
-// backup passwords). The value is a secret field. A value that is a
-// reference to another app's secret will be risky here too, once
-// references exist.
+// backup passwords) and any copy of another secret ({"from":...}: pipes.go).
+// The value is a secret field.
 func setSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	r := Risk{SecretFields: []string{"value"}}
-	if req.Path["app"] == backup.PlatformApp {
-		r.Risky, r.Summary = true, "set the secret "+req.Path["name"]+" of the platform itself"
-	}
-	return r, nil
+	return secretWriteRule(req, req.Path["app"], req.Path["app"] == backup.PlatformApp,
+		"set the secret "+req.Path["name"]+" of the platform itself"), nil
+}
+
+// setBackupSecretRule holds every write of a backup target's password, a
+// value or a copy; the value is a secret field.
+func setBackupSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+	return secretWriteRule(req, "the backup secret "+req.Path["name"], true, "set the password of a backup target"), nil
 }
 
 // revokeTokenRule holds revoking a token that is not the person's own.

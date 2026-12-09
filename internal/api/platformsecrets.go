@@ -133,11 +133,11 @@ func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value st
 // handleSetBackupSecret answers PUT /v1/backups/secrets/{name}
 // (Service.SetBackupSecret).
 func (s *Server) handleSetBackupSecret(w http.ResponseWriter, r *http.Request, p principal) {
-	var req ValueRequest
-	if !readJSON(w, r, &req) {
+	ctx, value, ok := readSecretBody(w, r)
+	if !ok {
 		return
 	}
-	if err := s.SetBackupSecret(r.Context(), p.as(r.Context()), r.PathValue("name"), req.Value); err != nil {
+	if err := s.SetBackupSecret(ctx, p.as(ctx), r.PathValue("name"), value); err != nil {
 		serviceError(w, err)
 		return
 	}
@@ -157,6 +157,16 @@ func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value stri
 	}
 	if err := checkSecretName(name); err != nil {
 		return err
+	}
+	if ref, piped := secretRefOf(ctx); piped {
+		if value != "" {
+			return serviceErr(KindInvalid, "give a value or a reference to another secret (from), not both")
+		}
+		v, err := s.resolveRef(ctx, a, ref)
+		if err != nil {
+			return err
+		}
+		value, ctx = v, withoutSecretRef(ctx)
 	}
 	if value == "" {
 		return serviceErr(KindInvalid, "secret value is empty")

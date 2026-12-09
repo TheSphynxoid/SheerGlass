@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 type Error struct {
 	Status  int
 	Message string
+	// held is the approval a 403 approval_required names.
+	held *heldAnswer
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("sheerglassd: %d: %s", e.Status, e.Message) }
@@ -33,6 +36,14 @@ type Client struct {
 	// Notice, if set, receives a "notice: <text>" line for every
 	// Sheerglass-Notice header of a successful answer (the CLI's stderr).
 	Notice io.Writer
+	// ApprovalWait, if set, makes a request an agent's grant holds for a
+	// person's approval wait for it: the client prints "approval needed:
+	// <url>" there, polls the approval, and sends the request again with
+	// its ticket. nil keeps the 403 as an error. Cancelling the context
+	// ends the wait.
+	ApprovalWait io.Writer
+	// ApprovalPoll is how often the wait asks; 3 seconds when zero.
+	ApprovalPoll time.Duration
 }
 
 // NewClient returns a Client for baseURL (e.g. "http://100.64.0.1:7700").
@@ -49,29 +60,110 @@ func (c *Client) do(ctx context.Context, method, path, token string, in, out any
 
 // doHeader is do, also returning the answer's headers.
 func (c *Client) doHeader(ctx context.Context, method, path, token string, in, out any) (bool, http.Header, error) {
-	var body io.Reader
+	var payload []byte
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return false, nil, err
 		}
-		body = bytes.NewReader(b)
+		payload = b
+	}
+	approval := ""
+	for {
+		ok, hdr, held, err := c.send(ctx, method, path, token, payload, approval, out)
+		if held == nil || approval != "" {
+			return ok, hdr, err
+		}
+		// An approval is wanted, and the caller waits for it: tell the
+		// person, wait, and send the same request again with the ticket.
+		id, err := c.awaitApproval(ctx, token, held)
+		if errors.Is(err, errFilled) {
+			return false, nil, nil // a fill-in request: the person typed the value
+		}
+		if err != nil {
+			return false, nil, err
+		}
+		approval = id
+	}
+}
+
+// heldAnswer is a 403 approval_required.
+type heldAnswer struct{ ID, URL string }
+
+// errFilled ends the wait of a fill-in request that the person answered.
+var errFilled = errors.New("filled")
+
+// pollEvery is how often a client waiting for an approval asks.
+const pollEvery = 3 * time.Second
+
+// awaitApproval prints where to approve (to c.ApprovalWait) and polls the
+// hold until it is approved (its id is returned: the ticket), answered
+// (errFilled), denied or out of time. Cancelling ctx ends the wait; the
+// ticket is not spent.
+func (c *Client) awaitApproval(ctx context.Context, token string, h *heldAnswer) (string, error) {
+	fmt.Fprintf(c.ApprovalWait, "approval needed: %s\n", h.URL)
+	every := c.ApprovalPoll
+	if every <= 0 {
+		every = pollEvery
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(every):
+		}
+		var st ApprovalStateView
+		if _, err := c.do(ctx, http.MethodGet, "/v1/approvals/"+seg(h.ID), token, nil, &st); err != nil {
+			return "", err
+		}
+		switch st.State {
+		case "approved":
+			return h.ID, nil
+		case "set":
+			return "", errFilled
+		case "denied":
+			return "", errors.New("the person refused")
+		case "expired", "used":
+			return "", errors.New("the approval ran out or was used: ask again")
+		}
+	}
+}
+
+// send makes one request. A 403 approval_required that the client is set to
+// wait for comes back as held (and no error).
+func (c *Client) send(ctx context.Context, method, path, token string, payload []byte, approval string, out any) (bool, http.Header, *heldAnswer, error) {
+	var body io.Reader
+	if payload != nil {
+		body = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
-	if in != nil {
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if approval != "" {
+		req.Header.Set("Approval", approval)
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	defer resp.Body.Close()
+	ok, hdr, err := c.finish(resp, method, path, out)
+	var ae *Error
+	if c.ApprovalWait != nil && approval == "" && errors.As(err, &ae) && ae.Status == http.StatusForbidden && ae.held != nil {
+		return false, nil, ae.held, nil
+	}
+	return ok, hdr, nil, err
+}
+
+// finish reads an answer: its error, notice and body.
+func (c *Client) finish(resp *http.Response, method, path string, out any) (bool, http.Header, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return false, nil, responseError(resp)
 	}
@@ -95,12 +187,20 @@ func seg(s string) string { return url.PathEscape(s) }
 
 // responseError reads a non-2xx answer's {"error": ...} body.
 func responseError(resp *http.Response) *Error {
-	var eb ErrorBody
+	var eb struct {
+		ErrorBody
+		ApprovalID  string `json:"approval_id"`
+		ApprovalURL string `json:"approval_url"`
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if json.Unmarshal(raw, &eb) != nil || eb.Error == "" {
 		eb.Error = http.StatusText(resp.StatusCode)
 	}
-	return &Error{Status: resp.StatusCode, Message: eb.Error}
+	e := &Error{Status: resp.StatusCode, Message: eb.Error}
+	if resp.StatusCode == http.StatusForbidden && eb.Error == "approval_required" && eb.ApprovalID != "" {
+		e.held = &heldAnswer{ID: eb.ApprovalID, URL: eb.ApprovalURL}
+	}
+	return e
 }
 
 // Deploy posts an app's spec and built image digests; it returns the
@@ -227,6 +327,22 @@ func (c *Client) SetEnv(ctx context.Context, app, name, value string) error {
 // SetSecret stores or rotates a secret.
 func (c *Client) SetSecret(ctx context.Context, app, name, value string) error {
 	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/secrets/"+seg(name), c.Token, ValueRequest{Value: value}, nil)
+	return err
+}
+
+// CopySecret sets a secret of app from another secret of the organisation,
+// "<app>/<NAME>": the value travels inside SheerGlass and never to the
+// client.
+func (c *Client) CopySecret(ctx context.Context, app, name, from string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/secrets/"+seg(name), c.Token, SecretValueRequest{From: from}, nil)
+	return err
+}
+
+// RequestSecretFill asks the person to type the value of a secret in the
+// web UI (an agent's call: it waits, when ApprovalWait is set, until the
+// person has). The value never passes through the client.
+func (c *Client) RequestSecretFill(ctx context.Context, app, name string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/secrets/"+seg(name)+"/fill", c.Token, nil, nil)
 	return err
 }
 

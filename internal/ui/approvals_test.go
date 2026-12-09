@@ -348,3 +348,72 @@ func TestApprovalPageShowsDeployImages(t *testing.T) {
 		}
 	}
 }
+
+const fillMasked = `{"method":"POST","pattern":"POST /v1/apps/{app}/secrets/{name}/fill","path":{"app":"web","name":"CARD_KEY"},"query":{}}`
+
+// A fill-in request shows a password field instead of Approve: the person
+// types the value, which goes to the vault and never into the page again.
+func TestFillInPage(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read", "secrets"})
+	putHoldOf(t, f, "f1", "RequestSecretFill", "g1", dana.ID, fillMasked)
+	f.signIn(t)
+	const value = "typed-value-Zk93qPw"
+
+	b := f.pageText(t, f.client, "/approvals/f1")
+	if !strings.Contains(b, `type="password"`) || !strings.Contains(b, `name="value"`) || strings.Contains(b, "/approvals/f1/approve") {
+		t.Errorf("the fill page:\n%s", b)
+	}
+
+	// Without a recent code the fill is refused and the value is not echoed.
+	res := f.post(t, "/approvals/f1/fill", url.Values{"value": {value}})
+	if res.StatusCode < 400 {
+		t.Fatalf("fill without a code: %d", res.StatusCode)
+	}
+	if rb := body(t, res); strings.Contains(rb, value) {
+		t.Errorf("the refusal echoes the value:\n%s", rb)
+	}
+	if s := holdState(t, f, "f1").State; s != "pending" {
+		t.Fatalf("state = %s", s)
+	}
+
+	if res := f.reauth(t, dana, "f1", ""); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("reauth: %d", res.StatusCode)
+	}
+	res = f.post(t, "/approvals/f1/fill", url.Values{"value": {value}})
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("fill: %d %s", res.StatusCode, body(t, res))
+	}
+	if s := holdState(t, f, "f1").State; s != "used" {
+		t.Errorf("state = %s, want used", s)
+	}
+	got, err := f.svc.RevealSecret(context.Background(), api.OwnerActor(fixtureOrg, "cli"), "web", "CARD_KEY")
+	if err != nil || got != value {
+		t.Errorf("stored = %q, %v", got, err)
+	}
+	entries, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filled := false
+	for _, e := range entries {
+		raw, _ := json.Marshal(e)
+		if strings.Contains(string(raw), value) {
+			t.Errorf("audit entry %s carries the value", e.Action)
+		}
+		filled = filled || e.Action == "approval.fill"
+	}
+	if !filled {
+		t.Error("no approval.fill entry")
+	}
+	if b := f.pageText(t, f.client, "/approvals/f1"); strings.Contains(b, value) {
+		t.Error("the answered page shows the value")
+	}
+	// Approving a fill request is refused whatever the code.
+	putHoldOf(t, f, "f2", "RequestSecretFill", "g1", dana.ID, fillMasked)
+	f.reauth(t, dana, "f2", "")
+	if res := f.post(t, "/approvals/f2/approve", nil); res.StatusCode < 400 {
+		t.Errorf("approve of a fill request: %d", res.StatusCode)
+	}
+}

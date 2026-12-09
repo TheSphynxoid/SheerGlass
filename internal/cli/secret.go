@@ -23,20 +23,48 @@ func (c *CLI) secret(ctx context.Context, args []string) error {
 		switch args[0] {
 		case "set":
 			return c.secretSet(ctx, args[1:])
+		case "fill":
+			return c.secretFill(ctx, args[1:])
 		case "list":
 			return c.secretList(ctx, args[1:])
 		case "reveal":
 			return c.secretReveal(ctx, args[1:])
 		}
 	}
-	return errors.New("usage: sheerglass secret set|reveal|list <app> [<NAME>]")
+	return errors.New("usage: sheerglass secret set|fill|reveal|list <app> [<NAME>]")
+}
+
+// secretFill asks the person to type the value of a secret in the web UI.
+// The value never passes through this command: it waits (as an agent's
+// command does for any approval) until the person has set it.
+func (c *CLI) secretFill(ctx context.Context, args []string) error {
+	f := c.newFlags("secret fill", "secret fill <app> <NAME>")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	if err := cl.RequestSecretFill(ctx, pos[0], pos[1]); err != nil {
+		return err
+	}
+	if cl.ApprovalWait != nil {
+		fmt.Fprintf(c.Stdout, "secret %s of %s was set by the person\n", pos[1], pos[0])
+	}
+	return nil
 }
 
 // secretSet stores a secret read from stdin (without echo on a terminal).
 // Any argument that could carry the value is refused before anything is
 // sent, and the refusal does not repeat it.
 func (c *CLI) secretSet(ctx context.Context, args []string) error {
-	f := c.newFlags("secret set", "secret set <app> <NAME> (value on stdin)")
+	f := c.newFlags("secret set", "secret set <app> <NAME> [--from <app>/<NAME>] (value on stdin, or copied from another secret)")
+	from := f.String("from", "", "copy the value of another secret of this organisation, <app>/<NAME>, instead of reading stdin")
 	pos, err := f.parse(args)
 	if errors.Is(err, errHelpShown) {
 		return err
@@ -48,15 +76,22 @@ func (c *CLI) secretSet(ctx context.Context, args []string) error {
 		return f.usageError()
 	}
 	app, name := pos[0], pos[1]
-	value, err := c.readSecret(name)
-	if err != nil {
-		return err
+	var value string
+	if *from == "" {
+		if value, err = c.readSecret(name); err != nil {
+			return err
+		}
 	}
 	cl, err := c.client(f)
 	if err != nil {
 		return err
 	}
-	if err := cl.SetSecret(ctx, app, name, value); err != nil {
+	if *from != "" {
+		err = cl.CopySecret(ctx, app, name, *from)
+	} else {
+		err = cl.SetSecret(ctx, app, name, value)
+	}
+	if err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Stdout, "secret %s of %s set\n", name, app)

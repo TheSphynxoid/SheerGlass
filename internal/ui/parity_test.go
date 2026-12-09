@@ -123,6 +123,7 @@ var parityExempt = map[string]string{
 	"POST /device":                 "a person's consent to an agent's device code: given in the browser only, on purpose (a token, an agent's above all, never grants consent); `sheerglass login --agent` sends the person here",
 	"POST /approvals/reauth":       "a person re-proves their authenticator in this browser session (approving needs a code from the last 5 minutes); the API and CLI have no session, and an agent never approves (neverForAgents)",
 	"POST /approvals/{id}/approve": "a person's approval of their agent's held request: given in the browser only, on purpose (a token, an agent's above all, never approves); the CLI waits for it (`sheerglass approvals wait`)",
+	"POST /approvals/{id}/fill":    "a person types the value an agent asked for (a fill-in request): in the browser only, on purpose, so the value never passes through the agent; the agent's own call is POST /v1/apps/{app}/secrets/{name}/fill and the CLI's `sheerglass secret fill`",
 	"POST /approvals/{id}/deny":    "a person's denial of their agent's held request: given in the browser only, like approving",
 	"POST /oauth/authorize":        "a person's consent to a browser or MCP client: the OAuth authorization endpoint, browser only by its nature (a token never grants consent)",
 }

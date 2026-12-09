@@ -1,0 +1,371 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
+)
+
+// Secret pipes: a secret travels inside SheerGlass while the agent only
+// names it ({"from":"<app>/<NAME>"}), and a fill-in request has the person
+// type a value into the web UI, never through the agent.
+
+const pipeValue = "pipe-value-7Hq2vN9xLm"
+
+func (h *holdFixture) putSecret(t *testing.T, app, name, value string) {
+	t.Helper()
+	if err := h.vault.Set(context.Background(), org, app, name, value, "owner"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// heldID makes the agent's call, expects a hold and returns its id.
+func (h *holdFixture) heldID(t *testing.T, method, path, body string) string {
+	t.Helper()
+	code, _, out := h.call(t, h.agent.Token, method, path, body, nil)
+	var hb heldBody
+	if code != 403 || json.Unmarshal([]byte(out), &hb) != nil || hb.ApprovalID == "" {
+		t.Fatalf("%s %s = %d %s, want a hold", method, path, code, out)
+	}
+	return hb.ApprovalID
+}
+
+func TestPipeCopiesWithoutShowingValue(t *testing.T) {
+	h := newHoldFixture(t)
+	h.putSecret(t, "api", "KEY", pipeValue)
+	const path, body = "/v1/apps/web/secrets/KEY", `{"from":"api/KEY"}`
+	id := h.heldID(t, "PUT", path, body)
+	hold, err := h.st.Hold(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hold.Summary != "copy KEY from api to web" {
+		t.Errorf("summary = %q", hold.Summary)
+	}
+	if _, err := h.vault.Resolve(context.Background(), org, "web", "KEY"); err == nil {
+		t.Fatal("the target was set before approval")
+	}
+	h.approve(t, id)
+	code, hdr, out := h.call(t, h.agent.Token, "PUT", path, body, map[string]string{"Approval": id})
+	if code != 204 {
+		t.Fatalf("with the ticket = %d %s", code, out)
+	}
+	got, err := h.vault.Resolve(context.Background(), org, "web", "KEY")
+	if err != nil || got != pipeValue {
+		t.Fatalf("target = %q, %v", got, err)
+	}
+	// Nothing the agent, the person or the log sees carries the value.
+	seen := out + hdr.Get("Sheerglass-Notice") + string(hold.MaskedRequest) + hold.Summary
+	for _, e := range h.auditActions(t) {
+		raw, _ := json.Marshal(e)
+		seen += string(raw)
+	}
+	if strings.Contains(seen, pipeValue) {
+		t.Errorf("the piped value reached output: %s", seen)
+	}
+	var set, piped bool
+	for _, e := range h.auditActions(t) {
+		set = set || (e.Action == "secret.set" && e.Target == "web/KEY")
+		piped = piped || (e.Action == "secret.pipe" && e.Target == "api/KEY")
+	}
+	if !set || !piped {
+		t.Errorf("audit: secret.set web/KEY %v, secret.pipe api/KEY %v", set, piped)
+	}
+	// A person's own request is not held and copies at once.
+	if code, _, out := h.call(t, h.own, "PUT", "/v1/apps/web/secrets/OTHER", `{"from":"api/KEY"}`, nil); code != 204 {
+		t.Errorf("a person's copy = %d %s", code, out)
+	}
+	// A value and a reference together, a reference to nothing, a malformed one.
+	for _, b := range []string{`{"value":"x","from":"api/KEY"}`, `{"from":"api/NOPE"}`, `{"from":"api"}`, `{"from":"api/KEY/more"}`, `{"from":"_platform/TUNNEL_TOKEN"}`, `{"from":"../x/KEY"}`} {
+		if code, _, out := h.call(t, h.own, "PUT", "/v1/apps/web/secrets/THIRD", b, nil); code < 400 || code == 500 {
+			t.Errorf("body %s = %d %s", b, code, out)
+		}
+	}
+	if _, err := h.vault.Resolve(context.Background(), org, "web", "THIRD"); err == nil {
+		t.Error("a refused reference stored a value")
+	}
+}
+
+func TestPipeCopyToBackupSecretIsHeldAndMasked(t *testing.T) {
+	h := newHoldFixture(t)
+	h.putSecret(t, "api", "KEY", pipeValue)
+	id := h.heldID(t, "PUT", "/v1/backups/secrets/TARGET_PASSWORD", `{"from":"api/KEY"}`)
+	hold, _ := h.st.Hold(context.Background(), id)
+	if !strings.HasPrefix(hold.Summary, "copy KEY from api to ") {
+		t.Errorf("summary = %q", hold.Summary)
+	}
+	// A backup secret sent as a value is held masked too: no value is stored.
+	id = h.heldID(t, "PUT", "/v1/backups/secrets/TARGET_PASSWORD", `{"value":"`+pipeValue+`"}`)
+	hold, _ = h.st.Hold(context.Background(), id)
+	if strings.Contains(string(hold.MaskedRequest), pipeValue) {
+		t.Errorf("masked request carries the value: %s", hold.MaskedRequest)
+	}
+}
+
+func TestPipeNeedsSecretsRight(t *testing.T) {
+	h := newHoldFixture(t, "read", "deploy")
+	h.putSecret(t, "api", "KEY", pipeValue)
+	code, _, out := h.call(t, h.agent.Token, "PUT", "/v1/apps/web/secrets/KEY", `{"from":"api/KEY"}`, nil)
+	if code != 403 || strings.Contains(out, "approval_required") {
+		t.Errorf("a deploy-only agent's pipe = %d %s", code, out)
+	}
+	deployOnly := putToken(t, h.st, org, h.person.ID, kindPersonal, "ci", []string{"read", "deploy"}, time.Time{})
+	if code, _, out := h.call(t, deployOnly, "PUT", "/v1/apps/web/secrets/KEY", `{"from":"api/KEY"}`, nil); code != 403 {
+		t.Errorf("a deploy-only token's pipe = %d %s", code, out)
+	}
+	// The service refuses it too, whatever the route says.
+	a := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "cli", Perms: PermRead | PermDeploy}
+	ctx := withSecretRef(context.Background(), "api/KEY")
+	if err := h.srv.Service().SetSecret(ctx, a, "web", "KEY", ""); err == nil {
+		t.Error("SetSecret piped without the secrets permission")
+	}
+	if _, err := h.vault.Resolve(context.Background(), org, "web", "KEY"); err == nil {
+		t.Error("the target was set")
+	}
+}
+
+func TestPipeOtherOrgRefused(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	o2, err := h.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.SetMember(ctx, o2.ID, h.person.ID, string(RoleAdmin)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.vault.Set(ctx, o2.ID, "api", "KEY", pipeValue, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	// The reference has no organisation part, and names only this
+	// organisation's secrets: the other's are not found.
+	for _, b := range []string{`{"from":"api/KEY"}`, `{"from":"` + o2.ID + `/api/KEY"}`, `{"from":"acme/api/KEY"}`} {
+		code, _, out := h.call(t, h.own, "PUT", "/v1/apps/web/secrets/KEY", b, nil)
+		if code < 400 || code == 500 || strings.Contains(out, pipeValue) {
+			t.Errorf("body %s = %d %s", b, code, out)
+		}
+	}
+	if _, err := h.vault.Resolve(ctx, org, "web", "KEY"); err == nil {
+		t.Error("another organisation's secret was copied")
+	}
+}
+
+func TestFillInRequest(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	const path = "/v1/apps/web/secrets/CARD_KEY/fill"
+	id := h.heldID(t, "POST", path, "")
+	hold, err := h.st.Hold(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hold.Method != "RequestSecretFill" || hold.State != "pending" || !strings.Contains(hold.Summary, "CARD_KEY") ||
+		!strings.Contains(hold.Summary, "web") {
+		t.Errorf("hold = %+v", hold)
+	}
+	if strings.Contains(string(hold.MaskedRequest), `"value"`) {
+		t.Errorf("a fill hold's request has a value field: %s", hold.MaskedRequest)
+	}
+	// A body (a value the agent tries to carry) is refused and never held.
+	if code, _, out := h.call(t, h.agent.Token, "POST", path, `{"value":"`+pipeValue+`"}`, nil); code != 400 || strings.Contains(out, pipeValue) {
+		t.Errorf("a fill request with a value = %d %s", code, out)
+	}
+	if hs, _ := h.st.Holds(ctx, org, ""); len(hs) != 1 {
+		t.Errorf("%d holds, want 1", len(hs))
+	}
+	svc := h.srv.Service()
+	agent := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "oauth", GrantID: h.agent.GrantID, ClientID: "client-1", Perms: PermRead | PermSecrets}
+	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Perms: PermRead | PermSecrets}
+	state := func() string {
+		v, err := svc.ApprovalState(ctx, agent, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.State
+	}
+	if s := state(); s != "pending" {
+		t.Fatalf("state = %s", s)
+	}
+	// An agent never fills; a person needs a fresh code first.
+	if err := svc.FillSecret(ctx, agent, "sh", id, pipeValue); err == nil {
+		t.Error("an agent filled a secret")
+	}
+	if _, err := h.st.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		org, "sh", 1, 1, h.person.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.FillSecret(ctx, person, "sh", id, pipeValue); err == nil || !strings.Contains(err.Error(), "authenticator") {
+		t.Errorf("fill without a fresh code = %v", err)
+	}
+	if err := h.st.SetReauth(ctx, "sh", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Approving a fill request would run nothing: refused.
+	if err := svc.ApproveHold(ctx, person, "sh", id); err == nil {
+		t.Error("a fill request was approved")
+	}
+	if err := svc.FillSecret(ctx, person, "sh", id, ""); err == nil {
+		t.Error("an empty value filled a secret")
+	}
+	if err := svc.FillSecret(ctx, person, "sh", id, pipeValue); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.vault.Resolve(ctx, org, "web", "CARD_KEY")
+	if err != nil || got != pipeValue {
+		t.Fatalf("filled = %q, %v", got, err)
+	}
+	if s := state(); s != "set" {
+		t.Errorf("the agent sees %q, want set", s)
+	}
+	if hold, _ = h.st.Hold(ctx, id); hold.State != "used" {
+		t.Errorf("hold state = %s", hold.State)
+	}
+	// Once only.
+	if err := svc.FillSecret(ctx, person, "sh", id, "another"); err == nil {
+		t.Error("a used fill request filled again")
+	}
+	if got, _ := h.vault.Resolve(ctx, org, "web", "CARD_KEY"); got != pipeValue {
+		t.Error("the value changed on a second fill")
+	}
+	// Another person cannot fill it.
+	other := putMember(t, h.st, org, "eve", RoleAdmin, false)
+	id2 := h.heldID(t, "POST", path, "")
+	eve := Actor{Org: org, Name: "eve", Account: other.ID, Source: "ui", SessionHash: "sh", Perms: PermRead | PermSecrets}
+	if err := svc.FillSecret(ctx, eve, "sh", id2, "x"); err == nil {
+		t.Error("someone else filled the request")
+	}
+	for _, e := range h.auditActions(t) {
+		if raw, _ := json.Marshal(e); strings.Contains(string(raw), pipeValue) {
+			t.Errorf("entry %s carries the value: %s", e.Action, raw)
+		}
+	}
+	if e, ok := findEntry(h.auditActions(t), "approval.fill"); !ok || e.Target != id {
+		t.Errorf("approval.fill entry = %+v (%v)", e, ok)
+	}
+}
+
+// resolveRef reads another secret: it may be called only from the two
+// methods that write a secret in SheerGlass, so no URL, registry or webhook
+// field ever takes a reference.
+func TestPipesOnlyInward(t *testing.T) {
+	files, err := astcheck.ParseDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var callers []string
+	for _, f := range files {
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "resolveRef" {
+					callers = append(callers, fd.Name.Name)
+				}
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "resolveRef" {
+					callers = append(callers, fd.Name.Name)
+				}
+				return true
+			})
+		}
+	}
+	slices.Sort(callers)
+	if want := []string{"SetBackupSecret", "SetSecret"}; !slices.Equal(callers, want) {
+		t.Errorf("resolveRef is called from %v, want only %v", callers, want)
+	}
+}
+
+func TestClientWaitsForApproval(t *testing.T) {
+	var polls, puts atomic.Int32
+	var sentApproval atomic.Value
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/apps/web/secrets/KEY", func(w http.ResponseWriter, r *http.Request) {
+		puts.Add(1)
+		if id := r.Header.Get("Approval"); id != "" {
+			sentApproval.Store(id)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"error":"approval_required","approval_id":"h1","approval_url":"https://sg.example.com/approvals/h1"}`))
+	})
+	mux.HandleFunc("GET /v1/approvals/h1", func(w http.ResponseWriter, r *http.Request) {
+		state := "pending"
+		if polls.Add(1) >= 3 {
+			state = "approved"
+		}
+		w.Write([]byte(`{"id":"h1","state":"` + state + `"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok")
+
+	// Without a writer the 403 is today's error.
+	err := c.SetSecret(context.Background(), "web", "KEY", "v")
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Status != 403 || puts.Load() != 1 || polls.Load() != 0 {
+		t.Fatalf("no wait: %v (puts %d, polls %d)", err, puts.Load(), polls.Load())
+	}
+
+	var out strings.Builder
+	c.ApprovalWait, c.ApprovalPoll = &out, 5*time.Millisecond
+	puts.Store(0)
+	if err := c.SetSecret(context.Background(), "web", "KEY", "v"); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "approval needed: https://sg.example.com/approvals/h1\n" {
+		t.Errorf("printed %q", out.String())
+	}
+	if sentApproval.Load() != "h1" || puts.Load() != 2 || polls.Load() < 3 {
+		t.Errorf("approval %v, puts %d, polls %d", sentApproval.Load(), puts.Load(), polls.Load())
+	}
+}
+
+func TestClientApprovalEnds(t *testing.T) {
+	var state atomic.Value
+	state.Store("denied")
+	var puts atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/apps/web/secrets/KEY", func(w http.ResponseWriter, r *http.Request) {
+		puts.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"error":"approval_required","approval_id":"h1","approval_url":"u"}`))
+	})
+	mux.HandleFunc("GET /v1/approvals/h1", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"id":"h1","state":"` + state.Load().(string) + `"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c := NewClient(srv.URL, "tok")
+	c.ApprovalWait, c.ApprovalPoll = &strings.Builder{}, 5*time.Millisecond
+	if err := c.SetSecret(context.Background(), "web", "KEY", "v"); err == nil || err.Error() != "the person refused" {
+		t.Errorf("denied: %v", err)
+	}
+	state.Store("expired")
+	if err := c.SetSecret(context.Background(), "web", "KEY", "v"); err == nil || !strings.Contains(err.Error(), "ran out") {
+		t.Errorf("expired: %v", err)
+	}
+	// Cancelling ends the wait without a second send.
+	state.Store("pending")
+	puts.Store(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
+	if err := c.SetSecret(ctx, "web", "KEY", "v"); err == nil || puts.Load() != 1 {
+		t.Errorf("cancelled: %v (puts %d)", err, puts.Load())
+	}
+}

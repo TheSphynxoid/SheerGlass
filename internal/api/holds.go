@@ -224,7 +224,7 @@ func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p princip
 // ApprovalStateView is a hold as its agent and its person see it.
 type ApprovalStateView struct {
 	ID      string `json:"id"`
-	State   string `json:"state"` // pending, approved, denied, used or expired
+	State   string `json:"state"` // pending, approved, denied, used, set (a fill-in answered) or expired
 	Summary string `json:"summary"`
 	// ExpiresAt is when a pending hold stops waiting; TicketUntil, when an
 	// approved hold's ticket stops working (zero before approval).
@@ -254,6 +254,9 @@ func (s *Service) ApprovalState(ctx context.Context, a Actor, id string) (Approv
 		return ApprovalStateView{}, serviceErr(KindNotFound, "no approval %q", id)
 	}
 	state, now := h.State, time.Now()
+	if state == "used" && h.Method == fillMethod {
+		state = "set" // the person typed the value; the agent has nothing to re-send
+	}
 	if (state == "pending" && !h.ExpiresAt.After(now)) || (state == "approved" && !h.TicketUntil.After(now)) {
 		state = "expired"
 	}
@@ -283,6 +286,10 @@ type HoldView struct {
 	Masked                     json.RawMessage
 	Created, Expires           time.Time
 	CanDecide                  bool
+	// Fill: the request asks the person to type a value (App and Name say
+	// which secret), not to approve anything.
+	Fill      bool
+	App, Name string
 	// Images is, for a held Deploy or Redeploy, each service's image
 	// running now and the one the request would deploy; nil otherwise.
 	Images []HoldImage
@@ -382,8 +389,13 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 			}
 			agents[h.GrantID] = agent
 		}
-		out = append(out, HoldView{ID: h.ID, Agent: agent, Person: person, Summary: h.Summary, Masked: h.MaskedRequest,
-			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, a.Org, h)})
+		v := HoldView{ID: h.ID, Agent: agent, Person: person, Summary: h.Summary, Masked: h.MaskedRequest,
+			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, a.Org, h)}
+		if h.Method == fillMethod {
+			v.Fill = true
+			v.App, v.Name, _ = fillTarget(h)
+		}
+		out = append(out, v)
 	}
 	return out, nil
 }
@@ -475,7 +487,7 @@ func (s *Service) ownHold(ctx context.Context, tx *store.Store, a Actor, id stri
 
 // decide moves a's own hold id to state and audits action, with the
 // method and summary, never the request.
-func (s *Service) decide(ctx context.Context, a Actor, id, state, action string, ticket time.Duration, check func(tx *store.Store, now time.Time) error) error {
+func (s *Service) decide(ctx context.Context, a Actor, id, state, action string, ticket time.Duration, check func(tx *store.Store, now time.Time, h store.ApprovalHold) error) error {
 	ctx = a.with(ctx)
 	now := s.now()
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
@@ -484,7 +496,7 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 			return err
 		}
 		if check != nil {
-			if err := check(tx, now); err != nil {
+			if err := check(tx, now, h); err != nil {
 				return err
 			}
 		}
@@ -512,19 +524,28 @@ func (s *Service) ApproveHold(ctx context.Context, a Actor, sessionHash, id stri
 	if err := decider(a, "ApproveHold", sessionHash); err != nil {
 		return err
 	}
-	return s.decide(ctx, a, id, "approved", "approval.approve", ticketFor, func(tx *store.Store, now time.Time) error {
-		at, err := tx.SessionReauth(ctx, sessionHash)
-		if errors.Is(err, store.ErrNotFound) {
-			return serviceErr(KindForbidden, "forbidden: this session has ended")
+	return s.decide(ctx, a, id, "approved", "approval.approve", ticketFor, func(tx *store.Store, now time.Time, h store.ApprovalHold) error {
+		if h.Method == fillMethod {
+			return serviceErr(KindInvalid, "this request asks you to type a value, not to approve: fill it in or deny it")
 		}
-		if err != nil {
-			return err
-		}
-		if at.IsZero() || now.Sub(at) > reauthFor || at.After(now) {
-			return errReauthNeeded
-		}
-		return nil
+		return s.reauthFresh(ctx, tx, sessionHash, now)
 	})
+}
+
+// reauthFresh checks that the session proved its person's authenticator in
+// the last reauthFor.
+func (s *Service) reauthFresh(ctx context.Context, tx *store.Store, sessionHash string, now time.Time) error {
+	at, err := tx.SessionReauth(ctx, sessionHash)
+	if errors.Is(err, store.ErrNotFound) {
+		return serviceErr(KindForbidden, "forbidden: this session has ended")
+	}
+	if err != nil {
+		return err
+	}
+	if at.IsZero() || now.Sub(at) > reauthFor || at.After(now) {
+		return errReauthNeeded
+	}
+	return nil
 }
 
 // DenyHold denies the person's own pending hold. It needs no code: saying

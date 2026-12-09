@@ -1,0 +1,266 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Secret pipes. A secret can travel inside SheerGlass while the agent only
+// names it: the body of a secret write is {"value":"…"} or
+// {"from":"<app>/<NAME>"}, and the server reads the source when the write
+// runs (after any approval), with the person's own rights. The value is
+// never in a request, a hold, a response, a log or an audit entry.
+//
+// A pipe has no target outside SheerGlass: only SetSecret and
+// SetBackupSecret resolve a reference (TestPipesOnlyInward), and both write
+// a secret of this organisation's vault.
+//
+// A fill-in request is the other way round: the agent asks for a secret it
+// does not have, the person types it into the web UI (FillSecret), and it
+// goes straight to the vault. The value never passes through the agent.
+
+// SecretValueRequest is the body of PUT secret endpoints: a value, or the
+// name of another secret to copy ("<app>/<NAME>"), not both.
+type SecretValueRequest struct {
+	Value string `json:"value"`
+	From  string `json:"from,omitempty"`
+}
+
+type secretRefKey struct{}
+
+// withSecretRef carries a reference from a handler to SetSecret or
+// SetBackupSecret, which resolve it. The reference rides in the context so
+// that the service methods keep their signatures; only this package can set
+// it, and a value that merely looks like a reference is never one.
+func withSecretRef(ctx context.Context, ref string) context.Context {
+	return context.WithValue(ctx, secretRefKey{}, ref)
+}
+
+// withoutSecretRef is ctx once its reference has been resolved.
+func withoutSecretRef(ctx context.Context) context.Context {
+	return context.WithValue(ctx, secretRefKey{}, nil)
+}
+
+// secretRefOf is the reference ctx carries.
+func secretRefOf(ctx context.Context) (string, bool) {
+	ref, ok := ctx.Value(secretRefKey{}).(string)
+	return ref, ok
+}
+
+// readSecretBody reads a secret write's body and puts a reference in ctx.
+func readSecretBody(w http.ResponseWriter, r *http.Request) (ctx context.Context, value string, ok bool) {
+	var req SecretValueRequest
+	if !readJSON(w, r, &req) {
+		return nil, "", false
+	}
+	ctx = r.Context()
+	if req.From != "" {
+		ctx = withSecretRef(ctx, req.From)
+	}
+	return ctx, req.Value, true
+}
+
+// parseRef splits "<app>/<NAME>" (this organisation's secret; no
+// organisation, no platform secret).
+func parseRef(ref string) (app, name string, err error) {
+	app, name, ok := strings.Cut(ref, "/")
+	if !ok || strings.Contains(name, "/") {
+		return "", "", serviceErr(KindInvalid, "from must be <app>/<NAME>")
+	}
+	if app == backup.PlatformApp {
+		return "", "", serviceErr(KindForbidden, "forbidden: the platform's own secrets are never copied")
+	}
+	if err := checkApp(app); err != nil {
+		return "", "", serviceErr(KindInvalid, "from must be <app>/<NAME>")
+	}
+	if err := checkSecretName(name); err != nil {
+		return "", "", serviceErr(KindInvalid, "from must be <app>/<NAME>")
+	}
+	return app, name, nil
+}
+
+// resolveRef reads the secret ref names, for a copy into another secret of
+// the same organisation. The person must hold the secrets right and be a
+// member of the organisation (the secret is read with their own rights), and
+// the value is returned to the caller alone: never echoed, never audited.
+// The read is audited as secret.pipe with names only.
+func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, error) {
+	if err := needSecrets(a); err != nil {
+		return "", err
+	}
+	if err := s.requireMember(ctx, a, "SetSecret"); err != nil {
+		return "", err
+	}
+	app, name, err := parseRef(ref)
+	if err != nil {
+		return "", err
+	}
+	v, err := s.vault.Resolve(ctx, a.Org, app, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", serviceErr(KindNotFound, "secret %s/%s not found", app, name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("api: read the secret to copy: %w", err)
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "secret.pipe", Target: app + "/" + name,
+		Data: map[string]any{"app": app, "name": name}}); err != nil {
+		return "", fmt.Errorf("api: audit the secret to copy: %w", err)
+	}
+	return v, nil
+}
+
+// secretWriteRule judges a secret write whose body is a SecretValueRequest:
+// a reference is risky ("copy KEY from api to web"); a value is risky when
+// riskyValue says so (summary then). The value is always a secret field.
+func secretWriteRule(req HeldRequest, to string, riskyValue bool, valueSummary string) Risk {
+	r := Risk{SecretFields: []string{"value"}}
+	var body SecretValueRequest
+	if decodeBody(req, &body) && body.From != "" {
+		app, name, err := parseRef(body.From)
+		if err != nil {
+			return r // the call refuses it: it does nothing
+		}
+		r.Risky = true
+		r.Summary = "copy " + name + " from " + app + " to " + to
+		if target := req.Path["name"]; target != "" && target != name {
+			r.Summary += " as " + target
+		}
+		return r
+	}
+	if riskyValue {
+		r.Risky, r.Summary = true, valueSummary
+	}
+	return r
+}
+
+// ---- fill-in requests ----
+
+const fillMethod = "RequestSecretFill"
+
+// fillRule holds every fill-in request of an agent: it is a request to the
+// person. A request the call would refuse anyway is not held.
+func fillRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+	app, name := req.Path["app"], req.Path["name"]
+	if app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
+		return Risk{}, nil
+	}
+	if len(bytes.TrimSpace(req.Body)) > 0 {
+		return Risk{}, nil // refused by the route: a fill-in request carries no value, so none is ever held
+	}
+	return Risk{Risky: true, Summary: fmt.Sprintf("ask you to fill in the secret %s of %s", name, app)}, nil
+}
+
+// handleSecretFill answers POST /v1/apps/{app}/secrets/{name}/fill
+// (Service.RequestSecretFill).
+func (s *Server) handleSecretFill(w http.ResponseWriter, r *http.Request, p principal) {
+	if r.Body != nil {
+		if b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<10)); len(bytes.TrimSpace(b)) > 0 {
+			writeError(w, http.StatusBadRequest, "a fill-in request has no body: the person types the value in the web UI")
+			return
+		}
+	}
+	if err := s.RequestSecretFill(r.Context(), p.as(r.Context()), r.PathValue("app"), r.PathValue("name")); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// RequestSecretFill is the fill-in route's call. An agent's request never
+// gets here: it is held for the person (fillRule), who types the value
+// (FillSecret). It carries no value. For anyone else the route has nothing
+// to do: a person sets the value directly.
+func (s *Service) RequestSecretFill(ctx context.Context, a Actor, app, name string) error {
+	if err := needSecrets(a); err != nil {
+		return err
+	}
+	if app == backup.PlatformApp {
+		return serviceErr(KindForbidden, "forbidden: the platform's own secrets are not filled in this way")
+	}
+	if err := checkApp(app); err != nil {
+		return err
+	}
+	if err := checkSecretName(name); err != nil {
+		return err
+	}
+	return serviceErr(KindInvalid, "only an agent asks for a fill-in: set the value yourself with `sheerglass secret set %s %s`", app, name)
+}
+
+// maxFillValue bounds a typed value (as the CLI bounds one from stdin).
+const maxFillValue = 1 << 20
+
+// fillTarget reads the app and name a fill-in hold asks for.
+func fillTarget(h store.ApprovalHold) (app, name string, err error) {
+	var doc struct {
+		Path map[string]string `json:"path"`
+	}
+	if json.Unmarshal(h.MaskedRequest, &doc) != nil {
+		return "", "", serviceErr(KindInvalid, "this request cannot be filled in")
+	}
+	app, name = doc.Path["app"], doc.Path["name"]
+	if app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
+		return "", "", serviceErr(KindInvalid, "this request cannot be filled in")
+	}
+	return app, name, nil
+}
+
+// FillSecret answers a fill-in request: the person, signed in to the web UI
+// with a code from the last 5 minutes (as approving needs), types the value;
+// it is stored in the vault and the request is marked used, so the agent
+// sees it as set. The value goes nowhere else: not into the hold, the
+// audit entry (approval.fill, names only) or any error.
+func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, value string) error {
+	if err := decider(a, "FillSecret", sessionHash); err != nil {
+		return err
+	}
+	if err := needSecrets(a); err != nil {
+		return err
+	}
+	if value == "" {
+		return serviceErr(KindInvalid, "secret value is empty")
+	}
+	if len(value) > maxFillValue {
+		return serviceErr(KindInvalid, "secret value is over %d bytes", maxFillValue)
+	}
+	ctx = a.with(ctx)
+	now := s.now()
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		h, err := s.ownHold(ctx, tx, a, id, now)
+		if err != nil {
+			return err
+		}
+		if h.Method != fillMethod {
+			return serviceErr(KindInvalid, "this request asks for approval, not for a value")
+		}
+		if err := s.reauthFresh(ctx, tx, sessionHash, now); err != nil {
+			return err
+		}
+		app, name, err := fillTarget(h)
+		if err != nil {
+			return err
+		}
+		if err := s.vault.In(tx).Set(ctx, a.Org, app, name, value, a.Name); err != nil {
+			return err
+		}
+		if err := tx.FinishHold(ctx, id); err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.fill", Target: id,
+			Data: map[string]any{"app": app, "name": name, "grant": h.GrantID}})
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return errHoldDecided
+	}
+	return memberErr("fill secret", err)
+}

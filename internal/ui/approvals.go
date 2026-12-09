@@ -26,7 +26,8 @@ var holdID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 // JSON is in it only as a hash, and the page says it is not shown.
 func approvalRow(v api.HoldView) pages.ApprovalRow {
 	row := pages.ApprovalRow{ID: v.ID, Agent: v.Agent, Person: v.Person, Summary: v.Summary,
-		Created: stamp(v.Created, ""), Expires: stamp(v.Expires, ""), CanDecide: v.CanDecide}
+		Created: stamp(v.Created, ""), Expires: stamp(v.Expires, ""), CanDecide: v.CanDecide,
+		Fill: v.Fill, App: v.App, Name: v.Name}
 	for _, im := range v.Images {
 		row.Images = append(row.Images, pages.ApprovalImage{Service: im.Service, Old: im.Old, New: im.New, Change: im.Change})
 	}
@@ -140,6 +141,18 @@ func (u *UI) approvalReauth(w http.ResponseWriter, r *http.Request, q *request) 
 func (u *UI) approveHold(w http.ResponseWriter, r *http.Request, q *request) {
 	id := r.PathValue("id")
 	if err := u.svc.ApproveHold(r.Context(), u.actor(q), q.sess.IDHash, id); err != nil {
+		u.approvalAgain(w, r, q, id, err)
+		return
+	}
+	redirect(w, r, "/approvals/"+id)
+}
+
+// fillHold stores the value the person typed for an agent's fill-in request:
+// it needs a recent code, and goes to the vault and nowhere else. The value
+// is never put back in a page, whatever the answer.
+func (u *UI) fillHold(w http.ResponseWriter, r *http.Request, q *request) {
+	id := r.PathValue("id")
+	if err := u.svc.FillSecret(r.Context(), u.actor(q), q.sess.IDHash, id, r.PostFormValue("value")); err != nil {
 		u.approvalAgain(w, r, q, id, err)
 		return
 	}

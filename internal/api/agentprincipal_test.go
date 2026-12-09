@@ -282,6 +282,7 @@ func TestNeverForAgents(t *testing.T) {
 		"Reauthenticate": func() error { return svc.Reauthenticate(ctx, a, "sh", "123456") },
 		"ApproveHold":    func() error { return svc.ApproveHold(ctx, a, "sh", "h1") },
 		"DenyHold":       func() error { return svc.DenyHold(ctx, a, "sh", "h1") },
+		"FillSecret":     func() error { return svc.FillSecret(ctx, a, "sh", "h1", "value") },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

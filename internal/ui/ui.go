@@ -163,6 +163,7 @@ var routes = []struct {
 	{Route{http.MethodPost, "/approvals/reauth", api.ClassPublic}, action, needRead, (*UI).approvalReauth},
 	{Route{http.MethodPost, "/approvals/{id}/approve", api.ClassPublic}, action, needRead, (*UI).approveHold},
 	{Route{http.MethodPost, "/approvals/{id}/deny", api.ClassPublic}, action, needRead, (*UI).denyHold},
+	{Route{http.MethodPost, "/approvals/{id}/fill", api.ClassPublic}, action, needSecrets, (*UI).fillHold},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},

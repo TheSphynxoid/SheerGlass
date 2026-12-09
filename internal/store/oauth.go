@@ -608,6 +608,21 @@ func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.
 	return h, nil
 }
 
+// FinishHold sets a pending hold used without a ticket: a fill-in request
+// is answered by the person typing the value, not by the agent re-sending
+// anything. A hold that is not pending (or unknown) is ErrNotFound.
+func (s *Store) FinishHold(ctx context.Context, id string) error {
+	n, err := s.execCount(ctx, `UPDATE approval_holds SET state='used', decided_at=? WHERE id=? AND state='pending'`,
+		time.Now().UnixNano(), id)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ExpireHolds marks the pending holds past their expiry as expired and
 // returns how many there were.
 func (s *Store) ExpireHolds(ctx context.Context, now time.Time) (int, error) {
