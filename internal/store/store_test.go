@@ -338,3 +338,32 @@ func TestDeploymentCommitRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreNodeRolling(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if err := s.UpsertNode(ctx, "default", Node{ID: "n1", Name: "n1"}); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := s.NodeRolling(ctx, "default", "n1"); err != nil || on {
+		t.Fatalf("default = %v %v, want false", on, err)
+	}
+	if ch, err := s.SetNodeRolling(ctx, "default", "n1", true); err != nil || !ch {
+		t.Fatalf("set true = %v %v, want changed", ch, err)
+	}
+	if ch, err := s.SetNodeRolling(ctx, "default", "n1", true); err != nil || ch {
+		t.Fatalf("set true again = %v %v, want unchanged", ch, err)
+	}
+	if on, err := s.NodeRolling(ctx, "default", "n1"); err != nil || !on {
+		t.Fatalf("rolling = %v %v, want true", on, err)
+	}
+	if ch, err := s.SetNodeRolling(ctx, "default", "n1", false); err != nil || !ch {
+		t.Fatalf("set false = %v %v, want changed", ch, err)
+	}
+	if _, err := s.NodeRolling(ctx, "default", "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown node: %v", err)
+	}
+	if _, err := s.SetNodeRolling(ctx, "other", "n1", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other org's node: %v", err)
+	}
+}

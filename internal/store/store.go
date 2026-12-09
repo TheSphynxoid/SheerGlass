@@ -333,6 +333,43 @@ func (s *Store) NodeKey(ctx context.Context, org, nodeID string) (publicKey, key
 	return publicKey, keyID, err
 }
 
+// SetNodeRolling stores whether a node's agent can roll a container (it
+// says so on its assignment poll), and reports whether that changed what was
+// stored. A node that does not exist is ErrNotFound.
+func (s *Store) SetNodeRolling(ctx context.Context, org, nodeID string, on bool) (changed bool, err error) {
+	v := 0
+	if on {
+		v = 1
+	}
+	// One statement, so two polls at once cannot both see a change.
+	res, err := s.q.ExecContext(ctx, `UPDATE nodes SET rolling=? WHERE org_id=? AND id=? AND rolling<>?`, v, org, nodeID, v)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	if _, err := s.NodeRolling(ctx, org, nodeID); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// NodeRolling reports whether a node's agent said it can roll a container.
+// A node that does not exist is ErrNotFound.
+func (s *Store) NodeRolling(ctx context.Context, org, nodeID string) (bool, error) {
+	var v int
+	err := s.q.QueryRowContext(ctx, `SELECT rolling FROM nodes WHERE org_id=? AND id=?`, org, nodeID).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return v != 0, err
+}
+
 // Nodes lists an organisation's nodes ordered by id.
 func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
 	rows, err := s.q.QueryContext(ctx, `SELECT id,name,arch,location,availability,cpus,memory_mb,disks,gpus,last_seen,public_key,key_id

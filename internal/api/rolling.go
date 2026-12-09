@@ -1,0 +1,126 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Rolling (U1). An agent that can roll a container says so on its assignment
+// poll (rolling=1); the node's flag is stored, and its assignment then
+// carries the deploy hash, the build version and the prior hash of each
+// container (resolve.StampBuild). A node whose agent does not say so (an
+// older agent) is sent none of the fields U1 added (resolve.StripU1), and
+// its config hashes stay the legacy ones, so it recreates nothing.
+
+// rollingCapability is the poll query key (value "1") a U1 agent sends.
+const rollingCapability = "rolling"
+
+// finishAssignment ends a compose of nodeID's assignment a, on plaintext
+// before sealing: for a rolling node it stamps every container
+// (resolve.StampBuild, the prior hash carried from the stored assignment's
+// container of the same name); for any other it strips the U1 fields. Each
+// container is given its own labels map first.
+func finishAssignment(ctx context.Context, q *store.Store, org, nodeID string, rolling bool, a *model.Assignment) error {
+	for i := range a.Containers {
+		a.Containers[i].Labels = maps.Clone(a.Containers[i].Labels)
+	}
+	if !rolling {
+		for i := range a.Containers {
+			resolve.StripU1(&a.Containers[i])
+		}
+		return nil
+	}
+	// Only the old containers' ConfigHash, BuildVersion and PriorHash are
+	// read: none is sealed.
+	old := map[string]*model.Container{}
+	body, _, err := q.Assignment(ctx, org, nodeID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	default:
+		var prev model.Assignment
+		if err := json.Unmarshal(body, &prev); err != nil {
+			return fmt.Errorf("assignment of %s: %w", nodeID, err)
+		}
+		for i := range prev.Containers {
+			old[prev.Containers[i].Name] = &prev.Containers[i]
+		}
+	}
+	for i := range a.Containers {
+		c := &a.Containers[i]
+		normaliseEmpty(c)
+		if err := resolve.StampBuild(c, old[c.Name]); err != nil {
+			return fmt.Errorf("assignment of %s: %w", nodeID, err)
+		}
+	}
+	return nil
+}
+
+// normaliseEmpty makes c's empty env, mounts, aliases and ports nil, so the
+// deploy hash of c is the one an agent computes of the container it is sent
+// whichever way it was built.
+func normaliseEmpty(c *model.Container) {
+	if len(c.Env) == 0 {
+		c.Env = nil
+	}
+	if len(c.Mounts) == 0 {
+		c.Mounts = nil
+	}
+	if len(c.Aliases) == 0 {
+		c.Aliases = nil
+	}
+	if len(c.Ports) == 0 {
+		c.Ports = nil
+	}
+}
+
+// nodeRolling is q.NodeRolling, false for a node that does not exist.
+func nodeRolling(ctx context.Context, q *store.Store, org, nodeID string) (bool, error) {
+	on, err := q.NodeRolling(ctx, org, nodeID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return on, err
+}
+
+// noteRolling stores whether nodeID's agent said it can roll (on). When that
+// changes it audits node.rolling and recomposes the node, so its assignment
+// gains or loses the U1 fields under a raised generation, which answers the
+// poll that said so.
+func (s *Server) noteRolling(ctx context.Context, org, nodeID string, on bool) error {
+	changed, err := s.st.SetNodeRolling(ctx, org, nodeID, on)
+	if err != nil || !changed {
+		return err
+	}
+	if _, err := s.recompose(ctx, org, []string{nodeID}, false); err != nil {
+		// Put the flag back, so the next poll tries again.
+		if _, rerr := s.st.SetNodeRolling(ctx, org, nodeID, !on); rerr != nil {
+			log.Printf("sheerglassd: api: node %s: restoring its rolling flag: %v", nodeID, rerr)
+		}
+		return err
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: s.nodeActor(ctx, org, nodeID), Action: "node.rolling",
+		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// nodeActor is the audit actor of nodeID, as principal.actor gives it.
+func (s *Server) nodeActor(ctx context.Context, org, nodeID string) string {
+	var name string
+	if err := s.st.Q().QueryRowContext(ctx, `SELECT name FROM nodes WHERE org_id=? AND id=?`, org, nodeID).Scan(&name); err != nil || name == "" {
+		return "node:" + nodeID
+	}
+	return "node:" + name
+}

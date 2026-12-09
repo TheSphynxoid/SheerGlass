@@ -87,8 +87,13 @@ func replaceFragments(ctx context.Context, tx *store.Store, org, app, deployment
 // jobs (passwords from targets), then, on the ingress node, the ingress
 // containers and, on the telemetry node, the telemetry containers (every
 // container before them then logs to sg-otel). Generation is left 0; it is
-// set from the store when served.
+// set from the store when served. It ends with finishAssignment: the U1
+// fields stamped for a rolling node, stripped for any other.
 func compose(ctx context.Context, q *store.Store, org, nodeID string, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
+	rolling, err := nodeRolling(ctx, q, org, nodeID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := q.Q().QueryContext(ctx, `SELECT app, fragment FROM app_fragments WHERE org_id=? AND node_id=? ORDER BY app`, org, nodeID)
 	if err != nil {
 		return nil, err
@@ -131,6 +136,9 @@ func compose(ctx context.Context, q *store.Store, org, nodeID string, plat *plat
 		if err := plat.telemetry.add(org, plat.deployment, out); err != nil {
 			return nil, err
 		}
+	}
+	if err := finishAssignment(ctx, q, org, nodeID, rolling, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -336,6 +336,12 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	if !s.requireSealCapability(w, r, p.org, p.nodeID) {
 		return
 	}
+	// A change of the agent's rolling capability recomposes the node; the
+	// raised generation answers this poll.
+	if err := s.noteRolling(ctx, p.org, p.nodeID, r.URL.Query().Get(rollingCapability) == "1"); err != nil {
+		internalError(w, err)
+		return
+	}
 	if err := s.touch(ctx, p.org, p.nodeID); err != nil {
 		internalError(w, err)
 		return
