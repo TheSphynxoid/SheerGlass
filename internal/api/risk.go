@@ -83,7 +83,7 @@ func ruleIsNotRisky(r RiskRule) bool {
 var RiskRules = map[string]RiskRule{
 	// Reads, and what only the box's own scheduler and upgrade reach.
 	"Authenticate": notRisky, "AuditRefusal": notRisky, "AccountOrgs": notRisky, "HasAccounts": notRisky, "SessionActor": notRisky,
-	"App": notRisky, "AppContainerStates": notRisky, "AppDomains": notRisky, "Apps": notRisky, "Audit": notRisky,
+	"ApprovalState": notRisky, "App": notRisky, "AppContainerStates": notRisky, "AppDomains": notRisky, "Apps": notRisky, "Audit": notRisky,
 	"BackupNights": notRisky, "Backups": notRisky, "Checklist": notRisky, "DataVolumes": notRisky, "Deployment": notRisky,
 	"Deployments": notRisky, "DNS": notRisky, "Env": notRisky, "Grants": notRisky, "IgnoredKeys": notRisky, "ImportStatus": notRisky,
 	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,

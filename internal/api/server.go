@@ -152,6 +152,7 @@ var routeTable = []route{
 	{"GET /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleTokens},
 	{"POST /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleCreateToken},
 	{"DELETE /v1/tokens/{id}", needs(PermRead), ClassPublic, (*Server).handleRevokeToken},
+	{"GET /v1/approvals/{id}", needs(PermRead), ClassPublic, (*Server).handleApprovalState},
 	{"GET /v1/grants", needs(PermRead), ClassPublic, (*Server).handleGrants},
 	{"DELETE /v1/grants/{id}", needs(PermRead), ClassPublic, (*Server).handleRevokeGrant},
 	{"POST /v1/signin", anyone, ClassPublic, (*Server).handleSignIn},
@@ -222,6 +223,7 @@ var routeMethod = map[string]string{
 	"POST /v1/tokens":                                 "CreateToken",
 	"DELETE /v1/tokens/{id}":                          "RevokeToken",
 	"GET /v1/grants":                                  "Grants",
+	"GET /v1/approvals/{id}":                          "ApprovalState",
 	"DELETE /v1/grants/{id}":                          "RevokeGrant",
 }
 
@@ -519,7 +521,15 @@ func (s *Server) perm(pattern string, need Perm, platform bool, h handler) http.
 			writeError(w, http.StatusForbidden, refusal(need))
 			return
 		}
-		h(w, r.WithContext(ctx), p)
+		r = r.WithContext(ctx)
+		if p.kind == kindAgent {
+			// An agent's risky request waits for a person (holds.go).
+			var ok bool
+			if r, ok = s.holdGate(w, r, pattern, p); !ok {
+				return
+			}
+		}
+		h(w, r, p)
 	}
 }
 

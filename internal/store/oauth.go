@@ -492,6 +492,25 @@ func (s *Store) PutHold(ctx context.Context, h ApprovalHold) error {
 	return nil
 }
 
+// PutHoldCapped stores a pending hold only if its grant has fewer than max
+// pending holds that have not run out. The count and the insert are one
+// statement, so concurrent callers never pass the cap. It reports whether
+// the hold was stored.
+func (s *Store) PutHoldCapped(ctx context.Context, h ApprovalHold, max int) (bool, error) {
+	masked := h.MaskedRequest
+	if len(masked) == 0 {
+		masked = json.RawMessage(`{}`)
+	}
+	n, err := s.execCount(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until)
+		SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM approval_holds WHERE grant_id=? AND state='pending' AND expires_at>?) < ?`,
+		h.ID, h.OrgID, h.GrantID, h.AccountID, h.Method, h.Pattern, h.Summary, h.RequestHash, string(masked), h.TargetGen,
+		h.State, ts(h.CreatedAt), ts(h.ExpiresAt), ts(h.DecidedAt), ts(h.TicketUntil), h.GrantID, time.Now().UnixNano(), max)
+	if err != nil {
+		return false, fmt.Errorf("store: put hold: %w", err)
+	}
+	return n > 0, nil
+}
+
 const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until`
 
 func scanHold(r rowScanner) (ApprovalHold, error) {

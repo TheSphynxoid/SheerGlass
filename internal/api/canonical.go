@@ -1,0 +1,112 @@
+package api
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"strings"
+)
+
+// maskedSecret stands for a secret field's value in the request a person
+// is shown.
+const maskedSecret = "••••"
+
+// canonicalRequest renders req in one fixed form: method, pattern, path
+// values and query (sorted), and the body as JSON with sorted keys and no
+// insignificant whitespace. It returns that form with each secret field's
+// value shown as "••••" (masked: what a person sees and the store keeps)
+// and the SHA-256 of the same form with each such value replaced by
+// {"sha256":"<hex of the value's SHA-256>"} (hash: what a ticket is bound
+// to). No secret value is in either; changing one changes the hash.
+// secretFields are JSON paths, "a.b" for key b of object a; a key may
+// itself contain dots ("values.cloudflare.api_token"). A body that is not
+// JSON is not shown, only hashed as raw bytes.
+func canonicalRequest(req HeldRequest, secretFields []string) (masked json.RawMessage, hash string, err error) {
+	build := func(secret func(v any) any) (json.RawMessage, error) {
+		path := map[string]string{}
+		for k, v := range req.Path {
+			path[k] = v
+		}
+		query := map[string][]string{}
+		for k, vs := range req.Query {
+			c := append([]string(nil), vs...)
+			slices.Sort(c)
+			query[k] = c
+		}
+		doc := map[string]any{"method": req.Method, "pattern": req.Pattern, "path": path, "query": query}
+		if len(bytes.TrimSpace(req.Body)) > 0 {
+			var body any
+			dec := json.NewDecoder(bytes.NewReader(req.Body))
+			dec.UseNumber()
+			if dec.Decode(&body) == nil && !dec.More() {
+				for _, f := range secretFields {
+					body = replaceAt(body, strings.Split(f, "."), secret)
+				}
+				doc["body"] = body
+			} else {
+				sum := sha256.Sum256(req.Body)
+				doc["body_sha256"] = hex.EncodeToString(sum[:])
+			}
+		}
+		return marshalCanonical(doc)
+	}
+	masked, err = build(func(any) any { return maskedSecret })
+	if err != nil {
+		return nil, "", err
+	}
+	hashed, err := build(func(v any) any {
+		b, _ := marshalCanonical(v)
+		sum := sha256.Sum256(b)
+		return map[string]any{"sha256": hex.EncodeToString(sum[:])}
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(hashed)
+	return masked, hex.EncodeToString(sum[:]), nil
+}
+
+// marshalCanonical is json.Marshal without HTML escaping (map keys come out
+// sorted).
+func marshalCanonical(v any) (json.RawMessage, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// replaceAt replaces the value at path in v (objects only) with fn(value).
+// A key may hold dots, so every key that the path starts with is tried.
+func replaceAt(v any, path []string, fn func(any) any) any {
+	obj, ok := v.(map[string]any)
+	if !ok || len(path) == 0 {
+		return v
+	}
+	for key, val := range obj {
+		parts := strings.Split(key, ".")
+		if len(parts) > len(path) {
+			continue
+		}
+		match := true
+		for i, p := range parts {
+			if path[i] != p {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		if len(parts) == len(path) {
+			obj[key] = fn(val)
+		} else {
+			obj[key] = replaceAt(val, path[len(parts):], fn)
+		}
+	}
+	return obj
+}

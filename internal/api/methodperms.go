@@ -74,6 +74,7 @@ var MethodPerms = map[string]Perm{
 	"Settings":           PermRead,
 	"Status":             PermRead,
 	"Tokens":             PermRead, // the caller's own, and integration tokens for owners and admins
+	"ApprovalState":      PermRead, // a hold: for its own grant or its person
 	"Grants":             PermRead, // the caller's own agent grants; the organisation's for owners and admins
 	"TelemetryOn":        PermRead,
 	"UpdateAvailable":    PermRead,
