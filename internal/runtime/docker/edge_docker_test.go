@@ -98,7 +98,9 @@ func TestOlderEdgeNetworkIsNotRecreatedForItsGateway(t *testing.T) {
 // The tunnel connector rolls start-first between its two pinned slots: a
 // busybox httpd stands in for cloudflared, serving /ready on the metrics
 // port. Each roll's new container takes the slot the running one does not
-// hold, and the old one goes.
+// hold, and the old one goes. /ready is checked from inside the container
+// (a Docker check), not by the agent's HTTP probe as on a box: under Docker
+// Desktop (the WSL runner) the host cannot reach container addresses.
 func TestConnectorRollsBetweenSlots(t *testing.T) {
 	e := newEnv(t)
 	e.d.HealthWait = 30 * time.Second
@@ -112,11 +114,12 @@ func TestConnectorRollsBetweenSlots(t *testing.T) {
 	a, b := addr(2), addr(5)
 	cfd := model.Container{
 		Name: e.name("cloudflared"), Image: plainImage,
-		Cmd:       []string{"sh", "-c", "mkdir -p /www && echo ok > /www/ready && exec httpd -f -p 20241 -h /www"},
-		Networks:  []string{spec.Name},
-		IPv4:      map[string]string{spec.Name: a},
-		IPv4Alt:   map[string]string{spec.Name: b},
-		Health:    &model.Health{HTTPPath: "/ready", Port: 20241},
+		Cmd:      []string{"sh", "-c", "mkdir -p /www && echo ok > /www/ready && exec httpd -f -p 20241 -h /www"},
+		Networks: []string{spec.Name},
+		IPv4:     map[string]string{spec.Name: a},
+		IPv4Alt:  map[string]string{spec.Name: b},
+		Health: &model.Health{Cmd: []string{"wget", "-q", "-O", "/dev/null", "http://127.0.0.1:20241/ready"},
+			Interval: time.Second, Timeout: 2 * time.Second, Retries: 2},
 		Labels:    e.labels(resolve.LabelService, "cloudflared"),
 		StopGrace: 2 * time.Second,
 	}
