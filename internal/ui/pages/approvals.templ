@@ -15,6 +15,16 @@ type ApprovalRow struct {
 	// BodyHidden: the request had a body that is not shown (it is not JSON,
 	// so it could not be masked); only its hash is held.
 	BodyHidden bool
+	// Images is a held deploy's image per service, now and as asked; nil
+	// for any other request.
+	Images []ApprovalImage
+}
+
+// ApprovalImage is one service of a held deploy: the image running now (""
+// when none), the one the request deploys ("" when it drops the service)
+// and what happens to it: changed, added, removed or same.
+type ApprovalImage struct {
+	Service, Old, New, Change string
 }
 
 // ApprovalsProps is the Approvals page.
@@ -113,6 +123,52 @@ templ Approval(p ApprovalProps) {
 				</dl>
 				if !p.Row.CanDecide {
 					<p class="panel-note">{ "for " + p.Row.Person + ": only they can approve or deny it." }</p>
+				}
+				if len(p.Row.Images) > 0 {
+					<h3 class="section-title">Images</h3>
+					<table class="tbl">
+						<thead>
+							<tr>
+								<th scope="col">Service</th>
+								<th scope="col">Running now</th>
+								<th scope="col">After this request</th>
+								<th scope="col">Change</th>
+							</tr>
+						</thead>
+						<tbody>
+							for _, im := range p.Row.Images {
+								<tr>
+									<td><b>{ im.Service }</b></td>
+									<td class="cell-muted">
+										if im.Old == "" {
+											none
+										} else {
+											{ im.Old }
+										}
+									</td>
+									<td class="cell-muted">
+										if im.New == "" {
+											removed
+										} else {
+											{ im.New }
+										}
+									</td>
+									<td>
+										switch im.Change {
+											case "changed":
+												@components.Badge(components.BadgeWarn, "changed")
+											case "added":
+												@components.Badge(components.BadgeWarn, "added")
+											case "removed":
+												@components.Badge(components.BadgeWarn, "removed")
+											default:
+												@components.Badge(components.BadgeNeutral, "unchanged")
+										}
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
 				}
 				<h3 class="section-title">What will run</h3>
 				if p.Row.BodyHidden {

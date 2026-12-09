@@ -22,9 +22,14 @@ const maskedBody = `{"method":"POST","pattern":"PUT /v1/apps/{app}/secrets/{name
 // putHold stores a pending hold of grantID's agent for account.
 func putHold(t *testing.T, f *uiFixture, id, grant, account, masked string) {
 	t.Helper()
+	putHoldOf(t, f, id, "SetSecret", grant, account, masked)
+}
+
+func putHoldOf(t *testing.T, f *uiFixture, id, method, grant, account, masked string) {
+	t.Helper()
 	now := time.Now().UTC()
 	err := f.st.PutHold(context.Background(), store.ApprovalHold{ID: id, OrgID: fixtureOrg, GrantID: grant, AccountID: account,
-		Method: "SetSecret", Pattern: "PUT /v1/apps/{app}/secrets/{name}", Summary: "set the secret TUNNEL of the platform itself",
+		Method: method, Pattern: "PUT /v1/apps/{app}/secrets/{name}", Summary: "set the secret TUNNEL of the platform itself",
 		RequestHash: "hash-" + id, MaskedRequest: json.RawMessage(masked), State: "pending",
 		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)})
 	if err != nil {
@@ -316,5 +321,30 @@ func TestApprovalsNavCount(t *testing.T) {
 	putHold(t, f, "h-eli", "g-eli", eli.ID, maskedBody)
 	if b := f.pageText(t, f.client, "/apps"); !strings.Contains(b, `class="nav-count"`) || !strings.Contains(b, `nav-count">2 `) {
 		t.Error("the nav does not count dana's two pending holds (not eli's)")
+	}
+}
+
+// A held deploy shows each service's image now and as asked, marking the
+// one that changes, the one added and the one removed.
+func TestApprovalPageShowsDeployImages(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read", "deploy"})
+	err := f.st.PutDeployment(context.Background(), store.Deployment{ID: "dp-1", OrgID: fixtureOrg, App: "blog", SpecVersion: 1, State: "done",
+		Images:    map[string]string{"site": "ghcr.io/x/site@sha256:old", "gone": "ghcr.io/x/gone@sha256:g1", "keep": "ghcr.io/x/keep@sha256:k1"},
+		StartedAt: time.Now().Add(-time.Hour), FinishedAt: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := "name: blog\nservices:\n  site:\n    image: nginx:1.27\n  keep:\n    image: nginx:1.27\n  fresh:\n    image: nginx:1.28\n"
+	body, _ := json.Marshal(api.DeployRequest{Spec: spec, Images: map[string]string{"site": "ghcr.io/x/site@sha256:new", "keep": "ghcr.io/x/keep@sha256:k1"}})
+	masked := `{"method":"POST","pattern":"POST /v1/apps/{app}/deploy","path":{"app":"blog"},"query":{},"body":` + string(body) + `}`
+	putHoldOf(t, f, "h1", "Deploy", "g1", dana.ID, masked)
+	f.signIn(t)
+	b := f.pageText(t, f.client, "/approvals/h1")
+	for _, want := range []string{"ghcr.io/x/site@sha256:old", "ghcr.io/x/site@sha256:new", "changed", "ghcr.io/x/gone@sha256:g1", "removed", "nginx:1.28", "added", "unchanged", "Running now"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the deploy page lacks %q", want)
+		}
 	}
 }

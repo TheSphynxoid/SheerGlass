@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -282,6 +283,57 @@ type HoldView struct {
 	Masked                     json.RawMessage
 	Created, Expires           time.Time
 	CanDecide                  bool
+	// Images is, for a held Deploy or Redeploy, each service's image
+	// running now and the one the request would deploy; nil otherwise.
+	Images []HoldImage
+}
+
+// holdImages reads a held deploy's images from its masked request (the
+// spec and image references are not secret fields) against what runs now.
+// Anything it cannot read gives none: the page still shows the request.
+func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHold) []HoldImage {
+	if h.Method != "Deploy" && h.Method != "Redeploy" {
+		return nil
+	}
+	var doc struct {
+		Path map[string]string `json:"path"`
+		Body json.RawMessage   `json:"body"`
+	}
+	if json.Unmarshal(h.MaskedRequest, &doc) != nil || checkApp(doc.Path["app"]) != nil {
+		return nil
+	}
+	app := doc.Path["app"]
+	var sp *spec.App
+	var images map[string]string
+	if h.Method == "Deploy" {
+		var body DeployRequest
+		if !decodeBody(HeldRequest{Body: doc.Body}, &body) {
+			return nil
+		}
+		var err error
+		if sp, err = spec.Parse([]byte(body.Spec)); err != nil {
+			return nil
+		}
+		images = body.Images
+	} else {
+		var body RedeployRequest
+		if len(doc.Body) > 0 && !decodeBody(HeldRequest{Body: doc.Body}, &body) {
+			return nil
+		}
+		in, err := s.planRedeploy(ctx, org, app, body.DeploymentID)
+		if err != nil {
+			return nil
+		}
+		if sp, err = spec.Parse(in.spec); err != nil {
+			return nil
+		}
+		images = in.images
+	}
+	pl, err := s.planDeploy(ctx, org, app, sp)
+	if err != nil || pl.next == nil {
+		return nil
+	}
+	return deployImages(pl, images)
 }
 
 // Approvals lists the pending holds of the person's agents; an owner also
@@ -331,7 +383,7 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 			agents[h.GrantID] = agent
 		}
 		out = append(out, HoldView{ID: h.ID, Agent: agent, Person: person, Summary: h.Summary, Masked: h.MaskedRequest,
-			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account})
+			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, a.Org, h)})
 	}
 	return out, nil
 }

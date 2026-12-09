@@ -287,33 +287,14 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if checkApp(app) != nil {
 		return Risk{}, nil
 	}
-	deps, err := s.st.Deployments(ctx, a.Org, app)
+	pl, err := s.planDeploy(ctx, a.Org, app, sp)
 	if err != nil {
 		return Risk{}, err
 	}
-	live, err := s.liveImages(ctx, a.Org, app, deps)
-	if err != nil {
-		return Risk{}, err
-	}
-	ovr, err := s.st.Overrides(ctx, a.Org, app)
-	if err != nil {
-		return Risk{}, err
-	}
-	prev, err := s.storedApp(ctx, a.Org, app)
-	if err != nil {
-		return Risk{}, err
-	}
-	next, err := effectiveApp(sp, ovr)
-	if err != nil {
+	if pl.next == nil {
 		return Risk{}, nil // the deploy refuses it
 	}
-	var was map[string]spec.Service
-	if prev != nil {
-		if eff, err := effectiveApp(prev, ovr); err == nil {
-			prev = eff
-		}
-		was = prev.Services
-	}
+	deps, live, was, next := pl.deps, pl.live, pl.was, pl.next
 	var changes []string
 	// A service with a domain that the new spec drops loses its public
 	// host: the ingress is rewritten on every deploy.
@@ -349,6 +330,93 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		r.Summary = fmt.Sprintf("%s %s: no new image, domain or secret", verb, app)
 	}
 	return r, nil
+}
+
+// deployPlan is what judging a deploy of a spec reads of app: its
+// deployments, the images running now, the services of the spec stored
+// last (with the domain overrides) and the ones the new spec would have.
+// next is nil when the spec cannot take the overrides (the deploy refuses
+// it).
+type deployPlan struct {
+	deps []store.Deployment
+	live map[string]string
+	was  map[string]spec.Service
+	next *spec.App
+}
+
+func (s *Service) planDeploy(ctx context.Context, org, app string, sp *spec.App) (deployPlan, error) {
+	var pl deployPlan
+	var err error
+	if pl.deps, err = s.st.Deployments(ctx, org, app); err != nil {
+		return pl, err
+	}
+	if pl.live, err = s.liveImages(ctx, org, app, pl.deps); err != nil {
+		return pl, err
+	}
+	ovr, err := s.st.Overrides(ctx, org, app)
+	if err != nil {
+		return pl, err
+	}
+	prev, err := s.storedApp(ctx, org, app)
+	if err != nil {
+		return pl, err
+	}
+	next, err := effectiveApp(sp, ovr)
+	if err != nil {
+		return pl, nil
+	}
+	pl.next = next
+	if prev != nil {
+		if eff, err := effectiveApp(prev, ovr); err == nil {
+			prev = eff
+		}
+		pl.was = prev.Services
+	}
+	return pl, nil
+}
+
+// HoldImage is one service's image in a held deploy: the reference running
+// now and the one the request would deploy. Change is "changed", "added"
+// (nothing runs now), "removed" (the new spec drops the service) or "same".
+type HoldImage struct {
+	Service, Old, New, Change string
+}
+
+// deployImages lists, per service, the image running now and the one the
+// deploy would put, by the same live images and image-or-spec rule as
+// deployRisk.
+func deployImages(pl deployPlan, images map[string]string) []HoldImage {
+	names := map[string]bool{}
+	for sn := range pl.live {
+		names[sn] = true
+	}
+	for sn := range pl.next.Services {
+		names[sn] = true
+	}
+	var out []HoldImage
+	for _, sn := range slices.Sorted(maps.Keys(names)) {
+		h := HoldImage{Service: sn, Old: pl.live[sn]}
+		svc, in := pl.next.Services[sn]
+		if in {
+			if h.New = images[sn]; h.New == "" {
+				h.New = svc.Image
+			}
+		}
+		switch {
+		case !in:
+			h.Change = "removed"
+		case h.New == "" && h.Old == "":
+			continue // a service without an image
+		case h.Old == "":
+			h.Change = "added"
+		case h.New == "" || h.New == h.Old:
+			h.New, h.Change = h.Old, "same"
+		default:
+			h.Change = "changed"
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 func domainOf(s spec.Service) string {
