@@ -281,10 +281,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	d.mu.Unlock()
 
 	// A crash in the middle of a roll can leave its new container under its
-	// temporary name. One that could have finished (leftovers) and already
-	// answers to the service's aliases takes the name it was made for; any
-	// other is removed. Both are skipped by stale, which sees them under
-	// the names listed before.
+	// temporary name. One that could have finished (leftovers) and is ready
+	// to serve (it answers to the service's aliases, or, Unaddressed, is
+	// healthy) takes the name it was made for; any other is removed. A
+	// service left with only its old container gets it back under its name.
+	// All are skipped by stale, which sees them under the names listed
+	// before.
 	skip, err := d.recoverLeftovers(ctx, cs, managed, event)
 	if err != nil {
 		return err
@@ -408,13 +410,17 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 
 // recoverLeftovers adopts or removes the unfinished roll containers among
 // managed (leftovers), updating managed to match, and returns their ids.
-// An adoptable one must also answer to rollAliases(c) on each of c's
-// networks, as a roll's new container does once it is healthy (a crash
-// before that leaves it with none): one that does not is removed instead,
-// and c is created as usual. A removed one may hold the aliases and be
-// serving, so it stops with DefaultStopGrace. One that is gone by the time
-// it is inspected, renamed or removed (NotFound) is left out, as stale
-// does: c is then created as usual.
+// An adoptable one must also be on each of c's networks and pass
+// adoptable: one that does not is removed instead. A removed one may hold
+// the aliases and be serving, so it stops with DefaultStopGrace. One that
+// is gone by the time it is inspected, renamed or removed (NotFound) is
+// left out, as stale does.
+//
+// Then, for each c whose name no managed container holds, the newest
+// running roll's old container (<c>-old-<suffix>) is renamed back to c's
+// name, so decide rolls from it start-first rather than creating c beside
+// a container that still serves (and, for the connector, still holds its
+// address). Only with neither is c created as usual.
 func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, managed map[string]container.Summary, event func(string, ...any)) (map[string]bool, error) {
 	byName := map[string]model.Container{}
 	for _, c := range cs {
@@ -431,7 +437,7 @@ func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, man
 			delete(managed, old)
 			skip[s.ID] = true
 		}
-		ok, err := d.holdsAliases(ctx, s.ID, byName[x])
+		ok, err := d.adoptable(ctx, s.ID, byName[x])
 		if cerrdefs.IsNotFound(err) {
 			gone()
 			continue
@@ -466,12 +472,49 @@ func (d *Driver) recoverLeftovers(ctx context.Context, cs []model.Container, man
 		skip[s.ID] = true
 		event("removed leftover container %s (an unfinished update of %s)", name, of)
 	}
+	for _, c := range cs {
+		if _, ok := managed[c.Name]; ok {
+			continue
+		}
+		var back *container.Summary
+		for _, name := range slices.Sorted(maps.Keys(managed)) {
+			s := managed[name]
+			_, wanted := byName[name]
+			if !wanted && strings.HasPrefix(name, c.Name+"-old-") && s.State == container.StateRunning &&
+				(back == nil || s.Created > back.Created) {
+				back = &s
+			}
+		}
+		if back == nil {
+			continue
+		}
+		old := containerName(*back)
+		if _, err := d.cli.ContainerRename(ctx, back.ID, client.ContainerRenameOptions{NewName: c.Name}); err != nil {
+			if cerrdefs.IsNotFound(err) {
+				delete(managed, old)
+				skip[back.ID] = true
+				continue
+			}
+			return nil, &containerErr{c.Name, fmt.Errorf("rename the old container %s back: %w", old, err)}
+		}
+		delete(managed, old)
+		s := *back
+		s.Names = []string{"/" + c.Name}
+		managed[c.Name] = s
+		skip[s.ID] = true
+		event("renamed container %s back to %s (an unfinished update)", old, c.Name)
+	}
 	return skip, nil
 }
 
-// holdsAliases reports whether container id is on each of c's networks
-// answering to every one of rollAliases(c).
-func (d *Driver) holdsAliases(ctx context.Context, id string, c model.Container) (bool, error) {
+// adoptable reports whether leftover container id may take c's name. It
+// must be on each of c's networks answering to every one of
+// rollAliases(c), as a roll's new container is once healthy and rejoined
+// (a crash before that leaves it with none). An Unaddressed c's new
+// container never rejoins (it gains no aliases), so it must instead be on
+// each of c's networks and ready: Docker reports it healthy, or c's HTTP
+// check passes. With no check at all it is not adoptable.
+func (d *Driver) adoptable(ctx context.Context, id string, c model.Container) (bool, error) {
 	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return false, fmt.Errorf("inspect: %w", err)
@@ -481,13 +524,23 @@ func (d *Driver) holdsAliases(ctx context.Context, id string, c model.Container)
 		if ns == nil || ns.Networks[n] == nil {
 			return false, nil
 		}
+		if c.Unaddressed {
+			continue
+		}
 		for _, a := range rollAliases(c) {
 			if !slices.Contains(ns.Networks[n].Aliases, a) {
 				return false, nil
 			}
 		}
 	}
-	return true, nil
+	if !c.Unaddressed {
+		return true, nil
+	}
+	ok, _, err := d.readyRef(ctx, id, c.Name, true)
+	if errors.Is(err, errNoCheck) {
+		return false, nil
+	}
+	return ok, err
 }
 
 // planNetworks decides which wanted networks to create or recreate. A
@@ -1025,10 +1078,14 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 		_, berr := d.cli.ContainerRename(uctx, ex.ID, client.ContainerRenameOptions{NewName: c.Name})
 		cancel()
 		if berr != nil {
-			// Neither holds the name; the healthy new container still
-			// answers to it as an alias, so it is kept.
+			// Neither holds the name; both are kept running. The next apply
+			// adopts the new container as c.Name if it is still ready
+			// (recoverLeftovers: it holds the aliases, or, Unaddressed, is
+			// healthy), and otherwise removes it and renames the old one
+			// back, to roll again from it.
 			return fail("rename %s to %s: %v; renaming the old container back failed too (%v): "+
-				"%s and %s both run, and the next apply recreates %s", n.Name, c.Name, err, berr, oldName, n.Name, c.Name)
+				"%s and %s both run; the next apply gives the name to %s if it is ready, else back to %s",
+				n.Name, c.Name, err, berr, oldName, n.Name, n.Name, oldName)
 		}
 		return fail("rename %s to %s: %v; renamed the old container back, new container %s", n.Name, c.Name, err, kept(dropNext(id)))
 	}
