@@ -403,7 +403,7 @@ func TestSettingsReadOnlyKey(t *testing.T) {
 func TestIgnoredKeysBanner(t *testing.T) {
 	f := newUIFixtureWith(t, func(o *api.Options) {
 		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
-		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
+		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
 		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 		o.IgnoredKeys = []string{"domain", "cloudflare.api_token_file"}
@@ -520,5 +520,13 @@ func TestSettingsSystemReadOnlyForNonOperator(t *testing.T) {
 	}
 	if after := settingValue(t, f, "backup.schedule"); string(after.Value) != string(before.Value) || after.Source != before.Source {
 		t.Error("a refused save stored the value")
+	}
+}
+
+// settingsLoad is a Holder's load function over ss: each org through an
+// all-apps handle on st.
+func settingsLoad(ss *settings.Store, st *store.Store) func(context.Context, string) (*settings.Snapshot, error) {
+	return func(ctx context.Context, org string) (*settings.Snapshot, error) {
+		return ss.Snapshot(ctx, allApps(st, org))
 	}
 }

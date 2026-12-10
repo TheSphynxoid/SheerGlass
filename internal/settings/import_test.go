@@ -52,14 +52,14 @@ func TestLegacyKeysAreSettings(t *testing.T) {
 func TestImportLegacyYAML(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	res, err := Import(ctx, f.s, "default", loadLegacy(t), os.ReadFile)
+	res, err := Import(ctx, f.s, allApps(f.st, "default"), loadLegacy(t), os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.Imported || !slices.Equal(res.Keys, importedKeys) || len(res.Warnings) != 0 {
 		t.Fatalf("result = %+v", res)
 	}
-	snap, rows, err := f.s.Load(ctx, "default")
+	snap, rows, err := f.s.Load(ctx, allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestImportLegacyYAML(t *testing.T) {
 	if n := len(f.entries(t, "default", ActionChange)); n != 0 {
 		t.Errorf("%s entries = %d, want none", ActionChange, n)
 	}
-	if ok, err := f.s.Imported(ctx, "default"); err != nil || !ok {
+	if ok, err := f.s.Imported(ctx, allApps(f.st, "default")); err != nil || !ok {
 		t.Errorf("Imported = %v, %v", ok, err)
 	}
 }
@@ -160,7 +160,7 @@ func importLeaks(t *testing.T, f storeFixture, res ImportResult, value string) [
 func TestImportTokenFileToVault(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	res, err := Import(ctx, f.s, "default", loadLegacy(t), os.ReadFile)
+	res, err := Import(ctx, f.s, allApps(f.st, "default"), loadLegacy(t), os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,20 +181,20 @@ func TestImportRunsOnceDatabaseWins(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
 	l := loadLegacy(t)
-	if _, err := Import(ctx, f.s, "default", l, os.ReadFile); err != nil {
+	if _, err := Import(ctx, f.s, allApps(f.st, "default"), l, os.ReadFile); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.Commit(ctx, "owner", "default", vals(t, "registry", "registry.example.test/new")); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "registry", "registry.example.test/new")); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Import(ctx, f.s, "default", loadLegacy(t), os.ReadFile)
+	res, err := Import(ctx, f.s, allApps(f.st, "default"), loadLegacy(t), os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Imported {
 		t.Errorf("second import ran: %+v", res)
 	}
-	snap, err := f.s.Snapshot(ctx, "default")
+	snap, err := f.s.Snapshot(ctx, allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,10 +214,10 @@ func TestImportRunsOnceDatabaseWins(t *testing.T) {
 func TestImportAfterResetImportsNothing(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	if _, err := Import(ctx, f.s, "default", loadLegacy(t), os.ReadFile); err != nil {
+	if _, err := Import(ctx, f.s, allApps(f.st, "default"), loadLegacy(t), os.ReadFile); err != nil {
 		t.Fatal(err)
 	}
-	_, rows, err := f.s.Load(ctx, "default")
+	_, rows, err := f.s.Load(ctx, allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,20 +234,20 @@ func TestImportAfterResetImportsNothing(t *testing.T) {
 		if byGroup[g] == nil {
 			continue
 		}
-		if _, _, err := f.s.Commit(ctx, "owner", "default", byGroup[g]); err != nil {
+		if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), byGroup[g]); err != nil {
 			t.Fatalf("reset %s: %v", g, err)
 		}
 	}
 	if n := f.rowCount(t, "default"); n != 0 {
 		t.Fatalf("rows after reset = %d", n)
 	}
-	if empty, _ := f.s.Empty(ctx, "default"); !empty {
+	if empty, _ := f.s.Empty(ctx, allApps(f.st, "default")); !empty {
 		t.Fatal("table not empty after reset")
 	}
 
 	// Restart: a fresh Store over the same database, the same file.
 	s2 := NewStore(f.st, f.vault, f.log)
-	res, err := Import(ctx, s2, "default", loadLegacy(t), os.ReadFile)
+	res, err := Import(ctx, s2, allApps(f.st, "default"), loadLegacy(t), os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestImportMissingTokenFileLeavesCloudflareOff(t *testing.T) {
 		ctx := context.Background()
 		l := loadLegacy(t)
 		l.Cloudflare.APITokenFile = file
-		res, err := Import(ctx, f.s, "default", l, os.ReadFile)
+		res, err := Import(ctx, f.s, allApps(f.st, "default"), l, os.ReadFile)
 		if err != nil {
 			t.Fatalf("%s: %v", filepath.Base(file), err)
 		}
@@ -283,7 +283,7 @@ func TestImportMissingTokenFileLeavesCloudflareOff(t *testing.T) {
 		if slices.Contains(res.Keys, "cloudflare.api_token") || slices.Contains(res.Keys, "cloudflare.enabled") {
 			t.Errorf("%s: keys = %v", filepath.Base(file), res.Keys)
 		}
-		snap, err := f.s.Snapshot(ctx, "default")
+		snap, err := f.s.Snapshot(ctx, allApps(f.st, "default"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -315,7 +315,7 @@ func TestImportInvalidValueWritesNothing(t *testing.T) {
 		ctx := context.Background()
 		l := loadLegacy(t)
 		c.edit(l)
-		res, err := Import(ctx, f.s, "default", l, os.ReadFile)
+		res, err := Import(ctx, f.s, allApps(f.st, "default"), l, os.ReadFile)
 		if err == nil {
 			t.Errorf("%s: import succeeded: %+v", c.name, res)
 			continue
@@ -346,7 +346,7 @@ func TestImportInvalidValueWritesNothing(t *testing.T) {
 func TestImportSkipsFileWithoutLegacyKeys(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	res, err := Import(ctx, f.s, "default", &config.Legacy{Path: "sheerglassd.yaml"}, os.ReadFile)
+	res, err := Import(ctx, f.s, allApps(f.st, "default"), &config.Legacy{Path: "sheerglassd.yaml"}, os.ReadFile)
 	if err != nil || res.Imported {
 		t.Fatalf("result = %+v, %v", res, err)
 	}
@@ -363,17 +363,17 @@ func TestImportSkipsFileWithoutLegacyKeys(t *testing.T) {
 func TestImportKeepsStoredValues(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	if _, _, err := f.s.Commit(ctx, "owner", "default", vals(t, "domain", "db.example.test")); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "domain", "db.example.test")); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Import(ctx, f.s, "default", loadLegacy(t), os.ReadFile)
+	res, err := Import(ctx, f.s, allApps(f.st, "default"), loadLegacy(t), os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.Imported || slices.Contains(res.Keys, "domain") || !slices.Contains(res.Keys, "registry") {
 		t.Errorf("result = %+v", res)
 	}
-	snap, err := f.s.Snapshot(ctx, "default")
+	snap, err := f.s.Snapshot(ctx, allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,28 +391,28 @@ func TestImportKeepsStoredValues(t *testing.T) {
 func TestImportMarkerWhenDatabaseHoldsEveryKey(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	if _, _, err := f.s.Commit(ctx, "owner", "default", vals(t, "domain", "db.example.test")); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "domain", "db.example.test")); err != nil {
 		t.Fatal(err)
 	}
 	l := &config.Legacy{Path: "sheerglassd.yaml", Domain: "file.example.test", Keys: []string{"domain"}}
-	res, err := Import(ctx, f.s, "default", l, os.ReadFile)
+	res, err := Import(ctx, f.s, allApps(f.st, "default"), l, os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.Imported || len(res.Keys) != 0 {
 		t.Errorf("first import = %+v, want the marker with no keys", res)
 	}
-	if ok, _ := f.s.Imported(ctx, "default"); !ok {
+	if ok, _ := f.s.Imported(ctx, allApps(f.st, "default")); !ok {
 		t.Fatal("no import marker")
 	}
-	if _, _, err := f.s.Commit(ctx, "owner", "default", map[string]json.RawMessage{"domain": json.RawMessage("null")}); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"domain": json.RawMessage("null")}); err != nil {
 		t.Fatal(err)
 	}
-	res, err = Import(ctx, f.s, "default", l, os.ReadFile)
+	res, err = Import(ctx, f.s, allApps(f.st, "default"), l, os.ReadFile)
 	if err != nil || res.Imported {
 		t.Errorf("second import = %+v, %v", res, err)
 	}
-	snap, err := f.s.Snapshot(ctx, "default")
+	snap, err := f.s.Snapshot(ctx, allApps(f.st, "default"))
 	if err != nil || snap.Domain != "" {
 		t.Errorf("domain after reset and restart = %q, %v", snap.Domain, err)
 	}
@@ -451,7 +451,7 @@ func TestImportSkipsM1Defaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := Import(ctx, f.s, "default", l, os.ReadFile)
+		res, err := Import(ctx, f.s, allApps(f.st, "default"), l, os.ReadFile)
 		if err != nil {
 			t.Errorf("%s: import failed: %v", c.name, err)
 			continue
@@ -467,7 +467,7 @@ func TestImportSkipsM1Defaults(t *testing.T) {
 		if len(res.Warnings) != 0 {
 			t.Errorf("%s: warnings = %q", c.name, res.Warnings)
 		}
-		if _, _, err := f.s.Load(ctx, "default"); err != nil {
+		if _, _, err := f.s.Load(ctx, allApps(f.st, "default")); err != nil {
 			t.Errorf("%s: load after import: %v", c.name, err)
 		}
 	}

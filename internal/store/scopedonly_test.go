@@ -34,7 +34,7 @@ var scopeAllowlist = []allowed{
 	{"internal/api/bootstrap.go", "ClaimOwner", "the box's first owner is written before anyone holds access, with no apps; its TOTP seed goes to the platform organisation's pseudo-app _accounts, which only an all-apps handle reaches"},
 	{"internal/api/scope.go", "Service.systemScope", "SheerGlass's own work on every app; each caller is listed in systemScopeCallers (TestSystemScopeCallersListed)"},
 	{"cmd/sheerglassd/main.go", "systemVault", "SheerGlass's own vault readers that name an organisation per call: the managed-Postgres driver (resource passwords, for a deploy that checked its caller) and the Cloudflare token reader (the _platform pseudo-app)"},
-	{"internal/settings/store.go", "vaultScope", "settings take an organisation until they take a handle (Task 7); their secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
+	{"cmd/sheerglassd/main.go", "systemSettings", "SheerGlass's own settings reads: the legacy import at start and the server's settings holder, which loads each organisation's snapshot outside any caller's access; settings secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
 // txStoreAllowlist: the only callers of (*Scoped).TxStore, which hands a
@@ -76,7 +76,7 @@ var storeExceptions = []allowed{
 // maxTransitional is how many entries transitional holds, exactly. It only
 // falls: lower it in the commit that removes an entry. Raising it, or
 // adding an entry, needs the owner's review.
-const maxTransitional = 81
+const maxTransitional = 77
 
 // transitional lists the sites that reached owned tables without a handle
 // when the handle arrived: raw (*Store).Q and DB outside the store, SQL
@@ -140,10 +140,6 @@ var transitional = []site{
 	{"internal/audit/audit.go", "Log.Append"},
 	{"internal/audit/audit.go", "Log.List"},
 	{"internal/audit/audit.go", "Log.Verify"},
-	{"internal/settings/store.go", "Store.Empty"},
-	{"internal/settings/store.go", "Store.SaveReadOnly"},
-	{"internal/settings/store.go", "readRows"},
-	{"internal/settings/store.go", "write"},
 	{"internal/store/accounts.go", "Store.DeleteTokensOfKind"},
 	{"internal/store/accounts.go", "Store.IntegrationTokensBy"},
 	{"internal/store/accounts.go", "Store.LinkLegacyOwnerTokens"},

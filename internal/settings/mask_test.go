@@ -38,13 +38,13 @@ func TestTargetsPasswordMaskedInAudit(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
 	repo := "rest:https://user:" + testRepoPassword + "@backup.example.test/repo"
-	if _, _, err := f.s.Commit(ctx, "owner", "default", map[string]json.RawMessage{"backup.targets": targetsJSON(repo, 0.006)}); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"backup.targets": targetsJSON(repo, 0.006)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.Commit(ctx, "owner", "default", map[string]json.RawMessage{"backup.targets": targetsJSON(repo, 0.007)}); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"backup.targets": targetsJSON(repo, 0.007)}); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := f.s.Snapshot(ctx, "default")
+	snap, err := f.s.Snapshot(ctx, allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,14 +73,14 @@ func TestTargetsMaskedSaveKeepsPassword(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
 	repo := "rest:https://user:" + testRepoPassword + "@backup.example.test/repo"
-	if _, _, err := f.s.Commit(ctx, "owner", "default", map[string]json.RawMessage{"backup.targets": targetsJSON(repo, 0.006)}); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"backup.targets": targetsJSON(repo, 0.006)}); err != nil {
 		t.Fatal(err)
 	}
 	masked := MaskRepo(repo)
-	if _, _, err := f.s.Commit(ctx, "owner", "default", map[string]json.RawMessage{"backup.targets": targetsJSON(masked, 0.007)}); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"backup.targets": targetsJSON(masked, 0.007)}); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := f.s.Snapshot(ctx, "default")
+	snap, err := f.s.Snapshot(ctx, allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +88,11 @@ func TestTargetsMaskedSaveKeepsPassword(t *testing.T) {
 		t.Errorf("target = %+v, want the password kept and the price saved", got)
 	}
 	other := MaskRepo("rest:https://user:x@elsewhere.example.test/repo")
-	_, _, err = f.s.Commit(ctx, "owner", "default", map[string]json.RawMessage{"backup.targets": targetsJSON(other, 0.007)})
+	_, _, err = f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"backup.targets": targetsJSON(other, 0.007)})
 	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "masked password") {
 		t.Errorf("a masked repo of another host: err = %v", err)
 	}
-	if snap, _ := f.s.Snapshot(ctx, "default"); snap.Backup.Targets[0].Repo != repo {
+	if snap, _ := f.s.Snapshot(ctx, allApps(f.st, "default")); snap.Backup.Targets[0].Repo != repo {
 		t.Errorf("stored repo = %q after the refusal", snap.Backup.Targets[0].Repo)
 	}
 }

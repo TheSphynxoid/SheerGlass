@@ -45,7 +45,7 @@ func newConsentFixture(t *testing.T) *consentFixture {
 	t.Helper()
 	f := newUIFixtureWith(t, func(o *api.Options) {
 		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
-		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
+		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
 	})
 	c := &consentFixture{publicFixture: newPublicFixtureOver(t, f)}

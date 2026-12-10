@@ -46,7 +46,7 @@ func enablePublic(t *testing.T, f *fixture, mode string) (SettingsResult, error)
 // storedPublicRows is the public.* rows in the settings store.
 func storedPublicRows(t *testing.T, f *fixture) []string {
 	t.Helper()
-	_, rows, err := f.settings.Load(context.Background(), org)
+	_, rows, err := f.settings.Load(context.Background(), allApps(f.st, org))
 	if err != nil {
 		t.Fatal(err)
 	}

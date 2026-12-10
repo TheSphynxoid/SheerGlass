@@ -142,7 +142,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	}
 	vault := secrets.New(log, master)
 	ss := settings.NewStore(st, vault, log)
-	holder := settings.NewHolder(org, ss.Snapshot)
+	holder := settings.NewHolder(org, settingsLoad(ss, st))
 	conf := fixtureConf{
 		Options:  Options{Store: st, Audit: log, Vault: vault, Data: fakeDriver{}, PollTimeout: poll, Settings: holder, SettingsStore: ss},
 		Settings: defaultSettings(),
@@ -156,7 +156,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		conf.Settings["cloudflare.zones"] = []config.ZoneConf{
 			{ID: zoneIDExample, Name: "example.com"}, {ID: zoneIDTest, Name: "example.test"}, {ID: zoneIDGalerie, Name: "example.net"}}
 	}
-	seedSettings(t, ss, conf.Settings)
+	seedSettings(t, ss, st, conf.Settings)
 	opts := conf.Options
 	srv := New(opts)
 	hs := httptest.NewServer(srv.Handler())
@@ -193,7 +193,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 
 // seedSettings stores values (setting key to a Go value; nil is skipped)
 // in the default org, one Commit per group, before the server reads them.
-func seedSettings(t *testing.T, ss *settings.Store, values map[string]any) {
+func seedSettings(t *testing.T, ss *settings.Store, st *store.Store, values map[string]any) {
 	t.Helper()
 	byGroup := map[settings.Group]map[string]json.RawMessage{}
 	for k, v := range values {
@@ -215,7 +215,7 @@ func seedSettings(t *testing.T, ss *settings.Store, values map[string]any) {
 	}
 	for _, g := range settings.Groups() {
 		if vs := byGroup[g]; vs != nil {
-			if _, _, err := ss.Commit(context.Background(), "owner", org, vs); err != nil {
+			if _, _, err := ss.Commit(context.Background(), "owner", allApps(st, org), vs); err != nil {
 				t.Fatalf("seed %s: %v", g, err)
 			}
 		}

@@ -193,7 +193,7 @@ func TestDryRunChangesNothing(t *testing.T) {
 		t.Errorf("dry run changed sg-caddy to %s", c.Image)
 	}
 	_ = a
-	_, rows, err := f.settings.Load(ctx, org)
+	_, rows, err := f.settings.Load(ctx, allApps(f.st, org))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -825,7 +825,7 @@ func TestApplyFailureKeepsValueAndWarns(t *testing.T) {
 	if len(res.Warnings) == 0 {
 		t.Errorf("result = %+v, want a warning", res)
 	}
-	_, rows, err := f.settings.Load(ctx, org)
+	_, rows, err := f.settings.Load(ctx, allApps(f.st, org))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -965,7 +965,7 @@ func TestStartupRecomposesStaleNodes(t *testing.T) {
 	start := func() []NodeEffect {
 		t.Helper()
 		svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
-			Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+			Settings: settings.NewHolder(org, settingsLoad(f.settings, f.st)), SettingsStore: f.settings})
 		es, err := svc.RecomposeStale(ctx, org)
 		if err != nil {
 			t.Fatal(err)
@@ -1056,7 +1056,7 @@ func TestServerStartDoesNotRecompose(t *testing.T) {
 	start := func() {
 		t.Helper()
 		svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
-			Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+			Settings: settings.NewHolder(org, settingsLoad(f.settings, f.st)), SettingsStore: f.settings})
 		if _, err := svc.RecomposeStale(ctx, org); err != nil {
 			t.Fatal(err)
 		}
@@ -1107,7 +1107,7 @@ func TestStartupRecomposeFailureWarns(t *testing.T) {
 	}
 	setSpec([]byte("name: [broken"))
 	svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
-		Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+		Settings: settings.NewHolder(org, settingsLoad(f.settings, f.st)), SettingsStore: f.settings})
 	if _, err := svc.RecomposeStale(ctx, org); err == nil {
 		t.Fatal("a broken fragment recomposed")
 	}
@@ -1558,7 +1558,7 @@ func TestRecomposeConfirmsRemovingOnlyPlatformContainers(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
-				Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+				Settings: settings.NewHolder(org, settingsLoad(f.settings, f.st)), SettingsStore: f.settings})
 			if _, err := svc.RecomposeStale(ctx, org); err != nil {
 				t.Fatal(err)
 			}
@@ -1722,7 +1722,7 @@ func TestBackupRepoPasswordMaskedInViews(t *testing.T) {
 			t.Errorf("%s does not show the masked repo: %.300s", path, b)
 		}
 	}
-	snap, err := f.settings.Snapshot(context.Background(), org)
+	snap, err := f.settings.Snapshot(context.Background(), allApps(f.st, org))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1831,5 +1831,13 @@ func TestZonesNeedTheToken(t *testing.T) {
 	v, err := f.owner.Zones(context.Background())
 	if err != nil || len(v.Zones) != 1 || v.Zones[0].Managed || built != 1 {
 		t.Errorf("zones = %+v, %v (clients built %d)", v.Zones, err, built)
+	}
+}
+
+// settingsLoad is a Holder's load function over ss: each org through an
+// all-apps handle on st.
+func settingsLoad(ss *settings.Store, st *store.Store) func(context.Context, string) (*settings.Snapshot, error) {
+	return func(ctx context.Context, org string) (*settings.Snapshot, error) {
+		return ss.Snapshot(ctx, allApps(st, org))
 	}
 }

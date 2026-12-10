@@ -17,6 +17,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -108,7 +109,11 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err := s.checkSystemSave(ctx, a, req.Values, cur); err != nil {
 		return SettingsResult{}, err
 	}
-	proposed, _, err := s.ss.Propose(ctx, a.Org, req.Values)
+	sc, err := s.scope(ctx, a, authz.SettingsWrite)
+	if err != nil {
+		return SettingsResult{}, err
+	}
+	proposed, _, err := s.ss.Propose(ctx, sc, req.Values)
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
 	}
@@ -148,7 +153,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	// snapshot the save replaces: a save that changed backup.self_target
 	// since the check above cannot let this one through.
 	check := func(old *settings.Snapshot) error { return s.checkSystemSave(ctx, a, req.Values, old) }
-	_, _, err = s.ss.SaveChecked(ctx, a.Name, a.Org, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
+	_, _, err = s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
 		ran = true
 		if h := s.afterSettingsCommit.Load(); h != nil {
 			(*h)()
@@ -595,7 +600,7 @@ func (s *Service) settingViews(ctx context.Context, org string, es []settings.En
 		if d := loaded[o]; d != nil {
 			return d, nil
 		}
-		_, rows, err := s.ss.Load(ctx, o)
+		_, rows, err := s.ss.Load(ctx, s.systemScope(o))
 		if err != nil {
 			return nil, err
 		}
@@ -763,7 +768,11 @@ func (s *Service) ConfirmRecoveryKey(ctx context.Context, a Actor) error {
 	if s.ss == nil {
 		return errors.New("settings: this server stores no settings")
 	}
-	_, _, err := s.ss.SaveReadOnly(ctx, a.Name, a.Org, recoveryKeySetting, json.RawMessage("true"),
+	sc, err := s.scope(ctx, a, authz.OrgWrite)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.ss.SaveReadOnly(ctx, a.Name, sc, recoveryKeySetting, json.RawMessage("true"),
 		settings.ActionRecoveryKeyConfirm, s.settings)
 	return settingsError(err)
 }

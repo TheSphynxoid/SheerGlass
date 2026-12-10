@@ -3,6 +3,7 @@ package settings
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +60,12 @@ type Change struct {
 // settings in the vault (app PlatformApp). It never stores a secret value
 // in the table.
 //
+// Every method takes a handle on the organisation (store.Scoped), never an
+// organisation name: the rows it reads and writes are the handle's. The
+// handle must reach every app, since the secret settings live under the
+// pseudo-app PlatformApp, which an app-scoped handle never reaches
+// (store.ErrOutOfScope).
+//
 // Saves are serialised per org by a lock in the Store. Commit takes it;
 // Save takes it and also publishes the result to a Holder (and runs the
 // caller's apply step) before releasing it, so two concurrent saves can
@@ -73,8 +80,9 @@ type Store struct {
 	locks map[string]*sync.Mutex
 }
 
-// NewStore returns a Store over st, writing secret settings to vault and
-// audit entries to log.
+// NewStore returns a Store whose transactions run on st, writing secret
+// settings to vault and audit entries to log. The handles its methods take
+// must be handles on st.
 func NewStore(st *store.Store, vault *secrets.Vault, log *audit.Log) *Store {
 	return &Store{st: st, vault: vault, log: log, locks: map[string]*sync.Mutex{}}
 }
@@ -94,12 +102,12 @@ func (s *Store) lock(org string) func() {
 
 // Load returns org's snapshot and its stored rows, by key. Secret settings
 // have no row; the snapshot says whether they are set.
-func (s *Store) Load(ctx context.Context, org string) (*Snapshot, map[string]Row, error) {
-	rows, err := readRows(ctx, s.st, org)
+func (s *Store) Load(ctx context.Context, sc *store.Scoped) (*Snapshot, map[string]Row, error) {
+	rows, err := readRows(ctx, sc)
 	if err != nil {
 		return nil, nil, err
 	}
-	set, err := secretsSet(ctx, s.st, s.vault, org)
+	set, err := secretsSet(ctx, sc, s.vault)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -109,23 +117,23 @@ func (s *Store) Load(ctx context.Context, org string) (*Snapshot, map[string]Row
 	}
 	snap, err := Build(values, set)
 	if err != nil {
-		return nil, nil, fmt.Errorf("settings: stored settings of org %q: %w", org, err)
+		return nil, nil, fmt.Errorf("settings: stored settings of org %q: %w", sc.Org(), err)
 	}
 	return snap, rows, nil
 }
 
-// Snapshot returns org's snapshot as stored. It is the load function a
-// Holder takes.
-func (s *Store) Snapshot(ctx context.Context, org string) (*Snapshot, error) {
-	snap, _, err := s.Load(ctx, org)
+// Snapshot returns the handle's organisation's snapshot as stored. A
+// Holder's load function calls it with a handle on the org it loads.
+func (s *Store) Snapshot(ctx context.Context, sc *store.Scoped) (*Snapshot, error) {
+	snap, _, err := s.Load(ctx, sc)
 	return snap, err
 }
 
 // Propose validates a save of values (setting key to JSON; null resets a
 // key to its default) and returns the snapshot and changes it would make,
 // writing nothing.
-func (s *Store) Propose(ctx context.Context, org string, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
-	p, err := plan(ctx, s.st, s.vault, org, values, false)
+func (s *Store) Propose(ctx context.Context, sc *store.Scoped, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
+	p, err := plan(ctx, sc, s.vault, values, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -141,9 +149,9 @@ func (s *Store) Propose(ctx context.Context, org string, values map[string]json.
 // any error nothing is written.
 //
 // Commit does not publish the snapshot: a caller holding a Holder uses Save.
-func (s *Store) Commit(ctx context.Context, actor, org string, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
-	defer s.lock(org)()
-	return s.commit(ctx, actor, org, values)
+func (s *Store) Commit(ctx context.Context, actor string, sc *store.Scoped, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
+	defer s.lock(sc.Org())()
+	return s.commit(ctx, actor, sc, values)
 }
 
 // Save is Commit followed, under the same per-org lock, by h.Set(org, snap)
@@ -153,7 +161,7 @@ func (s *Store) Commit(ctx context.Context, actor, org string, values map[string
 // the predecessor of snap, never an older one. It is how a settings save
 // reaches the running server (SaveSettings in the api package):
 //
-//	snap, changes, err := store.Save(ctx, actor, org, values, holder,
+//	snap, changes, err := store.Save(ctx, actor, sc, values, holder,
 //		func(old, snap *settings.Snapshot, changes []settings.Change) {
 //			// apply once per group, from old to snap: recompose,
 //			// reschedule, reconnect; record effects and warnings in
@@ -165,9 +173,9 @@ func (s *Store) Commit(ctx context.Context, actor, org string, values map[string
 // what the database holds. A dry run uses Propose and takes no lock. then
 // must not save settings of the same org (it would deadlock). Neither the
 // swap nor then runs when the commit fails or changes nothing.
-func (s *Store) Save(ctx context.Context, actor, org string, values map[string]json.RawMessage,
+func (s *Store) Save(ctx context.Context, actor string, sc *store.Scoped, values map[string]json.RawMessage,
 	h *Holder, then func(old, snap *Snapshot, changes []Change)) (*Snapshot, []Change, error) {
-	return s.SaveChecked(ctx, actor, org, values, h, nil, then)
+	return s.SaveChecked(ctx, actor, sc, values, h, nil, then)
 }
 
 // SaveChecked is Save with check (when not nil) run under the lock on old,
@@ -175,15 +183,16 @@ func (s *Store) Save(ctx context.Context, actor, org string, values map[string]j
 // on the current settings cannot be raced by another save of org. When
 // check fails nothing is written and its error is returned as it is. check
 // must not save settings of the same org.
-func (s *Store) SaveChecked(ctx context.Context, actor, org string, values map[string]json.RawMessage,
+func (s *Store) SaveChecked(ctx context.Context, actor string, sc *store.Scoped, values map[string]json.RawMessage,
 	h *Holder, check func(old *Snapshot) error, then func(old, snap *Snapshot, changes []Change)) (*Snapshot, []Change, error) {
+	org := sc.Org()
 	defer s.lock(org)()
 	var old *Snapshot
 	var err error
 	if h != nil {
 		old, err = h.For(ctx, org)
 	} else {
-		old, err = s.Snapshot(ctx, org)
+		old, err = s.Snapshot(ctx, sc)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -193,7 +202,7 @@ func (s *Store) SaveChecked(ctx context.Context, actor, org string, values map[s
 			return nil, nil, err
 		}
 	}
-	snap, changes, err := s.commit(ctx, actor, org, values)
+	snap, changes, err := s.commit(ctx, actor, sc, values)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -216,7 +225,7 @@ func (s *Store) SaveChecked(ctx context.Context, actor, org string, values map[s
 // state of the key's group. A value the key already holds changes nothing:
 // no write, no audit entry, no swap, and changed is false. Errors name the
 // key, never a secret value.
-func (s *Store) SaveReadOnly(ctx context.Context, actor, org, key string, value json.RawMessage, auditAction string, h *Holder) (snap *Snapshot, changed bool, err error) {
+func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped, key string, value json.RawMessage, auditAction string, h *Holder) (snap *Snapshot, changed bool, err error) {
 	e, ok := Lookup(key)
 	switch {
 	case !ok:
@@ -230,15 +239,16 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor, org, key string, value 
 	if err := json.Compact(&compact, value); err != nil {
 		return nil, false, invalid(fmt.Errorf("%s: not valid JSON", key))
 	}
+	org := sc.Org()
 	defer s.lock(org)()
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		changed = false
-		v := s.vault
-		rows, err := readRows(ctx, tx, org)
+		in := sc.In(tx)
+		rows, err := readRows(ctx, in)
 		if err != nil {
 			return err
 		}
-		set, err := secretsSet(ctx, tx, v, org)
+		set, err := secretsSet(ctx, in, s.vault)
 		if err != nil {
 			return err
 		}
@@ -258,11 +268,7 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor, org, key string, value 
 			return nil
 		}
 		changed = true
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by)
-			VALUES(?,?,?,?,?)
-			ON CONFLICT(org_id, key) DO UPDATE SET
-				value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
-			org, key, compact.String(), time.Now().UnixNano(), actor); err != nil {
+		if err := putRow(ctx, in, key, compact.String(), time.Now().UnixNano(), actor); err != nil {
 			return fmt.Errorf("settings: save %s: %w", key, err)
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{
@@ -291,18 +297,19 @@ func actionText(e Entry) string {
 	return "`" + e.Action + "`"
 }
 
-func (s *Store) commit(ctx context.Context, actor, org string, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
+func (s *Store) commit(ctx context.Context, actor string, sc *store.Scoped, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
+	org := sc.Org()
 	var p *saveplan
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		v := s.vault
+		in := sc.In(tx)
 		var err error
-		if p, err = plan(ctx, tx, v, org, values, false); err != nil {
+		if p, err = plan(ctx, in, s.vault, values, false); err != nil {
 			return err
 		}
 		if len(p.changes) == 0 {
 			return nil
 		}
-		logged, err := write(ctx, tx, v, actor, org, p)
+		logged, err := write(ctx, in, s.vault, actor, p)
 		if err != nil {
 			return err
 		}
@@ -321,31 +328,28 @@ func (s *Store) commit(ctx context.Context, actor, org string, values map[string
 	return p.snap, p.changes, nil
 }
 
-// write stores p's changes through tx: rows, resets and vault writes (v
-// writes through a handle on tx). It returns the changes as an audit entry
-// lists them.
-func write(ctx context.Context, tx *store.Store, v *secrets.Vault, actor, org string, p *saveplan) ([]map[string]any, error) {
+// write stores p's changes through sc (a handle in the save's
+// transaction): rows, resets and vault writes. It returns the changes as an
+// audit entry lists them.
+func write(ctx context.Context, sc *store.Scoped, v *secrets.Vault, actor string, p *saveplan) ([]map[string]any, error) {
 	now := time.Now().UnixNano()
 	logged := make([]map[string]any, 0, len(p.changes))
 	for _, c := range p.changes {
 		e, _ := Lookup(c.Key)
 		switch {
 		case c.Secret:
-			if err := v.Set(ctx, vaultScope(tx, org), PlatformApp, e.VaultName, p.secrets[c.Key], actor); err != nil {
+			if err := v.Set(ctx, sc, PlatformApp, e.VaultName, p.secrets[c.Key], actor); err != nil {
 				return nil, fmt.Errorf("settings: save %s to the vault: %w", c.Key, err)
 			}
 			logged = append(logged, map[string]any{"key": c.Key, "secret": true})
 			continue
 		case c.New == nil:
-			if _, err := tx.Q().ExecContext(ctx, `DELETE FROM settings WHERE org_id=? AND key=?`, org, c.Key); err != nil {
+			if _, err := sc.Q().ExecContext(ctx, `DELETE FROM settings WHERE org_id=@sg_org AND key=@key`,
+				sql.Named("key", c.Key)); err != nil {
 				return nil, fmt.Errorf("settings: reset %s: %w", c.Key, err)
 			}
 		default:
-			if _, err := tx.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by)
-				VALUES(?,?,?,?,?)
-				ON CONFLICT(org_id, key) DO UPDATE SET
-					value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
-				org, c.Key, string(c.New), now, actor); err != nil {
+			if err := putRow(ctx, sc, c.Key, string(c.New), now, actor); err != nil {
 				return nil, fmt.Errorf("settings: save %s: %w", c.Key, err)
 			}
 		}
@@ -355,24 +359,45 @@ func write(ctx context.Context, tx *store.Store, v *secrets.Vault, actor, org st
 	return logged, nil
 }
 
-// Empty reports whether org has no stored setting rows. It is not a marker
+// putRow stores value for key in the handle's organisation, through sc (a
+// handle in a transaction, so the update and the insert are one write).
+// A handle refuses an upsert, so it updates the row and inserts it when
+// there was none.
+func putRow(ctx context.Context, sc *store.Scoped, key, value string, at int64, by string) error {
+	res, err := sc.Q().ExecContext(ctx, `UPDATE settings SET value=@value, updated_at=@at, updated_by=@by
+		WHERE org_id=@sg_org AND key=@key`,
+		sql.Named("value", value), sql.Named("at", at), sql.Named("by", by), sql.Named("key", key))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	_, err = sc.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by)
+		VALUES(@sg_org, @key, @value, @at, @by)`,
+		sql.Named("key", key), sql.Named("value", value), sql.Named("at", at), sql.Named("by", by))
+	return err
+}
+
+// Empty reports whether the handle's organisation has no stored setting rows. It is not a marker
 // of anything: resetting every key, or setting only secret keys, leaves the
 // table empty. The YAML import (Import) gates on Imported, never on
 // Empty.
-func (s *Store) Empty(ctx context.Context, org string) (bool, error) {
+func (s *Store) Empty(ctx context.Context, sc *store.Scoped) (bool, error) {
 	var n int
-	if err := s.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM settings WHERE org_id=?`, org).Scan(&n); err != nil {
-		return false, fmt.Errorf("settings: count rows of org %q: %w", org, err)
+	if err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM settings WHERE org_id=@sg_org`).Scan(&n); err != nil {
+		return false, fmt.Errorf("settings: count rows of org %q: %w", sc.Org(), err)
 	}
 	return n == 0, nil
 }
 
-// Imported reports whether org's audit log holds a settings.imported entry:
-// the durable marker that the YAML import has run for org.
-func (s *Store) Imported(ctx context.Context, org string) (bool, error) {
-	es, err := s.log.List(ctx, org, audit.Filter{Action: ActionImported, Limit: 1})
+// Imported reports whether the handle's organisation's audit log holds a
+// settings.imported entry: the durable marker that the YAML import has run
+// for it.
+func (s *Store) Imported(ctx context.Context, sc *store.Scoped) (bool, error) {
+	es, err := s.log.List(ctx, sc.Org(), audit.Filter{Action: ActionImported, Limit: 1})
 	if err != nil {
-		return false, fmt.Errorf("settings: read the import marker of org %q: %w", org, err)
+		return false, fmt.Errorf("settings: read the import marker of org %q: %w", sc.Org(), err)
 	}
 	return len(es) > 0, nil
 }
@@ -399,11 +424,11 @@ func invalid(err error) error {
 	return invalidError{err}
 }
 
-// plan validates values against org's stored settings, read through q and
-// v (bound to the same store or transaction). Errors name keys, never a
+// plan validates values against the stored settings of the handle's
+// organisation, read through sc and v. Errors name keys, never a
 // secret value; those about the values match ErrInvalid. Only the import
 // (multiGroup) may span groups; its plan's group is meaningless.
-func plan(ctx context.Context, q *store.Store, v *secrets.Vault, org string, values map[string]json.RawMessage, multiGroup bool) (*saveplan, error) {
+func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[string]json.RawMessage, multiGroup bool) (*saveplan, error) {
 	if len(values) == 0 {
 		return nil, invalid(errors.New("settings: nothing to save"))
 	}
@@ -445,11 +470,11 @@ func plan(ctx context.Context, q *store.Store, v *secrets.Vault, org string, val
 		return nil, invalid(err)
 	}
 
-	rows, err := readRows(ctx, q, org)
+	rows, err := readRows(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	set, err := secretsSet(ctx, q, v, org)
+	set, err := secretsSet(ctx, sc, v)
 	if err != nil {
 		return nil, err
 	}
@@ -517,10 +542,11 @@ func plan(ctx context.Context, q *store.Store, v *secrets.Vault, org string, val
 	return p, nil
 }
 
-// readRows returns org's stored rows. Rows of keys no longer in the
-// registry, and any secret key, are skipped.
-func readRows(ctx context.Context, q *store.Store, org string) (map[string]Row, error) {
-	rs, err := q.Q().QueryContext(ctx, `SELECT key, value, updated_at, updated_by FROM settings WHERE org_id=?`, org)
+// readRows returns the stored rows of the handle's organisation. Rows of
+// keys no longer in the registry, and any secret key, are skipped.
+func readRows(ctx context.Context, sc *store.Scoped) (map[string]Row, error) {
+	org := sc.Org()
+	rs, err := sc.Q().QueryContext(ctx, `SELECT key, value, updated_at, updated_by FROM settings WHERE org_id=@sg_org`)
 	if err != nil {
 		return nil, fmt.Errorf("settings: read org %q: %w", org, err)
 	}
@@ -546,20 +572,13 @@ func readRows(ctx context.Context, q *store.Store, org string) (map[string]Row, 
 	return out, nil
 }
 
-// vaultScope is the vault's handle for org's secret settings, on q (a
-// transaction's store joins it). They live under the pseudo-app
-// PlatformApp, which only an all-apps handle reaches. Settings take an
-// organisation, not a handle, until they take one themselves.
-func vaultScope(q *store.Store, org string) *store.Scoped {
-	return q.For(store.NewScope(org, store.AppSet{All: true}))
-}
-
-// secretsSet says, by setting key, which secret settings org has in the
-// vault, read through q.
-func secretsSet(ctx context.Context, q *store.Store, v *secrets.Vault, org string) (map[string]bool, error) {
-	ms, err := v.List(ctx, vaultScope(q, org), PlatformApp)
+// secretsSet says, by setting key, which secret settings the handle's
+// organisation has in the vault, read through sc. They live under the
+// pseudo-app PlatformApp, which only an all-apps handle reaches.
+func secretsSet(ctx context.Context, sc *store.Scoped, v *secrets.Vault) (map[string]bool, error) {
+	ms, err := v.List(ctx, sc, PlatformApp)
 	if err != nil {
-		return nil, fmt.Errorf("settings: list secret settings of org %q: %w", org, err)
+		return nil, fmt.Errorf("settings: list secret settings of org %q: %w", sc.Org(), err)
 	}
 	names := map[string]bool{}
 	for _, m := range ms {

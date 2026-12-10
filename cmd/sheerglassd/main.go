@@ -613,7 +613,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	vault := secrets.New(log, master)
 	system := systemVault(st, vault)
 	ss := settings.NewStore(st, vault, log)
-	res, err := settings.Import(ctx, ss, cfg.OrgDefault, legacy, os.ReadFile)
+	res, err := settings.Import(ctx, ss, systemSettings(st, cfg.OrgDefault), legacy, os.ReadFile)
 	if err != nil {
 		return nil, err
 	}
@@ -631,7 +631,9 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	if len(ignored) > 0 {
 		fmt.Fprintf(logw, "sheerglassd: values in sheerglassd.yaml are ignored; remove them: %s\n", strings.Join(ignored, ", "))
 	}
-	holder := settings.NewHolder(cfg.OrgDefault, ss.Snapshot)
+	holder := settings.NewHolder(cfg.OrgDefault, func(ctx context.Context, org string) (*settings.Snapshot, error) {
+		return ss.Snapshot(ctx, systemSettings(st, org))
+	})
 	// Load the default org's settings now, so stored settings that no
 	// longer validate stop serve instead of the first request.
 	if _, err := holder.For(ctx, cfg.OrgDefault); err != nil {
@@ -670,6 +672,15 @@ func systemVault(st *store.Store, v *secrets.Vault) secrets.Orgs {
 	return v.Orgs(func(org string) *store.Scoped {
 		return st.For(store.NewScope(org, store.AppSet{All: true}))
 	})
+}
+
+// systemSettings is SheerGlass's own handle on org's settings: the legacy
+// import at start and the server's settings holder, which loads each org's
+// snapshot for the running server, outside any caller's access. Settings
+// are organisation rows whose secrets live under the pseudo-app
+// settings.PlatformApp, which only an all-apps handle reaches.
+func systemSettings(st *store.Store, org string) *store.Scoped {
+	return st.For(store.NewScope(org, store.AppSet{All: true}))
 }
 
 // newDataDriver runs managed PostgreSQL with the limits of the org's

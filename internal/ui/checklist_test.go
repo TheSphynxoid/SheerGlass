@@ -23,7 +23,7 @@ func newFreshFixture(t *testing.T) *secretsFixture {
 	t.Helper()
 	f := newUIFixtureWith(t, func(o *api.Options) {
 		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
-		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
+		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
 		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 	})

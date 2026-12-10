@@ -29,8 +29,9 @@ type ImportResult struct {
 	Warnings []string
 }
 
-// Import copies the settings a legacy sheerglassd.yaml sets (l) into org's
-// settings, once: it does nothing when org's audit log already holds the
+// Import copies the settings a legacy sheerglassd.yaml sets (l) into the
+// settings of the handle's organisation (org below), once: it does nothing
+// when org's audit log already holds the
 // settings.imported marker (Store.Imported), or when l sets no setting.
 //
 // Everything is written in one transaction, with one settings.imported
@@ -53,12 +54,13 @@ type ImportResult struct {
 // counts as unset and is not imported. With no api_token_file M1 never used
 // the Cloudflare account and zone, so they are not imported either (an old
 // placeholder there must not stop the start).
-func Import(ctx context.Context, s *Store, org string, l *config.Legacy, readFile func(string) ([]byte, error)) (ImportResult, error) {
+func Import(ctx context.Context, s *Store, sc *store.Scoped, l *config.Legacy, readFile func(string) ([]byte, error)) (ImportResult, error) {
 	if l == nil || len(l.Keys) == 0 {
 		return ImportResult{}, nil
 	}
+	org := sc.Org()
 	defer s.lock(org)()
-	done, err := s.Imported(ctx, org)
+	done, err := s.Imported(ctx, sc)
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -72,12 +74,12 @@ func Import(ctx context.Context, s *Store, org string, l *config.Legacy, readFil
 	}
 	res := ImportResult{Warnings: warnings}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		v := s.vault
-		rows, err := readRows(ctx, tx, org)
+		in := sc.In(tx)
+		rows, err := readRows(ctx, in)
 		if err != nil {
 			return err
 		}
-		set, err := secretsSet(ctx, tx, v, org)
+		set, err := secretsSet(ctx, in, s.vault)
 		if err != nil {
 			return err
 		}
@@ -97,12 +99,12 @@ func Import(ctx context.Context, s *Store, org string, l *config.Legacy, readFil
 		}
 		// The marker is written even when nothing is left to write.
 		if len(values) > 0 {
-			p, err := plan(ctx, tx, v, org, values, true)
+			p, err := plan(ctx, in, s.vault, values, true)
 			if err != nil {
 				return fmt.Errorf("settings: import %s: %w\n(fix the value in %s or remove the key, then start sheerglassd again)",
 					l.Path, err, l.Path)
 			}
-			if _, err := write(ctx, tx, v, importActor, org, p); err != nil {
+			if _, err := write(ctx, in, s.vault, importActor, p); err != nil {
 				return err
 			}
 		}
