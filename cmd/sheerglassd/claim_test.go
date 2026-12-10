@@ -355,11 +355,11 @@ func TestBoxCommandsRefuseAnOlderSchema(t *testing.T) {
 	b := newBox(t)
 	owner := b.legacyOwner(t)
 	ctx := context.Background()
-	db := b.st.DB()
-	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version > 15`); err != nil {
+	db := store.Unscoped(b.st, "test")
+	if _, err := db.ExecContext(context.Background(), `DELETE FROM schema_migrations WHERE version > 15`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+	if _, err := db.ExecContext(context.Background(), `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadServer(b.cfg)
@@ -407,7 +407,7 @@ func TestBoxCommandsRefuseAnOlderSchema(t *testing.T) {
 // A database newer than the binary is refused the same way.
 func TestBoxTokenRefusesANewerSchema(t *testing.T) {
 	b := newBox(t)
-	if _, err := b.st.DB().Exec(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'999_future.sql',0)`); err != nil {
+	if _, err := store.Unscoped(b.st, "test").ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'999_future.sql',0)`); err != nil {
 		t.Fatal(err)
 	}
 	asRoot(t, true)

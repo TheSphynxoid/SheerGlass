@@ -16,7 +16,7 @@ func operatorServer(t *testing.T) (*harness, *store.Store) {
 	t.Helper()
 	h, st := realServer(t)
 	ctx := context.Background()
-	if _, err := st.Q().ExecContext(ctx, `UPDATE accounts SET operator=1, totp=2 WHERE name='olive'`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(ctx, `UPDATE accounts SET operator=1, totp=2 WHERE name='olive'`); err != nil {
 		t.Fatal(err)
 	}
 	acc, err := st.CreateAccount(ctx, "dana", "hash", false)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"slices"
 	"strings"
 	"testing"
@@ -343,7 +344,7 @@ func TestPublicSaveRetryApplyErrorIsAWarning(t *testing.T) {
 	// The stored assignment becomes unreadable after the dry run, so the
 	// retry's recompose fails.
 	hook := func() {
-		if _, err := f.st.Q().ExecContext(context.Background(), `UPDATE assignments SET body = 'not json'`); err != nil {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE assignments SET body = 'not json'`); err != nil {
 			t.Error(err)
 		}
 	}

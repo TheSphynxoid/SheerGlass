@@ -20,11 +20,11 @@ func putUIGrant(t *testing.T, f *uiFixture, id, account string, scopes []string)
 	if err := f.st.PutOAuthClient(ctx, store.OAuthClient{ID: "client-1", Name: "Claude Code"}); err != nil && !strings.Contains(err.Error(), "exists") {
 		t.Fatal(err)
 	}
-	if err := f.st.PutGrant(ctx, store.AgentGrant{ID: id, OrgID: fixtureOrg, AccountID: account, ClientID: "client-1",
+	if err := allApps(f.st, fixtureOrg).PutGrant(ctx, store.AgentGrant{ID: id, OrgID: fixtureOrg, AccountID: account, ClientID: "client-1",
 		Scopes: scopes, ExpiresAt: time.Now().Add(24 * time.Hour).UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.PutAPIToken(ctx, store.APIToken{Hash: "h-" + id, OrgID: fixtureOrg, AccountID: account, Kind: "agent",
+	if _, err := allApps(f.st, fixtureOrg).PutAPIToken(ctx, store.APIToken{Hash: "h-" + id, OrgID: fixtureOrg, AccountID: account, Kind: "agent",
 		Name: "agent:client-1", Scopes: scopes, GrantID: id, ExpiresAt: time.Now().Add(time.Hour).UTC()}); err != nil {
 		t.Fatal(err)
 	}

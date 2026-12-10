@@ -71,7 +71,7 @@ func TestMigration0016CarriesOwnerTokens(t *testing.T) {
 		t.Errorf("scopes = %s", got)
 	}
 	var n int
-	err = s.DB().QueryRow(`SELECT COUNT(*) FROM owner_tokens`).Scan(&n)
+	err = s.db.QueryRow(`SELECT COUNT(*) FROM owner_tokens`).Scan(&n)
 	if err == nil {
 		t.Error("owner_tokens still exists")
 	}

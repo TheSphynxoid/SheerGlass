@@ -368,7 +368,7 @@ func TestOverviewStreamDoesNotTouchSession(t *testing.T) {
 	f.signIn(t)
 	lastSeen := func() int64 {
 		var v int64
-		if err := f.st.Q().QueryRowContext(context.Background(), `SELECT last_seen FROM sessions`).Scan(&v); err != nil {
+		if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT last_seen FROM sessions`).Scan(&v); err != nil {
 			t.Fatal(err)
 		}
 		return v

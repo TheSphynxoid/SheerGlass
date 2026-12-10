@@ -660,7 +660,8 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 	out := SignInResponse{Token: tok, Account: acc.Name, Org: o, Orgs: res.Orgs, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
 	name := "signin " + now.UTC().Format(time.RFC3339)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		m, err := s.systemScope(o.ID).In(tx).Member(ctx, acc.ID)
+		own := s.systemScope(o.ID).In(tx)
+		m, err := own.Member(ctx, acc.ID)
 		if err != nil {
 			return err
 		}
@@ -673,7 +674,7 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 		if len(scopes) == 0 {
 			return serviceErr(KindForbidden, "forbidden: your role in %q allows no token", o.Slug)
 		}
-		put, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: o.ID, AccountID: acc.ID, Kind: kindPersonal,
+		put, err := own.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: o.ID, AccountID: acc.ID, Kind: kindPersonal,
 			Name: name, Scopes: scopes, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
 		if err != nil {
 			return err
@@ -719,7 +720,7 @@ func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, add
 	out := SignInResponse{Token: tok, Account: acc.Name, Orgs: []OrgView{}, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
 	name := "signin " + now.UTC().Format(time.RFC3339)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		put, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: "", AccountID: acc.ID, Kind: kindPersonal,
+		put, err := tx.PutPlatformToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: "", AccountID: acc.ID, Kind: kindPersonal,
 			Name: name, Scopes: []string{string(ScopeAdmin)}, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
 		if err != nil {
 			return err

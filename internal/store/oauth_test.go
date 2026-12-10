@@ -11,7 +11,7 @@ import (
 func count(t *testing.T, s *Store, q string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := s.Q().QueryRowContext(context.Background(), q, args...).Scan(&n); err != nil {
+	if err := s.q.QueryRowContext(context.Background(), q, args...).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -27,7 +27,7 @@ func mkGrant(t *testing.T, s *Store, id, org, account, client string) AgentGrant
 	}
 	g := AgentGrant{ID: id, OrgID: org, AccountID: account, ClientID: client, Scopes: []string{"read", "deploy"},
 		CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
-	if err := s.PutGrant(ctx, g); err != nil {
+	if err := putGrant(s, ctx, g); err != nil {
 		t.Fatal(err)
 	}
 	return g
@@ -38,10 +38,10 @@ func TestGrantDeleteTakesTokens(t *testing.T) {
 	ctx := context.Background()
 	mkGrant(t, s, "g1", "o1", "a1", "c1")
 	mkGrant(t, s, "g2", "o1", "a1", "c1")
-	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "t1", OrgID: "o1", AccountID: "a1", Kind: "agent", GrantID: "g1", Scopes: []string{"read"}}); err != nil {
+	if _, err := putToken(s, ctx, APIToken{Hash: "t1", OrgID: "o1", AccountID: "a1", Kind: "agent", GrantID: "g1", Scopes: []string{"read"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "t2", OrgID: "o1", AccountID: "a1", Kind: "agent", GrantID: "g2", Scopes: []string{"read"}}); err != nil {
+	if _, err := putToken(s, ctx, APIToken{Hash: "t2", OrgID: "o1", AccountID: "a1", Kind: "agent", GrantID: "g2", Scopes: []string{"read"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range []string{"r1", "r2"} {
@@ -52,7 +52,7 @@ func TestGrantDeleteTakesTokens(t *testing.T) {
 	if err := s.PutRefresh(ctx, "r3", "g2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteGrant(ctx, "g1"); err != nil {
+	if err := everyApp(s, "o1").DeleteGrant(ctx, "g1"); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM api_tokens WHERE grant_id='g1'`); n != 0 {
@@ -67,7 +67,7 @@ func TestGrantDeleteTakesTokens(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM api_tokens`) + count(t, s, `SELECT COUNT(*) FROM refresh_tokens`); n != 2 {
 		t.Errorf("other grant's rows = %d, want 2", n)
 	}
-	if err := s.DeleteGrant(ctx, "g1"); !errors.Is(err, ErrNotFound) {
+	if err := everyApp(s, "o1").DeleteGrant(ctx, "g1"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("second delete = %v", err)
 	}
 	tok, err := s.APIToken(ctx, "t2")
@@ -160,14 +160,14 @@ func TestUseTicketBindsHashAndTime(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 	put := func(id string) {
-		if err := s.PutHold(ctx, ApprovalHold{ID: id, OrgID: "o1", GrantID: "g1", AccountID: "a1", Method: "Deploy",
+		if err := putHold(s, ctx, ApprovalHold{ID: id, OrgID: "o1", GrantID: "g1", AccountID: "a1", Method: "Deploy",
 			RequestHash: "rh", MaskedRequest: []byte(`{"a":1}`), TargetGen: 4, State: "pending",
 			CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	put("h1")
-	if err := s.DecideHold(ctx, "h1", "approved", now.Add(5*time.Minute)); err != nil {
+	if err := everyApp(s, "o1").DecideHold(ctx, "h1", "approved", now.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UseTicket(ctx, "h1", "other", now); err == nil {
@@ -188,7 +188,7 @@ func TestUseTicketBindsHashAndTime(t *testing.T) {
 	}
 	// Failed attempts leave a still-approved hold untouched.
 	put("h2")
-	if err := s.DecideHold(ctx, "h2", "approved", now.Add(5*time.Minute)); err != nil {
+	if err := everyApp(s, "o1").DecideHold(ctx, "h2", "approved", now.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = s.UseTicket(ctx, "h2", "bad", now)
@@ -201,7 +201,7 @@ func TestUseTicketBindsHashAndTime(t *testing.T) {
 		t.Error("pending hold accepted")
 	}
 	// A decided hold cannot be decided again.
-	if err := s.DecideHold(ctx, "h1", "denied", time.Time{}); err == nil {
+	if err := everyApp(s, "o1").DecideHold(ctx, "h1", "denied", time.Time{}); err == nil {
 		t.Error("redecided")
 	}
 }
@@ -215,12 +215,12 @@ func TestHoldsListCountExpire(t *testing.T) {
 		if i == 2 {
 			acct = "a2"
 		}
-		if err := s.PutHold(ctx, ApprovalHold{ID: id, OrgID: "o1", GrantID: "g1", AccountID: acct, Method: "M", RequestHash: "x",
+		if err := putHold(s, ctx, ApprovalHold{ID: id, OrgID: "o1", GrantID: "g1", AccountID: acct, Method: "M", RequestHash: "x",
 			State: "pending", CreatedAt: now.Add(time.Duration(i)), ExpiresAt: now.Add(time.Duration(i+1) * time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n, _ := s.CountPendingHolds(ctx, "g1"); n != 3 {
+	if n, _ := everyApp(s, "o1").CountPendingHolds(ctx, "g1"); n != 3 {
 		t.Errorf("pending = %d", n)
 	}
 	if hs, _ := scopeAll(s, "o1").Holds(ctx, "a1"); len(hs) != 2 {
@@ -278,7 +278,7 @@ func TestDeleteOrgTakesAgentTables(t *testing.T) {
 		if err := s.PutCode(ctx, OAuthCode{Hash: "c-" + org, Kind: "code", ClientID: "c1", OrgID: org, State: "approved", GrantID: g.ID, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.PutHold(ctx, ApprovalHold{ID: "h-" + org, OrgID: org, GrantID: g.ID, AccountID: "a1", Method: "M", RequestHash: "x", State: "pending",
+		if err := putHold(s, ctx, ApprovalHold{ID: "h-" + org, OrgID: org, GrantID: g.ID, AccountID: "a1", Method: "M", RequestHash: "x", State: "pending",
 			CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
@@ -315,7 +315,7 @@ func TestRevokeAccountGrants(t *testing.T) {
 		if err := s.PutRefresh(ctx, "r-"+g, g); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.PutAPIToken(ctx, APIToken{Hash: "t-" + g, OrgID: "o1", AccountID: "x", Kind: "agent", GrantID: g, Scopes: []string{"read"}}); err != nil {
+		if _, err := putToken(s, ctx, APIToken{Hash: "t-" + g, OrgID: "o1", AccountID: "x", Kind: "agent", GrantID: g, Scopes: []string{"read"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -407,7 +407,7 @@ func TestStaleClientsSweep(t *testing.T) {
 func TestSetReauth(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := s.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES('o','sh',1,1,'a')`); err != nil {
+	if _, err := s.q.ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES('o','sh',1,1,'a')`); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.SessionReauth(ctx, "sh"); err != nil || !got.IsZero() {
@@ -508,7 +508,7 @@ func TestSweepTicketsAndCodes(t *testing.T) {
 	} {
 		h.OrgID, h.GrantID, h.AccountID, h.Method, h.RequestHash = "o1", "g1", "a1", "M", "x"
 		h.CreatedAt, h.ExpiresAt = now.Add(-time.Hour), now.Add(time.Hour)
-		if err := s.PutHold(ctx, h); err != nil {
+		if err := putHold(s, ctx, h); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -570,7 +570,7 @@ func TestDeleteExpiredGrantsAndAgentTokens(t *testing.T) {
 	now := time.Now()
 	old := mkGrant(t, s, "gold", "o1", "a1", "c1")
 	live := mkGrant(t, s, "glive", "o1", "a1", "c1")
-	if _, err := s.Q().ExecContext(ctx, `UPDATE agent_grants SET expires_at=? WHERE id=?`, now.Add(-time.Second).UnixNano(), old.ID); err != nil {
+	if _, err := s.q.ExecContext(ctx, `UPDATE agent_grants SET expires_at=? WHERE id=?`, now.Add(-time.Second).UnixNano(), old.ID); err != nil {
 		t.Fatal(err)
 	}
 	for i, tok := range []APIToken{
@@ -583,7 +583,7 @@ func TestDeleteExpiredGrantsAndAgentTokens(t *testing.T) {
 		if tok.Kind == "" {
 			tok.Kind = "agent"
 		}
-		if _, err := s.PutAPIToken(ctx, tok); err != nil {
+		if _, err := putToken(s, ctx, tok); err != nil {
 			t.Fatal(err)
 		}
 	}

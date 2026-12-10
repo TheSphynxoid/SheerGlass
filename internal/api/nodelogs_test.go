@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"io"
 	"net"
 	"net/http"
@@ -31,7 +32,7 @@ func twoNodes(t *testing.T) (*fixture, *Client, string) {
 func twoNodesOf(t *testing.T, f *fixture) (*fixture, *Client, string) {
 	t.Helper()
 	c, id := registerNodeNamed(t, f, "box2")
-	if _, err := f.st.DB().ExecContext(context.Background(), `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
 		SELECT org_id, app, ?, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
 		id, org, "galerie", f.nodeID); err != nil {
 		t.Fatal(err)
@@ -666,7 +667,7 @@ func TestLogsTelemetryNodeWithoutTheAppStillReadsStoreHistory(t *testing.T) {
 	}
 	other, otherID := registerNodeNamed(t, f, "box2")
 	// Move the fragment: box2 holds the app, the telemetry node does not.
-	if _, err := f.st.DB().ExecContext(context.Background(), `UPDATE app_fragments SET node_id=? WHERE app=?`, otherID, "galerie"); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE app_fragments SET node_id=? WHERE app=?`, otherID, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	ch := logsOf(context.Background(), f, false)

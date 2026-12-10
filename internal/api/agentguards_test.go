@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"log"
 	"net/http"
 	"net/netip"
@@ -169,7 +170,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	agent := r.str("access_token")
 
 	// Holds, approval and tickets: a reveal, a pipe and a typed value.
-	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 		org, "sh", 1, 1, h.person.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 
 	e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.str("refresh_token")}, "client_id": {client}})
 	var trail strings.Builder
-	rows, err := f.st.Q().QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
+	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
 	if err != nil {
 		t.Fatal(err)
 	}

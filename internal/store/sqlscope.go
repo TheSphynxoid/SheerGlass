@@ -236,6 +236,18 @@ func insertColumns(toks []sqlTok) map[int]bool {
 // list is a column, not a table. So a column named like an owned table
 // must be qualified to be read through a handle.
 func ownedRefs(toks []sqlTok) []tableRef {
+	return refsTo(toks, func(name string) bool { _, ok := OwnedTables[name]; return ok })
+}
+
+// boxRefs lists every reference to a table of ExceptionTables, read as
+// ownedRefs reads an owned table's.
+func boxRefs(toks []sqlTok) []tableRef {
+	return refsTo(toks, func(name string) bool { _, ok := ExceptionTables[name]; return ok })
+}
+
+// refsTo lists the references to the tables isTable names (in lower case),
+// as ownedRefs describes.
+func refsTo(toks []sqlTok, isTable func(string) bool) []tableRef {
 	cols := insertColumns(toks)
 	var refs []tableRef
 	for i, t := range toks {
@@ -243,7 +255,7 @@ func ownedRefs(toks []sqlTok) []tableRef {
 			continue
 		}
 		name := strings.ToLower(t.text)
-		if _, ok := OwnedTables[name]; !ok {
+		if !isTable(name) {
 			continue
 		}
 		start := i // the first token of the (qualified) name
@@ -388,6 +400,12 @@ func checkStatement(q string, args []any, node bool) (statementCheck, error) {
 		if l := strings.ToLower(t.text); t.ident() && (strings.HasPrefix(l, "sqlite_") || strings.HasPrefix(l, "pragma_") || l == "dbstat") {
 			return sc, fmt.Errorf("%w: a scoped statement may not name the engine's own tables (%s)", ErrUnscopedSQL, l)
 		}
+	}
+	// The box's own tables (ExceptionTables: accounts, sessions, the node
+	// ring's …) belong to no organisation's handle: the store's named
+	// operations reach them, never a statement through a handle.
+	if box := boxRefs(toks); len(box) > 0 {
+		return sc, fmt.Errorf("%w: %s is not reached through a handle", ErrUnscopedSQL, box[0].name)
 	}
 	dep := depths(toks)
 	refs := ownedRefs(toks)

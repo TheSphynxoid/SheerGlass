@@ -82,7 +82,7 @@ func TestAuditPaging(t *testing.T) {
 func TestAuditBrokenBadge(t *testing.T) {
 	f := newSecretsFixture(t)
 	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
-	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	b := getPage(t, f, "/audit")
@@ -99,7 +99,7 @@ func TestAuditVerifyCache(t *testing.T) {
 	}
 	// Same head: the result is reused (a quiet tamper stays unseen by the page
 	// until the head moves; the verify endpoint and the CLI always re-check).
-	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain verified") {

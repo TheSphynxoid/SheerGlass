@@ -94,7 +94,7 @@ func TestMigration0020(t *testing.T) {
 	}
 
 	var names []string
-	rows, err := s.Q().QueryContext(ctx, `SELECT name, id, created_at FROM apps WHERE org_id='default' ORDER BY name`)
+	rows, err := s.q.QueryContext(ctx, `SELECT name, id, created_at FROM apps WHERE org_id='default' ORDER BY name`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestMigration0020(t *testing.T) {
 		`SELECT apps FROM api_tokens`, `SELECT apps FROM agent_grants`, `SELECT apps FROM oauth_codes`,
 		`SELECT apps FROM invites`, `SELECT app_id FROM approval_holds`, `SELECT app_id FROM audit`,
 	} {
-		rows, err := s.Q().QueryContext(ctx, q)
+		rows, err := s.q.QueryContext(ctx, q)
 		if err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -160,13 +160,13 @@ func TestMigration0020(t *testing.T) {
 
 	for _, idx := range []string{"role_bindings_principal", "audit_app"} {
 		var n int
-		if err := s.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&n); err != nil || n != 1 {
+		if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&n); err != nil || n != 1 {
 			t.Errorf("index %s: %d, %v", idx, n, err)
 		}
 	}
 	for _, table := range []string{"roles", "role_permissions"} {
 		var n int
-		if err := s.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil || n != 0 {
+		if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s: %d rows, %v; built-in roles have no rows", table, n, err)
 		}
 	}

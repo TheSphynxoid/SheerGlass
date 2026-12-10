@@ -75,7 +75,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 	// Ciphertext at rest is not the plaintext.
 	var ct []byte
-	if err := f.st.DB().QueryRow(`SELECT ciphertext FROM secrets WHERE org_id='default'`).Scan(&ct); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT ciphertext FROM secrets WHERE org_id='default'`).Scan(&ct); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(ct, []byte("rotated")) {
@@ -202,7 +202,7 @@ func TestMovedCiphertextFails(t *testing.T) {
 	if err := f.v.Set(ctx, f.all("default"), "galerie", "DST", "placeholder", "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.DB().Exec(`UPDATE secrets SET ciphertext=(SELECT ciphertext FROM secrets WHERE org_id='default' AND app='galerie' AND name='SRC')
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET ciphertext=(SELECT ciphertext FROM secrets WHERE org_id='default' AND app='galerie' AND name='SRC')
 		WHERE org_id='default' AND app='galerie' AND name='DST'`); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestMovedCiphertextFails(t *testing.T) {
 	if err := f.v.Set(ctx, f.all("default"), "other", "SRC", "placeholder", "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.DB().Exec(`UPDATE secrets SET ciphertext=(SELECT ciphertext FROM secrets WHERE org_id='default' AND app='galerie' AND name='SRC')
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET ciphertext=(SELECT ciphertext FROM secrets WHERE org_id='default' AND app='galerie' AND name='SRC')
 		WHERE org_id='default' AND app='other' AND name='SRC'`); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestErrorsNeverContainValue(t *testing.T) {
 		t.Fatalf("reveal err = %v", err)
 	}
 	// Tampered ciphertext.
-	if _, err := f.st.DB().Exec(`UPDATE secrets SET ciphertext=zeroblob(length(ciphertext)) WHERE name='TOKEN'`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET ciphertext=zeroblob(length(ciphertext)) WHERE name='TOKEN'`); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.v.Resolve(ctx, f.all("default"), "galerie", "TOKEN")
@@ -488,10 +488,10 @@ func TestVaultReadsOldCiphertext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.DB().Exec(`INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(?,?,?)`, "default", wrapped, 1); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(?,?,?)`, "default", wrapped, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.DB().Exec(`INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at)
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at)
 		VALUES(?,?,?,?,?,?,?)`, "default", "galerie", "DB_PASSWORD", ct, SourceCLI, "owner", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -504,11 +504,11 @@ func TestVaultReadsOldCiphertext(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	if err := f.st.DB().QueryRow(`SELECT count(*) FROM secret_data_keys WHERE org_id='default'`).Scan(&n); err != nil || n != 1 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT count(*) FROM secret_data_keys WHERE org_id='default'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("data keys = %d, %v", n, err)
 	}
 	var newCT []byte
-	if err := f.st.DB().QueryRow(`SELECT ciphertext FROM secrets WHERE org_id='default' AND name='NEW'`).Scan(&newCT); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT ciphertext FROM secrets WHERE org_id='default' AND name='NEW'`).Scan(&newCT); err != nil {
 		t.Fatal(err)
 	}
 	if pt, err := open(k, newCT, []byte("default/galerie/NEW")); err != nil || string(pt) != "fresh" {

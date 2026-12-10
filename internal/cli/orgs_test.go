@@ -53,7 +53,7 @@ func realServer(t *testing.T) (*harness, *store.Store) {
 	}
 	const tok = "olive-test-token-value"
 	sum := sha256.Sum256([]byte(tok))
-	if _, err := st.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: api.DefaultOrg, AccountID: acc.ID,
+	if _, err := allApps(st, api.DefaultOrg).PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: api.DefaultOrg, AccountID: acc.ID,
 		Kind: "personal", Name: "laptop", Scopes: []string{"admin"}}); err != nil {
 		t.Fatal(err)
 	}

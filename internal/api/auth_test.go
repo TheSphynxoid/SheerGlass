@@ -42,8 +42,13 @@ func putToken(t *testing.T, st *store.Store, org, account, kind, name string, sc
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutAPIToken(context.Background(), store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: account,
-		Kind: kind, Name: name, Scopes: scopes, ExpiresAt: expires}); err != nil {
+	row := store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: account, Kind: kind, Name: name, Scopes: scopes, ExpiresAt: expires}
+	if org == "" {
+		_, err = st.PutPlatformToken(context.Background(), row)
+	} else {
+		_, err = allApps(st, org).PutAPIToken(context.Background(), row)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	return tok
@@ -245,7 +250,7 @@ func TestLastUsedFailureDoesNotFailTheRequest(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	// A failing update is logged, not returned.
-	if _, err := f.st.Q().ExecContext(ctx, `CREATE TRIGGER no_last_used BEFORE UPDATE OF last_used ON api_tokens
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER no_last_used BEFORE UPDATE OF last_used ON api_tokens
 		BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +299,7 @@ func TestNodeLookupFailureIs500(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	if _, err := f.st.DB().Exec(`ALTER TABLE nodes RENAME TO nodes_away`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `ALTER TABLE nodes RENAME TO nodes_away`); err != nil {
 		t.Fatal(err)
 	}
 	code, body := get()

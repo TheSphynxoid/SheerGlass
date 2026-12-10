@@ -137,13 +137,20 @@ func (s *Store) DeleteStaleClients(ctx context.Context, before time.Time) (int, 
 
 // ---- grants ----
 
-// PutGrant stores a grant.
-func (s *Store) PutGrant(ctx context.Context, g AgentGrant) error {
+// PutGrant stores a grant of the handle's organisation. g.OrgID is the
+// handle's, or "" for it; any other is ErrOutOfScope.
+func (sc *Scoped) PutGrant(ctx context.Context, g AgentGrant) error {
+	if g.OrgID != "" && g.OrgID != sc.Org() {
+		return fmt.Errorf("%w: a grant of another organisation", ErrOutOfScope)
+	}
 	if g.CreatedAt.IsZero() {
 		g.CreatedAt = time.Now().UTC()
 	}
-	_, err := s.q.ExecContext(ctx, `INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps) VALUES(?,?,?,?,?,?,?,?,?)`,
-		g.ID, g.OrgID, g.AccountID, g.ClientID, joinScopes(g.Scopes), ts(g.CreatedAt), ts(g.ExpiresAt), ts(g.LastUsed), joinApps(g.Apps))
+	_, err := sc.Q().ExecContext(ctx, `INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps)
+		VALUES(@id,@sg_org,@account,@client,@scopes,@created,@expires,@used,@apps)`,
+		sql.Named("id", g.ID), sql.Named("account", g.AccountID), sql.Named("client", g.ClientID), sql.Named("scopes", joinScopes(g.Scopes)),
+		sql.Named("created", ts(g.CreatedAt)), sql.Named("expires", ts(g.ExpiresAt)), sql.Named("used", ts(g.LastUsed)),
+		sql.Named("apps", joinApps(g.Apps)))
 	if isUnique(err) {
 		return fmt.Errorf("%w: grant", ErrExists)
 	}
@@ -222,12 +229,14 @@ func (s *Store) deleteGrantRows(ctx context.Context, id string) error {
 	return nil
 }
 
-// DeleteGrant deletes a grant with its agent tokens and refresh tokens, in
-// one transaction; ErrNotFound if there is no such grant.
-func (s *Store) DeleteGrant(ctx context.Context, id string) error {
-	return s.Tx(ctx, func(tx *Store) error {
+// DeleteGrant deletes the handle's organisation's grant with its agent
+// tokens, refresh tokens, codes and open holds, in one transaction;
+// ErrNotFound if there is no such grant there.
+func (sc *Scoped) DeleteGrant(ctx context.Context, id string) error {
+	return sc.Tx(ctx, func(tx *Scoped) error {
 		var n int
-		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_grants WHERE id=?`, id).Scan(&n); err != nil {
+		if err := tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_grants WHERE org_id=@sg_org AND id=@grant`,
+			sql.Named("grant", id)).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {
@@ -320,13 +329,23 @@ func (sc *Scoped) RevokeGrants(ctx context.Context, account string) (int, error)
 
 // deleteGrantRows is the store's deleteGrantRows through the handle: the
 // grant's agent tokens, refresh tokens, codes and open holds, then the
-// grant. The refresh tokens and codes are reached through the grant's row
-// in the handle's organisation.
+// grant. Refresh tokens and codes are box tables, which a handle's Q
+// refuses: they are a named operation here, reached only through the
+// grant's row in the handle's organisation.
 func (sc *Scoped) deleteGrantRows(ctx context.Context, id string) error {
+	if sc.scope.org == "" {
+		return fmt.Errorf("%w: a handle needs an organisation", ErrOutOfScope)
+	}
 	for _, q := range []string{
-		`DELETE FROM api_tokens WHERE org_id=@sg_org AND grant_id=@grant`,
 		`DELETE FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=@sg_org AND id=@grant)`,
 		`DELETE FROM oauth_codes WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=@sg_org AND id=@grant)`,
+	} {
+		if _, err := sc.st.q.ExecContext(ctx, q, sql.Named("sg_org", sc.scope.org), sql.Named("grant", id)); err != nil {
+			return err
+		}
+	}
+	for _, q := range []string{
+		`DELETE FROM api_tokens WHERE org_id=@sg_org AND grant_id=@grant`,
 		`UPDATE approval_holds SET state='expired' WHERE org_id=@sg_org AND grant_id=@grant AND state IN ('pending','approved')`,
 		`DELETE FROM agent_grants WHERE org_id=@sg_org AND id=@grant`,
 	} {
@@ -536,16 +555,22 @@ func (s *Store) RotateRefresh(ctx context.Context, oldHash, newHash string, now 
 
 // ---- holds ----
 
-// PutHold stores a hold.
-func (s *Store) PutHold(ctx context.Context, h ApprovalHold) error {
+// PutHold stores a hold of the handle's organisation. h.OrgID is the
+// handle's, or "" for it; any other is ErrOutOfScope.
+func (sc *Scoped) PutHold(ctx context.Context, h ApprovalHold) error {
+	if h.OrgID != "" && h.OrgID != sc.Org() {
+		return fmt.Errorf("%w: a hold of another organisation", ErrOutOfScope)
+	}
 	masked := h.MaskedRequest
 	if len(masked) == 0 {
 		masked = json.RawMessage(`{}`)
 	}
-	_, err := s.q.ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		h.ID, h.OrgID, h.GrantID, h.AccountID, h.Method, h.Pattern, h.Summary, h.RequestHash, string(masked), h.TargetGen,
-		h.State, ts(h.CreatedAt), ts(h.ExpiresAt), ts(h.DecidedAt), ts(h.TicketUntil), h.AppID)
+	_, err := sc.Q().ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
+		VALUES(@id,@sg_org,@grant,@account,@method,@pattern,@summary,@hash,@masked,@gen,@state,@created,@expires,@decided,@ticket,@app)`,
+		sql.Named("id", h.ID), sql.Named("grant", h.GrantID), sql.Named("account", h.AccountID), sql.Named("method", h.Method),
+		sql.Named("pattern", h.Pattern), sql.Named("summary", h.Summary), sql.Named("hash", h.RequestHash), sql.Named("masked", string(masked)),
+		sql.Named("gen", h.TargetGen), sql.Named("state", h.State), sql.Named("created", ts(h.CreatedAt)), sql.Named("expires", ts(h.ExpiresAt)),
+		sql.Named("decided", ts(h.DecidedAt)), sql.Named("ticket", ts(h.TicketUntil)), sql.Named("app", h.AppID))
 	if err != nil {
 		return fmt.Errorf("store: put hold: %w", err)
 	}
@@ -554,21 +579,28 @@ func (s *Store) PutHold(ctx context.Context, h ApprovalHold) error {
 
 // PutHoldCapped stores a pending hold only if its grant has fewer than max
 // pending holds that have not run out. The count and the insert are one
-// statement, so concurrent callers never pass the cap. It reports whether
-// the hold was stored.
-func (s *Store) PutHoldCapped(ctx context.Context, h ApprovalHold, max int) (bool, error) {
-	masked := h.MaskedRequest
-	if len(masked) == 0 {
-		masked = json.RawMessage(`{}`)
-	}
-	n, err := s.execCount(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
-		SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM approval_holds WHERE grant_id=? AND state='pending' AND expires_at>?) < ?`,
-		h.ID, h.OrgID, h.GrantID, h.AccountID, h.Method, h.Pattern, h.Summary, h.RequestHash, string(masked), h.TargetGen,
-		h.State, ts(h.CreatedAt), ts(h.ExpiresAt), ts(h.DecidedAt), ts(h.TicketUntil), h.AppID, h.GrantID, time.Now().UnixNano(), max)
+// transaction, which the store begins IMMEDIATE (it holds the write lock
+// from its start), so concurrent callers never pass the cap. It reports
+// whether the hold was stored.
+func (sc *Scoped) PutHoldCapped(ctx context.Context, h ApprovalHold, max int) (bool, error) {
+	stored := false
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		var n int
+		if err := tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds
+			WHERE org_id=@sg_org AND grant_id=@grant AND state='pending' AND expires_at>@now`,
+			sql.Named("grant", h.GrantID), sql.Named("now", time.Now().UnixNano())).Scan(&n); err != nil {
+			return fmt.Errorf("store: put hold: %w", err)
+		}
+		if n >= max {
+			return nil
+		}
+		stored = true
+		return tx.PutHold(ctx, h)
+	})
 	if err != nil {
-		return false, fmt.Errorf("store: put hold: %w", err)
+		return false, err
 	}
-	return n > 0, nil
+	return stored, nil
 }
 
 const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id`
@@ -621,26 +653,38 @@ func (sc *Scoped) Holds(ctx context.Context, account string, states ...string) (
 	return out, rows.Err()
 }
 
-// CountPendingHolds counts a grant's pending holds.
-func (s *Store) CountPendingHolds(ctx context.Context, grantID string) (int, error) {
+// CountPendingHolds counts the pending holds of the handle's
+// organisation's grant grantID.
+func (sc *Scoped) CountPendingHolds(ctx context.Context, grantID string) (int, error) {
 	var n int
-	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds WHERE grant_id=? AND state='pending'`, grantID).Scan(&n)
+	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds WHERE org_id=@sg_org AND grant_id=@grant AND state='pending'`,
+		sql.Named("grant", grantID)).Scan(&n)
 	return n, err
 }
 
-// DecideHold moves a pending hold to approved or denied. An approved hold
-// carries a ticket usable until ticketUntil. A hold that is not pending
-// (or unknown) is ErrNotFound. The decision time is the store's clock.
-func (s *Store) DecideHold(ctx context.Context, id, state string, ticketUntil time.Time) error {
+// DecideHold moves the handle's organisation's pending hold to approved or
+// denied. An approved hold carries a ticket usable until ticketUntil. A
+// hold that is not pending (or unknown there) is ErrNotFound. The
+// decision time is the store's clock.
+func (sc *Scoped) DecideHold(ctx context.Context, id, state string, ticketUntil time.Time) error {
 	if state != "approved" && state != "denied" {
 		return fmt.Errorf("store: hold state %q is not a decision", state)
 	}
-	n, err := s.execCount(ctx, `UPDATE approval_holds SET state=?, decided_at=?, ticket_until=? WHERE id=? AND state='pending'`,
-		state, time.Now().UnixNano(), ts(ticketUntil), id)
+	return sc.updatePendingHold(ctx, `UPDATE approval_holds SET state=@state, decided_at=@now, ticket_until=@ticket
+		WHERE org_id=@sg_org AND id=@id AND state='pending'`,
+		sql.Named("state", state), sql.Named("now", time.Now().UnixNano()), sql.Named("ticket", ts(ticketUntil)), sql.Named("id", id))
+}
+
+// updatePendingHold runs an UPDATE of one pending hold: ErrNotFound when it
+// changed none.
+func (sc *Scoped) updatePendingHold(ctx context.Context, q string, args ...any) error {
+	res, err := sc.Q().ExecContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
-	if n == 0 {
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -663,19 +707,13 @@ func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.
 	return h, nil
 }
 
-// FinishHold sets a pending hold used without a ticket: a fill-in request
-// is answered by the person typing the value, not by the agent re-sending
-// anything. A hold that is not pending (or unknown) is ErrNotFound.
-func (s *Store) FinishHold(ctx context.Context, id string) error {
-	n, err := s.execCount(ctx, `UPDATE approval_holds SET state='used', decided_at=? WHERE id=? AND state='pending'`,
-		time.Now().UnixNano(), id)
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+// FinishHold sets the handle's organisation's pending hold used without a
+// ticket: a fill-in request is answered by the person typing the value, not
+// by the agent re-sending anything. A hold that is not pending (or unknown
+// there) is ErrNotFound.
+func (sc *Scoped) FinishHold(ctx context.Context, id string) error {
+	return sc.updatePendingHold(ctx, `UPDATE approval_holds SET state='used', decided_at=@now
+		WHERE org_id=@sg_org AND id=@id AND state='pending'`, sql.Named("now", time.Now().UnixNano()), sql.Named("id", id))
 }
 
 // ExpireHolds marks the pending holds past their expiry as expired and

@@ -269,7 +269,7 @@ func TestIntegrationTokenNeverManages(t *testing.T) {
 		}
 	}
 	var invites int
-	if err := f.st.Q().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM invites`).Scan(&invites); err != nil || invites != 0 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM invites`).Scan(&invites); err != nil || invites != 0 {
 		t.Errorf("%d invites, %v; want none", invites, err)
 	}
 	// ada's token is still there, vera still a viewer.

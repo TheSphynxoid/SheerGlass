@@ -127,7 +127,7 @@ func TestMigrationsIdempotent(t *testing.T) {
 	files, _ := migrationFS.ReadDir("migrations")
 	want := len(files)
 	var n int
-	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != want {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != want {
 		t.Fatalf("migrations rows = %d %v", n, err)
 	}
 }
@@ -233,10 +233,10 @@ func TestPragmas(t *testing.T) {
 	s := openTest(t)
 	var mode string
 	var busy int
-	if err := s.DB().QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
 		t.Fatalf("journal_mode = %q %v", mode, err)
 	}
-	if err := s.DB().QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 5000 {
+	if err := s.db.QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 5000 {
 		t.Fatalf("busy_timeout = %d %v", busy, err)
 	}
 }
@@ -244,7 +244,7 @@ func TestPragmas(t *testing.T) {
 func TestConcurrentReadThenWriteTx(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := s.DB().Exec(`CREATE TABLE chain (v INTEGER PRIMARY KEY)`); err != nil {
+	if _, err := s.db.Exec(`CREATE TABLE chain (v INTEGER PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
 	const n = 50
@@ -253,10 +253,10 @@ func TestConcurrentReadThenWriteTx(t *testing.T) {
 		go func() {
 			errs <- s.Tx(ctx, func(tx *Store) error {
 				var max int
-				if err := tx.Q().QueryRowContext(ctx, `SELECT COALESCE(MAX(v),0) FROM chain`).Scan(&max); err != nil {
+				if err := tx.q.QueryRowContext(ctx, `SELECT COALESCE(MAX(v),0) FROM chain`).Scan(&max); err != nil {
 					return err
 				}
-				_, err := tx.Q().ExecContext(ctx, `INSERT INTO chain(v) VALUES(?)`, max+1)
+				_, err := tx.q.ExecContext(ctx, `INSERT INTO chain(v) VALUES(?)`, max+1)
 				return err
 			})
 		}()
@@ -267,7 +267,7 @@ func TestConcurrentReadThenWriteTx(t *testing.T) {
 		}
 	}
 	var cnt, mx int
-	if err := s.DB().QueryRow(`SELECT COUNT(*), MAX(v) FROM chain`).Scan(&cnt, &mx); err != nil || cnt != n || mx != n {
+	if err := s.db.QueryRow(`SELECT COUNT(*), MAX(v) FROM chain`).Scan(&cnt, &mx); err != nil || cnt != n || mx != n {
 		t.Fatalf("count=%d max=%d %v", cnt, mx, err)
 	}
 }

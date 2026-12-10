@@ -677,7 +677,7 @@ func TestRegisterConsumesJoinToken(t *testing.T) {
 	}
 	// Tokens are stored hashed.
 	for _, tbl := range []string{"api_tokens", "node_tokens", "join_tokens"} {
-		rows, err := f.st.DB().Query(`SELECT hash FROM ` + tbl)
+		rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT hash FROM `+tbl)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -766,7 +766,7 @@ func TestAuditEndpointVerifies(t *testing.T) {
 	if r.Verified == nil || !*r.Verified || r.FirstBad != 0 || len(r.Entries) == 0 {
 		t.Errorf("audit = %+v", r)
 	}
-	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	r, err = f.owner.Audit(ctx, true)
@@ -790,7 +790,7 @@ func TestAuditVerifyEndpoint(t *testing.T) {
 	}
 	// An edited row below the head leaves the head seq unchanged: the
 	// endpoint must still see it.
-	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	r, err = f.owner.VerifyAudit(ctx)
@@ -1161,7 +1161,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		aged := time.Now().Add(-JoinTokenTTL - time.Minute).UnixNano()
-		if _, err := f.st.DB().Exec(`UPDATE join_tokens SET created_at=? WHERE hash=?`, aged, hashToken(join)); err != nil {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE join_tokens SET created_at=? WHERE hash=?`, aged, hashToken(join)); err != nil {
 			t.Fatal(err)
 		}
 		name := "edge"
@@ -1176,7 +1176,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 			t.Errorf("replace=%v: refusal = %v", replace, err)
 		}
 		var used int64
-		if err := f.st.DB().QueryRow(`SELECT used_at FROM join_tokens WHERE hash=?`, hashToken(join)).Scan(&used); err != nil || used != 0 {
+		if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT used_at FROM join_tokens WHERE hash=?`, hashToken(join)).Scan(&used); err != nil || used != 0 {
 			t.Errorf("replace=%v: used_at = %d, %v; want the token left unused", replace, used, err)
 		}
 	}
@@ -1186,7 +1186,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := time.Now().Add(-JoinTokenTTL + time.Minute).UnixNano()
-	if _, err := f.st.DB().Exec(`UPDATE join_tokens SET created_at=? WHERE hash=?`, fresh, hashToken(join)); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE join_tokens SET created_at=? WHERE hash=?`, fresh, hashToken(join)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Register(ctx, join, NodeInfo{Name: "edge", Arch: "arm64"}, ""); err != nil {

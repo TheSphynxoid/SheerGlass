@@ -150,7 +150,10 @@ func CreateLegacyOwnerToken(ctx context.Context, st *store.Store, log *audit.Log
 		if _, err := tx.EnsureOrg(ctx, org); err != nil {
 			return err
 		}
-		if _, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, Kind: kindLegacyOwner, Name: ActorOwner,
+		// The box's own credential, written before any principal exists:
+		// api_tokens is the organisation's, reached with no app.
+		own := tx.For(store.NewScope(org, store.AppSet{}))
+		if _, err := own.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, Kind: kindLegacyOwner, Name: ActorOwner,
 			Scopes: []string{"read", "deploy", "write", "secrets", "builds", "admin"}}); err != nil {
 			return err
 		}

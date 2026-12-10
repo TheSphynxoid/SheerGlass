@@ -549,10 +549,11 @@ func memberErr(what string, err error) error {
 	return fmt.Errorf("api: %s: %w", what, err)
 }
 
-// putInvite stores a new invite and audits it in auditOrg; the code is
+// putInvite stores a new invite through sc (nil for an operator invite,
+// which belongs to no organisation) and audits it in auditOrg; the code is
 // returned only here, and neither it nor its hash is audited. check (nil
 // for none) runs first in the same transaction and may refuse.
-func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, auditOrg, action string, data map[string]any,
+func (s *Service) putInvite(ctx context.Context, a Actor, sc *store.Scoped, inv store.Invite, auditOrg, action string, data map[string]any,
 	check func(tx *store.Store) error) (string, error) {
 	code, err := newToken()
 	if err != nil {
@@ -572,7 +573,11 @@ func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, audi
 				return err
 			}
 		}
-		if err := tx.PutInvite(ctx, inv); err != nil {
+		put := func() error { return tx.PutPlatformInvite(ctx, inv) }
+		if sc != nil {
+			put = func() error { return sc.In(tx).PutInvite(ctx, inv) }
+		}
+		if err := put(); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: auditOrg, Actor: a.Name, Action: action, Target: auditOrg, Data: data})
@@ -616,7 +621,11 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, r Role) (string, er
 		}
 		return nil
 	}
-	return s.putInvite(ctx, a, store.Invite{OrgID: a.Org, Role: string(r)}, a.Org, "invite.create",
+	sc, err := s.scope(ctx, a, authz.MembersInvite)
+	if err != nil {
+		return "", err
+	}
+	return s.putInvite(ctx, a, sc, store.Invite{OrgID: a.Org, Role: string(r)}, a.Org, "invite.create",
 		map[string]any{"role": string(r), "inviter": a.Name}, check)
 }
 
@@ -636,7 +645,7 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 		return "", err
 	}
 	data := map[string]any{"inviter": a.Name, "org": a.Org, "reason": reason}
-	return s.putInvite(ctx, a, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data, nil)
+	return s.putInvite(ctx, a, nil, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data, nil)
 }
 
 // CreateToken issues an API token in a's org. A personal token acts as the
@@ -692,6 +701,10 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	if req.Expires > 0 {
 		t.ExpiresAt = time.Now().Add(req.Expires).UTC()
 	}
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return "", err
+	}
 	if h := s.beforeGrantTx.Load(); h != nil {
 		(*h)()
 	}
@@ -710,7 +723,7 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 				return serviceErr(KindForbidden, "forbidden: scope %q asks for more than your access or this token allows", sc)
 			}
 		}
-		put, err := tx.PutAPIToken(ctx, t)
+		put, err := sc.In(tx).PutAPIToken(ctx, t)
 		if err != nil {
 			return err
 		}

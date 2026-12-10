@@ -174,7 +174,7 @@ func TestOperatorWithoutOrgsGetsAPlatformToken(t *testing.T) {
 	}
 	// Turned off as an operator, the token stops working.
 	svc := f.srv.Service()
-	if _, err := svc.st.Q().ExecContext(context.Background(), `UPDATE accounts SET operator=0 WHERE name='opal'`); err != nil {
+	if _, err := store.Unscoped(svc.st, "test").ExecContext(context.Background(), `UPDATE accounts SET operator=0 WHERE name='opal'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Authenticate(context.Background(), res.Token); !errors.Is(err, errNoToken) {
@@ -321,7 +321,7 @@ func TestResetTOTPEndsSessionsAndTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := putToken(t, f.st, "other", id, kindPersonal, "laptop", []string{"read"}, time.Time{})
-	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 		org, "sessionhash", 1, 1, id); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestResetTOTPEndsSessionsAndTokens(t *testing.T) {
 		}
 	}
 	var n int
-	if err := f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=?`, id).Scan(&n); err != nil || n != 0 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=?`, id).Scan(&n); err != nil || n != 0 {
 		t.Errorf("sessions after reset = %d, %v", n, err)
 	}
 	acc, err := f.st.Account(ctx, id)

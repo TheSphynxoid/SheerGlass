@@ -31,7 +31,7 @@ func newBoxToken(t *testing.T, f *fixture) string {
 func auditText(t *testing.T, st *store.Store) string {
 	t.Helper()
 	var s string
-	if err := st.Q().QueryRowContext(context.Background(),
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(),
 		`SELECT COALESCE(group_concat(actor||' '||action||' '||target||' '||data, char(10)), '') FROM audit`).Scan(&s); err != nil {
 		t.Fatal(err)
 	}

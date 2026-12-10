@@ -116,7 +116,7 @@ func TestRoleChangeRevokesTokensAndSessions(t *testing.T) {
 	tok := putToken(t, f.st, org, dee.Account, kindPersonal, "laptop", []string{"deploy"}, time.Time{})
 	keep := putToken(t, f.st, "elsewhere", dee.Account, kindPersonal, "other", []string{"read"}, time.Time{})
 	for _, o := range []string{org, "elsewhere"} {
-		if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 			o, "sess-"+o, time.Now().UnixNano(), time.Now().UnixNano(), dee.Account); err != nil {
 			t.Fatal(err)
 		}
@@ -132,10 +132,10 @@ func TestRoleChangeRevokesTokensAndSessions(t *testing.T) {
 		t.Errorf("demoted member's old token = %d, want 401", code)
 	}
 	var n int
-	if err := f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=? AND org_id=?`, dee.Account, org).Scan(&n); err != nil || n != 0 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=? AND org_id=?`, dee.Account, org).Scan(&n); err != nil || n != 0 {
 		t.Errorf("sessions in org left = %d, %v", n, err)
 	}
-	if err := f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=? AND org_id=?`, dee.Account, "elsewhere").Scan(&n); err != nil || n != 1 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=? AND org_id=?`, dee.Account, "elsewhere").Scan(&n); err != nil || n != 1 {
 		t.Errorf("sessions elsewhere left = %d, %v", n, err)
 	}
 	if _, err := f.st.APIToken(ctx, hashToken(keep)); err != nil {
@@ -492,11 +492,11 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if !strings.Contains(err.Error(), "1 app") {
 		t.Errorf("message %q does not name the count", err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `DELETE FROM specs WHERE org_id=?`, o.ID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM specs WHERE org_id=?`, o.ID); err != nil {
 		t.Fatal(err)
 	}
 	// And while it has nodes.
-	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO nodes(org_id, id, name, arch, location, availability, cpus, memory_mb, disks, gpus, last_seen)
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO nodes(org_id, id, name, arch, location, availability, cpus, memory_mb, disks, gpus, last_seen)
 		VALUES(?, 'n1', 'edge', 'amd64', 'home', 'always-on', 1, 1, '[]', '[]', 0)`, o.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if !strings.Contains(err.Error(), "1 node") {
 		t.Errorf("message %q does not name the nodes", err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `DELETE FROM nodes WHERE org_id=?`, o.ID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM nodes WHERE org_id=?`, o.ID); err != nil {
 		t.Fatal(err)
 	}
 	admin := acme
@@ -515,7 +515,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if err := f.vault.Set(ctx, allApps(f.st, o.ID), "web", "KEY", "s3cret-value", "ann"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES(?, 'domain', '"acme.test"', 1, 'ann')`, o.ID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES(?, 'domain', '"acme.test"', 1, 'ann')`, o.ID); err != nil {
 		t.Fatal(err)
 	}
 	atok := putToken(t, f.st, o.ID, ann.Account, kindPersonal, "t", []string{"read"}, time.Time{})
@@ -533,7 +533,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	}
 	for _, table := range []string{"secrets", "secret_data_keys", "settings"} {
 		var n int
-		if err := f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
+		if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s rows left = %d, %v", table, n, err)
 		}
 	}

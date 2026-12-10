@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"net/http"
 	"strings"
 	"testing"
@@ -257,7 +258,7 @@ func TestImportResultAfterTTLIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-requestTTL - time.Minute).UnixNano()
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE imports SET created_at=? WHERE org_id=? AND id=?`, old, org, id); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE imports SET created_at=? WHERE org_id=? AND id=?`, old, org, id); err != nil {
 		t.Fatal(err)
 	}
 	st, err := f.owner.ImportStatus(ctx, id)

@@ -53,7 +53,7 @@ func newRotateWorld(t *testing.T) *rotateWorld {
 		t.Fatal(err)
 	}
 	w.session = "session-hash-of-dana"
-	if _, err := f.st.Q().ExecContext(context.Background(),
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(),
 		`INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 		org, w.session, 1, 1, id); err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func newRotateWorld(t *testing.T) *rotateWorld {
 func (w *rotateWorld) count(t *testing.T, q string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := w.f.st.Q().QueryRowContext(context.Background(), q, args...).Scan(&n); err != nil {
+	if err := store.Unscoped(w.f.st, "test").QueryRowContext(context.Background(), q, args...).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -397,7 +397,7 @@ func TestPendingSeedBelongsToItsStarterAndExpires(t *testing.T) {
 func TestConfirmRotateCountsIntegrationTokensKept(t *testing.T) {
 	w := newRotateWorld(t)
 	ctx := context.Background()
-	if _, err := w.f.st.PutAPIToken(ctx, store.APIToken{Hash: hashToken("ci-token"), OrgID: org, Kind: kindIntegration, Name: "ci",
+	if _, err := allApps(w.f.st, org).PutAPIToken(ctx, store.APIToken{Hash: hashToken("ci-token"), OrgID: org, Kind: kindIntegration, Name: "ci",
 		Scopes: []string{"read"}, CreatedBy: w.actorA.Account}); err != nil {
 		t.Fatal(err)
 	}

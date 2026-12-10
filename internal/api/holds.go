@@ -160,7 +160,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string
 		CreatedAt: now, ExpiresAt: now.Add(holdTTL)}
 	errCap := errors.New("too many pending holds")
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		ok, err := tx.PutHoldCapped(ctx, hold, maxPendingHolds)
+		ok, err := s.systemScope(p.org).In(tx).PutHoldCapped(ctx, hold, maxPendingHolds)
 		if err != nil {
 			return err
 		}
@@ -502,8 +502,12 @@ func (s *Service) ownHold(ctx context.Context, tx *store.Store, a Actor, id stri
 // method and summary, never the request.
 func (s *Service) decide(ctx context.Context, a Actor, id, state, action string, ticket time.Duration, check func(tx *store.Store, now time.Time, h store.ApprovalHold) error) error {
 	ctx = a.with(ctx)
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return err
+	}
 	now := s.now()
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		h, err := s.ownHold(ctx, tx, a, id, now)
 		if err != nil {
 			return err
@@ -517,7 +521,7 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 		if ticket > 0 {
 			until = now.Add(ticket)
 		}
-		if err := tx.DecideHold(ctx, id, state, until); err != nil {
+		if err := sc.In(tx).DecideHold(ctx, id, state, until); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: id,

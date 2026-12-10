@@ -159,7 +159,7 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		var runs int
-		if err := f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_runs`).Scan(&runs); err != nil {
+		if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_runs`).Scan(&runs); err != nil {
 			t.Fatal(err)
 		}
 		return row, pendingCopies(f), pendingLogReads(f), *st, runs
@@ -277,14 +277,14 @@ func TestNodeQueuesStayInScope(t *testing.T) {
 	r := newScopedReads(t)
 	ctx := context.Background()
 	f, svc := r.f, r.svc
-	db := f.st.DB()
+	db := store.Unscoped(f.st, "test")
 	shopOrg := strings.TrimSpace(dumpRows(t, db, `SELECT id FROM orgs WHERE slug='shop'`))
 	now := time.Now().UnixNano()
-	if _, err := db.Exec(`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
 		VALUES(?, 'im-shop-x', ?, 'x', 'db', '{}', 'shop', ?)`, shopOrg, f.nodeID, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
 		VALUES(?, 'br-shop-x', ?, 'x', 'db', 'backup', 'shop', ?)`, shopOrg, f.nodeID, now); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestNodeQueuesStayInScope(t *testing.T) {
 	shopBefore := shopRows()
 	requests := func(app string) int {
 		var n int
-		if err := db.QueryRow(`SELECT COUNT(*) FROM backup_requests WHERE org_id=? AND app=?`, org, app).Scan(&n); err != nil {
+		if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM backup_requests WHERE org_id=? AND app=?`, org, app).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n

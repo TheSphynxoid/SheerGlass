@@ -189,7 +189,7 @@ func TestInitWithBootstrapOnlyConfig(t *testing.T) {
 	}
 	defer st.Close()
 	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&n); err != nil {
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
@@ -306,7 +306,7 @@ func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 	}
 	defer st.Close()
 	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&n); err != nil || n != 0 {
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("settings rows = %d, %v", n, err)
 	}
 }
@@ -431,7 +431,7 @@ func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 		`INSERT INTO specs(org_id, app, version, raw, digest, created_at) VALUES('default', 'blog', 1, 'name: [broken', 'x', 0)`,
 		`INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation) VALUES('default', 'blog', 'n-1', '{}', 'd-1', 1)`,
 	} {
-		if _, err := s.st.DB().ExecContext(ctx, q); err != nil {
+		if _, err := store.Unscoped(s.st, "test").ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -218,7 +218,7 @@ func TestFailedHealthCheckRollsBackBinaryUnitsAndDatabase(t *testing.T) {
 		}
 		st, err := store.Open(b.paths.StateDB)
 		must(t, err)
-		_, err = st.Q().ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(500,'new',0)`)
+		_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(500,'new',0)`)
 		must(t, err)
 		must(t, st.Close())
 	}
@@ -279,7 +279,7 @@ func TestRefusesADowngrade(t *testing.T) {
 	b := newBox(t)
 	st, err := store.Open(b.paths.StateDB)
 	must(t, err)
-	_, err = st.Q().ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(9999,'future',0)`)
+	_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(9999,'future',0)`)
 	must(t, err)
 	must(t, st.Close())
 	err = b.upgrader(true, true).Run(context.Background())
@@ -631,7 +631,7 @@ func TestManualRollbackPutsThePreviousReleaseBack(t *testing.T) {
 		if bytes.Equal(b.read(filepath.Join(b.paths.Bin, ServerBin)), newServer) {
 			st, err := store.Open(b.paths.StateDB) // the new release migrates
 			must(t, err)
-			_, err = st.DB().Exec(`CREATE TABLE IF NOT EXISTS from_the_new_release (x)`)
+			_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS from_the_new_release (x)`)
 			must(t, err)
 			must(t, st.Close())
 		}
@@ -652,7 +652,7 @@ func TestManualRollbackPutsThePreviousReleaseBack(t *testing.T) {
 	must(t, err)
 	defer st.Close()
 	var n int
-	must(t, st.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'from_the_new_release'`).Scan(&n))
+	must(t, store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE name = 'from_the_new_release'`).Scan(&n))
 	if n != 0 {
 		t.Fatal("the database was not restored")
 	}

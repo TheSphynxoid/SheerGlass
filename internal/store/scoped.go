@@ -256,6 +256,10 @@ func (sc *Scoped) resolve(ctx context.Context) (*appNames, error) {
 //     (an empty app_id); only an all-apps handle does.
 //   - role_permissions is read only beside roles (which carries org_id),
 //     and written only by the store's named operations.
+//   - The box's tables (ExceptionTables: organisations, accounts,
+//     sessions, OAuth clients, codes and refresh tokens, the node ring's)
+//     are refused, whatever the statement's markers: they belong to no
+//     organisation's handle, and the store's named operations reach them.
 //   - Arguments are named (sql.Named), each name once, never sg_*; a
 //     parameter named sg_* is one of the markers exactly; one statement at
 //     a time, beginning with SELECT, INSERT, UPDATE, DELETE, WITH or
@@ -372,6 +376,11 @@ func (s *Store) ForNode(org, nodeID string) *NodeScoped {
 // every app of the organisation, so only an all-apps handle makes one;
 // from any other the handle refuses everything. Allowlisted callers only
 // (TestStoreScopedOnly): composition.
+//
+// The handle cannot tell the system's all-apps handle (systemScope) from a
+// person's organisation-wide one (an owner's, say): both are All. What
+// keeps a person's handle from reaching a node's work is only the scan's
+// allowlist of ForNode's callers, which are SheerGlass's own composition.
 func (sc *Scoped) ForNode(nodeID string) *NodeScoped {
 	if !sc.scope.apps.All {
 		return &NodeScoped{st: sc.st}

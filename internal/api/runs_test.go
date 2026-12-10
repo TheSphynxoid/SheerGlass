@@ -176,7 +176,7 @@ func TestStartRunRefusals(t *testing.T) {
 	wantStatus(t, err, http.StatusForbidden)
 
 	// The placement changed since the last deploy.
-	if _, err := f.st.DB().ExecContext(ctx, `UPDATE app_fragments SET node_id='n-elsewhere' WHERE org_id=? AND app=?`, org, "galerie"); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET node_id='n-elsewhere' WHERE org_id=? AND app=?`, org, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.owner.StartRun(ctx, "galerie", migrateReq())
@@ -580,7 +580,7 @@ func TestNoSecretInRunsListingOrErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The named secret is gone by the time the node fetches the run.
-	if _, err := f.st.DB().ExecContext(ctx, `DELETE FROM secrets WHERE org_id=? AND app=? AND name=?`, org, "galerie", "EXTRA"); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM secrets WHERE org_id=? AND app=? AND name=?`, org, "galerie", "EXTRA"); err != nil {
 		t.Fatal(err)
 	}
 	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
@@ -681,7 +681,7 @@ func TestNodeRunsKeepsClaimedRunsOnALaterError(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The store fails to claim the second run.
-	if _, err := f.st.DB().ExecContext(ctx, `CREATE TRIGGER fail_claim BEFORE UPDATE OF fetched_at ON runs
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER fail_claim BEFORE UPDATE OF fetched_at ON runs
 		WHEN NEW.id='`+second.ID+`' BEGIN SELECT RAISE(ABORT, 'claim failed'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -695,7 +695,7 @@ func TestNodeRunsKeepsClaimedRunsOnALaterError(t *testing.T) {
 	if row, _ := allApps(f.st, org).Run(ctx, second.ID); row.State != store.RunQueued || !row.FetchedAt.IsZero() || row.PendingEnv == nil {
 		t.Errorf("second run %+v", row)
 	}
-	if _, err := f.st.DB().ExecContext(ctx, `DROP TRIGGER fail_claim`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DROP TRIGGER fail_claim`); err != nil {
 		t.Fatal(err)
 	}
 	if nr, err = f.node.NodeRuns(ctx, f.nodeID, 8); err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != second.ID {
@@ -894,7 +894,7 @@ func failAtFetch(t *testing.T, breakIt func(f *fixture), want string) {
 
 func TestFetchFailsWhenTheServiceNoLongerResolves(t *testing.T) {
 	failAtFetch(t, func(f *fixture) {
-		if _, err := f.st.DB().ExecContext(context.Background(), `DELETE FROM secrets WHERE org_id=? AND app=? AND name=?`,
+		if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `DELETE FROM secrets WHERE org_id=? AND app=? AND name=?`,
 			org, "galerie", "SESSION_SECRET"); err != nil {
 			t.Fatal(err)
 		}

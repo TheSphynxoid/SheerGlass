@@ -12,7 +12,7 @@ func TestTakeInviteSingleUse(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	now := time.Now()
-	if err := s.PutInvite(ctx, Invite{Hash: "h1", OrgID: "o", Role: "admin", CreatedBy: "a", ExpiresAt: now.Add(time.Hour)}); err != nil {
+	if err := putInvite(s, ctx, Invite{Hash: "h1", OrgID: "o", Role: "admin", CreatedBy: "a", ExpiresAt: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	inv, err := s.TakeInvite(ctx, "h1", now)
@@ -23,7 +23,7 @@ func TestTakeInviteSingleUse(t *testing.T) {
 	if !errors.Is(err, ErrInviteUsed) {
 		t.Errorf("second take = %v, want ErrInviteUsed", err)
 	}
-	if err := s.PutInvite(ctx, Invite{Hash: "h2", OrgID: "", Operator: true, CreatedBy: "a", ExpiresAt: now.Add(-time.Minute)}); err != nil {
+	if err := putInvite(s, ctx, Invite{Hash: "h2", OrgID: "", Operator: true, CreatedBy: "a", ExpiresAt: now.Add(-time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = s.TakeInvite(ctx, "h2", now)
@@ -45,7 +45,7 @@ func TestRevokeTokensScopedToOrg(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	for i, org := range []string{"a", "b"} {
-		_, err := s.PutAPIToken(ctx, APIToken{Hash: "hash" + org, OrgID: org, AccountID: "acc", Kind: "personal",
+		_, err := putToken(s, ctx, APIToken{Hash: "hash" + org, OrgID: org, AccountID: "acc", Kind: "personal",
 			Scopes: []string{"read"}, CreatedAt: time.Unix(int64(i+1), 0)})
 		if err != nil {
 			t.Fatal(err)
@@ -171,7 +171,7 @@ func TestMember(t *testing.T) {
 
 func TestPutInviteNeedsExpiry(t *testing.T) {
 	s := openTest(t)
-	if err := s.PutInvite(context.Background(), Invite{Hash: "h", OrgID: "o", Role: "viewer", CreatedBy: "a"}); err == nil {
+	if err := putInvite(s, context.Background(), Invite{Hash: "h", OrgID: "o", Role: "viewer", CreatedBy: "a"}); err == nil {
 		t.Error("an invite with no expiry was stored")
 	}
 }
@@ -179,11 +179,11 @@ func TestPutInviteNeedsExpiry(t *testing.T) {
 func TestAPITokensListAndDelete(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	a, err := s.PutAPIToken(ctx, APIToken{Hash: "ha", OrgID: "o", AccountID: "acc", Kind: "personal", Name: "a", Scopes: []string{"read"}})
+	a, err := putToken(s, ctx, APIToken{Hash: "ha", OrgID: "o", AccountID: "acc", Kind: "personal", Name: "a", Scopes: []string{"read"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "hb", OrgID: "other", Kind: "integration", Name: "b", Scopes: []string{"read"}}); err != nil {
+	if _, err := putToken(s, ctx, APIToken{Hash: "hb", OrgID: "other", Kind: "integration", Name: "b", Scopes: []string{"read"}}); err != nil {
 		t.Fatal(err)
 	}
 	ts, err := scopeAll(s, "o").APITokens(ctx)
@@ -244,10 +244,10 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	if err := scopeAll(s, o.ID).SetMember(ctx, "acc", "owner", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "h", OrgID: o.ID, AccountID: "acc", Kind: "personal", Scopes: []string{"read"}}); err != nil {
+	if _, err := putToken(s, ctx, APIToken{Hash: "h", OrgID: o.ID, AccountID: "acc", Kind: "personal", Scopes: []string{"read"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+	if _, err := s.q.ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 		o.ID, "s1", 1, 1, "acc"); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 		`INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(?, x'00', 1)`,
 		`INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at) VALUES(?, 'web', 'K', x'00', 'cli', 'a', 1)`,
 	} {
-		if _, err := s.Q().ExecContext(ctx, q, o.ID); err != nil {
+		if _, err := s.q.ExecContext(ctx, q, o.ID); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
@@ -271,7 +271,7 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	}
 	for _, table := range []string{"settings", "secrets", "secret_data_keys", "sessions"} {
 		var n int
-		if err := s.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
+		if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s rows left = %d, %v", table, n, err)
 		}
 	}
@@ -298,7 +298,7 @@ func TestRevokeIntegrationTokens(t *testing.T) {
 		{Hash: "i3", OrgID: "o", Kind: "integration", CreatedBy: "else", Scopes: []string{"read"}},
 		{Hash: "p1", OrgID: "o", AccountID: "x", Kind: "personal", CreatedBy: "acc", Scopes: []string{"read"}},
 	} {
-		if _, err := s.PutAPIToken(ctx, tk); err != nil {
+		if _, err := putToken(s, ctx, tk); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -349,7 +349,7 @@ func TestPeekInvite(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	now := time.Now()
-	if err := s.PutInvite(ctx, Invite{Hash: "h", OrgID: "o", Role: "viewer", ExpiresAt: now.Add(time.Hour)}); err != nil {
+	if err := putInvite(s, ctx, Invite{Hash: "h", OrgID: "o", Role: "viewer", ExpiresAt: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PeekInvite(ctx, "h", now); err != nil {
@@ -420,20 +420,20 @@ func TestAccessRecordsStayInScope(t *testing.T) {
 		if err := h.SetMember(ctx, "acc", "deployer", "boss-"+org); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.PutAPIToken(ctx, APIToken{ID: "t-" + org, Hash: "h-" + org, OrgID: org, AccountID: "acc", Kind: "personal", Name: org}); err != nil {
+		if _, err := putToken(s, ctx, APIToken{ID: "t-" + org, Hash: "h-" + org, OrgID: org, AccountID: "acc", Kind: "personal", Name: org}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.PutAPIToken(ctx, APIToken{ID: "i-" + org, Hash: "hi-" + org, OrgID: org, Kind: "integration", CreatedBy: "acc", Name: org}); err != nil {
+		if _, err := putToken(s, ctx, APIToken{ID: "i-" + org, Hash: "hi-" + org, OrgID: org, Kind: "integration", CreatedBy: "acc", Name: org}); err != nil {
 			t.Fatal(err)
 		}
 		mkGrant(t, s, "g-"+org, org, "acc", "c1")
 		if err := s.PutRefresh(ctx, "rt-"+org, "g-"+org); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.PutAPIToken(ctx, APIToken{ID: "ag-" + org, Hash: "hag-" + org, OrgID: org, AccountID: "acc", Kind: "agent", GrantID: "g-" + org}); err != nil {
+		if _, err := putToken(s, ctx, APIToken{ID: "ag-" + org, Hash: "hag-" + org, OrgID: org, AccountID: "acc", Kind: "agent", GrantID: "g-" + org}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.PutHold(ctx, ApprovalHold{ID: "hold-" + org, OrgID: org, GrantID: "g-" + org, AccountID: "acc", State: "pending",
+		if err := putHold(s, ctx, ApprovalHold{ID: "hold-" + org, OrgID: org, GrantID: "g-" + org, AccountID: "acc", State: "pending",
 			CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}

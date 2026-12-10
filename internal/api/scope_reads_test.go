@@ -163,7 +163,7 @@ func newScopedReads(t *testing.T) *scopedReads {
 		}
 		// The node's id is the default organisation's: shop's rows on it
 		// must stay shop's.
-		db := f.st.DB()
+		db := store.Unscoped(f.st, "test")
 		for _, q := range []struct {
 			sql  string
 			args []any
@@ -178,7 +178,7 @@ func newScopedReads(t *testing.T) *scopedReads {
 			{`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at) VALUES(?,?,?,?,?,?,?,?)`,
 				[]any{o.ID, "imp-shop-" + app, f.nodeID, app, "db", `{"kind":"postgres"}`, "shop", now.UnixNano()}},
 		} {
-			if _, err := db.Exec(q.sql, q.args...); err != nil {
+			if _, err := db.ExecContext(context.Background(), q.sql, q.args...); err != nil {
 				t.Fatal(err)
 			}
 		}

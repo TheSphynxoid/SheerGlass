@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,9 +18,9 @@ import (
 
 // dumpRows is the rows of query as text, one line per row and its columns
 // joined by |, for comparing a table's rows before and after.
-func dumpRows(t *testing.T, db *sql.DB, query string, args ...any) string {
+func dumpRows(t *testing.T, db store.Querier, query string, args ...any) string {
 	t.Helper()
-	rows, err := db.Query(query, args...)
+	rows, err := db.QueryContext(context.Background(), query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +79,7 @@ func TestDeployPathStaysInScope(t *testing.T) {
 	r := newScopedReads(t)
 	ctx := context.Background()
 	f := r.f
-	db := f.st.DB()
+	db := store.Unscoped(f.st, "test")
 
 	yFrags := `SELECT node_id, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app='y' ORDER BY node_id`
 	yDeps := `SELECT id, state, error, finished_at FROM deployments WHERE org_id=? AND app='y' ORDER BY id`
@@ -110,7 +109,7 @@ func TestDeployPathStaysInScope(t *testing.T) {
 		t.Fatal("the node runs none of y's containers")
 	}
 	var lastSeq int64
-	if err := db.QueryRow(`SELECT MAX(seq) FROM audit WHERE org_id=?`, org).Scan(&lastSeq); err != nil {
+	if err := db.QueryRowContext(context.Background(), `SELECT MAX(seq) FROM audit WHERE org_id=?`, org).Scan(&lastSeq); err != nil {
 		t.Fatal(err)
 	}
 
@@ -184,7 +183,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	r := newScopedReads(t)
 	ctx := context.Background()
 	f, svc := r.f, r.svc
-	st, db := f.st, f.st.DB()
+	st, db := f.st, store.Unscoped(f.st, "test")
 	node := f.nodeID
 	dee, err := svc.scope(ctx, r.dee, authz.Deploy)
 	if err != nil {
@@ -200,7 +199,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		"x": `{"containers":[{"name":"sg-x-web","image":"shop","env":{"SHOPENV":"v"},"networks":["shopnet"],"secret_env":["SHOPENV"]}],"volumes":[{"name":"sg-x-media"}]}`,
 		"y": `{"containers":[{"name":"sg-y-web","image":"shop","env":{"A":"b"},"networks":["shopnet"]}],"volumes":[{"name":"sg-y-media"}]}`,
 	} {
-		if _, err := db.Exec(`UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, frag, shopOrg, app); err != nil {
+		if _, err := db.ExecContext(context.Background(), `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, frag, shopOrg, app); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -391,7 +390,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	if _, err := st.SetNodeRolling(ctx, org, node, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE node_reports SET body=? WHERE org_id=? AND node_id=?`,
+	if _, err := db.ExecContext(context.Background(), `UPDATE node_reports SET body=? WHERE org_id=? AND node_id=?`,
 		`{"containers":[{"name":"sg-x-web","state":"running"},{"name":"sg-y-web","state":"running"}]}`, org, node); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +414,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 
 	// nodeStatuses: shop's report on the same node id says nothing of the
 	// default organisation's node.
-	if _, err := db.Exec(`INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,0)`,
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,0)`,
 		shopOrg, node, `{"registry_hosts":["registry.example.net"]}`); err != nil {
 		t.Fatal(err)
 	}

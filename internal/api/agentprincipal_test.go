@@ -37,7 +37,7 @@ func putAgent(t *testing.T, st *store.Store, org, account string, scopes []strin
 	if expires.IsZero() {
 		expires = time.Now().Add(24 * time.Hour)
 	}
-	if err := st.PutGrant(ctx, store.AgentGrant{ID: gid, OrgID: org, AccountID: account, ClientID: "client-1",
+	if err := allApps(st, org).PutGrant(ctx, store.AgentGrant{ID: gid, OrgID: org, AccountID: account, ClientID: "client-1",
 		Scopes: scopes, ExpiresAt: expires.UTC()}); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func putAgent(t *testing.T, st *store.Store, org, account string, scopes []strin
 		t.Fatal(err)
 	}
 	tok = "sga_" + tok
-	if _, err := st.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: account, Kind: kindAgent,
+	if _, err := allApps(st, org).PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: account, Kind: kindAgent,
 		Name: "agent", Scopes: scopes, GrantID: gid, ExpiresAt: time.Now().Add(time.Hour).UTC()}); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); err != nil {
 		t.Fatalf("live grant: %v", err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `DELETE FROM agent_grants WHERE id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM agent_grants WHERE id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -130,7 +130,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	// A token and grant of different accounts.
 	eve := putMember(t, f.st, org, "eve", RoleAdmin, false)
 	c = putAgent(t, f.st, org, eve.ID, []string{"read"}, time.Time{})
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE api_tokens SET account_id=? WHERE grant_id=?`, dana.ID, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE api_tokens SET account_id=? WHERE grant_id=?`, dana.ID, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -141,14 +141,14 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); err != nil {
 		t.Fatalf("live grant: %v", err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE agent_grants SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_grants SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
 		t.Errorf("grant with no expiry: %v, want errNoToken", err)
 	}
 	c = putAgent(t, f.st, org, eve.ID, []string{"read"}, time.Time{})
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE api_tokens SET expires_at=0 WHERE grant_id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE api_tokens SET expires_at=0 WHERE grant_id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -350,7 +350,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 		t.Helper()
 		count := func(q string) int {
 			var n int
-			if err := st.Q().QueryRowContext(ctx, q, c.GrantID).Scan(&n); err != nil {
+			if err := store.Unscoped(st, "test").QueryRowContext(ctx, q, c.GrantID).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			return n

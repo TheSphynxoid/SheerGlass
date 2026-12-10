@@ -169,8 +169,20 @@ func TestScopedQRefuses(t *testing.T) {
 			[]any{sql.Named("x([)", 1)}, ErrUnscopedSQL, false},
 		{"Tcl-style parameter with ::", `SELECT raw FROM specs WHERE org_id=@sg_org AND ` + AppPredicate("app") + ` AND $x::y`,
 			nil, ErrUnscopedSQL, false},
-		{"LEFT JOIN with the owned table on the right", `SELECT s.raw FROM orgs o LEFT JOIN specs s ON s.org_id=@sg_org AND ` + AppPredicate("s.app"),
+		{"LEFT JOIN with the owned table on the right", `SELECT s.raw FROM (SELECT 1 AS x) o LEFT JOIN specs s ON s.org_id=@sg_org AND ` + AppPredicate("s.app"),
 			nil, nil, true},
+
+		// The box's tables are never reached through a handle, markers or not.
+		{"a box table", `SELECT name FROM accounts`, nil, ErrUnscopedSQL, false},
+		{"a box table beside an owned one", `SELECT m.role FROM members m JOIN accounts a ON a.id=m.account_id WHERE m.org_id=@sg_org`,
+			nil, ErrUnscopedSQL, false},
+		{"a box table with an org column", `DELETE FROM sessions WHERE org_id=@sg_org`, nil, ErrUnscopedSQL, false},
+		{"a box table in a subquery", `SELECT raw FROM specs WHERE org_id=@sg_org AND ` + AppPredicate("app") +
+			` AND EXISTS (SELECT 1 FROM orgs WHERE id=@sg_org)`, nil, ErrUnscopedSQL, false},
+		{"a box table reached through an owned one", `DELETE FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=@sg_org)`,
+			nil, ErrUnscopedSQL, false},
+		{"a node ring table", `SELECT body FROM assignments WHERE org_id=@sg_org`, nil, ErrUnscopedSQL, false},
+		{"a quoted box table", `SELECT 1 FROM "login_attempts"`, nil, ErrUnscopedSQL, false},
 
 		// Statements in the narrow forms run.
 		{"scoped join", `SELECT d.id FROM specs s JOIN deployments d ON d.org_id=@sg_org AND ` + AppPredicate("d.app") +

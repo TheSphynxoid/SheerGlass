@@ -10,8 +10,7 @@ import (
 )
 
 // TestSessionStatementsMoved: the UI's session package holds no SQL of its
-// own; its statements are the named operations in sessions.go, and none of
-// its sites is on the transitional list.
+// own; its statements are the named operations in sessions.go.
 func TestSessionStatementsMoved(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -24,11 +23,6 @@ func TestSessionStatementsMoved(t *testing.T) {
 	for _, v := range vs {
 		if strings.HasPrefix(v.file, "internal/ui/session/") {
 			t.Errorf("%s %s: %s", v.file, v.fn, v.detail)
-		}
-	}
-	for _, s := range transitional {
-		if strings.HasPrefix(s.file, "internal/ui/session/") {
-			t.Errorf("transitional still lists %s %s", s.file, s.fn)
 		}
 	}
 	for _, a := range storeExceptions {
@@ -105,10 +99,10 @@ func TestSessionByHash(t *testing.T) {
 func TestPutSessionSweeps(t *testing.T) {
 	w := newSessionWorld(t)
 	ctx := context.Background()
-	if _, err := w.s.Q().ExecContext(ctx, `UPDATE sessions SET last_seen=? WHERE id_hash=?`, w.now.Add(-2*time.Hour).UnixNano(), w.annA); err != nil {
+	if _, err := w.s.q.ExecContext(ctx, `UPDATE sessions SET last_seen=? WHERE id_hash=?`, w.now.Add(-2*time.Hour).UnixNano(), w.annA); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.s.Q().ExecContext(ctx, `UPDATE sessions SET created_at=? WHERE id_hash=?`, w.now.Add(-3*time.Hour).UnixNano(), w.bobB); err != nil {
+	if _, err := w.s.q.ExecContext(ctx, `UPDATE sessions SET created_at=? WHERE id_hash=?`, w.now.Add(-3*time.Hour).UnixNano(), w.bobB); err != nil {
 		t.Fatal(err)
 	}
 	later := w.now.Add(time.Minute)
@@ -166,7 +160,7 @@ func TestEndSession(t *testing.T) {
 		t.Errorf("ended twice = %v, want ErrNotFound", err)
 	}
 	// A session no account owns names no actor.
-	if _, err := w.s.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES('org-a','legacy',1,1)`); err != nil {
+	if _, err := w.s.q.ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES('org-a','legacy',1,1)`); err != nil {
 		t.Fatal(err)
 	}
 	if org, actor, err := w.s.EndSession(ctx, "legacy"); err != nil || org != "org-a" || actor != "" {

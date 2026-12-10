@@ -52,7 +52,7 @@ func newStoreFixture(t *testing.T) storeFixture {
 func (f storeFixture) rowCount(t *testing.T, org string) int {
 	t.Helper()
 	var n int
-	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM settings WHERE org_id=?`, org).Scan(&n); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings WHERE org_id=?`, org).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -219,7 +219,7 @@ func leaks(t *testing.T, f storeFixture, org string, extra ...any) []string {
 			where = append(where, fmt.Sprintf("audit entry %d (%s)", e.Seq, e.Action))
 		}
 	}
-	rows, err := f.st.DB().Query(`SELECT key, value FROM settings`)
+	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT key, value FROM settings`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestSecretSettingGoesToVault(t *testing.T) {
 		t.Fatalf("vault _platform/CLOUDFLARE_API_TOKEN holds the token = %v, err = %v", got == testToken, err)
 	}
 	var n int
-	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM settings WHERE key='cloudflare.api_token'`).Scan(&n); err != nil || n != 0 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings WHERE key='cloudflare.api_token'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("settings rows for the token = %d, %v", n, err)
 	}
 	if n := f.rowCount(t, "default"); n != 1 {
@@ -512,7 +512,7 @@ func TestHolderLoadError(t *testing.T) {
 func (f storeFixture) localPortRow(t *testing.T, org string) string {
 	t.Helper()
 	var v string
-	err := f.st.DB().QueryRow(`SELECT value FROM settings WHERE org_id=? AND key='ingress.local_port'`, org).Scan(&v)
+	err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='ingress.local_port'`, org).Scan(&v)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
@@ -630,7 +630,7 @@ func TestCommitRollsBackAfterVaultWrite(t *testing.T) {
 	ctx := context.Background()
 	// The settings.change append is the last write of a commit; make it
 	// fail after the row and the vault write (with its secret.set entry).
-	if _, err := f.st.DB().Exec(`CREATE TRIGGER fail_settings_change BEFORE INSERT ON audit
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `CREATE TRIGGER fail_settings_change BEFORE INSERT ON audit
 		WHEN NEW.action = 'settings.change' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`); err != nil {
 		t.Fatal(err)
 	}

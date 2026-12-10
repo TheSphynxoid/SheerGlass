@@ -28,7 +28,7 @@ func putHold(t *testing.T, f *uiFixture, id, grant, account, masked string) {
 func putHoldOf(t *testing.T, f *uiFixture, id, method, grant, account, masked string) {
 	t.Helper()
 	now := time.Now().UTC()
-	err := f.st.PutHold(context.Background(), store.ApprovalHold{ID: id, OrgID: fixtureOrg, GrantID: grant, AccountID: account,
+	err := allApps(f.st, fixtureOrg).PutHold(context.Background(), store.ApprovalHold{ID: id, OrgID: fixtureOrg, GrantID: grant, AccountID: account,
 		Method: method, Pattern: "PUT /v1/apps/{app}/secrets/{name}", Summary: "set the secret TUNNEL of the platform itself",
 		RequestHash: "hash-" + id, MaskedRequest: json.RawMessage(masked), State: "pending",
 		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)})

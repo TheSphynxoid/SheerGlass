@@ -24,7 +24,7 @@ func TestRollingNodeReportsStayInOrg(t *testing.T) {
 			if err := s.UpsertNode(ctx, org, Node{ID: id, Name: id, Arch: "amd64"}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.DB().Exec(`INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,0)`,
+			if _, err := s.db.Exec(`INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,0)`,
 				org, id, org+"/"+id); err != nil {
 				t.Fatal(err)
 			}
@@ -66,11 +66,11 @@ func nodeWorld(t *testing.T, s *Store) map[string]string {
 				if err := scopeAll(s, org).InsertRun(ctx, r); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.DB().Exec(`INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
+				if _, err := s.db.Exec(`INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
 					VALUES(?,?,?,?,'db','backup','owner',?)`, org, id, node, app, now); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.DB().Exec(`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+				if _, err := s.db.Exec(`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
 					VALUES(?,?,?,?,'db','{}','owner',?)`, org, id, node, app, now); err != nil {
 					t.Fatal(err)
 				}
@@ -84,7 +84,7 @@ func nodeWorld(t *testing.T, s *Store) map[string]string {
 func rowOf(t *testing.T, s *Store, q, org, id string) any {
 	t.Helper()
 	var v any
-	if err := s.DB().QueryRow(q, org, id).Scan(&v); err != nil {
+	if err := s.db.QueryRow(q, org, id).Scan(&v); err != nil {
 		t.Fatalf("%s (%s %s): %v", q, org, id, err)
 	}
 	return v
@@ -189,7 +189,7 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 		}
 	}
 	for i := range 3 { // o2 is three runs ahead
-		if _, err := s.DB().Exec(`INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
+		if _, err := s.db.Exec(`INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
 			VALUES('o2', ?, 'n1', 'a', 'db', 'local', 'backup', 1, '', 0, 0)`, i+1); err != nil {
 			t.Fatal(err)
 		}
@@ -199,14 +199,14 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 	}
 	var runOrg, runNode, runApp string
 	var seq int
-	if err := s.DB().QueryRow(`SELECT org_id, node_id, app, seq FROM backup_runs WHERE org_id='o1'`).Scan(&runOrg, &runNode, &runApp, &seq); err != nil {
+	if err := s.db.QueryRow(`SELECT org_id, node_id, app, seq FROM backup_runs WHERE org_id='o1'`).Scan(&runOrg, &runNode, &runApp, &seq); err != nil {
 		t.Fatal(err)
 	}
 	if runNode != "n1" || runApp != "b" || seq != 1 {
 		t.Errorf("node n1's backup run: node %s app %s seq %d, want n1 b 1 (o1's own sequence)", runNode, runApp, seq)
 	}
 	var o2Runs int
-	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM backup_runs WHERE org_id='o2'`).Scan(&o2Runs); err != nil || o2Runs != 3 {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM backup_runs WHERE org_id='o2'`).Scan(&o2Runs); err != nil || o2Runs != 3 {
 		t.Errorf("o2's backup runs: %d %v, want 3", o2Runs, err)
 	}
 
@@ -236,7 +236,7 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 
 	// Volume usage.
 	for _, r := range [][]string{{"o1", "n1", "old"}, {"o1", "n2", "kept2"}, {"o2", "n1", "kepto2"}} {
-		if _, err := s.DB().Exec(`INSERT INTO volume_usage(org_id, node_id, name, used_bytes, cap_bytes, at) VALUES(?,?,?,7,0,0)`,
+		if _, err := s.db.Exec(`INSERT INTO volume_usage(org_id, node_id, name, used_bytes, cap_bytes, at) VALUES(?,?,?,7,0,0)`,
 			r[0], r[1], r[2]); err != nil {
 			t.Fatal(err)
 		}
@@ -245,7 +245,7 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	vols := map[string]string{}
-	rows, err := s.DB().Query(`SELECT org_id||'/'||node_id||'/'||name, used_bytes||'/'||cap_bytes FROM volume_usage`)
+	rows, err := s.db.Query(`SELECT org_id||'/'||node_id||'/'||name, used_bytes||'/'||cap_bytes FROM volume_usage`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestScopedRunOutputFinishAndBackupRunInScope(t *testing.T) {
 	}
 	var org, node, app string
 	var seq int
-	if err := s.DB().QueryRow(`SELECT org_id, node_id, app, seq FROM backup_runs WHERE org_id='o1'`).Scan(&org, &node, &app, &seq); err != nil {
+	if err := s.db.QueryRow(`SELECT org_id, node_id, app, seq FROM backup_runs WHERE org_id='o1'`).Scan(&org, &node, &app, &seq); err != nil {
 		t.Fatal(err)
 	}
 	if node != "" || app != "_platform" || seq != 1 {

@@ -24,7 +24,7 @@ import (
 // package-level var or const as its name).
 type allowed struct{ file, fn, reason string }
 
-// site is a (file, function) on the transitional list.
+// site is a (file, function).
 type site struct{ file, fn string }
 
 // scopeAllowlist: the only callers of store.NewScope and store.Unscoped,
@@ -35,6 +35,9 @@ var scopeAllowlist = []allowed{
 	{"internal/api/authz/storescope.go", "StoreScope", "the check's own scope"},
 	{"internal/audit/audit.go", "Log.Append", "appends one entry to its own organisation's chain; reads only that chain's head (and the entry's app's id) across every app, and writes through the caller's handle when it has one (Log.With)"},
 	{"internal/audit/audit.go", "legacy", "lists, for a handle on some apps, the entries from before app ids (app_id '') whose target names one of the handle's own apps, current or former; those rows carry no app id for the handle's predicate to select"},
+	{"internal/api/auth.go", "CreateLegacyOwnerToken", "the legacy owner token is the box's own credential, written for the server's start before any principal exists; api_tokens is reached with no app"},
+	{"internal/api/bootstrap.go", "CreateInitInvite", "the box's first invite is written by the server's setup before any principal exists; invites is reached with no app"},
+	{"internal/api/bootstrap.go", "CreateBoxToken", "the box token is written by root (sheerglassd box-token) before any principal exists; api_tokens is reached with no app"},
 	{"internal/api/bootstrap.go", "ClaimOwner", "the box's first owner is written before anyone holds access, with no apps; its TOTP seed goes to the platform organisation's pseudo-app _accounts, which only an all-apps handle reaches"},
 	{"internal/api/scope.go", "Service.systemScope", "SheerGlass's own work on every app; each caller is listed in systemScopeCallers (TestSystemScopeCallersListed)"},
 	{"cmd/sheerglassd/main.go", "systemVault", "SheerGlass's own vault readers that name an organisation per call: the managed-Postgres driver (resource passwords, for a deploy that checked its caller) and the Cloudflare token reader (the _platform pseudo-app)"},
@@ -57,6 +60,15 @@ var rescopeAllowlist = []allowed{
 // storeExceptions: *Store methods (and the store's other functions) that
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
+	{"internal/store/accounts.go", "Store.allocPrefix", "box: a new organisation's prefix must differ from every organisation's prefix and every app's name, in every organisation; it reads only a count"},
+	{"internal/store/accounts.go", "Store.DeleteTokensOfKind", "box: the box's own credentials (the box token, the legacy owner tokens), deleted by kind in every organisation"},
+	{"internal/store/accounts.go", "Store.IntegrationTokensBy", "account-wide: counts the integration tokens an account made, in every organisation, for the account's own authenticator rotation"},
+	{"internal/store/accounts.go", "Store.PendingInvites", "box: the operator's overview counts the open invites of every organisation and of none"},
+	{"internal/store/accounts.go", "Store.PutPlatformInvite", "box: an operator invite belongs to no organisation (org_id '')"},
+	{"internal/store/accounts.go", "Store.PutPlatformToken", "box: an operator's platform token belongs to no organisation (org_id '')"},
+	{"internal/store/accounts.go", "Store.RevokePersonalTokensExcept", "account-wide: an account's sign-in tokens in every organisation, for its authenticator rotation"},
+	{"internal/store/oauth.go", "Store.CountUngrantedClients", "box: OAuth clients are box-wide; a client with a grant in any organisation is granted"},
+	{"internal/store/oauth.go", "Store.DeleteStaleClients", "sweep: OAuth clients are box-wide; a client with a grant in any organisation stays"},
 	{"internal/store/access.go", "Store.AppIDByName", "the check itself resolves an app name before a principal has a handle; it returns only an id"},
 	{"internal/store/accounts.go", "Store.APIToken", "authentication: finds a token by its hash, before a principal exists"},
 	{"internal/store/accounts.go", "Store.DeleteOrg", "deletes a whole organisation's rows, operator only"},
@@ -76,37 +88,6 @@ var storeExceptions = []allowed{
 	{"internal/store/oauth.go", "Store.revokeGrantsWhere", "the grant deletion of the sweeps (DeleteExpiredGrants), the account-wide revocation (RevokeAccountGrants) and DeleteOrg"},
 }
 
-// maxTransitional is how many entries transitional holds, exactly. It only
-// falls: lower it in the commit that removes an entry. Raising it, or
-// adding an entry, needs the owner's review.
-const maxTransitional = 17
-
-// transitional lists the sites that reached owned tables without a handle
-// when the handle arrived: raw (*Store).Q and DB outside the store, SQL
-// naming an owned table without @sg_org, and the store's repository
-// methods on owned tables. Tasks 5 to 12 move them behind For; an entry
-// that no longer matches anything fails the test, so the list only
-// shrinks. Task 13 deletes it.
-var transitional = []site{
-	{"internal/store/accounts.go", "Store.DeleteTokensOfKind"},
-	{"internal/store/accounts.go", "Store.IntegrationTokensBy"},
-	{"internal/store/accounts.go", "Store.LinkLegacyOwnerTokens"},
-	{"internal/store/accounts.go", "Store.PendingInvites"},
-	{"internal/store/accounts.go", "Store.PutAPIToken"},
-	{"internal/store/accounts.go", "Store.PutInvite"},
-	{"internal/store/accounts.go", "Store.RevokePersonalTokensExcept"},
-	{"internal/store/accounts.go", "Store.allocPrefix"},
-	{"internal/store/oauth.go", "Store.CountPendingHolds"},
-	{"internal/store/oauth.go", "Store.CountUngrantedClients"},
-	{"internal/store/oauth.go", "Store.DecideHold"},
-	{"internal/store/oauth.go", "Store.DeleteGrant"},
-	{"internal/store/oauth.go", "Store.DeleteStaleClients"},
-	{"internal/store/oauth.go", "Store.FinishHold"},
-	{"internal/store/oauth.go", "Store.PutGrant"},
-	{"internal/store/oauth.go", "Store.PutHold"},
-	{"internal/store/oauth.go", "Store.PutHoldCapped"},
-}
-
 // scopedRecvs are the store's types whose methods are the handle itself:
 // their SQL must carry the markers, like a caller's.
 var scopedRecvs = map[string]bool{"Scoped": true, "NodeScoped": true, "scopedQuerier": true, "nodeQuerier": true}
@@ -118,13 +99,13 @@ type violation struct {
 }
 
 // TestStoreScopedOnly reads every non-test Go file of the module. It fails
-// on a use of store.NewScope, store.Unscoped or ForNode outside scopeAllowlist; on
-// (*Scoped).Rescope outside rescopeAllowlist; on
-// (*Store).Q or DB outside the store, not in transitional; on an SQL
-// string outside the store that names an owned table without @sg_org;
-// and, inside the store, on a function other than the handle's whose SQL
-// names an owned table, unless it is in storeExceptions or transitional.
-// A stale entry on any list fails too.
+// on a use of store.NewScope, store.Unscoped or ForNode outside
+// scopeAllowlist; on (*Scoped).Rescope outside rescopeAllowlist; on any .Q
+// or .DB outside the store that yields a raw executor (the Store has none
+// exported: raw SQL lives only in the store); on an SQL string outside the
+// store that names an owned table without @sg_org; and, inside the store,
+// on a function other than the handle's whose SQL names an owned table,
+// unless it is in storeExceptions. A stale entry on any list fails too.
 func TestStoreScopedOnly(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -156,17 +137,6 @@ func TestStoreScopedOnly(t *testing.T) {
 		}
 		storeOK[site{a.file, a.fn}] = true
 	}
-	if len(transitional) != maxTransitional {
-		t.Errorf("transitional holds %d entries, maxTransitional says %d: the list only shrinks; lower maxTransitional with each entry removed, and move a new site behind store.For instead of listing it", len(transitional), maxTransitional)
-	}
-	trans := map[site]bool{}
-	for _, s := range transitional {
-		if trans[s] {
-			t.Errorf("transitional lists %s %s twice", s.file, s.fn)
-		}
-		trans[s] = true
-	}
-
 	used := map[site]bool{}
 	var missing []violation
 	for _, v := range vs {
@@ -175,7 +145,6 @@ func TestStoreScopedOnly(t *testing.T) {
 		case v.kind == "scope" && scopeOK[at]:
 		case v.kind == "store" && storeOK[at]:
 		case v.kind == "rescope" && rescopeOK[at]:
-		case v.kind != "scope" && v.kind != "rescope" && trans[at]:
 		default:
 			missing = append(missing, v)
 			continue
@@ -184,20 +153,6 @@ func TestStoreScopedOnly(t *testing.T) {
 	}
 	for _, v := range missing {
 		t.Errorf("%s %s: %s", v.file, v.fn, v.detail)
-	}
-	if len(missing) > 0 {
-		seen := map[site]bool{}
-		var b strings.Builder
-		for _, v := range missing {
-			if v.kind == "scope" || v.kind == "rescope" || seen[site{v.file, v.fn}] {
-				continue
-			}
-			seen[site{v.file, v.fn}] = true
-			fmt.Fprintf(&b, "\t{%q, %q},\n", v.file, v.fn)
-		}
-		if b.Len() > 0 {
-			t.Logf("unlisted sites (move them behind store.For; transitional only shrinks):\n%s", b.String())
-		}
 	}
 	for _, a := range scopeAllowlist {
 		if !used[site{a.file, a.fn}] {
@@ -212,11 +167,6 @@ func TestStoreScopedOnly(t *testing.T) {
 	for _, a := range storeExceptions {
 		if !used[site{a.file, a.fn}] {
 			t.Errorf("storeExceptions %s %s no longer names an owned table: remove it", a.file, a.fn)
-		}
-	}
-	for _, s := range transitional {
-		if !used[s] {
-			t.Errorf("transitional %s %s is scoped now (or gone): remove it", s.file, s.fn)
 		}
 	}
 }
@@ -273,6 +223,16 @@ func (s *Service) Variable() { f := s.db.Q; f().Exec("SELECT 1") }
 func (s *Service) Widen(sc *st.Scoped) *st.Scoped { return sc.Rescope(st.Scope{}) }
 func (s *Service) Node() *st.NodeScoped { return s.db.ForNode("o", "n") }
 func (s *Service) Derived(sc *st.Scoped) *st.NodeScoped { return sc.ForNode("n") }
+type noder interface{ ForNode(node string) *st.NodeScoped }
+func (s *Service) NodeIface(sc *st.Scoped) *st.NodeScoped { var x noder = sc; return x.ForNode("n") }
+func (s *Service) NodeValue(sc *st.Scoped) *st.NodeScoped { f := sc.ForNode; return f("n") }
+func NodeGeneric[T noder](x T) *st.NodeScoped { return x.ForNode("n") }
+type widener interface{ Rescope(s st.Scope) *st.Scoped }
+func (s *Service) WidenIface(sc *st.Scoped) *st.Scoped { var x widener = sc; return x.Rescope(st.Scope{}) }
+type plain struct{}
+func (plain) ForNode(string) int { return 0 }
+func (plain) Rescope(int) int { return 0 }
+func Unrelated() int { var p plain; return p.ForNode("n") + p.Rescope(1) }
 const q = "DELETE FROM " + "secrets WHERE org_id=?"
 func Prose() error { return fmt.Errorf("no rows from the specs table") }
 `)
@@ -299,6 +259,10 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 		"rescope internal/api/api.go Service.Widen",
 		"scope internal/api/api.go Service.Node",
 		"scope internal/api/api.go Service.Derived",
+		"scope internal/api/api.go Service.NodeIface",
+		"scope internal/api/api.go Service.NodeValue",
+		"scope internal/api/api.go NodeGeneric",
+		"rescope internal/api/api.go Service.WidenIface",
 	} {
 		if !got[want] {
 			t.Errorf("scan missed %q; found %v", want, got)
@@ -310,6 +274,8 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 		"store internal/store/store.go Scoped.Specs",
 		"raw internal/api/api.go Service.Handle",
 		"sql internal/api/api.go Service.Handle",
+		"scope internal/api/api.go Unrelated",
+		"rescope internal/api/api.go Unrelated",
 	} {
 		if got[not] {
 			t.Errorf("scan flagged %q, which is scoped", not)
@@ -330,6 +296,13 @@ func isStoreForNode(sel *types.Selection, storePath string) bool {
 	}
 	n := namedOf(recv.Type())
 	return n != nil && (n.Obj().Name() == "Store" || n.Obj().Name() == "Scoped")
+}
+
+// viaInterface reports whether sel selects a method of an interface (or of
+// a type parameter, through its constraint): a call the scan cannot tie to
+// the type behind it, so a ForNode or Rescope through one fails closed.
+func viaInterface(sel *types.Selection) bool {
+	return types.IsInterface(sel.Recv())
 }
 
 // isScopedRescope reports whether sel is (*store.Scoped).Rescope.
@@ -577,8 +550,10 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 				}
 				if !inStore && x.Sel.Name == "ForNode" {
 					// A node's handle, from the Store or from an all-apps
-					// Scoped: a selector the scan cannot type fails closed.
-					if info == nil || info.Selections[x] == nil || isStoreForNode(info.Selections[x], storePath) {
+					// Scoped, directly or through an interface (whose
+					// method the scan cannot follow to its type): a selector
+					// the scan cannot type fails closed.
+					if info == nil || info.Selections[x] == nil || isStoreForNode(info.Selections[x], storePath) || viaInterface(info.Selections[x]) {
 						add("scope", "uses ForNode, a node's handle")
 					}
 					return true
@@ -586,7 +561,7 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 				if !inStore && x.Sel.Name == "Rescope" {
 					// Any Rescope outside the store: a method of Scoped, or a
 					// selector the scan cannot type (fails closed).
-					if info == nil || info.Selections[x] == nil || isScopedRescope(info.Selections[x], storePath) {
+					if info == nil || info.Selections[x] == nil || isScopedRescope(info.Selections[x], storePath) || viaInterface(info.Selections[x]) {
 						add("rescope", "calls (*Scoped).Rescope, a handle of another scope in the caller's place")
 					}
 					return true

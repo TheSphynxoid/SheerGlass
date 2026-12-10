@@ -981,7 +981,7 @@ func TestStartupRecomposesStaleNodes(t *testing.T) {
 	if _, _, err := f.st.Assignment(ctx, org, idle); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("an unchanged start gave the idle node an assignment: %v", err)
 	}
-	if _, err := f.st.DB().ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
 		VALUES(?, 'ingress.caddy_image', '"caddy:2.9"', 1, 'owner')`, org); err != nil {
 		t.Fatal(err)
 	}
@@ -1016,7 +1016,7 @@ func TestServerStartDoesNotRecompose(t *testing.T) {
 	}
 	// Make the stored fragments what a pre-upgrade deploy left: app
 	// containers with no Log, hashed that way.
-	rows, err := f.st.DB().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
+	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1048,7 +1048,7 @@ func TestServerStartDoesNotRecompose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.st.DB().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
 			string(b), org, fr.app, fr.node); err != nil {
 			t.Fatal(err)
 		}
@@ -1096,12 +1096,12 @@ func TestStartupRecomposeFailureWarns(t *testing.T) {
 	// A spec that no longer parses fails compose (its backup jobs), not
 	// Status.
 	var good []byte
-	if err := f.st.DB().QueryRowContext(ctx, `SELECT raw FROM specs WHERE org_id=? AND app='galerie'`, org).Scan(&good); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT raw FROM specs WHERE org_id=? AND app='galerie'`, org).Scan(&good); err != nil {
 		t.Fatal(err)
 	}
 	setSpec := func(v []byte) {
 		t.Helper()
-		if _, err := f.st.DB().ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='galerie'`, v, org); err != nil {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='galerie'`, v, org); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1553,7 +1553,7 @@ func TestRecomposeConfirmsRemovingOnlyPlatformContainers(t *testing.T) {
 			t.Fatal("no sg-caddy on box to start with")
 		}
 		if atStart {
-			if _, err := f.st.DB().ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
+			if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
 				VALUES(?, 'ingress.node', '"laptop"', 1, 'owner')`, org); err != nil {
 				t.Fatal(err)
 			}
@@ -1685,7 +1685,7 @@ func TestFailedApplyWordingNamesRecovery(t *testing.T) {
 	// The recompose cannot read the assignments: the apply fails after the
 	// save committed.
 	hook := func() {
-		if _, err := f.st.DB().Exec(`ALTER TABLE assignments RENAME TO assignments_gone`); err != nil {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `ALTER TABLE assignments RENAME TO assignments_gone`); err != nil {
 			t.Error(err)
 		}
 	}

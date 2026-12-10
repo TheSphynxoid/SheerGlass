@@ -70,7 +70,7 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 	var isNull bool
-	if err := s.DB().QueryRow(`SELECT pending_env IS NULL FROM runs WHERE id='r1'`).Scan(&isNull); err != nil || !isNull {
+	if err := s.db.QueryRow(`SELECT pending_env IS NULL FROM runs WHERE id='r1'`).Scan(&isNull); err != nil || !isNull {
 		t.Fatalf("pending_env not NULL: %v %v", isNull, err)
 	}
 	// A run with no pending env stores NULL too.
@@ -79,7 +79,7 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 	if err := scopeAll(s, "default").InsertRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DB().QueryRow(`SELECT pending_env IS NULL FROM runs WHERE id='r2'`).Scan(&isNull); err != nil || !isNull {
+	if err := s.db.QueryRow(`SELECT pending_env IS NULL FROM runs WHERE id='r2'`).Scan(&isNull); err != nil || !isNull {
 		t.Fatalf("empty pending_env not NULL")
 	}
 	// A run never fetched cannot start.
@@ -140,7 +140,7 @@ func TestAppendRunOutputKeepsTailAndRejectsWrongOffset(t *testing.T) {
 		off = end
 	}
 	var stored int
-	if err := s.DB().QueryRow(`SELECT length(output) FROM runs WHERE id='r1'`).Scan(&stored); err != nil || stored != MaxRunOutput {
+	if err := s.db.QueryRow(`SELECT length(output) FROM runs WHERE id='r1'`).Scan(&stored); err != nil || stored != MaxRunOutput {
 		t.Fatalf("stored = %d %v", stored, err)
 	}
 	data, start, tot, err := scopeAll(s, "default").RunOutput(ctx, "r1", 0)
@@ -289,7 +289,7 @@ func TestInsertRunPrunesHistory(t *testing.T) {
 	}
 	count := func(where string, args ...any) int {
 		var n int
-		if err := s.DB().QueryRow(`SELECT COUNT(*) FROM runs WHERE `+where, args...).Scan(&n); err != nil {
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM runs WHERE `+where, args...).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -403,7 +403,7 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 	}
 	// Rewind to the state before 0015: no tables, migration forgotten.
 	for _, q := range []string{`DROP TABLE runs`, `DROP TABLE job_state`, `DELETE FROM schema_migrations WHERE version=15`} {
-		if _, err := s.DB().Exec(q); err != nil {
+		if _, err := s.db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -426,7 +426,7 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 		t.Fatalf("job state %+v %v %v", st, ok, err)
 	}
 	var n int
-	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=15`).Scan(&n); err != nil || n != 1 {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=15`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("0015 rows = %d %v", n, err)
 	}
 }

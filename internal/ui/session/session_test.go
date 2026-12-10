@@ -36,7 +36,7 @@ func newStore(t *testing.T) (*Store, *store.Store, *audit.Log, *clock) {
 func rows(t *testing.T, st *store.Store) int {
 	t.Helper()
 	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil {
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -45,7 +45,7 @@ func rows(t *testing.T, st *store.Store) int {
 func lastSeen(t *testing.T, st *store.Store) int64 {
 	t.Helper()
 	var v int64
-	if err := st.DB().QueryRow(`SELECT last_seen FROM sessions`).Scan(&v); err != nil {
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT last_seen FROM sessions`).Scan(&v); err != nil {
 		t.Fatal(err)
 	}
 	return v
@@ -162,12 +162,12 @@ func TestCreateSweepsExpired(t *testing.T) {
 	}
 	c.add(IdleTimeout + time.Second)
 	// Active (last_seen now) but older than MaxAge.
-	if _, err := st.DB().Exec(`INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
 		org, "deadbeef", c.t.Add(-MaxAge-time.Minute).UnixNano(), c.t.UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	fresh := c.t.Add(-time.Hour).UnixNano()
-	if _, err := st.DB().Exec(`INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
 		org, "cafef00d", fresh, fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestCreateSweepsExpired(t *testing.T) {
 		t.Fatal(err)
 	}
 	var left []string
-	r, err := st.DB().Query(`SELECT id_hash FROM sessions WHERE id_hash IN ('deadbeef', 'cafef00d')`)
+	r, err := store.Unscoped(st, "test").QueryContext(context.Background(), `SELECT id_hash FROM sessions WHERE id_hash IN ('deadbeef', 'cafef00d')`)
 	if err != nil {
 		t.Fatal(err)
 	}

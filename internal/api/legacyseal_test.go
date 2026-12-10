@@ -45,7 +45,7 @@ func asPre011(t *testing.T, f *fixture) map[string][]string {
 		}
 		return b
 	}
-	rows, err := f.st.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
+	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,13 +63,13 @@ func asPre011(t *testing.T, f *fixture) map[string][]string {
 		t.Fatal("fixture: no fragments")
 	}
 	for _, fr := range frags {
-		if _, err := f.st.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
 			string(strip([]byte(fr.raw))), org, fr.app, fr.node); err != nil {
 			t.Fatal(err)
 		}
 	}
 	body, _ := f.storedBody(t)
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE assignments SET body=? WHERE org_id=? AND node_id=?`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE assignments SET body=? WHERE org_id=? AND node_id=?`,
 		strip([]byte(body)), org, f.nodeID); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestPre011DeploymentThatCannotBeToldWarns(t *testing.T) {
 	ctx := context.Background()
 	asPre011(t, f)
 	before := configHashes(storedPlain(t, f))
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE deployments SET spec_version=999 WHERE org_id=? AND app=?`, org, "galerie"); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE deployments SET spec_version=999 WHERE org_id=? AND app=?`, org, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	f.keyNode(t)
@@ -286,7 +286,7 @@ func TestPre011FragmentThatCannotBeCheckedWarnsAndOthersGoOn(t *testing.T) {
 	ctx := context.Background()
 	asPre011(t, f)
 	f.keyNode(t)
-	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
 		VALUES(?,?,?,?,?,0,0)`, org, "aardvark", "gone-node", "{not json", "dep-x"); err != nil {
 		t.Fatal(err)
 	}
@@ -354,10 +354,10 @@ func TestPre011VaultValueMatchSealsWhatTheSpecMisses(t *testing.T) {
 		return string(b)
 	}
 	var raw string
-	if err := f.st.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app=?`, org, "galerie").Scan(&raw); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app=?`, org, "galerie").Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, addEnv(raw), org, "galerie"); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, addEnv(raw), org, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	f.keyNode(t)
@@ -408,7 +408,7 @@ func TestPre011UnparseableFragmentIsNeverServedInTheClear(t *testing.T) {
 	ctx := context.Background()
 	asPre011(t, f)
 	f.keyNode(t)
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, "{not json", org, "galerie"); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, "{not json", org, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	f.srv.service.ResealAll(ctx)
@@ -494,7 +494,7 @@ func TestPre011UnreadableOverridesSealWhole(t *testing.T) {
 	ctx := context.Background()
 	asPre011(t, f)
 	f.keyNode(t)
-	if _, err := f.st.Q().ExecContext(ctx, `ALTER TABLE overrides RENAME TO overrides_gone`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `ALTER TABLE overrides RENAME TO overrides_gone`); err != nil {
 		t.Fatal(err)
 	}
 	// The backfill alone while they cannot be read (the reseal reads them
@@ -502,7 +502,7 @@ func TestPre011UnreadableOverridesSealWhole(t *testing.T) {
 	if _, err := f.srv.service.backfillSecretEnv(ctx, allApps(f.st, org)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `ALTER TABLE overrides_gone RENAME TO overrides`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `ALTER TABLE overrides_gone RENAME TO overrides`); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.srv.service.ResealAll(ctx); err != nil {
@@ -528,7 +528,7 @@ func TestPre011NothingToSealIsNotRecorded(t *testing.T) {
 	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE deployments SET spec_version=999 WHERE org_id=? AND app=?`, org, "blog"); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE deployments SET spec_version=999 WHERE org_id=? AND app=?`, org, "blog"); err != nil {
 		t.Fatal(err)
 	}
 	f.keyNode(t)

@@ -85,7 +85,7 @@ func (h *holdFixture) hold(t *testing.T) string {
 
 func (h *holdFixture) approve(t *testing.T, id string) {
 	t.Helper()
-	if err := h.st.DecideHold(context.Background(), id, "approved", time.Now().Add(5*time.Minute)); err != nil {
+	if err := allApps(h.st, org).DecideHold(context.Background(), id, "approved", time.Now().Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -226,7 +226,7 @@ func TestTicketRechecksRoleAndGrant(t *testing.T) {
 	h = newHoldFixture(t)
 	id = h.hold(t)
 	h.approve(t, id)
-	if err := h.st.DeleteGrant(context.Background(), h.agent.GrantID); err != nil {
+	if err := allApps(h.st, org).DeleteGrant(context.Background(), h.agent.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	code, _, body = h.call(t, h.agent.Token, "POST", revealPath, "", map[string]string{"Approval": id})
@@ -284,7 +284,7 @@ func TestHoldLimits(t *testing.T) {
 	if code != 429 {
 		t.Fatalf("21st pending hold = %d %s, want 429", code, body)
 	}
-	if n, _ := h.st.CountPendingHolds(context.Background(), h.agent.GrantID); n != 20 {
+	if n, _ := allApps(h.st, org).CountPendingHolds(context.Background(), h.agent.GrantID); n != 20 {
 		t.Errorf("pending = %d", n)
 	}
 	// Another grant has its own limit.
@@ -298,7 +298,7 @@ func TestHoldLimits(t *testing.T) {
 	done := make(chan bool)
 	for i := 0; i < 30; i++ {
 		go func() {
-			ok, err := h.st.PutHoldCapped(context.Background(), store.ApprovalHold{ID: fmt.Sprintf("c%d", i), OrgID: org,
+			ok, err := allApps(h.st, org).PutHoldCapped(context.Background(), store.ApprovalHold{ID: fmt.Sprintf("c%d", i), OrgID: org,
 				GrantID: g.GrantID, AccountID: h.person.ID, Method: "RevealSecret", RequestHash: "h", State: "pending",
 				CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)}, 20)
 			done <- ok && err == nil
@@ -310,13 +310,13 @@ func TestHoldLimits(t *testing.T) {
 			n++
 		}
 	}
-	if got, _ := h.st.CountPendingHolds(context.Background(), g.GrantID); got != 20 || n != 20 {
+	if got, _ := allApps(h.st, org).CountPendingHolds(context.Background(), g.GrantID); got != 20 || n != 20 {
 		t.Errorf("concurrent: stored %d, accepted %d, want 20", got, n)
 	}
 
 	// After its time a hold is expired, whether or not the sweeper ran.
 	id := h.hold2(t, other)
-	if err := h.st.PutHold(context.Background(), store.ApprovalHold{ID: "old", OrgID: org, GrantID: other.GrantID, AccountID: h.person.ID,
+	if err := allApps(h.st, org).PutHold(context.Background(), store.ApprovalHold{ID: "old", OrgID: org, GrantID: other.GrantID, AccountID: h.person.ID,
 		Method: "RevealSecret", Summary: "s", RequestHash: "h", State: "pending", CreatedAt: time.Now().Add(-20 * time.Minute),
 		ExpiresAt: time.Now().Add(-5 * time.Minute)}); err != nil {
 		t.Fatal(err)

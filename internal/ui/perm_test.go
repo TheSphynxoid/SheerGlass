@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"maps"
 	"net/http"
 	"net/url"
@@ -204,7 +205,7 @@ func TestSessionActorFollowsTheRole(t *testing.T) {
 	}
 	// No longer a member (removed behind the session's back): the session
 	// is over, the next page is the sign-in.
-	if _, err := f.st.DB().Exec(`DELETE FROM members WHERE account_id=?`, vera.ID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `DELETE FROM members WHERE account_id=?`, vera.ID); err != nil {
 		t.Fatal(err)
 	}
 	res = f.get(t, f.client, "/apps", nil)
@@ -229,12 +230,12 @@ func TestPreAccountSessionIsDeletedOnFirstUse(t *testing.T) {
 	const cookie = "pre-accounts-session-cookie-value-0123456789"
 	h := sha256.Sum256([]byte(cookie))
 	now := time.Now().UnixNano()
-	if _, err := f.st.DB().Exec(`INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
 		fixtureOrg, hex.EncodeToString(h[:]), now, now); err != nil {
 		t.Fatal(err)
 	}
 	var acc string
-	if err := f.st.DB().QueryRow(`SELECT account_id FROM sessions`).Scan(&acc); err != nil || acc != "" {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT account_id FROM sessions`).Scan(&acc); err != nil || acc != "" {
 		t.Fatalf("a row made without an account has account_id %q, %v; want ''", acc, err)
 	}
 	req, _ := http.NewRequest(http.MethodGet, f.hs.URL+"/", nil)
@@ -248,7 +249,7 @@ func TestPreAccountSessionIsDeletedOnFirstUse(t *testing.T) {
 		t.Errorf("status %d to %q, want 303 to /sign-in", res.StatusCode, res.Header.Get("Location"))
 	}
 	var n int
-	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("%d sessions left, %v", n, err)
 	}
 }

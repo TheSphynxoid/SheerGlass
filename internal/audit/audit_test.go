@@ -74,7 +74,7 @@ func TestVerifyDetectsEditedEntry(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		add(t, l, "default", "spec.put")
 	}
-	if _, err := st.DB().Exec(`UPDATE audit SET data='{"n":2}' WHERE org_id='default' AND seq=2`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET data='{"n":2}' WHERE org_id='default' AND seq=2`); err != nil {
 		t.Fatal(err)
 	}
 	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 2 {
@@ -87,7 +87,7 @@ func TestVerifyDetectsDeletedEntry(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		add(t, l, "default", "spec.put")
 	}
-	if _, err := st.DB().Exec(`DELETE FROM audit WHERE org_id='default' AND seq=2`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `DELETE FROM audit WHERE org_id='default' AND seq=2`); err != nil {
 		t.Fatal(err)
 	}
 	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 2 {
@@ -166,7 +166,7 @@ func insertV1(t *testing.T, st *store.Store, prev string, seq int64, actor, targ
 	t.Helper()
 	at := time.Unix(1700000000+seq, 0)
 	h := v1Digest(t, prev, seq, "default", actor, "spec.put", target, `{}`, at)
-	if _, err := st.DB().Exec(`INSERT INTO audit(org_id, seq, actor, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?)`,
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?)`,
 		"default", seq, actor, "spec.put", target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestSourceIsHashed(t *testing.T) {
 	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 0 {
 		t.Fatalf("verify before tamper %d %v", bad, err)
 	}
-	if _, err := st.DB().Exec(`UPDATE audit SET source='cli' WHERE org_id='default' AND seq=1`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET source='cli' WHERE org_id='default' AND seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 1 {
@@ -225,7 +225,7 @@ func TestDowngradeDetected(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		add(t, l, "default", "spec.put")
 	}
-	if _, err := st.DB().Exec(`UPDATE audit SET digest_version=1 WHERE org_id='default' AND seq=2`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET digest_version=1 WHERE org_id='default' AND seq=2`); err != nil {
 		t.Fatal(err)
 	}
 	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 2 {
@@ -243,7 +243,7 @@ func TestDowngradeDetected(t *testing.T) {
 func TestV1RowWithSourceDetected(t *testing.T) {
 	l, st := newLog(t)
 	insertV1(t, st, GenesisHash, 1, "owner", "x")
-	if _, err := st.DB().Exec(`UPDATE audit SET source='ui' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET source='ui' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 1 {
@@ -312,7 +312,7 @@ func insertV2(t *testing.T, st *store.Store, prev string, seq int64, target stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DB().Exec(`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		"default", seq, "owner", SourceCLI, DigestV2, "spec.put", target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}
@@ -356,19 +356,19 @@ func TestDigestV3CoversAppID(t *testing.T) {
 		t.Fatalf("List = %+v, %v", es, err)
 	}
 
-	if _, err := st.DB().Exec(`UPDATE audit SET app_id='other' WHERE seq=3`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET app_id='other' WHERE seq=3`); err != nil {
 		t.Fatal(err)
 	}
 	verify(3)
-	if _, err := st.DB().Exec(`UPDATE audit SET app_id=? WHERE seq=3`, x.ID); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET app_id=? WHERE seq=3`, x.ID); err != nil {
 		t.Fatal(err)
 	}
 	verify(0)
-	if _, err := st.DB().Exec(`UPDATE audit SET app_id=? WHERE seq=2`, x.ID); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET app_id=? WHERE seq=2`, x.ID); err != nil {
 		t.Fatal(err)
 	}
 	verify(2)
-	if _, err := st.DB().Exec(`UPDATE audit SET app_id='' WHERE seq=2`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET app_id='' WHERE seq=2`); err != nil {
 		t.Fatal(err)
 	}
 	// A v2 entry after a v3 one is a downgrade.
@@ -469,7 +469,7 @@ func insertOld(t *testing.T, st *store.Store, org string, ver int, prev string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DB().Exec(`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		org, seq, "owner", source, ver, action, target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}

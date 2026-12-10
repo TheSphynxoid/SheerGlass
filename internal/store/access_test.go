@@ -171,13 +171,13 @@ func TestAppLimitWithNoAppsLoadsEmptyNotNil(t *testing.T) {
 	ctx := context.Background()
 	exp := time.Now().Add(time.Hour)
 
-	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "none", OrgID: "o", Kind: "personal", Scopes: []string{"read"}, Apps: []string{}}); err != nil {
+	if _, err := putToken(s, ctx, APIToken{Hash: "none", OrgID: "o", Kind: "personal", Scopes: []string{"read"}, Apps: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "all", OrgID: "o", Kind: "personal", Scopes: []string{"read"}}); err != nil {
+	if _, err := putToken(s, ctx, APIToken{Hash: "all", OrgID: "o", Kind: "personal", Scopes: []string{"read"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "two", OrgID: "o", Kind: "personal", Scopes: []string{"read"}, Apps: []string{"a1", "a2"}}); err != nil {
+	if _, err := putToken(s, ctx, APIToken{Hash: "two", OrgID: "o", Kind: "personal", Scopes: []string{"read"}, Apps: []string{"a1", "a2"}}); err != nil {
 		t.Fatal(err)
 	}
 	check := func(what string, got []string, want []string) {
@@ -212,7 +212,7 @@ func TestAppLimitWithNoAppsLoadsEmptyNotNil(t *testing.T) {
 		t.Errorf("listing apps: %d tokens, %d none, %d every, %d two", len(toks), empty, every, two)
 	}
 	// A limit whose rows were all taken away in SQL ('[]') is still none.
-	if _, err := s.Q().ExecContext(ctx, `UPDATE api_tokens SET apps='[]' WHERE hash='two'`); err != nil {
+	if _, err := s.q.ExecContext(ctx, `UPDATE api_tokens SET apps='[]' WHERE hash='two'`); err != nil {
 		t.Fatal(err)
 	}
 	tok, err := s.APIToken(ctx, "two")
@@ -226,7 +226,7 @@ func TestAppLimitWithNoAppsLoadsEmptyNotNil(t *testing.T) {
 		check("token two by id", got.Apps, []string{})
 	}
 
-	if err := s.PutGrant(ctx, AgentGrant{ID: "g", OrgID: "o", AccountID: "acc", ClientID: "c", Scopes: []string{"read"}, Apps: []string{}, ExpiresAt: exp}); err != nil {
+	if err := putGrant(s, ctx, AgentGrant{ID: "g", OrgID: "o", AccountID: "acc", ClientID: "c", Scopes: []string{"read"}, Apps: []string{}, ExpiresAt: exp}); err != nil {
 		t.Fatal(err)
 	}
 	g, err := s.Grant(ctx, "g")
@@ -244,7 +244,7 @@ func TestAppLimitWithNoAppsLoadsEmptyNotNil(t *testing.T) {
 	}
 	check("code", c.Apps, []string{})
 
-	if err := s.PutInvite(ctx, Invite{Hash: "i", OrgID: "o", Role: "viewer", CreatedBy: "acc", Apps: []string{}, ExpiresAt: exp}); err != nil {
+	if err := putInvite(s, ctx, Invite{Hash: "i", OrgID: "o", Role: "viewer", CreatedBy: "acc", Apps: []string{}, ExpiresAt: exp}); err != nil {
 		t.Fatal(err)
 	}
 	inv, err := s.TakeInvite(ctx, "i", time.Now())
@@ -254,13 +254,13 @@ func TestAppLimitWithNoAppsLoadsEmptyNotNil(t *testing.T) {
 	check("invite", inv.Apps, []string{})
 
 	// A value that does not parse fails closed, and its error names no value.
-	if _, err := s.Q().ExecContext(ctx, `UPDATE api_tokens SET apps='not json' WHERE hash='all'`); err != nil {
+	if _, err := s.q.ExecContext(ctx, `UPDATE api_tokens SET apps='not json' WHERE hash='all'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.APIToken(ctx, "all"); err == nil {
 		t.Error("a malformed app limit loaded")
 	}
-	if _, err := s.Q().ExecContext(ctx, `UPDATE api_tokens SET apps='null' WHERE hash='all'`); err != nil {
+	if _, err := s.q.ExecContext(ctx, `UPDATE api_tokens SET apps='null' WHERE hash='all'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.APIToken(ctx, "all"); err == nil {
@@ -274,11 +274,11 @@ func TestHoldKeepsItsApp(t *testing.T) {
 	now := time.Now()
 	h := ApprovalHold{ID: "h1", OrgID: "o", GrantID: "g", AccountID: "acc", Method: "Deploy", RequestHash: "r",
 		State: "pending", AppID: "app1", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
-	if err := s.PutHold(ctx, h); err != nil {
+	if err := putHold(s, ctx, h); err != nil {
 		t.Fatal(err)
 	}
 	h.ID = "h2"
-	if ok, err := s.PutHoldCapped(ctx, h, 5); err != nil || !ok {
+	if ok, err := putHoldCapped(s, ctx, h, 5); err != nil || !ok {
 		t.Fatalf("capped = %v, %v", ok, err)
 	}
 	for _, id := range []string{"h1", "h2"} {
@@ -307,10 +307,10 @@ func TestDeleteOrgTakesAccessRecords(t *testing.T) {
 		if err := scopeAll(s, org).SetMember(ctx, "acc", "owner", ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Q().ExecContext(ctx, `INSERT INTO roles(id,org_id,name,created_at,created_by) VALUES(?,?,'ops',1,'acc')`, "r-"+org, org); err != nil {
+		if _, err := s.q.ExecContext(ctx, `INSERT INTO roles(id,org_id,name,created_at,created_by) VALUES(?,?,'ops',1,'acc')`, "r-"+org, org); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Q().ExecContext(ctx, `INSERT INTO role_permissions(role_id,permission) VALUES(?,'deploy')`, "r-"+org); err != nil {
+		if _, err := s.q.ExecContext(ctx, `INSERT INTO role_permissions(role_id,permission) VALUES(?,'deploy')`, "r-"+org); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -320,7 +320,7 @@ func TestDeleteOrgTakesAccessRecords(t *testing.T) {
 	count := func(q string, args ...any) int {
 		t.Helper()
 		var n int
-		if err := s.Q().QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+		if err := s.q.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n

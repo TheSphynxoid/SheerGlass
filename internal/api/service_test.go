@@ -398,7 +398,7 @@ func TestBackupNights(t *testing.T) {
 	}
 	// The app was first deployed six nights ago: the night before, it
 	// had nothing to back up.
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE deployments SET started_at=? WHERE org_id=?`, at(5).UnixNano(), org); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE deployments SET started_at=? WHERE org_id=?`, at(5).UnixNano(), org); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []int{0, 2, 5} {

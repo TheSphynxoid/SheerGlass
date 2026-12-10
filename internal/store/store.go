@@ -81,13 +81,6 @@ func openDB(path string) (*sql.DB, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// DB exposes the underlying handle so other packages can run their own queries.
-func (s *Store) DB() *sql.DB { return s.db }
-
-// Q returns the executor bound to this store (the transaction inside Tx), so
-// other packages can join a transaction opened with Tx.
-func (s *Store) Q() Querier { return s.q }
-
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {

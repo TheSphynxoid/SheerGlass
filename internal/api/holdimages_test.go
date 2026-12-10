@@ -20,7 +20,7 @@ func holdOf(t *testing.T, f *fixture, account, id, method string, req HeldReques
 		t.Fatal(err)
 	}
 	now := time.Now()
-	err = f.st.PutHold(context.Background(), store.ApprovalHold{ID: id, OrgID: org, GrantID: "g1", AccountID: account, Method: method,
+	err = allApps(f.st, org).PutHold(context.Background(), store.ApprovalHold{ID: id, OrgID: org, GrantID: "g1", AccountID: account, Method: method,
 		Pattern: req.Pattern, Summary: "test", RequestHash: hash, MaskedRequest: masked, State: "pending",
 		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)})
 	if err != nil {

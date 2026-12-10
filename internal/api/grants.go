@@ -86,7 +86,11 @@ func (s *Service) RevokeGrant(ctx context.Context, a Actor, id string) error {
 		return err
 	}
 	ctx = a.with(ctx)
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		g, err := tx.Grant(ctx, id)
 		if err == nil && g.OrgID != a.Org {
 			err = store.ErrNotFound
@@ -110,7 +114,7 @@ func (s *Service) RevokeGrant(ctx context.Context, a Actor, id string) error {
 		if c, err := tx.OAuthClient(ctx, g.ClientID); err == nil {
 			name = c.Name
 		}
-		if err := tx.DeleteGrant(ctx, g.ID); err != nil {
+		if err := sc.In(tx).DeleteGrant(ctx, g.ID); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(audit.WithAgent(ctx, g.ClientID, name, g.ID), audit.Entry{OrgID: a.Org, Actor: a.Name,

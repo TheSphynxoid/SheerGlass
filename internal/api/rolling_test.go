@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"maps"
 	"net/http"
 	"slices"
@@ -91,7 +92,7 @@ func noU1Fields(t *testing.T, body string) {
 func fragmentHashes(t *testing.T, f *fixture, app string) map[string]string {
 	t.Helper()
 	var raw string
-	if err := f.st.Q().QueryRowContext(context.Background(), `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
 		org, app, f.nodeID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +333,7 @@ func trustedProxies(t *testing.T, caddy model.Container) []string {
 // change: the flag is stored and the node is recomposed all the same.
 func TestRollingPollSurvivesAFailedAudit(t *testing.T) {
 	f, _, g := rollingFixture(t)
-	if _, err := f.st.Q().ExecContext(context.Background(),
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(),
 		`CREATE TRIGGER audit_down BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'audit down'); END`); err != nil {
 		t.Fatal(err)
 	}

@@ -23,7 +23,7 @@ func TestSchemaVersionAndSnapshot(t *testing.T) {
 	if err != nil || got != latest {
 		t.Fatalf("SchemaVersion = %d, %v; want %d", got, err, latest)
 	}
-	if _, err := st.Q().ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'future',0)`); err != nil {
+	if _, err := st.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'future',0)`); err != nil {
 		t.Fatal(err)
 	}
 	// The snapshot is taken while the store is still open (as during an upgrade).
@@ -66,7 +66,7 @@ func TestOpenCurrentRefusesAnotherSchema(t *testing.T) {
 	}
 	cur.Close()
 	latest, _ := LatestMigration()
-	if _, err := s.DB().Exec(`DELETE FROM schema_migrations WHERE version=?`, latest); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM schema_migrations WHERE version=?`, latest); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

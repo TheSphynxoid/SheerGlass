@@ -201,7 +201,7 @@ func TestFillInRequest(t *testing.T) {
 	if err := svc.FillSecret(ctx, agent, "sh", id, pipeValue); err == nil {
 		t.Error("an agent filled a secret")
 	}
-	if _, err := h.st.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+	if _, err := store.Unscoped(h.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 		org, "sh", 1, 1, h.person.ID); err != nil {
 		t.Fatal(err)
 	}

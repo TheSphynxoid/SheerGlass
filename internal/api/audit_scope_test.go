@@ -161,7 +161,7 @@ func insertOldAudit(t *testing.T, st *store.Store, org string, ver int, prev str
 	}
 	sum := sha256.Sum256(append([]byte(prev), b...))
 	h := hex.EncodeToString(sum[:])
-	if _, err := st.DB().Exec(`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		org, seq, "owner", source, ver, action, target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}

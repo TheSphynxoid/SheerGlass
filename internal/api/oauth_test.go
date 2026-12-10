@@ -658,7 +658,7 @@ func TestOAuthNeverLogsSecrets(t *testing.T) {
 		}
 	}
 	var trail strings.Builder
-	rows, err := e.f.st.Q().QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
+	rows, err := store.Unscoped(e.f.st, "test").QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,7 +754,7 @@ func TestSweepOAuth(t *testing.T) {
 	ctx := context.Background()
 	stale := e.register(t, "Stale agent", "http://127.0.0.1/cb")
 	dc, _ := e.startDevice(t, cliClientID, "read")
-	if err := e.f.st.PutHold(ctx, store.ApprovalHold{ID: "h1", OrgID: org, GrantID: "g", AccountID: "a", Method: "M", RequestHash: "x",
+	if err := allApps(e.f.st, org).PutHold(ctx, store.ApprovalHold{ID: "h1", OrgID: org, GrantID: "g", AccountID: "a", Method: "M", RequestHash: "x",
 		State: "pending", CreatedAt: e.clk.Now(), ExpiresAt: e.clk.Now().Add(15 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
@@ -786,7 +786,7 @@ func TestSweepOAuth(t *testing.T) {
 		for _, q := range []string{`SELECT COUNT(*) FROM agent_grants WHERE id=?`, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`,
 			`SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, `SELECT COUNT(*) FROM oauth_codes WHERE grant_id=?`} {
 			var c int
-			if err := e.f.st.Q().QueryRowContext(ctx, q, g).Scan(&c); err != nil {
+			if err := store.Unscoped(e.f.st, "test").QueryRowContext(ctx, q, g).Scan(&c); err != nil {
 				t.Fatal(err)
 			}
 			n += c
@@ -811,8 +811,8 @@ func TestSweepOAuth(t *testing.T) {
 		t.Errorf("the live grant was swept: %v", err)
 	}
 	var tokens, refresh int
-	_ = e.f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`, liveGrant).Scan(&tokens)
-	_ = e.f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, liveGrant).Scan(&refresh)
+	_ = store.Unscoped(e.f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`, liveGrant).Scan(&tokens)
+	_ = store.Unscoped(e.f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, liveGrant).Scan(&refresh)
 	if tokens != 0 || refresh != 2 {
 		t.Errorf("live grant after the sweep: %d access tokens (want 0: all expired), %d refresh tokens (want 2: kept while it lives)", tokens, refresh)
 	}

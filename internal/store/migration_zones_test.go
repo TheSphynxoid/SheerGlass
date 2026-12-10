@@ -20,12 +20,12 @@ func reapply0013(t *testing.T, rows map[string]map[string]string) *Store {
 	}
 	for org, kv := range rows {
 		for k, v := range kv {
-			if _, err := s.DB().Exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,?,?,1,'owner')`, org, k, v); err != nil {
+			if _, err := s.db.Exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,?,?,1,'owner')`, org, k, v); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	if _, err := s.DB().Exec(`DELETE FROM schema_migrations WHERE version=13`); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM schema_migrations WHERE version=13`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -40,7 +40,7 @@ func reapply0013(t *testing.T, rows map[string]map[string]string) *Store {
 func settingValue(t *testing.T, s *Store, org, key string) (string, bool) {
 	t.Helper()
 	var v string
-	err := s.DB().QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key=?`, org, key).Scan(&v)
+	err := s.db.QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key=?`, org, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false
 	}

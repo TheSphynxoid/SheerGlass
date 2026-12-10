@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"io"
 	"log"
 	"net/http"
@@ -472,7 +473,7 @@ func TestNoSilentDowngrade(t *testing.T) {
 		}
 	}
 	// A key that cannot be sealed to is never answered with plaintext.
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
 		seal.EncodePublic(seal.PublicKey{1}), org, f.nodeID); err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +562,7 @@ func TestSealingNeverLogsOrAuditsSecrets(t *testing.T) {
 	f := sealedGalerie(t)
 	ctx := context.Background()
 	f.keyNode(t)
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
 		seal.EncodePublic(seal.PublicKey{1}), org, f.nodeID); err != nil {
 		t.Fatal(err)
 	}

@@ -481,7 +481,7 @@ func TestJobLastFireSavedWithTheRun(t *testing.T) {
 	b := baseTime()
 	f.tick(t, b.Add(-30*time.Minute))
 	// Saving the job's state fails: the run must not be kept either.
-	if _, err := f.st.DB().ExecContext(ctx, `CREATE TRIGGER block_job_state BEFORE UPDATE ON job_state
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER block_job_state BEFORE UPDATE ON job_state
 		BEGIN SELECT RAISE(ABORT, 'job_state blocked'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +491,7 @@ func TestJobLastFireSavedWithTheRun(t *testing.T) {
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
 		t.Fatalf("a run was kept without its last fire: %+v", rs)
 	}
-	if _, err := f.st.DB().ExecContext(ctx, `DROP TRIGGER block_job_state`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DROP TRIGGER block_job_state`); err != nil {
 		t.Fatal(err)
 	}
 	f.tick(t, b.Add(30*time.Second))

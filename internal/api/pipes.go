@@ -272,7 +272,7 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if err := s.vault.Set(ctx, in, app, name, value, a.Name); err != nil {
 			return err
 		}
-		if err := tx.FinishHold(ctx, id); err != nil {
+		if err := in.FinishHold(ctx, id); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.fill", Target: id, App: app,

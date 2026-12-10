@@ -392,7 +392,7 @@ func TestRefreshInvalidGrantAsksToLogInAgain(t *testing.T) {
 	if len(gs) != 1 {
 		t.Fatalf("grants = %d", len(gs))
 	}
-	if err := e.st.DeleteGrant(context.Background(), gs[0].ID); err != nil { // revoked meanwhile
+	if err := allApps(e.st, api.DefaultOrg).DeleteGrant(context.Background(), gs[0].ID); err != nil { // revoked meanwhile
 		t.Fatal(err)
 	}
 	e.h.stderr.Reset()

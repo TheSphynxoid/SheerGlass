@@ -88,6 +88,15 @@ code:
   one before it). Never edit a released migration; add a new one, then run
   `go test ./internal/store/ -run TestMigrationsAreNotEdited -update` to
   append it to `migrations.sum`, and commit both.
+- `internal/store` keeps organisations and apps apart. Raw SQL lives only
+  in `internal/store`: everything else reaches an organisation's rows
+  through a handle (`store.For`, `ForNode`), and `TestStoreScopedOnly`
+  fails on a new raw query, a new maker of handles outside its allowlist,
+  or a store method on an owned table that is not the handle's (a box-wide
+  one goes in `storeExceptions` with its reason). `TestScopedHandleNeverLeaks`
+  calls every handle method against two organisations of two apps and two
+  nodes each; a new handle method needs a fixture there, aimed at the
+  other organisation, app and node.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in
