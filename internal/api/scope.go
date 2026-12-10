@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
@@ -75,6 +76,7 @@ var systemScopeCallers = map[string]string{
 	// in use span every app of the organisation.
 	"Service.deploy":         "composition and the domain clash check read every app placed on the nodes; the app's own writes use the caller's scope",
 	"Service.recomposeWith":  "a node's assignment carries every app placed on it",
+	"Service.checkedBehind":  "a node's stored assignment is checked, before it is served, against every fragment on the node (every app placed on it)",
 	"Service.publish":        "the tunnel's routes are every app's exposed hosts",
 	"Service.hostAppsStrict": "which app uses a host must see every app, or a DNS delete fails open",
 	"Service.fragmentNodes":  "a backup settings change recomposes every node holding any app's fragment",
@@ -84,11 +86,13 @@ var systemScopeCallers = map[string]string{
 	"Service.JobTick":    "the scheduler fires every app's jobs",
 	"Service.startRun":   "a scheduled run acts for the spec's author (TriggerSchedule); a person's run uses their scope",
 	"Service.nodeRun":    "a node reads its own run by id; the node check follows the read",
+	"Service.nodeRuns":   "a node's fetch first finishes every app's lost runs (the sweep is SheerGlass's, not the node's)",
 	"Service.startedRun": "a node reports its own run started",
 	"Service.prepareRun": "a node's run is prepared from its app's spec, whoever queued it",
 	"Server.track":       "a node's report settles the deployments of every app placed on it",
 
 	// The legacy backfill seals fragments of every app.
+	"Service.ResealAll":     "at start, SheerGlass backfills every app's legacy fragments and reseals each node's assignment against every fragment on it",
 	"Service.readLegacyApp": "the legacy backfill reads every app's overrides",
 	"Service.legacySpec":    "the legacy backfill reads the spec each fragment ran",
 
@@ -107,7 +111,6 @@ var systemScopeCallers = map[string]string{
 	// The organisation's own audit entries, which carry no app id.
 	"Service.lastWriter":      "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",
 	"Service.recordUnchecked": "the legacy backfill's own marker entries, read so each is written once",
-	"Service.legacyWarnings":  "Status's legacy-sealing warnings, from the backfill's own entries (every app); Status keeps only the caller's apps' warnings",
 	"Service.PlatformAudit":   "the operator reads the platform organisation's log (an operator route; the method checks the operator)",
 }
 
@@ -145,6 +148,39 @@ type fragmentRow struct {
 func fragments(ctx context.Context, sc *store.Scoped) ([]fragmentRow, error) {
 	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app, node_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []fragmentRow
+	for rows.Next() {
+		var f fragmentRow
+		if err := rows.Scan(&f.app, &f.node, &f.fragment); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// appFragments lists app's stored fragments through sc, by node: none
+// for an app outside sc's apps.
+func appFragments(ctx context.Context, sc *store.Scoped, app string) ([]fragmentRow, error) {
+	return scanFragments(sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
+		ORDER BY node_id`, sql.Named("app", app)))
+}
+
+// nodeFragments lists the stored fragments of sc's apps on nodeID, by
+// app. Composition reads them through a handle on every app (a node's
+// assignment carries every app placed on it).
+func nodeFragments(ctx context.Context, sc *store.Scoped, nodeID string) ([]fragmentRow, error) {
+	return scanFragments(sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND node_id=@node
+		ORDER BY app`, sql.Named("node", nodeID)))
+}
+
+func scanFragments(rows *sql.Rows, err error) ([]fragmentRow, error) {
 	if err != nil {
 		return nil, err
 	}

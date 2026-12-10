@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
@@ -363,8 +364,9 @@ const (
 // caller closes it. It is refused (KindConflict) when org already has
 // maxOrgLogFollows open, or a node it would ask already serves
 // maxNodeLogFollows.
-func (s *Service) followLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, org, app, service string, since time.Duration) (io.ReadCloser, error) {
-	cs, _, sel, err := s.logContainers(ctx, org, app, service)
+func (s *Service) followLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, sc *store.Scoped, app, service string, since time.Duration) (io.ReadCloser, error) {
+	org := sc.Org()
+	cs, _, sel, err := s.logContainers(ctx, sc, app, service)
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +385,7 @@ func (s *Service) followLogs(ctx context.Context, snap *settings.Snapshot, q *te
 		return nil, err
 	}
 	t0 := s.now()
-	past, err := s.pastLogs(ctx, snap, q, org, app, service, since, t0)
+	past, err := s.pastLogs(ctx, snap, q, sc, app, service, since, t0)
 	if err != nil {
 		s.releaseFollow(org)
 		return nil, err
@@ -398,7 +400,7 @@ func (s *Service) followLogs(ctx context.Context, snap *settings.Snapshot, q *te
 	if base <= 0 {
 		base = defaultFollowBackoff
 	}
-	tr := &followTracker{s: s, live: live, org: org, app: app, service: service, t0: t0, base: base, nodes: map[string]*trackedNode{}}
+	tr := &followTracker{s: s, live: live, sc: sc, org: org, app: app, service: service, t0: t0, base: base, nodes: map[string]*trackedNode{}}
 	for _, node := range holding {
 		live.ask(node, names.of(node), sel, cs[node], t0, false)
 		tr.nodes[node] = &trackedNode{askedAt: t0, delay: base}
@@ -529,8 +531,10 @@ func (f *followReader) Close() error {
 // followTracker keeps a follow's live part on the nodes holding its app.
 // Only its run goroutine uses it once the follow started.
 type followTracker struct {
-	s                 *Service
-	live              *liveLogs
+	s    *Service
+	live *liveLogs
+	// sc is the reader's handle: the app's nodes are tracked through it.
+	sc                *store.Scoped
 	org, app, service string
 	t0                time.Time
 	base              time.Duration
@@ -570,7 +574,7 @@ func (tr *followTracker) run(ctx context.Context, every time.Duration, done chan
 // app's nodes call for now: a service named before it was deployed is a
 // service's. A failed lookup waits for the next check.
 func (tr *followTracker) check(ctx context.Context) {
-	cs, _, sel, err := tr.s.logContainers(ctx, tr.org, tr.app, tr.service)
+	cs, _, sel, err := tr.s.logContainers(ctx, tr.sc, tr.app, tr.service)
 	if err != nil {
 		return
 	}

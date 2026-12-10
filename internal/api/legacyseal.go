@@ -83,24 +83,28 @@ type legacyApp struct {
 // legacyRow is one stored fragment.
 type legacyRow struct{ app, node, raw, deployment string }
 
-// backfillSecretEnv fills in SecretEnv of org's fragments stored before
-// sealing, and returns the nodes whose fragments it changed. Each fragment
-// is handled on its own: one that cannot be read or written is recorded
-// (legacyUncheckedAction, a Status warning) and the others go on. A
-// fragment another write changed meanwhile is left as it is.
-func (s *Service) backfillSecretEnv(ctx context.Context, org string) ([]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, node_id, fragment, deployment FROM app_fragments WHERE org_id=? ORDER BY app, node_id`, org)
+// backfillSecretEnv fills in SecretEnv of the fragments of all's apps
+// stored before sealing, and returns the nodes whose fragments it changed.
+// all is a handle on every app of the organisation (the backfill is
+// SheerGlass's own, at start). Each fragment is handled on its own: one
+// that cannot be read or written is recorded (legacyUncheckedAction, a
+// Status warning) and the others go on. A fragment another write changed
+// meanwhile is left as it is.
+func (s *Service) backfillSecretEnv(ctx context.Context, all *store.Scoped) ([]string, error) {
+	org := all.Org()
+	rows, err := all.Q().QueryContext(ctx, `SELECT app, node_id, fragment, deployment FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app, node_id`)
 	if err != nil {
 		return nil, err
 	}
-	var all []legacyRow
+	var stored []legacyRow
 	for rows.Next() {
 		var r legacyRow
 		if err := rows.Scan(&r.app, &r.node, &r.raw, &r.deployment); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		all = append(all, r)
+		stored = append(stored, r)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -112,8 +116,8 @@ func (s *Service) backfillSecretEnv(ctx context.Context, org string) ([]string, 
 	var nodes []string
 	var errs []error
 	s.unchecked.clearOrg(org)
-	for _, r := range all {
-		updated, err := s.backfillFragment(ctx, org, r, apps)
+	for _, r := range stored {
+		updated, err := s.backfillFragment(ctx, all, r, apps)
 		if err != nil {
 			// The cause names apps, nodes and containers, never values.
 			err = fmt.Errorf("fragment %s on %s: %w", r.app, r.node, err)
@@ -132,9 +136,10 @@ func (s *Service) backfillSecretEnv(ctx context.Context, org string) ([]string, 
 	return nodes, errors.Join(errs...)
 }
 
-// backfillFragment backfills one fragment; updated reports that it was
-// written.
-func (s *Service) backfillFragment(ctx context.Context, org string, r legacyRow, apps map[string]*legacyApp) (updated bool, err error) {
+// backfillFragment backfills one fragment, written through sc; updated
+// reports that it was written.
+func (s *Service) backfillFragment(ctx context.Context, sc *store.Scoped, r legacyRow, apps map[string]*legacyApp) (updated bool, err error) {
+	org := sc.Org()
 	var f model.Assignment
 	if err := json.Unmarshal([]byte(r.raw), &f); err != nil {
 		return false, errors.New("it cannot be read")
@@ -178,9 +183,11 @@ func (s *Service) backfillFragment(ctx context.Context, org string, r legacyRow,
 			return false, err
 		}
 	}
-	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		res, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=? AND fragment=?`,
-			string(b), org, r.app, r.node, r.raw)
+	err = sc.Tx(ctx, func(tx *store.Scoped) error {
+		res, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=@fragment
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+			AND app=@app AND node_id=@node AND fragment=@was`,
+			sql.Named("fragment", string(b)), sql.Named("app", r.app), sql.Named("node", r.node), sql.Named("was", r.raw))
 		if err != nil {
 			return err
 		}
@@ -188,7 +195,7 @@ func (s *Service) backfillFragment(ctx context.Context, org string, r legacyRow,
 			return err
 		}
 		updated = true
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacySealedAction, Target: r.app, App: r.app,
+		_, err = s.log.With(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacySealedAction, Target: r.app, App: r.app,
 			Data: map[string]any{"deployment": r.deployment, "node": r.node, "all_sealed": nonNil(allSealed)}})
 		return err
 	})
@@ -364,10 +371,11 @@ func (s *Service) legacyResource(ctx context.Context, org, appName string, app *
 //     (legacyUncheckedAction) and that fragment is still stored, from that
 //     deployment, and still names no secret env.
 //
-// keep, when not nil, keeps only the warnings of the apps it accepts.
-func (s *Service) legacyWarnings(ctx context.Context, org string, keep func(app string) bool) ([]Warning, error) {
+// They are of sc's apps alone: the entries and fragments are read through
+// sc, and the fragments this process could not check are kept to sc's.
+func (s *Service) legacyWarnings(ctx context.Context, sc *store.Scoped) ([]Warning, error) {
+	org := sc.Org()
 	var whole, unchecked []string
-	sc := s.systemScope(org)
 	es, err := s.log.List(ctx, sc, audit.Filter{Action: legacySealedAction})
 	if err != nil {
 		return nil, err
@@ -381,8 +389,9 @@ func (s *Service) legacyWarnings(ctx context.Context, org string, keep func(app 
 		}
 		dep, _ := e.Data["deployment"].(string)
 		var n int
-		if err := s.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_fragments WHERE org_id=? AND app=? AND deployment=?`,
-			org, e.Target, dep).Scan(&n); err != nil {
+		if err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_fragments
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND deployment=@deployment`,
+			sql.Named("app", e.Target), sql.Named("deployment", dep)).Scan(&n); err != nil {
 			return nil, err
 		}
 		if n > 0 {
@@ -400,8 +409,10 @@ func (s *Service) legacyWarnings(ctx context.Context, org string, keep func(app 
 		dep, _ := e.Data["deployment"].(string)
 		node, _ := e.Data["node"].(string)
 		var raw string
-		err := s.st.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=? AND deployment=?`,
-			org, e.Target, node, dep).Scan(&raw)
+		err := sc.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+			AND app=@app AND node_id=@node AND deployment=@deployment`,
+			sql.Named("app", e.Target), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -414,14 +425,14 @@ func (s *Service) legacyWarnings(ctx context.Context, org string, keep func(app 
 		}
 	}
 	for _, a := range s.unchecked.apps(org, "") {
-		if !slices.Contains(unchecked, a) {
+		if inScope(sc, a) && !slices.Contains(unchecked, a) {
 			unchecked = append(unchecked, a)
 		}
 	}
-	if keep != nil {
-		whole = slices.DeleteFunc(whole, func(a string) bool { return !keep(a) })
-		unchecked = slices.DeleteFunc(unchecked, func(a string) bool { return !keep(a) })
-	}
+	// An entry's target is its app; one outside sc's apps (an entry of the
+	// organisation's that names no app of sc's) is not sc's warning.
+	whole = slices.DeleteFunc(whole, func(a string) bool { return !inScope(sc, a) })
+	unchecked = slices.DeleteFunc(unchecked, func(a string) bool { return !inScope(sc, a) })
 	slices.Sort(whole)
 	slices.Sort(unchecked)
 	var out []Warning

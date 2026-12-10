@@ -72,26 +72,18 @@ func (s *Service) nodeStatuses(ctx context.Context, org, registry string, nodes 
 	if err != nil {
 		return out, nil // not a repository: nothing to compare
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, body FROM node_reports WHERE org_id=?`, org)
+	reports, err := s.st.NodeReports(ctx, org)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	hosts := map[string][]string{}
-	for rows.Next() {
-		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
-			return nil, err
-		}
+	for _, r := range reports {
 		var rep struct {
 			RegistryHosts []string `json:"registry_hosts"`
 		}
-		if json.Unmarshal([]byte(body), &rep) == nil && rep.RegistryHosts != nil {
-			hosts[id] = rep.RegistryHosts
+		if json.Unmarshal([]byte(r.Body), &rep) == nil && rep.RegistryHosts != nil {
+			hosts[r.NodeID] = rep.RegistryHosts
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	for i := range out {
 		if hs, ok := hosts[out[i].ID]; ok {

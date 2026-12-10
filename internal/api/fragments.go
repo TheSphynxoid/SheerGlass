@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -18,48 +20,24 @@ import (
 
 // replaceFragments makes frags (node id -> fragment) app's only fragments,
 // recomposes every node that gains, keeps or loses one, and returns those
-// nodes' new generations. It must run inside a transaction. plat (nil for
-// none) adds the platform containers; targets are the backup targets with
-// their passwords (see backupTargets).
+// nodes' new generations. It must run inside a transaction: tx, and the
+// two handles bound to it. plat (nil for none) adds the platform
+// containers; targets are the backup targets with their passwords (see
+// backupTargets).
 //
-// all is composition's handle, bound to tx: every app of the organisation,
-// since a node's assignment carries every app placed on it.
-func replaceFragments(ctx context.Context, tx *store.Store, all *store.Scoped, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
+// own is the deploy's handle: app's fragments are written through it,
+// and it reaches no other app's. all is composition's: every app of the
+// organisation, since a node's assignment carries every app placed on it.
+// tx is the store's own, for the node ring's rows (keys, assignments).
+func replaceFragments(ctx context.Context, tx *store.Store, own, all *store.Scoped, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
 	org := all.Org()
-	var affected []string
-	rows, err := tx.Q().QueryContext(ctx, `SELECT node_id FROM app_fragments WHERE org_id=? AND app=?`, org, app)
+	if own.Org() != org {
+		return nil, fmt.Errorf("fragments of %s: the deploy's handle and composition's name different organisations", app)
+	}
+	affected, err := writeFragments(ctx, own, app, deployment, frags)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		affected = append(affected, n)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Q().ExecContext(ctx, `DELETE FROM app_fragments WHERE org_id=? AND app=?`, org, app); err != nil {
-		return nil, err
-	}
-	for nodeID, f := range frags {
-		b, err := json.Marshal(f)
-		if err != nil {
-			return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, err)
-		}
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
-			VALUES(?,?,?,?,?,0,0)`, org, app, nodeID, string(b), deployment); err != nil {
-			return nil, err
-		}
-		affected = append(affected, nodeID)
-	}
-	slices.Sort(affected)
-	affected = slices.Compact(affected)
-
 	gens := map[string]int64{}
 	for _, nodeID := range affected {
 		a, err := compose(ctx, tx, all, nodeID, plat, targets)
@@ -78,13 +56,52 @@ func replaceFragments(ctx context.Context, tx *store.Store, all *store.Scoped, a
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET generation=? WHERE org_id=? AND app=? AND node_id=?`,
-			g, org, app, nodeID); err != nil {
+		if _, err := own.Q().ExecContext(ctx, `UPDATE app_fragments SET generation=@gen
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND node_id=@node`,
+			sql.Named("gen", g), sql.Named("app", app), sql.Named("node", nodeID)); err != nil {
 			return nil, err
 		}
 		gens[nodeID] = g
 	}
 	return gens, nil
+}
+
+// writeFragments replaces app's stored fragments with frags (node id ->
+// fragment) of deployment, through sc, and returns the nodes that had or
+// now have one, sorted. An app outside sc's apps is ErrOutOfScope: its
+// rows are neither read nor written. Run it inside sc's transaction.
+func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment string, frags map[string]*model.Assignment) ([]string, error) {
+	if err := sc.CheckApp(app); err != nil {
+		return nil, fmt.Errorf("fragments of %s: %w", app, err)
+	}
+	held, err := appFragments(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
+	var affected []string
+	for _, f := range held {
+		affected = append(affected, f.node)
+	}
+	if _, err := sc.Q().ExecContext(ctx, `DELETE FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app`,
+		sql.Named("app", app)); err != nil {
+		return nil, err
+	}
+	for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
+		b, err := json.Marshal(frags[nodeID])
+		if err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, err)
+		}
+		if _, err := sc.Q().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+			VALUES(@sg_org, @app, @node, @fragment, @deployment, 0, 0)`,
+			sql.Named("app", app), sql.Named("node", nodeID), sql.Named("fragment", string(b)),
+			sql.Named("deployment", deployment)); err != nil {
+			return nil, err
+		}
+		affected = append(affected, nodeID)
+	}
+	slices.Sort(affected)
+	return slices.Compact(affected), nil
 }
 
 // compose returns the union of nodeID's fragments with their apps' backup
@@ -93,39 +110,36 @@ func replaceFragments(ctx context.Context, tx *store.Store, all *store.Scoped, a
 // container before them then logs to sg-otel). Generation is left 0; it is
 // set from the store when served. It ends with finishAssignment: the U1
 // fields stamped for a rolling node, stripped for any other. all is the
-// handle on every app of the organisation, bound to q.
+// handle on every app of the organisation, bound where q is (q, the store
+// or its transaction, reads the node ring's rows): a handle on fewer apps
+// is refused, since the assignment it composed would drop the others'
+// containers from the node.
 func compose(ctx context.Context, q *store.Store, all *store.Scoped, nodeID string, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
 	org := all.Org()
+	if !all.AppSet().All {
+		return nil, fmt.Errorf("assignment of %s: composition needs a handle on every app of the organisation", nodeID)
+	}
 	rolling, err := nodeRolling(ctx, q, org, nodeID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Q().QueryContext(ctx, `SELECT app, fragment FROM app_fragments WHERE org_id=? AND node_id=? ORDER BY app`, org, nodeID)
+	rows, err := nodeFragments(ctx, all, nodeID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := &model.Assignment{NodeID: nodeID, Containers: []model.Container{}, Networks: []model.NetworkSpec{}, Volumes: []model.VolumeSpec{}}
 	var apps []string
 	frags := map[string]*model.Assignment{}
-	for rows.Next() {
-		var app, raw string
-		if err := rows.Scan(&app, &raw); err != nil {
-			return nil, err
-		}
+	for _, r := range rows {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, err)
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
 		}
 		out.Containers = append(out.Containers, f.Containers...)
 		out.Networks = append(out.Networks, f.Networks...)
 		out.Volumes = append(out.Volumes, f.Volumes...)
-		apps, frags[app] = append(apps, app), &f
+		apps, frags[r.app] = append(apps, r.app), &f
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
 	for _, app := range apps {
 		jobs, err := backupJobs(ctx, all, app, frags[app], targets)
 		if err != nil {
@@ -134,7 +148,7 @@ func compose(ctx context.Context, q *store.Store, all *store.Scoped, nodeID stri
 		out.Backups = append(out.Backups, jobs...)
 	}
 	if plat != nil && plat.nodeID == nodeID {
-		if err := plat.add(ctx, q, all, rolling, out); err != nil {
+		if err := plat.add(ctx, all, rolling, out); err != nil {
 			return nil, err
 		}
 	}

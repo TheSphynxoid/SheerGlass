@@ -89,7 +89,7 @@ func (s *Service) statusApps(ctx context.Context, sc *store.Scoped) ([]AppStatus
 		if len(ds) > 0 {
 			out[i].LatestDeployment = toDeployment(ds[0])
 		}
-		if out[i].Volumes, err = s.appVolumes(ctx, sc.Org(), out[i].Name); err != nil {
+		if out[i].Volumes, err = s.appVolumes(ctx, sc, out[i].Name); err != nil {
 			return nil, err
 		}
 	}
@@ -133,21 +133,16 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 	if out.Nodes, err = s.nodeStatuses(ctx, org, snap.Registry, nodes); err != nil {
 		return Status{}, err
 	}
-	keep := func(app string) bool { return inScope(sc, app) }
-	legacy, err := s.legacyWarnings(ctx, org, keep)
+	legacy, err := s.legacyWarnings(ctx, sc)
 	if err != nil {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, legacy...)
-	older, err := olderBuildWarnings(ctx, s.st, org)
+	older, err := olderBuildWarnings(ctx, s.st, sc)
 	if err != nil {
 		return Status{}, err
 	}
-	for _, w := range older {
-		if keep(w.Key) {
-			out.Warnings = append(out.Warnings, w)
-		}
-	}
+	out.Warnings = append(out.Warnings, older...)
 	return out, nil
 }
 
@@ -209,12 +204,12 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 	} else if kind != "" {
 		out.Warnings = append(out.Warnings, Warning{Kind: kind, Message: msg})
 	}
-	legacy, err := s.legacyWarnings(ctx, org, nil)
+	legacy, err := s.legacyWarnings(ctx, sc)
 	if err != nil {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, legacy...)
-	older, err := olderBuildWarnings(ctx, s.st, org)
+	older, err := olderBuildWarnings(ctx, s.st, sc)
 	if err != nil {
 		return Status{}, err
 	}

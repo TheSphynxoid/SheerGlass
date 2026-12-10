@@ -98,9 +98,9 @@ func jobRequest(j spec.Job) RunRequest {
 	return req
 }
 
-// JobTick fires the jobs that are due at now, in every org with a stored
-// spec and every app whose latest spec has jobs; it first marks each
-// org's lost runs failed, judged at now. The state of a job no longer in
+// JobTick fires the jobs that are due at now, in every org's apps whose
+// latest spec has jobs; it first marks each org's lost runs failed,
+// judged at now. The state of a job no longer in
 // its app's spec is forgotten, so a job added again starts afresh. A job
 // with no state, or whose schedule or timezone changed since, is recorded
 // as fired at now without firing, so it waits for its next time. A job's
@@ -117,22 +117,23 @@ func jobRequest(j spec.Job) RunRequest {
 // does not stop the others; the failures are returned together, each
 // naming its org, app and job (never an env or secret value).
 func (s *Service) JobTick(ctx context.Context, now time.Time) error {
-	orgs, err := s.distinct(ctx, `SELECT DISTINCT org_id FROM specs ORDER BY org_id`)
+	orgs, err := s.st.Orgs(ctx)
 	if err != nil {
 		return fmt.Errorf("jobs: orgs: %w", err)
 	}
 	var errs []error
 	fail := func(err error) { errs = append(errs, err) }
-	for _, org := range orgs {
-		if err := s.sweepLostRuns(ctx, org, now); err != nil {
+	for _, o := range orgs {
+		org := o.ID
+		sc := s.systemScope(org)
+		if err := s.sweepLostRuns(ctx, sc, now); err != nil {
 			fail(fmt.Errorf("jobs: org %s: lost runs: %w", org, err))
 		}
-		apps, err := s.distinct(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=? ORDER BY app`, org)
+		apps, err := specApps(ctx, sc)
 		if err != nil {
 			fail(fmt.Errorf("jobs: org %s: apps: %w", org, err))
 			continue
 		}
-		sc := s.systemScope(org)
 		for _, app := range apps {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -158,24 +159,6 @@ func (s *Service) JobTick(ctx context.Context, now time.Time) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// distinct runs q, which selects one text column.
-func (s *Service) distinct(ctx context.Context, q string, args ...any) ([]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
 }
 
 // jobScheduleKey is what a job's last fire is counted under: a change to

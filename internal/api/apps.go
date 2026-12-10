@@ -283,7 +283,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
 	}
-	full, err := s.fullVolumes(ctx, a.Org, sp)
+	full, err := s.fullVolumes(ctx, sc, sp)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -305,7 +305,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// Composition, and the routes a new domain must not clash with, span
 	// every app of the organisation.
 	all := s.systemScope(a.Org)
-	msg, err := checkExposed(ctx, s.st, all, snap, sp, frags, nodes)
+	msg, err := checkExposed(ctx, all, snap, sp, frags, nodes)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -388,7 +388,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if !reflect.DeepEqual(cur.Backup.Targets, snap.Backup.Targets) {
 			return errDeployRetry{fmt.Sprintf("the backup targets changed while app %s was deploying; deploy again", app)}
 		}
-		msg, err := checkExposed(ctx, tx, all.In(tx), cur, sp, frags, nodes)
+		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes)
 		if err != nil {
 			return err
 		}
@@ -437,7 +437,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err := s.supersede(ctx, tx, txs, a, app, depID); err != nil {
 			return err
 		}
-		if gens, err = replaceFragments(ctx, tx, all.In(tx), app, depID, frags, plat, targets); err != nil {
+		if gens, err = replaceFragments(ctx, tx, txs, all.In(tx), app, depID, frags, plat, targets); err != nil {
 			return err
 		}
 		now := time.Now()
@@ -449,7 +449,8 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err := txs.PutDeployment(ctx, d); err != nil {
 			return err
 		}
-		log := s.log.In(tx)
+		// The deploy's entries are about app: written through its handle.
+		log := s.log.In(tx).With(txs)
 		if _, err := log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "spec.put", Target: app, App: app,
 			Data: map[string]any{"version": version, "digest": digest}}); err != nil {
 			return err
@@ -553,7 +554,7 @@ func (s *Service) supersede(ctx context.Context, tx *store.Store, sc *store.Scop
 		if err := sc.PutDeployment(ctx, d); err != nil {
 			return err
 		}
-		if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed",
+		if _, err := s.log.In(tx).With(sc).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed",
 			Target: app, App: app, Data: map[string]any{"deployment": d.ID, "error": msg, "superseded_by": depID}}); err != nil {
 			return err
 		}

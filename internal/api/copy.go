@@ -246,7 +246,6 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 // copyVolume finds the node holding app and the spec of its volume
 // resource volume, from the app's live fragments.
 func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume string) (string, model.VolumeSpec, error) {
-	org := sc.Org()
 	sp, err := storedApp(ctx, sc, app)
 	if err != nil {
 		return "", model.VolumeSpec{}, err
@@ -261,29 +260,21 @@ func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume 
 	if res.Volume == nil {
 		return "", model.VolumeSpec{}, serviceErr(KindInvalid, "resource %q of %s is not a volume", volume, app)
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=? ORDER BY node_id`, org, app)
+	frags, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return "", model.VolumeSpec{}, err
 	}
-	defer rows.Close()
 	want := "sg-" + app + "-" + volume
-	for rows.Next() {
-		var node, raw string
-		if err := rows.Scan(&node, &raw); err != nil {
-			return "", model.VolumeSpec{}, err
-		}
+	for _, fr := range frags {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			return "", model.VolumeSpec{}, fmt.Errorf("fragment %s on %s: %w", app, node, err)
+		if err := json.Unmarshal([]byte(fr.fragment), &f); err != nil {
+			return "", model.VolumeSpec{}, fmt.Errorf("fragment %s on %s: %w", app, fr.node, err)
 		}
 		for _, v := range f.Volumes {
 			if v.Name == want {
-				return node, v, nil
+				return fr.node, v, nil
 			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", model.VolumeSpec{}, err
 	}
 	return "", model.VolumeSpec{}, serviceErr(KindNotFound, "volume %q of %s is not deployed on any node: deploy the app first", volume, app)
 }

@@ -58,19 +58,20 @@ func putVolumeUsage(ctx context.Context, tx *store.Store, org, nodeID string, vo
 	return nil
 }
 
-// volumeUsed is the highest use any node reported for the volume, and
-// whether any did.
-func (s *Service) volumeUsed(ctx context.Context, org, name string) (int64, bool, error) {
+// volumeUsed is the highest use any node of sc's organisation reported
+// for the volume, and whether any did.
+func (s *Service) volumeUsed(ctx context.Context, sc *store.Scoped, name string) (int64, bool, error) {
 	var used sql.NullInt64
-	err := s.st.Q().QueryRowContext(ctx, `SELECT MAX(used_bytes) FROM volume_usage WHERE org_id=? AND name=?`,
-		org, name).Scan(&used)
+	err := sc.Q().QueryRowContext(ctx, `SELECT MAX(used_bytes) FROM volume_usage WHERE org_id=@sg_org AND name=@name`,
+		sql.Named("name", name)).Scan(&used)
 	return used.Int64, used.Valid, err
 }
 
 // fullVolumes returns a message naming every capped volume of a that its
 // latest reported use has filled, or "" if none. The cap is the one a asks
-// for, so raising it in the spec lets the deploy through.
-func (s *Service) fullVolumes(ctx context.Context, org string, a *spec.App) (string, error) {
+// for, so raising it in the spec lets the deploy through. sc is the
+// deploy's handle.
+func (s *Service) fullVolumes(ctx context.Context, sc *store.Scoped, a *spec.App) (string, error) {
 	var full []string
 	for _, rn := range slices.Sorted(maps.Keys(a.Resources)) {
 		r := a.Resources[rn]
@@ -82,7 +83,7 @@ func (s *Service) fullVolumes(ctx context.Context, org string, a *spec.App) (str
 			continue // a bad size is reported by resolve; no size grows
 		}
 		name := "sg-" + a.Name + "-" + rn
-		used, ok, err := s.volumeUsed(ctx, org, name)
+		used, ok, err := s.volumeUsed(ctx, sc, name)
 		if err != nil {
 			return "", err
 		}
@@ -98,38 +99,29 @@ func (s *Service) fullVolumes(ctx context.Context, org string, a *spec.App) (str
 }
 
 // appVolumes returns the latest reported use of the volumes in app's
-// fragments, sorted by name.
-func (s *Service) appVolumes(ctx context.Context, org, app string) ([]VolumeStatus, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, org, app)
+// fragments, sorted by name; none for an app outside sc's apps.
+func (s *Service) appVolumes(ctx context.Context, sc *store.Scoped, app string) ([]VolumeStatus, error) {
+	frags, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}
 	type key struct{ node, name string }
 	var keys []key
-	for rows.Next() {
-		var node, raw string
-		if err := rows.Scan(&node, &raw); err != nil {
-			rows.Close()
-			return nil, err
-		}
+	for _, fr := range frags {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("fragment %s on %s: %w", app, node, err)
+		if err := json.Unmarshal([]byte(fr.fragment), &f); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", app, fr.node, err)
 		}
 		for _, v := range f.Volumes {
-			keys = append(keys, key{node, v.Name})
+			keys = append(keys, key{fr.node, v.Name})
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	out := []VolumeStatus{}
 	for _, k := range keys {
 		v := VolumeStatus{Name: k.name}
-		err := s.st.Q().QueryRowContext(ctx, `SELECT used_bytes, cap_bytes FROM volume_usage
-			WHERE org_id=? AND node_id=? AND name=?`, org, k.node, k.name).Scan(&v.UsedBytes, &v.CapBytes)
+		err := sc.Q().QueryRowContext(ctx, `SELECT used_bytes, cap_bytes FROM volume_usage
+			WHERE org_id=@sg_org AND node_id=@node AND name=@name`,
+			sql.Named("node", k.node), sql.Named("name", k.name)).Scan(&v.UsedBytes, &v.CapBytes)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue // not measured yet
 		}

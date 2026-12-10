@@ -23,7 +23,7 @@ type fakeFollower struct {
 func startFollow(t *testing.T, f *fixture, nodes ...fakeFollower) *liveLogs {
 	t.Helper()
 	svc := f.srv.Service()
-	cs, _, sel, err := svc.logContainers(context.Background(), org, "galerie", "")
+	cs, _, sel, err := svc.logContainers(context.Background(), allApps(f.st, org), "galerie", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestPastReadUntilGoesToNodes(t *testing.T) {
 	defer cancel()
 	ch := make(chan error, 1)
 	go func() {
-		rc, err := f.srv.Service().readNodeLogs(ctx, org, "galerie", "", time.Hour, until, []string{f.nodeID})
+		rc, err := f.srv.Service().readNodeLogs(ctx, allApps(f.st, org), "galerie", "", time.Hour, until, []string{f.nodeID})
 		if err == nil {
 			_, err = io.ReadAll(rc)
 			rc.Close()

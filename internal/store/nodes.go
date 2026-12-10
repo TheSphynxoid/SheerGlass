@@ -30,3 +30,24 @@ func (s *Store) NodeReports(ctx context.Context, org string) ([]NodeReport, erro
 	}
 	return out, rows.Err()
 }
+
+// RollingNodeReports is NodeReports of org's nodes whose agent said it can
+// roll a container (nodes.rolling), ordered by node id.
+func (s *Store) RollingNodeReports(ctx context.Context, org string) ([]NodeReport, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT r.node_id, r.body FROM node_reports r
+		JOIN nodes n ON n.org_id=r.org_id AND n.id=r.node_id
+		WHERE r.org_id=? AND n.rolling<>0 ORDER BY r.node_id`, org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NodeReport
+	for rows.Next() {
+		var r NodeReport
+		if err := rows.Scan(&r.NodeID, &r.Body); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

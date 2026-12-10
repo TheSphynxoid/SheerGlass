@@ -256,7 +256,7 @@ func TestPre011ResealCutShortIsSealedAtTheNextStart(t *testing.T) {
 			ctx := context.Background()
 			asPre011(t, f)
 			k := f.keyNode(t)
-			if _, err := f.srv.service.backfillSecretEnv(ctx, org); err != nil {
+			if _, err := f.srv.service.backfillSecretEnv(ctx, allApps(f.st, org)); err != nil {
 				t.Fatal(err)
 			}
 			if body, _ := f.storedBody(t); !strings.Contains(body, sessionSecret) {
@@ -499,7 +499,7 @@ func TestPre011UnreadableOverridesSealWhole(t *testing.T) {
 	}
 	// The backfill alone while they cannot be read (the reseal reads them
 	// too), then the start's reseal.
-	if _, err := f.srv.service.backfillSecretEnv(ctx, org); err != nil {
+	if _, err := f.srv.service.backfillSecretEnv(ctx, allApps(f.st, org)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.Q().ExecContext(ctx, `ALTER TABLE overrides_gone RENAME TO overrides`); err != nil {

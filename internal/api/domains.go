@@ -211,7 +211,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 			return ch, err
 		}
 		if ingID := ingressNodeID(snap, nodes); ingID != "" {
-			others, err := nodeRoutes(ctx, s.st, sc, ingID, app)
+			others, err := nodeRoutes(ctx, sc, ingID, app)
 			if err != nil {
 				return ch, err
 			}

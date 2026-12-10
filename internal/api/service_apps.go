@@ -230,7 +230,7 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 	if d.Deployments, err = s.deployments(ctx, sc, app, DefaultDeployments); err != nil {
 		return AppDetail{}, err
 	}
-	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, sc.Org(), app); err != nil {
+	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, sc, app); err != nil {
 		return AppDetail{}, err
 	}
 	return d, nil

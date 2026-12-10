@@ -273,11 +273,16 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 	if err != nil {
 		return nil, err
 	}
+	// The app's nodes and containers are read through the reader's handle.
+	sc, err := s.scope(ctx, a, authz.LogsRead)
+	if err != nil {
+		return nil, err
+	}
 	q := s.telemetryQuery(org, snap)
 	if follow {
-		return s.followLogs(ctx, snap, q, org, app, service, since)
+		return s.followLogs(ctx, snap, q, sc, app, service, since)
 	}
-	return s.pastLogs(ctx, snap, q, org, app, service, since, s.now())
+	return s.pastLogs(ctx, snap, q, sc, app, service, since, s.now())
 }
 
 // handleMetrics answers GET /v1/apps/{app}/metrics (Service.Metrics).

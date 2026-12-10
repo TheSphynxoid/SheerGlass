@@ -99,33 +99,24 @@ type hostedRoute struct {
 	network string
 }
 
-// nodeRoutes lists the routes of every app with a fragment on nodeID, from
-// each app's latest spec (sorted by app, then domain), skipping app skip.
-func nodeRoutes(ctx context.Context, q *store.Store, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
-	org := all.Org()
-	rows, err := q.Q().QueryContext(ctx, `SELECT app, fragment FROM app_fragments WHERE org_id=? AND node_id=? ORDER BY app`, org, nodeID)
+// nodeRoutes lists the routes of every app of all with a fragment on
+// nodeID, from each app's latest spec (sorted by app, then domain),
+// skipping app skip. all is a handle on every app of the organisation
+// for the ingress (every app's routes), or the caller's for its own.
+func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
+	rows, err := nodeFragments(ctx, all, nodeID)
 	if err != nil {
 		return nil, err
 	}
 	frags := map[string]model.Assignment{}
 	var apps []string
-	for rows.Next() {
-		var app, raw string
-		if err := rows.Scan(&app, &raw); err != nil {
-			rows.Close()
-			return nil, err
-		}
+	for _, r := range rows {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, err)
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
 		}
-		frags[app] = f
-		apps = append(apps, app)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+		frags[r.app] = f
+		apps = append(apps, r.app)
 	}
 	var out []hostedRoute
 	for _, app := range apps {
@@ -159,9 +150,9 @@ func nodeRoutes(ctx context.Context, q *store.Store, all *store.Scoped, nodeID, 
 // add appends the platform containers and network to a, the composed
 // assignment of the ingress node. rolling is whether the node's agent can
 // roll a container: its connector then has two slots (ingress.Platform).
-func (p *platform) add(ctx context.Context, q *store.Store, all *store.Scoped, rolling bool, a *model.Assignment) error {
+func (p *platform) add(ctx context.Context, all *store.Scoped, rolling bool, a *model.Assignment) error {
 	org := all.Org()
-	hosted, err := nodeRoutes(ctx, q, all, p.nodeID, "")
+	hosted, err := nodeRoutes(ctx, all, p.nodeID, "")
 	if err != nil {
 		return err
 	}
@@ -191,8 +182,9 @@ func (p *platform) add(ctx context.Context, q *store.Store, all *store.Scoped, r
 // checkExposed returns why a's domains cannot be routed under snap ("" if
 // they can): no ingress node, a service exposed on another node, or a
 // domain another app on the ingress node already has. It reads the other
-// apps' routes through q (the store, or a deploy's transaction).
-func checkExposed(ctx context.Context, q *store.Store, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
+// apps' routes through all, a handle on every app (bound to a deploy's
+// transaction, or not).
+func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
 	exps := ingress.Exposures(a)
 	if len(exps) == 0 {
 		return "", nil
@@ -229,7 +221,7 @@ func checkExposed(ctx context.Context, q *store.Store, all *store.Scoped, snap *
 			}
 		}
 	}
-	others, err := nodeRoutes(ctx, q, all, ingID, a.Name)
+	others, err := nodeRoutes(ctx, all, ingID, a.Name)
 	if err != nil {
 		return "", err
 	}
@@ -327,7 +319,7 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 			internal("audit "+action+" "+target, err)
 		}
 	}
-	hosted, err := nodeRoutes(ctx, s.st, s.systemScope(org), ingID, "")
+	hosted, err := nodeRoutes(ctx, s.systemScope(org), ingID, "")
 	if err != nil {
 		internal("tunnel routes", err)
 	} else {

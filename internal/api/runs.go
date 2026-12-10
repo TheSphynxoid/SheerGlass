@@ -213,22 +213,18 @@ func (ri *runInputs) serviceSetup(ctx context.Context, service, image string) (r
 	return resolve.ServiceContainer(ctx, in, service)
 }
 
-// appNodeIDs are the nodes holding app's live fragments.
-func (s *Service) appNodeIDs(ctx context.Context, org, app string) ([]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id FROM app_fragments WHERE org_id=? AND app=?`, org, app)
+// appNodeIDs are the nodes holding app's live fragments, read through sc:
+// none for an app outside sc's apps.
+func (s *Service) appNodeIDs(ctx context.Context, sc *store.Scoped, app string) ([]string, error) {
+	frags, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
+	for _, f := range frags {
+		out = append(out, f.node)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // handleStartRun answers POST /v1/apps/{app}/runs (Service.StartRun).
@@ -376,7 +372,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if err != nil {
 		return RunInfo{}, &ServiceError{Kind: KindConflict, Message: err.Error()}
 	}
-	held, err := s.appNodeIDs(ctx, a.Org, app)
+	held, err := s.appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return RunInfo{}, err
 	}
@@ -460,15 +456,18 @@ func runFinished(state string) bool {
 	return state != store.RunQueued && state != store.RunRunning
 }
 
-// sweepLostRuns finishes as failed the org's runs that will never be
-// reported: fetched and not started within notStartedGrace, running more than
-// lostRunGrace past their deadline, or queued and unfetched for
+// sweepLostRuns finishes as failed the runs of sc's apps that will never
+// be reported: fetched and not started within notStartedGrace, running
+// more than lostRunGrace past their deadline, or queued and unfetched for
 // unfetchedRunTTL, all judged at now (the scheduler's clock in JobTick,
-// the real time elsewhere). It writes no audit entry (Runs and RunInfo,
-// which call it, are reads).
-func (s *Service) sweepLostRuns(ctx context.Context, org string, now time.Time) error {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT id, created_at, COALESCE(fetched_at,0), COALESCE(started_at,0), timeout_ns
-		FROM runs WHERE org_id=? AND state IN ('queued','running')`, org)
+// the real time elsewhere). A person's read sweeps the runs of the apps
+// they read; the scheduler and a node's fetch sweep every app's. It writes
+// no audit entry (Runs and RunInfo, which call it, are reads).
+func (s *Service) sweepLostRuns(ctx context.Context, sc *store.Scoped, now time.Time) error {
+	org := sc.Org()
+	rows, err := sc.Q().QueryContext(ctx, `SELECT id, created_at, COALESCE(fetched_at,0), COALESCE(started_at,0), timeout_ns
+		FROM runs WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND state IN ('queued','running')`)
 	if err != nil {
 		return err
 	}
@@ -533,7 +532,7 @@ func (s *Service) Runs(ctx context.Context, a Actor, app, job string) ([]RunInfo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.sweepLostRuns(ctx, a.Org, time.Now()); err != nil {
+	if err := s.sweepLostRuns(ctx, sc, time.Now()); err != nil {
 		return nil, err
 	}
 	rs, err := sc.Runs(ctx, app, job, 0)
@@ -564,7 +563,7 @@ func (s *Service) RunInfo(ctx context.Context, a Actor, id string) (RunInfo, err
 	if err != nil {
 		return RunInfo{}, err
 	}
-	if err := s.sweepLostRuns(ctx, a.Org, time.Now()); err != nil {
+	if err := s.sweepLostRuns(ctx, sc, time.Now()); err != nil {
 		return RunInfo{}, err
 	}
 	r, err := sc.Run(ctx, id)
@@ -670,7 +669,7 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 			release()
 		case <-timer.C:
 			release()
-			if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+			if err := s.sweepLostRuns(ctx, sc, time.Now()); err != nil {
 				return RunOutput{}, err
 			}
 			return read()
@@ -794,7 +793,8 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 // was asked for is finished as stopped instead; one that no longer
 // resolves is finished as failed, its error naming names only.
 func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (NodeRuns, error) {
-	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+	// A node's fetch sweeps every app's lost runs, for SheerGlass.
+	if err := s.sweepLostRuns(ctx, s.systemScope(org), time.Now()); err != nil {
 		return NodeRuns{}, err
 	}
 	pending, err := s.st.PendingRuns(ctx, org, nodeID)

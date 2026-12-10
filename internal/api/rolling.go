@@ -166,36 +166,34 @@ func formDisagrees(ctx context.Context, q *store.Store, org, nodeID string, on b
 // olderBuildMessage is the WarnOlderBuild message.
 const olderBuildMessage = "built by an older SheerGlass; applies at the next deploy"
 
-// olderBuildWarnings are Status's WarnOlderBuild warnings of org, one per
-// app (Key) that has a container reported, in the latest report of a
+// olderBuildWarnings are Status's WarnOlderBuild warnings of sc's apps, one
+// per app (Key) that has a container reported, in the latest report of a
 // rolling node, with a build version below resolve.BuildVersion. It reads
-// only what the nodes last reported and their stored fragments: no Docker
-// call, and the fragments only when some container is older.
-func olderBuildWarnings(ctx context.Context, q *store.Store, org string) ([]Warning, error) {
-	return olderBuildWarningsOf(ctx, q, org, "")
+// only what the nodes last reported (through q, the node ring's rows) and
+// the apps' stored fragments (through sc): no Docker call, and the
+// fragments only when some container is older.
+func olderBuildWarnings(ctx context.Context, q *store.Store, sc *store.Scoped) ([]Warning, error) {
+	return olderBuildWarningsOf(ctx, q, sc, "")
 }
 
 // olderBuildWarningsOf is olderBuildWarnings, of app alone unless app is "".
-func olderBuildWarningsOf(ctx context.Context, q *store.Store, org, app string) ([]Warning, error) {
-	older, err := olderContainers(ctx, q, org)
+func olderBuildWarningsOf(ctx context.Context, q *store.Store, sc *store.Scoped, app string) ([]Warning, error) {
+	older, err := olderContainers(ctx, q, sc.Org())
 	if err != nil || len(older) == 0 {
 		return nil, err
 	}
-	query, args := `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, []any{org}
+	var rows []fragmentRow
 	if app != "" {
-		query, args = query+` AND app=?`, append(args, app)
+		rows, err = appFragments(ctx, sc, app)
+	} else {
+		rows, err = fragments(ctx, sc)
 	}
-	rows, err := q.Q().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var apps []string
-	for rows.Next() {
-		var a, node, raw string
-		if err := rows.Scan(&a, &node, &raw); err != nil {
-			return nil, err
-		}
+	for _, r := range rows {
+		a, node, raw := r.app, r.node, r.fragment
 		if len(older[node]) == 0 || slices.Contains(apps, a) {
 			continue
 		}
@@ -211,9 +209,6 @@ func olderBuildWarningsOf(ctx context.Context, q *store.Store, org, app string) 
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	slices.Sort(apps)
 	out := make([]Warning, 0, len(apps))
 	for _, a := range apps {
@@ -227,28 +222,21 @@ func olderBuildWarningsOf(ctx context.Context, q *store.Store, org, app string) 
 // whose containers are unknown, and a container reported only with an
 // apply error (no state, not one the node runs), count for none.
 func olderContainers(ctx context.Context, q *store.Store, org string) (map[string][]string, error) {
-	rows, err := q.Q().QueryContext(ctx, `SELECT r.node_id, r.body FROM node_reports r
-		JOIN nodes n ON n.org_id=r.org_id AND n.id=r.node_id
-		WHERE r.org_id=? AND n.rolling<>0`, org)
+	reports, err := q.RollingNodeReports(ctx, org)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	older := map[string][]string{}
-	for rows.Next() {
-		var node, body string
-		if err := rows.Scan(&node, &body); err != nil {
-			return nil, err
-		}
+	for _, r := range reports {
 		var rep Report
-		if json.Unmarshal([]byte(body), &rep) != nil || rep.ContainersUnknown {
+		if json.Unmarshal([]byte(r.Body), &rep) != nil || rep.ContainersUnknown {
 			continue
 		}
 		for _, c := range rep.Containers {
 			if c.State != "" && c.BuildVersion < resolve.BuildVersion {
-				older[node] = append(older[node], c.Name)
+				older[r.NodeID] = append(older[r.NodeID], c.Name)
 			}
 		}
 	}
-	return older, rows.Err()
+	return older, nil
 }

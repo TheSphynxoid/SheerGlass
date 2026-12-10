@@ -80,7 +80,7 @@ var storeExceptions = []allowed{
 // maxTransitional is how many entries transitional holds, exactly. It only
 // falls: lower it in the commit that removes an entry. Raising it, or
 // adding an entry, needs the owner's review.
-const maxTransitional = 54
+const maxTransitional = 33
 
 // transitional lists the sites that reached owned tables without a handle
 // when the handle arrived: raw (*Store).Q and DB outside the store, SQL
@@ -97,34 +97,13 @@ var transitional = []site{
 	{"internal/api/backups.go", "Server.handleBackupRequests"},
 	{"internal/api/backups.go", "Service.queueBackup"},
 	{"internal/api/backups.go", "Service.recordRun"},
-	{"internal/api/copy.go", "Service.copyVolume"},
-	{"internal/api/fragments.go", "compose"},
-	{"internal/api/fragments.go", "replaceFragments"},
 	{"internal/api/imports.go", "Server.handleImportResult"},
 	{"internal/api/imports.go", "Server.pendingImports"},
 	{"internal/api/imports.go", "Service.Import"},
 	{"internal/api/imports.go", "Service.importRow"},
-	{"internal/api/ingress.go", "nodeRoutes"},
-	{"internal/api/jobs.go", "Service.JobTick"},
-	{"internal/api/jobs.go", "Service.distinct"},
-	{"internal/api/legacyseal.go", "Service.backfillFragment"},
-	{"internal/api/legacyseal.go", "Service.backfillSecretEnv"},
-	{"internal/api/legacyseal.go", "Service.legacyWarnings"},
-	{"internal/api/nodelogs.go", "Service.logContainers"},
 	{"internal/api/nodes.go", "Server.handleRegister"},
 	{"internal/api/nodes.go", "Server.handleReport"},
 	{"internal/api/nodes.go", "Server.touch"},
-	{"internal/api/nodes.go", "Service.nodeStatuses"},
-	{"internal/api/rolling.go", "olderBuildWarningsOf"},
-	{"internal/api/rolling.go", "olderContainers"},
-	{"internal/api/runs.go", "Service.appNodeIDs"},
-	{"internal/api/runs.go", "Service.sweepLostRuns"},
-	{"internal/api/sealing.go", "sealedBehind"},
-	{"internal/api/tracking.go", "Server.track"},
-	{"internal/api/tracking.go", "settle"},
-	{"internal/api/tracking.go", "unsettled"},
-	{"internal/api/volumes.go", "Service.appVolumes"},
-	{"internal/api/volumes.go", "Service.volumeUsed"},
 	{"internal/api/volumes.go", "putVolumeUsage"},
 	{"internal/store/accounts.go", "Store.DeleteTokensOfKind"},
 	{"internal/store/accounts.go", "Store.IntegrationTokensBy"},
