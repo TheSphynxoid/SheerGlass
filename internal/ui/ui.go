@@ -58,7 +58,10 @@ type UI struct {
 	every, heartbeat time.Duration
 	shutdown         <-chan struct{} // nil: never
 	spark            sparkCache
-	verify           verifyCache
+	// series fetches the Overview's sparkline series; nil is the
+	// service's MetricsSeries (a test records what is asked).
+	series seriesFunc
+	verify verifyCache
 	// zonesTimeout bounds the zone picker's Cloudflare calls.
 	zonesTimeout time.Duration
 	// actorOf is who a session acts as: its account, with its role's perms

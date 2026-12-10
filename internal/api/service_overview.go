@@ -399,12 +399,12 @@ func (s *Service) DataVolumes(ctx context.Context, a Actor) (map[string]DataVolu
 			return nil, err
 		}
 		for _, f := range frags {
-			if held[f.node] == nil {
-				held[f.node] = map[string]bool{}
-			}
 			var asg model.Assignment
 			if json.Unmarshal([]byte(f.fragment), &asg) != nil {
 				continue
+			}
+			if held[f.node] == nil {
+				held[f.node] = map[string]bool{}
 			}
 			for _, v := range asg.Volumes {
 				held[f.node][v.Name] = true

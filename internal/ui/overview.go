@@ -201,7 +201,11 @@ func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.
 	}
 	var series map[string]api.Series
 	if telemetry {
-		series = u.spark.get(u.svc.MetricsSeries, org, names)
+		fetch := u.series
+		if fetch == nil {
+			fetch = u.svc.MetricsSeries
+		}
+		series = u.spark.get(fetch, org, names)
 	}
 	for _, a := range st.Apps {
 		row := pages.AppRow{Name: a.Name, Href: "/apps/" + a.Name, Domain: strings.Join(doms[a.Name], ", "),

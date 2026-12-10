@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -349,13 +350,19 @@ func TestPerAppMapsCarryOnlyScopedApps(t *testing.T) {
 		t.Errorf("the owner's tonight = %+v", n)
 	}
 
-	firstApp := func(a Actor) bool {
+	// The checklist: dee, who lacks org.read at organisation scope, gets
+	// the first-app item alone (never the organisation's setup); the owner
+	// gets every item.
+	firstApp := func(a Actor, want int) bool {
 		t.Helper()
 		items, err := svc.Checklist(ctx, a)
 		if err != nil {
 			t.Fatal(err)
 		}
 		r.leaks(t, "Checklist", items)
+		if len(items) != want {
+			t.Errorf("%s's checklist = %+v, want %d items", a.Name, items, want)
+		}
 		for _, it := range items {
 			if it.ID == "first-app" {
 				return it.Done
@@ -364,10 +371,10 @@ func TestPerAppMapsCarryOnlyScopedApps(t *testing.T) {
 		t.Fatal("no first-app item")
 		return false
 	}
-	if firstApp(dee) {
+	if firstApp(dee, 1) {
 		t.Error("dee's first app is done: y's deployment (or shop's) counted")
 	}
-	if !firstApp(owner) {
+	if !firstApp(owner, 7) {
 		t.Error("the owner's first app is not done")
 	}
 
@@ -426,11 +433,97 @@ func TestRecordsOutsideScopeNotFound(t *testing.T) {
 			}
 		}
 	}
+	// An app outside the scope answers as an unknown app does, byte for
+	// byte once the name is the same: App, Deployments, PlanRedeploy, Runs.
+	byApp := map[string]func(app string) (any, error){
+		"App":          func(app string) (any, error) { return svc.App(ctx, dee, app) },
+		"Deployments":  func(app string) (any, error) { return svc.Deployments(ctx, dee, app, 0) },
+		"PlanRedeploy": func(app string) (any, error) { return svc.PlanRedeploy(ctx, dee, app, "") },
+		"Runs":         func(app string) (any, error) { return svc.Runs(ctx, dee, app, "") },
+	}
+	const unknownApp = "nosuchapp"
+	for _, name := range slices.Sorted(maps.Keys(byApp)) {
+		uv, uerr := byApp[name](unknownApp)
+		yv, yerr := byApp[name]("y")
+		if (uerr == nil) != (yerr == nil) {
+			t.Errorf("%s(y) = %v, %v; unknown app: %v, %v", name, yv, yerr, uv, uerr)
+			continue
+		}
+		if uerr != nil {
+			want := strings.ReplaceAll(uerr.Error(), unknownApp, "y")
+			if yerr.Error() != want || kindOf(yerr) != kindOf(uerr) {
+				t.Errorf("%s(y) = %q (kind %d), want %q (kind %d) as for an unknown app", name, yerr, kindOf(yerr), want, kindOf(uerr))
+			}
+			continue
+		}
+		if got, want := toJSON(t, yv), toJSON(t, uv); got != want {
+			t.Errorf("%s(y) = %s, want %s as for an unknown app", name, got, want)
+		}
+	}
+	if _, err := svc.App(ctx, dee, "x"); err != nil {
+		t.Errorf("dee's App(x): %v", err)
+	}
+
 	// The owner reaches y's: the fixture's records exist.
 	if _, err := svc.RunInfo(ctx, r.owner, r.yRun); err != nil {
 		t.Errorf("the owner's RunInfo(y's run): %v", err)
 	}
 	if _, err := svc.ImportStatus(ctx, r.owner, r.yImport); err != nil {
 		t.Errorf("the owner's ImportStatus(y's import): %v", err)
+	}
+}
+
+// Info needs org.read at organisation scope: an app-scoped member is
+// refused, the owner answered.
+func TestInfoNeedsOrgRead(t *testing.T) {
+	r := newScopedReads(t)
+	ctx := context.Background()
+	_, err := r.svc.Info(ctx, r.dee)
+	wantKind(t, "an app-scoped Info", err, KindForbidden)
+	if want := "forbidden: this needs the org.read permission at organisation scope"; err.Error() != want {
+		t.Errorf("Info refusal = %q, want %q", err, want)
+	}
+	if _, err := r.svc.Info(ctx, r.owner); err != nil {
+		t.Errorf("the owner's Info: %v", err)
+	}
+}
+
+// DNS names a record's or route's app only to a principal that may read
+// it: one holding org.read but no app.read (an org binding narrowed to
+// org.read) sees galerie's record in use, without galerie's name or the
+// last writer's deployment.
+func TestDNSNamesOnlyReadableApps(t *testing.T) {
+	f, _ := dnsFixture(t)
+	ctx := context.Background()
+	if _, err := f.log.Append(ctx, audit.Entry{OrgID: org, Actor: "sheerglass", Action: "dns.change", Target: "old.example.net",
+		Data: map[string]any{"host": "old.example.net", "action": "create", "app": "galerie", "deployment": "dep-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	svc := f.srv.Service()
+	owner := OwnerActor(org, SourceCLI)
+	all, err := svc.DNS(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := dnsRow(all, "r-galerie"); r.App != "galerie" || !r.InUse {
+		t.Fatalf("the owner's galerie row = %+v", r)
+	}
+	if r, _ := dnsRow(all, "r-old"); r.App != "galerie" || r.Deployment != "dep-1" {
+		t.Fatalf("the owner's old row = %+v", r)
+	}
+	narrow := owner
+	narrow.Access.Limits = []authz.Limit{{Perms: authz.SetOf(authz.OrgRead)}}
+	v, err := svc.DNS(ctx, narrow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := toJSON(t, v); strings.Contains(s, `"galerie"`) || strings.Contains(s, "dep-1") {
+		t.Errorf("DNS without app.read names an app: %s", s)
+	}
+	if r, ok := dnsRow(v, "r-galerie"); !ok || !r.InUse || r.App != "" {
+		t.Errorf("galerie row without app.read = %+v (found %v), want in use and unnamed", r, ok)
+	}
+	if r, ok := dnsRow(v, "r-old"); !ok || r.App != "" || r.Deployment != "" {
+		t.Errorf("old row without app.read = %+v (found %v), want unnamed", r, ok)
 	}
 }

@@ -34,10 +34,30 @@ type ChecklistItem struct {
 //     logged in to the registry (a node that reports false or nothing, or
 //     no node at all, leaves it open);
 //   - first-app: any deployment is done, of the apps a may read (app.read).
+//
+// The other items are the organisation's setup (its settings and nodes):
+// a principal without org.read at organisation scope (an app-scoped
+// member, say) gets the first-app item alone, never dismissed.
 func (s *Service) Checklist(ctx context.Context, a Actor) ([]ChecklistItem, error) {
 	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
 		return nil, err
+	}
+	var deployed bool
+	if err := sc.Q().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deployments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND state=@state)`,
+		sql.Named("state", DeployDone)).Scan(&deployed); err != nil {
+		return nil, err
+	}
+	firstApp := ChecklistItem{
+		Title:   "Deploy your first app",
+		Explain: "Deploy an app with sheerglass deploy.",
+		Link:    "/apps", Done: deployed,
+	}
+	if !a.Holds(authz.OrgRead) {
+		firstApp.ID = settings.ChecklistFirstApp
+		firstApp.Dismissable = settings.ChecklistDismissable(settings.ChecklistFirstApp)
+		return []ChecklistItem{firstApp}, nil
 	}
 	org := sc.Org()
 	snap, err := s.snapshot(ctx, org)
@@ -56,12 +76,6 @@ func (s *Service) Checklist(ctx context.Context, a Actor) ([]ChecklistItem, erro
 	}
 	if snap.RegistryTokenSet && (snap.RegistryUser != "" || registryIsGHCR(snap.Registry)) {
 		loggedIn = true // every node pulls with the pull token
-	}
-	var deployed bool
-	if err := sc.Q().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deployments
-		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND state=@state)`,
-		sql.Named("state", DeployDone)).Scan(&deployed); err != nil {
-		return nil, err
 	}
 	_, offbox := backup.SelfTargetConf(snap.Backup)
 	cf := snap.Cloudflare
@@ -98,11 +112,7 @@ func (s *Service) Checklist(ctx context.Context, a Actor) ([]ChecklistItem, erro
 			Explain: "Set a registry pull token in Settings, or run docker login on each node.",
 			Link:    "/settings/general", Done: loggedIn,
 		},
-		settings.ChecklistFirstApp: {
-			Title:   "Deploy your first app",
-			Explain: "Deploy an app with sheerglass deploy.",
-			Link:    "/apps", Done: deployed,
-		},
+		settings.ChecklistFirstApp: firstApp,
 	}
 	out := make([]ChecklistItem, 0, len(settings.ChecklistIDs))
 	for _, id := range settings.ChecklistIDs {
