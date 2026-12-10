@@ -7,10 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -180,9 +182,9 @@ func TestTokensListAndRevoke(t *testing.T) {
 
 func TestMembersCommands(t *testing.T) {
 	h := newHarness(t)
-	var role api.SetMemberRequest
+	var role api.AccessRequest
 	h.mux.HandleFunc("GET /v1/org/members", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, []api.MemberView{{Account: "olive", Role: api.RoleOwner}, {Account: "dee", Role: api.RoleDeployer}})
+		writeJSON(w, []api.BindingView{{Account: "olive", Role: api.RoleOwner}, {Account: "dee", Role: api.RoleDeployer, App: "shop"}})
 	})
 	h.mux.HandleFunc("PUT /v1/org/members/{account}", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&role)
@@ -197,10 +199,11 @@ func TestMembersCommands(t *testing.T) {
 	if code := h.run("members"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
-	if out := h.stdout.String(); !strings.Contains(out, "olive") || !strings.Contains(out, "deployer") {
+	if out := h.stdout.String(); !strings.Contains(out, "ACCOUNT") || !strings.Contains(out, "SCOPE") ||
+		!regexp.MustCompile(`olive\s+owner\s+organisation`).MatchString(out) || !regexp.MustCompile(`dee\s+deployer\s+shop`).MatchString(out) {
 		t.Errorf("members = %q", out)
 	}
-	if code := h.run("members", "set", "dee", "viewer"); code != 0 || role.Role != api.RoleViewer {
+	if code := h.run("members", "set", "dee", "viewer"); code != 0 || role.Role != api.RoleViewer || role.Apps != nil {
 		t.Fatalf("set: exit %d %s, role %+v", code, h.stderr, role)
 	}
 	if !strings.Contains(h.stdout.String(), "3 token(s)") {
@@ -229,10 +232,12 @@ func TestMembersCommands(t *testing.T) {
 func TestInviteCommand(t *testing.T) {
 	h := newHarness(t)
 	var roles []api.Role
+	var apps [][]string
 	h.mux.HandleFunc("POST /v1/org/invites", func(w http.ResponseWriter, r *http.Request) {
 		var in api.InviteRequest
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		roles = append(roles, in.Role)
+		apps = append(apps, in.Apps)
 		writeJSON(w, api.InviteResponse{Code: "invite-code-1", ExpiresAt: time.Now().Add(72 * time.Hour)})
 	})
 	h.mux.HandleFunc("POST /v1/platform/invites", func(w http.ResponseWriter, r *http.Request) {
@@ -244,14 +249,23 @@ func TestInviteCommand(t *testing.T) {
 	if code := h.run("invite", "--role", "admin"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
-	if !slices.Equal(roles, []api.Role{api.RoleViewer, api.RoleAdmin}) {
+	if code := h.run("invite", "--role", "viewer", "--app", "shop", "--app", "blog"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if !slices.Equal(roles, []api.Role{api.RoleViewer, api.RoleAdmin, api.RoleViewer}) {
 		t.Errorf("roles = %v", roles)
+	}
+	if len(apps) != 3 || apps[0] != nil || apps[1] != nil || !slices.Equal(apps[2], []string{"shop", "blog"}) {
+		t.Errorf("apps = %q", apps)
+	}
+	if !strings.Contains(h.stdout.String(), "a viewer on shop, blog") {
+		t.Errorf("output = %q", h.stdout)
 	}
 	if code := h.run("invite", "--platform", "--reason", "second operator"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
 	out := h.stdout.String()
-	if strings.Count(out, "invite-code-1") != 2 || strings.Count(out, "platform-code-2") != 1 || !strings.Contains(out, "will not be shown again") {
+	if strings.Count(out, "invite-code-1") != 3 || strings.Count(out, "platform-code-2") != 1 || !strings.Contains(out, "will not be shown again") {
 		t.Errorf("output = %q", out)
 	}
 	if code := h.run("invite", "--platform", "--role", "admin", "--reason", "x"); code == 0 {
@@ -259,6 +273,9 @@ func TestInviteCommand(t *testing.T) {
 	}
 	if code := h.run("invite", "--platform"); code == 0 {
 		t.Error("--platform without --reason accepted")
+	}
+	if code := h.run("invite", "--platform", "--app", "shop", "--reason", "x"); code == 0 {
+		t.Error("--platform with --app accepted")
 	}
 }
 
@@ -309,4 +326,67 @@ func TestOrgsCommands(t *testing.T) {
 // allApps is a test's handle on every app of org.
 func allApps(st *store.Store, org string) *store.Scoped {
 	return st.For(store.NewScope(org, store.AppSet{All: true}))
+}
+
+// members set --app sends the role with the apps; unset sends the app.
+func TestMembersSetApp(t *testing.T) {
+	h := newHarness(t)
+	var raw []byte
+	h.mux.HandleFunc("PUT /v1/org/members/{account}", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ = io.ReadAll(r.Body)
+		writeJSON(w, api.MemberChange{TokensRevoked: 1})
+	})
+	if code := h.run("members", "set", "dee", "deployer", "--app", "shop"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if got := strings.TrimSpace(string(raw)); got != `{"role":"deployer","apps":["shop"]}` {
+		t.Errorf("body = %s", got)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "dee is now deployer on shop") {
+		t.Errorf("output = %q", out)
+	}
+	if code := h.run("members", "set", "dee", "viewer", "--app", "shop", "--app", "blog"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if got := strings.TrimSpace(string(raw)); got != `{"role":"viewer","apps":["shop","blog"]}` {
+		t.Errorf("body = %s", got)
+	}
+}
+
+func TestMembersUnset(t *testing.T) {
+	h := newHarness(t)
+	var app string
+	h.mux.HandleFunc("DELETE /v1/org/members/{account}/access", func(w http.ResponseWriter, r *http.Request) {
+		app = r.URL.Query().Get("app")
+		writeJSON(w, api.MemberChange{TokensRevoked: 2, SessionsRevoked: 1})
+	})
+	if code := h.run("members", "unset", "dee", "--app", "shop"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if app != "shop" || !slices.Contains(h.sent(), "DELETE /v1/org/members/dee/access?app=shop") {
+		t.Errorf("app %q, sent %v", app, h.sent())
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "2 token(s)") {
+		t.Errorf("output = %q", out)
+	}
+	// Without --app there is nothing to unset: members remove ends access.
+	if code := h.run("members", "unset", "dee"); code == 0 {
+		t.Error("unset without --app succeeded")
+	}
+}
+
+func TestRolesCommand(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/roles", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, []api.RoleView{{ID: api.RoleOwner, Permissions: []string{"app.read", "members.manage"}},
+			{ID: api.RoleViewer, Permissions: []string{"app.read"}}})
+	})
+	if code := h.run("roles"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	out := h.stdout.String()
+	if !strings.Contains(out, "PERMISSIONS") || !regexp.MustCompile(`owner\s+app.read members.manage`).MatchString(out) ||
+		!regexp.MustCompile(`viewer\s+app.read`).MatchString(out) {
+		t.Errorf("roles = %q", out)
+	}
 }

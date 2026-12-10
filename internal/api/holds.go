@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -364,9 +365,12 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 		return []HoldView{}, nil // an integration token has no agents
 	}
 	account := a.Account
+	// An organisation owner sees every person's holds, unless what it acts
+	// through is narrowed to apps: a hold's summary is free text that may
+	// name any app, so an app-scoped principal sees only its own.
 	if owner, err := isOrgOwner(ctx, s.st, a); err != nil {
 		return nil, fmt.Errorf("api: approvals: %w", err)
-	} else if owner {
+	} else if owner && a.Holds(authz.OrgRead) {
 		account = ""
 	}
 	sc, err := s.memberScope(ctx, a)

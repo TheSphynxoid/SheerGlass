@@ -57,18 +57,18 @@ func TestAdminCannotGrantOwner(t *testing.T) {
 	admin := memberActor(t, f.st, org, "adam", RoleAdmin)
 	memberActor(t, f.st, org, "vic", RoleViewer)
 	// An admin lacks members.manage: no role change at all.
-	wantKind(t, "admin sets owner", errOf(svc.SetMemberRole(ctx, admin, "vic", RoleOwner)), KindForbidden)
-	wantKind(t, "admin sets viewer", errOf(svc.SetMemberRole(ctx, admin, "vic", RoleDeployer)), KindForbidden)
+	wantKind(t, "admin sets owner", errOf(svc.SetMemberAccess(ctx, admin, "vic", AccessRequest{Role: RoleOwner})), KindForbidden)
+	wantKind(t, "admin sets viewer", errOf(svc.SetMemberAccess(ctx, admin, "vic", AccessRequest{Role: RoleDeployer})), KindForbidden)
 	// Nor may an admin invite an owner, though it may invite an admin.
-	if _, err := svc.CreateInvite(ctx, admin, RoleOwner); kindOf(err) != KindForbidden {
+	if _, err := svc.CreateInvite(ctx, admin, InviteRequest{Role: RoleOwner}); kindOf(err) != KindForbidden {
 		t.Errorf("admin invites owner: %v", err)
 	}
-	if _, err := svc.CreateInvite(ctx, admin, RoleAdmin); err != nil {
+	if _, err := svc.CreateInvite(ctx, admin, InviteRequest{Role: RoleAdmin}); err != nil {
 		t.Errorf("admin invites admin: %v", err)
 	}
 	// A deployer invites no one.
 	dep := memberActor(t, f.st, org, "dee", RoleDeployer)
-	if _, err := svc.CreateInvite(ctx, dep, RoleViewer); kindOf(err) != KindForbidden {
+	if _, err := svc.CreateInvite(ctx, dep, InviteRequest{Role: RoleViewer}); kindOf(err) != KindForbidden {
 		t.Errorf("deployer invites: %v", err)
 	}
 	if m, _ := svc.Members(ctx, admin); roleOf(m, "vic") != RoleViewer {
@@ -76,9 +76,9 @@ func TestAdminCannotGrantOwner(t *testing.T) {
 	}
 }
 
-func roleOf(ms []MemberView, name string) Role {
+func roleOf(ms []BindingView, name string) Role {
 	for _, m := range ms {
-		if m.Account == name {
+		if m.Account == name && m.App == "" {
 			return m.Role
 		}
 	}
@@ -91,7 +91,7 @@ func TestLastOwnerCannotLeave(t *testing.T) {
 	svc := f.srv.Service()
 	owner := memberActor(t, f.st, org, "olive", RoleOwner)
 	wantKind(t, "sole owner leaves", errOf(svc.RemoveMember(ctx, owner, "olive")), KindConflict)
-	wantKind(t, "sole owner demoted", errOf(svc.SetMemberRole(ctx, owner, "olive", RoleAdmin)), KindConflict)
+	wantKind(t, "sole owner demoted", errOf(svc.SetMemberAccess(ctx, owner, "olive", AccessRequest{Role: RoleAdmin})), KindConflict)
 	// With a second owner, the first may step down and the second leave.
 	memberActor(t, f.st, org, "otto", RoleOwner)
 	if err := errOf(svc.RemoveMember(ctx, owner, "otto")); err != nil {
@@ -124,7 +124,7 @@ func TestRoleChangeRevokesTokensAndSessions(t *testing.T) {
 	if _, err := NewClient(f.http.URL, tok).Apps(ctx); err != nil {
 		t.Fatalf("token before: %v", err)
 	}
-	if err := errOf(svc.SetMemberRole(ctx, owner, "dee", RoleViewer)); err != nil {
+	if err := errOf(svc.SetMemberAccess(ctx, owner, "dee", AccessRequest{Role: RoleViewer})); err != nil {
 		t.Fatal(err)
 	}
 	code, _ := postAs(t, f, http.MethodGet, "/v1/apps", tok, "")
@@ -141,9 +141,9 @@ func TestRoleChangeRevokesTokensAndSessions(t *testing.T) {
 	if _, err := f.st.APIToken(ctx, hashToken(keep)); err != nil {
 		t.Errorf("token in another org revoked: %v", err)
 	}
-	es := auditEntries(t, f, org, "member.role")
+	es := auditEntries(t, f, org, "member.access")
 	if len(es) != 1 || es[0].Target != "dee" || es[0].Data["role"] != "viewer" {
-		t.Errorf("member.role audit = %+v", es)
+		t.Errorf("member.access audit = %+v", es)
 	}
 	// Removal revokes too.
 	tok2 := putToken(t, f.st, org, dee.Account, kindPersonal, "again", []string{"read"}, time.Time{})
@@ -282,18 +282,18 @@ func TestInviteAndRoleBoundByToken(t *testing.T) {
 	memberActor(t, f.st, org, "vic", RoleViewer)
 	w := owner
 	w.Access = testAccess(org, owner.Account, RoleOwner, "read", "write")
-	_, err := svc.CreateInvite(ctx, w, RoleOwner)
+	_, err := svc.CreateInvite(ctx, w, InviteRequest{Role: RoleOwner})
 	wantKind(t, "write token invites owner", err, KindForbidden)
-	wantKind(t, "write token raises to admin", errOf(svc.SetMemberRole(ctx, w, "vic", RoleAdmin)), KindForbidden)
+	wantKind(t, "write token raises to admin", errOf(svc.SetMemberAccess(ctx, w, "vic", AccessRequest{Role: RoleAdmin})), KindForbidden)
 	m := owner
 	m.Access = testAccess(org, owner.Account, RoleOwner)
 	m.Access.Limits = []authz.Limit{{Perms: roleSet(RoleViewer) | authz.SetOf(authz.MembersManage)}}
-	wantKind(t, "members token raises to admin", errOf(svc.SetMemberRole(ctx, m, "vic", RoleAdmin)), KindForbidden)
-	if err := errOf(svc.SetMemberRole(ctx, m, "vic", RoleViewer)); err != nil {
+	wantKind(t, "members token raises to admin", errOf(svc.SetMemberAccess(ctx, m, "vic", AccessRequest{Role: RoleAdmin})), KindForbidden)
+	if err := errOf(svc.SetMemberAccess(ctx, m, "vic", AccessRequest{Role: RoleViewer})); err != nil {
 		t.Errorf("members token keeps viewer: %v", err)
 	}
 	// Read|Write holds a viewer's read: allowed.
-	if _, err := svc.CreateInvite(ctx, w, RoleViewer); err != nil {
+	if _, err := svc.CreateInvite(ctx, w, InviteRequest{Role: RoleViewer}); err != nil {
 		t.Errorf("write token invites viewer: %v", err)
 	}
 }
@@ -335,13 +335,13 @@ func TestRemovedAdminsIntegrationTokenRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errOf(svc.SetMemberRole(ctx, owner, "ada", RoleOwner)); err != nil {
+	if err := errOf(svc.SetMemberAccess(ctx, owner, "ada", AccessRequest{Role: RoleOwner})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Authenticate(ctx, t1); err != nil {
 		t.Errorf("promoted member's integration token: %v", err)
 	}
-	if err := errOf(svc.SetMemberRole(ctx, owner, "ada", RoleDeployer)); err != nil {
+	if err := errOf(svc.SetMemberAccess(ctx, owner, "ada", AccessRequest{Role: RoleDeployer})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Authenticate(ctx, t1); !IsUnauthenticated(err) {
@@ -378,7 +378,7 @@ func TestInviteLinkShownOnceNotAudited(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	owner := memberActor(t, f.st, org, "olive", RoleOwner)
-	code, err := svc.CreateInvite(ctx, owner, RoleDeployer)
+	code, err := svc.CreateInvite(ctx, owner, InviteRequest{Role: RoleDeployer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,10 +557,10 @@ func TestOrgRoutesOverHTTP(t *testing.T) {
 	if err != nil || len(ms) != 2 {
 		t.Fatalf("members = %+v, %v", ms, err)
 	}
-	if err := errOf(cl.SetMemberRole(ctx, "dee", RoleViewer)); err != nil {
+	if err := errOf(cl.SetMemberAccess(ctx, "dee", AccessRequest{Role: RoleViewer})); err != nil {
 		t.Fatal(err)
 	}
-	if err := errOf(cl.SetMemberRole(ctx, "dee", "boss")); err == nil {
+	if err := errOf(cl.SetMemberAccess(ctx, "dee", AccessRequest{Role: "boss"})); err == nil {
 		t.Error("unknown role accepted")
 	}
 	nt, err := cl.CreateToken(ctx, TokenRequest{Name: "ci", Scopes: []Scope{ScopeRead}})
@@ -583,7 +583,7 @@ func TestOrgRoutesOverHTTP(t *testing.T) {
 	if _, err := NewClient(f.http.URL, nt).Apps(ctx); err == nil {
 		t.Error("revoked token works")
 	}
-	if inv, err := cl.CreateInvite(ctx, RoleViewer); err != nil || inv.Code == "" {
+	if inv, err := cl.CreateInvite(ctx, InviteRequest{Role: RoleViewer}); err != nil || inv.Code == "" {
 		t.Errorf("invite = %+v, %v", inv, err)
 	}
 	if _, err := cl.CreatePlatformInvite(ctx, "r"); err == nil {
@@ -659,7 +659,7 @@ func TestGrantsReadTheRoleInTheirTransaction(t *testing.T) {
 	if _, err := svc.CreateToken(ctx, ann, TokenRequest{Name: "mine", Scopes: []Scope{ScopeDeploy}}); kindOf(err) != KindForbidden {
 		t.Errorf("deploy token across a demotion: %v", err)
 	}
-	if _, err := svc.CreateInvite(ctx, ann, RoleDeployer); kindOf(err) != KindForbidden {
+	if _, err := svc.CreateInvite(ctx, ann, InviteRequest{Role: RoleDeployer}); kindOf(err) != KindForbidden {
 		t.Errorf("invite across a demotion: %v", err)
 	}
 	ts, err := allApps(f.st, org).APITokens(ctx)

@@ -80,7 +80,7 @@ func TestConfirmSignIn(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}

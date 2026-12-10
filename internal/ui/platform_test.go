@@ -370,7 +370,7 @@ func TestPlatformPagesShowWhatTheyShould(t *testing.T) {
 	f.signIn(t)
 	// An admin who has not confirmed an authenticator.
 	ctx := context.Background()
-	code, err := f.svc.CreateInvite(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), api.RoleAdmin)
+	code, err := f.svc.CreateInvite(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), api.InviteRequest{Role: api.RoleAdmin})
 	if err != nil {
 		t.Fatal(err)
 	}

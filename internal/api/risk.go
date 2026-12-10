@@ -87,7 +87,7 @@ var RiskRules = map[string]RiskRule{
 	"ApprovalState": notRisky, "App": notRisky, "AppContainerStates": notRisky, "AppDomains": notRisky, "Apps": notRisky, "Audit": notRisky,
 	"BackupNights": notRisky, "Backups": notRisky, "Checklist": notRisky, "DataVolumes": notRisky, "Deployment": notRisky,
 	"Deployments": notRisky, "DNS": notRisky, "Env": notRisky, "Grants": notRisky, "IgnoredKeys": notRisky, "ImportStatus": notRisky,
-	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,
+	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Roles": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,
 	"Nodes": notRisky, "PlanDomainChange": notRisky, "PlanRedeploy": notRisky, "ReportedContainers": notRisky, "RunInfo": notRisky,
 	"RunOutput": notRisky, "Runs": notRisky, "SecretApps": notRisky, "Setting": notRisky, "Settings": notRisky, "Status": notRisky,
 	"TelemetryOn": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
@@ -108,16 +108,17 @@ var RiskRules = map[string]RiskRule{
 	"ResetEnv": envRule("reset"),
 
 	// Always held.
-	"RevealSecret":    always("reveal a secret's value"),
-	"CopyOut":         always("copy files out of an app's volume"),
-	"SetBackupSecret": setBackupSecretRule,
-	"DeleteOrg":       always("delete the organisation and everything in it"),
-	"SetMemberRole":   always("change a member's role"),
-	"RemoveMember":    always("remove a member from the organisation"),
-	"LeaveOrg":        always("leave the organisation"),
-	"SetDomain":       always("change the domain an app is served on"),
-	"ResetDomain":     always("reset the domain an app is served on to the one in its spec"),
-	"DeleteDNS":       always("delete a DNS record"),
+	"RevealSecret":       always("reveal a secret's value"),
+	"CopyOut":            always("copy files out of an app's volume"),
+	"SetBackupSecret":    setBackupSecretRule,
+	"DeleteOrg":          always("delete the organisation and everything in it"),
+	"SetMemberAccess":    always("change a member's access"),
+	"RemoveMemberAccess": always("remove a member's access to an app"),
+	"RemoveMember":       always("remove a member from the organisation"),
+	"LeaveOrg":           always("leave the organisation"),
+	"SetDomain":          always("change the domain an app is served on"),
+	"ResetDomain":        always("reset the domain an app is served on to the one in its spec"),
+	"DeleteDNS":          always("delete a DNS record"),
 
 	// Refused to agents whatever they ask (neverForAgents); held too, so a
 	// loosened refusal would not let them through. And the operator's own

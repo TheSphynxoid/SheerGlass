@@ -234,10 +234,12 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"POST /v1/orgs":                             org403,
 		"PATCH /v1/org":                             org403,
 		"DELETE /v1/org":                            org403,
-		// Task 15 answers the member list with the member alone.
-		"GET /v1/org/members":                             org403,
+		// The member list answers with the member alone.
+		"GET /v1/org/members":                             {kind: scopeList},
+		"GET /v1/roles":                                   {kind: scopeList},
 		"PUT /v1/org/members/{account}":                   org403,
 		"DELETE /v1/org/members/{account}":                org403,
+		"DELETE /v1/org/members/{account}/access":         org403,
 		"POST /v1/org/leave":                              {kind: scopeMember}, // run last: dee leaves
 		"POST /v1/org/invites":                            org403,
 		"POST /v1/platform/invites":                       skipOperator,

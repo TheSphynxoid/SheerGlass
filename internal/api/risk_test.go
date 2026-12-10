@@ -336,7 +336,7 @@ func TestSetSecretAndOthersRisk(t *testing.T) {
 	if r := set("_platform"); !r.Risky {
 		t.Error("a platform secret is not risky")
 	}
-	for _, m := range []string{"RevealSecret", "CopyOut", "SetBackupSecret", "DeleteOrg", "SetMemberRole", "RemoveMember",
+	for _, m := range []string{"RevealSecret", "CopyOut", "SetBackupSecret", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember",
 		"LeaveOrg", "SetDomain", "ResetDomain", "DeleteDNS"} {
 		if r := assess(t, f, a, m, HeldRequest{}); !r.Risky || r.Summary == "" {
 			t.Errorf("%s: %+v, want risky with a summary", m, r)

@@ -119,7 +119,7 @@ const loginPassword = "correct horse battery staple"
 func (s *signInServer) account(t *testing.T, name string, role api.Role) []byte {
 	t.Helper()
 	ctx := context.Background()
-	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), role)
+	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), api.InviteRequest{Role: role})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func (w *uriWatcher) String() string {
 func TestAcceptInviteCommand(t *testing.T) {
 	s := newSignInServer(t)
 	ctx := context.Background()
-	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), api.RoleViewer)
+	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), api.InviteRequest{Role: api.RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}

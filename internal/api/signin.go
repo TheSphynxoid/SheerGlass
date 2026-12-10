@@ -158,6 +158,32 @@ func checkPassword(pw string) error {
 	return nil
 }
 
+// inviteBindings are the bindings an app-scoped invite gives: its role on
+// each of its apps that still exists in sc's organisation (sc on every
+// app), with their names. An invite left with no app (every one deleted
+// since, or none stored) gives nothing: it is refused, never widened to
+// the organisation.
+func inviteBindings(ctx context.Context, sc *store.Scoped, inv store.Invite) ([]store.RoleBinding, []string, error) {
+	names, err := appNames(ctx, sc)
+	if err != nil {
+		return nil, nil, err
+	}
+	var bs []store.RoleBinding
+	var kept []string
+	for _, id := range inv.Apps {
+		name, ok := names[id]
+		if !ok || slices.Contains(kept, name) {
+			continue
+		}
+		bs = append(bs, store.RoleBinding{RoleID: inv.Role, ScopeKind: store.ScopeKindApp, ScopeID: id, CreatedBy: inv.CreatedBy})
+		kept = append(kept, name)
+	}
+	if len(bs) == 0 {
+		return nil, nil, serviceErr(KindConflict, "the apps this invite names no longer exist; ask for a new one")
+	}
+	return bs, kept, nil
+}
+
 // AcceptInvite takes the invite code (single use) and creates the account
 // name with password and a new TOTP seed, pending confirmation
 // (ConfirmSignIn, or POST /v1/account/totp: each with the password). An
@@ -231,12 +257,25 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 			if validRole(Role(inv.Role)) != nil {
 				return serviceErr(KindConflict, "this invite names no valid role; ask for a new one")
 			}
-			if err := s.systemScope(inv.OrgID).In(tx).SetMember(ctx, id, inv.Role, inv.CreatedBy); err != nil {
-				return err
+			sc := s.systemScope(inv.OrgID).In(tx)
+			join := map[string]any{"role": inv.Role}
+			if inv.Apps == nil {
+				if err := sc.SetMember(ctx, id, inv.Role, inv.CreatedBy); err != nil {
+					return err
+				}
+			} else {
+				bs, names, err := inviteBindings(ctx, sc, inv)
+				if err != nil {
+					return err
+				}
+				if err := sc.SetBindings(ctx, id, bs); err != nil {
+					return err
+				}
+				join["apps"], data["apps"] = names, names
 			}
 			data["org"], data["role"] = inv.OrgID, inv.Role
 			if _, err := log.Append(ctx, audit.Entry{OrgID: inv.OrgID, Actor: name, Action: "member.join", Target: name,
-				Data: map[string]any{"role": inv.Role}}); err != nil {
+				Data: join}); err != nil {
 				return err
 			}
 		}

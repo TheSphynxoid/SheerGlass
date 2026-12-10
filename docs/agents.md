@@ -22,7 +22,7 @@ These come before everything else in this guide.
    the session, and an approval covers only what it named. Read-only commands
    are fine without asking: `status`, `apps`, `app`, `env`, `secret list`,
    `settings list|get|explain`, `logs`, `metrics`, `audit`, `backup list`,
-   `dns list`, `zones`, `docs`, `members`, `tokens`, `grants`.
+   `dns list`, `zones`, `docs`, `members`, `roles`, `tokens`, `grants`.
 2. **Never print a secret.** Secret values go in on stdin
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
@@ -39,8 +39,8 @@ These come before everything else in this guide.
 4. **Destructive flags need an explicit yes:** `--replace` on imports,
    `rollback`, `--allow-downgrade`, `join-token --replace`, changes to
    `expose.domain`, `dns delete` (it changes Cloudflare, outside the box),
-   `orgs delete`, `members set` and `members remove` (they revoke that
-   member's tokens and sessions).
+   `orgs delete`, `members set`, `members unset` and `members remove` (they
+   revoke that member's tokens and sessions).
 5. **Don't guess at failures.** Every command fails with a reason. Read it,
    check with `status` or `audit`, and report it to the owner before trying
    anything else.
@@ -91,15 +91,15 @@ These come before everything else in this guide.
   personal or integration token. Its config is `sheerglass/cli.yaml` under the user config
   directory (`~/.config` on Linux, `%AppData%` on Windows). Every command
   takes `--server <url>` and `--token-file <path>` to override it.
-  Each API route needs a permission (read, deploy, write, secrets, or
-  operator for `POST /v1/update`, `POST /v1/upgrades`,
-  `POST /v1/join-tokens` and `POST /v1/platform/invites`; members for
-  changing members and deleteorg for deleting the organisation; settings changes and copy-out need secrets too,
-  and so does the output of a run given secrets); a token has the
-  permissions of its scopes within its creator's role (see Roles and token
-  scopes below), and the legacy owner token of an older box holds them all. A token without one gets 403 naming the permission, and a
-  refused change (anything beyond read) is audited as `auth.refuse` with
-  the route and the actor.
+  Each API route needs a permission (see Permissions and roles below), on
+  the app it names or at organisation scope, or the operator flag for
+  `POST /v1/update`, `POST /v1/upgrades`, `POST /v1/join-tokens` and
+  `POST /v1/platform/invites`; the output of a run given secrets needs
+  `secrets.read` too. A token has the permissions of its scopes within its
+  creator's access (see Token scopes below), and the legacy owner token of
+  an older box holds them all. A token without one gets 403 naming the
+  permission, and a refused change (anything beyond reading) is audited as
+  `auth.refuse` with the route and the actor.
 - **An app is described by `sheerglass.yaml`** at the root of its repo:
   - its services (image or build), sizes and env;
   - secrets, by name only;
@@ -914,11 +914,15 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
 sheerglass orgs create acme --name "Acme Ltd"   # a new organisation; you become its owner
 sheerglass orgs rename --slug acme-co --name "Acme Co"   # the token's organisation
 sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps or nodes
-sheerglass members                              # account names and roles
-sheerglass members set dee viewer               # owner, admin, deployer or viewer
+sheerglass members                              # ACCOUNT  ROLE  SCOPE, one line per binding
+sheerglass members set dee viewer               # owner, admin, deployer or viewer, on the organisation (replaces dee's organisation role)
+sheerglass members set dee deployer --app shop  # on one app (repeat --app for more)
+sheerglass members unset dee --app shop         # remove dee's role on one app (not the last: use members remove)
 sheerglass members remove dee
 sheerglass members leave                        # leave the token's organisation yourself
+sheerglass roles                                # the built-in roles and their permissions
 sheerglass invite --role deployer               # a single-use invite code (default role viewer), shown once
+sheerglass invite --role viewer --app shop      # an invite whose role is on shop alone (repeat --app for more)
 sheerglass invite --platform --reason "second operator"   # an invite for an operator account (operators only; the reason is recorded)
 sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
@@ -931,21 +935,48 @@ Members, Tokens and Account pages, and `/invite/<code>` to accept an invite
 in the browser. An invite link or a new token is in the response to the
 request that made it, once, and on no later page. Each UI action is one of
 the commands above (`members set|remove|leave`, `invite`, `tokens create|
-revoke`, `accept-invite`; `login --confirm` for the authenticator).
+revoke`, `accept-invite`; `login --confirm` for the authenticator). Roles on
+apps are set from the CLI or the API for now.
 
-- Roles. A member holds one role in an organisation; the **operator** is
-  not a role but a flag on an account (see Operators), and gives powers over
-  the box, not over an organisation's content.
+- Permissions and roles. A member holds a role **at a scope**: on the
+  organisation, or on one app. A member may hold several (viewer on the
+  organisation and deployer on `shop`); their access is the union. The
+  **operator** is not a role but a flag on an account (see Operators), and
+  gives powers over the box, not over an organisation's content.
 
-  | Permission | owner | admin | deployer | viewer | operator |
-  |---|---|---|---|---|---|
-  | read: apps, status, logs, metrics, runs, audit | yes | yes | yes | yes | only as a member |
-  | deploy: deploy, redeploy, env, domain, runs, jobs, backup now | yes | yes | yes | no | only as a member |
-  | write: imports, DNS, organisation name, create organisations, invites | yes | yes | no | no | only as a member |
-  | secrets: set and reveal secrets, settings, copy out | yes | yes | no | no | only as a member |
-  | members: change roles, remove members | yes | no | no | no | no |
-  | deleteorg: delete the organisation | yes | no | no | no | no |
-  | operator: upgrades, join tokens, accounts, platform views | no | no | no | no | yes (upgrades and join tokens as a member of the default organisation in A1) |
+  The permissions. On an app (an organisation binding holds them on every
+  app): `app.read` (the app, its status, deployments, runs, metrics),
+  `env.read`, `logs.read`, `audit.read` (the app's audit entries),
+  `deploy` (deploy, redeploy, runs, jobs, backup now), `env.write`,
+  `domain.write`, `secrets.read` (reveal, copy out), `secrets.write`,
+  `data.import`, `app.manage`, `app.move`. At organisation scope only (an
+  app binding never holds them): `org.read` (members, nodes, DNS, zones,
+  the whole audit chain), `settings.read`, `settings.write`, `dns.write`,
+  `org.write` (the organisation's name, creating organisations),
+  `members.invite`, `members.manage`, `tokens.manage` (others' tokens and
+  agent grants, integration tokens), `org.delete`.
+
+  The built-in roles (`sheerglass roles` lists them):
+
+  | Role | Permissions |
+  |---|---|
+  | viewer | `app.read env.read logs.read audit.read org.read settings.read` |
+  | deployer | viewer's, and `deploy env.write domain.write` |
+  | admin | deployer's, and `secrets.read secrets.write data.import app.manage settings.write dns.write org.write members.invite tokens.manage` |
+  | owner | admin's, and `members.manage org.delete app.move` |
+
+  A role on an app gives only its app permissions, on that app. A member
+  whose roles are all on apps (app-scoped) sees only those apps: an app
+  outside them answers 404 `app "<name>" not found`, as an unknown app
+  does; lists (`apps`, `status`, `backup list`, `audit`, `tokens`,
+  `grants`) show only theirs; `GET /v1/audit` lists the entries about
+  their apps (verifying the whole chain, `audit --verify`, needs
+  `audit.read` at organisation scope); `backup run|check <app>/<resource>`
+  works on their apps with `deploy` there. An organisation route
+  (settings, DNS, zones, nodes, invites, member changes) answers 403
+  `forbidden: this needs the <perm> permission at organisation scope`.
+  `members` shows such a member only their own bindings, never the member
+  list.
 
   A viewer also reads app logs, and a run's command line as typed. An
   operator who is not a member of an organisation sees only names and
@@ -959,14 +990,17 @@ revoke`, `accept-invite`; `login --confirm` for the authenticator).
   or deploying a spec with the same references is allowed. An owner or an
   admin deploys the spec that adds the reference; later deploys by a
   deployer may keep it.
-- Token scopes. `read`, `deploy`, `write`, `secrets` and `admin` grant the
-  permission of the same name (`deploy`, `write` and `secrets` include
-  read; `admin` is every permission but operator). `builds` grants nothing yet.
-  A token holds the scopes' permissions **limited to its creator's role**,
-  never more: a deployer's `admin` token deploys and reads, an admin's
-  lacks members and deleteorg. An integration token (made by an owner or
-  an admin; it belongs to the organisation, not an account) is limited to
-  an admin's permissions. The operator permission is added to a sign-in token
+- Token scopes. `read` carries a viewer's permissions; `deploy` adds
+  `deploy env.write domain.write`; `write` adds `data.import app.manage
+  dns.write org.write members.invite tokens.manage`; `secrets` adds
+  `secrets.read secrets.write`; `write` and `secrets` together add
+  `settings.write`; `admin` carries an owner's. `builds` grants nothing yet.
+  A token holds the scopes' permissions **limited to its creator's
+  access**, never more: a deployer's `admin` token deploys and reads, an
+  admin's lacks `members.manage` and `org.delete`. An integration token
+  (made by an owner or an admin; it belongs to the organisation, not an
+  account) is limited to an admin's permissions and never holds
+  `tokens.manage`, `members.manage`, `org.delete` or `app.move`. The operator permission is added to a sign-in token
   of an operator account, to a platform token, and to the account-less
   owner token of an older box, never by a scope. The box token reaches four
   routes only (see Nodes and tokens).
@@ -978,17 +1012,28 @@ revoke`, `accept-invite`; `login --confirm` for the authenticator).
   nodes. Otherwise it deletes the organisation's settings, secrets (and
   their data key), members, invites, tokens and web sessions at once. Its
   audit log stays; `org.delete` is written to it and to the `_platform` log.
-- `members set` and `members remove` need the members permission (owners).
-  No one is given a role above the caller's own role or the calling
-  token's permissions, and the last owner cannot be demoted or removed.
-  The member's tokens and web sessions in the organisation are revoked at
-  once, and so are the integration tokens they created when they are
-  removed or made deployer or viewer; the command prints how many.
-  `members leave` needs no more than read; the last owner cannot leave.
-- `invite` needs an owner or an admin, and invites at most to the inviter's
-  own role and the calling token's permissions. The code is single use,
-  expires in 72 hours, and is not kept: only its hash is stored, and the
-  audit entry (`invite.create`) names the role and the inviter, never the
+- `members set`, `members unset` and `members remove` need
+  `members.manage` at organisation scope (owners). `members set` without
+  `--app` replaces the member's organisation role and keeps their app
+  roles; with `--app` it sets the role on each app (replacing their role
+  there) and keeps the rest. `members unset` removes one app role; a
+  member's last access is removed with `members remove`. No one is given a
+  role at a scope where the caller, or the calling token, lacks one of its
+  permissions (the refusal names them), and the last organisation owner
+  cannot be demoted or removed. Each change revokes the member's tokens
+  and web sessions in the organisation at once, and the integration tokens
+  they created when they are removed or left without `tokens.manage`; the
+  command prints how many. Changes are audited as `member.access` (the
+  role and the apps), `member.unset` and `member.remove`. `members leave`
+  needs no more than membership; the last owner cannot leave.
+- `invite` needs `members.invite` at organisation scope (owners and
+  admins), and invites only to a role whose permissions the inviter and the
+  calling token hold at the invite's scope: an admin cannot invite an
+  owner. With `--app` the invitee's role is on those apps alone, written
+  when the invite is accepted (an app deleted since is left out; with none
+  left the invite is refused). The code is single use, expires in 72
+  hours, and is not kept: only its hash is stored, and the audit entry
+  (`invite.create`) names the role, the apps and the inviter, never the
   code. Platform invites are audited in the `_platform` log.
 - `tokens create` is open to every member and needs at least one scope (`read`, `deploy`, `write`, `secrets`, `builds`, `admin`;
   deploy, write and secrets imply read). A scope beyond your role, or
@@ -1000,10 +1045,14 @@ revoke`, `accept-invite`; `login --confirm` for the authenticator).
   the account it acts as and who created it. Members see and revoke their
   own tokens; owners and admins see and revoke all of the organisation's.
 - API: `POST /v1/orgs`, `PATCH /v1/org`, `DELETE /v1/org`,
-  `GET /v1/org/members`, `PUT|DELETE /v1/org/members/{account}` (body
-  `{"role":"viewer"}`) and `POST /v1/org/leave`, which answer
+  `GET /v1/org/members` (one `{"account":"dee","role":"deployer","app":"shop"}`
+  per binding; no `app` is the organisation), `GET /v1/roles`,
+  `PUT /v1/org/members/{account}` (body `{"role":"deployer","apps":["shop"]}`;
+  no `apps`: the organisation), `DELETE /v1/org/members/{account}/access?app=shop`
+  (no `app`: the organisation role), `DELETE /v1/org/members/{account}` and
+  `POST /v1/org/leave`, which answer
   `{"tokens_revoked":N,"sessions_revoked":N}`, `POST /v1/org/invites` (body
-  `{"role":"..."}`), `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
+  `{"role":"...","apps":["shop"]}`, `apps` optional), `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
   `{"name":"ci","scopes":["deploy"],"integration":false,"expires_seconds":0}`,
   0 for no expiry), `DELETE /v1/tokens/{id}`. Answers carrying an invite
   code or a token are `Cache-Control: no-store`.

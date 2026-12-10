@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -73,8 +72,10 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 		Roles: roleNames(allRoles), Manage: q.actor.Holds(authz.MembersManage),
 		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n,
 	}
+	// One row per binding; an app binding shows its app beside the role
+	// (the page itself is reworked with scopes later).
 	for _, m := range ms {
-		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: string(m.Role), Self: m.Account == q.actor.Name})
+		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: m.RoleAt(), Self: m.Account == q.actor.Name})
 	}
 	render(w, r, code, pages.Members(p))
 }
@@ -116,7 +117,7 @@ func (u *UI) afterOwnChange(w http.ResponseWriter, r *http.Request, q *request, 
 // setMemberRole changes a member's role.
 func (u *UI) setMemberRole(w http.ResponseWriter, r *http.Request, q *request) {
 	account, role := r.PathValue("account"), api.Role(formValue(r, "role"))
-	ch, err := u.svc.SetMemberRole(r.Context(), u.actor(q), account, role)
+	ch, err := u.svc.SetMemberAccess(r.Context(), u.actor(q), account, api.AccessRequest{Role: role})
 	if err != nil {
 		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
 		return
@@ -154,7 +155,7 @@ func (u *UI) removeMember(w http.ResponseWriter, r *http.Request, q *request) {
 // this response is the only one that carries it.
 func (u *UI) makeInvite(w http.ResponseWriter, r *http.Request, q *request) {
 	role := api.Role(formValue(r, "role"))
-	code, err := u.svc.CreateInvite(r.Context(), u.actor(q), role)
+	code, err := u.svc.CreateInvite(r.Context(), u.actor(q), api.InviteRequest{Role: role})
 	if err != nil {
 		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
 		return
@@ -189,9 +190,13 @@ func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request,
 	l := u.shell(r, q, "Account", "account")
 	p := pages.AccountProps{Layout: l, CSRF: q.csrf(), Account: q.actor.Name, Orgs: l.Orgs, Notice: n, Seed: seed,
 		Operator: q.actor.Operator}
-	if i := slices.IndexFunc(ms, func(m api.MemberView) bool { return m.Account == q.actor.Name }); i >= 0 {
-		p.Role = string(ms[i].Role)
+	var roles []string
+	for _, m := range ms {
+		if m.Account == q.actor.Name {
+			roles = append(roles, m.RoleAt())
+		}
 	}
+	p.Role = strings.Join(roles, ", ")
 	render(w, r, code, pages.Account(p))
 }
 

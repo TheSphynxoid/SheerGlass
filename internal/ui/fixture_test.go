@@ -235,7 +235,7 @@ func (f *uiFixture) confirmed(t *testing.T, code, name string) *testAccount {
 // organisation, whose authenticator is not confirmed.
 func (f *uiFixture) pendingAccount(t *testing.T, name string) *testAccount {
 	t.Helper()
-	code, err := f.svc.CreateInvite(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), api.RoleViewer)
+	code, err := f.svc.CreateInvite(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), api.InviteRequest{Role: api.RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func (f *uiFixture) pendingAccount(t *testing.T, name string) *testAccount {
 // organisation with role.
 func (f *uiFixture) account(t *testing.T, name string, role api.Role) *testAccount {
 	t.Helper()
-	code, err := f.svc.CreateInvite(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), role)
+	code, err := f.svc.CreateInvite(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), api.InviteRequest{Role: role})
 	if err != nil {
 		t.Fatal(err)
 	}

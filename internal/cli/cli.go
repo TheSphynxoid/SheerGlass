@@ -67,12 +67,16 @@ commands:
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
   orgs rename [--slug S] [--name N]
   orgs delete [--yes]            (the token's organisation; it must have no apps)
-  members [--json]
-  members set <account> <role>   (owner, admin, deployer or viewer; revokes their tokens and sessions here)
+  members [--json]               (ACCOUNT ROLE SCOPE, one line per binding; without org.read, only yours)
+  members set <account> <role> [--app A]...
+                                 (owner, admin, deployer or viewer, on the organisation or on each app; revokes their tokens and sessions here)
+  members unset <account> --app A
+                                 (remove their role on one app; not their last access: use members remove)
   members remove <account>
   members leave                  (leave the token's organisation; not its last owner)
-  invite [--role R] | invite --platform --reason "..."
+  invite [--role R] [--app A]... | invite --platform --reason "..."
                                  (a single-use invite code, shown once; expires in 72 hours)
+  roles [--json]                 (the built-in roles and their permissions)
   tokens [--json]
   tokens create --name N --scope S... [--integration] [--expires D]
                                  (an API token, shown once)
@@ -237,6 +241,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.members(ctx, args)
 	case "invite":
 		return c.invite(ctx, args)
+	case "roles":
+		return c.roles(ctx, args)
 	case "tokens":
 		return c.tokens(ctx, args)
 	case "grants":

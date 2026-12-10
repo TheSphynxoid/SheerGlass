@@ -82,7 +82,7 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/apps/{app}/jobs/{job}/run", APIHandler: "handleRunJob", CLI: "run"},
 	{UIRoute: "POST /apps/{app}/runs/{id}/stop", UIHandler: "stopRun", ServiceMethod: "StopRun",
 		APIRoute: "POST /v1/runs/{id}/stop", APIHandler: "handleStopRun", CLI: "runs stop"},
-	{UIRoute: "POST /members/{account}/role", UIHandler: "setMemberRole", ServiceMethod: "SetMemberRole",
+	{UIRoute: "POST /members/{account}/role", UIHandler: "setMemberRole", ServiceMethod: "SetMemberAccess",
 		APIRoute: "PUT /v1/org/members/{account}", APIHandler: "handleSetMember", CLI: "members set"},
 	{UIRoute: "POST /members/{account}/remove", UIHandler: "removeMember", ServiceMethod: "RemoveMember",
 		APIRoute: "DELETE /v1/org/members/{account}", APIHandler: "handleRemoveMember", CLI: "members remove"},

@@ -254,7 +254,7 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.CreateToken(ctx, a, TokenRequest{Name: "x", Scopes: []Scope{ScopeRead}})
 			return err
 		},
-		"CreateInvite": func() error { _, err := svc.CreateInvite(ctx, a, RoleViewer); return err },
+		"CreateInvite": func() error { _, err := svc.CreateInvite(ctx, a, InviteRequest{Role: RoleViewer}); return err },
 		"CreatePlatformInvite": func() error {
 			_, err := svc.CreatePlatformInvite(ctx, a, "reason")
 			return err
@@ -393,7 +393,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 		dana := putMember(t, f.st, org, "dana", RoleAdmin, false)
 		c := putAgent(t, f.st, org, dana.ID, []string{"read"}, time.Time{})
 		had(t, f.st, c)
-		mc, err := svc.SetMemberRole(ctx, OwnerActor(org, audit.SourceCLI), "dana", RoleViewer)
+		mc, err := svc.SetMemberAccess(ctx, OwnerActor(org, audit.SourceCLI), "dana", AccessRequest{Role: RoleViewer})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -83,7 +83,7 @@ func newAccount(t *testing.T, f *fixture, clock *testClock, name, password strin
 	t.Helper()
 	ctx := context.Background()
 	svc := f.srv.Service()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), role)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: role})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestSignInRefusalIsUniform(t *testing.T) {
 		_, _ = svc.SignIn(ctx, SignInRequest{Account: "lena", Password: "not lena's password", TOTP: "000000", Addr: addrB})
 	}
 	// An account whose TOTP is not confirmed yet.
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	owner := OwnerActor(org, audit.SourceCLI)
-	code, err := svc.CreateInvite(ctx, owner, RoleDeployer)
+	code, err := svc.CreateInvite(ctx, owner, InviteRequest{Role: RoleDeployer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 func TestAcceptInviteAndConfirmOverHTTP(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
-	inv, err := f.owner.CreateInvite(ctx, RoleDeployer)
+	inv, err := f.owner.CreateInvite(ctx, InviteRequest{Role: RoleDeployer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestAcceptInviteBadCodesLimited(t *testing.T) {
 	f, _ := signInFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +616,7 @@ func TestAcceptInviteFailedTxCountsAgainstAddress(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}

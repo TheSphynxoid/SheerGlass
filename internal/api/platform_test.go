@@ -286,7 +286,7 @@ func TestOperatorNeedsTOTP(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	id, _ := operatorAccount(t, f, clock, "opal")
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}

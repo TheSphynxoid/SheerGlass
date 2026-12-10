@@ -124,6 +124,8 @@ var MethodPerms = map[string]Check{
 	"DenyHold":         memberCheck(),
 	"ApprovalState":    memberCheck(), // a hold: for its own grant or its person
 	"LeaveOrg":         memberCheck(),
+	"Members":          memberCheck(), // the whole list with org.read at organisation scope; else the caller's own bindings
+	"Roles":            memberCheck(),
 	"CreateToken":      memberCheck(),
 	"Tokens":           memberCheck(),
 	"RevokeToken":      memberCheck(),
@@ -165,7 +167,6 @@ var MethodPerms = map[string]Check{
 	"Nodes":           orgCheck(authz.OrgRead),
 	"Zones":           orgCheck(authz.OrgRead),
 	"DNS":             orgCheck(authz.OrgRead),
-	"Members":         orgCheck(authz.OrgRead),
 	"UpdateAvailable": orgCheck(authz.OrgRead),
 	"UpdateInfo":      orgCheck(authz.OrgRead),
 	"UpdatesOrg":      orgCheck(authz.OrgRead),
@@ -215,9 +216,10 @@ var MethodPerms = map[string]Check{
 	// elsewhere: settings.write comes only with write and secrets together.
 	"SaveSettings": orgCheck(authz.SettingsWrite),
 	// Membership and the organisation itself: owners only.
-	"SetMemberRole": orgCheck(authz.MembersManage),
-	"RemoveMember":  orgCheck(authz.MembersManage),
-	"DeleteOrg":     orgCheck(authz.OrgDelete),
+	"SetMemberAccess":    orgCheck(authz.MembersManage),
+	"RemoveMemberAccess": orgCheck(authz.MembersManage),
+	"RemoveMember":       orgCheck(authz.MembersManage),
+	"DeleteOrg":          orgCheck(authz.OrgDelete),
 
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": operatorCheck(),

@@ -207,8 +207,8 @@ func TestMemberRoleAndRemoval(t *testing.T) {
 	if f.signedIn(t, cv) {
 		t.Error("the demoted or promoted member's session survived the change")
 	}
-	if es := f.auditOf(t, "member.role"); len(es) != 1 || es[0].Actor != "dana" {
-		t.Errorf("member.role = %+v", es)
+	if es := f.auditOf(t, "member.access"); len(es) != 1 || es[0].Actor != "dana" {
+		t.Errorf("member.access = %+v", es)
 	}
 	// An unknown role is refused with a notice and a status.
 	res = f.post(t, "/members/vera/role", url.Values{"role": {"emperor"}})

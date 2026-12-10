@@ -97,6 +97,19 @@ func boxMethods(t *testing.T) map[string]bool {
 	return out
 }
 
+// renamedMethods are v0.14.0's methods that carry on under another name.
+var renamedMethods = map[string]string{
+	"SetMemberRole": "SetMemberAccess", // a role on the organisation, or on apps
+}
+
+// current is v0.14.0's method m's name now.
+func current(m string) string {
+	if n, ok := renamedMethods[m]; ok {
+		return n
+	}
+	return m
+}
+
 // For every built-in role, every subset of the six scopes, every token
 // kind and every method v0.14.0 knew, the new check allows exactly what
 // v0.14.0's did: the upgrade changes nobody's access. The one exception,
@@ -108,7 +121,7 @@ func TestBuiltinRolesMatchLegacy(t *testing.T) {
 	svc := f.srv.Service()
 	box := boxMethods(t)
 	for m := range legacyMethodPerms {
-		if _, ok := MethodPerms[m]; !ok {
+		if _, ok := MethodPerms[current(m)]; !ok {
 			t.Errorf("%s: in v0.14.0's MethodPerms, not in MethodPerms", m)
 		}
 	}
@@ -167,7 +180,7 @@ func TestBuiltinRolesMatchLegacy(t *testing.T) {
 				for _, m := range methods {
 					need := legacyMethodPerms[m]
 					was := need == 0 || legacy.Has(need) && (actor.Org != "" || need == legacyPermOperator)
-					now := newAllows(ctx, svc, actor, MethodPerms[m])
+					now := newAllows(ctx, svc, actor, MethodPerms[current(m)])
 					compared++
 					if k.name == "box" && !box[m] {
 						if now && !was {
@@ -453,9 +466,9 @@ func TestInMethodChecksMatchLegacy(t *testing.T) {
 			t.Errorf("%s: %s allowed %v, v0.14.0 %v", p.label, what, now, was)
 		}
 		for _, r := range roles {
-			_, err := svc.CreateInvite(ctx, a, r)
+			_, err := svc.CreateInvite(ctx, a, InviteRequest{Role: r})
 			check("CreateInvite "+string(r), err == nil, legacyCreateInvite(la, legacyRole(r)), false)
-			_, err = svc.SetMemberRole(ctx, a, "eq-target-"+string(r), r)
+			_, err = svc.SetMemberAccess(ctx, a, "eq-target-"+string(r), AccessRequest{Role: r})
 			check("SetMemberRole "+string(r), err == nil, legacySetMemberRole(la, legacyRole(r)), false)
 		}
 		_, err := svc.RemoveMember(ctx, a, "eq-no-such-member")

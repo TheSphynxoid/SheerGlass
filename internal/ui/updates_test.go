@@ -255,7 +255,7 @@ func TestUpdatesNonDefaultOrg(t *testing.T) {
 	}
 	// An operator who owns that org only: the refusal is the org's, not a
 	// missing perm.
-	code, err := f.svc.CreateInvite(ctx, api.OwnerActor("other", api.SourceCLI), api.RoleOwner)
+	code, err := f.svc.CreateInvite(ctx, api.OwnerActor("other", api.SourceCLI), api.InviteRequest{Role: api.RoleOwner})
 	if err != nil {
 		t.Fatal(err)
 	}

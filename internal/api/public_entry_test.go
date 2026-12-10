@@ -83,7 +83,7 @@ func TestPublicModeRefusedUntilEveryAdminHasTOTP(t *testing.T) {
 	f, cf, clock := publicEntryFixture(t)
 	svc := f.srv.Service()
 	ctx := context.Background()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleAdmin)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleAdmin})
 	if err != nil {
 		t.Fatal(err)
 	}
