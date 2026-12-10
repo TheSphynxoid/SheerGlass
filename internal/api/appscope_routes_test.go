@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -95,6 +96,20 @@ func jsonBody(v any) string {
 	return string(b)
 }
 
+// deeToken binds dee deployer on x alone, in the store, and returns a
+// personal token of dee's carrying every scope: a refusal is the
+// binding's, never the token's.
+func (r *scopedReads) deeToken(t *testing.T) string {
+	t.Helper()
+	f := r.f
+	if err := allApps(f.st, org).SetBindings(context.Background(), r.dee.Account, []store.RoleBinding{{RoleID: string(RoleDeployer),
+		ScopeKind: store.ScopeKindApp, ScopeID: appIDOf(t, f.st, org, "x")}}); err != nil {
+		t.Fatal(err)
+	}
+	return putToken(t, f.st, org, r.dee.Account, kindPersonal, "laptop",
+		[]string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
+}
+
 // An app-scoped member (deployer on x alone, one personal token carrying
 // every scope) is answered for y exactly as for an app that does not
 // exist: the same 404, `app "y" not found`, on every app route, before
@@ -124,16 +139,8 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// dee is bound deployer on x alone, in the store; its personal token
-	// carries every scope, so a refusal is its binding's, never the
-	// token's.
+	tok := r.deeToken(t)
 	all := allApps(f.st, org)
-	if err := all.SetBindings(ctx, r.dee.Account, []store.RoleBinding{{RoleID: string(RoleDeployer),
-		ScopeKind: store.ScopeKindApp, ScopeID: appIDOf(t, f.st, org, "x")}}); err != nil {
-		t.Fatal(err)
-	}
-	tok := putToken(t, f.st, org, r.dee.Account, kindPersonal, "laptop",
-		[]string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
 
 	// olga, an admin, has a token, an agent and a hold on y whose summary
 	// is a canary: none of it reaches dee.
@@ -357,6 +364,13 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		case scopeMember:
 			_, b := call(pattern, c, "")
 			noLeak(pattern, b)
+			// Nothing dee does to credentials reaches olga's.
+			if _, err := f.st.APIToken(ctx, hashToken("olga-token")); err != nil {
+				t.Errorf("after %s, olga's token: %v", pattern, err)
+			}
+			if _, err := f.st.Grant(ctx, olgaAgent.GrantID); err != nil {
+				t.Errorf("after %s, olga's grant: %v", pattern, err)
+			}
 		case scopeSkip:
 			if c.why == "" {
 				t.Errorf("%s: skipped with no reason", pattern)
@@ -454,5 +468,59 @@ func TestScopedMethodsAnswerAnAppOutsideAsUnknown(t *testing.T) {
 	}
 	if got, err := f.vault.Resolve(ctx, allApps(f.st, org), "y", "KEY"); err != nil || got != "value-of-y" {
 		t.Errorf("y's KEY = %q, %v: a fill outside the scope changed it", got, err)
+	}
+}
+
+// A refused on-demand backup is audited, as the route's refusals are,
+// now that its app check is the method's: one auth.refuse for y and one
+// for an unknown app, the same row but for the name in Data (the entry's
+// own app is empty either way), and one for a request naming no app.
+func TestRefusedBackupRunsAreAudited(t *testing.T) {
+	r := newScopedReads(t)
+	f := r.f
+	tok := r.deeToken(t)
+	refusals := func() []audit.Entry {
+		t.Helper()
+		var out []audit.Entry
+		for _, e := range auditEntriesAll(t, f, org) {
+			if e.Action == "auth.refuse" {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	shape := func(e audit.Entry) string {
+		return fmt.Sprintf("%s|%s|%s|%s|%s|%v|%s", e.Actor, e.Target, e.App, e.AppID, e.Source, e.Data["permission"], e.Data["app"])
+	}
+	for _, route := range []string{"/v1/backups/run", "/v1/backups/check"} {
+		got := map[string]audit.Entry{}
+		for _, app := range []string{"y", "nosuchapp", ""} {
+			before := len(refusals())
+			code, _, b := f.call(t, tok, "POST", route, jsonBody(BackupRunRequest{App: app, Resource: "db"}), nil)
+			if code != http.StatusNotFound && code != http.StatusForbidden {
+				t.Fatalf("POST %s app %q = %d %s, want a refusal", route, app, code, b)
+			}
+			es := refusals()
+			if len(es) != before+1 {
+				t.Fatalf("POST %s app %q wrote %d auth.refuse entries, want 1", route, app, len(es)-before)
+			}
+			e := es[len(es)-1]
+			if e.Target != "POST "+route || e.Data["permission"] != "deploy" || e.Data["app"] != app || e.App != "" || e.AppID != "" {
+				t.Errorf("POST %s app %q refusal = %+v", route, app, e)
+			}
+			got[app] = e
+		}
+		y, unknown := shape(got["y"]), shape(got["nosuchapp"])
+		if strings.ReplaceAll(unknown, "nosuchapp", "y") != y {
+			t.Errorf("POST %s: y's refusal %s, an unknown app's %s: not the same row", route, y, unknown)
+		}
+	}
+	// x is dee's: served, nothing refused.
+	before := len(refusals())
+	if code, _, b := f.call(t, tok, "POST", "/v1/backups/run", jsonBody(BackupRunRequest{App: "x", Resource: "db"}), nil); code != http.StatusOK {
+		t.Errorf("POST /v1/backups/run on x = %d %s", code, b)
+	}
+	if n := len(refusals()); n != before {
+		t.Errorf("a served backup wrote %d auth.refuse entries", n-before)
 	}
 }

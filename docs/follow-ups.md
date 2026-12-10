@@ -303,6 +303,14 @@ listed.
   but its audit chain is append-only and is kept, under an org id no
   organisation has any more. Fix: decide on retention (export, then purge
   after a period) once there is an audit export.
+- **An app-scoped reader sees the gaps in the audit chain.** `/v1/audit`
+  answers a principal holding `audit.read` on some apps only, listing the
+  entries about those apps. Each entry carries its `Seq` and `PrevHash`, so
+  the gaps between them show how much of the organisation's activity
+  happens outside the reader's apps, and when. No app is named. Fix, if it
+  matters: renumber the entries in the answer for a reader below
+  organisation scope, and leave out `PrevHash` (it cannot verify a partial
+  chain anyway).
 - **Refused sign-ins are audited without a bound.** Each refusal appends
   `signin.refuse` to the `_platform` log, including from an address that is
   already limited. Fix: coalesce refusals per address and window.

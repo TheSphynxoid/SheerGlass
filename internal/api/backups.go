@@ -358,10 +358,12 @@ func (s *Service) CheckBackup(ctx context.Context, a Actor, req BackupRunRequest
 // resource, audits backup.request and wakes the node. It needs deploy on
 // the app req names (at organisation scope when it names none), checked
 // before any job is looked for: an app outside a's scope answers as an
-// unknown one does, never telling whether it has a backup job.
+// unknown one does, never telling whether it has a backup job. A refusal
+// there is audited as auth.refuse, as the route's own refusals are
+// (refuseBackup).
 func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest, kind string) (BackupRunResponse, error) {
 	if err := s.can(ctx, a, authz.Deploy, req.App); err != nil {
-		return BackupRunResponse{}, err
+		return BackupRunResponse{}, s.refuseBackup(ctx, a, req, kind, err)
 	}
 	sc, err := s.scope(ctx, a, authz.Deploy)
 	if err != nil {
@@ -398,6 +400,26 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 	}
 	s.wake.notify(nodeKey(a.Org, nodeID)) // the node fetches it now, not at its next poll
 	return BackupRunResponse{RequestID: id}, nil
+}
+
+// refuseBackup records queueBackup's refusal err of a's on-demand run of
+// kind: auth.refuse naming the route the API serves it on, the deploy
+// permission and req.App (in Data only, as perm records it: the entry's
+// app is empty, so an app outside a's scope and an unknown one write the
+// same row). It returns err, or the audit's failure.
+func (s *Service) refuseBackup(ctx context.Context, a Actor, req BackupRunRequest, kind string, err error) error {
+	var se *ServiceError
+	if a.Org == "" || !errors.As(err, &se) || se.Kind != KindForbidden && se.Kind != KindNotFound {
+		return err
+	}
+	route := "POST /v1/backups/run"
+	if kind != backup.KindBackup {
+		route = "POST /v1/backups/check"
+	}
+	if aerr := s.auditRefusal(ctx, a.Org, a.Name, route, string(authz.Deploy), req.App); aerr != nil {
+		return aerr
+	}
+	return err
 }
 
 // findJob returns the node whose assignment has app/resource's backup job,
