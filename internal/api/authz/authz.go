@@ -9,6 +9,8 @@ package authz
 import (
 	"context"
 	"slices"
+
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // Permission names one thing a principal may do.
@@ -118,10 +120,10 @@ type Decision struct {
 // Authorizer answers the check.
 type Authorizer interface {
 	Can(ctx context.Context, r Request) Decision
-	// Apps answers "where may p do perm in org": all apps (all true), or
-	// the listed app ids, sorted. No app at all is (false, empty), never
-	// all.
-	Apps(ctx context.Context, p Principal, perm Permission, org string) (all bool, ids []string)
+	// Apps answers "where may p do perm in org": all apps (All), or the
+	// listed app ids, sorted. No app at all is an empty, non-nil IDs,
+	// never All.
+	Apps(ctx context.Context, p Principal, perm Permission, org string) store.AppSet
 }
 
 // Builtin returns the built-in evaluator.
@@ -176,7 +178,12 @@ func (builtin) Can(_ context.Context, r Request) Decision {
 // not know: the asked-for string is never echoed.
 const unknownPermission = "this needs a permission"
 
-func (builtin) Apps(_ context.Context, p Principal, perm Permission, org string) (bool, []string) {
+func (b builtin) Apps(ctx context.Context, p Principal, perm Permission, org string) store.AppSet {
+	all, ids := b.apps(ctx, p, perm, org)
+	return store.AppSet{All: all, IDs: ids}
+}
+
+func (builtin) apps(_ context.Context, p Principal, perm Permission, org string) (bool, []string) {
 	if _, known := index[perm]; !known || org == "" || org != p.Org {
 		return false, []string{}
 	}

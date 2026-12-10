@@ -72,7 +72,8 @@ func TestScopesNeverExceedRole(t *testing.T) {
 				t.Errorf("token of %s scoped %v to app a1 holds %v at organisation scope", r, sc, s.Names())
 			}
 			for _, perm := range authz.All() {
-				if every, ids := authorizer.Apps(context.Background(), one, perm, org); every || len(ids) > 1 || len(ids) == 1 && ids[0] != "a1" {
+				set := authorizer.Apps(context.Background(), one, perm, org)
+				if every, ids := set.All, set.IDs; every || len(ids) > 1 || len(ids) == 1 && ids[0] != "a1" {
 					t.Errorf("token of %s scoped %v to app a1 holds %s on %v (every app %v)", r, sc, perm, ids, every)
 				}
 			}

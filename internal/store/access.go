@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 )
 
 // App is an app's stable identity: ID is random and never reused, Name is
@@ -27,6 +25,24 @@ type RoleBinding struct {
 
 // PrincipalAccount is the principal kind of a person's binding.
 const PrincipalAccount = "account"
+
+// A binding's scope kinds, as authz.ScopeOrg and authz.ScopeApp name them
+// (the store does not import authz: authz builds the store's scopes).
+const (
+	ScopeKindOrg = "org"
+	ScopeKindApp = "app"
+)
+
+// IsBuiltinRole reports whether id is one of the built-in roles authz
+// defines (owner, admin, deployer, viewer); authz's tests keep the two in
+// step.
+func IsBuiltinRole(id string) bool {
+	switch id {
+	case "owner", "admin", "deployer", "viewer":
+		return true
+	}
+	return false
+}
 
 // EnsureApp returns org's app called name, giving it an id the first time.
 func (s *Store) EnsureApp(ctx context.Context, org, name string) (App, error) {
@@ -99,12 +115,12 @@ func (s *Store) SetBindings(ctx context.Context, org, account string, bs []RoleB
 		switch {
 		case b.RoleID == "":
 			return errors.New("store: set bindings: a binding needs a role")
-		case b.ScopeKind == string(authz.ScopeOrg) && b.ScopeID == "":
-			if _, ok := authz.BuiltinRole(authz.RoleID(b.RoleID)); ok {
+		case b.ScopeKind == ScopeKindOrg && b.ScopeID == "":
+			if IsBuiltinRole(b.RoleID) {
 				builtin++
 				role = b.RoleID
 			}
-		case b.ScopeKind == string(authz.ScopeApp) && b.ScopeID != "":
+		case b.ScopeKind == ScopeKindApp && b.ScopeID != "":
 		default:
 			return fmt.Errorf("store: set bindings: scope %q is neither the organisation nor an app", b.ScopeKind)
 		}

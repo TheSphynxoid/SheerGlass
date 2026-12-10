@@ -267,7 +267,7 @@ func (s *Service) canAny(ctx context.Context, a Actor, perm authz.Permission) er
 	if authorizer.Can(ctx, authz.Request{Principal: a.Access, Permission: perm, Org: a.Org}).Allow {
 		return nil
 	}
-	if all, ids := authorizer.Apps(ctx, a.Access, perm, a.Org); all || len(ids) > 0 {
+	if set := authorizer.Apps(ctx, a.Access, perm, a.Org); set.All || len(set.IDs) > 0 {
 		return nil
 	}
 	return serviceErr(KindForbidden, "forbidden: this needs the %s permission", perm)
@@ -300,7 +300,7 @@ func needMember(a Actor) error {
 		if allows(a.Access, a.Org, authz.OrgRead) {
 			return nil
 		}
-		if all, ids := authorizer.Apps(context.Background(), a.Access, authz.AppRead, a.Org); all || len(ids) > 0 {
+		if set := authorizer.Apps(context.Background(), a.Access, authz.AppRead, a.Org); set.All || len(set.IDs) > 0 {
 			return nil
 		}
 	}

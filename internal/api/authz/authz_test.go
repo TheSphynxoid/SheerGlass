@@ -253,7 +253,8 @@ func TestAppsSet(t *testing.T) {
 		{"org-only perm from app binding", Principal{Org: "o", Bindings: []Binding{appB(Owner, "a1")}}, OrgRead, "o", false, []string{}},
 		{"integration app.move", Principal{Org: "o", Bindings: []Binding{orgB(Owner)}, Integration: true}, AppMove, "o", false, []string{}},
 	} {
-		all, ids := az.Apps(ctx, c.p, c.perm, c.org)
+		set := az.Apps(ctx, c.p, c.perm, c.org)
+		all, ids := set.All, set.IDs
 		if all != c.wantAll || (!all && (ids == nil || !slices.Equal(ids, c.want))) {
 			t.Errorf("%s: Apps = %v, %#v; want %v, %#v", c.name, all, ids, c.wantAll, c.want)
 		}
@@ -297,7 +298,8 @@ func TestAppsAgreesWithCan(t *testing.T) {
 	apps := []string{"", "a1", "a2"}
 	for _, pr := range principals {
 		for _, perm := range All() {
-			all, ids := az.Apps(ctx, pr.p, perm, "o")
+			set := az.Apps(ctx, pr.p, perm, "o")
+			all, ids := set.All, set.IDs
 			if !all && ids == nil {
 				t.Errorf("%s %s: Apps gave nil ids", pr.name, perm)
 			}
