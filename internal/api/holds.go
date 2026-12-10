@@ -242,7 +242,7 @@ type ApprovalStateView struct {
 // or the person whose grant that is. Anyone else is told it does not exist.
 // A hold past its time reads as expired whether or not it has been swept.
 func (s *Service) ApprovalState(ctx context.Context, a Actor, id string) (ApprovalStateView, error) {
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return ApprovalStateView{}, err
 	}
 	h, err := s.st.Hold(ctx, id)
@@ -356,14 +356,16 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 	if err := refuseAgent(a, "Approvals"); err != nil {
 		return nil, err
 	}
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return nil, err
 	}
 	if a.Account == "" {
 		return []HoldView{}, nil // an integration token has no agents
 	}
 	account := a.Account
-	if role, err := s.callerRole(ctx, s.st, a); err == nil && role == RoleOwner {
+	if owner, err := isOrgOwner(ctx, s.st, a); err != nil {
+		return nil, fmt.Errorf("api: approvals: %w", err)
+	} else if owner {
 		account = ""
 	}
 	hs, err := s.st.Holds(ctx, a.Org, account, "pending")
@@ -412,7 +414,7 @@ func decider(a Actor, method, sessionHash string) error {
 	if err := refuseAgent(a, method); err != nil {
 		return err
 	}
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return err
 	}
 	if a.Account == "" || a.SessionHash == "" || a.SessionHash != sessionHash {

@@ -1023,8 +1023,8 @@ func TestRunStartedIsIdempotentAndLate(t *testing.T) {
 	wantStatus(t, f.node.RunStarted(ctx, f.nodeID, info.ID), http.StatusConflict)
 }
 
-// A run given secrets needs PermSecrets to read its output; one without
-// needs only PermRead.
+// A run given secrets needs secrets.read to read its output; one without
+// needs only logs.read.
 func TestRunOutputWithSecretsNeedsSecrets(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
@@ -1035,7 +1035,7 @@ func TestRunOutputWithSecretsNeedsSecrets(t *testing.T) {
 	}
 	svc := f.srv.Service()
 	vera := putMember(t, f.st, org, "vera", RoleViewer, false)
-	viewer := Actor{Org: org, Name: "vera", Account: vera.ID, Source: SourceCLI, Perms: PermRead}
+	viewer := Actor{Org: org, Name: "vera", Account: vera.ID, Source: SourceCLI, Access: testAccess(org, vera.ID, RoleViewer)}
 	_, err = svc.RunOutput(ctx, viewer, withSecrets, 0, 0)
 	if code, _ := ErrorStatus(err); code != http.StatusForbidden {
 		t.Errorf("viewer read the output of a run given secrets: %v", err)
@@ -1043,7 +1043,7 @@ func TestRunOutputWithSecretsNeedsSecrets(t *testing.T) {
 	if _, err := svc.RunOutput(ctx, viewer, plain.ID, 0, 0); err != nil {
 		t.Errorf("viewer, run without secrets: %v", err)
 	}
-	viewer.Perms |= PermSecrets
+	viewer.Access = testAccess(org, vera.ID, RoleAdmin, "read", "secrets")
 	if _, err := svc.RunOutput(ctx, viewer, withSecrets, 0, 0); err != nil {
 		t.Errorf("read+secrets, run given secrets: %v", err)
 	}

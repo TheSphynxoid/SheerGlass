@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -24,15 +25,6 @@ var scopeHints = []struct {
 	{api.ScopeWrite, "change settings, DNS and imports"},
 	{api.ScopeSecrets, "set and reveal secrets"},
 	{api.ScopeAdmin, "everything an admin can do"},
-}
-
-// scopeNeed is what granting scope sc asks of the actor (api's rule: admin
-// asks for an admin's perms).
-func scopeNeed(sc api.Scope) api.Perm {
-	if sc == api.ScopeAdmin {
-		return api.RoleAdmin.Perms()
-	}
-	return api.ScopePerms([]api.Scope{sc})
 }
 
 // expiries are the lifetimes the form offers.
@@ -67,7 +59,7 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		internalError(w, err)
 		return
 	}
-	manager := q.actor.Perms.Has(api.PermWrite) // owners and admins
+	manager := q.actor.Holds(authz.TokensManage) // others' tokens and grants, integration tokens
 	p := pages.TokensProps{Layout: u.shell(r, q, "Tokens", "tokens"), CSRF: q.csrf(), Expiries: expiries,
 		Integration: manager, New: nt, Notice: n}
 	for _, t := range ts {
@@ -86,7 +78,7 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 			CanRevoke: manager || g.Account == q.actor.Name})
 	}
 	for _, s := range scopeHints {
-		if q.actor.Perms.Has(scopeNeed(s.scope)) {
+		if q.actor.HoldsAll(api.ScopeNeeds(s.scope)) {
 			p.Scopes = append(p.Scopes, pages.ScopeChoice{Name: string(s.scope), Hint: s.hint})
 		}
 	}

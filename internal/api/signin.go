@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -613,10 +614,10 @@ func (s *Service) accountOrgs(ctx context.Context, accountID string) ([]OrgView,
 func roleScopes(r Role) []string {
 	var out []string
 	for _, sc := range []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeBuilds, ScopeAdmin} {
-		if sc == ScopeBuilds && !r.Perms().Has(PermDeploy) {
+		if sc == ScopeBuilds && !roleSet(r).Has(authz.Deploy) {
 			continue
 		}
-		if r.Perms().Has(scopeNeeds(sc)) {
+		if roleSet(r).Covers(scopeNeeds(sc)) {
 			out = append(out, string(sc))
 		}
 	}

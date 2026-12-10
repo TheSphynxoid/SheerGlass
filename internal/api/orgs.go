@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -120,43 +121,24 @@ type (
 	}
 )
 
-// needPerm refuses an actor without need. The routes already need it; the
-// service checks again for its other callers. Any need but PermOperator
-// alone acts on an organisation, so an actor of none is refused it
-// (errNoOrg).
-func needPerm(a Actor, need Perm) error {
-	if a.Org == "" && need != PermOperator {
-		return errNoOrg
-	}
-	if !a.Perms.Has(need) {
-		return serviceErr(KindForbidden, "forbidden: this needs the %s permission", need)
-	}
-	return nil
-}
-
-// callerRole is a's role in its org: its account's membership, or owner
-// for the account-less legacy owner token. An integration token has no
-// role.
-func (s *Service) callerRole(ctx context.Context, st *store.Store, a Actor) (Role, error) {
-	if a.Account == "" {
-		if a.Name == ActorOwner && a.Perms.Has(ownerPerms) {
-			return RoleOwner, nil
-		}
-		return "", serviceErr(KindForbidden, "forbidden: this needs a member's token, not an integration token")
-	}
-	m, err := st.Member(ctx, a.Org, a.Account)
-	if errors.Is(err, store.ErrNotFound) {
-		return "", serviceErr(KindForbidden, "forbidden: you are not a member of this organisation")
+// isManager reports whether a may manage others' tokens and agent grants
+// (tokens.manage at organisation scope), by its access read from st now.
+// An integration token never may.
+func isManager(ctx context.Context, st *store.Store, a Actor) (bool, error) {
+	p, err := freshAccess(ctx, st, a)
+	var se *ServiceError
+	if errors.As(err, &se) {
+		return false, nil
 	}
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	return Role(m.Role), nil
+	return allows(p, a.Org, authz.TokensManage), nil
 }
 
 // validRole refuses a role that is not one of the four.
 func validRole(r Role) error {
-	if r.Perms() == 0 {
+	if _, ok := authz.BuiltinRole(r); !ok {
 		return serviceErr(KindInvalid, "unknown role %q: use owner, admin, deployer or viewer", r)
 	}
 	return nil
@@ -190,7 +172,7 @@ func orgView(o store.Org) OrgView { return OrgView{ID: o.ID, Slug: o.Slug, Name:
 // org.create in the new org's log.
 func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (OrgView, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermWrite); err != nil {
+	if err := needPerm(a, authz.OrgWrite); err != nil {
 		return OrgView{}, err
 	}
 	if a.Account == "" {
@@ -232,7 +214,7 @@ func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (Or
 // PermWrite (owners and admins). Audited as org.rename.
 func (s *Service) RenameOrg(ctx context.Context, a Actor, slug, name string) error {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermWrite); err != nil {
+	if err := needPerm(a, authz.OrgWrite); err != nil {
 		return err
 	}
 	if slug != "" && !identity.ValidSlug(slug) {
@@ -288,7 +270,7 @@ func plural(n int, noun string) string {
 // stays) and in the platform log.
 func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermDeleteOrg); err != nil {
+	if err := needPerm(a, authz.OrgDelete); err != nil {
 		return err
 	}
 	if a.Org == s.settings.DefaultOrg() {
@@ -337,7 +319,7 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 
 // Members lists a's org's members by account name, with their roles.
 func (s *Service) Members(ctx context.Context, a Actor) ([]MemberView, error) {
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needPerm(a, authz.OrgRead); err != nil {
 		return nil, err
 	}
 	ms, err := s.st.Members(ctx, a.Org)
@@ -426,7 +408,7 @@ type MemberChange struct {
 // Audited as member.role.
 func (s *Service) SetMemberRole(ctx context.Context, a Actor, account string, r Role) (MemberChange, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermMembers); err != nil {
+	if err := needPerm(a, authz.MembersManage); err != nil {
 		return MemberChange{}, err
 	}
 	if err := validRole(r); err != nil {
@@ -434,12 +416,15 @@ func (s *Service) SetMemberRole(ctx context.Context, a Actor, account string, r 
 	}
 	var ch MemberChange
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		cr, err := s.callerRole(ctx, tx, a)
+		p, err := freshAccess(ctx, tx, a)
 		if err != nil {
 			return err
 		}
-		if !(cr.Perms() & a.Perms).Has(r.Perms()) {
-			return serviceErr(KindForbidden, "forbidden: you cannot give the role %s, which is above your own role (%s) or this token", r, cr)
+		if !allows(p, a.Org, authz.MembersManage) {
+			return serviceErr(KindForbidden, "forbidden: this needs the %s permission", authz.MembersManage)
+		}
+		if !holdsAll(p, a.Org, roleSet(r)) {
+			return serviceErr(KindForbidden, "forbidden: you cannot give the role %s, which is above your own access or this token's", r)
 		}
 		acc, old, err := s.target(ctx, tx, a.Org, account)
 		if err != nil {
@@ -498,7 +483,7 @@ func (s *Service) removeMember(ctx context.Context, tx *store.Store, a Actor, ac
 // transaction. Audited as member.remove.
 func (s *Service) RemoveMember(ctx context.Context, a Actor, account string) (MemberChange, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermMembers); err != nil {
+	if err := needPerm(a, authz.MembersManage); err != nil {
 		return MemberChange{}, err
 	}
 	var ch MemberChange
@@ -515,7 +500,7 @@ func (s *Service) RemoveMember(ctx context.Context, a Actor, account string) (Me
 // Audited as member.leave.
 func (s *Service) LeaveOrg(ctx context.Context, a Actor) (MemberChange, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return MemberChange{}, err
 	}
 	if a.Account == "" {
@@ -588,7 +573,7 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, r Role) (string, er
 		return "", err
 	}
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermWrite); err != nil {
+	if err := needPerm(a, authz.MembersInvite); err != nil {
 		return "", err
 	}
 	if err := validRole(r); err != nil {
@@ -597,15 +582,15 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, r Role) (string, er
 	// The caller's role is read in the invite's own transaction, so a
 	// demotion cannot land between the check and the insert.
 	check := func(tx *store.Store) error {
-		cr, err := s.callerRole(ctx, tx, a)
+		p, err := freshAccess(ctx, tx, a)
 		if err != nil {
 			return err
 		}
-		if cr != RoleOwner && cr != RoleAdmin {
-			return serviceErr(KindForbidden, "forbidden: only owners and admins may invite")
+		if !allows(p, a.Org, authz.MembersInvite) {
+			return serviceErr(KindForbidden, "forbidden: this needs the %s permission", authz.MembersInvite)
 		}
-		if !(cr.Perms() & a.Perms).Has(r.Perms()) {
-			return serviceErr(KindForbidden, "forbidden: you cannot invite as %s, which is above your own role (%s) or this token", r, cr)
+		if !holdsAll(p, a.Org, roleSet(r)) {
+			return serviceErr(KindForbidden, "forbidden: you cannot invite as %s, which is above your own access or this token's", r)
 		}
 		return nil
 	}
@@ -622,7 +607,7 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 		return "", err
 	}
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermOperator); err != nil {
+	if err := needOperator(a); err != nil {
 		return "", err
 	}
 	if err := checkReason(reason); err != nil {
@@ -632,20 +617,11 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 	return s.putInvite(ctx, a, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data, nil)
 }
 
-// scopeNeeds is the least a holder of scope sc must be allowed: its
-// perms, except that admin asks for an admin's (an owner's admin token
-// then carries the owner's perms, as Clamp gives it).
-func scopeNeeds(sc Scope) Perm {
-	if sc == ScopeAdmin {
-		return adminPerms
-	}
-	return ScopePerms([]Scope{sc})
-}
-
 // CreateToken issues an API token in a's org. A personal token acts as the
-// calling account; an integration token belongs to no account and needs an
-// owner or admin. Either is refused, naming the scope, when a scope asks
-// for more than the caller's role or the calling token allows. The token
+// calling account; an integration token belongs to no account and needs
+// tokens.manage (an owner's or admin's token with write or admin, or their
+// web session). Either is refused, naming the scope, when a scope asks
+// for more than the caller's access or the calling token allows. The token
 // is returned only here; audited as token.create with its id, name, kind
 // and scopes.
 func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (string, error) {
@@ -653,7 +629,7 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		return "", err
 	}
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return "", err
 	}
 	if err := checkName("token", req.Name, false); err != nil {
@@ -698,19 +674,18 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		(*h)()
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		// The caller's role is read in the token's own transaction, so a
+		// The caller's access is read in the token's own transaction, so a
 		// demotion cannot land between the check and the insert.
-		cr, err := s.callerRole(ctx, tx, a)
+		p, err := freshAccess(ctx, tx, a)
 		if err != nil {
 			return err
 		}
-		if req.Integration && cr != RoleOwner && cr != RoleAdmin {
-			return serviceErr(KindForbidden, "forbidden: only owners and admins may create integration tokens")
+		if req.Integration && !allows(p, a.Org, authz.TokensManage) {
+			return serviceErr(KindForbidden, "forbidden: creating an integration token needs the %s permission", authz.TokensManage)
 		}
-		limit := cr.Perms() & a.Perms
 		for _, sc := range req.Scopes {
-			if need := scopeNeeds(sc); !limit.Has(need) {
-				return serviceErr(KindForbidden, "forbidden: scope %q asks for more than your role (%s) or this token allows", sc, cr)
+			if !holdsAll(p, a.Org, scopeNeeds(sc)) {
+				return serviceErr(KindForbidden, "forbidden: scope %q asks for more than your access or this token allows", sc)
 			}
 		}
 		put, err := tx.PutAPIToken(ctx, t)
@@ -727,16 +702,16 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	return tok, nil
 }
 
-// Tokens lists the caller's own tokens in its org, or, for owners and
-// admins, every token of the org, with the account each acts as and who
+// Tokens lists the caller's own tokens in its org, or, with tokens.manage,
+// every token of the org, with the account each acts as and who
 // created it. Never a token or its hash.
 func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return nil, err
 	}
-	manager := false
-	if cr, err := s.callerRole(ctx, s.st, a); err == nil {
-		manager = cr == RoleOwner || cr == RoleAdmin
+	manager, err := isManager(ctx, s.st, a)
+	if err != nil {
+		return nil, fmt.Errorf("api: tokens: %w", err)
 	}
 	ts, err := s.st.APITokens(ctx, a.Org)
 	if err != nil {
@@ -778,11 +753,11 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 }
 
 // RevokeToken deletes the token with id in a's org. A member may revoke
-// its own tokens; owners and admins any of the org's. Another's token is
+// its own tokens; with tokens.manage, any of the org's. Another's token is
 // KindNotFound to anyone else. Audited as token.revoke.
 func (s *Service) RevokeToken(ctx context.Context, a Actor, id string) error {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return err
 	}
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
@@ -794,12 +769,11 @@ func (s *Service) RevokeToken(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if a.Account == "" || t.AccountID != a.Account {
-			cr, err := s.callerRole(ctx, tx, a)
-			var se *ServiceError
-			if err != nil && !errors.As(err, &se) {
+			manager, err := isManager(ctx, tx, a)
+			if err != nil {
 				return err
 			}
-			if err != nil || (cr != RoleOwner && cr != RoleAdmin) {
+			if !manager {
 				return serviceErr(KindNotFound, "no token %q", id)
 			}
 		}

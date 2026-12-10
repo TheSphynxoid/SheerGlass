@@ -286,7 +286,7 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 // PermOperator. The service refuses such a save too; this keeps the page
 // from offering it. The default organisation is the one UpdatesOrg names.
 func (u *UI) systemLocked(q *request) func(key string) bool {
-	if q.actor.Perms.Has(api.PermOperator) {
+	if q.actor.Operator {
 		return func(string) bool { return false }
 	}
 	org, def := q.sess.Org, ""

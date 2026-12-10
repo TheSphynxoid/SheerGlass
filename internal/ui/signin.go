@@ -10,6 +10,7 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
@@ -204,9 +205,14 @@ func (u *UI) switchOrg(w http.ResponseWriter, r *http.Request, q *request) {
 // the switcher offers, and the session's CSRF token.
 func (u *UI) shell(r *http.Request, q *request, title, active string) components.LayoutProps {
 	l := components.LayoutProps{
-		Title: title, Active: active, Org: q.sess.Org, Node: u.nodeName(r, q.sess.Org), Account: q.actor.Name,
-		CSRF: q.csrf(), Assets: u.assets, Version: u.version,
-		UpdateNotice: u.svc.UpdateAvailable(q.sess.Org), Operator: q.actor.Perms.Has(api.PermOperator),
+		Title: title, Active: active, Org: q.sess.Org, Account: q.actor.Name,
+		CSRF: q.csrf(), Assets: u.assets, Version: u.version, Operator: q.actor.Operator,
+	}
+	// The node and the update notice are the organisation's (org.read at
+	// organisation scope): shown only to an actor holding it there, or to an
+	// operator's session of no organisation.
+	if q.actor.Org == "" || q.actor.Holds(authz.OrgRead) {
+		l.Node, l.UpdateNotice = u.nodeName(r, q.sess.Org), u.svc.UpdateAvailable(q.sess.Org)
 	}
 	if api.IsPublic(r.Context()) {
 		// Nothing of the box's own: no operator screens, no update notice,

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -146,8 +147,8 @@ func TestRotateTOTPNeedsTheAccountsOwnSignIn(t *testing.T) {
 	code := totpAt(w.secret, w.clock.Now())
 	for name, a := range map[string]Actor{
 		"legacy owner":      OwnerActor(org, audit.SourceCLI),
-		"linked old token":  {Org: org, Name: "dana", Account: w.actorA.Account, Perms: w.actorA.Perms},
-		"integration token": {Org: org, Name: "token:ci", Perms: PermRead},
+		"linked old token":  {Org: org, Name: "dana", Account: w.actorA.Account, Access: w.actorA.Access},
+		"integration token": {Org: org, Name: "token:ci", Access: authz.Principal{Org: org, Integration: true, Bindings: []authz.Binding{{Role: RoleAdmin, Scope: authz.BindingScope{Kind: authz.ScopeOrg}}}, Limits: []authz.Limit{{Perms: authz.ScopeSet([]string{"read"}, true)}}}},
 	} {
 		if _, err := w.svc.RotateTOTP(ctx, a, danaPassword, code); kindOf(err) != KindForbidden || err == errRotateRefused {
 			t.Errorf("%s: %v", name, err)

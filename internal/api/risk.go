@@ -82,7 +82,7 @@ func ruleIsNotRisky(r RiskRule) bool {
 // ones with agents.extra_risky (assessRisk); it cannot take one away.
 var RiskRules = map[string]RiskRule{
 	// Reads, and what only the box's own scheduler and upgrade reach.
-	"Authenticate": notRisky, "AuditRefusal": notRisky, "AccountOrgs": notRisky, "HasAccounts": notRisky, "SessionActor": notRisky,
+	"Authenticate": notRisky, "AuditRefusal": notRisky, "Admit": notRisky, "AccountOrgs": notRisky, "HasAccounts": notRisky, "SessionActor": notRisky,
 	"ApprovalState": notRisky, "App": notRisky, "AppContainerStates": notRisky, "AppDomains": notRisky, "Apps": notRisky, "Audit": notRisky,
 	"BackupNights": notRisky, "Backups": notRisky, "Checklist": notRisky, "DataVolumes": notRisky, "Deployment": notRisky,
 	"Deployments": notRisky, "DNS": notRisky, "Env": notRisky, "Grants": notRisky, "IgnoredKeys": notRisky, "ImportStatus": notRisky,

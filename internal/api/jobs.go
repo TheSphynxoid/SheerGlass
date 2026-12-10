@@ -60,7 +60,7 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request, p principa
 // the job's concurrency and leaves its schedule alone. An unknown app or
 // job is KindNotFound; otherwise it refuses what StartRun refuses.
 func (s *Service) RunJob(ctx context.Context, a Actor, app, job string) (RunInfo, error) {
-	if err := canRun(a); err != nil {
+	if err := s.canRun(ctx, a, app); err != nil {
 		return RunInfo{}, err
 	}
 	if err := checkApp(app); err != nil {

@@ -85,7 +85,7 @@ func (u *UI) secretsGroup(r *http.Request, a api.Actor, app string) (pages.Secre
 				row.Hint, row.SettingsHref = "Managed in Settings", "/settings/"+url.PathEscape(s.ManagedBy)
 			} else if s.Name == backup.LocalPasswordSecret {
 				row.Hint = "Cannot be replaced once set"
-			} else if s.Box && !a.Perms.Has(api.PermOperator) {
+			} else if s.Box && !a.Operator {
 				// The box's own: status only; the service refuses a set too.
 				row.Hint = "Only an operator can change this"
 			}

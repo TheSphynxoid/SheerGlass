@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -95,7 +96,7 @@ func parseRef(ref string) (app, name string, err error) {
 // the value is returned to the caller alone: never echoed, never audited.
 // The read is audited as secret.pipe with names only.
 func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, error) {
-	if err := needSecrets(a); err != nil {
+	if err := s.canAny(ctx, a, authz.SecretsRead); err != nil {
 		return "", err
 	}
 	if err := s.requireMember(ctx, a, "SetSecret"); err != nil {
@@ -103,6 +104,10 @@ func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, 
 	}
 	app, name, err := parseRef(ref)
 	if err != nil {
+		return "", err
+	}
+	// The value is read from the source app: it needs secrets.read there.
+	if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
 		return "", err
 	}
 	v, err := s.vault.Resolve(ctx, a.Org, app, name)
@@ -181,7 +186,7 @@ func (s *Server) handleSecretFill(w http.ResponseWriter, r *http.Request, p prin
 // (FillSecret). It carries no value. For anyone else the route has nothing
 // to do: a person sets the value directly.
 func (s *Service) RequestSecretFill(ctx context.Context, a Actor, app, name string) error {
-	if err := needSecrets(a); err != nil {
+	if err := s.can(ctx, a, authz.SecretsWrite, app); err != nil {
 		return err
 	}
 	if app == backup.PlatformApp {
@@ -223,7 +228,7 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 	if err := decider(a, "FillSecret", sessionHash); err != nil {
 		return err
 	}
-	if err := needSecrets(a); err != nil {
+	if err := needPerm(a, authz.SecretsWrite); err != nil {
 		return err
 	}
 	if value == "" {

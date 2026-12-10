@@ -196,7 +196,7 @@ func TestClaimOwnerLinksLegacyTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "opal" || a.Account == "" || !a.Perms.Has(api.PermOperator) {
+	if a.Name != "opal" || a.Account == "" || !a.Operator {
 		t.Errorf("the owner token acts as %+v", a)
 	}
 	acc, err := b.st.AccountByName(ctx, "opal")

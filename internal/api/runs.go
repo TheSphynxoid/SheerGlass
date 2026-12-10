@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/redact"
@@ -68,34 +69,45 @@ func runContainerName(app, id string) string {
 	return "sg-" + app + "_run_" + strings.TrimPrefix(id, "rn-")
 }
 
-// The permission checks of runs, by the actor's perms.
+// The permission checks of runs, by the actor's access.
 
-// canRun admits who may start or stop a run: PermDeploy.
-func canRun(a Actor) error {
-	if !a.Perms.Has(PermDeploy) {
-		return serviceErr(KindForbidden, "starting or stopping a run needs the %s permission", PermDeploy)
-	}
-	return nil
+// canRun admits who may start or stop a run of app: deploy on it.
+func (s *Service) canRun(ctx context.Context, a Actor, app string) error {
+	return s.can(ctx, a, authz.Deploy, app)
 }
 
-// canRunWithSecrets admits who may add secrets to a run: PermSecrets too.
-func canRunWithSecrets(a Actor) error {
-	if !a.Perms.Has(PermSecrets) {
-		return serviceErr(KindForbidden, "giving a run secrets needs the %s permission", PermSecrets)
+// canRunWithSecrets admits who may add app's secrets to a run: secrets.read
+// on it too.
+func (s *Service) canRunWithSecrets(ctx context.Context, a Actor, app string) error {
+	return s.can(ctx, a, authz.SecretsRead, app)
+}
+
+// runRecordErr is a refusal of run r's record: an app the actor does not
+// reach answers as an unknown run, so a run's id never tells another
+// app's run exists.
+func runRecordErr(err error) error {
+	var se *ServiceError
+	if errors.As(err, &se) && se.Kind == KindNotFound {
+		return serviceErr(KindNotFound, "no such run")
 	}
-	return nil
+	return err
 }
 
 // canReadRunOutput admits who may read run r's output (which may print the
-// run's env): PermRead, and PermSecrets too when r was given secrets.
-// Membership of the org is checked on top of it by Task 8's member-only
-// rule (memberOnly), once operators who are not members exist.
-func canReadRunOutput(a Actor, r store.Run) error {
-	if !a.Perms.Has(PermRead) {
-		return serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
+// run's env): logs.read on its app, and secrets.read too when r was given
+// secrets. Membership of the org is checked on top of it (memberOnly).
+func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) error {
+	if err := s.can(ctx, a, authz.LogsRead, r.App); err != nil {
+		return runRecordErr(err)
 	}
-	if len(r.SecretNames) > 0 && !a.Perms.Has(PermSecrets) {
-		return serviceErr(KindForbidden, "this run was given secrets: reading its output needs the %s permission", PermSecrets)
+	if len(r.SecretNames) > 0 {
+		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
+			var se *ServiceError
+			if errors.As(err, &se) && se.Kind == KindForbidden {
+				return serviceErr(KindForbidden, "this run was given secrets: reading its output needs the %s permission", authz.SecretsRead)
+			}
+			return runRecordErr(err)
+		}
 	}
 	return nil
 }
@@ -265,11 +277,11 @@ func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequ
 func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequest, o runOpts) (RunInfo, error) {
 	ctx = a.with(ctx)
 	if o.trigger != store.TriggerSchedule { // the scheduler acts for the spec's author
-		if err := canRun(a); err != nil {
+		if err := s.canRun(ctx, a, app); err != nil {
 			return RunInfo{}, err
 		}
 		if len(req.Secrets) > 0 {
-			if err := canRunWithSecrets(a); err != nil {
+			if err := s.canRunWithSecrets(ctx, a, app); err != nil {
 				return RunInfo{}, err
 			}
 		}
@@ -579,8 +591,8 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p princ
 // finished; a wait that runs out sweeps lost runs first, so a follower of a
 // lost run sees it done. An unknown id is KindNotFound.
 func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64, wait time.Duration) (RunOutput, error) {
-	if !a.Perms.Has(PermRead) {
-		return RunOutput{}, serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
+	if err := s.canAny(ctx, a, authz.LogsRead); err != nil {
+		return RunOutput{}, err
 	}
 	if err := s.requireMember(a.with(ctx), a, "RunOutput"); err != nil {
 		return RunOutput{}, err
@@ -594,7 +606,7 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 		if err != nil {
 			return RunOutput{}, err
 		}
-		if err := canReadRunOutput(a, r); err != nil {
+		if err := s.canReadRunOutput(ctx, a, r); err != nil {
 			return RunOutput{}, err
 		}
 		data, start, total, err := s.st.RunOutput(ctx, org, id, from)
@@ -656,7 +668,7 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request, p princip
 // KindNotFound, a finished one KindConflict.
 func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 	ctx = a.with(ctx)
-	if err := canRun(a); err != nil {
+	if err := s.canAny(ctx, a, authz.Deploy); err != nil {
 		return err
 	}
 	r, err := s.st.Run(ctx, a.Org, id)
@@ -665,6 +677,9 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if err := s.canRun(ctx, a, r.App); err != nil {
+		return runRecordErr(err)
 	}
 	if runFinished(r.State) {
 		return serviceErr(KindConflict, "run %s already finished (%s)", id, r.State)

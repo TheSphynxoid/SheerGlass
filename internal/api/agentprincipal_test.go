@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -68,12 +69,11 @@ func TestAgentTokenIsThePersonClamped(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: %v", scopes, err)
 		}
-		sc, _ := ParseScopes(scopes)
-		if want := Clamp(RoleAdmin, sc); p.perms != want {
-			t.Errorf("%v: perms = %v, want Clamp(admin, scopes) = %v", scopes, p.perms, want)
+		if want := authz.ScopeSet(scopes, false) & roleSet(RoleAdmin); orgSet(p.access, org) != want {
+			t.Errorf("%v: holds %v, want admin's within the scopes = %v", scopes, orgSet(p.access, org).Names(), want.Names())
 		}
-		if p.perms.Has(PermOperator) || p.operator {
-			t.Errorf("%v: an agent principal holds PermOperator", scopes)
+		if p.operator || !p.access.Agent {
+			t.Errorf("%v: an agent principal holds the operator flag, or is not marked an agent", scopes)
 		}
 		if p.tokenHash != "" {
 			t.Errorf("%v: an agent principal carries a tokenHash", scopes)
@@ -89,7 +89,7 @@ func TestAgentTokenIsThePersonClamped(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !a.IsAgent() || a.GrantID != c.GrantID || a.ClientName != "Claude Code" || a.Name != "opie" || a.Account != opie.ID ||
-			a.TokenHash != "" || a.SessionHash != "" || a.Perms.Has(PermOperator) {
+			a.TokenHash != "" || a.SessionHash != "" || a.Operator {
 			t.Errorf("%v: actor = %+v", scopes, a)
 		}
 	}
@@ -241,7 +241,7 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 // agentActor is an actor that reached a method as an agent, with every perm
 // (the operator's included) so only the agent rule can refuse it.
 func agentActor() Actor {
-	return Actor{Org: org, Name: "dana", Account: "acc", Perms: ownerPerms | PermOperator, Source: audit.SourceOAuth,
+	return Actor{Org: org, Name: "dana", Account: "acc", Access: testAccess(org, "acc", RoleOwner), Operator: true, Source: audit.SourceOAuth,
 		TokenHash: "x", SessionHash: "y", GrantID: "g1", ClientID: "c1", ClientName: "Claude Code"}
 }
 
@@ -452,7 +452,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 		}
 		c := putAgent(t, f.st, o.ID, ann.Account, []string{"read"}, time.Time{})
 		had(t, f.st, c)
-		acme := Actor{Org: o.ID, Name: "ann", Account: ann.Account, Perms: RoleOwner.Perms(), Source: audit.SourceCLI}
+		acme := Actor{Org: o.ID, Name: "ann", Account: ann.Account, Access: testAccess(o.ID, ann.Account, RoleOwner), Source: audit.SourceCLI}
 		if err := svc.DeleteOrg(ctx, acme); err != nil {
 			t.Fatal(err)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -95,7 +96,7 @@ func (s *Server) handleSetPlatformSecret(w http.ResponseWriter, r *http.Request,
 // once it exists. The vault audits secret.set; the value is never audited.
 func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value string) error {
 	ctx = a.with(ctx)
-	if !a.Perms.Has(PermOperator) {
+	if !a.Operator {
 		return serviceErr(KindForbidden, "forbidden: setting a box secret needs an operator")
 	}
 	if err := checkSecretName(name); err != nil {
@@ -152,7 +153,7 @@ func (s *Server) handleSetBackupSecret(w http.ResponseWriter, r *http.Request, p
 // be replaced once it exists.
 func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value string) error {
 	ctx = a.with(ctx)
-	if err := needSecrets(a); err != nil {
+	if err := needPerm(a, authz.SecretsWrite); err != nil {
 		return err
 	}
 	if err := checkSecretName(name); err != nil {

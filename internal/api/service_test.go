@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
@@ -348,13 +349,13 @@ func TestUnknownAccessPanics(t *testing.T) {
 	f := newFixture(t, time.Second)
 	for _, rt := range routeTable {
 		switch {
-		case rt.access.kind == byPerm && rt.access.need != 0:
+		case rt.access.kind == byPerm && (rt.access.perms != 0 || rt.access == member || rt.access == orgOperator):
 		case rt.access == operatorOnly, rt.access == nodeOnly, rt.access == anyone, rt.access == signedIn:
 		default:
 			t.Errorf("%s has access %+v", rt.pattern, rt.access)
 		}
 	}
-	for _, a := range []access{{kind: 99}, {kind: byPerm}, {kind: byOperator, need: PermRead | PermOperator}} {
+	for _, a := range []access{{kind: 99}, {kind: byPerm}, {kind: byOperator, check: CheckOrg, perms: authz.SetOf(authz.OrgRead)}, {kind: byPerm, check: CheckOrg}, {kind: byPerm, check: CheckMember, perms: authz.SetOf(authz.OrgRead)}} {
 		func() {
 			defer func() {
 				if recover() == nil {

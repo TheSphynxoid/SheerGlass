@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -184,7 +185,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 				case <-ctx.Done():
 					return
 				case <-tick.C:
-					if !s.stillAllowed(ctx, r, p, PermRead, "Logs") {
+					if !s.stillAllowed(ctx, r, p, authz.LogsRead, app, "Logs") {
 						cancel()
 						body.Close()
 						return
@@ -221,12 +222,12 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 const defaultLogsRecheck = 5 * time.Second
 
 // stillAllowed reports whether the request r, admitted as p by a route
-// needing need, would still be admitted, and still pass method's
+// needing perm on app, would still be admitted, and still pass method's
 // membership check: its bearer token authenticates again as the same
-// principal (same org and account, not revoked or expired) with need,
-// and its account is still a member. A failed check is logged without
-// the token.
-func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal, need Perm, method string) bool {
+// principal (same org and account, not revoked or expired), with its
+// access read again, holding perm on app, and its account is still a
+// member. A failed check is logged without the token.
+func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal, perm authz.Permission, app, method string) bool {
 	now, err := s.authenticate(ctx, bearer(r))
 	if err != nil {
 		if !errors.Is(err, errNoToken) && ctx.Err() == nil {
@@ -234,11 +235,14 @@ func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal
 		}
 		return false
 	}
-	if now.kind != p.kind || now.org != p.org || now.accountID != p.accountID || now.org == "" || !now.perms.Has(need) {
+	if now.kind != p.kind || now.org != p.org || now.accountID != p.accountID || now.org == "" {
 		return false
 	}
 	if now.kind == kindBox {
 		return false // the box token reaches no stream
+	}
+	if err := s.can(ctx, now.as(ctx), perm, app); err != nil {
+		return false
 	}
 	return s.requireMember(ctx, now.as(ctx), method) == nil
 }

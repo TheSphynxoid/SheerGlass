@@ -197,14 +197,14 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 }
 
 // checkSystemSave refuses a save that touches what the installation runs on
-// unless a holds PermOperator: a system setting (settings.Entry.IsSystem),
+// unless a holds the operator flag: a system setting (settings.Entry.IsSystem),
 // and in the default organisation a change to the backup target entry that
 // holds the control plane's own backup (the one backup.self_target names now
 // or in this save). cur is the org's current snapshot. The refusal is
 // audited as settings.refused in a's organisation with the key only, never a
 // value; a value that does not decode is left for Propose to report.
 func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[string]json.RawMessage, cur *settings.Snapshot) error {
-	if a.Perms.Has(PermOperator) {
+	if a.Operator {
 		return nil
 	}
 	def := s.settings.DefaultOrg()

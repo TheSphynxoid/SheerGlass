@@ -230,7 +230,7 @@ func TestClaimOwnerLinksTheLegacyToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "opal" || a.Account != acc.ID || !a.Perms.Has(ownerPerms|PermOperator) {
+	if a.Name != "opal" || a.Account != acc.ID || orgSet(a.Access, org) != roleSet(RoleOwner) || !a.Operator {
 		t.Errorf("owner token now acts as %+v", a)
 	}
 	es, err := f.log.List(ctx, platformOrg, audit.Filter{Action: "account.claim"})

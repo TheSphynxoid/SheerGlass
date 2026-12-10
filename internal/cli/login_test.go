@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -185,7 +186,7 @@ func TestLoginWritesToken(t *testing.T) {
 	}
 	checkTokenFile(t, s.h.tokenFile)
 	a := s.tokenOrg(t)
-	if a.Name != "dana" || a.Org != api.DefaultOrg || a.Perms != api.RoleDeployer.Perms() {
+	if a.Name != "dana" || a.Org != api.DefaultOrg || !holdsRole(a, api.RoleDeployer) {
 		t.Errorf("token acts as %+v", a)
 	}
 	tok, _ := os.ReadFile(s.h.tokenFile)
@@ -224,7 +225,7 @@ func TestOrgUseSignsInToAnotherOrg(t *testing.T) {
 	if code := s.h.run("org", "use", "acme"); code != 0 {
 		t.Fatalf("exit %d: %s", code, s.h.stderr)
 	}
-	if a := s.tokenOrg(t); a.Org != acme.ID || a.Perms != api.RoleAdmin.Perms() {
+	if a := s.tokenOrg(t); a.Org != acme.ID || !holdsRole(a, api.RoleAdmin) {
 		t.Errorf("token acts as %+v, want an admin of acme", a)
 	}
 	s.clock.Add(30 * time.Second)
@@ -299,7 +300,7 @@ func TestAcceptInviteCommand(t *testing.T) {
 		t.Errorf("stdout = %q", stdout)
 	}
 	checkTokenFile(t, s.h.tokenFile)
-	if a := s.tokenOrg(t); a.Name != "vic" || a.Perms != api.RoleViewer.Perms() {
+	if a := s.tokenOrg(t); a.Name != "vic" || !holdsRole(a, api.RoleViewer) {
 		t.Errorf("token acts as %+v", a)
 	}
 	if strings.Contains(stdout+s.h.stderr.String(), loginPassword) {
@@ -398,4 +399,16 @@ func TestAccountRotateTOTP(t *testing.T) {
 	if code := s.h.run("account", "rotate-totp"); code == 0 || !strings.Contains(s.h.stderr.String(), "refused") {
 		t.Errorf("a wrong password: exit %d, stderr %q", code, s.h.stderr)
 	}
+}
+
+// holdsRole reports whether a holds exactly role r's permissions in its
+// organisation, at organisation scope.
+func holdsRole(a api.Actor, r api.Role) bool {
+	want, _ := authz.BuiltinRole(r)
+	for _, p := range authz.All() {
+		if a.Holds(p) != want.Has(p) {
+			return false
+		}
+	}
+	return true
 }

@@ -50,7 +50,7 @@ func TestApprovalsDeployImages(t *testing.T) {
 	markDone(t, f, "galerie")
 	ctx := context.Background()
 	acc := putMember(t, f.st, org, "vera", RoleAdmin, false)
-	person := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "ui", Perms: RoleAdmin.Perms()}
+	person := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "ui", Access: testAccess(org, acc.ID, RoleAdmin)}
 	path := map[string]string{"app": "galerie"}
 
 	g := galerieSpec(t)

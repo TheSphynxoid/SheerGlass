@@ -322,7 +322,7 @@ func TestHoldLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := h.srv.Service()
-	a := Actor{Org: org, Name: "dana", Account: h.person.ID, Perms: PermRead, GrantID: other.GrantID, Source: "oauth", ClientID: "client-1", ClientName: "Claude Code"}
+	a := Actor{Org: org, Name: "dana", Account: h.person.ID, Access: testAccess(org, h.person.ID, RoleAdmin, "read"), GrantID: other.GrantID, Source: "oauth", ClientID: "client-1", ClientName: "Claude Code"}
 	v, err := svc.ApprovalState(context.Background(), a, "old")
 	if err != nil || v.State != "expired" {
 		t.Errorf("old hold = %+v, %v", v, err)

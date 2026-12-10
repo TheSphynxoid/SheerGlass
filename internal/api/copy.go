@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -70,13 +71,10 @@ type pendingCopy = pending[NodeCopy, copyAnswer]
 // copyAnswer is the head of the node's answer: its kind, or its refusal.
 type copyAnswer struct{ kind, refusal string }
 
-// canReadVolume admits who may copy files out of a volume: PermRead and
-// PermSecrets, since a volume may hold keys and credentials.
-func canReadVolume(a Actor) error {
-	if need := PermRead | PermSecrets; !a.Perms.Has(need) {
-		return serviceErr(KindForbidden, "copying files out of a volume needs the %s permission", need)
-	}
-	return nil
+// canReadVolume admits who may copy files out of app's volume: secrets.read
+// on it, since a volume may hold keys and credentials.
+func (s *Service) canReadVolume(ctx context.Context, a Actor, app string) error {
+	return s.can(ctx, a, authz.SecretsRead, app)
 }
 
 // handleCopyOut answers GET /v1/apps/{app}/volumes/{volume}/files?path=&max=
@@ -148,7 +146,7 @@ func (f flushWriter) Write(p []byte) (int, error) {
 // KindConflict, carrying its message.
 func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string, max int64, w io.Writer, setKind func(string)) error {
 	ctx = a.with(ctx)
-	if err := canReadVolume(a); err != nil {
+	if err := s.canReadVolume(ctx, a, app); err != nil {
 		return err
 	}
 	if err := s.requireMember(ctx, a, "CopyOut"); err != nil {

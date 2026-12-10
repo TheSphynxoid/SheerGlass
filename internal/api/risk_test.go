@@ -31,7 +31,7 @@ func held(t *testing.T, method, pattern string, path map[string]string, q url.Va
 // agentOf is an agent acting for account in org, with every scope.
 func agentOf(account string) Actor {
 	return Actor{Org: org, Name: "vera", Account: account, Source: "oauth", GrantID: "g1", ClientID: "c1", ClientName: "Claude Code",
-		Perms: PermRead | PermDeploy | PermWrite | PermSecrets}
+		Access: testAccess(org, account, RoleOwner, "read", "deploy", "write", "secrets")}
 }
 
 func assess(t *testing.T, f *fixture, a Actor, method string, req HeldRequest) Risk {
@@ -253,7 +253,7 @@ func TestStartRunRecordsTheCommand(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
 	acc := putMember(t, f.st, org, "vera", RoleAdmin, false)
-	a := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "test", Perms: PermRead | PermDeploy | PermSecrets}
+	a := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "test", Access: testAccess(org, acc.ID, RoleAdmin, "read", "deploy", "secrets")}
 	req := RunRequest{Service: "api", Command: []string{"rake", "db:migrate"}}
 	known := func() bool {
 		ok, err := f.st.KnownCommand(ctx, org, acc.ID, "galerie", reqKey(req))

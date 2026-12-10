@@ -124,7 +124,7 @@ func TestPipeNeedsSecretsRight(t *testing.T) {
 		t.Errorf("a deploy-only token's pipe = %d %s", code, out)
 	}
 	// The service refuses it too, whatever the route says.
-	a := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "cli", Perms: PermRead | PermDeploy}
+	a := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "cli", Access: testAccess(org, h.person.ID, RoleAdmin, "read", "deploy")}
 	ctx := withSecretRef(context.Background(), "api/KEY")
 	if err := h.srv.Service().SetSecret(ctx, a, "web", "KEY", ""); err == nil {
 		t.Error("SetSecret piped without the secrets permission")
@@ -184,8 +184,8 @@ func TestFillInRequest(t *testing.T) {
 		t.Errorf("%d holds, want 1", len(hs))
 	}
 	svc := h.srv.Service()
-	agent := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "oauth", GrantID: h.agent.GrantID, ClientID: "client-1", Perms: PermRead | PermSecrets}
-	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Perms: PermRead | PermSecrets}
+	agent := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "oauth", GrantID: h.agent.GrantID, ClientID: "client-1", Access: testAccess(org, h.person.ID, RoleAdmin, "read", "secrets")}
+	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleAdmin, "read", "secrets")}
 	state := func() string {
 		v, err := svc.ApprovalState(ctx, agent, id)
 		if err != nil {
@@ -240,7 +240,7 @@ func TestFillInRequest(t *testing.T) {
 	// Another person cannot fill it.
 	other := putMember(t, h.st, org, "eve", RoleAdmin, false)
 	id2 := h.heldID(t, "POST", path, "")
-	eve := Actor{Org: org, Name: "eve", Account: other.ID, Source: "ui", SessionHash: "sh", Perms: PermRead | PermSecrets}
+	eve := Actor{Org: org, Name: "eve", Account: other.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, other.ID, RoleAdmin, "read", "secrets")}
 	if err := svc.FillSecret(ctx, eve, "sh", id2, "x"); err == nil {
 		t.Error("someone else filled the request")
 	}

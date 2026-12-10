@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -283,7 +284,7 @@ func TestPublicSettingsRefusedForNonDefaultOrgs(t *testing.T) {
 		}
 	}
 	// Saving needs the admin rights the other server settings need.
-	if MethodPerms["SaveSettings"]&PermSecrets == 0 {
+	if c := MethodPerms["SaveSettings"]; c.Perm != authz.SettingsWrite || c.Kind != CheckOrg {
 		t.Error("SaveSettings no longer needs admin rights")
 	}
 }

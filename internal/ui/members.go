@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/qr"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
@@ -38,15 +39,16 @@ func roleNames(rs []api.Role) []string {
 	return out
 }
 
-// inviteRoles are the roles an actor may invite to: those whose perms it
-// holds itself. None for an actor that may not invite at all.
+// inviteRoles are the roles an actor may invite to: those whose
+// permissions it holds itself. None for an actor that may not invite at
+// all.
 func inviteRoles(a api.Actor) []string {
-	if !a.Perms.Has(api.PermRead | api.PermWrite) {
+	if !a.Holds(authz.MembersInvite) {
 		return nil
 	}
 	var out []api.Role
 	for _, r := range allRoles {
-		if a.Perms.Has(r.Perms()) {
+		if set, _ := authz.BuiltinRole(r); a.HoldsAll(set) {
 			out = append(out, r)
 		}
 	}
@@ -68,7 +70,7 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 	}
 	p := pages.MembersProps{
 		Layout: u.shell(r, q, "Members", "members"), CSRF: q.csrf(),
-		Roles: roleNames(allRoles), Manage: q.actor.Perms.Has(api.PermMembers),
+		Roles: roleNames(allRoles), Manage: q.actor.Holds(authz.MembersManage),
 		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n,
 	}
 	for _, m := range ms {
@@ -186,7 +188,7 @@ func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request,
 	}
 	l := u.shell(r, q, "Account", "account")
 	p := pages.AccountProps{Layout: l, CSRF: q.csrf(), Account: q.actor.Name, Orgs: l.Orgs, Notice: n, Seed: seed,
-		Operator: q.actor.Perms.Has(api.PermOperator)}
+		Operator: q.actor.Operator}
 	if i := slices.IndexFunc(ms, func(m api.MemberView) bool { return m.Account == q.actor.Name }); i >= 0 {
 		p.Role = string(ms[i].Role)
 	}

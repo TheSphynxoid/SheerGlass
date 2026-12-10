@@ -70,7 +70,8 @@ type Index struct {
 	recvs []string
 	// NotCalls, when set, names selectors that share a name in names but
 	// are known not to be the method (a struct field of the same name):
-	// NotCalls(in, name) true for the function key in drops that hit.
+	// NotCalls(in, name) true for the function key in drops that hit, and
+	// the selector is not followed either (it calls nothing).
 	NotCalls func(in, name string) bool
 }
 
@@ -124,8 +125,11 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 			return
 		}
 		trail = append(slices.Clip(trail), key)
+		notCall := func(name string) bool {
+			return slices.Contains(names, name) && ix.NotCalls != nil && ix.NotCalls(key, name)
+		}
 		isHit := func(name string) bool {
-			return slices.Contains(names, name) && (ix.NotCalls == nil || !ix.NotCalls(key, name))
+			return slices.Contains(names, name) && !notCall(name)
 		}
 		// Calls first, then every selector (method values such as
 		// u.render or (*UI).x passed as arguments).
@@ -139,6 +143,9 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 			}
 			switch fn := c.Fun.(type) {
 			case *ast.SelectorExpr:
+				if notCall(fn.Sel.Name) {
+					return true
+				}
 				if isHit(fn.Sel.Name) {
 					stopped = hit(fn.Sel.Name, trail)
 					return !stopped
@@ -153,7 +160,7 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 			if stopped {
 				return false
 			}
-			if sel, ok := n.(*ast.SelectorExpr); ok {
+			if sel, ok := n.(*ast.SelectorExpr); ok && !notCall(sel.Sel.Name) {
 				if isHit(sel.Sel.Name) {
 					stopped = hit(sel.Sel.Name, trail)
 				} else {

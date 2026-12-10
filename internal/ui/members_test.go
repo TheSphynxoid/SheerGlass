@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 )
 
 // inviteFrom posts the invite form as the signed-in session and returns the
@@ -327,7 +328,7 @@ func TestTokenShownOnce(t *testing.T) {
 		t.Errorf("Cache-Control = %q", got)
 	}
 	a, err := f.svc.Authenticate(context.Background(), tok)
-	if err != nil || a.Name != "dana" || !a.Perms.Has(api.PermRead|api.PermDeploy) || a.Perms.Has(api.PermWrite) {
+	if err != nil || a.Name != "dana" || !a.Holds(authz.AppRead) || !a.Holds(authz.Deploy) || a.Holds(authz.OrgWrite) {
 		t.Fatalf("the token acts as %+v, %v", a, err)
 	}
 	other := f.signInAs(t, f.dana)

@@ -400,7 +400,7 @@ func TestAcceptInviteAndConfirmOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "dana" || a.Org != org || a.Perms != RoleDeployer.Perms() {
+	if a.Name != "dana" || a.Org != org || orgSet(a.Access, org) != roleSet(RoleDeployer) || a.Operator {
 		t.Errorf("actor = %+v, want dana with deployer perms", a)
 	}
 	tv, err := f.st.APIToken(ctx, hashToken(res.Token))

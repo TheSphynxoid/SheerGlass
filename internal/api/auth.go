@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -67,17 +68,18 @@ const (
 // lastUsedEvery is how often a token's last_used is written at most.
 const lastUsedEvery = time.Minute
 
-// principal is who a request acts as. perms includes PermOperator when
-// operator is set. A node principal has kind kindNode and no perms.
+// principal is who a request acts as: its access in its org (bindings
+// and what narrows them) and the operator flag. A node principal has kind
+// kindNode and no access.
 type principal struct {
 	org, accountID, name string
 	tokenHash            string // of a personal token only
-	perms                Perm
+	access               authz.Principal
 	operator             bool
 	kind                 string
 	nodeID, nodeName     string
 	// An agent principal (kindAgent) names its grant and client; it never
-	// carries tokenHash or PermOperator.
+	// carries tokenHash or the operator flag.
 	grantID, clientID, clientName string
 }
 
@@ -94,7 +96,7 @@ func (p principal) actor() string {
 // as is p as a service Actor, with the audit source its transport put on
 // ctx.
 func (p principal) as(ctx context.Context) Actor {
-	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Perms: p.perms, Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash,
+	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Access: p.access, Operator: p.operator, Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash,
 		GrantID: p.grantID, ClientID: p.clientID, ClientName: p.clientName}
 }
 
@@ -302,18 +304,23 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 }
 
 // tokenPrincipal is the principal of api token t at now:
-//   - an unlinked legacy owner token is the owner, with every perm and
-//     PermOperator;
+//   - an unlinked legacy owner token is the built-in owner at organisation
+//     scope, with the operator flag;
 //   - a personal or linked legacy owner token acts as its account, with its
-//     role's perms in the token's org clamped to the token's scopes, plus
-//     PermOperator for an operator account when its scopes include admin
-//     (a read-scoped token of an operator has no operator powers);
-//   - an integration token (no account) has its scopes' perms, never more
-//     than the admin role's and never PermOperator;
+//     bindings in the token's org narrowed by the token's scopes and apps,
+//     plus the operator flag for an operator account when its scopes
+//     include admin (a read-scoped token of an operator has no operator
+//     powers);
+//   - an integration token (no account) is the built-in admin at
+//     organisation scope narrowed by its scopes and apps, never with
+//     tokens.manage, members.manage, org.delete or app.move, and never the
+//     operator;
 //   - a platform token (personal, of no org, scoped admin) acts as its
-//     account with PermOperator only, while the account is an operator;
-//   - the box token (no account, of the default org) acts as box with
-//     PermRead and PermOperator, on boxRoutes only (the server's guard).
+//     account with the operator flag only, while the account is an
+//     operator;
+//   - the box token (no account, of the default org) acts as box with the
+//     operator flag and app.read, org.read and audit.read, on boxRoutes
+//     only (the server's guard).
 func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time.Time) (principal, error) {
 	if !t.ExpiresAt.IsZero() && !t.ExpiresAt.After(now) {
 		return principal{}, errNoToken
@@ -325,13 +332,16 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 	p := principal{org: t.OrgID, accountID: t.AccountID, kind: t.Kind}
 	switch {
 	case t.Kind == kindLegacyOwner && t.AccountID == "":
-		p.name, p.perms, p.operator = ActorOwner, ownerPerms|PermOperator, true
+		p.name, p.access, p.operator = ActorOwner, orgOwnerAccess(t.OrgID), true
 		return p, nil
 	case t.Kind == kindBox && t.AccountID == "" && t.OrgID != "":
-		p.name, p.perms, p.operator = actorBox, PermRead|PermOperator, true
+		p.name, p.access, p.operator = actorBox, orgOwnerAccess(t.OrgID, authz.Limit{Perms: boxPerms}), true
 		return p, nil
 	case t.Kind == kindIntegration && t.AccountID == "":
-		p.name, p.perms = "token:"+t.Name, ScopePerms(scopes)&RoleAdmin.Perms()
+		p.name = "token:" + t.Name
+		p.access = authz.Principal{Org: t.OrgID, Integration: true,
+			Bindings: []authz.Binding{{Role: RoleAdmin, Scope: authz.BindingScope{Kind: authz.ScopeOrg}}},
+			Limits:   []authz.Limit{scopeLimit(scopes, true, t.Apps)}}
 		return p, nil
 	case (t.Kind == kindPersonal || t.Kind == kindLegacyOwner) && t.AccountID != "":
 	case t.Kind == kindAgent && t.AccountID != "" && t.OrgID != "" && t.GrantID != "":
@@ -354,29 +364,31 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 		if t.Kind != kindPersonal || !acc.Operator || !admin {
 			return principal{}, errNoToken
 		}
-		p.name, p.perms, p.operator = acc.Name, PermOperator, true
+		p.name, p.operator = acc.Name, true
 		return p, nil
 	}
-	m, err := s.st.Member(ctx, t.OrgID, t.AccountID)
-	if errors.Is(err, store.ErrNotFound) {
+	access, err := s.loadAccess(ctx, t.OrgID, t.AccountID, scopeLimit(scopes, false, t.Apps))
+	if errors.Is(err, errNotMember) {
 		return principal{}, errNoToken
 	}
 	if err != nil {
 		return principal{}, err
 	}
-	p.name, p.perms = acc.Name, Clamp(Role(m.Role), scopes)
-	if acc.Operator && admin {
-		p.perms, p.operator = p.perms|PermOperator, true
-	}
+	p.name, p.access = acc.Name, access
+	p.operator = acc.Operator && admin
 	return p, nil
 }
 
+// boxPerms are what the box token reads with on its routes (boxRoutes):
+// the box's info, the apps' status and the audit chain's verification.
+var boxPerms = authz.SetOf(authz.AppRead, authz.OrgRead, authz.AuditRead)
+
 // agentPrincipal is the principal of agent token t: the person of its
-// grant, in the grant's org, with their role clamped to the grant's scopes.
-// The grant must exist, be unexpired and be the token's own (same account
-// and org), and the person must still be a member. It never holds
-// PermOperator, even for an operator account with the admin scope, and
-// never carries a token hash.
+// grant, in the grant's org, with their bindings narrowed by the grant's
+// scopes and apps. The grant must exist, be unexpired and be the token's
+// own (same account and org), and the person must still be a member. It
+// never holds the operator flag, even for an operator account with the
+// admin scope, and never carries a token hash.
 func (s *Service) agentPrincipal(ctx context.Context, t store.APIToken, now time.Time) (principal, error) {
 	g, err := s.st.Grant(ctx, t.GrantID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -399,21 +411,21 @@ func (s *Service) agentPrincipal(ctx context.Context, t store.APIToken, now time
 	if err != nil {
 		return principal{}, err
 	}
-	m, err := s.st.Member(ctx, g.OrgID, g.AccountID)
-	if errors.Is(err, store.ErrNotFound) {
+	access, err := s.loadAccess(ctx, g.OrgID, g.AccountID, scopeLimit(scopes, false, g.Apps))
+	if errors.Is(err, errNotMember) {
 		return principal{}, errNoToken
 	}
 	if err != nil {
 		return principal{}, err
 	}
+	access.Agent = true
 	// The client's name is for the audit log; a client row that is gone
 	// does not end the grant.
 	c, err := s.st.OAuthClient(ctx, g.ClientID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return principal{}, err
 	}
-	return principal{org: g.OrgID, accountID: g.AccountID, name: acc.Name, kind: kindAgent,
-		perms:   Clamp(Role(m.Role), scopes) &^ PermOperator,
+	return principal{org: g.OrgID, accountID: g.AccountID, name: acc.Name, kind: kindAgent, access: access,
 		grantID: g.ID, clientID: g.ClientID, clientName: c.Name}, nil
 }
 
@@ -493,26 +505,34 @@ func putNodeToken(ctx context.Context, tx *store.Store, org, nodeID string) (str
 	return tok, nil
 }
 
-// refusal is the message of a 403 for a missing perm need. It names the
-// perm, never the token.
-func refusal(need Perm) string {
-	return fmt.Sprintf("forbidden: this needs the %s permission", need)
+// refusal is the message of a refused check: the service's own message for
+// a *ServiceError (it names the permission, never the token), else a plain
+// one naming permission.
+func refusal(err error, permission string) (int, string) {
+	var se *ServiceError
+	if errors.As(err, &se) {
+		if code := se.Kind.status(); code == http.StatusForbidden || code == http.StatusNotFound {
+			return code, se.Message
+		}
+	}
+	return http.StatusForbidden, fmt.Sprintf("forbidden: this needs the %s permission", permission)
 }
 
 // AuditRefusal records that a refused route was a write: auth.refuse in
-// a's org, naming the route (its pattern) and a's name, and the perm it
-// lacked. It never records a token or a request body. Both the API and the
-// UI call it before answering 403; a refused read is not recorded.
-func (s *Service) AuditRefusal(ctx context.Context, a Actor, route string, need Perm) error {
-	return s.auditRefusal(a.with(ctx), a.Org, a.Name, route, need)
+// a's org, naming the route (its pattern) and a's name, the permission it
+// lacked ("operator" for the operator flag) and the app it named ("" for
+// none). It never records a token or a request body. Both the API and the
+// UI call it before answering; a refused read is not recorded.
+func (s *Service) AuditRefusal(ctx context.Context, a Actor, route, permission, app string) error {
+	return s.auditRefusal(a.with(ctx), a.Org, a.Name, route, permission, app)
 }
 
-func (s *Service) auditRefusal(ctx context.Context, org, actor, route string, need Perm) error {
+func (s *Service) auditRefusal(ctx context.Context, org, actor, route, permission, app string) error {
 	if org == "" {
 		return errors.New("api: audit refusal: org required")
 	}
 	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "auth.refuse", Target: route,
-		Data: map[string]any{"need": need.String()}})
+		Data: map[string]any{"permission": permission, "app": app}})
 	if err != nil {
 		return fmt.Errorf("api: audit refusal: %w", err)
 	}

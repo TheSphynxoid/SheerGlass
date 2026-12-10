@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -18,7 +19,7 @@ import (
 func memberActor(t *testing.T, st *store.Store, org, name string, role Role) Actor {
 	t.Helper()
 	acc := putMember(t, st, org, name, role, false)
-	return Actor{Org: org, Name: name, Account: acc.ID, Perms: role.Perms(), Source: audit.SourceCLI}
+	return Actor{Org: org, Name: name, Account: acc.ID, Access: testAccess(org, acc.ID, role), Source: audit.SourceCLI}
 }
 
 // wantKind fails unless err is a ServiceError of kind k.
@@ -55,7 +56,7 @@ func TestAdminCannotGrantOwner(t *testing.T) {
 	memberActor(t, f.st, org, "olive", RoleOwner)
 	admin := memberActor(t, f.st, org, "adam", RoleAdmin)
 	memberActor(t, f.st, org, "vic", RoleViewer)
-	// An admin lacks PermMembers: no role change at all.
+	// An admin lacks members.manage: no role change at all.
 	wantKind(t, "admin sets owner", errOf(svc.SetMemberRole(ctx, admin, "vic", RoleOwner)), KindForbidden)
 	wantKind(t, "admin sets viewer", errOf(svc.SetMemberRole(ctx, admin, "vic", RoleDeployer)), KindForbidden)
 	// Nor may an admin invite an owner, though it may invite an admin.
@@ -169,7 +170,7 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 	wantKind(t, "deployer asks secrets", err, KindForbidden)
 	// A scope beyond the calling token is refused, naming the scope.
 	narrow := adam
-	narrow.Perms = PermRead | PermWrite
+	narrow.Access = testAccess(org, adam.Account, RoleAdmin, "read", "write")
 	_, err = svc.CreateToken(ctx, narrow, TokenRequest{Name: "ci", Scopes: []Scope{ScopeWrite, ScopeSecrets}})
 	wantKind(t, "narrow token asks secrets", err, KindForbidden)
 	if !strings.Contains(err.Error(), "secrets") {
@@ -190,7 +191,7 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 		t.Fatalf("admin's admin-scoped token: %v", err)
 	}
 	got, err := svc.Authenticate(ctx, tok)
-	if err != nil || got.Name != "adam" || got.Perms != RoleAdmin.Perms() {
+	if err != nil || got.Name != "adam" || orgSet(got.Access, org) != roleSet(RoleAdmin) {
 		t.Errorf("token actor = %+v, %v", got, err)
 	}
 	itok, err := svc.CreateToken(ctx, adam, TokenRequest{Name: "deployer-bot", Scopes: []Scope{ScopeAdmin}, Integration: true, Expires: time.Hour})
@@ -198,7 +199,7 @@ func TestTokenAboveRoleRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	ia, err := svc.Authenticate(ctx, itok)
-	if err != nil || ia.Name != "token:deployer-bot" || ia.Perms.Has(PermMembers) || ia.Account != "" {
+	if err != nil || ia.Name != "token:deployer-bot" || ia.Holds(authz.MembersManage) || ia.Holds(authz.TokensManage) || ia.Account != "" {
 		t.Errorf("integration actor = %+v, %v", ia, err)
 	}
 	st, _ := f.st.APIToken(ctx, hashToken(itok))
@@ -280,12 +281,13 @@ func TestInviteAndRoleBoundByToken(t *testing.T) {
 	owner := memberActor(t, f.st, org, "olive", RoleOwner)
 	memberActor(t, f.st, org, "vic", RoleViewer)
 	w := owner
-	w.Perms = PermRead | PermWrite
+	w.Access = testAccess(org, owner.Account, RoleOwner, "read", "write")
 	_, err := svc.CreateInvite(ctx, w, RoleOwner)
 	wantKind(t, "write token invites owner", err, KindForbidden)
 	wantKind(t, "write token raises to admin", errOf(svc.SetMemberRole(ctx, w, "vic", RoleAdmin)), KindForbidden)
 	m := owner
-	m.Perms = PermRead | PermMembers
+	m.Access = testAccess(org, owner.Account, RoleOwner)
+	m.Access.Limits = []authz.Limit{{Perms: roleSet(RoleViewer) | authz.SetOf(authz.MembersManage)}}
 	wantKind(t, "members token raises to admin", errOf(svc.SetMemberRole(ctx, m, "vic", RoleAdmin)), KindForbidden)
 	if err := errOf(svc.SetMemberRole(ctx, m, "vic", RoleViewer)); err != nil {
 		t.Errorf("members token keeps viewer: %v", err)
@@ -466,7 +468,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if len(auditEntries(t, f, o.ID, "org.create")) != 1 {
 		t.Errorf("org.create not in the new org's log")
 	}
-	acme := Actor{Org: o.ID, Name: "ann", Account: ann.Account, Perms: RoleOwner.Perms(), Source: audit.SourceCLI}
+	acme := Actor{Org: o.ID, Name: "ann", Account: ann.Account, Access: testAccess(o.ID, ann.Account, RoleOwner), Source: audit.SourceCLI}
 	if err := svc.RenameOrg(ctx, acme, "acme-co", "Acme Co"); err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +509,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := acme
-	admin.Perms = RoleAdmin.Perms()
+	admin.Access = testAccess(o.ID, ann.Account, RoleAdmin)
 	wantKind(t, "admin deletes", svc.DeleteOrg(ctx, admin), KindForbidden)
 	// Its secrets, settings and tokens go with it.
 	if err := f.vault.Set(ctx, o.ID, "web", "KEY", "s3cret-value", "ann"); err != nil {
@@ -624,7 +626,7 @@ func TestViewerCreatesReadToken(t *testing.T) {
 		t.Fatalf("viewer read token = %q, %v", nt, err)
 	}
 	got, err := f.srv.Service().Authenticate(ctx, nt)
-	if err != nil || got.Name != "vic" || got.Perms != PermRead {
+	if err != nil || got.Name != "vic" || orgSet(got.Access, org) != roleSet(RoleViewer) {
 		t.Errorf("new token actor = %+v, %v", got, err)
 	}
 	_, err = cl.CreateToken(ctx, TokenRequest{Name: "dep", Scopes: []Scope{ScopeDeploy}})

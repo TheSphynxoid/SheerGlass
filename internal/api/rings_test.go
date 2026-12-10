@@ -30,13 +30,13 @@ func TestPlatformRoutesNeedOperator(t *testing.T) {
 			}
 			continue
 		}
-		if rt.access.need.Has(PermOperator) && !slices.Contains(r2, rt.pattern) {
-			t.Errorf("%s needs PermOperator but is outside /v1/platform/ and not in the R2 list", rt.pattern)
+		if rt.access.operator() && !slices.Contains(r2, rt.pattern) {
+			t.Errorf("%s needs the operator flag but is outside /v1/platform/ and not in the R2 list", rt.pattern)
 		}
 	}
 	for _, p := range r2 {
 		i := slices.IndexFunc(routeTable, func(rt route) bool { return rt.pattern == p })
-		if i < 0 || !routeTable[i].access.need.Has(PermOperator) {
+		if i < 0 || !routeTable[i].access.operator() {
 			t.Errorf("R2 list entry %s is not an operator route", p)
 		}
 	}

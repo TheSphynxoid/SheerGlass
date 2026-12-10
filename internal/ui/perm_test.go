@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -32,13 +33,21 @@ var notServiceCalls = map[string]string{
 }
 
 // shellReads are the read-level methods (*UI).shell reaches (the breadcrumb's
-// node, the update notice, the pending approvals count); a platform route renders it only for a session
-// with an organisation.
+// node, the update notice, the pending approvals count); a platform route
+// renders it only for a session with an organisation.
 var shellReads = []string{"Nodes", "UpdateAvailable", "Approvals"}
 
-// Every route's need covers every *api.Service method its handler reaches
-// (api.MethodPerms). Routes without a session need nothing and reach only
-// methods that need nothing (Authenticate).
+// Every route's need covers the check of every *api.Service method its
+// handler reaches (api.MethodPerms): it holds the method's permission, a
+// member's methods need a member's route (or more), and the operator's
+// need an operator's route. Routes without a session need nothing and
+// reach only methods that need nothing (Authenticate).
+//
+// The kind fit (an app route reaches only what acts on one app or filters,
+// an any-scope route only what filters, a member route only a member's
+// own) is not checked here yet: today's pages reach organisation reads.
+// Task 19 adds it with the page restructuring; Task 20 confirms it is on.
+// internal/api's counterpart checks it already.
 func TestRoutePermCoversReachedMethods(t *testing.T) {
 	ix := uiIndex(t)
 	ix.NotCalls = func(in, name string) bool { _, ok := notServiceCalls[in+" "+name]; return ok }
@@ -50,34 +59,59 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 	names := slices.Sorted(maps.Keys(api.MethodPerms))
 	for _, rt := range routes {
 		key := routeKey(rt.Route)
+		kind := rt.need.kind
 		switch rt.guard {
 		case public, sameOrigin:
-			if rt.need != 0 {
-				t.Errorf("%s: no session, but needs %v", key, rt.need)
+			if rt.need != needNone {
+				t.Errorf("%s: no session, but needs %+v", key, rt.need)
 			}
+			kind = api.CheckNone
 		case platform:
-			// The operator's routes need the operator flag alone: a session of
-			// no organisation has no read. What they reach through (*UI).shell
-			// (the breadcrumb's node, the update notice) is reached only for a
-			// session that has an organisation, whose role always reads, so
-			// the reach check below allows exactly those methods.
+			// The operator's routes need the operator flag alone: a session
+			// of no organisation has nothing else.
 			if rt.need != needPlatform {
-				t.Errorf("%s: a platform route needs %v, want %v", key, rt.need, needPlatform)
+				t.Errorf("%s: a platform route needs %+v, want %+v", key, rt.need, needPlatform)
 			}
 		default:
-			if !rt.need.Has(api.PermRead) && !(rt.need == needSession && sessionOnly[key]) {
-				t.Errorf("%s: needs %v, without read", key, rt.need)
+			switch kind {
+			case api.CheckOrg, api.CheckApp, api.CheckFilter:
+				if rt.need.perms == 0 {
+					t.Errorf("%s: a scoped route naming no permission", key)
+				}
+			case api.CheckMember, api.CheckOperator:
+			case api.CheckNone:
+				if !sessionOnly[key] {
+					t.Errorf("%s: needs only a session, and is not sessionOnly", key)
+				}
+			default:
+				t.Errorf("%s: need kind %v", key, kind)
+			}
+			if kind == api.CheckApp && !strings.Contains(rt.Pattern, "{app}") {
+				t.Errorf("%s: an app route without {app}", key)
 			}
 		}
 		reached := ix.ReachesAll("UI."+handlerName(rt.h), names)
 		for _, m := range slices.Sorted(maps.Keys(reached)) {
-			allowed := rt.need
-			if rt.guard == platform && slices.Contains(shellReads, m) {
-				allowed |= api.PermRead
+			c := api.MethodPerms[m]
+			var ok bool
+			switch c.Kind {
+			case api.CheckNone:
+				ok = true
+			case api.CheckMember:
+				ok = kind != api.CheckNone
+			case api.CheckOperator:
+				ok = kind == api.CheckOperator
+			default:
+				ok = rt.need.perms.Has(c.Perm)
 			}
-			if need := api.MethodPerms[m]; !allowed.Has(need) {
-				t.Errorf("%s needs %v but reaches (*api.Service).%s, which needs %v, through %s",
-					key, rt.need, m, need, strings.Join(reached[m], " → "))
+			if rt.guard == platform && slices.Contains(shellReads, m) {
+				// Reached through the shell only for a session that has an
+				// organisation, whose role always reads it.
+				ok = true
+			}
+			if !ok {
+				t.Errorf("%s (%v %v) reaches (*api.Service).%s, which needs %v %q, through %s",
+					key, kind, rt.need.perms.Names(), m, c.Kind, c.Perm, strings.Join(reached[m], " → "))
 			}
 		}
 	}
@@ -103,7 +137,8 @@ func TestSessionWithoutPermIsRefused(t *testing.T) {
 	f := newUIFixture(t)
 	f.signIn(t)
 	f.ui.actorOf = func(_ context.Context, s session.Session) (api.Actor, error) {
-		return api.Actor{Org: s.Org, Name: "vera", Account: "acc-vera", Source: api.SourceUI, Perms: api.PermRead}, nil
+		return api.Actor{Org: s.Org, Name: "vera", Account: "acc-vera", Source: api.SourceUI, Access: authz.Principal{Org: s.Org, Account: "acc-vera",
+			Bindings: []authz.Binding{{Role: api.RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeOrg}}}}}, nil
 	}
 	if res := f.get(t, f.client, "/apps", nil); res.StatusCode != http.StatusOK {
 		t.Errorf("viewer GET /apps = %d, want 200", res.StatusCode)

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -362,7 +363,7 @@ func TestCodeFlowPKCE(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want no-store", r.hdr.Get("Cache-Control"))
 	}
 	a, err := e.svc.Authenticate(ctx, r.str("access_token"))
-	if err != nil || !a.IsAgent() || a.Account != dana.ID || a.ClientID != client || a.Perms != Clamp(RoleAdmin, []Scope{ScopeDeploy}) {
+	if err != nil || !a.IsAgent() || a.Account != dana.ID || a.ClientID != client || orgSet(a.Access, org) != roleSet(RoleAdmin)&authz.ScopeSet([]string{"deploy"}, false) || a.Operator {
 		t.Fatalf("access token = %+v %v", a, err)
 	}
 	g, err := e.f.st.Grant(ctx, a.GrantID)

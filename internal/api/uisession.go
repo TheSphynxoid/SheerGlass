@@ -17,15 +17,15 @@ import (
 const PlatformSessionOrg = platformOrg
 
 // SessionActor is who a UI session of account in org acts as: the account
-// with its role's perms in org, plus PermOperator for an operator account
-// (a UI session carries every scope, as an admin-scoped token does). The
-// perms are read at every request, so a changed role or a removed member
-// takes effect at once. An account that is gone or no longer a member of
+// with its bindings in org, unnarrowed (a UI session carries every scope,
+// as an admin-scoped token does), and the operator flag for an operator
+// account. The bindings are read at every request, so a changed role or a
+// removed member takes effect at once. An account that is gone or no longer a member of
 // org is errNoToken (IsUnauthenticated): the session is not valid.
 //
 // A session of org PlatformSessionOrg is an operator's of no organisation:
-// the actor of an operator account has PermOperator only and no org (what a
-// platform token has), and an account that is not an operator is not valid.
+// the actor of an operator account has the operator flag only and no org
+// (what a platform token has), and an account that is not an operator is not valid.
 func (s *Service) SessionActor(ctx context.Context, accountID, org string) (Actor, error) {
 	if accountID == "" || org == "" {
 		return Actor{}, errNoToken
@@ -41,20 +41,16 @@ func (s *Service) SessionActor(ctx context.Context, accountID, org string) (Acto
 		if !acc.Operator {
 			return Actor{}, errNoToken
 		}
-		return Actor{Name: acc.Name, Account: acc.ID, Source: SourceUI, Perms: PermOperator}, nil
+		return Actor{Name: acc.Name, Account: acc.ID, Source: SourceUI, Operator: true}, nil
 	}
-	m, err := s.st.Member(ctx, org, accountID)
-	if errors.Is(err, store.ErrNotFound) {
+	access, err := s.loadAccess(ctx, org, accountID)
+	if errors.Is(err, errNotMember) {
 		return Actor{}, errNoToken
 	}
 	if err != nil {
 		return Actor{}, fmt.Errorf("api: session actor: %w", err)
 	}
-	perms := Role(m.Role).Perms()
-	if acc.Operator {
-		perms |= PermOperator
-	}
-	return Actor{Org: org, Name: acc.Name, Account: acc.ID, Source: SourceUI, Perms: perms}, nil
+	return Actor{Org: org, Name: acc.Name, Account: acc.ID, Source: SourceUI, Access: access, Operator: acc.Operator}, nil
 }
 
 // AccountOrgs lists the organisations account is a member of, by name: what

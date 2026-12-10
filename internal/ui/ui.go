@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -101,33 +102,94 @@ const (
 	platform
 )
 
-// What a route needs of the session's actor. Every route behind a session
-// reads the org, so each need includes PermRead. A route needs at least
-// the perms of every *api.Service method its handler reaches
-// (api.MethodPerms; TestRoutePermCoversReachedMethods).
-const (
-	needNone     api.Perm = 0 // public and sameOrigin routes: no session
-	needRead              = api.PermRead
-	needDeploy            = api.PermRead | api.PermDeploy
-	needWrite             = api.PermRead | api.PermWrite
-	needSecrets           = api.PermRead | api.PermSecrets
-	needMembers           = api.PermRead | api.PermMembers
-	needOperator          = api.PermRead | api.PermOperator
+// need is what a route needs of the session's actor: a kind of check
+// (api.CheckKind) and, for the scoped kinds, the permissions it asks for.
+// A route covers the check of every *api.Service method its handler
+// reaches (api.MethodPerms; TestRoutePermCoversReachedMethods).
+type need struct {
+	kind  api.CheckKind
+	perms authz.Set
+}
+
+// needsOrg asks for every one of ps at organisation scope.
+func needsOrg(ps ...authz.Permission) need {
+	return need{kind: api.CheckOrg, perms: authz.SetOf(ps...)}
+}
+
+// needsApp asks for every one of ps on the app the path names ({app}).
+func needsApp(ps ...authz.Permission) need {
+	return need{kind: api.CheckApp, perms: authz.SetOf(ps...)}
+}
+
+// needsAny asks for every one of ps somewhere in the organisation, at
+// organisation scope or on an app: the lists, whose methods show only what
+// the actor may see.
+func needsAny(ps ...authz.Permission) need {
+	return need{kind: api.CheckFilter, perms: authz.SetOf(ps...)}
+}
+
+// needsMember asks for membership and every one of ps at organisation
+// scope: a member's own route whose page reads the organisation.
+func needsMember(ps ...authz.Permission) need {
+	return need{kind: api.CheckMember, perms: authz.SetOf(ps...)}
+}
+
+// needsOperator asks for the operator flag, membership and every one of ps
+// at organisation scope.
+func needsOperator(ps ...authz.Permission) need {
+	return need{kind: api.CheckOperator, perms: authz.SetOf(ps...)}
+}
+
+var (
+	needNone = need{} // public and sameOrigin routes: no session
 	// needSession is any signed-in session, an operator's of no
-	// organisation included (it has no PermRead): signing out.
-	needSession api.Perm = 0
+	// organisation included: signing out.
+	needSession = need{kind: api.CheckNone}
+	// needMember is a member of the session's organisation: what a person
+	// does to their own account, credentials and agents.
+	needMember = need{kind: api.CheckMember}
+	// needOperator is a member holding the operator flag: the operator's
+	// actions inside an organisation.
+	needOperator = need{kind: api.CheckOperator}
 	// needPlatform is what a platform route needs: the operator flag. An
 	// operator of no organisation has nothing else.
-	needPlatform = api.PermOperator
-	needSettings = api.PermRead | api.PermWrite | api.PermSecrets // SaveSettings can repoint backup targets
+	needPlatform = need{kind: api.CheckOperator}
 )
+
+// checks are n's checks: one per permission at n's scope; for a member's
+// or the operator's route, that check first and then each permission at
+// organisation scope (what the pages it renders read).
+func (n need) checks() []api.Check {
+	var out []api.Check
+	scope := n.kind
+	if n.kind == api.CheckMember || n.kind == api.CheckOperator || n.perms == 0 {
+		out, scope = append(out, api.Check{Kind: n.kind}), api.CheckOrg
+	}
+	for _, p := range authz.All() {
+		if n.perms.Has(p) {
+			out = append(out, api.Check{Perm: p, Kind: scope})
+		}
+	}
+	return out
+}
+
+// isWrite reports whether a refusal of n is audited: it asks for more than
+// reading.
+func (n need) isWrite() bool {
+	for _, c := range n.checks() {
+		if c.IsWrite() {
+			return true
+		}
+	}
+	return false
+}
 
 // routes is the UI's one route table: New registers it and Routes lists
 // it, so they cannot drift.
 var routes = []struct {
 	Route
 	guard guard
-	need  api.Perm
+	need  need
 	h     func(*UI, http.ResponseWriter, *http.Request, *request)
 }{
 	{Route{http.MethodGet, "/sign-in", api.ClassPublic}, public, needNone, (*UI).signInPage},
@@ -138,32 +200,32 @@ var routes = []struct {
 	{Route{http.MethodGet, "/enrol", api.ClassPublic}, public, needNone, (*UI).enrolPage},
 	{Route{http.MethodPost, "/enrol", api.ClassPublic}, sameOrigin, needNone, (*UI).enrol},
 	{Route{http.MethodPost, "/org/switch", api.ClassPublic}, action, needSession, (*UI).switchOrg},
-	{Route{http.MethodPost, "/org/leave", api.ClassPublic}, action, needRead, (*UI).leaveOrg},
-	{Route{http.MethodGet, "/account", api.ClassPublic}, page, needRead, (*UI).accountPage},
-	{Route{http.MethodPost, "/account/totp/rotate", api.ClassPublic}, action, needRead, (*UI).rotateTOTP},
-	{Route{http.MethodPost, "/account/totp/rotate/confirm", api.ClassPublic}, action, needRead, (*UI).confirmRotateTOTP},
-	{Route{http.MethodGet, "/members", api.ClassPublic}, page, needRead, (*UI).membersPage},
-	{Route{http.MethodPost, "/members/invite", api.ClassPublic}, action, needWrite, (*UI).makeInvite},
-	{Route{http.MethodPost, "/members/{account}/role", api.ClassPublic}, action, needMembers, (*UI).setMemberRole},
-	{Route{http.MethodPost, "/members/{account}/remove", api.ClassPublic}, action, needMembers, (*UI).removeMember},
-	{Route{http.MethodGet, "/tokens", api.ClassPublic}, page, needRead, (*UI).tokensPage},
-	{Route{http.MethodPost, "/tokens", api.ClassPublic}, action, needRead, (*UI).createToken},
-	{Route{http.MethodPost, "/tokens/{id}/revoke", api.ClassPublic}, action, needRead, (*UI).revokeToken},
-	{Route{http.MethodPost, "/grants/{id}/revoke", api.ClassPublic}, action, needRead, (*UI).revokeGrant},
+	{Route{http.MethodPost, "/org/leave", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).leaveOrg},
+	{Route{http.MethodGet, "/account", api.ClassPublic}, page, needsMember(authz.OrgRead), (*UI).accountPage},
+	{Route{http.MethodPost, "/account/totp/rotate", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).rotateTOTP},
+	{Route{http.MethodPost, "/account/totp/rotate/confirm", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).confirmRotateTOTP},
+	{Route{http.MethodGet, "/members", api.ClassPublic}, page, needsOrg(authz.OrgRead), (*UI).membersPage},
+	{Route{http.MethodPost, "/members/invite", api.ClassPublic}, action, needsOrg(authz.MembersInvite, authz.OrgRead), (*UI).makeInvite},
+	{Route{http.MethodPost, "/members/{account}/role", api.ClassPublic}, action, needsOrg(authz.MembersManage, authz.OrgRead), (*UI).setMemberRole},
+	{Route{http.MethodPost, "/members/{account}/remove", api.ClassPublic}, action, needsOrg(authz.MembersManage, authz.OrgRead), (*UI).removeMember},
+	{Route{http.MethodGet, "/tokens", api.ClassPublic}, page, needsMember(authz.OrgRead), (*UI).tokensPage},
+	{Route{http.MethodPost, "/tokens", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).createToken},
+	{Route{http.MethodPost, "/tokens/{id}/revoke", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).revokeToken},
+	{Route{http.MethodPost, "/grants/{id}/revoke", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).revokeGrant},
 	// The consent pages for agent access: public entry only (publicOnly).
-	{Route{http.MethodGet, "/device", api.ClassPublic}, page, needRead, (*UI).devicePage},
-	{Route{http.MethodPost, "/device", api.ClassPublic}, action, needRead, (*UI).deviceConsent},
-	{Route{http.MethodGet, "/oauth/authorize", api.ClassPublic}, page, needRead, (*UI).authorizePage},
-	{Route{http.MethodPost, "/oauth/authorize", api.ClassPublic}, action, needRead, (*UI).authorizeConsent},
+	{Route{http.MethodGet, "/device", api.ClassPublic}, page, needMember, (*UI).devicePage},
+	{Route{http.MethodPost, "/device", api.ClassPublic}, action, needMember, (*UI).deviceConsent},
+	{Route{http.MethodGet, "/oauth/authorize", api.ClassPublic}, page, needMember, (*UI).authorizePage},
+	{Route{http.MethodPost, "/oauth/authorize", api.ClassPublic}, action, needMember, (*UI).authorizeConsent},
 	// Approvals: a person decides their agents' held requests, after
 	// proving their authenticator. Served on both listeners: a hold's
 	// approval_url names the public hostname.
-	{Route{http.MethodGet, "/approvals", api.ClassPublic}, page, needRead, (*UI).approvalsPage},
-	{Route{http.MethodGet, "/approvals/{id}", api.ClassPublic}, page, needRead, (*UI).approvalPage},
-	{Route{http.MethodPost, "/approvals/reauth", api.ClassPublic}, action, needRead, (*UI).approvalReauth},
-	{Route{http.MethodPost, "/approvals/{id}/approve", api.ClassPublic}, action, needRead, (*UI).approveHold},
-	{Route{http.MethodPost, "/approvals/{id}/deny", api.ClassPublic}, action, needRead, (*UI).denyHold},
-	{Route{http.MethodPost, "/approvals/{id}/fill", api.ClassPublic}, action, needSecrets, (*UI).fillHold},
+	{Route{http.MethodGet, "/approvals", api.ClassPublic}, page, needsMember(authz.AppRead, authz.OrgRead), (*UI).approvalsPage},
+	{Route{http.MethodGet, "/approvals/{id}", api.ClassPublic}, page, needsMember(authz.AppRead, authz.OrgRead), (*UI).approvalPage},
+	{Route{http.MethodPost, "/approvals/reauth", api.ClassPublic}, action, needsMember(authz.AppRead, authz.OrgRead), (*UI).approvalReauth},
+	{Route{http.MethodPost, "/approvals/{id}/approve", api.ClassPublic}, action, needsMember(authz.AppRead, authz.OrgRead), (*UI).approveHold},
+	{Route{http.MethodPost, "/approvals/{id}/deny", api.ClassPublic}, action, needsMember(authz.AppRead, authz.OrgRead), (*UI).denyHold},
+	{Route{http.MethodPost, "/approvals/{id}/fill", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).fillHold},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},
@@ -175,59 +237,59 @@ var routes = []struct {
 	{Route{http.MethodPost, "/platform/accounts/{account}/operator", api.ClassPrivate}, platform, needPlatform, (*UI).platformOperator},
 	{Route{http.MethodPost, "/platform/accounts/{account}/unlock", api.ClassPrivate}, platform, needPlatform, (*UI).platformUnlock},
 	{Route{http.MethodPost, "/platform/accounts/{account}/reset-totp", api.ClassPrivate}, platform, needPlatform, (*UI).platformResetTOTP},
-	{Route{http.MethodGet, "/{$}", api.ClassPublic}, page, needRead, (*UI).overview},
-	{Route{http.MethodGet, "/events/overview", api.ClassPublic}, stream, needRead, (*UI).overviewEvents},
-	{Route{http.MethodGet, "/apps", api.ClassPublic}, page, needRead, (*UI).appsPage},
-	{Route{http.MethodGet, "/apps/{app}", api.ClassPublic}, page, needRead, (*UI).appPage},
-	{Route{http.MethodGet, "/apps/{app}/deployments", api.ClassPublic}, page, needRead, (*UI).appDeploymentsPage},
-	{Route{http.MethodGet, "/apps/{app}/domains", api.ClassPublic}, page, needRead, (*UI).appDomainsPage},
-	{Route{http.MethodGet, "/apps/{app}/env", api.ClassPublic}, page, needRead, (*UI).appEnvPage},
-	{Route{http.MethodGet, "/apps/{app}/resources", api.ClassPublic}, page, needRead, (*UI).appResourcesPage},
-	{Route{http.MethodGet, "/apps/{app}/backups", api.ClassPublic}, page, needRead, (*UI).appBackupsPage},
-	{Route{http.MethodGet, "/apps/{app}/logs", api.ClassPublic}, page, needRead, (*UI).appLogsPage},
-	{Route{http.MethodGet, "/apps/{app}/settings", api.ClassPublic}, page, needRead, (*UI).appSettingsPage},
-	{Route{http.MethodGet, "/apps/{app}/audit", api.ClassPublic}, page, needRead, (*UI).appAuditPage},
-	{Route{http.MethodGet, "/apps/{app}/runs", api.ClassPublic}, page, needRead, (*UI).appRunsPage},
-	{Route{http.MethodGet, "/apps/{app}/runs/{id}", api.ClassPublic}, page, needRead, (*UI).appRunPage},
-	{Route{http.MethodGet, "/apps/{app}/runs/{id}/output", api.ClassPublic}, stream, needRead, (*UI).runOutput},
-	{Route{http.MethodGet, "/apps/{app}/events", api.ClassPublic}, stream, needRead, (*UI).appEvents},
-	{Route{http.MethodGet, "/apps/{app}/logs/stream", api.ClassPublic}, stream, needRead, (*UI).logStream},
-	{Route{http.MethodGet, "/apps/{app}/metrics.json", api.ClassPublic}, page, needRead, (*UI).appMetrics},
-	{Route{http.MethodGet, "/audit", api.ClassPublic}, page, needRead, (*UI).auditPage},
-	{Route{http.MethodGet, "/logs", api.ClassPublic}, page, needRead, (*UI).logsPage},
-	{Route{http.MethodGet, "/logs/stream", api.ClassPublic}, stream, needRead, (*UI).logsStream},
-	{Route{http.MethodGet, "/logs/metrics.json", api.ClassPublic}, page, needRead, (*UI).logsMetrics},
-	{Route{http.MethodPost, "/apps/{app}/env", api.ClassPublic}, action, needDeploy, (*UI).setEnv},
-	{Route{http.MethodPost, "/apps/{app}/env/reset", api.ClassPublic}, action, needDeploy, (*UI).resetEnv},
-	{Route{http.MethodPost, "/apps/{app}/secrets", api.ClassPublic}, action, needSecrets, (*UI).setSecret},
-	{Route{http.MethodPost, "/apps/{app}/backups/run", api.ClassPublic}, action, needDeploy, (*UI).backupRun},
-	{Route{http.MethodPost, "/apps/{app}/backups/check", api.ClassPublic}, action, needDeploy, (*UI).backupCheck},
-	{Route{http.MethodPost, "/apps/{app}/redeploy/preview", api.ClassPublic}, action, needDeploy, (*UI).redeployPreview},
-	{Route{http.MethodPost, "/apps/{app}/redeploy", api.ClassPublic}, action, needDeploy, (*UI).redeploy},
-	{Route{http.MethodPost, "/apps/{app}/domains/preview", api.ClassPublic}, action, needRead, (*UI).domainPreview},
-	{Route{http.MethodPost, "/apps/{app}/domains", api.ClassPublic}, action, needDeploy, (*UI).setDomain},
-	{Route{http.MethodPost, "/apps/{app}/domains/reset", api.ClassPublic}, action, needDeploy, (*UI).resetDomain},
-	{Route{http.MethodPost, "/apps/{app}/jobs/{job}/run", api.ClassPublic}, action, needDeploy, (*UI).runJob},
-	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop", api.ClassPublic}, action, needDeploy, (*UI).stopRun},
-	{Route{http.MethodPost, "/checklist/{item}/dismiss", api.ClassPrivate}, action, needSettings, (*UI).dismissChecklist},
-	{Route{http.MethodPost, "/checklist/{item}/restore", api.ClassPrivate}, action, needSettings, (*UI).restoreChecklist},
-	{Route{http.MethodPost, "/recovery-key/confirm", api.ClassPrivate}, action, needWrite, (*UI).confirmRecoveryKey},
-	{Route{http.MethodGet, "/nodes", api.ClassPrivate}, page, needRead, (*UI).nodesPage},
-	{Route{http.MethodPost, "/nodes/join-token", api.ClassPrivate}, action, needOperator, (*UI).mintJoinToken},
-	{Route{http.MethodGet, "/backups", api.ClassPublic}, page, needRead, (*UI).backupsPage},
-	{Route{http.MethodPost, "/backups/run", api.ClassPublic}, action, needDeploy, (*UI).backupsRun},
-	{Route{http.MethodPost, "/backups/check", api.ClassPublic}, action, needDeploy, (*UI).backupsCheck},
-	{Route{http.MethodGet, "/dns", api.ClassPrivate}, page, needRead, (*UI).dnsPage},
-	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needWrite, (*UI).dnsDelete},
-	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needRead, (*UI).secretsPage},
-	{Route{http.MethodPost, "/secrets/{app}", api.ClassPublic}, action, needSecrets, (*UI).setSecretPage},
-	{Route{http.MethodGet, "/settings", api.ClassPrivate}, page, needRead, (*UI).settingsFirst},
-	{Route{http.MethodGet, "/settings/updates", api.ClassPrivate}, page, needRead, (*UI).updatesPage},
-	{Route{http.MethodGet, "/settings/updates/status", api.ClassPrivate}, page, needRead, (*UI).updatesStatus},
-	{Route{http.MethodPost, "/settings/updates", api.ClassPrivate}, action, needOperator, (*UI).updatesUpgrade},
-	{Route{http.MethodGet, "/settings/{group}", api.ClassPrivate}, page, needRead, (*UI).settingsGroup},
-	{Route{http.MethodPost, "/settings/{group}/preview", api.ClassPrivate}, action, needSettings, (*UI).settingsPreview},
-	{Route{http.MethodPost, "/settings/{group}", api.ClassPrivate}, action, needSettings, (*UI).settingsSave},
+	{Route{http.MethodGet, "/{$}", api.ClassPublic}, page, needsAny(authz.AppRead, authz.OrgRead), (*UI).overview},
+	{Route{http.MethodGet, "/events/overview", api.ClassPublic}, stream, needsAny(authz.AppRead, authz.OrgRead), (*UI).overviewEvents},
+	{Route{http.MethodGet, "/apps", api.ClassPublic}, page, needsAny(authz.AppRead, authz.OrgRead), (*UI).appsPage},
+	{Route{http.MethodGet, "/apps/{app}", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appPage},
+	{Route{http.MethodGet, "/apps/{app}/deployments", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appDeploymentsPage},
+	{Route{http.MethodGet, "/apps/{app}/domains", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appDomainsPage},
+	{Route{http.MethodGet, "/apps/{app}/env", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appEnvPage},
+	{Route{http.MethodGet, "/apps/{app}/resources", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appResourcesPage},
+	{Route{http.MethodGet, "/apps/{app}/backups", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appBackupsPage},
+	{Route{http.MethodGet, "/apps/{app}/logs", api.ClassPublic}, page, needsApp(authz.AppRead, authz.LogsRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appLogsPage},
+	{Route{http.MethodGet, "/apps/{app}/settings", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appSettingsPage},
+	{Route{http.MethodGet, "/apps/{app}/audit", api.ClassPublic}, page, needsApp(authz.AppRead, authz.AuditRead, authz.EnvRead, authz.OrgRead, authz.SettingsRead), (*UI).appAuditPage},
+	{Route{http.MethodGet, "/apps/{app}/runs", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appRunsPage},
+	{Route{http.MethodGet, "/apps/{app}/runs/{id}", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).appRunPage},
+	{Route{http.MethodGet, "/apps/{app}/runs/{id}/output", api.ClassPublic}, stream, needsApp(authz.LogsRead, authz.AppRead), (*UI).runOutput},
+	{Route{http.MethodGet, "/apps/{app}/events", api.ClassPublic}, stream, needsApp(authz.AppRead), (*UI).appEvents},
+	{Route{http.MethodGet, "/apps/{app}/logs/stream", api.ClassPublic}, stream, needsApp(authz.LogsRead, authz.AppRead), (*UI).logStream},
+	{Route{http.MethodGet, "/apps/{app}/metrics.json", api.ClassPublic}, page, needsApp(authz.AppRead), (*UI).appMetrics},
+	{Route{http.MethodGet, "/audit", api.ClassPublic}, page, needsAny(authz.AuditRead, authz.AppRead, authz.OrgRead), (*UI).auditPage},
+	{Route{http.MethodGet, "/logs", api.ClassPublic}, page, needsAny(authz.LogsRead, authz.AppRead, authz.EnvRead, authz.OrgRead), (*UI).logsPage},
+	{Route{http.MethodGet, "/logs/stream", api.ClassPublic}, stream, needsAny(authz.LogsRead, authz.AppRead), (*UI).logsStream},
+	{Route{http.MethodGet, "/logs/metrics.json", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).logsMetrics},
+	{Route{http.MethodPost, "/apps/{app}/env", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).setEnv},
+	{Route{http.MethodPost, "/apps/{app}/env/reset", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).resetEnv},
+	{Route{http.MethodPost, "/apps/{app}/secrets", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).setSecret},
+	{Route{http.MethodPost, "/apps/{app}/backups/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).backupRun},
+	{Route{http.MethodPost, "/apps/{app}/backups/check", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).backupCheck},
+	{Route{http.MethodPost, "/apps/{app}/redeploy/preview", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).redeployPreview},
+	{Route{http.MethodPost, "/apps/{app}/redeploy", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).redeploy},
+	{Route{http.MethodPost, "/apps/{app}/domains/preview", api.ClassPublic}, action, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).domainPreview},
+	{Route{http.MethodPost, "/apps/{app}/domains", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).setDomain},
+	{Route{http.MethodPost, "/apps/{app}/domains/reset", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).resetDomain},
+	{Route{http.MethodPost, "/apps/{app}/jobs/{job}/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).runJob},
+	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead), (*UI).stopRun},
+	{Route{http.MethodPost, "/checklist/{item}/dismiss", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead), (*UI).dismissChecklist},
+	{Route{http.MethodPost, "/checklist/{item}/restore", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead), (*UI).restoreChecklist},
+	{Route{http.MethodPost, "/recovery-key/confirm", api.ClassPrivate}, action, needsOrg(authz.OrgWrite, authz.AppRead, authz.OrgRead), (*UI).confirmRecoveryKey},
+	{Route{http.MethodGet, "/nodes", api.ClassPrivate}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).nodesPage},
+	{Route{http.MethodPost, "/nodes/join-token", api.ClassPrivate}, action, needsOperator(authz.AppRead, authz.OrgRead), (*UI).mintJoinToken},
+	{Route{http.MethodGet, "/backups", api.ClassPublic}, page, needsAny(authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).backupsPage},
+	{Route{http.MethodPost, "/backups/run", api.ClassPublic}, action, needsOrg(authz.Deploy, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).backupsRun},
+	{Route{http.MethodPost, "/backups/check", api.ClassPublic}, action, needsOrg(authz.Deploy, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).backupsCheck},
+	{Route{http.MethodGet, "/dns", api.ClassPrivate}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).dnsPage},
+	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needsOrg(authz.DNSWrite, authz.AppRead, authz.OrgRead), (*UI).dnsDelete},
+	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsAny(authz.AppRead, authz.OrgRead), (*UI).secretsPage},
+	{Route{http.MethodPost, "/secrets/{app}", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).setSecretPage},
+	{Route{http.MethodGet, "/settings", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsFirst},
+	{Route{http.MethodGet, "/settings/updates", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesPage},
+	{Route{http.MethodGet, "/settings/updates/status", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesStatus},
+	{Route{http.MethodPost, "/settings/updates", api.ClassPrivate}, action, needsOperator(authz.OrgRead), (*UI).updatesUpgrade},
+	{Route{http.MethodGet, "/settings/{group}", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsGroup},
+	{Route{http.MethodPost, "/settings/{group}/preview", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsPreview},
+	{Route{http.MethodPost, "/settings/{group}", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsSave},
 }
 
 // New builds the UI over o.

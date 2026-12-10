@@ -73,10 +73,12 @@ type (
 )
 
 // requireMember refuses a the content of its org (the memberOnly methods)
-// unless it is a member there. An actor with no account (the legacy owner
-// token, an integration token) belongs to its org. An actor of no org is
-// refused (errNoOrg). An operator refused here is recorded in the platform
-// log as operator.refuse, naming the org and method.
+// unless it is a member there: its access holds a binding in the org
+// (Access.Member) and its membership row is there now. An actor with no
+// account (the legacy owner token, an integration token) belongs to its
+// org. An actor of no org is refused (errNoOrg). An operator refused here
+// is recorded in the platform log as operator.refuse, naming the org and
+// method: the operator flag never gives content.
 func (s *Service) requireMember(ctx context.Context, a Actor, method string) error {
 	if a.Org == "" {
 		return errNoOrg
@@ -85,13 +87,16 @@ func (s *Service) requireMember(ctx context.Context, a Actor, method string) err
 		return nil
 	}
 	_, err := s.st.Member(ctx, a.Org, a.Account)
+	if err == nil && (!a.Access.Member() || a.Access.Org != a.Org) {
+		err = store.ErrNotFound
+	}
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	if a.Perms.Has(PermOperator) {
+	if a.Operator {
 		if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "operator.refuse", Target: a.Org,
 			Data: map[string]any{"method": method}}); err != nil {
 			return fmt.Errorf("api: %s: %w", method, err)
@@ -126,7 +131,7 @@ func checkReason(r string) error {
 // organisations listed.
 func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermOperator); err != nil {
+	if err := needOperator(a); err != nil {
 		return nil, err
 	}
 	all, err := s.st.Orgs(ctx)
@@ -175,7 +180,7 @@ func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, err
 // needs PermOperator and changes nothing.
 func (s *Service) PendingInvites(ctx context.Context, a Actor) (int, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermOperator); err != nil {
+	if err := needOperator(a); err != nil {
 		return 0, err
 	}
 	n, err := s.st.PendingInvites(ctx, s.now())
@@ -191,7 +196,7 @@ func (s *Service) PendingInvites(ctx context.Context, a Actor) (int, error) {
 // members.
 func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermOperator); err != nil {
+	if err := needOperator(a); err != nil {
 		return nil, err
 	}
 	as, err := s.st.Accounts(ctx)
@@ -228,7 +233,7 @@ func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) 
 func (s *Service) accountWrite(ctx context.Context, a Actor, account, reason, action string,
 	fn func(tx *store.Store, acc store.Account, data map[string]any) error) error {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermOperator); err != nil {
+	if err := needOperator(a); err != nil {
 		return err
 	}
 	if err := checkReason(reason); err != nil {
@@ -312,7 +317,7 @@ func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason st
 // again. It needs PermOperator. Audited as account.totp.reset in the
 // platform log.
 func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string) error {
-	if err := needPerm(a, PermOperator); err != nil {
+	if err := needOperator(a); err != nil {
 		return err
 	}
 	if s.vault == nil {
@@ -346,7 +351,7 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 // platform.audit.read.
 func (s *Service) PlatformAudit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermOperator); err != nil {
+	if err := needOperator(a); err != nil {
 		return nil, err
 	}
 	es, err := s.auditList(ctx, platformOrg, q)

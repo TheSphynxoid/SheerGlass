@@ -42,7 +42,7 @@ func TestAgentNeverReachesPlatform(t *testing.T) {
 	checked := map[string]bool{}
 	for _, rt := range routeTable {
 		_, path, _ := strings.Cut(rt.pattern, " ")
-		if rt.access.kind != byOperator && !rt.access.need.Has(PermOperator) && !strings.HasPrefix(path, "/v1/platform/") {
+		if rt.access.kind != byOperator && !rt.access.operator() && !strings.HasPrefix(path, "/v1/platform/") {
 			continue
 		}
 		n++
@@ -134,7 +134,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	if err := f.vault.Set(ctx, org, "api", "KEY", pipeSrc, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Perms: ownerPerms}
+	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleOwner)}
 
 	// Register, then the device flow with the person's consent.
 	client := e.register(t, "Claude Code", redirect)

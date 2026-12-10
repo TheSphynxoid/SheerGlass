@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -73,8 +74,7 @@ func TestLegacyOwnerTokenStillWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := ownerPerms | PermOperator
-	if a.Org != org || a.Name != ActorOwner || a.Account != "" || a.Perms != all {
+	if a.Org != org || a.Name != ActorOwner || a.Account != "" || orgSet(a.Access, org) != roleSet(RoleOwner) || !a.Operator {
 		t.Errorf("actor = %+v, want owner of %s with all perms", a, org)
 	}
 	if o, err := f.st.Org(ctx, org); err != nil || o.ID != org || o.Prefix == "" {
@@ -95,7 +95,7 @@ func TestLinkedLegacyOwnerTokenTakesTheAccountsRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "alice" || a.Account != acc.ID || a.Perms != PermRead|PermDeploy|PermOperator {
+	if a.Name != "alice" || a.Account != acc.ID || orgSet(a.Access, org) != roleSet(RoleDeployer) || !a.Operator {
 		t.Errorf("actor = %+v", a)
 	}
 }
@@ -109,7 +109,7 @@ func TestPersonalTokenClampedToRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Perms != PermRead|PermDeploy || a.Name != "dee" || a.Account != acc.ID || a.Org != org {
+	if orgSet(a.Access, org) != roleSet(RoleDeployer) || a.Operator || a.Name != "dee" || a.Account != acc.ID || a.Org != org {
 		t.Errorf("actor = %+v, want dee with read|deploy", a)
 	}
 	// A deployer reads, but may not change settings.
@@ -121,20 +121,20 @@ func TestPersonalTokenClampedToRole(t *testing.T) {
 	}
 }
 
-// An operator's personal token carries PermOperator only with the admin
-// scope (R21); the role still clamps its org perms.
+// An operator's personal token carries the operator flag only with the
+// admin scope (R21); the role still clamps its org permissions.
 func TestPersonalTokenOfOperatorCarriesOperator(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	acc := putMember(t, f.st, org, "op", RoleViewer, true)
 	tok := putToken(t, f.st, org, acc.ID, "personal", "t", []string{"read"}, time.Time{})
 	a, err := f.srv.Service().Authenticate(ctx, tok)
-	if err != nil || a.Perms != PermRead {
+	if err != nil || orgSet(a.Access, org) != roleSet(RoleViewer) || a.Operator {
 		t.Errorf("read-scoped: actor = %+v, %v; want read only", a, err)
 	}
 	tok = putToken(t, f.st, org, acc.ID, "personal", "t2", []string{"read", "admin"}, time.Time{})
 	a, err = f.srv.Service().Authenticate(ctx, tok)
-	if err != nil || a.Perms != PermRead|PermOperator {
+	if err != nil || orgSet(a.Access, org) != roleSet(RoleViewer) || !a.Operator {
 		t.Errorf("admin-scoped: actor = %+v, %v; want read and operator", a, err)
 	}
 }
@@ -186,7 +186,7 @@ func TestIntegrationActorName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "token:github" || a.Account != "" || a.Perms != RoleAdmin.Perms() {
+	if a.Name != "token:github" || a.Account != "" || orgSet(a.Access, org) != roleSet(RoleAdmin)&^authz.SetOf(authz.TokensManage) || a.Operator {
 		t.Errorf("actor = %+v, want token:github with admin perms", a)
 	}
 }
@@ -212,7 +212,7 @@ func TestAuthenticateRefusesNodeAndEmptyTokens(t *testing.T) {
 	}
 	// The node token still authenticates as its node.
 	p, err := f.srv.authenticate(ctx, f.node.Token)
-	if err != nil || p.kind != kindNode || p.nodeID != f.nodeID || p.actor() != "node:box" || p.perms != 0 {
+	if err != nil || p.kind != kindNode || p.nodeID != f.nodeID || p.actor() != "node:box" || p.access.Member() || p.operator {
 		t.Errorf("node principal = %+v, %v", p, err)
 	}
 }

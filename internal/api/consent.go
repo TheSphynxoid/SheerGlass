@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -206,39 +207,35 @@ func (s *Service) consentView(ctx context.Context, a Actor, client store.OAuthCl
 }
 
 // checkConsent checks a's approval c of a request for asked: a member of
-// c.Org, scopes a non-empty subset of asked that a's role there allows,
-// and a lifetime offered there. It returns the scopes and the lifetime in
+// c.Org, scopes a non-empty subset of asked that a's access there allows
+// (every permission a scope needs, at organisation scope), and a lifetime
+// offered there. It returns the scopes and the lifetime in
 // seconds.
 func (s *Service) checkConsent(ctx context.Context, a Actor, asked []string, c Consent) ([]string, int64, error) {
 	if c.Org == "" {
 		return nil, 0, serviceErr(KindInvalid, "Choose an organisation.")
 	}
-	m, err := s.st.Member(ctx, c.Org, a.Account)
-	if errors.Is(err, store.ErrNotFound) {
+	access, err := s.loadAccess(ctx, c.Org, a.Account)
+	if errors.Is(err, errNotMember) {
 		return nil, 0, serviceErr(KindForbidden, "forbidden: you are not a member of that organisation")
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("api: consent: %w", err)
 	}
-	role := Role(m.Role)
 	if len(c.Scopes) == 0 {
 		return nil, 0, serviceErr(KindInvalid, "Choose at least one scope.")
 	}
-	var askedScopes []Scope
-	for _, sc := range asked {
-		askedScopes = append(askedScopes, Scope(sc))
-	}
-	askedPerms := ScopePerms(askedScopes)
+	askedPerms := authz.ScopeSet(asked, false)
 	var scopes []string
 	for _, sc := range c.Scopes {
-		// Narrower: a scope asked, or one whose perms the asked scopes
-		// cover (read under deploy). Never one that carries no perm.
-		p := ScopePerms([]Scope{sc})
-		if !slices.Contains(oauthScopes, string(sc)) || p == 0 || !slices.Contains(asked, string(sc)) && !askedPerms.Has(p) {
+		// Narrower: a scope asked, or one whose permissions the asked
+		// scopes cover (read under deploy). Never one that carries none.
+		p := authz.ScopeSet([]string{string(sc)}, false)
+		if !slices.Contains(oauthScopes, string(sc)) || p == 0 || !slices.Contains(asked, string(sc)) && !askedPerms.Covers(p) {
 			return nil, 0, serviceErr(KindInvalid, "The agent did not ask for %q: a consent may narrow what it asked for, never widen it.", string(sc))
 		}
-		if !role.Perms().Has(scopeNeeds(sc)) {
-			return nil, 0, serviceErr(KindInvalid, "Your role (%s) does not allow the %s scope.", role, sc)
+		if !holdsAll(access, c.Org, scopeNeeds(sc)) {
+			return nil, 0, serviceErr(KindInvalid, "Your access does not allow the %s scope.", sc)
 		}
 		if !slices.Contains(scopes, string(sc)) {
 			scopes = append(scopes, string(sc))

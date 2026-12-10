@@ -15,14 +15,14 @@ import (
 )
 
 // adminOf is a non-operator admin of o; operatorOf is the same with
-// PermOperator.
+// the operator flag.
 func adminOf(o string) Actor {
-	return Actor{Org: o, Name: "alice", Account: "alice", Source: SourceCLI, Perms: adminPerms}
+	return Actor{Org: o, Name: "alice", Account: "alice", Source: SourceCLI, Access: testAccess(o, "alice", RoleAdmin)}
 }
 
 func operatorOf(o string) Actor {
 	a := adminOf(o)
-	a.Perms |= PermOperator
+	a.Operator = true
 	return a
 }
 

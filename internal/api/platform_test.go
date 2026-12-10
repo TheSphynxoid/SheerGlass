@@ -90,7 +90,7 @@ func TestOperatorNonMemberCannotReadContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _ := operatorAccount(t, f, clock, "opal")
-	op := Actor{Org: org, Name: "opal", Account: id, Perms: AllPerms, Source: audit.SourceCLI}
+	op := Actor{Org: org, Name: "opal", Account: id, Access: testAccess(org, id, RoleOwner), Operator: true, Source: audit.SourceCLI}
 	calls := memberOnlyCalls(svc, op)
 	if got, want := slices.Sorted(maps.Keys(calls)), slices.Sorted(maps.Keys(memberOnly)); !slices.Equal(got, want) {
 		t.Fatalf("the table covers %v, memberOnly is %v", got, want)
@@ -109,7 +109,7 @@ func TestOperatorNonMemberCannotReadContent(t *testing.T) {
 			t.Errorf("operator.refuse entry = %+v", e)
 		}
 	}
-	for name, call := range memberOnlyCalls(svc, Actor{Org: "", Name: "opal", Account: id, Perms: PermOperator}) {
+	for name, call := range memberOnlyCalls(svc, Actor{Org: "", Name: "opal", Account: id, Operator: true}) {
 		if err := call(ctx); kindOf(err) != KindForbidden {
 			t.Errorf("org-less %s: err = %v, want KindForbidden", name, err)
 		}
@@ -140,7 +140,7 @@ func signInOver(t *testing.T, f *fixture, path string, body SignInBody) (int, Si
 }
 
 // An operator of no organisation signs in to a platform token: org ”,
-// PermOperator only, twelve hours. It reaches the platform routes and is
+// the operator flag only, twelve hours. It reaches the platform routes and is
 // refused every route that acts on an organisation.
 func TestOperatorWithoutOrgsGetsAPlatformToken(t *testing.T) {
 	f, clock := signInFixture(t)
@@ -156,7 +156,7 @@ func TestOperatorWithoutOrgsGetsAPlatformToken(t *testing.T) {
 		t.Errorf("expires in %v, want 12h", d)
 	}
 	a, err := f.srv.Service().Authenticate(context.Background(), res.Token)
-	if err != nil || a.Org != "" || a.Perms != PermOperator {
+	if err != nil || a.Org != "" || a.Access.Member() || !a.Operator {
 		t.Fatalf("platform token actor = %+v, %v", a, err)
 	}
 	for _, p := range []string{"/v1/platform/orgs", "/v1/platform/accounts", "/v1/platform/audit"} {
@@ -191,7 +191,7 @@ func TestEmptyOrgHoldsNothing(t *testing.T) {
 	if apps, err := svc.Apps(ctx, ""); err != nil || len(apps) != 0 {
 		t.Errorf("Apps('') = %v, %v", apps, err)
 	}
-	if _, err := svc.Members(ctx, Actor{Org: "", Name: "opal", Perms: PermOperator}); kindOf(err) != KindForbidden {
+	if _, err := svc.Members(ctx, Actor{Org: "", Name: "opal", Operator: true}); kindOf(err) != KindForbidden {
 		t.Errorf("Members as an org-less actor: %v, want KindForbidden", err)
 	}
 }
@@ -208,7 +208,7 @@ func TestOperatorListsOrgs(t *testing.T) {
 	}
 	newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
 	id, _ := operatorAccount(t, f, clock, "opal")
-	op := Actor{Name: "opal", Account: id, Perms: PermOperator, Source: audit.SourceCLI}
+	op := Actor{Name: "opal", Account: id, Operator: true, Source: audit.SourceCLI}
 	orgs, err := svc.PlatformOrgs(ctx, op)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestOperatorListsOrgs(t *testing.T) {
 	if es := platformEntries(t, f, "platform.orgs"); len(es) != 1 || es[0].Actor != "opal" || !strings.Contains(es[0].Data["orgs"].(string), org) {
 		t.Errorf("platform.orgs entries = %+v", es)
 	}
-	owner := Actor{Org: org, Name: "ada", Perms: ownerPerms}
+	owner := Actor{Org: org, Name: "ada", Access: testAccess(org, "", RoleOwner)}
 	if _, err := svc.PlatformOrgs(ctx, owner); kindOf(err) != KindForbidden {
 		t.Errorf("non-operator PlatformOrgs: %v, want KindForbidden", err)
 	}
@@ -244,7 +244,7 @@ func TestOperatorListsOrgs(t *testing.T) {
 
 // opActor is account id as an operator acting on the platform.
 func opActor(name, id string) Actor {
-	return Actor{Name: name, Account: id, Perms: PermOperator, Source: audit.SourceCLI}
+	return Actor{Name: name, Account: id, Operator: true, Source: audit.SourceCLI}
 }
 
 func TestLastOperatorCannotBeRemoved(t *testing.T) {
@@ -276,7 +276,7 @@ func TestLastOperatorCannotBeRemoved(t *testing.T) {
 	if err := svc.SetOperator(ctx, op, "nobody", true, reason); kindOf(err) != KindNotFound {
 		t.Errorf("unknown account: %v, want KindNotFound", err)
 	}
-	if err := svc.SetOperator(ctx, Actor{Org: org, Name: "ada", Perms: ownerPerms}, "dana", true, reason); kindOf(err) != KindForbidden {
+	if err := svc.SetOperator(ctx, Actor{Org: org, Name: "ada", Access: testAccess(org, "", RoleOwner)}, "dana", true, reason); kindOf(err) != KindForbidden {
 		t.Errorf("non-operator SetOperator: %v, want KindForbidden", err)
 	}
 }
@@ -443,10 +443,10 @@ func TestPlatformAudit(t *testing.T) {
 	if err != nil || len(es) != 1 || es[0].Target != "opal" {
 		t.Errorf("PlatformAudit = %+v, %v", es, err)
 	}
-	if _, err := svc.PlatformAudit(ctx, Actor{Org: org, Name: "ada", Perms: ownerPerms}, AuditQuery{}); kindOf(err) != KindForbidden {
+	if _, err := svc.PlatformAudit(ctx, Actor{Org: org, Name: "ada", Access: testAccess(org, "", RoleOwner)}, AuditQuery{}); kindOf(err) != KindForbidden {
 		t.Errorf("non-operator PlatformAudit: %v, want KindForbidden", err)
 	}
-	if _, err := svc.Accounts(ctx, Actor{Org: org, Name: "ada", Perms: ownerPerms}); kindOf(err) != KindForbidden {
+	if _, err := svc.Accounts(ctx, Actor{Org: org, Name: "ada", Access: testAccess(org, "", RoleOwner)}); kindOf(err) != KindForbidden {
 		t.Errorf("non-operator Accounts: %v, want KindForbidden", err)
 	}
 }
@@ -531,7 +531,7 @@ func TestOperatorPowersNeedTheAdminScope(t *testing.T) {
 		t.Fatalf("sign-in = %d", code)
 	}
 	a, err := f.srv.Service().Authenticate(ctx, res.Token)
-	if err != nil || a.Perms != RoleDeployer.Perms()|PermOperator {
+	if err != nil || orgSet(a.Access, org) != roleSet(RoleDeployer) || !a.Operator {
 		t.Errorf("operator deployer's sign-in token = %+v, %v; want deployer perms and operator", a, err)
 	}
 }

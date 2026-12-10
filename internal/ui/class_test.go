@@ -35,7 +35,7 @@ func TestEveryRouteHasAClass(t *testing.T) {
 		if rt.Class == api.ClassNode {
 			t.Errorf("%s: the UI has no node routes", id)
 		}
-		if (rt.guard == platform || rt.need&api.PermOperator != 0) && rt.Class != api.ClassPrivate {
+		if (rt.guard == platform || rt.need.kind == api.CheckOperator) && rt.Class != api.ClassPrivate {
 			t.Errorf("%s: an operator route must be private-only", id)
 		}
 		if want := isReviewedPrivate(rt.Pattern); want != (rt.Class == api.ClassPrivate) {

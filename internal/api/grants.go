@@ -24,20 +24,18 @@ type GrantView struct {
 	Expires  time.Time `json:"expires"`
 }
 
-// isManager reports whether a is an owner or admin of its organisation.
-func (s *Service) isManager(ctx context.Context, a Actor) bool {
-	cr, err := s.callerRole(ctx, s.st, a)
-	return err == nil && (cr == RoleOwner || cr == RoleAdmin)
-}
-
-// Grants lists the caller's own agent grants in its organisation; owners
-// and admins see every grant of the organisation.
+// Grants lists the caller's own agent grants in its organisation; with
+// tokens.manage, every grant of the organisation.
 func (s *Service) Grants(ctx context.Context, a Actor) ([]GrantView, error) {
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return nil, err
 	}
 	account := a.Account
-	if s.isManager(ctx, a) {
+	manager, err := isManager(ctx, s.st, a)
+	if err != nil {
+		return nil, fmt.Errorf("api: grants: %w", err)
+	}
+	if manager {
 		account = ""
 	} else if account == "" {
 		return []GrantView{}, nil // an integration token holds no grants of its own
@@ -73,14 +71,14 @@ func (s *Service) Grants(ctx context.Context, a Actor) ([]GrantView, error) {
 }
 
 // RevokeGrant ends grant id in a's organisation with its access and
-// refresh tokens. A person may revoke its own grants; owners and admins
+// refresh tokens. A person may revoke its own grants; with tokens.manage,
 // any of the organisation's. Another's grant is KindNotFound to anyone
 // else. Never for an agent. Audited as oauth.revoke.
 func (s *Service) RevokeGrant(ctx context.Context, a Actor, id string) error {
 	if err := refuseAgent(a, "RevokeGrant"); err != nil {
 		return err
 	}
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return err
 	}
 	ctx = a.with(ctx)
@@ -96,12 +94,11 @@ func (s *Service) RevokeGrant(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if a.Account == "" || g.AccountID != a.Account {
-			cr, err := s.callerRole(ctx, tx, a)
-			var se *ServiceError
-			if err != nil && !errors.As(err, &se) {
+			manager, err := isManager(ctx, tx, a)
+			if err != nil {
 				return err
 			}
-			if err != nil || (cr != RoleOwner && cr != RoleAdmin) {
+			if !manager {
 				return serviceErr(KindNotFound, "no grant %q", id)
 			}
 		}
