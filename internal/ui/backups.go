@@ -73,7 +73,7 @@ func (u *UI) backupSchedule(r *http.Request, a api.Actor) string {
 
 // backupsProps reads the page.
 func (u *UI) backupsProps(r *http.Request, q *request) (pages.BackupsProps, error) {
-	st, err := u.svc.Status(r.Context(), q.sess.Org)
+	st, err := u.svc.Status(r.Context(), q.actor)
 	if err != nil {
 		return pages.BackupsProps{}, err
 	}

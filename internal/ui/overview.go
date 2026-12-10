@@ -45,7 +45,7 @@ func (u *UI) overview(w http.ResponseWriter, r *http.Request, q *request) {
 // overviewPage renders the whole Overview with status code, and notices
 // (what an action answered) above its content.
 func (u *UI) overviewPage(w http.ResponseWriter, r *http.Request, q *request, code int, notices []pages.WarnLine) {
-	body, err := u.overviewBody(r.Context(), q.sess.Org, q.csrf())
+	body, err := u.overviewBody(r.Context(), q.actor, q.csrf())
 	if err != nil {
 		internalError(w, err)
 		return
@@ -63,7 +63,7 @@ func (u *UI) overviewEvents(w http.ResponseWriter, r *http.Request, q *request) 
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
 	}
-	last, err := u.renderOverview(r.Context(), q.sess.Org, q.csrf())
+	last, err := u.renderOverview(r.Context(), q.actor, q.csrf())
 	if err != nil {
 		internalError(w, err)
 		return
@@ -95,7 +95,7 @@ func (u *UI) overviewEvents(w http.ResponseWriter, r *http.Request, q *request) 
 			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
 				return
 			}
-			cur, err := u.renderOverview(r.Context(), q.sess.Org, q.csrf())
+			cur, err := u.renderOverview(r.Context(), q.actor, q.csrf())
 			if err != nil {
 				if msg := err.Error(); msg != lastErr {
 					lastErr = msg
@@ -116,8 +116,8 @@ func (u *UI) overviewEvents(w http.ResponseWriter, r *http.Request, q *request) 
 }
 
 // renderOverview is the Overview's body as the fragment an event carries.
-func (u *UI) renderOverview(ctx context.Context, org, csrf string) (string, error) {
-	body, err := u.overviewBody(ctx, org, csrf)
+func (u *UI) renderOverview(ctx context.Context, a api.Actor, csrf string) (string, error) {
+	body, err := u.overviewBody(ctx, a, csrf)
 	if err != nil {
 		return "", err
 	}
@@ -128,31 +128,34 @@ func (u *UI) renderOverview(ctx context.Context, org, csrf string) (string, erro
 	return buf.String(), nil
 }
 
-// overviewBody gathers everything the Overview shows, from the service.
-func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.OverviewBody, error) {
+// overviewBody gathers everything the Overview shows, from the service, as
+// a may see it: only the apps it may read are listed, counted, or have
+// their metrics read.
+func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.OverviewBody, error) {
 	var b pages.OverviewBody
-	st, err := u.svc.Status(ctx, org)
+	org := a.Org
+	st, err := u.svc.Status(ctx, a)
 	if err != nil {
 		return b, err
 	}
 	now := time.Now()
-	nights, err := u.svc.BackupNights(ctx, org, overviewNights, now)
+	nights, err := u.svc.BackupNights(ctx, a, overviewNights, now)
 	if err != nil {
 		return b, err
 	}
-	reported, err := u.svc.ReportedContainers(ctx, org)
+	reported, err := u.svc.ReportedContainers(ctx, a)
 	if err != nil {
 		return b, err
 	}
-	appStates, err := u.svc.AppContainerStates(ctx, org)
+	appStates, err := u.svc.AppContainerStates(ctx, a)
 	if err != nil {
 		return b, err
 	}
-	vols, err := u.svc.DataVolumes(ctx, org)
+	vols, err := u.svc.DataVolumes(ctx, a)
 	if err != nil {
 		return b, err
 	}
-	doms, err := u.svc.AppDomains(ctx, org)
+	doms, err := u.svc.AppDomains(ctx, a)
 	if err != nil {
 		return b, err
 	}
@@ -168,7 +171,7 @@ func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.Overview
 	if !public {
 		// The checklist is the box owner's (settings, recovery key, nodes), and
 		// so are the nodes.
-		if b.Checklist, open, err = u.overviewChecklist(ctx, org, csrf); err != nil {
+		if b.Checklist, open, err = u.overviewChecklist(ctx, a, csrf); err != nil {
 			return b, err
 		}
 		for _, n := range st.Nodes {
@@ -456,8 +459,10 @@ func (c *sparkCache) get(fetch seriesFunc, org string, apps []string) map[string
 			due = append(due, app)
 		}
 	}
-	for key := range c.m { // forget the org's apps that are gone
-		if strings.HasPrefix(key, org+"/") && !keep[key] && !c.m[key].fetching {
+	// Forget the org's apps that are gone. A caller asks only for the apps
+	// it may read, so another's apps are kept while their series is fresh.
+	for key, e := range c.m {
+		if strings.HasPrefix(key, org+"/") && !keep[key] && !e.fetching && now.Sub(e.at) >= sparkTTL {
 			delete(c.m, key)
 		}
 	}

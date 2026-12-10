@@ -195,7 +195,7 @@ func TestBackupNowQueues(t *testing.T) {
 func secondDeployment(t *testing.T, f *secretsFixture) string {
 	t.Helper()
 	ctx := context.Background()
-	ds, err := f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
+	ds, err := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func secondDeployment(t *testing.T, f *secretsFixture) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ds, err = f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
+	ds, err = f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestRedeployPreviewListsChanges(t *testing.T) {
 	first := secondDeployment(t, f)
 	ctx := context.Background()
 	deps := func() int {
-		ds, err := f.svc.Deployments(ctx, fixtureOrg, "galerie", 100)
+		ds, err := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,7 +271,7 @@ func TestRedeployPreviewListsChanges(t *testing.T) {
 	}
 	// "Redeploy latest" pins what it previewed: the confirmation names the
 	// latest deployment, not "".
-	ds, _ := f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
+	ds, _ := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	_, lb := f.hxPost(t, "/apps/galerie/redeploy/preview", url.Values{})
 	if !strings.Contains(lb, "name=\"deployment_id\" value=\""+ds[0].ID+"\"") {
 		t.Errorf("the latest preview does not pin the deployment %s", ds[0].ID)
@@ -290,7 +290,7 @@ func TestRedeployFromUI(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status %d: %s", res.StatusCode, b)
 	}
-	ds, err := f.svc.Deployments(context.Background(), fixtureOrg, "galerie", 1)
+	ds, err := f.svc.Deployments(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil {
 		t.Fatal(err)
 	}

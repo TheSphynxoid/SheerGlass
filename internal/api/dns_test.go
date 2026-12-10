@@ -47,7 +47,7 @@ func dnsRow(v DNSView, id string) (DNSRow, bool) {
 
 func TestDNSViewMarksInUse(t *testing.T) {
 	f, _ := dnsFixture(t)
-	v, err := f.srv.Service().DNS(context.Background(), org)
+	v, err := f.srv.Service().DNS(context.Background(), OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestDNSViewMarksInUse(t *testing.T) {
 
 func TestDNSViewShowsUntaggedReadOnly(t *testing.T) {
 	f, _ := dnsFixture(t)
-	v, err := f.srv.Service().DNS(context.Background(), org)
+	v, err := f.srv.Service().DNS(context.Background(), OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestDNSViewAttributesTheLastWriter(t *testing.T) {
 		Data: map[string]any{"host": "old.example.net", "outcome": "refused"}}); err != nil {
 		t.Fatal(err)
 	}
-	v, err := f.srv.Service().DNS(ctx, org)
+	v, err := f.srv.Service().DNS(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestDNSViewListsRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cf.routes = []string{"galerie.example.net", "old.example.net"}
-	v, err := f.srv.Service().DNS(ctx, org)
+	v, err := f.srv.Service().DNS(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestDNSViewListsRoutes(t *testing.T) {
 
 func TestDNSViewWithoutZonesIsEmpty(t *testing.T) {
 	f := newFixture(t, time.Second)
-	v, err := f.srv.Service().DNS(context.Background(), org)
+	v, err := f.srv.Service().DNS(context.Background(), OwnerActor(org, SourceCLI))
 	if err != nil || len(v.Records) != 0 || len(v.Routes) != 0 {
 		t.Errorf("view = %+v, err = %v", v, err)
 	}
@@ -271,7 +271,7 @@ func TestDNSViewDropsAnotherAppsDeployment(t *testing.T) {
 		Data: map[string]any{"host": "galerie.example.net", "action": "create", "app": "shop", "deployment": "dep-shop"}}); err != nil {
 		t.Fatal(err)
 	}
-	v, err := f.srv.Service().DNS(ctx, org)
+	v, err := f.srv.Service().DNS(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestDNSViewDropsAnotherAppsDeployment(t *testing.T) {
 		Data: map[string]any{"host": "galerie.example.net", "action": "update", "app": "galerie", "deployment": "dep-g"}}); err != nil {
 		t.Fatal(err)
 	}
-	v, _ = f.srv.Service().DNS(ctx, org)
+	v, _ = f.srv.Service().DNS(ctx, OwnerActor(org, SourceCLI))
 	if r, _ := dnsRow(v, "r-galerie"); r.App != "galerie" || r.Deployment != "dep-g" {
 		t.Errorf("row = %+v", r)
 	}
@@ -315,7 +315,7 @@ func TestDNSViewMarksThePublicEntryInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	cf.routes = []string{publicHost}
-	v, err := f.srv.Service().DNS(ctx, org)
+	v, err := f.srv.Service().DNS(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestDeleteDNSRefusesThePublicEntry(t *testing.T) {
 func TestDNSViewPublicEntryOffIsUnused(t *testing.T) {
 	f, _ := publicDNSFixture(t)
 	mustSaveSettings(t, f, map[string]any{"public.mode": "off"}, false)
-	v, err := f.srv.Service().DNS(context.Background(), org)
+	v, err := f.srv.Service().DNS(context.Background(), OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}

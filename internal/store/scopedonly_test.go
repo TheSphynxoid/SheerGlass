@@ -80,7 +80,7 @@ var storeExceptions = []allowed{
 // maxTransitional is how many entries transitional holds, exactly. It only
 // falls: lower it in the commit that removes an entry. Raising it, or
 // adding an entry, needs the owner's review.
-const maxTransitional = 69
+const maxTransitional = 54
 
 // transitional lists the sites that reached owned tables without a handle
 // when the handle arrived: raw (*Store).Q and DB outside the store, SQL
@@ -97,9 +97,7 @@ var transitional = []site{
 	{"internal/api/backups.go", "Server.handleBackupRequests"},
 	{"internal/api/backups.go", "Service.queueBackup"},
 	{"internal/api/backups.go", "Service.recordRun"},
-	{"internal/api/backups.go", "Service.runs"},
 	{"internal/api/copy.go", "Service.copyVolume"},
-	{"internal/api/dns.go", "Service.hostAppsStrict"},
 	{"internal/api/fragments.go", "compose"},
 	{"internal/api/fragments.go", "replaceFragments"},
 	{"internal/api/imports.go", "Server.handleImportResult"},
@@ -109,7 +107,6 @@ var transitional = []site{
 	{"internal/api/ingress.go", "nodeRoutes"},
 	{"internal/api/jobs.go", "Service.JobTick"},
 	{"internal/api/jobs.go", "Service.distinct"},
-	{"internal/api/jobs.go", "Service.jobWarnings"},
 	{"internal/api/legacyseal.go", "Service.backfillFragment"},
 	{"internal/api/legacyseal.go", "Service.backfillSecretEnv"},
 	{"internal/api/legacyseal.go", "Service.legacyWarnings"},
@@ -123,18 +120,6 @@ var transitional = []site{
 	{"internal/api/runs.go", "Service.appNodeIDs"},
 	{"internal/api/runs.go", "Service.sweepLostRuns"},
 	{"internal/api/sealing.go", "sealedBehind"},
-	{"internal/api/service_apps.go", "Service.Apps"},
-	{"internal/api/service_apps.go", "Service.appNodes"},
-	{"internal/api/service_checklist.go", "Service.Checklist"},
-	{"internal/api/service_overview.go", "Service.AppContainerStates"},
-	{"internal/api/service_overview.go", "Service.AppDomains"},
-	{"internal/api/service_overview.go", "Service.BackupNights"},
-	{"internal/api/service_overview.go", "Service.DataVolumes"},
-	{"internal/api/service_overview.go", "Service.appContainerNames"},
-	{"internal/api/service_overview.go", "Service.firstDeployments"},
-	{"internal/api/service_overview.go", "Service.reportedContainers"},
-	{"internal/api/service_settings.go", "Service.fragmentNodes"},
-	{"internal/api/status.go", "Service.Status"},
 	{"internal/api/tracking.go", "Server.track"},
 	{"internal/api/tracking.go", "settle"},
 	{"internal/api/tracking.go", "unsettled"},

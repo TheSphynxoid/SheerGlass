@@ -2,14 +2,17 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -30,16 +33,16 @@ type BackupNight struct {
 	Attempted int
 }
 
-// backupJobSet returns the "<app>/<resource>" of every backup job in the
-// org's assignments that is not off.
-func (s *Service) backupJobSet(ctx context.Context, org string) (map[string]bool, error) {
-	nodes, err := s.st.Nodes(ctx, org)
+// backupJobSet returns the "<app>/<resource>" of every backup job of sc's
+// apps in the organisation's assignments that is not off.
+func (s *Service) backupJobSet(ctx context.Context, sc *store.Scoped) (map[string]bool, error) {
+	nodes, err := s.st.Nodes(ctx, sc.Org())
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}
 	for _, n := range nodes {
-		a, err := s.assignment(ctx, org, n.ID)
+		a, err := s.assignment(ctx, sc.Org(), n.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -47,7 +50,7 @@ func (s *Service) backupJobSet(ctx context.Context, org string) (map[string]bool
 			continue
 		}
 		for _, j := range a.Backups {
-			if !j.Off {
+			if !j.Off && inScope(sc, j.App) {
 				out[j.App+"/"+j.Resource] = true
 			}
 		}
@@ -55,10 +58,11 @@ func (s *Service) backupJobSet(ctx context.Context, org string) (map[string]bool
 	return out, nil
 }
 
-// firstDeployments is when each of org's apps was first deployed, in Unix
+// firstDeployments is when each of sc's apps was first deployed, in Unix
 // nanoseconds.
-func (s *Service) firstDeployments(ctx context.Context, org string) (map[string]int64, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, MIN(started_at) FROM deployments WHERE org_id=? GROUP BY app`, org)
+func firstDeployments(ctx context.Context, sc *store.Scoped) (map[string]int64, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, MIN(started_at) FROM deployments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) GROUP BY app`)
 	if err != nil {
 		return nil, err
 	}
@@ -83,12 +87,17 @@ const MaxBackupNights = 366
 // days of the box (time.Local, the zone "Next state backup" uses). A job
 // counts for a night when it has a successful backup run (not a check, on
 // any target) in that day, and toward the night's total from the night its
-// app was first deployed.
-func (s *Service) BackupNights(ctx context.Context, org string, n int, now time.Time) ([]BackupNight, error) {
+// app was first deployed. Only the jobs of the apps a may read (app.read)
+// count.
+func (s *Service) BackupNights(ctx context.Context, a Actor, n int, now time.Time) ([]BackupNight, error) {
 	if n < 1 || n > MaxBackupNights {
 		return nil, serviceErr(KindInvalid, "nights must be between 1 and %d", MaxBackupNights)
 	}
-	jobs, err := s.backupJobSet(ctx, org)
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return nil, err
+	}
+	jobs, err := s.backupJobSet(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +109,7 @@ func (s *Service) BackupNights(ctx context.Context, org string, n int, now time.
 	// A job counts toward a night's total only from the night its app was
 	// first deployed: before that there was nothing to back up, not a
 	// missed backup.
-	since, err := s.firstDeployments(ctx, org)
+	since, err := firstDeployments(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
@@ -118,8 +127,9 @@ func (s *Service) BackupNights(ctx context.Context, org string, n int, now time.
 		out[i] = BackupNight{Date: d, Total: total}
 		idx[d] = i
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, resource, ok, at FROM backup_runs
-		WHERE org_id=? AND kind=? AND at>=? ORDER BY at`, org, backup.KindBackup, first.UnixNano())
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, resource, ok, at FROM backup_runs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND kind=@kind AND at>=@first ORDER BY at`, sql.Named("kind", backup.KindBackup), sql.Named("first", first.UnixNano()))
 	if err != nil {
 		return nil, err
 	}
@@ -167,29 +177,15 @@ type NodeContainer struct {
 	ContainerState
 }
 
-// appContainerNames maps each container name the org's apps' latest specs
+// appContainerNames maps each container name sc's apps' latest specs
 // define (a service, or a postgres resource, named as ingress.ContainerName
 // does) to its app.
-func (s *Service) appContainerNames(ctx context.Context, org string) (map[string]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=?`, org)
+func appContainerNames(ctx context.Context, sc *store.Scoped) (map[string]string, error) {
+	apps, err := specApps(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	var apps []string
-	for rows.Next() {
-		var a string
-		if err := rows.Scan(&a); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		apps = append(apps, a)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	out := map[string]string{}
-	sc := s.systemScope(org)
 	for _, app := range apps {
 		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
@@ -234,50 +230,62 @@ func (s *Service) onlineNodes(ctx context.Context, org string, now time.Time) (m
 // org's online nodes, ordered by node then name, each with its app. A node
 // that is offline or no longer listed, one whose report says its
 // containers are unknown, and one that has not reported contribute none.
-func (s *Service) ReportedContainers(ctx context.Context, org string) ([]NodeContainer, error) {
-	online, err := s.onlineNodes(ctx, org, time.Now())
+// A principal that may read (app.read) only some apps sees only their
+// containers.
+func (s *Service) ReportedContainers(ctx context.Context, a Actor) ([]NodeContainer, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
 		return nil, err
 	}
-	cs, _, err := s.reportedContainers(ctx, org, online)
+	return s.reportedContainersNow(ctx, sc)
+}
+
+// reportedContainersNow is ReportedContainers through sc.
+func (s *Service) reportedContainersNow(ctx context.Context, sc *store.Scoped) ([]NodeContainer, error) {
+	online, err := s.onlineNodes(ctx, sc.Org(), time.Now())
+	if err != nil {
+		return nil, err
+	}
+	cs, _, err := s.reportedContainers(ctx, sc, online)
 	return cs, err
 }
 
 // reportedContainers is ReportedContainers over the online nodes given. It
 // also returns the online nodes whose report says their containers are
-// unknown.
-func (s *Service) reportedContainers(ctx context.Context, org string, online map[string]bool) ([]NodeContainer, map[string]bool, error) {
+// unknown. A handle on some apps keeps only their containers: one of no
+// app (the platform's own) or of another app is left out.
+func (s *Service) reportedContainers(ctx context.Context, sc *store.Scoped, online map[string]bool) ([]NodeContainer, map[string]bool, error) {
 	unknown := map[string]bool{}
-	names, err := s.appContainerNames(ctx, org)
+	names, err := appContainerNames(ctx, sc)
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, body FROM node_reports WHERE org_id=? ORDER BY node_id`, org)
+	reps, err := s.st.NodeReports(ctx, sc.Org())
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
+	every := sc.AppSet().All
 	var out []NodeContainer
-	for rows.Next() {
-		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
-			return nil, nil, err
-		}
-		if !online[id] {
+	for _, r := range reps {
+		if !online[r.NodeID] {
 			continue
 		}
 		var rep Report
-		if json.Unmarshal([]byte(body), &rep) != nil || rep.ContainersUnknown {
-			unknown[id] = true
+		if json.Unmarshal([]byte(r.Body), &rep) != nil || rep.ContainersUnknown {
+			unknown[r.NodeID] = true
 			continue
 		}
 		cs := slices.Clone(rep.Containers)
 		slices.SortFunc(cs, func(a, b ContainerState) int { return strings.Compare(a.Name, b.Name) })
 		for _, c := range cs {
-			out = append(out, NodeContainer{NodeID: id, App: names[c.Name], ContainerState: c})
+			app := names[c.Name]
+			if app == "" && !every {
+				continue
+			}
+			out = append(out, NodeContainer{NodeID: r.NodeID, App: app, ContainerState: c})
 		}
 	}
-	return out, unknown, rows.Err()
+	return out, unknown, nil
 }
 
 // AppContainers is what the nodes report of one app's containers.
@@ -291,13 +299,22 @@ type AppContainers struct {
 
 // AppContainerStates returns, for each app that has a fragment on a node,
 // its container counts from the online nodes' reports. Task 22's app
-// detail reads the same.
-func (s *Service) AppContainerStates(ctx context.Context, org string) (map[string]AppContainers, error) {
-	online, err := s.onlineNodes(ctx, org, time.Now())
+// detail reads the same. Only the apps a may read (app.read) are keys.
+func (s *Service) AppContainerStates(ctx context.Context, a Actor) (map[string]AppContainers, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
 		return nil, err
 	}
-	cs, unknown, err := s.reportedContainers(ctx, org, online)
+	return s.appContainerStates(ctx, sc)
+}
+
+// appContainerStates is AppContainerStates over sc's apps.
+func (s *Service) appContainerStates(ctx context.Context, sc *store.Scoped) (map[string]AppContainers, error) {
+	online, err := s.onlineNodes(ctx, sc.Org(), time.Now())
+	if err != nil {
+		return nil, err
+	}
+	cs, unknown, err := s.reportedContainers(ctx, sc, online)
 	if err != nil {
 		return nil, err
 	}
@@ -308,24 +325,16 @@ func (s *Service) AppContainerStates(ctx context.Context, org string) (map[strin
 			byApp[c.App] = append(byApp[c.App], c)
 		}
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, node_id FROM app_fragments WHERE org_id=?`, org)
+	frags, err := fragments(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var app, node string
-		if err := rows.Scan(&app, &node); err != nil {
-			return nil, err
-		}
-		a := out[app]
-		if !online[node] || unknown[node] {
+	for _, f := range frags {
+		a := out[f.app]
+		if !online[f.node] || unknown[f.node] {
 			a.Unknown = true
 		}
-		out[app] = a
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		out[f.app] = a
 	}
 	for app, a := range out {
 		a.ContainerCounts = CountContainers(byApp[app])
@@ -369,33 +378,63 @@ type DataVolume struct {
 // DataVolumes returns each node's data volume by node ID: used is the sum
 // of the node's reported volume use, size is its data-root disk (the last
 // disk its facts list: the agent lists the state directory's, then the
-// data root's, once per mount).
-func (s *Service) DataVolumes(ctx context.Context, org string) (map[string]DataVolume, error) {
-	nodes, err := s.st.Nodes(ctx, org)
+// data root's, once per mount). A principal that may read (app.read) only
+// some apps sees only the nodes holding them, and only their volumes' use.
+func (s *Service) DataVolumes(ctx context.Context, a Actor) (map[string]DataVolume, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
 		return nil, err
 	}
+	nodes, err := s.st.Nodes(ctx, sc.Org())
+	if err != nil {
+		return nil, err
+	}
+	every := sc.AppSet().All
+	// held is, on each node holding one of sc's apps, their volumes' names
+	// (unused when every app is in scope).
+	held := map[string]map[string]bool{}
+	if !every {
+		frags, err := fragments(ctx, sc)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range frags {
+			if held[f.node] == nil {
+				held[f.node] = map[string]bool{}
+			}
+			var asg model.Assignment
+			if json.Unmarshal([]byte(f.fragment), &asg) != nil {
+				continue
+			}
+			for _, v := range asg.Volumes {
+				held[f.node][v.Name] = true
+			}
+		}
+	}
 	out := map[string]DataVolume{}
 	for _, n := range nodes {
+		if !every && held[n.ID] == nil {
+			continue
+		}
 		v := DataVolume{}
 		if len(n.Disks) > 0 {
 			v.SizeBytes = n.Disks[len(n.Disks)-1].SizeBytes
 		}
 		out[n.ID] = v
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, SUM(used_bytes) FROM volume_usage WHERE org_id=? GROUP BY node_id`, org)
+	rows, err := sc.Q().QueryContext(ctx, `SELECT node_id, name, used_bytes FROM volume_usage WHERE org_id=@sg_org`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id string
+		var id, name string
 		var used int64
-		if err := rows.Scan(&id, &used); err != nil {
+		if err := rows.Scan(&id, &name, &used); err != nil {
 			return nil, err
 		}
-		if v, ok := out[id]; ok {
-			v.UsedBytes = used
+		if v, ok := out[id]; ok && (every || held[id][name]) {
+			v.UsedBytes += used
 			out[id] = v
 		}
 	}
@@ -403,27 +442,23 @@ func (s *Service) DataVolumes(ctx context.Context, org string) (map[string]DataV
 }
 
 // AppDomains returns each deployed app's exposed domains, from its latest
-// spec; an app that exposes none is absent.
-func (s *Service) AppDomains(ctx context.Context, org string) (map[string][]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=? ORDER BY app`, org)
+// spec, of the apps a may read (app.read); an app that exposes none is
+// absent.
+func (s *Service) AppDomains(ctx context.Context, a Actor) (map[string][]string, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
 		return nil, err
 	}
-	var apps []string
-	for rows.Next() {
-		var a string
-		if err := rows.Scan(&a); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		apps = append(apps, a)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	return appDomains(ctx, sc)
+}
+
+// appDomains is AppDomains over sc's apps.
+func appDomains(ctx context.Context, sc *store.Scoped) (map[string][]string, error) {
+	apps, err := specApps(ctx, sc)
+	if err != nil {
 		return nil, err
 	}
 	out := map[string][]string{}
-	sc := s.systemScope(org)
 	for _, app := range apps {
 		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {

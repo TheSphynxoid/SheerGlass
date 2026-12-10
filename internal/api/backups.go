@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -145,10 +147,12 @@ func (s *Service) SelfBackupTarget(ctx context.Context, org string) (*model.Back
 	return &model.BackupTarget{Name: t.Name, Repo: t.Repo, Password: pw, Offbox: t.Offbox}, nil
 }
 
-// runs returns app/resource's runs, oldest first.
-func (s *Service) runs(ctx context.Context, org, app, resource string) ([]backup.Result, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT target, kind, ok, error, size_bytes, at FROM backup_runs
-		WHERE org_id=? AND app=? AND resource=? ORDER BY at, seq`, org, app, resource)
+// runs returns app/resource's runs, oldest first; none when app is not
+// one of sc's.
+func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup.Result, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT target, kind, ok, error, size_bytes, at FROM backup_runs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND app=@app AND resource=@resource ORDER BY at, seq`, sql.Named("app", app), sql.Named("resource", resource))
 	if err != nil {
 		return nil, err
 	}
@@ -166,9 +170,10 @@ func (s *Service) runs(ctx context.Context, org, app, resource string) ([]backup
 	return out, rows.Err()
 }
 
-// backupStatuses computes the status of every backup job in the org's
-// assignments, sorted by resource.
-func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatus, error) {
+// backupStatuses computes the status of every backup job of sc's apps in
+// the organisation's assignments, sorted by resource.
+func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]BackupStatus, error) {
+	org := sc.Org()
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {
 		return nil, err
@@ -188,6 +193,9 @@ func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatu
 			continue
 		}
 		for _, j := range a.Backups {
+			if !inScope(sc, j.App) {
+				continue
+			}
 			var targets []backup.TargetInfo
 			for _, t := range j.Targets {
 				ti := backup.TargetInfo{Name: t.Name, Offbox: t.Offbox}
@@ -196,7 +204,7 @@ func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatu
 				}
 				targets = append(targets, ti)
 			}
-			runs, err := s.runs(ctx, org, j.App, j.Resource)
+			runs, err := runs(ctx, sc, j.App, j.Resource)
 			if err != nil {
 				return nil, err
 			}
@@ -214,9 +222,10 @@ func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatu
 // selfBackupStatus is the status line of the control plane's own backup,
 // its state (backup.SelfState, from the same inputs as the line), and its
 // off-box target's name ("" when none). The state is not backed up off-box
-// unless the state is backup.SelfProtected.
-func (s *Service) selfBackupStatus(ctx context.Context, org string) (line, state, target string, err error) {
-	snap, err := s.snapshot(ctx, org)
+// unless the state is backup.SelfProtected. Its runs are the platform's
+// own (backup.SelfApp): sc must be a handle on every app.
+func (s *Service) selfBackupStatus(ctx context.Context, sc *store.Scoped) (line, state, target string, err error) {
+	snap, err := s.snapshot(ctx, sc.Org())
 	if err != nil {
 		return "", "", "", err
 	}
@@ -224,7 +233,7 @@ func (s *Service) selfBackupStatus(ctx context.Context, org string) (line, state
 	if !ok {
 		return backup.NoSelfBackup, backup.SelfNone, "", nil
 	}
-	runs, err := s.runs(ctx, org, backup.SelfApp, backup.SelfResource)
+	runs, err := runs(ctx, sc, backup.SelfApp, backup.SelfResource)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -260,7 +269,7 @@ func backupWarnings(selfLine string, notBackedUp bool, bs []BackupStatus) []Warn
 
 // handleBackups answers GET /v1/backups (Service.Backups).
 func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.Backups(r.Context(), p.org)
+	out, err := s.Backups(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -268,9 +277,14 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request, p princip
 	writeJSON(w, http.StatusOK, out)
 }
 
-// Backups lists every resource's backup status, sorted by resource.
-func (s *Service) Backups(ctx context.Context, org string) ([]BackupStatus, error) {
-	return s.backupStatuses(ctx, org)
+// Backups lists the backup status of every resource of the apps a may
+// read (app.read), sorted by resource.
+func (s *Service) Backups(ctx context.Context, a Actor) ([]BackupStatus, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return nil, err
+	}
+	return s.backupStatuses(ctx, sc)
 }
 
 // handleBackupRun answers POST /v1/backups/run (Service.RunBackup).

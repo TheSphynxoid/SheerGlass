@@ -72,7 +72,7 @@ func getPage(t *testing.T, f *secretsFixture, path string) string {
 func TestOverviewRenders(t *testing.T) {
 	f := newSecretsFixture(t)
 	overviewNode(t, f)
-	doms, err := f.svc.AppDomains(context.Background(), fixtureOrg)
+	doms, err := f.svc.AppDomains(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil || len(doms["galerie"]) == 0 {
 		t.Fatalf("galerie domains: %v, %v", doms, err)
 	}

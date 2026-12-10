@@ -427,16 +427,15 @@ func (s *Service) recordJobRun(ctx context.Context, sc *store.Scoped, app, name 
 	})
 }
 
-// jobWarnings are org's WarnJobFailed warnings: one for each job, in the
-// latest spec of an app, whose latest finished run failed or timed out.
-// Skipped runs do not count.
-func (s *Service) jobWarnings(ctx context.Context, org string) ([]Warning, error) {
-	apps, err := s.distinct(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=? ORDER BY app`, org)
+// jobWarnings are the WarnJobFailed warnings of sc's apps: one for each
+// job, in the latest spec of an app, whose latest finished run failed or
+// timed out. Skipped runs do not count.
+func (s *Service) jobWarnings(ctx context.Context, sc *store.Scoped) ([]Warning, error) {
+	apps, err := specApps(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
 	var out []Warning
-	sc := s.systemScope(org)
 	for _, app := range apps {
 		sp, err := storedApp(ctx, sc, app)
 		if err != nil || sp == nil {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -24,7 +25,7 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, p princi
 	}
 	app := r.PathValue("app")
 	if dryRun {
-		plan, err := s.PlanRedeploy(r.Context(), p.org, app, req.DeploymentID)
+		plan, err := s.PlanRedeploy(r.Context(), p.as(r.Context()), app, req.DeploymentID)
 		if err != nil {
 			serviceError(w, err)
 			return
@@ -122,8 +123,12 @@ func (s *Service) planRedeploy(ctx context.Context, sc *store.Scoped, app, deplo
 }
 
 // PlanRedeploy reports what Redeploy would change; it writes nothing.
-func (s *Service) PlanRedeploy(ctx context.Context, org, app, deploymentID string) (RedeployPlan, error) {
-	in, err := s.planRedeploy(ctx, s.systemScope(org), app, deploymentID)
+func (s *Service) PlanRedeploy(ctx context.Context, a Actor, app, deploymentID string) (RedeployPlan, error) {
+	sc, err := s.scope(ctx, a, authz.Deploy)
+	if err != nil {
+		return RedeployPlan{}, err
+	}
+	in, err := s.planRedeploy(ctx, sc, app, deploymentID)
 	var ref errRefused
 	if errors.As(err, &ref) {
 		err = ref.ServiceError

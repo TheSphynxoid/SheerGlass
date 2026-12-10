@@ -847,7 +847,7 @@ func TestApplyFailureKeepsValueAndWarns(t *testing.T) {
 		t.Errorf("warning carries the internal error: %q", ws[0].Message)
 	}
 	// Another org sees none of it.
-	other, err := f.srv.Service().Status(ctx, "acme")
+	other, err := f.srv.Service().Status(ctx, OwnerActor("acme", SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -908,7 +908,7 @@ func TestStatusWarnsSelfBackupNeverRunOrStale(t *testing.T) {
 	svc := f.srv.Service()
 	selfWarnings := func(when string) []Warning {
 		t.Helper()
-		st, err := svc.Status(ctx, org)
+		st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1111,7 +1111,7 @@ func TestStartupRecomposeFailureWarns(t *testing.T) {
 	if _, err := svc.RecomposeStale(ctx, org); err == nil {
 		t.Fatal("a broken fragment recomposed")
 	}
-	st, err := svc.Status(ctx, org)
+	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1128,14 +1128,14 @@ func TestStartupRecomposeFailureWarns(t *testing.T) {
 	if err != nil || len(res.Warnings) != 0 {
 		t.Fatalf("telemetry save: %+v, %v", res, err)
 	}
-	if st, _ := svc.Status(ctx, org); len(warningsOf(st.Warnings, WarnSettingApply)) != 1 {
+	if st, _ := svc.Status(ctx, OwnerActor(org, SourceCLI)); len(warningsOf(st.Warnings, WarnSettingApply)) != 1 {
 		t.Errorf("a clean recomposing save cleared the startup warning: %+v", st.Warnings)
 	}
 	setSpec(good)
 	if _, err := svc.RecomposeStale(ctx, org); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := svc.Status(ctx, org); len(warningsOf(st.Warnings, WarnSettingApply)) != 0 {
+	if st, _ := svc.Status(ctx, OwnerActor(org, SourceCLI)); len(warningsOf(st.Warnings, WarnSettingApply)) != 0 {
 		t.Errorf("warnings after a good recompose = %+v", st.Warnings)
 	}
 }

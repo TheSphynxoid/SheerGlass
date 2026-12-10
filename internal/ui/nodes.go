@@ -28,12 +28,12 @@ func nodeRow(n api.NodeStatus, v api.DataVolume, now time.Time) pages.NodeRow {
 }
 
 // nodeRows reads the page's rows.
-func (u *UI) nodeRows(r *http.Request, org string) ([]pages.NodeRow, error) {
-	ns, err := u.svc.Nodes(r.Context(), org)
+func (u *UI) nodeRows(r *http.Request, a api.Actor) ([]pages.NodeRow, error) {
+	ns, err := u.svc.Nodes(r.Context(), a.Org)
 	if err != nil {
 		return nil, err
 	}
-	vols, err := u.svc.DataVolumes(r.Context(), org)
+	vols, err := u.svc.DataVolumes(r.Context(), a)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (u *UI) nodeRows(r *http.Request, org string) ([]pages.NodeRow, error) {
 
 // nodesPage lists the nodes.
 func (u *UI) nodesPage(w http.ResponseWriter, r *http.Request, q *request) {
-	rows, err := u.nodeRows(r, q.sess.Org)
+	rows, err := u.nodeRows(r, q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -75,7 +75,7 @@ func (u *UI) mintJoinToken(w http.ResponseWriter, r *http.Request, q *request) {
 	var rows []pages.NodeRow
 	if !isHTMX(r) {
 		var err error
-		if rows, err = u.nodeRows(r, q.sess.Org); err != nil {
+		if rows, err = u.nodeRows(r, q.actor); err != nil {
 			internalError(w, err)
 			return
 		}

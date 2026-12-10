@@ -37,7 +37,7 @@ func TestAppsPage(t *testing.T) {
 	if !strings.Contains(b, "badge") {
 		t.Error("no status badge")
 	}
-	ds, err := f.svc.Deployments(context.Background(), fixtureOrg, "galerie", 1)
+	ds, err := f.svc.Deployments(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil || len(ds) != 1 {
 		t.Fatalf("deployments: %v, %v", ds, err)
 	}
@@ -64,7 +64,7 @@ func TestAppPage(t *testing.T) {
 	ctx := context.Background()
 	b := allSections(t, f)
 
-	d, err := f.svc.App(ctx, fixtureOrg, "galerie")
+	d, err := f.svc.App(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestAppPage(t *testing.T) {
 			t.Errorf("the app page lacks %q", want)
 		}
 	}
-	bs, err := f.svc.Backups(ctx, fixtureOrg)
+	bs, err := f.svc.Backups(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestAppPageEscapesUntrustedText(t *testing.T) {
 	if err := f.svc.SetEnv(ctx, a, "galerie", "web.NOTE", xssAttr); err != nil {
 		t.Fatal(err)
 	}
-	ds, err := f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
+	ds, err := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestDeploymentTimelineSSE(t *testing.T) {
 	}
 
 	// The deployment ends: the timeline updates, then the stream does.
-	ds, err := f.svc.Deployments(context.Background(), fixtureOrg, "galerie", 1)
+	ds, err := f.svc.Deployments(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestDeploymentTimelineSSE(t *testing.T) {
 func TestDeploymentTimelineSSEAlreadyDone(t *testing.T) {
 	f := newSecretsFixture(t)
 	ctx := context.Background()
-	ds, _ := f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
+	ds, _ := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	dep, _ := allApps(f.st, fixtureOrg).Deployment(ctx, ds[0].ID)
 	dep.State, dep.FinishedAt = api.DeployDone, time.Now()
 	if err := allApps(f.st, "default").PutDeployment(ctx, dep); err != nil {

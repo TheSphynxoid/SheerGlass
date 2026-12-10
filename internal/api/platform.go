@@ -153,7 +153,7 @@ func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, err
 			}
 			p.Members = append(p.Members, MemberView{Account: acc.Name, Role: Role(m.Role)})
 		}
-		apps, err := s.Apps(ctx, o.ID)
+		apps, err := s.apps(ctx, s.systemScope(o.ID))
 		if err != nil {
 			return nil, fmt.Errorf("api: platform orgs: %w", err)
 		}

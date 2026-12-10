@@ -21,8 +21,8 @@ const dismissedKey = "ui.checklist.dismissed"
 // item is open and not dismissed, or while a dismissed item is still open
 // (then only its folded list, so it can be restored); nil when nothing is
 // left to do. open is the items the panel lists as still to do.
-func (u *UI) overviewChecklist(ctx context.Context, org, csrf string) (c templ.Component, open map[string]bool, err error) {
-	items, err := u.svc.Checklist(ctx, org)
+func (u *UI) overviewChecklist(ctx context.Context, a api.Actor, csrf string) (c templ.Component, open map[string]bool, err error) {
+	items, err := u.svc.Checklist(ctx, a)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -55,7 +55,7 @@ func (u *UI) overviewChecklist(ctx context.Context, org, csrf string) (c templ.C
 // dismissChecklist dismisses item: ui.checklist.dismissed gains it. The
 // setting's own validation refuses an item that cannot be dismissed.
 func (u *UI) dismissChecklist(w http.ResponseWriter, r *http.Request, q *request) {
-	list, changed, err := u.dismissedWith(r.Context(), q.sess.Org, r.PathValue("item"), true)
+	list, changed, err := u.dismissedWith(r.Context(), q.actor, r.PathValue("item"), true)
 	if err != nil {
 		u.answer(w, r, q, nil, err)
 		return
@@ -70,7 +70,7 @@ func (u *UI) dismissChecklist(w http.ResponseWriter, r *http.Request, q *request
 
 // restoreChecklist restores item: ui.checklist.dismissed loses it.
 func (u *UI) restoreChecklist(w http.ResponseWriter, r *http.Request, q *request) {
-	list, changed, err := u.dismissedWith(r.Context(), q.sess.Org, r.PathValue("item"), false)
+	list, changed, err := u.dismissedWith(r.Context(), q.actor, r.PathValue("item"), false)
 	if err != nil {
 		u.answer(w, r, q, nil, err)
 		return
@@ -94,8 +94,8 @@ func (u *UI) actor(q *request) api.Actor { return q.actor }
 
 // dismissedWith is the dismissed items with id added (dismiss) or removed;
 // an id that is not a checklist item is a 404.
-func (u *UI) dismissedWith(ctx context.Context, org, id string, dismiss bool) (list []string, changed bool, err error) {
-	items, err := u.svc.Checklist(ctx, org)
+func (u *UI) dismissedWith(ctx context.Context, a api.Actor, id string, dismiss bool) (list []string, changed bool, err error) {
+	items, err := u.svc.Checklist(ctx, a)
 	if err != nil {
 		return nil, false, err
 	}
@@ -164,7 +164,7 @@ func (u *UI) answerPage(w http.ResponseWriter, r *http.Request, q *request, code
 		render(w, r, code, pages.OverviewNotices(notices))
 		return
 	}
-	body, err := u.overviewBody(r.Context(), q.sess.Org, q.csrf())
+	body, err := u.overviewBody(r.Context(), q.actor, q.csrf())
 	if err != nil {
 		internalError(w, err)
 		return

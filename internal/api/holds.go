@@ -304,7 +304,8 @@ type HoldView struct {
 // holdImages reads a held deploy's images from its masked request (the
 // spec and image references are not secret fields) against what runs now.
 // Anything it cannot read gives none: the page still shows the request.
-func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHold) []HoldImage {
+// sc is the approver's handle: what a request names outside it shows none.
+func (s *Service) holdImages(ctx context.Context, sc *store.Scoped, h store.ApprovalHold) []HoldImage {
 	if h.Method != "Deploy" && h.Method != "Redeploy" {
 		return nil
 	}
@@ -333,7 +334,7 @@ func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHo
 		if len(doc.Body) > 0 && !decodeBody(HeldRequest{Body: doc.Body}, &body) {
 			return nil
 		}
-		in, err := s.planRedeploy(ctx, s.systemScope(org), app, body.DeploymentID)
+		in, err := s.planRedeploy(ctx, sc, app, body.DeploymentID)
 		if err != nil {
 			return nil
 		}
@@ -342,7 +343,7 @@ func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHo
 		}
 		images = in.images
 	}
-	pl, err := s.planDeploy(ctx, s.systemScope(org), app, sp)
+	pl, err := s.planDeploy(ctx, sc, app, sp)
 	if err != nil || pl.next == nil {
 		return nil
 	}
@@ -402,7 +403,7 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 			agents[h.GrantID] = agent
 		}
 		v := HoldView{ID: h.ID, Agent: agent, Person: person, Summary: h.Summary, Masked: h.MaskedRequest,
-			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, a.Org, h)}
+			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, sc, h)}
 		if h.Method == fillMethod {
 			v.Fill = true
 			v.App, v.Name, _ = fillTarget(h)

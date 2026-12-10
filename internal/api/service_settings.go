@@ -500,22 +500,13 @@ func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Sn
 // fragmentNodes returns the ids of org's nodes that hold a fragment of an
 // app, by node name.
 func (s *Service) fragmentNodes(ctx context.Context, org string) ([]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT node_id FROM app_fragments WHERE org_id=?`, org)
+	frags, err := fragments(ctx, s.systemScope(org))
 	if err != nil {
 		return nil, err
 	}
 	held := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		held[id] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+	for _, f := range frags {
+		held[f.node] = true
 	}
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {

@@ -188,8 +188,8 @@ func TestEmptyOrgHoldsNothing(t *testing.T) {
 	operatorAccount(t, f, clock, "opal")
 	ctx := context.Background()
 	svc := f.srv.Service()
-	if apps, err := svc.Apps(ctx, ""); err != nil || len(apps) != 0 {
-		t.Errorf("Apps('') = %v, %v", apps, err)
+	if apps, err := svc.Apps(ctx, Actor{Org: "", Name: "opal", Operator: true}); kindOf(err) != KindForbidden || len(apps) != 0 {
+		t.Errorf("Apps as an org-less actor = %v, %v, want KindForbidden", apps, err)
 	}
 	if _, err := svc.Members(ctx, Actor{Org: "", Name: "opal", Operator: true}); kindOf(err) != KindForbidden {
 		t.Errorf("Members as an org-less actor: %v, want KindForbidden", err)

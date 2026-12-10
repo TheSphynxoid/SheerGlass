@@ -132,8 +132,6 @@ var MethodPerms = map[string]Check{
 
 	// An app and what it runs.
 	"App":                appCheck(authz.AppRead),
-	"AppContainerStates": appCheck(authz.AppRead),
-	"AppDomains":         appCheck(authz.AppRead),
 	"Deployments":        appCheck(authz.AppRead),
 	"Metrics":            appCheck(authz.AppRead),
 	"MetricsSeries":      appCheck(authz.AppRead),
@@ -146,6 +144,12 @@ var MethodPerms = map[string]Check{
 	"ReportedContainers": filterCheck(authz.AppRead),
 	"DataVolumes":        filterCheck(authz.AppRead),
 	"Backups":            filterCheck(authz.AppRead),
+	// Per-app maps and counts: only the apps the principal may read are
+	// keys, or count.
+	"AppContainerStates": filterCheck(authz.AppRead),
+	"AppDomains":         filterCheck(authz.AppRead),
+	"BackupNights":       filterCheck(authz.AppRead),
+	"Checklist":          filterCheck(authz.AppRead), // the first deployment, of the principal's apps
 	"Deployment":         recordCheck(authz.AppRead),
 	"RunInfo":            recordCheck(authz.AppRead),
 	"ImportStatus":       recordCheck(authz.AppRead),
@@ -161,8 +165,6 @@ var MethodPerms = map[string]Check{
 	"Zones":           orgCheck(authz.OrgRead),
 	"DNS":             orgCheck(authz.OrgRead),
 	"Members":         orgCheck(authz.OrgRead),
-	"Checklist":       orgCheck(authz.OrgRead),
-	"BackupNights":    orgCheck(authz.OrgRead),
 	"TelemetryOn":     orgCheck(authz.OrgRead),
 	"UpdateAvailable": orgCheck(authz.OrgRead),
 	"UpdateInfo":      orgCheck(authz.OrgRead),

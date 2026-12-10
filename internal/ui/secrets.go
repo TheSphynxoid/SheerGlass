@@ -29,12 +29,11 @@ const newSection = "secrets_new"
 // deployed app's secrets are on its Env and secrets page; deployed lists
 // those apps, to link there. A group that cannot be read is said, not fatal.
 func (u *UI) secretsGroups(r *http.Request, a api.Actor) (groups []pages.SecretsGroup, deployed []string, err error) {
-	org := a.Org
-	apps, err := u.svc.Apps(r.Context(), org)
+	apps, err := u.svc.Apps(r.Context(), a)
 	if err != nil {
 		return nil, nil, err
 	}
-	held, err := u.svc.SecretApps(r.Context(), org)
+	held, err := u.svc.SecretApps(r.Context(), a)
 	if err != nil {
 		return nil, nil, err
 	}

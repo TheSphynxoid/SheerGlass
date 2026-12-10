@@ -68,7 +68,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	p := pages.LogsProps{Layout: u.shell(r, q, "Logs and metrics", "logs"), Telemetry: telemetry}
-	apps, err := u.svc.Apps(ctx, org)
+	apps, err := u.svc.Apps(ctx, q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -98,7 +98,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	default:
 		log.Printf("sheerglassd: ui: logs page: services of %s: %v", app, err)
 	}
-	switch d, err := u.svc.App(ctx, org, app); {
+	switch d, err := u.svc.App(ctx, q.actor, app); {
 	case err == nil:
 		resources = d.LogResources
 	default:

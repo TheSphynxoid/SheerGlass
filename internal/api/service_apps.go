@@ -52,10 +52,10 @@ func DeriveAppStatus(d *Deployment, st AppContainers) string {
 	return StatusRunning
 }
 
-// appNodes returns the names of the nodes holding each app's fragments,
-// and every node's name by ID.
-func (s *Service) appNodes(ctx context.Context, org string) (map[string][]string, map[string]string, error) {
-	nodes, err := s.st.Nodes(ctx, org)
+// appNodes returns the names of the nodes holding each of sc's apps'
+// fragments, and every node's name by ID.
+func (s *Service) appNodes(ctx context.Context, sc *store.Scoped) (map[string][]string, map[string]string, error) {
+	nodes, err := s.st.Nodes(ctx, sc.Org())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -63,27 +63,22 @@ func (s *Service) appNodes(ctx context.Context, org string) (map[string][]string
 	for _, n := range nodes {
 		names[n.ID] = n.Name
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, node_id FROM app_fragments WHERE org_id=? ORDER BY app, node_id`, org)
+	frags, err := fragments(ctx, sc)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
 	out := map[string][]string{}
-	for rows.Next() {
-		var app, id string
-		if err := rows.Scan(&app, &id); err != nil {
-			return nil, nil, err
-		}
-		n, ok := names[id]
+	for _, f := range frags {
+		n, ok := names[f.node]
 		if !ok {
-			n = id
+			n = f.node
 		}
-		out[app] = append(out[app], n)
+		out[f.app] = append(out[f.app], n)
 	}
 	for _, ns := range out {
 		sort.Strings(ns)
 	}
-	return out, names, rows.Err()
+	return out, names, nil
 }
 
 // summary builds app's summary from its latest spec raw.
@@ -105,39 +100,34 @@ func (s *Service) summary(ctx context.Context, sc *store.Scoped, app string, raw
 	return sum, nil
 }
 
-// Apps lists the org's apps by name, each with its status, node, domains
-// and latest deployment.
-func (s *Service) Apps(ctx context.Context, org string) ([]AppSummary, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=? ORDER BY app`, org)
+// Apps lists the apps a may read (app.read), by name, each with its
+// status, node, domains and latest deployment.
+func (s *Service) Apps(ctx context.Context, a Actor) ([]AppSummary, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
 		return nil, err
 	}
-	var apps []string
-	for rows.Next() {
-		var a string
-		if err := rows.Scan(&a); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		apps = append(apps, a)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	return s.apps(ctx, sc)
+}
+
+// apps is Apps over sc's apps.
+func (s *Service) apps(ctx context.Context, sc *store.Scoped) ([]AppSummary, error) {
+	apps, err := specApps(ctx, sc)
+	if err != nil {
 		return nil, err
 	}
 	out := []AppSummary{}
 	if len(apps) == 0 {
 		return out, nil
 	}
-	states, err := s.AppContainerStates(ctx, org)
+	states, err := s.appContainerStates(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	nodes, _, err := s.appNodes(ctx, org)
+	nodes, _, err := s.appNodes(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	sc := s.systemScope(org)
 	for _, app := range apps {
 		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
@@ -158,8 +148,12 @@ func (s *Service) Apps(ctx context.Context, org string) ([]AppSummary, error) {
 // App returns one app: its summary, the latest spec with an explanation
 // of each value, the containers its nodes report, its last
 // DefaultDeployments deployments and its own warnings (WarnOlderBuild).
-func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
-	sc := s.systemScope(org)
+// An app a may not read (app.read) is KindNotFound, as an unknown one is.
+func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return AppDetail{}, err
+	}
 	raw, version, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return AppDetail{}, serviceErr(KindNotFound, "app %q not found", app)
@@ -167,11 +161,11 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 	if err != nil {
 		return AppDetail{}, err
 	}
-	states, err := s.AppContainerStates(ctx, org)
+	states, err := s.appContainerStates(ctx, sc)
 	if err != nil {
 		return AppDetail{}, err
 	}
-	nodes, names, err := s.appNodes(ctx, org)
+	nodes, names, err := s.appNodes(ctx, sc)
 	if err != nil {
 		return AppDetail{}, err
 	}
@@ -220,7 +214,7 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 			d.Jobs = append(d.Jobs, info)
 		}
 	}
-	cs, err := s.ReportedContainers(ctx, org)
+	cs, err := s.reportedContainersNow(ctx, sc)
 	if err != nil {
 		return AppDetail{}, err
 	}
@@ -233,10 +227,10 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 			d.Containers = append(d.Containers, AppContainer{Node: n, ContainerState: c.ContainerState})
 		}
 	}
-	if d.Deployments, err = s.Deployments(ctx, org, app, DefaultDeployments); err != nil {
+	if d.Deployments, err = s.deployments(ctx, sc, app, DefaultDeployments); err != nil {
 		return AppDetail{}, err
 	}
-	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, org, app); err != nil {
+	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, sc.Org(), app); err != nil {
 		return AppDetail{}, err
 	}
 	return d, nil
@@ -244,8 +238,18 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 
 // Deployments lists an app's deployments, newest first: limit of them, 0
 // meaning DefaultDeployments, at most MaxDeployments. A negative limit is
-// KindInvalid.
-func (s *Service) Deployments(ctx context.Context, org, app string, limit int) ([]Deployment, error) {
+// KindInvalid. An app a may not read (app.read) is KindNotFound, as an
+// unknown one is.
+func (s *Service) Deployments(ctx context.Context, a Actor, app string, limit int) ([]Deployment, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return nil, err
+	}
+	return s.deployments(ctx, sc, app, limit)
+}
+
+// deployments is Deployments through sc.
+func (s *Service) deployments(ctx context.Context, sc *store.Scoped, app string, limit int) ([]Deployment, error) {
 	switch {
 	case limit < 0:
 		return nil, serviceErr(KindInvalid, "limit must be a non-negative number")
@@ -254,7 +258,6 @@ func (s *Service) Deployments(ctx context.Context, org, app string, limit int) (
 	case limit > MaxDeployments:
 		limit = MaxDeployments
 	}
-	sc := s.systemScope(org)
 	if _, _, err := sc.LatestSpec(ctx, app); errors.Is(err, store.ErrNotFound) {
 		return nil, serviceErr(KindNotFound, "app %q not found", app)
 	} else if err != nil {
@@ -317,7 +320,7 @@ func (s *Service) ListSecrets(ctx context.Context, a Actor, app string) ([]Secre
 
 // handleApps answers GET /v1/apps (Service.Apps).
 func (s *Server) handleApps(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.Apps(r.Context(), p.org)
+	out, err := s.Apps(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -327,7 +330,7 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request, p principal)
 
 // handleApp answers GET /v1/apps/{app} (Service.App).
 func (s *Server) handleApp(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.App(r.Context(), p.org, r.PathValue("app"))
+	out, err := s.App(r.Context(), p.as(r.Context()), r.PathValue("app"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -347,7 +350,7 @@ func (s *Server) handleDeployments(w http.ResponseWriter, r *http.Request, p pri
 		}
 		limit = n
 	}
-	out, err := s.Deployments(r.Context(), p.org, r.PathValue("app"), limit)
+	out, err := s.Deployments(r.Context(), p.as(r.Context()), r.PathValue("app"), limit)
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -377,10 +380,14 @@ func settingsGroupOf(name string) string {
 }
 
 // SecretApps lists the apps that hold secrets, whether or not they have been
-// deployed (Apps lists only those with a spec). The platform's own is not
-// among them.
-func (s *Service) SecretApps(ctx context.Context, org string) ([]string, error) {
-	all, err := s.vault.Apps(ctx, s.systemScope(org))
+// deployed (Apps lists only those with a spec), of those a may read
+// (app.read). The platform's own is not among them.
+func (s *Service) SecretApps(ctx context.Context, a Actor) ([]string, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.vault.Apps(ctx, sc)
 	if err != nil {
 		return nil, err
 	}

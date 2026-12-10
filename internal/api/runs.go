@@ -514,7 +514,7 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request, p principal)
 	if !ok {
 		return
 	}
-	runs, err := s.Runs(r.Context(), p.org, app, r.URL.Query().Get("job"))
+	runs, err := s.Runs(r.Context(), p.as(r.Context()), app, r.URL.Query().Get("job"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -523,15 +523,20 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request, p principal)
 }
 
 // Runs lists app's runs, newest first; a non-empty job keeps that job's.
-// Lost runs are marked failed first.
-func (s *Service) Runs(ctx context.Context, org, app, job string) ([]RunInfo, error) {
+// Lost runs are marked failed first. An app a may not read (app.read) has
+// none, as an unknown one has none.
+func (s *Service) Runs(ctx context.Context, a Actor, app, job string) ([]RunInfo, error) {
 	if err := checkApp(app); err != nil {
 		return nil, err
 	}
-	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
 		return nil, err
 	}
-	rs, err := s.systemScope(org).Runs(ctx, app, job, 0)
+	if err := s.sweepLostRuns(ctx, a.Org, time.Now()); err != nil {
+		return nil, err
+	}
+	rs, err := sc.Runs(ctx, app, job, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +549,7 @@ func (s *Service) Runs(ctx context.Context, org, app, job string) ([]RunInfo, er
 
 // handleRunInfo answers GET /v1/runs/{id} (Service.RunInfo).
 func (s *Server) handleRunInfo(w http.ResponseWriter, r *http.Request, p principal) {
-	info, err := s.RunInfo(r.Context(), p.org, r.PathValue("id"))
+	info, err := s.RunInfo(r.Context(), p.as(r.Context()), r.PathValue("id"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -552,12 +557,17 @@ func (s *Server) handleRunInfo(w http.ResponseWriter, r *http.Request, p princip
 	writeJSON(w, http.StatusOK, info)
 }
 
-// RunInfo returns one run; an unknown id is KindNotFound.
-func (s *Service) RunInfo(ctx context.Context, org, id string) (RunInfo, error) {
-	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+// RunInfo returns one run; an unknown id is KindNotFound, and so is a run
+// of an app a may not read (app.read).
+func (s *Service) RunInfo(ctx context.Context, a Actor, id string) (RunInfo, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
 		return RunInfo{}, err
 	}
-	r, err := s.systemScope(org).Run(ctx, id)
+	if err := s.sweepLostRuns(ctx, a.Org, time.Now()); err != nil {
+		return RunInfo{}, err
+	}
+	r, err := sc.Run(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return RunInfo{}, serviceErr(KindNotFound, "no such run")
 	}

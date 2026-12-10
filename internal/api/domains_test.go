@@ -171,7 +171,7 @@ func TestSetDomainPlansThenRedeploysTheCurrentImages(t *testing.T) {
 		t.Errorf("apps = %+v, %v", apps, err)
 	}
 	// The app's detail tells the override from the file's domain.
-	if det, err := f.srv.Service().App(ctx, org, "galerie"); err != nil || !slices.Equal(det.Exposed, []ExposedDomain{
+	if det, err := f.srv.Service().App(ctx, OwnerActor(org, SourceCLI), "galerie"); err != nil || !slices.Equal(det.Exposed, []ExposedDomain{
 		{Service: "caddy", Domain: "live.example.net", FileDomain: "galerie.example.net", Overridden: true}}) {
 		t.Errorf("exposed = %+v, %v", det.Exposed, err)
 	}
@@ -193,7 +193,7 @@ func TestSetDomainPlansThenRedeploysTheCurrentImages(t *testing.T) {
 	if es := auditActions(t, f, "override.reset"); len(es) != 1 || es[0].Target != "galerie/caddy.expose.domain" {
 		t.Errorf("override.reset = %+v", es)
 	}
-	if det, err := f.srv.Service().App(ctx, org, "galerie"); err != nil || !slices.Equal(det.Exposed, []ExposedDomain{
+	if det, err := f.srv.Service().App(ctx, OwnerActor(org, SourceCLI), "galerie"); err != nil || !slices.Equal(det.Exposed, []ExposedDomain{
 		{Service: "caddy", Domain: "galerie.example.net", FileDomain: "galerie.example.net"}}) {
 		t.Errorf("exposed after reset = %+v, %v", det.Exposed, err)
 	}

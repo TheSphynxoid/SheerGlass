@@ -106,7 +106,7 @@ func TestChecklistAllDone(t *testing.T) {
 		State: api.DeployDone, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	items, err := f.svc.Checklist(ctx, fixtureOrg)
+	items, err := f.svc.Checklist(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestDismissIsSettingAndAudited(t *testing.T) {
 	if e := es[len(es)-1]; e.Source != audit.SourceUI || !strings.Contains(fmt.Sprint(e.Data["changes"]), "ui.checklist.dismissed") {
 		t.Errorf("entry = %+v, want source ui and ui.checklist.dismissed", e)
 	}
-	snap, err := f.svc.Checklist(context.Background(), fixtureOrg)
+	snap, err := f.svc.Checklist(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestRestoreNotDismissedIsHarmless(t *testing.T) {
 	if res := f.post(t, "/checklist/telemetry/restore", nil); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("status %d, want 303", res.StatusCode)
 	}
-	items, err := f.svc.Checklist(context.Background(), fixtureOrg)
+	items, err := f.svc.Checklist(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
-	sgregistry "github.com/TheSphynxoid/sheerglass/internal/registry"
+	"database/sql"
 	"slices"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	sgregistry "github.com/TheSphynxoid/sheerglass/internal/registry"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 )
 
@@ -31,8 +33,13 @@ type ChecklistItem struct {
 //   - registry-login: at least one node, and every node reports its Docker
 //     logged in to the registry (a node that reports false or nothing, or
 //     no node at all, leaves it open);
-//   - first-app: any deployment is done.
-func (s *Service) Checklist(ctx context.Context, org string) ([]ChecklistItem, error) {
+//   - first-app: any deployment is done, of the apps a may read (app.read).
+func (s *Service) Checklist(ctx context.Context, a Actor) ([]ChecklistItem, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return nil, err
+	}
+	org := sc.Org()
 	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return nil, err
@@ -51,8 +58,9 @@ func (s *Service) Checklist(ctx context.Context, org string) ([]ChecklistItem, e
 		loggedIn = true // every node pulls with the pull token
 	}
 	var deployed bool
-	if err := s.st.Q().QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM deployments WHERE org_id=? AND state=?)`, org, DeployDone).Scan(&deployed); err != nil {
+	if err := sc.Q().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deployments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND state=@state)`,
+		sql.Named("state", DeployDone)).Scan(&deployed); err != nil {
 		return nil, err
 	}
 	_, offbox := backup.SelfTargetConf(snap.Backup)

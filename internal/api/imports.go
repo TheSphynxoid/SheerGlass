@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -133,10 +134,23 @@ type importRow struct {
 }
 
 func (s *Service) importRow(ctx context.Context, q *store.Store, org, id string) (*importRow, error) {
+	return scanImportRow(q.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+		FROM imports WHERE org_id=? AND id=?`, org, id), id)
+}
+
+// scopedImportRow is importRow through sc: an import of an app outside sc
+// is store.ErrNotFound, as an unknown one is.
+func scopedImportRow(ctx context.Context, sc *store.Scoped, id string) (*importRow, error) {
+	return scanImportRow(sc.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+		FROM imports WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
+		sql.Named("id", id)), id)
+}
+
+// scanImportRow scans import id's row; sql.ErrNoRows is store.ErrNotFound.
+func scanImportRow(row *sql.Row, id string) (*importRow, error) {
 	var ir importRow
 	var spec string
-	err := q.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
-		FROM imports WHERE org_id=? AND id=?`, org, id).Scan(&ir.id, &ir.node, &ir.app, &ir.resource, &spec,
+	err := row.Scan(&ir.id, &ir.node, &ir.app, &ir.resource, &spec,
 		&ir.created, &ir.done, &ir.ok, &ir.errText, &ir.result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
@@ -152,7 +166,7 @@ func (s *Service) importRow(ctx context.Context, q *store.Store, org, id string)
 
 // handleImportStatus answers GET /v1/imports/{id} (Service.ImportStatus).
 func (s *Server) handleImportStatus(w http.ResponseWriter, r *http.Request, p principal) {
-	st, err := s.ImportStatus(r.Context(), p.org, r.PathValue("id"))
+	st, err := s.ImportStatus(r.Context(), p.as(r.Context()), r.PathValue("id"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -160,9 +174,14 @@ func (s *Server) handleImportStatus(w http.ResponseWriter, r *http.Request, p pr
 	writeJSON(w, http.StatusOK, st)
 }
 
-// ImportStatus returns one import's state; an unknown id is KindNotFound.
-func (s *Service) ImportStatus(ctx context.Context, org, id string) (ImportStatus, error) {
-	ir, err := s.importRow(ctx, s.st, org, id)
+// ImportStatus returns one import's state; an unknown id is KindNotFound,
+// and so is an import into an app a may not read (app.read).
+func (s *Service) ImportStatus(ctx context.Context, a Actor, id string) (ImportStatus, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return ImportStatus{}, err
+	}
+	ir, err := scopedImportRow(ctx, sc, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return ImportStatus{}, serviceErr(KindNotFound, "no such import")
 	}

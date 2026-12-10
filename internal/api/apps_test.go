@@ -113,10 +113,10 @@ func TestDeploymentsLimit(t *testing.T) {
 		t.Fatalf("limit 2 = %d, %v", len(two), err)
 	}
 	svc := f.srv.Service()
-	if _, err := svc.Deployments(ctx, org, "blog", -1); kindOf(err) != KindInvalid {
+	if _, err := svc.Deployments(ctx, OwnerActor(org, SourceCLI), "blog", -1); kindOf(err) != KindInvalid {
 		t.Errorf("negative limit = %v", err)
 	}
-	if ds, err := svc.Deployments(ctx, org, "blog", 1000); err != nil || len(ds) != 3 {
+	if ds, err := svc.Deployments(ctx, OwnerActor(org, SourceCLI), "blog", 1000); err != nil || len(ds) != 3 {
 		t.Errorf("over the cap = %d, %v", len(ds), err)
 	}
 	var e *Error
@@ -173,7 +173,7 @@ func TestUnknownApp404(t *testing.T) {
 			t.Errorf("err = %v", err)
 		}
 	}
-	if _, err := f.srv.Service().App(ctx, "other", "nope"); kindOf(err) != KindNotFound {
+	if _, err := f.srv.Service().App(ctx, OwnerActor("other", SourceCLI), "nope"); kindOf(err) != KindNotFound {
 		t.Errorf("service err = %v", err)
 	}
 }
@@ -185,10 +185,10 @@ func TestAppsAreOrgScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := f.srv.Service()
-	if apps, err := svc.Apps(ctx, "other"); err != nil || len(apps) != 0 {
+	if apps, err := svc.Apps(ctx, OwnerActor("other", SourceCLI)); err != nil || len(apps) != 0 {
 		t.Errorf("other org apps = %v, %v", apps, err)
 	}
-	if _, err := svc.App(ctx, "other", "galerie"); kindOf(err) != KindNotFound {
+	if _, err := svc.App(ctx, OwnerActor("other", SourceCLI), "galerie"); kindOf(err) != KindNotFound {
 		t.Errorf("other org app = %v", err)
 	}
 	if ss, err := svc.ListSecrets(ctx, OwnerActor("other", SourceCLI), "galerie"); err == nil || len(ss) != 0 {

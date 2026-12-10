@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -85,10 +86,10 @@ type DNSView struct {
 	Warnings []string   `json:"warnings,omitempty"`
 }
 
-// hostApps maps each host a deployed app is routed on (by its effective
-// domains, overrides applied) to the app.
-func (s *Service) hostApps(ctx context.Context, org string) (map[string]string, error) {
-	ds, err := s.AppDomains(ctx, org)
+// hostApps maps each host one of sc's deployed apps is routed on (by its
+// effective domains, overrides applied) to the app.
+func hostApps(ctx context.Context, sc *store.Scoped) (map[string]string, error) {
+	ds, err := appDomains(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
@@ -106,25 +107,12 @@ func (s *Service) hostApps(ctx context.Context, org string) (map[string]string, 
 // an override that no longer fits, a failed read) is an error naming it, so
 // a host it might use is never taken for unused.
 func (s *Service) hostAppsStrict(ctx context.Context, org string) (map[string]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT app FROM specs WHERE org_id=? ORDER BY app`, org)
+	sc := s.systemScope(org)
+	apps, err := specApps(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	var apps []string
-	for rows.Next() {
-		var a string
-		if err := rows.Scan(&a); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		apps = append(apps, a)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	out := map[string]string{}
-	sc := s.systemScope(org)
 	for _, app := range apps {
 		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
@@ -210,9 +198,29 @@ func (s *Service) lastWriter(ctx context.Context, org, host string) (app, deploy
 // record), and the tunnel's routes, each marked in use or not. With no
 // managed zone it is empty without calling Cloudflare. A zone or the
 // tunnel that cannot be listed is a warning, not an error; a missing token
-// is KindInvalid. Neither the view nor an error carries a token.
-func (s *Service) DNS(ctx context.Context, org string) (DNSView, error) {
+// is KindInvalid. Neither the view nor an error carries a token. It needs
+// org.read at organisation scope; a record or route names its app only
+// when a may read that app (app.read), and is marked in use either way.
+func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 	v := DNSView{Records: []DNSRow{}, Routes: []RouteRow{}}
+	if err := needPerm(a, authz.OrgRead); err != nil {
+		return v, err
+	}
+	sc, err := s.scope(ctx, a, authz.OrgRead)
+	if err != nil {
+		return v, err
+	}
+	org := a.Org
+	// The view names only the apps a may read.
+	read, err := s.scope(ctx, a, authz.AppRead)
+	var ke *ServiceError
+	if errors.As(err, &ke) && ke.Kind == KindForbidden {
+		read, err = nil, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	named := func(app string) bool { return read != nil && inScope(read, app) }
 	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return v, err
@@ -225,7 +233,7 @@ func (s *Service) DNS(ctx context.Context, org string) (DNSView, error) {
 	if err != nil {
 		return v, err
 	}
-	used, err := s.hostApps(ctx, org)
+	used, err := hostApps(ctx, sc)
 	if err != nil {
 		return v, err
 	}
@@ -267,6 +275,9 @@ func (s *Service) DNS(ctx context.Context, org string) (DNSView, error) {
 					}
 					row.App = app
 				}
+				if !named(row.App) {
+					row.App, row.Deployment = "", ""
+				}
 			}
 			v.Records = append(v.Records, row)
 		}
@@ -285,6 +296,9 @@ func (s *Service) DNS(ctx context.Context, org string) (DNSView, error) {
 		}
 		for _, h := range hosts {
 			app, ok := used[normHost(h)]
+			if !named(app) {
+				app = ""
+			}
 			row := RouteRow{Host: h, App: app, InUse: ok}
 			if by := platform[normHost(h)]; !ok && by != "" {
 				row.UsedBy, row.InUse = by, true
@@ -372,7 +386,7 @@ func (s *Service) DeleteDNS(ctx context.Context, a Actor, zoneID, id string) err
 
 // handleDNS answers GET /v1/dns (Service.DNS).
 func (s *Server) handleDNS(w http.ResponseWriter, r *http.Request, p principal) {
-	v, err := s.DNS(r.Context(), p.org)
+	v, err := s.DNS(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return

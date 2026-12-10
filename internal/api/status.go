@@ -27,7 +27,7 @@ const recoveryKeySetting = "backup.recovery_key_confirmed"
 
 // handleStatus answers GET /v1/status (Service.Status).
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.Status(r.Context(), p.org)
+	out, err := s.Status(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -43,20 +43,130 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, p principa
 // run failed or timed out, each app with a container built by an older
 // SheerGlass (WarnOlderBuild) and, until ConfirmRecoveryKey, the recovery
 // key not confirmed.
-func (s *Service) Status(ctx context.Context, org string) (Status, error) {
+//
+// A principal that may read (app.read) only some apps sees only theirs:
+// their apps, backups and warnings, and the nodes holding them; not the
+// organisation's own state (the control plane's backup, settings,
+// updates, the recovery key, sealing and the public entry), whose
+// warnings are the organisation's.
+func (s *Service) Status(ctx context.Context, a Actor) (Status, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return Status{}, err
+	}
+	if sc.AppSet().All {
+		return s.orgStatus(ctx, sc)
+	}
+	return s.appsStatus(ctx, sc)
+}
+
+// statusApps is Status's apps: sc's, with their latest deployment and
+// volume use.
+func (s *Service) statusApps(ctx context.Context, sc *store.Scoped) ([]AppStatus, error) {
+	out := []AppStatus{}
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, MAX(version) FROM specs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) GROUP BY app ORDER BY app`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var a AppStatus
+		if err := rows.Scan(&a.Name, &a.SpecVersion); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		ds, err := sc.DeploymentsLimit(ctx, out[i].Name, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(ds) > 0 {
+			out[i].LatestDeployment = toDeployment(ds[0])
+		}
+		if out[i].Volumes, err = s.appVolumes(ctx, sc.Org(), out[i].Name); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// appsStatus is Status for a handle on some apps: theirs alone.
+func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, error) {
+	org := sc.Org()
 	out := Status{Apps: []AppStatus{}, Nodes: []NodeStatus{}, Warnings: []Warning{}}
 	var err error
-	if out.SelfBackup, out.SelfBackupState, out.SelfBackupTarget, err = s.selfBackupStatus(ctx, org); err != nil {
+	if out.Backups, err = s.backupStatuses(ctx, sc); err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, backupWarnings("", false, out.Backups)...)
+	jobs, err := s.jobWarnings(ctx, sc)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, jobs...)
+	if out.Apps, err = s.statusApps(ctx, sc); err != nil {
+		return Status{}, err
+	}
+	frags, err := fragments(ctx, sc)
+	if err != nil {
+		return Status{}, err
+	}
+	held := map[string]bool{}
+	for _, f := range frags {
+		held[f.node] = true
+	}
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return Status{}, err
+	}
+	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !held[n.ID] })
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return Status{}, err
+	}
+	if out.Nodes, err = s.nodeStatuses(ctx, org, snap.Registry, nodes); err != nil {
+		return Status{}, err
+	}
+	keep := func(app string) bool { return inScope(sc, app) }
+	legacy, err := s.legacyWarnings(ctx, org, keep)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, legacy...)
+	older, err := olderBuildWarnings(ctx, s.st, org)
+	if err != nil {
+		return Status{}, err
+	}
+	for _, w := range older {
+		if keep(w.Key) {
+			out.Warnings = append(out.Warnings, w)
+		}
+	}
+	return out, nil
+}
+
+// orgStatus is Status for a handle on every app: the organisation's.
+func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, error) {
+	org := sc.Org()
+	out := Status{Apps: []AppStatus{}, Nodes: []NodeStatus{}, Warnings: []Warning{}}
+	var err error
+	if out.SelfBackup, out.SelfBackupState, out.SelfBackupTarget, err = s.selfBackupStatus(ctx, sc); err != nil {
 		return Status{}, err
 	}
 	notBackedUp := out.SelfBackupState != backup.SelfProtected
-	if out.Backups, err = s.backupStatuses(ctx, org); err != nil {
+	if out.Backups, err = s.backupStatuses(ctx, sc); err != nil {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, backupWarnings(out.SelfBackup, notBackedUp, out.Backups)...)
 	out.Warnings = append(out.Warnings, s.applyWarnings(org)...)
 	out.Warnings = append(out.Warnings, s.updateWarning(org)...)
-	jobs, err := s.jobWarnings(ctx, org)
+	jobs, err := s.jobWarnings(ctx, sc)
 	if err != nil {
 		return Status{}, err
 	}
@@ -69,33 +179,8 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnRecoveryKey, Message: recoveryKeyWarning,
 			Key: recoveryKeySetting})
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, MAX(version) FROM specs WHERE org_id=? GROUP BY app ORDER BY app`, org)
-	if err != nil {
+	if out.Apps, err = s.statusApps(ctx, sc); err != nil {
 		return Status{}, err
-	}
-	for rows.Next() {
-		var a AppStatus
-		if err := rows.Scan(&a.Name, &a.SpecVersion); err != nil {
-			rows.Close()
-			return Status{}, err
-		}
-		out.Apps = append(out.Apps, a)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return Status{}, err
-	}
-	for i := range out.Apps {
-		ds, err := s.systemScope(org).Deployments(ctx, out.Apps[i].Name)
-		if err != nil {
-			return Status{}, err
-		}
-		if len(ds) > 0 {
-			out.Apps[i].LatestDeployment = toDeployment(ds[0])
-		}
-		if out.Apps[i].Volumes, err = s.appVolumes(ctx, org, out.Apps[i].Name); err != nil {
-			return Status{}, err
-		}
 	}
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {
@@ -124,7 +209,7 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 	} else if kind != "" {
 		out.Warnings = append(out.Warnings, Warning{Kind: kind, Message: msg})
 	}
-	legacy, err := s.legacyWarnings(ctx, org)
+	legacy, err := s.legacyWarnings(ctx, org, nil)
 	if err != nil {
 		return Status{}, err
 	}
@@ -134,7 +219,9 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, older...)
-	rot, err := s.log.List(ctx, s.systemScope(org), audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
+	// The organisation's node.key_rotate entries carry no app id: only a
+	// handle on every app reads them.
+	rot, err := s.log.List(ctx, sc, audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
 	if err != nil {
 		return Status{}, err
 	}

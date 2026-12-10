@@ -363,7 +363,9 @@ func (s *Service) legacyResource(ctx context.Context, org, appName string, app *
 //   - WarnLegacyUnchecked: the backfill could not handle a fragment
 //     (legacyUncheckedAction) and that fragment is still stored, from that
 //     deployment, and still names no secret env.
-func (s *Service) legacyWarnings(ctx context.Context, org string) ([]Warning, error) {
+//
+// keep, when not nil, keeps only the warnings of the apps it accepts.
+func (s *Service) legacyWarnings(ctx context.Context, org string, keep func(app string) bool) ([]Warning, error) {
 	var whole, unchecked []string
 	sc := s.systemScope(org)
 	es, err := s.log.List(ctx, sc, audit.Filter{Action: legacySealedAction})
@@ -415,6 +417,10 @@ func (s *Service) legacyWarnings(ctx context.Context, org string) ([]Warning, er
 		if !slices.Contains(unchecked, a) {
 			unchecked = append(unchecked, a)
 		}
+	}
+	if keep != nil {
+		whole = slices.DeleteFunc(whole, func(a string) bool { return !keep(a) })
+		unchecked = slices.DeleteFunc(unchecked, func(a string) bool { return !keep(a) })
 	}
 	slices.Sort(whole)
 	slices.Sort(unchecked)

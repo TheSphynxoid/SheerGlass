@@ -489,7 +489,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 
 // handleInfo serves the registry, domain and version (Service.Info).
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request, p principal) {
-	info, err := s.Info(r.Context(), p.org)
+	info, err := s.Info(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -497,10 +497,14 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request, p principal)
 	writeJSON(w, http.StatusOK, info)
 }
 
-// Info returns org's registry and domain, read from its current settings,
-// and the server's version.
-func (s *Service) Info(ctx context.Context, org string) (Info, error) {
-	snap, err := s.snapshot(ctx, org)
+// Info returns a's organisation's registry and domain, read from its
+// current settings, and the server's version. It needs org.read at
+// organisation scope.
+func (s *Service) Info(ctx context.Context, a Actor) (Info, error) {
+	if err := needPerm(a, authz.OrgRead); err != nil {
+		return Info{}, err
+	}
+	snap, err := s.snapshot(ctx, a.Org)
 	if err != nil {
 		return Info{}, err
 	}

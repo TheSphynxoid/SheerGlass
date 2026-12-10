@@ -510,7 +510,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 
 // handleDeployment answers GET /v1/deployments/{id} (Service.Deployment).
 func (s *Server) handleDeployment(w http.ResponseWriter, r *http.Request, p principal) {
-	d, err := s.Deployment(r.Context(), p.org, r.PathValue("id"))
+	d, err := s.Deployment(r.Context(), p.as(r.Context()), r.PathValue("id"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -518,9 +518,15 @@ func (s *Server) handleDeployment(w http.ResponseWriter, r *http.Request, p prin
 	writeJSON(w, http.StatusOK, d)
 }
 
-// Deployment returns one deployment's state, error and warnings.
-func (s *Service) Deployment(ctx context.Context, org, id string) (DeploymentStatus, error) {
-	d, err := s.systemScope(org).Deployment(ctx, id)
+// Deployment returns one deployment's state, error and warnings. A
+// deployment of an app a may not read (app.read) is KindNotFound, as an
+// unknown one is.
+func (s *Service) Deployment(ctx context.Context, a Actor, id string) (DeploymentStatus, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return DeploymentStatus{}, err
+	}
+	d, err := sc.Deployment(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return DeploymentStatus{}, serviceErr(KindNotFound, "no such deployment")
 	}

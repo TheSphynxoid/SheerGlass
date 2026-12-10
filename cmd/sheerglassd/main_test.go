@@ -262,7 +262,7 @@ func TestServeWarnsAboutIgnoredKeys(t *testing.T) {
 		t.Error("serve's options save no settings or build no Cloudflare client")
 	}
 	// The API serves the imported settings.
-	info, err := api.NewService(s.opts).Info(ctx, "default")
+	info, err := api.NewService(s.opts).Info(ctx, api.OwnerActor("default", api.SourceCLI))
 	if err != nil || info.Domain != "example.test" || info.Registry != "registry.example.test/team" {
 		t.Errorf("info = %+v, %v", info, err)
 	}
@@ -443,7 +443,7 @@ func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 	if !strings.Contains(logw.String(), "recompose at start") {
 		t.Errorf("log = %q", logw.String())
 	}
-	st, err := srv.Service().Status(ctx, "default")
+	st, err := srv.Service().Status(ctx, api.OwnerActor("default", api.SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
