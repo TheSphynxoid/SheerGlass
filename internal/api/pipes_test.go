@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // Secret pipes: a secret travels inside SheerGlass while the agent only
@@ -217,8 +218,24 @@ func TestFillInRequest(t *testing.T) {
 	if err := svc.FillSecret(ctx, person, "sh", id, ""); err == nil {
 		t.Error("an empty value filled a secret")
 	}
+	// web was never deployed: the fill is its first write, and makes its
+	// apps row in the same transaction (TestFirstWriteCreatesAppRow).
+	webListed := func() bool {
+		t.Helper()
+		as, err := allApps(h.st, org).Apps(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(as, func(a store.App) bool { return a.Name == "web" })
+	}
+	if webListed() {
+		t.Fatal("web has an apps row before the fill: the first-write check below proves nothing")
+	}
 	if err := svc.FillSecret(ctx, person, "sh", id, pipeValue); err != nil {
 		t.Fatal(err)
+	}
+	if !webListed() {
+		t.Error("a filled secret on a new app made no apps row")
 	}
 	got, err := h.vault.Resolve(ctx, allApps(h.st, org), "web", "CARD_KEY")
 	if err != nil || got != pipeValue {

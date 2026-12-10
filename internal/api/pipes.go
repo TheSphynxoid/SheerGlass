@@ -262,7 +262,14 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if err != nil {
 			return err
 		}
-		if err := s.vault.Set(ctx, sc.In(tx), app, name, value, a.Name); err != nil {
+		// A secret filled before the app's first deploy makes its apps
+		// row in the same transaction, as SetSecret does, so the app is in
+		// every scoped list.
+		in := sc.In(tx)
+		if _, err := in.EnsureApp(ctx, app); err != nil {
+			return err
+		}
+		if err := s.vault.Set(ctx, in, app, name, value, a.Name); err != nil {
 			return err
 		}
 		if err := tx.FinishHold(ctx, id); err != nil {
