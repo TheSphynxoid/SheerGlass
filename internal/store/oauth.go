@@ -456,11 +456,12 @@ func (s *Store) SetCodeState(ctx context.Context, h, state, grantID string) erro
 }
 
 // ApproveCode approves a pending code for a person: the organisation, the
-// account, the scopes they allowed and the grant's lifetime in seconds.
-// A code that is not pending (or unknown) is ErrNotFound.
-func (s *Store) ApproveCode(ctx context.Context, h, org, account string, scopes []string, lifetimeS int64) error {
-	n, err := s.execCount(ctx, `UPDATE oauth_codes SET state='approved', org_id=?, account_id=?, scopes=?, lifetime_s=?
-		WHERE hash=? AND state='pending'`, org, account, joinScopes(scopes), lifetimeS, h)
+// account, the scopes they allowed, the apps (ids; nil: every app, when
+// none were asked for) and the grant's lifetime in seconds. A code that is
+// not pending (or unknown) is ErrNotFound.
+func (s *Store) ApproveCode(ctx context.Context, h, org, account string, scopes, apps []string, lifetimeS int64) error {
+	n, err := s.execCount(ctx, `UPDATE oauth_codes SET state='approved', org_id=?, account_id=?, scopes=?, lifetime_s=?, apps=?
+		WHERE hash=? AND state='pending'`, org, account, joinScopes(scopes), lifetimeS, joinApps(apps), h)
 	if err != nil {
 		return err
 	}

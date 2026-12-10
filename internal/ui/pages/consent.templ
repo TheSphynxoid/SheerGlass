@@ -14,13 +14,14 @@ type ConsentChoice struct {
 
 // ConsentProps is what a consent page shows of a request: who asks (the
 // name the client gave itself, labelled unverified, its id, when and from
-// where it registered), where access goes, and the organisation, scopes
-// and lifetime the person chooses.
+// where it registered), where access goes, and the organisation, scopes,
+// apps (when the agent named any) and lifetime the person chooses.
 type ConsentProps struct {
 	ClientName, Label, ClientID string
 	Registered                  string
 	Destination                 string
 	Scopes                      []ConsentChoice
+	AppChoices                  []ConsentChoice
 	Orgs                        []ConsentChoice
 	Lifetimes                   []ConsentChoice
 }
@@ -83,6 +84,17 @@ templ consentFields(v *ConsentProps) {
 			</label>
 		}
 	</fieldset>
+	if len(v.AppChoices) > 0 {
+		<fieldset class="field">
+			<legend class="label">Apps (access is limited to the ones ticked; untick to narrow)</legend>
+			for _, a := range v.AppChoices {
+				<label class="check">
+					<input type="checkbox" name="grant_app" value={ a.Value } checked?={ a.Selected }/>
+					<span>{ a.Label }</span>
+				</label>
+			}
+		</fieldset>
+	}
 	<label class="field">
 		<span class="label">For</span>
 		<select class="input" name="lifetime">

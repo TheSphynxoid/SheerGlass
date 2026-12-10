@@ -80,3 +80,49 @@ func TestTokensPageShowsGrants(t *testing.T) {
 		t.Error("the grant survived its revoke")
 	}
 }
+
+// The Tokens page makes a token limited to the apps named in its form and
+// lists each token's and grant's apps; an app the session does not reach
+// is refused as an unknown one.
+func TestTokensPageAppLimit(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	all := allApps(f.st, fixtureOrg)
+	for _, n := range []string{"shop", "blog"} {
+		if _, err := all.EnsureApp(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "grant-dana", dana.ID, []string{"read"})
+	f.signIn(t)
+	res := f.post(t, "/tokens", url.Values{"name": {"ci-shop"}, "scope": {"read", "deploy"}, "apps": {"shop, blog"}, "expires": {"0"}})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("create a token for shop and blog: %d", res.StatusCode)
+	}
+	ts, err := f.svc.Tokens(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, v := range ts {
+		if v.Name == "ci-shop" {
+			found = true
+			if strings.Join(v.AppLimit, ",") != "blog,shop" {
+				t.Errorf("ci-shop apps = %v, want blog and shop", v.AppLimit)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no ci-shop token")
+	}
+	b := f.pageText(t, f.client, "/tokens")
+	for _, want := range []string{"blog, shop", "every app"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the tokens page lacks %q", want)
+		}
+	}
+	if res := f.post(t, "/tokens", url.Values{"name": {"ci-nosuch"}, "scope": {"read"}, "apps": {"nosuch"}, "expires": {"0"}}); res.StatusCode != http.StatusNotFound {
+		t.Errorf("a token for an unknown app: %d, want 404", res.StatusCode)
+	}
+}

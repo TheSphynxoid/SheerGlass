@@ -204,6 +204,7 @@ func TestTicketRefusesChangedRequest(t *testing.T) {
 	if got, _ := h.st.Hold(context.Background(), hb.ApprovalID); got.State != "used" {
 		t.Errorf("hold state = %s, want used", got.State)
 	}
+	ticketRefusesAnotherApp(t)
 }
 
 func TestTicketRechecksRoleAndGrant(t *testing.T) {
@@ -246,6 +247,7 @@ func TestTicketRechecksRoleAndGrant(t *testing.T) {
 	if got, _ := h.st.Hold(context.Background(), id); got.State != "approved" {
 		t.Errorf("state = %s, want approved", got.State)
 	}
+	ticketRechecksAppBinding(t)
 }
 
 func TestTicketTargetGeneration(t *testing.T) {
@@ -394,6 +396,224 @@ func TestStoredHoldCarriesNoSecretWhateverTheCase(t *testing.T) {
 		raw, _ := json.Marshal(hd)
 		if strings.Contains(string(raw), "c4se-s3cret") {
 			t.Errorf("a stored hold carries the secret: %s", raw)
+		}
+	}
+}
+
+// scopedHolds is the scope fixture with a person whose agent's held
+// requests the app tests approve: pat, deployer on x alone, through a web
+// session that has just proved its authenticator.
+type scopedHolds struct {
+	*scopedReads
+	pat    store.Account
+	agent  agentCred
+	person Actor
+	xID    string
+}
+
+func newScopedHolds(t *testing.T, role Role, scopes ...string) *scopedHolds {
+	t.Helper()
+	r := newScopedReads(t)
+	ctx := context.Background()
+	h := &scopedHolds{scopedReads: r, xID: appIDOf(t, r.f.st, org, "x")}
+	h.pat = putMember(t, r.f.st, org, "pat", role, false)
+	h.bind(t, "x")
+	h.agent = putAgent(t, r.f.st, org, h.pat.ID, scopes, time.Time{})
+	if _, err := store.Unscoped(r.f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		org, "sh-pat", 1, 1, h.pat.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.f.st.SetReauth(ctx, "sh-pat", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.person = Actor{Org: org, Name: "pat", Account: h.pat.ID, SessionHash: "sh-pat", Source: "ui",
+		Access: testAccess(org, h.pat.ID, role)}
+	return h
+}
+
+// bind makes pat's only binding deployer on app ("" for pat's role on the
+// organisation, as putMember set it).
+func (h *scopedHolds) bind(t *testing.T, app string) {
+	t.Helper()
+	if err := allApps(h.f.st, org).SetBindings(context.Background(), h.pat.ID, []store.RoleBinding{{RoleID: string(RoleDeployer),
+		ScopeKind: store.ScopeKindApp, ScopeID: appIDOf(t, h.f.st, org, app)}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// holdDeploy makes the agent's deploy of x with a new image, which is
+// held, and returns the hold and the request's body.
+func (h *scopedHolds) holdDeploy(t *testing.T) (store.ApprovalHold, string) {
+	t.Helper()
+	body := jsonBody(DeployRequest{Spec: strings.Replace(scopedSpec("x", "x.example.net"), "nginx:1.27", "nginx:1.28", 1)})
+	code, _, out := h.f.call(t, h.agent.Token, "POST", "/v1/apps/x/deploy", body, nil)
+	var hb heldBody
+	if code != 403 || json.Unmarshal([]byte(out), &hb) != nil || hb.ApprovalID == "" {
+		t.Fatalf("deploy of x = %d %s, want a hold", code, out)
+	}
+	hold, err := h.f.st.Hold(context.Background(), hb.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hold.AppID != h.xID {
+		t.Errorf("the hold names app %q, want x (%s)", hold.AppID, h.xID)
+	}
+	return hold, body
+}
+
+// ticketRechecksAppBinding is TestTicketRechecksRoleAndGrant for an
+// app-scoped person: their ticket is checked against their binding on the
+// hold's app at approval and at use: removed before approval, the approval
+// is refused; removed after it, the ticket is refused (holdRefused) and
+// not spent, even when the binding goes between the request's own check
+// and the ticket.
+func ticketRechecksAppBinding(t *testing.T) {
+	ctx := context.Background()
+
+	// Removed before approval: refused, the hold still pending.
+	h := newScopedHolds(t, RoleViewer, "read", "deploy")
+	hold, _ := h.holdDeploy(t)
+	h.bind(t, "y")
+	if err := h.svc.ApproveHold(ctx, h.person, "sh-pat", hold.ID); err != errHoldNotAllowed {
+		t.Errorf("approving after the x binding went = %v, want errHoldNotAllowed", err)
+	}
+	if got, _ := h.f.st.Hold(ctx, hold.ID); got.State != "pending" {
+		t.Errorf("hold state = %s, want pending", got.State)
+	}
+
+	// Removed after approval, before the agent sends the request again:
+	// refused (the route answers x as unknown now), not spent.
+	h = newScopedHolds(t, RoleViewer, "read", "deploy")
+	hold, body := h.holdDeploy(t)
+	if err := h.svc.ApproveHold(ctx, h.person, "sh-pat", hold.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.bind(t, "y")
+	if code, _, out := h.f.call(t, h.agent.Token, "POST", "/v1/apps/x/deploy", body, map[string]string{"Approval": hold.ID}); code < 400 {
+		t.Errorf("deploy with the ticket after the binding went = %d %s", code, out)
+	}
+	if got, _ := h.f.st.Hold(ctx, hold.ID); got.State != "approved" {
+		t.Errorf("hold state = %s, want approved (not spent)", got.State)
+	}
+
+	// Removed between the request's own check and the ticket: the ticket
+	// is refused with holdRefused, not spent, and nothing is deployed.
+	h = newScopedHolds(t, RoleViewer, "read", "deploy")
+	hold, body = h.holdDeploy(t)
+	if err := h.svc.ApproveHold(ctx, h.person, "sh-pat", hold.ID); err != nil {
+		t.Fatal(err)
+	}
+	before, err := allApps(h.f.st, org).Deployments(ctx, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unbind := func() { h.bind(t, "y") }
+	h.svc.beforeTicketTx.Store(&unbind)
+	t.Cleanup(func() { h.svc.beforeTicketTx.Store(nil) })
+	code, _, out := h.f.call(t, h.agent.Token, "POST", "/v1/apps/x/deploy", body, map[string]string{"Approval": hold.ID})
+	h.svc.beforeTicketTx.Store(nil)
+	if code != 403 || !strings.Contains(out, "this approval does not cover this request") {
+		t.Errorf("deploy with the ticket, the binding gone meanwhile = %d %s, want 403 holdRefused", code, out)
+	}
+	if got, _ := h.f.st.Hold(ctx, hold.ID); got.State != "approved" {
+		t.Errorf("hold state = %s, want approved (not spent)", got.State)
+	}
+	if after, _ := allApps(h.f.st, org).Deployments(ctx, "x"); len(after) != len(before) {
+		t.Errorf("x has %d deployments, had %d: the refused ticket deployed", len(after), len(before))
+	}
+
+	// The binding kept: the ticket runs, once.
+	h = newScopedHolds(t, RoleViewer, "read", "deploy")
+	hold, body = h.holdDeploy(t)
+	if err := h.svc.ApproveHold(ctx, h.person, "sh-pat", hold.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, out := h.f.call(t, h.agent.Token, "POST", "/v1/apps/x/deploy", body, map[string]string{"Approval": hold.ID}); code < 200 || code > 299 {
+		t.Errorf("deploy with the ticket = %d %s, want it to run", code, out)
+	}
+	if got, _ := h.f.st.Hold(ctx, hold.ID); got.State != "used" {
+		t.Errorf("hold state = %s, want used", got.State)
+	}
+}
+
+// ticketRefusesAnotherApp is TestTicketRefusesChangedRequest across apps:
+// a ticket for x's secret, sent for y's, is refused and stays unspent; on
+// x it runs.
+func ticketRefusesAnotherApp(t *testing.T) {
+	r := newScopedReads(t)
+	f := r.f
+	ctx := context.Background()
+	ada := putMember(t, f.st, org, "ada", RoleAdmin, false)
+	agent := putAgent(t, f.st, org, ada.ID, []string{"read", "secrets"}, time.Time{})
+	code, _, out := f.call(t, agent.Token, "POST", "/v1/apps/x/secrets/KEY/reveal", "", nil)
+	var hb heldBody
+	if code != 403 || json.Unmarshal([]byte(out), &hb) != nil || hb.ApprovalID == "" {
+		t.Fatalf("reveal of x = %d %s, want a hold", code, out)
+	}
+	if hold, _ := f.st.Hold(ctx, hb.ApprovalID); hold.AppID != appIDOf(t, f.st, org, "x") {
+		t.Errorf("hold app = %q, want x's id", hold.AppID)
+	}
+	if err := allApps(f.st, org).DecideHold(ctx, hb.ApprovalID, "approved", time.Now().Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	code, _, out = f.call(t, agent.Token, "POST", "/v1/apps/y/secrets/KEY/reveal", "", map[string]string{"Approval": hb.ApprovalID})
+	if code != 403 || !strings.Contains(out, "this approval does not cover this request") || strings.Contains(out, "value-of-y") {
+		t.Errorf("x's ticket on y = %d %s, want 403 holdRefused", code, out)
+	}
+	if got, _ := f.st.Hold(ctx, hb.ApprovalID); got.State != "approved" {
+		t.Errorf("hold state = %s after y, want approved", got.State)
+	}
+	// x made again (another id, the same name): the same request is
+	// refused, the ticket unspent.
+	db := store.Unscoped(f.st, "test")
+	xID := appIDOf(t, f.st, org, "x")
+	if _, err := db.ExecContext(ctx, `UPDATE apps SET id='x-again' WHERE id=?`, xID); err != nil {
+		t.Fatal(err)
+	}
+	code, _, out = f.call(t, agent.Token, "POST", "/v1/apps/x/secrets/KEY/reveal", "", map[string]string{"Approval": hb.ApprovalID})
+	if code != 403 || !strings.Contains(out, "this approval does not cover this request") || strings.Contains(out, "value-of-x") {
+		t.Errorf("x's ticket on x made again = %d %s, want 403 holdRefused", code, out)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE apps SET id=? WHERE id='x-again'`, xID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.st.Hold(ctx, hb.ApprovalID); got.State != "approved" {
+		t.Errorf("hold state = %s after x made again, want approved", got.State)
+	}
+	code, _, out = f.call(t, agent.Token, "POST", "/v1/apps/x/secrets/KEY/reveal", "", map[string]string{"Approval": hb.ApprovalID})
+	if code != 200 || !strings.Contains(out, "value-of-x") {
+		t.Errorf("x's ticket on x = %d %s", code, out)
+	}
+}
+
+// A hold names the app its request acts on: the route's {app}, the app of
+// the record an id route names (as the agent's handle sees it), the app an
+// on-demand backup's body names; none for an app that does not exist or
+// that the agent cannot see.
+func TestHoldAppID(t *testing.T) {
+	r := newScopedReads(t)
+	ctx := context.Background()
+	xID, yID := appIDOf(t, r.f.st, org, "x"), appIDOf(t, r.f.st, org, "y")
+	srv := r.f.srv
+	for _, c := range []struct {
+		who  Actor
+		req  HeldRequest
+		want string
+	}{
+		{r.owner, HeldRequest{Pattern: "POST /v1/apps/{app}/deploy", Path: map[string]string{"app": "x"}}, xID},
+		{r.owner, HeldRequest{Pattern: "POST /v1/apps/{app}/deploy", Path: map[string]string{"app": "nosuch"}}, ""},
+		{r.owner, HeldRequest{Pattern: "POST /v1/runs/{id}/stop", Path: map[string]string{"id": r.yRun}}, yID},
+		{r.owner, HeldRequest{Pattern: "GET /v1/runs/{id}/output", Path: map[string]string{"id": r.yRun}}, yID},
+		{r.owner, HeldRequest{Pattern: "GET /v1/deployments/{id}", Path: map[string]string{"id": r.yDep}}, yID},
+		{r.owner, HeldRequest{Pattern: "GET /v1/imports/{id}", Path: map[string]string{"id": r.yImport}}, yID},
+		{r.owner, HeldRequest{Pattern: "GET /v1/runs/{id}", Path: map[string]string{"id": "rn-shop-x"}}, ""},
+		{r.dee, HeldRequest{Pattern: "POST /v1/runs/{id}/stop", Path: map[string]string{"id": r.yRun}}, ""},
+		{r.owner, HeldRequest{Pattern: "POST /v1/backups/run", Body: []byte(`{"app":"x","resource":"db"}`)}, xID},
+		{r.owner, HeldRequest{Pattern: "PUT /v1/settings", Body: []byte(`{"app":"x"}`)}, ""},
+	} {
+		got, err := srv.holdAppID(ctx, c.who, c.req)
+		if err != nil || got != c.want {
+			t.Errorf("%s %v by %s = %q %v, want %q", c.req.Pattern, c.req.Path, c.who.Name, got, err, c.want)
 		}
 	}
 }

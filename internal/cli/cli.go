@@ -78,8 +78,8 @@ commands:
                                  (a single-use invite code, shown once; expires in 72 hours)
   roles [--json]                 (the built-in roles and their permissions)
   tokens [--json]
-  tokens create --name N --scope S... [--integration] [--expires D]
-                                 (an API token, shown once)
+  tokens create --name N --scope S... [--app A]... [--integration] [--expires D]
+                                 (an API token, shown once; --app limits it to those apps)
   tokens revoke <id>
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
   grants revoke <id>             (end an agent's access at once)

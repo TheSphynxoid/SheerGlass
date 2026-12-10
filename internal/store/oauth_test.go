@@ -458,18 +458,35 @@ func TestApproveCode(t *testing.T) {
 		State: "pending", ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApproveCode(ctx, "d", "o1", "a1", []string{"deploy"}, 3600); err != nil {
+	if err := s.ApproveCode(ctx, "d", "o1", "a1", []string{"deploy"}, []string{"app-x"}, 3600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := s.CodeByHash(ctx, "d")
-	if err != nil || c.State != "approved" || c.OrgID != "o1" || c.AccountID != "a1" || len(c.Scopes) != 1 || c.Scopes[0] != "deploy" || c.LifetimeS != 3600 {
+	if err != nil || c.State != "approved" || c.OrgID != "o1" || c.AccountID != "a1" || len(c.Scopes) != 1 || c.Scopes[0] != "deploy" || c.LifetimeS != 3600 ||
+		len(c.Apps) != 1 || c.Apps[0] != "app-x" {
 		t.Fatalf("approved code = %+v %v", c, err)
 	}
+	// Approved with no app: every app is nil; a list of none stays empty,
+	// never every app.
+	for i, apps := range [][]string{nil, {}} {
+		h := fmt.Sprintf("d-%d", i)
+		if err := s.PutCode(ctx, OAuthCode{Hash: h, Kind: "device", UserCodeHash: "u-" + h, ClientID: "c", State: "pending",
+			ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ApproveCode(ctx, h, "o1", "a1", []string{"read"}, apps, 60); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.CodeByHash(ctx, h)
+		if err != nil || (got.Apps == nil) != (apps == nil) || len(got.Apps) != 0 {
+			t.Errorf("approved with apps %#v: got %#v %v", apps, got.Apps, err)
+		}
+	}
 	// Only a pending code is approved.
-	if err := s.ApproveCode(ctx, "d", "o2", "a2", []string{"admin"}, 1); !errors.Is(err, ErrNotFound) {
+	if err := s.ApproveCode(ctx, "d", "o2", "a2", []string{"admin"}, nil, 1); !errors.Is(err, ErrNotFound) {
 		t.Errorf("approve twice: %v, want ErrNotFound", err)
 	}
-	if err := s.ApproveCode(ctx, "none", "o1", "a1", nil, 1); !errors.Is(err, ErrNotFound) {
+	if err := s.ApproveCode(ctx, "none", "o1", "a1", nil, nil, 1); !errors.Is(err, ErrNotFound) {
 		t.Errorf("approve unknown: %v, want ErrNotFound", err)
 	}
 }

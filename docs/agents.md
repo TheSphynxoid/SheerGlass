@@ -793,6 +793,18 @@ sheerglass grants revoke <id>                                # end an agent's ac
   choose; it is a hint, the person decides) and how long the access lasts
   (8 hours, 24 hours, 7 days or the organisation's maximum, setting
   `agents.max_grant_days`, default 30 days). Nothing secret is printed.
+- **Asking for apps.** An OAuth client may name apps as resources (RFC
+  8707): `resource=app:<name>`, repeatable, beside or without the box's
+  own address, on `/oauth/device_authorization` and `/oauth/authorize`.
+  The person sees each named app they can reach, ticked; they may untick
+  some, never add one, and must keep at least one. The access is then
+  limited to the ticked apps: other apps answer as apps that do not exist,
+  and the organisation itself (settings, DNS, members) is refused. A request
+  naming only apps the person cannot reach is refused with one answer,
+  whether the apps exist or not. The token request of the code flow must
+  name the same resources as the authorization request. `login --agent`
+  names no app yet: its access is the person's, on every app they reach,
+  and a person whose roles are on apps alone cannot approve it.
 - **The token file** (`token_file`) then holds JSON, not a bare token:
   `{"access_token","refresh_token","expires_at"}`, mode 0600. The access
   token lasts one hour; every command renews it by itself when it expires
@@ -824,7 +836,7 @@ sheerglass grants revoke <id>                                # end an agent's ac
   grant ids in the data. The audit page's source filter has `oauth`.
 - API (a person's token; an agent may list but not revoke):
   `GET /v1/grants` (answers `[{"id","client_id","client","account","scopes",
-  "created","last_used","expires"}]`), `DELETE /v1/grants/{id}`. The OAuth
+  "apps","created","last_used","expires"}]`; `apps` null for every app), `DELETE /v1/grants/{id}`. The OAuth
   endpoints are `POST /oauth/device_authorization`, `POST /oauth/token`,
   `POST /oauth/register`, `POST /oauth/revoke` and the browser's
   `/oauth/authorize`, all on the public entry.
@@ -885,7 +897,10 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   same request again with `Approval: <id>`: it works once, within 5 minutes,
   only for exactly the same request (any changed byte, including a secret
   value, is refused), and only if the role, the grant and what it acts on
-  are as they were. A secret value in a held request is never stored: the
+  are as they were. A held request names its app (by its identity: an app
+  deleted and made again under the same name is another); approving it, and
+  then using the ticket, each check again that the person may still do it
+  on that app, so a role or app binding removed in between refuses it. A secret value in a held request is never stored: the
   person sees `••••`, and you send the value again with the ticket.
 - **Secret pipes.** A secret write takes `{"value":"…"}` or
   `{"from":"<app>/<NAME>"}` (`PUT /v1/apps/{app}/secrets/{name}` and
@@ -926,6 +941,7 @@ sheerglass invite --role viewer --app shop      # an invite whose role is on sho
 sheerglass invite --platform --reason "second operator"   # an invite for an operator account (operators only; the reason is recorded)
 sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
+sheerglass tokens create --name ci-shop --scope deploy --app shop   # limited to shop (repeat --app for more)
 sheerglass tokens revoke <id>
 ```
 
@@ -1041,9 +1057,17 @@ apps are set from the CLI or the API for now.
   down. A personal token acts as you, within your role, and has no expiry
   unless `--expires` is given (whole seconds). An `--integration` token
   belongs to the organisation, not to an account; it never manages members
-  or deletes the organisation. A token is shown once; listings show its id,
-  the account it acts as and who created it. Members see and revoke their
-  own tokens; owners and admins see and revoke all of the organisation's.
+  or deletes the organisation. `--app` (repeatable) limits a token to those
+  apps: it acts on them alone, answers any other app as one that does not
+  exist, and never acts on the organisation itself (settings, DNS, members,
+  tokens), whatever its scopes. A member whose role is on apps (`members set
+  --app`) names their apps this way; an app they do not reach is refused as
+  `app "<name>" not found`, the answer for one that does not exist, and a
+  scope is checked on each app named. A token is shown once; listings show
+  its id, the account it acts as, who created it and its apps (`all`, or the
+  apps named). Members see and revoke their own tokens; owners and admins
+  see and revoke all of the organisation's. These tokens are for scripts
+  and CI; an AI agent signs in with `login --agent` (Agent access).
 - API: `POST /v1/orgs`, `PATCH /v1/org`, `DELETE /v1/org`,
   `GET /v1/org/members` (one `{"account":"dee","role":"deployer","app":"shop"}`
   per binding; no `app` is the organisation), `GET /v1/roles`,
@@ -1053,8 +1077,9 @@ apps are set from the CLI or the API for now.
   `POST /v1/org/leave`, which answer
   `{"tokens_revoked":N,"sessions_revoked":N}`, `POST /v1/org/invites` (body
   `{"role":"...","apps":["shop"]}`, `apps` optional), `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
-  `{"name":"ci","scopes":["deploy"],"integration":false,"expires_seconds":0}`,
-  0 for no expiry), `DELETE /v1/tokens/{id}`. Answers carrying an invite
+  `{"name":"ci","scopes":["deploy"],"integration":false,"expires_seconds":0,"apps":["shop"]}`,
+  0 for no expiry, `apps` optional: null or absent for every app, never
+  empty; a listing's `apps` is null for every app), `DELETE /v1/tokens/{id}`. Answers carrying an invite
   code or a token are `Cache-Control: no-store`.
 
 ### Operators: the platform

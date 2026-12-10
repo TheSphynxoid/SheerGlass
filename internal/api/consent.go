@@ -21,9 +21,11 @@ import (
 // /oauth/authorize pages, on the public entry only, call these. A person
 // signed in to the web UI sees who asks (the client's own name, labelled
 // unverified, its id, when and from where it registered), where access
-// goes, and chooses the organisation, the scopes (never wider than asked)
-// and the grant's lifetime (never past the organisation's maximum). The
-// grant itself is made when the agent redeems the approved code.
+// goes, and chooses the organisation, the scopes (never wider than asked),
+// the apps when the agent named any (resource app:<name>: a subset of
+// those, never more) and the grant's lifetime (never past the
+// organisation's maximum). The grant itself is made when the agent redeems
+// the approved code.
 
 const (
 	// UnverifiedLabel is shown next to every client's name: clients name
@@ -43,21 +45,26 @@ var grantLifetimes = []time.Duration{8 * time.Hour, 24 * time.Hour, 7 * 24 * tim
 
 type (
 	// Consent is a person's answer on a consent page: the organisation
-	// (its id), the scopes (a subset of those asked), the grant's lifetime
-	// and whether they approve. A denial needs nothing else.
+	// (its id), the scopes (a subset of those asked), OnApps, the apps by name (a
+	// subset of those asked; at least one when any were), the grant's
+	// lifetime and whether they approve. A denial needs nothing else.
 	Consent struct {
 		Org      string
 		Scopes   []Scope
+		OnApps   []string
 		Lifetime time.Duration
 		Approve  bool
 	}
 	// AuthorizeRequest is an authorization request (RFC 6749 §4.1.1 with
 	// PKCE, RFC 7636) as the authorize page received it. Issuer is this
 	// box's issuer, https://<public hostname>, which the UI supplies.
+	// Resources are the request's resource values (RFC 8707): this box,
+	// and any number of app:<name>.
 	AuthorizeRequest struct {
 		Issuer                                            string
 		ResponseType, ClientID, RedirectURI, Scope, State string
-		CodeChallenge, CodeChallengeMethod, Resource      string
+		CodeChallenge, CodeChallengeMethod                string
+		Resources                                         []string
 	}
 	// ConsentOrg is an organisation the person may grant access in, with
 	// the lifetimes offered there (the longest is its maximum).
@@ -67,7 +74,9 @@ type (
 	}
 	// ConsentView is what a consent page shows. RedirectOrigin is the
 	// validated redirect's origin (authorize only): the one source the
-	// page's form-action adds.
+	// page's form-action adds. AskedApps are the apps the agent asked for that
+	// the person reaches (app.read) in one of their organisations; nil when
+	// it asked for none.
 	ConsentView struct {
 		ClientID, ClientName, Label string
 		RegisteredAt                time.Time
@@ -75,6 +84,7 @@ type (
 		Destination                 string
 		RedirectOrigin              string
 		Scopes                      []Scope
+		AskedApps                   []string
 		Orgs                        []ConsentOrg
 	}
 )
@@ -83,7 +93,28 @@ var (
 	errWrongUserCode = serviceErr(KindInvalid, "That code is not valid. Check the code your terminal shows: a code lasts 10 minutes and is used once.")
 	errUserCodeLock  = serviceErr(KindForbidden, "Too many wrong codes. Try again in 15 minutes.")
 	errCodeDecided   = serviceErr(KindConflict, "This code was already approved or denied.")
+	// errConsentApp refuses an app the person cannot give access to: one
+	// they do not reach and one that does not exist alike, with the same
+	// text, so consent never tells which apps exist.
+	errConsentApp = serviceErr(KindInvalid, "The agent asked for an app you cannot give it access to. Ask it to name only apps you can reach.")
 )
+
+// consentAppID is the id of the app called name in org when access may
+// read it (app.read), else "": an unknown app and one outside access
+// answer alike.
+func (s *Service) consentAppID(ctx context.Context, access authz.Principal, org, name string) (string, error) {
+	id, err := s.st.AppIDByName(ctx, org, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("api: consent: %w", err)
+	}
+	if !authorizer.Can(ctx, authz.Request{Principal: access, Permission: authz.AppRead, Org: org, App: id}).Allow {
+		return "", nil
+	}
+	return id, nil
+}
 
 // consentPerson refuses an actor that is not a person signed in to the
 // web UI: consent is given on its pages only.
@@ -183,10 +214,12 @@ func (s *Service) maxGrant(ctx context.Context, org string) (time.Duration, erro
 	return time.Duration(days) * 24 * time.Hour, nil
 }
 
-// consentView is the view of client asking scopes, for a: the person's
-// organisations (milestone 3 will keep only those whose sign-in rule
-// their sign-in meets; today every membership).
-func (s *Service) consentView(ctx context.Context, a Actor, client store.OAuthClient, scopes []string) (ConsentView, error) {
+// consentView is the view of client asking scopes and apps, for a: the
+// person's organisations (milestone 3 will keep only those whose sign-in
+// rule their sign-in meets; today every membership), and of the apps
+// asked those the person reaches in one of them. When apps were asked and
+// the person reaches none, the request is refused (errConsentApp).
+func (s *Service) consentView(ctx context.Context, a Actor, client store.OAuthClient, scopes, apps []string) (ConsentView, error) {
 	v := ConsentView{ClientID: client.ID, ClientName: client.Name, Label: UnverifiedLabel, RegisteredAt: client.CreatedAt,
 		RegisteredFrom: client.CreatedAddr, Destination: "the terminal or program that shows this code"}
 	for _, sc := range scopes {
@@ -196,71 +229,136 @@ func (s *Service) consentView(ctx context.Context, a Actor, client store.OAuthCl
 	if err != nil {
 		return ConsentView{}, fmt.Errorf("api: consent: %w", err)
 	}
+	reached := map[string]bool{}
 	for _, o := range orgs {
 		max, err := s.maxGrant(ctx, o.ID)
 		if err != nil {
 			return ConsentView{}, fmt.Errorf("api: consent: %w", err)
 		}
 		v.Orgs = append(v.Orgs, ConsentOrg{OrgView: o, Lifetimes: lifetimesUnder(max)})
+		if len(apps) == 0 {
+			continue
+		}
+		access, err := s.loadAccess(ctx, o.ID, a.Account)
+		if errors.Is(err, errNotMember) {
+			continue
+		}
+		if err != nil {
+			return ConsentView{}, fmt.Errorf("api: consent: %w", err)
+		}
+		for _, name := range apps {
+			id, err := s.consentAppID(ctx, access, o.ID, name)
+			if err != nil {
+				return ConsentView{}, err
+			}
+			if id != "" {
+				reached[name] = true
+			}
+		}
+	}
+	if len(apps) > 0 {
+		v.AskedApps = []string{}
+		for _, name := range apps {
+			if reached[name] {
+				v.AskedApps = append(v.AskedApps, name)
+			}
+		}
+		if len(v.AskedApps) == 0 {
+			return ConsentView{}, errConsentApp
+		}
 	}
 	return v, nil
 }
 
-// checkConsent checks a's approval c of a request for asked: a member of
-// c.Org, scopes a non-empty subset of asked that a's access there allows
-// (every permission a scope needs, at organisation scope), and a lifetime
-// offered there. It returns the scopes and the lifetime in
-// seconds.
-func (s *Service) checkConsent(ctx context.Context, a Actor, asked []string, c Consent) ([]string, int64, error) {
+// consented is what checkConsent found a consent gives: the scopes, the
+// apps by id (nil: every app, when none were asked for) and by name, and
+// the lifetime in seconds.
+type consented struct {
+	scopes           []string
+	appIDs, appNames []string
+	lifetimeS        int64
+}
+
+// checkConsent checks a's approval c of a request for asked scopes and
+// askedApps: a member of c.Org, scopes a non-empty subset of asked, apps a
+// non-empty subset of askedApps when any were asked (none otherwise), each
+// an app a reaches in c.Org (one it does not, and one that does not exist,
+// are refused alike: errConsentApp), scopes a's access there allows
+// (every permission a scope needs, at organisation scope, or on each app
+// when it is limited to apps), and a lifetime offered there.
+func (s *Service) checkConsent(ctx context.Context, a Actor, asked, askedApps []string, c Consent) (consented, error) {
+	var out consented
 	if c.Org == "" {
-		return nil, 0, serviceErr(KindInvalid, "Choose an organisation.")
+		return out, serviceErr(KindInvalid, "Choose an organisation.")
 	}
 	access, err := s.loadAccess(ctx, c.Org, a.Account)
 	if errors.Is(err, errNotMember) {
-		return nil, 0, serviceErr(KindForbidden, "forbidden: you are not a member of that organisation")
+		return out, serviceErr(KindForbidden, "forbidden: you are not a member of that organisation")
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("api: consent: %w", err)
+		return out, fmt.Errorf("api: consent: %w", err)
 	}
 	if len(c.Scopes) == 0 {
-		return nil, 0, serviceErr(KindInvalid, "Choose at least one scope.")
+		return out, serviceErr(KindInvalid, "Choose at least one scope.")
+	}
+	if len(askedApps) > 0 && len(c.OnApps) == 0 {
+		return out, serviceErr(KindInvalid, "Choose at least one app.")
+	}
+	for _, name := range c.OnApps {
+		if !slices.Contains(askedApps, name) {
+			return out, serviceErr(KindInvalid, "The agent did not ask for app %q: a consent may narrow what it asked for, never widen it.", name)
+		}
+		if slices.Contains(out.appNames, name) {
+			continue
+		}
+		id, err := s.consentAppID(ctx, access, c.Org, name)
+		if err != nil {
+			return out, err
+		}
+		if id == "" {
+			return out, errConsentApp
+		}
+		out.appIDs, out.appNames = append(out.appIDs, id), append(out.appNames, name)
 	}
 	askedPerms := authz.ScopeSet(asked, false)
-	var scopes []string
 	for _, sc := range c.Scopes {
 		// Narrower: a scope asked, or one whose permissions the asked
 		// scopes cover (read under deploy). Never one that carries none.
 		p := authz.ScopeSet([]string{string(sc)}, false)
 		if !slices.Contains(oauthScopes, string(sc)) || p == 0 || !slices.Contains(asked, string(sc)) && !askedPerms.Covers(p) {
-			return nil, 0, serviceErr(KindInvalid, "The agent did not ask for %q: a consent may narrow what it asked for, never widen it.", string(sc))
+			return out, serviceErr(KindInvalid, "The agent did not ask for %q: a consent may narrow what it asked for, never widen it.", string(sc))
 		}
-		if !holdsAll(access, c.Org, scopeNeeds(sc)) {
-			return nil, 0, serviceErr(KindInvalid, "Your access does not allow the %s scope.", sc)
+		if !holdsAllOn(ctx, access, c.Org, scopeNeeds(sc), out.appIDs) {
+			return out, serviceErr(KindInvalid, "Your access does not allow the %s scope.", sc)
 		}
-		if !slices.Contains(scopes, string(sc)) {
-			scopes = append(scopes, string(sc))
+		if !slices.Contains(out.scopes, string(sc)) {
+			out.scopes = append(out.scopes, string(sc))
 		}
 	}
 	max, err := s.maxGrant(ctx, c.Org)
 	if err != nil {
-		return nil, 0, fmt.Errorf("api: consent: %w", err)
+		return out, fmt.Errorf("api: consent: %w", err)
 	}
 	if !slices.Contains(lifetimesUnder(max), c.Lifetime) {
-		return nil, 0, serviceErr(KindInvalid, "Access lasts 8 hours, 24 hours, 7 days or this organisation's maximum of %d days, never more.",
+		return out, serviceErr(KindInvalid, "Access lasts 8 hours, 24 hours, 7 days or this organisation's maximum of %d days, never more.",
 			int(max/(24*time.Hour)))
 	}
-	return scopes, int64(c.Lifetime / time.Second), nil
+	out.lifetimeS = int64(c.Lifetime / time.Second)
+	return out, nil
 }
 
 // auditConsent records a's consent (approved or denied) to client, in
-// org, inside tx: the client, the flow, and for an approval the scopes and
-// the lifetime. Never a code.
+// org, inside tx: the client, the flow, and for an approval the scopes,
+// the apps (when limited to apps) and the lifetime. Never a code.
 func (s *Service) auditConsent(ctx context.Context, tx *store.Store, a Actor, org string, client store.OAuthClient, kind string,
-	approved bool, scopes []string, lifetimeS int64) error {
+	approved bool, c consented) error {
 	action, data := "oauth.consent.deny", map[string]any{"client_id": client.ID, "client_name": client.Name, "kind": kind}
 	if approved {
 		action = "oauth.consent.approve"
-		data["scopes"], data["lifetime_s"] = scopes, lifetimeS
+		data["scopes"], data["lifetime_s"] = c.scopes, c.lifetimeS
+		if c.appIDs != nil {
+			data["apps"] = c.appNames
+		}
 	}
 	_, err := s.log.In(tx).Append(a.with(ctx), audit.Entry{OrgID: org, Actor: a.Name, Action: action, Target: client.ID, Data: data})
 	return err
@@ -282,7 +380,7 @@ func (s *Service) PendingCode(ctx context.Context, a Actor, userCode string) (Co
 	if err != nil {
 		return ConsentView{}, fmt.Errorf("api: consent: %w", err)
 	}
-	return s.consentView(ctx, a, client, c.Scopes)
+	return s.consentView(ctx, a, client, c.Scopes, resourceApps(c.Resource))
 }
 
 // ConsentDevice approves or denies the device code the person typed. An
@@ -307,18 +405,18 @@ func (s *Service) ConsentDevice(ctx context.Context, a Actor, userCode string, c
 			if err := tx.SetCodeState(ctx, code.Hash, "denied", ""); err != nil {
 				return err
 			}
-			return s.auditConsent(ctx, tx, a, a.Org, client, "device", false, nil, 0)
+			return s.auditConsent(ctx, tx, a, a.Org, client, "device", false, consented{})
 		})
 	}
-	scopes, life, err := s.checkConsent(ctx, a, code.Scopes, c)
+	got, err := s.checkConsent(ctx, a, code.Scopes, resourceApps(code.Resource), c)
 	if err != nil {
 		return err
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.ApproveCode(ctx, code.Hash, c.Org, a.Account, scopes, life); err != nil {
+		if err := tx.ApproveCode(ctx, code.Hash, c.Org, a.Account, got.scopes, got.appIDs, got.lifetimeS); err != nil {
 			return err
 		}
-		return s.auditConsent(ctx, tx, a, c.Org, client, "device", true, scopes, life)
+		return s.auditConsent(ctx, tx, a, c.Org, client, "device", true, got)
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		return errCodeDecided
@@ -390,7 +488,8 @@ type authorizeCheck struct {
 	redirect            *url.URL
 	origin, destination string
 	scopes              []string
-	resource            string
+	resource            string   // boundResource: what the code binds
+	apps                []string // the app names asked for
 }
 
 // checkAuthorize validates req. Every refusal is shown on the page, and
@@ -441,14 +540,12 @@ func (s *Service) checkAuthorize(ctx context.Context, req AuthorizeRequest) (aut
 	if err != nil {
 		return bad("The request asks for an unknown scope; the scopes are %s.", strings.Join(oauthScopes, ", "))
 	}
-	resource := ""
-	if req.Resource != "" {
-		if strings.TrimSuffix(req.Resource, "/") != req.Issuer {
-			return bad("The request names another resource: access here is to %s only.", req.Issuer)
-		}
-		resource = req.Issuer
+	iss, apps, why := parseResources(req.Issuer, req.Resources)
+	if why != "" {
+		return bad("The request names another resource: access here is to %s, or its apps (app:<name>), only.", req.Issuer)
 	}
-	return authorizeCheck{client: client, redirect: u, origin: origin, destination: dest, scopes: scopes, resource: resource}, nil
+	return authorizeCheck{client: client, redirect: u, origin: origin, destination: dest, scopes: scopes,
+		resource: boundResource(iss, apps), apps: apps}, nil
 }
 
 // PendingAuthorize is the consent view of an authorization request, after
@@ -462,7 +559,7 @@ func (s *Service) PendingAuthorize(ctx context.Context, a Actor, req AuthorizeRe
 	if err != nil {
 		return ConsentView{}, err
 	}
-	v, err := s.consentView(ctx, a, chk.client, chk.scopes)
+	v, err := s.consentView(ctx, a, chk.client, chk.scopes, chk.apps)
 	if err != nil {
 		return ConsentView{}, err
 	}
@@ -487,7 +584,8 @@ func withParams(u *url.URL, params [][2]string) string {
 // the redirect back to the client, with code, state and iss (RFC 9207)
 // when approved, error=access_denied, state and iss when denied. The code
 // lives codeTTL, is used once and is bound to the client, the redirect
-// URI, the challenge, the organisation, the scopes and the resource; it is
+// URI, the challenge, the organisation, the scopes, the resource and the
+// apps consented to (the grant's: every app when none were asked for); it is
 // stored hashed. A request that fails its checks is refused and redirects
 // nowhere. Audited as oauth.consent.approve or oauth.consent.deny.
 func (s *Service) ConsentCode(ctx context.Context, a Actor, req AuthorizeRequest, c Consent) (string, error) {
@@ -500,13 +598,13 @@ func (s *Service) ConsentCode(ctx context.Context, a Actor, req AuthorizeRequest
 	}
 	if !c.Approve {
 		if err := s.st.Tx(ctx, func(tx *store.Store) error {
-			return s.auditConsent(ctx, tx, a, a.Org, chk.client, "code", false, nil, 0)
+			return s.auditConsent(ctx, tx, a, a.Org, chk.client, "code", false, consented{})
 		}); err != nil {
 			return "", err
 		}
 		return withParams(chk.redirect, [][2]string{{"error", "access_denied"}, {"state", req.State}, {"iss", req.Issuer}}), nil
 	}
-	scopes, life, err := s.checkConsent(ctx, a, chk.scopes, c)
+	got, err := s.checkConsent(ctx, a, chk.scopes, chk.apps, c)
 	if err != nil {
 		return "", err
 	}
@@ -517,11 +615,11 @@ func (s *Service) ConsentCode(ctx context.Context, a Actor, req AuthorizeRequest
 	now := s.now()
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := tx.PutCode(ctx, store.OAuthCode{Hash: hashToken(raw), Kind: "code", ClientID: chk.client.ID, OrgID: c.Org,
-			AccountID: a.Account, Scopes: scopes, RedirectURI: req.RedirectURI, Challenge: req.CodeChallenge,
-			Resource: chk.resource, LifetimeS: life, State: "approved", ExpiresAt: now.Add(codeTTL).UTC()}); err != nil {
+			AccountID: a.Account, Scopes: got.scopes, RedirectURI: req.RedirectURI, Challenge: req.CodeChallenge,
+			Resource: chk.resource, Apps: got.appIDs, LifetimeS: got.lifetimeS, State: "approved", ExpiresAt: now.Add(codeTTL).UTC()}); err != nil {
 			return err
 		}
-		return s.auditConsent(ctx, tx, a, c.Org, chk.client, "code", true, scopes, life)
+		return s.auditConsent(ctx, tx, a, c.Org, chk.client, "code", true, got)
 	})
 	if err != nil {
 		return "", fmt.Errorf("api: consent: %w", err)

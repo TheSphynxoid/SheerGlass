@@ -192,6 +192,28 @@ func holdsAll(p authz.Principal, org string, set authz.Set) bool {
 	return true
 }
 
+// holdsAllOn reports whether p holds every permission of set that a token
+// or agent grant limited to apps (their ids; nil: every app) can use: at
+// organisation scope when apps is nil, else on each of apps. A limit to
+// apps never acts at organisation scope, so under one set's org-only
+// permissions are not asked (they are never used).
+func holdsAllOn(ctx context.Context, p authz.Principal, org string, set authz.Set, apps []string) bool {
+	if apps == nil {
+		return holdsAll(p, org, set)
+	}
+	for _, perm := range authz.All() {
+		if !set.Has(perm) || perm.OrgOnly() {
+			continue
+		}
+		for _, id := range apps {
+			if !authorizer.Can(ctx, authz.Request{Principal: p, Permission: perm, Org: org, App: id}).Allow {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Holds reports whether a may do perm in its organisation at organisation
 // scope. The UI asks it to decide what to offer; the check that admits a
 // request is the route's and the service's.

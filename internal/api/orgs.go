@@ -79,26 +79,30 @@ type RoleView struct {
 
 // TokenRequest asks for a new API token. Expires is how long it lives (0:
 // no expiry); on the wire it is whole seconds, expires_seconds.
-// Integration makes a token linked to no account.
+// Integration makes a token linked to no account. Apps limits it to the
+// named apps (nil: every app the token's access reaches); on the wire,
+// apps.
 type TokenRequest struct {
 	Name        string
 	Scopes      []Scope
 	Integration bool
 	Expires     time.Duration
+	Apps        []string
 }
 
 // tokenRequestWire is TokenRequest as JSON.
 type tokenRequestWire struct {
-	Name           string  `json:"name"`
-	Scopes         []Scope `json:"scopes"`
-	Integration    bool    `json:"integration,omitempty"`
-	ExpiresSeconds int64   `json:"expires_seconds,omitempty"`
+	Name           string   `json:"name"`
+	Scopes         []Scope  `json:"scopes"`
+	Integration    bool     `json:"integration,omitempty"`
+	ExpiresSeconds int64    `json:"expires_seconds,omitempty"`
+	Apps           []string `json:"apps"` // null: every app; [] is refused, never every app
 }
 
 // MarshalJSON writes Expires as whole seconds (rounded down).
 func (r TokenRequest) MarshalJSON() ([]byte, error) {
 	return json.Marshal(tokenRequestWire{Name: r.Name, Scopes: r.Scopes, Integration: r.Integration,
-		ExpiresSeconds: int64(r.Expires / time.Second)})
+		ExpiresSeconds: int64(r.Expires / time.Second), Apps: r.Apps})
 }
 
 // UnmarshalJSON reads expires_seconds; an unknown field is an error.
@@ -112,12 +116,14 @@ func (r *TokenRequest) UnmarshalJSON(b []byte) error {
 	if w.ExpiresSeconds > int64(math.MaxInt64/time.Second) || w.ExpiresSeconds < -int64(math.MaxInt64/time.Second) {
 		return errors.New("expires_seconds out of range")
 	}
-	*r = TokenRequest{Name: w.Name, Scopes: w.Scopes, Integration: w.Integration, Expires: time.Duration(w.ExpiresSeconds) * time.Second}
+	*r = TokenRequest{Name: w.Name, Scopes: w.Scopes, Integration: w.Integration, Expires: time.Duration(w.ExpiresSeconds) * time.Second,
+		Apps: w.Apps}
 	return nil
 }
 
 // TokenView is a token as listings show it: its id, never the token or its
-// hash.
+// hash. AppLimit names the apps it is limited to: null for every app; an app
+// the caller does not reach is not named.
 type TokenView struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -125,6 +131,7 @@ type TokenView struct {
 	Account   string    `json:"account,omitempty"`
 	CreatedBy string    `json:"created_by,omitempty"`
 	Scopes    []string  `json:"scopes"`
+	AppLimit  []string  `json:"apps"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	LastUsed  time.Time `json:"last_used,omitzero"`
@@ -1025,10 +1032,12 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 // CreateToken issues an API token in a's org. A personal token acts as the
 // calling account; an integration token belongs to no account and needs
 // tokens.manage (an owner's or admin's token with write or admin, or their
-// web session). Either is refused, naming the scope, when a scope asks
-// for more than the caller's access or the calling token allows. The token
-// is returned only here; audited as token.create with its id, name, kind
-// and scopes.
+// web session). Apps limits it to those apps (stored by id): an app the
+// caller does not reach now is refused as an unknown one, naming it. A
+// scope that asks for more than the caller's access, or the calling token,
+// allows (on each of the apps, when it is limited to apps) is refused,
+// naming the scope. The token is returned only here; audited as
+// token.create with its id, name, kind, scopes and apps.
 func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (string, error) {
 	if err := refuseAgent(a, "CreateToken"); err != nil {
 		return "", err
@@ -1052,6 +1061,10 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	}
 	if req.Expires < 0 {
 		return "", serviceErr(KindInvalid, "a token's expiry must not be negative")
+	}
+	if req.Apps != nil && len(req.Apps) == 0 {
+		// An empty list is no app at all, never every app.
+		return "", serviceErr(KindInvalid, "a token limited to apps needs at least one app")
 	}
 	kind := kindPersonal
 	if req.Integration {
@@ -1092,17 +1105,29 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		if req.Integration && !allows(p, a.Org, authz.TokensManage) {
 			return serviceErr(KindForbidden, "forbidden: creating an integration token needs the %s permission", authz.TokensManage)
 		}
+		// The apps, by the caller's access now: one it does not reach
+		// answers as an unknown one.
+		now := a
+		now.Access = p
+		ids, apps, err := resolveApps(ctx, tx, now, authz.AppRead, req.Apps)
+		if err != nil {
+			return err
+		}
 		for _, sc := range req.Scopes {
-			if !holdsAll(p, a.Org, scopeNeeds(sc)) {
+			if !holdsAllOn(ctx, p, a.Org, scopeNeeds(sc), ids) {
 				return serviceErr(KindForbidden, "forbidden: scope %q asks for more than your access or this token allows", sc)
 			}
 		}
+		t.Apps = ids
 		put, err := sc.In(tx).PutAPIToken(ctx, t)
 		if err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "token.create", Target: req.Name,
-			Data: map[string]any{"id": put.ID, "kind": kind, "scopes": strings.Join(names, ",")}})
+		data := map[string]any{"id": put.ID, "kind": kind, "scopes": strings.Join(names, ",")}
+		if ids != nil {
+			data["apps"] = strings.Join(apps, ",")
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "token.create", Target: req.Name, Data: data})
 		return err
 	})
 	if err != nil {
@@ -1127,6 +1152,10 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 		return nil, err
 	}
 	ts, err := sc.APITokens(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("api: tokens: %w", err)
+	}
+	appNames, err := appNamesIn(ctx, sc)
 	if err != nil {
 		return nil, fmt.Errorf("api: tokens: %w", err)
 	}
@@ -1160,9 +1189,38 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 			continue
 		}
 		out = append(out, TokenView{ID: t.ID, Name: t.Name, Kind: t.Kind, Account: name(t.AccountID),
-			CreatedBy: name(t.CreatedBy), Scopes: t.Scopes, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, LastUsed: t.LastUsed})
+			CreatedBy: name(t.CreatedBy), Scopes: t.Scopes, AppLimit: appNames(t.Apps), CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
+			LastUsed: t.LastUsed})
 	}
 	return out, nil
+}
+
+// appNamesIn returns a function that names a limit's app ids by the apps
+// sc reaches: nil (every app) stays nil, and an id outside sc is left out,
+// so a listing never names an app outside the caller's scope; what is
+// left of a limit is never nil, so it never reads as every app.
+func appNamesIn(ctx context.Context, sc *store.Scoped) (func(ids []string) []string, error) {
+	as, err := sc.Apps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]string, len(as))
+	for _, a := range as {
+		byID[a.ID] = a.Name
+	}
+	return func(ids []string) []string {
+		if ids == nil {
+			return nil
+		}
+		out := []string{}
+		for _, id := range ids {
+			if n, ok := byID[id]; ok {
+				out = append(out, n)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}, nil
 }
 
 // RevokeToken deletes the token with id in a's org. A member may revoke

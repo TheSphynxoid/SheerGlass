@@ -899,6 +899,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   with milestone 3.
 - **An approval does not show the app profile** (B1): it says what the call
   does, not which profile or component it belongs to.
+- **`login --agent` cannot ask for apps.** An OAuth client names apps with
+  `resource=app:<name>` and the person's consent limits the grant to them;
+  the CLI's device flow sends no app resource, so an agent signed in with
+  it acts on every app its person reaches, and a person whose roles are on
+  apps alone cannot approve it at all (a grant for every app needs the
+  scope's permissions on the organisation). Fix: `login --agent --app A`
+  (repeatable). The consent page offers the asked apps the person reaches
+  in any of their organisations; one not reached in the organisation
+  chosen is refused on approval (one answer, as for an unknown app).
 - **`login --agent --org` is advisory.** The person picks the organisation
   on the consent page.
 - **No token renewal in the middle of a command.** A command that outlives

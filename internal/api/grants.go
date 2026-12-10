@@ -12,13 +12,15 @@ import (
 )
 
 // GrantView is an agent grant as listings show it: who gave it, to which
-// client, for which scopes and until when. Never a token.
+// client, for which scopes and apps (null: every app; an app the caller
+// does not reach is not named) and until when. Never a token.
 type GrantView struct {
 	ID       string    `json:"id"`
 	ClientID string    `json:"client_id"`
 	Client   string    `json:"client"`
 	Account  string    `json:"account"`
 	Scopes   []string  `json:"scopes"`
+	AppLimit []string  `json:"apps"`
 	Created  time.Time `json:"created"`
 	LastUsed time.Time `json:"last_used,omitzero"`
 	Expires  time.Time `json:"expires"`
@@ -48,6 +50,10 @@ func (s *Service) Grants(ctx context.Context, a Actor) ([]GrantView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("api: grants: %w", err)
 	}
+	appNames, err := appNamesIn(ctx, sc)
+	if err != nil {
+		return nil, fmt.Errorf("api: grants: %w", err)
+	}
 	out := []GrantView{}
 	clients := map[string]string{}
 	accounts := map[string]string{}
@@ -68,7 +74,7 @@ func (s *Service) Grants(ctx context.Context, a Actor) ([]GrantView, error) {
 			}
 			accounts[g.AccountID] = an
 		}
-		out = append(out, GrantView{ID: g.ID, ClientID: g.ClientID, Client: cn, Account: an, Scopes: g.Scopes,
+		out = append(out, GrantView{ID: g.ID, ClientID: g.ClientID, Client: cn, Account: an, Scopes: g.Scopes, AppLimit: appNames(g.Apps),
 			Created: g.CreatedAt, LastUsed: g.LastUsed, Expires: g.ExpiresAt})
 	}
 	return out, nil

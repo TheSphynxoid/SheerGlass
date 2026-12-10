@@ -679,3 +679,62 @@ func TestConsentCSRF(t *testing.T) {
 		t.Errorf("the device code after refused posts: %v", out)
 	}
 }
+
+// The authorize page shows the apps a request names (resource app:<name>)
+// that the person reaches, ticked; the person may untick one, never add
+// one, and the code they approve is for the ticked apps alone.
+func TestConsentAppsNarrowOnly(t *testing.T) {
+	c := newConsentFixture(t)
+	ctx := context.Background()
+	all := allApps(c.st, fixtureOrg)
+	ids := map[string]string{}
+	for _, n := range []string{"shop", "blog", "wiki"} {
+		a, err := all.EnsureApp(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[n] = a.ID
+	}
+	client := c.register(t, "Claude Code", appRedirect)
+	q := authorizeQuery(client, appRedirect)
+	q["resource"] = []string{c.issuer(), "app:shop", "app:blog"}
+	res, body := c.page(t, "/oauth/authorize?"+q.Encode())
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("authorize page: %d %s", res.StatusCode, body)
+	}
+	for _, app := range []string{"shop", "blog"} {
+		if !strings.Contains(body, `name="grant_app" value="`+app+`" checked`) {
+			t.Errorf("the page does not tick %s", app)
+		}
+	}
+	if strings.Contains(body, `value="wiki"`) {
+		t.Error("the page offers an app not asked for")
+	}
+	// Adding wiki is refused, and nothing redirects.
+	f := withDecision(q, "approve")
+	f["grant_app"] = []string{"shop", "wiki"}
+	if res, _ := c.post(t, "/oauth/authorize", f); res.StatusCode != http.StatusBadRequest || res.Header.Get("Location") != "" {
+		t.Errorf("adding wiki: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	// Unticking blog: the code is for shop alone, and redeems naming the
+	// same resources as the request.
+	f["grant_app"] = []string{"shop"}
+	res, body = c.post(t, "/oauth/authorize", f)
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("approve shop: %d %s", res.StatusCode, body)
+	}
+	loc, err := url.Parse(res.Header.Get("Location"))
+	if err != nil || loc.Query().Get("code") == "" {
+		t.Fatalf("approve Location = %q", res.Header.Get("Location"))
+	}
+	code, out := c.oauthForm(t, "/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {client},
+		"code": {loc.Query().Get("code")}, "code_verifier": {consentVerifier}, "redirect_uri": {appRedirect},
+		"resource": {c.issuer(), "app:blog", "app:shop"}})
+	if code != http.StatusOK {
+		t.Fatalf("redeem: %d %v", code, out)
+	}
+	gs, err := all.Grants(ctx, "")
+	if err != nil || len(gs) != 1 || len(gs[0].Apps) != 1 || gs[0].Apps[0] != ids["shop"] {
+		t.Errorf("grants = %+v %v, want one for shop", gs, err)
+	}
+}

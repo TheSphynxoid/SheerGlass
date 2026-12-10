@@ -365,9 +365,10 @@ func (s *Service) oauthClient(ctx context.Context, id string) (store.OAuthClient
 }
 
 // StartDevice starts a device authorisation (RFC 8628) for client with
-// the scopes asked (none is read) and the resource (already checked to be
-// this box, or ""). The device code and user code are returned only here;
-// both are stored hashed. Each request writes a row, and the CLI's client
+// the scopes asked (none is read) and the resource (boundResource of the
+// checked values: this box, the apps asked for, or ""). The apps are shown
+// to the person, who may untick them, never add one. The device code and
+// user code are returned only here; both are stored hashed. Each request writes a row, and the CLI's client
 // id is public: devicesPerHour succeed per address (from addr) an hour,
 // and none while maxPendingDeviceCodes codes wait for a person.
 func (s *Service) StartDevice(ctx context.Context, addr, clientID, scope, resource string) (DeviceStart, error) {
@@ -535,11 +536,17 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 	if c.LifetimeS <= 0 || c.OrgID == "" || c.AccountID == "" {
 		return OAuthTokens{}, invalidGrant("the code was not approved")
 	}
+	if resourceApps(c.Resource) != nil && c.Apps == nil {
+		// Apps were asked for but none consented to: never every app.
+		return OAuthTokens{}, invalidGrant("the code was not approved")
+	}
 	id, err := newOAuthID()
 	if err != nil {
 		return OAuthTokens{}, err
 	}
-	g := store.AgentGrant{ID: id, OrgID: c.OrgID, AccountID: c.AccountID, ClientID: c.ClientID, Scopes: c.Scopes,
+	// The grant's apps are those consented to (ids; nil when none were
+	// asked for: every app the person reaches).
+	g := store.AgentGrant{ID: id, OrgID: c.OrgID, AccountID: c.AccountID, ClientID: c.ClientID, Scopes: c.Scopes, Apps: c.Apps,
 		CreatedAt: now.UTC(), ExpiresAt: now.Add(time.Duration(c.LifetimeS) * time.Second).UTC()}
 	actx, actor, err := s.agentCtx(ctx, g)
 	if err != nil {
@@ -575,8 +582,11 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 		if res, err = s.issueTokens(ctx, tx, g, "", now); err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.grant.issue", Target: g.ID,
-			Data: map[string]any{"kind": c.Kind, "scopes": g.Scopes, "expires_at": g.ExpiresAt.Format(time.RFC3339)}})
+		data := map[string]any{"kind": c.Kind, "scopes": g.Scopes, "expires_at": g.ExpiresAt.Format(time.RFC3339)}
+		if g.Apps != nil {
+			data["app_ids"] = g.Apps
+		}
+		_, err = s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.grant.issue", Target: g.ID, Data: data})
 		return err
 	})
 	return res, err
@@ -585,8 +595,9 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 // ExchangeCode redeems an authorisation code (RFC 6749 §4.1.3 with PKCE):
 // the code is used once, whatever the outcome. It must be the client's,
 // approved, unexpired, for the same redirect URI, with the S256 verifier
-// of its challenge, and name the same resource it was bound to. A code
-// used before ends the grant it issued.
+// of its challenge, and name the same resource it was bound to (the same
+// apps too; one that named none may name none). A code used before ends
+// the grant it issued.
 func (s *Service) ExchangeCode(ctx context.Context, req CodeExchange) (OAuthTokens, error) {
 	if _, err := s.oauthClient(ctx, req.ClientID); err != nil {
 		return OAuthTokens{}, err
@@ -627,7 +638,8 @@ func (s *Service) ExchangeCode(ctx context.Context, req CodeExchange) (OAuthToke
 	case c.Challenge == "" || !validVerifier(req.Verifier) ||
 		subtle.ConstantTimeCompare([]byte(pkceS256(req.Verifier)), []byte(c.Challenge)) != 1:
 		return OAuthTokens{}, invalidGrant("code_verifier does not match the code challenge (S256)")
-	case c.Resource != "" && req.Resource != c.Resource:
+	case c.Resource != "" && req.Resource != c.Resource,
+		c.Resource == "" && resourceApps(req.Resource) != nil: // apps the request did not name
 		return OAuthTokens{}, invalidGrant("resource differs from the authorization request's")
 	}
 	return s.grantFromCode(ctx, c, now)
@@ -951,30 +963,96 @@ func noStore(w http.ResponseWriter, code int, v any) {
 }
 
 // form parses a form-encoded POST body; a parameter given twice is
-// invalid_request (RFC 6749 §3.1).
+// invalid_request (RFC 6749 §3.1), except resource, which RFC 8707 lets a
+// request repeat (r.PostForm["resource"] has them all).
 func oauthForm(w http.ResponseWriter, r *http.Request) (func(string) string, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthBody)
 	if err := r.ParseForm(); err != nil {
 		return nil, oauthErr(http.StatusBadRequest, "invalid_request", "the body must be a form (application/x-www-form-urlencoded)")
 	}
 	for k, v := range r.PostForm {
-		if len(v) > 1 {
+		if len(v) > 1 && k != "resource" {
 			return nil, oauthErr(http.StatusBadRequest, "invalid_request", "a parameter is given more than once: "+k)
 		}
 	}
 	return r.PostForm.Get, nil
 }
 
-// checkResource refuses a resource (RFC 8707) that does not name this box.
-func (h *oauthHandler) checkResource(res string) (string, error) {
-	if res == "" {
-		return "", nil
+const (
+	// appResource prefixes a resource (RFC 8707) that names an app of the
+	// organisation the person chooses: app:<name>.
+	appResource = "app:"
+	// maxResources caps the resource values of one request.
+	maxResources = 32
+)
+
+// parseResources reads a request's resource values (RFC 8707): this box's
+// issuer iss (a trailing slash allowed) and any number of app:<name>. It
+// returns the issuer ("" when it is not named) and the app names, sorted
+// and without repeats (nil for none). A value that is neither is refused
+// with bad, the reason; whether an app exists is not looked at here.
+func parseResources(iss string, values []string) (issuer string, apps []string, bad string) {
+	if len(values) > maxResources {
+		return "", nil, fmt.Sprintf("at most %d resources", maxResources)
 	}
-	iss := h.issuer()
-	if strings.TrimSuffix(res, "/") != iss {
-		return "", oauthErr(http.StatusBadRequest, "invalid_target", "resource must be this box: "+iss)
+	for _, v := range values {
+		switch {
+		case v == "":
+		case strings.HasPrefix(v, appResource):
+			name := strings.TrimPrefix(v, appResource)
+			if checkApp(name) != nil {
+				return "", nil, "an app resource is app:<name>, with an app's name"
+			}
+			if !slices.Contains(apps, name) {
+				apps = append(apps, name)
+			}
+		case iss != "" && strings.TrimSuffix(v, "/") == iss:
+			issuer = iss
+		default:
+			return "", nil, "resource must be this box (" + iss + ") or app:<name>"
+		}
 	}
-	return iss, nil
+	slices.Sort(apps)
+	return issuer, apps, ""
+}
+
+// boundResource is what a code binds of a request's resources: the issuer
+// ("" when not named) alone, as before apps could be named, or the issuer
+// and each app:<name>, sorted, space-separated. An exchange must name the
+// same.
+func boundResource(issuer string, apps []string) string {
+	if len(apps) == 0 {
+		return issuer
+	}
+	parts := make([]string, 0, len(apps)+1)
+	if issuer != "" {
+		parts = append(parts, issuer)
+	}
+	for _, a := range apps {
+		parts = append(parts, appResource+a)
+	}
+	return strings.Join(parts, " ")
+}
+
+// resourceApps are the app names a bound resource names (nil for none).
+func resourceApps(bound string) []string {
+	var apps []string
+	for _, f := range strings.Fields(bound) {
+		if name, ok := strings.CutPrefix(f, appResource); ok {
+			apps = append(apps, name)
+		}
+	}
+	return apps
+}
+
+// checkResource reads a request's resource values (RFC 8707): this box's
+// issuer and any number of app:<name>. Anything else is invalid_target.
+func (h *oauthHandler) checkResource(values []string) (issuer string, apps []string, err error) {
+	issuer, apps, bad := parseResources(h.issuer(), values)
+	if bad != "" {
+		return "", nil, oauthErr(http.StatusBadRequest, "invalid_target", bad)
+	}
+	return issuer, apps, nil
 }
 
 func (h *oauthHandler) serverMetadata(w http.ResponseWriter, _ *http.Request) {
@@ -1025,12 +1103,12 @@ func (h *oauthHandler) device(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, err)
 		return
 	}
-	res, err := h.checkResource(get("resource"))
+	iss, apps, err := h.checkResource(r.PostForm["resource"])
 	if err != nil {
 		oauthError(w, err)
 		return
 	}
-	d, err := h.s.StartDevice(r.Context(), ClientAddr(r), get("client_id"), get("scope"), res)
+	d, err := h.s.StartDevice(r.Context(), ClientAddr(r), get("client_id"), get("scope"), boundResource(iss, apps))
 	if err != nil {
 		oauthError(w, err)
 		return
@@ -1049,11 +1127,12 @@ func (h *oauthHandler) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, err)
 		return
 	}
-	res, err := h.checkResource(get("resource"))
+	iss, apps, err := h.checkResource(r.PostForm["resource"])
 	if err != nil {
 		oauthError(w, err)
 		return
 	}
+	res := boundResource(iss, apps)
 	ctx, client := r.Context(), get("client_id")
 	var tr OAuthTokens
 	switch get("grant_type") {

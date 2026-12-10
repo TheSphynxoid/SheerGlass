@@ -139,6 +139,7 @@ type Service struct {
 	// before the group is applied.
 	beforeDeployTx      atomic.Pointer[func()]
 	beforeGrantTx       atomic.Pointer[func()]       // CreateToken and putInvite, before their transaction
+	beforeTicketTx      atomic.Pointer[func()]       // useTicket, after its checks and before its transaction
 	beforeBackfillWrite atomic.Pointer[func() error] // backfillFragment, before its write; an error fails it
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]

@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // The oracle (perm_legacy_test.go) is v0.14.0's: the roles' bits as they
@@ -124,6 +126,163 @@ func TestScopesNeverExceedRole(t *testing.T) {
 	}
 	if authz.ScopeSet([]string{"builds"}, false) != 0 {
 		t.Error("builds scope maps to nothing yet")
+	}
+	scopesNeverExceedRoleOnApps(t)
+}
+
+// scopesNeverExceedRoleOnApps is TestScopesNeverExceedRole for tokens
+// limited to apps (tokens create --app), over two organisations with an x
+// and a y each: a member bound on x alone is refused a token for y, named,
+// exactly as for an app that does not exist; their token for x works on x
+// and answers y as unknown; an admin's integration token for x is limited
+// to x and never acts at organisation scope; a limit whose apps are gone
+// loads as no app, never every app.
+func scopesNeverExceedRoleOnApps(t *testing.T) {
+	r := newScopedReads(t)
+	f, svc := r.f, r.svc
+	ctx := context.Background()
+	xID := appIDOf(t, f.st, org, "x")
+	dee, err := svc.Authenticate(ctx, r.deeToken(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// y, outside dee's scope, is refused as an app that does not exist is,
+	// naming the app asked; so is shop's y, another organisation's.
+	yErr := func() error {
+		_, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "for-y", Scopes: []Scope{ScopeDeploy}, Apps: []string{"y"}})
+		return err
+	}()
+	noErr := func() error {
+		_, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "for-nosuch", Scopes: []Scope{ScopeDeploy}, Apps: []string{"nosuch"}})
+		return err
+	}()
+	wantKind(t, "token for y", yErr, KindNotFound)
+	wantKind(t, "token for nosuch", noErr, KindNotFound)
+	if yErr.Error() != `app "y" not found` || strings.Replace(noErr.Error(), "nosuch", "y", 1) != yErr.Error() {
+		t.Errorf("refusals differ: y %q, nosuch %q", yErr, noErr)
+	}
+	// Mixed with x, y is still refused; nothing was stored.
+	if _, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "for-xy", Scopes: []Scope{ScopeDeploy}, Apps: []string{"x", "y"}}); kindOf(err) != KindNotFound {
+		t.Errorf("token for x and y: %v, want y not found", err)
+	}
+	// An empty list is no app, refused; never every app.
+	if _, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "for-none", Scopes: []Scope{ScopeDeploy}, Apps: []string{}}); kindOf(err) != KindInvalid {
+		t.Errorf("token for no app: %v, want refused", err)
+	}
+	// Without --app, dee's token would act at organisation scope, beyond
+	// an app binding: refused, naming the scope.
+	if _, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "everywhere", Scopes: []Scope{ScopeDeploy}}); kindOf(err) != KindForbidden ||
+		!strings.Contains(err.Error(), `"deploy"`) {
+		t.Errorf("dee's token for every app: %v, want refused naming deploy", err)
+	}
+	// A scope beyond dee's role on x: refused, naming it.
+	if _, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "secrets-x", Scopes: []Scope{ScopeSecrets}, Apps: []string{"x"}}); kindOf(err) != KindForbidden ||
+		!strings.Contains(err.Error(), `"secrets"`) {
+		t.Errorf("dee's secrets token for x: %v, want refused naming secrets", err)
+	}
+
+	// dee's token for x: deploys x, answers y as unknown, holds nothing at
+	// organisation scope.
+	tok, err := svc.CreateToken(ctx, dee, TokenRequest{Name: "for-x", Scopes: []Scope{ScopeRead, ScopeDeploy}, Apps: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited, err := svc.Authenticate(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.can(ctx, limited, authz.Deploy, "x"); err != nil {
+		t.Errorf("dee's x token deploying x: %v", err)
+	}
+	for _, app := range []string{"y", "nosuch"} {
+		if err := svc.can(ctx, limited, authz.AppRead, app); kindOf(err) != KindNotFound || err.Error() != fmt.Sprintf("app %q not found", app) {
+			t.Errorf("dee's x token reading %s: %v, want not found", app, err)
+		}
+	}
+	if code, _, body := f.call(t, tok, "GET", "/v1/apps/y", "", nil); code != 404 {
+		t.Errorf("GET /v1/apps/y with dee's x token = %d %s, want 404", code, body)
+	}
+	if code, _, body := f.call(t, tok, "GET", "/v1/apps/x", "", nil); code != 200 {
+		t.Errorf("GET /v1/apps/x with dee's x token = %d %s, want 200", code, body)
+	}
+	if s := orgSet(limited.Access, org); s != 0 {
+		t.Errorf("dee's x token holds %v at organisation scope", s.Names())
+	}
+	stored, err := svc.Tokens(ctx, dee)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range stored {
+		if v.Name == "for-x" && (len(v.AppLimit) != 1 || v.AppLimit[0] != "x") {
+			t.Errorf("listed for-x with apps %v, want [x]", v.AppLimit)
+		}
+		if v.Name == "laptop" && v.AppLimit != nil {
+			t.Errorf("listed laptop with apps %v, want every app (nil)", v.AppLimit)
+		}
+	}
+	if e, ok := findEntry(f.auditActions(t), "token.create"); !ok || e.Data["apps"] != "x" {
+		t.Errorf("token.create entry = %+v (%v), want apps x", e, ok)
+	}
+
+	// An admin's integration token for x: limited to x, never acting at
+	// organisation scope (an org-only permission is refused, whatever the
+	// request names).
+	ada := putMember(t, f.st, org, "ada", RoleAdmin, false)
+	adaActor, err := svc.Authenticate(ctx, putToken(t, f.st, org, ada.ID, kindPersonal, "ada-laptop", []string{"deploy", "write"}, time.Time{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	integ, err := svc.CreateToken(ctx, adaActor, TokenRequest{Name: "ci-x", Scopes: []Scope{ScopeDeploy, ScopeWrite}, Integration: true, Apps: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ia, err := svc.Authenticate(ctx, integ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.can(ctx, ia, authz.Deploy, "x"); err != nil {
+		t.Errorf("integration token for x deploying x: %v", err)
+	}
+	if err := svc.can(ctx, ia, authz.Deploy, "y"); kindOf(err) != KindNotFound {
+		t.Errorf("integration token for x deploying y: %v, want not found", err)
+	}
+	for _, perm := range authz.All() {
+		if !perm.OrgOnly() {
+			continue
+		}
+		for _, app := range []string{"", "x"} {
+			if err := svc.can(ctx, ia, perm, app); err == nil {
+				t.Errorf("integration token for x holds %s (app %q)", perm, app)
+			}
+		}
+	}
+	if got := authorizer.Apps(ctx, ia.Access, authz.Deploy, org); got.All || len(got.IDs) != 1 || got.IDs[0] != xID {
+		t.Errorf("integration token for x deploys on %+v, want x alone", got)
+	}
+	// An admin may limit a token to y too; shop's apps are not this
+	// organisation's.
+	if _, err := svc.CreateToken(ctx, adaActor, TokenRequest{Name: "ci-y", Scopes: []Scope{ScopeRead}, Integration: true, Apps: []string{"y"}}); err != nil {
+		t.Errorf("admin's token for y: %v", err)
+	}
+
+	// A limit whose apps are all gone (a stored empty list) loads as no
+	// app, never every app.
+	gone := putToken(t, f.st, org, ada.ID, kindPersonal, "gone", []string{"read", "deploy"}, time.Time{})
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE api_tokens SET apps='[]' WHERE name='gone'`); err != nil {
+		t.Fatal(err)
+	}
+	ga, err := svc.Authenticate(ctx, gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ga.Access.Limits) == 0 || ga.Access.Limits[0].Apps == nil || len(ga.Access.Limits[0].Apps) != 0 {
+		t.Fatalf("a token limited to no app loads with %+v", ga.Access.Limits)
+	}
+	for _, app := range []string{"x", "y"} {
+		if err := svc.can(ctx, ga, authz.AppRead, app); kindOf(err) != KindNotFound {
+			t.Errorf("a token limited to no app reading %s: %v, want not found", app, err)
+		}
 	}
 }
 

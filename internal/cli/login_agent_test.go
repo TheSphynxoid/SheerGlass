@@ -96,7 +96,7 @@ func (e *agentEnv) approve(t *testing.T, account string, scopes ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.ApproveCode(context.Background(), hashHex(dc), api.DefaultOrg, acc.ID, scopes, int64((8 * time.Hour).Seconds())); err != nil {
+	if err := e.st.ApproveCode(context.Background(), hashHex(dc), api.DefaultOrg, acc.ID, scopes, nil, int64((8 * time.Hour).Seconds())); err != nil {
 		t.Fatal(err)
 	}
 }
