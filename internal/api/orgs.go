@@ -126,8 +126,7 @@ type (
 // An integration token never may.
 func isManager(ctx context.Context, st *store.Store, a Actor) (bool, error) {
 	p, err := freshAccess(ctx, st, a)
-	var se *ServiceError
-	if errors.As(err, &se) {
+	if notAMember(err) {
 		return false, nil
 	}
 	if err != nil {

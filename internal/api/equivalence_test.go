@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // testAccess is account's access in org as a binding of role at
@@ -221,7 +222,9 @@ func newAllows(ctx context.Context, svc *Service, actor Actor, c Check) bool {
 
 // An integration token, with write or with admin, never manages tokens:
 // it sees no token but its own (it has none), cannot revoke another's,
-// cannot make an integration token and cannot change a member.
+// cannot make an integration token, cannot change a member and cannot
+// invite anyone (v0.14.0's callerRole refused it a member's token's
+// powers).
 func TestIntegrationTokenNeverManages(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ada := putMember(t, f.st, org, "ada", RoleOwner, false)
@@ -241,7 +244,7 @@ func TestIntegrationTokenNeverManages(t *testing.T) {
 	if adasID == "" {
 		t.Fatal("ada's token not found")
 	}
-	for _, scopes := range [][]string{{"write"}, {"admin"}, {"read", "deploy", "write", "secrets", "admin"}} {
+	for _, scopes := range [][]string{{"write"}, {"deploy", "write"}, {"admin"}, {"read", "deploy", "write", "secrets", "admin"}} {
 		tok := putToken(t, f.st, org, "", kindIntegration, "ci-"+strings.Join(scopes, "-"), scopes, time.Time{})
 		code, body := getAs(t, f, "/v1/tokens", tok)
 		if code == http.StatusOK && strings.Contains(body, "ada-laptop") {
@@ -259,6 +262,15 @@ func TestIntegrationTokenNeverManages(t *testing.T) {
 		if code, msg := postAs(t, f, http.MethodPut, "/v1/org/members/vera", tok, `{"role":"deployer"}`); code != http.StatusForbidden {
 			t.Errorf("%v: PUT /v1/org/members/vera = %d %q, want 403", scopes, code, msg)
 		}
+		for _, role := range []string{"viewer", "deployer"} {
+			if code, msg := postAs(t, f, http.MethodPost, "/v1/org/invites", tok, `{"role":"`+role+`"}`); code != http.StatusForbidden {
+				t.Errorf("%v: POST /v1/org/invites %s = %d %q, want 403", scopes, role, code, msg)
+			}
+		}
+	}
+	var invites int
+	if err := f.st.Q().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM invites`).Scan(&invites); err != nil || invites != 0 {
+		t.Errorf("%d invites, %v; want none", invites, err)
 	}
 	// ada's token is still there, vera still a viewer.
 	if _, err := f.st.APITokenByID(context.Background(), org, adasID); err != nil {
@@ -292,4 +304,196 @@ func getAs(t *testing.T, f *fixture, path, tok string) (int, string) {
 		}
 	}
 	return res.StatusCode, b.String()
+}
+
+// equivMasks are the scope subsets the in-method comparison mints tokens
+// with: none, each scope alone, the combinations the checks tell apart,
+// and all six.
+var equivMasks = [][]string{
+	{}, {"read"}, {"deploy"}, {"write"}, {"secrets"}, {"builds"}, {"admin"},
+	{"read", "write"}, {"write", "secrets"}, {"read", "deploy", "secrets"},
+	{"read", "deploy", "write", "secrets"}, {"read", "deploy", "write", "secrets", "builds", "admin"},
+}
+
+// The checks the method bodies make beyond MethodPerms (who may invite,
+// give a role, remove a member, create a token or an integration token,
+// see and revoke others' tokens and grants) allow exactly what v0.14.0's
+// did (perm_legacy_test.go freezes them), for every principal kind: tokens
+// of each kind, agents, the box, platform tokens and UI sessions, of every
+// role and of operator accounts. The one exception is the owner's
+// decision on tokens.manage, and it must match something.
+func TestInMethodChecksMatchLegacy(t *testing.T) {
+	exception := "tokens.manage: a token without write or admin no longer manages others' tokens (owner decision 2, 2026-12-09)"
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	victim := putMember(t, f.st, org, "eq-victim", RoleViewer, false)
+	victimToken := func() string {
+		name := fmt.Sprintf("eq-victim-%d", time.Now().UnixNano())
+		putToken(t, f.st, org, victim.ID, kindPersonal, name, []string{"read"}, time.Time{})
+		ts, err := f.st.APITokens(ctx, org)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tk := range ts {
+			if tk.Name == name {
+				return tk.ID
+			}
+		}
+		t.Fatal("the victim's token was not stored")
+		return ""
+	}
+	victimGrant := func() string { return putAgent(t, f.st, org, victim.ID, []string{"read"}, time.Time{}).GrantID }
+	tokID, grantID := victimToken(), victimGrant()
+	roles := []Role{RoleOwner, RoleAdmin, RoleDeployer, RoleViewer}
+	for _, r := range roles {
+		putMember(t, f.st, org, "eq-target-"+string(r), r, false)
+	}
+	type principal struct {
+		label  string
+		actor  Actor
+		legacy legacyActor
+		role   Role // the account's role, "" when it has none
+		limits bool // narrowed by a token's or grant's scopes
+		scopes []string
+	}
+	var ps []principal
+	n := 0
+	for _, role := range roles {
+		lr := legacyRole(role)
+		member := putMember(t, f.st, org, "im-"+string(role), role, false)
+		op := putMember(t, f.st, org, "im-op-"+string(role), role, true)
+		for _, acc := range []store.Account{member, op} {
+			a, err := svc.SessionActor(ctx, acc.ID, org)
+			if err != nil {
+				t.Fatal(err)
+			}
+			la := legacyActor{org: org, account: acc.ID, name: acc.Name, perms: lr.Perms(), role: lr}
+			if acc.Operator {
+				la.perms |= legacyPermOperator
+			}
+			ps = append(ps, principal{label: "session of " + acc.Name, actor: a, legacy: la, role: role})
+		}
+		for _, names := range equivMasks {
+			sc, err := ParseScopes(names)
+			if err != nil {
+				t.Fatal(err)
+			}
+			admin := slices.Contains(sc, ScopeAdmin)
+			for _, k := range []struct {
+				kind string
+				acc  store.Account
+			}{{kindPersonal, member}, {kindPersonal, op}, {kindLegacyOwner, member}, {kindLegacyOwner, op}, {kindAgent, op}} {
+				n++
+				var tok string
+				la := legacyActor{org: org, account: k.acc.ID, name: k.acc.Name, perms: legacyClamp(lr, sc), role: lr}
+				if k.kind == kindAgent {
+					tok = putAgent(t, f.st, org, k.acc.ID, names, time.Time{}).Token
+					la.agent = true
+				} else {
+					tok = putToken(t, f.st, org, k.acc.ID, k.kind, fmt.Sprintf("im-%d", n), names, time.Time{})
+					if k.acc.Operator && admin {
+						la.perms |= legacyPermOperator
+					}
+				}
+				p, err := svc.authenticate(ctx, tok)
+				if err != nil {
+					t.Fatalf("%s %s %v: %v", k.kind, k.acc.Name, names, err)
+				}
+				ps = append(ps, principal{label: fmt.Sprintf("%s of %s %v", k.kind, k.acc.Name, names), actor: p.as(ctx),
+					legacy: la, role: role, limits: true, scopes: names})
+			}
+			if role != RoleOwner {
+				continue // the kinds below have no account role
+			}
+			accountless := []struct {
+				kind, org, account string
+				legacy             legacyActor
+				ok                 bool
+			}{
+				{kindLegacyOwner, org, "", legacyActor{org: org, name: ActorOwner, perms: legacyOwnerPerms | legacyPermOperator}, true},
+				{kindIntegration, org, "", legacyActor{org: org, perms: legacyScopePerms(sc) & legacyRoleAdmin.Perms()}, true},
+				{kindBox, org, "", legacyActor{org: org, name: actorBox, perms: legacyPermRead | legacyPermOperator}, true},
+				{kindPersonal, "", op.ID, legacyActor{account: op.ID, name: op.Name, perms: legacyPermOperator}, admin},
+			}
+			for _, k := range accountless {
+				n++
+				tok := putToken(t, f.st, k.org, k.account, k.kind, fmt.Sprintf("im-%d", n), names, time.Time{})
+				p, err := svc.authenticate(ctx, tok)
+				if (err == nil) != k.ok {
+					t.Fatalf("%s %v: authenticate = %v", k.kind, names, err)
+				}
+				if err != nil {
+					continue
+				}
+				a := p.as(ctx)
+				k.legacy.name = a.Name
+				ps = append(ps, principal{label: fmt.Sprintf("%s %q %v", k.kind, a.Name, names), actor: a, legacy: k.legacy,
+					limits: k.kind == kindIntegration, scopes: names})
+			}
+		}
+	}
+	excepted, compared := 0, 0
+	for _, p := range ps {
+		a, la := p.actor, p.legacy
+		// readOnly: the principal's narrowing lacks write and admin, the
+		// owner decision's case, for an owner or an admin.
+		readOnly := p.limits && !slices.Contains(p.scopes, "write") && !slices.Contains(p.scopes, "admin") &&
+			(p.role == RoleOwner || p.role == RoleAdmin)
+		check := func(what string, now, was, manages bool) {
+			t.Helper()
+			compared++
+			if now == was {
+				return
+			}
+			if manages && was && !now && readOnly {
+				excepted++
+				return
+			}
+			t.Errorf("%s: %s allowed %v, v0.14.0 %v", p.label, what, now, was)
+		}
+		for _, r := range roles {
+			_, err := svc.CreateInvite(ctx, a, r)
+			check("CreateInvite "+string(r), err == nil, legacyCreateInvite(la, legacyRole(r)), false)
+			_, err = svc.SetMemberRole(ctx, a, "eq-target-"+string(r), r)
+			check("SetMemberRole "+string(r), err == nil, legacySetMemberRole(la, legacyRole(r)), false)
+		}
+		_, err := svc.RemoveMember(ctx, a, "eq-no-such-member")
+		if err != nil && kindOf(err) != KindNotFound && kindOf(err) != KindForbidden {
+			t.Fatalf("%s: RemoveMember: %v", p.label, err)
+		}
+		check("RemoveMember", kindOf(err) == KindNotFound, legacyRemoveMember(la), false)
+		for _, sc := range []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeBuilds, ScopeAdmin} {
+			n++
+			_, err := svc.CreateToken(ctx, a, TokenRequest{Name: fmt.Sprintf("c%d", n), Scopes: []Scope{sc}})
+			check("CreateToken "+string(sc), err == nil, legacyCreateToken(la, sc, false), false)
+		}
+		for _, sc := range []Scope{ScopeRead, ScopeWrite, ScopeAdmin} {
+			n++
+			_, err := svc.CreateToken(ctx, a, TokenRequest{Name: fmt.Sprintf("c%d", n), Scopes: []Scope{sc}, Integration: true})
+			check("CreateToken integration "+string(sc), err == nil, legacyCreateToken(la, sc, true), true)
+		}
+		ts, err := svc.Tokens(ctx, a)
+		check("Tokens (others')", err == nil && slices.ContainsFunc(ts, func(v TokenView) bool { return v.ID == tokID }),
+			legacySeesOthersTokens(la), true)
+		err = svc.RevokeToken(ctx, a, tokID)
+		check("RevokeToken (another's)", err == nil, legacyRevokesOthersToken(la), true)
+		if err == nil {
+			tokID = victimToken()
+		}
+		gs, err := svc.Grants(ctx, a)
+		check("Grants (others')", err == nil && slices.ContainsFunc(gs, func(v GrantView) bool { return v.ID == grantID }),
+			legacySeesOthersGrants(la), true)
+		err = svc.RevokeGrant(ctx, a, grantID)
+		check("RevokeGrant (another's)", err == nil, legacyRevokesOthersGrant(la), true)
+		if err == nil {
+			grantID = victimGrant()
+		}
+	}
+	if excepted == 0 {
+		t.Errorf("the exception %q matched nothing: remove it", exception)
+	}
+	if compared < 5000 {
+		t.Errorf("compared only %d checks; the test is broken", compared)
+	}
 }

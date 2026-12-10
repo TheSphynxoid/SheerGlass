@@ -43,8 +43,13 @@ func TestScopesNeverExceedRole(t *testing.T) {
 					sc = append(sc, s)
 				}
 			}
-			got := orgSet(testAccess(org, "acc", r, sc...), org)
-			if len(sc) > 0 && got != authz.ScopeSet(sc, false)&roleSet(r) {
+			p := testAccess(org, "acc", r)
+			p.Limits = []authz.Limit{{Perms: authz.ScopeSet(sc, false)}}
+			got := orgSet(p, org)
+			if len(sc) == 0 && got != 0 {
+				t.Errorf("token of %s with no scopes holds %v, want nothing", r, got.Names())
+			}
+			if got != authz.ScopeSet(sc, false)&roleSet(r) {
 				t.Errorf("token of %s scoped %v holds %v, want the scopes' permissions within the role's", r, sc, got.Names())
 			}
 			if !roleSet(r).Covers(got) {

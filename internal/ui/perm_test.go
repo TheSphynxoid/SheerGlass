@@ -98,7 +98,9 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 			case api.CheckNone:
 				ok = true
 			case api.CheckMember:
-				ok = kind != api.CheckNone
+				// A platform route needs the operator flag alone: a session of
+				// no organisation is a member of none.
+				ok = kind != api.CheckNone && rt.guard != platform
 			case api.CheckOperator:
 				ok = kind == api.CheckOperator
 			default:

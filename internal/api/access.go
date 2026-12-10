@@ -143,11 +143,16 @@ func orgOwnerAccess(org string, limits ...authz.Limit) authz.Principal {
 // re-read.
 func freshAccess(ctx context.Context, st *store.Store, a Actor) (authz.Principal, error) {
 	if a.Account == "" {
+		if a.Name != ActorOwner {
+			// An integration token, the box: no member's token (v0.14.0's
+			// callerRole refused them the same way).
+			return authz.Principal{}, errNotAMembersToken
+		}
 		return a.Access, nil
 	}
 	p, err := loadAccessIn(ctx, st, a.Org, a.Account, a.Access.Limits...)
 	if errors.Is(err, errNotMember) {
-		return authz.Principal{}, serviceErr(KindForbidden, "forbidden: you are not a member of this organisation")
+		return authz.Principal{}, errNotAMember
 	}
 	if err != nil {
 		return authz.Principal{}, err
@@ -155,6 +160,18 @@ func freshAccess(ctx context.Context, st *store.Store, a Actor) (authz.Principal
 	p.Agent, p.Integration = a.Access.Agent, a.Access.Integration
 	return p, nil
 }
+
+// freshAccess's refusals: an account that is not a member of the
+// organisation now, and an actor with no account that is not the legacy
+// owner (an integration token, the box). Only these read as "not a
+// manager" or "not an owner" (isManager, isOrgOwner).
+var (
+	errNotAMember       = &ServiceError{Kind: KindForbidden, Message: "forbidden: you are not a member of this organisation"}
+	errNotAMembersToken = &ServiceError{Kind: KindForbidden, Message: "forbidden: this needs a member's token, not an integration token"}
+)
+
+// notAMember reports whether err is one of freshAccess's refusals.
+func notAMember(err error) bool { return err == errNotAMember || err == errNotAMembersToken }
 
 // allows reports whether p may do perm in org at organisation scope.
 func allows(p authz.Principal, org string, perm authz.Permission) bool {
@@ -295,8 +312,7 @@ func needMember(a Actor) error {
 // legacy owner by its own access).
 func isOrgOwner(ctx context.Context, st *store.Store, a Actor) (bool, error) {
 	p, err := freshAccess(ctx, st, a)
-	var se *ServiceError
-	if errors.As(err, &se) {
+	if notAMember(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -350,14 +366,19 @@ var readPerms = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.
 
 // IsWrite reports whether c asks for more than reading: a refused write is
 // audited as auth.refuse, a refused read is not.
-func (c Check) IsWrite() bool {
-	switch c.Kind {
+func (c Check) IsWrite() bool { return isWrite(c.Kind, authz.SetOf(c.Perm)) }
+
+// isWrite is the one write classifier: a check of kind for perms asks for
+// more than reading (the operator flag, or a permission beyond viewer's
+// reads).
+func isWrite(kind CheckKind, perms authz.Set) bool {
+	switch kind {
 	case CheckOperator:
 		return true
 	case CheckNone, CheckMember:
 		return false
 	}
-	return !readPerms.Covers(authz.SetOf(c.Perm))
+	return !readPerms.Covers(perms)
 }
 
 // HoldsAll reports whether a holds every permission of set in its

@@ -134,6 +134,11 @@ func routeHandlerName(h any) string {
 func TestRoutePermCoversReachedMethods(t *testing.T) {
 	tokenless := []string{"POST /v1/nodes/register", "POST /v1/signin", "POST /v1/invites/accept", "POST /v1/account/totp"}
 	ix := apiIndex(t)
+	for k := range apiNotServiceCalls {
+		if fn, _, _ := strings.Cut(k, " "); !ix.Has(fn) {
+			t.Errorf("apiNotServiceCalls %q: no function %s", k, fn)
+		}
+	}
 	names := slices.Sorted(maps.Keys(MethodPerms))
 	for _, rt := range routeTable {
 		name := routeHandlerName(rt.h)

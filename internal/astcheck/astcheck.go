@@ -70,8 +70,10 @@ type Index struct {
 	recvs []string
 	// NotCalls, when set, names selectors that share a name in names but
 	// are known not to be the method (a struct field of the same name):
-	// NotCalls(in, name) true for the function key in drops that hit, and
-	// the selector is not followed either (it calls nothing).
+	// NotCalls(in, name) true for the function key in drops the hit of a
+	// selector that is not a call's function, and does not follow it (a
+	// field read calls nothing). A selector in a call's function position
+	// is always counted and followed: a real call is never hidden.
 	NotCalls func(in, name string) bool
 }
 
@@ -125,12 +127,11 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 			return
 		}
 		trail = append(slices.Clip(trail), key)
+		isHit := func(name string) bool { return slices.Contains(names, name) }
 		notCall := func(name string) bool {
 			return slices.Contains(names, name) && ix.NotCalls != nil && ix.NotCalls(key, name)
 		}
-		isHit := func(name string) bool {
-			return slices.Contains(names, name) && !notCall(name)
-		}
+		callFuns := map[*ast.SelectorExpr]bool{}
 		// Calls first, then every selector (method values such as
 		// u.render or (*UI).x passed as arguments).
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -143,9 +144,7 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 			}
 			switch fn := c.Fun.(type) {
 			case *ast.SelectorExpr:
-				if notCall(fn.Sel.Name) {
-					return true
-				}
+				callFuns[fn] = true
 				if isHit(fn.Sel.Name) {
 					stopped = hit(fn.Sel.Name, trail)
 					return !stopped
@@ -160,7 +159,7 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 			if stopped {
 				return false
 			}
-			if sel, ok := n.(*ast.SelectorExpr); ok && !notCall(sel.Sel.Name) {
+			if sel, ok := n.(*ast.SelectorExpr); ok && (callFuns[sel] || !notCall(sel.Sel.Name)) {
 				if isHit(sel.Sel.Name) {
 					stopped = hit(sel.Sel.Name, trail)
 				} else {

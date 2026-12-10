@@ -105,15 +105,7 @@ func (a access) permNames() []string { return a.perms.Names() }
 
 // isWrite reports whether a route of access a changes something: a refusal
 // of it is audited.
-func (a access) isWrite() bool {
-	switch a.check {
-	case CheckOperator:
-		return true
-	case CheckMember, CheckNone:
-		return false
-	}
-	return !readPerms.Covers(a.perms)
-}
+func (a access) isWrite() bool { return isWrite(a.check, a.perms) }
 
 // routeTable is every API route. NewServer registers it and Routes lists it,
 // so the two cannot drift apart.

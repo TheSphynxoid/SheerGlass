@@ -290,3 +290,113 @@ var legacyMethodPerms = map[string]legacyPerm{
 	"RequestUpdate":       legacyPermOperator,
 	"SelfBackupTarget":    legacyPermOperator,
 }
+
+// The in-method checks of v0.14.0 (orgs.go and grants.go at 1a9e018), frozen
+// as predicates over what the actor was then: the checks the method bodies
+// made beyond MethodPerms (needPerm, callerRole, isManager, refuseAgent and
+// the account checks). TestInMethodChecksMatchLegacy compares today's
+// methods with them.
+
+// legacyActor is an actor as v0.14.0 saw it.
+type legacyActor struct {
+	org, account, name string
+	perms              legacyPerm
+	agent              bool
+	role               legacyRole // the account's membership role, "" for none
+}
+
+// legacyNeedPerm is v0.14.0's needPerm.
+func legacyNeedPerm(a legacyActor, need legacyPerm) bool {
+	if a.org == "" && need != legacyPermOperator {
+		return false
+	}
+	return a.perms.Has(need)
+}
+
+// legacyCallerRole is v0.14.0's callerRole: the account's membership, or
+// owner for the account-less legacy owner token; none for an integration
+// token (or the box).
+func legacyCallerRole(a legacyActor) (legacyRole, bool) {
+	if a.account == "" {
+		if a.name == ActorOwner && a.perms.Has(legacyOwnerPerms) {
+			return legacyRoleOwner, true
+		}
+		return "", false
+	}
+	return a.role, a.role != ""
+}
+
+// legacyIsManager is v0.14.0's isManager.
+func legacyIsManager(a legacyActor) bool {
+	cr, ok := legacyCallerRole(a)
+	return ok && (cr == legacyRoleOwner || cr == legacyRoleAdmin)
+}
+
+// legacyScopeNeeds is v0.14.0's scopeNeeds.
+func legacyScopeNeeds(sc Scope) legacyPerm {
+	if sc == ScopeAdmin {
+		return legacyAdminPerms
+	}
+	return legacyScopePerms([]Scope{sc})
+}
+
+// legacyCreateInvite is whether v0.14.0's CreateInvite let a invite as r.
+func legacyCreateInvite(a legacyActor, r legacyRole) bool {
+	if a.agent || !legacyNeedPerm(a, legacyPermWrite) || r.Perms() == 0 {
+		return false
+	}
+	cr, ok := legacyCallerRole(a)
+	if !ok || cr != legacyRoleOwner && cr != legacyRoleAdmin {
+		return false
+	}
+	return (cr.Perms() & a.perms).Has(r.Perms())
+}
+
+// legacySetMemberRole is whether v0.14.0's SetMemberRole let a give r.
+func legacySetMemberRole(a legacyActor, r legacyRole) bool {
+	if !legacyNeedPerm(a, legacyPermMembers) || r.Perms() == 0 {
+		return false
+	}
+	cr, ok := legacyCallerRole(a)
+	return ok && (cr.Perms() & a.perms).Has(r.Perms())
+}
+
+// legacyRemoveMember is whether v0.14.0's RemoveMember let a remove a
+// member (the last-owner rule aside).
+func legacyRemoveMember(a legacyActor) bool { return legacyNeedPerm(a, legacyPermMembers) }
+
+// legacyCreateToken is whether v0.14.0's CreateToken let a create a token
+// scoped sc, an integration token when integration.
+func legacyCreateToken(a legacyActor, sc Scope, integration bool) bool {
+	if a.agent || !legacyNeedPerm(a, legacyPermRead) {
+		return false
+	}
+	if !integration && a.account == "" {
+		return false
+	}
+	cr, ok := legacyCallerRole(a)
+	if !ok || integration && cr != legacyRoleOwner && cr != legacyRoleAdmin {
+		return false
+	}
+	return (cr.Perms() & a.perms).Has(legacyScopeNeeds(sc))
+}
+
+// legacySeesOthersTokens is whether v0.14.0's Tokens listed others' tokens
+// to a; legacyRevokesOthersToken whether RevokeToken let a revoke one.
+func legacySeesOthersTokens(a legacyActor) bool {
+	return legacyNeedPerm(a, legacyPermRead) && legacyIsManager(a)
+}
+
+func legacyRevokesOthersToken(a legacyActor) bool {
+	return legacyNeedPerm(a, legacyPermRead) && legacyIsManager(a)
+}
+
+// legacySeesOthersGrants is whether v0.14.0's Grants listed others' grants
+// to a; legacyRevokesOthersGrant whether RevokeGrant let a revoke one.
+func legacySeesOthersGrants(a legacyActor) bool {
+	return legacyNeedPerm(a, legacyPermRead) && legacyIsManager(a)
+}
+
+func legacyRevokesOthersGrant(a legacyActor) bool {
+	return !a.agent && legacyNeedPerm(a, legacyPermRead) && legacyIsManager(a)
+}
