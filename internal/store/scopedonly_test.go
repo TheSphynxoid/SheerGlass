@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,9 +36,9 @@ var scopeAllowlist = []allowed{
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{}
 
-// maxTransitional is the most entries transitional may hold. It only
-// falls: lower it with every entry removed. Raising it, or adding an
-// entry, needs the owner's review.
+// maxTransitional is how many entries transitional holds, exactly. It only
+// falls: lower it in the commit that removes an entry. Raising it, or
+// adding an entry, needs the owner's review.
 const maxTransitional = 142
 
 // transitional lists the sites that reached owned tables without a handle
@@ -232,8 +233,8 @@ func TestStoreScopedOnly(t *testing.T) {
 		}
 		storeOK[site{a.file, a.fn}] = true
 	}
-	if len(transitional) > maxTransitional {
-		t.Errorf("transitional holds %d entries, more than maxTransitional (%d): it only shrinks; move the new site behind store.For", len(transitional), maxTransitional)
+	if len(transitional) != maxTransitional {
+		t.Errorf("transitional holds %d entries, maxTransitional says %d: the list only shrinks; lower maxTransitional with each entry removed, and move a new site behind store.For instead of listing it", len(transitional), maxTransitional)
 	}
 	trans := map[site]bool{}
 	for _, s := range transitional {
@@ -312,6 +313,8 @@ type Store struct{ q Querier }
 func (s *Store) Q() Querier { return s.q }
 func (s *Store) DB() Querier { return s.q }
 func (s *Store) Specs() { s.q.Exec("SELECT raw FROM specs WHERE org_id=?") }
+func (s *Store) Lower() { s.q.Exec("select raw from (secrets) where org_id=?") }
+func (s *Store) Prose() error { return errors.New("store: specs and secrets are owned") }
 type Scope struct{}
 type AppSet struct{}
 func NewScope(org string, a AppSet) Scope { return Scope{} }
@@ -345,6 +348,7 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 	}
 	for _, want := range []string{
 		"store internal/store/store.go Store.Specs",
+		"store internal/store/store.go Store.Lower",
 		"raw internal/api/api.go Service.Raw",
 		"scope internal/api/api.go Service.Handle",
 		"scope internal/api/api.go Loose",
@@ -359,6 +363,7 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 	}
 	for _, not := range []string{
 		"sql internal/store/store.go Scoped.Specs",
+		"store internal/store/store.go Store.Prose",
 		"store internal/store/store.go Scoped.Specs",
 		"raw internal/api/api.go Service.Handle",
 		"sql internal/api/api.go Service.Handle",
@@ -543,17 +548,16 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 		scopedFn := inStore && scopedRecvs[recv]
 		folded := map[*ast.BasicLit]bool{}
 		checkSQL := func(q string) {
+			if inStore && !scopedFn {
+				if owned := storeSQLTables(q); len(owned) > 0 {
+					add("store", "names owned table "+owned[0]+" outside a scoped handle")
+				}
+				return
+			}
 			if !looksLikeSQL(q) {
 				return
 			}
-			owned := ownedTablesIn(q)
-			if len(owned) == 0 {
-				return
-			}
-			switch {
-			case inStore && !scopedFn:
-				add("store", "names owned table "+owned[0]+" outside a scoped handle")
-			case countParam(sqlTokens(q), markOrg) == 0:
+			if owned := ownedTablesIn(q); len(owned) > 0 && countParam(sqlTokens(q), markOrg) == 0 {
 				add("sql", "SQL names owned table "+owned[0]+" without "+markOrg)
 			}
 		}
@@ -639,6 +643,35 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 // lower case slips this scan, but not the handle's own check at run time.
 var sqlKeywords = map[string]bool{"SELECT": true, "INSERT": true, "UPDATE": true,
 	"FROM": true, "JOIN": true, "INTO": true, "WHERE": true, "VALUES": true}
+
+// storeSQLTables is the rule inside internal/store, where an unscoped
+// method's SQL runs raw and no handle checks it at run time: an owned table
+// named directly after FROM, JOIN, INTO or UPDATE (any case, through
+// parentheses and a schema name), whatever case the rest is in.
+func storeSQLTables(q string) []string {
+	toks := sqlTokens(q)
+	var out []string
+	for _, r := range ownedRefs(toks) {
+		p := r.pos - 1
+		if p >= 1 && toks[p].punct(".") {
+			p -= 2
+		}
+		for p >= 0 && toks[p].punct("(") {
+			p--
+		}
+		if p < 0 {
+			continue
+		}
+		switch {
+		case toks[p].is("from"), toks[p].is("join"), toks[p].is("into"), toks[p].is("update"),
+			p >= 2 && toks[p-1].is("or") && toks[p-2].is("update"):
+			if !slices.Contains(out, r.name) {
+				out = append(out, r.name)
+			}
+		}
+	}
+	return out
+}
 
 func looksLikeSQL(q string) bool {
 	for _, t := range sqlTokens(q) {

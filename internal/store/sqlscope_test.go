@@ -147,6 +147,23 @@ func TestScopedQRefuses(t *testing.T) {
 		{"another sigil on a marker", `SELECT raw FROM specs WHERE org_id=:sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
 		{"ATTACH", `ATTACH 'x.db' AS y`, nil, ErrUnscopedSQL, false},
 
+		// The re-review's bypasses (round 3).
+		{"RIGHT JOIN with the markers in ON", `SELECT s.raw FROM orgs o RIGHT JOIN specs s ON s.org_id=@sg_org AND ` + AppPredicate("s.app"),
+			nil, ErrUnscopedSQL, false},
+		{"FULL JOIN with the markers in ON", `SELECT s.raw FROM orgs o FULL OUTER JOIN specs s ON s.org_id=@sg_org AND ` + AppPredicate("s.app"),
+			nil, ErrUnscopedSQL, false},
+		{"duplicate app argument", insertSecret, []any{sql.Named("app", "b"), sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"duplicate argument, other case", insertSecret, []any{sql.Named("app", "a"), sql.Named("APP", "b")}, ErrUnscopedSQL, false},
+		{"sqlite_dbpage read", `SELECT count(*), sum(instr(data,'o2/a')>0) FROM sqlite_dbpage`, nil, ErrUnscopedSQL, false},
+		{"sqlite_dbpage update", `UPDATE sqlite_dbpage SET data=data WHERE pgno=1`, nil, ErrUnscopedSQL, false},
+		{"quoted sqlite_dbpage", `SELECT data FROM "SQLITE_DBPAGE"`, nil, ErrUnscopedSQL, false},
+		{"dbstat", `SELECT * FROM dbstat`, nil, ErrUnscopedSQL, false},
+		{"pragma function", `SELECT name FROM pragma_table_info('specs')`, nil, ErrUnscopedSQL, false},
+		{"NUL hides the WHERE", "SELECT raw FROM specs\x00 WHERE org_id=@sg_org AND " + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"NUL hides an UPDATE's WHERE", "UPDATE specs SET digest='pwn'\x00 WHERE org_id=@sg_org AND " + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"LEFT JOIN with the owned table on the right", `SELECT s.raw FROM orgs o LEFT JOIN specs s ON s.org_id=@sg_org AND ` + AppPredicate("s.app"),
+			nil, nil, true},
+
 		// Statements in the narrow forms run.
 		{"scoped join", `SELECT d.id FROM specs s JOIN deployments d ON d.org_id=@sg_org AND ` + AppPredicate("d.app") +
 			` WHERE s.org_id=@sg_org AND ` + AppPredicate("s.app"), nil, nil, true},
@@ -175,6 +192,17 @@ func TestScopedQRefuses(t *testing.T) {
 		if _, err := every.Q().ExecContext(ctx, c.q, c.args...); (err == nil) != c.everyOK {
 			t.Errorf("%s: all-apps handle Exec = %v, want ok %v", c.name, err, c.everyOK)
 		}
+	}
+
+	// No attempt, on either handle of o1, changed anything in o2.
+	var n int
+	if err := s.q.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM specs WHERE org_id='o2' AND (digest<>'d' OR version<>1))
+		+ (SELECT COUNT(*) FROM secrets WHERE org_id='o2')`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d rows of o2 written through o1's handles", n)
 	}
 
 	// A refusal names the table, never an argument's value.

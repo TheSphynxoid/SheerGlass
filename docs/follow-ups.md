@@ -528,6 +528,12 @@ listed.
   polls within 300 ms, which a loaded machine (other packages testing in
   parallel) can push out of range. Fix: count from a fake clock or widen
   the bounds.
+- **`TestRunWorkerTimeout` is flaky under load.** It gives a run a 150 ms
+  deadline and expects exactly one container stop; under a full parallel
+  `go test ./...` it has failed with `stops = []` (the run finished as
+  timed out, or was removed, without a recorded stop). It passes alone.
+  Fix: drive the deadline from a fake clock, or wait for the stop before
+  asserting.
 - **A streak of skips is one record, dated at its first skip.** Skips
   from separate outages with no run between them merge, and `runs` does
   not say how long a streak lasted. Fix: keep a count and the last time on

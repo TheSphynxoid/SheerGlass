@@ -235,9 +235,18 @@ func (sc *Scoped) resolve(ctx context.Context) (*appNames, error) {
 //     (an empty app_id); only an all-apps handle does.
 //   - role_permissions is read only beside roles (which carries org_id),
 //     and written only by the store's named operations.
-//   - Arguments are named (sql.Named), never sg_*; a parameter named sg_*
-//     is one of the markers exactly; one statement at a time, beginning
-//     with SELECT, INSERT, UPDATE, DELETE, WITH or VALUES.
+//   - Arguments are named (sql.Named), each name once, never sg_*; a
+//     parameter named sg_* is one of the markers exactly; one statement at
+//     a time, beginning with SELECT, INSERT, UPDATE, DELETE, WITH or
+//     VALUES, with no NUL byte. RIGHT and FULL joins are refused on a
+//     statement naming an owned table, and the engine's own tables
+//     (sqlite_*, pragma_*, dbstat) on any.
+//
+// Known limits, the check being no SQL parser: a conjunct is found by its
+// tokens at the top level of a WHERE or ON, so one wrapped in an
+// expression that is not a conjunction (a CASE's branch, say) still
+// counts; and role_permissions is accepted beside roles without its
+// role_id being joined to roles.id.
 //
 // The handle binds sg_org, sg_all and, when used, sg_apps (the names) and
 // sg_app_ids (the ids, without pseudo-apps).

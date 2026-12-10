@@ -318,6 +318,7 @@ var statementStarts = map[string]bool{"select": true, "insert": true, "update": 
 func checkStatement(q string, args []any, node bool) (statementCheck, error) {
 	var sc statementCheck
 	named := map[string]any{}
+	seen := map[string]bool{}
 	for _, a := range args {
 		na, ok := a.(sql.NamedArg)
 		if !ok {
@@ -326,7 +327,17 @@ func checkStatement(q string, args []any, node bool) (statementCheck, error) {
 		if strings.HasPrefix(strings.ToLower(na.Name), "sg_") {
 			return sc, fmt.Errorf("%w: an argument may not be named sg_*; the handle binds those", ErrUnscopedSQL)
 		}
+		// modernc binds the first argument of a name; refuse a second, or the
+		// value checked here could differ from the value bound.
+		if seen[strings.ToLower(na.Name)] {
+			return sc, fmt.Errorf("%w: an argument name is given twice", ErrUnscopedSQL)
+		}
+		seen[strings.ToLower(na.Name)] = true
 		named[na.Name] = na.Value
+	}
+	// SQLite stops at a NUL; the check would read past it.
+	if strings.IndexByte(q, 0) >= 0 {
+		return sc, fmt.Errorf("%w: a statement may not hold a NUL byte", ErrUnscopedSQL)
 	}
 	toks := sqlTokens(q)
 	if len(toks) == 0 || toks[0].kind != tWord || !statementStarts[strings.ToLower(toks[0].text)] {
@@ -345,8 +356,25 @@ func checkStatement(q string, args []any, node bool) (statementCheck, error) {
 			}
 		}
 	}
+	for _, t := range toks {
+		// The engine's own tables and table-valued functions (sqlite_dbpage
+		// reads and writes raw pages of every organisation; dbstat,
+		// sqlite_schema, pragma_*) are never a handle's business.
+		if l := strings.ToLower(t.text); t.ident() && (strings.HasPrefix(l, "sqlite_") || strings.HasPrefix(l, "pragma_") || l == "dbstat") {
+			return sc, fmt.Errorf("%w: a scoped statement may not name the engine's own tables (%s)", ErrUnscopedSQL, l)
+		}
+	}
 	dep := depths(toks)
 	refs := ownedRefs(toks)
+	if len(refs) > 0 {
+		// An outer join keeps every row of its right (RIGHT) or both (FULL)
+		// sides, whatever its ON says: the markers there filter nothing.
+		for _, t := range toks {
+			if t.is("right") || t.is("full") {
+				return sc, fmt.Errorf("%w: a RIGHT or FULL join on a statement naming %s", ErrUnscopedSQL, refs[0].name)
+			}
+		}
+	}
 	named2 := map[string]bool{}
 	for _, r := range refs {
 		named2[r.name] = true
