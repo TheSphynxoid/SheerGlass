@@ -86,7 +86,7 @@ func (s *Service) requireMember(ctx context.Context, a Actor, method string) err
 	if a.Account == "" {
 		return nil
 	}
-	_, err := s.st.Member(ctx, a.Org, a.Account)
+	_, err := s.systemScope(a.Org).Member(ctx, a.Account)
 	if err == nil && (!a.Access.Member() || a.Access.Org != a.Org) {
 		err = store.ErrNotFound
 	}
@@ -142,7 +142,7 @@ func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, err
 	slugs := make([]string, 0, len(all))
 	for _, o := range all {
 		p := PlatformOrg{Slug: o.Slug, Name: o.Name, Members: []MemberView{}, Apps: []AppState{}}
-		ms, err := s.st.Members(ctx, o.ID)
+		ms, err := s.systemScope(o.ID).Members(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("api: platform orgs: %w", err)
 		}

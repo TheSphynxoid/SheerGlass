@@ -26,7 +26,7 @@ func operatorServer(t *testing.T) (*harness, *store.Store) {
 	if err := st.SetAccountTOTP(ctx, acc.ID, 2); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetMember(ctx, api.DefaultOrg, acc.ID, string(api.RoleViewer)); err != nil {
+	if err := allApps(st, api.DefaultOrg).SetMember(ctx, acc.ID, string(api.RoleViewer), ""); err != nil {
 		t.Fatal(err)
 	}
 	return h, st

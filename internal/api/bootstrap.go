@@ -181,7 +181,9 @@ func ClaimOwner(ctx context.Context, st *store.Store, log *audit.Log, vault *sec
 			base64.RawStdEncoding.EncodeToString(secret), name); err != nil {
 			return err
 		}
-		if err := tx.SetMember(ctx, org, acc.ID, string(RoleOwner)); err != nil {
+		// The box's first operator becomes the organisation's owner before
+		// any principal exists: a handle on no app reaches the membership.
+		if err := tx.For(store.NewScope(org, store.AppSet{})).SetMember(ctx, acc.ID, string(RoleOwner), systemActor); err != nil {
 			return err
 		}
 		if res.Linked, err = tx.LinkLegacyOwnerTokens(ctx, org, acc.ID); err != nil {

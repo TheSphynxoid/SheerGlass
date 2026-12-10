@@ -231,7 +231,7 @@ func TestIntegrationTokenNeverManages(t *testing.T) {
 	adasTok := putToken(t, f.st, org, ada.ID, kindPersonal, "ada-laptop", []string{"read"}, time.Time{})
 	_ = adasTok
 	vera := putMember(t, f.st, org, "vera", RoleViewer, false)
-	ts, err := f.st.APITokens(context.Background(), org)
+	ts, err := allApps(f.st, org).APITokens(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,10 +273,10 @@ func TestIntegrationTokenNeverManages(t *testing.T) {
 		t.Errorf("%d invites, %v; want none", invites, err)
 	}
 	// ada's token is still there, vera still a viewer.
-	if _, err := f.st.APITokenByID(context.Background(), org, adasID); err != nil {
+	if _, err := allApps(f.st, org).APITokenByID(context.Background(), adasID); err != nil {
 		t.Errorf("ada's token: %v", err)
 	}
-	if m, err := f.st.Member(context.Background(), org, vera.ID); err != nil || m.Role != string(RoleViewer) {
+	if m, err := allApps(f.st, org).Member(context.Background(), vera.ID); err != nil || m.Role != string(RoleViewer) {
 		t.Errorf("vera = %+v, %v; want a viewer", m, err)
 	}
 }
@@ -331,7 +331,7 @@ func TestInMethodChecksMatchLegacy(t *testing.T) {
 	victimToken := func() string {
 		name := fmt.Sprintf("eq-victim-%d", time.Now().UnixNano())
 		putToken(t, f.st, org, victim.ID, kindPersonal, name, []string{"read"}, time.Time{})
-		ts, err := f.st.APITokens(ctx, org)
+		ts, err := allApps(f.st, org).APITokens(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

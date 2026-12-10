@@ -836,7 +836,7 @@ func TestRedeploySupersedesRunningDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ds, err := f.st.Deployments(ctx, org, "blog")
+	ds, err := allApps(f.st, org).Deployments(ctx, "blog")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -132,7 +132,7 @@ func TestPersonNotHeld(t *testing.T) {
 	if code != 200 || !strings.Contains(body, sessionSecret) {
 		t.Fatalf("a person's reveal = %d %s", code, body)
 	}
-	if hs, _ := h.st.Holds(context.Background(), org, ""); len(hs) != 0 {
+	if hs, _ := allApps(h.st, org).Holds(context.Background(), ""); len(hs) != 0 {
 		t.Errorf("holds = %v", hs)
 	}
 }
@@ -211,7 +211,7 @@ func TestTicketRechecksRoleAndGrant(t *testing.T) {
 	h := newHoldFixture(t)
 	id := h.hold(t)
 	h.approve(t, id)
-	if err := h.st.SetMember(context.Background(), org, h.person.ID, string(RoleViewer)); err != nil {
+	if err := allApps(h.st, org).SetMember(context.Background(), h.person.ID, string(RoleViewer), ""); err != nil {
 		t.Fatal(err)
 	}
 	code, _, body := h.call(t, h.agent.Token, "POST", revealPath, "", map[string]string{"Approval": id})
@@ -386,7 +386,7 @@ func TestStoredHoldCarriesNoSecretWhateverTheCase(t *testing.T) {
 			t.Fatalf("%s = %d", body, code)
 		}
 	}
-	hs, err := h.st.Holds(context.Background(), org, "")
+	hs, err := allApps(h.st, org).Holds(context.Background(), "")
 	if err != nil || len(hs) != 3 {
 		t.Fatalf("holds = %d, %v", len(hs), err)
 	}

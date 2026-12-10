@@ -189,8 +189,9 @@ func (s *Service) appContainerNames(ctx context.Context, org string) (map[string
 		return nil, err
 	}
 	out := map[string]string{}
+	sc := s.systemScope(org)
 	for _, app := range apps {
-		raw, _, err := s.st.LatestSpec(ctx, org, app)
+		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -422,15 +423,16 @@ func (s *Service) AppDomains(ctx context.Context, org string) (map[string][]stri
 		return nil, err
 	}
 	out := map[string][]string{}
+	sc := s.systemScope(org)
 	for _, app := range apps {
-		raw, _, err := s.st.LatestSpec(ctx, org, app)
+		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		a, err := effectiveSpec(ctx, s.st, org, app, raw)
+		a, err := effectiveSpec(ctx, sc, app, raw)
 		if err != nil {
 			continue // a spec that no longer parses exposes nothing we can show
 		}

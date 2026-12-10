@@ -333,7 +333,7 @@ func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHo
 		if len(doc.Body) > 0 && !decodeBody(HeldRequest{Body: doc.Body}, &body) {
 			return nil
 		}
-		in, err := s.planRedeploy(ctx, org, app, body.DeploymentID)
+		in, err := s.planRedeploy(ctx, s.systemScope(org), app, body.DeploymentID)
 		if err != nil {
 			return nil
 		}
@@ -342,7 +342,7 @@ func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHo
 		}
 		images = in.images
 	}
-	pl, err := s.planDeploy(ctx, org, app, sp)
+	pl, err := s.planDeploy(ctx, s.systemScope(org), app, sp)
 	if err != nil || pl.next == nil {
 		return nil
 	}
@@ -368,7 +368,11 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 	} else if owner {
 		account = ""
 	}
-	hs, err := s.st.Holds(ctx, a.Org, account, "pending")
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	hs, err := sc.Holds(ctx, account, "pending")
 	if err != nil {
 		return nil, fmt.Errorf("api: approvals: %w", err)
 	}

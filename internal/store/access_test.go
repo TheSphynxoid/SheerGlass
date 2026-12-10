@@ -10,7 +10,7 @@ import (
 
 func memberRole(t *testing.T, s *Store, org, account string) string {
 	t.Helper()
-	m, err := s.Member(context.Background(), org, account)
+	m, err := scopeAll(s, org).Member(context.Background(), account)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,13 +31,13 @@ func TestSetBindingsKeepsMembersRole(t *testing.T) {
 		{"custom@org", []RoleBinding{{RoleID: "r-custom", ScopeKind: "org"}}, ""},
 		{"two built-ins@org", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "admin", ScopeKind: "org"}}, ""},
 	} {
-		if err := s.SetBindings(ctx, "o", "acc", c.bs); err != nil {
+		if err := scopeAll(s, "o").SetBindings(ctx, "acc", c.bs); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if got := memberRole(t, s, "o", "acc"); got != c.want {
 			t.Errorf("%s: members.role = %q, want %q", c.name, got, c.want)
 		}
-		got, err := s.Bindings(ctx, "o", "acc")
+		got, err := scopeAll(s, "o").Bindings(ctx, "acc")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +50,7 @@ func TestSetBindingsKeepsMembersRole(t *testing.T) {
 			}
 		}
 	}
-	if ms, _ := s.Members(ctx, "o"); len(ms) != 1 {
+	if ms, _ := scopeAll(s, "o").Members(ctx); len(ms) != 1 {
 		t.Errorf("members = %+v, want one", ms)
 	}
 }
@@ -58,7 +58,7 @@ func TestSetBindingsKeepsMembersRole(t *testing.T) {
 func TestSetBindingsRefusesBadBindings(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.SetMember(ctx, "o", "acc", "admin"); err != nil {
+	if err := scopeAll(s, "o").SetMember(ctx, "acc", "admin", ""); err != nil {
 		t.Fatal(err)
 	}
 	for name, bs := range map[string][]RoleBinding{
@@ -68,12 +68,12 @@ func TestSetBindingsRefusesBadBindings(t *testing.T) {
 		"org with an id": {{RoleID: "viewer", ScopeKind: "org", ScopeID: "x"}},
 		"unknown scope":  {{RoleID: "viewer", ScopeKind: "env", ScopeID: "x"}},
 	} {
-		if err := s.SetBindings(ctx, "o", "acc", bs); err == nil {
+		if err := scopeAll(s, "o").SetBindings(ctx, "acc", bs); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	// A refused change leaves what was there.
-	if bs, _ := s.Bindings(ctx, "o", "acc"); len(bs) != 1 || bs[0].RoleID != "admin" {
+	if bs, _ := scopeAll(s, "o").Bindings(ctx, "acc"); len(bs) != 1 || bs[0].RoleID != "admin" {
 		t.Errorf("bindings = %+v", bs)
 	}
 	if got := memberRole(t, s, "o", "acc"); got != "admin" {
@@ -84,13 +84,13 @@ func TestSetBindingsRefusesBadBindings(t *testing.T) {
 func TestSetMemberWritesTheOrgBinding(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.SetBindings(ctx, "o", "acc", []RoleBinding{{RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}); err != nil {
+	if err := scopeAll(s, "o").SetBindings(ctx, "acc", []RoleBinding{{RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetMember(ctx, "o", "acc", "viewer"); err != nil {
+	if err := scopeAll(s, "o").SetMember(ctx, "acc", "viewer", ""); err != nil {
 		t.Fatal(err)
 	}
-	bs, err := s.Bindings(ctx, "o", "acc")
+	bs, err := scopeAll(s, "o").Bindings(ctx, "acc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,10 +101,10 @@ func TestSetMemberWritesTheOrgBinding(t *testing.T) {
 		t.Errorf("members.role = %q", got)
 	}
 	// Another organisation's bindings are its own.
-	if err := s.SetMember(ctx, "p", "acc", "owner"); err != nil {
+	if err := scopeAll(s, "p").SetMember(ctx, "acc", "owner", ""); err != nil {
 		t.Fatal(err)
 	}
-	if bs, _ := s.Bindings(ctx, "o", "acc"); len(bs) != 1 || bs[0].RoleID != "viewer" {
+	if bs, _ := scopeAll(s, "o").Bindings(ctx, "acc"); len(bs) != 1 || bs[0].RoleID != "viewer" {
 		t.Errorf("o's bindings = %+v", bs)
 	}
 }
@@ -112,22 +112,22 @@ func TestSetMemberWritesTheOrgBinding(t *testing.T) {
 func TestRemoveMemberTakesItsBindings(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.SetBindings(ctx, "o", "acc", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}); err != nil {
+	if err := scopeAll(s, "o").SetBindings(ctx, "acc", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetMember(ctx, "p", "acc", "viewer"); err != nil {
+	if err := scopeAll(s, "p").SetMember(ctx, "acc", "viewer", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RemoveMember(ctx, "o", "acc"); err != nil {
+	if err := scopeAll(s, "o").RemoveMember(ctx, "acc"); err != nil {
 		t.Fatal(err)
 	}
-	if bs, err := s.Bindings(ctx, "o", "acc"); err != nil || len(bs) != 0 {
+	if bs, err := scopeAll(s, "o").Bindings(ctx, "acc"); err != nil || len(bs) != 0 {
 		t.Errorf("bindings left = %+v, %v", bs, err)
 	}
-	if bs, _ := s.Bindings(ctx, "p", "acc"); len(bs) != 1 {
+	if bs, _ := scopeAll(s, "p").Bindings(ctx, "acc"); len(bs) != 1 {
 		t.Errorf("p's bindings = %+v", bs)
 	}
-	if err := s.RemoveMember(ctx, "o", "acc"); !errors.Is(err, ErrNotFound) {
+	if err := scopeAll(s, "o").RemoveMember(ctx, "acc"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("remove again = %v", err)
 	}
 }
@@ -135,18 +135,18 @@ func TestRemoveMemberTakesItsBindings(t *testing.T) {
 func TestEnsureAppStable(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	a, err := s.EnsureApp(ctx, "o", "web")
+	a, err := scopeAll(s, "o").EnsureApp(ctx, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.EnsureApp(ctx, "o", "web")
+	b, err := scopeAll(s, "o").EnsureApp(ctx, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a.ID == "" || a.ID != b.ID || !a.CreatedAt.Equal(b.CreatedAt) || a.OrgID != "o" || a.Name != "web" {
 		t.Errorf("first %+v, second %+v", a, b)
 	}
-	c, err := s.EnsureApp(ctx, "p", "web")
+	c, err := scopeAll(s, "p").EnsureApp(ctx, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestEnsureAppStable(t *testing.T) {
 	if _, err := s.AppIDByName(ctx, "o", "nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown app = %v", err)
 	}
-	if _, err := s.EnsureApp(ctx, "o", ""); err == nil {
+	if _, err := scopeAll(s, "o").EnsureApp(ctx, ""); err == nil {
 		t.Error("an app with no name was made")
 	}
 }
@@ -193,7 +193,7 @@ func TestAppLimitWithNoAppsLoadsEmptyNotNil(t *testing.T) {
 		}
 		check("token "+hash, tok.Apps, want)
 	}
-	toks, err := s.APITokens(ctx, "o")
+	toks, err := scopeAll(s, "o").APITokens(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestAppLimitWithNoAppsLoadsEmptyNotNil(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("token two emptied", tok.Apps, []string{})
-	if got, err := s.APITokenByID(ctx, "o", tok.ID); err != nil {
+	if got, err := scopeAll(s, "o").APITokenByID(ctx, tok.ID); err != nil {
 		t.Fatal(err)
 	} else {
 		check("token two by id", got.Apps, []string{})
@@ -301,10 +301,10 @@ func TestDeleteOrgTakesAccessRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, org := range []string{o.ID, other.ID} {
-		if _, err := s.EnsureApp(ctx, org, "web"); err != nil {
+		if _, err := scopeAll(s, org).EnsureApp(ctx, "web"); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetMember(ctx, org, "acc", "owner"); err != nil {
+		if err := scopeAll(s, org).SetMember(ctx, "acc", "owner", ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.Q().ExecContext(ctx, `INSERT INTO roles(id,org_id,name,created_at,created_by) VALUES(?,?,'ops',1,'acc')`, "r-"+org, org); err != nil {

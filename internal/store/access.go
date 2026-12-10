@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -44,26 +45,83 @@ func BuiltinRoleIDs() []string { return append([]string(nil), builtinRoleIDs...)
 // IsBuiltinRole reports whether id is one of the built-in roles.
 func IsBuiltinRole(id string) bool { return slices.Contains(builtinRoleIDs, id) }
 
-// EnsureApp returns org's app called name, giving it an id the first time.
-func (s *Store) EnsureApp(ctx context.Context, org, name string) (App, error) {
-	if org == "" || name == "" {
+// EnsureApp returns the handle's app called name, giving it an id the
+// first time. The id is made here, and the row is read before it is
+// written, in one transaction (a handle refuses upserts). A name outside
+// the handle's apps, or a vault pseudo-app (a name starting with _), is
+// never made: ErrOutOfScope.
+func (sc *Scoped) EnsureApp(ctx context.Context, name string) (App, error) {
+	if sc.Org() == "" || name == "" {
 		return App{}, errors.New("store: ensure app: an app needs an organisation and a name")
 	}
-	if _, err := s.q.ExecContext(ctx, `INSERT OR IGNORE INTO apps(id,org_id,name,created_at)
-		VALUES(lower(hex(randomblob(8))),?,?,?)`, org, name, time.Now().UnixNano()); err != nil {
+	if strings.HasPrefix(name, "_") {
+		return App{}, fmt.Errorf("%w: a pseudo-app is not an app", ErrOutOfScope)
+	}
+	a := App{OrgID: sc.Org(), Name: name}
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		var at int64
+		err := tx.Q().QueryRowContext(ctx, `SELECT id,created_at FROM apps
+			WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND name=@name`,
+			sql.Named("name", name)).Scan(&a.ID, &at)
+		if err == nil {
+			a.CreatedAt = fromTS(at)
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if a.ID, err = randHex(8); err != nil {
+			return err
+		}
+		a.CreatedAt = time.Now().UTC()
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO apps(id,org_id,name,created_at) VALUES(@id,@sg_org,@name,@at)`,
+			sql.Named("id", a.ID), sql.Named("name", name), sql.Named("at", ts(a.CreatedAt)))
+		return err
+	})
+	if err != nil {
 		return App{}, fmt.Errorf("store: ensure app: %w", err)
 	}
-	a := App{OrgID: org, Name: name}
-	var at int64
-	if err := s.q.QueryRowContext(ctx, `SELECT id,created_at FROM apps WHERE org_id=? AND name=?`, org, name).Scan(&a.ID, &at); err != nil {
-		return App{}, fmt.Errorf("store: ensure app: %w", err)
-	}
-	a.CreatedAt = fromTS(at)
 	return a, nil
 }
 
+// Apps lists the handle's apps, by name.
+func (sc *Scoped) Apps(ctx context.Context) ([]App, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT id,org_id,name,created_at FROM apps
+		WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []App
+	for rows.Next() {
+		var a App
+		var at int64
+		if err := rows.Scan(&a.ID, &a.OrgID, &a.Name, &at); err != nil {
+			return nil, err
+		}
+		a.CreatedAt = fromTS(at)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// AppIDByName returns the id of the handle's app called name; ErrNotFound
+// if there is none, or it is outside the handle's apps.
+func (sc *Scoped) AppIDByName(ctx context.Context, name string) (string, error) {
+	var id string
+	err := sc.Q().QueryRowContext(ctx, `SELECT id FROM apps
+		WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND name=@name`,
+		sql.Named("name", name)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
 // AppIDByName returns the id of org's app called name; ErrNotFound if
-// there is none.
+// there is none. It stays on the store for the check itself, which
+// resolves the name before a principal has a handle, and returns only an
+// id.
 func (s *Store) AppIDByName(ctx context.Context, org, name string) (string, error) {
 	var id string
 	err := s.q.QueryRowContext(ctx, `SELECT id FROM apps WHERE org_id=? AND name=?`, org, name).Scan(&id)
@@ -73,11 +131,11 @@ func (s *Store) AppIDByName(ctx context.Context, org, name string) (string, erro
 	return id, err
 }
 
-// Bindings lists an account's role bindings in org.
-func (s *Store) Bindings(ctx context.Context, org, account string) ([]RoleBinding, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT org_id,principal_kind,principal_id,role_id,scope_kind,scope_id,created_at,created_by
-		FROM role_bindings WHERE org_id=? AND principal_kind=? AND principal_id=?
-		ORDER BY scope_kind DESC, scope_id, role_id`, org, PrincipalAccount, account)
+// Bindings lists an account's role bindings in the handle's organisation.
+func (sc *Scoped) Bindings(ctx context.Context, account string) ([]RoleBinding, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT org_id,principal_kind,principal_id,role_id,scope_kind,scope_id,created_at,created_by
+		FROM role_bindings WHERE org_id=@sg_org AND principal_kind=@kind AND principal_id=@account
+		ORDER BY scope_kind DESC, scope_id, role_id`, sql.Named("kind", PrincipalAccount), sql.Named("account", account))
 	if err != nil {
 		return nil, err
 	}
@@ -95,14 +153,15 @@ func (s *Store) Bindings(ctx context.Context, org, account string) ([]RoleBindin
 	return out, rows.Err()
 }
 
-// SetBindings replaces an account's bindings in org with bs, in one
-// transaction, and makes the account a member. Each binding's org and
-// principal are org and the account, whatever bs says. members.role is
-// kept in step for a rollback: the account's one org-scope built-in role,
-// or "" when there is not exactly one. At least one binding is needed: a
-// member is removed with RemoveMember.
-func (s *Store) SetBindings(ctx context.Context, org, account string, bs []RoleBinding) error {
-	if org == "" || account == "" {
+// SetBindings replaces an account's bindings in the handle's organisation
+// with bs, in one transaction, and makes the account a member. Each
+// binding's org and principal are the handle's organisation and the
+// account, whatever bs says. members.role is kept in step for a rollback:
+// the account's one org-scope built-in role, or "" when there is not
+// exactly one. At least one binding is needed: a member is removed with
+// RemoveMember.
+func (sc *Scoped) SetBindings(ctx context.Context, account string, bs []RoleBinding) error {
+	if sc.Org() == "" || account == "" {
 		return errors.New("store: set bindings: needs an organisation and an account")
 	}
 	if len(bs) == 0 {
@@ -128,9 +187,9 @@ func (s *Store) SetBindings(ctx context.Context, org, account string, bs []RoleB
 	if builtin != 1 {
 		role = ""
 	}
-	return s.Tx(ctx, func(tx *Store) error {
-		if _, err := tx.q.ExecContext(ctx, `DELETE FROM role_bindings WHERE org_id=? AND principal_kind=? AND principal_id=?`,
-			org, PrincipalAccount, account); err != nil {
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM role_bindings WHERE org_id=@sg_org AND principal_kind=@kind AND principal_id=@account`,
+			sql.Named("kind", PrincipalAccount), sql.Named("account", account)); err != nil {
 			return err
 		}
 		for _, b := range bs {
@@ -138,13 +197,24 @@ func (s *Store) SetBindings(ctx context.Context, org, account string, bs []RoleB
 			if at.IsZero() {
 				at = now
 			}
-			if _, err := tx.q.ExecContext(ctx, `INSERT OR IGNORE INTO role_bindings(org_id,principal_kind,principal_id,role_id,scope_kind,scope_id,created_at,created_by)
-				VALUES(?,?,?,?,?,?,?,?)`, org, PrincipalAccount, account, b.RoleID, b.ScopeKind, b.ScopeID, ts(at), b.CreatedBy); err != nil {
+			if _, err := tx.Q().ExecContext(ctx, `INSERT OR IGNORE INTO role_bindings(org_id,principal_kind,principal_id,role_id,scope_kind,scope_id,created_at,created_by)
+				VALUES(@sg_org,@kind,@account,@role,@scope_kind,@scope_id,@at,@by)`,
+				sql.Named("kind", PrincipalAccount), sql.Named("account", account), sql.Named("role", b.RoleID),
+				sql.Named("scope_kind", b.ScopeKind), sql.Named("scope_id", b.ScopeID), sql.Named("at", ts(at)),
+				sql.Named("by", b.CreatedBy)); err != nil {
 				return err
 			}
 		}
-		_, err := tx.q.ExecContext(ctx, `INSERT INTO members(org_id,account_id,role) VALUES(?,?,?)
-			ON CONFLICT(org_id,account_id) DO UPDATE SET role=excluded.role`, org, account, role)
+		res, err := tx.Q().ExecContext(ctx, `UPDATE members SET role=@role WHERE org_id=@sg_org AND account_id=@account`,
+			sql.Named("role", role), sql.Named("account", account))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO members(org_id,account_id,role) VALUES(@sg_org,@account,@role)`,
+			sql.Named("account", account), sql.Named("role", role))
 		return err
 	})
 }

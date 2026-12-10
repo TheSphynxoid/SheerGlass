@@ -141,7 +141,7 @@ func TestPipeOtherOrgRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.st.SetMember(ctx, o2.ID, h.person.ID, string(RoleAdmin)); err != nil {
+	if err := allApps(h.st, o2.ID).SetMember(ctx, h.person.ID, string(RoleAdmin), ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.vault.Set(ctx, o2.ID, "api", "KEY", pipeValue, "owner"); err != nil {
@@ -180,7 +180,7 @@ func TestFillInRequest(t *testing.T) {
 	if code, _, out := h.call(t, h.agent.Token, "POST", path, `{"value":"`+pipeValue+`"}`, nil); code != 400 || strings.Contains(out, pipeValue) {
 		t.Errorf("a fill request with a value = %d %s", code, out)
 	}
-	if hs, _ := h.st.Holds(ctx, org, ""); len(hs) != 1 {
+	if hs, _ := allApps(h.st, org).Holds(ctx, ""); len(hs) != 1 {
 		t.Errorf("%d holds, want 1", len(hs))
 	}
 	svc := h.srv.Service()

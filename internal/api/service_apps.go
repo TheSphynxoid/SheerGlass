@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -86,14 +87,14 @@ func (s *Service) appNodes(ctx context.Context, org string) (map[string][]string
 }
 
 // summary builds app's summary from its latest spec raw.
-func (s *Service) summary(ctx context.Context, org, app string, raw []byte, states map[string]AppContainers, nodes map[string][]string) (AppSummary, error) {
+func (s *Service) summary(ctx context.Context, sc *store.Scoped, app string, raw []byte, states map[string]AppContainers, nodes map[string][]string) (AppSummary, error) {
 	sum := AppSummary{Name: app, Domains: []string{}, Node: strings.Join(nodes[app], ", ")}
-	if a, err := effectiveSpec(ctx, s.st, org, app, raw); err == nil {
+	if a, err := effectiveSpec(ctx, sc, app, raw); err == nil {
 		if ds := domains(a); len(ds) > 0 {
 			sum.Domains = ds
 		}
 	}
-	ds, err := s.st.DeploymentsLimit(ctx, org, app, 1)
+	ds, err := sc.DeploymentsLimit(ctx, app, 1)
 	if err != nil {
 		return AppSummary{}, err
 	}
@@ -136,15 +137,16 @@ func (s *Service) Apps(ctx context.Context, org string) ([]AppSummary, error) {
 	if err != nil {
 		return nil, err
 	}
+	sc := s.systemScope(org)
 	for _, app := range apps {
-		raw, _, err := s.st.LatestSpec(ctx, org, app)
+		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		sum, err := s.summary(ctx, org, app, raw, states, nodes)
+		sum, err := s.summary(ctx, sc, app, raw, states, nodes)
 		if err != nil {
 			return nil, err
 		}
@@ -157,7 +159,8 @@ func (s *Service) Apps(ctx context.Context, org string) ([]AppSummary, error) {
 // of each value, the containers its nodes report, its last
 // DefaultDeployments deployments and its own warnings (WarnOlderBuild).
 func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
-	raw, version, err := s.st.LatestSpec(ctx, org, app)
+	sc := s.systemScope(org)
+	raw, version, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return AppDetail{}, serviceErr(KindNotFound, "app %q not found", app)
 	}
@@ -172,14 +175,14 @@ func (s *Service) App(ctx context.Context, org, app string) (AppDetail, error) {
 	if err != nil {
 		return AppDetail{}, err
 	}
-	sum, err := s.summary(ctx, org, app, raw, states, nodes)
+	sum, err := s.summary(ctx, sc, app, raw, states, nodes)
 	if err != nil {
 		return AppDetail{}, err
 	}
 	d := AppDetail{AppSummary: sum, SpecVersion: version, Spec: []SpecField{}, Exposed: []ExposedDomain{},
 		Containers: []AppContainer{}, Resources: []string{}}
 	if a, err := spec.Parse(raw); err == nil {
-		ovr, err := s.st.Overrides(ctx, org, app)
+		ovr, err := sc.Overrides(ctx, app)
 		if err != nil {
 			return AppDetail{}, err
 		}
@@ -251,12 +254,13 @@ func (s *Service) Deployments(ctx context.Context, org, app string, limit int) (
 	case limit > MaxDeployments:
 		limit = MaxDeployments
 	}
-	if _, _, err := s.st.LatestSpec(ctx, org, app); errors.Is(err, store.ErrNotFound) {
+	sc := s.systemScope(org)
+	if _, _, err := sc.LatestSpec(ctx, app); errors.Is(err, store.ErrNotFound) {
 		return nil, serviceErr(KindNotFound, "app %q not found", app)
 	} else if err != nil {
 		return nil, err
 	}
-	ds, err := s.st.DeploymentsLimit(ctx, org, app, limit)
+	ds, err := sc.DeploymentsLimit(ctx, app, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +290,11 @@ func (s *Service) ListSecrets(ctx context.Context, a Actor, app string) ([]Secre
 		return nil, err
 	}
 	if len(ms) == 0 && app != backup.PlatformApp {
-		if _, _, err := s.st.LatestSpec(ctx, org, app); errors.Is(err, store.ErrNotFound) {
+		sc, err := s.scope(ctx, a, authz.AppRead)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err := sc.LatestSpec(ctx, app); errors.Is(err, store.ErrNotFound) {
 			return nil, serviceErr(KindNotFound, "app %q not found", app)
 		} else if err != nil {
 			return nil, err

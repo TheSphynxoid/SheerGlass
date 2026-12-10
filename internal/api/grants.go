@@ -40,7 +40,11 @@ func (s *Service) Grants(ctx context.Context, a Actor) ([]GrantView, error) {
 	} else if account == "" {
 		return []GrantView{}, nil // an integration token holds no grants of its own
 	}
-	gs, err := s.st.Grants(ctx, a.Org, account)
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	gs, err := sc.Grants(ctx, account)
 	if err != nil {
 		return nil, fmt.Errorf("api: grants: %w", err)
 	}

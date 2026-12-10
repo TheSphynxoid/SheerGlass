@@ -68,7 +68,7 @@ func TestRunRiskServiceAndEnv(t *testing.T) {
 		return assess(t, f, a, "StartRun", held(t, "POST", "POST /v1/apps/{app}/runs", path, nil, req))
 	}
 	req := RunRequest{Service: "api", Command: []string{"env"}, Env: map[string]string{"PGHOST": "db"}}
-	if err := f.st.RecordCommand(context.Background(), org, acc.ID, "galerie", reqKey(req)); err != nil {
+	if err := allApps(f.st, org).RecordCommand(context.Background(), acc.ID, "galerie", reqKey(req)); err != nil {
 		t.Fatal(err)
 	}
 	if r := run(req); r.Risky {

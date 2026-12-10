@@ -51,7 +51,7 @@ func TestRevokeTokensScopedToOrg(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n, err := s.RevokeTokens(ctx, "a", "acc")
+	n, err := scopeAll(s, "a").RevokeTokens(ctx, "acc")
 	if err != nil || n != 1 {
 		t.Fatalf("revoke = %d, %v", n, err)
 	}
@@ -89,23 +89,23 @@ func TestAccountsOrgsAndMembers(t *testing.T) {
 	if _, err := s.Account(ctx, "zzz"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing account = %v", err)
 	}
-	if err := s.SetMember(ctx, o.ID, a.ID, "admin"); err != nil {
+	if err := scopeAll(s, o.ID).SetMember(ctx, a.ID, "admin", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetMember(ctx, o.ID, a.ID, "viewer"); err != nil {
+	if err := scopeAll(s, o.ID).SetMember(ctx, a.ID, "viewer", ""); err != nil {
 		t.Fatal(err)
 	}
-	ms, err := s.Members(ctx, o.ID)
+	ms, err := scopeAll(s, o.ID).Members(ctx)
 	if err != nil || len(ms) != 1 || ms[0].Role != "viewer" {
 		t.Errorf("members = %+v, %v", ms, err)
 	}
 	if ms, err := s.Memberships(ctx, a.ID); err != nil || len(ms) != 1 || ms[0].OrgID != o.ID {
 		t.Errorf("memberships = %+v, %v", ms, err)
 	}
-	if err := s.RemoveMember(ctx, o.ID, a.ID); err != nil {
+	if err := scopeAll(s, o.ID).RemoveMember(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RemoveMember(ctx, o.ID, a.ID); !errors.Is(err, ErrNotFound) {
+	if err := scopeAll(s, o.ID).RemoveMember(ctx, a.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("second remove = %v", err)
 	}
 }
@@ -157,14 +157,14 @@ func TestEnsureOrg(t *testing.T) {
 func TestMember(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.SetMember(ctx, "o", "a", "deployer"); err != nil {
+	if err := scopeAll(s, "o").SetMember(ctx, "a", "deployer", ""); err != nil {
 		t.Fatal(err)
 	}
-	m, err := s.Member(ctx, "o", "a")
+	m, err := scopeAll(s, "o").Member(ctx, "a")
 	if err != nil || m != (Member{OrgID: "o", AccountID: "a", Role: "deployer"}) {
 		t.Errorf("member = %+v, %v", m, err)
 	}
-	if _, err := s.Member(ctx, "p", "a"); !errors.Is(err, ErrNotFound) {
+	if _, err := scopeAll(s, "p").Member(ctx, "a"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("not a member: %v", err)
 	}
 }
@@ -186,20 +186,20 @@ func TestAPITokensListAndDelete(t *testing.T) {
 	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "hb", OrgID: "other", Kind: "integration", Name: "b", Scopes: []string{"read"}}); err != nil {
 		t.Fatal(err)
 	}
-	ts, err := s.APITokens(ctx, "o")
+	ts, err := scopeAll(s, "o").APITokens(ctx)
 	if err != nil || len(ts) != 1 || ts[0].ID != a.ID || ts[0].Hash != "" || ts[0].Scopes[0] != "read" {
 		t.Fatalf("tokens = %+v, %v", ts, err)
 	}
-	if got, err := s.APITokenByID(ctx, "o", a.ID); err != nil || got.Name != "a" || got.Hash != "" {
+	if got, err := scopeAll(s, "o").APITokenByID(ctx, a.ID); err != nil || got.Name != "a" || got.Hash != "" {
 		t.Errorf("by id = %+v, %v", got, err)
 	}
-	if _, err := s.APITokenByID(ctx, "other", a.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := scopeAll(s, "other").APITokenByID(ctx, a.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("by id in another org = %v", err)
 	}
-	if err := s.DeleteAPIToken(ctx, "other", a.ID); !errors.Is(err, ErrNotFound) {
+	if err := scopeAll(s, "other").DeleteAPIToken(ctx, a.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("delete in another org = %v", err)
 	}
-	if err := s.DeleteAPIToken(ctx, "o", a.ID); err != nil {
+	if err := scopeAll(s, "o").DeleteAPIToken(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.APIToken(ctx, "ha"); !errors.Is(err, ErrNotFound) {
@@ -229,19 +229,19 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	if err := s.RenameOrg(ctx, "nope", "n", "n"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("rename missing = %v", err)
 	}
-	if n, err := s.AppCount(ctx, o.ID); err != nil || n != 0 {
+	if n, err := scopeAll(s, o.ID).AppCount(ctx); err != nil || n != 0 {
 		t.Errorf("apps = %d, %v", n, err)
 	}
-	if _, err := s.PutSpec(ctx, o.ID, "web", []byte("x"), "d"); err != nil {
+	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("x"), "d"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutSpec(ctx, o.ID, "web", []byte("y"), "e"); err != nil {
+	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("y"), "e"); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.AppCount(ctx, o.ID); err != nil || n != 1 {
+	if n, err := scopeAll(s, o.ID).AppCount(ctx); err != nil || n != 1 {
 		t.Errorf("apps = %d, %v", n, err)
 	}
-	if err := s.SetMember(ctx, o.ID, "acc", "owner"); err != nil {
+	if err := scopeAll(s, o.ID).SetMember(ctx, "acc", "owner", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PutAPIToken(ctx, APIToken{Hash: "h", OrgID: o.ID, AccountID: "acc", Kind: "personal", Scopes: []string{"read"}}); err != nil {
@@ -278,7 +278,7 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	if _, err := s.Org(ctx, o.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("org stays: %v", err)
 	}
-	if ms, _ := s.Members(ctx, o.ID); len(ms) != 0 {
+	if ms, _ := scopeAll(s, o.ID).Members(ctx); len(ms) != 0 {
 		t.Errorf("members stay: %+v", ms)
 	}
 	if _, err := s.APIToken(ctx, "h"); !errors.Is(err, ErrNotFound) {
@@ -302,7 +302,7 @@ func TestRevokeIntegrationTokens(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := s.RevokeIntegrationTokens(ctx, "o", "acc"); err != nil || n != 1 {
+	if n, err := scopeAll(s, "o").RevokeIntegrationTokens(ctx, "acc"); err != nil || n != 1 {
 		t.Fatalf("revoked %d, %v", n, err)
 	}
 	for h, gone := range map[string]bool{"i1": true, "i2": false, "i3": false, "p1": false} {
@@ -406,5 +406,113 @@ func TestAccountTOTPAndLock(t *testing.T) {
 	}
 	if as, err := s.Accounts(ctx); err != nil || len(as) != 1 || as[0].Name != "dana" {
 		t.Errorf("accounts = %+v, %v", as, err)
+	}
+}
+
+// Every member, binding, token, grant and hold statement on the handle
+// sees only its organisation's rows.
+func TestAccessRecordsStayInScope(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	_, every := scopedPair(t, s)
+	for _, org := range []string{"o1", "o2"} {
+		h := scopeAll(s, org)
+		if err := h.SetMember(ctx, "acc", "deployer", "boss-"+org); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutAPIToken(ctx, APIToken{ID: "t-" + org, Hash: "h-" + org, OrgID: org, AccountID: "acc", Kind: "personal", Name: org}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutAPIToken(ctx, APIToken{ID: "i-" + org, Hash: "hi-" + org, OrgID: org, Kind: "integration", CreatedBy: "acc", Name: org}); err != nil {
+			t.Fatal(err)
+		}
+		mkGrant(t, s, "g-"+org, org, "acc", "c1")
+		if err := s.PutRefresh(ctx, "rt-"+org, "g-"+org); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutAPIToken(ctx, APIToken{ID: "ag-" + org, Hash: "hag-" + org, OrgID: org, AccountID: "acc", Kind: "agent", GrantID: "g-" + org}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutHold(ctx, ApprovalHold{ID: "hold-" + org, OrgID: org, GrantID: "g-" + org, AccountID: "acc", State: "pending",
+			CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m, err := every.Member(ctx, "acc"); err != nil || m.OrgID != "o1" || m.Role != "deployer" {
+		t.Errorf("Member = %+v, %v", m, err)
+	}
+	if ms, err := every.Members(ctx); err != nil || len(ms) != 1 || ms[0].OrgID != "o1" {
+		t.Errorf("Members = %+v, %v", ms, err)
+	}
+	if bs, err := every.Bindings(ctx, "acc"); err != nil || len(bs) != 1 || bs[0].OrgID != "o1" || bs[0].CreatedBy != "boss-o1" {
+		t.Errorf("Bindings = %+v, %v", bs, err)
+	}
+	if ts, err := every.APITokens(ctx); err != nil || len(ts) != 3 {
+		t.Errorf("APITokens = %+v, %v", ts, err)
+	} else {
+		for _, tk := range ts {
+			if tk.OrgID != "o1" || tk.Hash != "" {
+				t.Errorf("APITokens holds %+v", tk)
+			}
+		}
+	}
+	if _, err := every.APITokenByID(ctx, "t-o2"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("APITokenByID(o2's): err = %v", err)
+	}
+	if err := every.DeleteAPIToken(ctx, "t-o2"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("DeleteAPIToken(o2's): err = %v", err)
+	}
+	if gs, err := every.Grants(ctx, ""); err != nil || len(gs) != 1 || gs[0].ID != "g-o1" {
+		t.Errorf("Grants = %+v, %v", gs, err)
+	}
+	if hs, err := every.Holds(ctx, "acc", "pending"); err != nil || len(hs) != 1 || hs[0].ID != "hold-o1" {
+		t.Errorf("Holds = %+v, %v", hs, err)
+	}
+	if hs, err := every.Holds(ctx, ""); err != nil || len(hs) != 1 {
+		t.Errorf("Holds(any) = %+v, %v", hs, err)
+	}
+	if hs, err := every.Holds(ctx, "", "approved"); err != nil || len(hs) != 0 {
+		t.Errorf("Holds(approved) = %+v, %v", hs, err)
+	}
+	// o1's revocations and removals leave o2's rows.
+	if n, err := every.RevokeIntegrationTokens(ctx, "acc"); err != nil || n != 1 {
+		t.Errorf("RevokeIntegrationTokens = %d, %v", n, err)
+	}
+	if n, err := every.RevokeTokens(ctx, "acc"); err != nil || n != 2 {
+		t.Errorf("RevokeTokens = %d, %v", n, err)
+	}
+	if err := every.SetBindings(ctx, "acc", []RoleBinding{{RoleID: "viewer", ScopeKind: ScopeKindOrg}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := every.RemoveMember(ctx, "acc"); err != nil {
+		t.Fatal(err)
+	}
+	o2 := scopeAll(s, "o2")
+	if m, err := o2.Member(ctx, "acc"); err != nil || m.Role != "deployer" {
+		t.Errorf("o2 Member = %+v, %v", m, err)
+	}
+	if bs, err := o2.Bindings(ctx, "acc"); err != nil || len(bs) != 1 || bs[0].RoleID != "deployer" {
+		t.Errorf("o2 Bindings = %+v, %v", bs, err)
+	}
+	if ts, err := o2.APITokens(ctx); err != nil || len(ts) != 3 {
+		t.Errorf("o2 APITokens = %+v, %v", ts, err)
+	}
+	if gs, err := o2.Grants(ctx, "acc"); err != nil || len(gs) != 1 {
+		t.Errorf("o2 Grants = %+v, %v", gs, err)
+	}
+	if hs, err := o2.Holds(ctx, "", "pending"); err != nil || len(hs) != 1 {
+		t.Errorf("o2 Holds = %+v, %v", hs, err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE hash='rt-o2'`); n != 1 {
+		t.Errorf("o2's refresh token went with o1's grant: %d left", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE hash='rt-o1'`); n != 0 {
+		t.Errorf("o1's refresh token outlived its grant: %d left", n)
+	}
+	if hs, err := every.Holds(ctx, "", "expired"); err != nil || len(hs) != 1 {
+		t.Errorf("o1 hold not expired with its grant: %+v, %v", hs, err)
+	}
+	if n, err := every.RevokeGrants(ctx, "acc"); err != nil || n != 0 {
+		t.Errorf("RevokeGrants after RevokeTokens = %d, %v", n, err)
 	}
 }

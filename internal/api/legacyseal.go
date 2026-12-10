@@ -220,7 +220,7 @@ func (s *Service) recordUnchecked(ctx context.Context, org string, r legacyRow) 
 // of the app is then told exactly.
 func (s *Service) readLegacyApp(ctx context.Context, org, app string) *legacyApp {
 	la := &legacyApp{specs: map[string]*spec.App{}, outputs: map[string]map[string]data.Output{}, resources: map[string][]model.Container{}}
-	if ovr, err := s.st.Overrides(ctx, org, app); err == nil {
+	if ovr, err := s.systemScope(org).Overrides(ctx, app); err == nil {
 		la.ovr, la.ovrOK = ovr, true
 	}
 	if s.vault == nil {
@@ -250,8 +250,9 @@ func (s *Service) legacySpec(ctx context.Context, org, app, deployment string, l
 		return a
 	}
 	var a *spec.App
-	if d, err := s.st.Deployment(ctx, org, deployment); err == nil {
-		if raw, err := s.st.Spec(ctx, org, app, d.SpecVersion); err == nil {
+	sc := s.systemScope(org)
+	if d, err := sc.Deployment(ctx, deployment); err == nil {
+		if raw, err := sc.Spec(ctx, app, d.SpecVersion); err == nil {
 			if p, err := spec.Parse(raw); err == nil {
 				a = p
 			}

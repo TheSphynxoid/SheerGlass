@@ -48,7 +48,7 @@ func realServer(t *testing.T) (*harness, *store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetMember(ctx, api.DefaultOrg, acc.ID, string(api.RoleOwner)); err != nil {
+	if err := allApps(st, api.DefaultOrg).SetMember(ctx, acc.ID, string(api.RoleOwner), ""); err != nil {
 		t.Fatal(err)
 	}
 	const tok = "olive-test-token-value"
@@ -304,4 +304,9 @@ func TestOrgsCommands(t *testing.T) {
 	if !slices.Contains(h.sent(), "DELETE /v1/org") {
 		t.Error("delete --yes not sent")
 	}
+}
+
+// allApps is a test's handle on every app of org.
+func allApps(st *store.Store, org string) *store.Scoped {
+	return st.For(store.NewScope(org, store.AppSet{All: true}))
 }

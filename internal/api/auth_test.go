@@ -57,7 +57,7 @@ func putMember(t *testing.T, st *store.Store, org, name string, role Role, opera
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetMember(ctx, org, a.ID, string(role)); err != nil {
+	if err := allApps(st, org).SetMember(ctx, a.ID, string(role), ""); err != nil {
 		t.Fatal(err)
 	}
 	return a
@@ -147,14 +147,14 @@ func TestTokenOfRemovedMemberRefused(t *testing.T) {
 	if _, err := f.srv.Service().Authenticate(ctx, tok); err != nil {
 		t.Fatalf("member: %v", err)
 	}
-	if err := f.st.RemoveMember(ctx, org, acc.ID); err != nil {
+	if err := allApps(f.st, org).RemoveMember(ctx, acc.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.srv.Service().Authenticate(ctx, tok); !IsUnauthenticated(err) {
 		t.Errorf("removed member: err = %v, want errNoToken", err)
 	}
 	// A member of another org only is refused too.
-	if err := f.st.SetMember(ctx, "elsewhere", acc.ID, string(RoleOwner)); err != nil {
+	if err := allApps(f.st, "elsewhere").SetMember(ctx, acc.ID, string(RoleOwner), ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.srv.Service().Authenticate(ctx, tok); !IsUnauthenticated(err) {

@@ -91,7 +91,7 @@ func TestMigration0016CarriesOwnerTokens(t *testing.T) {
 func TestPrefixAvoidsAppNames(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := s.PutSpec(ctx, "default", "galeri", []byte("a"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(ctx, "galeri", []byte("a"), "d"); err != nil {
 		t.Fatal(err)
 	}
 	old := newPrefix

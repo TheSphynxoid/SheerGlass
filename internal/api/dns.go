@@ -124,15 +124,16 @@ func (s *Service) hostAppsStrict(ctx context.Context, org string) (map[string]st
 		return nil, err
 	}
 	out := map[string]string{}
+	sc := s.systemScope(org)
 	for _, app := range apps {
-		raw, _, err := s.st.LatestSpec(ctx, org, app)
+		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("app %s: %w", app, err)
 		}
-		a, err := effectiveSpec(ctx, s.st, org, app, raw)
+		a, err := effectiveSpec(ctx, sc, app, raw)
 		if err != nil {
 			return nil, &appSpecError{app: app, err: err}
 		}

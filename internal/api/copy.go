@@ -168,7 +168,11 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if max < 0 || max > DefaultCopyMax {
 		return serviceErr(KindInvalid, "max must be between 1 byte and 2 GiB")
 	}
-	node, vs, err := s.copyVolume(ctx, a.Org, app, volume)
+	sc, err := s.scope(ctx, a, authz.SecretsRead)
+	if err != nil {
+		return err
+	}
+	node, vs, err := s.copyVolume(ctx, sc, app, volume)
 	if err != nil {
 		return err
 	}
@@ -241,8 +245,9 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 
 // copyVolume finds the node holding app and the spec of its volume
 // resource volume, from the app's live fragments.
-func (s *Service) copyVolume(ctx context.Context, org, app, volume string) (string, model.VolumeSpec, error) {
-	sp, err := s.storedApp(ctx, org, app)
+func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume string) (string, model.VolumeSpec, error) {
+	org := sc.Org()
+	sp, err := storedApp(ctx, sc, app)
 	if err != nil {
 		return "", model.VolumeSpec{}, err
 	}

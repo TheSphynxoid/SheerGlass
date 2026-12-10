@@ -196,7 +196,7 @@ func TestSessionActorFollowsTheRole(t *testing.T) {
 		t.Errorf("auth.refuse = %+v, want one by vera", es)
 	}
 	// Promoted without signing in again: the next request has the perms.
-	if err := f.st.SetMember(ctx, fixtureOrg, vera.ID, string(api.RoleDeployer)); err != nil {
+	if err := allApps(f.st, fixtureOrg).SetMember(ctx, vera.ID, string(api.RoleDeployer), ""); err != nil {
 		t.Fatal(err)
 	}
 	if res := f.post(t, "/apps/galerie/redeploy", url.Values{"deployment_id": {"x"}}); res.StatusCode == http.StatusForbidden {

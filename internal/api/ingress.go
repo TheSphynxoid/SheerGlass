@@ -101,7 +101,8 @@ type hostedRoute struct {
 
 // nodeRoutes lists the routes of every app with a fragment on nodeID, from
 // each app's latest spec (sorted by app, then domain), skipping app skip.
-func nodeRoutes(ctx context.Context, q *store.Store, org, nodeID, skip string) ([]hostedRoute, error) {
+func nodeRoutes(ctx context.Context, q *store.Store, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
+	org := all.Org()
 	rows, err := q.Q().QueryContext(ctx, `SELECT app, fragment FROM app_fragments WHERE org_id=? AND node_id=? ORDER BY app`, org, nodeID)
 	if err != nil {
 		return nil, err
@@ -131,14 +132,14 @@ func nodeRoutes(ctx context.Context, q *store.Store, org, nodeID, skip string) (
 		if app == skip {
 			continue
 		}
-		raw, _, err := q.LatestSpec(ctx, org, app)
+		raw, _, err := all.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		a, err := effectiveSpec(ctx, q, org, app, raw)
+		a, err := effectiveSpec(ctx, all, app, raw)
 		if err != nil {
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}
@@ -158,8 +159,9 @@ func nodeRoutes(ctx context.Context, q *store.Store, org, nodeID, skip string) (
 // add appends the platform containers and network to a, the composed
 // assignment of the ingress node. rolling is whether the node's agent can
 // roll a container: its connector then has two slots (ingress.Platform).
-func (p *platform) add(ctx context.Context, q *store.Store, org string, rolling bool, a *model.Assignment) error {
-	hosted, err := nodeRoutes(ctx, q, org, p.nodeID, "")
+func (p *platform) add(ctx context.Context, q *store.Store, all *store.Scoped, rolling bool, a *model.Assignment) error {
+	org := all.Org()
+	hosted, err := nodeRoutes(ctx, q, all, p.nodeID, "")
 	if err != nil {
 		return err
 	}
@@ -190,7 +192,7 @@ func (p *platform) add(ctx context.Context, q *store.Store, org string, rolling 
 // they can): no ingress node, a service exposed on another node, or a
 // domain another app on the ingress node already has. It reads the other
 // apps' routes through q (the store, or a deploy's transaction).
-func checkExposed(ctx context.Context, q *store.Store, org string, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
+func checkExposed(ctx context.Context, q *store.Store, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
 	exps := ingress.Exposures(a)
 	if len(exps) == 0 {
 		return "", nil
@@ -227,7 +229,7 @@ func checkExposed(ctx context.Context, q *store.Store, org string, snap *setting
 			}
 		}
 	}
-	others, err := nodeRoutes(ctx, q, org, ingID, a.Name)
+	others, err := nodeRoutes(ctx, q, all, ingID, a.Name)
 	if err != nil {
 		return "", err
 	}
@@ -325,7 +327,7 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 			internal("audit "+action+" "+target, err)
 		}
 	}
-	hosted, err := nodeRoutes(ctx, s.st, org, ingID, "")
+	hosted, err := nodeRoutes(ctx, s.st, s.systemScope(org), ingID, "")
 	if err != nil {
 		internal("tunnel routes", err)
 	} else {
@@ -400,8 +402,8 @@ func unconfiguredWarning(app string, ds []string) string {
 
 // storedApp is app's latest stored spec (the file, without overrides), nil
 // if it has none.
-func (s *Service) storedApp(ctx context.Context, org, app string) (*spec.App, error) {
-	raw, _, err := s.st.LatestSpec(ctx, org, app)
+func storedApp(ctx context.Context, sc *store.Scoped, app string) (*spec.App, error) {
+	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}

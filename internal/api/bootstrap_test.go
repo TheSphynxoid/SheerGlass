@@ -149,7 +149,7 @@ func TestBoxTokenReplacedAndHidden(t *testing.T) {
 			t.Errorf("Tokens lists the box token: %+v", tv)
 		}
 	}
-	all, err := f.st.APITokens(ctx, org)
+	all, err := allApps(f.st, org).APITokens(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestInitInviteMakesOperatorOwner(t *testing.T) {
 	if err != nil || !acc.Operator {
 		t.Fatalf("account = %+v, %v", acc, err)
 	}
-	m, err := f.st.Member(ctx, "fresh", id)
+	m, err := allApps(f.st, "fresh").Member(ctx, id)
 	if err != nil || m.Role != string(RoleOwner) {
 		t.Errorf("member = %+v, %v", m, err)
 	}
@@ -219,7 +219,7 @@ func TestClaimOwnerLinksTheLegacyToken(t *testing.T) {
 	if err != nil || !acc.Operator || acc.TOTP != totpPending || acc.ID != res.AccountID {
 		t.Fatalf("account = %+v, %v", acc, err)
 	}
-	if m, err := f.st.Member(ctx, org, acc.ID); err != nil || m.Role != string(RoleOwner) {
+	if m, err := allApps(f.st, org).Member(ctx, acc.ID); err != nil || m.Role != string(RoleOwner) {
 		t.Errorf("member = %+v, %v", m, err)
 	}
 	seed, err := f.srv.Service().totpSecret(ctx, acc.ID)

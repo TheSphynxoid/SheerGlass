@@ -120,7 +120,7 @@ func specWith(t *testing.T, old, new string) string {
 func TestDeployRisk(t *testing.T) {
 	f := deployedGalerie(t)
 	markDone(t, f, "galerie")
-	deps, err := f.st.Deployments(context.Background(), org, "galerie")
+	deps, err := allApps(f.st, org).Deployments(context.Background(), "galerie")
 	if err != nil || len(deps) == 0 {
 		t.Fatal(deps, err)
 	}
@@ -178,7 +178,7 @@ func TestDeployRisk(t *testing.T) {
 	}
 	old := store.Deployment{ID: "dp-old", OrgID: org, App: "galerie", SpecVersion: deps[0].SpecVersion, State: DeployDone,
 		Images: newImages, StartedAt: time.Now().Add(-time.Hour), FinishedAt: time.Now().Add(-time.Hour)}
-	if err := f.st.PutDeployment(context.Background(), old); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(context.Background(), old); err != nil {
 		t.Fatal(err)
 	}
 	if r := rd("dp-old"); !r.Risky {
@@ -204,7 +204,7 @@ func TestRunRisk(t *testing.T) {
 	if r := run(req); !r.Risky {
 		t.Error("an argv never run: not risky")
 	}
-	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", reqKey(req)); err != nil {
+	if err := allApps(f.st, org).RecordCommand(ctx, acc.ID, "galerie", reqKey(req)); err != nil {
 		t.Fatal(err)
 	}
 	r := run(req)
@@ -220,7 +220,7 @@ func TestRunRisk(t *testing.T) {
 	if !run(withSecret).Risky {
 		t.Error("a known argv given a new secret: not risky")
 	}
-	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", commandKey("api", req.Command, []string{"B", "A"}, nil)); err != nil {
+	if err := allApps(f.st, org).RecordCommand(ctx, acc.ID, "galerie", commandKey("api", req.Command, []string{"B", "A"}, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if r := run(RunRequest{Service: "api", Command: req.Command, Secrets: []string{"A", "B"}}); r.Risky {
@@ -256,7 +256,7 @@ func TestStartRunRecordsTheCommand(t *testing.T) {
 	a := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "test", Access: testAccess(org, acc.ID, RoleAdmin, "read", "deploy", "secrets")}
 	req := RunRequest{Service: "api", Command: []string{"rake", "db:migrate"}}
 	known := func() bool {
-		ok, err := f.st.KnownCommand(ctx, org, acc.ID, "galerie", reqKey(req))
+		ok, err := allApps(f.st, org).KnownCommand(ctx, acc.ID, "galerie", reqKey(req))
 		if err != nil {
 			t.Fatal(err)
 		}

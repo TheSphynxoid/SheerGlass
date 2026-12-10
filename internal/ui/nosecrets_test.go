@@ -198,7 +198,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	s.secretValues["database password"] = pw
 	// A finished run whose record names a secret, for the sweeps of the run page.
 	now := time.Now()
-	if err := f.st.InsertRun(ctx, store.Run{Org: fixtureOrg, ID: sweepRunID, App: "galerie", Service: "api", Trigger: store.TriggerManual,
+	if err := allApps(f.st, fixtureOrg).InsertRun(ctx, store.Run{Org: fixtureOrg, ID: sweepRunID, App: "galerie", Service: "api", Trigger: store.TriggerManual,
 		Actor: "owner", NodeID: "n1", Image: "img", Command: []string{"rake", "x"}, EnvNames: []string{"MODE"}, SecretNames: []string{"SESSION_SECRET"},
 		Timeout: time.Hour, State: store.RunSucceeded, CreatedAt: now, FetchedAt: now, StartedAt: now, FinishedAt: now}); err != nil {
 		t.Fatal(err)

@@ -279,7 +279,7 @@ func TestConcurrentRefreshKeepsGrant(t *testing.T) {
 	if n := e.refreshes.Load(); n != 1 {
 		t.Errorf("refreshes = %d, want 1", n)
 	}
-	if gs, err := e.st.Grants(context.Background(), api.DefaultOrg, ""); err != nil || len(gs) != 1 {
+	if gs, err := allApps(e.st, api.DefaultOrg).Grants(context.Background(), ""); err != nil || len(gs) != 1 {
 		t.Errorf("grants after the race = %v, %v", gs, err)
 	}
 	after := readAgentFile(t, e.h.tokenFile)
@@ -333,7 +333,7 @@ func TestSlowRefreshKeepsLockAndGrant(t *testing.T) {
 	if n := e.refreshes.Load(); n != 1 {
 		t.Errorf("refreshes = %d, want 1", n)
 	}
-	if gs, err := e.st.Grants(context.Background(), api.DefaultOrg, ""); err != nil || len(gs) != 1 {
+	if gs, err := allApps(e.st, api.DefaultOrg).Grants(context.Background(), ""); err != nil || len(gs) != 1 {
 		t.Errorf("the grant did not survive: %v, %v", gs, err)
 	}
 	if after := readAgentFile(t, e.h.tokenFile); after.Refresh == before.Refresh {
@@ -388,7 +388,7 @@ func TestRefreshInvalidGrantAsksToLogInAgain(t *testing.T) {
 	e.account(t, "dana", api.RoleDeployer)
 	e.agentLogin(t, "dana", "read")
 	tf := expireSoon(t, e.h.tokenFile, 5*time.Second)
-	gs, _ := e.st.Grants(context.Background(), api.DefaultOrg, "")
+	gs, _ := allApps(e.st, api.DefaultOrg).Grants(context.Background(), "")
 	if len(gs) != 1 {
 		t.Fatalf("grants = %d", len(gs))
 	}

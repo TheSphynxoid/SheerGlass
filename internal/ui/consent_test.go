@@ -226,7 +226,7 @@ func TestDeviceConsentIssues(t *testing.T) {
 	if code != http.StatusOK || out["scope"] != "read" || !strings.HasPrefix(out["access_token"].(string), "sga_") {
 		t.Fatalf("poll after consent: %d %v", code, out)
 	}
-	gs, err := c.st.Grants(context.Background(), fixtureOrg, c.dana.ID)
+	gs, err := allApps(c.st, fixtureOrg).Grants(context.Background(), c.dana.ID)
 	if err != nil || len(gs) != 1 {
 		t.Fatalf("grants = %v, %v", gs, err)
 	}

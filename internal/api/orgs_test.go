@@ -360,7 +360,7 @@ func TestMemberLeaves(t *testing.T) {
 	if code, msg := postAs(t, f, http.MethodPost, "/v1/org/leave", vtok, ""); code != http.StatusOK {
 		t.Fatalf("viewer leaves = %d %q", code, msg)
 	}
-	if _, err := f.st.Member(ctx, org, vic.Account); !errors.Is(err, store.ErrNotFound) {
+	if _, err := allApps(f.st, org).Member(ctx, vic.Account); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("viewer still a member: %v", err)
 	}
 	if _, err := svc.Authenticate(ctx, vtok); !IsUnauthenticated(err) {
@@ -462,7 +462,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	}
 	_, err = svc.CreateOrg(ctx, ann, "acme", "again")
 	wantKind(t, "taken slug", err, KindConflict)
-	if m, err := f.st.Member(ctx, o.ID, ann.Account); err != nil || m.Role != "owner" {
+	if m, err := allApps(f.st, o.ID).Member(ctx, ann.Account); err != nil || m.Role != "owner" {
 		t.Errorf("creator membership = %+v, %v", m, err)
 	}
 	if len(auditEntries(t, f, o.ID, "org.create")) != 1 {
@@ -484,7 +484,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 		t.Errorf("message %q does not say why", err)
 	}
 	// Delete is refused while apps exist.
-	if _, err := f.st.PutSpec(ctx, o.ID, "web", []byte("x"), "d"); err != nil {
+	if _, err := allApps(f.st, o.ID).PutSpec(ctx, "web", []byte("x"), "d"); err != nil {
 		t.Fatal(err)
 	}
 	err = svc.DeleteOrg(ctx, acme)
@@ -528,7 +528,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if _, err := f.st.Org(ctx, o.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("org stays: %v", err)
 	}
-	if _, err := f.st.Member(ctx, o.ID, ann.Account); !errors.Is(err, store.ErrNotFound) {
+	if _, err := allApps(f.st, o.ID).Member(ctx, ann.Account); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("membership stays: %v", err)
 	}
 	for _, table := range []string{"secrets", "secret_data_keys", "settings"} {
@@ -647,7 +647,7 @@ func TestGrantsReadTheRoleInTheirTransaction(t *testing.T) {
 	svc := f.srv.Service()
 	ann := memberActor(t, f.st, org, "ann", RoleAdmin)
 	demote := func() {
-		if err := f.st.SetMember(ctx, org, ann.Account, string(RoleViewer)); err != nil {
+		if err := allApps(f.st, org).SetMember(ctx, ann.Account, string(RoleViewer), ""); err != nil {
 			t.Error(err)
 		}
 	}
@@ -662,7 +662,7 @@ func TestGrantsReadTheRoleInTheirTransaction(t *testing.T) {
 	if _, err := svc.CreateInvite(ctx, ann, RoleDeployer); kindOf(err) != KindForbidden {
 		t.Errorf("invite across a demotion: %v", err)
 	}
-	ts, err := f.st.APITokens(ctx, org)
+	ts, err := allApps(f.st, org).APITokens(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

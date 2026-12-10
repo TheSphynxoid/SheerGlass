@@ -138,7 +138,7 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 					return fmt.Errorf("assignment of %s: %w", name, err)
 				}
 			}
-			a, err := compose(ctx, tx, org, id, plat, targets)
+			a, err := compose(ctx, tx, s.systemScope(org).In(tx), id, plat, targets)
 			if err != nil {
 				return err
 			}

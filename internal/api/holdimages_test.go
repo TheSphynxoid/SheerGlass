@@ -68,10 +68,10 @@ func TestApprovalsDeployImages(t *testing.T) {
 	old := store.Deployment{ID: "dp-old", OrgID: org, App: "galerie", SpecVersion: 1, State: DeployDone,
 		Images:    map[string]string{"api": "ghcr.io/x/galerie-api@sha256:older", "web": galerieImages["web"], "caddy": galerieImages["caddy"]},
 		StartedAt: time.Now().Add(-time.Hour), FinishedAt: time.Now().Add(-time.Hour)}
-	if deps, err := f.st.Deployments(ctx, org, "galerie"); err == nil && len(deps) > 0 {
+	if deps, err := allApps(f.st, org).Deployments(ctx, "galerie"); err == nil && len(deps) > 0 {
 		old.SpecVersion = deps[0].SpecVersion
 	}
-	if err := f.st.PutDeployment(ctx, old); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, old); err != nil {
 		t.Fatal(err)
 	}
 	holdOf(t, f, acc.ID, "h-redeploy", "Redeploy", held(t, "POST", "POST /v1/apps/{app}/redeploy", path, nil, RedeployRequest{DeploymentID: "dp-old"}))

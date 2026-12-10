@@ -64,7 +64,7 @@ func (f *fixture) tickEvery(t *testing.T, from, to time.Time, step time.Duration
 // jobRuns are job's runs, newest first, read from the store (no sweep).
 func (f *fixture) jobRuns(t *testing.T, job string) []store.Run {
 	t.Helper()
-	rs, err := f.st.Runs(context.Background(), org, "galerie", job, 0)
+	rs, err := allApps(f.st, org).Runs(context.Background(), "galerie", job, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func (f *fixture) jobRuns(t *testing.T, job string) []store.Run {
 
 func (f *fixture) lastFire(t *testing.T, job string) time.Time {
 	t.Helper()
-	st, ok, err := f.st.JobState(context.Background(), org, "galerie", job)
+	st, ok, err := allApps(f.st, org).JobState(context.Background(), "galerie", job)
 	if err != nil || !ok {
 		t.Fatalf("job state %v %v", ok, err)
 	}
@@ -620,7 +620,7 @@ func TestWarnJobFailed(t *testing.T) {
 	}
 	three := 3
 	finishJobRun(t, f, info.ID, store.RunFailed, &three)
-	r, err := f.st.Run(ctx, org, info.ID)
+	r, err := allApps(f.st, org).Run(ctx, info.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,7 +683,7 @@ func TestJobTickSkipsABrokenApp(t *testing.T) {
 	ctx := context.Background()
 	f := jobsGalerie(t, hourlyJob)
 	// Another app whose stored spec no longer parses.
-	if _, err := f.st.PutSpec(ctx, org, "broken", []byte("name: broken\nnot-a-field: 1\n"), "sha256:x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "broken", []byte("name: broken\nnot-a-field: 1\n"), "sha256:x"); err != nil {
 		t.Fatal(err)
 	}
 	b := baseTime()

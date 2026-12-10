@@ -218,7 +218,7 @@ func TestOrgUseSignsInToAnotherOrg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.st.SetMember(ctx, acme.ID, acc.ID, string(api.RoleAdmin)); err != nil {
+	if err := allApps(s.st, acme.ID).SetMember(ctx, acc.ID, string(api.RoleAdmin), ""); err != nil {
 		t.Fatal(err)
 	}
 	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")

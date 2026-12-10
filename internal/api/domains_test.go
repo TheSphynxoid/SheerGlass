@@ -36,7 +36,7 @@ func galerieOn(t *testing.T, host string) string {
 func TestOverrideForAServiceWithoutExposeIsRefused(t *testing.T) {
 	f, _ := cfFixture(t)
 	ctx := context.Background()
-	deps, _ := f.st.Deployments(ctx, org, "galerie")
+	deps, _ := allApps(f.st, org).Deployments(ctx, "galerie")
 	_, err := f.srv.Service().SetDomain(ctx, ownerActor(), "galerie", "api", "api.example.net", false)
 	if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "expose") {
 		t.Fatalf("err = %v", err)
@@ -49,10 +49,10 @@ func TestOverrideForAServiceWithoutExposeIsRefused(t *testing.T) {
 			t.Errorf("host %q: err = %v", bad, err)
 		}
 	}
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 0 {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
 		t.Errorf("overrides = %+v", o)
 	}
-	if after, _ := f.st.Deployments(ctx, org, "galerie"); len(after) != len(deps) {
+	if after, _ := allApps(f.st, org).Deployments(ctx, "galerie"); len(after) != len(deps) {
 		t.Errorf("deployments %d -> %d", len(deps), len(after))
 	}
 	if _, ok := findEntry(f.auditActions(t), "override.set"); ok {
@@ -75,7 +75,7 @@ func TestOverrideHostOutsideManagedZonesIsRefused(t *testing.T) {
 	if _, err := f.srv.Service().PlanDomainChange(ctx, org, "galerie", "caddy", "live.other.org"); kindOf(err) != KindInvalid {
 		t.Errorf("plan err = %v", err)
 	}
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 0 {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
 		t.Errorf("overrides = %+v", o)
 	}
 	if _, ok := cf.cnames["live.other.org"]; ok {
@@ -87,14 +87,14 @@ func TestSetDomainNeedsADeployment(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	// A spec stored without a deployment (as an import does).
-	if _, err := f.st.PutSpec(ctx, org, "galerie", []byte(galerieSpec(t)), "sha256:x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(galerieSpec(t)), "sha256:x"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := f.srv.Service().SetDomain(ctx, ownerActor(), "galerie", "caddy", "live.example.net", false)
 	if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "never been deployed") {
 		t.Fatalf("err = %v", err)
 	}
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 0 {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
 		t.Errorf("overrides = %+v", o)
 	}
 }
@@ -105,7 +105,7 @@ func TestSetDomainPlansThenRedeploysTheCurrentImages(t *testing.T) {
 	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := f.st.DeploymentsLimit(ctx, org, "galerie", 1)
+	before, _ := allApps(f.st, org).DeploymentsLimit(ctx, "galerie", 1)
 	plan, err := f.owner.PlanDomain(ctx, "galerie", "caddy", "live.example.net")
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestSetDomainPlansThenRedeploysTheCurrentImages(t *testing.T) {
 	if *plan != want {
 		t.Errorf("plan = %+v", *plan)
 	}
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 0 {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
 		t.Fatalf("the plan stored overrides %+v", o)
 	}
 
@@ -136,7 +136,7 @@ func TestSetDomainPlansThenRedeploysTheCurrentImages(t *testing.T) {
 	if len(res.Warnings) != 0 {
 		t.Errorf("warnings = %q", res.Warnings)
 	}
-	d, err := f.st.Deployment(ctx, org, res.DeploymentID)
+	d, err := allApps(f.st, org).Deployment(ctx, res.DeploymentID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestSetDomainPlansThenRedeploysTheCurrentImages(t *testing.T) {
 	if _, err := f.owner.ResetDomain(ctx, "galerie", "caddy", false); err != nil {
 		t.Fatal(err)
 	}
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 0 {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
 		t.Errorf("overrides after reset = %+v", o)
 	}
 	if got := cf.ingress["tun-sheerglass-box"]; !slices.Equal(got, []string{"galerie.example.net", "shop.example.test"}) {
@@ -214,7 +214,7 @@ func TestSetDomainRevertsWhenTheRedeployIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("set succeeded")
 	}
-	o, _ := f.st.Overrides(ctx, org, "galerie")
+	o, _ := allApps(f.st, org).Overrides(ctx, "galerie")
 	if len(o) != 1 || o[0].Value != "one.example.net" {
 		t.Errorf("overrides = %+v", o)
 	}
@@ -294,10 +294,10 @@ func TestEffectiveAppCopies(t *testing.T) {
 func refusedUnchanged(t *testing.T, f *fixture, deps int) {
 	t.Helper()
 	ctx := context.Background()
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 0 {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
 		t.Errorf("overrides = %+v", o)
 	}
-	if after, _ := f.st.Deployments(ctx, org, "galerie"); len(after) != deps {
+	if after, _ := allApps(f.st, org).Deployments(ctx, "galerie"); len(after) != deps {
 		t.Errorf("deployments %d -> %d", deps, len(after))
 	}
 	if es := auditActions(t, f, "override.set"); len(es) != 0 {
@@ -315,7 +315,7 @@ func TestSetDomainRefusesATargetWithAnUntaggedRecord(t *testing.T) {
 	cf.records = map[string][]ingress.Record{zoneIDGalerie: {
 		{ID: "r-hand", ZoneID: zoneIDGalerie, Name: "live.example.net", Type: "A", Content: "192.0.2.1"},
 	}}
-	deps, _ := f.st.Deployments(ctx, org, "galerie")
+	deps, _ := allApps(f.st, org).Deployments(ctx, "galerie")
 	_, err := f.srv.Service().PlanDomainChange(ctx, org, "galerie", "caddy", "live.example.net")
 	if kindOf(err) != KindConflict || !strings.Contains(err.Error(), "live.example.net") || !strings.Contains(err.Error(), "not managed by SheerGlass") {
 		t.Errorf("plan err = %v", err)
@@ -355,7 +355,7 @@ func TestSetDomainRefusesWhenTheTargetCannotBeChecked(t *testing.T) {
 	f, cf := cfFixture(t)
 	ctx := context.Background()
 	cf.hostErr = errors.New("cloudflare: GET dns_records: HTTP 500: boom")
-	deps, _ := f.st.Deployments(ctx, org, "galerie")
+	deps, _ := allApps(f.st, org).Deployments(ctx, "galerie")
 	if _, err := f.srv.Service().PlanDomainChange(ctx, org, "galerie", "caddy", "live.example.net"); kindOf(err) != KindUnavailable {
 		t.Errorf("plan err = %v", err)
 	}
@@ -429,7 +429,7 @@ func TestSetDomainDeletesTheOldRecordWhenAsked(t *testing.T) {
 	if len(es) != 1 || es[0].Target != "galerie.example.net" || es[0].Data["outcome"] != "done" || es[0].Actor != "owner" {
 		t.Errorf("dns.delete = %+v", es)
 	}
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 1 || o[0].Value != "live.example.net" {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 1 || o[0].Value != "live.example.net" {
 		t.Errorf("overrides = %+v", o)
 	}
 }
@@ -452,7 +452,7 @@ func TestSetDomainOldRecordRefusalIsAWarning(t *testing.T) {
 	f, cf := dnsFixture(t)
 	ctx := context.Background()
 	other := strings.Replace(galerieSpec(t), "name: galerie", "name: other", 1)
-	if _, err := f.st.PutSpec(ctx, org, "other", []byte(other), "sha256:o"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "other", []byte(other), "sha256:o"); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.owner.SetDomain(ctx, "galerie", "caddy", "live.example.net", true)
@@ -466,7 +466,7 @@ func TestSetDomainOldRecordRefusalIsAWarning(t *testing.T) {
 		!strings.Contains(res.Warnings[0], "stands") {
 		t.Errorf("warnings = %q", res.Warnings)
 	}
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 1 || o[0].Value != "live.example.net" {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 1 || o[0].Value != "live.example.net" {
 		t.Errorf("overrides = %+v", o)
 	}
 	if es := auditActions(t, f, "dns.delete"); len(es) != 1 || es[0].Data["outcome"] != "refused" {
@@ -506,7 +506,7 @@ func TestSetDomainRevertsToNoOverride(t *testing.T) {
 	if _, err := f.owner.SetDomain(ctx, "galerie", "caddy", "two.example.net", false); err == nil {
 		t.Fatal("set succeeded")
 	}
-	if o, _ := f.st.Overrides(ctx, org, "galerie"); len(o) != 0 {
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
 		t.Errorf("overrides = %+v", o)
 	}
 	set := auditActions(t, f, "override.set")

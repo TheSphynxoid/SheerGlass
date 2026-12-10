@@ -33,14 +33,14 @@ func TestSessionActor(t *testing.T) {
 	if _, err := svc.SessionActor(ctx, oid, org); !IsUnauthenticated(err) {
 		t.Errorf("a non-member operator: err = %v", err)
 	}
-	if err := f.st.SetMember(ctx, org, oid, string(RoleViewer)); err != nil {
+	if err := allApps(f.st, org).SetMember(ctx, oid, string(RoleViewer), ""); err != nil {
 		t.Fatal(err)
 	}
 	if a, err := svc.SessionActor(ctx, oid, org); err != nil || !a.Holds(authz.OrgRead) || !a.Operator || a.Holds(authz.OrgWrite) {
 		t.Errorf("a viewer operator = %+v, %v", a, err)
 	}
 	// The role is read at each call.
-	if err := f.st.SetMember(ctx, org, vid, string(RoleOwner)); err != nil {
+	if err := allApps(f.st, org).SetMember(ctx, vid, string(RoleOwner), ""); err != nil {
 		t.Fatal(err)
 	}
 	if a, err := svc.SessionActor(ctx, vid, org); err != nil || !a.Holds(authz.MembersManage) {

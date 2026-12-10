@@ -173,7 +173,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	}
 	// A member removed from the org (the grant row is left behind).
 	c = putAgent(t, f.st, org, dana.ID, []string{"read"}, time.Time{})
-	if err := f.st.RemoveMember(ctx, org, dana.ID); err != nil {
+	if err := allApps(f.st, org).RemoveMember(ctx, dana.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -465,7 +465,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 		if _, err := f.st.EnsureOrg(ctx, "other"); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.st.SetMember(ctx, "other", dana.ID, string(RoleViewer)); err != nil {
+		if err := allApps(f.st, "other").SetMember(ctx, dana.ID, string(RoleViewer), ""); err != nil {
 			t.Fatal(err)
 		}
 		here := putAgent(t, f.st, org, dana.ID, []string{"read"}, time.Time{})

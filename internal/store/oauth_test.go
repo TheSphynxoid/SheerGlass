@@ -223,19 +223,19 @@ func TestHoldsListCountExpire(t *testing.T) {
 	if n, _ := s.CountPendingHolds(ctx, "g1"); n != 3 {
 		t.Errorf("pending = %d", n)
 	}
-	if hs, _ := s.Holds(ctx, "o1", "a1"); len(hs) != 2 {
+	if hs, _ := scopeAll(s, "o1").Holds(ctx, "a1"); len(hs) != 2 {
 		t.Errorf("a1 holds = %d", len(hs))
 	}
-	if hs, _ := s.Holds(ctx, "o1", ""); len(hs) != 3 {
+	if hs, _ := scopeAll(s, "o1").Holds(ctx, ""); len(hs) != 3 {
 		t.Errorf("all holds = %d", len(hs))
 	}
 	if n, err := s.ExpireHolds(ctx, now.Add(90*time.Second)); err != nil || n != 1 {
 		t.Fatalf("expire = %d %v", n, err)
 	}
-	if hs, _ := s.Holds(ctx, "o1", "", "expired"); len(hs) != 1 || hs[0].ID != "a" {
+	if hs, _ := scopeAll(s, "o1").Holds(ctx, "", "expired"); len(hs) != 1 || hs[0].ID != "a" {
 		t.Errorf("expired = %+v", hs)
 	}
-	if hs, _ := s.Holds(ctx, "o1", "", "pending", "denied"); len(hs) != 2 {
+	if hs, _ := scopeAll(s, "o1").Holds(ctx, "", "pending", "denied"); len(hs) != 2 {
 		t.Errorf("pending+denied = %d", len(hs))
 	}
 }
@@ -243,18 +243,18 @@ func TestHoldsListCountExpire(t *testing.T) {
 func TestKnownCommand(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if ok, err := s.KnownCommand(ctx, "o", "a", "app", "h"); err != nil || ok {
+	if ok, err := scopeAll(s, "o").KnownCommand(ctx, "a", "app", "h"); err != nil || ok {
 		t.Fatal(ok, err)
 	}
 	for range 2 {
-		if err := s.RecordCommand(ctx, "o", "a", "app", "h"); err != nil {
+		if err := scopeAll(s, "o").RecordCommand(ctx, "a", "app", "h"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if ok, _ := s.KnownCommand(ctx, "o", "a", "app", "h"); !ok {
+	if ok, _ := scopeAll(s, "o").KnownCommand(ctx, "a", "app", "h"); !ok {
 		t.Error("not known")
 	}
-	if ok, _ := s.KnownCommand(ctx, "o", "b", "app", "h"); ok {
+	if ok, _ := scopeAll(s, "o").KnownCommand(ctx, "b", "app", "h"); ok {
 		t.Error("known for another account")
 	}
 }
@@ -282,7 +282,7 @@ func TestDeleteOrgTakesAgentTables(t *testing.T) {
 			CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.RecordCommand(ctx, org, "a1", "app", "h"); err != nil {
+		if err := scopeAll(s, org).RecordCommand(ctx, "a1", "app", "h"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -319,13 +319,13 @@ func TestRevokeAccountGrants(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if gs, _ := s.Grants(ctx, "o1", ""); len(gs) != 2 {
+	if gs, _ := scopeAll(s, "o1").Grants(ctx, ""); len(gs) != 2 {
 		t.Errorf("org grants = %d", len(gs))
 	}
-	if gs, _ := s.Grants(ctx, "o1", "a1"); len(gs) != 1 {
+	if gs, _ := scopeAll(s, "o1").Grants(ctx, "a1"); len(gs) != 1 {
 		t.Errorf("account grants = %d", len(gs))
 	}
-	if n, err := s.RevokeGrants(ctx, "o1", "a1"); err != nil || n != 1 {
+	if n, err := scopeAll(s, "o1").RevokeGrants(ctx, "a1"); err != nil || n != 1 {
 		t.Fatalf("revoke grants = %d %v", n, err)
 	}
 	if n, err := s.RevokeAccountGrants(ctx, "a1"); err != nil || n != 1 {
@@ -350,7 +350,7 @@ func TestPersonRevocationEndsGrants(t *testing.T) {
 	if err := s.PutRefresh(ctx, "r1", "g1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RevokeTokens(ctx, "o1", "a1"); err != nil {
+	if _, err := scopeAll(s, "o1").RevokeTokens(ctx, "a1"); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants`); n != 1 {

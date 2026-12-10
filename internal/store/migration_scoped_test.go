@@ -76,7 +76,7 @@ func TestMigration0020(t *testing.T) {
 	for _, m := range []struct{ account, role string }{
 		{"a-owner", "owner"}, {"a-admin", "admin"}, {"a-deployer", "deployer"}, {"a-viewer", "viewer"},
 	} {
-		bs, err := s.Bindings(ctx, "default", m.account)
+		bs, err := scopeAll(s, "default").Bindings(ctx, m.account)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestMigration0020(t *testing.T) {
 			b.ScopeKind != "org" || b.ScopeID != "" || b.CreatedBy != "migration" || b.CreatedAt.IsZero() {
 			t.Errorf("%s: binding = %+v", m.account, b)
 		}
-		if mem, err := s.Member(ctx, "default", m.account); err != nil || mem.Role != m.role {
+		if mem, err := scopeAll(s, "default").Member(ctx, m.account); err != nil || mem.Role != m.role {
 			t.Errorf("%s: member = %+v, %v", m.account, mem, err)
 		}
 	}
@@ -181,7 +181,7 @@ func TestMigration0020SkipsUnknownRoles(t *testing.T) {
 		}
 	})
 	for _, acc := range []string{"a-odd", "a-none"} {
-		bs, err := s.Bindings(context.Background(), "default", acc)
+		bs, err := scopeAll(s, "default").Bindings(context.Background(), acc)
 		if err != nil || len(bs) != 0 {
 			t.Errorf("%s: bindings = %+v, %v", acc, bs, err)
 		}

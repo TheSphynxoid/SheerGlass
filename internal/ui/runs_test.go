@@ -39,17 +39,17 @@ func runsFixtureUI(t *testing.T, uiOpt func(o *Options)) *secretsFixture {
 		"web":   "ghcr.io/x/galerie-web@sha256:bbb",
 		"caddy": "ghcr.io/x/galerie-caddy@sha256:ccc",
 	}
-	if _, err := f.svc.Deploy(ctx, api.Actor{Org: fixtureOrg, Name: "owner"}, "galerie",
+	if _, err := f.svc.Deploy(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "galerie",
 		api.DeployRequest{Spec: string(spec) + runsJobYAML, Images: images}); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	deps, err := f.st.Deployments(ctx, fixtureOrg, "galerie")
+	deps, err := allApps(f.st, fixtureOrg).Deployments(ctx, "galerie")
 	if err != nil || len(deps) == 0 {
 		t.Fatalf("deployments: %v %v", deps, err)
 	}
 	d := deps[0]
 	d.State, d.FinishedAt = api.DeployDone, time.Now()
-	if err := f.st.PutDeployment(ctx, d); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -66,7 +66,7 @@ func seedRun(t *testing.T, f *secretsFixture, id, state, output string) {
 	if state != store.RunRunning && state != store.RunQueued {
 		r.FinishedAt = now
 	}
-	if err := f.st.InsertRun(ctx, r); err != nil {
+	if err := allApps(f.st, "default").InsertRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	if output != "" {
@@ -78,7 +78,7 @@ func seedRun(t *testing.T, f *secretsFixture, id, state, output string) {
 
 func runCount(t *testing.T, f *secretsFixture) int {
 	t.Helper()
-	rs, err := f.st.Runs(context.Background(), fixtureOrg, "galerie", "", 0)
+	rs, err := allApps(f.st, fixtureOrg).Runs(context.Background(), "galerie", "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestStopRunRequiresCSRFAndConfirm(t *testing.T) {
 	seedRun(t, f, id, store.RunRunning, "")
 	path := "/apps/galerie/runs/" + id + "/stop"
 	stopped := func() bool {
-		r, err := f.st.Run(context.Background(), fixtureOrg, id)
+		r, err := allApps(f.st, fixtureOrg).Run(context.Background(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -396,4 +396,9 @@ func TestRunStatesAreTheStores(t *testing.T) {
 			t.Errorf("state %q: Running %v, want %v", s, got, running)
 		}
 	}
+}
+
+// allApps is a test's handle on every app of org.
+func allApps(st *store.Store, org string) *store.Scoped {
+	return st.For(store.NewScope(org, store.AppSet{All: true}))
 }

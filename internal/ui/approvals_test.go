@@ -330,7 +330,7 @@ func TestApprovalPageShowsDeployImages(t *testing.T) {
 	f := newUIFixture(t)
 	dana := f.defaultAccount(t)
 	putUIGrant(t, f, "g1", dana.ID, []string{"read", "deploy"})
-	err := f.st.PutDeployment(context.Background(), store.Deployment{ID: "dp-1", OrgID: fixtureOrg, App: "blog", SpecVersion: 1, State: "done",
+	err := allApps(f.st, fixtureOrg).PutDeployment(context.Background(), store.Deployment{ID: "dp-1", OrgID: fixtureOrg, App: "blog", SpecVersion: 1, State: "done",
 		Images:    map[string]string{"site": "ghcr.io/x/site@sha256:old", "gone": "ghcr.io/x/gone@sha256:g1", "keep": "ghcr.io/x/keep@sha256:k1"},
 		StartedAt: time.Now().Add(-time.Hour), FinishedAt: time.Now().Add(-time.Hour)})
 	if err != nil {

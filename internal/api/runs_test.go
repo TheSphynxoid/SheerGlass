@@ -36,13 +36,13 @@ func runnableGalerie(t *testing.T) *fixture {
 func markDone(t *testing.T, f *fixture, app string) {
 	t.Helper()
 	ctx := context.Background()
-	deps, err := f.st.Deployments(ctx, org, app)
+	deps, err := allApps(f.st, org).Deployments(ctx, app)
 	if err != nil || len(deps) == 0 {
 		t.Fatalf("deployments: %v %v", deps, err)
 	}
 	d := deps[0]
 	d.State, d.FinishedAt = DeployDone, time.Now()
-	if err := f.st.PutDeployment(ctx, d); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -88,7 +88,7 @@ func TestStartRunQueuesAndAudits(t *testing.T) {
 		!slices.Equal(info.SecretNames, []string{"EXTRA"}) || info.CreatedAt == nil {
 		t.Errorf("run info %+v", info)
 	}
-	row, err := f.st.Run(ctx, org, info.ID)
+	row, err := allApps(f.st, org).Run(ctx, info.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestStartRunQueuesAndAudits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row, _ = f.st.Run(ctx, org, info.ID)
+	row, _ = allApps(f.st, org).Run(ctx, info.ID)
 	if info.Image != req.Image || row.Timeout != 90*time.Minute {
 		t.Errorf("explicit image/timeout: %+v, %s", info, row.Timeout)
 	}
@@ -196,7 +196,7 @@ func TestStartRunRefusals(t *testing.T) {
 		t.Errorf("with an image: %v", err)
 	}
 
-	runs, _ := f.st.Runs(ctx, org, "galerie", "", 0)
+	runs, _ := allApps(f.st, org).Runs(ctx, "galerie", "", 0)
 	if len(runs) != 0 {
 		t.Errorf("refusals queued %+v", runs)
 	}
@@ -251,7 +251,7 @@ func TestNodeRunsResolvesAtFetchAndClearsPendingEnv(t *testing.T) {
 	if r.Deadline.Before(before.Add(time.Hour-time.Minute)) || r.Deadline.After(time.Now().Add(time.Hour+time.Minute)) {
 		t.Errorf("deadline %s", r.Deadline)
 	}
-	row, err := f.st.Run(ctx, org, info.ID)
+	row, err := allApps(f.st, org).Run(ctx, info.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestNodeRunsOnlyOwnNode(t *testing.T) {
 	_, err = other.AppendRunOutput(ctx, reg.NodeID, info.ID, 0, []byte("x"))
 	wantStatus(t, err, http.StatusNotFound)
 	wantStatus(t, other.FinishRun(ctx, reg.NodeID, info.ID, RunFinish{State: store.RunFailed}), http.StatusNotFound)
-	if row, _ := f.st.Run(ctx, org, info.ID); row.State != store.RunQueued || row.OutputLen != 0 || row.PendingEnv == nil {
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); row.State != store.RunQueued || row.OutputLen != 0 || row.PendingEnv == nil {
 		t.Errorf("row %+v", row)
 	}
 }
@@ -451,7 +451,7 @@ func TestFinishRunAuditsAndOnce(t *testing.T) {
 	// A scheduled run is audited only when it fails.
 	now := time.Now()
 	for _, r := range []struct{ id, state string }{{"rn-00000000000000a1", store.RunSucceeded}, {"rn-00000000000000a2", store.RunTimedOut}} {
-		if err := f.st.InsertRun(ctx, store.Run{Org: org, ID: r.id, App: "galerie", Service: "api", Job: "nightly",
+		if err := allApps(f.st, org).InsertRun(ctx, store.Run{Org: org, ID: r.id, App: "galerie", Service: "api", Job: "nightly",
 			Trigger: store.TriggerSchedule, Actor: "scheduler", NodeID: f.nodeID, Image: "img", Command: []string{"true"},
 			Timeout: time.Hour, State: store.RunRunning, CreatedAt: now, FetchedAt: now, StartedAt: now}); err != nil {
 			t.Fatal(err)
@@ -516,13 +516,13 @@ func TestStopRunDeliveredAsStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.RequestStop(ctx, org, info.ID); err != nil {
+	if err := allApps(f.st, org).RequestStop(ctx, info.ID); err != nil {
 		t.Fatal(err)
 	}
 	if nr, _ := f.node.NodeRuns(ctx, f.nodeID, 8); len(nr.Runs) != 0 {
 		t.Errorf("stop-requested queued run delivered: %+v", nr)
 	}
-	if row, _ := f.st.Run(ctx, org, info.ID); row.State != store.RunStopped || row.PendingEnv != nil {
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); row.State != store.RunStopped || row.PendingEnv != nil {
 		t.Errorf("stop-requested queued run %+v", row)
 	}
 
@@ -546,7 +546,7 @@ func TestLostRunsSwept(t *testing.T) {
 	} {
 		r.Org, r.App, r.Service, r.Trigger, r.Actor, r.NodeID, r.Image = org, "galerie", "api", store.TriggerManual, "owner", "n-gone", "img"
 		r.Command, r.Timeout, r.PendingEnv = []string{"true"}, time.Hour, map[string]string{"FOO": runEnvValue}
-		if err := f.st.InsertRun(ctx, r); err != nil {
+		if err := allApps(f.st, "default").InsertRun(ctx, r); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -567,7 +567,7 @@ func TestLostRunsSwept(t *testing.T) {
 			t.Errorf("%s: error %q", id, state[id].Error)
 		}
 	}
-	if row, _ := f.st.Run(ctx, org, "rn-00000000000000b3"); row.PendingEnv != nil {
+	if row, _ := allApps(f.st, org).Run(ctx, "rn-00000000000000b3"); row.PendingEnv != nil {
 		t.Errorf("lost run kept its env")
 	}
 }
@@ -605,7 +605,7 @@ func TestNoSecretInRunsListingOrErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row, _ := f.st.Run(ctx, org, info.ID)
+	row, _ := allApps(f.st, org).Run(ctx, info.ID)
 	if row.PendingEnv != nil {
 		t.Errorf("failed run kept its env")
 	}
@@ -692,7 +692,7 @@ func TestNodeRunsKeepsClaimedRunsOnALaterError(t *testing.T) {
 	if len(nr.Runs) != 1 || nr.Runs[0].ID != first.ID {
 		t.Fatalf("node runs %+v", nr)
 	}
-	if row, _ := f.st.Run(ctx, org, second.ID); row.State != store.RunQueued || !row.FetchedAt.IsZero() || row.PendingEnv == nil {
+	if row, _ := allApps(f.st, org).Run(ctx, second.ID); row.State != store.RunQueued || !row.FetchedAt.IsZero() || row.PendingEnv == nil {
 		t.Errorf("second run %+v", row)
 	}
 	if _, err := f.st.DB().ExecContext(ctx, `DROP TRIGGER fail_claim`); err != nil {
@@ -714,10 +714,10 @@ func TestLiveImageIsTheDoneDeployments(t *testing.T) {
 	if _, err := f.owner.Deploy(ctx, "blog", strings.Replace(blogSpec, "nginx:1.27", "nginx:1.28", 1), nil); err != nil {
 		t.Fatal(err)
 	}
-	deps, _ := f.st.Deployments(ctx, org, "blog")
+	deps, _ := allApps(f.st, org).Deployments(ctx, "blog")
 	d := deps[0]
 	d.State = DeployFailed
-	if err := f.st.PutDeployment(ctx, d); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 	info, err := f.owner.StartRun(ctx, "blog", RunRequest{Service: "site", Command: []string{"nginx", "-t"}})
@@ -827,7 +827,7 @@ func TestRunOutputSweepsALostRun(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
 	at := time.Now().Add(-2 * time.Hour)
-	if err := f.st.InsertRun(ctx, store.Run{Org: org, ID: "rn-00000000000000c1", App: "galerie", Service: "api",
+	if err := allApps(f.st, org).InsertRun(ctx, store.Run{Org: org, ID: "rn-00000000000000c1", App: "galerie", Service: "api",
 		Trigger: store.TriggerManual, Actor: "owner", NodeID: f.nodeID, Image: "img", Command: []string{"true"},
 		Timeout: time.Hour, State: store.RunRunning, CreatedAt: at, FetchedAt: at, StartedAt: at}); err != nil {
 		t.Fatal(err)
@@ -844,7 +844,7 @@ func TestFetchedRunNeverStartedIsLost(t *testing.T) {
 	ctx := context.Background()
 	for id, ago := range map[string]time.Duration{"rn-00000000000000d1": 61 * time.Minute, "rn-00000000000000d2": 30 * time.Minute} {
 		at := time.Now().Add(-ago)
-		if err := f.st.InsertRun(ctx, store.Run{Org: org, ID: id, App: "galerie", Service: "api",
+		if err := allApps(f.st, org).InsertRun(ctx, store.Run{Org: org, ID: id, App: "galerie", Service: "api",
 			Trigger: store.TriggerManual, Actor: "owner", NodeID: f.nodeID, Image: "img", Command: []string{"true"},
 			Timeout: time.Hour, State: store.RunQueued, CreatedAt: at, FetchedAt: at}); err != nil {
 			t.Fatal(err)
@@ -885,7 +885,7 @@ func failAtFetch(t *testing.T, breakIt func(f *fixture), want string) {
 	}
 	list, _ := f.owner.Runs(ctx, "galerie", "")
 	out, _ := f.owner.RunOutput(ctx, info.ID, 0, 0)
-	row, _ := f.st.Run(ctx, org, info.ID)
+	row, _ := allApps(f.st, org).Run(ctx, info.ID)
 	if row.PendingEnv != nil {
 		t.Error("failed run kept its env")
 	}
@@ -903,7 +903,7 @@ func TestFetchFailsWhenTheServiceNoLongerResolves(t *testing.T) {
 
 func TestFetchFailsWhenTheSpecCannotBeRead(t *testing.T) {
 	failAtFetch(t, func(f *fixture) {
-		if _, err := f.st.PutSpec(context.Background(), org, "galerie", []byte("name: galerie\nservices: [\n"), "broken"); err != nil {
+		if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte("name: galerie\nservices: [\n"), "broken"); err != nil {
 			t.Fatal(err)
 		}
 	}, "could not prepare the run")
@@ -916,7 +916,7 @@ func TestFetchFailsWhenAnEnvNameBecameASecret(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw := strings.Replace(galerieSpec(t), "secrets: [SESSION_SECRET]", "secrets: [SESSION_SECRET, FOO]", 1)
-		if _, err := f.st.PutSpec(ctx, org, "galerie", []byte(raw), "foo"); err != nil {
+		if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(raw), "foo"); err != nil {
 			t.Fatal(err)
 		}
 	}, "FOO")
@@ -962,7 +962,7 @@ func TestNodeRunsHandsOutAtMostMax(t *testing.T) {
 	if err != nil || len(nr.Runs) != 2 || nr.Runs[0].ID != ids[0] || nr.Runs[1].ID != ids[1] {
 		t.Fatalf("max 2: %+v %v", nr, err)
 	}
-	if row, _ := f.st.Run(ctx, org, ids[2]); !row.FetchedAt.IsZero() || row.PendingEnv == nil {
+	if row, _ := allApps(f.st, org).Run(ctx, ids[2]); !row.FetchedAt.IsZero() || row.PendingEnv == nil {
 		t.Errorf("the run past max was claimed: %+v", row)
 	}
 	nr, err = f.node.NodeRuns(ctx, f.nodeID, 2)
@@ -994,7 +994,7 @@ func TestRunStartedIsIdempotentAndLate(t *testing.T) {
 	}
 	// Not fetched yet: it cannot be running.
 	wantStatus(t, f.node.RunStarted(ctx, f.nodeID, info.ID), http.StatusConflict)
-	if row, _ := f.st.Run(ctx, org, info.ID); row.State != store.RunQueued || !row.StartedAt.IsZero() {
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); row.State != store.RunQueued || !row.StartedAt.IsZero() {
 		t.Fatalf("unfetched run after started: %+v", row)
 	}
 	if _, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil {
@@ -1007,7 +1007,7 @@ func TestRunStartedIsIdempotentAndLate(t *testing.T) {
 	if err := f.node.RunStarted(ctx, f.nodeID, info.ID); err != nil {
 		t.Fatalf("started again: %v", err)
 	}
-	if row, _ := f.st.Run(ctx, org, info.ID); row.State != store.RunRunning {
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); row.State != store.RunRunning {
 		t.Fatalf("row %+v", row)
 	}
 	if err := f.owner.StopRun(ctx, info.ID); err != nil {

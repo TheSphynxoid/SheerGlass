@@ -373,7 +373,7 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 			}
 		}},
 		{"member removed", func(string) {
-			if err := f.st.RemoveMember(context.Background(), org, vic.Account); err != nil {
+			if err := allApps(f.st, org).RemoveMember(context.Background(), vic.Account); err != nil {
 				t.Fatal(err)
 			}
 		}},

@@ -108,12 +108,15 @@ func loadAccessIn(ctx context.Context, st *store.Store, org, account string, lim
 	if org == "" || account == "" {
 		return authz.Principal{}, errNotMember
 	}
-	if _, err := st.Member(ctx, org, account); errors.Is(err, store.ErrNotFound) {
+	// The principal's own records, before it has a scope: a handle on no
+	// app reaches them (members and role_bindings are the organisation's).
+	own := st.For(store.NewScope(org, store.AppSet{}))
+	if _, err := own.Member(ctx, account); errors.Is(err, store.ErrNotFound) {
 		return authz.Principal{}, errNotMember
 	} else if err != nil {
 		return authz.Principal{}, err
 	}
-	bs, err := st.Bindings(ctx, org, account)
+	bs, err := own.Bindings(ctx, account)
 	if err != nil {
 		return authz.Principal{}, fmt.Errorf("api: bindings: %w", err)
 	}

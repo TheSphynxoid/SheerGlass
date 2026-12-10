@@ -284,7 +284,7 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 		return Risk{}, nil
 	}
 	app := req.Path["app"]
-	in, err := s.planRedeploy(ctx, a.Org, app, body.DeploymentID)
+	in, err := s.planRedeploy(ctx, s.systemScope(a.Org), app, body.DeploymentID)
 	if refusedAnyway(err) {
 		return Risk{}, nil
 	}
@@ -306,7 +306,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if checkApp(app) != nil {
 		return Risk{}, nil
 	}
-	pl, err := s.planDeploy(ctx, a.Org, app, sp)
+	pl, err := s.planDeploy(ctx, s.systemScope(a.Org), app, sp)
 	if err != nil {
 		return Risk{}, err
 	}
@@ -400,20 +400,20 @@ type deployPlan struct {
 	next *spec.App
 }
 
-func (s *Service) planDeploy(ctx context.Context, org, app string, sp *spec.App) (deployPlan, error) {
+func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, sp *spec.App) (deployPlan, error) {
 	var pl deployPlan
 	var err error
-	if pl.deps, err = s.st.Deployments(ctx, org, app); err != nil {
+	if pl.deps, err = sc.Deployments(ctx, app); err != nil {
 		return pl, err
 	}
-	if pl.live, err = s.liveImages(ctx, org, app, pl.deps); err != nil {
+	if pl.live, err = liveImages(ctx, sc, app, pl.deps); err != nil {
 		return pl, err
 	}
-	ovr, err := s.st.Overrides(ctx, org, app)
+	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return pl, err
 	}
-	prev, err := s.storedApp(ctx, org, app)
+	prev, err := storedApp(ctx, sc, app)
 	if err != nil {
 		return pl, err
 	}
@@ -559,7 +559,7 @@ func (s *Service) appHoldsSecrets(ctx context.Context, org, app string, specs ..
 		return true, nil
 	}
 	if len(specs) == 0 {
-		prev, err := s.storedApp(ctx, org, app)
+		prev, err := storedApp(ctx, s.systemScope(org), app)
 		if err != nil {
 			return false, err
 		}
@@ -623,7 +623,7 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	known := false
 	if a.Account != "" {
 		var err error
-		if known, err = s.st.KnownCommand(ctx, a.Org, a.Account, app, reqKey(body)); err != nil {
+		if known, err = s.systemScope(a.Org).KnownCommand(ctx, a.Account, app, reqKey(body)); err != nil {
 			return Risk{}, err
 		}
 	}
@@ -668,7 +668,7 @@ func setPlatformSecretRule(_ context.Context, _ *Service, _ Actor, req HeldReque
 
 // revokeTokenRule holds revoking a token that is not the person's own.
 func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
-	t, err := s.st.APITokenByID(ctx, a.Org, req.Path["id"])
+	t, err := s.systemScope(a.Org).APITokenByID(ctx, req.Path["id"])
 	if errors.Is(err, store.ErrNotFound) {
 		return Risk{}, nil
 	}

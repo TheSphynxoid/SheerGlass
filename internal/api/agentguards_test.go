@@ -71,7 +71,7 @@ func TestAgentNeverReachesPlatform(t *testing.T) {
 	if n < 8 {
 		t.Errorf("only %d platform or operator routes checked", n)
 	}
-	if es, _ := h.st.Holds(context.Background(), org, ""); len(es) != 0 {
+	if es, _ := allApps(h.st, org).Holds(context.Background(), ""); len(es) != 0 {
 		t.Errorf("%d holds were made by platform routes", len(es))
 	}
 }
@@ -226,7 +226,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 			}
 		}
 	}
-	holds, err := f.st.Holds(ctx, org, "")
+	holds, err := allApps(f.st, org).Holds(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -85,7 +85,7 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 		return Status{}, err
 	}
 	for i := range out.Apps {
-		ds, err := s.st.Deployments(ctx, org, out.Apps[i].Name)
+		ds, err := s.systemScope(org).Deployments(ctx, out.Apps[i].Name)
 		if err != nil {
 			return Status{}, err
 		}

@@ -549,7 +549,7 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		// A new consent replaces the live grant of the same client, person
 		// and organisation: its scopes and tokens end with it.
-		old, err := tx.Grants(ctx, g.OrgID, g.AccountID)
+		old, err := s.systemScope(g.OrgID).In(tx).Grants(ctx, g.AccountID)
 		if err != nil {
 			return err
 		}
@@ -820,7 +820,7 @@ func (s *Service) RevokeOAuthToken(ctx context.Context, clientID, token string) 
 	}
 	g, err := s.st.Grant(ctx, t.GrantID)
 	if errors.Is(err, store.ErrNotFound) { // its grant is gone: so is the token's use
-		return s.st.DeleteAPIToken(ctx, t.OrgID, t.ID)
+		return s.systemScope(t.OrgID).DeleteAPIToken(ctx, t.ID)
 	}
 	if err != nil {
 		return err
@@ -833,7 +833,7 @@ func (s *Service) RevokeOAuthToken(ctx context.Context, clientID, token string) 
 		return err
 	}
 	return s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.DeleteAPIToken(ctx, t.OrgID, t.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := s.systemScope(t.OrgID).In(tx).DeleteAPIToken(ctx, t.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
 		_, err := s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.revoke", Target: g.ID,

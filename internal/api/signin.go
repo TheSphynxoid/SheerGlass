@@ -231,7 +231,7 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 			if validRole(Role(inv.Role)) != nil {
 				return serviceErr(KindConflict, "this invite names no valid role; ask for a new one")
 			}
-			if err := tx.SetMember(ctx, inv.OrgID, id, inv.Role); err != nil {
+			if err := s.systemScope(inv.OrgID).In(tx).SetMember(ctx, id, inv.Role, inv.CreatedBy); err != nil {
 				return err
 			}
 			data["org"], data["role"] = inv.OrgID, inv.Role
@@ -653,7 +653,7 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 	out := SignInResponse{Token: tok, Account: acc.Name, Org: o, Orgs: res.Orgs, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
 	name := "signin " + now.UTC().Format(time.RFC3339)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		m, err := tx.Member(ctx, o.ID, acc.ID)
+		m, err := s.systemScope(o.ID).In(tx).Member(ctx, acc.ID)
 		if err != nil {
 			return err
 		}

@@ -135,7 +135,7 @@ func TestInitWritesInviteNotOwnerToken(t *testing.T) {
 		t.Error("init wrote an owner token")
 	}
 	ctx := context.Background()
-	ts, err := b.st.APITokens(ctx, "default")
+	ts, err := allApps(b.st, "default").APITokens(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestInitWritesInviteNotOwnerToken(t *testing.T) {
 	if err != nil || !acc.Operator {
 		t.Errorf("account = %+v, %v", acc, err)
 	}
-	if m, err := b.st.Member(ctx, "default", id); err != nil || m.Role != "owner" {
+	if m, err := allApps(b.st, "default").Member(ctx, id); err != nil || m.Role != "owner" {
 		t.Errorf("member = %+v, %v", m, err)
 	}
 	// A second init refuses, names what to remove for a retry (no
@@ -203,7 +203,7 @@ func TestClaimOwnerLinksLegacyTokens(t *testing.T) {
 	if err != nil || !acc.Operator || acc.TOTP != 1 {
 		t.Errorf("account = %+v, %v", acc, err)
 	}
-	if m, err := b.st.Member(ctx, "default", acc.ID); err != nil || m.Role != "owner" {
+	if m, err := allApps(b.st, "default").Member(ctx, acc.ID); err != nil || m.Role != "owner" {
 		t.Errorf("member = %+v, %v", m, err)
 	}
 }
@@ -415,4 +415,9 @@ func TestBoxTokenRefusesANewerSchema(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "schema 999") {
 		t.Errorf("box-token on a newer database: %v", err)
 	}
+}
+
+// allApps is a test's handle on every app of org.
+func allApps(st *store.Store, org string) *store.Scoped {
+	return st.For(store.NewScope(org, store.AppSet{All: true}))
 }

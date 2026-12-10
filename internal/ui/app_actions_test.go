@@ -200,12 +200,12 @@ func secondDeployment(t *testing.T, f *secretsFixture) string {
 		t.Fatal(err)
 	}
 	first := ds[0].ID
-	dep, err := f.st.Deployment(ctx, fixtureOrg, first)
+	dep, err := allApps(f.st, fixtureOrg).Deployment(ctx, first)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dep.State = api.DeployDone
-	if err := f.st.PutDeployment(ctx, dep); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
 	spec := specOf(t, f)
@@ -218,12 +218,12 @@ func secondDeployment(t *testing.T, f *secretsFixture) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep, err = f.st.Deployment(ctx, fixtureOrg, ds[0].ID)
+	dep, err = allApps(f.st, fixtureOrg).Deployment(ctx, ds[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dep.State = api.DeployDone
-	if err := f.st.PutDeployment(ctx, dep); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
 	return first
@@ -231,7 +231,7 @@ func secondDeployment(t *testing.T, f *secretsFixture) string {
 
 func specOf(t *testing.T, f *secretsFixture) string {
 	t.Helper()
-	raw, _, err := f.st.LatestSpec(context.Background(), fixtureOrg, "galerie")
+	raw, _, err := allApps(f.st, fixtureOrg).LatestSpec(context.Background(), "galerie")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestRedeployFromUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep, err := f.st.Deployment(context.Background(), fixtureOrg, ds[0].ID)
+	dep, err := allApps(f.st, fixtureOrg).Deployment(context.Background(), ds[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -93,9 +93,10 @@ func checkOffbox(snap *settings.Snapshot, a *spec.App, targets map[string]model.
 // backupJobs returns the backup jobs of app's resources that fragment f
 // holds, from app's latest spec. A resource whose off-box target is no
 // longer usable keeps its local target only (the deploy that named it was
-// checked).
-func backupJobs(ctx context.Context, q *store.Store, org, app string, f *model.Assignment, targets map[string]model.BackupTarget) ([]model.BackupJob, error) {
-	raw, _, err := q.LatestSpec(ctx, org, app)
+// checked). all is composition's handle (every app of the organisation).
+func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Assignment, targets map[string]model.BackupTarget) ([]model.BackupJob, error) {
+	org := all.Org()
+	raw, _, err := all.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}

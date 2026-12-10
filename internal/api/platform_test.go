@@ -115,7 +115,7 @@ func TestOperatorNonMemberCannotReadContent(t *testing.T) {
 		}
 	}
 	// A member, the operator reads.
-	if err := f.st.SetMember(ctx, org, id, string(RoleOwner)); err != nil {
+	if err := allApps(f.st, org).SetMember(ctx, id, string(RoleOwner), ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Env(ctx, op, "galerie"); err != nil {
@@ -317,7 +317,7 @@ func TestResetTOTPEndsSessionsAndTokens(t *testing.T) {
 	if _, err := f.st.EnsureOrg(ctx, "other"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.SetMember(ctx, "other", id, string(RoleViewer)); err != nil {
+	if err := allApps(f.st, "other").SetMember(ctx, id, string(RoleViewer), ""); err != nil {
 		t.Fatal(err)
 	}
 	other := putToken(t, f.st, "other", id, kindPersonal, "laptop", []string{"read"}, time.Time{})
@@ -509,21 +509,21 @@ func TestOperatorPowersNeedTheAdminScope(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
 	id, secret := operatorAccount(t, f, clock, "opal")
-	if err := f.st.SetMember(ctx, org, id, string(RoleDeployer)); err != nil {
+	if err := allApps(f.st, org).SetMember(ctx, id, string(RoleDeployer), ""); err != nil {
 		t.Fatal(err)
 	}
 	read := putToken(t, f.st, org, id, kindPersonal, "ro", []string{"read"}, time.Time{})
 	if code, msg := postAs(t, f, http.MethodPost, "/v1/platform/accounts/opal/unlock", read, `{"reason":"r"}`); code != http.StatusForbidden {
 		t.Errorf("operator's read-scoped token unlock = %d %q, want 403", code, msg)
 	}
-	if err := f.st.SetMember(ctx, org, id, string(RoleOwner)); err != nil {
+	if err := allApps(f.st, org).SetMember(ctx, id, string(RoleOwner), ""); err != nil {
 		t.Fatal(err)
 	}
 	admin := putToken(t, f.st, org, id, kindPersonal, "adm", []string{"admin"}, time.Time{})
 	if code, msg := postAs(t, f, http.MethodPost, "/v1/platform/accounts/opal/unlock", admin, `{"reason":"r"}`); code != http.StatusNoContent {
 		t.Errorf("operator's admin-scoped token unlock = %d %q, want 204", code, msg)
 	}
-	if err := f.st.SetMember(ctx, org, id, string(RoleDeployer)); err != nil {
+	if err := allApps(f.st, org).SetMember(ctx, id, string(RoleDeployer), ""); err != nil {
 		t.Fatal(err)
 	}
 	code, res := signInOver(t, f, "/v1/signin", SignInBody{Account: "opal", Password: danaPassword, TOTP: totpAt(secret, clock.Now())})

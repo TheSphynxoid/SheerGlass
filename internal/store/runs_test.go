@@ -21,10 +21,10 @@ func TestRunRoundTrip(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	r := sampleRun("r1")
-	if err := s.InsertRun(ctx, r); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Run(ctx, "default", "r1")
+	got, err := scopeAll(s, "default").Run(ctx, "r1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +34,10 @@ func TestRunRoundTrip(t *testing.T) {
 		!got.FetchedAt.IsZero() || !got.StartedAt.IsZero() || !got.FinishedAt.IsZero() || got.StopRequested {
 		t.Fatalf("got %+v", got)
 	}
-	if _, err := s.Run(ctx, "default", "nope"); !errors.Is(err, ErrNotFound) {
+	if _, err := scopeAll(s, "default").Run(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := s.Run(ctx, "other", "r1"); !errors.Is(err, ErrNotFound) {
+	if _, err := scopeAll(s, "other").Run(ctx, "r1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other org err = %v", err)
 	}
 }
@@ -45,7 +45,7 @@ func TestRunRoundTrip(t *testing.T) {
 func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.InsertRun(ctx, sampleRun("r1")); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
 	pend, err := s.PendingRuns(ctx, "default", "n1")
@@ -65,7 +65,7 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 	if ok, err := s.ClaimRun(ctx, "default", "nope", at); err != nil || ok {
 		t.Fatalf("unknown claim: %v %v", ok, err)
 	}
-	got, _ := s.Run(ctx, "default", "r1")
+	got, _ := scopeAll(s, "default").Run(ctx, "r1")
 	if got.PendingEnv != nil || got.FetchedAt.IsZero() {
 		t.Fatalf("got %+v", got)
 	}
@@ -76,7 +76,7 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 	// A run with no pending env stores NULL too.
 	r := sampleRun("r2")
 	r.PendingEnv = nil
-	if err := s.InsertRun(ctx, r); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DB().QueryRow(`SELECT pending_env IS NULL FROM runs WHERE id='r2'`).Scan(&isNull); err != nil || !isNull {
@@ -100,14 +100,14 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 	if len(pend) != 0 {
 		t.Fatalf("running runs pending: %d", len(pend))
 	}
-	if err := s.RequestStop(ctx, "default", "r1"); err != nil {
+	if err := scopeAll(s, "default").RequestStop(ctx, "r1"); err != nil {
 		t.Fatal(err)
 	}
 	pend, _ = s.PendingRuns(ctx, "default", "n1")
 	if len(pend) != 1 || pend[0].ID != "r1" || !pend[0].StopRequested {
 		t.Fatalf("pending = %+v", pend)
 	}
-	if err := s.RequestStop(ctx, "default", "nope"); !errors.Is(err, ErrNotFound) {
+	if err := scopeAll(s, "default").RequestStop(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -115,7 +115,7 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 func TestAppendRunOutputKeepsTailAndRejectsWrongOffset(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.InsertRun(ctx, sampleRun("r1")); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
 	total := 300 << 10
@@ -158,7 +158,7 @@ func TestAppendRunOutputKeepsTailAndRejectsWrongOffset(t *testing.T) {
 func TestRunOutputFromOffset(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.InsertRun(ctx, sampleRun("r1")); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
 	big := bytes.Repeat([]byte("a"), MaxRunOutput)
@@ -188,7 +188,7 @@ func TestRunOutputFromOffset(t *testing.T) {
 func TestFinishRunOnce(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.InsertRun(ctx, sampleRun("r1")); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC()
@@ -198,7 +198,7 @@ func TestFinishRunOnce(t *testing.T) {
 	if err := s.StartRun(ctx, "default", "r1", at); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := s.Run(ctx, "default", "r1")
+	got, _ := scopeAll(s, "default").Run(ctx, "r1")
 	if got.State != RunRunning || got.StartedAt.IsZero() {
 		t.Fatalf("got %+v", got)
 	}
@@ -206,14 +206,14 @@ func TestFinishRunOnce(t *testing.T) {
 	if err := s.FinishRun(ctx, "default", "r1", RunFailed, &code, "boom", at); err != nil {
 		t.Fatal(err)
 	}
-	got, _ = s.Run(ctx, "default", "r1")
+	got, _ = scopeAll(s, "default").Run(ctx, "r1")
 	if got.State != RunFailed || got.ExitCode == nil || *got.ExitCode != 3 || got.Error != "boom" || got.FinishedAt.IsZero() {
 		t.Fatalf("got %+v", got)
 	}
 	if err := s.FinishRun(ctx, "default", "r1", RunSucceeded, nil, "", at); err == nil {
 		t.Fatal("second finish accepted")
 	}
-	got, _ = s.Run(ctx, "default", "r1")
+	got, _ = scopeAll(s, "default").Run(ctx, "r1")
 	if got.State != RunFailed {
 		t.Fatalf("state changed to %s", got.State)
 	}
@@ -221,7 +221,7 @@ func TestFinishRunOnce(t *testing.T) {
 		t.Fatal("finished run started")
 	}
 	// A queued run can finish directly (skipped).
-	if err := s.InsertRun(ctx, sampleRun("r2")); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r2")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinishRun(ctx, "default", "r2", RunSkipped, nil, "overlap", at); err != nil {
@@ -242,15 +242,15 @@ func TestInsertRunPrunesSkippedApart(t *testing.T) {
 		r.CreatedAt = base.Add(time.Duration(i) * time.Second)
 		return r
 	}
-	if err := s.InsertRun(ctx, mk("failed", 0, RunFailed)); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, mk("failed", 0, RunFailed)); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 60; i++ {
-		if err := s.InsertRun(ctx, mk(fmt.Sprintf("s%02d", i), i, RunSkipped)); err != nil {
+		if err := scopeAll(s, "default").InsertRun(ctx, mk(fmt.Sprintf("s%02d", i), i, RunSkipped)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rs, err := s.Runs(ctx, "default", "shop", "nightly", 0)
+	rs, err := scopeAll(s, "default").Runs(ctx, "shop", "nightly", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,16 +274,16 @@ func TestInsertRunPrunesHistory(t *testing.T) {
 		return r
 	}
 	// one running run, oldest of its job
-	if err := s.InsertRun(ctx, mk("running", "web", "nightly", 0, RunRunning)); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, mk("running", "web", "nightly", 0, RunRunning)); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 55; i++ {
-		if err := s.InsertRun(ctx, mk(fmt.Sprintf("j%02d", i), "web", "nightly", i, RunSucceeded)); err != nil {
+		if err := scopeAll(s, "default").InsertRun(ctx, mk(fmt.Sprintf("j%02d", i), "web", "nightly", i, RunSucceeded)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// another job and another app are untouched
-	if err := s.InsertRun(ctx, mk("other", "web", "weekly", 1, RunSucceeded)); err != nil {
+	if err := scopeAll(s, "default").InsertRun(ctx, mk("other", "web", "weekly", 1, RunSucceeded)); err != nil {
 		t.Fatal(err)
 	}
 	count := func(where string, args ...any) int {
@@ -310,12 +310,12 @@ func TestInsertRunPrunesHistory(t *testing.T) {
 	}
 	// one-off runs prune per service
 	for i := 1; i <= 55; i++ {
-		if err := s.InsertRun(ctx, mk(fmt.Sprintf("w%02d", i), "web", "", i, RunFailed)); err != nil {
+		if err := scopeAll(s, "default").InsertRun(ctx, mk(fmt.Sprintf("w%02d", i), "web", "", i, RunFailed)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for i := 1; i <= 3; i++ {
-		if err := s.InsertRun(ctx, mk(fmt.Sprintf("a%02d", i), "api", "", i, RunFailed)); err != nil {
+		if err := scopeAll(s, "default").InsertRun(ctx, mk(fmt.Sprintf("a%02d", i), "api", "", i, RunFailed)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -329,11 +329,11 @@ func TestInsertRunPrunesHistory(t *testing.T) {
 		t.Fatalf("job runs changed by one-off prune: %d", n)
 	}
 	// Runs lists newest first and filters by job.
-	rs, err := s.Runs(ctx, "default", "shop", "weekly", 10)
+	rs, err := scopeAll(s, "default").Runs(ctx, "shop", "weekly", 10)
 	if err != nil || len(rs) != 1 || rs[0].ID != "other" {
 		t.Fatalf("runs = %+v %v", rs, err)
 	}
-	rs, err = s.Runs(ctx, "default", "shop", "", 5)
+	rs, err = scopeAll(s, "default").Runs(ctx, "shop", "", 5)
 	if err != nil || len(rs) != 5 {
 		t.Fatalf("runs = %d %v", len(rs), err)
 	}
@@ -347,46 +347,46 @@ func TestInsertRunPrunesHistory(t *testing.T) {
 func TestJobState(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, ok, err := s.JobState(ctx, "default", "shop", "nightly"); err != nil || ok {
+	if _, ok, err := scopeAll(s, "default").JobState(ctx, "shop", "nightly"); err != nil || ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 	at := time.Now().UTC().Truncate(time.Second)
-	if err := s.SetJobState(ctx, "default", "shop", "nightly", JobState{LastFire: at, Schedule: "0 4 * * * UTC"}); err != nil {
+	if err := scopeAll(s, "default").SetJobState(ctx, "shop", "nightly", JobState{LastFire: at, Schedule: "0 4 * * * UTC"}); err != nil {
 		t.Fatal(err)
 	}
 	later := at.Add(time.Hour)
-	if err := s.SetJobState(ctx, "default", "shop", "nightly", JobState{LastFire: later, Schedule: "0 5 * * * UTC"}); err != nil {
+	if err := scopeAll(s, "default").SetJobState(ctx, "shop", "nightly", JobState{LastFire: later, Schedule: "0 5 * * * UTC"}); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := s.JobState(ctx, "default", "shop", "nightly")
+	got, ok, err := scopeAll(s, "default").JobState(ctx, "shop", "nightly")
 	if err != nil || !ok || !got.LastFire.Equal(later) || got.Schedule != "0 5 * * * UTC" {
 		t.Fatalf("got %+v %v %v", got, ok, err)
 	}
-	if _, ok, _ := s.JobState(ctx, "other", "shop", "nightly"); ok {
+	if _, ok, _ := scopeAll(s, "other").JobState(ctx, "shop", "nightly"); ok {
 		t.Fatal("leaked across orgs")
 	}
 
 	// DeleteJobStates forgets the app's jobs not kept, and nothing else.
 	for _, k := range []struct{ org, app, job string }{{"default", "shop", "weekly"}, {"default", "blog", "nightly"}, {"other", "shop", "weekly"}} {
-		if err := s.SetJobState(ctx, k.org, k.app, k.job, JobState{LastFire: at}); err != nil {
+		if err := scopeAll(s, k.org).SetJobState(ctx, k.app, k.job, JobState{LastFire: at}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.DeleteJobStates(ctx, "default", "shop", []string{"nightly"}); err != nil {
+	if err := scopeAll(s, "default").DeleteJobStates(ctx, "shop", []string{"nightly"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
 		org, app, job string
 		want          bool
 	}{{"default", "shop", "nightly", true}, {"default", "shop", "weekly", false}, {"default", "blog", "nightly", true}, {"other", "shop", "weekly", true}} {
-		if _, ok, err := s.JobState(ctx, c.org, c.app, c.job); err != nil || ok != c.want {
+		if _, ok, err := scopeAll(s, c.org).JobState(ctx, c.app, c.job); err != nil || ok != c.want {
 			t.Errorf("%+v: ok=%v err=%v", c, ok, err)
 		}
 	}
-	if err := s.DeleteJobStates(ctx, "default", "shop", nil); err != nil {
+	if err := scopeAll(s, "default").DeleteJobStates(ctx, "shop", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.JobState(ctx, "default", "shop", "nightly"); ok {
+	if _, ok, _ := scopeAll(s, "default").JobState(ctx, "shop", "nightly"); ok {
 		t.Error("an app with no jobs kept its job state")
 	}
 }
@@ -397,7 +397,7 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutSpec(context.Background(), "default", "a", []byte("x"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(context.Background(), "a", []byte("x"), "d"); err != nil {
 		t.Fatal(err)
 	}
 	// Rewind to the state before 0015: no tables, migration forgotten.
@@ -412,20 +412,124 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, v, err := s.LatestSpec(context.Background(), "default", "a"); err != nil || v != 1 {
+	if _, v, err := scopeAll(s, "default").LatestSpec(context.Background(), "a"); err != nil || v != 1 {
 		t.Fatalf("existing data lost: %d %v", v, err)
 	}
-	if err := s.InsertRun(context.Background(), sampleRun("r1")); err != nil {
+	if err := scopeAll(s, "default").InsertRun(context.Background(), sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetJobState(context.Background(), "default", "a", "j", JobState{LastFire: time.Now(), Schedule: "0 4 * * * UTC"}); err != nil {
+	if err := scopeAll(s, "default").SetJobState(context.Background(), "a", "j", JobState{LastFire: time.Now(), Schedule: "0 4 * * * UTC"}); err != nil {
 		t.Fatal(err)
 	}
-	if st, ok, err := s.JobState(context.Background(), "default", "a", "j"); err != nil || !ok || st.Schedule != "0 4 * * * UTC" {
+	if st, ok, err := scopeAll(s, "default").JobState(context.Background(), "a", "j"); err != nil || !ok || st.Schedule != "0 4 * * * UTC" {
 		t.Fatalf("job state %+v %v %v", st, ok, err)
 	}
 	var n int
 	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=15`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("0015 rows = %d %v", n, err)
+	}
+}
+
+// Every run, job state and known-command statement on the handle sees only
+// its organisation's rows and, on an app handle, only its apps'.
+func TestRunsAndJobStatesStayInScope(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	one, every := scopedPair(t, s)
+	at := time.Unix(1000, 0)
+	for _, org := range []string{"o1", "o2"} {
+		for _, app := range []string{"a", "b"} {
+			h := scopeAll(s, org)
+			r := sampleRun("r-" + org + "-" + app)
+			r.Org, r.App, r.Job, r.State, r.Actor = "", app, "nightly", RunSucceeded, org+"/"+app
+			if err := h.InsertRun(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.SetJobState(ctx, app, "nightly", JobState{LastFire: at, Schedule: org + "/" + app}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.RecordCommand(ctx, "acc", app, "h"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if r, err := every.Run(ctx, "r-o1-b"); err != nil || r.Actor != "o1/b" {
+		t.Errorf("every Run(o1 b) = %+v, %v", r, err)
+	}
+	if _, err := every.Run(ctx, "r-o2-a"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("every Run(o2's): err = %v", err)
+	}
+	if _, err := one.Run(ctx, "r-o1-b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one Run(b): err = %v", err)
+	}
+	if rs, err := every.Runs(ctx, "b", "", 0); err != nil || len(rs) != 1 || rs[0].Actor != "o1/b" {
+		t.Errorf("every Runs(b) = %+v, %v", rs, err)
+	}
+	if rs, err := one.Runs(ctx, "b", "nightly", 0); err != nil || len(rs) != 0 {
+		t.Errorf("one Runs(b) = %+v, %v", rs, err)
+	}
+	if rs, err := one.Runs(ctx, "a", "", 0); err != nil || len(rs) != 1 || rs[0].Actor != "o1/a" {
+		t.Errorf("one Runs(a) = %+v, %v", rs, err)
+	}
+	if err := one.RequestStop(ctx, "r-o1-b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one RequestStop(b): err = %v", err)
+	}
+	if err := every.RequestStop(ctx, "r-o2-b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("every RequestStop(o2's): err = %v", err)
+	}
+	r := sampleRun("r-new")
+	r.Org, r.App = "", "b"
+	if err := one.InsertRun(ctx, r); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("one InsertRun(b): err = %v", err)
+	}
+	r.Org = "o2"
+	if err := every.InsertRun(ctx, r); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("every InsertRun(of o2): err = %v", err)
+	}
+	if st, ok, err := every.JobState(ctx, "b", "nightly"); err != nil || !ok || st.Schedule != "o1/b" {
+		t.Errorf("every JobState(b) = %+v, %v, %v", st, ok, err)
+	}
+	if _, ok, err := one.JobState(ctx, "b", "nightly"); err != nil || ok {
+		t.Errorf("one JobState(b) = %v, %v", ok, err)
+	}
+	if err := one.SetJobState(ctx, "b", "nightly", JobState{Schedule: "x"}); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("one SetJobState(b): err = %v", err)
+	}
+	if err := one.DeleteJobStates(ctx, "b", nil); err != nil {
+		t.Fatal(err)
+	}
+	if known, err := every.KnownCommand(ctx, "acc", "b", "h"); err != nil || !known {
+		t.Errorf("every KnownCommand(b) = %v, %v", known, err)
+	}
+	if known, err := one.KnownCommand(ctx, "acc", "b", "h"); err != nil || known {
+		t.Errorf("one KnownCommand(b) = %v, %v", known, err)
+	}
+	if err := one.RecordCommand(ctx, "acc", "b", "h2"); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("one RecordCommand(b): err = %v", err)
+	}
+	// o1's all-apps writes leave o2 alone.
+	if err := every.SetJobState(ctx, "b", "nightly", JobState{LastFire: at, Schedule: "changed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := every.DeleteJobStates(ctx, "a", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := every.RequestStop(ctx, "r-o1-a"); err != nil {
+		t.Fatal(err)
+	}
+	o2 := scopeAll(s, "o2")
+	for _, app := range []string{"a", "b"} {
+		if st, ok, err := o2.JobState(ctx, app, "nightly"); err != nil || !ok || st.Schedule != "o2/"+app {
+			t.Errorf("o2 JobState(%s) = %+v, %v, %v", app, st, ok, err)
+		}
+		if r, err := o2.Run(ctx, "r-o2-"+app); err != nil || r.StopRequested {
+			t.Errorf("o2 Run(%s) = %+v, %v", app, r, err)
+		}
+	}
+	if st, ok, err := every.JobState(ctx, "b", "nightly"); err != nil || !ok || st.Schedule != "changed" {
+		t.Errorf("o1 JobState(b) = %+v, %v, %v", st, ok, err)
+	}
+	if _, ok, _ := every.JobState(ctx, "a", "nightly"); ok {
+		t.Error("o1 a's job state outlived DeleteJobStates")
 	}
 }

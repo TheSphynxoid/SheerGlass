@@ -99,9 +99,16 @@ func (s *Store) For(sc Scope) *Scoped {
 // Org returns the handle's organisation.
 func (sc *Scoped) Org() string { return sc.scope.org }
 
-// Apps returns the handle's apps (a copy).
-func (sc *Scoped) Apps() AppSet {
+// AppSet returns the handle's apps (a copy).
+func (sc *Scoped) AppSet() AppSet {
 	return AppSet{All: sc.scope.apps.All, IDs: slices.Clone(sc.scope.apps.IDs)}
+}
+
+// In returns a handle of the same scope on tx, a Store a Tx callback was
+// given, so a write through the handle joins that transaction. The scope
+// is the handle's: In never widens it.
+func (sc *Scoped) In(tx *Store) *Scoped {
+	return &Scoped{st: tx, scope: sc.scope, names: &appNames{}}
 }
 
 // Tx runs fn in a transaction, with a handle of the same scope bound to it.

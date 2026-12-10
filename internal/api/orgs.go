@@ -193,7 +193,7 @@ func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (Or
 		if o, err = tx.CreateOrg(ctx, slug, name); err != nil {
 			return err
 		}
-		if err := tx.SetMember(ctx, o.ID, a.Account, string(RoleOwner)); err != nil {
+		if err := s.systemScope(o.ID).In(tx).SetMember(ctx, a.Account, string(RoleOwner), a.Account); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: o.ID, Actor: a.Name, Action: "org.create", Target: slug,
@@ -275,12 +275,16 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 	if a.Org == s.settings.DefaultOrg() {
 		return serviceErr(KindConflict, "the server's default organisation cannot be deleted")
 	}
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	sc, err := s.scope(ctx, a, authz.OrgDelete)
+	if err != nil {
+		return err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		o, err := tx.Org(ctx, a.Org)
 		if err != nil {
 			return err
 		}
-		n, err := tx.AppCount(ctx, a.Org)
+		n, err := sc.In(tx).AppCount(ctx)
 		if err != nil {
 			return err
 		}
@@ -321,7 +325,11 @@ func (s *Service) Members(ctx context.Context, a Actor) ([]MemberView, error) {
 	if err := needPerm(a, authz.OrgRead); err != nil {
 		return nil, err
 	}
-	ms, err := s.st.Members(ctx, a.Org)
+	sc, err := s.scope(ctx, a, authz.OrgRead)
+	if err != nil {
+		return nil, err
+	}
+	ms, err := sc.Members(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("api: members: %w", err)
 	}
@@ -336,9 +344,9 @@ func (s *Service) Members(ctx context.Context, a Actor) ([]MemberView, error) {
 	return out, nil
 }
 
-// target is the member named account in a's org; KindNotFound if there is
-// no such account or it is not a member.
-func (s *Service) target(ctx context.Context, tx *store.Store, org, account string) (store.Account, Role, error) {
+// target is the member named account in sc's org; KindNotFound if there
+// is no such account or it is not a member.
+func (s *Service) target(ctx context.Context, tx *store.Store, sc *store.Scoped, account string) (store.Account, Role, error) {
 	acc, err := tx.AccountByName(ctx, account)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.Account{}, "", serviceErr(KindNotFound, "%q is not a member of this organisation", account)
@@ -346,7 +354,7 @@ func (s *Service) target(ctx context.Context, tx *store.Store, org, account stri
 	if err != nil {
 		return store.Account{}, "", err
 	}
-	m, err := tx.Member(ctx, org, acc.ID)
+	m, err := sc.Member(ctx, acc.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.Account{}, "", serviceErr(KindNotFound, "%q is not a member of this organisation", account)
 	}
@@ -357,8 +365,8 @@ func (s *Service) target(ctx context.Context, tx *store.Store, org, account stri
 }
 
 // lastOwner refuses taking the owner role from the org's only owner.
-func lastOwner(ctx context.Context, tx *store.Store, org string) error {
-	ms, err := tx.Members(ctx, org)
+func lastOwner(ctx context.Context, sc *store.Scoped) error {
+	ms, err := sc.Members(ctx)
 	if err != nil {
 		return err
 	}
@@ -374,14 +382,16 @@ func lastOwner(ctx context.Context, tx *store.Store, org string) error {
 	return nil
 }
 
-// revokeMember revokes account's API tokens and UI sessions in org and,
-// with integrations, the integration tokens it created there.
-func revokeMember(ctx context.Context, tx *store.Store, org, account string, integrations bool) (tokens, sessions int, err error) {
-	if tokens, err = tx.RevokeTokens(ctx, org, account); err != nil {
+// revokeMember revokes account's API tokens and UI sessions in sc's org
+// and, with integrations, the integration tokens it created there. sc is
+// bound to tx.
+func revokeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, account string, integrations bool) (tokens, sessions int, err error) {
+	org := sc.Org()
+	if tokens, err = sc.RevokeTokens(ctx, account); err != nil {
 		return 0, 0, err
 	}
 	if integrations {
-		n, err := tx.RevokeIntegrationTokens(ctx, org, account)
+		n, err := sc.RevokeIntegrationTokens(ctx, account)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -413,8 +423,13 @@ func (s *Service) SetMemberRole(ctx context.Context, a Actor, account string, r 
 	if err := validRole(r); err != nil {
 		return MemberChange{}, err
 	}
+	scope, err := s.scope(ctx, a, authz.MembersManage)
+	if err != nil {
+		return MemberChange{}, err
+	}
 	var ch MemberChange
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		sc := scope.In(tx)
 		p, err := freshAccess(ctx, tx, a)
 		if err != nil {
 			return err
@@ -425,7 +440,7 @@ func (s *Service) SetMemberRole(ctx context.Context, a Actor, account string, r 
 		if !holdsAll(p, a.Org, roleSet(r)) {
 			return serviceErr(KindForbidden, "forbidden: you cannot give the role %s, which is above your own access or this token's", r)
 		}
-		acc, old, err := s.target(ctx, tx, a.Org, account)
+		acc, old, err := s.target(ctx, tx, sc, account)
 		if err != nil {
 			return err
 		}
@@ -433,15 +448,15 @@ func (s *Service) SetMemberRole(ctx context.Context, a Actor, account string, r 
 			return nil
 		}
 		if old == RoleOwner {
-			if err := lastOwner(ctx, tx, a.Org); err != nil {
+			if err := lastOwner(ctx, sc); err != nil {
 				return err
 			}
 		}
-		if err := tx.SetMember(ctx, a.Org, acc.ID, string(r)); err != nil {
+		if err := sc.SetMember(ctx, acc.ID, string(r), a.Account); err != nil {
 			return err
 		}
 		// A deployer or viewer may not hold integration tokens.
-		if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, a.Org, acc.ID, r != RoleOwner && r != RoleAdmin); err != nil {
+		if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, r != RoleOwner && r != RoleAdmin); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "member.role", Target: account,
@@ -453,22 +468,22 @@ func (s *Service) SetMemberRole(ctx context.Context, a Actor, account string, r 
 
 // removeMember removes acc from a's org unless it is the last owner,
 // revoking its tokens, sessions and the integration tokens it created, and
-// audits action.
-func (s *Service) removeMember(ctx context.Context, tx *store.Store, a Actor, account, action string) (MemberChange, error) {
-	acc, old, err := s.target(ctx, tx, a.Org, account)
+// audits action. sc is a's handle, bound to tx.
+func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, a Actor, account, action string) (MemberChange, error) {
+	acc, old, err := s.target(ctx, tx, sc, account)
 	if err != nil {
 		return MemberChange{}, err
 	}
 	if old == RoleOwner {
-		if err := lastOwner(ctx, tx, a.Org); err != nil {
+		if err := lastOwner(ctx, sc); err != nil {
 			return MemberChange{}, err
 		}
 	}
-	if err := tx.RemoveMember(ctx, a.Org, acc.ID); err != nil {
+	if err := sc.RemoveMember(ctx, acc.ID); err != nil {
 		return MemberChange{}, err
 	}
 	var ch MemberChange
-	if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, a.Org, acc.ID, true); err != nil {
+	if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, true); err != nil {
 		return MemberChange{}, err
 	}
 	_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: account,
@@ -485,10 +500,14 @@ func (s *Service) RemoveMember(ctx context.Context, a Actor, account string) (Me
 	if err := needPerm(a, authz.MembersManage); err != nil {
 		return MemberChange{}, err
 	}
+	sc, err := s.scope(ctx, a, authz.MembersManage)
+	if err != nil {
+		return MemberChange{}, err
+	}
 	var ch MemberChange
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		var err error
-		ch, err = s.removeMember(ctx, tx, a, account, "member.remove")
+		ch, err = s.removeMember(ctx, tx, sc.In(tx), a, account, "member.remove")
 		return err
 	})
 	return ch, memberErr("remove member", err)
@@ -505,13 +524,17 @@ func (s *Service) LeaveOrg(ctx context.Context, a Actor) (MemberChange, error) {
 	if a.Account == "" {
 		return MemberChange{}, serviceErr(KindForbidden, "forbidden: only an account can leave an organisation")
 	}
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return MemberChange{}, err
+	}
 	var ch MemberChange
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		acc, err := tx.Account(ctx, a.Account)
 		if err != nil {
 			return err
 		}
-		ch, err = s.removeMember(ctx, tx, a, acc.Name, "member.leave")
+		ch, err = s.removeMember(ctx, tx, sc.In(tx), a, acc.Name, "member.leave")
 		return err
 	})
 	return ch, memberErr("leave organisation", err)
@@ -712,7 +735,11 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("api: tokens: %w", err)
 	}
-	ts, err := s.st.APITokens(ctx, a.Org)
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := sc.APITokens(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("api: tokens: %w", err)
 	}
@@ -756,11 +783,13 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 // KindNotFound to anyone else. Audited as token.revoke.
 func (s *Service) RevokeToken(ctx context.Context, a Actor, id string) error {
 	ctx = a.with(ctx)
-	if err := needMember(a); err != nil {
+	scope, err := s.memberScope(ctx, a)
+	if err != nil {
 		return err
 	}
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		t, err := tx.APITokenByID(ctx, a.Org, id)
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		sc := scope.In(tx)
+		t, err := sc.APITokenByID(ctx, id)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && t.Kind == kindBox) {
 			return serviceErr(KindNotFound, "no token %q", id)
 		}
@@ -776,7 +805,7 @@ func (s *Service) RevokeToken(ctx context.Context, a Actor, id string) error {
 				return serviceErr(KindNotFound, "no token %q", id)
 			}
 		}
-		if err := tx.DeleteAPIToken(ctx, a.Org, id); err != nil {
+		if err := sc.DeleteAPIToken(ctx, id); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "token.revoke", Target: t.Name,

@@ -150,7 +150,7 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 	}
 
 	snapshot := func() (store.Run, int, int, ImportStatus, int) {
-		row, err := f.st.Run(ctx, org, run.ID)
+		row, err := allApps(f.st, org).Run(ctx, run.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

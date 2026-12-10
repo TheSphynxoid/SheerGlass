@@ -14,7 +14,7 @@ func (e *agentEnv) decideWhenHeld(t *testing.T, decide func(id string)) {
 	t.Helper()
 	go func() {
 		for range 2000 {
-			hs, err := e.st.Holds(context.Background(), api.DefaultOrg, "", "pending")
+			hs, err := allApps(e.st, api.DefaultOrg).Holds(context.Background(), "", "pending")
 			if err == nil && len(hs) > 0 {
 				decide(hs[0].ID)
 				return

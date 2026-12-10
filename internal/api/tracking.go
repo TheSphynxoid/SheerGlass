@@ -42,11 +42,13 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 	for _, c := range rep.Containers {
 		states[c.Name] = c
 	}
+	// A node's report settles the deployments of every app placed on it.
+	sc := s.systemScope(p.org).In(tx)
 	for _, pf := range pending {
 		if rep.Generation < pf.generation {
 			continue
 		}
-		d, err := deploymentByID(ctx, tx, p.org, pf.app, pf.deployment)
+		d, err := deploymentByID(ctx, sc, pf.app, pf.deployment)
 		if err != nil {
 			return err
 		}
@@ -73,7 +75,7 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 				return err
 			}
 			msg := strings.Join(errs, "; ")
-			if err := s.finish(ctx, tx, p, *d, DeployFailed, msg); err != nil {
+			if err := s.finish(ctx, tx, sc, p, *d, DeployFailed, msg); err != nil {
 				return err
 			}
 		case up:
@@ -86,7 +88,7 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 				return err
 			}
 			if left == 0 {
-				if err := s.finish(ctx, tx, p, *d, DeployDone, ""); err != nil {
+				if err := s.finish(ctx, tx, sc, p, *d, DeployDone, ""); err != nil {
 					return err
 				}
 			}
@@ -97,9 +99,9 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 
 // finish records a deployment's final state and audits deploy.done or
 // deploy.failed.
-func (s *Server) finish(ctx context.Context, tx *store.Store, p principal, d store.Deployment, state, msg string) error {
+func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, p principal, d store.Deployment, state, msg string) error {
 	d.State, d.Error, d.FinishedAt = state, msg, time.Now()
-	if err := tx.PutDeployment(ctx, d); err != nil {
+	if err := sc.PutDeployment(ctx, d); err != nil {
 		return err
 	}
 	data := map[string]any{"deployment": d.ID, "node": p.nodeID}
@@ -139,8 +141,8 @@ func settle(ctx context.Context, tx *store.Store, org, nodeID string, pf pending
 	return err
 }
 
-func deploymentByID(ctx context.Context, tx *store.Store, org, app, id string) (*store.Deployment, error) {
-	ds, err := tx.Deployments(ctx, org, app)
+func deploymentByID(ctx context.Context, sc *store.Scoped, app, id string) (*store.Deployment, error) {
+	ds, err := sc.Deployments(ctx, app)
 	if err != nil {
 		return nil, err
 	}

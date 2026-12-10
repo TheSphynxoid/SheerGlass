@@ -155,6 +155,11 @@ func (s *Store) PutGrant(ctx context.Context, g AgentGrant) error {
 
 const grantCols = `id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps`
 
+// grantColsQ is grantCols through a handle, apps qualified (a column named
+// like an owned table must be).
+const grantColsQ = `agent_grants.id,agent_grants.org_id,agent_grants.account_id,agent_grants.client_id,agent_grants.scopes,
+	agent_grants.created_at,agent_grants.expires_at,agent_grants.last_used,agent_grants.apps`
+
 func scanGrant(r rowScanner) (AgentGrant, error) {
 	var g AgentGrant
 	var scopes, apps string
@@ -180,16 +185,11 @@ func (s *Store) Grant(ctx context.Context, id string) (AgentGrant, error) {
 	return g, err
 }
 
-// Grants lists an organisation's grants, oldest first; account "" lists
-// all of the organisation's.
-func (s *Store) Grants(ctx context.Context, org, account string) ([]AgentGrant, error) {
-	q := `SELECT ` + grantCols + ` FROM agent_grants WHERE org_id=?`
-	args := []any{org}
-	if account != "" {
-		q += ` AND account_id=?`
-		args = append(args, account)
-	}
-	rows, err := s.q.QueryContext(ctx, q+` ORDER BY created_at, id`, args...)
+// Grants lists the handle's organisation's grants, oldest first; account
+// "" lists all of them.
+func (sc *Scoped) Grants(ctx context.Context, account string) ([]AgentGrant, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT `+grantColsQ+` FROM agent_grants
+		WHERE org_id=@sg_org AND (@account='' OR account_id=@account) ORDER BY created_at, id`, sql.Named("account", account))
 	if err != nil {
 		return nil, err
 	}
@@ -284,10 +284,57 @@ func (s *Store) DeleteExpiredAgentTokens(ctx context.Context, now time.Time) (in
 	return s.execCount(ctx, `DELETE FROM api_tokens WHERE kind='agent' AND expires_at<=?`, now.UnixNano())
 }
 
-// RevokeGrants deletes an account's grants in one organisation, with their
-// tokens, and returns how many there were.
-func (s *Store) RevokeGrants(ctx context.Context, org, account string) (int, error) {
-	return s.revokeGrantsWhere(ctx, `org_id=? AND account_id=?`, org, account)
+// RevokeGrants deletes an account's grants in the handle's organisation,
+// with their tokens, and returns how many there were.
+func (sc *Scoped) RevokeGrants(ctx context.Context, account string) (int, error) {
+	var n int
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		rows, err := tx.Q().QueryContext(ctx, `SELECT id FROM agent_grants WHERE org_id=@sg_org AND account_id=@account`,
+			sql.Named("account", account))
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := tx.deleteGrantRows(ctx, id); err != nil {
+				return err
+			}
+		}
+		n = len(ids)
+		return nil
+	})
+	return n, err
+}
+
+// deleteGrantRows is the store's deleteGrantRows through the handle: the
+// grant's agent tokens, refresh tokens, codes and open holds, then the
+// grant. The refresh tokens and codes are reached through the grant's row
+// in the handle's organisation.
+func (sc *Scoped) deleteGrantRows(ctx context.Context, id string) error {
+	for _, q := range []string{
+		`DELETE FROM api_tokens WHERE org_id=@sg_org AND grant_id=@grant`,
+		`DELETE FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=@sg_org AND id=@grant)`,
+		`DELETE FROM oauth_codes WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=@sg_org AND id=@grant)`,
+		`UPDATE approval_holds SET state='expired' WHERE org_id=@sg_org AND grant_id=@grant AND state IN ('pending','approved')`,
+		`DELETE FROM agent_grants WHERE org_id=@sg_org AND id=@grant`,
+	} {
+		if _, err := sc.Q().ExecContext(ctx, q, sql.Named("grant", id)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RevokeAccountGrants deletes an account's grants in every organisation,
@@ -548,22 +595,17 @@ func (s *Store) Hold(ctx context.Context, id string) (ApprovalHold, error) {
 	return h, err
 }
 
-// Holds lists an organisation's holds, oldest first, optionally of one
-// account ("" for all) and in the given states (none for any).
-func (s *Store) Holds(ctx context.Context, org, account string, states ...string) ([]ApprovalHold, error) {
-	q := `SELECT ` + holdCols + ` FROM approval_holds WHERE org_id=?`
-	args := []any{org}
-	if account != "" {
-		q += ` AND account_id=?`
-		args = append(args, account)
+// Holds lists the handle's organisation's holds, oldest first, optionally
+// of one account ("" for all) and in the given states (none for any).
+func (sc *Scoped) Holds(ctx context.Context, account string, states ...string) ([]ApprovalHold, error) {
+	st, err := json.Marshal(states)
+	if err != nil {
+		return nil, err
 	}
-	if len(states) > 0 {
-		q += ` AND state IN (?` + strings.Repeat(",?", len(states)-1) + `)`
-		for _, st := range states {
-			args = append(args, st)
-		}
-	}
-	rows, err := s.q.QueryContext(ctx, q+` ORDER BY created_at, id`, args...)
+	rows, err := sc.Q().QueryContext(ctx, `SELECT `+holdCols+` FROM approval_holds
+		WHERE org_id=@sg_org AND (@account='' OR account_id=@account)
+		AND (@nstates=0 OR state IN (SELECT value FROM json_each(@states))) ORDER BY created_at, id`,
+		sql.Named("account", account), sql.Named("nstates", len(states)), sql.Named("states", string(st)))
 	if err != nil {
 		return nil, err
 	}
@@ -652,17 +694,19 @@ func (s *Store) ExpireTickets(ctx context.Context, now time.Time) (int, error) {
 
 // RecordCommand remembers that an account has run a command (by the hash
 // of its argv) in an app. Recording twice is fine.
-func (s *Store) RecordCommand(ctx context.Context, org, account, app, argvHash string) error {
-	_, err := s.q.ExecContext(ctx, `INSERT OR IGNORE INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(?,?,?,?)`,
-		org, account, app, argvHash)
+func (sc *Scoped) RecordCommand(ctx context.Context, account, app, argvHash string) error {
+	_, err := sc.Q().ExecContext(ctx, `INSERT OR IGNORE INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(@sg_org,@account,@app,@hash)`,
+		sql.Named("account", account), sql.Named("app", app), sql.Named("hash", argvHash))
 	return err
 }
 
 // KnownCommand reports whether RecordCommand has seen the command.
-func (s *Store) KnownCommand(ctx context.Context, org, account, app, argvHash string) (bool, error) {
+func (sc *Scoped) KnownCommand(ctx context.Context, account, app, argvHash string) (bool, error) {
 	var n int
-	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM approved_commands WHERE org_id=? AND account_id=? AND app=? AND argv_hash=?`,
-		org, account, app, argvHash).Scan(&n)
+	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approved_commands
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND account_id=@account AND app=@app AND argv_hash=@hash`,
+		sql.Named("account", account), sql.Named("app", app), sql.Named("hash", argvHash)).Scan(&n)
 	return n > 0, err
 }
 

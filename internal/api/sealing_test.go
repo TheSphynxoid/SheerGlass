@@ -359,7 +359,7 @@ func TestKeyedNodeWithoutSealCapabilityIsRefused(t *testing.T) {
 		noneIn(t, p, body, secretValues(t, f))
 	}
 	// Refused before the store is touched: the run is still queued, unclaimed.
-	row, err := f.st.Run(ctx, org, info.ID)
+	row, err := allApps(f.st, org).Run(ctx, info.ID)
 	if err != nil || !row.FetchedAt.IsZero() || row.PendingEnv == nil {
 		t.Errorf("run touched by a refused fetch: %+v %v", row, err)
 	}
@@ -408,7 +408,7 @@ func TestRunDeliverySealsVaultAndPendingEnv(t *testing.T) {
 		t.Errorf("a plain value was changed: %q", c.Env["STORAGE_ROOT"])
 	}
 	// The queued row holds nothing readable after delivery.
-	row, _ := f.st.Run(ctx, org, info.ID)
+	row, _ := allApps(f.st, org).Run(ctx, info.ID)
 	if row.PendingEnv != nil {
 		t.Errorf("pending env kept: %v", row.PendingEnv)
 	}

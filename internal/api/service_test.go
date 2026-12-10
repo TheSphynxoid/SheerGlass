@@ -740,13 +740,13 @@ func TestChecklistRegistryLoginAndFirstApp(t *testing.T) {
 	if item("first-app").Done {
 		t.Error("first-app done before any deploy")
 	}
-	if err := f.st.PutDeployment(ctx, store.Deployment{ID: "d1", OrgID: org, App: "galerie", State: DeployRunning, StartedAt: time.Now()}); err != nil {
+	if err := allApps(f.st, org).PutDeployment(ctx, store.Deployment{ID: "d1", OrgID: org, App: "galerie", State: DeployRunning, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if item("first-app").Done {
 		t.Error("first-app done with only a running deployment")
 	}
-	if err := f.st.PutDeployment(ctx, store.Deployment{ID: "d2", OrgID: org, App: "galerie", State: DeployDone, StartedAt: time.Now()}); err != nil {
+	if err := allApps(f.st, org).PutDeployment(ctx, store.Deployment{ID: "d2", OrgID: org, App: "galerie", State: DeployDone, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if !item("first-app").Done {

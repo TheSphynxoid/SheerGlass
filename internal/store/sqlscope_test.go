@@ -60,14 +60,14 @@ func seedScoped(t *testing.T, s *Store) map[string]string {
 	ids := map[string]string{}
 	for _, org := range []string{"o1", "o2"} {
 		for _, app := range []string{"a", "b"} {
-			a, err := s.EnsureApp(ctx, org, app)
+			a, err := scopeAll(s, org).EnsureApp(ctx, app)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if org == "o1" {
 				ids[app] = a.ID
 			}
-			if _, err := s.PutSpec(ctx, org, app, []byte(org+"/"+app), "d"); err != nil {
+			if _, err := scopeAll(s, org).PutSpec(ctx, app, []byte(org+"/"+app), "d"); err != nil {
 				t.Fatal(err)
 			}
 		}

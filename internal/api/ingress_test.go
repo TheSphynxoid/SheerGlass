@@ -410,7 +410,7 @@ func TestDeployRefusesAHostInNoManagedZone(t *testing.T) {
 	if len(cf.tunnels) != 0 || len(cf.cnames) != 0 {
 		t.Errorf("cloudflare touched: %v %v", cf.tunnels, cf.cnames)
 	}
-	if _, _, err := f.st.LatestSpec(ctx, org, "shop"); err == nil {
+	if _, _, err := allApps(f.st, org).LatestSpec(ctx, "shop"); err == nil {
 		t.Error("spec was stored")
 	}
 }

@@ -427,7 +427,7 @@ func TestPlatformOnlySessionCanSwitchIntoANewMembership(t *testing.T) {
 	if strings.Contains(body(t, f.get(t, c, "/platform", nil)), `action="/org/switch"`) {
 		t.Error("a switcher with no organisation to switch to")
 	}
-	if err := f.st.SetMember(context.Background(), fixtureOrg, opie.ID, "viewer"); err != nil {
+	if err := allApps(f.st, fixtureOrg).SetMember(context.Background(), opie.ID, "viewer", ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(body(t, f.get(t, c, "/platform", nil)), `action="/org/switch"`) {

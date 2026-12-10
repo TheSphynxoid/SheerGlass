@@ -132,9 +132,10 @@ type runInputs struct {
 }
 
 // runInputs reads app's latest spec and what resolving one of its services
-// needs. KindNotFound for an app with no spec.
-func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, error) {
-	raw, _, err := s.st.LatestSpec(ctx, org, app)
+// needs, through sc. KindNotFound for an app with no spec.
+func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (*runInputs, error) {
+	org := sc.Org()
+	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, serviceErr(KindNotFound, "app %q has no spec", app)
 	}
@@ -145,7 +146,7 @@ func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, e
 	if err != nil {
 		return nil, err
 	}
-	ovr, err := s.st.Overrides(ctx, org, app)
+	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +157,11 @@ func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, e
 	if err != nil {
 		return nil, err
 	}
-	deps, err := s.st.Deployments(ctx, org, app)
+	deps, err := sc.Deployments(ctx, app)
 	if err != nil {
 		return nil, err
 	}
-	live, err := s.liveImages(ctx, org, app, deps)
+	live, err := liveImages(ctx, sc, app, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +178,7 @@ func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, e
 // liveImages are the services' images in app's latest done deployment
 // (none without one): its built images, and for a service that builds
 // none the image of the spec that deployment deployed.
-func (s *Service) liveImages(ctx context.Context, org, app string, deps []store.Deployment) (map[string]string, error) {
+func liveImages(ctx context.Context, sc *store.Scoped, app string, deps []store.Deployment) (map[string]string, error) {
 	live := map[string]string{}
 	i := slices.IndexFunc(deps, func(d store.Deployment) bool { return d.State == DeployDone })
 	if i < 0 {
@@ -185,7 +186,7 @@ func (s *Service) liveImages(ctx context.Context, org, app string, deps []store.
 	}
 	d := deps[i]
 	maps.Copy(live, d.Images)
-	raw, err := s.st.Spec(ctx, org, app, d.SpecVersion)
+	raw, err := sc.Spec(ctx, app, d.SpecVersion)
 	if errors.Is(err, store.ErrNotFound) {
 		return live, nil
 	}
@@ -267,7 +268,11 @@ func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequ
 	// says nothing about the app's, so it is not recorded. Failing to
 	// record costs only a later question, never the run.
 	if a.Account != "" && req.Image == "" {
-		if err := s.st.RecordCommand(ctx, a.Org, a.Account, app, reqKey(req)); err != nil {
+		sc, err := s.scope(ctx, a, authz.Deploy)
+		if err == nil {
+			err = sc.RecordCommand(ctx, a.Account, app, reqKey(req))
+		}
+		if err != nil {
 			log.Printf("sheerglassd: api: record a command of %s: %v", app, err)
 		}
 	}
@@ -289,8 +294,17 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if err := checkApp(app); err != nil {
 		return RunInfo{}, err
 	}
+	var sc *store.Scoped
+	if o.trigger == store.TriggerSchedule {
+		sc = s.systemScope(a.Org) // the scheduler, for the spec's author
+	} else {
+		var err error
+		if sc, err = s.scope(ctx, a, authz.Deploy); err != nil {
+			return RunInfo{}, err
+		}
+	}
 	// 1. The app and the service.
-	ri, err := s.runInputs(ctx, a.Org, app)
+	ri, err := s.runInputs(ctx, sc, app)
 	if err != nil {
 		return RunInfo{}, err
 	}
@@ -387,7 +401,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		run.CreatedAt = time.Now()
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.InsertRun(ctx, run); err != nil {
+		if err := sc.In(tx).InsertRun(ctx, run); err != nil {
 			return err
 		}
 		if o.inTx != nil {
@@ -517,7 +531,7 @@ func (s *Service) Runs(ctx context.Context, org, app, job string) ([]RunInfo, er
 	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
 		return nil, err
 	}
-	rs, err := s.st.Runs(ctx, org, app, job, 0)
+	rs, err := s.systemScope(org).Runs(ctx, app, job, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +557,7 @@ func (s *Service) RunInfo(ctx context.Context, org, id string) (RunInfo, error) 
 	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
 		return RunInfo{}, err
 	}
-	r, err := s.st.Run(ctx, org, id)
+	r, err := s.systemScope(org).Run(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return RunInfo{}, serviceErr(KindNotFound, "no such run")
 	}
@@ -598,8 +612,12 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 		return RunOutput{}, err
 	}
 	org := a.Org
+	sc, err := s.scope(ctx, a, authz.LogsRead)
+	if err != nil {
+		return RunOutput{}, err
+	}
 	read := func() (RunOutput, error) {
-		r, err := s.st.Run(ctx, org, id)
+		r, err := sc.Run(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return RunOutput{}, serviceErr(KindNotFound, "no such run")
 		}
@@ -671,7 +689,11 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 	if err := s.canAny(ctx, a, authz.Deploy); err != nil {
 		return err
 	}
-	r, err := s.st.Run(ctx, a.Org, id)
+	sc, err := s.scope(ctx, a, authz.Deploy)
+	if err != nil {
+		return err
+	}
+	r, err := sc.Run(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return serviceErr(KindNotFound, "no such run")
 	}
@@ -685,7 +707,7 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 		return serviceErr(KindConflict, "run %s already finished (%s)", id, r.State)
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := requestRunStop(ctx, tx, r, time.Now()); err != nil {
+		if err := requestRunStop(ctx, tx, sc.In(tx), r, time.Now()); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "run.stop",
@@ -702,9 +724,9 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 
 // requestRunStop asks in tx for r to be stopped; a run no node has fetched
 // yet is finished as stopped at once. The caller wakes r's followers and
-// node once tx commits.
-func requestRunStop(ctx context.Context, tx *store.Store, r store.Run, now time.Time) error {
-	if err := tx.RequestStop(ctx, r.Org, r.ID); err != nil {
+// node once tx commits. sc is the caller's handle, bound to tx.
+func requestRunStop(ctx context.Context, tx *store.Store, sc *store.Scoped, r store.Run, now time.Time) error {
+	if err := sc.RequestStop(ctx, r.ID); err != nil {
 		return err
 	}
 	if r.State == store.RunQueued && r.FetchedAt.IsZero() {
@@ -722,7 +744,7 @@ func requestRunStop(ctx context.Context, tx *store.Store, r store.Run, now time.
 // nodeRun returns the node's run id; KindNotFound when it is unknown or
 // another node's.
 func (s *Service) nodeRun(ctx context.Context, org, nodeID, id string) (store.Run, error) {
-	r, err := s.st.Run(ctx, org, id)
+	r, err := s.systemScope(org).Run(ctx, id)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && r.NodeID != nodeID) {
 		return store.Run{}, serviceErr(KindNotFound, "no such run")
 	}
@@ -834,7 +856,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	ri, ok := inputs[r.App]
 	if !ok {
 		var err error
-		if ri, err = s.runInputs(ctx, r.Org, r.App); err != nil {
+		if ri, err = s.runInputs(ctx, s.systemScope(r.Org), r.App); err != nil {
 			var se *ServiceError
 			if errors.As(err, &se) {
 				return NodeRun{}, "could not prepare the run: " + se.Message, nil
@@ -934,7 +956,7 @@ func (s *Service) startedRun(ctx context.Context, org, nodeID, id string) error 
 	if errors.Is(err, store.ErrRunFinished) {
 		// Lost a race with another report of the start, finished, or
 		// never fetched (it cannot be running before its node took it).
-		r, rerr := s.st.Run(ctx, org, id)
+		r, rerr := s.systemScope(org).Run(ctx, id)
 		if rerr == nil && r.State == store.RunRunning {
 			return nil
 		}

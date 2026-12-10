@@ -168,12 +168,12 @@ func TestAppPageEscapesUntrustedText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep, err := f.st.Deployment(ctx, fixtureOrg, ds[0].ID)
+	dep, err := allApps(f.st, fixtureOrg).Deployment(ctx, ds[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dep.State, dep.Error, dep.FinishedAt = api.DeployFailed, xssScript+" "+xssAttr, time.Now()
-	if err := f.st.PutDeployment(ctx, dep); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
 
@@ -271,12 +271,12 @@ func TestDeploymentTimelineSSE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep, err := f.st.Deployment(context.Background(), fixtureOrg, ds[0].ID)
+	dep, err := allApps(f.st, fixtureOrg).Deployment(context.Background(), ds[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dep.State, dep.FinishedAt = api.DeployDone, time.Now()
-	if err := f.st.PutDeployment(context.Background(), dep); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(context.Background(), dep); err != nil {
 		t.Fatal(err)
 	}
 	ev = nextEvent(t, ch)
@@ -301,9 +301,9 @@ func TestDeploymentTimelineSSEAlreadyDone(t *testing.T) {
 	f := newSecretsFixture(t)
 	ctx := context.Background()
 	ds, _ := f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
-	dep, _ := f.st.Deployment(ctx, fixtureOrg, ds[0].ID)
+	dep, _ := allApps(f.st, fixtureOrg).Deployment(ctx, ds[0].ID)
 	dep.State, dep.FinishedAt = api.DeployDone, time.Now()
-	if err := f.st.PutDeployment(ctx, dep); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)

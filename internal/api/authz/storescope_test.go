@@ -44,7 +44,7 @@ func TestStoreScope(t *testing.T) {
 		want := az.Apps(ctx, c.p, c.perm, c.p.Org)
 		var st *store.Store // For does not touch the store
 		h := st.For(sc)
-		got := h.Apps()
+		got := h.AppSet()
 		if h.Org() != c.p.Org || got.All != want.All || !slices.Equal(got.IDs, want.IDs) {
 			t.Errorf("%s: scope = %q %+v, want %q %+v", c.name, h.Org(), got, c.p.Org, want)
 		}

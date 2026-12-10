@@ -102,7 +102,7 @@ func TestChecklistAllDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The deploy waits for its node's report; a finished one is what counts.
-	if err := f.st.PutDeployment(ctx, store.Deployment{ID: "done-1", OrgID: fixtureOrg, App: "galerie",
+	if err := allApps(f.st, fixtureOrg).PutDeployment(ctx, store.Deployment{ID: "done-1", OrgID: fixtureOrg, App: "galerie",
 		State: api.DeployDone, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}

@@ -225,7 +225,7 @@ func TestDeleteDNSFailsClosedWhenAnAppCannotBeEvaluated(t *testing.T) {
 	ctx := context.Background()
 	// An override for a service the spec does not have: galerie's effective
 	// spec cannot be computed, so what it routes is unknown.
-	if err := f.st.PutOverride(ctx, org, "galerie", "nope"+resolve.DomainOverrideSuffix, "x.example.net", "owner"); err != nil {
+	if err := allApps(f.st, org).PutOverride(ctx, "galerie", "nope"+resolve.DomainOverrideSuffix, "x.example.net", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	err := f.srv.Service().DeleteDNS(ctx, ownerActor(), zoneIDGalerie, "r-old")
@@ -246,7 +246,7 @@ func TestDeleteDNSSeesDomainOverrides(t *testing.T) {
 	ctx := context.Background()
 	// galerie's caddy is overridden onto the old host: the file says
 	// otherwise, but that is what is routed.
-	if err := f.st.PutOverride(ctx, org, "galerie", "caddy"+resolve.DomainOverrideSuffix, "old.example.net", "owner"); err != nil {
+	if err := allApps(f.st, org).PutOverride(ctx, "galerie", "caddy"+resolve.DomainOverrideSuffix, "old.example.net", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	err := f.srv.Service().DeleteDNS(ctx, ownerActor(), zoneIDGalerie, "r-old")

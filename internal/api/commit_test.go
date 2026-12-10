@@ -16,7 +16,7 @@ func TestDeployRecordsAndRefusesCommits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("commit %q: %v", c, err)
 		}
-		d, err := f.st.Deployment(ctx, org, res.DeploymentID)
+		d, err := allApps(f.st, org).Deployment(ctx, res.DeploymentID)
 		if err != nil || d.Commit != c {
 			t.Errorf("commit %q stored as %q (%v)", c, d.Commit, err)
 		}
@@ -44,7 +44,7 @@ func TestRedeployKeepsTheCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := f.st.Deployment(ctx, org, res.DeploymentID)
+	d, err := allApps(f.st, org).Deployment(ctx, res.DeploymentID)
 	if err != nil || d.Commit != c1 {
 		t.Errorf("rollback commit = %q (%v), want %q", d.Commit, err, c1)
 	}
@@ -52,7 +52,7 @@ func TestRedeployKeepsTheCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := f.st.Deployment(ctx, org, res.DeploymentID); d.Commit != c1 {
+	if d, _ := allApps(f.st, org).Deployment(ctx, res.DeploymentID); d.Commit != c1 {
 		t.Errorf("latest redeploy commit = %q, want %q", d.Commit, c1)
 	}
 	starts := auditActions(t, f, "deploy.start")

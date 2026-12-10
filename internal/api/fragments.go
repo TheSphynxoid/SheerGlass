@@ -21,7 +21,11 @@ import (
 // nodes' new generations. It must run inside a transaction. plat (nil for
 // none) adds the platform containers; targets are the backup targets with
 // their passwords (see backupTargets).
-func replaceFragments(ctx context.Context, tx *store.Store, org, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
+//
+// all is composition's handle, bound to tx: every app of the organisation,
+// since a node's assignment carries every app placed on it.
+func replaceFragments(ctx context.Context, tx *store.Store, all *store.Scoped, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
+	org := all.Org()
 	var affected []string
 	rows, err := tx.Q().QueryContext(ctx, `SELECT node_id FROM app_fragments WHERE org_id=? AND app=?`, org, app)
 	if err != nil {
@@ -58,7 +62,7 @@ func replaceFragments(ctx context.Context, tx *store.Store, org, app, deployment
 
 	gens := map[string]int64{}
 	for _, nodeID := range affected {
-		a, err := compose(ctx, tx, org, nodeID, plat, targets)
+		a, err := compose(ctx, tx, all, nodeID, plat, targets)
 		if err != nil {
 			return nil, err
 		}
@@ -88,8 +92,10 @@ func replaceFragments(ctx context.Context, tx *store.Store, org, app, deployment
 // containers and, on the telemetry node, the telemetry containers (every
 // container before them then logs to sg-otel). Generation is left 0; it is
 // set from the store when served. It ends with finishAssignment: the U1
-// fields stamped for a rolling node, stripped for any other.
-func compose(ctx context.Context, q *store.Store, org, nodeID string, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
+// fields stamped for a rolling node, stripped for any other. all is the
+// handle on every app of the organisation, bound to q.
+func compose(ctx context.Context, q *store.Store, all *store.Scoped, nodeID string, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
+	org := all.Org()
 	rolling, err := nodeRolling(ctx, q, org, nodeID)
 	if err != nil {
 		return nil, err
@@ -121,14 +127,14 @@ func compose(ctx context.Context, q *store.Store, org, nodeID string, plat *plat
 	}
 	rows.Close()
 	for _, app := range apps {
-		jobs, err := backupJobs(ctx, q, org, app, frags[app], targets)
+		jobs, err := backupJobs(ctx, all, app, frags[app], targets)
 		if err != nil {
 			return nil, err
 		}
 		out.Backups = append(out.Backups, jobs...)
 	}
 	if plat != nil && plat.nodeID == nodeID {
-		if err := plat.add(ctx, q, org, rolling, out); err != nil {
+		if err := plat.add(ctx, q, all, rolling, out); err != nil {
 			return nil, err
 		}
 	}
