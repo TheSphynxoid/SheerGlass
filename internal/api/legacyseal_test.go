@@ -198,6 +198,9 @@ func TestPre011DeploymentThatCannotBeToldWarns(t *testing.T) {
 		t.Errorf("config hashes moved: %v -> %v", before, got)
 	}
 
+	// The entry names galerie by its id: galerie's auditor reads it.
+	carriesAppID(t, f, "galerie", legacySealedAction)
+
 	// A second start records nothing again and keeps the generation.
 	_, g1 := f.storedBody(t)
 	n1 := countAction(f.auditActions(t), legacySealedAction)

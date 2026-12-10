@@ -7,7 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -452,6 +456,31 @@ func TestWithAppendsThroughTheHandle(t *testing.T) {
 // those from before app ids (app_id ”) whose target is one of its apps'
 // names, current or former (an app.rename's from), or below one. Entries
 // about the organisation and other apps never show.
+// insertOld writes a row of org's chain as a binary before v3 did (v1: no
+// source, no version; v2: no app_id), with raw SQL, and returns its hash.
+func insertOld(t *testing.T, st *store.Store, org string, ver int, prev string, seq int64, action, target string) string {
+	t.Helper()
+	at := time.Unix(1700000000+seq, 0)
+	source := SourceCLI
+	if ver == DigestV1 {
+		source = ""
+	}
+	h, err := digest(ver, prev, seq, org, "owner", source, action, target, "", `{}`, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		org, seq, "owner", source, ver, action, target, `{}`, at.UnixNano(), prev, h); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// An app's handle lists its entries: those with its id, and those from
+// before app ids (v1, v2) that name it, current or former, unless their
+// action is the organisation's. An entry written after the upgrade with
+// no app id is the organisation's, whatever its target. Two
+// organisations, each with an app x, see only their own.
 func TestListOnAnAppHandle(t *testing.T) {
 	l, st := newLog(t)
 	ctx := context.Background()
@@ -463,26 +492,61 @@ func TestListOnAnAppHandle(t *testing.T) {
 	if _, err := all.EnsureApp(ctx, "y"); err != nil {
 		t.Fatal(err)
 	}
-	h := insertV1(t, st, GenesisHash, 1, "owner", "x") // 1 x (v1)
-	h = insertV2(t, st, h, 2, "x/KEY")                 // 2 x/KEY
-	h = insertV2(t, st, h, 3, "y")                     // 3 y
-	h = insertV2(t, st, h, 4, "xy")                    // 4 xy
-	insertV2(t, st, h, 5, "old/KEY")                   // 5 old/KEY
-	for _, e := range []Entry{
-		{Action: "app.rename", Target: "x", App: "x", Data: map[string]any{"from": "old", "to": "x"}}, // 6
-		{Action: "deploy.start", Target: "x", App: "x"},                                               // 7
-		{Action: "deploy.start", Target: "y", App: "y"},                                               // 8
-		{Action: "member.role", Target: "dee"},                                                        // 9
-		{Action: "settings.save", Target: "general"},                                                  // 10
-		{Action: "secret.set", Target: "_platform/T", App: "_platform"},                               // 11
-		{Action: "dns.change", Target: "x.example.net"},                                               // 12
-	} {
-		e.OrgID, e.Actor = "default", "owner"
-		if _, err := l.Append(ctx, e); err != nil {
-			t.Fatal(err)
+	oall := every(st, "other")
+	ox, err := oall.EnsureApp(ctx, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := func(org string, rows []Entry) {
+		t.Helper()
+		h := GenesisHash
+		for i, e := range rows {
+			h = insertOld(t, st, org, e.DigestVersion, h, int64(i+1), e.Action, e.Target)
 		}
 	}
+	appendAll := func(org string, es []Entry) {
+		t.Helper()
+		for _, e := range es {
+			e.OrgID, e.Actor = org, "owner"
+			if _, err := l.Append(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	old("default", []Entry{
+		{DigestVersion: DigestV1, Action: "spec.put", Target: "x"},         // 1 x
+		{DigestVersion: DigestV1, Action: "ui.sign_in", Target: "x"},       // 2 the organisation's
+		{DigestVersion: DigestV2, Action: "secret.set", Target: "x/KEY"},   // 3 x/KEY
+		{DigestVersion: DigestV2, Action: "spec.put", Target: "y"},         // 4 y
+		{DigestVersion: DigestV2, Action: "spec.put", Target: "xy"},        // 5 xy
+		{DigestVersion: DigestV2, Action: "secret.set", Target: "old/KEY"}, // 6 old/KEY
+		{DigestVersion: DigestV2, Action: "token.create", Target: "x"},     // 7 the organisation's
+		{DigestVersion: DigestV2, Action: "signin", Target: "x"},           // 8 the organisation's
+	})
+	appendAll("default", []Entry{
+		{Action: "app.rename", Target: "x", App: "x", Data: map[string]any{"from": "old", "to": "x"}}, // 9
+		{Action: "deploy.start", Target: "x", App: "x"},                                               // 10
+		{Action: "deploy.start", Target: "y", App: "y"},                                               // 11
+		{Action: "member.role", Target: "dee"},                                                        // 12
+		{Action: "settings.save", Target: "general"},                                                  // 13
+		{Action: "secret.set", Target: "_platform/T", App: "_platform"},                               // 14
+		{Action: "dns.change", Target: "x.example.net"},                                               // 15
+		{Action: "ui.sign_in", Target: "x"},                                                           // 16 after the upgrade, no app
+		{Action: "token.create", Target: "x"},                                                         // 17 after the upgrade, no app
+		{Action: "spec.put", Target: "x/KEY"},                                                         // 18 after the upgrade, no app
+	})
+	old("other", []Entry{
+		{DigestVersion: DigestV1, Action: "spec.put", Target: "x"},       // 1 other's x
+		{DigestVersion: DigestV2, Action: "secret.set", Target: "x/KEY"}, // 2 other's x/KEY
+		{DigestVersion: DigestV2, Action: "ui.sign_in", Target: "x"},     // 3 other's organisation
+	})
+	appendAll("other", []Entry{
+		{Action: "deploy.start", Target: "x", App: "x"}, // 4 other's x
+		{Action: "ui.sign_in", Target: "x"},             // 5 other's organisation
+	})
+
 	onX := st.For(store.NewScope("default", store.AppSet{IDs: []string{x.ID}}))
+	onOX := st.For(store.NewScope("other", store.AppSet{IDs: []string{ox.ID}}))
 	seqs := func(sc *store.Scoped, f Filter) string {
 		t.Helper()
 		es, err := l.List(ctx, sc, f)
@@ -491,6 +555,9 @@ func TestListOnAnAppHandle(t *testing.T) {
 		}
 		var out []int64
 		for _, e := range es {
+			if e.OrgID != sc.Org() {
+				t.Errorf("%s's handle lists %s's entry %d", sc.Org(), e.OrgID, e.Seq)
+			}
 			out = append(out, e.Seq)
 		}
 		return fmt.Sprint(out)
@@ -500,14 +567,15 @@ func TestListOnAnAppHandle(t *testing.T) {
 		f    Filter
 		want string
 	}{
-		{"all", Filter{}, "[1 2 5 6 7]"},
-		{"newest", Filter{Newest: true}, "[7 6 5 2 1]"},
-		{"newest limit", Filter{Newest: true, Limit: 3}, "[7 6 5]"},
-		{"oldest limit", Filter{Limit: 3}, "[1 2 5]"},
-		{"before", Filter{Newest: true, Before: 6, Limit: 2}, "[5 2]"},
-		{"action", Filter{Action: "deploy.start"}, "[7]"},
+		{"all", Filter{}, "[1 3 6 9 10]"},
+		{"newest", Filter{Newest: true}, "[10 9 6 3 1]"},
+		{"newest limit", Filter{Newest: true, Limit: 3}, "[10 9 6]"},
+		{"oldest limit", Filter{Limit: 3}, "[1 3 6]"},
+		{"before", Filter{Newest: true, Before: 9, Limit: 2}, "[6 3]"},
+		{"action", Filter{Action: "deploy.start"}, "[10]"},
+		{"organisation's action", Filter{Action: "ui.sign_in"}, "[]"},
 		{"app y", Filter{App: "y"}, "[]"},
-		{"app x", Filter{App: "x"}, "[1 2 6 7]"},
+		{"app x", Filter{App: "x"}, "[1 3 9 10]"},
 	} {
 		if got := seqs(onX, c.f); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
@@ -517,15 +585,100 @@ func TestListOnAnAppHandle(t *testing.T) {
 	if got := seqs(none, Filter{}); got != "[]" {
 		t.Errorf("a handle on no app lists %s", got)
 	}
-	if got := seqs(all, Filter{}); got != "[1 2 3 4 5 6 7 8 9 10 11 12]" {
+	if got := seqs(all, Filter{}); got != "[1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18]" {
 		t.Errorf("every app lists %s", got)
 	}
-	// Another organisation's handle on its own app named x sees nothing here.
-	ox, err := every(st, "other").EnsureApp(ctx, "x")
-	if err != nil {
-		t.Fatal(err)
+	// The other organisation's x sees its own x, and nothing of default's.
+	if got := seqs(onOX, Filter{}); got != "[1 2 4]" {
+		t.Errorf("other's x lists %s, want [1 2 4]", got)
 	}
-	if got := seqs(st.For(store.NewScope("other", store.AppSet{IDs: []string{ox.ID}})), Filter{}); got != "[]" {
-		t.Errorf("another organisation's x lists %s", got)
+	if got := seqs(oall, Filter{}); got != "[1 2 3 4 5]" {
+		t.Errorf("every app of other lists %s", got)
+	}
+	for _, sc := range []*store.Scoped{all, oall} {
+		if bad, err := l.Verify(ctx, sc); err != nil || bad != 0 {
+			t.Errorf("%s's chain: Verify = %d, %v", sc.Org(), bad, err)
+		}
+	}
+}
+
+// OrgActionFamilies is one list: an action is the organisation's when its
+// family is on it, and an app's otherwise. Every family the code writes
+// is classified, so a new family is a decision, not an accident.
+func TestOrgActionFamilies(t *testing.T) {
+	isOrg := func(action string) bool {
+		for _, f := range OrgActionFamilies {
+			if action == f || strings.HasPrefix(action, f+".") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, a := range []string{"ui.sign_in", "token.create", "signin", "signin.refuse", "member.role",
+		"account.create", "org.rename", "settings.refused", "node.key_rotate", "upgrade.requested", "tunnel.change"} {
+		if !isOrg(a) {
+			t.Errorf("%s is the organisation's, but no family on OrgActionFamilies takes it", a)
+		}
+	}
+	for _, a := range []string{"spec.put", "deploy.start", "secret.set", "env.set", "uix.set", "signing.x", "tokens.x"} {
+		if isOrg(a) {
+			t.Errorf("%s is an app's, but OrgActionFamilies takes it", a)
+		}
+	}
+	// The app families: an entry of these, from before app ids, is matched
+	// to an app by its target.
+	appFamilies := map[string]bool{"app": true, "backup": true, "deploy": true, "env": true, "import": true,
+		"override": true, "run": true, "secret": true, "spec": true, "volume": true}
+	org := map[string]bool{}
+	for _, f := range OrgActionFamilies {
+		if org[f] || appFamilies[f] {
+			t.Errorf("family %s is listed twice", f)
+		}
+		org[f] = true
+	}
+	// Every action literal the code writes: an Action field, an action
+	// variable or constant, and the helpers that take an action.
+	line := regexp.MustCompile(`Action:|\baction\b *:?=|Action\w* *= *"|auditSystem\(|\baudit\("|createToken\(|putInvite\(|removeMember\(|accountWrite\(|endGrant\(|\.decide\(`)
+	lit := regexp.MustCompile(`"([a-z_]+)(\.[a-z_]+)*\.?"`)
+	root := filepath.Join("..", "..")
+	seen := map[string]string{}
+	for _, dir := range []string{"internal", "cmd"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, "_templ.go") {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			for _, l := range strings.Split(string(b), "\n") {
+				if c := strings.Index(l, "//"); c >= 0 {
+					l = l[:c]
+				}
+				if !line.MatchString(l) {
+					continue
+				}
+				for _, m := range lit.FindAllStringSubmatch(l, -1) {
+					if m[2] == "" && !strings.HasSuffix(m[0], `."`) && m[1] != "signin" {
+						continue // not an action: no family
+					}
+					seen[m[1]] = p
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"ui", "token", "spec", "deploy"} {
+		if seen[f] == "" {
+			t.Fatalf("the scan found no %s action: it is broken (found %v)", f, seen)
+		}
+	}
+	for f, p := range seen {
+		if !org[f] && !appFamilies[f] {
+			t.Errorf("%s writes actions of family %s, on neither OrgActionFamilies nor the app families", p, f)
+		}
 	}
 }

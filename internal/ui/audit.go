@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
@@ -66,9 +67,15 @@ func (c *verifyCache) put(org string, v verified) {
 }
 
 // chainState is the badge of the page: 0 means verified, else the first bad
-// seq. The result is reused while the head (seq and hash) is the same.
+// seq. The result is reused while the head (seq and hash) is the same. The
+// cache holds the organisation's result, so it is read only for an actor
+// VerifyAudit admits (audit.read at organisation scope); any other gets
+// VerifyAudit's own answer, never the cached one.
 func (u *UI) chainState(r *http.Request, a api.Actor) (int64, error) {
 	ctx, org := r.Context(), a.Org
+	if !a.Holds(authz.AuditRead) {
+		return u.svc.VerifyAudit(ctx, a)
+	}
 	head, err := u.svc.Audit(ctx, a, api.AuditQuery{Newest: true, Limit: 1})
 	if err != nil {
 		return 0, err

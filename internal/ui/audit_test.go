@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // addAudit appends an entry with the given source.
@@ -104,6 +109,48 @@ func TestAuditVerifyCache(t *testing.T) {
 	addAudit(t, f, "ui", "owner", "zz.more", "galerie", nil)
 	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain broken at #1") {
 		t.Error("a new head did not invalidate the cache")
+	}
+}
+
+// The verification cache holds the organisation's result: a member bound
+// to one app is refused by VerifyAudit's gate even when the newest entry it
+// reads is the organisation's head, whose result is cached.
+func TestAuditVerifyCacheGatedFirst(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	if _, err := f.log.Append(ctx, audit.Entry{OrgID: fixtureOrg, Actor: "owner", Action: "zz.head", Target: "galerie", App: "galerie"}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/audit", nil)
+	if bad, err := f.ui.chainState(r, api.OwnerActor(fixtureOrg, api.SourceUI)); err != nil || bad != 0 {
+		t.Fatalf("owner's chain state = %d, %v", bad, err)
+	}
+	every := f.st.For(store.NewScope(fixtureOrg, store.AppSet{All: true}))
+	apps, err := every.Apps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := f.st.CreateAccount(ctx, "vera", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := every.SetMember(ctx, acc.ID, string(api.RoleViewer), ""); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	for _, a := range apps {
+		if a.Name == "galerie" {
+			id = a.ID
+		}
+	}
+	vera := api.Actor{Org: fixtureOrg, Name: "vera", Account: acc.ID, Source: api.SourceUI, Access: authz.Principal{Org: fixtureOrg, Account: acc.ID,
+		Bindings: []authz.Binding{{Role: api.RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: id}}}}}
+	head, err := f.svc.Audit(ctx, vera, api.AuditQuery{Newest: true, Limit: 1})
+	if err != nil || len(head) != 1 || head[0].Action != "zz.head" {
+		t.Fatalf("vera's newest entry = %v, %v; want the organisation's head", head, err)
+	}
+	if bad, err := f.ui.chainState(r, vera); err == nil {
+		t.Errorf("an app-scoped member got the cached chain state %d", bad)
 	}
 }
 

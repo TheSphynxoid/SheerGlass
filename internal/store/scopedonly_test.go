@@ -39,6 +39,15 @@ var scopeAllowlist = []allowed{
 	{"cmd/sheerglassd/main.go", "systemSettings", "SheerGlass's own settings reads: the legacy import at start and the server's settings holder, which loads each organisation's snapshot outside any caller's access; settings secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
+// rescopeAllowlist: the only callers of (*Scoped).Rescope, which binds a
+// handle of another scope where a handle is (its transaction). Only an
+// allowlisted NewScope caller can make the wider scope, but a new use is
+// still a decision for review.
+var rescopeAllowlist = []allowed{
+	{"internal/audit/audit.go", "Log.Append", "Log.With's append reads the chain's head and the entry's app's id across every app of the handle's organisation, inside the handle's transaction; the INSERT still goes through the caller's handle"},
+	{"internal/audit/audit.go", "legacy", "reads, through the caller's transaction, the entries from before app ids that name the handle's own apps (scopeAllowlist's legacy)"},
+}
+
 // storeExceptions: *Store methods (and the store's other functions) that
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
@@ -162,12 +171,13 @@ var scopedRecvs = map[string]bool{"Scoped": true, "NodeScoped": true, "scopedQue
 
 type violation struct {
 	file, fn string
-	kind     string // scope, raw, sql, store
+	kind     string // scope, rescope, raw, sql, store
 	detail   string
 }
 
 // TestStoreScopedOnly reads every non-test Go file of the module. It fails
 // on a use of store.NewScope or store.Unscoped outside scopeAllowlist; on
+// (*Scoped).Rescope outside rescopeAllowlist; on
 // (*Store).Q or DB outside the store, not in transitional; on an SQL
 // string outside the store that names an owned table without @sg_org;
 // and, inside the store, on a function other than the handle's whose SQL
@@ -189,6 +199,13 @@ func TestStoreScopedOnly(t *testing.T) {
 			t.Errorf("scopeAllowlist %s %s has no reason", a.file, a.fn)
 		}
 		scopeOK[site{a.file, a.fn}] = true
+	}
+	rescopeOK := map[site]bool{}
+	for _, a := range rescopeAllowlist {
+		if a.reason == "" {
+			t.Errorf("rescopeAllowlist %s %s has no reason", a.file, a.fn)
+		}
+		rescopeOK[site{a.file, a.fn}] = true
 	}
 	storeOK := map[site]bool{}
 	for _, a := range storeExceptions {
@@ -215,7 +232,8 @@ func TestStoreScopedOnly(t *testing.T) {
 		switch {
 		case v.kind == "scope" && scopeOK[at]:
 		case v.kind == "store" && storeOK[at]:
-		case v.kind != "scope" && trans[at]:
+		case v.kind == "rescope" && rescopeOK[at]:
+		case v.kind != "scope" && v.kind != "rescope" && trans[at]:
 		default:
 			missing = append(missing, v)
 			continue
@@ -229,7 +247,7 @@ func TestStoreScopedOnly(t *testing.T) {
 		seen := map[site]bool{}
 		var b strings.Builder
 		for _, v := range missing {
-			if v.kind == "scope" || seen[site{v.file, v.fn}] {
+			if v.kind == "scope" || v.kind == "rescope" || seen[site{v.file, v.fn}] {
 				continue
 			}
 			seen[site{v.file, v.fn}] = true
@@ -242,6 +260,11 @@ func TestStoreScopedOnly(t *testing.T) {
 	for _, a := range scopeAllowlist {
 		if !used[site{a.file, a.fn}] {
 			t.Errorf("scopeAllowlist %s %s no longer makes a scope: remove it", a.file, a.fn)
+		}
+	}
+	for _, a := range rescopeAllowlist {
+		if !used[site{a.file, a.fn}] {
+			t.Errorf("rescopeAllowlist %s %s no longer calls Rescope: remove it", a.file, a.fn)
 		}
 	}
 	for _, a := range storeExceptions {
@@ -288,6 +311,7 @@ func Unscoped(s *Store, reason string) Querier { return s.q }
 type Scoped struct{ st *Store }
 func (s *Store) For(sc Scope) *Scoped { return &Scoped{s} }
 func (sc *Scoped) Q() Querier { return sc.st.q }
+func (sc *Scoped) Rescope(s Scope) *Scoped { return sc }
 func (sc *Scoped) Specs() { sc.Q().Exec("SELECT raw FROM specs WHERE org_id=@sg_org") }
 `)
 	write("internal/api/api.go", `package api
@@ -301,6 +325,7 @@ func (s *Service) Sneaky() { var x qer = s.db; x.Q().Exec("SELECT 1") }
 type holder struct{ DB st.Querier }
 func (s *Service) Field(h holder) { h.DB.Exec("SELECT 1") }
 func (s *Service) Variable() { f := s.db.Q; f().Exec("SELECT 1") }
+func (s *Service) Widen(sc *st.Scoped) *st.Scoped { return sc.Rescope(st.Scope{}) }
 const q = "DELETE FROM " + "secrets WHERE org_id=?"
 func Prose() error { return fmt.Errorf("no rows from the specs table") }
 `)
@@ -324,6 +349,7 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 		"raw internal/api/api.go Service.Sneaky",
 		"raw internal/api/api.go Service.Field",
 		"raw internal/api/api.go Service.Variable",
+		"rescope internal/api/api.go Service.Widen",
 	} {
 		if !got[want] {
 			t.Errorf("scan missed %q; found %v", want, got)
@@ -340,6 +366,24 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 			t.Errorf("scan flagged %q, which is scoped", not)
 		}
 	}
+}
+
+// isScopedRescope reports whether sel is (*store.Scoped).Rescope.
+func isScopedRescope(sel *types.Selection, storePath string) bool {
+	fn, ok := sel.Obj().(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != storePath {
+		return false
+	}
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	t := recv.Type()
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := t.(*types.Named)
+	return ok && n.Obj().Name() == "Scoped"
 }
 
 // scanModule reads the module at root and returns every site the rules
@@ -566,6 +610,14 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 				if id, ok := x.X.(*ast.Ident); ok && storeName != "" && id.Name == storeName &&
 					(x.Sel.Name == "NewScope" || x.Sel.Name == "Unscoped") && (info == nil || info.Uses[x.Sel] == nil) {
 					add("scope", "uses store."+x.Sel.Name)
+				}
+				if !inStore && x.Sel.Name == "Rescope" {
+					// Any Rescope outside the store: a method of Scoped, or a
+					// selector the scan cannot type (fails closed).
+					if info == nil || info.Selections[x] == nil || isScopedRescope(info.Selections[x], storePath) {
+						add("rescope", "calls (*Scoped).Rescope, a handle of another scope in the caller's place")
+					}
+					return true
 				}
 				if inStore || (x.Sel.Name != "Q" && x.Sel.Name != "DB") {
 					return true

@@ -188,7 +188,7 @@ func (s *Service) backfillFragment(ctx context.Context, org string, r legacyRow,
 			return err
 		}
 		updated = true
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacySealedAction, Target: r.app,
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacySealedAction, Target: r.app, App: r.app,
 			Data: map[string]any{"deployment": r.deployment, "node": r.node, "all_sealed": nonNil(allSealed)}})
 		return err
 	})
@@ -210,7 +210,7 @@ func (s *Service) recordUnchecked(ctx context.Context, org string, r legacyRow) 
 			return nil
 		}
 	}
-	_, err = s.log.Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacyUncheckedAction, Target: r.app,
+	_, err = s.log.Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: legacyUncheckedAction, Target: r.app, App: r.app,
 		Data: map[string]any{"deployment": r.deployment, "node": r.node}})
 	return err
 }

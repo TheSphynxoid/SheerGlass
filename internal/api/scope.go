@@ -123,7 +123,7 @@ var systemScopeCallers = map[string]string{
 	"Service.Deployments":     "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
 	"Service.Runs":            "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
 	"Service.RunInfo":         "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
-	"Service.Status":          "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
+	"Service.Status":          "takes an organisation, not the caller; its route checked the caller (until it takes the caller); its audit read is the organisation's node.key_rotate entries, which carry no app id",
 	"Service.PlanRedeploy":    "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
 	"Service.AppDomains":      "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
 	"Service.lastWriter":      "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",

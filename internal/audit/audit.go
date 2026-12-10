@@ -299,9 +299,12 @@ const RenameAction = "app.rename"
 // List returns the entries of the handle's organisation, filtered, in seq
 // order. A handle on every app lists every entry. A handle on some apps
 // lists the entries about them: those carrying one of their ids, and,
-// from before entries carried an app id (app_id ”), those whose target
-// is one of the apps' names, current or former (an app.rename's from), or
-// starts with "<name>/". Entries about the organisation never show on it.
+// from before entries carried an app id (digest version below 3), those
+// whose target is one of the apps' names, current or former (an
+// app.rename's from), or starts with "<name>/", and whose action is of no
+// family in OrgActionFamilies. Entries about the organisation never show
+// on it: after the upgrade they carry no app id, and before it they are
+// told apart by their action's family.
 func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
 	q, args := f.where()
 	out, err := listRows(ctx, sc, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
@@ -326,12 +329,26 @@ func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, er
 	return out, nil
 }
 
+// OrgActionFamilies are the families of the organisation's own actions
+// (the part of an action before its first dot, or the whole action, as
+// "signin"). Their targets are org slugs, accounts, tokens, nodes, hosts,
+// keys and ids, which can equal an app's name, but such an entry is never
+// an app's: an entry from before app ids is matched to an app by name only
+// when its action is in none of these families.
+var OrgActionFamilies = []string{
+	"account", "approval", "auth", "dns", "invite", "member", "node", "oauth", "operator",
+	"org", "platform", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
+}
+
 // legacy lists, for a handle on some apps, the entries from before app
-// ids (app_id ”) about its apps by name: target one of the names, current
-// or former, or below one. Those rows carry no app, so the handle's own
-// predicate cannot select them; they are read through a handle on every
-// app of its organisation, restricted to app_id ” and to the names the
-// caller's handle gives.
+// ids (digest version below 3, app_id ”) about its apps by name: target
+// one of the names, current or former, or below one, and an action of no
+// family in OrgActionFamilies. Every v3 entry had its app resolved when it
+// was written, so a v3 entry with no app id is the organisation's, never
+// an app's. Those older rows carry no app, so the handle's own predicate
+// cannot select them; they are read through a handle on every app of its
+// organisation, restricted to them and to the names the caller's handle
+// gives.
 func legacy(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
 	names, err := appNames(ctx, sc)
 	if err != nil || len(names) == 0 {
@@ -341,13 +358,19 @@ func legacy(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	fb, err := json.Marshal(OrgActionFamilies)
+	if err != nil {
+		return nil, err
+	}
 	q, args := f.where()
 	every := sc.Rescope(store.NewScope(sc.Org(), store.AppSet{All: true}))
 	return listRows(ctx, every, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
-		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND app_id = ''
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND app_id = '' AND digest_version < 3
+		AND NOT EXISTS (SELECT 1 FROM json_each(@families) o
+			WHERE action = o.value OR substr(action, 1, length(o.value) + 1) = o.value || '.')
 		AND (target IN (SELECT value FROM json_each(@names))
 			OR EXISTS (SELECT 1 FROM json_each(@names) n WHERE substr(target, 1, length(n.value) + 1) = n.value || '/'))`+q,
-		append(args, sql.Named("names", string(nb))), f)
+		append(args, sql.Named("names", string(nb)), sql.Named("families", string(fb))), f)
 }
 
 // appNames are the names of the handle's apps, current and former (read
