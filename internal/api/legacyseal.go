@@ -201,7 +201,7 @@ func (s *Service) backfillFragment(ctx context.Context, org string, r legacyRow,
 // recordUnchecked appends legacyUncheckedAction for r, once per fragment
 // (app, node and deployment).
 func (s *Service) recordUnchecked(ctx context.Context, org string, r legacyRow) error {
-	es, err := s.log.List(ctx, org, audit.Filter{Action: legacyUncheckedAction, Target: r.app})
+	es, err := s.log.List(ctx, s.systemScope(org), audit.Filter{Action: legacyUncheckedAction, Target: r.app})
 	if err != nil {
 		return err
 	}
@@ -365,7 +365,8 @@ func (s *Service) legacyResource(ctx context.Context, org, appName string, app *
 //     deployment, and still names no secret env.
 func (s *Service) legacyWarnings(ctx context.Context, org string) ([]Warning, error) {
 	var whole, unchecked []string
-	es, err := s.log.List(ctx, org, audit.Filter{Action: legacySealedAction})
+	sc := s.systemScope(org)
+	es, err := s.log.List(ctx, sc, audit.Filter{Action: legacySealedAction})
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +387,7 @@ func (s *Service) legacyWarnings(ctx context.Context, org string) ([]Warning, er
 			whole = append(whole, e.Target)
 		}
 	}
-	es, err = s.log.List(ctx, org, audit.Filter{Action: legacyUncheckedAction})
+	es, err = s.log.List(ctx, sc, audit.Filter{Action: legacyUncheckedAction})
 	if err != nil {
 		return nil, err
 	}

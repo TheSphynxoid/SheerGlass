@@ -164,7 +164,7 @@ func TestJoinTokenCommand(t *testing.T) {
 		t.Error("join-token accepted a stray argument")
 	}
 	// Minted on the box, the audit entries name sheerglass, not the owner.
-	es, err := audit.New(st).List(ctx, "default", audit.Filter{Action: "token.join.create"})
+	es, err := audit.New(st).List(ctx, allApps(st, "default"), audit.Filter{Action: "token.join.create"})
 	if err != nil || len(es) == 0 {
 		t.Fatalf("token.join.create entries: %v, %v", es, err)
 	}
@@ -195,7 +195,7 @@ func TestInitWithBootstrapOnlyConfig(t *testing.T) {
 	if n != 0 {
 		t.Errorf("init stored %d settings", n)
 	}
-	es, err := audit.New(st).List(context.Background(), "default", audit.Filter{Action: settings.ActionImported})
+	es, err := audit.New(st).List(context.Background(), allApps(st, "default"), audit.Filter{Action: settings.ActionImported})
 	if err != nil || len(es) != 0 {
 		t.Errorf("init wrote an import marker: %v, %v", es, err)
 	}

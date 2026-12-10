@@ -183,7 +183,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 
 func auditEntriesAll(t *testing.T, f *fixture, org string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), org, audit.Filter{})
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 	if !seen {
 		t.Error("no entry by dana's own token with source cli")
 	}
-	if v, err := f.log.Verify(ctx, org); err != nil || v != 0 {
+	if v, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || v != 0 {
 		t.Errorf("verify = %d, %v", v, err)
 	}
 }

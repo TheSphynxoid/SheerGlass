@@ -192,7 +192,7 @@ func (s *Service) tunnelID(ctx context.Context, org string) (string, error) {
 // lastWriter is the app and deployment named by the newest dns.change
 // entry for host that names an app.
 func (s *Service) lastWriter(ctx context.Context, org, host string) (app, deployment string) {
-	es, err := s.log.List(ctx, org, audit.Filter{Action: "dns.change", Target: host, Newest: true, Limit: 20})
+	es, err := s.log.List(ctx, s.systemScope(org), audit.Filter{Action: "dns.change", Target: host, Newest: true, Limit: 20})
 	if err != nil {
 		return "", ""
 	}

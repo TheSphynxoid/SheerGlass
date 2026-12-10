@@ -3,12 +3,15 @@
 package audit
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,10 +31,12 @@ const (
 	SourceOAuth = "oauth"
 )
 
-// Digest versions. v1 does not cover the source; v2 does.
+// Digest versions. v1 does not cover the source; v2 does; v3 also covers
+// the app's id.
 const (
 	DigestV1 = 1
 	DigestV2 = 2
+	DigestV3 = 3
 )
 
 type sourceKey struct{}
@@ -73,9 +78,16 @@ func DerivedSource(actor string) string {
 
 // Entry is one audit record. For entries written before digest v2 Source is
 // derived from Actor when listed.
+//
+// App names the app the entry is about, set by the caller ("" for an entry
+// about the organisation). Append resolves it to AppID, the app's id, in
+// its own transaction; AppID stays "" for an unknown app or a pseudo-app
+// (a name starting with _), and on entries from before digest v3. List
+// returns AppID, never App.
 type Entry struct {
 	Seq                          int64
 	OrgID, Actor, Action, Target string
+	App, AppID                   string
 	Source                       string
 	DigestVersion                int
 	Data                         map[string]any
@@ -96,7 +108,12 @@ type Filter struct {
 }
 
 // Log reads and writes the audit chain.
-type Log struct{ st *store.Store }
+type Log struct {
+	st *store.Store
+	// sc, when set (With), is the handle appends write through, in its
+	// transaction.
+	sc *store.Scoped
+}
 
 // New returns a Log over st.
 func New(st *store.Store) *Log { return &Log{st: st} }
@@ -106,6 +123,12 @@ func New(st *store.Store) *Log { return &Log{st: st} }
 // instead of waiting on it.
 func (l *Log) In(st *store.Store) *Log { return &Log{st: st} }
 
+// With returns a Log whose appends join sc's transaction (a handle from
+// sc.Tx) and write through sc: the entry must be about one of sc's apps,
+// or, on a handle reaching every app, about anything in its organisation.
+// The chain's head is still read across the whole organisation.
+func (l *Log) With(sc *store.Scoped) *Log { return &Log{st: l.st, sc: sc} }
+
 // likeEscaper makes a value literal inside LIKE ... ESCAPE '\'.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
@@ -113,13 +136,17 @@ func atString(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 // digest computes sha256(prevHash || canonical JSON). data is the already
 // canonical JSON text of the entry data; map keys are sorted by encoding/json.
-func digest(version int, prev string, seq int64, org, actor, source, action, target, data string, at time.Time) (string, error) {
+// v2 adds the version and the source to v1's fields, v3 the app's id.
+func digest(version int, prev string, seq int64, org, actor, source, action, target, appID, data string, at time.Time) (string, error) {
 	m := map[string]any{
 		"seq": seq, "org_id": org, "actor": actor, "action": action,
 		"target": target, "data": json.RawMessage(data), "at": atString(at),
 	}
-	if version == DigestV2 {
-		m["v"], m["source"] = DigestV2, source
+	if version >= DigestV2 {
+		m["v"], m["source"] = version, source
+	}
+	if version >= DigestV3 {
+		m["app_id"] = appID
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
@@ -130,7 +157,9 @@ func digest(version int, prev string, seq int64, org, actor, source, action, tar
 }
 
 // Append adds e to its organisation's chain, assigning Seq, At (if zero),
-// PrevHash and Hash. Appends are serialised through store.Tx.
+// AppID, PrevHash and Hash. Appends are serialised through the store's
+// transaction. On a Log from With, e must be of the handle's organisation
+// and the handle must reach its app (store.ErrOutOfScope otherwise).
 func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 	if e.OrgID == "" {
 		return Entry{}, errors.New("audit: org_id required")
@@ -158,62 +187,102 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 	if e.Source = SourceFrom(ctx); e.Source == "" {
 		e.Source = DerivedSource(e.Actor)
 	}
-	e.DigestVersion = DigestV2
-	err = l.st.Tx(ctx, func(tx *store.Store) error {
-		e.Seq, e.PrevHash = 1, GenesisHash
-		var seq int64
-		var hash string
-		row := tx.Q().QueryRowContext(ctx, `SELECT seq, hash FROM audit WHERE org_id=? ORDER BY seq DESC LIMIT 1`, e.OrgID)
-		switch err := row.Scan(&seq, &hash); {
-		case err == nil:
-			e.Seq, e.PrevHash = seq+1, hash
-		case !errors.Is(err, sql.ErrNoRows):
-			return err
+	e.DigestVersion, e.AppID = DigestV3, ""
+	// The chain is the organisation's, across every app: its head and the
+	// app's id are read through a handle on every app of e's organisation.
+	chain := store.NewScope(e.OrgID, store.AppSet{All: true})
+	if l.sc != nil {
+		if l.sc.Org() != e.OrgID {
+			return Entry{}, fmt.Errorf("audit: an entry of another organisation than the handle's: %w", store.ErrOutOfScope)
 		}
-		h, err := digest(DigestV2, e.PrevHash, e.Seq, e.OrgID, e.Actor, e.Source, e.Action, e.Target, string(raw), e.At)
-		if err != nil {
-			return err
-		}
-		e.Hash = h
-		_, err = tx.Q().ExecContext(ctx,
-			`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-			e.OrgID, e.Seq, e.Actor, e.Source, e.DigestVersion, e.Action, e.Target, string(raw), e.At.UnixNano(), e.PrevHash, e.Hash)
-		return err
-	})
+		err = l.sc.Tx(ctx, func(tx *store.Scoped) error {
+			return appendIn(ctx, tx, tx.Rescope(chain), &e, string(raw))
+		})
+	} else {
+		err = l.st.For(chain).Tx(ctx, func(tx *store.Scoped) error {
+			return appendIn(ctx, tx, tx, &e, string(raw))
+		})
+	}
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, fmt.Errorf("audit: append %s: %w", e.Action, err)
 	}
 	return e, nil
 }
 
-// Verify walks the chain of org and returns the seq of the first entry that is
-// altered, out of sequence (including a deleted one) or mislinked. A v1 entry
-// with a stored source, an unknown digest version, or a v1 entry after a v2
-// one (a downgrade) is reported too. 0 means intact.
+// appendIn appends e inside a transaction: the app's id and the chain's
+// head are read through chain (every app), the entry written through w
+// (which refuses an app it does not reach).
+func appendIn(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string) error {
+	if e.App != "" && !strings.HasPrefix(e.App, "_") {
+		err := chain.Q().QueryRowContext(ctx, `SELECT id FROM apps WHERE org_id=@sg_org AND name=@app
+			AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids)))`, sql.Named("app", e.App)).Scan(&e.AppID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	e.Seq, e.PrevHash = 1, GenesisHash
+	var seq int64
+	var hash string
+	row := chain.Q().QueryRowContext(ctx, `SELECT seq, hash FROM audit WHERE org_id=@sg_org
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY seq DESC LIMIT 1`)
+	switch err := row.Scan(&seq, &hash); {
+	case err == nil:
+		e.Seq, e.PrevHash = seq+1, hash
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	h, err := digest(DigestV3, e.PrevHash, e.Seq, e.OrgID, e.Actor, e.Source, e.Action, e.Target, e.AppID, raw, e.At)
+	if err != nil {
+		return err
+	}
+	e.Hash = h
+	_, err = w.Q().ExecContext(ctx,
+		`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash)
+		VALUES (@sg_org, @seq, @actor, @source, @v, @action, @target, @app_id, @data, @at, @prev, @hash)`,
+		sql.Named("seq", e.Seq), sql.Named("actor", e.Actor), sql.Named("source", e.Source), sql.Named("v", e.DigestVersion),
+		sql.Named("action", e.Action), sql.Named("target", e.Target), sql.Named("app_id", e.AppID), sql.Named("data", raw),
+		sql.Named("at", e.At.UnixNano()), sql.Named("prev", e.PrevHash), sql.Named("hash", e.Hash))
+	return err
+}
+
+// Verify walks the chain of the handle's organisation and returns the seq
+// of the first entry that is altered, out of sequence (including a deleted
+// one) or mislinked. Also reported: an unknown digest version; an entry of
+// a lower version than one before it (a downgrade); a v1 entry with a
+// stored source; and an entry before v3 with an app id, which its digest
+// does not cover. 0 means intact. The walk needs the whole chain: a handle
+// that does not reach every app is refused (store.ErrOutOfScope).
 // Removal of the newest entries cannot be detected without an external anchor.
-func (l *Log) Verify(ctx context.Context, org string) (int64, error) {
-	rows, err := l.st.Q().QueryContext(ctx,
-		`SELECT seq, actor, source, digest_version, action, target, data, at, prev_hash, hash FROM audit WHERE org_id=? ORDER BY seq`, org)
+func (l *Log) Verify(ctx context.Context, sc *store.Scoped) (int64, error) {
+	if !sc.AppSet().All {
+		return 0, fmt.Errorf("audit: verify walks the whole chain: %w", store.ErrOutOfScope)
+	}
+	org := sc.Org()
+	rows, err := sc.Q().QueryContext(ctx,
+		`SELECT seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash FROM audit
+		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY seq`)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	want, prev, sawV2 := int64(1), GenesisHash, false
+	want, prev, top := int64(1), GenesisHash, DigestV1
 	for rows.Next() {
 		var seq, at int64
 		var ver int
-		var actor, source, action, target, data, ph, h string
-		if err := rows.Scan(&seq, &actor, &source, &ver, &action, &target, &data, &at, &ph, &h); err != nil {
+		var actor, source, action, target, appID, data, ph, h string
+		if err := rows.Scan(&seq, &actor, &source, &ver, &action, &target, &appID, &data, &at, &ph, &h); err != nil {
 			return 0, err
 		}
 		if seq != want || ph != prev {
 			return want, nil
 		}
-		if (ver != DigestV1 && ver != DigestV2) || (ver == DigestV1 && (source != "" || sawV2)) {
+		switch {
+		case ver < DigestV1 || ver > DigestV3, ver < top,
+			ver == DigestV1 && source != "", ver < DigestV3 && appID != "":
 			return seq, nil
 		}
-		sawV2 = sawV2 || ver == DigestV2
-		calc, err := digest(ver, prev, seq, org, actor, source, action, target, data, time.Unix(0, at))
+		top = ver
+		calc, err := digest(ver, prev, seq, org, actor, source, action, target, appID, data, time.Unix(0, at))
 		if err != nil || calc != h {
 			return seq, nil
 		}
@@ -223,27 +292,130 @@ func (l *Log) Verify(ctx context.Context, org string) (int64, error) {
 	return 0, rows.Err()
 }
 
-// List returns entries of org in seq order, filtered.
-func (l *Log) List(ctx context.Context, org string, f Filter) ([]Entry, error) {
-	q := `SELECT seq, org_id, actor, source, digest_version, action, target, data, at, prev_hash, hash FROM audit WHERE org_id=?`
-	args := []any{org}
+// RenameAction is the action of an app's rename; its data's "from" is the
+// app's former name.
+const RenameAction = "app.rename"
+
+// List returns the entries of the handle's organisation, filtered, in seq
+// order. A handle on every app lists every entry. A handle on some apps
+// lists the entries about them: those carrying one of their ids, and,
+// from before entries carried an app id (app_id ”), those whose target
+// is one of the apps' names, current or former (an app.rename's from), or
+// starts with "<name>/". Entries about the organisation never show on it.
+func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
+	q, args := f.where()
+	out, err := listRows(ctx, sc, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))`+q, args, f)
+	if err != nil || sc.AppSet().All {
+		return out, err
+	}
+	old, err := legacy(ctx, sc, f)
+	if err != nil || len(old) == 0 {
+		return out, err
+	}
+	out = append(out, old...)
+	slices.SortFunc(out, func(a, b Entry) int {
+		if f.Newest {
+			return cmp.Compare(b.Seq, a.Seq)
+		}
+		return cmp.Compare(a.Seq, b.Seq)
+	})
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
+// legacy lists, for a handle on some apps, the entries from before app
+// ids (app_id ”) about its apps by name: target one of the names, current
+// or former, or below one. Those rows carry no app, so the handle's own
+// predicate cannot select them; they are read through a handle on every
+// app of its organisation, restricted to app_id ” and to the names the
+// caller's handle gives.
+func legacy(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
+	names, err := appNames(ctx, sc)
+	if err != nil || len(names) == 0 {
+		return nil, err
+	}
+	nb, err := json.Marshal(names)
+	if err != nil {
+		return nil, err
+	}
+	q, args := f.where()
+	every := sc.Rescope(store.NewScope(sc.Org(), store.AppSet{All: true}))
+	return listRows(ctx, every, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND app_id = ''
+		AND (target IN (SELECT value FROM json_each(@names))
+			OR EXISTS (SELECT 1 FROM json_each(@names) n WHERE substr(target, 1, length(n.value) + 1) = n.value || '/'))`+q,
+		append(args, sql.Named("names", string(nb))), f)
+}
+
+// appNames are the names of the handle's apps, current and former (read
+// from their app.rename entries), without pseudo-apps.
+func appNames(ctx context.Context, sc *store.Scoped) ([]string, error) {
+	var names []string
+	rows, err := sc.Q().QueryContext(ctx, `SELECT value FROM json_each(@sg_apps)`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows, err = sc.Q().QueryContext(ctx, `SELECT COALESCE(json_extract(data, '$.from'), '') FROM audit WHERE org_id=@sg_org
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND action=@action`, sql.Named("action", RenameAction))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var from any
+		if err := rows.Scan(&from); err != nil {
+			return nil, err
+		}
+		if n, ok := from.(string); ok && n != "" && !strings.HasPrefix(n, "_") {
+			names = append(names, n)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+const entryCols = `seq, org_id, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash`
+
+// where is f's conditions, appended to a WHERE, and the ORDER BY and
+// LIMIT, with their named arguments.
+func (f Filter) where() (string, []any) {
+	var q string
+	var args []any
 	if f.Action != "" {
-		q += ` AND action=?`
-		args = append(args, f.Action)
+		q += ` AND action=@f_action`
+		args = append(args, sql.Named("f_action", f.Action))
 	}
 	if f.Target != "" {
-		q += ` AND target=?`
-		args = append(args, f.Target)
+		q += ` AND target=@f_target`
+		args = append(args, sql.Named("f_target", f.Target))
 	}
 	if f.Actor != "" {
-		q += ` AND actor=?`
-		args = append(args, f.Actor)
+		q += ` AND actor=@f_actor`
+		args = append(args, sql.Named("f_actor", f.Actor))
 	}
 	if f.Source != "" {
 		// Rows written before digest v2 store no source; theirs is derived
 		// from the actor, so match on that too.
-		q += ` AND (source=?`
-		args = append(args, f.Source)
+		q += ` AND (source=@f_source`
+		args = append(args, sql.Named("f_source", f.Source))
 		switch f.Source {
 		case SourceCLI:
 			q += ` OR (source='' AND actor='owner')`
@@ -255,16 +427,16 @@ func (l *Log) List(ctx context.Context, org string, f Filter) ([]Entry, error) {
 		q += `)`
 	}
 	if f.App != "" {
-		q += ` AND (target=? OR target LIKE ? ESCAPE '\')`
-		args = append(args, f.App, likeEscaper.Replace(f.App)+"/%")
+		q += ` AND (target=@f_app OR target LIKE @f_app_below ESCAPE '\')`
+		args = append(args, sql.Named("f_app", f.App), sql.Named("f_app_below", likeEscaper.Replace(f.App)+"/%"))
 	}
 	if f.Before > 0 {
-		q += ` AND seq<?`
-		args = append(args, f.Before)
+		q += ` AND seq<@f_before`
+		args = append(args, sql.Named("f_before", f.Before))
 	}
 	if !f.Since.IsZero() {
-		q += ` AND at>=?`
-		args = append(args, f.Since.UnixNano())
+		q += ` AND at>=@f_since`
+		args = append(args, sql.Named("f_since", f.Since.UnixNano()))
 	}
 	if f.Newest {
 		q += ` ORDER BY seq DESC`
@@ -272,10 +444,15 @@ func (l *Log) List(ctx context.Context, org string, f Filter) ([]Entry, error) {
 		q += ` ORDER BY seq`
 	}
 	if f.Limit > 0 {
-		q += ` LIMIT ?`
-		args = append(args, f.Limit)
+		q += ` LIMIT @f_limit`
+		args = append(args, sql.Named("f_limit", f.Limit))
 	}
-	rows, err := l.st.Q().QueryContext(ctx, q, args...)
+	return q, args
+}
+
+// listRows runs q, a SELECT of entryCols, through sc.
+func listRows(ctx context.Context, sc *store.Scoped, q string, args []any, f Filter) ([]Entry, error) {
+	rows, err := sc.Q().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +462,8 @@ func (l *Log) List(ctx context.Context, org string, f Filter) ([]Entry, error) {
 		var e Entry
 		var data string
 		var at int64
-		if err := rows.Scan(&e.Seq, &e.OrgID, &e.Actor, &e.Source, &e.DigestVersion, &e.Action, &e.Target, &data, &at, &e.PrevHash, &e.Hash); err != nil {
+		if err := rows.Scan(&e.Seq, &e.OrgID, &e.Actor, &e.Source, &e.DigestVersion, &e.Action, &e.Target, &e.AppID,
+			&data, &at, &e.PrevHash, &e.Hash); err != nil {
 			return nil, err
 		}
 		e.At = time.Unix(0, at).UTC()

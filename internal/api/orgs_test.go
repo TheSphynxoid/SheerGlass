@@ -36,7 +36,7 @@ func wantKind(t *testing.T, what string, err error, k Kind) {
 // auditEntries returns the entries of org's log with action.
 func auditEntries(t *testing.T, f *fixture, org, action string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), org, audit.Filter{Action: action})
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestInviteLinkShownOnceNotAudited(t *testing.T) {
 	if len(es) != 1 || es[0].Data["role"] != "deployer" || es[0].Data["inviter"] != "olive" {
 		t.Fatalf("invite.create = %+v", es)
 	}
-	all, err := f.log.List(ctx, org, audit.Filter{})
+	all, err := f.log.List(ctx, allApps(f.st, org), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}

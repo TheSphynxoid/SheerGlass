@@ -72,7 +72,6 @@ type Change struct {
 // never leave the holder on the older snapshot. Every writer that
 // publishes to a Holder must go through Save.
 type Store struct {
-	st    *store.Store
 	vault *secrets.Vault
 	log   *audit.Log
 
@@ -80,11 +79,11 @@ type Store struct {
 	locks map[string]*sync.Mutex
 }
 
-// NewStore returns a Store whose transactions run on st, writing secret
-// settings to vault and audit entries to log. The handles its methods take
-// must be handles on st.
-func NewStore(st *store.Store, vault *secrets.Vault, log *audit.Log) *Store {
-	return &Store{st: st, vault: vault, log: log, locks: map[string]*sync.Mutex{}}
+// NewStore returns a Store writing secret settings to vault and audit
+// entries to log. Its transactions are the handles' own (sc.Tx): a handle
+// already in a transaction joins it.
+func NewStore(vault *secrets.Vault, log *audit.Log) *Store {
+	return &Store{vault: vault, log: log, locks: map[string]*sync.Mutex{}}
 }
 
 // lock takes org's save lock and returns its release.
@@ -241,9 +240,8 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped
 	}
 	org := sc.Org()
 	defer s.lock(org)()
-	err = s.st.Tx(ctx, func(tx *store.Store) error {
+	err = sc.Tx(ctx, func(in *store.Scoped) error {
 		changed = false
-		in := sc.In(tx)
 		rows, err := readRows(ctx, in)
 		if err != nil {
 			return err
@@ -271,7 +269,7 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped
 		if err := putRow(ctx, in, key, compact.String(), time.Now().UnixNano(), actor); err != nil {
 			return fmt.Errorf("settings: save %s: %w", key, err)
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{
+		_, err = s.log.With(in).Append(ctx, audit.Entry{
 			OrgID: org, Actor: actor, Action: auditAction, Target: key,
 			Data: map[string]any{"key": key, "old": jsonOrNull(old), "new": json.RawMessage(compact.Bytes())},
 		})
@@ -300,8 +298,7 @@ func actionText(e Entry) string {
 func (s *Store) commit(ctx context.Context, actor string, sc *store.Scoped, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
 	org := sc.Org()
 	var p *saveplan
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		in := sc.In(tx)
+	err := sc.Tx(ctx, func(in *store.Scoped) error {
 		var err error
 		if p, err = plan(ctx, in, s.vault, values, false); err != nil {
 			return err
@@ -313,7 +310,7 @@ func (s *Store) commit(ctx context.Context, actor string, sc *store.Scoped, valu
 		if err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{
+		_, err = s.log.With(in).Append(ctx, audit.Entry{
 			OrgID: org, Actor: actor, Action: ActionChange, Target: string(p.group),
 			Data: map[string]any{"group": string(p.group), "changes": logged},
 		})
@@ -395,7 +392,7 @@ func (s *Store) Empty(ctx context.Context, sc *store.Scoped) (bool, error) {
 // settings.imported entry: the durable marker that the YAML import has run
 // for it.
 func (s *Store) Imported(ctx context.Context, sc *store.Scoped) (bool, error) {
-	es, err := s.log.List(ctx, sc.Org(), audit.Filter{Action: ActionImported, Limit: 1})
+	es, err := s.log.List(ctx, sc, audit.Filter{Action: ActionImported, Limit: 1})
 	if err != nil {
 		return false, fmt.Errorf("settings: read the import marker of org %q: %w", sc.Org(), err)
 	}

@@ -353,7 +353,7 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 			}
 			maps.Copy(d, data)
 			_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action,
-				Target: app + "/" + path, Data: d})
+				Target: app + "/" + path, App: app, Data: d})
 			return err
 		})
 	}

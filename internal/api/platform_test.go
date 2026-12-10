@@ -22,7 +22,7 @@ const reason = "ticket 42: lost phone"
 // platformEntries is the platform log's entries with action.
 func platformEntries(t *testing.T, f *fixture, action string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), platformOrg, audit.Filter{Action: action})
+	es, err := f.log.List(context.Background(), allApps(f.st, platformOrg), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}

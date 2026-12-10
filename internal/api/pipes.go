@@ -121,7 +121,7 @@ func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("api: read the secret to copy: %w", err)
 	}
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "secret.pipe", Target: app + "/" + name,
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "secret.pipe", Target: app + "/" + name, App: app,
 		Data: map[string]any{"app": app, "name": name}}); err != nil {
 		return "", fmt.Errorf("api: audit the secret to copy: %w", err)
 	}
@@ -275,7 +275,7 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if err := tx.FinishHold(ctx, id); err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.fill", Target: id,
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.fill", Target: id, App: app,
 			Data: map[string]any{"app": app, "name": name, "grant": h.GrantID}})
 		return err
 	})

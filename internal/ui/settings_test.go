@@ -402,7 +402,7 @@ func TestSettingsReadOnlyKey(t *testing.T) {
 
 func TestIgnoredKeysBanner(t *testing.T) {
 	f := newUIFixtureWith(t, func(o *api.Options) {
-		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
+		ss := settings.NewStore(o.Vault, o.Audit)
 		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
 		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})

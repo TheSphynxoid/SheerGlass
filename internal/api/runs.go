@@ -419,7 +419,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 			data["job"] = o.job
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "run.started",
-			Target: app + "/" + req.Service, Data: data})
+			Target: app + "/" + req.Service, App: app, Data: data})
 		return err
 	})
 	if err != nil {
@@ -711,7 +711,7 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "run.stop",
-			Target: r.App + "/" + r.Service, Data: map[string]any{"run": id, "state": r.State}})
+			Target: r.App + "/" + r.Service, App: r.App, Data: map[string]any{"run": id, "state": r.State}})
 		return err
 	})
 	if err != nil {
@@ -1063,7 +1063,7 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f R
 			data["error"] = f.Error
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "run.finished",
-			Target: r.App + "/" + r.Service, Data: data})
+			Target: r.App + "/" + r.Service, App: r.App, Data: data})
 		return err
 	})
 	if errors.Is(err, store.ErrRunFinished) {

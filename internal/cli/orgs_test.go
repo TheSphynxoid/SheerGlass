@@ -101,7 +101,7 @@ func TestTokensCreatePrintsOnce(t *testing.T) {
 	if strings.Contains(h.stdout.String(), tok) || !strings.Contains(h.stdout.String(), "ci") {
 		t.Errorf("listing = %q", h.stdout)
 	}
-	es, err := audit.New(st).List(ctx, api.DefaultOrg, audit.Filter{})
+	es, err := audit.New(st).List(ctx, allApps(st, api.DefaultOrg), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -44,7 +44,7 @@ type consentFixture struct {
 func newConsentFixture(t *testing.T) *consentFixture {
 	t.Helper()
 	f := newUIFixtureWith(t, func(o *api.Options) {
-		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
+		ss := settings.NewStore(o.Vault, o.Audit)
 		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
 	})
@@ -237,7 +237,7 @@ func TestDeviceConsentIssues(t *testing.T) {
 		t.Errorf("grant scopes = %v, want [read]", gs[0].Scopes)
 	}
 	// The consent is audited, without the code.
-	entries, err := c.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	entries, err := c.log.List(context.Background(), allApps(c.st, fixtureOrg), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}

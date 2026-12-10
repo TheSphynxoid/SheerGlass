@@ -109,7 +109,7 @@ func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, 
 		data["error"] = msg
 	}
 	_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "deploy." + state,
-		Target: d.App, Data: data})
+		Target: d.App, App: d.App, Data: data})
 	return err
 }
 

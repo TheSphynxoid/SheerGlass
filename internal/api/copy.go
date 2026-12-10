@@ -182,7 +182,7 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "volume.read",
-			Target: app + "/" + volume, Data: map[string]any{"app": app, "volume": volume, "path": clean, "max": max, "node": node, "copy": id}})
+			Target: app + "/" + volume, App: app, Data: map[string]any{"app": app, "volume": volume, "path": clean, "max": max, "node": node, "copy": id}})
 		return err
 	})
 	if err != nil {

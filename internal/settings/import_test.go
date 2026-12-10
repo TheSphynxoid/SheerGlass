@@ -246,7 +246,7 @@ func TestImportAfterResetImportsNothing(t *testing.T) {
 	}
 
 	// Restart: a fresh Store over the same database, the same file.
-	s2 := NewStore(f.st, f.vault, f.log)
+	s2 := NewStore(f.vault, f.log)
 	res, err := Import(ctx, s2, allApps(f.st, "default"), loadLegacy(t), os.ReadFile)
 	if err != nil {
 		t.Fatal(err)

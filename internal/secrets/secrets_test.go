@@ -45,7 +45,7 @@ func newVault(t *testing.T) fixture {
 
 func allAudit(t *testing.T, f fixture, org string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), org, audit.Filter{})
+	es, err := f.log.List(context.Background(), f.all(org), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestRevealIsAudited(t *testing.T) {
 	if len(reveals) != 1 {
 		t.Fatalf("reveal entries = %d (Resolve must not audit)", len(reveals))
 	}
-	if bad, err := f.log.Verify(ctx, "default"); err != nil || bad != 0 {
+	if bad, err := f.log.Verify(ctx, f.all("default")); err != nil || bad != 0 {
 		t.Fatalf("chain broken at %d: %v", bad, err)
 	}
 	if reveals[0].Actor != "alice" || !strings.Contains(reveals[0].Target, "API_KEY") {

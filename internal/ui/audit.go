@@ -81,7 +81,7 @@ func (u *UI) chainState(r *http.Request, a api.Actor) (int64, error) {
 	if bad, ok := u.verify.get(org, seq, hash, time.Now()); ok {
 		return bad, nil
 	}
-	bad, err := u.svc.VerifyAudit(ctx, org)
+	bad, err := u.svc.VerifyAudit(ctx, a)
 	if err != nil {
 		return 0, err
 	}

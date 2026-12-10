@@ -71,7 +71,7 @@ func TestPlatformAccountWritesNeedReason(t *testing.T) {
 		}
 		h.stderr.Reset()
 	}
-	if es, _ := audit.New(st).List(ctx, "_platform", audit.Filter{Action: "account.unlock"}); len(es) != 0 {
+	if es, _ := audit.New(st).List(ctx, allApps(st, "_platform"), audit.Filter{Action: "account.unlock"}); len(es) != 0 {
 		t.Fatalf("a refused write was sent: %+v", es)
 	}
 	for _, args := range [][]string{
@@ -84,7 +84,7 @@ func TestPlatformAccountWritesNeedReason(t *testing.T) {
 			t.Errorf("%v: exit %d: %s", args, code, h.stderr)
 		}
 	}
-	es, err := audit.New(st).List(ctx, "_platform", audit.Filter{Target: "dana"})
+	es, err := audit.New(st).List(ctx, allApps(st, "_platform"), audit.Filter{Target: "dana"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -69,7 +69,7 @@ func (s *Service) recordRun(ctx context.Context, org, nodeID, actor string, r Ba
 			data["request"] = r.RequestID
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: action,
-			Target: r.App + "/" + r.Resource, Data: data})
+			Target: r.App + "/" + r.Resource, App: r.App, Data: data})
 		return err
 	})
 }
@@ -353,7 +353,7 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "backup.request",
-			Target: req.App + "/" + req.Resource, Data: map[string]any{"request": id, "kind": kind, "node": nodeID}})
+			Target: req.App + "/" + req.Resource, App: req.App, Data: map[string]any{"request": id, "kind": kind, "node": nodeID}})
 		return err
 	})
 	if err != nil {

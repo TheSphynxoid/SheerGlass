@@ -45,8 +45,8 @@ type Masked struct {
 // method takes the scoped handle (store.Scoped) it works through, and a
 // caller's transaction is the handle it passes (from sc.Tx).
 type Vault struct {
-	// log is joined to the handle's transaction (log.In(tx.TxStore())) so
-	// a record and its audit entry commit together.
+	// log appends through the handle, in its transaction (log.With(tx)),
+	// so a record and its audit entry commit together.
 	log    *audit.Log
 	master []byte
 }
@@ -107,11 +107,11 @@ func (v *Vault) dataKey(ctx context.Context, sc *store.Scoped, create bool) ([]b
 	return k, nil
 }
 
-// audit appends e to the handle's organisation's chain inside the
-// handle's transaction (tx is a handle sc.Tx gave).
-func (v *Vault) audit(ctx context.Context, tx *store.Scoped, e audit.Entry) error {
-	e.OrgID = tx.Org()
-	_, err := v.log.In(tx.TxStore()).Append(ctx, e)
+// audit appends e, about app, to the handle's organisation's chain inside
+// the handle's transaction (tx is a handle sc.Tx gave), through the handle.
+func (v *Vault) audit(ctx context.Context, tx *store.Scoped, app string, e audit.Entry) error {
+	e.OrgID, e.App = tx.Org(), app
+	_, err := v.log.With(tx).Append(ctx, e)
 	return err
 }
 
@@ -146,7 +146,7 @@ func (v *Vault) put(ctx context.Context, tx *store.Scoped, app, name, value, sou
 			return fmt.Errorf("secrets: store %s/%s/%s: %w", org, app, name, err)
 		}
 	}
-	err = v.audit(ctx, tx, audit.Entry{
+	err = v.audit(ctx, tx, app, audit.Entry{
 		Actor: actor, Action: "secret.set", Target: target(app, name),
 		Data: map[string]any{"app": app, "name": name, "source": source},
 	})
@@ -211,7 +211,7 @@ func (v *Vault) Delete(ctx context.Context, sc *store.Scoped, app, name, actor s
 			return err
 		}
 		found = true
-		err = v.audit(ctx, tx, audit.Entry{
+		err = v.audit(ctx, tx, app, audit.Entry{
 			Actor: actor, Action: "secret.delete", Target: target(app, name),
 			Data: map[string]any{"app": app, "name": name},
 		})
@@ -243,7 +243,7 @@ func (v *Vault) Reveal(ctx context.Context, sc *store.Scoped, app, name, actor s
 		if val, err = v.get(ctx, tx, app, name); err != nil {
 			return err
 		}
-		err = v.audit(ctx, tx, audit.Entry{
+		err = v.audit(ctx, tx, app, audit.Entry{
 			Actor: actor, Action: "secret.reveal", Target: target(app, name),
 			Data: map[string]any{"app": app, "name": name},
 		})

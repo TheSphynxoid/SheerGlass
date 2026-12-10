@@ -110,7 +110,7 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 			data["database"], data["user"] = req.Database, req.User
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "import.request",
-			Target: app + "/" + resource, Data: data})
+			Target: app + "/" + resource, App: app, Data: data})
 		return err
 	})
 	if err != nil {
@@ -252,7 +252,7 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			data["source_files"], data["source_bytes"] = res.SourceFiles, res.SourceBytes
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "import." + ir.spec.Kind,
-			Target: ir.app + "/" + ir.resource, Data: data})
+			Target: ir.app + "/" + ir.resource, App: ir.app, Data: data})
 		return err
 	})
 	if err != nil {

@@ -28,7 +28,7 @@ func (f *uiFixture) hxPost(t *testing.T, path string, form url.Values) (*http.Re
 // auditOf lists the audit entries of action.
 func (f *uiFixture) auditOf(t *testing.T, action string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: action})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}

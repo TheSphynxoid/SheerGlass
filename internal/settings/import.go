@@ -73,8 +73,7 @@ func Import(ctx context.Context, s *Store, sc *store.Scoped, l *config.Legacy, r
 		return ImportResult{}, err
 	}
 	res := ImportResult{Warnings: warnings}
-	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		in := sc.In(tx)
+	err = sc.Tx(ctx, func(in *store.Scoped) error {
 		rows, err := readRows(ctx, in)
 		if err != nil {
 			return err
@@ -113,7 +112,7 @@ func Import(ctx context.Context, s *Store, sc *store.Scoped, l *config.Legacy, r
 			keys = append(keys, k)
 		}
 		slices.SortFunc(keys, func(a, b string) int { return index[a] - index[b] })
-		if _, err := s.log.In(tx).Append(ctx, audit.Entry{
+		if _, err := s.log.With(in).Append(ctx, audit.Entry{
 			OrgID: org, Actor: importActor, Action: ActionImported, Target: "settings",
 			Data: map[string]any{"keys": keys},
 		}); err != nil {

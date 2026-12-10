@@ -374,7 +374,7 @@ func (kp *keyPlane) storedKeyID(t *testing.T) string {
 
 func (kp *keyPlane) auditCount(t *testing.T, action string) int {
 	t.Helper()
-	es, err := kp.log.List(context.Background(), "default", audit.Filter{Action: action})
+	es, err := kp.log.List(context.Background(), kp.st.For(store.NewScope("default", store.AppSet{All: true})), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}

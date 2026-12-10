@@ -527,30 +527,37 @@ func TestSpecsOverridesDeploymentsStayInScope(t *testing.T) {
 	}
 }
 
-// TxStore is the handle's transaction inside Tx (writes through it join
-// and roll back with it) and nil outside one.
-func TestScopedTxStore(t *testing.T) {
+// Rescope gives a handle of another scope on the same organisation bound
+// where the handle is: inside Tx, writes through it join the transaction
+// and roll back with it. A scope on another organisation refuses
+// everything.
+func TestScopedRescope(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	sc := scopeAll(s, "o1")
-	if sc.TxStore() != nil {
-		t.Fatal("a handle outside a transaction has a TxStore")
+	if _, err := scopeAll(s, "o1").EnsureApp(ctx, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	none := s.For(NewScope("o1", AppSet{}))
+	if err := none.CheckApp("shop"); !errors.Is(err, ErrOutOfScope) {
+		t.Fatalf("a no-app handle reaches shop: %v", err)
+	}
+	if err := none.Rescope(NewScope("o1", AppSet{All: true})).CheckApp("shop"); err != nil {
+		t.Fatalf("rescoped to every app: %v", err)
+	}
+	other := none.Rescope(NewScope("o2", AppSet{All: true}))
+	if err := other.CheckApp("shop"); !errors.Is(err, ErrOutOfScope) {
+		t.Fatalf("a rescope to another organisation reaches shop: %v", err)
+	}
+	if _, err := other.Apps(ctx); !errors.Is(err, ErrOutOfScope) {
+		t.Fatalf("a rescope to another organisation reads: %v", err)
 	}
 	boom := errors.New("boom")
-	err := sc.Tx(ctx, func(tx *Scoped) error {
-		ts := tx.TxStore()
-		if ts == nil || !ts.tx {
-			t.Fatal("no transaction inside Tx")
+	err := none.Tx(ctx, func(tx *Scoped) error {
+		all := tx.Rescope(NewScope("o1", AppSet{All: true}))
+		if all.st != tx.st || !all.st.tx {
+			t.Fatal("the rescoped handle is not bound to the transaction")
 		}
-		if err := ts.Tx(ctx, func(inner *Store) error {
-			if inner != ts {
-				t.Error("a nested Tx on TxStore did not join the transaction")
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if _, err := tx.EnsureApp(ctx, "shop"); err != nil {
+		if _, err := all.EnsureApp(ctx, "blog"); err != nil {
 			return err
 		}
 		return boom
@@ -558,7 +565,7 @@ func TestScopedTxStore(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("Tx err = %v", err)
 	}
-	if apps, err := sc.Apps(ctx); err != nil || len(apps) != 0 {
-		t.Fatalf("rolled-back app survived: %v, %v", apps, err)
+	if apps, err := scopeAll(s, "o1").Apps(ctx); err != nil || len(apps) != 1 || apps[0].Name != "shop" {
+		t.Fatalf("after the rollback: %v, %v", apps, err)
 	}
 }

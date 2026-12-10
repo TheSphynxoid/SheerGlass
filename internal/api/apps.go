@@ -450,7 +450,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return err
 		}
 		log := s.log.In(tx)
-		if _, err := log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "spec.put", Target: app,
+		if _, err := log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "spec.put", Target: app, App: app,
 			Data: map[string]any{"version": version, "digest": digest}}); err != nil {
 			return err
 		}
@@ -462,7 +462,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if rd.of != "" {
 			start["redeploy_of"] = rd.of
 		}
-		_, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, Data: start})
+		_, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, App: app, Data: start})
 		return err
 	})
 	var retry errDeployRetry
@@ -548,7 +548,7 @@ func (s *Service) supersede(ctx context.Context, tx *store.Store, sc *store.Scop
 			return err
 		}
 		if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed",
-			Target: app, Data: map[string]any{"deployment": d.ID, "error": msg, "superseded_by": depID}}); err != nil {
+			Target: app, App: app, Data: map[string]any{"deployment": d.ID, "error": msg, "superseded_by": depID}}); err != nil {
 			return err
 		}
 	}
@@ -676,7 +676,7 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.set",
-			Target: app + "/" + name, Data: map[string]any{"app": app, "service": svc, "name": env}})
+			Target: app + "/" + name, App: app, Data: map[string]any{"app": app, "service": svc, "name": env}})
 		return err
 	})
 }
@@ -711,7 +711,7 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.reset",
-			Target: app + "/" + name, Data: map[string]any{"app": app, "service": svc, "name": env}})
+			Target: app + "/" + name, App: app, Data: map[string]any{"app": app, "service": svc, "name": env}})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
@@ -884,7 +884,7 @@ func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, sc *store.Sc
 
 // auditDeployFailed records a refused deploy or redeploy as deploy.failed.
 func (s *Service) auditDeployFailed(ctx context.Context, a Actor, app, depID, msg string) error {
-	_, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed", Target: app,
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed", Target: app, App: app,
 		Data: map[string]any{"deployment": depID, "error": msg}})
 	return err
 }

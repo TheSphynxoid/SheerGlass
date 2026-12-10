@@ -358,7 +358,7 @@ func mutationRoutes(t *testing.T, u *UI) []Route {
 // auditCount is how many audit entries the org has.
 func (f *uiFixture) auditCount(t *testing.T) int {
 	t.Helper()
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}

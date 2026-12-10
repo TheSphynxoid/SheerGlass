@@ -22,7 +22,7 @@ var platformPages = []string{"/platform", "/platform/orgs", "/platform/orgs/" + 
 // platformEntries are the platform log's entries with action.
 func (f *uiFixture) platformEntries(t *testing.T, action string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), platformLog, audit.Filter{Action: action})
+	es, err := f.log.List(context.Background(), allApps(f.st, platformLog), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}

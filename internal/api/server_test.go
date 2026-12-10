@@ -141,7 +141,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		t.Fatal(err)
 	}
 	vault := secrets.New(log, master)
-	ss := settings.NewStore(st, vault, log)
+	ss := settings.NewStore(vault, log)
 	holder := settings.NewHolder(org, settingsLoad(ss, st))
 	conf := fixtureConf{
 		Options:  Options{Store: st, Audit: log, Vault: vault, Data: fakeDriver{}, PollTimeout: poll, Settings: holder, SettingsStore: ss},
@@ -224,7 +224,7 @@ func seedSettings(t *testing.T, ss *settings.Store, st *store.Store, values map[
 
 func (f *fixture) auditActions(t *testing.T) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), org, audit.Filter{})
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1012,13 +1012,13 @@ func TestAuditSourceFromTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := f.auditActions(t)
-	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV2 {
+	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV3 {
 		t.Errorf("deploy.start = %+v (found %v)", e, ok)
 	}
 	if e, ok := findEntry(es, "node.event"); !ok || e.Source != audit.SourceAgent {
 		t.Errorf("node.event = %+v (found %v)", e, ok)
 	}
-	if bad, err := f.log.Verify(ctx, org); err != nil || bad != 0 {
+	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad != 0 {
 		t.Errorf("verify %d %v", bad, err)
 	}
 	// The API exposes source and filters on it, newest first, with a cursor.

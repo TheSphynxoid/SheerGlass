@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -133,7 +134,7 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, older...)
-	rot, err := s.log.List(ctx, org, audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
+	rot, err := s.log.List(ctx, s.systemScope(org), audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
 	if err != nil {
 		return Status{}, err
 	}
@@ -209,7 +210,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 	}
 	out := AuditResponse{Entries: es}
 	if v := q.Get("verify"); v == "1" || v == "true" {
-		bad, err := s.VerifyAudit(ctx, p.org)
+		bad, err := s.VerifyAudit(ctx, p.as(ctx))
 		if err != nil {
 			serviceError(w, err)
 			return
@@ -224,7 +225,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 // every call and caches nothing: an edit to an old row leaves the head's seq
 // and hash unchanged, so no cheap fingerprint could tell it from a clean chain.
 func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p principal) {
-	bad, err := s.VerifyAudit(r.Context(), p.org)
+	bad, err := s.VerifyAudit(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -235,17 +236,24 @@ func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p pri
 // Audit lists the org's audit chain filtered by q (q.Verify is ignored:
 // see VerifyAudit). A malformed app, a negative limit or before is
 // KindInvalid. It is member-only: an operator who is not a member of a's
-// org reads the platform log (PlatformAudit), not the org's.
+// org reads the platform log (PlatformAudit), not the org's. A principal
+// holding audit.read on some apps only reads the entries about them
+// (audit.Log.List); an app filter outside them lists nothing, as an
+// unknown app's does.
 func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Audit"); err != nil {
 		return nil, err
 	}
-	return s.auditList(ctx, a.Org, q)
+	sc, err := s.scope(ctx, a, authz.AuditRead)
+	if err != nil {
+		return nil, err
+	}
+	return s.auditList(ctx, sc, q)
 }
 
-// auditList lists org's audit chain filtered by q.
-func (s *Service) auditList(ctx context.Context, org string, q AuditQuery) ([]AuditEntry, error) {
+// auditList lists the handle's audit chain filtered by q.
+func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery) ([]AuditEntry, error) {
 	if err := checkAuditApp(q.App); err != nil {
 		return nil, err
 	}
@@ -255,7 +263,7 @@ func (s *Service) auditList(ctx context.Context, org string, q AuditQuery) ([]Au
 	if q.Limit < 0 {
 		return nil, serviceErr(KindInvalid, "limit must be a non-negative number")
 	}
-	es, err := s.log.List(ctx, org, audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
+	es, err := s.log.List(ctx, sc, audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
 		Source: q.Source, App: q.App, Newest: q.Newest, Before: q.Before, Limit: q.Limit})
 	if err != nil {
 		return nil, err
@@ -268,10 +276,18 @@ func (s *Service) auditList(ctx context.Context, org string, q AuditQuery) ([]Au
 	return out, nil
 }
 
-// VerifyAudit checks the org's hash chain: firstBad is the seq of the first
-// entry that does not verify, 0 when the chain is intact.
-func (s *Service) VerifyAudit(ctx context.Context, org string) (firstBad int64, err error) {
-	return s.log.Verify(ctx, org)
+// VerifyAudit checks the hash chain of a's org: firstBad is the seq of the
+// first entry that does not verify, 0 when the chain is intact. It walks
+// the whole chain, so it needs audit.read at organisation scope.
+func (s *Service) VerifyAudit(ctx context.Context, a Actor) (firstBad int64, err error) {
+	if err := needPerm(a, authz.AuditRead); err != nil {
+		return 0, err
+	}
+	sc, err := s.scope(ctx, a, authz.AuditRead)
+	if err != nil {
+		return 0, err
+	}
+	return s.log.Verify(ctx, sc)
 }
 
 // Nodes lists the org's nodes ordered by ID, without the rest of Status.

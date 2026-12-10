@@ -169,7 +169,7 @@ func TestSwitchOrg(t *testing.T) {
 	if !strings.Contains(b, `<span class="crumb">Acme Studio`) || !strings.Contains(b, `<option value="acme" selected>`) {
 		t.Error("the page does not show the new organisation")
 	}
-	es, err := f.log.List(context.Background(), sess.Org, audit.Filter{Action: "ui.switch_org"})
+	es, err := f.log.List(context.Background(), allApps(f.st, sess.Org), audit.Filter{Action: "ui.switch_org"})
 	if err != nil || len(es) != 1 || es[0].Actor != "dana" {
 		t.Errorf("ui.switch_org = %+v, %v", es, err)
 	}

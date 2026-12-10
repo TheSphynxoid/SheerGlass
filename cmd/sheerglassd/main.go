@@ -612,7 +612,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	log := audit.New(st)
 	vault := secrets.New(log, master)
 	system := systemVault(st, vault)
-	ss := settings.NewStore(st, vault, log)
+	ss := settings.NewStore(vault, log)
 	res, err := settings.Import(ctx, ss, systemSettings(st, cfg.OrgDefault), legacy, os.ReadFile)
 	if err != nil {
 		return nil, err

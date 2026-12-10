@@ -354,7 +354,7 @@ func (s *Service) PlatformAudit(ctx context.Context, a Actor, q AuditQuery) ([]A
 	if err := needOperator(a); err != nil {
 		return nil, err
 	}
-	es, err := s.auditList(ctx, platformOrg, q)
+	es, err := s.auditList(ctx, s.systemScope(platformOrg), q)
 	if err != nil {
 		return nil, err
 	}

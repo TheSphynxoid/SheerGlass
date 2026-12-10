@@ -278,7 +278,7 @@ func TestApprovalAuditNoValues(t *testing.T) {
 	f.post(t, "/approvals/h1/approve", nil)
 	f.post(t, "/approvals/h2/deny", nil)
 
-	entries, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	entries, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestFillInPage(t *testing.T) {
 	if err != nil || got != value {
 		t.Errorf("stored = %q, %v", got, err)
 	}
-	entries, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	entries, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}

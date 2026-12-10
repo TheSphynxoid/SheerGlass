@@ -373,7 +373,7 @@ func (s *Service) stopJobRuns(ctx context.Context, sc *store.Scoped, job string,
 				return err
 			}
 			_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: r.Org, Actor: ActorSystem, Action: "run.stop",
-				Target: r.App + "/" + r.Service, Data: map[string]any{"run": r.ID, "state": r.State, "job": job,
+				Target: r.App + "/" + r.Service, App: r.App, Data: map[string]any{"run": r.ID, "state": r.State, "job": job,
 					"reason": "replaced by a new run (concurrency replace)"}})
 			if err != nil {
 				return err
@@ -421,7 +421,7 @@ func (s *Service) recordJobRun(ctx context.Context, sc *store.Scoped, app, name 
 			return nil
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "run.finished",
-			Target: app + "/" + j.Service, Data: map[string]any{"run": id, "state": state, "trigger": store.TriggerSchedule,
+			Target: app + "/" + j.Service, App: app, Data: map[string]any{"run": id, "state": state, "trigger": store.TriggerSchedule,
 				"job": name, "error": why}})
 		return err
 	})

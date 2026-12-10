@@ -77,7 +77,7 @@ func TestSignInWithAnAccount(t *testing.T) {
 	if !f.signedIn(t, c) {
 		t.Error("the session does not open a page")
 	}
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: "ui.sign_in"})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: "ui.sign_in"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestSignOutEverywhere(t *testing.T) {
 	if _, err := f.sessions.Lookup(context.Background(), otherCookie); err == nil {
 		t.Error("the other browser's session is still stored")
 	}
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: "ui.sign_out_all"})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: "ui.sign_out_all"})
 	if err != nil {
 		t.Fatal(err)
 	}

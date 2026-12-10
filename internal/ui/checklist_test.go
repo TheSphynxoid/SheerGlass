@@ -22,7 +22,7 @@ import (
 func newFreshFixture(t *testing.T) *secretsFixture {
 	t.Helper()
 	f := newUIFixtureWith(t, func(o *api.Options) {
-		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
+		ss := settings.NewStore(o.Vault, o.Audit)
 		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
 		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
@@ -50,7 +50,7 @@ func listed(page string) (open, dismissed []string) {
 
 func settingsChanges(t *testing.T, f *uiFixture) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: "settings.change"})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: "settings.change"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestConfirmRecoveryFromOverview(t *testing.T) {
 	if res := f.post(t, "/recovery-key/confirm", nil); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("second confirm: status %d", res.StatusCode)
 	}
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: settings.ActionRecoveryKeyConfirm})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: settings.ActionRecoveryKeyConfirm})
 	if err != nil {
 		t.Fatal(err)
 	}

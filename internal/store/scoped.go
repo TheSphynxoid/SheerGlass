@@ -111,19 +111,18 @@ func (sc *Scoped) In(tx *Store) *Scoped {
 	return &Scoped{st: tx, scope: sc.scope, names: &appNames{}}
 }
 
-// TxStore returns the transaction a handle from Tx (or In) is bound to, or
-// nil for a handle outside one.
-//
-// Transitional: it hands the handle's raw transaction out, so every caller
-// is listed in txStoreAllowlist (TestStoreScopedOnly flags any other). Its
-// one caller is the vault's audit append: the audit log still takes a
-// Store (audit.Log.In), and a secret and its audit entry must commit
-// together. Task 8 gives the audit log a handle; TxStore is deleted then.
-func (sc *Scoped) TxStore() *Store {
-	if !sc.st.tx {
-		return nil
+// Rescope returns a handle of scope s bound where sc is: to sc's
+// transaction inside Tx, so a write through it joins that transaction.
+// It is for a system caller that must act on the organisation more widely
+// than the caller's handle, inside the caller's transaction (the audit
+// log reads its chain's head across every app). s comes from NewScope,
+// whose callers are allowlisted (TestStoreScopedOnly); a scope on another
+// organisation gives a handle that refuses everything.
+func (sc *Scoped) Rescope(s Scope) *Scoped {
+	if s.org != sc.scope.org {
+		s = Scope{}
 	}
-	return sc.st
+	return &Scoped{st: sc.st, scope: s, names: &appNames{}}
 }
 
 // Tx runs fn in a transaction, with a handle of the same scope bound to it.

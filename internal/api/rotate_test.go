@@ -272,7 +272,7 @@ func TestRotateTOTPNeverLogsSecrets(t *testing.T) {
 	secrets := []string{danaPassword, wrong, oldCode, newCode, w.tokenA, hashToken(w.tokenA), w.session,
 		uri, string(ns), identitySetupKey(t, uri)}
 	for _, o := range []string{platformOrg, org} {
-		es, err := w.f.log.List(ctx, o, audit.Filter{})
+		es, err := w.f.log.List(ctx, allApps(w.f.st, o), audit.Filter{})
 		if err != nil {
 			t.Fatal(err)
 		}

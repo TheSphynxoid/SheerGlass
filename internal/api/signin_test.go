@@ -277,7 +277,7 @@ func TestSignInNeverLogsSecrets(t *testing.T) {
 		t.Errorf("entries: %+v / %+v", ok[0], refused[0])
 	}
 	for _, o := range []string{platformOrg, org} {
-		es, err := f.log.List(ctx, o, audit.Filter{})
+		es, err := f.log.List(ctx, allApps(f.st, o), audit.Filter{})
 		if err != nil {
 			t.Fatal(err)
 		}

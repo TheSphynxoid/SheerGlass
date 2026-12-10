@@ -46,7 +46,7 @@ func newStoreFixture(t *testing.T) storeFixture {
 	}
 	log := audit.New(st)
 	vault := secrets.New(log, master)
-	return storeFixture{s: NewStore(st, vault, log), st: st, vault: vault, log: log}
+	return storeFixture{s: NewStore(vault, log), st: st, vault: vault, log: log}
 }
 
 func (f storeFixture) rowCount(t *testing.T, org string) int {
@@ -60,7 +60,7 @@ func (f storeFixture) rowCount(t *testing.T, org string) int {
 
 func (f storeFixture) entries(t *testing.T, org, action string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), org, audit.Filter{Action: action})
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}

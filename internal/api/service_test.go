@@ -312,7 +312,7 @@ func TestServiceAudit(t *testing.T) {
 	if _, err := svc.Audit(ctx, OwnerActor(org, SourceCLI), AuditQuery{App: "Bad_App"}); kindOf(err) != KindInvalid {
 		t.Errorf("bad app: err = %v", err)
 	}
-	if bad, err := svc.VerifyAudit(ctx, org); err != nil || bad != 0 {
+	if bad, err := svc.VerifyAudit(ctx, OwnerActor(org, SourceCLI)); err != nil || bad != 0 {
 		t.Errorf("VerifyAudit = %d, %v", bad, err)
 	}
 }

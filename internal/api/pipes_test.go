@@ -236,6 +236,9 @@ func TestFillInRequest(t *testing.T) {
 	}
 	if !webListed() {
 		t.Error("a filled secret on a new app made no apps row")
+	} else {
+		// The fill's entries name web by its id (TestAppActionsCarryAppID).
+		carriesAppID(t, h.fixture, "web", "secret.set", "approval.fill")
 	}
 	got, err := h.vault.Resolve(ctx, allApps(h.st, org), "web", "CARD_KEY")
 	if err != nil || got != pipeValue {
