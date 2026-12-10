@@ -54,7 +54,7 @@ func logsHref(app, service, since string) string {
 
 // logsPage is the page, for ?app=&service=&since=.
 func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
-	ctx, org := r.Context(), q.sess.Org
+	ctx := r.Context()
 	if _, ok := logSince(w, r); !ok {
 		return
 	}
@@ -62,7 +62,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	if sinceText == "" {
 		sinceText = "1h"
 	}
-	telemetry, err := u.svc.TelemetryOn(ctx, org)
+	telemetry, err := u.svc.TelemetryOn(ctx, q.actor)
 	if err != nil {
 		internalError(w, err)
 		return

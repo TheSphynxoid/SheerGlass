@@ -133,7 +133,6 @@ func (u *UI) renderOverview(ctx context.Context, a api.Actor, csrf string) (stri
 // their metrics read.
 func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.OverviewBody, error) {
 	var b pages.OverviewBody
-	org := a.Org
 	st, err := u.svc.Status(ctx, a)
 	if err != nil {
 		return b, err
@@ -159,7 +158,7 @@ func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.
 	if err != nil {
 		return b, err
 	}
-	telemetry, err := u.svc.TelemetryOn(ctx, org)
+	telemetry, err := u.svc.TelemetryOn(ctx, a)
 	if err != nil {
 		return b, err
 	}
@@ -205,7 +204,7 @@ func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.
 		if fetch == nil {
 			fetch = u.svc.MetricsSeries
 		}
-		series = u.spark.get(fetch, org, names)
+		series = u.spark.get(fetch, a, names)
 	}
 	for _, a := range st.Apps {
 		row := pages.AppRow{Name: a.Name, Href: "/apps/" + a.Name, Domain: strings.Join(doms[a.Name], ", "),
@@ -435,14 +434,17 @@ type sparkEntry struct {
 	fetching bool // some caller is fetching it now
 }
 
-// seriesFunc fetches one app's series.
-type seriesFunc func(ctx context.Context, org, app string, rng time.Duration) (api.Series, error)
+// seriesFunc fetches one app's series, as the actor a may read it.
+type seriesFunc func(ctx context.Context, a api.Actor, app string, rng time.Duration) (api.Series, error)
 
 // sparkParallel bounds the fetches one get runs at once.
 const sparkParallel = 4
 
-// get returns the series of apps in org that the store answered for.
-func (c *sparkCache) get(fetch seriesFunc, org string, apps []string) map[string]api.Series {
+// get returns the series of apps in a's organisation that the store
+// answered for. a asks only for apps it may read; an entry it fetches is
+// read as a, and shared with the organisation's other readers of the app.
+func (c *sparkCache) get(fetch seriesFunc, a api.Actor, apps []string) map[string]api.Series {
+	org := a.Org
 	now := time.Now()
 	var due []string
 	c.mu.Lock()
@@ -483,7 +485,7 @@ func (c *sparkCache) get(fetch seriesFunc, org string, apps []string) map[string
 			// Not the request's context: one tab leaving must not spoil
 			// the entry every other tab reads.
 			ctx, cancel := context.WithTimeout(context.Background(), sparkWait)
-			s, err := fetch(ctx, org, app, sparkRange)
+			s, err := fetch(ctx, a, app, sparkRange)
 			cancel()
 			c.mu.Lock()
 			if e := c.m[org+"/"+app]; e != nil {

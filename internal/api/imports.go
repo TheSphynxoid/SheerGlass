@@ -73,6 +73,11 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if err := req.Validate(); err != nil {
 		return ImportResponse{}, &ServiceError{Kind: KindInvalid, Message: err.Error()}
 	}
+	// The app first: one outside a's scope answers as an unknown one does,
+	// before findJob could tell whether it is deployed.
+	if err := s.can(ctx, a, authz.DataImport, app); err != nil {
+		return ImportResponse{}, err
+	}
 	sc, err := s.scope(ctx, a, authz.DataImport)
 	if err != nil {
 		return ImportResponse{}, err

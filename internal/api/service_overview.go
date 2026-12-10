@@ -478,9 +478,14 @@ func appDomains(ctx context.Context, sc *store.Scoped) (map[string][]string, err
 	return out, nil
 }
 
-// TelemetryOn reports whether org's telemetry is on, so its metrics can be
-// read.
-func (s *Service) TelemetryOn(ctx context.Context, org string) (bool, error) {
+// TelemetryOn reports whether a's organisation's telemetry is on, so its
+// apps' metrics can be read. It answers whoever reads an app there (app.read
+// at any scope): it names no app.
+func (s *Service) TelemetryOn(ctx context.Context, a Actor) (bool, error) {
+	if err := s.canAny(ctx, a, authz.AppRead); err != nil {
+		return false, err
+	}
+	org := a.Org
 	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return false, err

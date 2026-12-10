@@ -431,7 +431,7 @@ func TestSparkCacheDoesNotHoldItsLockAcrossAFetch(t *testing.T) {
 	started := make(chan struct{}, 8)
 	var mu sync.Mutex
 	calls := map[string]int{}
-	fetch := func(ctx context.Context, org, app string, rng time.Duration) (api.Series, error) {
+	fetch := func(ctx context.Context, _ api.Actor, app string, rng time.Duration) (api.Series, error) {
 		mu.Lock()
 		calls[app]++
 		mu.Unlock()
@@ -440,12 +440,12 @@ func TestSparkCacheDoesNotHoldItsLockAcrossAFetch(t *testing.T) {
 		return api.Series{App: app}, nil
 	}
 	slow := make(chan map[string]api.Series, 1)
-	go func() { slow <- c.get(fetch, "org", []string{"a", "b"}) }()
+	go func() { slow <- c.get(fetch, api.Actor{Org: "org"}, []string{"a", "b"}) }()
 	<-started
 	<-started // both apps are fetching, in parallel
 
 	quick := make(chan map[string]api.Series, 1)
-	go func() { quick <- c.get(fetch, "org", []string{"a", "b", "c"}) }()
+	go func() { quick <- c.get(fetch, api.Actor{Org: "org"}, []string{"a", "b", "c"}) }()
 	// The other caller fetches only the app nobody has, and is not stuck
 	// behind a and b.
 	<-started

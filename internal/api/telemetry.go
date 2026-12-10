@@ -266,6 +266,12 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 	if err := checkLogsTarget(app, service); err != nil {
 		return nil, err
 	}
+	// logs.read on the app, before anything is read: the telemetry store
+	// is read by app name, not through a handle, and an app outside a's
+	// scope answers as an unknown one does.
+	if err := s.can(ctx, a, authz.LogsRead, app); err != nil {
+		return nil, err
+	}
 	if err := checkLogsSince(since); err != nil {
 		return nil, err
 	}
@@ -294,7 +300,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request, p princip
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("range %q must be a duration like 1h or 24h", v))
 			return
 		}
-		ser, err := s.MetricsSeries(r.Context(), p.org, r.PathValue("app"), rng)
+		ser, err := s.MetricsSeries(r.Context(), p.as(r.Context()), r.PathValue("app"), rng)
 		if err != nil {
 			serviceError(w, err)
 			return
@@ -302,7 +308,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request, p princip
 		writeJSON(w, http.StatusOK, ser)
 		return
 	}
-	sum, err := s.Metrics(r.Context(), p.org, r.PathValue("app"))
+	sum, err := s.Metrics(r.Context(), p.as(r.Context()), r.PathValue("app"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -310,12 +316,18 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request, p princip
 	writeJSON(w, http.StatusOK, sum)
 }
 
-// Metrics returns app's recent resource use per service. Telemetry off is
-// KindConflict; the store not answering is KindUnavailable.
-func (s *Service) Metrics(ctx context.Context, org, app string) (MetricsSummary, error) {
+// Metrics returns app's recent resource use per service. It needs
+// app.read on app; an app outside a's scope answers as an unknown one.
+// Telemetry off is KindConflict; the store not answering is
+// KindUnavailable.
+func (s *Service) Metrics(ctx context.Context, a Actor, app string) (MetricsSummary, error) {
 	if err := checkApp(app); err != nil {
 		return MetricsSummary{}, err
 	}
+	if err := s.can(ctx, a, authz.AppRead, app); err != nil {
+		return MetricsSummary{}, err
+	}
+	org := a.Org
 	q, err := s.telemetryQueryOf(ctx, org)
 	if err != nil {
 		return MetricsSummary{}, err
@@ -335,12 +347,17 @@ const (
 )
 
 // MetricsSeries returns app's CPU and memory over the last rng (5m to 7d,
-// else KindInvalid), at a step of rng/60 (at least 15s). Telemetry off is
-// KindConflict; the store not answering is KindUnavailable.
-func (s *Service) MetricsSeries(ctx context.Context, org, app string, rng time.Duration) (Series, error) {
+// else KindInvalid), at a step of rng/60 (at least 15s). It needs app.read
+// on app, as Metrics does. Telemetry off is KindConflict; the store not
+// answering is KindUnavailable.
+func (s *Service) MetricsSeries(ctx context.Context, a Actor, app string, rng time.Duration) (Series, error) {
 	if err := checkApp(app); err != nil {
 		return Series{}, err
 	}
+	if err := s.can(ctx, a, authz.AppRead, app); err != nil {
+		return Series{}, err
+	}
+	org := a.Org
 	if rng < MinMetricsRange || rng > MaxMetricsRange {
 		return Series{}, serviceErr(KindInvalid, "range must be between %s and %s", MinMetricsRange, MaxMetricsRange)
 	}

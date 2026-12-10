@@ -150,6 +150,7 @@ var MethodPerms = map[string]Check{
 	"AppDomains":         filterCheck(authz.AppRead),
 	"BackupNights":       filterCheck(authz.AppRead),
 	"Checklist":          filterCheck(authz.AppRead), // the first deployment, of the principal's apps
+	"TelemetryOn":        filterCheck(authz.AppRead), // on or off for the organisation: it names no app
 	"Deployment":         recordCheck(authz.AppRead),
 	"RunInfo":            recordCheck(authz.AppRead),
 	"ImportStatus":       recordCheck(authz.AppRead),
@@ -165,7 +166,6 @@ var MethodPerms = map[string]Check{
 	"Zones":           orgCheck(authz.OrgRead),
 	"DNS":             orgCheck(authz.OrgRead),
 	"Members":         orgCheck(authz.OrgRead),
-	"TelemetryOn":     orgCheck(authz.OrgRead),
 	"UpdateAvailable": orgCheck(authz.OrgRead),
 	"UpdateInfo":      orgCheck(authz.OrgRead),
 	"UpdatesOrg":      orgCheck(authz.OrgRead),
@@ -173,15 +173,17 @@ var MethodPerms = map[string]Check{
 	"Settings":        orgCheck(authz.SettingsRead),
 	"Setting":         orgCheck(authz.SettingsRead),
 
-	// Deploying and running an app. RunBackup and CheckBackup act on the
-	// app they name, at organisation scope when they name none.
+	// Deploying and running an app. RunBackup and CheckBackup name their
+	// app in the body, not the path: their route admits deploy anywhere,
+	// and the method checks it on the app (at organisation scope when the
+	// request names none), as a record's method checks the record's.
 	"Deploy":       appCheck(authz.Deploy),
 	"Redeploy":     appCheck(authz.Deploy),
 	"PlanRedeploy": appCheck(authz.Deploy),
 	"StartRun":     appCheck(authz.Deploy),
 	"RunJob":       appCheck(authz.Deploy),
-	"RunBackup":    appCheck(authz.Deploy),
-	"CheckBackup":  appCheck(authz.Deploy),
+	"RunBackup":    recordCheck(authz.Deploy),
+	"CheckBackup":  recordCheck(authz.Deploy),
 	"StopRun":      recordCheck(authz.Deploy),
 	"SetEnv":       appCheck(authz.EnvWrite),
 	"ResetEnv":     appCheck(authz.EnvWrite),

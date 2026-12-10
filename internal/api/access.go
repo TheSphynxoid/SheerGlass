@@ -234,12 +234,18 @@ func reaches(p authz.Principal, org, appID string) bool {
 // new app). Any other refusal is KindForbidden with authz's reason, which
 // names the permission and never a credential.
 func (s *Service) can(ctx context.Context, a Actor, perm authz.Permission, app string) error {
+	return canIn(ctx, s.st, a, perm, app)
+}
+
+// canIn is can, reading the app's id from st (a transaction's, so the
+// check sees the apps the write it guards sees).
+func canIn(ctx context.Context, st *store.Store, a Actor, perm authz.Permission, app string) error {
 	if a.Org == "" {
 		return errNoOrg
 	}
 	appID := ""
 	if app != "" && !perm.OrgOnly() {
-		id, err := s.st.AppIDByName(ctx, a.Org, app)
+		id, err := st.AppIDByName(ctx, a.Org, app)
 		switch {
 		case err == nil:
 			appID = id
@@ -250,7 +256,7 @@ func (s *Service) can(ctx context.Context, a Actor, perm authz.Permission, app s
 		// A principal with no binding in the organisation reaches no app
 		// and is refused every one alike (403 below): nothing to hide.
 		if a.Access.Member() && a.Access.Org == a.Org && !reaches(a.Access, a.Org, appID) {
-			return serviceErr(KindNotFound, "app %q not found", app)
+			return appNotFound(app)
 		}
 	}
 	req := authz.Request{Principal: a.Access, Permission: perm, Org: a.Org, App: appID}
@@ -258,6 +264,20 @@ func (s *Service) can(ctx context.Context, a Actor, perm authz.Permission, app s
 		return serviceErr(KindForbidden, "forbidden: %s", d.Reason)
 	}
 	return nil
+}
+
+// appNotFound is the answer for an app that does not exist, and for one
+// outside the caller's scope: the same text and kind for both.
+func appNotFound(app string) error { return serviceErr(KindNotFound, "app %q not found", app) }
+
+// outOfScope answers err, a read or write of app through a handle, as an
+// unknown app when the handle refused app (store.ErrOutOfScope); any other
+// err is returned as it is.
+func outOfScope(err error, app string) error {
+	if errors.Is(err, store.ErrOutOfScope) {
+		return appNotFound(app)
+	}
+	return err
 }
 
 // canAny refuses a unless it may do perm somewhere in its organisation: at

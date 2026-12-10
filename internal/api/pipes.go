@@ -118,6 +118,9 @@ func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, 
 	if errors.Is(err, store.ErrNotFound) {
 		return "", serviceErr(KindNotFound, "secret %s/%s not found", app, name)
 	}
+	if errors.Is(err, store.ErrOutOfScope) {
+		return "", appNotFound(app)
+	}
 	if err != nil {
 		return "", fmt.Errorf("api: read the secret to copy: %w", err)
 	}
@@ -232,9 +235,6 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 	if err := decider(a, "FillSecret", sessionHash); err != nil {
 		return err
 	}
-	if err := needPerm(a, authz.SecretsWrite); err != nil {
-		return err
-	}
 	if value == "" {
 		return serviceErr(KindInvalid, "secret value is empty")
 	}
@@ -262,15 +262,20 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if err != nil {
 			return err
 		}
+		// secrets.write on the hold's app, which a's handle holds or not:
+		// an app outside a's scope answers as an unknown one does.
+		if err := canIn(ctx, tx, a, authz.SecretsWrite, app); err != nil {
+			return err
+		}
 		// A secret filled before the app's first deploy makes its apps
 		// row in the same transaction, as SetSecret does, so the app is in
 		// every scoped list.
 		in := sc.In(tx)
 		if _, err := in.EnsureApp(ctx, app); err != nil {
-			return err
+			return outOfScope(err, app)
 		}
 		if err := s.vault.Set(ctx, in, app, name, value, a.Name); err != nil {
-			return err
+			return outOfScope(err, app)
 		}
 		if err := in.FinishHold(ctx, id); err != nil {
 			return err

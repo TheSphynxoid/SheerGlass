@@ -30,7 +30,7 @@ func TestOverviewMetricsOnlyForScopedApps(t *testing.T) {
 
 	var mu sync.Mutex
 	var asked []string
-	f.ui.series = func(_ context.Context, org, app string, _ time.Duration) (api.Series, error) {
+	f.ui.series = func(_ context.Context, _ api.Actor, app string, _ time.Duration) (api.Series, error) {
 		mu.Lock()
 		asked = append(asked, app)
 		mu.Unlock()

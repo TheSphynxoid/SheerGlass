@@ -355,8 +355,14 @@ func (s *Service) CheckBackup(ctx context.Context, a Actor, req BackupRunRequest
 }
 
 // queueBackup queues an on-demand run of kind for the node holding the
-// resource, audits backup.request and wakes the node.
+// resource, audits backup.request and wakes the node. It needs deploy on
+// the app req names (at organisation scope when it names none), checked
+// before any job is looked for: an app outside a's scope answers as an
+// unknown one does, never telling whether it has a backup job.
 func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest, kind string) (BackupRunResponse, error) {
+	if err := s.can(ctx, a, authz.Deploy, req.App); err != nil {
+		return BackupRunResponse{}, err
+	}
 	sc, err := s.scope(ctx, a, authz.Deploy)
 	if err != nil {
 		return BackupRunResponse{}, err

@@ -142,7 +142,7 @@ func appFailed(w http.ResponseWriter, err error) {
 // answer with a part of. Every section reads the app, its deployments, env,
 // secrets and backups; the rest is read for its own section only.
 func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppProps, error) {
-	ctx, org := r.Context(), q.sess.Org
+	ctx := r.Context()
 	d, err := u.svc.App(ctx, q.actor, app)
 	if err != nil {
 		return pages.AppProps{}, err
@@ -151,7 +151,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	if err != nil {
 		return pages.AppProps{}, err
 	}
-	telemetry, err := u.svc.TelemetryOn(ctx, org)
+	telemetry, err := u.svc.TelemetryOn(ctx, q.actor)
 	if err != nil {
 		return pages.AppProps{}, err
 	}
@@ -711,7 +711,7 @@ func (u *UI) serveMetrics(w http.ResponseWriter, r *http.Request, q *request, ap
 		}
 		rng = d
 	}
-	ser, err := u.svc.MetricsSeries(r.Context(), q.sess.Org, app, rng)
+	ser, err := u.svc.MetricsSeries(r.Context(), q.actor, app, rng)
 	if err != nil {
 		serviceRefusal(w, err)
 		return

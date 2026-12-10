@@ -421,7 +421,7 @@ func TestCloudflareSettingsReachNextDeploy(t *testing.T) {
 func TestTelemetryTurnsOnWithoutRestart(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	if _, err := f.srv.Service().Metrics(ctx, org, "galerie"); err == nil ||
+	if _, err := f.srv.Service().Metrics(ctx, OwnerActor(org, SourceCLI), "galerie"); err == nil ||
 		!strings.Contains(err.Error(), "sheerglass settings set telemetry.enabled=true") || strings.Contains(err.Error(), "sheerglassd.yaml") {
 		t.Errorf("metrics with telemetry off: err = %v", err)
 	}
@@ -435,7 +435,7 @@ func TestTelemetryTurnsOnWithoutRestart(t *testing.T) {
 	}
 	// The query client follows the snapshot: the store (nothing listens on
 	// the default port here) is asked, not refused as off.
-	_, err := f.srv.Service().Metrics(ctx, org, "galerie")
+	_, err := f.srv.Service().Metrics(ctx, OwnerActor(org, SourceCLI), "galerie")
 	var se *ServiceError
 	if !errors.As(err, &se) || se.Kind == KindConflict {
 		t.Errorf("metrics with telemetry on: err = %v, want the store asked", err)

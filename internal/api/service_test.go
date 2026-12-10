@@ -280,7 +280,7 @@ func TestServiceLogsTelemetryOff(t *testing.T) {
 		t.Errorf("Logs past = %q, %v", b, err)
 	}
 	rc.Close()
-	if _, err := svc.Metrics(ctx, org, "galerie"); kindOf(err) != KindConflict {
+	if _, err := svc.Metrics(ctx, OwnerActor(org, SourceCLI), "galerie"); kindOf(err) != KindConflict {
 		t.Errorf("Metrics: err = %v", err)
 	}
 	if _, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "Bad_App", "", time.Hour, false); kindOf(err) != KindInvalid {

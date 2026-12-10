@@ -89,6 +89,15 @@ func TestEveryMethodHasAPermission(t *testing.T) {
 	}
 }
 
+// inMethodChecked are the methods a route reaches beyond what its check
+// covers ("route method"), each with the reason it is safe: the method
+// checks its own permission and refuses whoever the route admitted
+// without it. Each entry must be needed (TestRoutePermCoversReachedMethods).
+var inMethodChecked = map[string]string{
+	"GET /v1/audit VerifyAudit": "only with ?verify=1: VerifyAudit walks the whole chain, so it needs audit.read at " +
+		"organisation scope and checks it itself (needPerm); an app-scoped reader is refused the verification, not the list",
+}
+
 // reachableKinds are the method check kinds a route of each check kind
 // covers: an org route any kind; an app route what acts on one app or
 // filters (the named app is inside what the principal reaches); an
@@ -140,6 +149,14 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 		}
 	}
 	names := slices.Sorted(maps.Keys(MethodPerms))
+	used := map[string]bool{}
+	defer func() {
+		for key := range inMethodChecked {
+			if !used[key] {
+				t.Errorf("inMethodChecked %q: no route reaches it", key)
+			}
+		}
+	}()
 	for _, rt := range routeTable {
 		name := routeHandlerName(rt.h)
 		if name == "" || !ix.Has("Server."+name) {
@@ -199,6 +216,13 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 			ok := covers(kind, perms, c)
 			if kind == CheckNone {
 				ok = c.Kind == CheckNone
+			}
+			if key := rt.pattern + " " + m; inMethodChecked[key] != "" {
+				if ok {
+					t.Errorf("inMethodChecked %q: the route's check covers it; remove the entry", key)
+				}
+				used[key] = true
+				continue
 			}
 			if !ok {
 				t.Errorf("%s (%v %v) reaches (*Service).%s, which needs %v %q, through %s",

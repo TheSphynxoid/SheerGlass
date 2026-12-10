@@ -847,7 +847,7 @@ func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (
 		return "", serviceErr(KindNotFound, "secret %s/%s not found", app, name)
 	}
 	if err != nil {
-		return "", err
+		return "", outOfScope(err, app)
 	}
 	return v, nil
 }
