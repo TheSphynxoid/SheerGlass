@@ -1,0 +1,129 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// UI sessions. sessions is an exception table (ExceptionTables): a session
+// is found by the hash of its cookie before any principal exists, so these
+// are named *Store operations, not a scoped handle's. Each names only the
+// sessions table (and accounts, a box table) and one session by its hash,
+// or one account's sessions; none reads or writes another organisation's
+// owned rows.
+
+// SessionRow is one stored UI session. Times are as stored (Unix
+// nanoseconds, local zone); ReauthAt is zero when the session never proved
+// its authenticator.
+type SessionRow struct {
+	Org, AccountID, IDHash        string
+	CreatedAt, LastSeen, ReauthAt time.Time
+}
+
+// PutSession stores a new session of account in org, whose cookie hashes to
+// idHash, created and last seen at now. It first sweeps every session (of
+// any organisation) last seen before idle or created before max, so
+// abandoned rows do not pile up. Run it in a
+// transaction (Tx) to make the sweep, the insert and the caller's audit
+// entry one change.
+func (s *Store) PutSession(ctx context.Context, org, account, idHash string, now, idle, max time.Time) error {
+	if _, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE last_seen < ? OR created_at < ?`,
+		idle.UnixNano(), max.UnixNano()); err != nil {
+		return err
+	}
+	_, err := s.q.ExecContext(ctx, `INSERT INTO sessions(org_id, account_id, id_hash, created_at, last_seen) VALUES(?,?,?,?,?)`,
+		org, account, idHash, now.UnixNano(), now.UnixNano())
+	return err
+}
+
+// SessionByHash is the session whose cookie hashes to h; ErrNotFound if
+// there is none.
+func (s *Store) SessionByHash(ctx context.Context, h string) (SessionRow, error) {
+	var r SessionRow
+	var created, seen, reauth int64
+	err := s.q.QueryRowContext(ctx, `SELECT org_id, account_id, created_at, last_seen, reauth_at FROM sessions WHERE id_hash=?`, h).
+		Scan(&r.Org, &r.AccountID, &created, &seen, &reauth)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SessionRow{}, ErrNotFound
+	}
+	if err != nil {
+		return SessionRow{}, err
+	}
+	r.IDHash = h
+	r.CreatedAt, r.LastSeen = time.Unix(0, created), time.Unix(0, seen)
+	if reauth != 0 {
+		r.ReauthAt = time.Unix(0, reauth)
+	}
+	return r, nil
+}
+
+// DeleteSession deletes the session whose cookie hashes to h. An unknown
+// hash is not an error.
+func (s *Store) DeleteSession(ctx context.Context, h string) error {
+	_, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h)
+	return err
+}
+
+// TouchSession sets the last_seen of the session whose cookie hashes to h.
+// An unknown hash is not an error.
+func (s *Store) TouchSession(ctx context.Context, h string, at time.Time) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE sessions SET last_seen=? WHERE id_hash=?`, at.UnixNano(), h)
+	return err
+}
+
+// EndSession deletes the session whose cookie hashes to h and returns its
+// organisation and its account's name: "" when no account owns it (a
+// session from before accounts, or an account since deleted). An unknown
+// hash is ErrNotFound. Run it in a transaction (Tx) with the audit entry
+// that records the end.
+func (s *Store) EndSession(ctx context.Context, h string) (org, actor string, err error) {
+	err = s.q.QueryRowContext(ctx, `SELECT s.org_id, COALESCE(a.name, '') FROM sessions s
+		LEFT JOIN accounts a ON a.id=s.account_id WHERE s.id_hash=?`, h).Scan(&org, &actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
+		return "", "", err
+	}
+	return org, actor, nil
+}
+
+// SessionCounts is how many sessions account holds in each organisation it
+// has one in (account-wide: the person's own sessions, across
+// organisations).
+func (s *Store) SessionCounts(ctx context.Context, account string) (map[string]int, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT org_id, COUNT(*) FROM sessions WHERE account_id=? GROUP BY org_id`, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var o string
+		var n int
+		if err := rows.Scan(&o, &n); err != nil {
+			return nil, err
+		}
+		counts[o] = n
+	}
+	return counts, rows.Err()
+}
+
+// DeleteAccountSessions deletes every session of account, in every
+// organisation (account-wide: the person signs out everywhere).
+func (s *Store) DeleteAccountSessions(ctx context.Context, account string) error {
+	_, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE account_id=?`, account)
+	return err
+}
+
+// SetSessionOrg moves the session whose cookie hashes to h to org. It
+// reports whether there was such a session.
+func (s *Store) SetSessionOrg(ctx context.Context, h, org string) (bool, error) {
+	n, err := s.execCount(ctx, `UPDATE sessions SET org_id=? WHERE id_hash=?`, org, h)
+	return n == 1, err
+}

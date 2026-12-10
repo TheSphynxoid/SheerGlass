@@ -346,3 +346,25 @@ func TestEndIsNotASignOut(t *testing.T) {
 		t.Errorf("End was audited as a sign-out: %+v", es)
 	}
 }
+
+// DeleteAll audits in the caller's organisation even when the account held
+// no session there (with 0), and each other organisation gets its own
+// count, never another's.
+func TestDeleteAllCountsPerOrganisation(t *testing.T) {
+	s, st, log, _ := newStore(t)
+	ctx := context.Background()
+	for _, o := range []string{"other", "other", "third"} {
+		if _, err := s.Create(ctx, o, "acc-dana", "dana"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteAll(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	for o, want := range map[string]float64{org: 0, "other": 2, "third": 1} {
+		es, err := log.List(ctx, st.For(store.NewScope(o, store.AppSet{All: true})), audit.Filter{Action: "ui.sign_out_all"})
+		if err != nil || len(es) != 1 || es[0].Data["sessions"] != want {
+			t.Errorf("%s ui.sign_out_all = %+v, %v; want sessions %v", o, es, err, want)
+		}
+	}
+}

@@ -80,7 +80,7 @@ var storeExceptions = []allowed{
 // maxTransitional is how many entries transitional holds, exactly. It only
 // falls: lower it in the commit that removes an entry. Raising it, or
 // adding an entry, needs the owner's review.
-const maxTransitional = 74
+const maxTransitional = 69
 
 // transitional lists the sites that reached owned tables without a handle
 // when the handle arrived: raw (*Store).Q and DB outside the store, SQL
@@ -158,11 +158,6 @@ var transitional = []site{
 	{"internal/store/oauth.go", "Store.PutGrant"},
 	{"internal/store/oauth.go", "Store.PutHold"},
 	{"internal/store/oauth.go", "Store.PutHoldCapped"},
-	{"internal/ui/session/session.go", "Store.Create"},
-	{"internal/ui/session/session.go", "Store.DeleteAll"},
-	{"internal/ui/session/session.go", "Store.SetOrg"},
-	{"internal/ui/session/session.go", "Store.end"},
-	{"internal/ui/session/session.go", "Store.lookup"},
 }
 
 // scopedRecvs are the store's types whose methods are the handle itself:

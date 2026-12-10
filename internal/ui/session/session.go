@@ -8,11 +8,11 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -111,12 +111,7 @@ func (s *Store) Create(ctx context.Context, org, accountID, name string) (string
 	now := s.Now()
 	ctx = uiCtx(ctx)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE last_seen < ? OR created_at < ?`,
-			now.Add(-IdleTimeout).UnixNano(), now.Add(-MaxAge).UnixNano()); err != nil {
-			return err
-		}
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, account_id, id_hash, created_at, last_seen) VALUES(?,?,?,?,?)`,
-			org, accountID, hashID(cookie), now.UnixNano(), now.UnixNano()); err != nil {
+		if err := tx.PutSession(ctx, org, accountID, hashID(cookie), now, now.Add(-IdleTimeout), now.Add(-MaxAge)); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_in", Target: org})
@@ -153,29 +148,23 @@ func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session,
 		return Session{}, ErrNoSession
 	}
 	h := hashID(cookie)
-	var org, account string
-	var created, seen, reauth int64
-	err := s.st.Q().QueryRowContext(ctx, `SELECT org_id, account_id, created_at, last_seen, reauth_at FROM sessions WHERE id_hash=?`, h).
-		Scan(&org, &account, &created, &seen, &reauth)
-	if errors.Is(err, sql.ErrNoRows) {
+	row, err := s.st.SessionByHash(ctx, h)
+	if errors.Is(err, store.ErrNotFound) {
 		return Session{}, ErrNoSession
 	}
 	if err != nil {
 		return Session{}, fmt.Errorf("session: lookup: %w", err)
 	}
 	now := s.Now()
-	sess := Session{Org: org, AccountID: account, IDHash: h, CreatedAt: time.Unix(0, created), LastSeen: time.Unix(0, seen)}
-	if reauth != 0 {
-		sess.ReauthAt = time.Unix(0, reauth)
-	}
+	sess := Session{Org: row.Org, AccountID: row.AccountID, IDHash: h, CreatedAt: row.CreatedAt, LastSeen: row.LastSeen, ReauthAt: row.ReauthAt}
 	if expired(now, sess.CreatedAt, sess.LastSeen) {
-		if _, err := s.st.Q().ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
+		if err := s.st.DeleteSession(ctx, h); err != nil {
 			return Session{}, fmt.Errorf("session: delete expired: %w", err)
 		}
 		return Session{}, ErrExpired
 	}
 	if touch && now.Sub(sess.LastSeen) >= touchEvery {
-		if _, err := s.st.Q().ExecContext(ctx, `UPDATE sessions SET last_seen=? WHERE id_hash=?`, now.UnixNano(), h); err != nil {
+		if err := s.st.TouchSession(ctx, h, now); err != nil {
 			return Session{}, fmt.Errorf("session: touch: %w", err)
 		}
 		sess.LastSeen = time.Unix(0, now.UnixNano())
@@ -203,17 +192,15 @@ func (s *Store) end(ctx context.Context, cookie, action string) error {
 	h := hashID(cookie)
 	ctx = uiCtx(ctx)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		var org, name string
-		err := tx.Q().QueryRowContext(ctx, `SELECT s.org_id, COALESCE(a.name, ?) FROM sessions s
-			LEFT JOIN accounts a ON a.id=s.account_id WHERE s.id_hash=?`, legacyActor, h).Scan(&org, &name)
-		if errors.Is(err, sql.ErrNoRows) {
+		org, name, err := tx.EndSession(ctx, h)
+		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, h); err != nil {
-			return err
+		if name == "" {
+			name = legacyActor
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: action, Target: org})
 		return err
@@ -234,27 +221,12 @@ func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error 
 	}
 	ctx = uiCtx(ctx)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		rows, err := tx.Q().QueryContext(ctx, `SELECT org_id, COUNT(*) FROM sessions WHERE account_id=? GROUP BY org_id ORDER BY org_id`, account)
+		counts, err := tx.SessionCounts(ctx, account)
 		if err != nil {
 			return err
 		}
-		counts := map[string]int{org: 0}
-		var orgs []string
-		for rows.Next() {
-			var o string
-			var n int
-			if err := rows.Scan(&o, &n); err != nil {
-				rows.Close()
-				return err
-			}
-			counts[o] = n
-			orgs = append(orgs, o)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM sessions WHERE account_id=?`, account); err != nil {
+		orgs := slices.Sorted(maps.Keys(counts))
+		if err := tx.DeleteAccountSessions(ctx, account); err != nil {
 			return err
 		}
 		if !slices.Contains(orgs, org) {
@@ -284,13 +256,11 @@ func (s *Store) SetOrg(ctx context.Context, cookie, org, name string) error {
 	}
 	ctx = uiCtx(ctx)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		res, err := tx.Q().ExecContext(ctx, `UPDATE sessions SET org_id=? WHERE id_hash=?`, org, hashID(cookie))
+		found, err := tx.SetSessionOrg(ctx, hashID(cookie), org)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n != 1 {
+		if !found {
 			return ErrNoSession
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.switch_org", Target: org})
