@@ -161,6 +161,14 @@ func TestScopedQRefuses(t *testing.T) {
 		{"pragma function", `SELECT name FROM pragma_table_info('specs')`, nil, ErrUnscopedSQL, false},
 		{"NUL hides the WHERE", "SELECT raw FROM specs\x00 WHERE org_id=@sg_org AND " + AppPredicate("app"), nil, ErrUnscopedSQL, false},
 		{"NUL hides an UPDATE's WHERE", "UPDATE specs SET digest='pwn'\x00 WHERE org_id=@sg_org AND " + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+
+		// Round 4: a Tcl-style parameter that SQLite and the check read apart.
+		{"Tcl-style parameter hides OR 1", `SELECT raw FROM specs WHERE org_id=@sg_org AND ` + AppPredicate("app") + ` AND @x([) OR 1 --])`,
+			[]any{sql.Named("x([)", 1)}, ErrUnscopedSQL, false},
+		{"Tcl-style parameter hides sqlite_dbpage", `SELECT @x([),count(*),sum(instr(data,'o2/a')>0) FROM sqlite_dbpage --])`,
+			[]any{sql.Named("x([)", 1)}, ErrUnscopedSQL, false},
+		{"Tcl-style parameter with ::", `SELECT raw FROM specs WHERE org_id=@sg_org AND ` + AppPredicate("app") + ` AND $x::y`,
+			nil, ErrUnscopedSQL, false},
 		{"LEFT JOIN with the owned table on the right", `SELECT s.raw FROM orgs o LEFT JOIN specs s ON s.org_id=@sg_org AND ` + AppPredicate("s.app"),
 			nil, nil, true},
 

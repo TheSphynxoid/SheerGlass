@@ -307,6 +307,25 @@ type appWrite struct {
 	value string
 }
 
+// tclParam reports whether q has a parameter (@x, :x, $x) directly
+// followed by "(" or ":", anywhere, string literals included (failing
+// closed).
+func tclParam(q string) bool {
+	for i := 0; i < len(q); i++ {
+		if c := q[i]; c != '@' && c != ':' && c != '$' {
+			continue
+		}
+		j := i + 1
+		for j < len(q) && identByte(q[j]) {
+			j++
+		}
+		if j > i+1 && j < len(q) && (q[j] == '(' || q[j] == ':') {
+			return true
+		}
+	}
+	return false
+}
+
 // statementStarts are the words a scoped statement may begin with.
 var statementStarts = map[string]bool{"select": true, "insert": true, "update": true, "delete": true, "with": true, "values": true}
 
@@ -338,6 +357,12 @@ func checkStatement(q string, args []any, node bool) (statementCheck, error) {
 	// SQLite stops at a NUL; the check would read past it.
 	if strings.IndexByte(q, 0) >= 0 {
 		return sc, fmt.Errorf("%w: a statement may not hold a NUL byte", ErrUnscopedSQL)
+	}
+	// SQLite reads a Tcl-style parameter (@x(...), $x::y) as one name up to
+	// a ")" or a space; this tokenizer would not, and the two would see
+	// different statements.
+	if tclParam(q) {
+		return sc, fmt.Errorf("%w: a parameter may not be followed by ( or :", ErrUnscopedSQL)
 	}
 	toks := sqlTokens(q)
 	if len(toks) == 0 || toks[0].kind != tWord || !statementStarts[strings.ToLower(toks[0].text)] {

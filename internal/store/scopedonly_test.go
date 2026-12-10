@@ -314,6 +314,8 @@ func (s *Store) Q() Querier { return s.q }
 func (s *Store) DB() Querier { return s.q }
 func (s *Store) Specs() { s.q.Exec("SELECT raw FROM specs WHERE org_id=?") }
 func (s *Store) Lower() { s.q.Exec("select raw from (secrets) where org_id=?") }
+func (s *Store) Comma() { s.q.Exec("SELECT s.raw FROM orgs o, specs s WHERE s.org_id=?") }
+func (s *Store) Indexed() { s.q.Exec("SELECT raw FROM orgs INDEXED BY i, specs") }
 func (s *Store) Prose() error { return errors.New("store: specs and secrets are owned") }
 type Scope struct{}
 type AppSet struct{}
@@ -349,6 +351,8 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 	for _, want := range []string{
 		"store internal/store/store.go Store.Specs",
 		"store internal/store/store.go Store.Lower",
+		"store internal/store/store.go Store.Comma",
+		"store internal/store/store.go Store.Indexed",
 		"raw internal/api/api.go Service.Raw",
 		"scope internal/api/api.go Service.Handle",
 		"scope internal/api/api.go Loose",
@@ -549,7 +553,14 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 		folded := map[*ast.BasicLit]bool{}
 		checkSQL := func(q string) {
 			if inStore && !scopedFn {
-				if owned := storeSQLTables(q); len(owned) > 0 {
+				// Either rule: a table right after FROM/JOIN/INTO/UPDATE in any
+				// case, or any owned name in upper-case SQL (a comma list,
+				// after INDEXED BY).
+				owned := storeSQLTables(q)
+				if len(owned) == 0 && looksLikeSQL(q) {
+					owned = ownedTablesIn(q)
+				}
+				if len(owned) > 0 {
 					add("store", "names owned table "+owned[0]+" outside a scoped handle")
 				}
 				return

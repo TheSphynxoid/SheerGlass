@@ -246,7 +246,11 @@ func (sc *Scoped) resolve(ctx context.Context) (*appNames, error) {
 // tokens at the top level of a WHERE or ON, so one wrapped in an
 // expression that is not a conjunction (a CASE's branch, say) still
 // counts; and role_permissions is accepted beside roles without its
-// role_id being joined to roles.id.
+// role_id being joined to roles.id. More generally, the check mirrors
+// SQLite's tokenizer only for the shapes it knows; a statement shape where
+// the two would read different tokens (a Tcl-style parameter, @x(...), is
+// one, now refused) can show the check one statement and run another.
+// That is why the guarantee rests on the store's structure.
 //
 // The handle binds sg_org, sg_all and, when used, sg_apps (the names) and
 // sg_app_ids (the ids, without pseudo-apps).
