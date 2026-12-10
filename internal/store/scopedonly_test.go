@@ -37,6 +37,13 @@ var scopeAllowlist = []allowed{
 	{"internal/settings/store.go", "vaultScope", "settings take an organisation until they take a handle (Task 7); their secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
+// txStoreAllowlist: the only callers of (*Scoped).TxStore, which hands a
+// handle's raw transaction out. Transitional: TxStore goes when its last
+// caller does.
+var txStoreAllowlist = []allowed{
+	{"internal/secrets/secrets.go", "Vault.audit", "the audit log still takes a *Store (audit.Log.In); the vault's entry must join the handle's transaction. Until Task 8 gives the audit log a handle, after which TxStore is deleted"},
+}
+
 // storeExceptions: *Store methods (and the store's other functions) that
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
@@ -195,6 +202,13 @@ func TestStoreScopedOnly(t *testing.T) {
 		}
 		scopeOK[site{a.file, a.fn}] = true
 	}
+	txOK := map[site]bool{}
+	for _, a := range txStoreAllowlist {
+		if a.reason == "" {
+			t.Errorf("txStoreAllowlist %s %s has no reason", a.file, a.fn)
+		}
+		txOK[site{a.file, a.fn}] = true
+	}
 	storeOK := map[site]bool{}
 	for _, a := range storeExceptions {
 		if a.reason == "" {
@@ -220,7 +234,8 @@ func TestStoreScopedOnly(t *testing.T) {
 		switch {
 		case v.kind == "scope" && scopeOK[at]:
 		case v.kind == "store" && storeOK[at]:
-		case v.kind != "scope" && trans[at]:
+		case v.kind == "txstore" && txOK[at]:
+		case v.kind != "scope" && v.kind != "txstore" && trans[at]:
 		default:
 			missing = append(missing, v)
 			continue
@@ -234,7 +249,7 @@ func TestStoreScopedOnly(t *testing.T) {
 		seen := map[site]bool{}
 		var b strings.Builder
 		for _, v := range missing {
-			if v.kind == "scope" || seen[site{v.file, v.fn}] {
+			if v.kind == "scope" || v.kind == "txstore" || seen[site{v.file, v.fn}] {
 				continue
 			}
 			seen[site{v.file, v.fn}] = true
@@ -247,6 +262,11 @@ func TestStoreScopedOnly(t *testing.T) {
 	for _, a := range scopeAllowlist {
 		if !used[site{a.file, a.fn}] {
 			t.Errorf("scopeAllowlist %s %s no longer makes a scope: remove it", a.file, a.fn)
+		}
+	}
+	for _, a := range txStoreAllowlist {
+		if !used[site{a.file, a.fn}] {
+			t.Errorf("txStoreAllowlist %s %s no longer calls TxStore: remove it", a.file, a.fn)
 		}
 	}
 	for _, a := range storeExceptions {
@@ -293,6 +313,7 @@ func Unscoped(s *Store, reason string) Querier { return s.q }
 type Scoped struct{ st *Store }
 func (s *Store) For(sc Scope) *Scoped { return &Scoped{s} }
 func (sc *Scoped) Q() Querier { return sc.st.q }
+func (sc *Scoped) TxStore() *Store { return sc.st }
 func (sc *Scoped) Specs() { sc.Q().Exec("SELECT raw FROM specs WHERE org_id=@sg_org") }
 `)
 	write("internal/api/api.go", `package api
@@ -306,6 +327,7 @@ func (s *Service) Sneaky() { var x qer = s.db; x.Q().Exec("SELECT 1") }
 type holder struct{ DB st.Querier }
 func (s *Service) Field(h holder) { h.DB.Exec("SELECT 1") }
 func (s *Service) Variable() { f := s.db.Q; f().Exec("SELECT 1") }
+func (s *Service) Escape(sc *st.Scoped) *st.Store { return sc.TxStore() }
 const q = "DELETE FROM " + "secrets WHERE org_id=?"
 func Prose() error { return fmt.Errorf("no rows from the specs table") }
 `)
@@ -329,6 +351,7 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 		"raw internal/api/api.go Service.Sneaky",
 		"raw internal/api/api.go Service.Field",
 		"raw internal/api/api.go Service.Variable",
+		"txstore internal/api/api.go Service.Escape",
 	} {
 		if !got[want] {
 			t.Errorf("scan missed %q; found %v", want, got)
@@ -345,6 +368,24 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 			t.Errorf("scan flagged %q, which is scoped", not)
 		}
 	}
+}
+
+// isScopedTxStore reports whether sel is (*store.Scoped).TxStore.
+func isScopedTxStore(sel *types.Selection, storePath string) bool {
+	fn, ok := sel.Obj().(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != storePath {
+		return false
+	}
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	t := recv.Type()
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := t.(*types.Named)
+	return ok && n.Obj().Name() == "Scoped"
 }
 
 // scanModule reads the module at root and returns every site the rules
@@ -571,6 +612,14 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 				if id, ok := x.X.(*ast.Ident); ok && storeName != "" && id.Name == storeName &&
 					(x.Sel.Name == "NewScope" || x.Sel.Name == "Unscoped") && (info == nil || info.Uses[x.Sel] == nil) {
 					add("scope", "uses store."+x.Sel.Name)
+				}
+				if !inStore && x.Sel.Name == "TxStore" {
+					// Any TxStore outside the store: a method of Scoped, or a
+					// selector the scan cannot type (fails closed).
+					if info == nil || info.Selections[x] == nil || isScopedTxStore(info.Selections[x], storePath) {
+						add("txstore", "calls (*Scoped).TxStore, the handle's raw transaction")
+					}
+					return true
 				}
 				if inStore || (x.Sel.Name != "Q" && x.Sel.Name != "DB") {
 					return true

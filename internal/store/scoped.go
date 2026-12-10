@@ -112,10 +112,13 @@ func (sc *Scoped) In(tx *Store) *Scoped {
 }
 
 // TxStore returns the transaction a handle from Tx (or In) is bound to, or
-// nil for a handle outside one. It exists so the audit log, which still
-// takes a Store (audit.Log.In), appends inside the handle's transaction:
-// the vault's records and their audit entries commit together. Raw SQL on
-// it is still refused outside the store (TestStoreScopedOnly).
+// nil for a handle outside one.
+//
+// Transitional: it hands the handle's raw transaction out, so every caller
+// is listed in txStoreAllowlist (TestStoreScopedOnly flags any other). Its
+// one caller is the vault's audit append: the audit log still takes a
+// Store (audit.Log.In), and a secret and its audit entry must commit
+// together. Task 8 gives the audit log a handle; TxStore is deleted then.
 func (sc *Scoped) TxStore() *Store {
 	if !sc.st.tx {
 		return nil
