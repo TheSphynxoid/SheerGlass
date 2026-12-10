@@ -75,7 +75,7 @@ commands:
                                  (a single-use invite code, shown once; expires in 72 hours)
   tokens [--json]
   tokens create --name N --scope S... [--integration] [--expires D]
-                                 (an API token, shown once)
+                                 (an API token for CI and integrations, shown once; an AI agent uses login --agent)
   tokens revoke <id>
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
   grants revoke <id>             (end an agent's access at once)

@@ -767,13 +767,32 @@ private listener. The `agents.max_grant_days` and `agents.extra_risky`
 settings (reference below) bound how long a grant may last and add actions
 that wait for approval.
 
-The person approves in the web UI: the consent page when an agent connects,
-then the Approvals page for each risky request the agent makes (revealing a
-secret, deleting, changing domains or members, and so on). An approval needs
-a fresh authenticator code. From a terminal, run `sheerglass login --agent`
-with the server set to the public address; it shows a short code to type on
-the consent page. Granted access is listed on the Tokens page, where it can
-be revoked.
+Connecting an agent, from your side:
+
+1. The agent runs `sheerglass login --agent` with its server set to the
+   public address. It needs no SheerGlass login of its own. It prints
+   `https://<public.hostname>/device` and a code like `ABCD-EFGH` (valid for
+   10 minutes).
+2. Open that address. If your browser is not signed in there (a session
+   ends after 12 hours idle), sign in with your password and authenticator
+   code; you come back to the same page.
+3. Type the code the agent printed, check the agent's name and what it asks
+   for, then choose the organisation, the scopes (you can only narrow what
+   it asked for) and how long it lasts (8 hours, 24 hours, 7 days or
+   `agents.max_grant_days`), and approve with a fresh authenticator code.
+   Approve only a code you saw the agent start just now.
+4. The agent's access is now yours, limited to what you chose and never more
+   than your role. It renews itself hourly until it ends; your browser
+   session ending does not end it. It ends at once if you revoke it
+   (Tokens page, "Agent access", or `sheerglass grants revoke <id>`), or if
+   you are removed, your role is lowered, you replace your authenticator or end your
+   tokens.
+5. Each risky request the agent makes (revealing a secret, deleting,
+   changing domains or members, and so on) waits on the Approvals page for
+   your approval, again with a fresh authenticator code.
+
+Do not hand an agent a token from `sheerglass tokens create`: that token
+acts with no approvals at all. Those tokens are for CI and integrations.
 
 Changes to an app's environment (`SetEnv`, `ResetEnv`, or a deploy that
 changes a service's env) are held when the app holds secrets, since an env

@@ -11,6 +11,15 @@ for the release it runs, at `http://<box>:7700/llms.txt` and
 its private address). `sheerglass docs` prints the same offline: `sheerglass docs`
 lists the topics, and `sheerglass docs agents` prints this guide.
 
+**If you are an AI agent working for a person,** sign in with
+`sheerglass login --agent` (see [Agent access](#agent-access)). You need no
+SheerGlass login of your own, only the server set to the box's public
+address: the person approves your request in their browser, signed in as
+themselves, and that is how the box knows whose agent you are. Never ask
+the person for their password, an authenticator code, or a token from
+`tokens create`: such a token skips the approvals your risky requests
+would wait for.
+
 A test keeps this guide in step with the CLI. Every `sheerglass` and
 `sheerglassd` command must be named here, or `go test ./...` fails.
 
