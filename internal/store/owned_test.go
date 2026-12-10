@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// TestOwnedTablesListed: after migrating, every table with an org_id
-// column is owned or an exception, every listed name is a table, and an
+// TestOwnedTablesListed: after migrating, every table with an org_id, app
+// or app_id column is owned or an exception, every listed name is a table, and an
 // owned table has the columns its entry names. A new table fails until it
 // is classified.
 func TestOwnedTablesListed(t *testing.T) {
@@ -56,8 +56,10 @@ func TestOwnedTablesListed(t *testing.T) {
 		if owned && exception {
 			t.Errorf("table %s is both owned and an exception", table)
 		}
-		if cols[table]["org_id"] && !owned && !exception {
-			t.Errorf("table %s has org_id but is neither in OwnedTables nor in ExceptionTables: classify it", table)
+		for _, c := range []string{"org_id", "app", "app_id"} {
+			if cols[table][c] && !owned && !exception {
+				t.Errorf("table %s has %s but is neither in OwnedTables nor in ExceptionTables: classify it", table, c)
+			}
 		}
 	}
 	var listed []string

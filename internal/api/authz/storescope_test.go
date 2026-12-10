@@ -52,14 +52,20 @@ func TestStoreScope(t *testing.T) {
 }
 
 // TestStoreBuiltinRolesAgree keeps the store's copy of the built-in role
-// ids and scope kinds (it cannot import authz) the same as authz's.
+// ids and scope kinds (it cannot import authz) the same as authz's, both
+// ways.
 func TestStoreBuiltinRolesAgree(t *testing.T) {
+	var ours []string
 	for id := range builtinRoles {
-		if !store.IsBuiltinRole(string(id)) {
-			t.Errorf("store does not know built-in role %q", id)
-		}
+		ours = append(ours, string(id))
 	}
-	for _, id := range []string{"", "Owner", "operator", "custom"} {
+	theirs := store.BuiltinRoleIDs()
+	slices.Sort(ours)
+	slices.Sort(theirs)
+	if !slices.Equal(ours, theirs) {
+		t.Errorf("built-in roles: authz %v, store %v", ours, theirs)
+	}
+	for _, id := range append(theirs, "", "Owner", "operator", "custom") {
 		if _, ok := BuiltinRole(RoleID(id)); store.IsBuiltinRole(id) != ok {
 			t.Errorf("store and authz disagree on role %q", id)
 		}

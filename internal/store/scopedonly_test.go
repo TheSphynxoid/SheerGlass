@@ -35,6 +35,11 @@ var scopeAllowlist = []allowed{
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{}
 
+// maxTransitional is the most entries transitional may hold. It only
+// falls: lower it with every entry removed. Raising it, or adding an
+// entry, needs the owner's review.
+const maxTransitional = 142
+
 // transitional lists the sites that reached owned tables without a handle
 // when the handle arrived: raw (*Store).Q and DB outside the store, SQL
 // naming an owned table without @sg_org, and the store's repository
@@ -227,6 +232,9 @@ func TestStoreScopedOnly(t *testing.T) {
 		}
 		storeOK[site{a.file, a.fn}] = true
 	}
+	if len(transitional) > maxTransitional {
+		t.Errorf("transitional holds %d entries, more than maxTransitional (%d): it only shrinks; move the new site behind store.For", len(transitional), maxTransitional)
+	}
 	trans := map[site]bool{}
 	for _, s := range transitional {
 		if trans[s] {
@@ -319,6 +327,11 @@ type Service struct{ db *st.Store }
 func (s *Service) Raw() { s.db.Q().Exec("SELECT 1") }
 func (s *Service) Handle() { s.db.For(st.NewScope("o", st.AppSet{})).Q().Exec("SELECT raw FROM specs WHERE org_id=@sg_org") }
 func Loose() { _ = st.Unscoped(nil, "x") }
+type qer interface{ Q() st.Querier }
+func (s *Service) Sneaky() { var x qer = s.db; x.Q().Exec("SELECT 1") }
+type holder struct{ DB st.Querier }
+func (s *Service) Field(h holder) { h.DB.Exec("SELECT 1") }
+func (s *Service) Variable() { f := s.db.Q; f().Exec("SELECT 1") }
 const q = "DELETE FROM " + "secrets WHERE org_id=?"
 func Prose() error { return fmt.Errorf("no rows from the specs table") }
 `)
@@ -336,6 +349,9 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 		"scope internal/api/api.go Service.Handle",
 		"scope internal/api/api.go Loose",
 		"sql internal/api/api.go q",
+		"raw internal/api/api.go Service.Sneaky",
+		"raw internal/api/api.go Service.Field",
+		"raw internal/api/api.go Service.Variable",
 	} {
 		if !got[want] {
 			t.Errorf("scan missed %q; found %v", want, got)
@@ -527,6 +543,9 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 		scopedFn := inStore && scopedRecvs[recv]
 		folded := map[*ast.BasicLit]bool{}
 		checkSQL := func(q string) {
+			if !looksLikeSQL(q) {
+				return
+			}
 			owned := ownedTablesIn(q)
 			if len(owned) == 0 {
 				return
@@ -574,8 +593,11 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 				}
 				if info != nil {
 					if sel := info.Selections[x]; sel != nil {
-						if isStoreMethod(sel, storePath) {
+						switch {
+						case isStoreMethod(sel, storePath):
 							add("raw", "calls (*Store)."+x.Sel.Name)
+						case yieldsRaw(sel, storePath):
+							add("raw", "reaches ."+x.Sel.Name+" yielding a raw querier (through an interface, field or variable)")
 						}
 						return true
 					}
@@ -608,6 +630,23 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 		}
 	}
 	return out
+}
+
+// sqlKeywords are the words that make a Go string SQL for the scan, in
+// upper case as the code base writes its SQL. Prose and route patterns
+// ("DELETE /v1/apps/{app}") name tables as words too; they hold none of
+// these (SQL's DELETE always has FROM, REPLACE always INTO). SQL written in
+// lower case slips this scan, but not the handle's own check at run time.
+var sqlKeywords = map[string]bool{"SELECT": true, "INSERT": true, "UPDATE": true,
+	"FROM": true, "JOIN": true, "INTO": true, "WHERE": true, "VALUES": true}
+
+func looksLikeSQL(q string) bool {
+	for _, t := range sqlTokens(q) {
+		if t.kind == tWord && sqlKeywords[t.text] {
+			return true
+		}
+	}
+	return false
 }
 
 func recvTypeName(fd *ast.FuncDecl) string {
@@ -646,6 +685,58 @@ func isStoreMethod(sel *types.Selection, storePath string) bool {
 	}
 	named, ok := t.(*types.Named)
 	return ok && named.Obj().Name() == "Store"
+}
+
+// yieldsRaw reports whether sel, a .Q or .DB that is not the Store's own
+// method, yields a raw executor: a method or field whose type (or result)
+// is store.Querier or *sql.DB, or a type the scan cannot see (it fails
+// closed). The handles' own Q (a ScopedQuerier) is never raw.
+func yieldsRaw(sel *types.Selection, storePath string) bool {
+	if recv := namedOf(sel.Recv()); recv != nil && recv.Obj().Pkg() != nil && recv.Obj().Pkg().Path() == storePath &&
+		(recv.Obj().Name() == "Scoped" || recv.Obj().Name() == "NodeScoped") {
+		return false
+	}
+	var ts []types.Type
+	switch obj := sel.Obj().(type) {
+	case *types.Func:
+		res := obj.Signature().Results()
+		for i := range res.Len() {
+			ts = append(ts, res.At(i).Type())
+		}
+	case *types.Var:
+		ts = append(ts, obj.Type())
+	}
+	for _, t := range ts {
+		if rawType(t, storePath) {
+			return true
+		}
+	}
+	return false
+}
+
+// rawType reports whether t is store.Querier or *sql.DB, or a type the
+// scan cannot see.
+func rawType(t types.Type, storePath string) bool {
+	if t == nil {
+		return true
+	}
+	if b, ok := t.Underlying().(*types.Basic); ok && b.Kind() == types.Invalid {
+		return true
+	}
+	if n := namedOf(t); n != nil && n.Obj().Pkg() != nil {
+		path, name := n.Obj().Pkg().Path(), n.Obj().Name()
+		return path == storePath && name == "Querier" || path == "database/sql" && name == "DB"
+	}
+	return false
+}
+
+// namedOf returns t's named type, through one pointer.
+func namedOf(t types.Type) *types.Named {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, _ := t.(*types.Named)
+	return n
 }
 
 // foldString joins a + chain made only of string literals.

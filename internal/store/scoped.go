@@ -80,12 +80,15 @@ type Scoped struct {
 	names *appNames
 }
 
-// appNames is the handle's app names, resolved from apps once.
+// appNames is the handle's apps, resolved from apps once: their names,
+// and their ids without the pseudo-apps (names starting with _).
 type appNames struct {
-	mu    sync.Mutex
-	done  bool
-	names []string
-	json  string
+	mu        sync.Mutex
+	done      bool
+	names     []string
+	namesJSON string
+	ids       []string
+	idsJSON   string
 }
 
 // For returns a handle on sc's organisation and apps.
@@ -108,7 +111,9 @@ func (sc *Scoped) Tx(ctx context.Context, fn func(*Scoped) error) error {
 		inner := &appNames{}
 		sc.names.mu.Lock()
 		if sc.names.done {
-			*inner = appNames{done: true, names: sc.names.names, json: sc.names.json}
+			inner.done = true
+			inner.names, inner.namesJSON = sc.names.names, sc.names.namesJSON
+			inner.ids, inner.idsJSON = sc.names.ids, sc.names.idsJSON
 		}
 		sc.names.mu.Unlock()
 		return fn(&Scoped{st: tx, scope: sc.scope, names: inner})
@@ -132,72 +137,110 @@ func (sc *Scoped) checkApp(ctx context.Context, name string) error {
 	if strings.HasPrefix(name, "_") {
 		return ErrOutOfScope
 	}
-	names, _, err := sc.appNames(ctx)
+	n, err := sc.resolve(ctx)
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(names, name) {
+	if !slices.Contains(n.names, name) {
 		return ErrOutOfScope
 	}
 	return nil
 }
 
-// checkAppID is CheckApp for an app id.
-func (sc *Scoped) checkAppID(_ context.Context, id string) error {
+// checkAppID is CheckApp for an app id. An app-scoped handle refuses ""
+// too: it never writes an organisation-level row (an audit entry with no
+// app), which only an all-apps handle may.
+func (sc *Scoped) checkAppID(ctx context.Context, id string) error {
 	if sc.scope.org == "" {
 		return ErrOutOfScope
 	}
 	if sc.scope.apps.All {
 		return nil
 	}
-	if id == "" || !slices.Contains(sc.scope.apps.IDs, id) {
+	if id == "" {
+		return ErrOutOfScope
+	}
+	n, err := sc.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(n.ids, id) {
 		return ErrOutOfScope
 	}
 	return nil
 }
 
-// appNames resolves the handle's app ids to names, once. Pseudo-apps are
-// never apps rows, and are left out whatever a row says.
-func (sc *Scoped) appNames(ctx context.Context) ([]string, string, error) {
+// resolve reads the handle's apps from apps, once: their names, and the
+// ids of those that are the organisation's and not pseudo-apps. Pseudo-apps
+// are never apps rows, and are left out whatever a row says.
+func (sc *Scoped) resolve(ctx context.Context) (*appNames, error) {
 	n := sc.names
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.done {
-		return n.names, n.json, nil
+		return n, nil
 	}
 	ids, _ := json.Marshal(sc.scope.apps.IDs) // a []string always marshals
-	rows, err := sc.st.q.QueryContext(ctx, `SELECT name FROM apps WHERE org_id=@sg_org
+	rows, err := sc.st.q.QueryContext(ctx, `SELECT id, name FROM apps WHERE org_id=@sg_org
 		AND id IN (SELECT value FROM json_each(@sg_app_ids)) ORDER BY name`,
 		sql.Named("sg_org", sc.scope.org), sql.Named("sg_app_ids", string(ids)))
 	if err != nil {
-		return nil, "", fmt.Errorf("store: resolve the handle's apps: %w", err)
+		return nil, fmt.Errorf("store: resolve the handle's apps: %w", err)
 	}
 	defer rows.Close()
-	names := []string{}
+	names, kept := []string{}, []string{}
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, "", fmt.Errorf("store: resolve the handle's apps: %w", err)
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, fmt.Errorf("store: resolve the handle's apps: %w", err)
 		}
 		if !strings.HasPrefix(name, "_") {
 			names = append(names, name)
+			kept = append(kept, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, "", fmt.Errorf("store: resolve the handle's apps: %w", err)
+		return nil, fmt.Errorf("store: resolve the handle's apps: %w", err)
 	}
-	b, _ := json.Marshal(names)
-	n.done, n.names, n.json = true, names, string(b)
-	return n.names, n.json, nil
+	slices.Sort(kept)
+	nb, _ := json.Marshal(names)
+	ib, _ := json.Marshal(kept)
+	n.done, n.names, n.namesJSON, n.ids, n.idsJSON = true, names, string(nb), kept, string(ib)
+	return n, nil
 }
 
-// Q returns the handle's executor. A statement that names an owned table
-// must use @sg_org for each; a read, update or delete of an app-owned
-// table must hold AppPredicate (AppIDPredicate on apps and audit) for each
-// reference; an INSERT into one must pass the app as the named argument of
-// the table's app column, and is refused with ErrOutOfScope outside the
-// handle's apps. Arguments are named (sql.Named), never sg_*: the handle
-// binds sg_org, sg_all, sg_apps and sg_app_ids itself.
+// Q returns the handle's executor.
+//
+// What isolates organisations and apps is the store's structure: raw SQL
+// lives only in internal/store (TestStoreScopedOnly), every statement is a
+// fixed string in reviewed code, and the leak test runs every scoped
+// method against two organisations of two apps each. The check Q makes is
+// a second line of defence: it proves the markers are present in the
+// forms below, not that a statement is safe.
+//
+//   - Any unqualified identifier equal to an owned table's name is a
+//     reference to it (so a column named like one, such as api_tokens.apps,
+//     must be qualified). Each reference needs "[q.]org_id = @sg_org" and,
+//     on an app-owned table, AppPredicate (AppIDPredicate on apps and
+//     audit) as whole conjuncts, joined by AND at the top level of its own
+//     ON or of its statement's WHERE, with no OR at that level. q is the
+//     reference's alias, or its name when it has none.
+//   - An INSERT into an owned table lists its columns and takes VALUES
+//     tuples in which org_id is exactly @sg_org and the app column exactly
+//     @<column> (@app, @id on apps, @app_id on audit), a named argument the
+//     handle checks: a write outside the handle's apps is ErrOutOfScope.
+//     INSERT … SELECT, REPLACE, OR REPLACE and ON CONFLICT on owned tables
+//     are refused, and so is an UPDATE that assigns org_id or the app
+//     column. An app-scoped handle never writes an organisation-level row
+//     (an empty app_id); only an all-apps handle does.
+//   - role_permissions is read only beside roles (which carries org_id),
+//     and written only by the store's named operations.
+//   - Arguments are named (sql.Named), never sg_*; a parameter named sg_*
+//     is one of the markers exactly; one statement at a time, beginning
+//     with SELECT, INSERT, UPDATE, DELETE, WITH or VALUES.
+//
+// The handle binds sg_org, sg_all and, when used, sg_apps (the names) and
+// sg_app_ids (the ids, without pseudo-apps).
 func (sc *Scoped) Q() ScopedQuerier { return scopedQuerier{sc} }
 
 type scopedQuerier struct{ sc *Scoped }
@@ -227,23 +270,17 @@ func (q scopedQuerier) bind(ctx context.Context, query string, args []any) ([]an
 	if sc.scope.apps.All {
 		all = 1
 	}
-	ids, _ := json.Marshal(sc.scope.apps.IDs)
-	if sc.scope.apps.All {
-		ids = []byte("[]")
-	}
-	out := append(slices.Clip(args),
-		sql.Named("sg_org", sc.scope.org),
-		sql.Named("sg_all", all),
-		sql.Named("sg_app_ids", string(ids)))
-	if chk.usesApps {
-		namesJSON := "[]"
+	out := append(slices.Clip(args), sql.Named("sg_org", sc.scope.org), sql.Named("sg_all", all))
+	if chk.usesApps || chk.usesAppIDs {
+		namesJSON, idsJSON := "[]", "[]"
 		if !sc.scope.apps.All {
-			_, namesJSON, err = sc.appNames(ctx)
+			n, err := sc.resolve(ctx)
 			if err != nil {
 				return nil, err
 			}
+			namesJSON, idsJSON = n.namesJSON, n.idsJSON
 		}
-		out = append(out, sql.Named("sg_apps", namesJSON))
+		out = append(out, sql.Named("sg_apps", namesJSON), sql.Named("sg_app_ids", idsJSON))
 	}
 	return out, nil
 }
@@ -298,8 +335,13 @@ func (s *Store) ForNode(org, nodeID string) *NodeScoped {
 // Node returns the handle's node.
 func (nc *NodeScoped) Node() string { return nc.node }
 
-// Q returns the handle's executor: a statement that names an owned table
-// must use @sg_org for each and @sg_node; arguments are named, never sg_*.
+// Q returns the handle's executor, under Scoped.Q's rules for the
+// organisation (each owned-table reference needs "[q.]org_id = @sg_org" at
+// the top level of its ON or WHERE; an INSERT writes org_id as @sg_org),
+// and with @sg_node somewhere in any statement on an owned table. A node's
+// work spans its organisation's apps, so there is no app predicate. Like
+// Scoped.Q, it proves the markers are present, not that a statement is
+// safe.
 func (nc *NodeScoped) Q() ScopedQuerier { return nodeQuerier{nc} }
 
 type nodeQuerier struct{ nc *NodeScoped }

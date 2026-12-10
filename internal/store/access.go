@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -33,16 +34,15 @@ const (
 	ScopeKindApp = "app"
 )
 
-// IsBuiltinRole reports whether id is one of the built-in roles authz
-// defines (owner, admin, deployer, viewer); authz's tests keep the two in
-// step.
-func IsBuiltinRole(id string) bool {
-	switch id {
-	case "owner", "admin", "deployer", "viewer":
-		return true
-	}
-	return false
-}
+// builtinRoleIDs are the built-in roles authz defines; authz's tests keep
+// the two lists the same both ways.
+var builtinRoleIDs = []string{"owner", "admin", "deployer", "viewer"}
+
+// BuiltinRoleIDs returns the ids of the built-in roles (a copy).
+func BuiltinRoleIDs() []string { return append([]string(nil), builtinRoleIDs...) }
+
+// IsBuiltinRole reports whether id is one of the built-in roles.
+func IsBuiltinRole(id string) bool { return slices.Contains(builtinRoleIDs, id) }
 
 // EnsureApp returns org's app called name, giving it an id the first time.
 func (s *Store) EnsureApp(ctx context.Context, org, name string) (App, error) {

@@ -35,6 +35,16 @@ func TestOwnedTablesIn(t *testing.T) {
 		{"table function", `SELECT value FROM json_each(@sg_apps)`, nil},
 		{"through", `SELECT permission FROM role_permissions JOIN roles ON 1`, []string{"role_permissions", "roles"}},
 		{"box table", `SELECT 1 FROM accounts JOIN sessions ON 1`, nil},
+		{"parenthesised table", `SELECT raw FROM (specs)`, []string{"specs"}},
+		{"parenthesised join", `SELECT raw FROM (specs s JOIN deployments d ON 1)`, []string{"specs", "deployments"}},
+		{"join of a parenthesised table", `SELECT raw FROM orgs JOIN (specs) ON 1`, []string{"specs"}},
+		{"after INDEXED BY", `SELECT raw FROM orgs INDEXED BY i, specs`, []string{"specs"}},
+		{"temp schema", `SELECT 1 FROM temp.secrets`, []string{"secrets"}},
+		{"qualified column", `SELECT t.apps, t.secrets FROM orgs t`, nil},
+		{"qualifier", `SELECT specs.app FROM orgs`, nil},
+		{"compared column", `SELECT 1 FROM orgs WHERE apps='[]'`, nil},
+		{"insert column list", `INSERT INTO invites(hash,apps) VALUES(1,2)`, []string{"invites"}},
+		{"bare column", `SELECT apps FROM api_tokens`, []string{"apps", "api_tokens"}},
 	} {
 		if got := ownedTablesIn(c.q); !slices.Equal(got, c.want) {
 			t.Errorf("%s: ownedTablesIn = %v, want %v", c.name, got, c.want)
@@ -81,7 +91,7 @@ func TestScopedQRefuses(t *testing.T) {
 		oneErr  error // what the handle on app a alone answers
 		everyOK bool  // whether the all-apps handle runs it
 	}
-	insertSecret := `INSERT OR REPLACE INTO secrets(org_id,app,name,ciphertext,source,set_by,set_at) VALUES(@sg_org,@app,'n',x'00','t','t',0)`
+	insertSecret := `INSERT OR IGNORE INTO secrets(org_id,app,name,ciphertext,source,set_by,set_at) VALUES(@sg_org,@app,'n',x'00','t','t',0)`
 	for _, c := range []attempt{
 		{"no org marker", `SELECT raw FROM specs WHERE org_id='o1'`, nil, ErrUnscopedSQL, false},
 		{"no app predicate", `SELECT raw FROM specs WHERE org_id=@sg_org`, nil, ErrUnscopedSQL, false},
@@ -97,6 +107,52 @@ func TestScopedQRefuses(t *testing.T) {
 		{"insert into a pseudo-app", insertSecret, []any{sql.Named("app", "_platform")}, ErrOutOfScope, true},
 		{"audit for another app", `INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash,app_id)
 			VALUES(@sg_org,99,'t','t','t','{}',0,'','',@app_id)`, []any{sql.Named("app_id", ids["b"])}, ErrOutOfScope, true},
+		{"audit at organisation level", `INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash,app_id)
+			VALUES(@sg_org,100,'t','t','t','{}',0,'','',@app_id)`, []any{sql.Named("app_id", "")}, ErrOutOfScope, true},
+
+		// The review's bypasses, each refused whatever the scope.
+		{"parenthesised table", `SELECT raw FROM (specs)`, nil, ErrUnscopedSQL, false},
+		{"parenthesised join", `SELECT raw FROM (specs s JOIN deployments d ON 1)`, nil, ErrUnscopedSQL, false},
+		{"join of a parenthesised table", `SELECT raw FROM orgs JOIN (specs) ON 1`, nil, ErrUnscopedSQL, false},
+		{"after INDEXED BY", `SELECT raw FROM orgs INDEXED BY i, specs WHERE orgs.id=@sg_org`, nil, ErrUnscopedSQL, false},
+		{"schema-qualified table", `SELECT raw FROM main.specs`, nil, ErrUnscopedSQL, false},
+		{"literal app in an INSERT", `INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(@sg_org,'b',9,'evil','d',0)`,
+			[]any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"other argument as the app", `INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(@sg_org,@other,9,'evil','d',0)`,
+			[]any{sql.Named("app", "a"), sql.Named("other", "b")}, ErrUnscopedSQL, false},
+		{"org slot not the marker", `INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(@o,@app,9,@sg_org,'d',0)`,
+			[]any{sql.Named("app", "a"), sql.Named("o", "o2")}, ErrUnscopedSQL, false},
+		{"multi-row VALUES with a literal app", `INSERT INTO specs(org_id,app,version,raw,digest,created_at)
+			VALUES(@sg_org,@app,9,'x','d',0),(@sg_org,'b',9,'evil','d',0)`, []any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"INSERT … SELECT", `INSERT INTO specs(org_id,app,version,raw,digest,created_at) SELECT @sg_org,@app,9,'evil','d',0`,
+			[]any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"INSERT without a column list", `INSERT INTO specs VALUES(@sg_org,@app,9,'evil','d',0)`, []any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"upsert on apps", `INSERT INTO apps(id,org_id,name,created_at) VALUES(@id,@sg_org,'b',0)
+			ON CONFLICT(org_id,name) DO UPDATE SET created_at=42`, []any{sql.Named("id", ids["a"])}, ErrUnscopedSQL, false},
+		{"OR REPLACE", strings.Replace(insertSecret, "OR IGNORE", "OR REPLACE", 1), []any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"UPDATE OR REPLACE", `UPDATE OR REPLACE specs SET version=1 WHERE org_id=@sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"REPLACE", `REPLACE INTO specs(org_id,app,version,raw,digest,created_at) VALUES(@sg_org,@app,9,'x','d',0)`,
+			[]any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"org_id<>@sg_org", `SELECT raw FROM specs WHERE org_id<>@sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"OR 1", `SELECT raw FROM specs WHERE org_id=@sg_org AND ` + AppPredicate("app") + ` OR 1`, nil, ErrUnscopedSQL, false},
+		{"marker in the select list", `SELECT @sg_org, raw FROM specs WHERE ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"marker in a subquery only", `SELECT raw FROM specs WHERE EXISTS (SELECT 1 FROM orgs WHERE org_id=@sg_org) AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"predicate on the wrong alias", `SELECT 1 FROM specs s JOIN deployments d ON d.org_id=@sg_org AND ` + AppPredicate("s.app") +
+			` WHERE s.org_id=@sg_org AND ` + AppPredicate("s.app"), nil, ErrUnscopedSQL, false},
+		{"SET app=", `UPDATE specs SET app=@x WHERE org_id=@sg_org AND ` + AppPredicate("app"), []any{sql.Named("x", "b")}, ErrUnscopedSQL, false},
+		{"SET org_id=", `UPDATE specs SET digest='e', org_id=@x WHERE org_id=@sg_org AND ` + AppPredicate("app"), []any{sql.Named("x", "o2")}, ErrUnscopedSQL, false},
+		{"SET a row value", `UPDATE specs SET (digest,app)=('e','b') WHERE org_id=@sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"upper-case org marker", `SELECT raw FROM specs WHERE org_id=@SG_ORG AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"upper-case app marker", `SELECT raw FROM specs WHERE org_id=@sg_org AND ` + strings.Replace(AppPredicate("app"), "@sg_apps", "@SG_APPS", 1), nil, ErrUnscopedSQL, false},
+		{"another sigil on a marker", `SELECT raw FROM specs WHERE org_id=:sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"ATTACH", `ATTACH 'x.db' AS y`, nil, ErrUnscopedSQL, false},
+
+		// Statements in the narrow forms run.
+		{"scoped join", `SELECT d.id FROM specs s JOIN deployments d ON d.org_id=@sg_org AND ` + AppPredicate("d.app") +
+			` WHERE s.org_id=@sg_org AND ` + AppPredicate("s.app"), nil, nil, true},
+		{"scoped update", `UPDATE specs SET digest='e' WHERE org_id=@sg_org AND ` + AppPredicate("app"), nil, nil, true},
+		{"multi-row VALUES", `INSERT OR IGNORE INTO specs(org_id,app,version,raw,digest,created_at)
+			VALUES(@sg_org,@app,9,'x','d',0),(@sg_org,@app,10,'y','d',0)`, []any{sql.Named("app", "a")}, nil, true},
 		{"insert into the handle's app", insertSecret, []any{sql.Named("app", "a")}, nil, true},
 		{"scoped read", specsQ, nil, nil, true},
 	} {
@@ -198,6 +254,37 @@ func TestScopedQBindsScope(t *testing.T) {
 	}
 	if got := read(h); !slices.Equal(got, []string{"o1/a", "o1/a2"}) {
 		t.Errorf("after Tx: rows = %v", got)
+	}
+
+	// @sg_app_ids leaves out pseudo-apps: an apps row named _x is never in
+	// an app-scoped handle's ids, though its id is in the scope.
+	var pid string
+	if err := s.q.QueryRowContext(ctx, `INSERT INTO apps(id,org_id,name,created_at) VALUES('pseudo','o1','_platform',0) RETURNING id`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	appsQ := `SELECT name FROM apps WHERE org_id=@sg_org AND ` + AppIDPredicate("id") + ` ORDER BY name`
+	names := func(h *Scoped) []string {
+		t.Helper()
+		rows, err := h.Q().QueryContext(ctx, appsQ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, n)
+		}
+		return out
+	}
+	if got := names(s.For(NewScope("o1", AppSet{IDs: []string{ids["a"], pid}}))); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("app handle over a and a pseudo-app's id: apps = %v, want [a]", got)
+	}
+	if got := names(s.For(NewScope("o1", AppSet{All: true}))); !slices.Equal(got, []string{"_platform", "a", "b"}) {
+		t.Errorf("all-apps handle: apps = %v", got)
 	}
 
 	// A node handle binds its organisation and node.
