@@ -45,7 +45,7 @@ func newStoreFixture(t *testing.T) storeFixture {
 		t.Fatal(err)
 	}
 	log := audit.New(st)
-	vault := secrets.New(st, log, master)
+	vault := secrets.New(log, master)
 	return storeFixture{s: NewStore(st, vault, log), st: st, vault: vault, log: log}
 }
 
@@ -254,7 +254,7 @@ func TestSecretSettingGoesToVault(t *testing.T) {
 	if !snap.Cloudflare.TokenSet {
 		t.Fatal("snapshot: token not set")
 	}
-	got, err := f.vault.Resolve(ctx, "default", PlatformApp, "CLOUDFLARE_API_TOKEN")
+	got, err := f.vault.Resolve(ctx, allApps(f.st, "default"), PlatformApp, "CLOUDFLARE_API_TOKEN")
 	if err != nil || got != testToken {
 		t.Fatalf("vault _platform/CLOUDFLARE_API_TOKEN holds the token = %v, err = %v", got == testToken, err)
 	}
@@ -321,7 +321,7 @@ func TestSecretSettingErrorsNeverQuoteValue(t *testing.T) {
 	if w := leaks(t, f, "default", err); len(w) > 0 {
 		t.Fatalf("token found in: %s", strings.Join(w, ", "))
 	}
-	if _, err := f.vault.Resolve(context.Background(), "default", PlatformApp, "CLOUDFLARE_API_TOKEN"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.vault.Resolve(context.Background(), allApps(f.st, "default"), PlatformApp, "CLOUDFLARE_API_TOKEN"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("vault holds a value after a refused save: %v", err)
 	}
 }
@@ -337,7 +337,7 @@ func TestSecretSettingCannotReset(t *testing.T) {
 	if !errors.Is(err, ErrSetOnly) || !strings.Contains(err.Error(), "cloudflare.api_token") {
 		t.Fatalf("err = %v, want ErrSetOnly naming the key", err)
 	}
-	if got, err := f.vault.Resolve(ctx, "default", PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != testToken {
+	if got, err := f.vault.Resolve(ctx, allApps(f.st, "default"), PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != testToken {
 		t.Fatalf("token kept = %v, err = %v", got == testToken, err)
 	}
 }
@@ -647,7 +647,7 @@ func TestCommitRollsBackAfterVaultWrite(t *testing.T) {
 	if n := f.rowCount(t, "default"); n != 0 {
 		t.Fatalf("rows = %d, want 0", n)
 	}
-	if _, err := f.vault.Resolve(ctx, "default", PlatformApp, "CLOUDFLARE_API_TOKEN"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.vault.Resolve(ctx, allApps(f.st, "default"), PlatformApp, "CLOUDFLARE_API_TOKEN"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("vault holds the token after the rollback: err = %v", err)
 	}
 	if es := f.entries(t, "default", ""); len(es) != 0 {
@@ -783,4 +783,9 @@ func TestSaveReadOnlyRacesWithSave(t *testing.T) {
 	if !held.RecoveryKeyConfirmed || held.Backup.Schedule != stored.Backup.Schedule {
 		t.Errorf("holder (confirmed=%v, %q) differs from the store (%q)", held.RecoveryKeyConfirmed, held.Backup.Schedule, stored.Backup.Schedule)
 	}
+}
+
+// allApps is an all-apps handle on org.
+func allApps(st *store.Store, org string) *store.Scoped {
+	return st.For(store.NewScope(org, store.AppSet{All: true}))
 }

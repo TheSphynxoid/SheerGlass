@@ -157,7 +157,7 @@ func runClaimOwner(args []string, out io.Writer) error {
 		return err
 	}
 	log := audit.New(st)
-	res, err := api.ClaimOwner(ctx, st, log, secrets.New(st, log, master), cfg.OrgDefault, *name, pw)
+	res, err := api.ClaimOwner(ctx, st, log, secrets.New(log, master), cfg.OrgDefault, *name, pw)
 	if err != nil {
 		return fmt.Errorf("claim-owner: %w", err)
 	}

@@ -221,7 +221,7 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 		if err := tx.SetAccountTOTP(ctx, id, totpPending); err != nil {
 			return err
 		}
-		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(id),
+		if err := s.vault.Set(ctx, s.seeds(tx), accountsApp, totpSecretName(id),
 			base64.RawStdEncoding.EncodeToString(secret), name); err != nil {
 			return err
 		}
@@ -263,9 +263,16 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 	return "", "", fmt.Errorf("api: accept invite: %w", err)
 }
 
+// seeds is the vault's handle on the accounts' TOTP seeds: the platform
+// organisation's pseudo-app accountsApp, which only an all-apps handle
+// reaches, on q (a transaction's store, which it joins, or s.st).
+func (s *Service) seeds(q *store.Store) *store.Scoped {
+	return s.systemScope(platformOrg).In(q)
+}
+
 // totpSecret is accountID's TOTP seed from the vault.
 func (s *Service) totpSecret(ctx context.Context, accountID string) ([]byte, error) {
-	v, err := s.vault.Resolve(ctx, platformOrg, accountsApp, totpSecretName(accountID))
+	v, err := s.vault.Resolve(ctx, s.seeds(s.st), accountsApp, totpSecretName(accountID))
 	if err != nil {
 		return nil, err
 	}
@@ -500,10 +507,10 @@ func (s *Service) enrolTOTP(ctx context.Context, acc store.Account) (string, err
 		if !ok {
 			return errNoToken
 		}
-		if _, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpNextName(acc.ID), acc.Name); err != nil {
+		if _, err := s.vault.Delete(ctx, s.seeds(tx), accountsApp, totpNextName(acc.ID), acc.Name); err != nil {
 			return err // a pending replacement of the earlier seed
 		}
-		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
+		if err := s.vault.Set(ctx, s.seeds(tx), accountsApp, totpSecretName(acc.ID),
 			base64.RawStdEncoding.EncodeToString(secret), acc.Name); err != nil {
 			return err
 		}

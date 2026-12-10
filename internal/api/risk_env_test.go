@@ -38,7 +38,7 @@ func TestEnvChangeRiskFollowsSecrets(t *testing.T) {
 		t.Errorf("reset on a secretless app: risky (%s)", r.Summary)
 	}
 	// A secret in the vault counts even when the spec names none.
-	if err := f.vault.Set(context.Background(), org, "plain", "TOKEN", "v", "owner"); err != nil {
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), "plain", "TOKEN", "v", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if r := set("plain"); !r.Risky {

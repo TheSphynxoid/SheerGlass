@@ -29,7 +29,7 @@ func newBackupFixture(t *testing.T, conf config.BackupConf) *fixture {
 		o.Settings["backup.targets"] = conf.Targets
 		o.Settings["backup.self_target"] = conf.SelfTarget
 	})
-	if err := f.vault.Set(context.Background(), org, backup.PlatformApp, "B2_RESTIC_PASSWORD", b2Password, "owner"); err != nil {
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), backup.PlatformApp, "B2_RESTIC_PASSWORD", b2Password, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -65,7 +65,7 @@ func TestDeployPlansBackupJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local, err := f.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret)
+	local, err := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret)
 	if err != nil || local == "" {
 		t.Fatalf("local restic password not generated: %v", err)
 	}
@@ -350,7 +350,7 @@ func TestPlatformSecretsSettableNotRevealable(t *testing.T) {
 	if err := f.owner.SetSecret(ctx, backup.PlatformApp, "NAS_RESTIC_PASSWORD", "n4s-value"); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := f.vault.Resolve(ctx, org, backup.PlatformApp, "NAS_RESTIC_PASSWORD"); err != nil || v != "n4s-value" {
+	if v, err := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, "NAS_RESTIC_PASSWORD"); err != nil || v != "n4s-value" {
 		t.Errorf("stored = %q, %v", v, err)
 	}
 	v, err := f.owner.RevealSecret(ctx, backup.PlatformApp, "NAS_RESTIC_PASSWORD")
@@ -401,7 +401,7 @@ func TestLocalResticPasswordNotOverwritable(t *testing.T) {
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
 		t.Fatal(err)
 	}
-	before, err := f.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret)
+	before, err := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestLocalResticPasswordNotOverwritable(t *testing.T) {
 	if !strings.Contains(err.Error(), "unreadable") || strings.Contains(err.Error(), "0verwr1te-value") {
 		t.Errorf("refusal = %v", err)
 	}
-	if after, _ := f.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret); after != before {
+	if after, _ := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret); after != before {
 		t.Error("local restic password changed")
 	}
 	e, ok := findEntry(f.auditActions(t), "secret.set_refused")

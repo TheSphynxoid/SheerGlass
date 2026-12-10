@@ -68,7 +68,7 @@ func (s *Service) directEntry(ctx context.Context, org string, snap *settings.Sn
 	d := &ingress.DirectEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen, DNS01: snap.Public.DNS01}
 	if d.DNS01 {
 		e, _ := settings.Lookup("public.dns01_token")
-		tok, err := s.vault.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
+		tok, err := s.vault.Resolve(ctx, s.systemScope(org), settings.PlatformApp, e.VaultName)
 		if err != nil {
 			return nil, fmt.Errorf("public.dns01_token (the DNS challenge token): %w", err)
 		}
@@ -276,12 +276,12 @@ func (s *Service) prepareTunnel(ctx context.Context, org string, snap *settings.
 			}
 		} else {
 			t.id = id
-			cur, err := s.vault.Resolve(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret)
+			cur, err := s.vault.Resolve(ctx, s.systemScope(org), ingress.PlatformApp, ingress.TunnelTokenSecret)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return nil, "", err
 			}
 			if token != "" && token != cur {
-				if err := s.vault.Set(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret, token, auditSystemActor); err != nil {
+				if err := s.vault.Set(ctx, s.systemScope(org), ingress.PlatformApp, ingress.TunnelTokenSecret, token, auditSystemActor); err != nil {
 					return nil, "", err
 				}
 			}
@@ -296,7 +296,7 @@ func (s *Service) prepareTunnel(ctx context.Context, org string, snap *settings.
 
 // tunnelToken is the stored tunnel token, "" when there is none.
 func (s *Service) tunnelToken(ctx context.Context, org string) (string, error) {
-	token, err := s.vault.Resolve(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret)
+	token, err := s.vault.Resolve(ctx, s.systemScope(org), ingress.PlatformApp, ingress.TunnelTokenSecret)
 	if errors.Is(err, store.ErrNotFound) {
 		return "", nil
 	}

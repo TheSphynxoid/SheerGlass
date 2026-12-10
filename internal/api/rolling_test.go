@@ -45,7 +45,7 @@ func rollingFixture(t *testing.T) (*fixture, *seal.KeyPair, int64) {
 	t.Helper()
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	if err := f.vault.Set(ctx, org, "a", "TOKEN", rollingSecret, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "a", "TOKEN", rollingSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	k := f.keyNode(t)

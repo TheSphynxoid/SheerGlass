@@ -296,7 +296,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,
-		Nodes: nodes, Sizes: snap.Sizes, Vault: s.vault, Data: s.data,
+		Nodes: nodes, Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data,
 		PlatformEnv: platformEnv(snap, a.Org, app),
 	})
 	if err != nil {
@@ -618,7 +618,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	}
 	view, err := resolve.EnvView(ctx, resolve.Input{
 		Org: org, App: a, Images: images, Overrides: ovr, Nodes: nodes,
-		Sizes: snap.Sizes, Vault: s.vault, Data: s.data, PlatformEnv: platformEnv(snap, org, app),
+		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	})
 	if err != nil {
 		return nil, &ServiceError{Kind: KindConflict, Message: err.Error()}
@@ -793,11 +793,11 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 	}
 	// A secret set before the app's first deploy makes its apps row, in
 	// the same transaction, so the app is in every scoped list.
-	return s.st.Tx(ctx, func(tx *store.Store) error {
-		if _, err := sc.In(tx).EnsureApp(ctx, app); err != nil {
+	return sc.Tx(ctx, func(tx *store.Scoped) error {
+		if _, err := tx.EnsureApp(ctx, app); err != nil {
 			return err
 		}
-		return s.vault.In(tx).Set(ctx, a.Org, app, name, value, a.Name)
+		return s.vault.Set(ctx, tx, app, name, value, a.Name)
 	})
 }
 
@@ -831,7 +831,11 @@ func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (
 	if err := checkSecretName(name); err != nil {
 		return "", err
 	}
-	v, err := s.vault.Reveal(ctx, a.Org, app, name, a.Name)
+	sc, err := s.scope(ctx, a, authz.SecretsRead)
+	if err != nil {
+		return "", err
+	}
+	v, err := s.vault.Reveal(ctx, sc, app, name, a.Name)
 	if errors.Is(err, store.ErrNotFound) {
 		return "", serviceErr(KindNotFound, "secret %s/%s not found", app, name)
 	}
@@ -859,9 +863,9 @@ func (s *Service) refusePlatformReveal(ctx context.Context, a Actor, name string
 // secret.set_refused) to replace the local restic password once it exists:
 // every node's local repository is encrypted with it, so a new value would
 // make them unreadable. Setting it while absent (restoring a control plane)
-// is allowed: it returns nil.
-func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, a Actor) error {
-	_, err := s.vault.Resolve(ctx, a.Org, backup.PlatformApp, backup.LocalPasswordSecret)
+// is allowed: it returns nil. sc is the handle on a.Org's vault.
+func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, sc *store.Scoped, a Actor) error {
+	_, err := s.vault.Resolve(ctx, sc, backup.PlatformApp, backup.LocalPasswordSecret)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}

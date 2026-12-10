@@ -51,10 +51,10 @@ func TestDataDriverIsPostgres(t *testing.T) {
 	}
 	defer st.Close()
 	log := audit.New(st)
-	vault := secrets.New(st, log, make([]byte, secrets.KeySize))
+	vault := secrets.New(log, make([]byte, secrets.KeySize))
 	ctx := context.Background()
 	sizes := config.DefaultSizes()
-	cs, _, err := newDataDriver(vault, defaultHolder()).Containers(ctx, "default", "a", "db", spec.Resource{Postgres: "17"})
+	cs, _, err := newDataDriver(systemVault(st, vault), defaultHolder()).Containers(ctx, "default", "a", "db", spec.Resource{Postgres: "17"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestDataDriverIsPostgres(t *testing.T) {
 	if c := cs[0]; c.Image != "postgres:17-alpine" || c.CPUs != small.CPUs || c.MemoryMB != small.MemoryMB {
 		t.Errorf("container image %s cpus %v memory %d", c.Image, c.CPUs, c.MemoryMB)
 	}
-	pw, err := vault.Resolve(ctx, "default", "a", "DB_PASSWORD")
+	pw, err := vault.Resolve(ctx, allApps(st, "default"), "a", "DB_PASSWORD")
 	if err != nil || pw != cs[0].Env["POSTGRES_PASSWORD"] {
 		t.Errorf("stored password does not match the container's (err %v)", err)
 	}
@@ -76,11 +76,11 @@ func TestDataDriverNeedsSmallSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	vault := secrets.New(st, audit.New(st), make([]byte, secrets.KeySize))
+	vault := secrets.New(audit.New(st), make([]byte, secrets.KeySize))
 	h := settings.NewHolder("default", func(context.Context, string) (*settings.Snapshot, error) {
 		return &settings.Snapshot{Sizes: map[string]config.Size{"medium": {CPUs: 1, MemoryMB: 1024}}}, nil
 	})
-	_, _, err = newDataDriver(vault, h).Containers(context.Background(), "default", "a", "db", spec.Resource{Postgres: "17"})
+	_, _, err = newDataDriver(systemVault(st, vault), h).Containers(context.Background(), "default", "a", "db", spec.Resource{Postgres: "17"})
 	if err == nil || !strings.Contains(err.Error(), "setting sizes has no small entry") {
 		t.Errorf("err = %v", err)
 	}

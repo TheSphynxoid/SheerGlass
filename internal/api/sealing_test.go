@@ -29,14 +29,14 @@ func sealedGalerie(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, ingress.TunnelTokenSecret, tunnelToken, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, ingress.TunnelTokenSecret, tunnelToken, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
 		t.Fatal(err)
 	}
 	markDone(t, f, "galerie")
-	if err := f.vault.Set(ctx, org, "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -45,7 +45,7 @@ func sealedGalerie(t *testing.T) *fixture {
 // secretValues are the values no keyed node may be sent or stored in the clear.
 func secretValues(t *testing.T, f *fixture) []string {
 	t.Helper()
-	local, err := f.vault.Resolve(context.Background(), org, backup.PlatformApp, backup.LocalPasswordSecret)
+	local, err := f.vault.Resolve(context.Background(), allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret)
 	if err != nil {
 		t.Fatalf("local backup password: %v", err)
 	}
@@ -604,7 +604,7 @@ func TestChangedSealedEnvValueRaisesGenerationOnAKeyedNode(t *testing.T) {
 	k := f.keyNode(t)
 	_, g1 := f.storedBody(t)
 	const rotated = "session-secret-rotated-value"
-	if err := f.vault.Set(ctx, org, "galerie", "SESSION_SECRET", rotated, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "SESSION_SECRET", rotated, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {

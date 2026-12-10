@@ -41,25 +41,19 @@ type Masked struct {
 	Display             string
 }
 
-// Vault encrypts, stores and reveals secrets.
+// Vault encrypts, stores and reveals secrets. It holds no store: every
+// method takes the scoped handle (store.Scoped) it works through, and a
+// caller's transaction is the handle it passes (from sc.Tx).
 type Vault struct {
-	st *store.Store
-	// log is written with log.In(tx) inside the vault's transaction so the
-	// record and its audit entry commit together.
+	// log is joined to the handle's transaction (log.In(tx.TxStore())) so
+	// a record and its audit entry commit together.
 	log    *audit.Log
 	master []byte
 }
 
-// New returns a Vault over st, auditing to log, using master to wrap data keys.
-func New(st *store.Store, log *audit.Log, master []byte) *Vault {
-	return &Vault{st: st, log: log, master: append([]byte(nil), master...)}
-}
-
-// In returns a Vault bound to st, typically the tx-bound store passed to a
-// store.Tx callback (like audit.Log.In). Its writes, and their secret.set
-// audit entries, join that transaction and roll back with it.
-func (v *Vault) In(st *store.Store) *Vault {
-	return &Vault{st: st, log: v.log.In(st), master: v.master}
+// New returns a Vault auditing to log, using master to wrap data keys.
+func New(log *audit.Log, master []byte) *Vault {
+	return &Vault{log: log, master: append([]byte(nil), master...)}
 }
 
 func dataKeyAAD(org string) []byte { return []byte("sheerglass:datakey:" + org) }
@@ -68,11 +62,24 @@ func secretAAD(org, app, name string) []byte { return []byte(org + "/" + app + "
 
 func target(app, name string) string { return app + "/" + name }
 
-// dataKey returns org's data key, creating and storing it if create is set.
-// Must be called inside a transaction when create is true.
-func (v *Vault) dataKey(ctx context.Context, tx *store.Store, org string, create bool) ([]byte, error) {
+// inScope refuses, with store.ErrOutOfScope, an app outside the handle's
+// apps: a pseudo-app (a name starting with _) is reached only through an
+// all-apps handle.
+func inScope(sc *store.Scoped, app, name string) error {
+	if err := sc.CheckApp(app); err != nil {
+		return fmt.Errorf("secrets: %s/%s/%s: %w", sc.Org(), app, name, err)
+	}
+	return nil
+}
+
+// dataKey returns the handle's organisation's data key, creating and
+// storing it if create is set. Must be called inside a transaction when
+// create is true. secret_data_keys is the organisation's alone: any handle
+// on it reaches the key, and the key alone reveals nothing.
+func (v *Vault) dataKey(ctx context.Context, sc *store.Scoped, create bool) ([]byte, error) {
+	org := sc.Org()
 	var wrapped []byte
-	err := tx.Q().QueryRowContext(ctx, `SELECT wrapped FROM secret_data_keys WHERE org_id=?`, org).Scan(&wrapped)
+	err := sc.Q().QueryRowContext(ctx, `SELECT wrapped FROM secret_data_keys WHERE org_id=@sg_org`).Scan(&wrapped)
 	switch {
 	case err == nil:
 		k, err := open(v.master, wrapped, dataKeyAAD(org))
@@ -93,15 +100,25 @@ func (v *Vault) dataKey(ctx context.Context, tx *store.Store, org string, create
 	if err != nil {
 		return nil, fmt.Errorf("secrets: wrap data key for org %q: %w", org, err)
 	}
-	if _, err := tx.Q().ExecContext(ctx, `INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(?,?,?)`,
-		org, wrapped, time.Now().UnixNano()); err != nil {
+	if _, err := sc.Q().ExecContext(ctx, `INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(@sg_org, @wrapped, @at)`,
+		sql.Named("wrapped", wrapped), sql.Named("at", time.Now().UnixNano())); err != nil {
 		return nil, fmt.Errorf("secrets: store data key for org %q: %w", org, err)
 	}
 	return k, nil
 }
 
-func (v *Vault) put(ctx context.Context, tx *store.Store, org, app, name, value, source, actor string) error {
-	k, err := v.dataKey(ctx, tx, org, true)
+// audit appends e to the handle's organisation's chain inside the
+// handle's transaction (tx is a handle sc.Tx gave).
+func (v *Vault) audit(ctx context.Context, tx *store.Scoped, e audit.Entry) error {
+	e.OrgID = tx.Org()
+	_, err := v.log.In(tx.TxStore()).Append(ctx, e)
+	return err
+}
+
+// put writes a secret through tx, a handle in a transaction, and audits it.
+func (v *Vault) put(ctx context.Context, tx *store.Scoped, app, name, value, source, actor string) error {
+	org := tx.Org()
+	k, err := v.dataKey(ctx, tx, true)
 	if err != nil {
 		return err
 	}
@@ -109,16 +126,28 @@ func (v *Vault) put(ctx context.Context, tx *store.Store, org, app, name, value,
 	if err != nil {
 		return fmt.Errorf("secrets: encrypt %s/%s/%s: %w", org, app, name, err)
 	}
-	if _, err := tx.Q().ExecContext(ctx, `INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at)
-		VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(org_id, app, name) DO UPDATE SET
-			ciphertext=excluded.ciphertext, source=excluded.source,
-			set_by=excluded.set_by, set_at=excluded.set_at`,
-		org, app, name, ct, source, actor, time.Now().UnixNano()); err != nil {
+	at := time.Now().UnixNano()
+	res, err := tx.Q().ExecContext(ctx, `UPDATE secrets SET ciphertext=@ct, source=@source, set_by=@by, set_at=@at
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND name=@name`,
+		sql.Named("ct", ct), sql.Named("source", source), sql.Named("by", actor), sql.Named("at", at),
+		sql.Named("app", app), sql.Named("name", name))
+	if err != nil {
 		return fmt.Errorf("secrets: store %s/%s/%s: %w", org, app, name, err)
 	}
-	_, err = v.log.In(tx).Append(ctx, audit.Entry{
-		OrgID: org, Actor: actor, Action: "secret.set", Target: target(app, name),
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("secrets: store %s/%s/%s: %w", org, app, name, err)
+	}
+	if n == 0 {
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at)
+			VALUES(@sg_org, @app, @name, @ct, @source, @by, @at)`,
+			sql.Named("app", app), sql.Named("name", name), sql.Named("ct", ct),
+			sql.Named("source", source), sql.Named("by", actor), sql.Named("at", at)); err != nil {
+			return fmt.Errorf("secrets: store %s/%s/%s: %w", org, app, name, err)
+		}
+	}
+	err = v.audit(ctx, tx, audit.Entry{
+		Actor: actor, Action: "secret.set", Target: target(app, name),
 		Data: map[string]any{"app": app, "name": name, "source": source},
 	})
 	if err != nil {
@@ -128,17 +157,19 @@ func (v *Vault) put(ctx context.Context, tx *store.Store, org, app, name, value,
 }
 
 // get decrypts a secret. It returns store.ErrNotFound (wrapped) if absent.
-func (v *Vault) get(ctx context.Context, tx *store.Store, org, app, name string) (string, error) {
+func (v *Vault) get(ctx context.Context, sc *store.Scoped, app, name string) (string, error) {
+	org := sc.Org()
 	var ct []byte
-	err := tx.Q().QueryRowContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app=? AND name=?`,
-		org, app, name).Scan(&ct)
+	err := sc.Q().QueryRowContext(ctx, `SELECT ciphertext FROM secrets
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND name=@name`,
+		sql.Named("app", app), sql.Named("name", name)).Scan(&ct)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("secrets: %s/%s/%s: %w", org, app, name, store.ErrNotFound)
 	}
 	if err != nil {
 		return "", fmt.Errorf("secrets: load %s/%s/%s: %w", org, app, name, err)
 	}
-	k, err := v.dataKey(ctx, tx, org, false)
+	k, err := v.dataKey(ctx, sc, false)
 	if err != nil {
 		return "", err
 	}
@@ -149,19 +180,29 @@ func (v *Vault) get(ctx context.Context, tx *store.Store, org, app, name string)
 	return string(pt), nil
 }
 
-// Set stores (or rotates) a secret and audits secret.set with its name only.
-func (v *Vault) Set(ctx context.Context, org, app, name, value, actor string) error {
-	return v.st.Tx(ctx, func(tx *store.Store) error {
-		return v.put(ctx, tx, org, app, name, value, SourceCLI, actor)
+// Set stores (or rotates) a secret and audits secret.set with its name
+// only. Through a handle from sc.Tx it joins that transaction.
+func (v *Vault) Set(ctx context.Context, sc *store.Scoped, app, name, value, actor string) error {
+	if err := inScope(sc, app, name); err != nil {
+		return err
+	}
+	return sc.Tx(ctx, func(tx *store.Scoped) error {
+		return v.put(ctx, tx, app, name, value, SourceCLI, actor)
 	})
 }
 
 // Delete removes a secret, if there is one, and audits secret.delete with
 // its name only. It reports whether there was one.
-func (v *Vault) Delete(ctx context.Context, org, app, name, actor string) (bool, error) {
+func (v *Vault) Delete(ctx context.Context, sc *store.Scoped, app, name, actor string) (bool, error) {
+	if err := inScope(sc, app, name); err != nil {
+		return false, err
+	}
+	org := sc.Org()
 	var found bool
-	err := v.st.Tx(ctx, func(tx *store.Store) error {
-		res, err := tx.Q().ExecContext(ctx, `DELETE FROM secrets WHERE org_id=? AND app=? AND name=?`, org, app, name)
+	err := sc.Tx(ctx, func(tx *store.Scoped) error {
+		res, err := tx.Q().ExecContext(ctx, `DELETE FROM secrets
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND name=@name`,
+			sql.Named("app", app), sql.Named("name", name))
 		if err != nil {
 			return fmt.Errorf("secrets: delete %s/%s/%s: %w", org, app, name, err)
 		}
@@ -170,8 +211,8 @@ func (v *Vault) Delete(ctx context.Context, org, app, name, actor string) (bool,
 			return err
 		}
 		found = true
-		_, err = v.log.In(tx).Append(ctx, audit.Entry{
-			OrgID: org, Actor: actor, Action: "secret.delete", Target: target(app, name),
+		err = v.audit(ctx, tx, audit.Entry{
+			Actor: actor, Action: "secret.delete", Target: target(app, name),
 			Data: map[string]any{"app": app, "name": name},
 		})
 		if err != nil {
@@ -183,20 +224,27 @@ func (v *Vault) Delete(ctx context.Context, org, app, name, actor string) (bool,
 }
 
 // Resolve returns a secret's value for internal use. It is not audited.
-func (v *Vault) Resolve(ctx context.Context, org, app, name string) (string, error) {
-	return v.get(ctx, v.st, org, app, name)
+func (v *Vault) Resolve(ctx context.Context, sc *store.Scoped, app, name string) (string, error) {
+	if err := inScope(sc, app, name); err != nil {
+		return "", err
+	}
+	return v.get(ctx, sc, app, name)
 }
 
 // Reveal returns a secret's value to a person and audits secret.reveal.
-func (v *Vault) Reveal(ctx context.Context, org, app, name, actor string) (string, error) {
+func (v *Vault) Reveal(ctx context.Context, sc *store.Scoped, app, name, actor string) (string, error) {
+	if err := inScope(sc, app, name); err != nil {
+		return "", err
+	}
+	org := sc.Org()
 	var val string
-	err := v.st.Tx(ctx, func(tx *store.Store) error {
+	err := sc.Tx(ctx, func(tx *store.Scoped) error {
 		var err error
-		if val, err = v.get(ctx, tx, org, app, name); err != nil {
+		if val, err = v.get(ctx, tx, app, name); err != nil {
 			return err
 		}
-		_, err = v.log.In(tx).Append(ctx, audit.Entry{
-			OrgID: org, Actor: actor, Action: "secret.reveal", Target: target(app, name),
+		err = v.audit(ctx, tx, audit.Entry{
+			Actor: actor, Action: "secret.reveal", Target: target(app, name),
 			Data: map[string]any{"app": app, "name": name},
 		})
 		if err != nil {
@@ -211,9 +259,14 @@ func (v *Vault) Reveal(ctx context.Context, org, app, name, actor string) (strin
 }
 
 // List returns an app's secrets, sorted by name, with values masked.
-func (v *Vault) List(ctx context.Context, org, app string) ([]Masked, error) {
-	rows, err := v.st.Q().QueryContext(ctx, `SELECT name, source, set_by, set_at FROM secrets
-		WHERE org_id=? AND app=? ORDER BY name`, org, app)
+func (v *Vault) List(ctx context.Context, sc *store.Scoped, app string) ([]Masked, error) {
+	org := sc.Org()
+	if err := sc.CheckApp(app); err != nil {
+		return nil, fmt.Errorf("secrets: list %s/%s: %w", org, app, err)
+	}
+	rows, err := sc.Q().QueryContext(ctx, `SELECT name, source, set_by, set_at FROM secrets
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app ORDER BY name`,
+		sql.Named("app", app))
 	if err != nil {
 		return nil, fmt.Errorf("secrets: list %s/%s: %w", org, app, err)
 	}
@@ -239,13 +292,17 @@ func (v *Vault) List(ctx context.Context, org, app string) ([]Masked, error) {
 // (URL-safe base64, no padding) with Source "generated" if it does not exist.
 // An existing secret is returned unchanged, so the value is stable.
 // Its secret.set audit entry uses the system actor "sheerglass".
-func (v *Vault) Generate(ctx context.Context, org, app, name string, n int) (string, error) {
+func (v *Vault) Generate(ctx context.Context, sc *store.Scoped, app, name string, n int) (string, error) {
+	org := sc.Org()
 	if n <= 0 {
 		return "", fmt.Errorf("secrets: generate %s/%s/%s: byte count must be positive", org, app, name)
 	}
+	if err := inScope(sc, app, name); err != nil {
+		return "", err
+	}
 	var val string
-	err := v.st.Tx(ctx, func(tx *store.Store) error {
-		existing, err := v.get(ctx, tx, org, app, name)
+	err := sc.Tx(ctx, func(tx *store.Scoped) error {
+		existing, err := v.get(ctx, tx, app, name)
 		if err == nil {
 			val = existing
 			return nil
@@ -258,7 +315,7 @@ func (v *Vault) Generate(ctx context.Context, org, app, name string, n int) (str
 			return fmt.Errorf("secrets: generate %s/%s/%s: %w", org, app, name, err)
 		}
 		val = base64.RawURLEncoding.EncodeToString(buf)
-		return v.put(ctx, tx, org, app, name, val, SourceGenerated, generatorActor)
+		return v.put(ctx, tx, app, name, val, SourceGenerated, generatorActor)
 	})
 	if err != nil {
 		return "", err
@@ -266,10 +323,13 @@ func (v *Vault) Generate(ctx context.Context, org, app, name string, n int) (str
 	return val, nil
 }
 
-// Apps lists the apps that hold at least one secret, sorted, the platform's
-// included.
-func (v *Vault) Apps(ctx context.Context, org string) ([]string, error) {
-	rows, err := v.st.Q().QueryContext(ctx, `SELECT DISTINCT app FROM secrets WHERE org_id=? ORDER BY app`, org)
+// Apps lists, sorted, the handle's apps that hold at least one secret. The
+// pseudo-apps (the platform's, names starting with _) are listed only to an
+// all-apps handle.
+func (v *Vault) Apps(ctx context.Context, sc *store.Scoped) ([]string, error) {
+	org := sc.Org()
+	rows, err := sc.Q().QueryContext(ctx, `SELECT DISTINCT app FROM secrets
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app`)
 	if err != nil {
 		return nil, fmt.Errorf("secrets: list apps of %s: %w", org, err)
 	}
@@ -283,4 +343,45 @@ func (v *Vault) Apps(ctx context.Context, org string) ([]string, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// Source is the vault bound to a handle, for a resolver that names the
+// organisation with each secret (resolve.SecretSource).
+type Source struct {
+	v  *Vault
+	sc *store.Scoped
+}
+
+// Source returns the vault bound to sc.
+func (v *Vault) Source(sc *store.Scoped) Source { return Source{v: v, sc: sc} }
+
+// Resolve resolves a secret through the bound handle. An organisation other
+// than the handle's is store.ErrOutOfScope.
+func (s Source) Resolve(ctx context.Context, org, app, name string) (string, error) {
+	if s.v == nil || s.sc == nil || org != s.sc.Org() {
+		return "", fmt.Errorf("secrets: %s/%s/%s: %w", org, app, name, store.ErrOutOfScope)
+	}
+	return s.v.Resolve(ctx, s.sc, app, name)
+}
+
+// Orgs is the vault reached by organisation, for SheerGlass's own parts
+// that name the organisation with each secret (the managed-Postgres
+// driver, the Cloudflare token reader): each call goes through the handle
+// open returns for that organisation.
+type Orgs struct {
+	v    *Vault
+	open func(org string) *store.Scoped
+}
+
+// Orgs returns the vault reached through open.
+func (v *Vault) Orgs(open func(org string) *store.Scoped) Orgs { return Orgs{v: v, open: open} }
+
+// Resolve is Vault.Resolve through org's handle.
+func (o Orgs) Resolve(ctx context.Context, org, app, name string) (string, error) {
+	return o.v.Resolve(ctx, o.open(org), app, name)
+}
+
+// Generate is Vault.Generate through org's handle.
+func (o Orgs) Generate(ctx context.Context, org, app, name string, n int) (string, error) {
+	return o.v.Generate(ctx, o.open(org), app, name, n)
 }

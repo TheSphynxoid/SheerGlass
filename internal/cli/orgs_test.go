@@ -39,7 +39,7 @@ func realServer(t *testing.T) (*harness, *store.Store) {
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	hs := httptest.NewServer(api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(st, log, master)}).Handler())
+	hs := httptest.NewServer(api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(log, master)}).Handler())
 	t.Cleanup(hs.Close)
 	if _, err := st.EnsureOrg(ctx, api.DefaultOrg); err != nil {
 		t.Fatal(err)

@@ -340,7 +340,7 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 		t.Errorf("membership = %+v, %v", m, err)
 	}
 	// The seed is in the vault, under the account's id.
-	stored, err := f.vault.Resolve(ctx, platformOrg, "_accounts", "TOTP_"+strings.ToUpper(id))
+	stored, err := f.vault.Resolve(ctx, allApps(f.st, platformOrg), "_accounts", "TOTP_"+strings.ToUpper(id))
 	if err != nil || stored == "" {
 		t.Fatalf("vault seed: %v", err)
 	}

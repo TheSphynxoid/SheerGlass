@@ -279,21 +279,23 @@ func (s *Service) ListSecrets(ctx context.Context, a Actor, app string) ([]Secre
 	if err := s.requireMember(ctx, a, "ListSecrets"); err != nil {
 		return nil, err
 	}
-	org := a.Org
 	if app != backup.PlatformApp {
 		if err := checkApp(app); err != nil {
 			return nil, err
 		}
 	}
-	ms, err := s.vault.List(ctx, org, app)
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return nil, err
+	}
+	ms, err := s.vault.List(ctx, sc, app)
+	if errors.Is(err, store.ErrOutOfScope) {
+		return nil, serviceErr(KindNotFound, "app %q not found", app)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if len(ms) == 0 && app != backup.PlatformApp {
-		sc, err := s.scope(ctx, a, authz.AppRead)
-		if err != nil {
-			return nil, err
-		}
 		if _, _, err := sc.LatestSpec(ctx, app); errors.Is(err, store.ErrNotFound) {
 			return nil, serviceErr(KindNotFound, "app %q not found", app)
 		} else if err != nil {
@@ -305,7 +307,7 @@ func (s *Service) ListSecrets(ctx context.Context, a Actor, app string) ([]Secre
 		out[i] = SecretInfo{Name: m.Name, UpdatedAt: m.SetAt}
 		if app == backup.PlatformApp {
 			out[i].ManagedBy = settingsGroupOf(m.Name)
-			if out[i].Box, err = s.boxSecret(ctx, org, m.Name); err != nil {
+			if out[i].Box, err = s.boxSecret(ctx, a.Org, m.Name); err != nil {
 				return nil, err
 			}
 		}
@@ -378,7 +380,7 @@ func settingsGroupOf(name string) string {
 // deployed (Apps lists only those with a spec). The platform's own is not
 // among them.
 func (s *Service) SecretApps(ctx context.Context, org string) ([]string, error) {
-	all, err := s.vault.Apps(ctx, org)
+	all, err := s.vault.Apps(ctx, s.systemScope(org))
 	if err != nil {
 		return nil, err
 	}

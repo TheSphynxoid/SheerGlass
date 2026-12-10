@@ -29,7 +29,7 @@ func noSecretsIn(t *testing.T, f *fixture, vs ...any) {
 	t.Helper()
 	ctx := context.Background()
 	secrets := []string{sessionSecret, dbPassword}
-	if local, err := f.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret); err == nil {
+	if local, err := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret); err == nil {
 		secrets = append(secrets, local)
 	}
 	var texts []string

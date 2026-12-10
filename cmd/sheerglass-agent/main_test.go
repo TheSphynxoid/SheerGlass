@@ -332,7 +332,7 @@ func newKeyPlane(t *testing.T) *keyPlane {
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	vault := secrets.New(st, log, master)
+	vault := secrets.New(log, master)
 	h := api.New(api.Options{Store: st, Audit: log, Vault: vault, PollTimeout: 100 * time.Millisecond}).Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/assignment") {

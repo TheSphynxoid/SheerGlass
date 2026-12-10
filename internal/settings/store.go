@@ -99,7 +99,7 @@ func (s *Store) Load(ctx context.Context, org string) (*Snapshot, map[string]Row
 	if err != nil {
 		return nil, nil, err
 	}
-	set, err := secretsSet(ctx, s.vault, org)
+	set, err := secretsSet(ctx, s.st, s.vault, org)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -233,12 +233,12 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor, org, key string, value 
 	defer s.lock(org)()
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		changed = false
-		v := s.vault.In(tx)
+		v := s.vault
 		rows, err := readRows(ctx, tx, org)
 		if err != nil {
 			return err
 		}
-		set, err := secretsSet(ctx, v, org)
+		set, err := secretsSet(ctx, tx, v, org)
 		if err != nil {
 			return err
 		}
@@ -294,7 +294,7 @@ func actionText(e Entry) string {
 func (s *Store) commit(ctx context.Context, actor, org string, values map[string]json.RawMessage) (*Snapshot, []Change, error) {
 	var p *saveplan
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		v := s.vault.In(tx)
+		v := s.vault
 		var err error
 		if p, err = plan(ctx, tx, v, org, values, false); err != nil {
 			return err
@@ -321,8 +321,9 @@ func (s *Store) commit(ctx context.Context, actor, org string, values map[string
 	return p.snap, p.changes, nil
 }
 
-// write stores p's changes through tx and v (bound to tx): rows, resets and
-// vault writes. It returns the changes as an audit entry lists them.
+// write stores p's changes through tx: rows, resets and vault writes (v
+// writes through a handle on tx). It returns the changes as an audit entry
+// lists them.
 func write(ctx context.Context, tx *store.Store, v *secrets.Vault, actor, org string, p *saveplan) ([]map[string]any, error) {
 	now := time.Now().UnixNano()
 	logged := make([]map[string]any, 0, len(p.changes))
@@ -330,7 +331,7 @@ func write(ctx context.Context, tx *store.Store, v *secrets.Vault, actor, org st
 		e, _ := Lookup(c.Key)
 		switch {
 		case c.Secret:
-			if err := v.Set(ctx, org, PlatformApp, e.VaultName, p.secrets[c.Key], actor); err != nil {
+			if err := v.Set(ctx, vaultScope(tx, org), PlatformApp, e.VaultName, p.secrets[c.Key], actor); err != nil {
 				return nil, fmt.Errorf("settings: save %s to the vault: %w", c.Key, err)
 			}
 			logged = append(logged, map[string]any{"key": c.Key, "secret": true})
@@ -448,7 +449,7 @@ func plan(ctx context.Context, q *store.Store, v *secrets.Vault, org string, val
 	if err != nil {
 		return nil, err
 	}
-	set, err := secretsSet(ctx, v, org)
+	set, err := secretsSet(ctx, q, v, org)
 	if err != nil {
 		return nil, err
 	}
@@ -545,10 +546,18 @@ func readRows(ctx context.Context, q *store.Store, org string) (map[string]Row, 
 	return out, nil
 }
 
+// vaultScope is the vault's handle for org's secret settings, on q (a
+// transaction's store joins it). They live under the pseudo-app
+// PlatformApp, which only an all-apps handle reaches. Settings take an
+// organisation, not a handle, until they take one themselves.
+func vaultScope(q *store.Store, org string) *store.Scoped {
+	return q.For(store.NewScope(org, store.AppSet{All: true}))
+}
+
 // secretsSet says, by setting key, which secret settings org has in the
-// vault.
-func secretsSet(ctx context.Context, v *secrets.Vault, org string) (map[string]bool, error) {
-	ms, err := v.List(ctx, org, PlatformApp)
+// vault, read through q.
+func secretsSet(ctx context.Context, q *store.Store, v *secrets.Vault, org string) (map[string]bool, error) {
+	ms, err := v.List(ctx, vaultScope(q, org), PlatformApp)
 	if err != nil {
 		return nil, fmt.Errorf("settings: list secret settings of org %q: %w", org, err)
 	}

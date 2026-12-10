@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // registrarFake is the part of Cloudflare the zone picker uses: the zones
@@ -116,7 +117,7 @@ func newZonesFixtureUI(t *testing.T, uiOpt func(o *Options)) (*secretsFixture, *
 		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
 		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
 		o.SettingsStore = ss
-		o.Data = postgres.New(o.Vault, postgres.Options{})
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 		o.Cloudflare = reg
 	}, uiOpt)
 	f.signIn(t)

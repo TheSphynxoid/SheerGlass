@@ -34,9 +34,9 @@ func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.
 	var pw string
 	var err error
 	if generate {
-		pw, err = s.vault.Generate(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret, localPasswordBytes)
+		pw, err = s.vault.Generate(ctx, s.systemScope(org), backup.PlatformApp, backup.LocalPasswordSecret, localPasswordBytes)
 	} else {
-		pw, err = s.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret)
+		pw, err = s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, backup.LocalPasswordSecret)
 	}
 	switch {
 	case err == nil:
@@ -45,7 +45,7 @@ func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.
 		return nil, err
 	}
 	for _, t := range snap.Backup.Targets {
-		pw, err := s.vault.Resolve(ctx, org, backup.PlatformApp, t.PasswordSecret)
+		pw, err := s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, t.PasswordSecret)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}

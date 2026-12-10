@@ -51,7 +51,7 @@ func newBox(t *testing.T) *box {
 		t.Fatal(err)
 	}
 	log := audit.New(b.st)
-	vault := secrets.New(b.st, log, master)
+	vault := secrets.New(log, master)
 	b.svc = api.NewService(api.Options{Store: b.st, Audit: log, Vault: vault})
 	return b
 }

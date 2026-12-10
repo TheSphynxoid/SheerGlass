@@ -111,6 +111,18 @@ func (sc *Scoped) In(tx *Store) *Scoped {
 	return &Scoped{st: tx, scope: sc.scope, names: &appNames{}}
 }
 
+// TxStore returns the transaction a handle from Tx (or In) is bound to, or
+// nil for a handle outside one. It exists so the audit log, which still
+// takes a Store (audit.Log.In), appends inside the handle's transaction:
+// the vault's records and their audit entries commit together. Raw SQL on
+// it is still refused outside the store (TestStoreScopedOnly).
+func (sc *Scoped) TxStore() *Store {
+	if !sc.st.tx {
+		return nil
+	}
+	return sc.st
+}
+
 // Tx runs fn in a transaction, with a handle of the same scope bound to it.
 // Nested calls join the outer transaction.
 func (sc *Scoped) Tx(ctx context.Context, fn func(*Scoped) error) error {

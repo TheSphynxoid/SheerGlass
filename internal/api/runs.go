@@ -171,7 +171,7 @@ func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (
 	}
 	return &runInputs{app: a, live: live, in: resolve.Input{
 		Org: org, App: a, Images: maps.Clone(live), Overrides: ovr, Nodes: nodes,
-		Sizes: snap.Sizes, Vault: s.vault, Data: s.data, PlatformEnv: platformEnv(snap, org, app),
+		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	}}, nil
 }
 
@@ -352,7 +352,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		if err := checkSecretName(n); err != nil {
 			return RunInfo{}, err
 		}
-		if _, err := s.vault.Resolve(ctx, a.Org, app, n); errors.Is(err, store.ErrNotFound) {
+		if _, err := s.vault.Resolve(ctx, sc, app, n); errors.Is(err, store.ErrNotFound) {
 			return RunInfo{}, serviceErr(KindNotFound, "secret %s is not set for %s", n, app)
 		} else if err != nil {
 			return RunInfo{}, fmt.Errorf("run: secret %s of %s: %w", n, app, err)
@@ -889,7 +889,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	}
 	maps.Copy(env, r.PendingEnv)
 	for _, n := range r.SecretNames {
-		v, err := s.vault.Resolve(ctx, r.Org, r.App, n)
+		v, err := s.vault.Resolve(ctx, s.systemScope(r.Org), r.App, n)
 		if errors.Is(err, store.ErrNotFound) {
 			return NodeRun{}, fmt.Sprintf("could not prepare the run: secret %s is not set for %s", n, r.App), nil
 		}

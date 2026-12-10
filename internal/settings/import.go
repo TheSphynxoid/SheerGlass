@@ -72,12 +72,12 @@ func Import(ctx context.Context, s *Store, org string, l *config.Legacy, readFil
 	}
 	res := ImportResult{Warnings: warnings}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		v := s.vault.In(tx)
+		v := s.vault
 		rows, err := readRows(ctx, tx, org)
 		if err != nil {
 			return err
 		}
-		set, err := secretsSet(ctx, v, org)
+		set, err := secretsSet(ctx, tx, v, org)
 		if err != nil {
 			return err
 		}

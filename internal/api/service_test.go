@@ -686,7 +686,7 @@ func TestChecklistItems(t *testing.T) {
 		t.Error("recovery-key not done after confirming")
 	}
 	local := config.TargetConf{Name: "local2", Repo: "/srv/restic", PasswordSecret: "LOCAL_PW"}
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, "LOCAL_PW", "pw", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, "LOCAL_PW", "pw", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	mustSaveSettings(t, f, map[string]any{"backup.targets": []config.TargetConf{local}, "backup.self_target": nil}, false)
@@ -694,7 +694,7 @@ func TestChecklistItems(t *testing.T) {
 		t.Error("offbox-backup done with no self target")
 	}
 	b2 := b2Conf.Targets[0]
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, b2.PasswordSecret, b2Password, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, b2.PasswordSecret, b2Password, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	mustSaveSettings(t, f, map[string]any{"backup.targets": []config.TargetConf{b2}}, false)
@@ -761,7 +761,7 @@ func TestChecklistNoNodes(t *testing.T) {
 	}
 	defer st.Close()
 	log := audit.New(st)
-	svc := NewService(Options{Store: st, Audit: log, Vault: secrets.New(st, log, make([]byte, secrets.KeySize))})
+	svc := NewService(Options{Store: st, Audit: log, Vault: secrets.New(log, make([]byte, secrets.KeySize))})
 	items, err := svc.Checklist(context.Background(), DefaultOrg)
 	if err != nil {
 		t.Fatal(err)

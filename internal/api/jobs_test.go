@@ -19,7 +19,7 @@ func jobsGalerie(t *testing.T, jobsYAML string) *fixture {
 	t.Helper()
 	f := newFixture(t, time.Second)
 	f.deployJobs(t, jobsYAML)
-	if err := f.vault.Set(context.Background(), org, "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f

@@ -31,8 +31,10 @@ type site struct{ file, fn string }
 var scopeAllowlist = []allowed{
 	{"internal/api/access.go", "loadAccessIn", "loading a principal's access reads its own membership and bindings, with no apps, before any access exists"},
 	{"internal/api/authz/storescope.go", "StoreScope", "the check's own scope"},
-	{"internal/api/bootstrap.go", "ClaimOwner", "the box's first owner is written before anyone holds access, with no apps"},
+	{"internal/api/bootstrap.go", "ClaimOwner", "the box's first owner is written before anyone holds access, with no apps; its TOTP seed goes to the platform organisation's pseudo-app _accounts, which only an all-apps handle reaches"},
 	{"internal/api/scope.go", "Service.systemScope", "SheerGlass's own work on every app; each caller is listed in systemScopeCallers (TestSystemScopeCallersListed)"},
+	{"cmd/sheerglassd/main.go", "systemVault", "SheerGlass's own vault readers that name an organisation per call: the managed-Postgres driver (resource passwords, for a deploy that checked its caller) and the Cloudflare token reader (the _platform pseudo-app)"},
+	{"internal/settings/store.go", "vaultScope", "settings take an organisation until they take a handle (Task 7); their secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
 // storeExceptions: *Store methods (and the store's other functions) that
@@ -67,7 +69,7 @@ var storeExceptions = []allowed{
 // maxTransitional is how many entries transitional holds, exactly. It only
 // falls: lower it in the commit that removes an entry. Raising it, or
 // adding an entry, needs the owner's review.
-const maxTransitional = 87
+const maxTransitional = 81
 
 // transitional lists the sites that reached owned tables without a handle
 // when the handle arrived: raw (*Store).Q and DB outside the store, SQL
@@ -131,12 +133,6 @@ var transitional = []site{
 	{"internal/audit/audit.go", "Log.Append"},
 	{"internal/audit/audit.go", "Log.List"},
 	{"internal/audit/audit.go", "Log.Verify"},
-	{"internal/secrets/secrets.go", "Vault.Apps"},
-	{"internal/secrets/secrets.go", "Vault.Delete"},
-	{"internal/secrets/secrets.go", "Vault.List"},
-	{"internal/secrets/secrets.go", "Vault.dataKey"},
-	{"internal/secrets/secrets.go", "Vault.get"},
-	{"internal/secrets/secrets.go", "Vault.put"},
 	{"internal/settings/store.go", "Store.Empty"},
 	{"internal/settings/store.go", "Store.SaveReadOnly"},
 	{"internal/settings/store.go", "readRows"},

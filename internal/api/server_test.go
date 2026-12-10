@@ -140,7 +140,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	vault := secrets.New(st, log, master)
+	vault := secrets.New(log, master)
 	ss := settings.NewStore(st, vault, log)
 	holder := settings.NewHolder(org, ss.Snapshot)
 	conf := fixtureConf{
@@ -185,7 +185,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	}
 	f.node = testClient(t, hs.URL, reg.NodeToken)
 	f.nodeTok = reg.NodeToken
-	if err := vault.Set(ctx, org, "galerie", "SESSION_SECRET", sessionSecret, "owner"); err != nil {
+	if err := vault.Set(ctx, allApps(st, org), "galerie", "SESSION_SECRET", sessionSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f

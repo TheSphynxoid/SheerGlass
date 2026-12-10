@@ -226,12 +226,12 @@ func (s *Service) readLegacyApp(ctx context.Context, org, app string) *legacyApp
 	if s.vault == nil {
 		return la
 	}
-	list, err := s.vault.List(ctx, org, app)
+	list, err := s.vault.List(ctx, s.systemScope(org), app)
 	if err != nil {
 		return la
 	}
 	for _, m := range list {
-		v, err := s.vault.Resolve(ctx, org, app, m.Name)
+		v, err := s.vault.Resolve(ctx, s.systemScope(org), app, m.Name)
 		if err != nil {
 			return la
 		}

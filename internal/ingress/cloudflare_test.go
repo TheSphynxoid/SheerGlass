@@ -414,13 +414,13 @@ func TestCloudflareTokenFromVault(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	vault := secrets.New(st, log, make([]byte, secrets.KeySize))
+	vault := secrets.New(log, make([]byte, secrets.KeySize))
 	ctx := context.Background()
-	if err := vault.Set(ctx, "default", "_platform", "CLOUDFLARE_API_TOKEN", apiToken, "owner"); err != nil {
+	if err := vault.Set(ctx, st.For(store.NewScope("default", store.AppSet{All: true})), "_platform", "CLOUDFLARE_API_TOKEN", apiToken, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	cf := NewCloudflare(accountID, func(ctx context.Context) (string, error) {
-		return vault.Resolve(ctx, "default", "_platform", "CLOUDFLARE_API_TOKEN")
+		return vault.Resolve(ctx, st.For(store.NewScope("default", store.AppSet{All: true})), "_platform", "CLOUDFLARE_API_TOKEN")
 	}, log, "default")
 	cf.BaseURL = hs.URL
 	if err := cf.EnsureCNAME(ctx, zoneID, "a.example.test", "t"); err != nil {
@@ -432,7 +432,7 @@ func TestCloudflareTokenFromVault(t *testing.T) {
 	// Rotate to a token the API refuses: the next call uses it, and the
 	// error does not carry it.
 	const wrong = "rotated-wr0ng-token"
-	if err := vault.Set(ctx, "default", "_platform", "CLOUDFLARE_API_TOKEN", wrong, "owner"); err != nil {
+	if err := vault.Set(ctx, st.For(store.NewScope("default", store.AppSet{All: true})), "_platform", "CLOUDFLARE_API_TOKEN", wrong, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	err = cf.EnsureCNAME(ctx, zoneID, "b.example.test", "t")
@@ -444,7 +444,7 @@ func TestCloudflareTokenFromVault(t *testing.T) {
 	}
 	// No token in the vault: the error says so, without a value.
 	if err := NewCloudflare(accountID, func(ctx context.Context) (string, error) {
-		return vault.Resolve(ctx, "other", "_platform", "CLOUDFLARE_API_TOKEN")
+		return vault.Resolve(ctx, st.For(store.NewScope("other", store.AppSet{All: true})), "_platform", "CLOUDFLARE_API_TOKEN")
 	}, log, "other").EnsureCNAME(ctx, zoneID, "c.example.test", "t"); err == nil {
 		t.Error("a missing token succeeded")
 	}

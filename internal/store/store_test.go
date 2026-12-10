@@ -526,3 +526,39 @@ func TestSpecsOverridesDeploymentsStayInScope(t *testing.T) {
 		t.Errorf("o1 d-b after PutDeployment = %+v, %v", d, err)
 	}
 }
+
+// TxStore is the handle's transaction inside Tx (writes through it join
+// and roll back with it) and nil outside one.
+func TestScopedTxStore(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	if sc.TxStore() != nil {
+		t.Fatal("a handle outside a transaction has a TxStore")
+	}
+	boom := errors.New("boom")
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		ts := tx.TxStore()
+		if ts == nil || !ts.tx {
+			t.Fatal("no transaction inside Tx")
+		}
+		if err := ts.Tx(ctx, func(inner *Store) error {
+			if inner != ts {
+				t.Error("a nested Tx on TxStore did not join the transaction")
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.EnsureApp(ctx, "shop"); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Tx err = %v", err)
+	}
+	if apps, err := sc.Apps(ctx); err != nil || len(apps) != 0 {
+		t.Fatalf("rolled-back app survived: %v, %v", apps, err)
+	}
+}

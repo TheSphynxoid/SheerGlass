@@ -135,7 +135,7 @@ func (s *Service) SelfBackupTarget(ctx context.Context, org string) (*model.Back
 	if !ok {
 		return nil, nil
 	}
-	pw, err := s.vault.Resolve(ctx, org, backup.PlatformApp, t.PasswordSecret)
+	pw, err := s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, t.PasswordSecret)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, fmt.Errorf("backup target %q has no password: set the secret %s/%s", t.Name, backup.PlatformApp, t.PasswordSecret)
 	}

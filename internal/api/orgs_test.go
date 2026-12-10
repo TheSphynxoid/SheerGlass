@@ -512,7 +512,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	admin.Access = testAccess(o.ID, ann.Account, RoleAdmin)
 	wantKind(t, "admin deletes", svc.DeleteOrg(ctx, admin), KindForbidden)
 	// Its secrets, settings and tokens go with it.
-	if err := f.vault.Set(ctx, o.ID, "web", "KEY", "s3cret-value", "ann"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, o.ID), "web", "KEY", "s3cret-value", "ann"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES(?, 'domain', '"acme.test"', 1, 'ann')`, o.ID); err != nil {

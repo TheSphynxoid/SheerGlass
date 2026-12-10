@@ -265,7 +265,7 @@ func (s *Service) registryLogin(ctx context.Context, org, image string) (*model.
 		}
 		user = DefaultRegistryUser
 	}
-	token, err := s.vault.Resolve(ctx, org, backup.PlatformApp, settings.RegistryPullTokenVault)
+	token, err := s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, settings.RegistryPullTokenVault)
 	if err != nil {
 		return nil, fmt.Errorf("registry pull token: %w", err)
 	}

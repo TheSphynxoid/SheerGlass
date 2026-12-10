@@ -552,7 +552,7 @@ func TestRecomposeNamesBackupJobChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, gen := storedAssignment(t, f)
-	if err := f.vault.Set(ctx, org, "_platform", "B2_RESTIC_PASSWORD", "r0tated-b2-password", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "_platform", "B2_RESTIC_PASSWORD", "r0tated-b2-password", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"Updates backup jobs on box."}
@@ -679,7 +679,7 @@ func newRescheduleFixture(t *testing.T, conf config.BackupConf, rec *rescheduleR
 		o.Settings["backup.targets"] = conf.Targets
 		o.Settings["backup.self_target"] = conf.SelfTarget
 	})
-	if err := f.vault.Set(context.Background(), org, backup.PlatformApp, "B2_RESTIC_PASSWORD", b2Password, "owner"); err != nil {
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), backup.PlatformApp, "B2_RESTIC_PASSWORD", b2Password, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -717,7 +717,7 @@ func TestTargetsChangeReplansJobs(t *testing.T) {
 	ctx := context.Background()
 	without := slices.Clone(b2Conf.Targets)
 	with := append(slices.Clone(b2Conf.Targets), offsite)
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, offsite.PasswordSecret, "0ffsite-p4ssword", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, offsite.PasswordSecret, "0ffsite-p4ssword", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	mustSaveSettings(t, f, map[string]any{"backup.targets": with}, false)

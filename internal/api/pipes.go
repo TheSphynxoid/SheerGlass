@@ -110,7 +110,11 @@ func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, 
 	if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
 		return "", err
 	}
-	v, err := s.vault.Resolve(ctx, a.Org, app, name)
+	sc, err := s.scope(ctx, a, authz.SecretsRead)
+	if err != nil {
+		return "", err
+	}
+	v, err := s.vault.Resolve(ctx, sc, app, name)
 	if errors.Is(err, store.ErrNotFound) {
 		return "", serviceErr(KindNotFound, "secret %s/%s not found", app, name)
 	}
@@ -238,8 +242,12 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		return serviceErr(KindInvalid, "secret value is over %d bytes", maxFillValue)
 	}
 	ctx = a.with(ctx)
+	sc, err := s.scope(ctx, a, authz.SecretsWrite)
+	if err != nil {
+		return err
+	}
 	now := s.now()
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		h, err := s.ownHold(ctx, tx, a, id, now)
 		if err != nil {
 			return err
@@ -254,7 +262,7 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if err != nil {
 			return err
 		}
-		if err := s.vault.In(tx).Set(ctx, a.Org, app, name, value, a.Name); err != nil {
+		if err := s.vault.Set(ctx, sc.In(tx), app, name, value, a.Name); err != nil {
 			return err
 		}
 		if err := tx.FinishHold(ctx, id); err != nil {

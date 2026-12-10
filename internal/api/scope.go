@@ -104,6 +104,18 @@ var systemScopeCallers = map[string]string{
 	"startRunRule":            "judges whether the person has run the command before; the run checks the actor",
 	"revokeTokenRule":         "judges whose token a revocation names; RevokeToken checks the actor",
 
+	// The platform's own secrets: the vault's pseudo-apps (_platform,
+	// _accounts) are not apps, and only an all-apps handle reaches them.
+	"Service.backupTargets":     "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
+	"Service.SelfBackupTarget":  "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
+	"Service.directEntry":       "the DNS challenge token is a _platform secret, read for the box's own ingress",
+	"Service.prepareTunnel":     "the tunnel token is a _platform secret, read and stored for the box's own ingress",
+	"Service.tunnelToken":       "the tunnel token is a _platform secret, read for the box's own ingress",
+	"Service.registryLogin":     "the registry pull token is a _platform secret, handed to a node for SheerGlass's own pulls",
+	"Service.settingViews":      "says which secret settings are set (names only, never a value): they are _platform secrets",
+	"Service.SetPlatformSecret": "the box's own secret, in the default organisation's _platform; the method checks the operator itself (TestBoxSecretNeedsOperator)",
+	"Service.seeds":             "accounts' TOTP seeds live in the platform organisation's _accounts, read and written for the account itself, outside any organisation's access",
+
 	// Exported methods that take an organisation, not the caller.
 	"Service.Apps":         "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
 	"Service.App":          "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
@@ -114,4 +126,5 @@ var systemScopeCallers = map[string]string{
 	"Service.Status":       "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
 	"Service.PlanRedeploy": "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
 	"Service.AppDomains":   "takes an organisation, not the caller; its route checked the caller (until it takes the caller)",
+	"Service.SecretApps":   "takes an organisation, not the caller; its route checked the caller (until it takes the caller); the platform's own is dropped from its answer",
 }

@@ -599,7 +599,7 @@ func (s *Service) settingViews(ctx context.Context, org string, es []settings.En
 		if err != nil {
 			return nil, err
 		}
-		ms, err := s.vault.List(ctx, o, settings.PlatformApp)
+		ms, err := s.vault.List(ctx, s.systemScope(o), settings.PlatformApp)
 		if err != nil {
 			return nil, fmt.Errorf("settings: list secret settings of org %q: %w", o, err)
 		}

@@ -26,7 +26,7 @@ func TestDeployerCannotAddSecretReferences(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	for _, n := range []string{"API_KEY", "TOKEN"} {
-		if err := f.vault.Set(ctx, org, "blog", n, secretsValue, "owner"); err != nil {
+		if err := f.vault.Set(ctx, allApps(f.st, org), "blog", n, secretsValue, "owner"); err != nil {
 			t.Fatal(err)
 		}
 	}

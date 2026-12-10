@@ -165,7 +165,7 @@ func TestImportTokenFileToVault(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, _ := Lookup("cloudflare.api_token")
-	got, err := f.vault.Resolve(ctx, "default", PlatformApp, e.VaultName)
+	got, err := f.vault.Resolve(ctx, allApps(f.st, "default"), PlatformApp, e.VaultName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestImportInvalidValueWritesNothing(t *testing.T) {
 		if es := f.entries(t, "default", ""); len(es) != 0 {
 			t.Errorf("%s: audit entries = %d", c.name, len(es))
 		}
-		if ms, _ := f.vault.List(ctx, "default", PlatformApp); len(ms) != 0 {
+		if ms, _ := f.vault.List(ctx, allApps(f.st, "default"), PlatformApp); len(ms) != 0 {
 			t.Errorf("%s: vault holds %d secrets", c.name, len(ms))
 		}
 	}

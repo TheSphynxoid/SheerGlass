@@ -131,7 +131,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		redirect = "http://127.0.0.1:4312/cb"
 	)
 	keep(sessionSecret, pipeSrc, typedVal)
-	if err := f.vault.Set(ctx, org, "api", "KEY", pipeSrc, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "api", "KEY", pipeSrc, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleOwner)}

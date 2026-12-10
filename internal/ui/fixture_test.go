@@ -127,7 +127,7 @@ func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Option
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	vault := secrets.New(st, log, master)
+	vault := secrets.New(log, master)
 	clock := &fixClock{t: time.Now().UTC().Truncate(time.Second)}
 	o := api.Options{Store: st, Audit: log, Vault: vault, Version: "test", Now: clock.Now}
 	if opt != nil {

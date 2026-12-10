@@ -95,7 +95,7 @@ func newSignInServer(t *testing.T) *signInServer {
 		t.Fatal(err)
 	}
 	clock := &fakeClock{t: time.Now().UTC().Truncate(time.Second)} // tokens expire by the real clock
-	srv := api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(st, log, master), Now: clock.Now})
+	srv := api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(log, master), Now: clock.Now})
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	if _, err := st.EnsureOrg(ctx, api.DefaultOrg); err != nil {

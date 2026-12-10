@@ -117,7 +117,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
 		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
 		o.SettingsStore = ss
-		o.Data = postgres.New(o.Vault, postgres.Options{})
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 		if cf != nil {
 			o.Cloudflare = cf
 		}
@@ -171,7 +171,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	if err := f.svc.SetSecret(ctx, a, backup.PlatformApp, "B2_RESTIC_PASSWORD", s.secretValues["backup password"]); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := vault.Resolve(ctx, fixtureOrg, backup.PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != s.secretValues["cloudflare"] {
+	if got, err := vault.Resolve(ctx, allApps(f.st, fixtureOrg), backup.PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != s.secretValues["cloudflare"] {
 		t.Fatalf("_platform/CLOUDFLARE_API_TOKEN was not seeded: %v", err)
 	}
 	if err := f.svc.SetSecret(ctx, a, "galerie", "SESSION_SECRET", s.secretValues["app secret"]); err != nil {

@@ -551,7 +551,7 @@ func netOf(s spec.Service) string {
 // stored spec too when none is given. A failed read is an error, so a
 // rule that asks never takes an app for secretless when it cannot tell.
 func (s *Service) appHoldsSecrets(ctx context.Context, org, app string, specs ...*spec.App) (bool, error) {
-	ms, err := s.vault.List(ctx, org, app)
+	ms, err := s.vault.List(ctx, s.systemScope(org), app)
 	if err != nil {
 		return false, err
 	}

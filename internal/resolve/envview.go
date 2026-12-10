@@ -36,4 +36,4 @@ func EnvView(ctx context.Context, in Input) (map[string][]EnvVar, error) {
 	return env, nil
 }
 
-var _ SecretSource = (*secrets.Vault)(nil)
+var _ SecretSource = secrets.Source{}

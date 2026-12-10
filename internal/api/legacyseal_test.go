@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // asPre011 rewrites galerie's stored fragments and the node's stored
@@ -313,7 +314,7 @@ func TestPre011RotatedSecretIsToldByTheSpec(t *testing.T) {
 	f := sealedGalerie(t)
 	ctx := context.Background()
 	want := asPre011(t, f)
-	if err := f.vault.Set(ctx, org, "galerie", "SESSION_SECRET", "rotated-since-the-deploy", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "SESSION_SECRET", "rotated-since-the-deploy", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	f.keyNode(t)
@@ -419,14 +420,14 @@ func TestPre011UnparseableFragmentIsNeverServedInTheClear(t *testing.T) {
 func pgGalerie(t *testing.T) (*fixture, map[string][]string, string) {
 	t.Helper()
 	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
-		o.Data = postgres.New(o.Vault, postgres.Options{})
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 	})
 	ctx := context.Background()
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
 		t.Fatal(err)
 	}
 	markDone(t, f, "galerie")
-	pw, err := f.vault.Resolve(ctx, org, "galerie", "DB_PASSWORD")
+	pw, err := f.vault.Resolve(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,14 +442,14 @@ func pgGalerie(t *testing.T) (*fixture, map[string][]string, string) {
 func TestPre011BackfillCreatesNoSecret(t *testing.T) {
 	f, _, pw := pgGalerie(t)
 	ctx := context.Background()
-	if _, err := f.vault.Delete(ctx, org, "galerie", "DB_PASSWORD", "owner"); err != nil {
+	if _, err := f.vault.Delete(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	sets := countAction(f.auditActions(t), "secret.set")
 	if err := f.srv.service.ResealAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.vault.Resolve(ctx, org, "galerie", "DB_PASSWORD"); err == nil {
+	if _, err := f.vault.Resolve(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD"); err == nil {
 		t.Error("the backfill created DB_PASSWORD")
 	}
 	if n := countAction(f.auditActions(t), "secret.set"); n != sets {
@@ -468,7 +469,7 @@ func TestPre011BackfillCreatesNoSecret(t *testing.T) {
 func TestPre011RotatedDatabasePasswordIsToldByTheDriver(t *testing.T) {
 	f, want, pw := pgGalerie(t)
 	ctx := context.Background()
-	if err := f.vault.Set(ctx, org, "galerie", "DB_PASSWORD", "rotated-db-password", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", "rotated-db-password", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.srv.service.ResealAll(ctx); err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // htmxHeaders is what htmx sends with a form post.
@@ -404,7 +405,7 @@ func TestIgnoredKeysBanner(t *testing.T) {
 		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
 		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
 		o.SettingsStore = ss
-		o.Data = postgres.New(o.Vault, postgres.Options{})
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 		o.IgnoredKeys = []string{"domain", "cloudflare.api_token_file"}
 	})
 	f.signIn(t)

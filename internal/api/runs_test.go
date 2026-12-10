@@ -26,7 +26,7 @@ func runnableGalerie(t *testing.T) *fixture {
 	t.Helper()
 	f := deployedGalerie(t)
 	markDone(t, f, "galerie")
-	if err := f.vault.Set(context.Background(), org, "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -912,7 +912,7 @@ func TestFetchFailsWhenTheSpecCannotBeRead(t *testing.T) {
 func TestFetchFailsWhenAnEnvNameBecameASecret(t *testing.T) {
 	failAtFetch(t, func(f *fixture) {
 		ctx := context.Background()
-		if err := f.vault.Set(ctx, org, "galerie", "FOO", runExtraSecret, "owner"); err != nil {
+		if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "FOO", runExtraSecret, "owner"); err != nil {
 			t.Fatal(err)
 		}
 		raw := strings.Replace(galerieSpec(t), "secrets: [SESSION_SECRET]", "secrets: [SESSION_SECRET, FOO]", 1)

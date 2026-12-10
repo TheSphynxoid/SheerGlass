@@ -177,7 +177,10 @@ func ClaimOwner(ctx context.Context, st *store.Store, log *audit.Log, vault *sec
 		if err := tx.SetAccountTOTP(ctx, acc.ID, totpPending); err != nil {
 			return err
 		}
-		if err := vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
+		// The account's TOTP seed lives in the platform organisation's
+		// pseudo-app, which only an all-apps handle reaches.
+		seeds := tx.For(store.NewScope(platformOrg, store.AppSet{All: true}))
+		if err := vault.Set(ctx, seeds, accountsApp, totpSecretName(acc.ID),
 			base64.RawStdEncoding.EncodeToString(secret), name); err != nil {
 			return err
 		}

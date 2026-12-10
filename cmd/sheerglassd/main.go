@@ -610,7 +610,8 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 
 func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master []byte, legacy *config.Legacy, logw io.Writer) (*server, error) {
 	log := audit.New(st)
-	vault := secrets.New(st, log, master)
+	vault := secrets.New(log, master)
+	system := systemVault(st, vault)
 	ss := settings.NewStore(st, vault, log)
 	res, err := settings.Import(ctx, ss, cfg.OrgDefault, legacy, os.ReadFile)
 	if err != nil {
@@ -637,7 +638,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		return nil, err
 	}
 	opts := api.Options{
-		Store: st, Audit: log, Vault: vault, Data: newDataDriver(vault, holder),
+		Store: st, Audit: log, Vault: vault, Data: newDataDriver(system, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
 		UpdatePaths: serverUpdatePaths(cfg.StateDir),
 		// The public listener tells Status whether the proxies reach it.
@@ -649,7 +650,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 			// The token is read from the org's vault on every call.
 			e, _ := settings.Lookup("cloudflare.api_token")
 			return ingress.NewCloudflare(cf.AccountID, func(ctx context.Context) (string, error) {
-				return vault.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
+				return system.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
 			}, log, org)
 		},
 	}
@@ -660,10 +661,21 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	return &server{cfg: cfg, st: st, holder: holder, opts: opts}, nil
 }
 
+// systemVault is the vault for SheerGlass's own parts that name an
+// organisation with each secret: the managed-Postgres driver (an app's
+// generated resource passwords, for a deploy that checked its caller) and
+// the Cloudflare token reader (the _platform pseudo-app, which only an
+// all-apps handle reaches).
+func systemVault(st *store.Store, v *secrets.Vault) secrets.Orgs {
+	return v.Orgs(func(org string) *store.Scoped {
+		return st.For(store.NewScope(org, store.AppSet{All: true}))
+	})
+}
+
 // newDataDriver runs managed PostgreSQL with the limits of the org's
 // "small" size, read from its settings at each deploy (an error when sizes
 // has no small entry), keeping passwords in vault.
-func newDataDriver(vault *secrets.Vault, holder *settings.Holder) *postgres.Driver {
+func newDataDriver(vault secrets.Orgs, holder *settings.Holder) *postgres.Driver {
 	return postgres.New(vault, postgres.Options{Size: func(ctx context.Context, org string) (config.Size, error) {
 		snap, err := holder.For(ctx, org)
 		if err != nil {

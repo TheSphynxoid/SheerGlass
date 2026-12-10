@@ -25,7 +25,7 @@ func newFreshFixture(t *testing.T) *secretsFixture {
 		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
 		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
 		o.SettingsStore = ss
-		o.Data = postgres.New(o.Vault, postgres.Options{})
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 	})
 	f.signIn(t)
 	return &secretsFixture{uiFixture: f, secretValues: map[string]string{}}

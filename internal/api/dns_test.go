@@ -108,7 +108,7 @@ func TestDNSViewListsRoutes(t *testing.T) {
 	ctx := context.Background()
 	// The tunnel id is read from the stored connector token.
 	tok := "eyJhIjoiYWNjdCIsInQiOiJ0dW4tOSIsInMiOiJzZWNyZXQifQ==" // {"a":"acct","t":"tun-9","s":"secret"}
-	if err := f.vault.Set(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret, tok, "sheerglass"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), ingress.PlatformApp, ingress.TunnelTokenSecret, tok, "sheerglass"); err != nil {
 		t.Fatal(err)
 	}
 	cf.routes = []string{"galerie.example.net", "old.example.net"}
@@ -311,7 +311,7 @@ func TestDNSViewMarksThePublicEntryInUse(t *testing.T) {
 	f, cf := publicDNSFixture(t)
 	ctx := context.Background()
 	tok := "eyJhIjoiYWNjdCIsInQiOiJ0dW4tOSIsInMiOiJzZWNyZXQifQ==" // {"a":"acct","t":"tun-9","s":"secret"}
-	if err := f.vault.Set(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret, tok, "sheerglass"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), ingress.PlatformApp, ingress.TunnelTokenSecret, tok, "sheerglass"); err != nil {
 		t.Fatal(err)
 	}
 	cf.routes = []string{publicHost}

@@ -292,7 +292,7 @@ func TestDeployWithCloudflare(t *testing.T) {
 		t.Errorf("cnames = %v", cf.cnames)
 	}
 	// The token is in the vault and in cloudflared's env only.
-	v, err := f.vault.Resolve(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret)
+	v, err := f.vault.Resolve(ctx, allApps(f.st, org), ingress.PlatformApp, ingress.TunnelTokenSecret)
 	if err != nil || v != tunnelToken {
 		t.Fatalf("vault token: err=%v match=%v", err, v == tunnelToken)
 	}

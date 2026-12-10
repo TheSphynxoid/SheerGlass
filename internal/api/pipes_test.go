@@ -24,7 +24,7 @@ const pipeValue = "pipe-value-7Hq2vN9xLm"
 
 func (h *holdFixture) putSecret(t *testing.T, app, name, value string) {
 	t.Helper()
-	if err := h.vault.Set(context.Background(), org, app, name, value, "owner"); err != nil {
+	if err := h.vault.Set(context.Background(), allApps(h.st, org), app, name, value, "owner"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -52,7 +52,7 @@ func TestPipeCopiesWithoutShowingValue(t *testing.T) {
 	if hold.Summary != "copy KEY from api to web" {
 		t.Errorf("summary = %q", hold.Summary)
 	}
-	if _, err := h.vault.Resolve(context.Background(), org, "web", "KEY"); err == nil {
+	if _, err := h.vault.Resolve(context.Background(), allApps(h.st, org), "web", "KEY"); err == nil {
 		t.Fatal("the target was set before approval")
 	}
 	h.approve(t, id)
@@ -60,7 +60,7 @@ func TestPipeCopiesWithoutShowingValue(t *testing.T) {
 	if code != 204 {
 		t.Fatalf("with the ticket = %d %s", code, out)
 	}
-	got, err := h.vault.Resolve(context.Background(), org, "web", "KEY")
+	got, err := h.vault.Resolve(context.Background(), allApps(h.st, org), "web", "KEY")
 	if err != nil || got != pipeValue {
 		t.Fatalf("target = %q, %v", got, err)
 	}
@@ -91,7 +91,7 @@ func TestPipeCopiesWithoutShowingValue(t *testing.T) {
 			t.Errorf("body %s = %d %s", b, code, out)
 		}
 	}
-	if _, err := h.vault.Resolve(context.Background(), org, "web", "THIRD"); err == nil {
+	if _, err := h.vault.Resolve(context.Background(), allApps(h.st, org), "web", "THIRD"); err == nil {
 		t.Error("a refused reference stored a value")
 	}
 }
@@ -129,7 +129,7 @@ func TestPipeNeedsSecretsRight(t *testing.T) {
 	if err := h.srv.Service().SetSecret(ctx, a, "web", "KEY", ""); err == nil {
 		t.Error("SetSecret piped without the secrets permission")
 	}
-	if _, err := h.vault.Resolve(context.Background(), org, "web", "KEY"); err == nil {
+	if _, err := h.vault.Resolve(context.Background(), allApps(h.st, org), "web", "KEY"); err == nil {
 		t.Error("the target was set")
 	}
 }
@@ -144,7 +144,7 @@ func TestPipeOtherOrgRefused(t *testing.T) {
 	if err := allApps(h.st, o2.ID).SetMember(ctx, h.person.ID, string(RoleAdmin), ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.vault.Set(ctx, o2.ID, "api", "KEY", pipeValue, "owner"); err != nil {
+	if err := h.vault.Set(ctx, allApps(h.st, o2.ID), "api", "KEY", pipeValue, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	// The reference has no organisation part, and names only this
@@ -155,7 +155,7 @@ func TestPipeOtherOrgRefused(t *testing.T) {
 			t.Errorf("body %s = %d %s", b, code, out)
 		}
 	}
-	if _, err := h.vault.Resolve(ctx, org, "web", "KEY"); err == nil {
+	if _, err := h.vault.Resolve(ctx, allApps(h.st, org), "web", "KEY"); err == nil {
 		t.Error("another organisation's secret was copied")
 	}
 }
@@ -220,7 +220,7 @@ func TestFillInRequest(t *testing.T) {
 	if err := svc.FillSecret(ctx, person, "sh", id, pipeValue); err != nil {
 		t.Fatal(err)
 	}
-	got, err := h.vault.Resolve(ctx, org, "web", "CARD_KEY")
+	got, err := h.vault.Resolve(ctx, allApps(h.st, org), "web", "CARD_KEY")
 	if err != nil || got != pipeValue {
 		t.Fatalf("filled = %q, %v", got, err)
 	}
@@ -234,7 +234,7 @@ func TestFillInRequest(t *testing.T) {
 	if err := svc.FillSecret(ctx, person, "sh", id, "another"); err == nil {
 		t.Error("a used fill request filled again")
 	}
-	if got, _ := h.vault.Resolve(ctx, org, "web", "CARD_KEY"); got != pipeValue {
+	if got, _ := h.vault.Resolve(ctx, allApps(h.st, org), "web", "CARD_KEY"); got != pipeValue {
 		t.Error("the value changed on a second fill")
 	}
 	// Another person cannot fill it.
