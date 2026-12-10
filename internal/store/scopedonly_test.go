@@ -27,7 +27,9 @@ type allowed struct{ file, fn, reason string }
 // site is a (file, function) on the transitional list.
 type site struct{ file, fn string }
 
-// scopeAllowlist: the only callers of store.NewScope and store.Unscoped.
+// scopeAllowlist: the only callers of store.NewScope and store.Unscoped,
+// and of ForNode ((*Store).ForNode and (*Scoped).ForNode), which make a
+// node's handle.
 var scopeAllowlist = []allowed{
 	{"internal/api/access.go", "loadAccessIn", "loading a principal's access reads its own membership and bindings, with no apps, before any access exists"},
 	{"internal/api/authz/storescope.go", "StoreScope", "the check's own scope"},
@@ -36,6 +38,10 @@ var scopeAllowlist = []allowed{
 	{"internal/api/bootstrap.go", "ClaimOwner", "the box's first owner is written before anyone holds access, with no apps; its TOTP seed goes to the platform organisation's pseudo-app _accounts, which only an all-apps handle reaches"},
 	{"internal/api/scope.go", "Service.systemScope", "SheerGlass's own work on every app; each caller is listed in systemScopeCallers (TestSystemScopeCallersListed)"},
 	{"cmd/sheerglassd/main.go", "systemVault", "SheerGlass's own vault readers that name an organisation per call: the managed-Postgres driver (resource passwords, for a deploy that checked its caller) and the Cloudflare token reader (the _platform pseudo-app)"},
+	{"internal/api/scope.go", "Service.nodeScope", "the node ring: a node's own work, on the organisation and node id authenticate took from the node principal's token (any other principal gets a handle that refuses everything)"},
+	{"internal/api/fragments.go", "compose", "composition reads the node's rolling flag and stored assignment through the node handle of its all-apps handle (Scoped.ForNode refuses any other)"},
+	{"internal/api/fragments.go", "replaceFragments", "a deploy seals and stores each affected node's composed assignment through the node handle of composition's all-apps handle"},
+	{"internal/api/recompose.go", "Service.recomposeWith", "a recompose seals each node's composed assignment to its key through the node handle of composition's all-apps handle"},
 	{"cmd/sheerglassd/main.go", "systemSettings", "SheerGlass's own settings reads: the legacy import at start and the server's settings holder, which loads each organisation's snapshot outside any caller's access; settings secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
@@ -68,19 +74,12 @@ var storeExceptions = []allowed{
 	{"internal/store/oauth.go", "Store.UseTicket", "authentication: spends an approval ticket by id and request hash"},
 	{"internal/store/oauth.go", "Store.deleteGrantRows", "deletes one grant's rows by id, for revokeGrantsWhere and DeleteGrant"},
 	{"internal/store/oauth.go", "Store.revokeGrantsWhere", "the grant deletion of the sweeps (DeleteExpiredGrants), the account-wide revocation (RevokeAccountGrants) and DeleteOrg"},
-	{"internal/store/runs.go", "Store.AppendRunOutput", "node ring: the node's own run, until Task 12 moves it to *NodeScoped"},
-	{"internal/store/runs.go", "Store.ClaimRun", "node ring: the node's own run, until Task 12 moves it to *NodeScoped"},
-	{"internal/store/runs.go", "Store.FinishRun", "node ring: the node's own run, until Task 12 moves it to *NodeScoped"},
-	{"internal/store/runs.go", "Store.PendingRuns", "node ring: the node's own runs, until Task 12 moves it to *NodeScoped"},
-	{"internal/store/runs.go", "Store.RunOutput", "node ring: the node's own run, until Task 12 moves it to *NodeScoped"},
-	{"internal/store/runs.go", "Store.StartRun", "node ring: the node's own run, until Task 12 moves it to *NodeScoped"},
-	{"internal/store/runs.go", "Store.runChanged", "node ring: StartRun's and FinishRun's not-found check, until Task 12"},
 }
 
 // maxTransitional is how many entries transitional holds, exactly. It only
 // falls: lower it in the commit that removes an entry. Raising it, or
 // adding an entry, needs the owner's review.
-const maxTransitional = 33
+const maxTransitional = 17
 
 // transitional lists the sites that reached owned tables without a handle
 // when the handle arrived: raw (*Store).Q and DB outside the store, SQL
@@ -89,22 +88,6 @@ const maxTransitional = 33
 // that no longer matches anything fails the test, so the list only
 // shrinks. Task 13 deletes it.
 var transitional = []site{
-	{"internal/api/auth.go", "CreateReplaceJoinToken"},
-	{"internal/api/auth.go", "Service.authenticate"},
-	{"internal/api/auth.go", "consumeJoinToken"},
-	{"internal/api/auth.go", "createToken"},
-	{"internal/api/auth.go", "putNodeToken"},
-	{"internal/api/backups.go", "Server.handleBackupRequests"},
-	{"internal/api/backups.go", "Service.queueBackup"},
-	{"internal/api/backups.go", "Service.recordRun"},
-	{"internal/api/imports.go", "Server.handleImportResult"},
-	{"internal/api/imports.go", "Server.pendingImports"},
-	{"internal/api/imports.go", "Service.Import"},
-	{"internal/api/imports.go", "Service.importRow"},
-	{"internal/api/nodes.go", "Server.handleRegister"},
-	{"internal/api/nodes.go", "Server.handleReport"},
-	{"internal/api/nodes.go", "Server.touch"},
-	{"internal/api/volumes.go", "putVolumeUsage"},
 	{"internal/store/accounts.go", "Store.DeleteTokensOfKind"},
 	{"internal/store/accounts.go", "Store.IntegrationTokensBy"},
 	{"internal/store/accounts.go", "Store.LinkLegacyOwnerTokens"},
@@ -135,7 +118,7 @@ type violation struct {
 }
 
 // TestStoreScopedOnly reads every non-test Go file of the module. It fails
-// on a use of store.NewScope or store.Unscoped outside scopeAllowlist; on
+// on a use of store.NewScope, store.Unscoped or ForNode outside scopeAllowlist; on
 // (*Scoped).Rescope outside rescopeAllowlist; on
 // (*Store).Q or DB outside the store, not in transitional; on an SQL
 // string outside the store that names an owned table without @sg_org;
@@ -271,6 +254,9 @@ type Scoped struct{ st *Store }
 func (s *Store) For(sc Scope) *Scoped { return &Scoped{s} }
 func (sc *Scoped) Q() Querier { return sc.st.q }
 func (sc *Scoped) Rescope(s Scope) *Scoped { return sc }
+type NodeScoped struct{ st *Store }
+func (s *Store) ForNode(org, node string) *NodeScoped { return &NodeScoped{s} }
+func (sc *Scoped) ForNode(node string) *NodeScoped { return &NodeScoped{sc.st} }
 func (sc *Scoped) Specs() { sc.Q().Exec("SELECT raw FROM specs WHERE org_id=@sg_org") }
 `)
 	write("internal/api/api.go", `package api
@@ -285,6 +271,8 @@ type holder struct{ DB st.Querier }
 func (s *Service) Field(h holder) { h.DB.Exec("SELECT 1") }
 func (s *Service) Variable() { f := s.db.Q; f().Exec("SELECT 1") }
 func (s *Service) Widen(sc *st.Scoped) *st.Scoped { return sc.Rescope(st.Scope{}) }
+func (s *Service) Node() *st.NodeScoped { return s.db.ForNode("o", "n") }
+func (s *Service) Derived(sc *st.Scoped) *st.NodeScoped { return sc.ForNode("n") }
 const q = "DELETE FROM " + "secrets WHERE org_id=?"
 func Prose() error { return fmt.Errorf("no rows from the specs table") }
 `)
@@ -309,6 +297,8 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 		"raw internal/api/api.go Service.Field",
 		"raw internal/api/api.go Service.Variable",
 		"rescope internal/api/api.go Service.Widen",
+		"scope internal/api/api.go Service.Node",
+		"scope internal/api/api.go Service.Derived",
 	} {
 		if !got[want] {
 			t.Errorf("scan missed %q; found %v", want, got)
@@ -325,6 +315,21 @@ func Prose() error { return fmt.Errorf("no rows from the specs table") }
 			t.Errorf("scan flagged %q, which is scoped", not)
 		}
 	}
+}
+
+// isStoreForNode reports whether sel is (*store.Store).ForNode or
+// (*store.Scoped).ForNode.
+func isStoreForNode(sel *types.Selection, storePath string) bool {
+	fn, ok := sel.Obj().(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != storePath {
+		return false
+	}
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	n := namedOf(recv.Type())
+	return n != nil && (n.Obj().Name() == "Store" || n.Obj().Name() == "Scoped")
 }
 
 // isScopedRescope reports whether sel is (*store.Scoped).Rescope.
@@ -569,6 +574,14 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 				if id, ok := x.X.(*ast.Ident); ok && storeName != "" && id.Name == storeName &&
 					(x.Sel.Name == "NewScope" || x.Sel.Name == "Unscoped") && (info == nil || info.Uses[x.Sel] == nil) {
 					add("scope", "uses store."+x.Sel.Name)
+				}
+				if !inStore && x.Sel.Name == "ForNode" {
+					// A node's handle, from the Store or from an all-apps
+					// Scoped: a selector the scan cannot type fails closed.
+					if info == nil || info.Selections[x] == nil || isStoreForNode(info.Selections[x], storePath) {
+						add("scope", "uses ForNode, a node's handle")
+					}
+					return true
 				}
 				if !inStore && x.Sel.Name == "Rescope" {
 					// Any Rescope outside the store: a method of Scoped, or a

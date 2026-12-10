@@ -240,14 +240,29 @@ func (sc *Scoped) Runs(ctx context.Context, app, job string, limit int) ([]Run, 
 		sql.Named("app", app), sql.Named("job", job), sql.Named("limit", limit)))
 }
 
-// PendingRuns lists a node's runs the agent must act on: queued ones, and
-// running ones with a stop requested.
-func (s *Store) PendingRuns(ctx context.Context, org, nodeID string) ([]Run, error) {
-	return scanRuns(s.q.QueryContext(ctx, `SELECT `+runCols+` FROM runs WHERE org_id=? AND node_id=?
-		AND (state='queued' OR (state='running' AND stop_requested=1)) ORDER BY created_at, id`, org, nodeID))
+// Run returns one of the node's runs; ErrNotFound if there is none, or it
+// is another node's.
+func (nc *NodeScoped) Run(ctx context.Context, id string) (Run, error) {
+	r, err := scanRun(nc.Q().QueryRowContext(ctx, `SELECT `+runCols+` FROM runs
+		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`, sql.Named("id", id)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, ErrNotFound
+	}
+	return r, err
 }
 
-func (s *Store) runChanged(ctx context.Context, res sql.Result, err error, org, id string) error {
+// PendingRuns lists the node's runs the agent must act on: queued ones,
+// and running ones with a stop requested.
+func (nc *NodeScoped) PendingRuns(ctx context.Context) ([]Run, error) {
+	return scanRuns(nc.Q().QueryContext(ctx, `SELECT `+runCols+` FROM runs
+		WHERE org_id=@sg_org AND node_id=@sg_node
+		AND (state='queued' OR (state='running' AND stop_requested=1)) ORDER BY created_at, id`))
+}
+
+// runChanged turns an UPDATE of a run that changed nothing into
+// ErrNotFound (no such run through the handle: exists finds no row) or
+// ErrRunFinished.
+func runChanged(res sql.Result, err error, exists func() *sql.Row) error {
 	if err != nil {
 		return err
 	}
@@ -259,7 +274,7 @@ func (s *Store) runChanged(ctx context.Context, res sql.Result, err error, org, 
 		return nil
 	}
 	var one int
-	err = s.q.QueryRowContext(ctx, `SELECT 1 FROM runs WHERE org_id=? AND id=?`, org, id).Scan(&one)
+	err = exists().Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -269,12 +284,31 @@ func (s *Store) runChanged(ctx context.Context, res sql.Result, err error, org, 
 	return ErrRunFinished
 }
 
-// ClaimRun records that the agent fetched a queued run and clears its
-// pending env. It is false when the run is not queued or was already
-// fetched (another fetch claimed it first), so a run is delivered once.
-func (s *Store) ClaimRun(ctx context.Context, org, id string, at time.Time) (bool, error) {
-	res, err := s.q.ExecContext(ctx, `UPDATE runs SET pending_env=NULL, fetched_at=?
-		WHERE org_id=? AND id=? AND state='queued' AND fetched_at IS NULL`, ts(at), org, id)
+// runExists finds the node's run id, for runChanged.
+func (nc *NodeScoped) runExists(ctx context.Context, id string) func() *sql.Row {
+	return func() *sql.Row {
+		return nc.Q().QueryRowContext(ctx, `SELECT 1 FROM runs WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`,
+			sql.Named("id", id))
+	}
+}
+
+// runExists finds run id among the handle's apps', for runChanged.
+func (sc *Scoped) runExists(ctx context.Context, id string) func() *sql.Row {
+	return func() *sql.Row {
+		return sc.Q().QueryRowContext(ctx, `SELECT 1 FROM runs
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
+			sql.Named("id", id))
+	}
+}
+
+// ClaimRun records that the agent fetched one of the node's queued runs
+// and clears its pending env. It is false when the run is not queued, was
+// already fetched (another fetch claimed it first) or is not the node's,
+// so a run is delivered once.
+func (nc *NodeScoped) ClaimRun(ctx context.Context, id string, at time.Time) (bool, error) {
+	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET pending_env=NULL, fetched_at=@at
+		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id AND state='queued' AND fetched_at IS NULL`,
+		sql.Named("at", ts(at)), sql.Named("id", id))
 	if err != nil {
 		return false, err
 	}
@@ -282,14 +316,16 @@ func (s *Store) ClaimRun(ctx context.Context, org, id string, at time.Time) (boo
 	return n == 1, err
 }
 
-// AppendRunOutput appends b when offset equals the output length so far;
-// otherwise it writes nothing. It keeps the last MaxRunOutput bytes and
-// returns the total length accepted so far.
-func (s *Store) AppendRunOutput(ctx context.Context, org, id string, offset int64, b []byte) (int64, error) {
+// AppendRunOutput appends b to the node's run id when offset equals the
+// output length so far; otherwise it writes nothing. It keeps the last
+// MaxRunOutput bytes and returns the total length accepted so far. Another
+// node's run is ErrNotFound.
+func (nc *NodeScoped) AppendRunOutput(ctx context.Context, id string, offset int64, b []byte) (int64, error) {
 	var total int64
-	err := s.Tx(ctx, func(tx *Store) error {
+	err := nc.Tx(ctx, func(tx *NodeScoped) error {
 		var cur []byte
-		err := tx.q.QueryRowContext(ctx, `SELECT output,output_len FROM runs WHERE org_id=? AND id=?`, org, id).Scan(&cur, &total)
+		err := tx.Q().QueryRowContext(ctx, `SELECT output,output_len FROM runs
+			WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`, sql.Named("id", id)).Scan(&cur, &total)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -304,18 +340,23 @@ func (s *Store) AppendRunOutput(ctx context.Context, org, id string, offset int6
 			next = next[len(next)-MaxRunOutput:]
 		}
 		total += int64(len(b))
-		_, err = tx.q.ExecContext(ctx, `UPDATE runs SET output=?, output_len=? WHERE org_id=? AND id=?`, next, total, org, id)
+		_, err = tx.Q().ExecContext(ctx, `UPDATE runs SET output=@output, output_len=@len
+			WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`,
+			sql.Named("output", next), sql.Named("len", total), sql.Named("id", id))
 		return err
 	})
 	return total, err
 }
 
-// RunOutput returns the kept output from offset from (or from the first kept
-// byte, if from is earlier). start is the offset of the first byte of data's
-// window; total is every byte ever accepted.
-func (s *Store) RunOutput(ctx context.Context, org, id string, from int64) (data []byte, start, total int64, err error) {
+// RunOutput returns run id's kept output from offset from (or from the
+// first kept byte, if from is earlier). start is the offset of the first
+// byte of data's window; total is every byte ever accepted. A run of an
+// app outside the handle is ErrNotFound.
+func (sc *Scoped) RunOutput(ctx context.Context, id string, from int64) (data []byte, start, total int64, err error) {
 	var kept []byte
-	err = s.q.QueryRowContext(ctx, `SELECT output,output_len FROM runs WHERE org_id=? AND id=?`, org, id).Scan(&kept, &total)
+	err = sc.Q().QueryRowContext(ctx, `SELECT output,output_len FROM runs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
+		sql.Named("id", id)).Scan(&kept, &total)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, 0, ErrNotFound
 	}
@@ -332,23 +373,42 @@ func (s *Store) RunOutput(ctx context.Context, org, id string, from int64) (data
 	return kept[from-first:], from, total, nil
 }
 
-// StartRun moves a queued run its node has fetched to running; a run never
-// fetched cannot be running (ErrRunFinished, like a run not queued).
-func (s *Store) StartRun(ctx context.Context, org, id string, at time.Time) error {
-	res, err := s.q.ExecContext(ctx, `UPDATE runs SET state='running', started_at=?
-		WHERE org_id=? AND id=? AND state='queued' AND fetched_at IS NOT NULL`, ts(at), org, id)
-	return s.runChanged(ctx, res, err, org, id)
+// StartRun moves one of the node's queued runs that it has fetched to
+// running; a run never fetched cannot be running (ErrRunFinished, like a
+// run not queued). Another node's run is ErrNotFound.
+func (nc *NodeScoped) StartRun(ctx context.Context, id string, at time.Time) error {
+	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET state='running', started_at=@at
+		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id AND state='queued' AND fetched_at IS NOT NULL`,
+		sql.Named("at", ts(at)), sql.Named("id", id))
+	return runChanged(res, err, nc.runExists(ctx, id))
 }
 
-// FinishRun records the outcome of a queued or running run, once.
-func (s *Store) FinishRun(ctx context.Context, org, id, state string, exitCode *int, errMsg string, at time.Time) error {
-	var exit any
-	if exitCode != nil {
-		exit = *exitCode
+func exitArg(exitCode *int) any {
+	if exitCode == nil {
+		return nil
 	}
-	res, err := s.q.ExecContext(ctx, `UPDATE runs SET state=?, exit_code=?, error=?, finished_at=?, pending_env=NULL
-		WHERE org_id=? AND id=? AND state IN ('queued','running')`, state, exit, errMsg, ts(at), org, id)
-	return s.runChanged(ctx, res, err, org, id)
+	return *exitCode
+}
+
+// FinishRun records the outcome of one of the node's queued or running
+// runs, once. Another node's run is ErrNotFound.
+func (nc *NodeScoped) FinishRun(ctx context.Context, id, state string, exitCode *int, errMsg string, at time.Time) error {
+	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET state=@state, exit_code=@exit, error=@error, finished_at=@at, pending_env=NULL
+		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id AND state IN ('queued','running')`,
+		sql.Named("state", state), sql.Named("exit", exitArg(exitCode)), sql.Named("error", errMsg),
+		sql.Named("at", ts(at)), sql.Named("id", id))
+	return runChanged(res, err, nc.runExists(ctx, id))
+}
+
+// FinishRun records the outcome of a queued or running run of the
+// handle's apps, once: SheerGlass's own (a lost run swept, a run stopped
+// before any node took it). A run of another app is ErrNotFound.
+func (sc *Scoped) FinishRun(ctx context.Context, id, state string, exitCode *int, errMsg string, at time.Time) error {
+	res, err := sc.Q().ExecContext(ctx, `UPDATE runs SET state=@state, exit_code=@exit, error=@error, finished_at=@at, pending_env=NULL
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND state IN ('queued','running')`,
+		sql.Named("state", state), sql.Named("exit", exitArg(exitCode)), sql.Named("error", errMsg),
+		sql.Named("at", ts(at)), sql.Named("id", id))
+	return runChanged(res, err, sc.runExists(ctx, id))
 }
 
 // RequestStop asks the agent to stop a run.

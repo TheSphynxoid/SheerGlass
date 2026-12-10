@@ -93,6 +93,11 @@ func sealBackups(pub seal.PublicKey, jobs []model.BackupJob) error {
 // not fall back to plaintext).
 func nodePublicKey(ctx context.Context, q *store.Store, org, nodeID string) (pub seal.PublicKey, ok bool, err error) {
 	enc, _, err := q.NodeKey(ctx, org, nodeID)
+	return decodeNodeKey(nodeID, enc, err)
+}
+
+// decodeNodeKey is nodePublicKey of a stored key enc read with err.
+func decodeNodeKey(nodeID, enc string, err error) (pub seal.PublicKey, ok bool, _ error) {
 	if errors.Is(err, store.ErrNotFound) || (err == nil && enc == "") {
 		return seal.PublicKey{}, false, nil
 	}
@@ -107,11 +112,13 @@ func nodePublicKey(ctx context.Context, q *store.Store, org, nodeID string) (pub
 }
 
 // sealAssignment seals the secret values of a, a freshly composed assignment
-// of nodeID, to the node's key, in place: every SecretEnv value of its
+// of node's, to the node's key, in place: every SecretEnv value of its
 // containers and every backup target password; a.SealedTo is then the key id.
 // A node with no key leaves a unchanged and reports false.
-func sealAssignment(ctx context.Context, tx *store.Store, org, nodeID string, a *model.Assignment) (sealed bool, err error) {
-	pub, ok, err := nodePublicKey(ctx, tx, org, nodeID)
+func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assignment) (sealed bool, err error) {
+	nodeID := node.Node()
+	enc, _, err := node.NodeKey(ctx)
+	pub, ok, err := decodeNodeKey(nodeID, enc, err)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -228,8 +235,13 @@ func (s *Service) checkedBehind(ctx context.Context, org, nodeID string, a *mode
 // fragments, names secret: stored before those names were known (an app
 // deployed before sealing whose fragment was backfilled, with the reseal
 // that follows it failed or cut short). Such an assignment is never served
-// as it is. all is a handle on every app of the node's organisation.
+// as it is. all is a handle on every app of the node's organisation: a
+// handle on fewer apps is refused, since it would miss the other apps'
+// secret names.
 func sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *model.Assignment) (bool, error) {
+	if !all.AppSet().All {
+		return false, fmt.Errorf("assignment of %s: the seal check needs a handle on every app of the organisation", nodeID)
+	}
 	if a.SealedTo == "" {
 		return false, nil
 	}

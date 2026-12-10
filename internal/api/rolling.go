@@ -25,12 +25,13 @@ import (
 // rollingCapability is the poll query key (value "1") a U1 agent sends.
 const rollingCapability = "rolling"
 
-// finishAssignment ends a compose of nodeID's assignment a, on plaintext
+// finishAssignment ends a compose of node's assignment a, on plaintext
 // before sealing: for a rolling node it stamps every container
 // (resolve.StampBuild, the prior hash carried from the stored assignment's
 // container of the same name); for any other it strips the U1 fields. Each
 // container is given its own labels map first.
-func finishAssignment(ctx context.Context, q *store.Store, org, nodeID string, rolling bool, a *model.Assignment) error {
+func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling bool, a *model.Assignment) error {
+	nodeID := node.Node()
 	for i := range a.Containers {
 		a.Containers[i].Labels = maps.Clone(a.Containers[i].Labels)
 	}
@@ -43,7 +44,7 @@ func finishAssignment(ctx context.Context, q *store.Store, org, nodeID string, r
 	// Only the old containers' ConfigHash, BuildVersion and PriorHash are
 	// read: none is sealed.
 	old := map[string]*model.Container{}
-	body, _, err := q.Assignment(ctx, org, nodeID)
+	body, _, err := node.Assignment(ctx)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 	case err != nil:
@@ -85,15 +86,6 @@ func normaliseEmpty(c *model.Container) {
 	if len(c.Ports) == 0 {
 		c.Ports = nil
 	}
-}
-
-// nodeRolling is q.NodeRolling, false for a node that does not exist.
-func nodeRolling(ctx context.Context, q *store.Store, org, nodeID string) (bool, error) {
-	on, err := q.NodeRolling(ctx, org, nodeID)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	return on, err
 }
 
 // noteRolling stores whether nodeID's agent said it can roll (on). When that

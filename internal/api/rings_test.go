@@ -229,4 +229,101 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 	if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local", Kind: backup.KindBackup, OK: true, At: time.Now().UTC()}); err != nil {
 		t.Errorf("node A's backup result: %v", err)
 	}
+
+	// The node's own reads (nodeSelf) go through its node handle: new work
+	// for node A (a queued run, a backup request, an import) is in no other
+	// node's fetch, of the same organisation or another, and is in A's.
+	run2, err := f.owner.StartRun(ctx, "galerie", migrateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bkp, err := f.owner.RunBackup(ctx, "galerie", "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp2, err := f.owner.Import(ctx, "galerie", "db", pgImportReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range callers {
+		c := testClient(t, f.http.URL, who.token)
+		nr, err := c.NodeRuns(ctx, who.id, 8)
+		if err != nil || len(nr.Runs) != 0 || len(nr.Stops) != 0 {
+			t.Errorf("the %s's run fetch: %+v %v, want nothing of node A's", who.name, nr, err)
+		}
+		reqs, err := c.BackupRequests(ctx, who.id)
+		if err != nil || len(reqs) != 0 {
+			t.Errorf("the %s's requests: %+v %v, want nothing of node A's", who.name, reqs, err)
+		}
+	}
+	if nr, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != run2.ID {
+		t.Errorf("node A's run fetch: %+v %v, want %s", nr, err, run2.ID)
+	}
+	reqs, err := f.node.BackupRequests(ctx, f.nodeID)
+	var ids []string
+	for _, q := range reqs {
+		ids = append(ids, q.ID)
+	}
+	if err != nil || !slices.Equal(ids, []string{bkp, imp2}) {
+		t.Errorf("node A's requests: %v %v, want %s then %s", ids, err, bkp, imp2)
+	}
+}
+
+// A person's on-demand work for a node (a backup request, an import) is
+// written through the caller's handle: a deployer on x alone queues
+// nothing for y, and neither the busy check nor the writes reach another
+// organisation's rows of the same app names.
+func TestNodeQueuesStayInScope(t *testing.T) {
+	r := newScopedReads(t)
+	ctx := context.Background()
+	f, svc := r.f, r.svc
+	db := f.st.DB()
+	shopOrg := strings.TrimSpace(dumpRows(t, db, `SELECT id FROM orgs WHERE slug='shop'`))
+	now := time.Now().UnixNano()
+	if _, err := db.Exec(`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+		VALUES(?, 'im-shop-x', ?, 'x', 'db', '{}', 'shop', ?)`, shopOrg, f.nodeID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
+		VALUES(?, 'br-shop-x', ?, 'x', 'db', 'backup', 'shop', ?)`, shopOrg, f.nodeID, now); err != nil {
+		t.Fatal(err)
+	}
+	shopRows := func() string {
+		return dumpRows(t, db, `SELECT 'i', id, app, done_at FROM imports WHERE org_id=?1
+			UNION ALL SELECT 'b', id, app, done_at FROM backup_requests WHERE org_id=?1 ORDER BY 1, 2`, shopOrg)
+	}
+	shopBefore := shopRows()
+	requests := func(app string) int {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM backup_requests WHERE org_id=? AND app=?`, org, app).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// The busy check reads the caller's organisation alone: shop's pending
+	// x/db import does not hold back the default organisation's.
+	if _, err := svc.Import(ctx, r.owner, "x", "db", pgImportReq); err != nil {
+		t.Errorf("owner's import into x/db: %v (shop's pending import is not ours)", err)
+	}
+	// y's own pending import does.
+	if _, err := svc.Import(ctx, r.owner, "y", "db", pgImportReq); err == nil {
+		t.Error("a second import into y/db: no error, want the pending one to hold it back")
+	}
+
+	if _, err := svc.RunBackup(ctx, r.dee, BackupRunRequest{App: "y", Resource: "db"}); err == nil {
+		t.Error("deployer on x queued a backup of y: no error, want a refusal")
+	}
+	if n := requests("y"); n != 0 {
+		t.Errorf("y's backup requests after the deployer on x asked: %d, want 0", n)
+	}
+	if _, err := svc.RunBackup(ctx, r.dee, BackupRunRequest{App: "x", Resource: "db"}); err != nil {
+		t.Errorf("deployer on x queuing x's backup: %v", err)
+	}
+	if n := requests("x"); n != 1 {
+		t.Errorf("x's backup requests: %d, want 1", n)
+	}
+	if got := shopRows(); got != shopBefore {
+		t.Errorf("shop's rows changed:\nbefore %s\nafter  %s", shopBefore, got)
+	}
 }

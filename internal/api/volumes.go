@@ -22,40 +22,33 @@ import (
 // replaces its stored usage. A capped volume at its cap refuses new deploys
 // of its app; status shows every app volume with its level.
 
-// putVolumeUsage replaces nodeID's stored volume usage with vols, keeping
-// only volumes in the node's current assignment. It runs inside the
-// report's transaction.
-func putVolumeUsage(ctx context.Context, tx *store.Store, org, nodeID string, vols []VolumeUsage, at time.Time) error {
-	if _, err := tx.Q().ExecContext(ctx, `DELETE FROM volume_usage WHERE org_id=? AND node_id=?`, org, nodeID); err != nil {
+// putVolumeUsage replaces the stored volume usage of nc's node with vols,
+// keeping only volumes in the node's current assignment. nc is bound to
+// the report's transaction.
+func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, vols []VolumeUsage, at time.Time) error {
+	var keep []store.VolumeUsage
+	body, _, err := nc.Assignment(ctx)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// nothing assigned: no volume is ours to record
+	case err != nil:
 		return err
-	}
-	body, _, err := tx.Assignment(ctx, org, nodeID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil // nothing assigned: no volume is ours to record
-	}
-	if err != nil {
-		return err
-	}
-	var a model.Assignment
-	if err := json.Unmarshal(body, &a); err != nil {
-		return fmt.Errorf("assignment of %s: %w", nodeID, err)
-	}
-	assigned := map[string]bool{}
-	for _, v := range a.Volumes {
-		assigned[v.Name] = true
-	}
-	for _, v := range vols {
-		if !assigned[v.Name] {
-			continue
+	default:
+		var a model.Assignment
+		if err := json.Unmarshal(body, &a); err != nil {
+			return fmt.Errorf("assignment of %s: %w", nc.Node(), err)
 		}
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO volume_usage(org_id, node_id, name, used_bytes, cap_bytes, at)
-			VALUES(?,?,?,?,?,?) ON CONFLICT(org_id, node_id, name) DO UPDATE SET
-			used_bytes=excluded.used_bytes, cap_bytes=excluded.cap_bytes, at=excluded.at`,
-			org, nodeID, v.Name, v.UsedBytes, v.CapBytes, at.UnixNano()); err != nil {
-			return err
+		assigned := map[string]bool{}
+		for _, v := range a.Volumes {
+			assigned[v.Name] = true
+		}
+		for _, v := range vols {
+			if assigned[v.Name] {
+				keep = append(keep, store.VolumeUsage{Name: v.Name, UsedBytes: v.UsedBytes, CapBytes: v.CapBytes})
+			}
 		}
 	}
-	return nil
+	return nc.PutVolumeUsage(ctx, keep, at)
 }
 
 // volumeUsed is the highest use any node of sc's organisation reported

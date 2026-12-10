@@ -57,6 +57,16 @@ func (s *Service) systemScope(org string) *store.Scoped {
 	return s.st.For(store.NewScope(org, store.AppSet{All: true}))
 }
 
+// nodeScope is the handle on the node principal p's own work: its
+// organisation and id, which authenticate took from its node token. Any
+// other principal gets a handle that refuses everything.
+func (s *Service) nodeScope(p principal) *store.NodeScoped {
+	if p.kind != kindNode || p.org == "" || p.nodeID == "" {
+		return s.st.ForNode("", "")
+	}
+	return s.st.ForNode(p.org, p.nodeID)
+}
+
 // systemScopeCallers are the functions that call systemScope, each with
 // why it acts on every app of the organisation.
 var systemScopeCallers = map[string]string{
@@ -85,9 +95,7 @@ var systemScopeCallers = map[string]string{
 	// The scheduler and the node ring act for the spec's author.
 	"Service.JobTick":    "the scheduler fires every app's jobs",
 	"Service.startRun":   "a scheduled run acts for the spec's author (TriggerSchedule); a person's run uses their scope",
-	"Service.nodeRun":    "a node reads its own run by id; the node check follows the read",
 	"Service.nodeRuns":   "a node's fetch first finishes every app's lost runs (the sweep is SheerGlass's, not the node's)",
-	"Service.startedRun": "a node reports its own run started",
 	"Service.prepareRun": "a node's run is prepared from its app's spec, whoever queued it",
 	"Server.track":       "a node's report settles the deployments of every app placed on it",
 
@@ -100,6 +108,7 @@ var systemScopeCallers = map[string]string{
 	// _accounts) are not apps, and only an all-apps handle reaches them.
 	"Service.backupTargets":     "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
 	"Service.SelfBackupTarget":  "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
+	"Service.RecordSelfBackup":  "the control plane's own backup run is recorded under the _platform pseudo-app, next in a sequence that counts every app's runs",
 	"Service.directEntry":       "the DNS challenge token is a _platform secret, read for the box's own ingress",
 	"Service.prepareTunnel":     "the tunnel token is a _platform secret, read and stored for the box's own ingress",
 	"Service.tunnelToken":       "the tunnel token is a _platform secret, read for the box's own ingress",

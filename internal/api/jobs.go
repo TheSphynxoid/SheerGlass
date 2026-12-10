@@ -352,7 +352,7 @@ func (s *Service) stopJobRuns(ctx context.Context, sc *store.Scoped, job string,
 	ctx = audit.WithSource(ctx, audit.SourceSystem)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		for _, r := range runs {
-			if err := requestRunStop(ctx, tx, sc.In(tx), r, now); err != nil && !errors.Is(err, store.ErrNotFound) {
+			if err := requestRunStop(ctx, sc.In(tx), r, now); err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
 			_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: r.Org, Actor: ActorSystem, Action: "run.stop",

@@ -20,16 +20,17 @@ import (
 
 // replaceFragments makes frags (node id -> fragment) app's only fragments,
 // recomposes every node that gains, keeps or loses one, and returns those
-// nodes' new generations. It must run inside a transaction: tx, and the
-// two handles bound to it. plat (nil for none) adds the platform
-// containers; targets are the backup targets with their passwords (see
+// nodes' new generations. It must run inside a transaction, the two
+// handles bound to it. plat (nil for none) adds the platform containers;
+// targets are the backup targets with their passwords (see
 // backupTargets).
 //
 // own is the deploy's handle: app's fragments are written through it,
 // and it reaches no other app's. all is composition's: every app of the
-// organisation, since a node's assignment carries every app placed on it.
-// tx is the store's own, for the node ring's rows (keys, assignments).
-func replaceFragments(ctx context.Context, tx *store.Store, own, all *store.Scoped, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
+// organisation, since a node's assignment carries every app placed on it;
+// each node's rows of the node ring (its key, its assignment) are reached
+// through the node handle all gives (Scoped.ForNode).
+func replaceFragments(ctx context.Context, own, all *store.Scoped, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
 	org := all.Org()
 	if own.Org() != org {
 		return nil, fmt.Errorf("fragments of %s: the deploy's handle and composition's name different organisations", app)
@@ -40,19 +41,20 @@ func replaceFragments(ctx context.Context, tx *store.Store, own, all *store.Scop
 	}
 	gens := map[string]int64{}
 	for _, nodeID := range affected {
-		a, err := compose(ctx, tx, all, nodeID, plat, targets)
+		a, err := compose(ctx, all, nodeID, plat, targets)
 		if err != nil {
 			return nil, err
 		}
+		node := all.ForNode(nodeID)
 		// Config hashes are set (of plaintext) by now; seal for the node's key.
-		if _, err := sealAssignment(ctx, tx, org, nodeID, a); err != nil {
+		if _, err := sealAssignment(ctx, node, a); err != nil {
 			return nil, err
 		}
 		b, err := json.Marshal(a)
 		if err != nil {
 			return nil, err
 		}
-		g, err := tx.PutAssignment(ctx, org, nodeID, b)
+		g, err := node.PutAssignment(ctx, b)
 		if err != nil {
 			return nil, err
 		}
@@ -110,16 +112,17 @@ func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment strin
 // container before them then logs to sg-otel). Generation is left 0; it is
 // set from the store when served. It ends with finishAssignment: the U1
 // fields stamped for a rolling node, stripped for any other. all is the
-// handle on every app of the organisation, bound where q is (q, the store
-// or its transaction, reads the node ring's rows): a handle on fewer apps
-// is refused, since the assignment it composed would drop the others'
-// containers from the node.
-func compose(ctx context.Context, q *store.Store, all *store.Scoped, nodeID string, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
+// handle on every app of the organisation (the node ring's rows are read
+// through the node handle it gives): a handle on fewer apps is refused,
+// since the assignment it composed would drop the others' containers from
+// the node.
+func compose(ctx context.Context, all *store.Scoped, nodeID string, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
 	org := all.Org()
 	if !all.AppSet().All {
 		return nil, fmt.Errorf("assignment of %s: composition needs a handle on every app of the organisation", nodeID)
 	}
-	rolling, err := nodeRolling(ctx, q, org, nodeID)
+	node := all.ForNode(nodeID)
+	rolling, err := node.Rolling(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +160,7 @@ func compose(ctx context.Context, q *store.Store, all *store.Scoped, nodeID stri
 			return nil, err
 		}
 	}
-	if err := finishAssignment(ctx, q, org, nodeID, rolling, out); err != nil {
+	if err := finishAssignment(ctx, node, rolling, out); err != nil {
 		return nil, err
 	}
 	return out, nil

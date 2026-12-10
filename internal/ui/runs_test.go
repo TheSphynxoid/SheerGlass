@@ -70,7 +70,7 @@ func seedRun(t *testing.T, f *secretsFixture, id, state, output string) {
 		t.Fatal(err)
 	}
 	if output != "" {
-		if _, err := f.st.AppendRunOutput(ctx, fixtureOrg, id, 0, []byte(output)); err != nil {
+		if _, err := f.st.ForNode(fixtureOrg, "n1").AppendRunOutput(ctx, id, 0, []byte(output)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -266,14 +266,14 @@ func TestRunOutputFollowsALiveRunToItsEnd(t *testing.T) {
 		t.Fatalf("first event: %q", ev)
 	}
 	ctx := context.Background()
-	if _, err := f.st.AppendRunOutput(ctx, fixtureOrg, id, 6, []byte("second\n")); err != nil {
+	if _, err := f.st.ForNode(fixtureOrg, "n1").AppendRunOutput(ctx, id, 6, []byte("second\n")); err != nil {
 		t.Fatal(err)
 	}
 	if ev := nextBlock(t, ch); !strings.Contains(ev, "second") || strings.Contains(ev, "first") || !strings.Contains(ev, "id: 13") {
 		t.Fatalf("second event: %q", ev)
 	}
 	code := 0
-	if err := f.st.FinishRun(ctx, fixtureOrg, id, store.RunSucceeded, &code, "", time.Now()); err != nil {
+	if err := f.st.ForNode(fixtureOrg, "n1").FinishRun(ctx, id, store.RunSucceeded, &code, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if ev := nextBlock(t, ch); !strings.Contains(ev, "event: ended") {
@@ -317,7 +317,7 @@ func TestRunOutputKeepsACharacterWhole(t *testing.T) {
 		t.Fatalf("first event: %q", ev)
 	}
 	ctx := context.Background()
-	if _, err := f.st.AppendRunOutput(ctx, fixtureOrg, id, 4, []byte("\xa9!")); err != nil {
+	if _, err := f.st.ForNode(fixtureOrg, "n1").AppendRunOutput(ctx, id, 4, []byte("\xa9!")); err != nil {
 		t.Fatal(err)
 	}
 	if ev := nextBlock(t, ch); !strings.Contains(ev, "é!") || strings.Contains(ev, "\uFFFD") {

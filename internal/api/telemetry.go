@@ -269,12 +269,13 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 	if err := checkLogsSince(since); err != nil {
 		return nil, err
 	}
-	snap, err := s.snapshot(ctx, org)
+	// The app's nodes and containers are read through the reader's handle,
+	// taken before anything else is read.
+	sc, err := s.scope(ctx, a, authz.LogsRead)
 	if err != nil {
 		return nil, err
 	}
-	// The app's nodes and containers are read through the reader's handle.
-	sc, err := s.scope(ctx, a, authz.LogsRead)
+	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return nil, err
 	}

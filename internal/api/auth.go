@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -174,7 +173,7 @@ func CreateJoinToken(ctx context.Context, st *store.Store, log *audit.Log, org, 
 	if err != nil {
 		return "", err
 	}
-	return createToken(ctx, st, log, org, actor, "join_tokens", "token.join.create", pin)
+	return createJoinToken(ctx, st, log, org, actor, pin)
 }
 
 // optionalPin normalises pin, "" staying "".
@@ -203,17 +202,14 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 	}
 	tok := joinToken(pin, secret)
 	err = st.Tx(ctx, func(tx *store.Store) error {
-		var id string
-		err := tx.Q().QueryRowContext(ctx, `SELECT id FROM nodes WHERE org_id=? AND name=? ORDER BY id LIMIT 1`,
-			org, node).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
+		id, err := tx.NodeIDByName(ctx, org, node)
+		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: no node named %q is registered", errNoSuchNode, node)
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO join_tokens(org_id, hash, created_at, replace_node) VALUES(?,?,?,?)`,
-			org, hashToken(tok), time.Now().UnixNano(), node); err != nil {
+		if err := tx.PutJoinToken(ctx, org, hashToken(tok), time.Now(), node); err != nil {
 			return err
 		}
 		_, err = log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "token.join.create",
@@ -226,7 +222,8 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 	return tok, nil
 }
 
-func createToken(ctx context.Context, st *store.Store, log *audit.Log, org, actor, table, action, pin string) (string, error) {
+// createJoinToken issues a join token for org that re-binds no node.
+func createJoinToken(ctx context.Context, st *store.Store, log *audit.Log, org, actor, pin string) (string, error) {
 	if org == "" {
 		return "", errors.New("api: org required")
 	}
@@ -236,11 +233,10 @@ func createToken(ctx context.Context, st *store.Store, log *audit.Log, org, acto
 	}
 	tok := joinToken(pin, secret)
 	err = st.Tx(ctx, func(tx *store.Store) error {
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO `+table+`(org_id, hash, created_at) VALUES(?,?,?)`,
-			org, hashToken(tok), time.Now().UnixNano()); err != nil {
+		if err := tx.PutJoinToken(ctx, org, hashToken(tok), time.Now(), ""); err != nil {
 			return err
 		}
-		_, err := log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: action, Target: org})
+		_, err := log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "token.join.create", Target: org})
 		return err
 	})
 	if err != nil {
@@ -250,8 +246,9 @@ func createToken(ctx context.Context, st *store.Store, log *audit.Log, org, acto
 }
 
 // authenticate maps a bearer token to a principal. The token's hash is
-// looked up by key in api_tokens, then node_tokens, and the stored hash is
-// compared with the computed one in constant time. Every refusal (no such
+// looked up by key in api_tokens (the stored hash then compared with the
+// computed one in constant time), then in node_tokens with its node
+// (NodeTokenByHash). Every refusal (no such
 // token, expired, unknown kind, an account that is gone or no longer a
 // member of the token's org) is errNoToken.
 func (s *Service) authenticate(ctx context.Context, tok string) (principal, error) {
@@ -278,21 +275,8 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 		return principal{}, err
 	}
 	p := principal{kind: kindNode}
-	var stored string
-	err = s.st.Q().QueryRowContext(ctx, `SELECT org_id, hash, node_id FROM node_tokens WHERE hash=? ORDER BY org_id, node_id LIMIT 1`,
-		h).Scan(&p.org, &stored, &p.nodeID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return principal{}, errNoToken
-	}
-	if err != nil {
-		return principal{}, err
-	}
-	if !sameHash(h, stored) {
-		return principal{}, errNoToken
-	}
-	err = s.st.Q().QueryRowContext(ctx, `SELECT name FROM nodes WHERE org_id=? AND id=?`,
-		p.org, p.nodeID).Scan(&p.nodeName)
-	if errors.Is(err, sql.ErrNoRows) {
+	p.org, p.nodeID, p.nodeName, err = s.st.NodeTokenByHash(ctx, h)
+	if errors.Is(err, store.ErrNotFound) {
 		return principal{}, errNoToken
 	}
 	if err != nil {
@@ -451,41 +435,14 @@ func consumeJoinToken(ctx context.Context, tx *store.Store, tok string) (org, re
 	if tok == "" {
 		return "", "", errNoToken
 	}
-	h := hashToken(tok)
-	rows, err := tx.Q().QueryContext(ctx, `SELECT org_id, hash, replace_node, created_at FROM join_tokens WHERE used_at=0`)
-	if err != nil {
-		return "", "", err
-	}
-	var match string
-	var created int64
-	for rows.Next() {
-		var o, stored, r string
-		var c int64
-		if err := rows.Scan(&o, &stored, &r, &c); err != nil {
-			rows.Close()
-			return "", "", err
-		}
-		if sameHash(h, stored) {
-			org, match, replace, created = o, stored, r, c
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return "", "", err
-	}
-	if match == "" {
+	org, replace, err = tx.ConsumeJoinToken(ctx, hashToken(tok), time.Now(), JoinTokenTTL)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
 		return "", "", errNoToken
-	}
-	if time.Since(time.Unix(0, created)) >= JoinTokenTTL {
+	case errors.Is(err, store.ErrJoinTokenExpired):
 		return "", "", errJoinTokenExpired
-	}
-	res, err := tx.Q().ExecContext(ctx, `UPDATE join_tokens SET used_at=? WHERE org_id=? AND hash=? AND used_at=0`,
-		time.Now().UnixNano(), org, match)
-	if err != nil {
+	case err != nil:
 		return "", "", err
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return "", "", errNoToken
 	}
 	return org, replace, nil
 }
@@ -496,10 +453,7 @@ func putNodeToken(ctx context.Context, tx *store.Store, org, nodeID string) (str
 	if err != nil {
 		return "", err
 	}
-	_, err = tx.Q().ExecContext(ctx, `INSERT INTO node_tokens(org_id, node_id, hash, created_at) VALUES(?,?,?,?)
-		ON CONFLICT(org_id, node_id) DO UPDATE SET hash=excluded.hash, created_at=excluded.created_at`,
-		org, nodeID, hashToken(tok), time.Now().UnixNano())
-	if err != nil {
+	if err := tx.PutNodeToken(ctx, org, nodeID, hashToken(tok), time.Now()); err != nil {
 		return "", err
 	}
 	return tok, nil

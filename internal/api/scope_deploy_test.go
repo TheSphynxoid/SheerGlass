@@ -242,10 +242,10 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	}
 
 	// compose: every app of the organisation, and only on such a handle.
-	if _, err := compose(ctx, st, dee, node, nil, nil); err == nil {
+	if _, err := compose(ctx, dee, node, nil, nil); err == nil {
 		t.Error("compose on a handle on x alone: no error, want a refusal (it would drop y's containers)")
 	}
-	a, err := compose(ctx, st, all, node, nil, nil)
+	a, err := compose(ctx, all, node, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,6 +261,16 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	}
 	if n["sg-x-web"] != 1 || n["sg-y-web"] != 1 || n["sg-x-media"] != 1 || n["sg-y-media"] != 1 {
 		t.Errorf("compose: %v, want x's and y's once each", n)
+	}
+
+	// nodeRoutes and sealedBehind need every app too: a handle on fewer
+	// would miss another app's host (a clash let through) or secret name
+	// (values served in the clear).
+	if _, err := nodeRoutes(ctx, dee, node, ""); err == nil {
+		t.Error("nodeRoutes on a handle on x alone: no error, want a refusal")
+	}
+	if _, err := sealedBehind(ctx, dee, node, &model.Assignment{SealedTo: "k"}); err == nil {
+		t.Error("sealedBehind on a handle on x alone: no error, want a refusal")
 	}
 
 	// nodeRoutes: the routes of the organisation's apps on the node.

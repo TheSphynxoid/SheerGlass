@@ -361,13 +361,50 @@ type NodeScoped struct {
 	org, node string
 }
 
-// ForNode returns a handle on node nodeID's work in org.
+// ForNode returns a handle on node nodeID's work in org. Allowlisted
+// callers only (TestStoreScopedOnly): the node principal's own handle.
 func (s *Store) ForNode(org, nodeID string) *NodeScoped {
 	return &NodeScoped{st: s, org: org, node: nodeID}
 }
 
+// ForNode returns a handle on node nodeID's work in sc's organisation,
+// bound where sc is (its transaction, inside Tx). A node's work spans
+// every app of the organisation, so only an all-apps handle makes one;
+// from any other the handle refuses everything. Allowlisted callers only
+// (TestStoreScopedOnly): composition.
+func (sc *Scoped) ForNode(nodeID string) *NodeScoped {
+	if !sc.scope.apps.All {
+		return &NodeScoped{st: sc.st}
+	}
+	return &NodeScoped{st: sc.st, org: sc.scope.org, node: nodeID}
+}
+
+// Org returns the handle's organisation.
+func (nc *NodeScoped) Org() string { return nc.org }
+
 // Node returns the handle's node.
 func (nc *NodeScoped) Node() string { return nc.node }
+
+// In returns a handle on the same node bound to tx, a Store a Tx callback
+// was given, so a write through the handle joins that transaction.
+func (nc *NodeScoped) In(tx *Store) *NodeScoped {
+	return &NodeScoped{st: tx, org: nc.org, node: nc.node}
+}
+
+// Tx runs fn in a transaction, with a handle on the same node bound to
+// it. Nested calls join the outer transaction.
+func (nc *NodeScoped) Tx(ctx context.Context, fn func(*NodeScoped) error) error {
+	return nc.st.Tx(ctx, func(tx *Store) error { return fn(nc.In(tx)) })
+}
+
+// check refuses a handle with no organisation or no node, before a named
+// operation of the node ring (which does not go through Q) reads a row.
+func (nc *NodeScoped) check() error {
+	if nc.org == "" || nc.node == "" {
+		return fmt.Errorf("%w: a node handle needs an organisation and a node", ErrOutOfScope)
+	}
+	return nil
+}
 
 // Q returns the handle's executor, under Scoped.Q's rules for the
 // organisation (each owned-table reference needs "[q.]org_id = @sg_org" at
@@ -381,8 +418,8 @@ func (nc *NodeScoped) Q() ScopedQuerier { return nodeQuerier{nc} }
 type nodeQuerier struct{ nc *NodeScoped }
 
 func (q nodeQuerier) bind(query string, args []any) ([]any, error) {
-	if q.nc.org == "" || q.nc.node == "" {
-		return nil, fmt.Errorf("%w: a node handle needs an organisation and a node", ErrOutOfScope)
+	if err := q.nc.check(); err != nil {
+		return nil, err
 	}
 	if _, err := checkStatement(query, args, true); err != nil {
 		return nil, err

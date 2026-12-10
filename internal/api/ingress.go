@@ -99,11 +99,15 @@ type hostedRoute struct {
 	network string
 }
 
-// nodeRoutes lists the routes of every app of all with a fragment on
-// nodeID, from each app's latest spec (sorted by app, then domain),
-// skipping app skip. all is a handle on every app of the organisation
-// for the ingress (every app's routes), or the caller's for its own.
+// nodeRoutes lists the routes of every app with a fragment on nodeID,
+// from each app's latest spec (sorted by app, then domain), skipping app
+// skip. all is a handle on every app of the organisation: the ingress
+// serves every app's routes, and a clash check must see them all, so a
+// handle on fewer apps is refused.
 func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
+	if !all.AppSet().All {
+		return nil, fmt.Errorf("routes on %s: the ingress needs a handle on every app of the organisation", nodeID)
+	}
 	rows, err := nodeFragments(ctx, all, nodeID)
 	if err != nil {
 		return nil, err

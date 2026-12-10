@@ -437,7 +437,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err := s.supersede(ctx, tx, txs, a, app, depID); err != nil {
 			return err
 		}
-		if gens, err = replaceFragments(ctx, tx, txs, all.In(tx), app, depID, frags, plat, targets); err != nil {
+		if gens, err = replaceFragments(ctx, txs, all.In(tx), app, depID, frags, plat, targets); err != nil {
 			return err
 		}
 		now := time.Now()
