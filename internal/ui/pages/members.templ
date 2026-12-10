@@ -5,6 +5,10 @@ import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
 // MemberRow is one member of the Members page.
 type MemberRow struct {
 	Account, Role string
+	// App is the app of an app binding's row, "" for the organisation
+	// binding. An app row has no role select, and its Remove ends that
+	// binding alone.
+	App string
 	// Self is the signed-in account's own row.
 	Self bool
 }
@@ -58,8 +62,25 @@ templ Members(p MembersProps) {
 									<span class="cell-muted">{ " (you)" }</span>
 								}
 							</td>
-							<td>{ m.Role }</td>
-							if p.Manage {
+							if m.App == "" {
+								<td>{ m.Role }</td>
+							} else {
+								<td>{ m.Role + " on " + m.App }</td>
+							}
+							if p.Manage && m.App != "" {
+								<td class="cell-end whitespace-nowrap">
+									<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/remove") }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<input type="hidden" name="app" value={ m.App }/>
+										<label class="check">
+											<input type="checkbox" name="confirm" value="yes"/>
+											<span>{ "Remove " + m.Account + "'s role on " + m.App }</span>
+										</label>
+										<button type="submit" class="btn">Remove</button>
+									</form>
+								</td>
+							}
+							if p.Manage && m.App == "" {
 								<td class="cell-end whitespace-nowrap">
 									<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/role") }>
 										<input type="hidden" name="csrf" value={ p.CSRF }/>

@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // inviteFrom posts the invite form as the signed-in session and returns the
@@ -431,4 +433,106 @@ func regexpFirst(t *testing.T, s, pattern string) string {
 		t.Fatalf("no %q in the page", pattern)
 	}
 	return m[1]
+}
+
+// bindingsIn is account id's bindings in the fixture's organisation as
+// role@scope (role@org, role@<app name>), sorted.
+func bindingsIn(t *testing.T, f *uiFixture, id string, names map[string]string) []string {
+	t.Helper()
+	bs, err := allApps(f.st, fixtureOrg).Bindings(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, b := range bs {
+		scope := "org"
+		if b.ScopeKind == store.ScopeKindApp {
+			scope = names[b.ScopeID]
+		}
+		out = append(out, b.RoleID+"@"+scope)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// On the members page an app binding's row has no role select, and its
+// Remove ends that binding alone: nothing posted from it creates, changes
+// or removes an organisation binding. The organisation row's select
+// preselects the member's own role, never a default owner.
+func TestMembersPageAppRows(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	all := allApps(f.st, fixtureOrg)
+	names := map[string]string{}
+	for _, n := range []string{"shop", "blog"} {
+		a, err := all.EnsureApp(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[a.ID] = n
+	}
+	vera := f.account(t, "vera", api.RoleViewer)
+	owner := api.OwnerActor(fixtureOrg, api.SourceCLI)
+	if _, err := f.svc.SetMemberAccess(ctx, owner, "vera", api.AccessRequest{Role: api.RoleDeployer, Apps: []string{"shop", "blog"}}); err != nil {
+		t.Fatal(err)
+	}
+	// ada holds roles on apps alone.
+	ada := f.account(t, "ada", api.RoleViewer)
+	if _, err := f.svc.SetMemberAccess(ctx, owner, "ada", api.AccessRequest{Role: api.RoleAdmin, Apps: []string{"shop"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RemoveMemberAccess(ctx, owner, "ada", ""); err != nil {
+		t.Fatal(err)
+	}
+	c := f.signIn(t) // dana, the owner
+	page := body(t, f.get(t, c, "/members", nil))
+	// One select per organisation binding (dana, vera), each with its own
+	// id and the member's role selected; none for ada, who has none.
+	selects := regexp.MustCompile(`<select id="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	var ids []string
+	for _, m := range selects {
+		ids = append(ids, m[1])
+	}
+	if !slices.Equal(ids, []string{"role-dana", "role-vera"}) {
+		t.Errorf("role selects = %v, want role-dana and role-vera", ids)
+	}
+	sel := regexp.MustCompile(`(?s)<select id="role-vera".*?</select>`).FindString(page)
+	if !regexp.MustCompile(`<option value="viewer" selected`).MatchString(sel) || strings.Contains(sel, `value="owner" selected`) {
+		t.Errorf("vera's select = %s, want viewer selected", sel)
+	}
+	if strings.Contains(page, `id="role-ada"`) || !strings.Contains(page, "admin on shop") {
+		t.Errorf("ada's rows: %s", page)
+	}
+	if n := strings.Count(page, `name="app" value="shop"`); n != 2 {
+		t.Errorf("%d remove forms for shop, want 2 (vera's and ada's)", n)
+	}
+	allIDs := regexp.MustCompile(` id="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	seen := map[string]bool{}
+	for _, m := range allIDs {
+		if seen[m[1]] {
+			t.Errorf("id %q appears twice", m[1])
+		}
+		seen[m[1]] = true
+	}
+
+	// Remove on vera's shop row ends that binding alone.
+	res := f.post(t, "/members/vera/remove", url.Values{"confirm": {"yes"}, "app": {"shop"}})
+	if b := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(b, "vera no longer has a role on shop") {
+		t.Fatalf("remove vera on shop = %d %.300s", res.StatusCode, b)
+	}
+	if got, want := bindingsIn(t, f, vera.ID, names), []string{"deployer@blog", "viewer@org"}; !slices.Equal(got, want) {
+		t.Errorf("vera = %v, want %v", got, want)
+	}
+	// ada's last binding: refused, nothing changes, and she gains no
+	// organisation binding.
+	res = f.post(t, "/members/ada/remove", url.Values{"confirm": {"yes"}, "app": {"shop"}})
+	if res.StatusCode != http.StatusConflict {
+		t.Errorf("remove ada's last binding = %d, want 409", res.StatusCode)
+	}
+	if got, want := bindingsIn(t, f, ada.ID, names), []string{"admin@shop"}; !slices.Equal(got, want) {
+		t.Errorf("ada = %v, want %v", got, want)
+	}
+	if es := f.auditOf(t, "member.remove"); len(es) != 0 {
+		t.Errorf("a whole membership was removed: %+v", es)
+	}
 }

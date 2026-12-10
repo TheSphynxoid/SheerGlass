@@ -438,6 +438,10 @@ listed.
 - **Dismissing the checklist needs the secrets permission** because it is
   saved as a setting, so a deployer cannot dismiss it. Fix: a narrower
   method.
+- **`members unset` needs `--app`.** The CLI cannot drop only a member's
+  organisation role and keep their app roles, though the API can
+  (`DELETE /v1/org/members/{account}/access` without `app`). Fix: an
+  `--org` flag on `members unset`.
 
 ## Runs and jobs
 

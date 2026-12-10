@@ -182,7 +182,7 @@ func TestBuiltinRolesMatchLegacy(t *testing.T) {
 					was := need == 0 || legacy.Has(need) && (actor.Org != "" || need == legacyPermOperator)
 					now := newAllows(ctx, svc, actor, MethodPerms[current(m)])
 					compared++
-					if k.name == "box" && !box[m] {
+					if k.name == "box" && !box[current(m)] {
 						if now && !was {
 							t.Errorf("%s: %s allowed, v0.14.0 refused it", label, m)
 						}

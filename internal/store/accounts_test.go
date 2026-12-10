@@ -516,3 +516,42 @@ func TestAccessRecordsStayInScope(t *testing.T) {
 		t.Errorf("RevokeGrants after RevokeTokens = %d, %v", n, err)
 	}
 }
+
+// An invite's stored app list never loads as nil (which reads as the whole
+// organisation): an invite made with apps loads them, an empty list loads
+// empty and non-nil, and any other stored value is an error. Only an
+// invite stored with no list (an empty column) loads nil.
+func TestInviteAppsNeverLoadAsEveryApp(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	exp := time.Now().Add(time.Hour)
+	if err := putInvite(s, ctx, Invite{Hash: "made", OrgID: "o", Role: "viewer", CreatedBy: "acc", Apps: []string{"a1", "a2"}, ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.TakeInvite(ctx, "made", time.Now())
+	if err != nil || inv.Apps == nil || strings.Join(inv.Apps, ",") != "a1,a2" {
+		t.Fatalf("an invite made with apps = %#v, %v", inv.Apps, err)
+	}
+	for i, raw := range []string{"[]", " [] ", "null", " null", "NULL", " ", "x", "{}", `"a1"`, "[1]", `["a1"`, "[null]x"} {
+		hash := "raw-" + string(rune('a'+i))
+		if err := putInvite(s, ctx, Invite{Hash: hash, OrgID: "o", Role: "viewer", CreatedBy: "acc", Apps: []string{"a1"}, ExpiresAt: exp}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.q.ExecContext(ctx, `UPDATE invites SET apps=? WHERE hash=?`, raw, hash); err != nil {
+			t.Fatal(err)
+		}
+		inv, err := s.TakeInvite(ctx, hash, time.Now())
+		if err == nil && inv.Apps == nil {
+			t.Errorf("stored apps %q loads as nil: every app", raw)
+		}
+		if err == nil && len(inv.Apps) != 0 {
+			t.Errorf("stored apps %q loads as %#v", raw, inv.Apps)
+		}
+	}
+	if err := putInvite(s, ctx, Invite{Hash: "org", OrgID: "o", Role: "viewer", CreatedBy: "acc", ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	if inv, err := s.TakeInvite(ctx, "org", time.Now()); err != nil || inv.Apps != nil {
+		t.Errorf("an organisation invite = %#v, %v", inv.Apps, err)
+	}
+}

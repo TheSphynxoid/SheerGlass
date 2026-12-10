@@ -72,10 +72,11 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 		Roles: roleNames(allRoles), Manage: q.actor.Holds(authz.MembersManage),
 		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n,
 	}
-	// One row per binding; an app binding shows its app beside the role
-	// (the page itself is reworked with scopes later).
+	// One row per binding. Only the organisation binding's row has a role
+	// select (it changes the organisation role); an app binding's row
+	// removes that binding alone.
 	for _, m := range ms {
-		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: m.RoleAt(), Self: m.Account == q.actor.Name})
+		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: string(m.Role), App: m.AppScope(), Self: m.Account == q.actor.Name})
 	}
 	render(w, r, code, pages.Members(p))
 }
@@ -129,15 +130,18 @@ func (u *UI) setMemberRole(w http.ResponseWriter, r *http.Request, q *request) {
 	u.membersPageWith(w, r, q, http.StatusOK, &n, nil)
 }
 
-// removeMember removes a member, after the box was ticked: a post without
-// it changes nothing.
+// removeMember removes a member, or with an app only its role on that
+// app, after the box was ticked: a post without it changes nothing.
 func (u *UI) removeMember(w http.ResponseWriter, r *http.Request, q *request) {
-	account := r.PathValue("account")
+	account, app := r.PathValue("account"), formValue(r, "app")
 	var err error
 	var ch api.MemberChange
-	if formValue(r, "confirm") != "yes" {
+	switch {
+	case formValue(r, "confirm") != "yes":
 		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to remove the member. Nothing was changed."}
-	} else {
+	case app != "":
+		ch, err = u.svc.RemoveMemberAccess(r.Context(), u.actor(q), account, app)
+	default:
 		ch, err = u.svc.RemoveMember(r.Context(), u.actor(q), account)
 	}
 	if err != nil {
@@ -147,7 +151,11 @@ func (u *UI) removeMember(w http.ResponseWriter, r *http.Request, q *request) {
 	if u.afterOwnChange(w, r, q, account, ch) {
 		return
 	}
-	n := pages.Notice{Section: secMembers, Message: changed(account+" is no longer a member.", ch)}
+	what := account + " is no longer a member."
+	if app != "" {
+		what = account + " no longer has a role on " + app + "."
+	}
+	n := pages.Notice{Section: secMembers, Message: changed(what, ch)}
 	u.membersPageWith(w, r, q, http.StatusOK, &n, nil)
 }
 

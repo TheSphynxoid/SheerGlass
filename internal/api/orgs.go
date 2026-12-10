@@ -57,6 +57,11 @@ type BindingView struct {
 	App     string       `json:"app,omitempty"` // "": the organisation
 }
 
+// AppScope is the binding's app, "" for the organisation. (The UI reads it
+// through this method: its static check takes a field named App for the
+// App service method.)
+func (b BindingView) AppScope() string { return b.App }
+
 // RoleAt is the binding's role as one line shows it: the role, and "on
 // <app>" for an app binding.
 func (b BindingView) RoleAt() string {
@@ -589,7 +594,7 @@ func resolveApps(ctx context.Context, st *store.Store, a Actor, perm authz.Permi
 			continue
 		}
 		id, err := st.AppIDByName(ctx, a.Org, n)
-		if errors.Is(err, store.ErrNotFound) || err == nil && !reaches(a.Access, a.Org, id) {
+		if errors.Is(err, store.ErrNotFound) || (err == nil && !reaches(a.Access, a.Org, id)) {
 			return nil, nil, appNotFound(n)
 		}
 		if err != nil {
@@ -800,7 +805,7 @@ func (s *Service) RemoveMemberAccess(ctx context.Context, a Actor, account, app 
 		var kept []store.RoleBinding
 		var removed []string
 		for _, b := range old {
-			if len(ids) == 0 && b.ScopeKind == store.ScopeKindOrg || len(ids) > 0 && b.ScopeKind == store.ScopeKindApp && b.ScopeID == ids[0] {
+			if (len(ids) == 0 && b.ScopeKind == store.ScopeKindOrg) || (len(ids) > 0 && b.ScopeKind == store.ScopeKindApp && b.ScopeID == ids[0]) {
 				removed = append(removed, b.RoleID)
 				continue
 			}
