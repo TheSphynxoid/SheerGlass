@@ -68,9 +68,10 @@ code:
 - `internal/api` guards scoped access (a role is held on the organisation
   or on one app). `TestBuiltinRolesMatchLegacy` and
   `TestInMethodChecksMatchLegacy` keep the built-in roles and token scopes
-  allowing exactly what v0.14.0 allowed, in the route checks and in the
-  checks method bodies make (`perm_legacy_test.go` freezes v0.14.0's); the
-  one listed exception is that a `read` token no longer manages others'
+  allowing exactly what v0.14.0 allowed, in the methods' checks
+  (`MethodPerms`) and in the checks method bodies make
+  (`perm_legacy_test.go` freezes v0.14.0's); the one listed exception is
+  that a token with neither `write` nor `admin` no longer manages others'
   tokens. `TestIntegrationTokenNeverManages` keeps an integration token
   from managing tokens, members or invites. `TestRollbackFailsClosed`
   keeps the role written to `members.role` (what an older release reads)

@@ -718,8 +718,9 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   minutes). A refused join leaves the invite unused. To create a separate
   account while signed in, pass `--token-file` with a new file. Audited
   as `member.join` in the organisation joined. API:
-  `POST /v1/account/join` with your own sign-in token (body
-  `{"code":"..."}`, answers the organisation `{"id","slug","name"}`).
+  `POST /v1/account/join` with any personal token of your account (a
+  sign-in token or one from `tokens create`, even one limited to apps;
+  body `{"code":"..."}`, answers the organisation `{"id","slug","name"}`).
 - An operator of no organisation signs in to a **platform token**: 12
   hours, the operator permission only, of no organisation. It reaches only
   the `/v1/platform/` routes (`sheerglass platform ...`,
@@ -1036,7 +1037,7 @@ each request acts on.
   list. `status` lists, besides their apps, the nodes that hold them (the
   web UI shows such a member no node). `sheerglass login` gives them a
   token with the scopes their roles allow (a deployer's: `read`,
-  `deploy`); it acts on their apps alone, as their roles do.
+  `deploy`, `builds`); it acts on their apps alone, as their roles do.
 
   In the web UI an app-scoped member has the sidebar's Apps, Tokens and
   Approvals (and Account, in the top bar): their apps' pages work within
@@ -1061,7 +1062,7 @@ each request acts on.
   cannot give the app a secret it did not have: a deploy that adds a
   secret reference (a service's or a job's `secrets:` entry, or
   `${secrets.NAME}` in env) is refused with 403, naming the secrets (never
-  their values), unless the caller has the secrets permission. Redeploying
+  their values), unless the caller has `secrets.read` on the app. Redeploying
   or deploying a spec with the same references is allowed. An owner or an
   admin deploys the spec that adds the reference; later deploys by a
   deployer may keep it.
@@ -1079,13 +1080,13 @@ each request acts on.
   of an operator account, to a platform token, and to the account-less
   owner token of an older box, never by a scope. The box token reaches four
   routes only (see Nodes and tokens).
-- `orgs create` needs the write permission in the token's organisation
+- `orgs create` needs `org.write` in the token's organisation
   (owners and admins) and an account: the account-less owner token of an
   older box is refused until `sheerglassd claim-owner` links it to one.
   An agent's `orgs create` is held for the person's approval. In the web
   UI, "New organisation" in the top bar (slug and name; owners and admins)
   does the same, and the browser's session moves to the new organisation.
-- `orgs delete` needs the deleteorg permission (owners). It is refused for
+- `orgs delete` needs `org.delete` (owners). It is refused for
   the server's default organisation and while the organisation has apps or
   nodes. Otherwise it deletes the organisation's settings, secrets (and
   their data key), members, invites, tokens and web sessions at once. Its
@@ -1121,8 +1122,10 @@ each request acts on.
   belongs to the organisation, not to an account; it never manages members
   or deletes the organisation. `--app` (repeatable) limits a token to those
   apps: it acts on them alone, answers any other app as one that does not
-  exist, and never acts on the organisation itself (settings, DNS, members,
-  tokens), whatever its scopes. A member whose role is on apps (`members set
+  exist, and never acts on the organisation's settings, DNS or other
+  members, whatever its scopes. It still acts on its own account: it can
+  leave the organisation, make and revoke the account's own tokens and
+  grants, and join another organisation. A member whose role is on apps (`members set
   --app`) names their apps this way; an app they do not reach is refused as
   `app "<name>" not found`, the answer for one that does not exist, and a
   scope is checked on each app named. A token is shown once; listings show
