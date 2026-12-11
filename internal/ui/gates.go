@@ -24,17 +24,29 @@ import (
 //
 // TestRoutePermCoversReachedMethods does not follow a gate's methods from a
 // route; TestGatedReadsStayInTheirGate checks every service method a
-// gate's methods reach against the gate's own need, and that only its
-// constructor makes one. The service methods check their callers too.
+// gate's methods reach against the gate's own need;
+// TestGatesOnlyFromTheirConstructors (type-checked) that only its
+// constructor makes one and nothing keeps or changes one. The service
+// methods check their callers too.
 
 // orgReadNeeds are what an orgReader needs at organisation scope: the
 // viewer's permissions, which every organisation role holds.
 var orgReadNeeds, _ = authz.BuiltinRole(api.RoleViewer)
 
-// orgReader reads the organisation's own state for a page.
+// The gate markers give each gate its own underlying type, so no gate
+// converts into another (TestGatesOnlyFromTheirConstructors checks the rest).
+type (
+	orgGate    struct{}
+	appGate    struct{}
+	memberGate struct{}
+)
+
+// orgReader reads the organisation's own state for a page. It reads only
+// the organisation of the actor it was admitted for.
 type orgReader struct {
-	u *UI
-	a api.Actor
+	gate orgGate
+	u    *UI
+	a    api.Actor
 }
 
 // orgReads is a's orgReader: for an actor holding orgReadNeeds at
@@ -50,8 +62,8 @@ func (u *UI) orgReads(a api.Actor) (o orgReader, ok bool) {
 
 // nodeName is the node the breadcrumb names: the first node by ID, by its
 // name when it has one; "" when none has joined or the lookup fails.
-func (o orgReader) nodeName(ctx context.Context, org string) string {
-	nodes, err := o.u.svc.Nodes(ctx, org)
+func (o orgReader) nodeName(ctx context.Context) string {
+	nodes, err := o.u.svc.Nodes(ctx, o.org())
 	if err != nil {
 		log.Printf("sheerglassd: ui: nodes for the breadcrumb: %v", err)
 		return ""
@@ -65,8 +77,27 @@ func (o orgReader) nodeName(ctx context.Context, org string) string {
 	return nodes[0].ID
 }
 
-// updateNotice is the shell's notice of a newer release, "" for none.
-func (o orgReader) updateNotice(org string) string { return o.u.svc.UpdateAvailable(org) }
+// org is the organisation o reads: its actor's, or for an operator's
+// session of no organisation the platform's own (api.PlatformSessionOrg).
+func (o orgReader) org() string {
+	if o.a.Org == "" {
+		return api.PlatformSessionOrg
+	}
+	return o.a.Org
+}
+
+// updateNotice is the shell's notice of a newer release for o's
+// organisation, "" for none.
+func (o orgReader) updateNotice() string { return o.u.svc.UpdateAvailable(o.org()) }
+
+// boxUpdateNotice is the box's own notice of a newer release, for the
+// operator's platform overview: "" for anyone else.
+func (o orgReader) boxUpdateNotice() string {
+	if !o.a.Operator {
+		return ""
+	}
+	return o.u.svc.UpdateAvailable("")
+}
 
 // setting is the setting key as the actor reads it.
 func (o orgReader) setting(ctx context.Context, key string) (api.SettingView, error) {
@@ -86,9 +117,10 @@ var appReadNeeds = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, aut
 // appReader reads one app for a page whose route names no app in its path
 // (the logs page's ?app=, the lists' per-app reads).
 type appReader struct {
-	u   *UI
-	a   api.Actor
-	app string
+	gate appGate
+	u    *UI
+	a    api.Actor
+	app  string
 }
 
 // appReads is a's appReader of app, admitted for appReadNeeds on it. An
@@ -138,8 +170,9 @@ func (u *UI) gatedSeries(ctx context.Context, a api.Actor, app string, rng time.
 // agents hold) for the shell, which platform routes render too: it exists
 // only for a member of the session's organisation.
 type memberReader struct {
-	u *UI
-	a api.Actor
+	gate memberGate
+	u    *UI
+	a    api.Actor
 }
 
 // memberReads is a's memberReader, for a member of an organisation.
@@ -182,7 +215,7 @@ func (u *UI) appReadsOr(w http.ResponseWriter, r *http.Request, a api.Actor, app
 	ar, err := u.appReads(r.Context(), a, app)
 	if err != nil {
 		serviceRefusal(w, err)
-		return appReader{}, false
+		return ar, false
 	}
 	return ar, true
 }

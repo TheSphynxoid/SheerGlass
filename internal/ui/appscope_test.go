@@ -12,7 +12,8 @@ import (
 )
 
 // appScopedUI is the secrets fixture with shop deployed beside galerie,
-// and dee, a deployer on shop alone, signed in.
+// ann, an organisation admin, and dee, a deployer on shop alone, signed
+// in.
 func appScopedUI(t *testing.T) (*secretsFixture, *testAccount, *http.Client) {
 	t.Helper()
 	f := newSecretsFixture(t)
@@ -34,6 +35,7 @@ func appScopedUI(t *testing.T) (*secretsFixture, *testAccount, *http.Client) {
 			shop = a.ID
 		}
 	}
+	f.account(t, "ann", api.RoleAdmin) // another member, whom dee never sees
 	dee := f.account(t, "dee", api.RoleDeployer)
 	if err := all.SetBindings(ctx, dee.ID, []store.RoleBinding{{RoleID: string(api.RoleDeployer),
 		ScopeKind: store.ScopeKindApp, ScopeID: shop}}); err != nil {
@@ -102,6 +104,10 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 	}
 	clean := func(path, b string) {
 		t.Helper()
+		// No other member is named (owner decision 1: no member list).
+		if m := regexp.MustCompile(`\b(ann|dana)\b`).FindString(b); m != "" {
+			t.Errorf("GET %s names the member %q to an app-scoped member", path, m)
+		}
 		for _, bad := range []string{"galerie", "data-update-notice", "Runs by itself on", "SheerGlass state", "Hash chain",
 			"People with access"} {
 			if strings.Contains(b, bad) {

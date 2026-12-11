@@ -89,8 +89,8 @@ func (u *UI) secretsGroup(r *http.Request, a api.Actor, o orgReader, app string)
 	case g.Platform:
 		ss, err = o.platformSecrets(r.Context())
 	default:
-		var ar appReader
-		if ar, err = u.appReads(r.Context(), a, app); err == nil {
+		ar, aerr := u.appReads(r.Context(), a, app)
+		if err = aerr; err == nil {
 			ss, err = ar.secrets(r.Context())
 		}
 	}

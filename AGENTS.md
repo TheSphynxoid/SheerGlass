@@ -37,7 +37,10 @@ code:
   organisation read. A page an app-scoped member may open reads the
   organisation's state (or one app named in its query) only through a gate
   in `internal/ui/gates.go`, whose reach `TestGatedReadsStayInTheirGate`
-  checks against what its constructor admits.
+  checks against what its constructor admits; `TestGatesOnlyFromTheirConstructors`
+  keeps a gate from being made, kept or changed outside its constructor, and
+  `TestServiceOnlyInUISvc` keeps `*api.Service` in `UI.svc` alone, which the
+  route checks rely on.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
 - The docs ship inside the binaries (`docs.go` at the root embeds them;

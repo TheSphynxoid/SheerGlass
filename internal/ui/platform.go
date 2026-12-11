@@ -77,7 +77,7 @@ func (u *UI) platformOverview(w http.ResponseWriter, r *http.Request, q *request
 	// The release notice is read as the shell reads it: an orgReader (an
 	// operator of no organisation, or one reading the session's).
 	if o, ok := u.orgReads(q.actor); ok {
-		p.Update = o.updateNotice("")
+		p.Update = o.boxUpdateNotice()
 	}
 	if !p.Layout.PlatformOnly {
 		p.UpdateHref = "/settings/updates"

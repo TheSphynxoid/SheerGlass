@@ -151,7 +151,7 @@ func TestRouteTableGuards(t *testing.T) {
 
 // uiIndex indexes the ui package's functions and *UI methods. A hit is a
 // selector on the service (onService), so a field that shares a method's
-// name is no call (TestServiceIsOnlyUISvc keeps that sound).
+// name is no call (TestServiceOnlyInUISvc keeps that sound).
 func uiIndex(t *testing.T) *astcheck.Index {
 	t.Helper()
 	ix := astcheck.NewIndex(parsePackage(t, "."), "UI")

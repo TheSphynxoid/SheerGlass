@@ -86,9 +86,11 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 	for _, m := range ms {
 		count[m.Account]++
 	}
-	for i, m := range ms {
+	seen := map[string]bool{} // whatever order Members returns: one First per account
+	for _, m := range ms {
 		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: string(m.Role), App: m.App,
-			Self: m.Account == q.actor.Name, First: i == 0 || ms[i-1].Account != m.Account, Others: count[m.Account] > 1})
+			Self: m.Account == q.actor.Name, First: !seen[m.Account], Others: count[m.Account] > 1})
+		seen[m.Account] = true
 	}
 	render(w, r, code, pages.Members(p))
 }

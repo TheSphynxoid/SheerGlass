@@ -601,6 +601,12 @@ listed.
   - The gates (`internal/ui/gates.go`) ask for the viewer's whole set at
     organisation scope or on the app: right for the built-in roles; a
     custom role lacking one of them would lose the gated parts.
+  - The reach checks follow calls and method values where they are
+    written, not function values: a closure kept in a field (`UI.series`,
+    set by tests) or a package function passed by name and called later is
+    not followed into. `TestServiceOnlyInUISvc` keeps the service in
+    `UI.svc`, so such a closure's own `u.svc` call is still in the source,
+    but no route is charged with it.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 

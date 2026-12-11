@@ -60,101 +60,11 @@ func funcRecv(fd *ast.FuncDecl) string {
 	return "?"
 }
 
-// inspectWithParents is ast.Inspect over n, giving each node its parent.
-func inspectWithParents(n ast.Node, f func(n, parent ast.Node)) {
-	var stack []ast.Node
-	ast.Inspect(n, func(n ast.Node) bool {
-		if n == nil {
-			stack = stack[:len(stack)-1]
-			return false
-		}
-		var parent ast.Node
-		if len(stack) > 0 {
-			parent = stack[len(stack)-1]
-		}
-		f(n, parent)
-		stack = append(stack, n)
-		return true
-	})
-}
-
-// The reach checks see every way to the service: the UI holds it in one
-// field (UI.svc, set from Options.Service in New); u.svc is only ever the
-// receiver of a selector (a call or a method value), never stored, passed
-// or returned; and only methods of *UI, of a gate type and package
-// functions use it. So onService, the checks' HitOn, misses no call, and a
-// field read that shares a method's name (an App or Apps field) is no
-// call.
-func TestServiceIsOnlyUISvc(t *testing.T) {
-	files := parsePackage(t, ".")
-	allowed := map[string]bool{"": true, "UI": true}
-	for _, g := range gates {
-		allowed[g.typ] = true
-	}
-	n := 0
-	for _, f := range files {
-		for _, d := range f.Decls {
-			switch d := d.(type) {
-			case *ast.GenDecl:
-				for _, s := range d.Specs {
-					ts, isType := s.(*ast.TypeSpec)
-					inspectWithParents(s, func(n, _ ast.Node) {
-						sel, ok := n.(*ast.SelectorExpr)
-						if !ok {
-							return
-						}
-						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "api" && sel.Sel.Name == "Service" &&
-							!(isType && (ts.Name.Name == "UI" || ts.Name.Name == "Options")) {
-							t.Errorf("api.Service outside the UI and Options types")
-						}
-					})
-				}
-			case *ast.FuncDecl:
-				recv := funcRecv(d)
-				// Options (and so its Service) is New's alone.
-				inspectWithParents(d, func(nd, parent ast.Node) {
-					id, ok := nd.(*ast.Ident)
-					if p, isSel := parent.(*ast.SelectorExpr); !ok || id.Name != "Options" || isSel && p.Sel == id {
-						return
-					}
-					if d.Name.Name != "New" || recv != "" {
-						t.Errorf("%s.%s: uses Options; only New may", recv, d.Name.Name)
-					}
-				})
-				inspectWithParents(d, func(nd, parent ast.Node) {
-					sel, ok := nd.(*ast.SelectorExpr)
-					if !ok {
-						return
-					}
-					if id, ok := sel.X.(*ast.Ident); ok && id.Name == "api" && sel.Sel.Name == "Service" {
-						t.Errorf("%s: names api.Service", d.Name.Name)
-					}
-					if id, ok := sel.X.(*ast.Ident); ok && id.Name == "o" && sel.Sel.Name == "Service" && d.Name.Name != "New" {
-						t.Errorf("%s: reads o.Service outside New", d.Name.Name)
-					}
-					if sel.Sel.Name != "svc" {
-						return
-					}
-					n++
-					if p, ok := parent.(*ast.SelectorExpr); !ok || p.X != nd {
-						t.Errorf("%s.%s: uses .svc other than as a selector's receiver", recv, d.Name.Name)
-					}
-					if !allowed[recv] {
-						t.Errorf("%s.%s: a method of %s reaches the service; only *UI, the gates and package functions may", recv, d.Name.Name, recv)
-					}
-				})
-			}
-		}
-	}
-	if n < 100 {
-		t.Fatalf("found only %d uses of .svc; the parse is broken", n)
-	}
-}
-
 // Every service method a gate's methods reach is covered by what its
 // constructor admits (uiCovers, as a route of the gate's kind and
-// permissions); only the constructor makes one; and a route's own reach
-// does not follow a gate's methods (they are checked here instead).
+// permissions); and a route's own reach does not follow a gate's
+// methods (they are checked here instead). Only the constructor makes a
+// gate: TestGatesOnlyFromTheirConstructors.
 func TestGatedReadsStayInTheirGate(t *testing.T) {
 	files := parsePackage(t, ".")
 	recvs := []string{"UI"}
@@ -176,9 +86,6 @@ func TestGatedReadsStayInTheirGate(t *testing.T) {
 				if funcRecv(fd) == g.typ {
 					methods++
 					key := g.typ + "." + fd.Name.Name
-					if routeIx.Has(key) {
-						t.Errorf("%s: the route index follows it", key)
-					}
 					reached := ix.ReachesAll(key, names)
 					for _, m := range slices.Sorted(maps.Keys(reached)) {
 						if c := api.MethodPerms[m]; !uiCovers(g.kind, g.perms, false, c) {
@@ -187,22 +94,6 @@ func TestGatedReadsStayInTheirGate(t *testing.T) {
 						}
 					}
 				}
-				ast.Inspect(fd, func(n ast.Node) bool {
-					if cl, ok := n.(*ast.CompositeLit); ok {
-						if id, ok := cl.Type.(*ast.Ident); ok && id.Name == g.typ && len(cl.Elts) > 0 &&
-							!(funcRecv(fd) == "UI" && fd.Name.Name == g.ctor) {
-							t.Errorf("%s: makes a %s; only (*UI).%s may", fd.Name.Name, g.typ, g.ctor)
-						}
-					}
-					if c, ok := n.(*ast.CallExpr); ok {
-						if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "new" && len(c.Args) == 1 {
-							if a, ok := c.Args[0].(*ast.Ident); ok && a.Name == g.typ {
-								t.Errorf("%s: new(%s); only (*UI).%s makes one", fd.Name.Name, g.typ, g.ctor)
-							}
-						}
-					}
-					return true
-				})
 			}
 		}
 		if methods == 0 {

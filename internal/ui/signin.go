@@ -215,7 +215,7 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 	// Creating an organisation asks for org.write here (CreateOrg).
 	l.NewOrg = q.actor.Holds(authz.OrgWrite)
 	if o, ok := u.orgReads(q.actor); ok {
-		l.Node, l.UpdateNotice = o.nodeName(r.Context(), q.sess.Org), o.updateNotice(q.sess.Org)
+		l.Node, l.UpdateNotice = o.nodeName(r.Context()), o.updateNotice()
 	} else {
 		l.AppScoped = true
 	}
