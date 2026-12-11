@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 )
 
 // An agent's token file is JSON, not a bare token (the first byte is
@@ -97,12 +98,22 @@ func writeAgentToken(path string, t tokenFile) error {
 	return writeTokenContent(path, string(b))
 }
 
-// now is the CLI's clock.
+// clock is the clock of the token refresh and its lock: clock.Real unless
+// a test set c.clk.
+func (c *CLI) clock() clock.Clock {
+	if c.clk != nil {
+		return c.clk
+	}
+	return clock.Real
+}
+
+// now is the CLI's time for token renewal and expiry: c.Now if set, else
+// the CLI's clock.
 func (c *CLI) now() time.Time {
 	if c.Now != nil {
 		return c.Now()
 	}
-	return time.Now()
+	return c.clock().Now()
 }
 
 // sleep waits d, or until ctx ends.
@@ -125,14 +136,20 @@ func (c *CLI) sleep(ctx context.Context, d time.Duration) error {
 // timestamp while it works; a lock untouched for lockStale is a dead
 // process's: it is removed (if still the one checked) and the take retried.
 // The release removes only this holder's lock. Waits up to lockWait.
-func lockTokenFile(ctx context.Context, path string) (func(), error) {
+//
+// Staleness, the heartbeat, the wait and its deadline go by clk. The lock's
+// age is clk.Now() less the file's mtime; the heartbeat stamps the mtime
+// with clk.Now(). With clock.Real the OS stamps the new file; any other
+// clock (a test's fake) stamps it with its own time, so the age is on one
+// clock throughout.
+func lockTokenFile(ctx context.Context, path string, clk clock.Clock) (func(), error) {
 	lock := path + ".lock"
 	var idb [16]byte
 	if _, err := rand.Read(idb[:]); err != nil {
 		return nil, err
 	}
 	id := hex.EncodeToString(idb[:])
-	deadline := time.Now().Add(lockWait)
+	deadline := clk.Now().Add(lockWait)
 	for {
 		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -142,21 +159,27 @@ func lockTokenFile(ctx context.Context, path string) (func(), error) {
 				removeLockIf(lock, id)
 				return nil, fmt.Errorf("token file lock %s: %w", lock, werr)
 			}
+			if clk != clock.Real {
+				now := clk.Now()
+				os.Chtimes(lock, now, now)
+			}
 			stop := make(chan struct{})
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				t := time.NewTicker(lockStale / 4)
+				// A timer re-armed after each touch, every lockStale/4.
+				t := clk.NewTimer(lockStale / 4)
 				defer t.Stop()
 				for {
 					select {
 					case <-stop:
 						return
-					case <-t.C:
+					case <-t.C():
 						if lockOwner(lock) == id {
-							now := time.Now()
+							now := clk.Now()
 							os.Chtimes(lock, now, now)
 						}
+						t.Reset(lockStale / 4)
 					}
 				}
 			}()
@@ -172,7 +195,7 @@ func lockTokenFile(ctx context.Context, path string) (func(), error) {
 		if !errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("token file lock %s: %w", lock, err)
 		}
-		if fi, err := os.Stat(lock); err == nil && time.Since(fi.ModTime()) > lockStale {
+		if fi, err := os.Stat(lock); err == nil && clk.Now().Sub(fi.ModTime()) > lockStale {
 			owner := lockOwner(lock)
 			// Remove it only if it is still the lock that was checked: the
 			// same owner and timestamp just before the removal.
@@ -181,13 +204,13 @@ func lockTokenFile(ctx context.Context, path string) (func(), error) {
 			}
 			continue
 		}
-		if time.Now().After(deadline) {
+		if clk.Now().After(deadline) {
 			return nil, fmt.Errorf("token file lock %s: another sheerglass command is still renewing the token; remove the file if none is", lock)
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(lockStep):
+		case <-clk.After(lockStep):
 		}
 	}
 }
@@ -215,7 +238,7 @@ func removeLockIf(lock, id string) {
 func (c *CLI) renewAgentToken(cfg Config) (tokenFile, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), lockWait+refreshTimeout)
 	defer cancel()
-	unlock, err := lockTokenFile(ctx, cfg.TokenFile)
+	unlock, err := lockTokenFile(ctx, cfg.TokenFile, c.clock())
 	if err != nil {
 		return tokenFile{}, err
 	}

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 )
 
 const usage = `usage: sheerglass <command> [flags] [args]
@@ -147,6 +148,10 @@ type CLI struct {
 	// waits between agent sign-in polls (nil: a timer).
 	Now   func() time.Time
 	Sleep func(context.Context, time.Duration) error
+
+	// clk is the clock of the agent token refresh and its lock (nil:
+	// clock.Real); a fake in tests.
+	clk clock.Clock
 }
 
 func (c *CLI) version() string {

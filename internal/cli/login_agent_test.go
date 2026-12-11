@@ -22,26 +22,34 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // agentEnv is a sign-in server that also serves OAuth as the public entry
 // does (or, when private, as the private listener does: with the hint),
 // with the CLI pointed at it. It records the device code the server hands
-// out, so a test can approve it the way the consent page would.
+// out, so a test can approve it the way the consent page would. The CLIs
+// run the token refresh and its lock on clk, a fake the test steps.
 type agentEnv struct {
 	*signInServer
-	mu           sync.Mutex
-	deviceCode   string
-	refreshes    atomic.Int32
-	refreshDelay time.Duration
-	url          string
+	clk        *clock.Fake
+	mu         sync.Mutex
+	deviceCode string
+	refreshes  atomic.Int32
+	// refreshGate, when set, holds every refresh until it is closed;
+	// refreshEntered hears of each refresh that reaches it.
+	refreshGate    chan struct{}
+	refreshEntered chan struct{}
+	url            string
 }
 
 func newAgentEnv(t *testing.T, public bool) *agentEnv {
 	t.Helper()
 	s := newSignInServer(t)
-	e := &agentEnv{signInServer: s}
+	e := &agentEnv{signInServer: s, clk: clock.NewFake(time.Now())}
+	s.h.cli.clk = e.clk
 	mux := http.NewServeMux()
 	if public {
 		oa := api.OAuthHandler(s.svc, func() string { return "https://sheerglass.example.net" })
@@ -52,7 +60,16 @@ func newAgentEnv(t *testing.T, public bool) *agentEnv {
 				_ = r.ParseForm()
 				if r.PostForm.Get("grant_type") == "refresh_token" {
 					e.refreshes.Add(1)
-					time.Sleep(e.refreshDelay)
+					e.mu.Lock()
+					gate, entered := e.refreshGate, e.refreshEntered
+					e.mu.Unlock()
+					if gate != nil {
+						select {
+						case entered <- struct{}{}:
+						default:
+						}
+						<-gate
+					}
 				}
 			}
 			rec := httptest.NewRecorder()
@@ -165,7 +182,7 @@ func TestLoginAgentDeviceFlow(t *testing.T) {
 	if !strings.HasPrefix(tf.Access, "sga_") || !strings.HasPrefix(tf.Refresh, "sgr_") {
 		t.Errorf("token file = %+v", tf)
 	}
-	if d := time.Until(tf.Expires); d < 50*time.Minute || d > 61*time.Minute {
+	if d := tf.Expires.Sub(e.clk.Now()); d < 50*time.Minute || d > 61*time.Minute {
 		t.Errorf("expires_at is %v away, want about an hour", d)
 	}
 	all := out + e.h.stderr.String()
@@ -228,46 +245,85 @@ func TestLoginAgentPrivateListener(t *testing.T) {
 }
 
 // expireSoon rewrites the token file so its access token is about to
-// expire (the server still honours it).
-func expireSoon(t *testing.T, path string, in time.Duration) tokenFileJSON {
+// expire, by the CLIs' clock (the server still honours it).
+func (e *agentEnv) expireSoon(t *testing.T, in time.Duration) tokenFileJSON {
 	t.Helper()
-	tf := readAgentFile(t, path)
-	tf.Expires = time.Now().Add(in).UTC()
+	tf := readAgentFile(t, e.h.tokenFile)
+	tf.Expires = e.clk.Now().Add(in).UTC()
 	b, _ := json.Marshal(tf)
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+	if err := os.WriteFile(e.h.tokenFile, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return tf
 }
 
-// secondCLI is another process running commands with the same config.
+// secondCLI is another process running commands with the same config, on
+// the same clock.
 func (e *agentEnv) secondCLI() (*CLI, *bytes.Buffer, *bytes.Buffer) {
 	out, errb := &bytes.Buffer{}, &bytes.Buffer{}
-	return &CLI{Stdin: strings.NewReader(""), Stdout: out, Stderr: errb, Runner: e.h.runner, ConfigPath: e.h.cli.ConfigPath}, out, errb
+	return &CLI{Stdin: strings.NewReader(""), Stdout: out, Stderr: errb, Runner: e.h.runner, ConfigPath: e.h.cli.ConfigPath, clk: e.clk}, out, errb
+}
+
+// raceRefresh runs `grants --json` in c1 and c2 at once, with the token
+// due for renewal. One takes the lock and its refresh is held at the
+// server; once the other waits on the lock (and the holder's heartbeat is
+// armed), hold runs. Then the refresh is let through, and once the lock is
+// released the waiter's next look is stepped. It returns the exit codes.
+func (e *agentEnv) raceRefresh(t *testing.T, c1, c2 *CLI, hold func()) []int {
+	t.Helper()
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
+	e.mu.Lock()
+	e.refreshGate, e.refreshEntered = gate, entered
+	e.mu.Unlock()
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for i, c := range []*CLI{c1, c2} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = c.Run(context.Background(), []string{"grants", "--json"})
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("both commands ended without a refresh")
+	case <-time.After(testwait.Ceiling):
+		t.Fatalf("no refresh reached the server within %v", testwait.Ceiling)
+	}
+	// The holder's heartbeat and the waiter's next look at the lock.
+	e.clk.BlockUntil(2)
+	hold()
+	close(gate)
+	lock := e.h.tokenFile + ".lock"
+	testwait.For(t, "the refresh's lock released", func() bool {
+		_, err := os.Stat(lock)
+		return os.IsNotExist(err)
+	})
+	e.clk.Advance(lockStep) // the waiter looks again and takes the lock
+	testwait.For(t, "both commands finished", func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	return codes
 }
 
 func TestConcurrentRefreshKeepsGrant(t *testing.T) {
 	e := newAgentEnv(t, true)
 	e.account(t, "dana", api.RoleDeployer)
 	e.agentLogin(t, "dana", "read", "deploy")
-	before := expireSoon(t, e.h.tokenFile, 10*time.Second)
-	e.refreshDelay = 150 * time.Millisecond // the first refresh holds the lock while the second waits
+	before := e.expireSoon(t, 10*time.Second)
 
 	c1, out1, err1 := e.secondCLI()
 	c2, out2, err2 := e.secondCLI()
-	var wg sync.WaitGroup
-	codes := make([]int, 2)
-	start := make(chan struct{})
-	for i, c := range []*CLI{c1, c2} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			codes[i] = c.Run(context.Background(), []string{"grants", "--json"})
-		}()
-	}
-	close(start)
-	wg.Wait()
+	// The first refresh holds the lock while the second waits on it.
+	codes := e.raceRefresh(t, c1, c2, func() {})
 	for i, errb := range []*bytes.Buffer{err1, err2} {
 		if codes[i] != 0 {
 			t.Errorf("command %d: exit %d: %s", i+1, codes[i], errb)
@@ -287,7 +343,7 @@ func TestConcurrentRefreshKeepsGrant(t *testing.T) {
 		t.Errorf("grants after the race = %v, %v", gs, err)
 	}
 	after := readAgentFile(t, e.h.tokenFile)
-	if after.Refresh == before.Refresh || after.Access == before.Access || time.Until(after.Expires) < 50*time.Minute {
+	if after.Refresh == before.Refresh || after.Access == before.Access || after.Expires.Sub(e.clk.Now()) < 50*time.Minute {
 		t.Errorf("token file was not renewed: %+v", after)
 	}
 	if _, err := os.Stat(e.h.tokenFile + ".lock"); err == nil {
@@ -304,31 +360,27 @@ func TestConcurrentRefreshKeepsGrant(t *testing.T) {
 // lock and spend the same refresh token again (which ends the grant).
 func TestSlowRefreshKeepsLockAndGrant(t *testing.T) {
 	old := lockStale
-	// The heartbeat (lockStale/4) must not miss a beat under a busy CI
-	// runner, so the stale age leaves it a few hundred milliseconds.
-	lockStale = 600 * time.Millisecond
+	// A stale age under lockWait, so the refresh can outlast it while the
+	// waiter still waits. Fake time: the heartbeat cannot miss a beat.
+	lockStale = 40 * time.Second
 	t.Cleanup(func() { lockStale = old })
 	e := newAgentEnv(t, true)
 	e.account(t, "dana", api.RoleDeployer)
 	e.agentLogin(t, "dana", "read", "deploy")
-	before := expireSoon(t, e.h.tokenFile, 10*time.Second)
-	e.refreshDelay = 2500 * time.Millisecond // several times the stale age
+	before := e.expireSoon(t, 10*time.Second)
 
 	c1, _, err1 := e.secondCLI()
 	c2, _, err2 := e.secondCLI()
-	var wg sync.WaitGroup
-	codes := make([]int, 2)
-	start := make(chan struct{})
-	for i, c := range []*CLI{c1, c2} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			codes[i] = c.Run(context.Background(), []string{"grants", "--json"})
-		}()
-	}
-	close(start)
-	wg.Wait()
+	codes := e.raceRefresh(t, c1, c2, func() {
+		// The refresh lasts twice the stale age, one heartbeat at a time:
+		// each step fires the holder's heartbeat and the waiter's look, and
+		// the next waits until both are armed again.
+		for range 8 {
+			mark := e.clk.Mark()
+			e.clk.Advance(lockStale / 4)
+			e.clk.BlockUntilNew(mark, 2)
+		}
+	})
 	for i, errb := range []*bytes.Buffer{err1, err2} {
 		if codes[i] != 0 {
 			t.Errorf("command %d: exit %d: %s", i+1, codes[i], errb)
@@ -347,7 +399,7 @@ func TestSlowRefreshKeepsLockAndGrant(t *testing.T) {
 
 func TestUnlockLeavesAnotherHoldersLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
-	unlock, err := lockTokenFile(context.Background(), path)
+	unlock, err := lockTokenFile(context.Background(), path, clock.NewFake(time.Now()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,17 +419,28 @@ func TestRefreshBreaksStaleLock(t *testing.T) {
 	e := newAgentEnv(t, true)
 	e.account(t, "dana", api.RoleDeployer)
 	e.agentLogin(t, "dana", "read")
-	before := expireSoon(t, e.h.tokenFile, 5*time.Second)
+	before := e.expireSoon(t, 5*time.Second)
 	lock := e.h.tokenFile + ".lock"
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-time.Minute)
+	// A lock left a minute ago: the command waits on it until it is stale.
+	old := e.clk.Now().Add(-time.Minute)
 	if err := os.Chtimes(lock, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if code := e.h.run("grants"); code != 0 {
-		t.Fatalf("grants behind a stale lock: exit %d: %s", code, e.h.stderr)
+	code := make(chan int, 1)
+	go func() { code <- e.h.run("grants") }()
+	e.clk.BlockUntil(1) // its next look at the lock
+	e.clk.Advance(lockStale - time.Minute + time.Second)
+	var c int
+	select {
+	case c = <-code:
+	case <-time.After(testwait.Ceiling):
+		t.Fatalf("grants behind a stale lock did not finish within %v", testwait.Ceiling)
+	}
+	if c != 0 {
+		t.Fatalf("grants behind a stale lock: exit %d: %s", c, e.h.stderr)
 	}
 	if after := readAgentFile(t, e.h.tokenFile); after.Refresh == before.Refresh {
 		t.Error("the token was not renewed")
@@ -391,7 +454,7 @@ func TestRefreshInvalidGrantAsksToLogInAgain(t *testing.T) {
 	e := newAgentEnv(t, true)
 	e.account(t, "dana", api.RoleDeployer)
 	e.agentLogin(t, "dana", "read")
-	tf := expireSoon(t, e.h.tokenFile, 5*time.Second)
+	tf := e.expireSoon(t, 5*time.Second)
 	gs, _ := allApps(e.st, api.DefaultOrg).Grants(context.Background(), "")
 	if len(gs) != 1 {
 		t.Fatalf("grants = %d", len(gs))
