@@ -466,6 +466,8 @@ func TestRequestsWakeTheNodesLongPoll(t *testing.T) {
 			// The long-poll's timeout runs on a fake clock never stepped:
 			// an answer comes from the request.
 			fk := onFakeClock(f)
+			key := nodeKey(org, f.nodeID)
+			before := wakeWaiters(f, key) // the first poll's entry lingers
 			type res struct {
 				a   *model.Assignment
 				err error
@@ -476,6 +478,9 @@ func TestRequestsWakeTheNodesLongPoll(t *testing.T) {
 				ch <- res{got, err}
 			}()
 			fk.BlockUntil(1) // the long-poll is under way
+			// Its timer is armed before it takes its wake channel: a notify
+			// before that would be lost. Wait until it holds the channel.
+			testwait.For(t, "the long-poll to hold its wake channel", func() bool { return wakeWaiters(f, key) > before })
 			select {
 			case r := <-ch:
 				t.Fatalf("long-poll returned before a request: %+v", r)
@@ -494,4 +499,15 @@ func TestRequestsWakeTheNodesLongPoll(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wakeWaiters is how many waits hold key's wake channel now.
+func wakeWaiters(f *fixture, key string) int {
+	n := f.srv.Service().wake
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if w := n.ch[key]; w != nil {
+		return w.n
+	}
+	return 0
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -355,6 +356,49 @@ func TestLogsFollowStreams(t *testing.T) {
 	got := make([]byte, len(l))
 	if _, err := io.ReadFull(rc, got); err != nil || string(got) != l {
 		t.Errorf("after the past part: %q, %v; want the live line %q (the follow ended with its past part?)", got, err, l)
+	}
+}
+
+// A follow of an app no node holds yet streams the store's past lines,
+// then stays open: once a node holds the app, it joins and its live line
+// comes.
+func TestLogsFollowStaysOpenWithNoNodeHoldingTheApp(t *testing.T) {
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/select/logsql/query" {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"first","sheerglass.service":"web"}`+"\n")
+	}))
+	t.Cleanup(hs.Close)
+	conf := telemetryConf
+	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	f.srv.Service().followEvery = 10 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
+	defer cancel()
+	rc, err := f.owner.Logs(ctx, "galerie", "", time.Minute, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	br := bufio.NewReader(rc)
+	if l, err := br.ReadString('\n'); err != nil || l != "2026-12-02T10:00:00Z web first\n" {
+		t.Fatalf("first line %q, %v", l, err)
+	}
+	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	r := nextLogs(t, f.node, f.nodeID)
+	if !r.Follow {
+		t.Fatalf("read %+v, want a follow", r)
+	}
+	live := lineAt(r.Since.Add(time.Second), "live") + "\n"
+	answerLiveTo(t, fakeFollower{f.node, f.nodeID, "box"}, r, LogFollowHello+live)
+	for _, want := range []string{"# node box joined\n", live} {
+		if l, err := br.ReadString('\n'); err != nil || l != want {
+			t.Fatalf("line %q, %v; want %q (the follow ended with its past part?)", l, err, want)
+		}
 	}
 }
 

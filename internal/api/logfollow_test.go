@@ -344,16 +344,16 @@ func TestFollowLeaveBeforeAnswer(t *testing.T) {
 }
 
 // The idle time is a read deadline on the node's connection, on real time
-// (no clock seam reaches it): it is a second against keep-alives 20 ms
-// apart, and the follow lasts past it.
+// (no clock seam reaches it; a follow-up): 5 s against keep-alives 20 ms
+// apart, a hundredfold margin, and the follow lasts past it.
 func TestFollowQuietNodeIsNotCut(t *testing.T) {
 	f := deployedGalerie(t)
-	f.srv.Service().copyIdle = time.Second
+	f.srv.Service().copyIdle = 5 * time.Second
 	a := fakeFollower{f.node, f.nodeID, "box"}
 	l := startFollow(t, f, a)
 	ch := followLines(l)
 	u := answerLive(t, a, LogFollowHello)
-	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); {
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); {
 		time.Sleep(20 * time.Millisecond)
 		u.write(t, LogKeepAlive)
 	}
@@ -655,11 +655,11 @@ func TestFollowPastAndLiveMeetAtT0(t *testing.T) {
 // The live part is not read, and so not cut as idle, while the reader
 // still takes the past part, however long that lasts. The idle time is on
 // real time (a write's timer and the connections' deadlines; no clock seam
-// reaches them): it is a second against writes 20 to 25 ms apart, and the
-// past part drains for longer than it.
+// reaches them, a follow-up): 5 s against writes 20 to 25 ms apart, a
+// hundredfold margin, and the past part drains for longer than it.
 func TestFollowLiveNotCutWhilePastDrains(t *testing.T) {
 	f := deployedGalerie(t)
-	f.srv.Service().copyIdle = time.Second
+	f.srv.Service().copyIdle = 5 * time.Second
 	a := fakeFollower{f.node, f.nodeID, "box"}
 	ch := followLines(openFollow(t, f))
 	past, live := nodeReads(t, f.node, f.nodeID)
@@ -680,8 +680,8 @@ func TestFollowLiveNotCutWhilePastDrains(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pw.Close()
 	answerAsync(f.node, f.nodeID, past.ID, pr)
-	start := past.Until.Add(-time.Minute)
-	for i := 0; i < 60; i++ { // 1.5 s of past lines, past the idle time
+	start := past.Until.Add(-5 * time.Minute)
+	for i := 0; i < 240; i++ { // 6 s of past lines, past the idle time
 		l := lineAt(start.Add(time.Duration(i)*time.Second), "past")
 		io.WriteString(pw, l+"\n")
 		wantLines(t, ch, l)

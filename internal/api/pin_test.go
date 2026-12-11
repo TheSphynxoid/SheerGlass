@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -134,7 +133,7 @@ func TestPinnedClientAcceptsAnyOfListedPins(t *testing.T) {
 	url, pin := pinnedServer(t, f)
 	other := "sha256:" + pinTestHex
 	for _, pins := range [][]string{{pin}, {other, pin}, {pin, other}} {
-		hc, err := PinnedHTTPClient(&http.Client{Timeout: 5 * time.Second}, pins)
+		hc, err := PinnedHTTPClient(&http.Client{Timeout: testwait.Ceiling}, pins)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +228,7 @@ func TestTLSOnlyEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokPin, _ := ParseJoinToken(tok)
-	hc, err := PinnedHTTPClient(&http.Client{Timeout: 5 * time.Second}, []string{tokPin})
+	hc, err := PinnedHTTPClient(&http.Client{Timeout: testwait.Ceiling}, []string{tokPin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,13 +239,13 @@ func TestTLSOnlyEndToEnd(t *testing.T) {
 	}
 	// An unpinned client (system roots) fails against the self-signed cert.
 	un := NewClient(url, "")
-	un.HTTP = &http.Client{Timeout: 5 * time.Second}
+	un.HTTP = &http.Client{Timeout: testwait.Ceiling}
 	if _, err := un.Info(context.Background()); err == nil {
 		t.Error("an unpinned client reached the TLS-only server")
 	}
 	// A plain client gets nothing but the 426.
 	plain := NewClient(strings.Replace(url, "https://", "http://", 1), "")
-	plain.HTTP = &http.Client{Timeout: 5 * time.Second}
+	plain.HTTP = &http.Client{Timeout: testwait.Ceiling}
 	if _, err := plain.Info(context.Background()); err == nil {
 		t.Error("a plain client was served on a TLS-only server")
 	}

@@ -63,7 +63,7 @@ func serveTLS(t *testing.T, dir string, initialPlain bool) (addr, pin string, pl
 
 // tlsClient trusts exactly the pinned key, as the agent and CLI will.
 func tlsClient(pin string) *http.Client {
-	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
+	return &http.Client{Timeout: testwait.Ceiling, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
 			c, err := x509.ParseCertificate(raw[0])
@@ -89,7 +89,7 @@ func get(c *http.Client, url string) (int, string, error) {
 
 func TestPlainHTTPUnchangedByDefault(t *testing.T) {
 	addr, pin, _ := serveTLS(t, t.TempDir(), true)
-	code, body, err := get(&http.Client{Timeout: 5 * time.Second}, "http://"+addr+"/")
+	code, body, err := get(&http.Client{Timeout: testwait.Ceiling}, "http://"+addr+"/")
 	if err != nil || code != 200 || body != "hello" {
 		t.Fatalf("plain: %d %q %v", code, body, err)
 	}
@@ -104,7 +104,7 @@ func TestPlainHTTPUnchangedByDefault(t *testing.T) {
 
 func TestSwitchToTLSOnlyAnswers426ToPlain(t *testing.T) {
 	addr, pin, _ := serveTLS(t, t.TempDir(), false)
-	code, body, err := get(&http.Client{Timeout: 5 * time.Second}, "http://"+addr+"/")
+	code, body, err := get(&http.Client{Timeout: testwait.Ceiling}, "http://"+addr+"/")
 	if err != nil || code != 426 || body == "hello" || !strings.Contains(body, "TLS") {
 		t.Fatalf("plain: %d %q %v", code, body, err)
 	}
@@ -115,7 +115,7 @@ func TestSwitchToTLSOnlyAnswers426ToPlain(t *testing.T) {
 
 func TestSettingTakesEffectWithoutRestart(t *testing.T) {
 	addr, _, plain := serveTLS(t, t.TempDir(), true)
-	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	c := &http.Client{Timeout: testwait.Ceiling, Transport: &http.Transport{DisableKeepAlives: true}}
 	if code, _, err := get(c, "http://"+addr+"/"); err != nil || code != 200 {
 		t.Fatalf("before: %d %v", code, err)
 	}
@@ -297,7 +297,7 @@ func TestServeUnixSocketListenerWrapped(t *testing.T) {
 	go hs.Serve(l)
 	defer hs.Close()
 	addr := inner.Addr().String()
-	if code, _, err := get(&http.Client{Timeout: 5 * time.Second}, "http://"+addr+"/"); err != nil || code != 200 {
+	if code, _, err := get(&http.Client{Timeout: testwait.Ceiling}, "http://"+addr+"/"); err != nil || code != 200 {
 		t.Fatalf("plain: %d %v", code, err)
 	}
 	if code, _, err := get(tlsClient(pin), "https://"+addr+"/"); err != nil || code != 200 {
@@ -345,7 +345,7 @@ func TestSilentConnectionDoesNotBlockOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer idle.Close()
-	if code, _, err := get(&http.Client{Timeout: 3 * time.Second}, "http://"+addr+"/"); err != nil || code != 200 {
+	if code, _, err := get(&http.Client{Timeout: testwait.Ceiling}, "http://"+addr+"/"); err != nil || code != 200 {
 		t.Fatalf("behind an idle connection: %d %v", code, err)
 	}
 }
@@ -378,7 +378,7 @@ func TestMuxSurvivesAnAcceptError(t *testing.T) {
 	hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "hello") })}
 	go hs.Serve(l)
 	defer hs.Close()
-	if code, _, err := get(&http.Client{Timeout: 5 * time.Second}, "http://"+inner.Addr().String()+"/"); err != nil || code != 200 {
+	if code, _, err := get(&http.Client{Timeout: testwait.Ceiling}, "http://"+inner.Addr().String()+"/"); err != nil || code != 200 {
 		t.Fatalf("after one accept error: %d %v", code, err)
 	}
 }

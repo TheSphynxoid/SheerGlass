@@ -128,7 +128,9 @@ type Service struct {
 
 	// clk times the waits of long-polls (assignments, run output), of a
 	// copy-out and a past log read for their nodes, and a follow's checks
-	// and backoff (waitClock); nil means clock.Real. Tests set a fake.
+	// and backoff (waitClock); nil means clock.Real. Tests set a fake. It
+	// is not clock (Options.Now, the clock of sign-in, lockout and TOTP,
+	// read through now()): a fake here moves only the waits it times.
 	clk clock.Clock
 	// followChecked, when set (tests), is called after each check of a
 	// follow's nodes (followTracker.run).

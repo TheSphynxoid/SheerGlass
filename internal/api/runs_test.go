@@ -365,10 +365,10 @@ func TestRunOutputLongPoll(t *testing.T) {
 	ch := poll(0, 150*time.Millisecond)
 	fk.BlockUntil(1)
 	fk.Advance(149 * time.Millisecond)
-	select {
-	case r := <-ch:
-		t.Fatalf("answered %+v before the asked wait", r)
-	default:
+	// Its timer has not fired: it still waits (an Advance takes off every
+	// timer it fires before it returns).
+	if n := fk.Waiting(); n != 1 {
+		t.Fatalf("%d timers waiting 1 ms before the asked wait ends, want the poll's", n)
 	}
 	fk.Advance(time.Millisecond)
 	if out := answer(ch); len(out.Data) != 0 || out.Done {
