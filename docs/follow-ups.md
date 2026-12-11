@@ -448,11 +448,13 @@ listed.
   checks for the equivalence tests. Fix: drop both in v0.16.0.
 - **Audit entries from before v0.15.0 are matched to an app by name.**
   They carry no app id, so an app-scoped reader sees the older entries
-  whose target is one of their apps' names (current or former). An app
-  deleted and made again under the same name is another app, but its
-  reader also sees the first one's entries from before the upgrade.
-  Entries written since carry the app's id and are never mixed. Fix, if it
-  matters: stop the name match at the app's deletion.
+  whose target is one of their apps' names (current or former). Entries
+  written since carry the app's id. Until A2c an app deleted and made
+  again under the same name is the same app: its `apps` row is never
+  deleted and `EnsureApp` reuses the name's id, so its bindings, limits
+  and audit entries carry over. Fix (A2c): app delete and rename delete
+  or move the `apps` row and its bindings and limits; then stop the name
+  match at the deletion.
 - **Actions written before v0.6.0 cannot be classified.** The name match
   leaves out the organisation's own actions (`audit.OrgActionFamilies`),
   checked against every release from v0.6.0 on. Builds before v0.6.0 are
@@ -466,6 +468,62 @@ listed.
   resource `b-c` and app `a-b` with resource `c` both give `sg-a-b-c`), so
   one app's figure can include another's. Older than scoped access. Fix:
   stored object names per app (A2b).
+- **A mixed-role member is offered only `read` on the Tokens page.** A
+  viewer on the organisation and admin on x gets the organisation's
+  scopes first (`TokenChoices`). Fix: offer the scopes of the apps
+  ticked; today `tokens create --app x --scope deploy` gives more.
+- **An app-limited token can leave the organisation.** `LeaveOrg` (a
+  member route) is not narrowed by the limit, and it removes the person
+  and revokes all their tokens. Fix: require a token without an app
+  limit, or hold it.
+- **A misspelt `?app=` removes the organisation role.**
+  `DELETE /v1/org/members/{account}/access` with no `app` (its name
+  misspelt, say `?apps=x`) removes the role on the organisation, and the
+  hold summary for
+  `RemoveMemberAccess` always says "to an app". Fix: name the account
+  and the scope in the summary; consider an explicit `?scope=org`.
+- **`login --agent --app <bad name>` prints only `invalid_target`.**
+  Fix: `deviceErr` shows the server's description.
+- **`JoinOrg` counts attempts per account only.** `accept-invite` counts
+  per address too. Codes are 256-bit, so this is low. Fix: count both.
+- **The operator's Organisations page shows `members.role`.** It is
+  empty for a member whose roles are on apps alone
+  (`platform.go`). Fix: show the bindings.
+- **An older CLI's `members` lists one unlabelled row per binding.**
+- **`loadAccessIn` trusts the bindings over `members.role`.** After
+  v0.14.0 ran on the v0.15.0 database (unsupported, documented), v0.15.0
+  ignores member changes made meanwhile. Fix: fail closed when
+  `members.role` differs from the role the bindings give (exactly one
+  organisation built-in, else empty), if it cannot lock out a member
+  with two organisation roles.
+- **Org-owned rows are guarded by the permission, not the handle.** An
+  app-scoped handle still reads (and, if asked, writes) members, tokens,
+  grants, holds, invites, settings and role bindings; `StoreScope` and
+  the member-kind methods keep such a member off them. Fix: say so in the
+  `Scoped` and `OwnedTables` docs and in AGENTS.md's store bullet.
+- **Tests to add (scoped access).**
+  - The leak test seeds `refresh_tokens` and `oauth_codes` for both
+    organisations and checks `RevokeGrants` leaves the other one's.
+  - Named two-org, two-app tests for `backfillFragment`,
+    `firstDeployments`, the `queueBackup` insert and `nodeImportRow`.
+  - Settings `Load`, `Commit`, `SaveReadOnly` and `Empty` on an
+    app-scoped handle (expect a refusal).
+  - `TestMigration0020`: an app with overrides only, a box token, and
+    `Verify` over a migrated v2 chain.
+  - `checkReached` per fixture; `TestOrgActionFamilies` with a wider
+    regex; `Rescope` through a local interface.
+  - Joining: `TestExistingAccountJoins` captures the log; `CreateOrg`
+    approved then replayed; an app invite whose apps are gone.
+  - Sign-in: a viewer on the organisation and admin on x acts only on x;
+    a crafted UI post `apps=<another app>` answers 404; a `TokenChoices`
+    unit test.
+  - `pipes_test`: redact the values in failure messages, compare bodies
+    for pseudo-apps, agent holds on y against an unknown app, and the
+    `_platform` refusal of a non-operator before the app is resolved.
+- **Small leftovers (scoped access).** `Generate` checks n before the
+  scope; `sessions.go`'s `max` shadows the builtin; `EndSession` shows an
+  empty name as the owner; docs/agents.md has over-long lines in the held
+  request list and the approvals paragraph.
 - **Custom roles, teams and environments are not built.** The schema has
   `roles` and `role_permissions` and a binding names a kind of principal,
   but only the four built-in roles exist, a principal is always an
