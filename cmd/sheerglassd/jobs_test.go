@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 type fakeTicker chan time.Time
@@ -30,14 +32,14 @@ func TestJobSchedulerTicksUntilCancelled(t *testing.T) {
 				t.Fatalf("tick at %v after %v", now, last)
 			}
 			last = now
-		case <-time.After(5 * time.Second):
+		case <-time.After(testwait.Ceiling):
 			t.Fatal("the scheduler did not tick")
 		}
 	}
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the scheduler did not stop")
 	}
 }
@@ -57,7 +59,7 @@ func TestOAuthSweepRunsAtStart(t *testing.T) {
 	go runOAuthSweep(ctx, f, time.Hour)
 	select {
 	case <-f:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the sweep did not run at start")
 	}
 }
@@ -73,14 +75,14 @@ func TestOAuthSweepRunsUntilCancelled(t *testing.T) {
 	for i := 0; i < 3; i++ { // an error does not stop the loop
 		select {
 		case <-f:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testwait.Ceiling):
 			t.Fatal("the sweep did not run")
 		}
 	}
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the sweep did not stop")
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -313,7 +314,7 @@ func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 
 // The self-backup loop takes a new schedule without a restart, refuses an
 // invalid one and keeps the running schedule, and reads the self target at
-// each run.
+// each run. It runs on a fake clock, stepped to each due time.
 func TestSelfBackupLoopRestart(t *testing.T) {
 	var target atomic.Value
 	target.Store("b2")
@@ -324,9 +325,13 @@ func TestSelfBackupLoopRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	start := time.Date(2026, 12, 11, 10, 0, 0, 0, time.Local)
+	fk := clock.NewFake(start)
+	l.clk = fk
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go l.Run(ctx)
+	fk.BlockUntil(1) // waiting for New Year
 
 	if err := l.Restart("not a cron"); err == nil || !strings.Contains(err.Error(), "not a cron") {
 		t.Errorf("invalid schedule: err = %v", err)
@@ -334,34 +339,40 @@ func TestSelfBackupLoopRestart(t *testing.T) {
 	if got := l.Schedule(); got != "0 0 1 1 *" {
 		t.Errorf("schedule after a refused restart = %q", got)
 	}
-	select {
-	case name := <-ran:
-		t.Fatalf("ran (to %s) before its schedule", name)
-	case <-time.After(1200 * time.Millisecond):
+	// step runs the loop to its next due time, d from now, and returns the
+	// target of every run that happened up to the loop's next wait.
+	step := func(d time.Duration) []string {
+		t.Helper()
+		mark := fk.Mark()
+		fk.Advance(d)
+		fk.BlockUntilNew(mark, 1) // the run ended: the loop waits again
+		var got []string
+		for {
+			select {
+			case name := <-ran:
+				got = append(got, name)
+			default:
+				return got
+			}
+		}
+	}
+	// Nothing ran before its schedule: New Year's run is the first.
+	newYear := time.Date(2027, 1, 1, 0, 0, 0, 0, time.Local)
+	if got := step(newYear.Sub(start)); len(got) != 1 || got[0] != "b2" {
+		t.Errorf("runs up to New Year: %q, want one, to b2", got)
 	}
 
+	mark := fk.Mark()
 	if err := l.Restart("@every 1s"); err != nil {
 		t.Fatal(err)
 	}
-	wait := func() string {
-		t.Helper()
-		select {
-		case name := <-ran:
-			return name
-		case <-time.After(5 * time.Second):
-			t.Fatal("the restarted loop never ran")
-		}
-		return ""
-	}
-	if got := wait(); got != "b2" {
-		t.Errorf("ran to %q, want b2", got)
+	fk.BlockUntilNew(mark, 1) // the loop took the new schedule
+	if got := step(time.Second); len(got) != 1 || got[0] != "b2" {
+		t.Errorf("restarted loop ran %q, want once to b2", got)
 	}
 	target.Store("offsite")
-	// One run may have read the old target already; the next reads the new.
-	if got := wait(); got != "offsite" {
-		if got2 := wait(); got != "b2" || got2 != "offsite" {
-			t.Errorf("ran to %q then %q, want offsite", got, got2)
-		}
+	if got := step(time.Second); len(got) != 1 || got[0] != "offsite" {
+		t.Errorf("after the target changed, ran %q, want once to offsite", got)
 	}
 	if err := l.Restart("0 0 1 1 *"); err != nil {
 		t.Fatal(err)

@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // publicFixture is an initialised box over a temp state directory (never
@@ -239,9 +242,14 @@ func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer busy.Close()
+	logs := &lockedBuffer{}
+	log.SetOutput(logs)
+	defer log.SetOutput(os.Stderr)
 	f = newPublicFixture(t, busy.Addr().String())
 	stop = f.serve(t)
-	time.Sleep(300 * time.Millisecond)
+	testwait.For(t, "the public listener to fail", func() bool {
+		return strings.Contains(logs.String(), "the public listener is not running")
+	})
 	f.waitUp(t, f.private)
 	if got := f.get(t, f.private, "/sign-in", nil).StatusCode; got != http.StatusOK {
 		t.Errorf("private /sign-in = %d with the public listener down", got)
@@ -398,4 +406,23 @@ func TestPublicNodesCannotBeTurnedOnYet(t *testing.T) {
 	if got := status(); got != http.StatusNotFound {
 		t.Errorf("node route after the refused save = %d, want 404", got)
 	}
+}
+
+// lockedBuffer is a bytes.Buffer safe for the log's writes from other
+// goroutines while a test reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

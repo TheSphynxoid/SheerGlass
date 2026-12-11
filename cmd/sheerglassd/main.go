@@ -25,6 +25,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/docs"
@@ -706,7 +707,7 @@ func newDataDriver(vault secrets.Orgs, holder *settings.Holder) *postgres.Driver
 type selfBackupLoop struct {
 	target func(ctx context.Context) string         // the self target's name, "" if none
 	run    func(ctx context.Context, target string) // one backup now
-	now    func() time.Time
+	clk    clock.Clock                              // nil: clock.Real; a fake in tests
 
 	mu       sync.Mutex
 	schedule string
@@ -717,7 +718,7 @@ type selfBackupLoop struct {
 // newSelfBackupLoop returns a loop on schedule that, when due, reads the
 // self target with target and backs up with run.
 func newSelfBackupLoop(schedule string, target func(context.Context) string, run func(context.Context, string)) (*selfBackupLoop, error) {
-	l := &selfBackupLoop{target: target, run: run, now: time.Now, changed: make(chan struct{}, 1)}
+	l := &selfBackupLoop{target: target, run: run, changed: make(chan struct{}, 1)}
 	if err := l.Restart(schedule); err != nil {
 		return nil, err
 	}
@@ -751,11 +752,15 @@ func (l *selfBackupLoop) Schedule() string {
 
 // Run backs up on the schedule until ctx ends.
 func (l *selfBackupLoop) Run(ctx context.Context) {
+	clk := l.clk
+	if clk == nil {
+		clk = clock.Real
+	}
 	for {
 		l.mu.Lock()
-		next := l.sched.Next(l.now())
+		next := l.sched.Next(clk.Now())
 		l.mu.Unlock()
-		t := time.NewTimer(time.Until(next))
+		t := clk.NewTimer(next.Sub(clk.Now()))
 		select {
 		case <-ctx.Done():
 			t.Stop()
@@ -763,7 +768,7 @@ func (l *selfBackupLoop) Run(ctx context.Context) {
 		case <-l.changed:
 			t.Stop()
 			continue
-		case <-t.C:
+		case <-t.C():
 		}
 		l.run(ctx, l.target(ctx))
 	}

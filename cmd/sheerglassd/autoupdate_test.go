@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -39,7 +40,7 @@ func TestAutoUpdateLoopRunsAfterTheFirstDelayAndRepeats(t *testing.T) {
 			if org != "default" {
 				t.Fatal(org)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testwait.Ceiling):
 			t.Fatal("the loop did not run")
 		}
 	}
