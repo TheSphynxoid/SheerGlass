@@ -19,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // twoNodes is deployedGalerie plus a second node, "box2", holding a copy
@@ -83,7 +84,7 @@ func logsDone(t *testing.T, ch <-chan logsResult) logsResult {
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the logs read did not end")
 		return logsResult{}
 	}
@@ -92,22 +93,22 @@ func logsDone(t *testing.T, ch <-chan logsResult) logsResult {
 // nextLogs fetches the node's runs until a log read is there.
 func nextLogs(t *testing.T, c *Client, nodeID string) NodeLogs {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	var got NodeLogs
+	testwait.For(t, "a log read handed to the node", func() bool {
 		nr, err := c.NodeRuns(context.Background(), nodeID, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(nr.Logs) > 0 {
-			if len(nr.Logs) != 1 {
-				t.Fatalf("logs %+v", nr.Logs)
-			}
-			return nr.Logs[0]
+		if len(nr.Logs) == 0 {
+			return false
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("no log read handed to the node")
-	return NodeLogs{}
+		if len(nr.Logs) != 1 {
+			t.Fatalf("logs %+v", nr.Logs)
+		}
+		got = nr.Logs[0]
+		return true
+	})
+	return got
 }
 
 func pendingLogReads(f *fixture) int {
@@ -148,21 +149,22 @@ func TestNodeLogsMergesNodesByTime(t *testing.T) {
 	}
 }
 
+// The wait runs on a fake clock: box answers, then the wait passes, and
+// only box2, silent, is marked. The read ends then, not at a later time.
 func TestNodeLogsSilentNodeMarked(t *testing.T) {
 	f, other, otherID := twoNodes(t)
+	fk := onFakeClock(f)
 	f.srv.Service().logsWait = 1500 * time.Millisecond
-	t0 := time.Now()
 	ch := startLogs(context.Background(), f, "", f.nodeID, otherID)
 	a := nextLogs(t, f.node, f.nodeID)
 	b := nextLogs(t, other, otherID) // fetched, never answered in time
 	da := answerAsync(f.node, f.nodeID, a.ID, strings.NewReader("2026-12-07T10:00:00Z web a1\n"))
+	waitAnswered(t, f, 1)
+	fk.Advance(1500 * time.Millisecond)
 	r := logsDone(t, ch)
 	want := "# node box2 did not answer within 1.5s\n2026-12-07T10:00:00Z web a1\n"
 	if r.err != nil || r.out != want {
 		t.Fatalf("read %q %v, want %q", r.out, r.err, want)
-	}
-	if time.Since(t0) > 5*time.Second {
-		t.Errorf("took %s", time.Since(t0))
 	}
 	if err := <-da; err != nil {
 		t.Error(err)
@@ -239,16 +241,10 @@ func TestNodeLogsReaderGoneEndsUpload(t *testing.T) {
 		if err == nil {
 			t.Error("the node's upload succeeded after the reader left")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the node's upload went on after the reader left")
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for pendingLogReads(f) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the read is still pending after the reader left")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.For(t, "the read to be dropped after the reader left", func() bool { return pendingLogReads(f) == 0 })
 }
 
 // A reader that stops taking lines without leaving is cut after the idle
@@ -280,16 +276,10 @@ func TestNodeLogsIdleReaderIsCut(t *testing.T) {
 		if err == nil {
 			t.Error("the node's upload succeeded with nobody reading")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the node's upload went on with nobody reading")
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for pendingLogReads(f) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the read is still pending with nobody reading")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.For(t, "the read to be dropped with nobody reading", func() bool { return pendingLogReads(f) == 0 })
 }
 
 // A node that stalls mid-answer is cut after the idle time: its lines so
@@ -322,18 +312,14 @@ func TestNodeLogsOnlyOwnNodeAnswers(t *testing.T) {
 	ctx := context.Background()
 	ch := startLogs(ctx, f, "", f.nodeID)
 	var id string
-	deadline := time.Now().Add(5 * time.Second)
-	for id == "" && time.Now().Before(deadline) {
+	testwait.For(t, "a pending log read", func() bool {
 		f.srv.Service().logReads.mu.Lock()
+		defer f.srv.Service().logReads.mu.Unlock()
 		for _, pl := range f.srv.Service().logReads.m {
 			id = pl.id
 		}
-		f.srv.Service().logReads.mu.Unlock()
-		time.Sleep(5 * time.Millisecond)
-	}
-	if id == "" {
-		t.Fatal("no pending log read")
-	}
+		return id != ""
+	})
 	if nr, err := other.NodeRuns(ctx, otherID, 0); err != nil || len(nr.Logs) != 0 {
 		t.Errorf("other node's logs %+v %v", nr.Logs, err)
 	}
@@ -722,8 +708,8 @@ func TestLogsHandlerCutsAClientThatReadsNothing(t *testing.T) {
 	}
 	// The handler is not left blocked on the client: its write timed out,
 	// so the response was aborted, not ended cleanly once the client reads.
-	time.Sleep(500 * time.Millisecond)
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// The read takes all until the connection ends (or the ceiling).
+	conn.SetReadDeadline(time.Now().Add(testwait.Ceiling))
 	all, _ := io.ReadAll(conn)
 	if len(all) == 0 || bytes.HasSuffix(all, []byte("0\r\n\r\n")) {
 		t.Errorf("the response ended cleanly (%d bytes): the handler was held until the client read", len(all))
@@ -766,7 +752,7 @@ func TestLogsHandlerClearsItsWriteDeadline(t *testing.T) {
 				t.Fatalf("read: %v", r.err)
 			}
 			return string(r.b)
-		case <-time.After(5 * time.Second):
+		case <-time.After(testwait.Ceiling):
 			t.Fatal("the read did not end")
 			return ""
 		}

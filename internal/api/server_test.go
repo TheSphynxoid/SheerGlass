@@ -25,6 +25,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const (
@@ -527,6 +528,8 @@ func TestNodeTokenCannotDeploy(t *testing.T) {
 	}
 }
 
+// The long-poll's timeout runs on a fake clock that is never stepped: its
+// answer came from the change.
 func TestAssignmentLongPollReturnsOnChange(t *testing.T) {
 	f := newFixture(t, 5*time.Second)
 	ctx := context.Background()
@@ -537,19 +540,18 @@ func TestAssignmentLongPollReturnsOnChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fk := onFakeClock(f)
 
 	type res struct {
 		a   *model.Assignment
 		err error
-		d   time.Duration
 	}
 	ch := make(chan res, 1)
 	go func() {
-		start := time.Now()
 		got, err := f.node.Assignment(ctx, f.nodeID, a.Generation)
-		ch <- res{got, err, time.Since(start)}
+		ch <- res{got, err}
 	}()
-	time.Sleep(200 * time.Millisecond)
+	fk.BlockUntil(1) // the long-poll is under way
 	select {
 	case r := <-ch:
 		t.Fatalf("long-poll returned before a change: %+v", r)
@@ -563,10 +565,7 @@ func TestAssignmentLongPollReturnsOnChange(t *testing.T) {
 		if r.err != nil || r.a == nil || r.a.Generation <= a.Generation {
 			t.Fatalf("long-poll = %+v", r)
 		}
-		if r.d > 3*time.Second {
-			t.Errorf("long-poll took %v", r.d)
-		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("long-poll did not return on change")
 	}
 }
@@ -1116,11 +1115,10 @@ func TestServeDrainsRequestsInFlightAtShutdown(t *testing.T) {
 	go func() {
 		var res *http.Response
 		var err error
-		for i := 0; i < 50; i++ {
+		for end := time.Now().Add(testwait.Ceiling); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 			if res, err = http.Post("http://"+addr+"/", "text/plain", nil); err == nil {
 				break
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
 		if err != nil {
 			status <- -1

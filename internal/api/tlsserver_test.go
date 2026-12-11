@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 func freeAddr(t *testing.T) string {
@@ -49,13 +51,13 @@ func serveTLS(t *testing.T, dir string, initialPlain bool) (addr, pin string, pl
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, addr, h, wrap) }()
 	t.Cleanup(func() { cancel(); <-done })
-	for i := 0; i < 100; i++ {
-		if c, err := net.Dial("tcp", addr); err == nil {
+	testwait.For(t, addr+" to accept connections", func() bool {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
 			c.Close()
-			break
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return err == nil
+	})
 	return addr, pin, plain
 }
 
@@ -313,9 +315,7 @@ func TestServeAppliesEveryWrapper(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, addr, http.NotFoundHandler(), w, w) }()
-	for i := 0; i < 100 && n.Load() < 2; i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.For(t, "both wrappers applied", func() bool { return n.Load() >= 2 })
 	cancel()
 	<-done
 	if n.Load() != 2 {
@@ -394,7 +394,7 @@ func TestMuxEndsWhenTheListenerIsClosed(t *testing.T) {
 		if err == nil {
 			t.Error("Accept returned no error")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("Accept did not end after Close")
 	}
 }
@@ -462,7 +462,8 @@ func TestCloseCancelsTheBackoffWait(t *testing.T) {
 	inner, _ := net.Listen("tcp", "127.0.0.1:0")
 	always := &failingListener{Listener: inner}
 	l := MuxListener(always, func() *tls.Certificate { return nil }, func() bool { return true })
-	time.Sleep(50 * time.Millisecond) // into the backoff
+	// Into the backoff: four failed accepts, so it waits out the fourth.
+	testwait.For(t, "four failed accepts", func() bool { return always.n.Load() >= 4 })
 	l.Close()
 	done := make(chan error, 1)
 	go func() { _, err := l.Accept(); done <- err }()
@@ -471,14 +472,18 @@ func TestCloseCancelsTheBackoffWait(t *testing.T) {
 		if err == nil {
 			t.Error("Accept returned no error")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("Accept did not end")
 	}
 }
 
-type failingListener struct{ net.Listener }
+// failingListener fails every accept with a temporary error; n counts them.
+type failingListener struct {
+	net.Listener
+	n atomic.Int32
+}
 
-func (f *failingListener) Accept() (net.Conn, error) { return nil, tempErr{} }
+func (f *failingListener) Accept() (net.Conn, error) { f.n.Add(1); return nil, tempErr{} }
 
 func TestStagedRotationChangesNothingUntilActivated(t *testing.T) {
 	dir := t.TempDir()
@@ -503,15 +508,10 @@ func TestStagedRotationChangesNothingUntilActivated(t *testing.T) {
 	if err != nil || got != again {
 		t.Fatalf("activate: %q, %v; want %q", got, err, again)
 	}
-	var ok bool
-	for i := 0; i < 50 && !ok; i++ {
+	testwait.ForErr(t, "the running server to serve the activated certificate", func() error {
 		_, _, err := get(tlsClient(again), "https://"+addr+"/")
-		ok = err == nil
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !ok {
-		t.Error("the running server did not serve the activated certificate")
-	}
+		return err
+	})
 	if _, err := ActivateServerCert(dir); err == nil {
 		t.Error("activate with nothing staged succeeded")
 	}

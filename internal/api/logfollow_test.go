@@ -3,13 +3,17 @@ package api
 import (
 	"bufio"
 	"context"
-	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // fakeFollower is a fake node of a follow test: its client and ID.
@@ -58,21 +62,89 @@ func nextLine(t *testing.T, ch <-chan string) string {
 			t.Fatal("the follow ended")
 		}
 		return s
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("no line from the follow")
 		return ""
 	}
 }
 
-// noLine checks that l gives no line for d.
-func noLine(t *testing.T, ch <-chan string, d time.Duration) {
+// noLineYet checks that no line of ch is there now. It does not wait.
+func noLineYet(t *testing.T, ch <-chan string) {
 	t.Helper()
 	select {
 	case s, ok := <-ch:
 		if ok {
 			t.Errorf("unexpected line %q", s)
 		}
-	case <-time.After(d):
+	default:
+	}
+}
+
+// noMoreLines closes the follow c and checks that its lines, ch, end with
+// none after those already read. A line written before the close has
+// passed the pipe the follow is read from, so it comes out before the end:
+// a line no wait would have caught is not missed.
+func noMoreLines(t *testing.T, c io.Closer, ch <-chan string) {
+	t.Helper()
+	c.Close()
+	timeout := time.After(testwait.Ceiling)
+	for {
+		select {
+		case s, ok := <-ch:
+			if !ok {
+				return
+			}
+			t.Errorf("unexpected line %q", s)
+		case <-timeout:
+			t.Fatal("the follow did not end after Close")
+		}
+	}
+}
+
+// waitAnswered waits until n log reads are answered: their nodes'
+// uploads are claimed, and wait on their node.
+func waitAnswered(t *testing.T, f *fixture, n int) {
+	t.Helper()
+	svc := f.srv.Service()
+	testwait.For(t, fmt.Sprintf("%d answered log reads", n), func() bool {
+		svc.logReads.mu.Lock()
+		defer svc.logReads.mu.Unlock()
+		k := 0
+		for _, p := range svc.logReads.m {
+			if p.answered {
+				k++
+			}
+		}
+		return k >= n
+	})
+}
+
+// onFakeClock puts the service's waits (waitClock) on a fake clock of the
+// test's own, started at the real time, and returns it.
+func onFakeClock(f *fixture) *clock.Fake {
+	fk := clock.NewFake(time.Now())
+	f.srv.Service().clk = fk
+	return fk
+}
+
+// followTicker steps a follow's tracking on the fake clock fk. Set before
+// the follow opens; each tick fires the tracker's next check and returns
+// once that check ended, so what it did or did not ask is settled.
+func followTicker(t *testing.T, f *fixture, fk *clock.Fake, every time.Duration) (tick func()) {
+	t.Helper()
+	svc := f.srv.Service()
+	checked := make(chan struct{})
+	svc.followEvery = every
+	svc.followChecked = func() { checked <- struct{}{} }
+	return func() {
+		t.Helper()
+		fk.BlockUntil(1) // the tracker's tick: the only timer on fk once the past read is answered
+		fk.Advance(every)
+		select {
+		case <-checked:
+		case <-time.After(testwait.Ceiling):
+			t.Fatal("the follow's check did not run")
+		}
 	}
 }
 
@@ -111,14 +183,17 @@ func (u *liveUpload) write(t *testing.T, s string) {
 	}
 }
 
-// ended waits up to d for the upload to end and returns its error.
-func (u *liveUpload) ended(t *testing.T, d time.Duration) error {
+// ended waits for the upload to end and returns its error. The wait is
+// testwait.Ceiling: an end that waited for the node's next write (a
+// keep-alive, none of which these tests send) or the idle time (2 min)
+// would not come within it.
+func (u *liveUpload) ended(t *testing.T) error {
 	t.Helper()
 	select {
 	case err := <-u.done:
 		return err
-	case <-time.After(d):
-		t.Fatalf("the node's upload did not end within %s", d)
+	case <-time.After(testwait.Ceiling):
+		t.Fatalf("the node's upload did not end within %s", testwait.Ceiling)
 		return nil
 	}
 }
@@ -166,8 +241,12 @@ func TestFollowDropsControlLines(t *testing.T) {
 			t.Fatalf("line %q, want %q", got, want)
 		}
 	}
-	u.write(t, LogKeepAlive+LogFollowHello)
-	noLine(t, ch, 200*time.Millisecond)
+	// Nothing of the control lines shows: the next line out is the one
+	// written after them.
+	u.write(t, LogKeepAlive+LogFollowHello+"2026-12-08T10:00:02Z web l3\n")
+	if got := nextLine(t, ch); got != "2026-12-08T10:00:02Z web l3" {
+		t.Errorf("line %q after the control lines, want l3", got)
+	}
 }
 
 // olderAgent answers the node's next log read as a released agent (v0.9.0
@@ -199,7 +278,13 @@ func TestFollowOlderAgentNotice(t *testing.T) {
 			got := []string{nextLine(t, ch), nextLine(t, ch)}
 			ub.write(t, "2026-12-08T10:00:03Z web b2\n")
 			got = append(got, nextLine(t, ch))
-			noLine(t, ch, 200*time.Millisecond)
+			// box's part ended: its lines are all out. Nothing more of it
+			// shows before box2's next line.
+			st := waitInactive(t, l, f.nodeID)
+			ub.write(t, "2026-12-08T10:00:04Z web b3\n")
+			if next := nextLine(t, ch); next != "2026-12-08T10:00:04Z web b3" {
+				t.Errorf("line %q, want b3", next)
+			}
 			joined := strings.Join(got, "\n")
 			if n := strings.Count(joined, "# node box: its agent cannot follow logs; upgrade it"); n != 1 {
 				t.Errorf("notice %d times in %q", n, joined)
@@ -207,12 +292,12 @@ func TestFollowOlderAgentNotice(t *testing.T) {
 			if strings.Contains(joined, "old") || !strings.Contains(joined, "b1") || !strings.Contains(joined, "b2") {
 				t.Errorf("lines %q", joined)
 			}
-			if st := waitInactive(t, l, f.nodeID); !st.old {
+			if !st.old {
 				t.Errorf("older node %+v", st)
 			}
 			select {
 			case <-da:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testwait.Ceiling):
 				t.Error("the older agent's answer did not end")
 			}
 		})
@@ -233,7 +318,7 @@ func TestFollowEndShown(t *testing.T) {
 	if got := nextLine(t, ch); got != "# node box: its follow ended" {
 		t.Errorf("line %q", got)
 	}
-	if err := u.ended(t, 5*time.Second); err != nil {
+	if err := u.ended(t); err != nil {
 		t.Errorf("upload: %v", err)
 	}
 	waitInactive(t, l, f.nodeID)
@@ -252,20 +337,23 @@ func TestFollowLeaveBeforeAnswer(t *testing.T) {
 	if got := nextLine(t, ch); got != "# node box left" {
 		t.Errorf("line %q", got)
 	}
-	noLine(t, ch, 200*time.Millisecond)
+	noMoreLines(t, l, ch)
 	if n := pendingLogReads(f); n != 0 {
 		t.Errorf("%d reads still pending", n)
 	}
 }
 
+// The idle time is a read deadline on the node's connection, on real time
+// (no clock seam reaches it): it is a second against keep-alives 20 ms
+// apart, and the follow lasts past it.
 func TestFollowQuietNodeIsNotCut(t *testing.T) {
 	f := deployedGalerie(t)
-	f.srv.Service().copyIdle = 50 * time.Millisecond
+	f.srv.Service().copyIdle = time.Second
 	a := fakeFollower{f.node, f.nodeID, "box"}
 	l := startFollow(t, f, a)
 	ch := followLines(l)
 	u := answerLive(t, a, LogFollowHello)
-	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); {
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); {
 		time.Sleep(20 * time.Millisecond)
 		u.write(t, LogKeepAlive)
 	}
@@ -274,7 +362,7 @@ func TestFollowQuietNodeIsNotCut(t *testing.T) {
 		t.Fatalf("the quiet follow was cut: %v", err)
 	default:
 	}
-	noLine(t, ch, 0)
+	noLineYet(t, ch)
 	if st := liveNodeState(l, f.nodeID); !st.active {
 		t.Errorf("node %+v", st)
 	}
@@ -295,14 +383,18 @@ func TestFollowReaderLeavingEndsEveryNode(t *testing.T) {
 	ua := answerLive(t, a, LogFollowHello+"2026-12-08T10:00:00Z web a1\n")
 	ub := answerLive(t, b, LogFollowHello)
 	nextLine(t, ch)
-	time.Sleep(50 * time.Millisecond) // both uploads now wait for their node
-	t0 := time.Now()
-	l.Close()
-	if d := time.Since(t0); d > time.Second {
-		t.Errorf("Close took %s", d)
+	waitAnswered(t, f, 2) // both uploads now wait for their node
+	// A Close that waited for the quiet node's next keep-alive would wait
+	// for ever: this one sends none.
+	closed := make(chan struct{})
+	go func() { l.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(testwait.Ceiling):
+		t.Fatal("Close waited on a quiet node")
 	}
 	for _, u := range []*liveUpload{ua, ub} {
-		wantStatus(t, u.ended(t, time.Second), http.StatusGone)
+		wantStatus(t, u.ended(t), http.StatusGone)
 	}
 	if n := pendingLogReads(f); n != 0 {
 		t.Errorf("%d reads still pending", n)
@@ -312,7 +404,7 @@ func TestFollowReaderLeavingEndsEveryNode(t *testing.T) {
 		if ok {
 			t.Error("a line after Close")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Error("the reader still reads after Close")
 	}
 }
@@ -337,13 +429,12 @@ func TestFollowNodeNotAnsweringMarked(t *testing.T) {
 // first).
 func waitInactive(t *testing.T, l *liveLogs, node string) liveNode {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		if st := liveNodeState(l, node); !st.active && !st.endedAt.IsZero() {
-			return st
-		}
-	}
-	t.Fatalf("node %s is still active", node)
-	return liveNode{}
+	var st liveNode
+	testwait.For(t, "node "+node+"'s part to end", func() bool {
+		st = liveNodeState(l, node)
+		return !st.active && !st.endedAt.IsZero()
+	})
+	return st
 }
 
 // leave closes a node's follow with a notice; the node's upload ends.
@@ -354,12 +445,12 @@ func TestFollowLeaveEndsTheNode(t *testing.T) {
 	ch := followLines(l)
 	answerLive(t, a, LogFollowHello)
 	ub := answerLive(t, b, LogFollowHello)
-	time.Sleep(50 * time.Millisecond)
+	waitAnswered(t, f, 2)
 	l.leave(otherID)
 	if got := nextLine(t, ch); got != "# node box2 left" {
 		t.Errorf("line %q", got)
 	}
-	wantStatus(t, ub.ended(t, time.Second), http.StatusGone)
+	wantStatus(t, ub.ended(t), http.StatusGone)
 	if n := pendingLogReads(f); n != 1 {
 		t.Errorf("%d reads pending, want box's only", n)
 	}
@@ -433,7 +524,7 @@ func openFollowOf(t *testing.T, f *fixture, name string) io.ReadCloser {
 func nodeReads(t *testing.T, c *Client, nodeID string) (past, live NodeLogs) {
 	t.Helper()
 	var havePast, haveLive bool
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	testwait.ForErr(t, "the past read and the follow handed to the node", func() error {
 		nr, err := c.NodeRuns(context.Background(), nodeID, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -449,10 +540,10 @@ func nodeReads(t *testing.T, c *Client, nodeID string) (past, live NodeLogs) {
 			}
 		}
 		if havePast && haveLive {
-			return past, live
+			return nil
 		}
-	}
-	t.Fatalf("past read handed out: %v, follow: %v", havePast, haveLive)
+		return fmt.Errorf("past read handed out: %v, follow: %v", havePast, haveLive)
+	})
 	return past, live
 }
 
@@ -472,7 +563,16 @@ func openFollows(f *fixture) int {
 // past; it returns the follow's lines and the node's follow request.
 func startFollowOf(t *testing.T, f *fixture, n fakeFollower, past string) (<-chan string, NodeLogs) {
 	t.Helper()
-	ch := followLines(openFollow(t, f))
+	_, ch, live := startFollowLive(t, f, n, past)
+	return ch, live
+}
+
+// startFollowLive is startFollowOf that also returns the follow's live
+// part.
+func startFollowLive(t *testing.T, f *fixture, n fakeFollower, past string) (*liveLogs, <-chan string, NodeLogs) {
+	t.Helper()
+	rc := openFollow(t, f)
+	ch := followLines(rc)
 	p, live := nodeReads(t, n.c, n.id)
 	// A lost past answer would keep the follow's live part shut: wait for it.
 	select {
@@ -480,10 +580,19 @@ func startFollowOf(t *testing.T, f *fixture, n fakeFollower, past string) (<-cha
 		if err != nil {
 			t.Fatalf("past answer: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the past answer did not finish")
 	}
-	return ch, live
+	// The past read is dropped once its merge ended, its wait for the node
+	// (on the service's clock) with it.
+	svc := f.srv.Service()
+	testwait.For(t, "the past read to end", func() bool {
+		svc.logReads.mu.Lock()
+		defer svc.logReads.mu.Unlock()
+		_, ok := svc.logReads.m[pendingKey(org, p.ID)]
+		return !ok
+	})
+	return rc.(*followReader).live, ch, live
 }
 
 func wantLines(t *testing.T, ch <-chan string, want ...string) {
@@ -505,7 +614,10 @@ func TestFollowWithoutTelemetry(t *testing.T) {
 	pd := answerAsync(f.node, f.nodeID, past.ID, strings.NewReader(before+"\n"))
 	u := answerLiveTo(t, a, live, LogFollowHello+after+"\n")
 	wantLines(t, ch, before, after)
-	noLine(t, ch, 100*time.Millisecond) // the follow stays open
+	// The follow stays open: a later line of the node's still comes.
+	later := lineAt(live.Since.Add(2*time.Second), "later")
+	u.write(t, later+"\n")
+	wantLines(t, ch, later)
 	if err := <-pd; err != nil {
 		t.Errorf("past answer: %v", err)
 	}
@@ -513,7 +625,7 @@ func TestFollowWithoutTelemetry(t *testing.T) {
 		t.Errorf("%d follows open, want 1", n)
 	}
 	rc.Close()
-	wantStatus(t, u.ended(t, time.Second), http.StatusGone)
+	wantStatus(t, u.ended(t), http.StatusGone)
 	if n := pendingLogReads(f); n != 0 {
 		t.Errorf("%d reads still pending", n)
 	}
@@ -525,7 +637,8 @@ func TestFollowWithoutTelemetry(t *testing.T) {
 func TestFollowPastAndLiveMeetAtT0(t *testing.T) {
 	f := deployedGalerie(t)
 	a := fakeFollower{f.node, f.nodeID, "box"}
-	ch := followLines(openFollow(t, f))
+	rc := openFollow(t, f)
+	ch := followLines(rc)
 	past, live := nodeReads(t, f.node, f.nodeID)
 	t0 := live.Since
 	if t0.IsZero() || !past.Until.Equal(t0) || !past.Since.Equal(t0.Add(-time.Hour)) {
@@ -536,14 +649,17 @@ func TestFollowPastAndLiveMeetAtT0(t *testing.T) {
 	answerAsync(f.node, f.nodeID, past.ID, strings.NewReader(want[0]+"\n"+want[1]+"\n"))
 	answerLiveTo(t, a, live, LogFollowHello+want[2]+"\n"+want[3]+"\n")
 	wantLines(t, ch, want...)
-	noLine(t, ch, 100*time.Millisecond)
+	noMoreLines(t, rc, ch)
 }
 
 // The live part is not read, and so not cut as idle, while the reader
-// still takes the past part, however long that lasts.
+// still takes the past part, however long that lasts. The idle time is on
+// real time (a write's timer and the connections' deadlines; no clock seam
+// reaches them): it is a second against writes 20 to 25 ms apart, and the
+// past part drains for longer than it.
 func TestFollowLiveNotCutWhilePastDrains(t *testing.T) {
 	f := deployedGalerie(t)
-	f.srv.Service().copyIdle = 50 * time.Millisecond
+	f.srv.Service().copyIdle = time.Second
 	a := fakeFollower{f.node, f.nodeID, "box"}
 	ch := followLines(openFollow(t, f))
 	past, live := nodeReads(t, f.node, f.nodeID)
@@ -565,11 +681,11 @@ func TestFollowLiveNotCutWhilePastDrains(t *testing.T) {
 	defer pw.Close()
 	answerAsync(f.node, f.nodeID, past.ID, pr)
 	start := past.Until.Add(-time.Minute)
-	for i := 0; i < 15; i++ { // 300 ms of past lines
+	for i := 0; i < 60; i++ { // 1.5 s of past lines, past the idle time
 		l := lineAt(start.Add(time.Duration(i)*time.Second), "past")
 		io.WriteString(pw, l+"\n")
 		wantLines(t, ch, l)
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
 	pw.Close()
 	wantLines(t, ch, live1)
@@ -604,7 +720,8 @@ func TestFollowNodeLeaves(t *testing.T) {
 	f, other, otherID := twoNodes(t)
 	f.srv.Service().followEvery = 10 * time.Millisecond
 	a, b := fakeFollower{f.node, f.nodeID, "box"}, fakeFollower{other, otherID, "box2"}
-	ch := followLines(openFollow(t, f))
+	rc := openFollow(t, f)
+	ch := followLines(rc)
 	var ub *liveUpload
 	for _, n := range []fakeFollower{a, b} {
 		past, live := nodeReads(t, n.c, n.id)
@@ -618,8 +735,8 @@ func TestFollowNodeLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantLines(t, ch, "# node box2 left")
-	wantStatus(t, ub.ended(t, time.Second), http.StatusGone)
-	noLine(t, ch, 100*time.Millisecond)
+	wantStatus(t, ub.ended(t), http.StatusGone)
+	noMoreLines(t, rc, ch)
 }
 
 // A node that left and holds the app again rejoins past the largest line
@@ -643,7 +760,7 @@ func TestFollowNodeRejoinsAfterItsLargestLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantLines(t, ch, "# node box2 left")
-	wantStatus(t, ub.ended(t, time.Second), http.StatusGone)
+	wantStatus(t, ub.ended(t), http.StatusGone)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE app_fragments SET app='galerie' WHERE node_id=?`, otherID); err != nil {
 		t.Fatal(err)
 	}
@@ -732,17 +849,17 @@ func TestFollowLeaveBeforeClaimEndsTheUpload(t *testing.T) {
 	wantLines(t, ch, "# node box left")
 	waitNotPending(t, f)
 	u := answerLiveTo(t, a, r, LogFollowHello)
-	wantStatus(t, u.ended(t, time.Second), http.StatusNotFound)
+	wantStatus(t, u.ended(t), http.StatusNotFound)
 }
 
 func waitNotPending(t *testing.T, f *fixture) {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		if pendingLogReads(f) == 0 {
-			return
+	testwait.ForErr(t, "no read pending", func() error {
+		if n := pendingLogReads(f); n != 0 {
+			return fmt.Errorf("%d reads still pending", n)
 		}
-	}
-	t.Fatalf("%d reads still pending", pendingLogReads(f))
+		return nil
+	})
 }
 
 // A node whose follow ended (its agent restarted) is asked again from
@@ -768,22 +885,32 @@ func TestFollowReasksEndedNodeAfterLastLine(t *testing.T) {
 }
 
 // A node that ends its follow at once is asked again with a growing
-// backoff, never in a tight loop; with no line sent, from T0.
+// backoff, never in a tight loop; with no line sent, from T0. The follow's
+// checks run on a fake clock, one second apart.
 func TestFollowReaskBackoff(t *testing.T) {
 	f := deployedGalerie(t)
 	svc := f.srv.Service()
-	svc.followEvery, svc.followBase = 5*time.Millisecond, 50*time.Millisecond
-	start := time.Now()
-	_, live := startFollowOf(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
+	fk := onFakeClock(f)
+	tick := followTicker(t, f, fk, time.Second)
+	svc.followBase = 10 * time.Second
+	l, _, live := startFollowLive(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
 	t0 := live.Since
 	refuse := func(id string) {
+		t.Helper()
 		if err := f.node.RefuseLogs(context.Background(), f.nodeID, id, "the node is already following 8 log streams"); err != nil {
 			t.Fatal(err)
 		}
+		waitInactive(t, l, f.nodeID) // its end is at this fake time
 	}
 	refuse(live.ID)
-	asks := 1
-	for time.Since(start) < 250*time.Millisecond {
+	// Each refusal is followed by a backoff twice the one before, from 10 s
+	// up to a minute: asked again 10, 30, 70 and 130 s after T0.
+	var asks []time.Duration
+	for len(asks) < 4 {
+		if fk.Now().Sub(t0) > 3*time.Minute {
+			t.Fatalf("asked again at %v after T0, want 10s, 30s, 70s, 130s", asks)
+		}
+		tick()
 		nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -792,13 +919,12 @@ func TestFollowReaskBackoff(t *testing.T) {
 			if !r.Follow || !r.Since.Equal(t0) {
 				t.Fatalf("re-ask %+v, want a follow since T0 %v", r, t0)
 			}
-			asks++
+			asks = append(asks, fk.Now().Sub(t0))
 			refuse(r.ID)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
-	if asks < 2 || asks > 3 {
-		t.Errorf("asked %d times in 250ms, want 2 or 3", asks)
+	if got := fmt.Sprint(asks); got != "[10s 30s 1m10s 2m10s]" {
+		t.Errorf("asked again at %s after T0, want [10s 30s 1m10s 2m10s]", got)
 	}
 }
 
@@ -808,51 +934,50 @@ func TestFollowReaskBackoff(t *testing.T) {
 func TestFollowOlderAgentNotReasked(t *testing.T) {
 	f := deployedGalerie(t)
 	svc := f.srv.Service()
-	svc.followEvery, svc.followBase = 5*time.Millisecond, 5*time.Millisecond
+	fk := onFakeClock(f)
+	tick := followTicker(t, f, fk, time.Second)
+	svc.followBase = time.Second
 	key := nodeKey(org, f.nodeID)
 	svc.follow.seen(key, "v0.10.0", time.Now())
-	ch, live := startFollowOf(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
+	l, ch, live := startFollowLive(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
 	// A released agent answers the follow as a past read.
 	answerAsync(f.node, f.nodeID, live.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))
 	wantLines(t, ch, "# node box: its agent cannot follow logs; upgrade it")
-	noReask := func() {
+	waitInactive(t, l, f.nodeID)
+	// Five checks, well past the backoff (a second): none asks it again.
+	noReask := func(version string) {
 		t.Helper()
-		for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-			svc.follow.seen(key, "v0.10.0", time.Now()) // its polls go on
+		for range 5 {
+			svc.follow.seen(key, version, time.Now()) // its polls go on
+			tick()
 			nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(nr.Logs) > 0 {
-				t.Fatalf("the older agent was asked again: %+v", nr.Logs)
+				t.Fatalf("the older agent (%s) was asked again: %+v", version, nr.Logs)
 			}
 		}
 	}
-	noReask()
-	noLine(t, ch, 0)
+	noReask("v0.10.0")
+	noLineYet(t, ch)
 
 	// Still old after a version change (a downgrade, say): asked again, no
 	// second notice, and not asked again while that version stays.
 	svc.follow.seen(key, "v0.10.1", time.Now())
+	tick()
 	r := nextLogs(t, f.node, f.nodeID)
 	if !r.Follow {
 		t.Fatalf("re-ask %+v, want a follow", r)
 	}
 	answerAsync(f.node, f.nodeID, r.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))
-	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		svc.follow.seen(key, "v0.10.1", time.Now())
-		nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(nr.Logs) > 0 {
-			t.Fatalf("asked again with the version unchanged: %+v", nr.Logs)
-		}
-	}
-	noLine(t, ch, 0)
+	waitInactive(t, l, f.nodeID)
+	noReask("v0.10.1")
+	noLineYet(t, ch)
 
 	// Upgraded: asked again, and its lines are shown.
 	svc.follow.seen(key, "v0.12.0", time.Now())
+	tick()
 	r = nextLogs(t, f.node, f.nodeID)
 	if !r.Follow {
 		t.Fatalf("re-ask %+v, want a follow", r)
@@ -860,11 +985,26 @@ func TestFollowOlderAgentNotReasked(t *testing.T) {
 	x := live.Since.Add(time.Second)
 	u := answerLiveTo(t, fakeFollower{f.node, f.nodeID, "box"}, r, LogFollowHello+lineAt(x, "new")+"\n")
 	wantLines(t, ch, lineAt(x, "new"))
-	// Its follow ending later is re-asked as any other node's.
+	// Its follow ending later is re-asked as any other node's, once its
+	// backoff passed.
 	u.pw.Close()
 	wantLines(t, ch, "# node box: its follow ended")
-	if r := nextLogs(t, f.node, f.nodeID); !r.Follow {
-		t.Fatalf("re-ask %+v, want a follow", r)
+	waitInactive(t, l, f.nodeID)
+	for i := 0; ; i++ {
+		if i == 120 {
+			t.Fatal("not asked again within two minutes of checks")
+		}
+		tick()
+		nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(nr.Logs) > 0 {
+			if !nr.Logs[0].Follow {
+				t.Fatalf("re-ask %+v, want a follow", nr.Logs[0])
+			}
+			break
+		}
 	}
 }
 

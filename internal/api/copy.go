@@ -205,14 +205,14 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if wait <= 0 {
 		wait = defaultCopyWait
 	}
-	timer := time.NewTimer(wait)
+	timer := s.waitClock().NewTimer(wait)
 	defer timer.Stop()
 	var ans copyAnswer
 	select {
 	case ans = <-pc.answer:
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-timer.C:
+	case <-timer.C():
 		// An answer may have been claimed just now: take it if so.
 		if !s.copies.drop(pc) {
 			return serviceErr(KindUnavailable, "the node holding %s did not answer within %s; is its agent running?", app, wait)

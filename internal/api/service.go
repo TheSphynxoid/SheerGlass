@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -124,6 +125,14 @@ type Service struct {
 	// Counts, for tests: password checks (dummy ones included), checks of
 	// an account's own password, and password hashes.
 	pwChecks, pwEvaluated, pwHashes atomic.Int64
+
+	// clk times the waits of long-polls (assignments, run output), of a
+	// copy-out and a past log read for their nodes, and a follow's checks
+	// and backoff (waitClock); nil means clock.Real. Tests set a fake.
+	clk clock.Clock
+	// followChecked, when set (tests), is called after each check of a
+	// follow's nodes (followTracker.run).
+	followChecked func()
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
@@ -363,4 +372,13 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Actor, error)
 		return Actor{}, errNoToken
 	}
 	return p.as(ctx), nil
+}
+
+// waitClock is the clock of the service's long-poll, log read and follow
+// waits: clock.Real unless a test set clk.
+func (s *Service) waitClock() clock.Clock {
+	if s.clk != nil {
+		return s.clk
+	}
+	return clock.Real
 }

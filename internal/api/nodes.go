@@ -346,7 +346,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 			w.Header().Set(ReportRequestHeader, "1")
 		}
 	}
-	timeout := time.NewTimer(s.poll)
+	timeout := s.waitClock().NewTimer(s.poll)
 	defer timeout.Stop()
 	for woken := false; ; woken = true {
 		changed := s.wake.wait(key)
@@ -374,7 +374,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		}
 		select {
 		case <-changed:
-		case <-timeout.C:
+		case <-timeout.C():
 			answered()
 			w.WriteHeader(http.StatusNoContent)
 			return

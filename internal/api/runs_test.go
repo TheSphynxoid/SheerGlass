@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const (
@@ -327,51 +328,75 @@ func fetchAndStart(t *testing.T, f *fixture) string {
 	return info.ID
 }
 
+// The long-poll's wait runs on a fake clock: an answer before the clock is
+// stepped came from the chunk or the finish, not from the wait running out.
 func TestRunOutputLongPoll(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
 	id := fetchAndStart(t, f)
+	fk := onFakeClock(f)
+	type res struct {
+		out RunOutput
+		err error
+	}
+	poll := func(from int64, wait time.Duration) <-chan res {
+		ch := make(chan res, 1)
+		go func() {
+			out, err := f.owner.RunOutput(ctx, id, from, wait)
+			ch <- res{out, err}
+		}()
+		return ch
+	}
+	answer := func(ch <-chan res) RunOutput {
+		t.Helper()
+		select {
+		case r := <-ch:
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			return r.out
+		case <-time.After(testwait.Ceiling):
+			t.Fatal("the long-poll did not answer")
+			return RunOutput{}
+		}
+	}
 
 	// Nothing yet: it waits the asked time and returns empty.
-	t0 := time.Now()
-	out, err := f.owner.RunOutput(ctx, id, 0, 150*time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
+	ch := poll(0, 150*time.Millisecond)
+	fk.BlockUntil(1)
+	fk.Advance(149 * time.Millisecond)
+	select {
+	case r := <-ch:
+		t.Fatalf("answered %+v before the asked wait", r)
+	default:
 	}
-	if len(out.Data) != 0 || out.Done || time.Since(t0) < 100*time.Millisecond {
-		t.Errorf("empty poll %+v after %s", out, time.Since(t0))
+	fk.Advance(time.Millisecond)
+	if out := answer(ch); len(out.Data) != 0 || out.Done {
+		t.Errorf("empty poll %+v", out)
 	}
 
 	// It returns as soon as a chunk arrives.
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		_, _ = f.node.AppendRunOutput(ctx, f.nodeID, id, 0, []byte("hello\n"))
-	}()
-	t0 = time.Now()
-	out, err = f.owner.RunOutput(ctx, id, 0, 20*time.Second)
-	if err != nil {
+	ch = poll(0, 20*time.Second)
+	fk.BlockUntil(1) // waiting
+	if _, err := f.node.AppendRunOutput(ctx, f.nodeID, id, 0, []byte("hello\n")); err != nil {
 		t.Fatal(err)
 	}
-	if string(out.Data) != "hello\n" || out.Start != 0 || out.Total != 6 || out.Done || time.Since(t0) > 5*time.Second {
-		t.Errorf("chunk poll %+v after %s", out, time.Since(t0))
+	if out := answer(ch); string(out.Data) != "hello\n" || out.Start != 0 || out.Total != 6 || out.Done {
+		t.Errorf("chunk poll %+v", out)
 	}
 
 	// It returns Done as soon as the run finishes.
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		zero := 0
-		_ = f.node.FinishRun(ctx, f.nodeID, id, RunFinish{State: store.RunSucceeded, ExitCode: &zero})
-	}()
-	t0 = time.Now()
-	out, err = f.owner.RunOutput(ctx, id, 6, 20*time.Second)
-	if err != nil {
+	ch = poll(6, 20*time.Second)
+	fk.BlockUntil(1)
+	zero := 0
+	if err := f.node.FinishRun(ctx, f.nodeID, id, RunFinish{State: store.RunSucceeded, ExitCode: &zero}); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Data) != 0 || !out.Done || out.Total != 6 || time.Since(t0) > 5*time.Second {
-		t.Errorf("finish poll %+v after %s", out, time.Since(t0))
+	if out := answer(ch); len(out.Data) != 0 || !out.Done || out.Total != 6 {
+		t.Errorf("finish poll %+v", out)
 	}
 
-	_, err = f.owner.RunOutput(ctx, "rn-0000000000000000", 0, 0)
+	_, err := f.owner.RunOutput(ctx, "rn-0000000000000000", 0, 0)
 	wantStatus(t, err, http.StatusNotFound)
 }
 
@@ -814,7 +839,13 @@ func TestRunOutputWaitLeavesNoEntry(t *testing.T) {
 		t.Fatalf("output %+v %v", out, err)
 	}
 	cctx, cancel := context.WithCancel(ctx)
-	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	defer cancel()
+	go func() { // cancel once the wait holds its entry
+		for svc.wake.len() == 0 && cctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
 	if _, err := svc.RunOutput(cctx, OwnerActor(org, "ui"), id, 0, 10*time.Second); err == nil {
 		t.Fatal("a cancelled wait answered")
 	}

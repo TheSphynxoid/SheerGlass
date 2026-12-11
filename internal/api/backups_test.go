@@ -11,6 +11,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const b2Password = "b2-r3stic-p4ssword"
@@ -462,6 +463,9 @@ func TestRequestsWakeTheNodesLongPoll(t *testing.T) {
 			if err != nil || a == nil {
 				t.Fatalf("assignment %+v, %v", a, err)
 			}
+			// The long-poll's timeout runs on a fake clock never stepped:
+			// an answer comes from the request.
+			fk := onFakeClock(f)
 			type res struct {
 				a   *model.Assignment
 				err error
@@ -471,7 +475,7 @@ func TestRequestsWakeTheNodesLongPoll(t *testing.T) {
 				got, err := f.node.Assignment(ctx, f.nodeID, a.Generation)
 				ch <- res{got, err}
 			}()
-			time.Sleep(200 * time.Millisecond)
+			fk.BlockUntil(1) // the long-poll is under way
 			select {
 			case r := <-ch:
 				t.Fatalf("long-poll returned before a request: %+v", r)
@@ -485,7 +489,7 @@ func TestRequestsWakeTheNodesLongPoll(t *testing.T) {
 				if r.err != nil || r.a != nil {
 					t.Errorf("woken long-poll = %+v, want 204", r)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testwait.Ceiling):
 				t.Fatal("long-poll not woken by the request")
 			}
 		})

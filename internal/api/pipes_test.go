@@ -385,7 +385,13 @@ func TestClientApprovalEnds(t *testing.T) {
 	state.Store("pending")
 	puts.Store(0)
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
+	defer cancel()
+	go func() { // cancel once the first send was refused: the wait is on
+		for puts.Load() == 0 && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
 	if err := c.SetSecret(ctx, "web", "KEY", "v"); err == nil || puts.Load() != 1 {
 		t.Errorf("cancelled: %v (puts %d)", err, puts.Load())
 	}

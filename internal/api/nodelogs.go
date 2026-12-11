@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -247,11 +248,15 @@ func (s *Service) readNodeLogs(ctx context.Context, sc *store.Scoped, app, servi
 	}
 
 	rctx, cancel := context.WithCancel(ctx)
+	clk := s.waitClock()
+	// The deadline is taken before the nodes can see the reads, so a test
+	// on a fake clock that steps past it once they are answered or fetched
+	// steps past this deadline, not a later one.
+	deadline := clk.Now().Add(wait)
 	s.logReads.add(pls...)
-	deadline := time.Now().Add(wait)
 	srcs := make([]io.Reader, len(pls))
 	for i, pl := range pls {
-		srcs[i] = &nodeLogSource{ctx: rctx, t: s.logReads, pl: pl, name: names.of(pl.node), wait: wait, deadline: deadline}
+		srcs[i] = &nodeLogSource{ctx: rctx, t: s.logReads, pl: pl, name: names.of(pl.node), wait: wait, deadline: deadline, clk: clk}
 		s.wake.notify(nodeKey(org, pl.node))
 	}
 
@@ -438,6 +443,7 @@ type nodeLogSource struct {
 	name     string
 	wait     time.Duration
 	deadline time.Time
+	clk      clock.Clock // the deadline's clock
 	started  bool
 	next     []byte // a marker line still to give
 	ended    bool   // nothing after next
@@ -480,14 +486,14 @@ func (n *nodeLogSource) Read(p []byte) (int, error) {
 // none by the deadline (a marker; the read is dropped so a late answer is
 // refused).
 func (n *nodeLogSource) await() error {
-	timer := time.NewTimer(time.Until(n.deadline))
+	timer := n.clk.NewTimer(n.deadline.Sub(n.clk.Now()))
 	defer timer.Stop()
 	var refusal string
 	select {
 	case refusal = <-n.pl.answer:
 	case <-n.ctx.Done():
 		return errLogsReaderGone
-	case <-timer.C:
+	case <-timer.C():
 		if !n.t.drop(n.pl) {
 			n.next = fmt.Appendf(nil, "# node %s did not answer within %s\n", n.name, n.wait)
 			n.ended = true

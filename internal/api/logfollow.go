@@ -135,7 +135,7 @@ func (l *liveLogs) ask(node, name string, sel NodeLogs, cs []NodeLogsContainer, 
 	n.name = name
 	id, err := newPendingID("lg-")
 	if err != nil {
-		n.endedAt = l.s.now()
+		n.endedAt = l.s.waitClock().Now()
 		return
 	}
 	req := NodeLogs{ID: id, Org: l.org, App: l.app, Service: sel.Service, Resource: sel.Resource, Containers: cs, Since: since, Follow: true}
@@ -192,7 +192,7 @@ func (l *liveLogs) source(n *liveNode, pl *pendingLogs, name string, joined bool
 		l.notice("# node %s%s\n", name, marker)
 	}
 	l.mu.Lock()
-	n.active, n.endedAt = false, l.s.now()
+	n.active, n.endedAt = false, l.s.waitClock().Now()
 	left := n.left
 	l.mu.Unlock()
 	if left {
@@ -384,7 +384,7 @@ func (s *Service) followLogs(ctx context.Context, snap *settings.Snapshot, q *te
 	if err := s.admitFollow(org, holding, names); err != nil {
 		return nil, err
 	}
-	t0 := s.now()
+	t0 := s.waitClock().Now()
 	past, err := s.pastLogs(ctx, snap, q, sc, app, service, since, t0)
 	if err != nil {
 		s.releaseFollow(org)
@@ -548,17 +548,22 @@ type trackedNode struct {
 }
 
 // run checks the app's nodes every every until ctx ends, then closes
-// done.
+// done. The tick is a timer re-armed as it fires, before the check, so
+// checks stay every apart as with a ticker.
 func (tr *followTracker) run(ctx context.Context, every time.Duration, done chan<- struct{}) {
 	defer close(done)
-	tick := time.NewTicker(every)
+	tick := tr.s.waitClock().NewTimer(every)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-tick.C():
+			tick.Reset(every)
 			tr.check(ctx)
+			if tr.s.followChecked != nil {
+				tr.s.followChecked()
+			}
 		}
 	}
 }
@@ -582,7 +587,7 @@ func (tr *followTracker) check(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	now := tr.s.now()
+	now := tr.s.waitClock().Now()
 	states := tr.live.states()
 	for node := range states {
 		if len(cs[node]) == 0 {

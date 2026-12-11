@@ -17,6 +17,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const pinTestHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -196,14 +197,13 @@ func TestPinnedClientNeverSpeaksPlainHTTP(t *testing.T) {
 
 func waitDial(t *testing.T, addr string) {
 	t.Helper()
-	for i := 0; i < 100; i++ {
-		if c, err := net.Dial("tcp", addr); err == nil {
+	testwait.For(t, addr+" to answer", func() bool {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
 			c.Close()
-			return
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("%s never answered", addr)
+		return err == nil
+	})
 }
 
 func TestPinnedHTTPClientRefusesBadPins(t *testing.T) {

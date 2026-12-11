@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 func TestCheckPublicListenRefusesWildcardsAndOutsideTheEdge(t *testing.T) {
@@ -154,12 +156,10 @@ func TestServeNamedServesAndStops(t *testing.T) {
 		done <- ServeNamed(ctx, PublicSocketName, addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
 	}()
 	var res *http.Response
-	for i := 0; i < 50; i++ {
-		if res, err = http.Get("http://" + addr); err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.ForErr(t, "the listener to answer", func() error {
+		res, err = http.Get("http://" + addr)
+		return err
+	})
 	if err != nil || res.StatusCode != 204 {
 		t.Fatalf("get: %v %v", res, err)
 	}

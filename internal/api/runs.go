@@ -647,7 +647,7 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 	}
 	ready := func(o RunOutput) bool { return len(o.Data) > 0 || o.Done }
 	wait = min(max(wait, 0), maxRunWait)
-	timer := time.NewTimer(wait)
+	timer := s.waitClock().NewTimer(wait)
 	defer timer.Stop()
 	for {
 		// Read before taking the wake channel, so an unknown or finished
@@ -667,7 +667,7 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 		select {
 		case <-woken:
 			release()
-		case <-timer.C:
+		case <-timer.C():
 			release()
 			if err := s.sweepLostRuns(ctx, sc, time.Now()); err != nil {
 				return RunOutput{}, err

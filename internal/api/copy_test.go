@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const copyContent = "file-c0ntents-s3ntinel"
@@ -40,22 +42,22 @@ func startCopy(ctx context.Context, f *fixture, volume, path string, max int64) 
 // nextCopy fetches the node's copies until one is there.
 func nextCopy(t *testing.T, c *Client, nodeID string) NodeCopy {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	var got NodeCopy
+	testwait.For(t, "a copy handed to the node", func() bool {
 		nr, err := c.NodeRuns(context.Background(), nodeID, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(nr.Copies) > 0 {
-			if len(nr.Copies) != 1 {
-				t.Fatalf("copies %+v", nr.Copies)
-			}
-			return nr.Copies[0]
+		if len(nr.Copies) == 0 {
+			return false
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("no copy handed to the node")
-	return NodeCopy{}
+		if len(nr.Copies) != 1 {
+			t.Fatalf("copies %+v", nr.Copies)
+		}
+		got = nr.Copies[0]
+		return true
+	})
+	return got
 }
 
 func result(t *testing.T, ch <-chan copyResult) copyResult {
@@ -63,7 +65,7 @@ func result(t *testing.T, ch <-chan copyResult) copyResult {
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("CopyOut did not return")
 		return copyResult{}
 	}
@@ -117,16 +119,18 @@ func TestCopyOutPipesAndAudits(t *testing.T) {
 	}
 }
 
+// The copy's wait runs on a fake clock: it ends once the wait passes,
+// whether the node fetched the copy or not.
 func TestCopyOutNodeTimeout(t *testing.T) {
 	f := deployedGalerie(t)
+	fk := onFakeClock(f)
 	f.srv.Service().copyWait = 100 * time.Millisecond
 	ctx := context.Background()
-	t0 := time.Now()
-	_, _, err := f.owner.CopyOut(ctx, "galerie", "media", "a.txt", 0)
+	ch := startCopy(ctx, f, "media", "a.txt", 0)
+	fk.BlockUntil(1) // the copy waits for its node
+	fk.Advance(100 * time.Millisecond)
+	err := result(t, ch).err
 	wantStatus(t, err, http.StatusBadGateway)
-	if time.Since(t0) > 5*time.Second {
-		t.Errorf("took %s", time.Since(t0))
-	}
 	if !strings.Contains(err.Error(), "node") {
 		t.Errorf("timeout error %v", err)
 	}
@@ -137,8 +141,10 @@ func TestCopyOutNodeTimeout(t *testing.T) {
 
 	// Fetched but never answered: the same.
 	f.srv.Service().copyWait = 500 * time.Millisecond
-	ch := startCopy(ctx, f, "media", "a.txt", 0)
+	ch = startCopy(ctx, f, "media", "a.txt", 0)
 	c := nextCopy(t, f.node, f.nodeID)
+	fk.BlockUntil(1)
+	fk.Advance(500 * time.Millisecond)
 	r := result(t, ch)
 	wantStatus(t, r.err, http.StatusBadGateway)
 	err = f.node.AnswerCopy(ctx, f.nodeID, c.ID, CopyFile, strings.NewReader("late"))
@@ -163,18 +169,14 @@ func TestCopyOutOnlyOwnNodeAnswers(t *testing.T) {
 	ch := startCopy(ctx, f, "media", "a.txt", 0)
 	// Wait until it is queued, then let the other node look first.
 	var id string
-	deadline := time.Now().Add(5 * time.Second)
-	for id == "" && time.Now().Before(deadline) {
+	testwait.For(t, "a pending copy", func() bool {
 		f.srv.Service().copies.mu.Lock()
+		defer f.srv.Service().copies.mu.Unlock()
 		for _, pc := range f.srv.Service().copies.m {
 			id = pc.id
 		}
-		f.srv.Service().copies.mu.Unlock()
-		time.Sleep(5 * time.Millisecond)
-	}
-	if id == "" {
-		t.Fatal("no pending copy")
-	}
+		return id != ""
+	})
 	if nr, err := other.NodeRuns(ctx, reg.NodeID, 0); err != nil || len(nr.Copies) != 0 {
 		t.Errorf("other node's copies %+v %v", nr.Copies, err)
 	}
@@ -303,7 +305,7 @@ func TestCopyOutOwnerGoneFailsTheNode(t *testing.T) {
 		if err == nil {
 			t.Error("the node's upload succeeded after the owner left")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the node's upload went on after the owner left")
 	}
 }
@@ -371,7 +373,7 @@ func TestCopyOutStalledNodeTimesOut(t *testing.T) {
 		if err == nil {
 			t.Error("the stalled upload succeeded")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the stalled upload was never cut")
 	}
 }
@@ -399,13 +401,7 @@ func TestCopyOutOwnerGoneWhileNodeIsSlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	deadline := time.Now().Add(5 * time.Second)
-	for pendingCopies(f) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("CopyOut still waiting on the node after the owner left")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.For(t, "CopyOut to stop waiting on the node after the owner left", func() bool { return pendingCopies(f) == 0 })
 }
 
 // Copying out of a volume needs secrets.read: a read-only actor is refused

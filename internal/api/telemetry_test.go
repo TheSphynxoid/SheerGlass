@@ -20,6 +20,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // telemetryConf is telemetry on the fixture's node "box".
@@ -284,7 +285,7 @@ func TestFollowStoreDownReadsTheNode(t *testing.T) {
 	conf := telemetryConf
 	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	rc, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true)
 	if err != nil {
@@ -314,7 +315,8 @@ func isStatus(err error, code int) bool {
 }
 
 // A follow over HTTP streams the store's past lines, then stays open
-// (for the nodes' live lines) once they end.
+// (for the nodes' live lines) once they end: a node's live line comes
+// after them.
 func TestLogsFollowStreams(t *testing.T) {
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/select/logsql/query" {
@@ -327,7 +329,10 @@ func TestLogsFollowStreams(t *testing.T) {
 	conf := telemetryConf
 	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	rc, err := f.owner.Logs(ctx, "galerie", "", time.Minute, true)
 	if err != nil {
@@ -341,12 +346,15 @@ func TestLogsFollowStreams(t *testing.T) {
 	if string(line) != "2026-12-02T10:00:00Z web first\n" {
 		t.Errorf("line = %q", line)
 	}
-	done := make(chan error, 1)
-	go func() { _, err := rc.Read(make([]byte, 1)); done <- err }()
-	select {
-	case err := <-done:
-		t.Errorf("the follow ended with its past part: %v", err)
-	case <-time.After(200 * time.Millisecond):
+	r := nextLogs(t, f.node, f.nodeID) // its follow only: the store has its past
+	if !r.Follow {
+		t.Fatalf("read %+v, want a follow", r)
+	}
+	l := lineAt(r.Since.Add(time.Second), "live") + "\n"
+	answerLiveTo(t, fakeFollower{f.node, f.nodeID, "box"}, r, LogFollowHello+l)
+	got := make([]byte, len(l))
+	if _, err := io.ReadFull(rc, got); err != nil || string(got) != l {
+		t.Errorf("after the past part: %q, %v; want the live line %q (the follow ended with its past part?)", got, err, l)
 	}
 }
 
@@ -381,7 +389,7 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tok := putToken(t, f.st, org, vic.Account, kindPersonal, tc.name, []string{"read"}, time.Time{})
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 			defer cancel()
 			rc, err := NewClient(f.http.URL, tok).Logs(ctx, "galerie", "", time.Minute, true)
 			if err != nil {
@@ -402,7 +410,7 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 				if ctx.Err() != nil {
 					t.Fatal("the stream ended only at the test's deadline")
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testwait.Ceiling):
 				t.Fatal("the stream stayed open after access ended")
 			}
 		})

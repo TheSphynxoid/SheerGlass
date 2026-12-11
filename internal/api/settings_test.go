@@ -22,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // settingsRequest makes a SettingsRequest of values (setting key to a Go
@@ -291,7 +292,7 @@ func TestSettingsSaveRacingDeployEndsWithNewSettings(t *testing.T) {
 	case <-paused:
 	case err := <-done:
 		t.Fatalf("deploy finished without pausing: %v", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("deploy never reached the hook")
 	}
 	mustSaveSettings(t, f, map[string]any{"ingress.caddy_image": "caddy:2.9"}, false)
@@ -1626,7 +1627,7 @@ func TestDeployRetriesWhenBackupTargetsChange(t *testing.T) {
 	case <-paused:
 	case err := <-done:
 		t.Fatalf("deploy finished without pausing: %v", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("deploy never reached the hook")
 	}
 	moved := slices.Clone(b2Conf.Targets)
