@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // fakeRun is one run container of runRuntime.
@@ -503,30 +505,76 @@ func TestRunWorkerSucceeds(t *testing.T) {
 	}
 }
 
+// startAgent runs a until the test ends or the returned stop is called;
+// stop cancels it and waits for Run to return.
+func startAgent(t *testing.T, a *Agent) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("Run: %v", err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+// A running run is stopped once at its deadline and finished timed_out.
 func TestRunWorkerTimeout(t *testing.T) {
 	s := newRunServer(t)
 	rt := newRunRuntime()
+	fake := clock.NewFake(time.Now())
 	nr := nodeRun("rn-03", "sleep")
-	nr.Deadline = time.Now().Add(500 * time.Millisecond)
+	nr.Deadline = fake.Now().Add(time.Minute)
 	s.add(nr)
 	a, _ := newRunAgent(t, s, rt)
-	runFor(t, a, both(finished(s, "rn-03"), removed(rt, "rn-03")))
-	f := s.state("rn-03").finish
-	if f.State != "timed_out" {
+	a.runClock = fake
+	stop := startAgent(t, a)
+
+	// The worker started the run and waits on its deadline: the only timer
+	// on the clock until the deadline fires.
+	fake.BlockUntil(1)
+	if starts, stops, _ := rt.calls(); !slices.Equal(starts, []string{"rn-03"}) || len(stops) != 0 {
+		t.Fatalf("before the deadline: starts %v, stops %v", starts, stops)
+	}
+	fake.Advance(time.Minute)
+	testwait.For(t, "rn-03 finished and removed", both(finished(s, "rn-03"), removed(rt, "rn-03")))
+	stop()
+
+	if f := s.state("rn-03").finish; f.State != "timed_out" {
 		t.Errorf("finish = %+v, want timed_out", f)
 	}
-	// On a slow runner (the race detector on a busy CI machine) the deadline
-	// can pass before the worker starts the run: it is then timed out
-	// without starting, and there is nothing to stop. Otherwise the running
-	// container is stopped once.
-	starts, stops, _ := rt.calls()
-	switch {
-	case len(starts) == 0:
-		if len(stops) != 0 || !strings.Contains(f.Error, "before it could start") {
-			t.Errorf("never started: stops = %v, finish = %+v", stops, f)
-		}
-	case len(stops) != 1 || stops[0] != "rn-03":
-		t.Errorf("stops = %v", stops)
+	if _, stops, _ := rt.calls(); !slices.Equal(stops, []string{"rn-03"}) {
+		t.Errorf("stops = %v, want rn-03 once", stops)
+	}
+}
+
+// A run whose deadline passed before the worker got to it is finished
+// timed_out without being started, and there is nothing to stop.
+func TestRunWorkerDeadlineBeforeStart(t *testing.T) {
+	s := newRunServer(t)
+	rt := newRunRuntime()
+	fake := clock.NewFake(time.Now())
+	nr := nodeRun("rn-0d", "sleep")
+	nr.Deadline = fake.Now().Add(time.Minute)
+	s.add(nr)
+	fake.Advance(2 * time.Minute)
+	a, _ := newRunAgent(t, s, rt)
+	a.runClock = fake
+	runFor(t, a, both(finished(s, "rn-0d"), removed(rt, "rn-0d")))
+
+	f := s.state("rn-0d").finish
+	if f.State != "timed_out" || !strings.Contains(f.Error, "before it could start") {
+		t.Errorf("finish = %+v, want timed_out before it could start", f)
+	}
+	if starts, stops, _ := rt.calls(); len(starts) != 0 || len(stops) != 0 {
+		t.Errorf("starts %v, stops %v: want none", starts, stops)
 	}
 }
 
@@ -636,8 +684,15 @@ func TestRunWorkerRemovesUnknownExpired(t *testing.T) {
 	rt.adopt(&fakeRun{id: "rn-0b", running: true, startedAt: time.Now().Add(-2 * time.Hour), deadline: time.Now().Add(-11 * time.Minute)})
 	// Unknown but not expired: kept.
 	rt.adopt(&fakeRun{id: "rn-0c", startedAt: time.Now().Add(-time.Minute), deadline: time.Now().Add(time.Hour)})
-	a, _ := newRunAgent(t, s, rt)
-	runFor(t, a, both(removed(rt, "rn-0a"), removed(rt, "rn-0b")))
+	a, lines := newRunAgent(t, s, rt)
+	kept := func() bool {
+		return slices.ContainsFunc(lines(), func(l string) bool {
+			return strings.Contains(l, "rn-0c") && strings.Contains(l, "container kept")
+		})
+	}
+	// rn-0c's end is reported and answered 404 before Run stops, so the
+	// check below sees its outcome rather than a goroutine not yet there.
+	runFor(t, a, both(removed(rt, "rn-0a"), removed(rt, "rn-0b"), kept))
 	// Stopped by its deadline and by the refused start: rn-0b only.
 	if _, stops, _ := rt.calls(); len(stops) == 0 || slices.ContainsFunc(stops, func(id string) bool { return id != "rn-0b" }) {
 		t.Errorf("stops = %v, want rn-0b only", stops)
@@ -806,13 +861,14 @@ func TestRunEndDoesNotReapply(t *testing.T) {
 	s.assignment = asg(4, "sg-shop-web")
 	s.add(nodeRun("rn-41", "print", "x", "0"))
 	a, _ := newRunAgent(t, s, rt)
-	runFor(t, a, func() bool {
-		if !finished(s, "rn-41")() {
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-		return true
-	})
+	runFor(t, a, both(finished(s, "rn-41"), removed(rt, "rn-41")))
+	// Run has returned, so the run's goroutine has signalled its end. The
+	// loop may have stopped before taking that signal: take it here, as
+	// the loop's next turn would, so the end is always acted on.
+	a.afterRunEnded(context.Background())
+	if n := len(a.runs.ended); n != 0 {
+		t.Fatalf("the run's end is still pending (%d)", n)
+	}
 	if g := rt.appliedGens(); len(g) != 1 {
 		t.Errorf("applied generations %v, want one apply", g)
 	}
@@ -1003,11 +1059,7 @@ func TestRunWorkerStopReasons(t *testing.T) {
 	defer func() { cancel(); w.wait() }()
 	waitFor := func(cond func() bool) {
 		t.Helper()
-		for end := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatal("condition not reached")
-			}
-		}
+		testwait.For(t, "the run's condition", cond)
 	}
 	gone := func(id string) func() bool { return func() bool { return w.reason(id) == "" } }
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/registry"
@@ -108,6 +109,7 @@ type Agent struct {
 	persist func(dir string, a *model.Assignment) error // replaced in tests
 
 	runs      *runWorker    // set by Run
+	runClock  clock.Clock   // the run worker's clock (clock.Real when nil); a fake in tests
 	runFlush  time.Duration // how often run output is sent (defaultRunFlush when 0)
 	heldByRun bool          // the last apply of current was refused: a run holds a network
 

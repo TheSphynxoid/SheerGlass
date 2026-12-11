@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/redact"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
@@ -57,6 +58,7 @@ const (
 // runWorker tracks the node's runs. Its methods are safe for concurrent use.
 type runWorker struct {
 	a       *Agent
+	clk     clock.Clock // deadlines, grace periods and back-offs; the output flush ticker stays on package time
 	mu      sync.Mutex
 	active  map[string]*runTask // runs with a goroutine
 	reasons map[string]string   // why this agent stopped a run (timed_out, stopped), until its end is reported
@@ -85,7 +87,11 @@ func (t *runTask) redact(err error) string { return redact.Env(err.Error(), t.en
 func (t *runTask) requestStop() { t.stopOnce.Do(func() { close(t.stop) }) }
 
 func newRunWorker(a *Agent) *runWorker {
-	return &runWorker{a: a, active: map[string]*runTask{}, reasons: map[string]string{}, ended: make(chan struct{}, 1)}
+	clk := a.runClock
+	if clk == nil {
+		clk = clock.Real
+	}
+	return &runWorker{a: a, clk: clk, active: map[string]*runTask{}, reasons: map[string]string{}, ended: make(chan struct{}, 1)}
 }
 
 // claimLocked registers a goroutine for id; false if it has one already.
@@ -249,7 +255,7 @@ func (a *Agent) adoptRuns(ctx context.Context) (onEngine map[string]bool, listed
 func (w *runWorker) runNew(ctx context.Context, t *runTask, nr api.NodeRun) {
 	defer w.done(t)
 	a := w.a
-	if !time.Now().Before(nr.Deadline) {
+	if !w.clk.Now().Before(nr.Deadline) {
 		a.logf("sheerglass-agent: %s: timed_out before it started", t)
 		w.finishAndRemove(ctx, t, api.RunFinish{State: runTimedOut, Error: "the run's deadline passed before it could start"}, nr.Deadline)
 		return
@@ -289,7 +295,7 @@ func (w *runWorker) reportStarted(ctx context.Context, t *runTask, deadline time
 		return true
 	case status == 0: // ctx ended
 		return false
-	case adopted && status == http.StatusNotFound && time.Now().Before(deadline.Add(runUnknownGrace)):
+	case adopted && status == http.StatusNotFound && w.clk.Now().Before(deadline.Add(runUnknownGrace)):
 		a.logf("sheerglass-agent: %s: unknown to the control plane; followed until 10 minutes past its deadline", t)
 		return true
 	}
@@ -310,12 +316,14 @@ func (w *runWorker) runAdopted(ctx context.Context, t *runTask, rc runtime.RunCo
 	defer w.done(t)
 	a := w.a
 	if !rc.Running {
-		f := exitedFinish(rc, w.reason(rc.ID), time.Now())
+		f := exitedFinish(rc, w.reason(rc.ID), w.clk.Now())
 		a.logf("sheerglass-agent: %s: found exited; %s", t, f.State)
 		w.finishAndRemove(ctx, t, f, rc.Deadline)
 		return
 	}
 	a.logf("sheerglass-agent: %s: adopted", t)
+	// since goes to the engine, which compares it with its own wall clock:
+	// it stays on package time.
 	since := time.Now()
 	exited, reason := w.watch(ctx, t, rc.Deadline)
 	if !w.reportStarted(ctx, t, rc.Deadline, true) {
@@ -356,11 +364,11 @@ func (w *runWorker) watch(ctx context.Context, t *runTask, deadline time.Time) (
 	var mu sync.Mutex
 	why := ""
 	go func() {
-		timer := time.NewTimer(time.Until(deadline))
+		timer := w.clk.NewTimer(deadline.Sub(w.clk.Now()))
 		defer timer.Stop()
 		var r string
 		select {
-		case <-timer.C:
+		case <-timer.C():
 			r = runTimedOut
 		case <-t.stop:
 			r = runStopped
@@ -388,7 +396,7 @@ func (w *runWorker) watch(ctx context.Context, t *runTask, deadline time.Time) (
 				return
 			case <-ctx.Done():
 				return
-			case <-time.After(backoff):
+			case <-w.clk.After(backoff):
 			}
 			backoff = min(backoff*2, w.maxBackoff())
 		}
@@ -428,7 +436,7 @@ func (w *runWorker) follow(ctx context.Context, t *runTask, deadline, since time
 	}
 	select {
 	case <-logsDone:
-	case <-time.After(runLogsGrace):
+	case <-w.clk.After(runLogsGrace):
 		stopLogs()
 		<-logsDone
 	}
@@ -491,7 +499,7 @@ func (w *runWorker) finishAndRemove(ctx context.Context, t *runTask, f api.RunFi
 	if err != nil && status == 0 {
 		return
 	}
-	if status == http.StatusNotFound && time.Now().Before(deadline.Add(runUnknownGrace)) {
+	if status == http.StatusNotFound && w.clk.Now().Before(deadline.Add(runUnknownGrace)) {
 		w.a.logf("sheerglass-agent: %s: unknown to the control plane; container kept until 10 minutes past its deadline", t)
 		w.forgetReason(t.id)
 		return
@@ -539,7 +547,7 @@ func (w *runWorker) post(ctx context.Context, t *runTask, what string, fn func(c
 		select {
 		case <-ctx.Done():
 			return 0, ctx.Err()
-		case <-time.After(backoff):
+		case <-w.clk.After(backoff):
 		}
 		backoff = min(backoff*2, w.maxBackoff())
 	}
@@ -582,6 +590,8 @@ func (w *runWorker) sendOutput(ctx context.Context, t *runTask, out *runOutput) 
 	if every <= 0 {
 		every = defaultRunFlush
 	}
+	// A flush interval, not a deadline: it stays on package time, as the
+	// clock has no ticker and a timer re-armed per tick would drift.
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	var base int64 // the control plane's total, as last known
@@ -634,7 +644,7 @@ func (w *runWorker) sendOutput(ctx context.Context, t *runTask, out *runOutput) 
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(backoff):
+				case <-w.clk.After(backoff):
 				}
 				backoff = min(backoff*2, w.maxBackoff())
 				continue

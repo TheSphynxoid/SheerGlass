@@ -23,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // fakeRuntime records applies; running is what Running reports.
@@ -342,13 +343,14 @@ func newTestAgent(t *testing.T, url, stateDir string, rt runtime.Runtime) *Agent
 	return a
 }
 
-// runFor runs a until cond holds (polled) or the deadline passes.
+// runFor runs a until cond holds (polled), or fails the test after
+// testwait.Ceiling.
 func runFor(t *testing.T, a *Agent, cond func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testwait.Ceiling)
 	for !cond() {
 		if time.Now().After(deadline) {
 			cancel()
