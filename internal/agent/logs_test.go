@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const cutMarker = "# older lines were cut at the size limit"
@@ -295,18 +296,14 @@ func TestAgentLogsBusyRefused(t *testing.T) {
 		rs = append(rs, api.NodeLogs{ID: fmt.Sprintf("r%d", i), App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
 	}
 	a.startLogReads(context.Background(), rs)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if got, ok := s.answer("r5"); ok {
-			if got.refusal != "the node is already serving 4 log reads; try again shortly" {
-				t.Fatalf("refusal = %q", got.refusal)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("fifth read not refused")
-		}
-		time.Sleep(5 * time.Millisecond)
+	var got logAnswer
+	testwait.For(t, "the fifth read refused", func() bool {
+		var ok bool
+		got, ok = s.answer("r5")
+		return ok
+	})
+	if got.refusal != "the node is already serving 4 log reads; try again shortly" {
+		t.Fatalf("refusal = %q", got.refusal)
 	}
 	if _, ok := s.answer("r1"); ok {
 		t.Fatal("a blocked read was answered")
@@ -351,7 +348,7 @@ func TestAgentLogsReadTimesOut(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("the read did not end")
 	}
 	if got, ok := s.answer("r1"); !ok || got.refusal != "the read took too long" || got.body != "" {

@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 type connKey struct{}
@@ -112,7 +113,7 @@ func (s *followServer) next(t *testing.T, id string) string {
 	select {
 	case l := <-s.ch(id):
 		return l
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatalf("%s: no line", id)
 		return ""
 	}
@@ -139,18 +140,15 @@ func (s *followServer) expect(t *testing.T, id string, want ...string) {
 
 func (s *followServer) refusal(t *testing.T, id string) string {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	var r string
+	testwait.For(t, id+" refused", func() bool {
 		s.mu.Lock()
-		r, ok := s.refusals[id]
-		s.mu.Unlock()
-		if ok {
-			return r
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatalf("%s: not refused", id)
-	return ""
+		defer s.mu.Unlock()
+		var ok bool
+		r, ok = s.refusals[id]
+		return ok
+	})
+	return r
 }
 
 func (s *followServer) hasEnded(id string) bool {
@@ -210,7 +208,10 @@ func resourceObserved(name, org, app, resource string) runtime.Observed {
 	return o
 }
 
-func waitLogWG(t *testing.T, a *Agent, within time.Duration) {
+// waitLogWG waits for the follows' goroutines to end. The ceiling is
+// testwait's: an end that waited for a keep-alive (an hour, unless a test
+// sets it) would not come within it.
+func waitLogWG(t *testing.T, a *Agent) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
@@ -219,9 +220,24 @@ func waitLogWG(t *testing.T, a *Agent, within time.Duration) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(within):
-		t.Fatalf("the follow did not end within %s", within)
+	case <-time.After(testwait.Ceiling):
+		t.Fatalf("the follow did not end within %s", testwait.Ceiling)
 	}
+}
+
+// waitRelists waits until the follows relisted n more times, each list
+// handled whole: the list after the n-th has begun. A follow's lists are
+// the runtime's only Running calls.
+func waitRelists(t *testing.T, rt *fakeRuntime, n int) {
+	t.Helper()
+	rt.mu.Lock()
+	k := rt.lists
+	rt.mu.Unlock()
+	testwait.For(t, fmt.Sprintf("%d more relists", n), func() bool {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		return rt.lists > k+n
+	})
 }
 
 const hello = "#! follow"
@@ -294,7 +310,7 @@ func TestFollowRefusesOtherOrgContainer(t *testing.T) {
 		if got := s.refusal(t, "f1"); got != "container sg-g-web-2 is not one of g's" {
 			t.Fatalf("refusal = %q", got)
 		}
-		waitLogWG(t, a, 5*time.Second)
+		waitLogWG(t, a)
 		if len(rt.followNames) != 0 || len(s.ch("f1")) != 0 {
 			t.Fatalf("followed %v, %d lines", rt.followNames, len(s.ch("f1")))
 		}
@@ -311,7 +327,7 @@ func TestFollowRefusesWithoutOrg(t *testing.T) {
 	if got := s.refusal(t, "f1"); got != "the follow names no organisation" {
 		t.Fatalf("refusal = %q", got)
 	}
-	waitLogWG(t, a, 5*time.Second)
+	waitLogWG(t, a)
 	if len(rt.followNames) != 0 {
 		t.Fatalf("followed %v", rt.followNames)
 	}
@@ -351,7 +367,7 @@ func TestFollowSelectorResource(t *testing.T) {
 	a.logRelist = 10 * time.Millisecond
 	startFollows(t, a, api.NodeLogs{ID: "f1", App: "g", Org: "o1", Resource: "db", Follow: true, Containers: []api.NodeLogsContainer{{Name: "sg-g-db"}}})
 	s.expect(t, "f1", hello, ts(1)+" sg-g-db d")
-	time.Sleep(100 * time.Millisecond)
+	waitRelists(t, rt, 3)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if fmt.Sprint(rt.followNames) != "[sg-g-db]" {
@@ -378,7 +394,7 @@ func TestFollowSelectorService(t *testing.T) {
 	rt.logs["sg-g-web-2"] = []string{ts(5) + " w2\n"}
 	rt.mu.Unlock()
 	s.expect(t, "f1", "# following sg-g-web-2", ts(5)+" web w2")
-	time.Sleep(50 * time.Millisecond)
+	waitRelists(t, rt, 3)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if got := fmt.Sprint(rt.followNames); got != "[sg-g-web-1 sg-g-web-2]" {
@@ -491,7 +507,7 @@ func TestFollowEndsWhenUploadFails(t *testing.T) {
 	s.answer("f1")
 	// Every FollowLogs call has returned (its ctx is done) once the
 	// follow's goroutines have.
-	waitLogWG(t, a, time.Second)
+	waitLogWG(t, a)
 	a.logMu.Lock()
 	n := len(a.following)
 	a.logMu.Unlock()
@@ -516,7 +532,7 @@ func TestFollowServerCloseLogsPlainEnd(t *testing.T) {
 	a.startLogReads(context.Background(), []api.NodeLogs{followOf("f1", "c")})
 	s.expect(t, "f1", hello, ts(1)+" web one")
 	s.answer("f1")
-	waitLogWG(t, a, 5*time.Second)
+	waitLogWG(t, a)
 	mu.Lock()
 	defer mu.Unlock()
 	last := logged[len(logged)-1]
@@ -536,7 +552,7 @@ func TestFollowEndsWhenConnectionDrops(t *testing.T) {
 	a.startLogReads(context.Background(), []api.NodeLogs{followOf("f1", "c")})
 	s.expect(t, "f1", hello, ts(1)+" web one")
 	s.cut("f1")
-	waitLogWG(t, a, time.Second)
+	waitLogWG(t, a)
 }
 
 func TestFollowNeverLogsContent(t *testing.T) {
@@ -557,12 +573,12 @@ func TestFollowNeverLogsContent(t *testing.T) {
 	a.startLogReads(context.Background(), []api.NodeLogs{followOf("f1", "sg-g-web-1")})
 	s.expect(t, "f1", hello, ts(1)+" web "+secret)
 	s.answer("f1")
-	waitLogWG(t, a, 5*time.Second)
+	waitLogWG(t, a)
 	a.startLogReads(context.Background(), []api.NodeLogs{followOf("f2", "sg-g-web-1", "sg-g-web-2")})
 	if got := s.refusal(t, "f2"); strings.Contains(got, secret) {
 		t.Fatalf("refusal %q", got)
 	}
-	waitLogWG(t, a, 5*time.Second)
+	waitLogWG(t, a)
 	mu.Lock()
 	defer mu.Unlock()
 	if strings.Contains(logged.String(), secret) || logged.Len() == 0 {
@@ -598,7 +614,7 @@ func TestFollowNotRunningContainerFollowedOnce(t *testing.T) {
 	rt.followEnd["sg-g-web-2"] = done
 	rt.mu.Unlock()
 	s.expect(t, "f1", "# following sg-g-web-2", ts(2)+" web two", "# sg-g-web-2 stopped")
-	time.Sleep(100 * time.Millisecond) // many relists
+	waitRelists(t, rt, 10) // many relists
 	if n := len(s.ch("f1")); n != 0 {
 		t.Fatalf("%d more lines, first %q", n, s.next(t, "f1"))
 	}

@@ -438,7 +438,9 @@ func TestRefusedKeyIsDroppedFromReportsNotTheReport(t *testing.T) {
 	fs := newFakeServer(t)
 	fs.refuseKey = true
 	a := newTestAgent(t, fs.srv.URL, dir, &fakeRuntime{})
-	runFor(t, a, func() bool {
+	// The key is offered once, refused, and not offered again over the
+	// polls that follow.
+	runPastPolls(t, a, fs, 3, func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
 		for _, r := range fs.reports {
@@ -448,8 +450,6 @@ func TestRefusedKeyIsDroppedFromReportsNotTheReport(t *testing.T) {
 		}
 		return false
 	})
-	// The key is offered once, refused, and not offered again.
-	time.Sleep(50 * time.Millisecond)
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	withKey := 0
@@ -755,7 +755,8 @@ func TestRunningAgentPicksUpAStagedKey(t *testing.T) {
 		return c
 	}
 	before := n()
-	time.Sleep(150 * time.Millisecond)
+	p := fs.polls()
+	waitFor(t, func() bool { return fs.polls() >= p+3 })
 	if after := n(); after > before+1 {
 		t.Errorf("rotate=1 polls went on after the key was taken: %d -> %d", before, after)
 	}

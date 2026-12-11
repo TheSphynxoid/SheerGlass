@@ -41,6 +41,7 @@ type fakeRuntime struct {
 	followEnd   map[string]chan struct{} // FollowLogs ends (nil) when its container's channel closes
 	followNames []string                 // containers FollowLogs was asked for
 	followSince map[string]time.Time     // the since FollowLogs was last given, by container
+	lists       int                      // calls of Running
 }
 
 func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Report, error) {
@@ -139,6 +140,7 @@ func (f *fakeRuntime) Runs(context.Context) ([]runtime.RunContainer, error) { re
 func (f *fakeRuntime) Running(context.Context) ([]runtime.Observed, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lists++
 	if f.runningErr != nil {
 		return nil, f.runningErr
 	}
@@ -406,13 +408,24 @@ func TestKeepsRunningWhenServerDown(t *testing.T) {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not reached")
+	testwait.For(t, "the condition", cond)
+}
+
+// runPastPolls is runFor that, once cond holds, runs on until the agent
+// polled n more times: what must not happen after cond is looked for over
+// n polls, not over a span of time.
+func runPastPolls(t *testing.T, a *Agent, fs *fakeServer, n int, cond func() bool) {
+	t.Helper()
+	at := -1
+	runFor(t, a, func() bool {
+		if at < 0 {
+			if !cond() {
+				return false
+			}
+			at = fs.polls()
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return fs.polls() >= at+n
+	})
 }
 
 func TestRejectsOlderGeneration(t *testing.T) {
@@ -446,7 +459,8 @@ func TestRejectsRemoveAllWithoutConfirm(t *testing.T) {
 	fs := newFakeServer(t, asg(1, "sg-a-web"), asg(2))
 	rt := &fakeRuntime{}
 	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
-	runFor(t, a, func() bool { return len(fs.events()) > 0 })
+	// Three more polls after the rejection: it is not fetched again.
+	runPastPolls(t, a, fs, 3, func() bool { return len(fs.events()) > 0 })
 	if got := rt.appliedGens(); count(got, 2) != 0 || count(got, 1) == 0 {
 		t.Fatalf("applied %v; want 1 applied and 2 rejected", got)
 	}
@@ -461,12 +475,8 @@ func TestRejectsRemoveAllWithoutConfirm(t *testing.T) {
 		t.Errorf("rejection report generation/seen = %d/%d, want 1/2", last.Generation, last.Seen)
 	}
 	// The rejected generation is not fetched again and again.
-	fs.mu.Lock()
-	n := len(fs.reports)
-	fs.mu.Unlock()
-	time.Sleep(100 * time.Millisecond)
 	if got := len(fs.events()); got != 1 {
-		t.Errorf("%d rejection events after waiting, want 1 (reports before: %d)", got, n)
+		t.Errorf("%d rejection events after three more polls, want 1", got)
 	}
 
 	// With confirmation it is applied.
@@ -502,8 +512,7 @@ func TestPersistsBeforeApply(t *testing.T) {
 	}}
 	a := newTestAgent(t, fs.srv.URL, dir, rt)
 	go a.Run(ctx)
-	<-ctx.Done()
-	time.Sleep(10 * time.Millisecond)
+	<-ctx.Done() // onApply read the file before it crashed
 	if onDisk != 7 {
 		t.Fatalf("persisted generation at apply = %d, want 7", onDisk)
 	}
