@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const testToken = "ghp_SECRETTOKENVALUE123"
@@ -488,8 +490,10 @@ func TestFetchIdleTimeout(t *testing.T) {
 	if err == nil {
 		t.Fatal("a stalled download succeeded")
 	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("took %v", time.Since(start))
+	// The default idle time is a minute: a stall cut within the ceiling
+	// was cut by the test's 300 ms.
+	if took := time.Since(start); took > testwait.Ceiling {
+		t.Fatalf("took %v", took)
 	}
 	if n := dirFiles(t, dir); len(n) != 0 {
 		t.Fatalf("left behind %v", n)

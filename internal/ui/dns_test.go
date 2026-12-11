@@ -111,10 +111,11 @@ func TestDNSPageTimesOut(t *testing.T) {
 	reg.mu.Lock()
 	reg.blockRecords = true
 	reg.mu.Unlock()
-	start := time.Now()
+	// The page names the deadline it met: the configured one, not the
+	// default (6 s), however long a slow machine took to get there.
 	page := getPage(t, f, "/dns")
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("the page took %s with a %s deadline", d, timeout)
+	if !strings.Contains(page, "did not answer within "+timeout.String()) {
+		t.Errorf("the page does not say it met its %s deadline: %.600s", timeout, page)
 	}
 	if !strings.Contains(page, "banner-warn") || !strings.Contains(page, "DNS records") || strings.Contains(page, pickerToken) {
 		t.Errorf("timed-out page: %.600s", page)
