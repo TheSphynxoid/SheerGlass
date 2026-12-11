@@ -341,7 +341,7 @@ var OrgActionFamilies = []string{
 }
 
 // legacy lists, for a handle on some apps, the entries from before app
-// ids (digest version below 3, app_id '') about its apps by name: target
+// ids (digest version below 3, app_id empty) about its apps by name: target
 // one of the names, current or former, or below one, and an action of no
 // family in OrgActionFamilies. Every v3 entry had its app resolved when it
 // was written, so a v3 entry with no app id is the organisation's, never
