@@ -507,14 +507,25 @@ func TestRunWorkerTimeout(t *testing.T) {
 	s := newRunServer(t)
 	rt := newRunRuntime()
 	nr := nodeRun("rn-03", "sleep")
-	nr.Deadline = time.Now().Add(150 * time.Millisecond)
+	nr.Deadline = time.Now().Add(500 * time.Millisecond)
 	s.add(nr)
 	a, _ := newRunAgent(t, s, rt)
 	runFor(t, a, both(finished(s, "rn-03"), removed(rt, "rn-03")))
-	if f := s.state("rn-03").finish; f.State != "timed_out" {
+	f := s.state("rn-03").finish
+	if f.State != "timed_out" {
 		t.Errorf("finish = %+v, want timed_out", f)
 	}
-	if _, stops, _ := rt.calls(); len(stops) != 1 || stops[0] != "rn-03" {
+	// On a slow runner (the race detector on a busy CI machine) the deadline
+	// can pass before the worker starts the run: it is then timed out
+	// without starting, and there is nothing to stop. Otherwise the running
+	// container is stopped once.
+	starts, stops, _ := rt.calls()
+	switch {
+	case len(starts) == 0:
+		if len(stops) != 0 || !strings.Contains(f.Error, "before it could start") {
+			t.Errorf("never started: stops = %v, finish = %+v", stops, f)
+		}
+	case len(stops) != 1 || stops[0] != "rn-03":
 		t.Errorf("stops = %v", stops)
 	}
 }
