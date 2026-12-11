@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // fakeRun is a run the fake server serves: its output, final record and
@@ -318,7 +319,7 @@ func TestRunCtrlCAtThePromptDetaches(t *testing.T) {
 	var code int
 	select {
 	case code = <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("a Ctrl-C at the prompt did not end run")
 	}
 	if code != 130 || fr.stops() != 0 {
@@ -346,7 +347,11 @@ func TestRunStartThatMayHaveQueuedSaysWhereToLook(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.cli.RunCall = 100 * time.Millisecond
+			if c.hang {
+				// Only the hung start waits out the call's bound; the
+				// others answer, and a short bound could cut a slow answer.
+				h.cli.RunCall = 100 * time.Millisecond
+			}
 			release := make(chan struct{})
 			t.Cleanup(func() { close(release) }) // before the server closes
 			h.mux.HandleFunc("POST /v1/apps/shop/runs", func(w http.ResponseWriter, r *http.Request) {
@@ -607,7 +612,11 @@ func TestRunHungOutputCallTimesOutThenDetaches(t *testing.T) {
 	h := newHarness(t)
 	fr := &fakeRun{hang: true, info: finished("running", nil)}
 	h.serveRuns(t, fr)
-	h.cli.RunCall, h.cli.RunRetry = 20*time.Millisecond, 100*time.Millisecond
+	// Both bounds are on real time (a context's timeout, time.Since). The
+	// call's bound also covers the run's start, which must answer within
+	// it, and the first hung call must end within the retry window for a
+	// second one to follow: a second each, against two.
+	h.cli.RunCall, h.cli.RunRetry = time.Second, 2*time.Second
 	done := make(chan int, 1)
 	go func() { done <- h.run("run", "shop", "api", "--", "x") }()
 	select {
@@ -615,7 +624,7 @@ func TestRunHungOutputCallTimesOutThenDetaches(t *testing.T) {
 		if code != 1 {
 			t.Errorf("exit %d, want 1", code)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("a hung output call was never given up on")
 	}
 	if fr.hung.Load() < 2 {

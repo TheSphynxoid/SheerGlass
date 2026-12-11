@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -184,7 +185,7 @@ func TestUpgradeAnUnreadableRequestFailsWithoutATarget(t *testing.T) {
 	refused := &upgrade.Status{State: "failed", Message: "request refused: not a version", At: t0.Add(time.Minute)}
 	box := &fakeBox{infos: []api.UpdateInfo{info(st("failed", "old", -60)), info(refused)}}
 	box.install(h)
-	h.cli.UpgradeTimeout = 5 * time.Second
+	h.cli.UpgradeTimeout = testwait.Ceiling
 	if code := h.run("upgrade", "--yes"); code == 0 || !strings.Contains(h.stderr.String(), "request refused") {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
@@ -193,7 +194,7 @@ func TestUpgradeAnUnreadableRequestFailsWithoutATarget(t *testing.T) {
 func TestUpgradeStopsWhenTheBoxNeverStartsTheRequest(t *testing.T) {
 	h := newHarness(t)
 	h.cli.UpgradeStall = 30 * time.Millisecond
-	h.cli.UpgradeTimeout = 5 * time.Second
+	h.cli.UpgradeTimeout = testwait.Ceiling
 	box := &fakeBox{infos: []api.UpdateInfo{info(st("failed", "old", -60))}}
 	box.install(h)
 	code := h.run("upgrade", "--yes")
@@ -239,7 +240,7 @@ func TestUpgradeSaysRequestedOnceWhileTheRequestWaits(t *testing.T) {
 func TestUpgradeStopsWhenTheRequestStaysPending(t *testing.T) {
 	h := newHarness(t)
 	h.cli.UpgradeStall = 30 * time.Millisecond
-	h.cli.UpgradeTimeout = 5 * time.Second
+	h.cli.UpgradeTimeout = testwait.Ceiling
 	pending := info(st("failed", "old", -60))
 	pending.Pending = &upgrade.Request{Version: "v0.5.0"}
 	pending.Stuck = true

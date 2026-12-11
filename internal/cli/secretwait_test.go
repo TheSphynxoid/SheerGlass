@@ -7,19 +7,19 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // decideWhenHeld waits for a pending hold and calls decide with its id.
 func (e *agentEnv) decideWhenHeld(t *testing.T, decide func(id string)) {
 	t.Helper()
 	go func() {
-		for range 2000 {
+		for end := time.Now().Add(testwait.Ceiling); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 			hs, err := allApps(e.st, api.DefaultOrg).Holds(context.Background(), "", "pending")
 			if err == nil && len(hs) > 0 {
 				decide(hs[0].ID)
 				return
 			}
-			time.Sleep(5 * time.Millisecond)
 		}
 	}()
 }
