@@ -96,7 +96,7 @@ type tokenRequestWire struct {
 	Scopes         []Scope  `json:"scopes"`
 	Integration    bool     `json:"integration,omitempty"`
 	ExpiresSeconds int64    `json:"expires_seconds,omitempty"`
-	Apps           []string `json:"apps"` // null: every app; [] is refused, never every app
+	Apps           []string `json:"apps,omitzero"` // absent: every app (nil is not sent, so an older box accepts it); [] is sent and refused
 }
 
 // MarshalJSON writes Expires as whole seconds (rounded down).

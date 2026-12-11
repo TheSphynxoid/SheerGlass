@@ -676,3 +676,29 @@ func TestGrantsReadTheRoleInTheirTransaction(t *testing.T) {
 		t.Errorf("read token of a viewer: %v", err)
 	}
 }
+
+// A token request with no apps carries no apps key, so a box that does not
+// know the field yet still accepts it; one limited to no app at all
+// carries "apps":[] (refused), never an absent key (every app).
+func TestTokenRequestAppsOnTheWire(t *testing.T) {
+	for _, c := range []struct {
+		apps []string
+		want string // "" for no apps key
+	}{
+		{nil, ""},
+		{[]string{}, `"apps":[]`},
+		{[]string{"shop"}, `"apps":["shop"]`},
+	} {
+		raw, err := json.Marshal(TokenRequest{Name: "ci", Scopes: []Scope{ScopeRead}, Apps: c.apps})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.want == "" && strings.Contains(string(raw), `"apps"`) || c.want != "" && !strings.Contains(string(raw), c.want) {
+			t.Errorf("apps %#v marshals as %s, want %q", c.apps, raw, c.want)
+		}
+		var back TokenRequest
+		if err := json.Unmarshal(raw, &back); err != nil || (back.Apps == nil) != (c.apps == nil) || len(back.Apps) != len(c.apps) {
+			t.Errorf("apps %#v round-trips as %#v, %v", c.apps, back.Apps, err)
+		}
+	}
+}

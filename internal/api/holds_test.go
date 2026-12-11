@@ -489,8 +489,8 @@ func ticketRechecksAppBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.bind(t, "y")
-	if code, _, out := h.f.call(t, h.agent.Token, "POST", "/v1/apps/x/deploy", body, map[string]string{"Approval": hold.ID}); code < 400 {
-		t.Errorf("deploy with the ticket after the binding went = %d %s", code, out)
+	if code, _, out := h.f.call(t, h.agent.Token, "POST", "/v1/apps/x/deploy", body, map[string]string{"Approval": hold.ID}); code != 404 {
+		t.Errorf("deploy with the ticket after the binding went = %d %s, want the route's 404 for x", code, out)
 	}
 	if got, _ := h.f.st.Hold(ctx, hold.ID); got.State != "approved" {
 		t.Errorf("hold state = %s, want approved (not spent)", got.State)

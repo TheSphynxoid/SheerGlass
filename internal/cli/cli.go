@@ -26,8 +26,8 @@ const usage = `usage: sheerglass <command> [flags] [args]
 commands:
   login [--org slug] [--confirm] [--pin sha256:...]
                                  (sign in with your account, password and authenticator code; writes a 12-hour token)
-  login --agent [--org slug] [--scope S ...]
-                                 (for an agent: prints a code for the person to approve in the browser; the token renews itself)
+  login --agent [--org slug] [--scope S ...] [--app A ...]
+                                 (for an agent: prints a code for the person to approve in the browser; the token renews itself; --app limits it to those apps)
   org use <slug>                 (sign in again, for another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
   accept-invite <code> [--pin sha256:...]

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -908,6 +909,9 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 	}
 	if views, err := svc.Grants(ctx, person); err != nil || len(views) != 1 || strings.Join(views[0].AppLimit, ",") != "x" {
 		t.Errorf("grants listed %+v %v, want apps [x]", views, err)
+	}
+	if e, ok := findEntry(f.auditActions(t), "oauth.grant.issue"); !ok || fmt.Sprint(e.Data["apps"]) != "[x]" || fmt.Sprint(e.Data["app_ids"]) != "["+xID+"]" {
+		t.Errorf("oauth.grant.issue entry = %+v (%v), want apps [x] and x's id", e.Data, ok)
 	}
 
 	// The device flow: asked x and y, consented y.

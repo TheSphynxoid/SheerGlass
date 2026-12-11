@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	loginUsage        = "login [--org slug] [--confirm] [--pin sha256:...] | login --agent [--org slug] [--scope S ...]"
+	loginUsage        = "login [--org slug] [--confirm] [--pin sha256:...] | login --agent [--org slug] [--scope S ...] [--app A ...]"
 	orgUsage          = "org use <slug>"
 	acceptInviteUsage = "accept-invite <code> [--pin sha256:...]"
 	// confirmTries is how many codes accept-invite asks for.
@@ -133,8 +133,9 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 	org := f.String("org", "", "organisation slug (default: your first by name)")
 	confirm := f.Bool("confirm", false, "confirm a new account's authenticator code (after accept-invite)")
 	agent := f.Bool("agent", false, "sign in as an agent: a person approves a code in the browser (needs the public address as the server)")
-	var scopes listFlags
+	var scopes, apps listFlags
 	f.Var(&scopes, "scope", "with --agent: a scope to ask for (read, deploy, write, secrets, admin; repeatable; default read)")
+	f.Var(&apps, "app", "with --agent: limit the access asked for to this app (repeatable; default every app the person reaches)")
 	f.addPinFlag()
 	pos, err := f.parse(args)
 	if err != nil {
@@ -147,10 +148,13 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 		if *confirm {
 			return errors.New("--agent and --confirm do not go together")
 		}
-		return c.loginAgent(ctx, f, *org, scopes)
+		return c.loginAgent(ctx, f, *org, scopes, apps)
 	}
 	if len(scopes) > 0 {
 		return errors.New("--scope is for --agent")
+	}
+	if len(apps) > 0 {
+		return errors.New("--app is for --agent")
 	}
 	return c.signIn(ctx, f, *org, *confirm)
 }
@@ -160,8 +164,10 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 // decide, and writes the agent token file (access token, refresh token,
 // expiry). The device code never leaves this function; nothing secret is
 // printed. The organisation is chosen by the person on the approval page
-// (org is only said to them here).
-func (c *CLI) loginAgent(ctx context.Context, f *flags, org string, scopes []string) error {
+// (org is only said to them here). apps, when any, are asked for as
+// resources: the person may untick some, never add one, and the access is
+// limited to the ones they keep.
+func (c *CLI) loginAgent(ctx context.Context, f *flags, org string, scopes, apps []string) error {
 	cfg, err := c.config(f)
 	if err != nil {
 		return err
@@ -176,7 +182,7 @@ func (c *CLI) loginAgent(ctx context.Context, f *flags, org string, scopes []str
 	if err != nil {
 		return err
 	}
-	da, err := cl.StartDevice(ctx, strings.Join(scopes, " "))
+	da, err := cl.StartDevice(ctx, strings.Join(scopes, " "), apps)
 	if perr := c.savePinIfAnswered(f, err); perr != nil {
 		return perr
 	}

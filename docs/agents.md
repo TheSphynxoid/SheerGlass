@@ -771,6 +771,7 @@ holds a token that acts as that person, limited to what they approved.
 
 ```sh
 sheerglass login --agent [--org acme] [--scope deploy ...]   # the agent runs this; the person approves in a browser
+sheerglass login --agent --scope deploy --app shop          # the same, limited to shop (repeat --app for more)
 sheerglass grants [--json]                                   # the agent access people approved (yours; owners and admins: the organisation's)
 sheerglass grants revoke <id>                                # end an agent's access at once (a person runs it, not an agent)
 ```
@@ -802,9 +803,10 @@ sheerglass grants revoke <id>                                # end an agent's ac
   and the organisation itself (settings, DNS, members) is refused. A request
   naming only apps the person cannot reach is refused with one answer,
   whether the apps exist or not. The token request of the code flow must
-  name the same resources as the authorization request. `login --agent`
-  names no app yet: its access is the person's, on every app they reach,
-  and a person whose roles are on apps alone cannot approve it.
+  name the same resources as the authorization request. `login --agent
+  --app <name>` (repeatable) asks for apps this way; without `--app` the
+  access is the person's on every app they reach, which a person whose
+  roles are on apps alone cannot approve: they need `--app`.
 - **The token file** (`token_file`) then holds JSON, not a bare token:
   `{"access_token","refresh_token","expires_at"}`, mode 0600. The access
   token lasts one hour; every command renews it by itself when it expires

@@ -584,7 +584,21 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 		}
 		data := map[string]any{"kind": c.Kind, "scopes": g.Scopes, "expires_at": g.ExpiresAt.Format(time.RFC3339)}
 		if g.Apps != nil {
-			data["app_ids"] = g.Apps
+			// The names as the consent and token entries record them, and
+			// the ids the grant holds.
+			names, err := s.systemScope(g.OrgID).In(tx).Apps(ctx)
+			if err != nil {
+				return err
+			}
+			byID := map[string]string{}
+			for _, a := range names {
+				byID[a.ID] = a.Name
+			}
+			apps := []string{}
+			for _, id := range g.Apps {
+				apps = append(apps, byID[id])
+			}
+			data["apps"], data["app_ids"] = apps, g.Apps
 		}
 		_, err = s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.grant.issue", Target: g.ID, Data: data})
 		return err

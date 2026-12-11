@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -19,6 +20,9 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // agentEnv is a sign-in server that also serves OAuth as the public entry
@@ -430,4 +434,79 @@ func TestAgentTokenNotRenewedEarly(t *testing.T) {
 func hashHex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// login --agent --app asks for the app as a resource: a person whose role
+// is on that app alone approves it on the device page, and the grant, and
+// the token the CLI writes, act on that app only.
+func TestLoginAgentApp(t *testing.T) {
+	e := newAgentEnv(t, true)
+	ctx := context.Background()
+	all := e.st.For(store.NewScope(api.DefaultOrg, store.AppSet{All: true}))
+	for _, app := range []string{"x", "y"} {
+		if _, err := all.EnsureApp(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.account(t, "pat", api.RoleViewer)
+	owner := api.OwnerActor(api.DefaultOrg, audit.SourceCLI)
+	if _, err := e.svc.SetMemberAccess(ctx, owner, "pat", api.AccessRequest{Role: api.RoleDeployer, Apps: []string{"x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.RemoveMemberAccess(ctx, owner, "pat", ""); err != nil {
+		t.Fatal(err)
+	}
+	pat, err := e.st.AccountByName(ctx, "pat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The consent page, as pat in a web session on the public entry: it
+	// shows x, and pat approves it.
+	person := api.Actor{Org: api.DefaultOrg, Name: "pat", Account: pat.ID, SessionHash: "sh-pat", Source: "ui"}
+	pub := api.WithClientAddr(api.WithPublic(ctx), netip.MustParseAddr("203.0.113.9"))
+	sleeps := 0
+	var consentErr error
+	e.h.cli.Sleep = func(_ context.Context, d time.Duration) error {
+		sleeps++
+		e.clock.Add(d)
+		if sleeps == 2 {
+			user := regexp.MustCompile(`\b[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}\b`).FindString(e.h.stdout.String())
+			v, err := e.svc.PendingCode(pub, person, user)
+			if err != nil || strings.Join(v.AskedApps, ",") != "x" {
+				consentErr = fmt.Errorf("device view = %v, %v", v.AskedApps, err)
+				return consentErr
+			}
+			consentErr = e.svc.ConsentDevice(pub, person, user, api.Consent{Org: api.DefaultOrg, Scopes: []api.Scope{api.ScopeDeploy},
+				OnApps: []string{"x"}, Lifetime: 8 * time.Hour, Approve: true})
+			return consentErr
+		}
+		return nil
+	}
+	if code := e.h.run("login", "--agent", "--scope", "deploy", "--app", "x"); code != 0 || consentErr != nil {
+		t.Fatalf("login --agent --app x: exit %d: %s (consent: %v)", code, e.h.stderr, consentErr)
+	}
+	tf := readAgentFile(t, e.h.tokenFile)
+	a, err := e.svc.Authenticate(ctx, tf.Access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := api.Check{Perm: authz.Deploy, Kind: api.CheckApp}
+	if err := e.svc.Admit(ctx, a, check, "x"); err != nil {
+		t.Errorf("the agent deploying x: %v", err)
+	}
+	if err := e.svc.Admit(ctx, a, check, "y"); err == nil || err.Error() != `app "y" not found` {
+		t.Errorf("the agent deploying y: %v, want y not found", err)
+	}
+	e.h.stdout.Reset()
+	if code := e.h.run("grants", "--json"); code != 0 {
+		t.Fatalf("grants: exit %d: %s", code, e.h.stderr)
+	}
+	var gs []api.GrantView
+	if err := json.Unmarshal(e.h.stdout.Bytes(), &gs); err != nil || len(gs) != 1 || strings.Join(gs[0].AppLimit, ",") != "x" {
+		t.Errorf("grants = %s, %v, want one limited to x", e.h.stdout, err)
+	}
+	// --app is for --agent.
+	if code := e.h.run("login", "--app", "x"); code == 0 || !strings.Contains(e.h.stderr.String(), "--app is for --agent") {
+		t.Errorf("login --app without --agent: exit %d: %s", code, e.h.stderr)
+	}
 }
