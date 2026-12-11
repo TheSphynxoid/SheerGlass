@@ -954,4 +954,23 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 	if p, err := svc.authenticate(ctx, gone.Token); err != nil || len(p.access.Limits) != 1 || p.access.Limits[0].Apps == nil {
 		t.Errorf("an agent whose apps are gone loads %+v %v, want a limit to no app", p.access.Limits, err)
 	}
+
+	// An app gone between the consent and the exchange: the grant's audit
+	// entry names it by its id, never by an empty name.
+	code := consentCode("y")
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM apps WHERE id=?`, yID); err != nil {
+		t.Fatal(err)
+	}
+	if tr := exchange(code, testIssuer, "app:x", "app:y"); tr.status != http.StatusOK {
+		t.Fatalf("exchange after y is gone = %d %s", tr.status, tr.raw)
+	}
+	var issued map[string]any // the last grant's entry
+	for _, e := range f.auditActions(t) {
+		if e.Action == "oauth.grant.issue" {
+			issued = e.Data
+		}
+	}
+	if fmt.Sprint(issued["apps"]) != "["+yID+"]" || fmt.Sprint(issued["app_ids"]) != "["+yID+"]" {
+		t.Errorf("oauth.grant.issue for a gone app = %+v, want y's id for its name", issued)
+	}
 }

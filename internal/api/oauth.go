@@ -596,7 +596,11 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 			}
 			apps := []string{}
 			for _, id := range g.Apps {
-				apps = append(apps, byID[id])
+				n := byID[id]
+				if n == "" {
+					n = id // an app gone since the consent: its id, never an empty name
+				}
+				apps = append(apps, n)
 			}
 			data["apps"], data["app_ids"] = apps, g.Apps
 		}
