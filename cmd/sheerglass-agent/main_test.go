@@ -24,6 +24,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 func TestJoinRegistersAndWritesToken(t *testing.T) {
@@ -396,12 +397,7 @@ func (kp *keyPlane) startAgent(t *testing.T) (stop func()) {
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if cond() {
-			return
-		}
-	}
-	t.Fatalf("timed out waiting for %s", what)
+	testwait.For(t, what, cond)
 }
 
 func TestRotationStagedWhileTheAgentRunsReachesTheServer(t *testing.T) {
@@ -444,10 +440,14 @@ func TestLostKeyAgainstTheRealServerIsRefusedOnceAndPollsStayBounded(t *testing.
 	stop := kp.startAgent(t)
 	defer stop()
 	eventually(t, "the refusal", func() bool { return kp.auditCount(t, "node.key_rotate_refused") >= 1 })
-	before := kp.polls.Load()
+	// The server holds each poll for its 100 ms long-poll, so a slow
+	// machine makes fewer, never more: the bound is twice the polls the
+	// time that passed holds room for, measured, not assumed to be 1 s.
+	before, t0 := kp.polls.Load(), time.Now()
 	time.Sleep(time.Second)
-	if n := kp.polls.Load() - before; n > 20 {
-		t.Errorf("%d polls in one second against a 100 ms long-poll", n)
+	n, took := kp.polls.Load()-before, time.Since(t0)
+	if limit := 2 * int64(took/(100*time.Millisecond)); n > limit {
+		t.Errorf("%d polls in %s against a 100 ms long-poll (at most %d)", n, took, limit)
 	}
 	if got := kp.auditCount(t, "node.key_rotate_refused"); got != 1 {
 		t.Errorf("%d refusals audited, want 1 (the agent stops offering the key)", got)

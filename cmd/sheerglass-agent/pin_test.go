@@ -13,13 +13,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/agent"
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // tlsPlane is a control plane that answers TLS only (plain_http off).
@@ -58,13 +58,13 @@ func newTLSPlane(t *testing.T) *tlsPlane {
 	done := make(chan error, 1)
 	go func() { done <- api.Serve(ctx, addr, api.New(api.Options{Store: st, Audit: log}).Handler(), wrap) }()
 	t.Cleanup(func() { cancel(); <-done })
-	for i := 0; i < 100; i++ {
-		if c, err := net.Dial("tcp", addr); err == nil {
+	testwait.For(t, addr+" to accept connections", func() bool {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
 			c.Close()
-			break
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return err == nil
+	})
 	return &tlsPlane{st: st, log: log, url: "https://" + addr, pin: pin, addr: addr}
 }
 
