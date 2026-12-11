@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// These tests must never call t.Parallel: some shorten blockCeiling, a
+// package variable.
+
 var start = time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 
 // fired reports the value on c, or false if none is there yet. Fake timers
@@ -49,7 +52,7 @@ func TestAdvanceFiresInDeadlineOrder(t *testing.T) {
 	}
 }
 
-func TestAdvanceSeesTheTimeAtEachFire(t *testing.T) {
+func TestChainedTimersStepOneLinkPerAdvance(t *testing.T) {
 	f := NewFake(start)
 	var seen []time.Time
 	done := make(chan struct{})
@@ -72,16 +75,82 @@ func TestAdvanceSeesTheTimeAtEachFire(t *testing.T) {
 	}
 }
 
-func TestEqualDeadlinesFireInCreationOrder(t *testing.T) {
+func TestWokenCodeSeesTheEndAndArmsFromIt(t *testing.T) {
 	f := NewFake(start)
-	a := f.NewTimer(time.Second)
-	b := f.NewTimer(time.Second)
-	f.Advance(time.Second)
-	if _, ok := fired(a.C()); !ok {
-		t.Error("first timer did not fire")
+	woke := make(chan time.Time, 1)
+	second := make(chan (<-chan time.Time), 1)
+	go func() {
+		<-f.After(time.Second)
+		woke <- f.Now()
+		second <- f.After(time.Second)
+	}()
+	f.BlockUntil(1)
+	mark := f.Mark()
+	f.Advance(3 * time.Second) // fires the first timer only
+
+	if got := <-woke; !got.Equal(start.Add(3 * time.Second)) {
+		t.Errorf("woken code saw Now = %v, want start+3s (the end of the step)", got)
 	}
-	if _, ok := fired(b.C()); !ok {
-		t.Error("second timer did not fire")
+	f.BlockUntilNew(mark, 1)
+	c := <-second
+	f.Advance(999 * time.Millisecond)
+	if _, ok := fired(c); ok {
+		t.Fatal("a timer armed by woken code was not armed from the end of the step")
+	}
+	f.Advance(time.Millisecond)
+	if got, ok := fired(c); !ok || !got.Equal(start.Add(4*time.Second)) {
+		t.Errorf("second timer: fired=%v at %v, want start+4s", ok, got)
+	}
+}
+
+func TestEqualDeadlinesFireInArmingOrder(t *testing.T) {
+	f := NewFake(start)
+	b := f.NewTimer(2 * time.Second)
+	a := f.NewTimer(time.Second)
+	c := f.NewTimer(2 * time.Second)
+	f.NewTimer(time.Hour)
+	f.mu.Lock()
+	due := f.due(start.Add(2 * time.Second))
+	f.mu.Unlock()
+	want := []Timer{a, b, c}
+	if len(due) != len(want) {
+		t.Fatalf("%d timers due, want %d", len(due), len(want))
+	}
+	for i := range want {
+		if due[i] != want[i] {
+			t.Errorf("due[%d] is not the timer armed for that place", i)
+		}
+	}
+}
+
+func TestStep(t *testing.T) {
+	f := NewFake(start)
+	f.Step() // nothing waiting: nothing happens
+	if !f.Now().Equal(start) {
+		t.Fatal("Step with nothing waiting moved the time")
+	}
+	a := f.NewTimer(2 * time.Second)
+	b := f.NewTimer(2 * time.Second)
+	c := f.NewTimer(5 * time.Second)
+
+	f.Step()
+	if got := f.Now(); !got.Equal(start.Add(2 * time.Second)) {
+		t.Errorf("Now after first Step = %v, want start+2s", got)
+	}
+	for i, tm := range []Timer{a, b} {
+		if got, ok := fired(tm.C()); !ok || !got.Equal(start.Add(2*time.Second)) {
+			t.Errorf("timer %d: fired=%v at %v, want start+2s", i, ok, got)
+		}
+	}
+	if _, ok := fired(c.C()); ok {
+		t.Error("Step fired a later timer")
+	}
+	f.Step()
+	if got, ok := fired(c.C()); !ok || !got.Equal(start.Add(5*time.Second)) {
+		t.Errorf("third timer: fired=%v at %v, want start+5s", ok, got)
+	}
+	if got := f.Now(); !got.Equal(start.Add(5 * time.Second)) {
+		t.Errorf("Now after second Step = %v, want start+5s", got)
 	}
 }
 
@@ -112,11 +181,26 @@ func TestStop(t *testing.T) {
 	// Stop after a fire nobody received drops the stale value.
 	tm = f.NewTimer(time.Second)
 	f.Advance(time.Second)
-	if tm.Stop() {
-		t.Error("Stop on a fired timer returned true")
+	if !tm.Stop() {
+		t.Error("Stop on a fired, unreceived timer returned false (Go 1.23+ returns true)")
 	}
 	if _, ok := fired(tm.C()); ok {
 		t.Error("a stale value survived Stop")
+	}
+
+	// Stop after a fire that was received reports false.
+	tm = f.NewTimer(time.Second)
+	f.Advance(time.Second)
+	<-tm.C()
+	if tm.Stop() {
+		t.Error("Stop on a fired, received timer returned true")
+	}
+
+	// The drain idiom does not block.
+	tm = f.NewTimer(time.Second)
+	f.Advance(time.Second)
+	if !tm.Stop() {
+		<-tm.C()
 	}
 }
 
@@ -138,8 +222,8 @@ func TestReset(t *testing.T) {
 	// Reset after a fire nobody received drops the stale value and re-arms.
 	tm = f.NewTimer(time.Second)
 	f.Advance(time.Second)
-	if tm.Reset(time.Second) {
-		t.Error("Reset on a fired timer returned true")
+	if !tm.Reset(time.Second) {
+		t.Error("Reset on a fired, unreceived timer returned false (Go 1.23+ returns true)")
 	}
 	if _, ok := fired(tm.C()); ok {
 		t.Error("a stale value survived Reset")
@@ -224,6 +308,51 @@ func TestBlockUntilReturnsOnceTheCodeWaits(t *testing.T) {
 	f.BlockUntil(0) // already true: returns at once
 }
 
+func TestBlockUntilNewIgnoresStaleTimers(t *testing.T) {
+	f := NewFake(start)
+	f.After(time.Hour) // left armed, as by a select that took another case
+	mark := f.Mark()
+	reached := make(chan struct{})
+	go func() {
+		f.BlockUntilNew(mark, 1)
+		close(reached)
+	}()
+	f.BlockUntil(1) // satisfied by the stale timer alone
+	select {
+	case <-reached:
+		t.Fatal("BlockUntilNew counted a timer armed before the mark")
+	default:
+	}
+	tm := f.NewTimer(time.Minute)
+	<-reached
+
+	// A Reset re-arms, so the timer counts as new after a later mark.
+	mark = f.Mark()
+	tm.Reset(time.Minute)
+	f.BlockUntilNew(mark, 1)
+}
+
+// panicOf runs fn and returns what it panicked with, or nil.
+func panicOf(fn func()) (v any) {
+	defer func() { v = recover() }()
+	fn()
+	return nil
+}
+
+func TestBlockUntilPanicsAtTheCeiling(t *testing.T) {
+	blockCeiling = 50 * time.Millisecond
+	t.Cleanup(func() { blockCeiling = 15 * time.Second })
+	f := NewFake(start)
+	f.NewTimer(time.Hour)
+	if got, want := panicOf(func() { f.BlockUntil(2) }), "clock: BlockUntil(2): 1 waiting"; got != want {
+		t.Errorf("panic = %v, want %q", got, want)
+	}
+	mark := f.Mark()
+	if got, want := panicOf(func() { f.BlockUntilNew(mark, 1) }), "clock: BlockUntilNew(1): 0 waiting"; got != want {
+		t.Errorf("panic = %v, want %q", got, want)
+	}
+}
+
 func TestReal(t *testing.T) {
 	if Real.Now().IsZero() {
 		t.Error("Real.Now is zero")
@@ -234,6 +363,9 @@ func TestReal(t *testing.T) {
 	cancel()
 	if err := Real.Sleep(ctx, time.Hour); !errors.Is(err, context.Canceled) {
 		t.Errorf("Real.Sleep on a cancelled ctx = %v", err)
+	}
+	if err := Real.Sleep(ctx, 0); !errors.Is(err, context.Canceled) {
+		t.Errorf("Real.Sleep(0) on a cancelled ctx = %v", err)
 	}
 	if err := Real.Sleep(context.Background(), 0); err != nil {
 		t.Errorf("Real.Sleep(0) = %v", err)

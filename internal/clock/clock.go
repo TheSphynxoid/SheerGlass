@@ -14,11 +14,16 @@ type Clock interface {
 	NewTimer(d time.Duration) Timer
 	After(d time.Duration) <-chan time.Time
 	// Sleep waits for d, or returns ctx.Err() if ctx is cancelled first.
+	// A ctx already cancelled returns ctx.Err() at once; d <= 0 returns
+	// nil at once. If d elapses and ctx is cancelled before Sleep looks,
+	// which one wins is random.
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
-// Timer is a time.Timer behind an interface. As with time.Timer since Go
-// 1.23, no stale value is received from C after Stop or Reset returns.
+// Timer is a time.Timer behind an interface, with its Go 1.23+ semantics:
+// no stale value is received from C after Stop or Reset returns, and both
+// report true if the timer was waiting or had fired with a value not yet
+// received.
 type Timer interface {
 	C() <-chan time.Time
 	Stop() bool
@@ -35,6 +40,12 @@ func (realClock) NewTimer(d time.Duration) Timer         { return realTimer{time
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 func (realClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d <= 0 {
+		return nil
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

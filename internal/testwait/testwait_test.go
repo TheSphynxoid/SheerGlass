@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// These tests must never call t.Parallel: shortCeiling changes ceiling, a
+// package variable.
+
 // recorder is a testing.TB that records a Fatalf and stops its goroutine,
 // as the real one does, without failing the test that runs it.
 type recorder struct {
