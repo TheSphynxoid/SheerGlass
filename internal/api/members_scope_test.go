@@ -429,3 +429,59 @@ func TestAppInviteBindsItsApps(t *testing.T) {
 		t.Error("gus was created")
 	}
 }
+
+// An empty list of apps, on a member's access or an invite, is no app at
+// all, never the organisation: it is refused, over the API as from the
+// service, and nothing changes. The wire types send an empty list (so the
+// server sees it) and leave out a nil one (organisation scope).
+func TestEmptyAppListIsRefused(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	scopeApps(t, f.st, "x")
+	olive := memberActor(t, f.st, org, "olive", RoleOwner)
+	memberActor(t, f.st, org, "vic", RoleViewer)
+	tok := putToken(t, f.st, org, olive.Account, kindPersonal, "laptop", []string{"admin"}, time.Time{})
+	pending := func() int {
+		t.Helper()
+		n, err := f.st.PendingInvites(ctx, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := pending()
+
+	wantRefusal(t, "members set with apps []", errOf(svc.SetMemberAccess(ctx, olive, "vic", AccessRequest{Role: RoleAdmin, Apps: []string{}})),
+		KindInvalid, "at least one app")
+	_, err := svc.CreateInvite(ctx, olive, InviteRequest{Role: RoleAdmin, Apps: []string{}})
+	wantRefusal(t, "an invite with apps []", err, KindInvalid, "at least one app")
+	for _, c := range []struct{ method, path, body string }{
+		{"PUT", "/v1/org/members/vic", `{"role":"admin","apps":[]}`},
+		{"POST", "/v1/org/invites", `{"role":"admin","apps":[]}`},
+	} {
+		if code, _, b := f.call(t, tok, c.method, c.path, c.body, nil); code != http.StatusBadRequest || !strings.Contains(b, "at least one app") {
+			t.Errorf("%s %s %s = %d %s, want 400", c.method, c.path, c.body, code, b)
+		}
+	}
+	if got := bindingsOf(t, f.st, "vic"); !slices.Equal(got, []string{"viewer@org"}) {
+		t.Errorf("vic's bindings = %v, want viewer@org alone", got)
+	}
+	if n := pending(); n != before {
+		t.Errorf("pending invites = %d, want %d: no invite made", n, before)
+	}
+
+	for _, c := range []struct {
+		v    any
+		want string
+	}{
+		{AccessRequest{Role: RoleAdmin}, `{"role":"admin"}`},
+		{AccessRequest{Role: RoleAdmin, Apps: []string{}}, `{"role":"admin","apps":[]}`},
+		{InviteRequest{Role: RoleAdmin}, `{"role":"admin"}`},
+		{InviteRequest{Role: RoleAdmin, Apps: []string{}}, `{"role":"admin","apps":[]}`},
+	} {
+		if got := jsonBody(c.v); got != c.want {
+			t.Errorf("%#v as JSON = %s, want %s", c.v, got, c.want)
+		}
+	}
+}

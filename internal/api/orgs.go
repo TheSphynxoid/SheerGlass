@@ -46,7 +46,7 @@ type MemberView struct {
 // organisation (no apps), or on each of the named apps.
 type AccessRequest struct {
 	Role authz.RoleID `json:"role"`
-	Apps []string     `json:"apps,omitempty"` // no apps: organisation scope
+	Apps []string     `json:"apps,omitzero"` // absent: organisation scope; [] is sent and refused
 }
 
 // BindingView is one of a member's bindings: a role on the organisation
@@ -146,7 +146,7 @@ type (
 	// apps), or on each of the named apps.
 	InviteRequest struct {
 		Role authz.RoleID `json:"role"`
-		Apps []string     `json:"apps,omitempty"`
+		Apps []string     `json:"apps,omitzero"` // absent: organisation scope; [] is sent and refused
 	}
 	// InviteResponse carries an invite code; it is shown once.
 	InviteResponse struct {
@@ -575,6 +575,10 @@ func actorBy(a Actor) string {
 	return a.Name
 }
 
+// errNoApps refuses a role, or an invite, limited to an empty list of
+// apps: no app at all, never the organisation.
+var errNoApps = &ServiceError{Kind: KindInvalid, Message: "a role limited to apps needs at least one app"}
+
 // resolveApps returns the ids of the apps called names, without repeats,
 // for a granting access on them. An unknown app, and one a does not reach,
 // is KindNotFound `app "<name>" not found`, so a refusal never tells one
@@ -722,6 +726,10 @@ func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, 
 	ctx = a.with(ctx)
 	if err := validRole(req.Role); err != nil {
 		return MemberChange{}, err
+	}
+	if req.Apps != nil && len(req.Apps) == 0 {
+		// An empty list is no app at all, never the organisation.
+		return MemberChange{}, errNoApps
 	}
 	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersManage, req.Apps)
 	if err != nil {
@@ -972,6 +980,10 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, req InviteRequest) 
 	}
 	ctx = a.with(ctx)
 	r := req.Role
+	if req.Apps != nil && len(req.Apps) == 0 {
+		// An empty list is no app at all, never the organisation.
+		return "", errNoApps
+	}
 	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersInvite, req.Apps)
 	if err != nil {
 		return "", err
