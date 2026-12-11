@@ -12,6 +12,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const runsJobYAML = `
@@ -249,8 +250,8 @@ func nextBlock(t *testing.T, ch <-chan string) string {
 			if !strings.HasPrefix(b, ":") {
 				return b
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("no event within 5s")
+		case <-time.After(testwait.Ceiling):
+			t.Fatalf("no event within %s", testwait.Ceiling)
 		}
 	}
 }

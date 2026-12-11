@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
@@ -237,7 +238,7 @@ func saveSettings(t *testing.T, f *secretsFixture, vals map[string]any) {
 func TestOverviewSSESendsFragment(t *testing.T) {
 	f := newSecretsFixtureUI(t, func(o *Options) { o.Heartbeat = 30 * time.Millisecond })
 	overviewNode(t, f)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/events/overview", nil)
 	res, err := f.client.Do(req)
@@ -339,7 +340,7 @@ func bannerOf(page, cls, want string) string {
 // whether the server ended it.
 func readStream(t *testing.T, f *uiFixture, d time.Duration) (ended bool) {
 	t.Helper()
-	ended, err := streamEnded(f, d)
+	ended, err := streamEnded(f, d, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,12 +348,16 @@ func readStream(t *testing.T, f *uiFixture, d time.Duration) (ended bool) {
 }
 
 // streamEnded is readStream without the test: safe to call from a
-// goroutine, it returns the error.
-func streamEnded(f *uiFixture, d time.Duration) (bool, error) {
+// goroutine, it returns the error. opened, if not nil, is closed once the
+// stream answered.
+func streamEnded(f *uiFixture, d time.Duration, opened chan<- struct{}) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/events/overview", nil)
 	res, err := f.client.Do(req)
+	if opened != nil {
+		close(opened)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -402,11 +407,12 @@ func TestOverviewStreamEndsAfterSignOut(t *testing.T) {
 		err   error
 	}
 	done := make(chan result, 1)
+	opened := make(chan struct{})
 	go func() {
-		ended, err := streamEnded(f, 3*time.Second)
+		ended, err := streamEnded(f, testwait.Ceiling, opened)
 		done <- result{ended, err}
 	}()
-	time.Sleep(150 * time.Millisecond)
+	<-opened // the stream is open before the session ends
 	if res := f.post(t, "/sign-out", nil); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("sign-out: %d", res.StatusCode)
 	}
@@ -416,9 +422,9 @@ func TestOverviewStreamEndsAfterSignOut(t *testing.T) {
 			t.Fatal(r.err)
 		}
 		if !r.ended {
-			t.Error("the stream was still open 3s after sign-out")
+			t.Errorf("the stream was still open %s after sign-out", testwait.Ceiling)
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(2 * testwait.Ceiling):
 		t.Fatal("no result")
 	}
 }
@@ -506,18 +512,19 @@ func TestOverviewStreamsEndAtShutdown(t *testing.T) {
 		err   error
 	}
 	done := make(chan result, 1)
+	opened := make(chan struct{})
 	go func() {
-		ended, err := streamEnded(f, 3*time.Second)
+		ended, err := streamEnded(f, testwait.Ceiling, opened)
 		done <- result{ended, err}
 	}()
-	time.Sleep(150 * time.Millisecond)
+	<-opened // the stream is open before the shutdown
 	stop()
 	select {
 	case r := <-done:
 		if r.err != nil || !r.ended {
 			t.Errorf("stream after shutdown: ended %v, err %v", r.ended, r.err)
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(2 * testwait.Ceiling):
 		t.Fatal("no result")
 	}
 }

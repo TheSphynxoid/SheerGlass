@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"html"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 func TestLogsPageFilters(t *testing.T) {
@@ -68,7 +72,7 @@ func TestLogsPageFilters(t *testing.T) {
 func TestLogTailEscapesHTML(t *testing.T) {
 	f := newSecretsFixtureUI(t, func(o *Options) { o.Heartbeat = 20 * time.Millisecond })
 	saveSettings(t, f, fakeTelemetry(t, []string{"started", xssScript + " " + xssAttr, "<img src=x onerror=alert(1)>"}))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/logs/stream?app=galerie&service=api&since=1h", nil)
 	res, err := f.client.Do(req)
@@ -98,11 +102,11 @@ func TestLogTailEscapesHTML(t *testing.T) {
 }
 
 // A logs stream with telemetry on is a follow, as the app page's: it
-// does not end with the store's lines.
+// does not end with the store's lines; a node's live line comes after.
 func TestLogsStreamStaysOpenAfterThePast(t *testing.T) {
 	f := newSecretsFixture(t)
 	saveSettings(t, f, fakeTelemetry(t, []string{"one"}))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/logs/stream?app=galerie", nil)
 	res, err := f.client.Do(req)
@@ -114,30 +118,68 @@ func TestLogsStreamStaysOpenAfterThePast(t *testing.T) {
 	if ev := nextEvent(t, ch); ev.name != "line" || !strings.Contains(ev.data, "one") {
 		t.Fatalf("first = %+v", ev)
 	}
-	select {
-	case ev, ok := <-ch:
-		t.Fatalf("after the past lines: %+v (open %v)", ev, ok)
-	case <-time.After(300 * time.Millisecond):
+	answerFollow(t, f, nextFollow(t, f), "2026-12-07T10:00:05Z api live-line")
+	if ev := nextEvent(t, ch); ev.name != "line" || !strings.Contains(ev.data, "live-line") {
+		t.Fatalf("after the past lines: %+v, want the live line", ev)
 	}
 }
 
 // answerNodeLogs plays the agent of node "box": it takes the next past log
-// read handed to the node and answers it with text; a follow is not answered.
-func answerNodeLogs(t *testing.T, f *secretsFixture, text string) {
+// read handed to the node and answers it with text. A follow's request,
+// handed with it, is not answered: it is sent on the channel returned.
+func answerNodeLogs(t *testing.T, f *secretsFixture, text string) <-chan api.NodeLogs {
 	t.Helper()
+	follows := make(chan api.NodeLogs, 1)
 	go func() {
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
+		answered, followed := false, false
+		for end := time.Now().Add(testwait.Ceiling); time.Now().Before(end) && !(answered && followed); time.Sleep(5 * time.Millisecond) {
 			nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
+			if err != nil {
+				continue
+			}
 			for _, r := range nr.Logs {
-				if err == nil && !r.Follow { // a follow's request is left unanswered
+				switch {
+				case r.Follow && !followed:
+					follows <- r
+					followed = true
+				case !r.Follow && !answered:
 					f.node.AnswerLogs(context.Background(), f.nodeID, r.ID, strings.NewReader(text))
-					return
+					answered = true
 				}
 			}
-			time.Sleep(5 * time.Millisecond)
 		}
 	}()
+	return follows
+}
+
+// nextFollow waits for the next follow request handed to node "box".
+func nextFollow(t *testing.T, f *secretsFixture) api.NodeLogs {
+	t.Helper()
+	var got api.NodeLogs
+	testwait.For(t, "a follow handed to node box", func() bool {
+		nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range nr.Logs {
+			if r.Follow {
+				got = r
+				return true
+			}
+		}
+		return false
+	})
+	return got
+}
+
+// answerFollow answers the follow r as node "box"'s agent with one line,
+// and keeps the upload open until the test ends.
+func answerFollow(t *testing.T, f *secretsFixture, r api.NodeLogs, line string) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	go f.node.AnswerLogs(context.Background(), f.nodeID, r.ID, pr)
+	go io.WriteString(pw, api.LogFollowHello+line+"\n")
 }
 
 // telemetryOffFixture is a fixture with telemetry off, and counters on
@@ -162,7 +204,7 @@ func telemetryOffFixture(t *testing.T) (*secretsFixture, *atomic.Int64) {
 // the stream is closed with the test.
 func openLogStream(t *testing.T, f *secretsFixture, path string) <-chan sseEvent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	t.Cleanup(cancel)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+path, nil)
 	res, err := f.client.Do(req)
@@ -189,28 +231,27 @@ func nextLine(t *testing.T, ch <-chan sseEvent) sseEvent {
 }
 
 // Without telemetry the stream follows too: the nodes' past lines, then it
-// stays open and sends no end event; the telemetry stores are not touched.
+// stays open and sends no end event, and a node's live line comes after;
+// the telemetry stores are not touched.
 func TestLogStreamFollowsWithoutTelemetry(t *testing.T) {
 	f, hits := telemetryOffFixture(t)
 	for _, path := range []string{"/apps/galerie/logs/stream?since=1h", "/logs/stream?app=galerie&since=1h"} {
-		answerNodeLogs(t, f, "2026-12-07T10:00:00Z api one\n2026-12-07T10:00:01Z api two\n")
+		follows := answerNodeLogs(t, f, "2026-12-07T10:00:00Z api one\n2026-12-07T10:00:01Z api two\n")
 		ch := openLogStream(t, f, path)
 		for _, want := range []string{"api one", "api two"} {
 			if ev := nextLine(t, ch); !strings.Contains(ev.data, want) {
 				t.Fatalf("%s: line %q, want %q", path, ev.data, want)
 			}
 		}
-		deadline := time.After(300 * time.Millisecond)
-	quiet:
-		for {
-			select {
-			case ev, ok := <-ch:
-				if !ok || ev.name != "" {
-					t.Fatalf("%s: after the past lines: %+v (open %v)", path, ev, ok)
-				}
-			case <-deadline:
-				break quiet
-			}
+		select {
+		case r := <-follows:
+			answerFollow(t, f, r, "2026-12-07T10:00:05Z api live-line")
+		case <-time.After(testwait.Ceiling):
+			t.Fatalf("%s: no follow handed to the node", path)
+		}
+		// Only comments come between: no end event, nothing else.
+		if ev := nextLine(t, ch); !strings.Contains(ev.data, "live-line") {
+			t.Fatalf("%s: after the past lines: %+v, want the live line", path, ev)
 		}
 	}
 	if n := hits.Load(); n != 0 {

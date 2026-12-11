@@ -25,6 +25,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // sweepRunID is the run the secrets fixture stores, for the run page's sample.
@@ -84,7 +85,8 @@ var moreReadPaths = map[string][]string{
 	"GET /settings/{group}": {"/settings/general", "/settings/ingress", "/settings/backups", "/settings/telemetry", "/settings/sizes"},
 }
 
-// sseDeadline bounds the wait for a stream's first event.
+// sseDeadline bounds the wait for a stream's first event once the stream
+// answered. The answer itself is waited for up to testwait's ceiling.
 const sseDeadline = 2 * time.Second
 
 // secretsFixture is a UI over a service with settings and the real
@@ -222,7 +224,7 @@ type served struct {
 // hang the sweep.
 func fetch(t *testing.T, c *http.Client, req *http.Request) served {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(req.Context(), sseDeadline)
+	ctx, cancel := context.WithTimeout(req.Context(), testwait.Ceiling)
 	defer cancel()
 	res, err := c.Do(req.WithContext(ctx))
 	if err != nil {
@@ -231,6 +233,7 @@ func fetch(t *testing.T, c *http.Client, req *http.Request) served {
 	defer res.Body.Close()
 	s := served{status: res.StatusCode, header: res.Header}
 	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		defer time.AfterFunc(sseDeadline, cancel).Stop()
 		var sb strings.Builder
 		sc := bufio.NewScanner(res.Body)
 		for sc.Scan() {

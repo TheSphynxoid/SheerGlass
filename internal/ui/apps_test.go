@@ -18,6 +18,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const (
@@ -241,15 +242,15 @@ func nextEvent(t *testing.T, ch <-chan sseEvent) sseEvent {
 			t.Fatal("the stream ended")
 		}
 		return ev
-	case <-time.After(3 * time.Second):
-		t.Fatal("no event within 3s")
+	case <-time.After(testwait.Ceiling):
+		t.Fatalf("no event within %s", testwait.Ceiling)
 	}
 	return sseEvent{}
 }
 
 func TestDeploymentTimelineSSE(t *testing.T) {
 	f := newSecretsFixtureUI(t, func(o *Options) { o.StreamEvery = 20 * time.Millisecond })
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/apps/galerie/events", nil)
 	res, err := f.client.Do(req)
@@ -291,7 +292,7 @@ func TestDeploymentTimelineSSE(t *testing.T) {
 		if ok {
 			t.Error("an event after finished")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Error("the stream did not end")
 	}
 }
@@ -306,7 +307,7 @@ func TestDeploymentTimelineSSEAlreadyDone(t *testing.T) {
 	if err := allApps(f.st, "default").PutDeployment(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
-	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	c, cancel := context.WithTimeout(ctx, time.Minute) // a ceiling only
 	defer cancel()
 	req, _ := http.NewRequestWithContext(c, http.MethodGet, f.hs.URL+"/apps/galerie/events", nil)
 	res, err := f.client.Do(req)
@@ -385,7 +386,7 @@ func fakeTelemetry(t *testing.T, logLines []string) map[string]any {
 func TestLogStreamSSE(t *testing.T) {
 	f := newSecretsFixtureUI(t, func(o *Options) { o.Heartbeat = 20 * time.Millisecond })
 	saveSettings(t, f, fakeTelemetry(t, []string{"started", xssScript + " " + xssAttr}))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/apps/galerie/logs/stream?service=api&since=1h", nil)
 	res, err := f.client.Do(req)
@@ -426,7 +427,7 @@ func TestLogStreamResumesAfterLastEventID(t *testing.T) {
 	}))
 	read := func(lastID string, n int) []sseEvent {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/apps/galerie/logs/stream?since=1h", nil)
 		if lastID != "" {
@@ -465,7 +466,7 @@ func TestLogStreamResumesAfterLastEventID(t *testing.T) {
 func TestLogStreamStaysOpenAfterThePast(t *testing.T) {
 	f := newSecretsFixture(t)
 	saveSettings(t, f, fakeTelemetry(t, []string{"one"}))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/apps/galerie/logs/stream", nil)
 	res, err := f.client.Do(req)
@@ -477,10 +478,9 @@ func TestLogStreamStaysOpenAfterThePast(t *testing.T) {
 	if ev := nextEvent(t, ch); ev.name != "line" || !strings.Contains(ev.data, "one") {
 		t.Fatalf("first = %+v", ev)
 	}
-	select {
-	case ev, ok := <-ch:
-		t.Fatalf("after the past lines: %+v (open %v)", ev, ok)
-	case <-time.After(300 * time.Millisecond):
+	answerFollow(t, f, nextFollow(t, f), "2026-12-07T10:00:05Z api live-line")
+	if ev := nextEvent(t, ch); ev.name != "line" || !strings.Contains(ev.data, "live-line") {
+		t.Fatalf("after the past lines: %+v, want the live line", ev)
 	}
 	if !strings.Contains(getPage(t, f, "/apps/galerie/logs"), "sse-close=\"ended\"") {
 		t.Error("the log panel does not close on ended")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // uiAppCase is how TestAppScopedMemberUIRoutesHideOtherApps reaches a UI
@@ -126,7 +127,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 	vars := map[string]string{"id": "rn-0123456789", "job": "nightly"}
 	call := func(pattern string, c uiAppCase, app string) (int, string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(ctx, 3*time.Second) // a stream is read for a while, then cut
+		ctx, cancel := context.WithTimeout(ctx, testwait.Ceiling) // a ceiling on the answer
 		defer cancel()
 		method, p, _ := strings.Cut(pattern, " ")
 		for {
@@ -166,6 +167,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 			t.Fatalf("%s on %s: %v", pattern, app, err)
 		}
 		defer res.Body.Close()
+		defer time.AfterFunc(3*time.Second, cancel).Stop() // a stream is read for a while, then cut
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		return res.StatusCode, string(b)
 	}
