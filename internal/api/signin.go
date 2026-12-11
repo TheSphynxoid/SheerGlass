@@ -896,8 +896,11 @@ func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, add
 }
 
 // PublicHostnameReady reports whether every owner, admin and operator
-// account has confirmed TOTP, and lists, by name, those that have not. It
-// fails closed: an error reading the accounts is not ready.
+// account has confirmed TOTP, and lists, by name, those that have not. An
+// owner or admin is an account bound owner or admin in any organisation,
+// at any scope (an admin on one app included), read from its role
+// bindings. It fails closed: an error reading the accounts or their
+// bindings is not ready.
 func (s *Service) PublicHostnameReady(ctx context.Context) (bool, []string) {
 	as, err := s.st.Accounts(ctx)
 	if err != nil {
@@ -917,8 +920,15 @@ func (s *Service) PublicHostnameReady(ctx context.Context) (bool, []string) {
 				return false, nil
 			}
 			for _, m := range ms {
-				if r := Role(m.Role); r == RoleOwner || r == RoleAdmin {
-					need = true
+				bs, err := s.systemScope(m.OrgID).Bindings(ctx, a.ID)
+				if err != nil {
+					log.Printf("sheerglassd: api: public hostname check: %v", err)
+					return false, nil
+				}
+				for _, b := range bs {
+					if r := Role(b.RoleID); r == RoleOwner || r == RoleAdmin {
+						need = true
+					}
 				}
 			}
 		}

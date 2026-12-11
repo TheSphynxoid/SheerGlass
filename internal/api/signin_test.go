@@ -22,6 +22,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // testClock is a settable clock for Options.Now.
@@ -473,9 +474,31 @@ func TestPublicHostnameReady(t *testing.T) {
 	if _, err := f.st.CreateAccount(ctx, "opal", "hash", true); err != nil { // an operator without TOTP
 		t.Fatal(err)
 	}
+	// ari is admin on app x alone (members.role is ''), with no TOTP.
+	ari, err := f.st.CreateAccount(ctx, "ari", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := allApps(f.st, org).SetBindings(ctx, ari.ID, []store.RoleBinding{appBinding(RoleAdmin, scopeApps(t, f.st, "x")["x"])}); err != nil {
+		t.Fatal(err)
+	}
 	ok, missing := svc.PublicHostnameReady(ctx)
-	if ok || strings.Join(missing, ",") != "adam,opal" {
-		t.Errorf("ready = %v, missing %v; want adam and opal", ok, missing)
+	if ok || strings.Join(missing, ",") != "adam,ari,opal" {
+		t.Errorf("ready = %v, missing %v; want adam, ari and opal", ok, missing)
+	}
+}
+
+// The check fails closed: when the bindings cannot be read, it is not
+// ready.
+func TestPublicHostnameReadyFailsClosed(t *testing.T) {
+	f, _ := signInFixture(t)
+	ctx := context.Background()
+	putMember(t, f.st, org, "adam", RoleAdmin, false) // no TOTP
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DROP TABLE role_bindings`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := f.srv.Service().PublicHostnameReady(ctx); ok {
+		t.Error("ready with unreadable bindings, want not ready")
 	}
 }
 
