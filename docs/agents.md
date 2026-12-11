@@ -212,6 +212,11 @@ sheerglass version
 
 Most read commands take `--json`.
 
+A member whose roles are on apps alone sees only those apps here: `apps`,
+`status` and `audit` list theirs (the audit entries about their apps),
+and any other app answers `app "<name>" not found`. `audit --verify` checks
+the whole chain and needs `audit.read` on the organisation.
+
 `sheerglass logs` works with telemetry off: it reads past logs from the nodes
 (`--since` default 1h, at most 24h, larger is refused; at most 10 MiB per
 read, newest lines kept, with a `# older lines were cut at the size limit`
@@ -484,7 +489,9 @@ sheerglass backup check --full galerie/db   # restores into a scratch database (
 ```
 
 Runs and checks are queued on the node, and `backup list` shows their
-outcome. The state `on-box-only` means it was verified but there is no
+outcome. `backup run` and `backup check` need `deploy` on the app, so a
+member with a role on an app alone runs them on that app; `backup list`
+shows the apps you reach. The state `on-box-only` means it was verified but there is no
 off-box target yet (`backup.targets`, `backup.self_target`).
 
 Backup passwords (value on stdin, never an argument):
@@ -1515,6 +1522,11 @@ Flags:
   `--backup <UTC time>` names a backup.
 - On the box, the same is `sudo sheerglassd rollback [--backup DIR] [--yes]`.
   Without `--yes` it only prints the plan.
+- Going back from v0.15.0 to v0.14.0 needs this snapshot. Never run an
+  older `sheerglassd` on a v0.15.0 database: it ignores app limits on
+  tokens, agent grants and invites (they would act on the whole
+  organisation), and members whose roles are all on apps lose access (see
+  docs/install.md, "Upgrading to v0.15.0").
 
 Run `upgrade --ssh` in the foreground with a terminal, or with stdin closed
 (`< /dev/null`). A copy that is suspended because it lost its terminal

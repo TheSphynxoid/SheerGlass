@@ -442,6 +442,14 @@ use, or 7 days after sign-in, whichever comes first. **Sign out** ends this
 browser's session; **Sign out everywhere** ends every session of your
 account, in every organisation.
 
+An invite for an organisation you are not yet in can be accepted with the
+account you have: open its link while signed in and choose **Join with
+this account** (or run `sheerglass accept-invite <code>` signed in). Your
+account becomes a member with the invite's role, and the browser moves to
+that organisation. Owners and admins make a new organisation from **New
+organisation** in the top bar (a slug and a name); they become its owner,
+and the browser moves to it.
+
 With more than one organisation the top bar has a switcher. It lists only
 the organisations you are a member of, an operator's too: operators see
 other organisations through the Platform pages, not by switching. The
@@ -465,7 +473,12 @@ itself is shown to them: not the node, the update notice, the setup
 checklist (beyond deploying a first app), the control plane's own backup,
 the audit chain's badge, the platform's secrets, the managed zones (the
 domain form takes a whole host) or who else has access; Members, Nodes,
-DNS and Settings answer 403.
+DNS and Settings answer 403. The CLI and the API answer them the same way:
+lists (`apps`, `status`, `backup list`, `audit`, `tokens`, `grants`) hold
+only their apps, any other app is `app "<name>" not found`, and an
+organisation route answers 403 `forbidden: this needs the <perm>
+permission at organisation scope` (see [docs/agents.md](agents.md),
+"Permissions and roles").
 
 An **operator** account also sees a **Platform** group at the foot of the
 sidebar, under its own label: **Overview** (counts of organisations,
@@ -1129,6 +1142,23 @@ audit record; what to do depends on where it went back to:
   migrate it forward again. `box-token` and `revoke-legacy-tokens` refuse a
   database whose schema is not their own ("this database is schema N; run
   the matching sheerglassd") and leave it untouched.
+
+**Upgrading to v0.15.0 (scoped access).** v0.15.0 is a minor release with
+a migration (0020). It gives every member a role on the whole organisation,
+the one they had, so nobody's access changes, with one deliberate
+exception: a token of an owner or an admin that has neither the `write`
+nor the `admin` scope (`read`, `deploy` or `secrets` alone) no longer lists
+or revokes other people's tokens and agent grants, and no longer makes
+integration tokens; it still sees and revokes its own. Agent requests
+waiting for approval, and approvals not yet used, expire at the upgrade:
+the agent asks again. Going back from v0.15.0 to v0.14.0 needs the
+database the upgrade snapshotted, which `sheerglass rollback` restores
+(anything done since is lost, roles on apps included). Never run v0.14.0
+on the v0.15.0 database (a rollback by hand that keeps `state.db`):
+v0.14.0 reads only a member's role on the organisation, so a member whose
+roles are all on apps loses all access until v0.15.0 is installed again,
+and it ignores app limits, so a token, an agent grant or a pending invite
+limited to apps would act on (or give a role on) the whole organisation.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To

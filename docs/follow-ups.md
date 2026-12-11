@@ -326,12 +326,14 @@ listed.
   and key IPv6 addresses by /64.
 - **Only the member-only methods check membership.** The service refuses
   an operator who is not a member of the org env, logs, run output, copy
-  out, secrets, settings and the org's audit log (`requireMember`). The
-  other reads take an org id, not an actor, and check nothing: today no
-  principal reaches an org it is not a member of (a token's org is a
-  membership, a platform token has none), but the UI's org switcher goes
-  through an actor, and those reads should audit an operator's
-  visit to another org in `_platform`. Fix: pass the actor to every read.
+  out, secrets, settings and the org's audit log (`requireMember`). Most
+  reads take an actor since scoped access (v0.15.0), but a few
+  organisation reads still take an org id and check nothing themselves
+  (`Nodes`, `Zones`, `UpdateInfo`, `SelfBackupTarget`): their routes do.
+  Today no principal reaches an org it is not a member of (a token's org
+  is a membership, a platform token has none), but those reads should
+  audit an operator's visit to another org in `_platform`. Fix: pass the
+  actor to every read.
 - **A run's command is shown to anyone who reads the org.** `RunInfo` and
   run listings carry env and secret names only, never their values, but
   the command line as typed (and a redacted error) is shown with read; a
@@ -429,13 +431,48 @@ listed.
   had a node cannot be deleted.** Deployment, run and fragment rows stay
   under the dead org id, and nothing removes nodes. Fix: delete or archive
   them in `orgs delete`, and a way to detach a node.
-- **Dismissing the checklist needs the secrets permission** because it is
-  saved as a setting, so a deployer cannot dismiss it. Fix: a narrower
-  method.
+- **Dismissing the checklist needs `settings.write` at organisation
+  scope** because it is saved as a setting, so a deployer, or a member
+  whose roles are on apps, cannot dismiss it. Fix: a narrower method.
 - **`members unset` needs `--app`.** The CLI cannot drop only a member's
   organisation role and keep their app roles, though the API can
   (`DELETE /v1/org/members/{account}/access` without `app`). Fix: an
   `--org` flag on `members unset`.
+
+## Scoped access (v0.15.0)
+
+- **`members.role` and `perm_legacy_test.go` stay for one release.**
+  `members.role` is still written, kept to the member's one organisation
+  role (or empty), so that a release before v0.15.0 reads no wider access
+  after going back; `internal/api/perm_legacy_test.go` freezes v0.14.0's
+  checks for the equivalence tests. Fix: drop both in v0.16.0.
+- **Audit entries from before v0.15.0 are matched to an app by name.**
+  They carry no app id, so an app-scoped reader sees the older entries
+  whose target is one of their apps' names (current or former). An app
+  deleted and made again under the same name is another app, but its
+  reader also sees the first one's entries from before the upgrade.
+  Entries written since carry the app's id and are never mixed. Fix, if it
+  matters: stop the name match at the app's deletion.
+- **Actions written before v0.6.0 cannot be classified.** The name match
+  leaves out the organisation's own actions (`audit.OrgActionFamilies`),
+  checked against every release from v0.6.0 on. Builds before v0.6.0 are
+  not in this repository's history, so an action only they wrote, of an
+  organisation entry whose target equals an app's name, would be shown to
+  that app's readers. Fix: none planned; no box is known to hold such
+  entries.
+- **`volume_usage` rows are matched to an app by volume name.** The table
+  has no app column: a volume's use is found by its name,
+  `sg-<app>-<resource>`, which can collide across apps (app `a` with
+  resource `b-c` and app `a-b` with resource `c` both give `sg-a-b-c`), so
+  one app's figure can include another's. Older than scoped access. Fix:
+  stored object names per app (A2b).
+- **Custom roles, teams and environments are not built.** The schema has
+  `roles` and `role_permissions` and a binding names a kind of principal,
+  but only the four built-in roles exist, a principal is always an
+  account, and an app has no environments. A custom role would need two
+  things checked: the UI's gates ask for a viewer's whole set (see UI), and
+  an organisation role without `app.read` would make a refusal on an app
+  outside scope differ from one on an unknown app.
 
 ## Runs and jobs
 
@@ -456,11 +493,12 @@ listed.
   frees a network whose subnet change was refused, the agent applies the
   assignment again after its current long-poll returns (up to about 30
   seconds), not at once.
-- **The route permission check reads names, not types.** It follows a
-  handler's calls by name, so a struct field named like a service method
-  counts as a call (listed with a reason in `notServiceCalls` in the UI's
-  test), and node routes are only checked to sit under `/v1/nodes/{id}/`:
-  their handlers share names with store methods.
+- **The API's route permission check reads names, not types.** It follows
+  a handler's calls by name, so a selector named like a service method
+  counts as a call (listed with a reason in `apiNotServiceCalls`), and node
+  routes are only checked to sit under `/v1/nodes/{id}/`: their handlers
+  share names with store methods. The UI's check is typed (it sees calls
+  on `UI.svc` alone, `TestServiceOnlyInUISvc`).
 - **The route check sees only service calls.** A handler that reads or
   writes through `s.st`, `s.vault` or `s.log` directly is not seen by the
   static permission check; only calls to exported `*Service` methods are.
@@ -607,6 +645,12 @@ listed.
     not followed into. `TestServiceOnlyInUISvc` keeps the service in
     `UI.svc`, so such a closure's own `u.svc` call is still in the source,
     but no route is charged with it.
+  - The stored-gate check (`TestGatesOnlyFromTheirConstructors`) sees a
+    gate kept in a field, a package variable, or an `any`, interface or
+    function slot where it is written, but not a helper that takes an
+    `any` and stores it globally: a gate passed to such a helper escapes
+    the check, the same class as the function-value gap above. Fix, if a
+    helper like that appears: follow `any` arguments into the callee.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 
@@ -931,9 +975,7 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   endpoint holding user data). An organisation holds every env change with
   `agents.extra_risky: ["SetEnv", "ResetEnv"]`. Fix if it bites: hold a
   host-like value in any app.
-- **The risk table's remaining gaps.** `CreateOrg` is not held (the person
-  becomes owner; check it against any per-account organisation limit).
-  `Logs` is not held (an app that logs its secrets leaks them; accepted as
+- **The risk table's remaining gaps.** `Logs` is not held (an app that logs its secrets leaks them; accepted as
   day-to-day work). A job's schedule alone changing is not a change that
   holds a deploy.
 - **Clocks.** `DecideHold`, `FinishHold`, `FillSecret` and `holdGate` use
