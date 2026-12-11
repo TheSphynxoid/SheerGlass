@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -387,5 +388,214 @@ func TestClientApprovalEnds(t *testing.T) {
 	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
 	if err := c.SetSecret(ctx, "web", "KEY", "v"); err == nil || puts.Load() != 1 {
 		t.Errorf("cancelled: %v (puts %d)", err, puts.Load())
+	}
+}
+
+// A pipe reads its source with the caller's own rights: secrets.read on
+// the source app, besides secrets.write on the target. Two organisations
+// each hold apps x and y with a secret KEY in y. ada is admin on x alone
+// (and an organisation admin in the other one), bea admin on x and
+// deployer on y (she sees y but may not read its secrets), cal admin on x
+// and on y, and dee an organisation admin whose token is limited to x.
+// Whatever the path (a person's token, the service, an agent's hold and
+// its ticket, the backup secret route), a source the caller cannot reach
+// answers exactly as an unknown app does, a source it sees without
+// secrets.read is 403 naming secrets.read, and in neither case is the
+// vault read. Only cal's pipe copies. No response or audit entry, in either
+// organisation, carries a value.
+func TestSecretPipeNeedsSourceApp(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(c *fixtureConf) {
+		c.Settings["public.hostname"] = "sg.example.com"
+	})
+	ctx := context.Background()
+	svc := f.srv.Service()
+	const otherValue = "acme-pipe-value-Qw8rTz3K"
+	o2, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for o, v := range map[string]string{org: pipeValue, o2.ID: otherValue} {
+		all := allApps(f.st, o)
+		for _, app := range []string{"x", "y"} {
+			if _, err := all.EnsureApp(ctx, app); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.vault.Set(ctx, all, "y", "KEY", v, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appBinding := func(o, role, app string) store.RoleBinding {
+		return store.RoleBinding{RoleID: role, ScopeKind: store.ScopeKindApp, ScopeID: appIDOf(t, f.st, o, app)}
+	}
+	// member makes name in org with bindings, and a personal token of
+	// theirs carrying every scope (limited to apps when given): a refusal
+	// is the bindings' or the limit's, never the token's scopes.
+	member := func(name string, bindings []store.RoleBinding, apps []string) string {
+		acc := putMember(t, f.st, org, name, RoleAdmin, false)
+		if bindings != nil {
+			if err := allApps(f.st, org).SetBindings(ctx, acc.ID, bindings); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tok, err := newToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := allApps(f.st, org).PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: acc.ID, Kind: kindPersonal,
+			Name: "laptop", Scopes: []string{"read", "deploy", "write", "secrets", "admin"}, Apps: apps}); err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	ada := member("ada", []store.RoleBinding{appBinding(org, string(RoleAdmin), "x")}, nil)
+	bea := member("bea", []store.RoleBinding{appBinding(org, string(RoleAdmin), "x"), appBinding(org, string(RoleDeployer), "y")}, nil)
+	cal := member("cal", []store.RoleBinding{appBinding(org, string(RoleAdmin), "x"), appBinding(org, string(RoleAdmin), "y")}, nil)
+	dee := member("dee", nil, []string{appIDOf(t, f.st, org, "x")})
+	adaAccount, err := svc.Authenticate(ctx, ada)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ada reads y's secrets in the other organisation: the pipe still
+	// names this organisation's y alone.
+	if err := allApps(f.st, o2.ID).SetMember(ctx, adaAccount.Account, string(RoleAdmin), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var reads atomic.Int32
+	hook := func(string) { reads.Add(1) }
+	svc.beforePipeRead.Store(&hook)
+	var seen strings.Builder
+	call := func(tok, method, path, body string, hdr map[string]string) (int, string) {
+		t.Helper()
+		code, h, out := f.call(t, tok, method, path, body, hdr)
+		seen.WriteString(out + h.Get("Sheerglass-Notice"))
+		return code, out
+	}
+	const unknown = "nosuchapp"
+	const setPath, backupPath = "/v1/apps/x/secrets/COPY", "/v1/backups/secrets/TARGET_PASSWORD"
+	from := func(app string) string { return `{"from":"` + app + `/KEY"}` }
+	// sameAsUnknown checks that a request from y answers exactly as one
+	// from an unknown app, with want status, and reads no secret.
+	sameAsUnknown := func(who, tok, path string, want int) {
+		t.Helper()
+		before := reads.Load()
+		uc, ub := call(tok, "PUT", path, from(unknown), nil)
+		yc, yb := call(tok, "PUT", path, from("y"), nil)
+		if uc != want || yc != uc || yb != strings.ReplaceAll(ub, unknown, "y") {
+			t.Errorf("%s PUT %s from y = %d %s; from an unknown app = %d %s; want %d and the same answer", who, path, yc, yb, uc, ub, want)
+		}
+		if want == 404 && !strings.Contains(yb, `app \"y\" not found`) {
+			t.Errorf("%s PUT %s from y = %s, want app \"y\" not found", who, path, yb)
+		}
+		if n := reads.Load() - before; n != 0 {
+			t.Errorf("%s PUT %s: the vault was read %d times", who, path, n)
+		}
+	}
+
+	// A person's token, app-scoped (ada) or limited to x (dee).
+	sameAsUnknown("ada", ada, setPath, 404)
+	sameAsUnknown("dee", dee, setPath, 404)
+	// The backup secret route is an organisation's: refused before any
+	// source is looked at, the same for y as for an unknown app.
+	sameAsUnknown("ada", ada, backupPath, 403)
+
+	// bea sees y but may not read its secrets: 403 naming secrets.read.
+	before := reads.Load()
+	if code, out := call(bea, "PUT", setPath, from("y"), nil); code != 403 || !strings.Contains(out, "secrets.read") {
+		t.Errorf("bea's pipe from y = %d %s, want 403 naming secrets.read", code, out)
+	}
+	if reads.Load() != before {
+		t.Error("bea's refused pipe read the vault")
+	}
+	// A pseudo-app is never a source, for ada as for cal: parseRef refuses
+	// it before any right is looked at, with the same answer for everyone.
+	for _, tok := range []string{ada, cal} {
+		for src, want := range map[string]int{"_platform": 403, "_accounts": 400} {
+			if code, out := call(tok, "PUT", setPath, from(src), nil); code != want {
+				t.Errorf("a pipe from %s = %d %s, want %d", src, code, out, want)
+			}
+		}
+	}
+	if reads.Load() != before {
+		t.Error("a pipe from a pseudo-app read the vault")
+	}
+
+	// The service, called directly, answers the same.
+	for _, who := range []struct {
+		name, tok string
+	}{{"ada", ada}, {"dee", dee}} {
+		a, err := svc.Authenticate(ctx, who.tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := svc.SetSecret(withSecretRef(ctx, unknown+"/KEY"), a, "x", "COPY", "")
+		y := svc.SetSecret(withSecretRef(ctx, "y/KEY"), a, "x", "COPY", "")
+		if kindOf(u) != KindNotFound || u.Error() != `app "`+unknown+`" not found` || y == nil || kindOf(y) != KindNotFound || y.Error() != `app "y" not found` {
+			t.Errorf("%s's SetSecret from y = %v; from an unknown app = %v; want both not found", who.name, y, u)
+		}
+	}
+	if reads.Load() != before {
+		t.Error("a refused SetSecret read the vault")
+	}
+
+	// ada's agent: a pipe is held whatever its source (the hold reads
+	// nothing and names only what the agent sent), and its ticket answers
+	// y exactly as an unknown app.
+	agent := putAgent(t, f.st, org, adaAccount.Account, []string{"read", "deploy", "secrets", "write"}, time.Time{})
+	used := map[string][2]any{}
+	for _, app := range []string{unknown, "y"} {
+		code, out := call(agent.Token, "PUT", setPath, from(app), nil)
+		var hb heldBody
+		if code != 403 || json.Unmarshal([]byte(out), &hb) != nil || hb.ApprovalID == "" {
+			t.Fatalf("ada's agent's pipe from %s = %d %s, want a hold", app, code, out)
+		}
+		if err := allApps(f.st, org).DecideHold(ctx, hb.ApprovalID, "approved", time.Now().Add(5*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		code, out = call(agent.Token, "PUT", setPath, from(app), map[string]string{"Approval": hb.ApprovalID})
+		used[app] = [2]any{code, out}
+	}
+	if u, y := used[unknown], used["y"]; u[0] != 404 || y[0] != u[0] || y[1] != strings.ReplaceAll(u[1].(string), unknown, "y") {
+		t.Errorf("ada's agent's ticket from y = %v; from an unknown app = %v; want 404 and the same answer", y, u)
+	}
+	if reads.Load() != before {
+		t.Error("an agent's refused pipe read the vault")
+	}
+	for _, o := range []string{org, o2.ID} {
+		if _, err := f.vault.Resolve(ctx, allApps(f.st, o), "x", "COPY"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("x/COPY in %s after the refused pipes: %v, want not found", o, err)
+		}
+	}
+
+	// cal reads y: the pipe copies (the vault is read once).
+	if code, out := call(cal, "PUT", setPath, from("y"), nil); code != 204 {
+		t.Errorf("cal's pipe from y = %d %s, want 204", code, out)
+	}
+	if n := reads.Load() - before; n != 1 {
+		t.Errorf("cal's pipe read the vault %d times, want 1", n)
+	}
+	if got, err := f.vault.Resolve(ctx, allApps(f.st, org), "x", "COPY"); err != nil || got != pipeValue {
+		t.Errorf("x/COPY = %v, want this organisation's y/KEY", err)
+	}
+	if _, err := f.vault.Resolve(ctx, allApps(f.st, o2.ID), "x", "COPY"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the other organisation's x/COPY: %v, want not found", err)
+	}
+
+	// No response or audit entry, in either organisation, carries a value.
+	for _, o := range []string{org, o2.ID} {
+		es, err := f.log.List(ctx, allApps(f.st, o), audit.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range es {
+			raw, _ := json.Marshal(e)
+			seen.Write(raw)
+		}
+	}
+	for _, v := range []string{pipeValue, otherValue} {
+		if strings.Contains(seen.String(), v) {
+			t.Error("a secret value reached a response or an audit entry")
+		}
 	}
 }

@@ -909,7 +909,11 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `PUT /v1/backups/secrets/{name}`); not both. The source is a secret of the
   same organisation (platform secrets are never copied), read when the
   request runs, with the person's own rights (they need the secrets
-  permission and membership). A copy by an agent is always held, with the
+  permission and membership): `secrets.read` on the source app as well as
+  `secrets.write` on the target. A source app outside your scope answers
+  as an unknown one does (404 `app "<name>" not found`); one you see
+  without `secrets.read` is 403. A pipe is a copy made then: a deploy
+  reads only the app's own secrets. A copy by an agent is always held, with the
   summary "copy KEY from api to web"; nobody, agent or person, sees the
   value. A pipe goes only into a secret of SheerGlass: no URL, registry or
   webhook setting takes a reference.

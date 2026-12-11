@@ -106,13 +106,25 @@ func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, 
 	if err != nil {
 		return "", err
 	}
-	// The value is read from the source app: it needs secrets.read there.
+	// The value is read from the source app: it needs secrets.read there,
+	// checked before the vault is read. An app outside a's scope answers
+	// as an unknown one does (404 `app "<name>" not found`); an app a sees
+	// without secrets.read is 403 naming secrets.read. The target's
+	// secrets.write is the caller's check (SetSecret, SetBackupSecret).
+	//
+	// A pipe is a copy made now, not a link: a deploy resolves only the
+	// app's own secrets (resolve.Input.Vault is asked for App.Name alone),
+	// so no later deploy reads the source on anyone's behalf, and this is
+	// the only check a pipe needs.
 	if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
 		return "", err
 	}
 	sc, err := s.scope(ctx, a, authz.SecretsRead)
 	if err != nil {
 		return "", err
+	}
+	if h := s.beforePipeRead.Load(); h != nil {
+		(*h)(app)
 	}
 	v, err := s.vault.Resolve(ctx, sc, app, name)
 	if errors.Is(err, store.ErrNotFound) {

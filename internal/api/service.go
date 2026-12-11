@@ -143,6 +143,7 @@ type Service struct {
 	beforeBackfillWrite atomic.Pointer[func() error] // backfillFragment, before its write; an error fails it
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
+	beforePipeRead      atomic.Pointer[func(app string)] // resolveRef, just before it reads the source secret from the vault
 }
 
 // NewService returns a Service over opts.
