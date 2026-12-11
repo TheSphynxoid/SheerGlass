@@ -243,8 +243,9 @@ func TestServeStartsThePublicListenerOnlyWhenConfigured(t *testing.T) {
 	}
 	defer busy.Close()
 	logs := &lockedBuffer{}
+	prev := log.Writer()
 	log.SetOutput(logs)
-	defer log.SetOutput(os.Stderr)
+	defer log.SetOutput(prev)
 	f = newPublicFixture(t, busy.Addr().String())
 	stop = f.serve(t)
 	testwait.For(t, "the public listener to fail", func() bool {
