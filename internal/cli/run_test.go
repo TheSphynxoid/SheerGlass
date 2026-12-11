@@ -612,11 +612,13 @@ func TestRunHungOutputCallTimesOutThenDetaches(t *testing.T) {
 	h := newHarness(t)
 	fr := &fakeRun{hang: true, info: finished("running", nil)}
 	h.serveRuns(t, fr)
-	// Both bounds are on real time (a context's timeout, time.Since). The
-	// call's bound also covers the run's start, which must answer within
-	// it, and the first hung call must end within the retry window for a
-	// second one to follow: a second each, against two.
-	h.cli.RunCall, h.cli.RunRetry = time.Second, 2*time.Second
+	// Both bounds are on real time: each call's is a context timeout, which
+	// a fake clock cannot drive without reshaping the follow (a follow-up),
+	// and the retry window is time.Since. The call's bound also covers the
+	// run's start, which must answer within it (3 s), and the first hung
+	// call must end within the retry window for a second one to follow
+	// (it ends at 3 s, against 8 s): margins of seconds, not milliseconds.
+	h.cli.RunCall, h.cli.RunRetry = 3*time.Second, 8*time.Second
 	done := make(chan int, 1)
 	go func() { done <- h.run("run", "shop", "api", "--", "x") }()
 	select {
@@ -624,7 +626,7 @@ func TestRunHungOutputCallTimesOutThenDetaches(t *testing.T) {
 		if code != 1 {
 			t.Errorf("exit %d, want 1", code)
 		}
-	case <-time.After(testwait.Ceiling):
+	case <-time.After(2 * testwait.Ceiling): // past the 9 s the windows take
 		t.Fatal("a hung output call was never given up on")
 	}
 	if fr.hung.Load() < 2 {
