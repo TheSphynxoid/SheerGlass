@@ -35,11 +35,11 @@ const maxForm = 64 << 10
 const signInPath = "/sign-in"
 
 // sessionOnly are the routes that need a session and nothing of its actor
-// (needSession): signing out and moving to another organisation, which an
-// operator of no organisation may do. A route declared with need 0 that is
+// (needSession): signing out, moving to another organisation and joining
+// one with an invite, which an operator of no organisation may do. A route declared with need 0 that is
 // not listed here is a mistake and panics when the UI is built.
 var sessionOnly = map[string]bool{
-	"POST /sign-out": true, "POST /sign-out-everywhere": true, "POST /org/switch": true,
+	"POST /sign-out": true, "POST /sign-out-everywhere": true, "POST /org/switch": true, "POST /invite/join": true,
 }
 
 // platformPath is the operator's overview, where an operator of no

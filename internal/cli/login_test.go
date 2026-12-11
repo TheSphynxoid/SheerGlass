@@ -412,3 +412,51 @@ func holdsRole(a api.Actor, r api.Role) bool {
 	}
 	return true
 }
+
+// Signed in, accept-invite joins the invite's organisation with the
+// account's own token: nothing is asked, no account is made, the token
+// file is unchanged, and the account is a member of both. The used code
+// is then refused.
+func TestAcceptInviteJoinsWhenSignedIn(t *testing.T) {
+	s := newSignInServer(t)
+	ctx := context.Background()
+	secret := s.account(t, "dana", api.RoleDeployer)
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if c := s.h.run("login"); c != 0 {
+		t.Fatalf("login: exit %d: %s", c, s.h.stderr)
+	}
+	before, err := os.ReadFile(s.h.tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acme, err := s.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(acme.ID, audit.SourceCLI), api.InviteRequest{Role: api.RoleViewer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.h.cli.Stdin = strings.NewReader("")
+	s.h.stdout.Reset()
+	if c := s.h.run("accept-invite", code); c != 0 {
+		t.Fatalf("join: exit %d: %s", c, s.h.stderr)
+	}
+	if out := s.h.stdout.String(); !strings.Contains(out, "You joined Acme (acme)") || !strings.Contains(out, "org use acme") || strings.Contains(out, code) {
+		t.Errorf("stdout = %q", out)
+	}
+	if after, _ := os.ReadFile(s.h.tokenFile); string(after) != string(before) {
+		t.Error("the join changed the token file")
+	}
+	acc, err := s.st.AccountByName(ctx, "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ms, err := s.st.Memberships(ctx, acc.ID); err != nil || len(ms) != 2 {
+		t.Errorf("memberships = %+v, %v", ms, err)
+	}
+	s.h.stderr.Reset()
+	if c := s.h.run("accept-invite", code); c == 0 || !strings.Contains(s.h.stderr.String(), "invalid invite") || strings.Contains(s.h.stderr.String(), code) {
+		t.Errorf("second join: exit %d, %s", c, s.h.stderr)
+	}
+}

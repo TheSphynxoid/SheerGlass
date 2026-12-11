@@ -70,7 +70,8 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 	cases := map[string]uiAppCase{
 		"GET /sign-in": public, "POST /sign-in": public, "GET /invite": public, "GET /invite/{code}": public,
 		"POST /invite": public, "GET /enrol": public, "POST /enrol": public,
-		"POST /org/switch": session, "POST /org/leave": session, "GET /account": session,
+		"POST /org/switch": session, "POST /org/leave": session, "GET /account": session, "POST /invite/join": session,
+		"POST /orgs":                org,
 		"POST /account/totp/rotate": session, "POST /account/totp/rotate/confirm": session,
 		"POST /sign-out": session, "POST /sign-out-everywhere": session,
 		"GET /members": org, "POST /members/invite": org, "POST /members/{account}/role": org,

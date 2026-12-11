@@ -245,6 +245,23 @@ func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 	redirect(w, r, signInPath)
 }
 
+// createOrg makes a new organisation (api.Service.CreateOrg, with the
+// slug and name posted) of which the session's account becomes owner, and
+// moves the session to it. A refusal shows the Account page with the
+// answer.
+func (u *UI) createOrg(w http.ResponseWriter, r *http.Request, q *request) {
+	o, err := u.svc.CreateOrg(r.Context(), q.actor, formValue(r, "slug"), formValue(r, "name"))
+	if err != nil {
+		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	if err := u.sessions.SetOrg(r.Context(), q.cookie, o.ID, q.actor.Name); err != nil {
+		internalError(w, err)
+		return
+	}
+	redirect(w, r, "/")
+}
+
 // rotateTOTP starts replacing the account's authenticator: its password and
 // a current code, then the answer shows the new seed (QR code, setup key and
 // URI), once, beside the form that confirms it. A refusal is the one

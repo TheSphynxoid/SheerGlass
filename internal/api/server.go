@@ -196,6 +196,7 @@ var routeTable = []route{
 	{"POST /v1/invites/accept", anyone, ClassPublic, (*Server).handleAcceptInvite},
 	{"POST /v1/account/totp", anyone, ClassPublic, (*Server).handleConfirmTOTP},
 	{"POST /v1/account/totp/rotate", signedIn, ClassPublic, (*Server).handleRotateTOTP},
+	{"POST /v1/account/join", signedIn, ClassPublic, (*Server).handleJoinOrg},
 	{"POST /v1/account/totp/rotate/confirm", signedIn, ClassPublic, (*Server).handleConfirmRotateTOTP},
 }
 

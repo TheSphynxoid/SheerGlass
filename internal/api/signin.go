@@ -102,6 +102,11 @@ type (
 		ExpiresAt time.Time `json:"expires_at,omitzero"`
 		TOTPURI   string    `json:"totp_uri,omitempty"`
 	}
+	// JoinOrgBody is POST /v1/account/join's body: an organisation
+	// invite's code, taken by the signed-in account.
+	JoinOrgBody struct {
+		Code string `json:"code"`
+	}
 	// AcceptInviteBody is POST /v1/invites/accept's body.
 	AcceptInviteBody struct {
 		Code     string `json:"code"`
@@ -184,6 +189,31 @@ func inviteBindings(ctx context.Context, sc *store.Scoped, inv store.Invite) ([]
 	return bs, kept, nil
 }
 
+// takeInviteAccess gives account the access an organisation invite carries
+// in sc's organisation (sc on every app): the invite's role at
+// organisation scope, or on each of its apps that still exists
+// (inviteBindings: never widened to the organisation). It returns the
+// member.join entry's data: the role, and the apps' names when it names
+// apps.
+func takeInviteAccess(ctx context.Context, sc *store.Scoped, account string, inv store.Invite) (map[string]any, error) {
+	if validRole(Role(inv.Role)) != nil {
+		return nil, serviceErr(KindConflict, "this invite names no valid role; ask for a new one")
+	}
+	join := map[string]any{"role": inv.Role}
+	if inv.Apps == nil {
+		return join, sc.SetMember(ctx, account, inv.Role, inv.CreatedBy)
+	}
+	bs, names, err := inviteBindings(ctx, sc, inv)
+	if err != nil {
+		return nil, err
+	}
+	if err := sc.SetBindings(ctx, account, bs); err != nil {
+		return nil, err
+	}
+	join["apps"] = names
+	return join, nil
+}
+
 // AcceptInvite takes the invite code (single use) and creates the account
 // name with password and a new TOTP seed, pending confirmation
 // (ConfirmSignIn, or POST /v1/account/totp: each with the password). An
@@ -254,24 +284,12 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 		log := s.log.In(tx)
 		data := map[string]any{"operator": inv.Operator}
 		if inv.OrgID != "" {
-			if validRole(Role(inv.Role)) != nil {
-				return serviceErr(KindConflict, "this invite names no valid role; ask for a new one")
+			join, err := takeInviteAccess(ctx, s.systemScope(inv.OrgID).In(tx), id, inv)
+			if err != nil {
+				return err
 			}
-			sc := s.systemScope(inv.OrgID).In(tx)
-			join := map[string]any{"role": inv.Role}
-			if inv.Apps == nil {
-				if err := sc.SetMember(ctx, id, inv.Role, inv.CreatedBy); err != nil {
-					return err
-				}
-			} else {
-				bs, names, err := inviteBindings(ctx, sc, inv)
-				if err != nil {
-					return err
-				}
-				if err := sc.SetBindings(ctx, id, bs); err != nil {
-					return err
-				}
-				join["apps"], data["apps"] = names, names
+			if apps, ok := join["apps"]; ok {
+				data["apps"] = apps
 			}
 			data["org"], data["role"] = inv.OrgID, inv.Role
 			if _, err := log.Append(ctx, audit.Entry{OrgID: inv.OrgID, Actor: name, Action: "member.join", Target: name,
@@ -300,6 +318,85 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 		return "", "", serviceErr(KindConflict, "the account name %q is taken", name)
 	}
 	return "", "", fmt.Errorf("api: accept invite: %w", err)
+}
+
+// errPlatformInviteJoin refuses an operator invite taken by an existing
+// account: it makes a new account, of no organisation.
+var errPlatformInviteJoin = serviceErr(KindInvalid,
+	"this invite makes a new operator account, not a membership: accept it signed out (`sheerglass accept-invite` without a saved token, or the invite page in a private window)")
+
+// JoinOrg takes an organisation invite code (single use) for the signed-in
+// account a, which joins the invite's organisation with the invite's
+// access (takeInviteAccess: its role at organisation scope, or on its apps
+// that still exist, never widened), as AcceptInvite gives a new account.
+// The account's memberships, sessions and tokens elsewhere are untouched.
+// Only an account's own sign-in (a personal token, a UI session) may call
+// it, never an agent. Every code tried counts under the account, with
+// AcceptInvite's limit (twenty in 15 minutes), and a code that is unknown,
+// used or expired, or tried past the limit, is the one errBadInvite, as
+// AcceptInvite answers; no password is hashed. An operator invite is
+// refused (it makes a new account), and so is an account already a member
+// of the organisation: in both cases the invite stays unused. Audited as
+// member.join in the invite's organisation.
+func (s *Service) JoinOrg(ctx context.Context, a Actor, code string) (OrgView, error) {
+	if err := refuseAgent(a, "JoinOrg"); err != nil {
+		return OrgView{}, err
+	}
+	ctx = a.with(ctx)
+	if a.Account == "" || a.credential() == "" {
+		return OrgView{}, serviceErr(KindForbidden,
+			"forbidden: only your own sign-in (sheerglass login, or the web UI) can accept an invitation for your account")
+	}
+	now := s.now()
+	key := "invite:" + accountKey(ctx, a.Account)
+	n, err := s.st.ReserveLoginAttempt(ctx, key, now, loginWindow, addressLimitAfter)
+	if err != nil {
+		return OrgView{}, fmt.Errorf("api: join org: %w", err)
+	}
+	if n > addressLimitAfter {
+		return OrgView{}, errBadInvite
+	}
+	var o store.Org
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		inv, err := tx.TakeInvite(ctx, hashToken(code), now)
+		if err != nil {
+			return err
+		}
+		if inv.Operator || inv.OrgID == "" {
+			return errPlatformInviteJoin
+		}
+		if o, err = tx.Org(ctx, inv.OrgID); err != nil {
+			return err
+		}
+		sc := s.systemScope(inv.OrgID).In(tx)
+		switch _, err := sc.Member(ctx, a.Account); {
+		case err == nil:
+			return serviceErr(KindConflict, "you are already a member of %s", o.Slug)
+		case !errors.Is(err, store.ErrNotFound):
+			return err
+		}
+		join, err := takeInviteAccess(ctx, sc, a.Account, inv)
+		if err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: inv.OrgID, Actor: a.Name, Action: "member.join", Target: a.Name, Data: join})
+		return err
+	})
+	var se *ServiceError
+	switch {
+	case err == nil:
+		// A joined invite does not count against the account; a refused
+		// one does.
+		if err := s.st.ReleaseLoginAttempt(ctx, key); err != nil {
+			return OrgView{}, fmt.Errorf("api: join org: %w", err)
+		}
+		return orgView(o), nil
+	case errors.As(err, &se):
+		return OrgView{}, err
+	case errors.Is(err, store.ErrInviteInvalid), errors.Is(err, store.ErrInviteUsed), errors.Is(err, store.ErrInviteExpired):
+		return OrgView{}, errBadInvite
+	}
+	return OrgView{}, fmt.Errorf("api: join org: %w", err)
 }
 
 // seeds is the vault's handle on the accounts' TOTP seeds: the platform
@@ -890,4 +987,19 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request, _ pr
 		return
 	}
 	writeOnce(w, AcceptInviteResponse{AccountID: id, TOTPURI: uri})
+}
+
+// handleJoinOrg answers POST /v1/account/join with the organisation the
+// signed-in account joined.
+func (s *Server) handleJoinOrg(w http.ResponseWriter, r *http.Request, p principal) {
+	var body JoinOrgBody
+	if !readJSON(w, r, &body) {
+		return
+	}
+	o, err := s.JoinOrg(r.Context(), p.as(r.Context()), body.Code)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
 }

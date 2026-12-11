@@ -99,7 +99,7 @@ var RiskRules = map[string]RiskRule{
 	// Writes an agent may do on its own: they are bounded (a run of a
 	// command the person has run, an env value, a backup now) or they only
 	// start what the spec already says.
-	"CheckBackup": notRisky, "ConfirmRecoveryKey": notRisky, "CreateOrg": notRisky, "RenameOrg": notRisky,
+	"CheckBackup": notRisky, "ConfirmRecoveryKey": notRisky, "RenameOrg": notRisky,
 	"RunBackup": notRisky, "RunJob": notRisky, "StopRun": notRisky,
 
 	// Held for an app that holds secrets: an env value could repoint the
@@ -111,6 +111,7 @@ var RiskRules = map[string]RiskRule{
 	"RevealSecret":       always("reveal a secret's value"),
 	"CopyOut":            always("copy files out of an app's volume"),
 	"SetBackupSecret":    setBackupSecretRule,
+	"CreateOrg":          always("create an organisation"),
 	"DeleteOrg":          always("delete the organisation and everything in it"),
 	"SetMemberAccess":    always("change a member's access"),
 	"RemoveMemberAccess": always("remove a member's access to an app"),
@@ -129,6 +130,7 @@ var RiskRules = map[string]RiskRule{
 	"RotateTOTP":           always("replace the account's authenticator"),
 	"ConfirmRotateTOTP":    always("replace the account's authenticator"),
 	"AcceptInvite":         always("accept an invitation"),
+	"JoinOrg":              always("accept an invitation"),
 	"PendingCode":          always("look up a consent request"),
 	"PendingAuthorize":     always("look up a consent request"),
 	"ConsentDevice":        always("grant an agent access"),

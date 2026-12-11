@@ -335,9 +335,11 @@ func (c *CLI) confirmCodes(ctx context.Context, cl *api.Client, p *prompter, acc
 	}
 }
 
-// acceptInvite creates an account from an invite code: it asks for a name
-// and a password (twice), prints the TOTP URI once, then asks for a code
-// from it, which confirms it and signs in.
+// acceptInvite takes an invite code. Signed in (a token in the token
+// file), the account joins the invite's organisation with its own token
+// (POST /v1/account/join): nothing is asked. Otherwise it creates an
+// account: it asks for a name and a password (twice), prints the TOTP URI
+// once, then asks for a code from it, which confirms it and signs in.
 func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 	f := c.newFlags("accept-invite", acceptInviteUsage)
 	f.addPinFlag()
@@ -351,6 +353,12 @@ func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 	cfg, err := c.config(f)
 	if err != nil {
 		return err
+	}
+	switch signedIn, err := hasToken(cfg.TokenFile); {
+	case err != nil:
+		return err
+	case signedIn:
+		return c.joinOrg(ctx, f, strings.TrimSpace(pos[0]))
 	}
 	p := c.prompter()
 	name, err := p.line("account name (lowercase letters, digits and dashes): ")
@@ -385,6 +393,39 @@ func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(c.Stdout)
 	return c.confirmCodes(ctx, cl, p, name, pw, "", cfg.TokenFile)
+}
+
+// hasToken reports whether the token file holds a token: the CLI is signed
+// in. A missing or empty file is not signed in.
+func hasToken(path string) (bool, error) {
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("token file: %w", err)
+	}
+	return strings.TrimSpace(string(b)) != "", nil
+}
+
+// joinOrg takes an organisation invite for the signed-in account, with its
+// own token: the account joins the invite's organisation, keeping its
+// others. An agent's token is refused by the server. The token stays the
+// one it was, of its organisation; `org use` signs in to the new one.
+func (c *CLI) joinOrg(ctx context.Context, f *flags, code string) error {
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	o, err := cl.JoinOrg(ctx, code)
+	if perr := c.savePinIfAnswered(f, err); perr != nil {
+		return perr
+	}
+	if err != nil {
+		return fmt.Errorf("%w (signed in, accept-invite joins with your account; to create a new account instead, pass --token-file with a new file)", err)
+	}
+	fmt.Fprintf(c.Stdout, "You joined %s (%s). Sign in to it with `sheerglass org use %s`.\n", o.Name, o.Slug, o.Slug)
+	return nil
 }
 
 const accountUsage = "account rotate-totp"

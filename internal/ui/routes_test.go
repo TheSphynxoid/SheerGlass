@@ -58,6 +58,7 @@ var serviceWrites = []string{
 	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
 	"CreateToken", "RevokeToken", "RevokeGrant", "LeaveOrg",
 	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
+	"JoinOrg", // takes an invite and adds a membership
 	"SetOperator", "UnlockAccount", "ResetTOTP",
 	"RotateTOTP", "ConfirmRotateTOTP", // the first returns the new seed, shown once
 	// The OAuth protocol: each stores or uses a client, code or token.

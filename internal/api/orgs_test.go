@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -701,4 +702,125 @@ func TestTokenRequestAppsOnTheWire(t *testing.T) {
 			t.Errorf("apps %#v round-trips as %#v, %v", c.apps, back.Apps, err)
 		}
 	}
+}
+
+// An existing account joins another organisation by taking its invite
+// with its own sign-in: one account, a member of both, with the invite's
+// access alone (here a role on one app), its membership and token in the
+// first untouched; the invite is used. A second take, an agent's token, an
+// operator invite and an invite to an organisation it is already in are
+// refused, and the last three leave the invite unused.
+func TestExistingAccountJoins(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	other, err := f.st.EnsureOrg(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dee := putMember(t, f.st, other.ID, "dee", RoleDeployer, false)
+	tok := putToken(t, f.st, other.ID, dee.ID, kindPersonal, "laptop", []string{"read", "deploy"}, time.Time{})
+	ids := scopeApps(t, f.st, "x", "y")
+	olive := memberActor(t, f.st, org, "olive", RoleOwner)
+	invite := func(req InviteRequest) string {
+		t.Helper()
+		code, err := svc.CreateInvite(ctx, olive, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	unused := func(what, code string) {
+		t.Helper()
+		if err := f.st.PeekInvite(ctx, hashToken(code), time.Now()); err != nil {
+			t.Errorf("%s: the invite was taken: %v", what, err)
+		}
+	}
+	accounts := func() int {
+		t.Helper()
+		as, err := f.st.Accounts(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(as)
+	}
+	before := accounts()
+
+	// An agent's token is refused, and so is the agent as a caller.
+	code := invite(InviteRequest{Role: RoleDeployer, Apps: []string{"x"}})
+	agent := putAgent(t, f.st, other.ID, dee.ID, []string{"read", "deploy", "write"}, time.Time{})
+	body := `{"code":"` + code + `"}`
+	if st, _, out := f.call(t, agent.Token, http.MethodPost, "/v1/account/join", body, nil); st != http.StatusForbidden || strings.Contains(out, code) {
+		t.Errorf("agent token join = %d %s", st, out)
+	}
+	agentAs := Actor{Org: other.ID, Name: "dee", Account: dee.ID, TokenHash: "h", GrantID: agent.GrantID, Source: audit.SourceCLI}
+	_, err = svc.JoinOrg(ctx, agentAs, code)
+	wantRefusal(t, "agent joins", err, KindForbidden, "agents cannot accept an invitation")
+	unused("agent", code)
+
+	// The account's own token joins.
+	st, _, out := f.call(t, tok, http.MethodPost, "/v1/account/join", body, nil)
+	if st != http.StatusOK {
+		t.Fatalf("join = %d %s", st, out)
+	}
+	var ov OrgView
+	if err := json.Unmarshal([]byte(out), &ov); err != nil || ov.ID != org {
+		t.Errorf("join answered %s (%v)", out, err)
+	}
+	if strings.Contains(out, code) {
+		t.Error("the answer carries the code")
+	}
+	if n := accounts(); n != before {
+		t.Errorf("accounts = %d, want %d: the join made an account", n, before)
+	}
+	if got := bindingsOf(t, f.st, "dee"); len(got) != 1 || got[0] != "deployer@"+ids["x"] {
+		t.Errorf("dee in %s = %v, want deployer on x alone", org, got)
+	}
+	if m, err := allApps(f.st, other.ID).Member(ctx, dee.ID); err != nil || m.Role != string(RoleDeployer) {
+		t.Errorf("dee in other = %+v, %v", m, err)
+	}
+	if ms, err := f.st.Memberships(ctx, dee.ID); err != nil || len(ms) != 2 {
+		t.Errorf("memberships = %+v, %v", ms, err)
+	}
+	if st, _ := postAs(t, f, http.MethodGet, "/v1/apps", tok, ""); st != http.StatusOK {
+		t.Errorf("dee's token in other after the join = %d", st)
+	}
+	if err := f.st.PeekInvite(ctx, hashToken(code), time.Now()); !errors.Is(err, store.ErrInviteUsed) {
+		t.Errorf("invite after the join: %v, want used", err)
+	}
+	if es := auditEntries(t, f, org, "member.join"); len(es) != 1 || es[0].Actor != "dee" || es[0].Target != "dee" ||
+		fmt.Sprint(es[0].Data["apps"]) != "[x]" {
+		t.Errorf("member.join = %+v", es)
+	}
+	for _, e := range f.auditActions(t) {
+		if strings.Contains(fmt.Sprint(e), code) {
+			t.Errorf("an audit entry carries the code: %+v", e)
+		}
+	}
+
+	// The same code again: the one answer for a bad invite.
+	if st, _, out := f.call(t, tok, http.MethodPost, "/v1/account/join", body, nil); st != http.StatusBadRequest || !strings.Contains(out, "invalid invite") {
+		t.Errorf("second join = %d %s", st, out)
+	}
+
+	// Already a member: refused, the invite stays unused.
+	again := invite(InviteRequest{Role: RoleViewer})
+	_, err = svc.JoinOrg(ctx, Actor{Org: other.ID, Name: "dee", Account: dee.ID, TokenHash: "h", Source: audit.SourceCLI}, again)
+	wantRefusal(t, "member joins again", err, KindConflict, "you are already a member of default")
+	unused("already a member", again)
+
+	// An operator invite makes a new account: refused, unused.
+	pcode, err := svc.CreatePlatformInvite(ctx, OwnerActor(org, audit.SourceCLI), "a new operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gus := putMember(t, f.st, other.ID, "gus", RoleViewer, false)
+	_, err = svc.JoinOrg(ctx, Actor{Org: other.ID, Name: "gus", Account: gus.ID, TokenHash: "h", Source: audit.SourceCLI}, pcode)
+	wantRefusal(t, "operator invite", err, KindInvalid, "new operator account")
+	unused("operator invite", pcode)
+
+	// No own sign-in (an integration token's actor): refused.
+	_, err = svc.JoinOrg(ctx, Actor{Org: other.ID, Name: "gus", Account: gus.ID, Source: audit.SourceCLI}, again)
+	wantKind(t, "no own sign-in", err, KindForbidden)
+	unused("no own sign-in", again)
 }

@@ -165,17 +165,47 @@ type InviteProps struct {
 	// Name is the account name typed, put back in the form.
 	Name    string
 	Message string
+	// Account is the signed-in account, when the visitor has a session:
+	// the page then offers to join the invite's organisation with it
+	// (POST /invite/join, with the session's CSRF token), above the form
+	// that makes a new account. JoinMessage is a refused join's answer.
+	Account     string
+	CSRF        string
+	JoinMessage string
 }
 
 // Invite is the page that accepts an invite: it makes the account.
 templ Invite(p InviteProps) {
 	@components.Document("Accept an invite", p.Assets, "") {
 		<main class="signin">
+			if p.Account != "" {
+				<form method="post" action="/invite/join" class="panel signin-card">
+					<div class="brand brand-lg">
+						@components.Wordmark()
+					</div>
+					<p class="signin-lede">{ "Signed in as " + p.Account + ". Join the organisation this invite is for with this account: you keep your other organisations." }</p>
+					if p.JoinMessage != "" {
+						@components.Banner(components.BannerErr, "Refused", nil) {
+							{ p.JoinMessage }
+						}
+					}
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<label class="field">
+						<span class="label">Invite code</span>
+						<input class="input" type="password" name="code" value={ p.Code } required autocomplete="off" spellcheck="false"/>
+					</label>
+					<button type="submit" class="btn btn-primary justify-center">Join with this account</button>
+				</form>
+			}
 			<form method="post" action="/invite" class="panel signin-card">
 				<div class="brand brand-lg">
 					@components.Wordmark()
 				</div>
-				<p class="signin-lede">Create your account from an invite. Next you add it to an authenticator app.</p>
+				if p.Account != "" {
+					<p class="signin-lede">Or create a new, separate account from the invite. Next you add it to an authenticator app.</p>
+				} else {
+					<p class="signin-lede">Create your account from an invite. Next you add it to an authenticator app.</p>
+				}
 				if p.Message != "" {
 					@components.Banner(components.BannerErr, "Refused", nil) {
 						{ p.Message }

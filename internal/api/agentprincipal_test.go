@@ -265,6 +265,8 @@ func TestNeverForAgents(t *testing.T) {
 		// principal: its refusal is structural (checked below by its
 		// signature), and it has no call here.
 		"AcceptInvite": nil,
+		// JoinOrg takes the account's own sign-in: never an agent's.
+		"JoinOrg": func() error { _, err := svc.JoinOrg(ctx, a, "code"); return err },
 		// Consent: an agent can never grant itself (or another) access.
 		"PendingCode": func() error { _, err := svc.PendingCode(ctx, a, "BCDF-GHJK"); return err },
 		"PendingAuthorize": func() error {

@@ -1085,6 +1085,15 @@ func (c *Client) AcceptInvite(ctx context.Context, code, name, password string) 
 	return out, err
 }
 
+// JoinOrg takes an organisation invite code for the signed-in account (the
+// client's own sign-in token), which joins the invite's organisation, and
+// returns that organisation.
+func (c *Client) JoinOrg(ctx context.Context, code string) (OrgView, error) {
+	var out OrgView
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/join", c.Token, JoinOrgBody{Code: code}, &out)
+	return out, err
+}
+
 // ConfirmTOTP confirms a new account's TOTP with a code and signs in, as
 // SignIn does. It needs no token.
 func (c *Client) ConfirmTOTP(ctx context.Context, body SignInBody) (SignInResponse, error) {

@@ -413,12 +413,6 @@ listed.
   `/v1/account/totp` differs by a few milliseconds between its refusals.
   Neither is exploitable without an invite or a password, and sign-in
   itself answers one way for every reason.
-- **An existing account cannot join another organisation.** Accepting an
-  invite always creates a new account, so a person in two organisations
-  needs two accounts, or creates the second organisation themselves. Fix:
-  let a signed-in account accept an organisation invite (`accept-invite`
-  with the account's token, and the invite page when signed in), adding
-  the membership instead of an account.
 - **`claim-owner` still opens the database with migrations.** Unlike
   `box-token` and `revoke-legacy-tokens`, a newer `claim-owner` run on a
   database restored to an older schema would migrate it. Low risk (it runs

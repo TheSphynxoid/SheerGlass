@@ -74,6 +74,7 @@ var systemScopeCallers = map[string]string{
 	// access exists to scope it.
 	"Service.CreateOrg":     "the new organisation's first owner is written before anyone holds access in it",
 	"Service.AcceptInvite":  "the invitee joins the organisation: no access of theirs exists there yet",
+	"Service.JoinOrg":       "an existing account joins the invite's organisation: no access of theirs exists there yet",
 	"Service.signInToken":   "sign-in reads the account's membership to build its access",
 	"Service.requireMember": "reads whether the caller is a member, the check that admits them",
 	"Service.PlatformOrgs":  "the operator's list of every organisation and its members (an operator route)",

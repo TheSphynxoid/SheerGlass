@@ -471,6 +471,10 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /account/totp/rotate":         {form: url.Values{"password": {app}, "code": {"not a code"}}},
 		"POST /account/totp/rotate/confirm": {form: url.Values{"code": {app}}},
 		"POST /invite":                      {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
+		// The code is put back in the form, as POST /invite does: no secret.
+		"POST /invite/join": {form: url.Values{"code": {"no-such-invite"}}},
+		// A bad slug; the secret typed as the name is not echoed.
+		"POST /orgs": {form: url.Values{"slug": {"Not A Slug!"}, "name": {app}}},
 		// No reason: refused before anything acts. The reason is not a secret,
 		// so a typed-in secret goes where a slip could put one.
 		"POST /platform/invites":                       {form: url.Values{"reason": {""}, "confirm": {"yes"}}},

@@ -200,10 +200,16 @@ var routes = []struct {
 	{Route{http.MethodGet, "/invite", api.ClassPublic}, public, needNone, (*UI).invitePage},
 	{Route{http.MethodGet, "/invite/{code}", api.ClassPublic}, public, needNone, (*UI).invitePage},
 	{Route{http.MethodPost, "/invite", api.ClassPublic}, sameOrigin, needNone, (*UI).acceptInvite},
+	// A signed-in account joins the invite's organisation (an operator of
+	// no organisation too): the service checks the session's own account.
+	{Route{http.MethodPost, "/invite/join", api.ClassPublic}, action, needSession, (*UI).joinOrg},
 	{Route{http.MethodGet, "/enrol", api.ClassPublic}, public, needNone, (*UI).enrolPage},
 	{Route{http.MethodPost, "/enrol", api.ClassPublic}, sameOrigin, needNone, (*UI).enrol},
 	{Route{http.MethodPost, "/org/switch", api.ClassPublic}, action, needSession, (*UI).switchOrg},
 	{Route{http.MethodPost, "/org/leave", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).leaveOrg},
+	// A new organisation, of which the session's account becomes owner;
+	// the session moves to it.
+	{Route{http.MethodPost, "/orgs", api.ClassPublic}, action, needsMember(authz.OrgWrite, authz.OrgRead), (*UI).createOrg},
 	{Route{http.MethodGet, "/account", api.ClassPublic}, page, needsMember(authz.OrgRead), (*UI).accountPage},
 	{Route{http.MethodPost, "/account/totp/rotate", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).rotateTOTP},
 	{Route{http.MethodPost, "/account/totp/rotate/confirm", api.ClassPublic}, action, needsMember(authz.OrgRead), (*UI).confirmRotateTOTP},

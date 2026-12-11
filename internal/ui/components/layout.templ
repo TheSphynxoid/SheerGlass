@@ -41,6 +41,10 @@ type LayoutProps struct {
 	// Pending is how many requests wait for the signed-in person's
 	// approval; the sidebar shows it beside Approvals.
 	Pending int
+	// NewOrg offers "New organisation" beside the switcher: the session's
+	// actor holds org.write at organisation scope (what creating one
+	// asks).
+	NewOrg bool
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form

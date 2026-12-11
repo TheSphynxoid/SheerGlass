@@ -68,6 +68,10 @@ func TestOtherStatusMessagesAreUnchanged(t *testing.T) {
 
 func TestInviteRefusalIsNotATokenMessage(t *testing.T) {
 	h := newHarness(t)
+	// Signed out: with a saved token accept-invite would join instead.
+	if err := os.Remove(h.tokenFile); err != nil {
+		t.Fatal(err)
+	}
 	h.cli.Stdin = strings.NewReader("dana\nA password 12345\nA password 12345\n")
 	// The harness answers 401 to any request without the owner token.
 	if code := h.run("accept-invite", "bad-code"); code == 0 {

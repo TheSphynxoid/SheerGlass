@@ -110,6 +110,10 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/account/totp/rotate/confirm", APIHandler: "handleConfirmRotateTOTP", CLI: "account rotate-totp"},
 	{UIRoute: "POST /invite", UIHandler: "acceptInvite", ServiceMethod: "AcceptInvite",
 		APIRoute: "POST /v1/invites/accept", APIHandler: "handleAcceptInvite", CLI: "accept-invite"},
+	{UIRoute: "POST /invite/join", UIHandler: "joinOrg", ServiceMethod: "JoinOrg",
+		APIRoute: "POST /v1/account/join", APIHandler: "handleJoinOrg", CLI: "accept-invite"},
+	{UIRoute: "POST /orgs", UIHandler: "createOrg", ServiceMethod: "CreateOrg",
+		APIRoute: "POST /v1/orgs", APIHandler: "handleCreateOrg", CLI: "orgs create"},
 }
 
 // parityExempt are the state-changing UI routes that are not service
@@ -164,6 +168,12 @@ var parityForm = map[string]url.Values{
 	// is shown once, so the sweep cannot know it.
 	"POST /account/totp/rotate/confirm": {"code": {"000000"}},
 	"POST /invite":                      {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
+	// Like POST /invite, an unknown code: a join, like a new organisation,
+	// answers with a redirect alone and moves the session, which the
+	// sweep after the parity posts still reads; a taken slug answers with
+	// the Account page and its refusal.
+	"POST /invite/join": {"code": {"no-such-invite"}},
+	"POST /orgs":        {"slug": {"default"}, "name": {"Taken"}},
 	// An unknown account: the answer is the page with its refusal.
 	"POST /platform/invites":                       {"reason": {"a second operator for the rota"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},

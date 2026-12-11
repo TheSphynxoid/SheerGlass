@@ -673,6 +673,7 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
 
 ```sh
 sheerglass accept-invite <code>     # create your account from an invite; prints the authenticator URI once
+                                    # (signed in: join the invite's organisation with your account)
 sheerglass login [--org acme]       # account, password and authenticator code; writes a 12-hour token
 sheerglass login --pin sha256:...   # first sign-in to an https:// server: trust that key (saved to server_pins)
 sheerglass org use acme             # sign in again, for another of your organisations
@@ -691,11 +692,27 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   confirms it and signs in. Until a code is confirmed the account cannot
   sign in otherwise; `login --confirm` does it later. An organisation
   invite makes the account a member with the invite's role; a platform
-  invite makes an operator of no organisation. An invite always creates a
-  new account: an account that already exists cannot accept one, so a
-  person in two organisations needs two accounts (or, with one account,
-  creates the second organisation with `orgs create`; joining an
-  organisation from an existing account is a follow-up).
+  invite makes an operator of no organisation.
+- **Joining another organisation with your account.** Signed in (a token
+  in the token file), `accept-invite <code>` asks nothing: your account
+  joins the invite's organisation with the invite's role (on the
+  organisation, or on the apps it names that still exist; an invite whose
+  apps are all gone is refused, 409, and nothing changes). One account,
+  a member of both; your memberships, tokens and sessions elsewhere stay
+  as they are, and your token stays the one it was: `sheerglass org use
+  <slug>` signs in to the new organisation. In the web UI, the invite page
+  of a signed-in browser offers "Join with this account" (the session
+  then moves to the organisation). Refused: an agent's token (only your
+  own sign-in can accept an invitation), an operator invite (it makes a
+  new account: accept it signed out), an organisation you are already a
+  member of (`you are already a member of <slug>`), and a code that is
+  unknown, used or expired (`invalid invite`, the same answer as for a
+  new account; every code tried counts under your account, twenty in 15
+  minutes). A refused join leaves the invite unused. To create a separate
+  account while signed in, pass `--token-file` with a new file. Audited
+  as `member.join` in the organisation joined. API:
+  `POST /v1/account/join` with your own sign-in token (body
+  `{"code":"..."}`, answers the organisation `{"id","slug","name"}`).
 - An operator of no organisation signs in to a **platform token**: 12
   hours, the operator permission only, of no organisation. It reaches only
   the `/v1/platform/` routes (`sheerglass platform ...`,
@@ -866,8 +883,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
-  member's role, removes a member, leaves or deletes the organisation;
-  creates a token or an invite; deploys or redeploys with a new image, a
+  member's role, removes a member, creates, leaves or deletes an
+  organisation; creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
   command, update mode (`update`), mounts or network of a service, or (in
@@ -1029,6 +1046,9 @@ apps are set from the CLI or the API for now.
 - `orgs create` needs the write permission in the token's organisation
   (owners and admins) and an account: the account-less owner token of an
   older box is refused until `sheerglassd claim-owner` links it to one.
+  An agent's `orgs create` is held for the person's approval. In the web
+  UI, "New organisation" in the top bar (slug and name; owners and admins)
+  does the same, and the browser's session moves to the new organisation.
 - `orgs delete` needs the deleteorg permission (owners). It is refused for
   the server's default organisation and while the organisation has apps or
   nodes. Otherwise it deletes the organisation's settings, secrets (and

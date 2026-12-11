@@ -31,7 +31,7 @@ commands:
   org use <slug>                 (sign in again, for another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
   accept-invite <code> [--pin sha256:...]
-                                 (create your account from an invite and set up its authenticator)
+                                 (create your account from an invite and set up its authenticator; signed in, join the invite's organisation with your account)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]

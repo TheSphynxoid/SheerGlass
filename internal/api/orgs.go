@@ -208,8 +208,9 @@ func checkName(what, name string, commas bool) error {
 func orgView(o store.Org) OrgView { return OrgView{ID: o.ID, Slug: o.Slug, Name: o.Name} }
 
 // CreateOrg creates an organisation with slug and name (the slug when
-// empty); the calling account becomes its owner. It needs PermWrite in the
-// caller's org. The account-less legacy
+// empty); the calling account becomes its owner (one org-scope owner
+// binding). It needs org.write in the caller's org; an agent's call is
+// held for the person's approval (RiskRules). The account-less legacy
 // owner token cannot: it has no account to make owner. Audited as
 // org.create in the new org's log.
 func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (OrgView, error) {

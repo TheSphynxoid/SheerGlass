@@ -84,6 +84,10 @@ var MethodPerms = map[string]Check{
 	"AcceptInvite":  noCheck(),
 	"ConfirmSignIn": noCheck(),
 	"SignIn":        noCheck(),
+	// An existing account takes an organisation invite: it checks its own
+	// credential (the account's own sign-in, never an agent's) and the
+	// invite code.
+	"JoinOrg": noCheck(),
 	// What the web UI needs of its sessions: the session's actor (its
 	// membership is the check), the account's organisations, and whether
 	// the box has an account yet.
@@ -271,7 +275,8 @@ var memberOnly = map[string]bool{
 
 // neverForAgents are the methods an agent may not call, whatever its
 // grant's scopes and even with an approval: minting credentials or
-// invitations, replacing an authenticator, accepting an invite, and (as
+// invitations, replacing an authenticator, accepting an invite (for a
+// new account or an existing one, JoinOrg), and (as
 // they are added) deciding holds and granting consent. Each method that
 // takes an Actor calls refuseAgent first; TestNeverForAgents calls each as
 // an agent and fails if a name here is not an exported *Service method.
@@ -283,6 +288,7 @@ var neverForAgents = map[string]bool{
 	"RotateTOTP":           true,
 	"ConfirmRotateTOTP":    true,
 	"AcceptInvite":         true,
+	"JoinOrg":              true,
 	"PendingCode":          true,
 	"PendingAuthorize":     true,
 	"ConsentDevice":        true,
@@ -304,6 +310,7 @@ var neverForAgentsWhat = map[string]string{
 	"RotateTOTP":           "replace an authenticator",
 	"ConfirmRotateTOTP":    "replace an authenticator",
 	"AcceptInvite":         "accept an invitation",
+	"JoinOrg":              "accept an invitation",
 	"PendingCode":          "look up a consent request",
 	"PendingAuthorize":     "look up a consent request",
 	"ConsentDevice":        "grant consent",
