@@ -1154,12 +1154,20 @@ integration tokens; it still sees and revokes its own. Agent requests
 waiting for approval, and approvals not yet used, expire at the upgrade:
 the agent asks again. Going back from v0.15.0 to v0.14.0 needs the
 database the upgrade snapshotted, which `sheerglass rollback` restores
-(anything done since is lost, roles on apps included). Never run v0.14.0
-on the v0.15.0 database (a rollback by hand that keeps `state.db`):
-v0.14.0 reads only a member's role on the organisation, so a member whose
-roles are all on apps loses all access until v0.15.0 is installed again,
-and it ignores app limits, so a token, an agent grant or a pending invite
-limited to apps would act on (or give a role on) the whole organisation.
+(anything done since is lost, roles on apps included). Restoring that
+snapshot is the only supported way back. Never run v0.14.0 on the v0.15.0
+database (a rollback by hand that keeps `state.db`), and do not count on
+reinstalling v0.15.0 to repair it:
+
+- v0.14.0 reads only a member's role on the organisation, so a member
+  whose roles are all on apps loses all access.
+- It ignores app limits, so a token, an agent grant or a pending invite
+  limited to apps acts on (or gives a role on) the whole organisation.
+- `audit --verify` fails for good: v0.14.0 refuses the v0.15.0 entries,
+  and v0.15.0, once back, reports v0.14.0's entries as tampering.
+- v0.15.0 reinstalled afterwards ignores the member changes v0.14.0 made:
+  a demotion is undone (the member has the old role again), and members
+  added or invites accepted under v0.14.0 get no access.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To

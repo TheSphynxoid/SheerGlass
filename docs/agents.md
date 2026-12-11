@@ -1526,11 +1526,18 @@ Flags:
   `--backup <UTC time>` names a backup.
 - On the box, the same is `sudo sheerglassd rollback [--backup DIR] [--yes]`.
   Without `--yes` it only prints the plan.
-- Going back from v0.15.0 to v0.14.0 needs this snapshot. Never run an
-  older `sheerglassd` on a v0.15.0 database: it ignores app limits on
-  tokens, agent grants and invites (they would act on the whole
-  organisation), and members whose roles are all on apps lose access (see
-  docs/install.md, "Upgrading to v0.15.0").
+- Going back from v0.15.0 to v0.14.0 needs this snapshot: it is the only
+  supported way back. Never run an older `sheerglassd` on a v0.15.0
+  database, and do not count on reinstalling v0.15.0 to repair it:
+  - the older one ignores app limits on tokens, agent grants and invites
+    (they would act on the whole organisation), and members whose roles
+    are all on apps lose access;
+  - `audit --verify` fails for good, under it and under v0.15.0 again;
+  - v0.15.0 reinstalled ignores the member changes made meanwhile: a
+    demotion is undone, and new members or accepted invites get no
+    access.
+
+  See docs/install.md, "Upgrading to v0.15.0".
 
 Run `upgrade --ssh` in the foreground with a terminal, or with stdin closed
 (`< /dev/null`). A copy that is suspended because it lost its terminal
