@@ -2,6 +2,7 @@ package ui
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,11 +80,17 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 			Created: stamp(g.Created, ""), Expires: stamp(g.Expires, "never"), LastUsed: stamp(g.LastUsed, "never"),
 			CanRevoke: manager || g.Account == q.actor.Name})
 	}
+	choices, err := u.svc.TokenChoices(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
 	for _, s := range scopeHints {
-		if q.actor.HoldsAll(api.ScopeNeeds(s.scope)) {
+		if slices.Contains(choices.Scopes, s.scope) {
 			p.Scopes = append(p.Scopes, pages.ScopeChoice{Name: string(s.scope), Hint: s.hint})
 		}
 	}
+	p.OnlyApps = choices.Apps
 	render(w, r, code, pages.Tokens(p))
 }
 
@@ -134,6 +141,17 @@ func (u *UI) createToken(w http.ResponseWriter, r *http.Request, q *request) {
 	var limit []string
 	if names := strings.FieldsFunc(formValue(r, "apps"), func(c rune) bool { return c == ',' || unicode.IsSpace(c) }); len(names) > 0 {
 		limit = names
+	} else {
+		// A member whose roles are on apps makes tokens limited to the
+		// apps it reaches, as `tokens create --app` names them.
+		choices, err := u.svc.TokenChoices(r.Context(), q.actor)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if choices.Apps != nil {
+			limit = choices.Apps
+		}
 	}
 	req := api.TokenRequest{Name: formValue(r, "name"), Integration: formValue(r, "integration") == "yes", Apps: limit}
 	for _, s := range r.PostForm["scope"] {

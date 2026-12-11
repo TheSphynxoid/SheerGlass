@@ -90,7 +90,7 @@ var RiskRules = map[string]RiskRule{
 	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Roles": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,
 	"Nodes": notRisky, "PlanDomainChange": notRisky, "PlanRedeploy": notRisky, "ReportedContainers": notRisky, "RunInfo": notRisky,
 	"RunOutput": notRisky, "Runs": notRisky, "SecretApps": notRisky, "Setting": notRisky, "Settings": notRisky, "Status": notRisky,
-	"TelemetryOn": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
+	"TelemetryOn": notRisky, "TokenChoices": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
 	"VerifyAudit": notRisky, "Zones": notRisky,
 	"AutoUpdate": notRisky, "JobTick": notRisky, "PublicHostnameReady": notRisky, "RecomposeStale": notRisky, "RecordSelfBackup": notRisky,
 	"RecordUpgrade": notRisky, "ResealAll": notRisky, "SelfBackupTarget": notRisky, "SweepOAuth": notRisky,

@@ -753,23 +753,37 @@ func (s *Service) accountOrgs(ctx context.Context, accountID string) ([]OrgView,
 	return out, nil
 }
 
-// roleScopes are every scope role r allows: what a sign-in's token carries.
-func roleScopes(r Role) []string {
+// setScopes are every scope the permissions of set allow.
+func setScopes(set authz.Set) []string {
 	var out []string
 	for _, sc := range []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeBuilds, ScopeAdmin} {
-		if sc == ScopeBuilds && !roleSet(r).Has(authz.Deploy) {
+		if sc == ScopeBuilds && !set.Has(authz.Deploy) {
 			continue
 		}
-		if roleSet(r).Covers(scopeNeeds(sc)) {
+		if set.Covers(scopeNeeds(sc)) {
 			out = append(out, string(sc))
 		}
 	}
 	return out
 }
 
+// boundScopes are the scopes a sign-in's token carries for a member bound
+// as bs: every scope allowed by the roles it holds, at any scope (an app
+// binding's role counts whole). The token never acts beyond the bindings:
+// its permissions are the scopes' limited to the member's access, so a
+// role held on an app reaches that app alone and nothing at organisation
+// scope. No binding, no scope.
+func boundScopes(bs []store.RoleBinding) []string {
+	var set authz.Set
+	for _, b := range bs {
+		set |= roleSet(Role(b.RoleID))
+	}
+	return setScopes(set)
+}
+
 // signInToken issues the token of a sign-in: a personal token of the
 // account in the organisation slug (one of res.Orgs; "" for the first),
-// with every scope its role allows, for SignInTokenTTL. Audited as
+// with every scope its roles allow (boundScopes), for SignInTokenTTL. Audited as
 // token.create in that organisation's log and, in the same transaction,
 // signin (from addr) in the platform log.
 func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr string) (SignInResponse, error) {
@@ -797,11 +811,17 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 	name := "signin " + now.UTC().Format(time.RFC3339)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		own := s.systemScope(o.ID).In(tx)
-		m, err := own.Member(ctx, acc.ID)
+		// A member's row is needed (as for every access load); the scopes
+		// come from its bindings, never members.role, which is empty for a
+		// member whose roles are all on apps.
+		if _, err := own.Member(ctx, acc.ID); err != nil {
+			return err
+		}
+		bs, err := own.Bindings(ctx, acc.ID)
 		if err != nil {
 			return err
 		}
-		scopes := roleScopes(Role(m.Role))
+		scopes := boundScopes(bs)
 		if acc.Operator && !slices.Contains(scopes, string(ScopeAdmin)) {
 			// The operator's powers ride on the admin scope (tokenPrincipal);
 			// the role still clamps the org perms (Clamp).

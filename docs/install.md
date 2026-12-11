@@ -478,7 +478,8 @@ lists (`apps`, `status`, `backup list`, `audit`, `tokens`, `grants`) hold
 only their apps, any other app is `app "<name>" not found`, and an
 organisation route answers 403 `forbidden: this needs the <perm>
 permission at organisation scope` (see [docs/agents.md](agents.md),
-"Permissions and roles").
+"Permissions and roles"). `sheerglass login` works for them as for anyone,
+and a token they make on **Tokens** is limited to their apps.
 
 An **operator** account also sees a **Platform** group at the foot of the
 sidebar, under its own label: **Overview** (counts of organisations,

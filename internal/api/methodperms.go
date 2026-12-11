@@ -132,6 +132,7 @@ var MethodPerms = map[string]Check{
 	"Roles":            memberCheck(),
 	"CreateToken":      memberCheck(),
 	"Tokens":           memberCheck(),
+	"TokenChoices":     memberCheck(),
 	"RevokeToken":      memberCheck(),
 	"Grants":           memberCheck(),
 	"RevokeGrant":      memberCheck(),

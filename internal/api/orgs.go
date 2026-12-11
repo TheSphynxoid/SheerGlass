@@ -1132,6 +1132,66 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	return tok, nil
 }
 
+// TokenChoices is what a new-token form offers its caller: the scopes it
+// may put on a token and, for a caller holding none of them at
+// organisation scope (a member whose roles are on apps), the apps it
+// reaches, to which its token is limited, as `tokens create --app` names
+// them. Apps is nil when the token may cover every app.
+type TokenChoices struct {
+	Scopes []Scope
+	Apps   []string
+}
+
+// tokenFormScopes are the scopes a new-token form may offer, in order.
+var tokenFormScopes = []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeAdmin}
+
+// TokenChoices answers what a's new-token form offers (TokenChoices).
+// The scopes held at organisation scope come first: a caller holding any
+// is offered those, for every app. Otherwise the apps are those a reaches
+// and the scopes those it holds on every one of them (their organisation
+// permissions aside, which a token limited to apps never uses), so
+// CreateToken with those apps accepts each. The service checks the token
+// again when it is made.
+func (s *Service) TokenChoices(ctx context.Context, a Actor) (TokenChoices, error) {
+	if err := needMember(a); err != nil {
+		return TokenChoices{}, err
+	}
+	var out TokenChoices
+	for _, sc := range tokenFormScopes {
+		if a.HoldsAll(scopeNeeds(sc)) {
+			out.Scopes = append(out.Scopes, sc)
+		}
+	}
+	if len(out.Scopes) > 0 {
+		return out, nil
+	}
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return TokenChoices{}, err
+	}
+	apps, err := sc.Apps(ctx)
+	if err != nil {
+		return TokenChoices{}, fmt.Errorf("api: token choices: %w", err)
+	}
+	var ids []string
+	out.Apps = []string{}
+	for _, ap := range apps {
+		if strings.HasPrefix(ap.Name, "_") || !reaches(a.Access, a.Org, ap.ID) {
+			continue
+		}
+		ids, out.Apps = append(ids, ap.ID), append(out.Apps, ap.Name)
+	}
+	if len(ids) == 0 {
+		return TokenChoices{Apps: []string{}}, nil
+	}
+	for _, scope := range tokenFormScopes {
+		if holdsAllOn(ctx, a.Access, a.Org, scopeNeeds(scope), ids) {
+			out.Scopes = append(out.Scopes, scope)
+		}
+	}
+	return out, nil
+}
+
 // Tokens lists the caller's own tokens in its org, or, with tokens.manage,
 // every token of the org, with the account each acts as and who
 // created it. Never a token or its hash.

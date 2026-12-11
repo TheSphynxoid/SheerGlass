@@ -1033,7 +1033,10 @@ each request acts on.
   (settings, DNS, zones, nodes, invites, member changes) answers 403
   `forbidden: this needs the <perm> permission at organisation scope`.
   `members` shows such a member only their own bindings, never the member
-  list.
+  list. `status` lists, besides their apps, the nodes that hold them (the
+  web UI shows such a member no node). `sheerglass login` gives them a
+  token with the scopes their roles allow (a deployer's: `read`,
+  `deploy`); it acts on their apps alone, as their roles do.
 
   In the web UI an app-scoped member has the sidebar's Apps, Tokens and
   Approvals (and Account, in the top bar): their apps' pages work within
@@ -1046,8 +1049,9 @@ each request acts on.
   access. The organisation's pages (Members, Nodes, DNS, Settings,
   Updates) answer 403 `... at organisation scope`. Filling in a secret an
   agent asked for (Approvals) still needs `secrets.write` at organisation
-  scope, and the Tokens page offers them no scope: they make tokens with
-  `sheerglass tokens create --app`.
+  scope. The Tokens page offers them the scopes their roles hold on every
+  one of their apps, and a token made there with no app named is limited
+  to their apps (as `sheerglass tokens create --app` names them).
 
   A viewer also reads app logs, and a run's command line as typed. An
   operator who is not a member of an organisation sees only names and

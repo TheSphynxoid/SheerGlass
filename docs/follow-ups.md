@@ -622,10 +622,6 @@ listed.
   The hidden-tab pause and focus restore rely on htmx 2.0.11 and sse 2.2.4.
   Re-check them on any upgrade.
 - **App-scoped members (A2a Task 19 leftovers).**
-  - The Tokens page offers an app-scoped member no scope (it checks the
-    scope's permissions at organisation scope); they make tokens with
-    `sheerglass tokens create --app`. Fix: offer a scope held on every app
-    the form names, through an appReader-like gate.
   - Filling in a secret an agent asked for (`POST /approvals/{id}/fill`)
     needs `secrets.write` at organisation scope: the route names no app, so
     it cannot ask for the hold's app. Fix: a record-kind route that reads

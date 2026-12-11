@@ -126,3 +126,49 @@ func TestTokensPageAppLimit(t *testing.T) {
 		t.Errorf("a token for an unknown app: %d, want 404", res.StatusCode)
 	}
 }
+
+// A member whose roles are on apps alone (dee, a deployer on shop) is
+// offered on the Tokens page the scopes its role holds there (read and
+// deploy, never write or admin), with its apps named; a token made with no
+// app named is limited to shop, as `tokens create --app shop` would make
+// it. A scope beyond the role is refused.
+func TestTokensPageAppScopedMember(t *testing.T) {
+	f, _, c := appScopedUI(t)
+	ctx := context.Background()
+	res := f.get(t, c, "/tokens", nil)
+	page := body(t, res)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /tokens: %d", res.StatusCode)
+	}
+	for _, want := range []string{`name="scope" value="read"`, `name="scope" value="deploy"`, "none for all of yours: shop"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the tokens page lacks %q", want)
+		}
+	}
+	for _, not := range []string{`value="write"`, `value="secrets"`, `value="admin"`, "galerie"} {
+		if strings.Contains(page, not) {
+			t.Errorf("the tokens page offers or names %q", not)
+		}
+	}
+	res = f.post(t, "/tokens", url.Values{"name": {"ci-dee"}, "scope": {"read", "deploy"}, "expires": {"0"}})
+	page = body(t, res)
+	if res.StatusCode != http.StatusOK || !strings.Contains(page, "ci-dee created") {
+		t.Fatalf("create a token as dee: %d", res.StatusCode)
+	}
+	ts, err := f.svc.Tokens(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made *api.TokenView
+	for i := range ts {
+		if ts[i].Name == "ci-dee" {
+			made = &ts[i]
+		}
+	}
+	if made == nil || strings.Join(made.Apps, ",") != "shop" || strings.Join(made.Scopes, ",") != "read,deploy" {
+		t.Fatalf("dee's token = %+v, want read and deploy limited to shop", made)
+	}
+	if res := f.post(t, "/tokens", url.Values{"name": {"ci-dee-write"}, "scope": {"write"}, "expires": {"0"}}); res.StatusCode != http.StatusForbidden {
+		t.Errorf("a write token for dee: %d, want 403", res.StatusCode)
+	}
+}
