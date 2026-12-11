@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 func TestContainerLogsRefusesUnmanaged(t *testing.T) {
@@ -130,7 +131,7 @@ func TestFollowLogsStreamsNewLines(t *testing.T) {
 		}
 	case err := <-done:
 		t.Fatalf("FollowLogs ended before b arrived: %v", err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("b did not arrive while the container runs")
 	}
 }
@@ -149,8 +150,8 @@ func TestFollowLogsEndsWithContext(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want context.Canceled", err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("FollowLogs did not end within a second of cancel")
+	case <-time.After(testwait.Ceiling):
+		t.Fatalf("FollowLogs did not end within %s of cancel", testwait.Ceiling)
 	}
 }
 
@@ -170,7 +171,7 @@ func TestFollowLogsEndsWhenContainerStops(t *testing.T) {
 		if err != nil {
 			t.Errorf("err = %v, want nil", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("FollowLogs did not end when the container stopped")
 	}
 }

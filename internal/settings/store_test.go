@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const testToken = "cf-token-must-never-leak-5c1e"
@@ -541,7 +542,7 @@ func TestSaveSerialisesCommitSwapAndApply(t *testing.T) {
 	}()
 	select {
 	case <-inA:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("save A never reached its apply step")
 	}
 	bDone := make(chan error, 1)
@@ -577,7 +578,7 @@ func TestSaveSerialisesCommitSwapAndApply(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(testwait.Ceiling):
 			t.Fatal("a save never finished")
 		}
 	}
