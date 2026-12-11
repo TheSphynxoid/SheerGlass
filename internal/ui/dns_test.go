@@ -117,6 +117,7 @@ func TestDNSPageTimesOut(t *testing.T) {
 	if !strings.Contains(page, "did not answer within "+timeout.String()) {
 		t.Errorf("the page does not say it met its %s deadline: %.600s", timeout, page)
 	}
+	reg.wantDeadlinesWithin(t, timeout)
 	if !strings.Contains(page, "banner-warn") || !strings.Contains(page, "DNS records") || strings.Contains(page, pickerToken) {
 		t.Errorf("timed-out page: %.600s", page)
 	}

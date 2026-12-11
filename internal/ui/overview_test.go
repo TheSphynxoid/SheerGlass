@@ -202,14 +202,18 @@ func TestOverviewSparklinesAreSharedAcrossClients(t *testing.T) {
 	}
 	// Three tabs, several ticks each.
 	for i := 0; i < 3; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		// The answer gets testwait's ceiling; only the reading is cut
+		// short, 400 ms after it.
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.Ceiling)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/events/overview", nil)
 		res, err := f.client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		stop := time.AfterFunc(400*time.Millisecond, cancel)
 		io.Copy(io.Discard, res.Body)
+		stop.Stop()
 		res.Body.Close()
 	}
 	if *queries != after {
@@ -349,9 +353,10 @@ func readStream(t *testing.T, f *uiFixture, d time.Duration) (ended bool) {
 
 // streamEnded is readStream without the test: safe to call from a
 // goroutine, it returns the error. opened, if not nil, is closed once the
-// stream answered.
+// stream answered. The answer gets testwait's ceiling; d bounds only the
+// reading, from the answer on.
 func streamEnded(f *uiFixture, d time.Duration, opened chan<- struct{}) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), d)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Ceiling)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/events/overview", nil)
 	res, err := f.client.Do(req)
@@ -362,6 +367,7 @@ func streamEnded(f *uiFixture, d time.Duration, opened chan<- struct{}) (bool, e
 		return false, err
 	}
 	defer res.Body.Close()
+	defer time.AfterFunc(d, cancel).Stop()
 	_, err = io.Copy(io.Discard, res.Body)
 	return err == nil, nil
 }
@@ -424,7 +430,7 @@ func TestOverviewStreamEndsAfterSignOut(t *testing.T) {
 		if !r.ended {
 			t.Errorf("the stream was still open %s after sign-out", testwait.Ceiling)
 		}
-	case <-time.After(2 * testwait.Ceiling):
+	case <-time.After(3 * testwait.Ceiling):
 		t.Fatal("no result")
 	}
 }
@@ -524,7 +530,7 @@ func TestOverviewStreamsEndAtShutdown(t *testing.T) {
 		if r.err != nil || !r.ended {
 			t.Errorf("stream after shutdown: ended %v, err %v", r.ended, r.err)
 		}
-	case <-time.After(2 * testwait.Ceiling):
+	case <-time.After(3 * testwait.Ceiling):
 		t.Fatal("no result")
 	}
 }

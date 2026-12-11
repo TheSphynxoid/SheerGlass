@@ -35,6 +35,37 @@ type registrarFake struct {
 	records      map[string][]ingress.Record
 	deleted      []string
 	blockRecords bool
+	// left is, for each blocked call, the time its context had left when
+	// it blocked (a day when it had no deadline).
+	left []time.Duration
+}
+
+// blocked notes the time ctx has left, then waits for it to end.
+func (r *registrarFake) blocked(ctx context.Context) {
+	left := 24 * time.Hour
+	if d, ok := ctx.Deadline(); ok {
+		left = time.Until(d)
+	}
+	r.mu.Lock()
+	r.left = append(r.left, left)
+	r.mu.Unlock()
+	<-ctx.Done()
+}
+
+// wantDeadlinesWithin checks that every blocked call had a deadline at
+// most d away: the page's own deadline, not a longer default.
+func (r *registrarFake) wantDeadlinesWithin(t *testing.T, d time.Duration) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.left) == 0 {
+		t.Fatal("no call blocked")
+	}
+	for _, l := range r.left {
+		if l > d {
+			t.Errorf("a blocked call had %s left, want at most %s", l, d)
+		}
+	}
 }
 
 func (r *registrarFake) ListZones(context.Context) ([]ingress.Zone, error) {
@@ -48,7 +79,7 @@ func (r *registrarFake) VerifyToken(ctx context.Context) (ingress.TokenCheck, er
 	block, check := r.block, r.check
 	r.mu.Unlock()
 	if block {
-		<-ctx.Done()
+		r.blocked(ctx)
 		return ingress.TokenCheck{}, ctx.Err()
 	}
 	return check, nil
@@ -66,7 +97,7 @@ func (r *registrarFake) ManagedRecords(ctx context.Context, zoneID string) ([]in
 	block, recs := r.blockRecords, append([]ingress.Record(nil), r.records[zoneID]...)
 	r.mu.Unlock()
 	if block {
-		<-ctx.Done()
+		r.blocked(ctx)
 		return nil, ctx.Err()
 	}
 	return recs, nil
@@ -259,6 +290,7 @@ func TestZonePickerTimesOut(t *testing.T) {
 	if !strings.Contains(page, "did not list the zones within "+timeout.String()) {
 		t.Errorf("the page does not say it met its %s deadline: %.600s", timeout, page)
 	}
+	reg.wantDeadlinesWithin(t, timeout)
 	for _, s := range []string{"banner-warn", "did not list the zones within", `name="v.cloudflare.zones"`} {
 		if !strings.Contains(page, s) {
 			t.Errorf("the timed-out page lacks %q", s)
