@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/redact"
@@ -68,34 +69,45 @@ func runContainerName(app, id string) string {
 	return "sg-" + app + "_run_" + strings.TrimPrefix(id, "rn-")
 }
 
-// The permission checks of runs, by the actor's perms.
+// The permission checks of runs, by the actor's access.
 
-// canRun admits who may start or stop a run: PermDeploy.
-func canRun(a Actor) error {
-	if !a.Perms.Has(PermDeploy) {
-		return serviceErr(KindForbidden, "starting or stopping a run needs the %s permission", PermDeploy)
-	}
-	return nil
+// canRun admits who may start or stop a run of app: deploy on it.
+func (s *Service) canRun(ctx context.Context, a Actor, app string) error {
+	return s.can(ctx, a, authz.Deploy, app)
 }
 
-// canRunWithSecrets admits who may add secrets to a run: PermSecrets too.
-func canRunWithSecrets(a Actor) error {
-	if !a.Perms.Has(PermSecrets) {
-		return serviceErr(KindForbidden, "giving a run secrets needs the %s permission", PermSecrets)
+// canRunWithSecrets admits who may add app's secrets to a run: secrets.read
+// on it too.
+func (s *Service) canRunWithSecrets(ctx context.Context, a Actor, app string) error {
+	return s.can(ctx, a, authz.SecretsRead, app)
+}
+
+// runRecordErr is a refusal of run r's record: an app the actor does not
+// reach answers as an unknown run, so a run's id never tells another
+// app's run exists.
+func runRecordErr(err error) error {
+	var se *ServiceError
+	if errors.As(err, &se) && se.Kind == KindNotFound {
+		return serviceErr(KindNotFound, "no such run")
 	}
-	return nil
+	return err
 }
 
 // canReadRunOutput admits who may read run r's output (which may print the
-// run's env): PermRead, and PermSecrets too when r was given secrets.
-// Membership of the org is checked on top of it by Task 8's member-only
-// rule (memberOnly), once operators who are not members exist.
-func canReadRunOutput(a Actor, r store.Run) error {
-	if !a.Perms.Has(PermRead) {
-		return serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
+// run's env): logs.read on its app, and secrets.read too when r was given
+// secrets. Membership of the org is checked on top of it (memberOnly).
+func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) error {
+	if err := s.can(ctx, a, authz.LogsRead, r.App); err != nil {
+		return runRecordErr(err)
 	}
-	if len(r.SecretNames) > 0 && !a.Perms.Has(PermSecrets) {
-		return serviceErr(KindForbidden, "this run was given secrets: reading its output needs the %s permission", PermSecrets)
+	if len(r.SecretNames) > 0 {
+		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
+			var se *ServiceError
+			if errors.As(err, &se) && se.Kind == KindForbidden {
+				return serviceErr(KindForbidden, "this run was given secrets: reading its output needs the %s permission", authz.SecretsRead)
+			}
+			return runRecordErr(err)
+		}
 	}
 	return nil
 }
@@ -120,9 +132,10 @@ type runInputs struct {
 }
 
 // runInputs reads app's latest spec and what resolving one of its services
-// needs. KindNotFound for an app with no spec.
-func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, error) {
-	raw, _, err := s.st.LatestSpec(ctx, org, app)
+// needs, through sc. KindNotFound for an app with no spec.
+func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (*runInputs, error) {
+	org := sc.Org()
+	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, serviceErr(KindNotFound, "app %q has no spec", app)
 	}
@@ -133,7 +146,7 @@ func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, e
 	if err != nil {
 		return nil, err
 	}
-	ovr, err := s.st.Overrides(ctx, org, app)
+	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return nil, err
 	}
@@ -144,11 +157,11 @@ func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, e
 	if err != nil {
 		return nil, err
 	}
-	deps, err := s.st.Deployments(ctx, org, app)
+	deps, err := sc.Deployments(ctx, app)
 	if err != nil {
 		return nil, err
 	}
-	live, err := s.liveImages(ctx, org, app, deps)
+	live, err := liveImages(ctx, sc, app, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -158,14 +171,14 @@ func (s *Service) runInputs(ctx context.Context, org, app string) (*runInputs, e
 	}
 	return &runInputs{app: a, live: live, in: resolve.Input{
 		Org: org, App: a, Images: maps.Clone(live), Overrides: ovr, Nodes: nodes,
-		Sizes: snap.Sizes, Vault: s.vault, Data: s.data, PlatformEnv: platformEnv(snap, org, app),
+		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	}}, nil
 }
 
 // liveImages are the services' images in app's latest done deployment
 // (none without one): its built images, and for a service that builds
 // none the image of the spec that deployment deployed.
-func (s *Service) liveImages(ctx context.Context, org, app string, deps []store.Deployment) (map[string]string, error) {
+func liveImages(ctx context.Context, sc *store.Scoped, app string, deps []store.Deployment) (map[string]string, error) {
 	live := map[string]string{}
 	i := slices.IndexFunc(deps, func(d store.Deployment) bool { return d.State == DeployDone })
 	if i < 0 {
@@ -173,7 +186,7 @@ func (s *Service) liveImages(ctx context.Context, org, app string, deps []store.
 	}
 	d := deps[i]
 	maps.Copy(live, d.Images)
-	raw, err := s.st.Spec(ctx, org, app, d.SpecVersion)
+	raw, err := sc.Spec(ctx, app, d.SpecVersion)
 	if errors.Is(err, store.ErrNotFound) {
 		return live, nil
 	}
@@ -200,22 +213,18 @@ func (ri *runInputs) serviceSetup(ctx context.Context, service, image string) (r
 	return resolve.ServiceContainer(ctx, in, service)
 }
 
-// appNodeIDs are the nodes holding app's live fragments.
-func (s *Service) appNodeIDs(ctx context.Context, org, app string) ([]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id FROM app_fragments WHERE org_id=? AND app=?`, org, app)
+// appNodeIDs are the nodes holding app's live fragments, read through sc:
+// none for an app outside sc's apps.
+func (s *Service) appNodeIDs(ctx context.Context, sc *store.Scoped, app string) ([]string, error) {
+	frags, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
+	for _, f := range frags {
+		out = append(out, f.node)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // handleStartRun answers POST /v1/apps/{app}/runs (Service.StartRun).
@@ -255,7 +264,11 @@ func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequ
 	// says nothing about the app's, so it is not recorded. Failing to
 	// record costs only a later question, never the run.
 	if a.Account != "" && req.Image == "" {
-		if err := s.st.RecordCommand(ctx, a.Org, a.Account, app, reqKey(req)); err != nil {
+		sc, err := s.scope(ctx, a, authz.Deploy)
+		if err == nil {
+			err = sc.RecordCommand(ctx, a.Account, app, reqKey(req))
+		}
+		if err != nil {
 			log.Printf("sheerglassd: api: record a command of %s: %v", app, err)
 		}
 	}
@@ -265,11 +278,11 @@ func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequ
 func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequest, o runOpts) (RunInfo, error) {
 	ctx = a.with(ctx)
 	if o.trigger != store.TriggerSchedule { // the scheduler acts for the spec's author
-		if err := canRun(a); err != nil {
+		if err := s.canRun(ctx, a, app); err != nil {
 			return RunInfo{}, err
 		}
 		if len(req.Secrets) > 0 {
-			if err := canRunWithSecrets(a); err != nil {
+			if err := s.canRunWithSecrets(ctx, a, app); err != nil {
 				return RunInfo{}, err
 			}
 		}
@@ -277,8 +290,17 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if err := checkApp(app); err != nil {
 		return RunInfo{}, err
 	}
+	var sc *store.Scoped
+	if o.trigger == store.TriggerSchedule {
+		sc = s.systemScope(a.Org) // the scheduler, for the spec's author
+	} else {
+		var err error
+		if sc, err = s.scope(ctx, a, authz.Deploy); err != nil {
+			return RunInfo{}, err
+		}
+	}
 	// 1. The app and the service.
-	ri, err := s.runInputs(ctx, a.Org, app)
+	ri, err := s.runInputs(ctx, sc, app)
 	if err != nil {
 		return RunInfo{}, err
 	}
@@ -326,7 +348,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		if err := checkSecretName(n); err != nil {
 			return RunInfo{}, err
 		}
-		if _, err := s.vault.Resolve(ctx, a.Org, app, n); errors.Is(err, store.ErrNotFound) {
+		if _, err := s.vault.Resolve(ctx, sc, app, n); errors.Is(err, store.ErrNotFound) {
 			return RunInfo{}, serviceErr(KindNotFound, "secret %s is not set for %s", n, app)
 		} else if err != nil {
 			return RunInfo{}, fmt.Errorf("run: secret %s of %s: %w", n, app, err)
@@ -350,7 +372,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if err != nil {
 		return RunInfo{}, &ServiceError{Kind: KindConflict, Message: err.Error()}
 	}
-	held, err := s.appNodeIDs(ctx, a.Org, app)
+	held, err := s.appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return RunInfo{}, err
 	}
@@ -375,7 +397,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		run.CreatedAt = time.Now()
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.InsertRun(ctx, run); err != nil {
+		if err := sc.In(tx).InsertRun(ctx, run); err != nil {
 			return err
 		}
 		if o.inTx != nil {
@@ -393,7 +415,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 			data["job"] = o.job
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "run.started",
-			Target: app + "/" + req.Service, Data: data})
+			Target: app + "/" + req.Service, App: app, Data: data})
 		return err
 	})
 	if err != nil {
@@ -434,15 +456,18 @@ func runFinished(state string) bool {
 	return state != store.RunQueued && state != store.RunRunning
 }
 
-// sweepLostRuns finishes as failed the org's runs that will never be
-// reported: fetched and not started within notStartedGrace, running more than
-// lostRunGrace past their deadline, or queued and unfetched for
+// sweepLostRuns finishes as failed the runs of sc's apps that will never
+// be reported: fetched and not started within notStartedGrace, running
+// more than lostRunGrace past their deadline, or queued and unfetched for
 // unfetchedRunTTL, all judged at now (the scheduler's clock in JobTick,
-// the real time elsewhere). It writes no audit entry (Runs and RunInfo,
-// which call it, are reads).
-func (s *Service) sweepLostRuns(ctx context.Context, org string, now time.Time) error {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT id, created_at, COALESCE(fetched_at,0), COALESCE(started_at,0), timeout_ns
-		FROM runs WHERE org_id=? AND state IN ('queued','running')`, org)
+// the real time elsewhere). A person's read sweeps the runs of the apps
+// they read; the scheduler and a node's fetch sweep every app's. It writes
+// no audit entry (Runs and RunInfo, which call it, are reads).
+func (s *Service) sweepLostRuns(ctx context.Context, sc *store.Scoped, now time.Time) error {
+	org := sc.Org()
+	rows, err := sc.Q().QueryContext(ctx, `SELECT id, created_at, COALESCE(fetched_at,0), COALESCE(started_at,0), timeout_ns
+		FROM runs WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND state IN ('queued','running')`)
 	if err != nil {
 		return err
 	}
@@ -473,7 +498,7 @@ func (s *Service) sweepLostRuns(ctx context.Context, org string, now time.Time) 
 		return err
 	}
 	for _, l := range found {
-		err := s.st.FinishRun(ctx, org, l.id, store.RunFailed, nil, l.why, now)
+		err := sc.FinishRun(ctx, l.id, store.RunFailed, nil, l.why, now)
 		if err != nil && !errors.Is(err, store.ErrRunFinished) && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
@@ -488,7 +513,7 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request, p principal)
 	if !ok {
 		return
 	}
-	runs, err := s.Runs(r.Context(), p.org, app, r.URL.Query().Get("job"))
+	runs, err := s.Runs(r.Context(), p.as(r.Context()), app, r.URL.Query().Get("job"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -497,15 +522,20 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request, p principal)
 }
 
 // Runs lists app's runs, newest first; a non-empty job keeps that job's.
-// Lost runs are marked failed first.
-func (s *Service) Runs(ctx context.Context, org, app, job string) ([]RunInfo, error) {
+// Lost runs are marked failed first. An app a may not read (app.read) has
+// none, as an unknown one has none.
+func (s *Service) Runs(ctx context.Context, a Actor, app, job string) ([]RunInfo, error) {
 	if err := checkApp(app); err != nil {
 		return nil, err
 	}
-	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
 		return nil, err
 	}
-	rs, err := s.st.Runs(ctx, org, app, job, 0)
+	if err := s.sweepLostRuns(ctx, sc, time.Now()); err != nil {
+		return nil, err
+	}
+	rs, err := sc.Runs(ctx, app, job, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -518,7 +548,7 @@ func (s *Service) Runs(ctx context.Context, org, app, job string) ([]RunInfo, er
 
 // handleRunInfo answers GET /v1/runs/{id} (Service.RunInfo).
 func (s *Server) handleRunInfo(w http.ResponseWriter, r *http.Request, p principal) {
-	info, err := s.RunInfo(r.Context(), p.org, r.PathValue("id"))
+	info, err := s.RunInfo(r.Context(), p.as(r.Context()), r.PathValue("id"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -526,12 +556,17 @@ func (s *Server) handleRunInfo(w http.ResponseWriter, r *http.Request, p princip
 	writeJSON(w, http.StatusOK, info)
 }
 
-// RunInfo returns one run; an unknown id is KindNotFound.
-func (s *Service) RunInfo(ctx context.Context, org, id string) (RunInfo, error) {
-	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+// RunInfo returns one run; an unknown id is KindNotFound, and so is a run
+// of an app a may not read (app.read).
+func (s *Service) RunInfo(ctx context.Context, a Actor, id string) (RunInfo, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
 		return RunInfo{}, err
 	}
-	r, err := s.st.Run(ctx, org, id)
+	if err := s.sweepLostRuns(ctx, sc, time.Now()); err != nil {
+		return RunInfo{}, err
+	}
+	r, err := sc.Run(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return RunInfo{}, serviceErr(KindNotFound, "no such run")
 	}
@@ -579,25 +614,29 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p princ
 // finished; a wait that runs out sweeps lost runs first, so a follower of a
 // lost run sees it done. An unknown id is KindNotFound.
 func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64, wait time.Duration) (RunOutput, error) {
-	if !a.Perms.Has(PermRead) {
-		return RunOutput{}, serviceErr(KindForbidden, "reading a run's output needs the %s permission", PermRead)
+	if err := s.canAny(ctx, a, authz.LogsRead); err != nil {
+		return RunOutput{}, err
 	}
 	if err := s.requireMember(a.with(ctx), a, "RunOutput"); err != nil {
 		return RunOutput{}, err
 	}
 	org := a.Org
+	sc, err := s.scope(ctx, a, authz.LogsRead)
+	if err != nil {
+		return RunOutput{}, err
+	}
 	read := func() (RunOutput, error) {
-		r, err := s.st.Run(ctx, org, id)
+		r, err := sc.Run(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return RunOutput{}, serviceErr(KindNotFound, "no such run")
 		}
 		if err != nil {
 			return RunOutput{}, err
 		}
-		if err := canReadRunOutput(a, r); err != nil {
+		if err := s.canReadRunOutput(ctx, a, r); err != nil {
 			return RunOutput{}, err
 		}
-		data, start, total, err := s.st.RunOutput(ctx, org, id, from)
+		data, start, total, err := sc.RunOutput(ctx, id, from)
 		if err != nil {
 			return RunOutput{}, err
 		}
@@ -630,7 +669,7 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 			release()
 		case <-timer.C:
 			release()
-			if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+			if err := s.sweepLostRuns(ctx, sc, time.Now()); err != nil {
 				return RunOutput{}, err
 			}
 			return read()
@@ -656,25 +695,32 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request, p princip
 // KindNotFound, a finished one KindConflict.
 func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 	ctx = a.with(ctx)
-	if err := canRun(a); err != nil {
+	if err := s.canAny(ctx, a, authz.Deploy); err != nil {
 		return err
 	}
-	r, err := s.st.Run(ctx, a.Org, id)
+	sc, err := s.scope(ctx, a, authz.Deploy)
+	if err != nil {
+		return err
+	}
+	r, err := sc.Run(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return serviceErr(KindNotFound, "no such run")
 	}
 	if err != nil {
 		return err
 	}
+	if err := s.canRun(ctx, a, r.App); err != nil {
+		return runRecordErr(err)
+	}
 	if runFinished(r.State) {
 		return serviceErr(KindConflict, "run %s already finished (%s)", id, r.State)
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := requestRunStop(ctx, tx, r, time.Now()); err != nil {
+		if err := requestRunStop(ctx, sc.In(tx), r, time.Now()); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "run.stop",
-			Target: r.App + "/" + r.Service, Data: map[string]any{"run": id, "state": r.State}})
+			Target: r.App + "/" + r.Service, App: r.App, Data: map[string]any{"run": id, "state": r.State}})
 		return err
 	})
 	if err != nil {
@@ -687,13 +733,13 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 
 // requestRunStop asks in tx for r to be stopped; a run no node has fetched
 // yet is finished as stopped at once. The caller wakes r's followers and
-// node once tx commits.
-func requestRunStop(ctx context.Context, tx *store.Store, r store.Run, now time.Time) error {
-	if err := tx.RequestStop(ctx, r.Org, r.ID); err != nil {
+// node once tx commits. sc is the caller's handle, bound to tx.
+func requestRunStop(ctx context.Context, sc *store.Scoped, r store.Run, now time.Time) error {
+	if err := sc.RequestStop(ctx, r.ID); err != nil {
 		return err
 	}
 	if r.State == store.RunQueued && r.FetchedAt.IsZero() {
-		if err := tx.FinishRun(ctx, r.Org, r.ID, store.RunStopped, nil, "stopped before it started", now); err != nil &&
+		if err := sc.FinishRun(ctx, r.ID, store.RunStopped, nil, "stopped before it started", now); err != nil &&
 			!errors.Is(err, store.ErrRunFinished) {
 			return err
 		}
@@ -704,11 +750,11 @@ func requestRunStop(ctx context.Context, tx *store.Store, r store.Run, now time.
 // Node side. A node sees and changes only its own runs; another node's run
 // is answered as unknown.
 
-// nodeRun returns the node's run id; KindNotFound when it is unknown or
-// another node's.
-func (s *Service) nodeRun(ctx context.Context, org, nodeID, id string) (store.Run, error) {
-	r, err := s.st.Run(ctx, org, id)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && r.NodeID != nodeID) {
+// nodeRun returns the node's run id, through its handle nc; KindNotFound
+// when it is unknown or another node's.
+func (s *Service) nodeRun(ctx context.Context, nc *store.NodeScoped, id string) (store.Run, error) {
+	r, err := nc.Run(ctx, id)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && r.NodeID != nc.Node()) {
 		return store.Run{}, serviceErr(KindNotFound, "no such run")
 	}
 	return r, err
@@ -729,7 +775,7 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 	if !s.requireSealCapability(w, r, p.org, p.nodeID) {
 		return
 	}
-	out, err := s.nodeRuns(r.Context(), p.org, p.nodeID, limit)
+	out, err := s.nodeRuns(r.Context(), s.nodeScope(p), limit)
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -746,11 +792,13 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 // cap. A queued run whose stop
 // was asked for is finished as stopped instead; one that no longer
 // resolves is finished as failed, its error naming names only.
-func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (NodeRuns, error) {
-	if err := s.sweepLostRuns(ctx, org, time.Now()); err != nil {
+func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int) (NodeRuns, error) {
+	org, nodeID := nc.Org(), nc.Node()
+	// A node's fetch sweeps every app's lost runs, for SheerGlass.
+	if err := s.sweepLostRuns(ctx, s.systemScope(org), time.Now()); err != nil {
 		return NodeRuns{}, err
 	}
-	pending, err := s.st.PendingRuns(ctx, org, nodeID)
+	pending, err := nc.PendingRuns(ctx)
 	if err != nil {
 		return NodeRuns{}, err
 	}
@@ -762,7 +810,7 @@ func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (
 			out.Stops = append(out.Stops, r.ID)
 			continue
 		case r.StopRequested:
-			if err := s.endRun(ctx, org, r.ID, store.RunStopped, "stopped before it started"); err != nil {
+			if err := s.endRun(ctx, nc, r.ID, store.RunStopped, "stopped before it started"); err != nil {
 				log.Printf("sheerglassd: run %s: stop before start: %v", r.ID, err)
 			}
 			continue
@@ -777,7 +825,7 @@ func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (
 		// offered again at the next fetch; a claimed one that is not
 		// handed over is swept as lost.
 		now := time.Now()
-		claimed, err := s.st.ClaimRun(ctx, org, r.ID, now)
+		claimed, err := nc.ClaimRun(ctx, r.ID, now)
 		if err != nil {
 			log.Printf("sheerglassd: run %s: claim: %v", r.ID, err)
 			continue
@@ -791,7 +839,7 @@ func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (
 			why = "could not prepare the run: internal error"
 		}
 		if why != "" {
-			if err := s.endRun(ctx, org, r.ID, store.RunFailed, why); err != nil {
+			if err := s.endRun(ctx, nc, r.ID, store.RunFailed, why); err != nil {
 				log.Printf("sheerglassd: run %s: fail: %v", r.ID, err)
 			}
 			continue
@@ -803,13 +851,14 @@ func (s *Service) nodeRuns(ctx context.Context, org, nodeID string, limit int) (
 	return out, nil
 }
 
-// endRun finishes a run the node never got and wakes its followers.
-func (s *Service) endRun(ctx context.Context, org, id, state, why string) error {
-	err := s.st.FinishRun(ctx, org, id, state, nil, why, time.Now())
+// endRun finishes a run of the node's (nc) that it never got and wakes
+// its followers.
+func (s *Service) endRun(ctx context.Context, nc *store.NodeScoped, id, state, why string) error {
+	err := nc.FinishRun(ctx, id, state, nil, why, time.Now())
 	if err != nil && !errors.Is(err, store.ErrRunFinished) {
 		return err
 	}
-	s.wake.notify(runKey(org, id))
+	s.wake.notify(runKey(nc.Org(), id))
 	return nil
 }
 
@@ -819,7 +868,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	ri, ok := inputs[r.App]
 	if !ok {
 		var err error
-		if ri, err = s.runInputs(ctx, r.Org, r.App); err != nil {
+		if ri, err = s.runInputs(ctx, s.systemScope(r.Org), r.App); err != nil {
 			var se *ServiceError
 			if errors.As(err, &se) {
 				return NodeRun{}, "could not prepare the run: " + se.Message, nil
@@ -852,7 +901,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	}
 	maps.Copy(env, r.PendingEnv)
 	for _, n := range r.SecretNames {
-		v, err := s.vault.Resolve(ctx, r.Org, r.App, n)
+		v, err := s.vault.Resolve(ctx, s.systemScope(r.Org), r.App, n)
 		if errors.Is(err, store.ErrNotFound) {
 			return NodeRun{}, fmt.Sprintf("could not prepare the run: secret %s is not set for %s", n, r.App), nil
 		}
@@ -895,7 +944,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 // handleRunStarted answers POST /v1/nodes/{id}/runs/{run}/started
 // (Service.startedRun).
 func (s *Server) handleRunStarted(w http.ResponseWriter, r *http.Request, p principal) {
-	if err := s.startedRun(r.Context(), p.org, p.nodeID, r.PathValue("run")); err != nil {
+	if err := s.startedRun(r.Context(), s.nodeScope(p), r.PathValue("run")); err != nil {
 		serviceError(w, err)
 		return
 	}
@@ -907,19 +956,20 @@ func (s *Server) handleRunStarted(w http.ResponseWriter, r *http.Request, p prin
 // restarted reports the runs it adopts), and a run fetched long ago is
 // accepted late as long as it has not finished. A finished (or stopped)
 // run is KindConflict: the node must stop its container.
-func (s *Service) startedRun(ctx context.Context, org, nodeID, id string) error {
-	r, err := s.nodeRun(ctx, org, nodeID, id)
+func (s *Service) startedRun(ctx context.Context, nc *store.NodeScoped, id string) error {
+	org := nc.Org()
+	r, err := s.nodeRun(ctx, nc, id)
 	if err != nil {
 		return err
 	}
 	if r.State == store.RunRunning {
 		return nil
 	}
-	err = s.st.StartRun(ctx, org, id, time.Now())
+	err = nc.StartRun(ctx, id, time.Now())
 	if errors.Is(err, store.ErrRunFinished) {
 		// Lost a race with another report of the start, finished, or
 		// never fetched (it cannot be running before its node took it).
-		r, rerr := s.st.Run(ctx, org, id)
+		r, rerr := nc.Run(ctx, id)
 		if rerr == nil && r.State == store.RunRunning {
 			return nil
 		}
@@ -953,7 +1003,7 @@ func (s *Server) handleRunOutputChunk(w http.ResponseWriter, r *http.Request, p 
 		writeError(w, http.StatusBadRequest, "could not read the chunk")
 		return
 	}
-	total, err := s.appendRunOutput(r.Context(), p.org, p.nodeID, r.PathValue("run"), offset, b)
+	total, err := s.appendRunOutput(r.Context(), s.nodeScope(p), r.PathValue("run"), offset, b)
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -965,15 +1015,15 @@ func (s *Server) handleRunOutputChunk(w http.ResponseWriter, r *http.Request, p 
 // output (only at the current end; a resent or early chunk changes
 // nothing) and returns the bytes accepted so far. Chunks after the finish
 // are still kept: the last ones may arrive after it.
-func (s *Service) appendRunOutput(ctx context.Context, org, nodeID, id string, offset int64, b []byte) (int64, error) {
-	if _, err := s.nodeRun(ctx, org, nodeID, id); err != nil {
+func (s *Service) appendRunOutput(ctx context.Context, nc *store.NodeScoped, id string, offset int64, b []byte) (int64, error) {
+	if _, err := s.nodeRun(ctx, nc, id); err != nil {
 		return 0, err
 	}
-	total, err := s.st.AppendRunOutput(ctx, org, id, offset, b)
+	total, err := nc.AppendRunOutput(ctx, id, offset, b)
 	if err != nil {
 		return 0, err
 	}
-	s.wake.notify(runKey(org, id))
+	s.wake.notify(runKey(nc.Org(), id))
 	return total, nil
 }
 
@@ -984,7 +1034,7 @@ func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p princ
 	if !readJSON(w, r, &f) {
 		return
 	}
-	if err := s.finishRun(r.Context(), p.as(r.Context()), p.nodeID, r.PathValue("run"), f); err != nil {
+	if err := s.finishRun(r.Context(), p.as(r.Context()), s.nodeScope(p), r.PathValue("run"), f); err != nil {
 		serviceError(w, err)
 		return
 	}
@@ -994,7 +1044,7 @@ func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p princ
 // finishRun records how the node's run ended, once (KindConflict after
 // that). It audits run.finished for runs an owner started (one-off or a
 // job run now) and for scheduled runs that failed or timed out.
-func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f RunFinish) error {
+func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, id string, f RunFinish) error {
 	ctx = a.with(ctx)
 	org := a.Org
 	switch f.State {
@@ -1003,12 +1053,12 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f R
 		return serviceErr(KindInvalid, "state %q must be succeeded, failed, timed_out or stopped", f.State)
 	}
 	f.Error = truncateText(f.Error, maxRunError)
-	r, err := s.nodeRun(ctx, org, nodeID, id)
+	r, err := s.nodeRun(ctx, nc, id)
 	if err != nil {
 		return err
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.FinishRun(ctx, org, id, f.State, f.ExitCode, f.Error, time.Now()); err != nil {
+		if err := nc.In(tx).FinishRun(ctx, id, f.State, f.ExitCode, f.Error, time.Now()); err != nil {
 			return err
 		}
 		failed := f.State == store.RunFailed || f.State == store.RunTimedOut
@@ -1026,7 +1076,7 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nodeID, id string, f R
 			data["error"] = f.Error
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "run.finished",
-			Target: r.App + "/" + r.Service, Data: data})
+			Target: r.App + "/" + r.Service, App: r.App, Data: data})
 		return err
 	})
 	if errors.Is(err, store.ErrRunFinished) {

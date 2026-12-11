@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -83,13 +84,13 @@ func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
 }
 
 // effectiveSpec parses app's stored spec raw and applies its domain
-// overrides, read through q (the store, or a transaction).
-func effectiveSpec(ctx context.Context, q *store.Store, org, app string, raw []byte) (*spec.App, error) {
+// overrides, read through sc (bound to the store, or a transaction).
+func effectiveSpec(ctx context.Context, sc *store.Scoped, app string, raw []byte) (*spec.App, error) {
 	a, err := spec.Parse(raw)
 	if err != nil {
 		return nil, err
 	}
-	ovr, err := q.Overrides(ctx, org, app)
+	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +147,8 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 	if host != "" && (len(host) > 253 || !hostRe.MatchString(host)) {
 		return ch, serviceErr(KindInvalid, "%q is not a host name: use a lowercase name like app.example.com", host)
 	}
-	raw, _, err := s.st.LatestSpec(ctx, org, app)
+	sc := s.systemScope(org)
+	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return ch, serviceErr(KindNotFound, "app %q has no spec", app)
 	}
@@ -164,7 +166,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 	if sv.Expose == nil {
 		return ch, serviceErr(KindInvalid, "service %q of app %q has no expose in its spec; only an exposed service has a domain", service, app)
 	}
-	ovr, err := s.st.Overrides(ctx, org, app)
+	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return ch, err
 	}
@@ -209,7 +211,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 			return ch, err
 		}
 		if ingID := ingressNodeID(snap, nodes); ingID != "" {
-			others, err := nodeRoutes(ctx, s.st, org, ingID, app)
+			others, err := nodeRoutes(ctx, sc, ingID, app)
 			if err != nil {
 				return ch, err
 			}
@@ -220,7 +222,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 			}
 		}
 	}
-	deps, err := s.st.DeploymentsLimit(ctx, org, app, 1)
+	deps, err := sc.DeploymentsLimit(ctx, app, 1)
 	if err != nil {
 		return ch, err
 	}
@@ -329,16 +331,20 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 		return DomainChangeResponse{}, err
 	}
 	path := domainPath(service)
+	sc, err := s.scope(ctx, a, authz.DomainWrite)
+	if err != nil {
+		return DomainChangeResponse{}, err
+	}
 	// put stores value at path ("" removes the override) and audits it.
 	put := func(value string, data map[string]any) error {
 		return s.st.Tx(ctx, func(tx *store.Store) error {
 			action := "override.set"
 			if value == "" {
 				action = "override.reset"
-				if err := tx.DeleteOverride(ctx, a.Org, app, path); err != nil {
+				if err := sc.In(tx).DeleteOverride(ctx, app, path); err != nil {
 					return err
 				}
-			} else if err := tx.PutOverride(ctx, a.Org, app, path, value, a.Name); err != nil {
+			} else if err := sc.In(tx).PutOverride(ctx, app, path, value, a.Name); err != nil {
 				return err
 			}
 			d := map[string]any{"app": app, "service": service, "path": path}
@@ -347,7 +353,7 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 			}
 			maps.Copy(d, data)
 			_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action,
-				Target: app + "/" + path, Data: d})
+				Target: app + "/" + path, App: app, Data: d})
 			return err
 		})
 	}

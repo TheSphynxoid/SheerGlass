@@ -36,7 +36,7 @@ func newStore(t *testing.T) (*Store, *store.Store, *audit.Log, *clock) {
 func rows(t *testing.T, st *store.Store) int {
 	t.Helper()
 	var n int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil {
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -45,7 +45,7 @@ func rows(t *testing.T, st *store.Store) int {
 func lastSeen(t *testing.T, st *store.Store) int64 {
 	t.Helper()
 	var v int64
-	if err := st.DB().QueryRow(`SELECT last_seen FROM sessions`).Scan(&v); err != nil {
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT last_seen FROM sessions`).Scan(&v); err != nil {
 		t.Fatal(err)
 	}
 	return v
@@ -83,7 +83,7 @@ func TestCreateLookupDelete(t *testing.T) {
 	if n := rows(t, st); n != 0 {
 		t.Errorf("%d rows after Delete", n)
 	}
-	es, err := log.List(ctx, org, audit.Filter{})
+	es, err := log.List(ctx, st.For(store.NewScope(org, store.AppSet{All: true})), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,12 +162,12 @@ func TestCreateSweepsExpired(t *testing.T) {
 	}
 	c.add(IdleTimeout + time.Second)
 	// Active (last_seen now) but older than MaxAge.
-	if _, err := st.DB().Exec(`INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
 		org, "deadbeef", c.t.Add(-MaxAge-time.Minute).UnixNano(), c.t.UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	fresh := c.t.Add(-time.Hour).UnixNano()
-	if _, err := st.DB().Exec(`INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
 		org, "cafef00d", fresh, fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestCreateSweepsExpired(t *testing.T) {
 		t.Fatal(err)
 	}
 	var left []string
-	r, err := st.DB().Query(`SELECT id_hash FROM sessions WHERE id_hash IN ('deadbeef', 'cafef00d')`)
+	r, err := store.Unscoped(st, "test").QueryContext(context.Background(), `SELECT id_hash FROM sessions WHERE id_hash IN ('deadbeef', 'cafef00d')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,14 +254,14 @@ func TestDeleteAll(t *testing.T) {
 	if n := rows(t, st); n != 1 {
 		t.Errorf("%d rows, want 1", n)
 	}
-	es, err := log.List(ctx, org, audit.Filter{Action: "ui.sign_out_all"})
+	es, err := log.List(ctx, st.For(store.NewScope(org, store.AppSet{All: true})), audit.Filter{Action: "ui.sign_out_all"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(es) != 1 || es[0].Source != audit.SourceUI || es[0].Actor != "dana" {
 		t.Errorf("ui.sign_out_all entries = %+v", es)
 	}
-	if es, err := log.List(ctx, "other", audit.Filter{Action: "ui.sign_out_all"}); err != nil || len(es) != 1 || es[0].Data["sessions"] != float64(1) {
+	if es, err := log.List(ctx, st.For(store.NewScope("other", store.AppSet{All: true})), audit.Filter{Action: "ui.sign_out_all"}); err != nil || len(es) != 1 || es[0].Data["sessions"] != float64(1) {
 		t.Errorf("the other organisation's ui.sign_out_all = %+v, %v", es, err)
 	}
 	if err := s.DeleteAll(ctx, org, "", "dana"); err == nil {
@@ -271,7 +271,7 @@ func TestDeleteAll(t *testing.T) {
 
 // A session carries its account; Create refuses one without.
 func TestSessionCarriesAccount(t *testing.T) {
-	s, _, log, _ := newStore(t)
+	s, st, log, _ := newStore(t)
 	ctx := context.Background()
 	if _, err := s.Create(ctx, org, "", "dana"); err == nil {
 		t.Error("a session without an account was created")
@@ -284,7 +284,7 @@ func TestSessionCarriesAccount(t *testing.T) {
 	if err != nil || sess.AccountID != "acc-dana" || sess.Org != org {
 		t.Fatalf("session = %+v, %v", sess, err)
 	}
-	es, err := log.List(ctx, org, audit.Filter{Action: "ui.sign_in"})
+	es, err := log.List(ctx, st.For(store.NewScope(org, store.AppSet{All: true})), audit.Filter{Action: "ui.sign_in"})
 	if err != nil || len(es) != 1 || es[0].Actor != "dana" {
 		t.Errorf("ui.sign_in entries = %+v, %v", es, err)
 	}
@@ -293,7 +293,7 @@ func TestSessionCarriesAccount(t *testing.T) {
 // SetOrg moves the session and audits it in the new organisation; an
 // unknown cookie is ErrNoSession and nothing is audited.
 func TestSetOrg(t *testing.T) {
-	s, _, log, _ := newStore(t)
+	s, st, log, _ := newStore(t)
 	ctx := context.Background()
 	cookie, err := s.Create(ctx, org, "acc-dana", "dana")
 	if err != nil {
@@ -306,7 +306,7 @@ func TestSetOrg(t *testing.T) {
 	if err != nil || sess.Org != "other" || sess.AccountID != "acc-dana" {
 		t.Fatalf("session = %+v, %v", sess, err)
 	}
-	es, err := log.List(ctx, "other", audit.Filter{Action: "ui.switch_org"})
+	es, err := log.List(ctx, st.For(store.NewScope("other", store.AppSet{All: true})), audit.Filter{Action: "ui.switch_org"})
 	if err != nil || len(es) != 1 || es[0].Actor != "dana" || es[0].Source != audit.SourceUI {
 		t.Errorf("ui.switch_org entries = %+v, %v", es, err)
 	}
@@ -327,7 +327,7 @@ func TestCSRFToken(t *testing.T) {
 
 // End audits ui.session_ended, not a sign-out.
 func TestEndIsNotASignOut(t *testing.T) {
-	s, _, log, _ := newStore(t)
+	s, st, log, _ := newStore(t)
 	ctx := context.Background()
 	cookie, err := s.Create(ctx, org, "acc-dana", "dana")
 	if err != nil {
@@ -339,10 +339,32 @@ func TestEndIsNotASignOut(t *testing.T) {
 	if _, err := s.Lookup(ctx, cookie); !errors.Is(err, ErrNoSession) {
 		t.Errorf("the session survived End: %v", err)
 	}
-	if es, _ := log.List(ctx, org, audit.Filter{Action: "ui.session_ended"}); len(es) != 1 || es[0].Actor != legacyActor { // no accounts row in this store
+	if es, _ := log.List(ctx, st.For(store.NewScope(org, store.AppSet{All: true})), audit.Filter{Action: "ui.session_ended"}); len(es) != 1 || es[0].Actor != legacyActor { // no accounts row in this store
 		t.Errorf("ui.session_ended = %+v", es)
 	}
-	if es, _ := log.List(ctx, org, audit.Filter{Action: "ui.sign_out"}); len(es) != 0 {
+	if es, _ := log.List(ctx, st.For(store.NewScope(org, store.AppSet{All: true})), audit.Filter{Action: "ui.sign_out"}); len(es) != 0 {
 		t.Errorf("End was audited as a sign-out: %+v", es)
+	}
+}
+
+// DeleteAll audits in the caller's organisation even when the account held
+// no session there (with 0), and each other organisation gets its own
+// count, never another's.
+func TestDeleteAllCountsPerOrganisation(t *testing.T) {
+	s, st, log, _ := newStore(t)
+	ctx := context.Background()
+	for _, o := range []string{"other", "other", "third"} {
+		if _, err := s.Create(ctx, o, "acc-dana", "dana"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteAll(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	for o, want := range map[string]float64{org: 0, "other": 2, "third": 1} {
+		es, err := log.List(ctx, st.For(store.NewScope(o, store.AppSet{All: true})), audit.Filter{Action: "ui.sign_out_all"})
+		if err != nil || len(es) != 1 || es[0].Data["sessions"] != want {
+			t.Errorf("%s ui.sign_out_all = %+v, %v; want sessions %v", o, es, err, want)
+		}
 	}
 }

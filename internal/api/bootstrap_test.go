@@ -31,7 +31,7 @@ func newBoxToken(t *testing.T, f *fixture) string {
 func auditText(t *testing.T, st *store.Store) string {
 	t.Helper()
 	var s string
-	if err := st.Q().QueryRowContext(context.Background(),
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(),
 		`SELECT COALESCE(group_concat(actor||' '||action||' '||target||' '||data, char(10)), '') FROM audit`).Scan(&s); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestBoxTokenReachesOnlyUpgradeRoutes(t *testing.T) {
 	if err := c.RecordUpgrade(ctx, UpgradeRecord{Event: "completed", From: "v1.0.0", To: "v1.0.1", Server: "upgraded", Agent: "unchanged"}); err != nil {
 		t.Errorf("record upgrade: %v", err)
 	}
-	es, err := f.log.List(ctx, org, audit.Filter{Action: "upgrade.completed"})
+	es, err := f.log.List(ctx, allApps(f.st, org), audit.Filter{Action: "upgrade.completed"})
 	if err != nil || len(es) == 0 || es[len(es)-1].Actor != actorBox {
 		t.Errorf("upgrade record = %+v, %v", es, err)
 	}
@@ -149,7 +149,7 @@ func TestBoxTokenReplacedAndHidden(t *testing.T) {
 			t.Errorf("Tokens lists the box token: %+v", tv)
 		}
 	}
-	all, err := f.st.APITokens(ctx, org)
+	all, err := allApps(f.st, org).APITokens(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestInitInviteMakesOperatorOwner(t *testing.T) {
 	if err != nil || !acc.Operator {
 		t.Fatalf("account = %+v, %v", acc, err)
 	}
-	m, err := f.st.Member(ctx, "fresh", id)
+	m, err := allApps(f.st, "fresh").Member(ctx, id)
 	if err != nil || m.Role != string(RoleOwner) {
 		t.Errorf("member = %+v, %v", m, err)
 	}
@@ -219,7 +219,7 @@ func TestClaimOwnerLinksTheLegacyToken(t *testing.T) {
 	if err != nil || !acc.Operator || acc.TOTP != totpPending || acc.ID != res.AccountID {
 		t.Fatalf("account = %+v, %v", acc, err)
 	}
-	if m, err := f.st.Member(ctx, org, acc.ID); err != nil || m.Role != string(RoleOwner) {
+	if m, err := allApps(f.st, org).Member(ctx, acc.ID); err != nil || m.Role != string(RoleOwner) {
 		t.Errorf("member = %+v, %v", m, err)
 	}
 	seed, err := f.srv.Service().totpSecret(ctx, acc.ID)
@@ -230,10 +230,10 @@ func TestClaimOwnerLinksTheLegacyToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "opal" || a.Account != acc.ID || !a.Perms.Has(ownerPerms|PermOperator) {
+	if a.Name != "opal" || a.Account != acc.ID || orgSet(a.Access, org) != roleSet(RoleOwner) || !a.Operator {
 		t.Errorf("owner token now acts as %+v", a)
 	}
-	es, err := f.log.List(ctx, platformOrg, audit.Filter{Action: "account.claim"})
+	es, err := f.log.List(ctx, allApps(f.st, platformOrg), audit.Filter{Action: "account.claim"})
 	if err != nil || len(es) != 1 || es[0].Target != "opal" {
 		t.Errorf("platform audit = %+v, %v", es, err)
 	}
@@ -280,7 +280,7 @@ func TestRevokeLegacyOwnerTokens(t *testing.T) {
 	if ok, _ := BoxTokenWorks(ctx, f.st, box); !ok {
 		t.Error("box token revoked too")
 	}
-	es, err := f.log.List(ctx, platformOrg, audit.Filter{Action: "token.legacy.revoke"})
+	es, err := f.log.List(ctx, allApps(f.st, platformOrg), audit.Filter{Action: "token.legacy.revoke"})
 	if err != nil || len(es) != 1 {
 		t.Errorf("platform audit = %+v, %v", es, err)
 	}

@@ -38,15 +38,23 @@ var privateNav = map[string]bool{"nodes": true, "dns": true, "settings": true}
 
 // NavFor is Nav as the listener shows it: all of it on the private one, the
 // tenant's screens on the public one.
-func NavFor(public bool) []NavItem {
-	if !public {
-		return Nav
-	}
+func NavFor(public bool) []NavItem { return NavOf(public, false) }
+
+// appScopedNav are the screens of Nav an app-scoped member has (one who
+// does not read the organisation: their roles are on apps alone): their
+// apps, their agents' requests and their own tokens. The account is the
+// top bar's.
+var appScopedNav = map[string]bool{"apps": true, "tokens": true, "approvals": true}
+
+// NavOf is NavFor, cut to the screens of appScopedNav for an app-scoped
+// member (appScoped).
+func NavOf(public, appScoped bool) []NavItem {
 	var out []NavItem
 	for _, it := range Nav {
-		if !privateNav[it.Key] {
-			out = append(out, it)
+		if public && privateNav[it.Key] || appScoped && !appScopedNav[it.Key] {
+			continue
 		}
+		out = append(out, it)
 	}
 	return out
 }
@@ -91,10 +99,16 @@ templ SidebarWith(active, version string, platform, only, public bool) {
 // SidebarPending is SidebarWith with the number of requests waiting for the
 // signed-in person's approval shown beside Approvals (nothing when 0).
 templ SidebarPending(active, version string, platform, only, public bool, pending int) {
+	@SidebarFor(active, version, platform, only, public, false, pending)
+}
+
+// SidebarFor is SidebarPending with only an app-scoped member's screens
+// when appScoped is set (NavOf).
+templ SidebarFor(active, version string, platform, only, public, appScoped bool, pending int) {
 	@sidebarShell(version) {
 		<nav class="nav" aria-label="Main">
 			if !only {
-				for _, it := range NavFor(public) {
+				for _, it := range NavOf(public, appScoped) {
 					@navEntry(it, it.Key == active, pending)
 				}
 			}

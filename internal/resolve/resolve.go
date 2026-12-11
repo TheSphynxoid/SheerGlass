@@ -29,7 +29,8 @@ import (
 // drivers and the runtime can share it.
 type Container = model.Container
 
-// SecretSource resolves secret values; *secrets.Vault satisfies it.
+// SecretSource resolves secret values; secrets.Source (the vault bound to
+// a scoped handle) satisfies it.
 type SecretSource interface {
 	Resolve(ctx context.Context, org, app, name string) (string, error)
 }

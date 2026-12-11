@@ -55,8 +55,8 @@ func selfBadge(state string) (components.BadgeKind, string) {
 
 // backupSchedule is the backup.schedule setting's value, "" when it cannot
 // be read (the row then says the setting, not the value).
-func (u *UI) backupSchedule(r *http.Request, a api.Actor) string {
-	v, err := u.svc.Setting(r.Context(), a, "backup.schedule")
+func (o orgReader) backupSchedule(r *http.Request) string {
+	v, err := o.setting(r.Context(), "backup.schedule")
 	if err != nil {
 		return ""
 	}
@@ -73,12 +73,18 @@ func (u *UI) backupSchedule(r *http.Request, a api.Actor) string {
 
 // backupsProps reads the page.
 func (u *UI) backupsProps(r *http.Request, q *request) (pages.BackupsProps, error) {
-	st, err := u.svc.Status(r.Context(), q.sess.Org)
+	st, err := u.svc.Status(r.Context(), q.actor)
 	if err != nil {
 		return pages.BackupsProps{}, err
 	}
 	p := pages.BackupsProps{Layout: u.shell(r, q, "Backups", "backups"), CSRF: q.csrf()}
-	p.Self, p.Rows = backupsRows(st, u.backupSchedule(r, q.actor))
+	schedule := ""
+	o, ok := u.orgReads(q.actor)
+	if ok {
+		schedule = o.backupSchedule(r)
+	}
+	p.Self, p.Rows = backupsRows(st, schedule)
+	p.HideSelf = !ok
 	return p, nil
 }
 

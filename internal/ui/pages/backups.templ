@@ -17,8 +17,11 @@ type BackupsProps struct {
 	Layout components.LayoutProps
 	CSRF   string
 	Self   SelfBackupRow
-	Rows   []BackupRow
-	Notice *Notice
+	// HideSelf drops the SheerGlass state row: the control plane's own backup
+	// is the organisation's, not shown to an app-scoped member.
+	HideSelf bool
+	Rows     []BackupRow
+	Notice   *Notice
 }
 
 // Backups lists the control plane's own backup, then every backup job.
@@ -48,28 +51,30 @@ templ BackupsTable(p BackupsProps) {
 				</tr>
 			</thead>
 			<tbody>
-				<tr>
-					<td><b>SheerGlass state</b></td>
-					<td>
-						@components.Badge(p.Self.Kind, p.Self.Word)
-						<div class="cell-muted cell-sub">{ p.Self.Line }</div>
-					</td>
-					<td class="cell-muted" colspan="2">
-						if p.Self.Schedule != "" {
-							Runs by itself on <code>{ p.Self.Schedule }</code>
-						} else {
-							Runs by itself on the backup.schedule setting
-						}
-					</td>
-					<td class="cell-muted">
-						if p.Self.Target != "" {
-							{ p.Self.Target }
-						} else {
-							—
-						}
-					</td>
-					<td class="cell-muted" colspan="3"></td>
-				</tr>
+				if !p.HideSelf {
+					<tr>
+						<td><b>SheerGlass state</b></td>
+						<td>
+							@components.Badge(p.Self.Kind, p.Self.Word)
+							<div class="cell-muted cell-sub">{ p.Self.Line }</div>
+						</td>
+						<td class="cell-muted" colspan="2">
+							if p.Self.Schedule != "" {
+								Runs by itself on <code>{ p.Self.Schedule }</code>
+							} else {
+								Runs by itself on the backup.schedule setting
+							}
+						</td>
+						<td class="cell-muted">
+							if p.Self.Target != "" {
+								{ p.Self.Target }
+							} else {
+								—
+							}
+						</td>
+						<td class="cell-muted" colspan="3"></td>
+					</tr>
+				}
 				for _, b := range p.Rows {
 					<tr>
 						<td><b>{ b.Resource }</b></td>

@@ -35,11 +35,11 @@ const maxForm = 64 << 10
 const signInPath = "/sign-in"
 
 // sessionOnly are the routes that need a session and nothing of its actor
-// (needSession): signing out and moving to another organisation, which an
-// operator of no organisation may do. A route declared with need 0 that is
+// (needSession): signing out, moving to another organisation and joining
+// one with an invite, which an operator of no organisation may do. A route declared with need 0 that is
 // not listed here is a mistake and panics when the UI is built.
 var sessionOnly = map[string]bool{
-	"POST /sign-out": true, "POST /sign-out-everywhere": true, "POST /org/switch": true,
+	"POST /sign-out": true, "POST /sign-out-everywhere": true, "POST /org/switch": true, "POST /invite/join": true,
 }
 
 // platformPath is the operator's overview, where an operator of no
@@ -168,15 +168,18 @@ func internalError(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-// wrap applies g's checks, then the perm check, before h, the handler of
-// rt. A session's actor without need is refused with 403; a refused write
-// (need beyond PermRead) is audited as auth.refuse naming the route and
-// the actor, a refused read is not. Every refusal happens before h runs,
-// so a refused request changes nothing else.
-func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
+// wrap applies g's checks, then the access check, before h, the handler of
+// rt. A session's actor without need is refused with 403 (or, for an app it
+// does not reach, the 404 of an unknown app); a refused write (need beyond
+// reading) is audited as auth.refuse naming the route, the actor, the
+// permission and the app, a refused read is not. Every refusal happens
+// before h runs, so a refused request changes nothing else.
+func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter, *http.Request, *request)) http.Handler {
 	switch {
-	case (g == public || g == sameOrigin) && need != 0,
-		(g == page || g == stream || g == action) && !need.Has(api.PermRead) && !(need == needSession && sessionOnly[rt.Method+" "+rt.Pattern]),
+	case (g == public || g == sameOrigin) && need != needNone,
+		(g == page || g == stream || g == action) && (!need.kind.Valid() || need.kind == api.CheckRecord ||
+			need.kind == api.CheckNone && !sessionOnly[rt.Method+" "+rt.Pattern] ||
+			(need.kind == api.CheckOrg || need.kind == api.CheckApp || need.kind == api.CheckFilter) && need.perms == 0),
 		g == platform && need != needPlatform:
 		panic("ui: route " + rt.Method + " " + rt.Pattern + ": need does not fit its guard")
 	}
@@ -226,7 +229,7 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 				return
 			}
 			q.sess, q.cookie, q.actor = sess, cookie, actor
-			if g == platform && !actor.Perms.Has(api.PermOperator) {
+			if g == platform && !actor.Operator {
 				// Before any other check, so nothing tells a non-operator
 				// that the section exists.
 				http.NotFound(w, r)
@@ -246,15 +249,34 @@ func (u *UI) wrap(rt Route, g guard, need api.Perm, h func(*UI, http.ResponseWri
 				http.Error(w, "forbidden: this session belongs to no organisation", http.StatusForbidden)
 				return
 			}
-			if !q.actor.Perms.Has(need) {
-				if need != api.PermRead {
-					if err := u.svc.AuditRefusal(r.Context(), q.actor, rt.Method+" "+rt.Pattern, need); err != nil {
+			if g != platform {
+				app := ""
+				if need.kind == api.CheckApp {
+					app = r.PathValue("app")
+				}
+				for _, c := range need.checks() {
+					err := u.svc.Admit(r.Context(), q.actor, c, app)
+					if err == nil {
+						continue
+					}
+					code, msg := api.ErrorStatus(err)
+					if code == http.StatusInternalServerError {
 						internalError(w, err)
 						return
 					}
+					if need.isWrite() {
+						permission := string(c.Perm)
+						if c.Kind == api.CheckOperator {
+							permission = "operator"
+						}
+						if err := u.svc.AuditRefusal(r.Context(), q.actor, rt.Method+" "+rt.Pattern, permission, app); err != nil {
+							internalError(w, err)
+							return
+						}
+					}
+					http.Error(w, msg, code)
+					return
 				}
-				http.Error(w, "forbidden: this needs the "+need.String()+" permission", http.StatusForbidden)
-				return
 			}
 		default:
 			panic("ui: unknown route guard")

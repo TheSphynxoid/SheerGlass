@@ -26,7 +26,7 @@ func TestDeployerCannotAddSecretReferences(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	for _, n := range []string{"API_KEY", "TOKEN"} {
-		if err := f.vault.Set(ctx, org, "blog", n, secretsValue, "owner"); err != nil {
+		if err := f.vault.Set(ctx, allApps(f.st, org), "blog", n, secretsValue, "owner"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -87,13 +87,13 @@ func TestSecretRefs(t *testing.T) {
 	if len(secretRefs(nil)) != 0 {
 		t.Error("secretRefs(nil) is not empty")
 	}
-	if msg := addedSecretsRefusal(Actor{Perms: RoleDeployer.Perms()}, nil, sp); !strings.Contains(msg, "API_KEY, ENV_ONE, ENV_TWO, JOB, JOB_ENV") {
+	if msg := addedSecretsRefusal(false, nil, sp); !strings.Contains(msg, "API_KEY, ENV_ONE, ENV_TWO, JOB, JOB_ENV") {
 		t.Errorf("refusal = %q", msg)
 	}
-	if msg := addedSecretsRefusal(Actor{Perms: RoleDeployer.Perms()}, sp, sp); msg != "" {
+	if msg := addedSecretsRefusal(false, sp, sp); msg != "" {
 		t.Errorf("unchanged references refused: %q", msg)
 	}
-	if msg := addedSecretsRefusal(Actor{Perms: RoleAdmin.Perms()}, nil, sp); msg != "" {
+	if msg := addedSecretsRefusal(true, nil, sp); msg != "" {
 		t.Errorf("admin refusal = %q", msg)
 	}
 }

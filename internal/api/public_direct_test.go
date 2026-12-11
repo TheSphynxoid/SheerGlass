@@ -106,7 +106,7 @@ func TestDirectRefusesUntilEveryAdminHasTOTP(t *testing.T) {
 	f, _, _ := publicEntryFixture(t)
 	svc := f.srv.Service()
 	ctx := context.Background()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, SourceCLI), RoleAdmin)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, SourceCLI), InviteRequest{Role: RoleAdmin})
 	if err != nil {
 		t.Fatal(err)
 	}

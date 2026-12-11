@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -139,7 +141,7 @@ func (e *oauthEnv) pollDevice(t *testing.T, client, device string) oauthResp {
 // approves the device code in org with scopes and a lifetime.
 func (e *oauthEnv) approveDevice(t *testing.T, device, account string, scopes []string, life time.Duration) {
 	t.Helper()
-	if err := e.f.st.ApproveCode(context.Background(), hashToken(device), org, account, scopes, int64(life/time.Second)); err != nil {
+	if err := e.f.st.ApproveCode(context.Background(), hashToken(device), org, account, scopes, nil, int64(life/time.Second)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -362,7 +364,7 @@ func TestCodeFlowPKCE(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want no-store", r.hdr.Get("Cache-Control"))
 	}
 	a, err := e.svc.Authenticate(ctx, r.str("access_token"))
-	if err != nil || !a.IsAgent() || a.Account != dana.ID || a.ClientID != client || a.Perms != Clamp(RoleAdmin, []Scope{ScopeDeploy}) {
+	if err != nil || !a.IsAgent() || a.Account != dana.ID || a.ClientID != client || orgSet(a.Access, org) != roleSet(RoleAdmin)&authz.ScopeSet([]string{"deploy"}, false) || a.Operator {
 		t.Fatalf("access token = %+v %v", a, err)
 	}
 	g, err := e.f.st.Grant(ctx, a.GrantID)
@@ -657,7 +659,7 @@ func TestOAuthNeverLogsSecrets(t *testing.T) {
 		}
 	}
 	var trail strings.Builder
-	rows, err := e.f.st.Q().QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
+	rows, err := store.Unscoped(e.f.st, "test").QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,7 +755,7 @@ func TestSweepOAuth(t *testing.T) {
 	ctx := context.Background()
 	stale := e.register(t, "Stale agent", "http://127.0.0.1/cb")
 	dc, _ := e.startDevice(t, cliClientID, "read")
-	if err := e.f.st.PutHold(ctx, store.ApprovalHold{ID: "h1", OrgID: org, GrantID: "g", AccountID: "a", Method: "M", RequestHash: "x",
+	if err := allApps(e.f.st, org).PutHold(ctx, store.ApprovalHold{ID: "h1", OrgID: org, GrantID: "g", AccountID: "a", Method: "M", RequestHash: "x",
 		State: "pending", CreatedAt: e.clk.Now(), ExpiresAt: e.clk.Now().Add(15 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
@@ -785,7 +787,7 @@ func TestSweepOAuth(t *testing.T) {
 		for _, q := range []string{`SELECT COUNT(*) FROM agent_grants WHERE id=?`, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`,
 			`SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, `SELECT COUNT(*) FROM oauth_codes WHERE grant_id=?`} {
 			var c int
-			if err := e.f.st.Q().QueryRowContext(ctx, q, g).Scan(&c); err != nil {
+			if err := store.Unscoped(e.f.st, "test").QueryRowContext(ctx, q, g).Scan(&c); err != nil {
 				t.Fatal(err)
 			}
 			n += c
@@ -810,8 +812,8 @@ func TestSweepOAuth(t *testing.T) {
 		t.Errorf("the live grant was swept: %v", err)
 	}
 	var tokens, refresh int
-	_ = e.f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`, liveGrant).Scan(&tokens)
-	_ = e.f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, liveGrant).Scan(&refresh)
+	_ = store.Unscoped(e.f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`, liveGrant).Scan(&tokens)
+	_ = store.Unscoped(e.f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, liveGrant).Scan(&refresh)
 	if tokens != 0 || refresh != 2 {
 		t.Errorf("live grant after the sweep: %d access tokens (want 0: all expired), %d refresh tokens (want 2: kept while it lives)", tokens, refresh)
 	}
@@ -830,5 +832,145 @@ func TestSweepOAuth(t *testing.T) {
 	}
 	if h, _ := e.f.st.Hold(ctx, "h1"); h.State != "expired" {
 		t.Errorf("hold = %s", h.State)
+	}
+}
+
+// An agent consented for apps acts on those apps alone, whatever the
+// person's own access: an admin's grant for x answers y as an app that
+// does not exist and is refused at organisation scope. Both flows bind
+// the consented apps (by id, the organisation's own x, not the other
+// organisation's); an exchange naming other apps than the request is
+// refused; a grant whose apps are all gone reaches none.
+func TestGrantLimitedToConsentedApps(t *testing.T) {
+	r := newScopedReads(t)
+	f, svc := r.f, r.svc
+	ctx := context.Background()
+	xID, yID := appIDOf(t, f.st, org, "x"), appIDOf(t, f.st, org, "y")
+	ada := putMember(t, f.st, org, "ada", RoleAdmin, false)
+	person := consentActor(t, r, "ada", ada.ID)
+	oauthURL := serveOAuth(t, svc, testIssuer)
+	post := func(v url.Values) oauthResp {
+		t.Helper()
+		e := &oauthEnv{f: f, svc: svc, url: oauthURL}
+		return e.form(t, "/oauth/token", v)
+	}
+	// consentCode approves the code flow asking x and y, for apps.
+	consentCode := func(apps ...string) string {
+		t.Helper()
+		req := consentClient(t, r, testIssuer, "app:x", "app:y")
+		v, err := svc.PendingAuthorize(ctx, person, req)
+		if err != nil || strings.Join(v.AskedApps, ",") != "x,y" {
+			t.Fatalf("ada's view = %v %v, want x and y", v.AskedApps, err)
+		}
+		to, err := svc.ConsentCode(ctx, person, req, Consent{Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: apps,
+			Lifetime: 8 * time.Hour, Approve: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(to)
+		if err != nil || u.Query().Get("code") == "" {
+			t.Fatalf("redirect %q %v", to, err)
+		}
+		return u.Query().Get("code")
+	}
+	exchange := func(code string, resources ...string) oauthResp {
+		t.Helper()
+		return post(url.Values{"grant_type": {"authorization_code"}, "client_id": {"mcp-client"}, "code": {code},
+			"code_verifier": {testVerifier}, "redirect_uri": {"http://127.0.0.1/cb"}, "resource": resources})
+	}
+	// Other apps than the request named, or none: refused.
+	wantOAuthError(t, "an exchange naming z", exchange(consentCode("x"), testIssuer, "app:x", "app:z"), http.StatusBadRequest, "invalid_grant")
+	wantOAuthError(t, "an exchange naming x alone", exchange(consentCode("x"), testIssuer, "app:x"), http.StatusBadRequest, "invalid_grant")
+	wantOAuthError(t, "an exchange naming no app", exchange(consentCode("x"), testIssuer), http.StatusBadRequest, "invalid_grant")
+	wantOAuthError(t, "an exchange naming another box", exchange(consentCode("x"), "https://other.example.net", "app:x", "app:y"),
+		http.StatusBadRequest, "invalid_target")
+	// The same apps, in any order: the grant is x's alone.
+	tr := exchange(consentCode("x"), "app:y", testIssuer, "app:x")
+	if tr.status != http.StatusOK {
+		t.Fatalf("exchange = %d %s", tr.status, tr.raw)
+	}
+	agent := tr.str("access_token")
+	routes := func(who, tok string, want map[string]int) {
+		t.Helper()
+		for path, code := range want {
+			if got, _, body := f.call(t, tok, "GET", path, "", nil); got != code {
+				t.Errorf("%s: GET %s = %d %s, want %d", who, path, got, body, code)
+			}
+		}
+	}
+	routes("ada's agent for x", agent, map[string]int{"/v1/apps/x": 200, "/v1/apps/y": 404, "/v1/apps/nosuch": 404,
+		"/v1/apps/y/env": 404, "/v1/info": 200, "/v1/settings": 403})
+	if code, _, body := f.call(t, agent, "GET", "/v1/apps/y", "", nil); !strings.Contains(body, `app \"y\" not found`) && !strings.Contains(body, `app "y" not found`) {
+		t.Errorf("y answered %d %s, want the unknown app's answer", code, body)
+	}
+	gs, err := allApps(f.st, org).Grants(ctx, ada.ID)
+	if err != nil || len(gs) != 1 || len(gs[0].Apps) != 1 || gs[0].Apps[0] != xID {
+		t.Fatalf("ada's grants = %+v %v, want one, for x (%s)", gs, err, xID)
+	}
+	if views, err := svc.Grants(ctx, person); err != nil || len(views) != 1 || strings.Join(views[0].Apps, ",") != "x" {
+		t.Errorf("grants listed %+v %v, want apps [x]", views, err)
+	}
+	if e, ok := findEntry(f.auditActions(t), "oauth.grant.issue"); !ok || fmt.Sprint(e.Data["apps"]) != "[x]" || fmt.Sprint(e.Data["app_ids"]) != "["+xID+"]" {
+		t.Errorf("oauth.grant.issue entry = %+v (%v), want apps [x] and x's id", e.Data, ok)
+	}
+
+	// The device flow: asked x and y, consented y.
+	e := &oauthEnv{f: f, svc: svc, url: oauthURL}
+	dr := e.form(t, "/oauth/device_authorization", url.Values{"client_id": {cliClientID}, "scope": {"deploy"}, "resource": {"app:x", "app:y"}})
+	if dr.status != http.StatusOK {
+		t.Fatalf("device authorization = %d %s", dr.status, dr.raw)
+	}
+	pub := WithClientAddr(WithPublic(ctx), netip.MustParseAddr("203.0.113.9"))
+	v, err := svc.PendingCode(pub, person, dr.str("user_code"))
+	if err != nil || strings.Join(v.AskedApps, ",") != "x,y" {
+		t.Fatalf("device view = %v %v", v.AskedApps, err)
+	}
+	if err := svc.ConsentDevice(pub, person, dr.str("user_code"), Consent{Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: []string{"y"},
+		Lifetime: 8 * time.Hour, Approve: true}); err != nil {
+		t.Fatal(err)
+	}
+	pr := e.pollDevice(t, cliClientID, dr.str("device_code"))
+	if pr.status != http.StatusOK {
+		t.Fatalf("device poll = %d %s", pr.status, pr.raw)
+	}
+	routes("ada's agent for y", pr.str("access_token"), map[string]int{"/v1/apps/y": 200, "/v1/apps/x": 404, "/v1/info": 200})
+	if g, err := allApps(f.st, org).Grants(ctx, ada.ID); err != nil || len(g) != 2 {
+		t.Fatalf("grants = %+v %v", g, err)
+	} else {
+		for _, one := range g {
+			if one.ClientID == cliClientID && (len(one.Apps) != 1 || one.Apps[0] != yID) {
+				t.Errorf("device grant apps = %v, want y (%s)", one.Apps, yID)
+			}
+		}
+	}
+
+	// A grant whose apps are all gone (stored as an empty list) reaches no
+	// app, never every app.
+	gone := putAgent(t, f.st, org, ada.ID, []string{"read", "deploy"}, time.Time{})
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_grants SET apps='[]' WHERE id=?`, gone.GrantID); err != nil {
+		t.Fatal(err)
+	}
+	routes("an agent whose apps are gone", gone.Token, map[string]int{"/v1/apps/x": 404, "/v1/apps/y": 404, "/v1/info": 403})
+	if p, err := svc.authenticate(ctx, gone.Token); err != nil || len(p.access.Limits) != 1 || p.access.Limits[0].Apps == nil {
+		t.Errorf("an agent whose apps are gone loads %+v %v, want a limit to no app", p.access.Limits, err)
+	}
+
+	// An app gone between the consent and the exchange: the grant's audit
+	// entry names it by its id, never by an empty name.
+	code := consentCode("y")
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM apps WHERE id=?`, yID); err != nil {
+		t.Fatal(err)
+	}
+	if tr := exchange(code, testIssuer, "app:x", "app:y"); tr.status != http.StatusOK {
+		t.Fatalf("exchange after y is gone = %d %s", tr.status, tr.raw)
+	}
+	var issued map[string]any // the last grant's entry
+	for _, e := range f.auditActions(t) {
+		if e.Action == "oauth.grant.issue" {
+			issued = e.Data
+		}
+	}
+	if fmt.Sprint(issued["apps"]) != "["+yID+"]" || fmt.Sprint(issued["app_ids"]) != "["+yID+"]" {
+		t.Errorf("oauth.grant.issue for a gone app = %+v, want y's id for its name", issued)
 	}
 }

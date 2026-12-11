@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -24,7 +25,7 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request, p princi
 	}
 	app := r.PathValue("app")
 	if dryRun {
-		plan, err := s.PlanRedeploy(r.Context(), p.org, app, req.DeploymentID)
+		plan, err := s.PlanRedeploy(r.Context(), p.as(r.Context()), app, req.DeploymentID)
 		if err != nil {
 			serviceError(w, err)
 			return
@@ -61,12 +62,12 @@ func (e errRefused) Unwrap() error { return e.ServiceError }
 // services in the current spec. KindNotFound for an unknown deployment (or
 // another app's); KindInvalid for a service that builds an image that no
 // deployment has one for.
-func (s *Service) planRedeploy(ctx context.Context, org, app, deploymentID string) (redeployInputs, error) {
+func (s *Service) planRedeploy(ctx context.Context, sc *store.Scoped, app, deploymentID string) (redeployInputs, error) {
 	var in redeployInputs
 	if err := checkApp(app); err != nil {
 		return in, err
 	}
-	raw, specVersion, err := s.st.LatestSpec(ctx, org, app)
+	raw, specVersion, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return in, serviceErr(KindNotFound, "app %q has no spec", app)
 	}
@@ -77,7 +78,7 @@ func (s *Service) planRedeploy(ctx context.Context, org, app, deploymentID strin
 	if err != nil {
 		return in, err
 	}
-	deps, err := s.st.DeploymentsLimit(ctx, org, app, 1)
+	deps, err := sc.DeploymentsLimit(ctx, app, 1)
 	if err != nil {
 		return in, err
 	}
@@ -86,7 +87,7 @@ func (s *Service) planRedeploy(ctx context.Context, org, app, deploymentID strin
 	}
 	latest, chosen := deps[0], deps[0]
 	if deploymentID != "" && deploymentID != latest.ID {
-		chosen, err = s.st.Deployment(ctx, org, deploymentID)
+		chosen, err = sc.Deployment(ctx, deploymentID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && chosen.App != app) {
 			return in, serviceErr(KindNotFound, "app %q has no deployment %q", app, deploymentID)
 		}
@@ -122,8 +123,12 @@ func (s *Service) planRedeploy(ctx context.Context, org, app, deploymentID strin
 }
 
 // PlanRedeploy reports what Redeploy would change; it writes nothing.
-func (s *Service) PlanRedeploy(ctx context.Context, org, app, deploymentID string) (RedeployPlan, error) {
-	in, err := s.planRedeploy(ctx, org, app, deploymentID)
+func (s *Service) PlanRedeploy(ctx context.Context, a Actor, app, deploymentID string) (RedeployPlan, error) {
+	sc, err := s.scope(ctx, a, authz.Deploy)
+	if err != nil {
+		return RedeployPlan{}, err
+	}
+	in, err := s.planRedeploy(ctx, sc, app, deploymentID)
 	var ref errRefused
 	if errors.As(err, &ref) {
 		err = ref.ServiceError
@@ -143,7 +148,11 @@ func (s *Service) Redeploy(ctx context.Context, a Actor, app string, req Redeplo
 // the tunnel's routes even when the app has no domain before or after.
 func (s *Service) redeployApp(ctx context.Context, a Actor, app string, req RedeployRequest, domainChange bool) (RedeployResponse, error) {
 	ctx = a.with(ctx)
-	in, err := s.planRedeploy(ctx, a.Org, app, req.DeploymentID)
+	sc, err := s.scope(ctx, a, deployPerm(domainChange))
+	if err != nil {
+		return RedeployResponse{}, err
+	}
+	in, err := s.planRedeploy(ctx, sc, app, req.DeploymentID)
 	var ref errRefused
 	if errors.As(err, &ref) {
 		depID, idErr := newDeploymentID()

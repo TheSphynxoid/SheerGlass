@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -40,28 +42,62 @@ type MemberView struct {
 	Role    Role   `json:"role"`
 }
 
+// AccessRequest asks for a member's access: a built-in role on the
+// organisation (no apps), or on each of the named apps.
+type AccessRequest struct {
+	Role authz.RoleID `json:"role"`
+	Apps []string     `json:"apps,omitzero"` // absent: organisation scope; [] is sent and refused
+}
+
+// BindingView is one of a member's bindings: a role on the organisation
+// (App "") or on the app named App.
+type BindingView struct {
+	Account string       `json:"account"`
+	Role    authz.RoleID `json:"role"`
+	App     string       `json:"app,omitempty"` // "": the organisation
+}
+
+// RoleAt is the binding's role as one line shows it: the role, and "on
+// <app>" for an app binding.
+func (b BindingView) RoleAt() string {
+	if b.App == "" {
+		return string(b.Role)
+	}
+	return string(b.Role) + " on " + b.App
+}
+
+// RoleView is a built-in role and its permissions.
+type RoleView struct {
+	ID          authz.RoleID `json:"id"`
+	Permissions []string     `json:"permissions"`
+}
+
 // TokenRequest asks for a new API token. Expires is how long it lives (0:
 // no expiry); on the wire it is whole seconds, expires_seconds.
-// Integration makes a token linked to no account.
+// Integration makes a token linked to no account. Apps limits it to the
+// named apps (nil: every app the token's access reaches); on the wire,
+// apps.
 type TokenRequest struct {
 	Name        string
 	Scopes      []Scope
 	Integration bool
 	Expires     time.Duration
+	Apps        []string
 }
 
 // tokenRequestWire is TokenRequest as JSON.
 type tokenRequestWire struct {
-	Name           string  `json:"name"`
-	Scopes         []Scope `json:"scopes"`
-	Integration    bool    `json:"integration,omitempty"`
-	ExpiresSeconds int64   `json:"expires_seconds,omitempty"`
+	Name           string   `json:"name"`
+	Scopes         []Scope  `json:"scopes"`
+	Integration    bool     `json:"integration,omitempty"`
+	ExpiresSeconds int64    `json:"expires_seconds,omitempty"`
+	Apps           []string `json:"apps,omitzero"` // absent: every app (nil is not sent, so an older box accepts it); [] is sent and refused
 }
 
 // MarshalJSON writes Expires as whole seconds (rounded down).
 func (r TokenRequest) MarshalJSON() ([]byte, error) {
 	return json.Marshal(tokenRequestWire{Name: r.Name, Scopes: r.Scopes, Integration: r.Integration,
-		ExpiresSeconds: int64(r.Expires / time.Second)})
+		ExpiresSeconds: int64(r.Expires / time.Second), Apps: r.Apps})
 }
 
 // UnmarshalJSON reads expires_seconds; an unknown field is an error.
@@ -75,12 +111,14 @@ func (r *TokenRequest) UnmarshalJSON(b []byte) error {
 	if w.ExpiresSeconds > int64(math.MaxInt64/time.Second) || w.ExpiresSeconds < -int64(math.MaxInt64/time.Second) {
 		return errors.New("expires_seconds out of range")
 	}
-	*r = TokenRequest{Name: w.Name, Scopes: w.Scopes, Integration: w.Integration, Expires: time.Duration(w.ExpiresSeconds) * time.Second}
+	*r = TokenRequest{Name: w.Name, Scopes: w.Scopes, Integration: w.Integration, Expires: time.Duration(w.ExpiresSeconds) * time.Second,
+		Apps: w.Apps}
 	return nil
 }
 
 // TokenView is a token as listings show it: its id, never the token or its
-// hash.
+// hash. Apps names the apps it is limited to: null for every app; an app
+// the caller does not reach is not named.
 type TokenView struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -88,6 +126,7 @@ type TokenView struct {
 	Account   string    `json:"account,omitempty"`
 	CreatedBy string    `json:"created_by,omitempty"`
 	Scopes    []string  `json:"scopes"`
+	Apps      []string  `json:"apps"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	LastUsed  time.Time `json:"last_used,omitzero"`
@@ -103,11 +142,11 @@ type (
 		Slug string `json:"slug,omitempty"`
 		Name string `json:"name,omitempty"`
 	}
-	SetMemberRequest struct {
-		Role Role `json:"role"`
-	}
+	// InviteRequest asks for an invite with a role on the organisation (no
+	// apps), or on each of the named apps.
 	InviteRequest struct {
-		Role Role `json:"role"`
+		Role authz.RoleID `json:"role"`
+		Apps []string     `json:"apps,omitzero"` // absent: organisation scope; [] is sent and refused
 	}
 	// InviteResponse carries an invite code; it is shown once.
 	InviteResponse struct {
@@ -120,43 +159,23 @@ type (
 	}
 )
 
-// needPerm refuses an actor without need. The routes already need it; the
-// service checks again for its other callers. Any need but PermOperator
-// alone acts on an organisation, so an actor of none is refused it
-// (errNoOrg).
-func needPerm(a Actor, need Perm) error {
-	if a.Org == "" && need != PermOperator {
-		return errNoOrg
-	}
-	if !a.Perms.Has(need) {
-		return serviceErr(KindForbidden, "forbidden: this needs the %s permission", need)
-	}
-	return nil
-}
-
-// callerRole is a's role in its org: its account's membership, or owner
-// for the account-less legacy owner token. An integration token has no
-// role.
-func (s *Service) callerRole(ctx context.Context, st *store.Store, a Actor) (Role, error) {
-	if a.Account == "" {
-		if a.Name == ActorOwner && a.Perms.Has(ownerPerms) {
-			return RoleOwner, nil
-		}
-		return "", serviceErr(KindForbidden, "forbidden: this needs a member's token, not an integration token")
-	}
-	m, err := st.Member(ctx, a.Org, a.Account)
-	if errors.Is(err, store.ErrNotFound) {
-		return "", serviceErr(KindForbidden, "forbidden: you are not a member of this organisation")
+// isManager reports whether a may manage others' tokens and agent grants
+// (tokens.manage at organisation scope), by its access read from st now.
+// An integration token never may.
+func isManager(ctx context.Context, st *store.Store, a Actor) (bool, error) {
+	p, err := freshAccess(ctx, st, a)
+	if notAMember(err) {
+		return false, nil
 	}
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	return Role(m.Role), nil
+	return allows(p, a.Org, authz.TokensManage), nil
 }
 
 // validRole refuses a role that is not one of the four.
 func validRole(r Role) error {
-	if r.Perms() == 0 {
+	if _, ok := authz.BuiltinRole(r); !ok {
 		return serviceErr(KindInvalid, "unknown role %q: use owner, admin, deployer or viewer", r)
 	}
 	return nil
@@ -184,13 +203,14 @@ func checkName(what, name string, commas bool) error {
 func orgView(o store.Org) OrgView { return OrgView{ID: o.ID, Slug: o.Slug, Name: o.Name} }
 
 // CreateOrg creates an organisation with slug and name (the slug when
-// empty); the calling account becomes its owner. It needs PermWrite in the
-// caller's org. The account-less legacy
+// empty); the calling account becomes its owner (one org-scope owner
+// binding). It needs org.write in the caller's org; an agent's call is
+// held for the person's approval (RiskRules). The account-less legacy
 // owner token cannot: it has no account to make owner. Audited as
 // org.create in the new org's log.
 func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (OrgView, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermWrite); err != nil {
+	if err := needPerm(a, authz.OrgWrite); err != nil {
 		return OrgView{}, err
 	}
 	if a.Account == "" {
@@ -212,7 +232,7 @@ func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (Or
 		if o, err = tx.CreateOrg(ctx, slug, name); err != nil {
 			return err
 		}
-		if err := tx.SetMember(ctx, o.ID, a.Account, string(RoleOwner)); err != nil {
+		if err := s.systemScope(o.ID).In(tx).SetMember(ctx, a.Account, string(RoleOwner), a.Account); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: o.ID, Actor: a.Name, Action: "org.create", Target: slug,
@@ -232,7 +252,7 @@ func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (Or
 // PermWrite (owners and admins). Audited as org.rename.
 func (s *Service) RenameOrg(ctx context.Context, a Actor, slug, name string) error {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermWrite); err != nil {
+	if err := needPerm(a, authz.OrgWrite); err != nil {
 		return err
 	}
 	if slug != "" && !identity.ValidSlug(slug) {
@@ -288,18 +308,22 @@ func plural(n int, noun string) string {
 // stays) and in the platform log.
 func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermDeleteOrg); err != nil {
+	if err := needPerm(a, authz.OrgDelete); err != nil {
 		return err
 	}
 	if a.Org == s.settings.DefaultOrg() {
 		return serviceErr(KindConflict, "the server's default organisation cannot be deleted")
 	}
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	sc, err := s.scope(ctx, a, authz.OrgDelete)
+	if err != nil {
+		return err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		o, err := tx.Org(ctx, a.Org)
 		if err != nil {
 			return err
 		}
-		n, err := tx.AppCount(ctx, a.Org)
+		n, err := sc.In(tx).AppCount(ctx)
 		if err != nil {
 			return err
 		}
@@ -335,55 +359,177 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 	return nil
 }
 
-// Members lists a's org's members by account name, with their roles.
-func (s *Service) Members(ctx context.Context, a Actor) ([]MemberView, error) {
-	if err := needPerm(a, PermRead); err != nil {
+// Members lists the bindings of a's org's members, one per binding, by
+// account name: every member's to a principal holding org.read at
+// organisation scope, and otherwise only the caller's own (an app-scoped
+// member sees neither the member list nor apps outside its scope).
+func (s *Service) Members(ctx context.Context, a Actor) ([]BindingView, error) {
+	if err := needMember(a); err != nil {
 		return nil, err
 	}
-	ms, err := s.st.Members(ctx, a.Org)
-	if err != nil {
-		return nil, fmt.Errorf("api: members: %w", err)
-	}
-	out := make([]MemberView, 0, len(ms))
-	for _, m := range ms {
-		acc, err := s.st.Account(ctx, m.AccountID)
+	if a.Holds(authz.OrgRead) {
+		sc, err := s.scope(ctx, a, authz.OrgRead)
+		if err != nil {
+			return nil, err
+		}
+		names, err := appNames(ctx, sc)
 		if err != nil {
 			return nil, fmt.Errorf("api: members: %w", err)
 		}
-		out = append(out, MemberView{Account: acc.Name, Role: Role(m.Role)})
+		ms, err := sc.Members(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("api: members: %w", err)
+		}
+		out := []BindingView{}
+		for _, m := range ms {
+			acc, err := s.st.Account(ctx, m.AccountID)
+			if err != nil {
+				return nil, fmt.Errorf("api: members: %w", err)
+			}
+			bs, err := sc.Bindings(ctx, m.AccountID)
+			if err != nil {
+				return nil, fmt.Errorf("api: members: %w", err)
+			}
+			out = append(out, bindingViews(acc.Name, bs, names, func(string) bool { return true })...)
+		}
+		sortBindingViews(out)
+		return out, nil
+	}
+	out := []BindingView{}
+	if a.Account == "" {
+		return out, nil // an integration token is no member
+	}
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return nil, err
+	}
+	names, err := appNames(ctx, sc)
+	if err != nil {
+		return nil, fmt.Errorf("api: members: %w", err)
+	}
+	bs, err := sc.Bindings(ctx, a.Account)
+	if err != nil {
+		return nil, fmt.Errorf("api: members: %w", err)
+	}
+	// Only the apps the caller reaches now: never the name of one outside
+	// its scope, even one of its own bindings a token keeps it from.
+	reached := func(id string) bool { return reaches(a.Access, a.Org, id) }
+	out = bindingViews(a.Name, bs, names, reached)
+	sortBindingViews(out)
+	return out, nil
+}
+
+// appNames maps the ids of sc's apps to their names.
+func appNames(ctx context.Context, sc *store.Scoped) (map[string]string, error) {
+	apps, err := sc.Apps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(apps))
+	for _, ap := range apps {
+		names[ap.ID] = ap.Name
+	}
+	return names, nil
+}
+
+// bindingViews are account's bindings as the API shows them. An app
+// binding shows only when show allows its app and names has the app (an
+// app of the handle); an organisation binding always.
+func bindingViews(account string, bs []store.RoleBinding, names map[string]string, show func(id string) bool) []BindingView {
+	var out []BindingView
+	for _, b := range bs {
+		switch b.ScopeKind {
+		case store.ScopeKindOrg:
+			out = append(out, BindingView{Account: account, Role: authz.RoleID(b.RoleID)})
+		case store.ScopeKindApp:
+			if name, ok := names[b.ScopeID]; ok && show(b.ScopeID) {
+				out = append(out, BindingView{Account: account, Role: authz.RoleID(b.RoleID), App: name})
+			}
+		}
+	}
+	return out
+}
+
+// sortBindingViews orders views by account, the organisation first, then
+// by app name.
+func sortBindingViews(vs []BindingView) {
+	slices.SortStableFunc(vs, func(x, y BindingView) int {
+		if c := strings.Compare(x.Account, y.Account); c != 0 {
+			return c
+		}
+		return strings.Compare(x.App, y.App)
+	})
+}
+
+// Roles lists the built-in roles, most powerful first, with their
+// permissions. Any member may read them.
+func (s *Service) Roles(ctx context.Context, a Actor) ([]RoleView, error) {
+	if err := needMember(a); err != nil {
+		return nil, err
+	}
+	out := []RoleView{}
+	for _, r := range []Role{RoleOwner, RoleAdmin, RoleDeployer, RoleViewer} {
+		out = append(out, RoleView{ID: r, Permissions: roleSet(r).Names()})
 	}
 	return out, nil
 }
 
-// target is the member named account in a's org; KindNotFound if there is
-// no such account or it is not a member.
-func (s *Service) target(ctx context.Context, tx *store.Store, org, account string) (store.Account, Role, error) {
+// target is the member named account in sc's org with its membership and
+// bindings; KindNotFound if there is no such account or it is not a
+// member.
+func (s *Service) target(ctx context.Context, tx *store.Store, sc *store.Scoped, account string) (store.Account, store.Member, []store.RoleBinding, error) {
+	notMember := serviceErr(KindNotFound, "%q is not a member of this organisation", account)
 	acc, err := tx.AccountByName(ctx, account)
 	if errors.Is(err, store.ErrNotFound) {
-		return store.Account{}, "", serviceErr(KindNotFound, "%q is not a member of this organisation", account)
+		return store.Account{}, store.Member{}, nil, notMember
 	}
 	if err != nil {
-		return store.Account{}, "", err
+		return store.Account{}, store.Member{}, nil, err
 	}
-	m, err := tx.Member(ctx, org, acc.ID)
+	m, err := sc.Member(ctx, acc.ID)
 	if errors.Is(err, store.ErrNotFound) {
-		return store.Account{}, "", serviceErr(KindNotFound, "%q is not a member of this organisation", account)
+		return store.Account{}, store.Member{}, nil, notMember
 	}
 	if err != nil {
-		return store.Account{}, "", err
+		return store.Account{}, store.Member{}, nil, err
 	}
-	return acc, Role(m.Role), nil
+	bs, err := sc.Bindings(ctx, acc.ID)
+	if err != nil {
+		return store.Account{}, store.Member{}, nil, err
+	}
+	return acc, m, bs, nil
 }
 
-// lastOwner refuses taking the owner role from the org's only owner.
-func lastOwner(ctx context.Context, tx *store.Store, org string) error {
-	ms, err := tx.Members(ctx, org)
+// ownsOrg reports whether bs hold the built-in owner role at organisation
+// scope.
+func ownsOrg(bs []store.RoleBinding) bool {
+	return slices.ContainsFunc(bs, func(b store.RoleBinding) bool {
+		return b.ScopeKind == store.ScopeKindOrg && b.RoleID == string(RoleOwner)
+	})
+}
+
+// managesTokens reports whether bs hold tokens.manage at organisation
+// scope: who may keep the integration tokens they created.
+func managesTokens(bs []store.RoleBinding) bool {
+	return slices.ContainsFunc(bs, func(b store.RoleBinding) bool {
+		return b.ScopeKind == store.ScopeKindOrg && roleSet(Role(b.RoleID)).Has(authz.TokensManage)
+	})
+}
+
+// lastOwner refuses taking the owner role at organisation scope from the
+// org's only member holding it.
+func lastOwner(ctx context.Context, sc *store.Scoped) error {
+	ms, err := sc.Members(ctx)
 	if err != nil {
 		return err
 	}
 	owners := 0
 	for _, m := range ms {
-		if Role(m.Role) == RoleOwner {
+		bs, err := sc.Bindings(ctx, m.AccountID)
+		if err != nil {
+			return err
+		}
+		if ownsOrg(bs) {
 			owners++
 		}
 	}
@@ -393,14 +539,16 @@ func lastOwner(ctx context.Context, tx *store.Store, org string) error {
 	return nil
 }
 
-// revokeMember revokes account's API tokens and UI sessions in org and,
-// with integrations, the integration tokens it created there.
-func revokeMember(ctx context.Context, tx *store.Store, org, account string, integrations bool) (tokens, sessions int, err error) {
-	if tokens, err = tx.RevokeTokens(ctx, org, account); err != nil {
+// revokeMember revokes account's API tokens and UI sessions in sc's org
+// and, with integrations, the integration tokens it created there. sc is
+// bound to tx.
+func revokeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, account string, integrations bool) (tokens, sessions int, err error) {
+	org := sc.Org()
+	if tokens, err = sc.RevokeTokens(ctx, account); err != nil {
 		return 0, 0, err
 	}
 	if integrations {
-		n, err := tx.RevokeIntegrationTokens(ctx, org, account)
+		n, err := sc.RevokeIntegrationTokens(ctx, account)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -418,77 +566,305 @@ type MemberChange struct {
 	SessionsRevoked int `json:"sessions_revoked"`
 }
 
-// SetMemberRole changes member account's role. It needs PermMembers
-// (owners); no one is given a role above the caller's role or the calling
-// token's perms, and the last owner is not demoted. The member's tokens and
+// actorBy is who a binding or an invite is made by: the acting account,
+// or the actor's name when it has none (the legacy owner token).
+func actorBy(a Actor) string {
+	if a.Account != "" {
+		return a.Account
+	}
+	return a.Name
+}
+
+// errNoApps refuses a role, or an invite, limited to an empty list of
+// apps: no app at all, never the organisation.
+var errNoApps = &ServiceError{Kind: KindInvalid, Message: "a role limited to apps needs at least one app"}
+
+// resolveApps returns the ids of the apps called names, without repeats,
+// for a granting access on them. An unknown app, and one a does not reach,
+// is KindNotFound `app "<name>" not found`, so a refusal never tells one
+// from the other. A principal that is no member of the organisation is
+// refused perm first: it reaches no app and has nothing to be hidden from.
+func resolveApps(ctx context.Context, st *store.Store, a Actor, perm authz.Permission, names []string) (ids, kept []string, err error) {
+	if len(names) == 0 {
+		return nil, nil, nil
+	}
+	if !a.Access.Member() || a.Access.Org != a.Org {
+		if err := needPerm(a, perm); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, n := range names {
+		if strings.TrimSpace(n) == "" {
+			return nil, nil, serviceErr(KindInvalid, "an app name is empty")
+		}
+		if slices.Contains(kept, n) {
+			continue
+		}
+		id, err := st.AppIDByName(ctx, a.Org, n)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && !reaches(a.Access, a.Org, id)) {
+			return nil, nil, appNotFound(n)
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("api: look up an app: %w", err)
+		}
+		ids, kept = append(ids, id), append(kept, n)
+	}
+	return ids, kept, nil
+}
+
+// grantable refuses p giving role r at each scope: the organisation when
+// ids is empty, else each app of ids (names are their names, for the
+// refusal). A granter needs every permission of r at the scope it gives r
+// at; at an app, r's organisation-only permissions do not apply (an app
+// binding never satisfies them), so they are not asked. what is the verb
+// of the refusal ("give the role", "invite as").
+func grantable(ctx context.Context, p authz.Principal, org string, r Role, ids, names []string, what string) error {
+	missing := func(app string) []string {
+		var miss []string
+		for _, perm := range authz.All() {
+			if !roleSet(r).Has(perm) || app != "" && perm.OrgOnly() {
+				continue
+			}
+			if !authorizer.Can(ctx, authz.Request{Principal: p, Permission: perm, Org: org, App: app}).Allow {
+				miss = append(miss, string(perm))
+			}
+		}
+		return miss
+	}
+	refuse := func(where string, miss []string) error {
+		noun := "permission"
+		if len(miss) > 1 {
+			noun = "permissions"
+		}
+		return serviceErr(KindForbidden, "forbidden: you cannot %s %s%s: it needs the %s %s, which your access or this token lacks",
+			what, r, where, strings.Join(miss, ", "), noun)
+	}
+	if len(ids) == 0 {
+		if miss := missing(""); len(miss) > 0 {
+			return refuse("", miss)
+		}
+		return nil
+	}
+	for i, id := range ids {
+		if miss := missing(id); len(miss) > 0 {
+			return refuse(fmt.Sprintf(" on %s", names[i]), miss)
+		}
+	}
+	return nil
+}
+
+// withAccess is bs with role r given at the organisation (ids empty:
+// replacing the organisation binding) or on each app of ids (replacing the
+// binding on that app); every other binding is kept as it is.
+func withAccess(bs []store.RoleBinding, r Role, ids []string, by string) []store.RoleBinding {
+	var out []store.RoleBinding
+	for _, b := range bs {
+		switch {
+		case len(ids) == 0 && b.ScopeKind == store.ScopeKindOrg:
+		case len(ids) > 0 && b.ScopeKind == store.ScopeKindApp && slices.Contains(ids, b.ScopeID):
+		default:
+			out = append(out, b)
+		}
+	}
+	if len(ids) == 0 {
+		return append(out, store.RoleBinding{RoleID: string(r), ScopeKind: store.ScopeKindOrg, CreatedBy: by})
+	}
+	for _, id := range ids {
+		out = append(out, store.RoleBinding{RoleID: string(r), ScopeKind: store.ScopeKindApp, ScopeID: id, CreatedBy: by})
+	}
+	return out
+}
+
+// sameBindings reports whether x and y bind the same roles at the same
+// scopes.
+func sameBindings(x, y []store.RoleBinding) bool {
+	key := func(bs []store.RoleBinding) []string {
+		out := make([]string, len(bs))
+		for i, b := range bs {
+			out[i] = b.RoleID + "\x00" + b.ScopeKind + "\x00" + b.ScopeID
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(key(x), key(y))
+}
+
+// changeAccess writes acc's new bindings bs in sc's org (sc bound to tx),
+// unless they are the old ones: the last organisation owner is never
+// removed or narrowed; the member's tokens and sessions in the org are
+// revoked, and the integration tokens it created when bs leave it without
+// tokens.manage. It reports whether anything changed.
+func changeAccess(ctx context.Context, tx *store.Store, sc *store.Scoped, acc store.Account, old, bs []store.RoleBinding) (MemberChange, bool, error) {
+	if sameBindings(old, bs) {
+		return MemberChange{}, false, nil
+	}
+	if ownsOrg(old) && !ownsOrg(bs) {
+		if err := lastOwner(ctx, sc); err != nil {
+			return MemberChange{}, false, err
+		}
+	}
+	if err := sc.SetBindings(ctx, acc.ID, bs); err != nil {
+		return MemberChange{}, false, err
+	}
+	var ch MemberChange
+	var err error
+	ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, !managesTokens(bs))
+	return ch, true, err
+}
+
+// SetMemberAccess gives member account role req.Role: on the organisation
+// when req.Apps is empty (replacing its organisation binding), else on
+// each named app (replacing its binding there); its other bindings stay.
+// It needs members.manage at organisation scope. An app the caller does
+// not reach answers as an unknown one. No one is given a role at a scope
+// where the caller (and the calling token) lacks one of its permissions,
+// and the last organisation owner is not narrowed. The member's tokens and
 // sessions in the org are revoked in the same transaction, and so are the
-// integration tokens it created when the new role is deployer or viewer.
-// Audited as member.role.
-func (s *Service) SetMemberRole(ctx context.Context, a Actor, account string, r Role) (MemberChange, error) {
+// integration tokens it created when it is left without tokens.manage.
+// Audited as member.access with the role and the apps (by name).
+func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, req AccessRequest) (MemberChange, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermMembers); err != nil {
+	if err := validRole(req.Role); err != nil {
 		return MemberChange{}, err
 	}
-	if err := validRole(r); err != nil {
+	if req.Apps != nil && len(req.Apps) == 0 {
+		// An empty list is no app at all, never the organisation.
+		return MemberChange{}, errNoApps
+	}
+	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersManage, req.Apps)
+	if err != nil {
+		return MemberChange{}, err
+	}
+	if err := needPerm(a, authz.MembersManage); err != nil {
+		return MemberChange{}, err
+	}
+	scope, err := s.scope(ctx, a, authz.MembersManage)
+	if err != nil {
 		return MemberChange{}, err
 	}
 	var ch MemberChange
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		cr, err := s.callerRole(ctx, tx, a)
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		sc := scope.In(tx)
+		p, err := freshAccess(ctx, tx, a)
 		if err != nil {
 			return err
 		}
-		if !(cr.Perms() & a.Perms).Has(r.Perms()) {
-			return serviceErr(KindForbidden, "forbidden: you cannot give the role %s, which is above your own role (%s) or this token", r, cr)
+		if !allows(p, a.Org, authz.MembersManage) {
+			return serviceErr(KindForbidden, "forbidden: this needs the %s permission", authz.MembersManage)
 		}
-		acc, old, err := s.target(ctx, tx, a.Org, account)
+		if err := grantable(ctx, p, a.Org, req.Role, ids, names, "give the role"); err != nil {
+			return err
+		}
+		acc, m, old, err := s.target(ctx, tx, sc, account)
 		if err != nil {
 			return err
 		}
-		if old == r {
-			return nil
-		}
-		if old == RoleOwner {
-			if err := lastOwner(ctx, tx, a.Org); err != nil {
-				return err
-			}
-		}
-		if err := tx.SetMember(ctx, a.Org, acc.ID, string(r)); err != nil {
+		var changed bool
+		if ch, changed, err = changeAccess(ctx, tx, sc, acc, old, withAccess(old, req.Role, ids, actorBy(a))); err != nil || !changed {
 			return err
 		}
-		// A deployer or viewer may not hold integration tokens.
-		if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, a.Org, acc.ID, r != RoleOwner && r != RoleAdmin); err != nil {
-			return err
+		apps := names
+		if apps == nil {
+			apps = []string{}
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "member.role", Target: account,
-			Data: map[string]any{"role": string(r), "from": string(old), "tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "member.access", Target: account,
+			Data: map[string]any{"role": string(req.Role), "apps": apps, "from": m.Role,
+				"tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
 		return err
 	})
-	return ch, memberErr("set member role", err)
+	return ch, memberErr("set member access", err)
+}
+
+// RemoveMemberAccess removes member account's binding on the app called
+// app, or its organisation binding when app is "". It needs
+// members.manage at organisation scope; an app the caller does not reach
+// answers as an unknown one. The member's last binding is not removed
+// (members remove does that), nor the last organisation owner's. The
+// member's tokens and sessions in the org are revoked as SetMemberAccess
+// revokes them. Audited as member.unset with the role and the app.
+func (s *Service) RemoveMemberAccess(ctx context.Context, a Actor, account, app string) (MemberChange, error) {
+	ctx = a.with(ctx)
+	var appNames []string
+	if app != "" {
+		appNames = []string{app}
+	}
+	ids, _, err := resolveApps(ctx, s.st, a, authz.MembersManage, appNames)
+	if err != nil {
+		return MemberChange{}, err
+	}
+	if err := needPerm(a, authz.MembersManage); err != nil {
+		return MemberChange{}, err
+	}
+	scope, err := s.scope(ctx, a, authz.MembersManage)
+	if err != nil {
+		return MemberChange{}, err
+	}
+	var ch MemberChange
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		sc := scope.In(tx)
+		p, err := freshAccess(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		if !allows(p, a.Org, authz.MembersManage) {
+			return serviceErr(KindForbidden, "forbidden: this needs the %s permission", authz.MembersManage)
+		}
+		acc, _, old, err := s.target(ctx, tx, sc, account)
+		if err != nil {
+			return err
+		}
+		var kept []store.RoleBinding
+		var removed []string
+		for _, b := range old {
+			if (len(ids) == 0 && b.ScopeKind == store.ScopeKindOrg) || (len(ids) > 0 && b.ScopeKind == store.ScopeKindApp && b.ScopeID == ids[0]) {
+				removed = append(removed, b.RoleID)
+				continue
+			}
+			kept = append(kept, b)
+		}
+		where := "the organisation"
+		if app != "" {
+			where = "app " + app
+		}
+		switch {
+		case len(removed) == 0:
+			return serviceErr(KindNotFound, "%q has no access to %s", account, where)
+		case len(kept) == 0:
+			return serviceErr(KindConflict, "this is %q's last access to the organisation; use members remove", account)
+		}
+		if ch, _, err = changeAccess(ctx, tx, sc, acc, old, kept); err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "member.unset", Target: account,
+			Data: map[string]any{"role": strings.Join(removed, ","), "app": app,
+				"tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
+		return err
+	})
+	return ch, memberErr("remove member access", err)
 }
 
 // removeMember removes acc from a's org unless it is the last owner,
 // revoking its tokens, sessions and the integration tokens it created, and
-// audits action.
-func (s *Service) removeMember(ctx context.Context, tx *store.Store, a Actor, account, action string) (MemberChange, error) {
-	acc, old, err := s.target(ctx, tx, a.Org, account)
+// audits action. sc is a's handle, bound to tx.
+func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, a Actor, account, action string) (MemberChange, error) {
+	acc, m, bs, err := s.target(ctx, tx, sc, account)
 	if err != nil {
 		return MemberChange{}, err
 	}
-	if old == RoleOwner {
-		if err := lastOwner(ctx, tx, a.Org); err != nil {
+	if ownsOrg(bs) {
+		if err := lastOwner(ctx, sc); err != nil {
 			return MemberChange{}, err
 		}
 	}
-	if err := tx.RemoveMember(ctx, a.Org, acc.ID); err != nil {
+	if err := sc.RemoveMember(ctx, acc.ID); err != nil {
 		return MemberChange{}, err
 	}
 	var ch MemberChange
-	if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, a.Org, acc.ID, true); err != nil {
+	if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, true); err != nil {
 		return MemberChange{}, err
 	}
 	_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: account,
-		Data: map[string]any{"role": string(old), "tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
+		Data: map[string]any{"role": m.Role, "tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
 	return ch, err
 }
 
@@ -498,13 +874,17 @@ func (s *Service) removeMember(ctx context.Context, tx *store.Store, a Actor, ac
 // transaction. Audited as member.remove.
 func (s *Service) RemoveMember(ctx context.Context, a Actor, account string) (MemberChange, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermMembers); err != nil {
+	if err := needPerm(a, authz.MembersManage); err != nil {
+		return MemberChange{}, err
+	}
+	sc, err := s.scope(ctx, a, authz.MembersManage)
+	if err != nil {
 		return MemberChange{}, err
 	}
 	var ch MemberChange
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		var err error
-		ch, err = s.removeMember(ctx, tx, a, account, "member.remove")
+		ch, err = s.removeMember(ctx, tx, sc.In(tx), a, account, "member.remove")
 		return err
 	})
 	return ch, memberErr("remove member", err)
@@ -515,19 +895,23 @@ func (s *Service) RemoveMember(ctx context.Context, a Actor, account string) (Me
 // Audited as member.leave.
 func (s *Service) LeaveOrg(ctx context.Context, a Actor) (MemberChange, error) {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return MemberChange{}, err
 	}
 	if a.Account == "" {
 		return MemberChange{}, serviceErr(KindForbidden, "forbidden: only an account can leave an organisation")
 	}
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return MemberChange{}, err
+	}
 	var ch MemberChange
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		acc, err := tx.Account(ctx, a.Account)
 		if err != nil {
 			return err
 		}
-		ch, err = s.removeMember(ctx, tx, a, acc.Name, "member.leave")
+		ch, err = s.removeMember(ctx, tx, sc.In(tx), a, acc.Name, "member.leave")
 		return err
 	})
 	return ch, memberErr("leave organisation", err)
@@ -542,10 +926,11 @@ func memberErr(what string, err error) error {
 	return fmt.Errorf("api: %s: %w", what, err)
 }
 
-// putInvite stores a new invite and audits it in auditOrg; the code is
+// putInvite stores a new invite through sc (nil for an operator invite,
+// which belongs to no organisation) and audits it in auditOrg; the code is
 // returned only here, and neither it nor its hash is audited. check (nil
 // for none) runs first in the same transaction and may refuse.
-func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, auditOrg, action string, data map[string]any,
+func (s *Service) putInvite(ctx context.Context, a Actor, sc *store.Scoped, inv store.Invite, auditOrg, action string, data map[string]any,
 	check func(tx *store.Store) error) (string, error) {
 	code, err := newToken()
 	if err != nil {
@@ -565,7 +950,11 @@ func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, audi
 				return err
 			}
 		}
-		if err := tx.PutInvite(ctx, inv); err != nil {
+		put := func() error { return tx.PutPlatformInvite(ctx, inv) }
+		if sc != nil {
+			put = func() error { return sc.In(tx).PutInvite(ctx, inv) }
+		}
+		if err := put(); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: auditOrg, Actor: a.Name, Action: action, Target: auditOrg, Data: data})
@@ -577,40 +966,56 @@ func (s *Service) putInvite(ctx context.Context, a Actor, inv store.Invite, audi
 	return code, nil
 }
 
-// CreateInvite issues a single-use invite to a's org with role r, valid
-// for InviteTTL. Owners and admins may invite, at most to their own role
-// and the calling token's perms.
-// The code is returned only here (the CLI and UI turn it into a link);
-// only its hash is stored. Audited as invite.create with the role and the
-// inviter.
-func (s *Service) CreateInvite(ctx context.Context, a Actor, r Role) (string, error) {
+// CreateInvite issues a single-use invite to a's org with role req.Role,
+// on the organisation (no apps) or on each named app, valid for InviteTTL.
+// It needs members.invite at organisation scope; an app the caller does
+// not reach answers as an unknown one, and no one is invited to a role at
+// a scope where the caller (and the calling token) lacks one of its
+// permissions. The code is returned only here (the CLI and UI turn it into
+// a link); only its hash is stored. Audited as invite.create with the
+// role, the apps (by name) and the inviter.
+func (s *Service) CreateInvite(ctx context.Context, a Actor, req InviteRequest) (string, error) {
 	if err := refuseAgent(a, "CreateInvite"); err != nil {
 		return "", err
 	}
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermWrite); err != nil {
+	r := req.Role
+	if req.Apps != nil && len(req.Apps) == 0 {
+		// An empty list is no app at all, never the organisation.
+		return "", errNoApps
+	}
+	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersInvite, req.Apps)
+	if err != nil {
+		return "", err
+	}
+	if err := needPerm(a, authz.MembersInvite); err != nil {
 		return "", err
 	}
 	if err := validRole(r); err != nil {
 		return "", err
 	}
-	// The caller's role is read in the invite's own transaction, so a
+	// The caller's access is read in the invite's own transaction, so a
 	// demotion cannot land between the check and the insert.
 	check := func(tx *store.Store) error {
-		cr, err := s.callerRole(ctx, tx, a)
+		p, err := freshAccess(ctx, tx, a)
 		if err != nil {
 			return err
 		}
-		if cr != RoleOwner && cr != RoleAdmin {
-			return serviceErr(KindForbidden, "forbidden: only owners and admins may invite")
+		if !allows(p, a.Org, authz.MembersInvite) {
+			return serviceErr(KindForbidden, "forbidden: this needs the %s permission", authz.MembersInvite)
 		}
-		if !(cr.Perms() & a.Perms).Has(r.Perms()) {
-			return serviceErr(KindForbidden, "forbidden: you cannot invite as %s, which is above your own role (%s) or this token", r, cr)
-		}
-		return nil
+		return grantable(ctx, p, a.Org, r, ids, names, "invite as")
 	}
-	return s.putInvite(ctx, a, store.Invite{OrgID: a.Org, Role: string(r)}, a.Org, "invite.create",
-		map[string]any{"role": string(r), "inviter": a.Name}, check)
+	sc, err := s.scope(ctx, a, authz.MembersInvite)
+	if err != nil {
+		return "", err
+	}
+	data := map[string]any{"role": string(r), "inviter": a.Name}
+	if len(names) > 0 {
+		data["apps"] = names
+	}
+	// No apps is the organisation: a nil limit, never an empty one.
+	return s.putInvite(ctx, a, sc, store.Invite{OrgID: a.Org, Role: string(r), Apps: ids}, a.Org, "invite.create", data, check)
 }
 
 // CreatePlatformInvite issues a single-use invite that makes an operator
@@ -622,38 +1027,31 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 		return "", err
 	}
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermOperator); err != nil {
+	if err := needOperator(a); err != nil {
 		return "", err
 	}
 	if err := checkReason(reason); err != nil {
 		return "", err
 	}
 	data := map[string]any{"inviter": a.Name, "org": a.Org, "reason": reason}
-	return s.putInvite(ctx, a, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data, nil)
-}
-
-// scopeNeeds is the least a holder of scope sc must be allowed: its
-// perms, except that admin asks for an admin's (an owner's admin token
-// then carries the owner's perms, as Clamp gives it).
-func scopeNeeds(sc Scope) Perm {
-	if sc == ScopeAdmin {
-		return adminPerms
-	}
-	return ScopePerms([]Scope{sc})
+	return s.putInvite(ctx, a, nil, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data, nil)
 }
 
 // CreateToken issues an API token in a's org. A personal token acts as the
-// calling account; an integration token belongs to no account and needs an
-// owner or admin. Either is refused, naming the scope, when a scope asks
-// for more than the caller's role or the calling token allows. The token
-// is returned only here; audited as token.create with its id, name, kind
-// and scopes.
+// calling account; an integration token belongs to no account and needs
+// tokens.manage (an owner's or admin's token with write or admin, or their
+// web session). Apps limits it to those apps (stored by id): an app the
+// caller does not reach now is refused as an unknown one, naming it. A
+// scope that asks for more than the caller's access, or the calling token,
+// allows (on each of the apps, when it is limited to apps) is refused,
+// naming the scope. The token is returned only here; audited as
+// token.create with its id, name, kind, scopes and apps.
 func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (string, error) {
 	if err := refuseAgent(a, "CreateToken"); err != nil {
 		return "", err
 	}
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return "", err
 	}
 	if err := checkName("token", req.Name, false); err != nil {
@@ -671,6 +1069,10 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	}
 	if req.Expires < 0 {
 		return "", serviceErr(KindInvalid, "a token's expiry must not be negative")
+	}
+	if req.Apps != nil && len(req.Apps) == 0 {
+		// An empty list is no app at all, never every app.
+		return "", serviceErr(KindInvalid, "a token limited to apps needs at least one app")
 	}
 	kind := kindPersonal
 	if req.Integration {
@@ -694,31 +1096,46 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	if req.Expires > 0 {
 		t.ExpiresAt = time.Now().Add(req.Expires).UTC()
 	}
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return "", err
+	}
 	if h := s.beforeGrantTx.Load(); h != nil {
 		(*h)()
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		// The caller's role is read in the token's own transaction, so a
+		// The caller's access is read in the token's own transaction, so a
 		// demotion cannot land between the check and the insert.
-		cr, err := s.callerRole(ctx, tx, a)
+		p, err := freshAccess(ctx, tx, a)
 		if err != nil {
 			return err
 		}
-		if req.Integration && cr != RoleOwner && cr != RoleAdmin {
-			return serviceErr(KindForbidden, "forbidden: only owners and admins may create integration tokens")
+		if req.Integration && !allows(p, a.Org, authz.TokensManage) {
+			return serviceErr(KindForbidden, "forbidden: creating an integration token needs the %s permission", authz.TokensManage)
 		}
-		limit := cr.Perms() & a.Perms
+		// The apps, by the caller's access now: one it does not reach
+		// answers as an unknown one.
+		now := a
+		now.Access = p
+		ids, apps, err := resolveApps(ctx, tx, now, authz.AppRead, req.Apps)
+		if err != nil {
+			return err
+		}
 		for _, sc := range req.Scopes {
-			if need := scopeNeeds(sc); !limit.Has(need) {
-				return serviceErr(KindForbidden, "forbidden: scope %q asks for more than your role (%s) or this token allows", sc, cr)
+			if !holdsAllOn(ctx, p, a.Org, scopeNeeds(sc), ids) {
+				return serviceErr(KindForbidden, "forbidden: scope %q asks for more than your access or this token allows", sc)
 			}
 		}
-		put, err := tx.PutAPIToken(ctx, t)
+		t.Apps = ids
+		put, err := sc.In(tx).PutAPIToken(ctx, t)
 		if err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "token.create", Target: req.Name,
-			Data: map[string]any{"id": put.ID, "kind": kind, "scopes": strings.Join(names, ",")}})
+		data := map[string]any{"id": put.ID, "kind": kind, "scopes": strings.Join(names, ",")}
+		if ids != nil {
+			data["apps"] = strings.Join(apps, ",")
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "token.create", Target: req.Name, Data: data})
 		return err
 	})
 	if err != nil {
@@ -727,18 +1144,86 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	return tok, nil
 }
 
-// Tokens lists the caller's own tokens in its org, or, for owners and
-// admins, every token of the org, with the account each acts as and who
+// TokenChoices is what a new-token form offers its caller: the scopes it
+// may put on a token and, for a caller holding none of them at
+// organisation scope (a member whose roles are on apps), the apps it
+// reaches, to which its token is limited, as `tokens create --app` names
+// them. Apps is nil when the token may cover every app.
+type TokenChoices struct {
+	Scopes []Scope
+	Apps   []string
+}
+
+// tokenFormScopes are the scopes a new-token form may offer, in order.
+var tokenFormScopes = []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeAdmin}
+
+// TokenChoices answers what a's new-token form offers (TokenChoices).
+// The scopes held at organisation scope come first: a caller holding any
+// is offered those, for every app. Otherwise the apps are those a reaches
+// and the scopes those it holds on every one of them (their organisation
+// permissions aside, which a token limited to apps never uses), so
+// CreateToken with those apps accepts each. The service checks the token
+// again when it is made.
+func (s *Service) TokenChoices(ctx context.Context, a Actor) (TokenChoices, error) {
+	if err := needMember(a); err != nil {
+		return TokenChoices{}, err
+	}
+	var out TokenChoices
+	for _, sc := range tokenFormScopes {
+		if a.HoldsAll(scopeNeeds(sc)) {
+			out.Scopes = append(out.Scopes, sc)
+		}
+	}
+	if len(out.Scopes) > 0 {
+		return out, nil
+	}
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return TokenChoices{}, err
+	}
+	apps, err := sc.Apps(ctx)
+	if err != nil {
+		return TokenChoices{}, fmt.Errorf("api: token choices: %w", err)
+	}
+	var ids []string
+	out.Apps = []string{}
+	for _, ap := range apps {
+		if strings.HasPrefix(ap.Name, "_") || !reaches(a.Access, a.Org, ap.ID) {
+			continue
+		}
+		ids, out.Apps = append(ids, ap.ID), append(out.Apps, ap.Name)
+	}
+	if len(ids) == 0 {
+		return TokenChoices{Apps: []string{}}, nil
+	}
+	for _, scope := range tokenFormScopes {
+		if holdsAllOn(ctx, a.Access, a.Org, scopeNeeds(scope), ids) {
+			out.Scopes = append(out.Scopes, scope)
+		}
+	}
+	return out, nil
+}
+
+// Tokens lists the caller's own tokens in its org, or, with tokens.manage,
+// every token of the org, with the account each acts as and who
 // created it. Never a token or its hash.
 func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return nil, err
 	}
-	manager := false
-	if cr, err := s.callerRole(ctx, s.st, a); err == nil {
-		manager = cr == RoleOwner || cr == RoleAdmin
+	manager, err := isManager(ctx, s.st, a)
+	if err != nil {
+		return nil, fmt.Errorf("api: tokens: %w", err)
 	}
-	ts, err := s.st.APITokens(ctx, a.Org)
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := sc.APITokens(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("api: tokens: %w", err)
+	}
+	appNames, err := appNamesIn(ctx, sc)
 	if err != nil {
 		return nil, fmt.Errorf("api: tokens: %w", err)
 	}
@@ -772,21 +1257,52 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 			continue
 		}
 		out = append(out, TokenView{ID: t.ID, Name: t.Name, Kind: t.Kind, Account: name(t.AccountID),
-			CreatedBy: name(t.CreatedBy), Scopes: t.Scopes, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, LastUsed: t.LastUsed})
+			CreatedBy: name(t.CreatedBy), Scopes: t.Scopes, Apps: appNames(t.Apps), CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
+			LastUsed: t.LastUsed})
 	}
 	return out, nil
 }
 
+// appNamesIn returns a function that names a limit's app ids by the apps
+// sc reaches: nil (every app) stays nil, and an id outside sc is left out,
+// so a listing never names an app outside the caller's scope; what is
+// left of a limit is never nil, so it never reads as every app.
+func appNamesIn(ctx context.Context, sc *store.Scoped) (func(ids []string) []string, error) {
+	as, err := sc.Apps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]string, len(as))
+	for _, a := range as {
+		byID[a.ID] = a.Name
+	}
+	return func(ids []string) []string {
+		if ids == nil {
+			return nil
+		}
+		out := []string{}
+		for _, id := range ids {
+			if n, ok := byID[id]; ok {
+				out = append(out, n)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}, nil
+}
+
 // RevokeToken deletes the token with id in a's org. A member may revoke
-// its own tokens; owners and admins any of the org's. Another's token is
+// its own tokens; with tokens.manage, any of the org's. Another's token is
 // KindNotFound to anyone else. Audited as token.revoke.
 func (s *Service) RevokeToken(ctx context.Context, a Actor, id string) error {
 	ctx = a.with(ctx)
-	if err := needPerm(a, PermRead); err != nil {
+	scope, err := s.memberScope(ctx, a)
+	if err != nil {
 		return err
 	}
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		t, err := tx.APITokenByID(ctx, a.Org, id)
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		sc := scope.In(tx)
+		t, err := sc.APITokenByID(ctx, id)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && t.Kind == kindBox) {
 			return serviceErr(KindNotFound, "no token %q", id)
 		}
@@ -794,16 +1310,15 @@ func (s *Service) RevokeToken(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if a.Account == "" || t.AccountID != a.Account {
-			cr, err := s.callerRole(ctx, tx, a)
-			var se *ServiceError
-			if err != nil && !errors.As(err, &se) {
+			manager, err := isManager(ctx, tx, a)
+			if err != nil {
 				return err
 			}
-			if err != nil || (cr != RoleOwner && cr != RoleAdmin) {
+			if !manager {
 				return serviceErr(KindNotFound, "no token %q", id)
 			}
 		}
-		if err := tx.DeleteAPIToken(ctx, a.Org, id); err != nil {
+		if err := sc.DeleteAPIToken(ctx, id); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "token.revoke", Target: t.Name,
@@ -858,16 +1373,36 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request, p princip
 }
 
 func (s *Server) handleSetMember(w http.ResponseWriter, r *http.Request, p principal) {
-	var req SetMemberRequest
+	var req AccessRequest
 	if !readJSON(w, r, &req) {
 		return
 	}
-	ch, err := s.SetMemberRole(r.Context(), p.as(r.Context()), r.PathValue("account"), req.Role)
+	ch, err := s.SetMemberAccess(r.Context(), p.as(r.Context()), r.PathValue("account"), req)
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ch)
+}
+
+// handleRemoveAccess answers DELETE /v1/org/members/{account}/access: the
+// binding on ?app=, or the organisation binding without it.
+func (s *Server) handleRemoveAccess(w http.ResponseWriter, r *http.Request, p principal) {
+	ch, err := s.RemoveMemberAccess(r.Context(), p.as(r.Context()), r.PathValue("account"), r.URL.Query().Get("app"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ch)
+}
+
+func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request, p principal) {
+	rs, err := s.Roles(r.Context(), p.as(r.Context()))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rs)
 }
 
 func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request, p principal) {
@@ -895,7 +1430,7 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request, p principa
 	if !readJSON(w, r, &req) {
 		return
 	}
-	code, err := s.CreateInvite(r.Context(), p.as(r.Context()), req.Role)
+	code, err := s.CreateInvite(r.Context(), p.as(r.Context()), req)
 	if err != nil {
 		serviceError(w, err)
 		return

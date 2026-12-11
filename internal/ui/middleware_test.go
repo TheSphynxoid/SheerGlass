@@ -77,7 +77,7 @@ func TestSignInWithAnAccount(t *testing.T) {
 	if !f.signedIn(t, c) {
 		t.Error("the session does not open a page")
 	}
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: "ui.sign_in"})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: "ui.sign_in"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestTokensCannotSignIn(t *testing.T) {
 	}
 	itok := "integration-token-for-the-sign-in-test"
 	sum := sha256.Sum256([]byte(itok))
-	if _, err := f.st.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: fixtureOrg,
+	if _, err := allApps(f.st, fixtureOrg).PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: fixtureOrg,
 		Kind: "integration", Name: "ci", Scopes: []string{"admin"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +210,8 @@ func TestSessionStoredHashed(t *testing.T) {
 	if !f.signedIn(t, f.client) {
 		t.Fatal("not signed in")
 	}
-	db := f.st.DB()
-	tables, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table'`)
+	db := store.Unscoped(f.st, "test")
+	tables, err := db.QueryContext(context.Background(), `SELECT name FROM sqlite_master WHERE type='table'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestSessionStoredHashed(t *testing.T) {
 	tables.Close()
 	needles := map[string]string{"session cookie": f.cookie, "owner token": f.owner, "CSRF token": session.CSRFToken(f.cookie)}
 	for _, tbl := range names {
-		rows, err := db.Query(`SELECT * FROM "` + tbl + `"`)
+		rows, err := db.QueryContext(context.Background(), `SELECT * FROM "`+tbl+`"`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -289,7 +289,7 @@ func TestSignOutEverywhere(t *testing.T) {
 	if _, err := f.sessions.Lookup(context.Background(), otherCookie); err == nil {
 		t.Error("the other browser's session is still stored")
 	}
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: "ui.sign_out_all"})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: "ui.sign_out_all"})
 	if err != nil {
 		t.Fatal(err)
 	}

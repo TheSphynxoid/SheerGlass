@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
@@ -165,29 +166,22 @@ func logSelection(frags map[string]model.Assignment, app, name string) (map[stri
 	return out, lf, sel
 }
 
-// logContainers is logSelection of app's stored fragments: by node ID,
-// the containers a read of name reads on each node holding app, the
-// store's filter, and a follow's selector.
-func (s *Service) logContainers(ctx context.Context, org, app, name string) (map[string][]NodeLogsContainer, telemetry.LogsFilter, NodeLogs, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, org, app)
+// logContainers is logSelection of app's stored fragments, read through
+// sc (the reader's handle): by node ID, the containers a read of name
+// reads on each node holding app, the store's filter, and a follow's
+// selector. An app outside sc's apps holds none.
+func (s *Service) logContainers(ctx context.Context, sc *store.Scoped, app, name string) (map[string][]NodeLogsContainer, telemetry.LogsFilter, NodeLogs, error) {
+	rows, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return nil, telemetry.LogsFilter{}, NodeLogs{}, err
 	}
-	defer rows.Close()
 	frags := map[string]model.Assignment{}
-	for rows.Next() {
-		var node, raw string
-		if err := rows.Scan(&node, &raw); err != nil {
-			return nil, telemetry.LogsFilter{}, NodeLogs{}, err
-		}
+	for _, r := range rows {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			return nil, telemetry.LogsFilter{}, NodeLogs{}, fmt.Errorf("fragment %s on %s: %w", app, node, err)
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return nil, telemetry.LogsFilter{}, NodeLogs{}, fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
 		}
-		frags[node] = f
-	}
-	if err := rows.Err(); err != nil {
-		return nil, telemetry.LogsFilter{}, NodeLogs{}, err
+		frags[r.node] = f
 	}
 	cs, lf, sel := logSelection(frags, app, name)
 	return cs, lf, sel, nil
@@ -201,7 +195,8 @@ func (s *Service) logContainers(ctx context.Context, org, app, name string) (map
 // One that does not, or refuses, or whose answer is cut, shows as a
 // "# node <name> ..." line. The read ends when ctx ends or the caller
 // closes it; the caller must do one of the two (or read to the end).
-func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, since time.Duration, until time.Time, nodes []string) (io.ReadCloser, error) {
+func (s *Service) readNodeLogs(ctx context.Context, sc *store.Scoped, app, service string, since time.Duration, until time.Time, nodes []string) (io.ReadCloser, error) {
+	org := sc.Org()
 	if err := checkLogsTarget(app, service); err != nil {
 		return nil, err
 	}
@@ -217,7 +212,7 @@ func (s *Service) readNodeLogs(ctx context.Context, org, app, service string, si
 	if len(uniq) == 0 {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
-	cs, _, _, err := s.logContainers(ctx, org, app, service)
+	cs, _, _, err := s.logContainers(ctx, sc, app, service)
 	if err != nil {
 		return nil, err
 	}
@@ -294,8 +289,9 @@ const logsStoreDown = "# the telemetry store did not answer; reading its node in
 // none of the app now, for its history (an app removed or moved off the
 // node). A store that cannot be opened is logged, and the telemetry node
 // is read like the others, after logsStoreDown.
-func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, org, app, service string, since time.Duration, until time.Time) (io.ReadCloser, error) {
-	cs, lf, _, err := s.logContainers(ctx, org, app, service)
+func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *telemetry.Query, sc *store.Scoped, app, service string, since time.Duration, until time.Time) (io.ReadCloser, error) {
+	org := sc.Org()
+	cs, lf, _, err := s.logContainers(ctx, sc, app, service)
 	if err != nil {
 		return nil, err
 	}
@@ -307,12 +303,12 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	}
 	slices.Sort(holding)
 	if q == nil {
-		return s.readNodeLogs(ctx, org, app, service, since, until, holding)
+		return s.readNodeLogs(ctx, sc, app, service, since, until, holding)
 	}
 	store, err := q.Logs(ctx, org, app, lf, since, until)
 	if err != nil {
 		storeError(err) // logged; the output carries no detail
-		rc, err := s.readNodeLogs(ctx, org, app, service, since, until, holding)
+		rc, err := s.readNodeLogs(ctx, sc, app, service, since, until, holding)
 		if err != nil {
 			return nil, err
 		}
@@ -327,7 +323,7 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	if tp := telemetryNode(snap, nodes); tp != nil {
 		others = slices.DeleteFunc(slices.Clone(holding), func(n string) bool { return n == tp.nodeID })
 	}
-	nodeLines, err := s.readNodeLogs(ctx, org, app, service, since, until, others)
+	nodeLines, err := s.readNodeLogs(ctx, sc, app, service, since, until, others)
 	if err != nil {
 		store.Close()
 		return nil, err

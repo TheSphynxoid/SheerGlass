@@ -303,6 +303,14 @@ listed.
   but its audit chain is append-only and is kept, under an org id no
   organisation has any more. Fix: decide on retention (export, then purge
   after a period) once there is an audit export.
+- **An app-scoped reader sees the gaps in the audit chain.** `/v1/audit`
+  answers a principal holding `audit.read` on some apps only, listing the
+  entries about those apps. Each entry carries its `Seq` and `PrevHash`, so
+  the gaps between them show how much of the organisation's activity
+  happens outside the reader's apps, and when. No app is named. Fix, if it
+  matters: renumber the entries in the answer for a reader below
+  organisation scope, and leave out `PrevHash` (it cannot verify a partial
+  chain anyway).
 - **Refused sign-ins are audited without a bound.** Each refusal appends
   `signin.refuse` to the `_platform` log, including from an address that is
   already limited. Fix: coalesce refusals per address and window.
@@ -318,12 +326,14 @@ listed.
   and key IPv6 addresses by /64.
 - **Only the member-only methods check membership.** The service refuses
   an operator who is not a member of the org env, logs, run output, copy
-  out, secrets, settings and the org's audit log (`requireMember`). The
-  other reads take an org id, not an actor, and check nothing: today no
-  principal reaches an org it is not a member of (a token's org is a
-  membership, a platform token has none), but the UI's org switcher goes
-  through an actor, and those reads should audit an operator's
-  visit to another org in `_platform`. Fix: pass the actor to every read.
+  out, secrets, settings and the org's audit log (`requireMember`). Most
+  reads take an actor since scoped access (v0.15.0), but a few
+  organisation reads still take an org id and check nothing themselves
+  (`Nodes`, `Zones`, `UpdateInfo`, `SelfBackupTarget`): their routes do.
+  Today no principal reaches an org it is not a member of (a token's org
+  is a membership, a platform token has none), but those reads should
+  audit an operator's visit to another org in `_platform`. Fix: pass the
+  actor to every read.
 - **A run's command is shown to anyone who reads the org.** `RunInfo` and
   run listings carry env and secret names only, never their values, but
   the command line as typed (and a redacted error) is shown with read; a
@@ -405,12 +415,6 @@ listed.
   `/v1/account/totp` differs by a few milliseconds between its refusals.
   Neither is exploitable without an invite or a password, and sign-in
   itself answers one way for every reason.
-- **An existing account cannot join another organisation.** Accepting an
-  invite always creates a new account, so a person in two organisations
-  needs two accounts, or creates the second organisation themselves. Fix:
-  let a signed-in account accept an organisation invite (`accept-invite`
-  with the account's token, and the invite page when signed in), adding
-  the membership instead of an account.
 - **`claim-owner` still opens the database with migrations.** Unlike
   `box-token` and `revoke-legacy-tokens`, a newer `claim-owner` run on a
   database restored to an older schema would migrate it. Low risk (it runs
@@ -427,9 +431,106 @@ listed.
   had a node cannot be deleted.** Deployment, run and fragment rows stay
   under the dead org id, and nothing removes nodes. Fix: delete or archive
   them in `orgs delete`, and a way to detach a node.
-- **Dismissing the checklist needs the secrets permission** because it is
-  saved as a setting, so a deployer cannot dismiss it. Fix: a narrower
-  method.
+- **Dismissing the checklist needs `settings.write` at organisation
+  scope** because it is saved as a setting, so a deployer, or a member
+  whose roles are on apps, cannot dismiss it. Fix: a narrower method.
+- **`members unset` needs `--app`.** The CLI cannot drop only a member's
+  organisation role and keep their app roles, though the API can
+  (`DELETE /v1/org/members/{account}/access` without `app`). Fix: an
+  `--org` flag on `members unset`.
+
+## Scoped access (v0.15.0)
+
+- **`members.role` and `perm_legacy_test.go` stay for one release.**
+  `members.role` is still written, kept to the member's one organisation
+  role (or empty), so that a release before v0.15.0 reads no wider access
+  after going back; `internal/api/perm_legacy_test.go` freezes v0.14.0's
+  checks for the equivalence tests. Fix: drop both in v0.16.0.
+- **Audit entries from before v0.15.0 are matched to an app by name.**
+  They carry no app id, so an app-scoped reader sees the older entries
+  whose target is one of their apps' names (current or former). Entries
+  written since carry the app's id. Until A2c an app deleted and made
+  again under the same name is the same app: its `apps` row is never
+  deleted and `EnsureApp` reuses the name's id, so its bindings, limits
+  and audit entries carry over. Fix (A2c): app delete and rename delete
+  or move the `apps` row and its bindings and limits; then stop the name
+  match at the deletion.
+- **Actions written before v0.6.0 cannot be classified.** The name match
+  leaves out the organisation's own actions (`audit.OrgActionFamilies`),
+  checked against every release from v0.6.0 on. Builds before v0.6.0 are
+  not in this repository's history, so an action only they wrote, of an
+  organisation entry whose target equals an app's name, would be shown to
+  that app's readers. Fix: none planned; no box is known to hold such
+  entries.
+- **`volume_usage` rows are matched to an app by volume name.** The table
+  has no app column: a volume's use is found by its name,
+  `sg-<app>-<resource>`, which can collide across apps (app `a` with
+  resource `b-c` and app `a-b` with resource `c` both give `sg-a-b-c`), so
+  one app's figure can include another's. Older than scoped access. Fix:
+  stored object names per app (A2b).
+- **A mixed-role member is offered only `read` on the Tokens page.** A
+  viewer on the organisation and admin on x gets the organisation's
+  scopes first (`TokenChoices`). Fix: offer the scopes of the apps
+  ticked; today `tokens create --app x --scope deploy` gives more.
+- **An app-limited token can leave the organisation.** `LeaveOrg` (a
+  member route) is not narrowed by the limit, and it removes the person
+  and revokes all their tokens. Fix: require a token without an app
+  limit, or hold it.
+- **A misspelt `?app=` removes the organisation role.**
+  `DELETE /v1/org/members/{account}/access` with no `app` (its name
+  misspelt, say `?apps=x`) removes the role on the organisation, and the
+  hold summary for
+  `RemoveMemberAccess` always says "to an app". Fix: name the account
+  and the scope in the summary; consider an explicit `?scope=org`.
+- **`login --agent --app <bad name>` prints only `invalid_target`.**
+  Fix: `deviceErr` shows the server's description.
+- **`JoinOrg` counts attempts per account only.** `accept-invite` counts
+  per address too. Codes are 256-bit, so this is low. Fix: count both.
+- **The operator's Organisations page shows `members.role`.** It is
+  empty for a member whose roles are on apps alone
+  (`platform.go`). Fix: show the bindings.
+- **An older CLI's `members` lists one unlabelled row per binding.**
+- **`loadAccessIn` trusts the bindings over `members.role`.** After
+  v0.14.0 ran on the v0.15.0 database (unsupported, documented), v0.15.0
+  ignores member changes made meanwhile. Fix: fail closed when
+  `members.role` differs from the role the bindings give (exactly one
+  organisation built-in, else empty), if it cannot lock out a member
+  with two organisation roles.
+- **Org-owned rows are guarded by the permission, not the handle.** An
+  app-scoped handle still reads (and, if asked, writes) members, tokens,
+  grants, holds, invites, settings and role bindings; `StoreScope` and
+  the member-kind methods keep such a member off them. Fix: say so in the
+  `Scoped` and `OwnedTables` docs and in AGENTS.md's store bullet.
+- **Tests to add (scoped access).**
+  - The leak test seeds `refresh_tokens` and `oauth_codes` for both
+    organisations and checks `RevokeGrants` leaves the other one's.
+  - Named two-org, two-app tests for `backfillFragment`,
+    `firstDeployments`, the `queueBackup` insert and `nodeImportRow`.
+  - Settings `Load`, `Commit`, `SaveReadOnly` and `Empty` on an
+    app-scoped handle (expect a refusal).
+  - `TestMigration0020`: an app with overrides only, a box token, and
+    `Verify` over a migrated v2 chain.
+  - `checkReached` per fixture; `TestOrgActionFamilies` with a wider
+    regex; `Rescope` through a local interface.
+  - Joining: `TestExistingAccountJoins` captures the log; `CreateOrg`
+    approved then replayed; an app invite whose apps are gone.
+  - Sign-in: a viewer on the organisation and admin on x acts only on x;
+    a crafted UI post `apps=<another app>` answers 404; a `TokenChoices`
+    unit test.
+  - `pipes_test`: redact the values in failure messages, compare bodies
+    for pseudo-apps, agent holds on y against an unknown app, and the
+    `_platform` refusal of a non-operator before the app is resolved.
+- **Small leftovers (scoped access).** `Generate` checks n before the
+  scope; `sessions.go`'s `max` shadows the builtin; `EndSession` shows an
+  empty name as the owner; docs/agents.md has over-long lines in the held
+  request list and the approvals paragraph.
+- **Custom roles, teams and environments are not built.** The schema has
+  `roles` and `role_permissions` and a binding names a kind of principal,
+  but only the four built-in roles exist, a principal is always an
+  account, and an app has no environments. A custom role would need two
+  things checked: the UI's gates ask for a viewer's whole set (see UI), and
+  an organisation role without `app.read` would make a refusal on an app
+  outside scope differ from one on an unknown app.
 
 ## Runs and jobs
 
@@ -450,11 +551,12 @@ listed.
   frees a network whose subnet change was refused, the agent applies the
   assignment again after its current long-poll returns (up to about 30
   seconds), not at once.
-- **The route permission check reads names, not types.** It follows a
-  handler's calls by name, so a struct field named like a service method
-  counts as a call (listed with a reason in `notServiceCalls` in the UI's
-  test), and node routes are only checked to sit under `/v1/nodes/{id}/`:
-  their handlers share names with store methods.
+- **The API's route permission check reads names, not types.** It follows
+  a handler's calls by name, so a selector named like a service method
+  counts as a call (listed with a reason in `apiNotServiceCalls`), and node
+  routes are only checked to sit under `/v1/nodes/{id}/`: their handlers
+  share names with store methods. The UI's check is typed (it sees calls
+  on `UI.svc` alone, `TestServiceOnlyInUISvc`).
 - **The route check sees only service calls.** A handler that reads or
   writes through `s.st`, `s.vault` or `s.log` directly is not seen by the
   static permission check; only calls to exported `*Service` methods are.
@@ -528,6 +630,12 @@ listed.
   polls within 300 ms, which a loaded machine (other packages testing in
   parallel) can push out of range. Fix: count from a fake clock or widen
   the bounds.
+- **`TestRunWorkerTimeout` is flaky under load.** It gives a run a 150 ms
+  deadline and expects exactly one container stop; under a full parallel
+  `go test ./...` it has failed with `stops = []` (the run finished as
+  timed out, or was removed, without a recorded stop). It passes alone.
+  Fix: drive the deadline from a fake clock, or wait for the stop before
+  asserting.
 - **A streak of skips is one record, dated at its first skip.** Skips
   from separate outages with no run between them merge, and `runs` does
   not say how long a streak lasted. Fix: keep a count and the last time on
@@ -571,6 +679,32 @@ listed.
 - **The stream code depends on vendored htmx and sse-extension internals.**
   The hidden-tab pause and focus restore rely on htmx 2.0.11 and sse 2.2.4.
   Re-check them on any upgrade.
+- **App-scoped members (A2a Task 19 leftovers).**
+  - Filling in a secret an agent asked for (`POST /approvals/{id}/fill`)
+    needs `secrets.write` at organisation scope: the route names no app, so
+    it cannot ask for the hold's app. Fix: a record-kind route that reads
+    the hold's app before the check.
+  - An operator who is app-scoped in the session's organisation sees no
+    update notice on `/platform` (the notice is read through the
+    orgReader gate). A platform-only session sees it.
+  - The Members page's "Give a role" and invite forms tick only deployed
+    apps (Service.Apps); an app that holds only secrets is named with
+    `members set --app`.
+  - The gates (`internal/ui/gates.go`) ask for the viewer's whole set at
+    organisation scope or on the app: right for the built-in roles; a
+    custom role lacking one of them would lose the gated parts.
+  - The reach checks follow calls and method values where they are
+    written, not function values: a closure kept in a field (`UI.series`,
+    set by tests) or a package function passed by name and called later is
+    not followed into. `TestServiceOnlyInUISvc` keeps the service in
+    `UI.svc`, so such a closure's own `u.svc` call is still in the source,
+    but no route is charged with it.
+  - The stored-gate check (`TestGatesOnlyFromTheirConstructors`) sees a
+    gate kept in a field, a package variable, or an `any`, interface or
+    function slot where it is written, but not a helper that takes an
+    `any` and stores it globally: a gate passed to such a helper escapes
+    the check, the same class as the function-value gap above. Fix, if a
+    helper like that appears: follow `any` arguments into the callee.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 
@@ -895,9 +1029,7 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   endpoint holding user data). An organisation holds every env change with
   `agents.extra_risky: ["SetEnv", "ResetEnv"]`. Fix if it bites: hold a
   host-like value in any app.
-- **The risk table's remaining gaps.** `CreateOrg` is not held (the person
-  becomes owner; check it against any per-account organisation limit).
-  `Logs` is not held (an app that logs its secrets leaks them; accepted as
+- **The risk table's remaining gaps.** `Logs` is not held (an app that logs its secrets leaks them; accepted as
   day-to-day work). A job's schedule alone changing is not a change that
   holds a deploy.
 - **Clocks.** `DecideHold`, `FinishHold`, `FillSecret` and `holdGate` use

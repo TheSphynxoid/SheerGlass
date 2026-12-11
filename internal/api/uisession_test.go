@@ -6,11 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 )
 
 // A UI session acts as its account with its role's perms in its
-// organisation, read each time: an operator also holds PermOperator; a
+// organisation, read each time: an operator also holds the operator flag; a
 // non-member, an unknown account and an org-less session are not valid.
 func TestSessionActor(t *testing.T) {
 	f, clock := signInFixture(t)
@@ -21,10 +22,10 @@ func TestSessionActor(t *testing.T) {
 	oid, _ := operatorAccount(t, f, clock, "opal")
 
 	a, err := svc.SessionActor(ctx, vid, org)
-	if err != nil || a.Name != "vera" || a.Account != vid || a.Org != org || a.Source != SourceUI || a.Perms != RoleViewer.Perms() {
+	if err != nil || a.Name != "vera" || a.Account != vid || a.Org != org || a.Source != SourceUI || orgSet(a.Access, org) != roleSet(RoleViewer) || a.Operator {
 		t.Fatalf("viewer = %+v, %v", a, err)
 	}
-	if a, err := svc.SessionActor(ctx, aid, org); err != nil || a.Perms != RoleAdmin.Perms() || a.Perms.Has(PermMembers) {
+	if a, err := svc.SessionActor(ctx, aid, org); err != nil || orgSet(a.Access, org) != roleSet(RoleAdmin) || a.Holds(authz.MembersManage) {
 		t.Errorf("admin = %+v, %v", a, err)
 	}
 	// An operator who is not a member of the org is refused: a session acts
@@ -32,17 +33,17 @@ func TestSessionActor(t *testing.T) {
 	if _, err := svc.SessionActor(ctx, oid, org); !IsUnauthenticated(err) {
 		t.Errorf("a non-member operator: err = %v", err)
 	}
-	if err := f.st.SetMember(ctx, org, oid, string(RoleViewer)); err != nil {
+	if err := allApps(f.st, org).SetMember(ctx, oid, string(RoleViewer), ""); err != nil {
 		t.Fatal(err)
 	}
-	if a, err := svc.SessionActor(ctx, oid, org); err != nil || !a.Perms.Has(PermRead|PermOperator) || a.Perms.Has(PermWrite) {
+	if a, err := svc.SessionActor(ctx, oid, org); err != nil || !a.Holds(authz.OrgRead) || !a.Operator || a.Holds(authz.OrgWrite) {
 		t.Errorf("a viewer operator = %+v, %v", a, err)
 	}
 	// The role is read at each call.
-	if err := f.st.SetMember(ctx, org, vid, string(RoleOwner)); err != nil {
+	if err := allApps(f.st, org).SetMember(ctx, vid, string(RoleOwner), ""); err != nil {
 		t.Fatal(err)
 	}
-	if a, err := svc.SessionActor(ctx, vid, org); err != nil || !a.Perms.Has(PermMembers) {
+	if a, err := svc.SessionActor(ctx, vid, org); err != nil || !a.Holds(authz.MembersManage) {
 		t.Errorf("a promoted viewer = %+v, %v", a, err)
 	}
 	for name, c := range map[string][2]string{"unknown account": {"nobody", org}, "no account": {"", org}, "no org": {vid, ""}, "other org": {vid, "elsewhere"}} {
@@ -79,7 +80,7 @@ func TestConfirmSignIn(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestConfirmSignIn(t *testing.T) {
 }
 
 // A session of PlatformSessionOrg is an operator's of no organisation: the
-// actor has PermOperator alone and no org; an account that is not an
+// actor has the operator flag alone and no org; an account that is not an
 // operator is not valid there, and nor is one that stopped being one.
 func TestSessionActorOfNoOrganisation(t *testing.T) {
 	f, clock := signInFixture(t)
@@ -134,7 +135,7 @@ func TestSessionActorOfNoOrganisation(t *testing.T) {
 	vid, _ := newAccount(t, f, clock, "vera", danaPassword, RoleViewer)
 	oid, _ := operatorAccount(t, f, clock, "opal")
 	a, err := svc.SessionActor(ctx, oid, PlatformSessionOrg)
-	if err != nil || a.Org != "" || a.Name != "opal" || a.Account != oid || a.Source != SourceUI || a.Perms != PermOperator {
+	if err != nil || a.Org != "" || a.Name != "opal" || a.Account != oid || a.Source != SourceUI || a.Access.Member() || !a.Operator {
 		t.Fatalf("an operator of no organisation = %+v, %v", a, err)
 	}
 	if _, err := svc.SessionActor(ctx, vid, PlatformSessionOrg); !IsUnauthenticated(err) {
@@ -182,7 +183,7 @@ func TestPendingInvitesAndPlatformInviteReason(t *testing.T) {
 	if n, err := svc.PendingInvites(ctx, op); err != nil || n != before {
 		t.Errorf("after accepting: PendingInvites = %d, %v; want %d", n, err, before)
 	}
-	viewer := Actor{Org: org, Name: "vera", Perms: PermRead}
+	viewer := Actor{Org: org, Name: "vera", Access: testAccess(org, "", RoleViewer)}
 	if _, err := svc.PendingInvites(ctx, viewer); kindOf(err) != KindForbidden {
 		t.Errorf("a viewer: err = %v, want forbidden", err)
 	}

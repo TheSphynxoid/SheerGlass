@@ -81,13 +81,6 @@ func openDB(path string) (*sql.DB, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// DB exposes the underlying handle so other packages can run their own queries.
-func (s *Store) DB() *sql.DB { return s.db }
-
-// Q returns the executor bound to this store (the transaction inside Tx), so
-// other packages can join a transaction opened with Tx.
-func (s *Store) Q() Querier { return s.q }
-
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
@@ -181,20 +174,38 @@ func fromTS(n int64) time.Time {
 }
 
 // PutSpec stores a new version of an app's spec and returns its version.
-func (s *Store) PutSpec(ctx context.Context, org, app string, raw []byte, digest string) (int, error) {
+// It makes the app's apps row first, in the same transaction, so a new
+// app is in every scoped list from its first spec.
+func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte, digest string) (int, error) {
 	var v int
-	err := s.q.QueryRowContext(ctx, `INSERT INTO specs(org_id,app,version,raw,digest,created_at)
-		SELECT ?,?,COALESCE(MAX(version),0)+1,?,?,? FROM specs WHERE org_id=? AND app=?
-		RETURNING version`, org, app, raw, digest, time.Now().UnixNano(), org, app).Scan(&v)
-	return v, err
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		if _, err := tx.EnsureApp(ctx, app); err != nil {
+			return err
+		}
+		if err := tx.Q().QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0)+1 FROM specs
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app`,
+			sql.Named("app", app)).Scan(&v); err != nil {
+			return err
+		}
+		_, err := tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw,digest,created_at)
+			VALUES(@sg_org,@app,@version,@raw,@digest,@at)`,
+			sql.Named("app", app), sql.Named("version", v), sql.Named("raw", raw), sql.Named("digest", digest),
+			sql.Named("at", time.Now().UnixNano()))
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return v, nil
 }
 
 // LatestSpec returns the newest spec for an app.
-func (s *Store) LatestSpec(ctx context.Context, org, app string) ([]byte, int, error) {
+func (sc *Scoped) LatestSpec(ctx context.Context, app string) ([]byte, int, error) {
 	var raw []byte
 	var v int
-	err := s.q.QueryRowContext(ctx, `SELECT raw,version FROM specs WHERE org_id=? AND app=?
-		ORDER BY version DESC LIMIT 1`, org, app).Scan(&raw, &v)
+	err := sc.Q().QueryRowContext(ctx, `SELECT raw,version FROM specs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
+		ORDER BY version DESC LIMIT 1`, sql.Named("app", app)).Scan(&raw, &v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, ErrNotFound
 	}
@@ -202,9 +213,11 @@ func (s *Store) LatestSpec(ctx context.Context, org, app string) ([]byte, int, e
 }
 
 // Spec returns one version of an app's spec; ErrNotFound if there is none.
-func (s *Store) Spec(ctx context.Context, org, app string, version int) ([]byte, error) {
+func (sc *Scoped) Spec(ctx context.Context, app string, version int) ([]byte, error) {
 	var raw []byte
-	err := s.q.QueryRowContext(ctx, `SELECT raw FROM specs WHERE org_id=? AND app=? AND version=?`, org, app, version).Scan(&raw)
+	err := sc.Q().QueryRowContext(ctx, `SELECT raw FROM specs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND version=@version`,
+		sql.Named("app", app), sql.Named("version", version)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -217,17 +230,34 @@ type Override struct {
 	At                 time.Time
 }
 
-// PutOverride sets (or replaces) an override.
-func (s *Store) PutOverride(ctx context.Context, org, app, path, value, actor string) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,?,?,?,?)
-		ON CONFLICT(org_id,app,path) DO UPDATE SET value=excluded.value, actor=excluded.actor, at=excluded.at`,
-		org, app, path, value, actor, time.Now().UnixNano())
-	return err
+// PutOverride sets (or replaces) an override. It makes the app's apps row
+// first, in the same transaction, as PutSpec does.
+func (sc *Scoped) PutOverride(ctx context.Context, app, path, value, actor string) error {
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		if _, err := tx.EnsureApp(ctx, app); err != nil {
+			return err
+		}
+		at := time.Now().UnixNano()
+		res, err := tx.Q().ExecContext(ctx, `UPDATE overrides SET value=@value, actor=@actor, at=@at
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND path=@path`,
+			sql.Named("value", value), sql.Named("actor", actor), sql.Named("at", at), sql.Named("app", app), sql.Named("path", path))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(@sg_org,@app,@path,@value,@actor,@at)`,
+			sql.Named("app", app), sql.Named("path", path), sql.Named("value", value), sql.Named("actor", actor), sql.Named("at", at))
+		return err
+	})
 }
 
 // DeleteOverride removes an override; ErrNotFound if there is none.
-func (s *Store) DeleteOverride(ctx context.Context, org, app, path string) error {
-	res, err := s.q.ExecContext(ctx, `DELETE FROM overrides WHERE org_id=? AND app=? AND path=?`, org, app, path)
+func (sc *Scoped) DeleteOverride(ctx context.Context, app, path string) error {
+	res, err := sc.Q().ExecContext(ctx, `DELETE FROM overrides
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND path=@path`,
+		sql.Named("app", app), sql.Named("path", path))
 	if err != nil {
 		return err
 	}
@@ -240,8 +270,10 @@ func (s *Store) DeleteOverride(ctx context.Context, org, app, path string) error
 }
 
 // Overrides lists an app's overrides ordered by path.
-func (s *Store) Overrides(ctx context.Context, org, app string) ([]Override, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT path,value,actor,at FROM overrides WHERE org_id=? AND app=? ORDER BY path`, org, app)
+func (sc *Scoped) Overrides(ctx context.Context, app string) ([]Override, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT path,value,actor,at FROM overrides
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app ORDER BY path`,
+		sql.Named("app", app))
 	if err != nil {
 		return nil, err
 	}
@@ -460,8 +492,13 @@ type Deployment struct {
 	Warnings []string
 }
 
-// PutDeployment inserts or updates a deployment keyed by (OrgID, ID).
-func (s *Store) PutDeployment(ctx context.Context, d Deployment) error {
+// PutDeployment inserts or updates a deployment keyed by its ID in the
+// handle's organisation. d.OrgID, when set, must be the handle's; an
+// existing deployment keeps its app.
+func (sc *Scoped) PutDeployment(ctx context.Context, d Deployment) error {
+	if d.OrgID != "" && d.OrgID != sc.Org() {
+		return fmt.Errorf("%w: a deployment of another organisation", ErrOutOfScope)
+	}
 	images, err := json.Marshal(d.Images)
 	if err != nil {
 		return err
@@ -470,22 +507,35 @@ func (s *Store) PutDeployment(ctx context.Context, d Deployment) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.q.ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(org_id,id) DO UPDATE SET app=excluded.app, spec_version=excluded.spec_version, images=excluded.images,
-		state=excluded.state, error=excluded.error, actor=excluded.actor, started_at=excluded.started_at, finished_at=excluded.finished_at,
-		warnings=excluded.warnings, commit_sha=excluded.commit_sha`,
-		d.OrgID, d.ID, d.App, d.SpecVersion, string(images), d.State, d.Error, d.Actor, ts(d.StartedAt), ts(d.FinishedAt), warnings, d.Commit)
-	return err
+	args := []any{sql.Named("id", d.ID), sql.Named("app", d.App), sql.Named("spec_version", d.SpecVersion),
+		sql.Named("images", string(images)), sql.Named("state", d.State), sql.Named("error", d.Error), sql.Named("actor", d.Actor),
+		sql.Named("started_at", ts(d.StartedAt)), sql.Named("finished_at", ts(d.FinishedAt)), sql.Named("warnings", warnings),
+		sql.Named("commit_sha", d.Commit)}
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		res, err := tx.Q().ExecContext(ctx, `UPDATE deployments SET spec_version=@spec_version, images=@images, state=@state,
+			error=@error, actor=@actor, started_at=@started_at, finished_at=@finished_at, warnings=@warnings, commit_sha=@commit_sha
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND app=@app`, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha)
+			VALUES(@sg_org,@id,@app,@spec_version,@images,@state,@error,@actor,@started_at,@finished_at,@warnings,@commit_sha)`, args...)
+		return err
+	})
 }
 
 // SetDeploymentWarnings records a deployment's warnings and nothing else.
-func (s *Store) SetDeploymentWarnings(ctx context.Context, org, id string, warnings []string) error {
+func (sc *Scoped) SetDeploymentWarnings(ctx context.Context, id string, warnings []string) error {
 	w, err := marshalWarnings(warnings)
 	if err != nil {
 		return err
 	}
-	res, err := s.q.ExecContext(ctx, `UPDATE deployments SET warnings=? WHERE org_id=? AND id=?`, w, org, id)
+	res, err := sc.Q().ExecContext(ctx, `UPDATE deployments SET warnings=@warnings
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
+		sql.Named("warnings", w), sql.Named("id", id))
 	if err != nil {
 		return err
 	}
@@ -528,8 +578,9 @@ func scanDeployment(r rowScanner) (Deployment, error) {
 }
 
 // Deployment returns one deployment by id; ErrNotFound if there is none.
-func (s *Store) Deployment(ctx context.Context, org, id string) (Deployment, error) {
-	d, err := scanDeployment(s.q.QueryRowContext(ctx, `SELECT `+deploymentCols+` FROM deployments WHERE org_id=? AND id=?`, org, id))
+func (sc *Scoped) Deployment(ctx context.Context, id string) (Deployment, error) {
+	d, err := scanDeployment(sc.Q().QueryRowContext(ctx, `SELECT `+deploymentCols+` FROM deployments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`, sql.Named("id", id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Deployment{}, ErrNotFound
 	}
@@ -537,18 +588,19 @@ func (s *Store) Deployment(ctx context.Context, org, id string) (Deployment, err
 }
 
 // Deployments lists an app's deployments, newest first.
-func (s *Store) Deployments(ctx context.Context, org, app string) ([]Deployment, error) {
-	return s.DeploymentsLimit(ctx, org, app, 0)
+func (sc *Scoped) Deployments(ctx context.Context, app string) ([]Deployment, error) {
+	return sc.DeploymentsLimit(ctx, app, 0)
 }
 
 // DeploymentsLimit lists at most limit of an app's deployments, newest
 // first; limit 0 lists them all.
-func (s *Store) DeploymentsLimit(ctx context.Context, org, app string, limit int) ([]Deployment, error) {
+func (sc *Scoped) DeploymentsLimit(ctx context.Context, app string, limit int) ([]Deployment, error) {
 	if limit <= 0 {
 		limit = -1
 	}
-	rows, err := s.q.QueryContext(ctx, `SELECT `+deploymentCols+`
-		FROM deployments WHERE org_id=? AND app=? ORDER BY started_at DESC, id DESC LIMIT ?`, org, app, limit)
+	rows, err := sc.Q().QueryContext(ctx, `SELECT `+deploymentCols+` FROM deployments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
+		ORDER BY started_at DESC, id DESC LIMIT @limit`, sql.Named("app", app), sql.Named("limit", limit))
 	if err != nil {
 		return nil, err
 	}

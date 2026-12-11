@@ -19,7 +19,7 @@ func jobsGalerie(t *testing.T, jobsYAML string) *fixture {
 	t.Helper()
 	f := newFixture(t, time.Second)
 	f.deployJobs(t, jobsYAML)
-	if err := f.vault.Set(context.Background(), org, "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -64,7 +64,7 @@ func (f *fixture) tickEvery(t *testing.T, from, to time.Time, step time.Duration
 // jobRuns are job's runs, newest first, read from the store (no sweep).
 func (f *fixture) jobRuns(t *testing.T, job string) []store.Run {
 	t.Helper()
-	rs, err := f.st.Runs(context.Background(), org, "galerie", job, 0)
+	rs, err := allApps(f.st, org).Runs(context.Background(), "galerie", job, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func (f *fixture) jobRuns(t *testing.T, job string) []store.Run {
 
 func (f *fixture) lastFire(t *testing.T, job string) time.Time {
 	t.Helper()
-	st, ok, err := f.st.JobState(context.Background(), org, "galerie", job)
+	st, ok, err := allApps(f.st, org).JobState(context.Background(), "galerie", job)
 	if err != nil || !ok {
 		t.Fatalf("job state %v %v", ok, err)
 	}
@@ -481,7 +481,7 @@ func TestJobLastFireSavedWithTheRun(t *testing.T) {
 	b := baseTime()
 	f.tick(t, b.Add(-30*time.Minute))
 	// Saving the job's state fails: the run must not be kept either.
-	if _, err := f.st.DB().ExecContext(ctx, `CREATE TRIGGER block_job_state BEFORE UPDATE ON job_state
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER block_job_state BEFORE UPDATE ON job_state
 		BEGIN SELECT RAISE(ABORT, 'job_state blocked'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +491,7 @@ func TestJobLastFireSavedWithTheRun(t *testing.T) {
 	if rs := f.jobRuns(t, "nightly"); len(rs) != 0 {
 		t.Fatalf("a run was kept without its last fire: %+v", rs)
 	}
-	if _, err := f.st.DB().ExecContext(ctx, `DROP TRIGGER block_job_state`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DROP TRIGGER block_job_state`); err != nil {
 		t.Fatal(err)
 	}
 	f.tick(t, b.Add(30*time.Second))
@@ -620,7 +620,7 @@ func TestWarnJobFailed(t *testing.T) {
 	}
 	three := 3
 	finishJobRun(t, f, info.ID, store.RunFailed, &three)
-	r, err := f.st.Run(ctx, org, info.ID)
+	r, err := allApps(f.st, org).Run(ctx, info.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,7 +683,7 @@ func TestJobTickSkipsABrokenApp(t *testing.T) {
 	ctx := context.Background()
 	f := jobsGalerie(t, hourlyJob)
 	// Another app whose stored spec no longer parses.
-	if _, err := f.st.PutSpec(ctx, org, "broken", []byte("name: broken\nnot-a-field: 1\n"), "sha256:x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "broken", []byte("name: broken\nnot-a-field: 1\n"), "sha256:x"); err != nil {
 		t.Fatal(err)
 	}
 	b := baseTime()

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -72,6 +73,15 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if err := req.Validate(); err != nil {
 		return ImportResponse{}, &ServiceError{Kind: KindInvalid, Message: err.Error()}
 	}
+	// The app first: one outside a's scope answers as an unknown one does,
+	// before findJob could tell whether it is deployed.
+	if err := s.can(ctx, a, authz.DataImport, app); err != nil {
+		return ImportResponse{}, err
+	}
+	sc, err := s.scope(ctx, a, authz.DataImport)
+	if err != nil {
+		return ImportResponse{}, err
+	}
 	nodeID, job, err := s.findJob(ctx, a.Org, app, resource)
 	if err != nil {
 		return ImportResponse{}, err
@@ -93,24 +103,29 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	now := time.Now()
 	var busy string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		err := tx.Q().QueryRowContext(ctx, `SELECT id FROM imports WHERE org_id=? AND app=? AND resource=? AND done_at=0 AND created_at>?`,
-			a.Org, app, resource, now.Add(-requestTTL).UnixNano()).Scan(&busy)
+		txs := sc.In(tx)
+		err := txs.Q().QueryRowContext(ctx, `SELECT id FROM imports
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+			AND app=@app AND resource=@resource AND done_at=0 AND created_at>@since`,
+			sql.Named("app", app), sql.Named("resource", resource), sql.Named("since", now.Add(-requestTTL).UnixNano())).Scan(&busy)
 		if err == nil {
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
-			VALUES(?,?,?,?,?,?,?,?)`, a.Org, id, nodeID, app, resource, string(spec), a.Name, now.UnixNano()); err != nil {
+		if _, err := txs.Q().ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+			VALUES(@sg_org, @id, @node, @app, @resource, @spec, @actor, @at)`,
+			sql.Named("id", id), sql.Named("node", nodeID), sql.Named("app", app), sql.Named("resource", resource),
+			sql.Named("spec", string(spec)), sql.Named("actor", a.Name), sql.Named("at", now.UnixNano())); err != nil {
 			return err
 		}
 		data := map[string]any{"request": id, "kind": req.Kind, "node": nodeID, "from": importFrom(req), "replace": req.Replace}
 		if req.Kind == backup.ImportPostgres {
 			data["database"], data["user"] = req.Database, req.User
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "import.request",
-			Target: app + "/" + resource, Data: data})
+		_, err = s.log.In(tx).With(txs).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "import.request",
+			Target: app + "/" + resource, App: app, Data: data})
 		return err
 	})
 	if err != nil {
@@ -132,11 +147,26 @@ type importRow struct {
 	errText, result         string
 }
 
-func (s *Service) importRow(ctx context.Context, q *store.Store, org, id string) (*importRow, error) {
+// nodeImportRow is import id of nc's node: another node's import is
+// store.ErrNotFound, as an unknown one is.
+func nodeImportRow(ctx context.Context, nc *store.NodeScoped, id string) (*importRow, error) {
+	return scanImportRow(nc.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+		FROM imports WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`, sql.Named("id", id)), id)
+}
+
+// scopedImportRow is importRow through sc: an import of an app outside sc
+// is store.ErrNotFound, as an unknown one is.
+func scopedImportRow(ctx context.Context, sc *store.Scoped, id string) (*importRow, error) {
+	return scanImportRow(sc.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+		FROM imports WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
+		sql.Named("id", id)), id)
+}
+
+// scanImportRow scans import id's row; sql.ErrNoRows is store.ErrNotFound.
+func scanImportRow(row *sql.Row, id string) (*importRow, error) {
 	var ir importRow
 	var spec string
-	err := q.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
-		FROM imports WHERE org_id=? AND id=?`, org, id).Scan(&ir.id, &ir.node, &ir.app, &ir.resource, &spec,
+	err := row.Scan(&ir.id, &ir.node, &ir.app, &ir.resource, &spec,
 		&ir.created, &ir.done, &ir.ok, &ir.errText, &ir.result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
@@ -152,7 +182,7 @@ func (s *Service) importRow(ctx context.Context, q *store.Store, org, id string)
 
 // handleImportStatus answers GET /v1/imports/{id} (Service.ImportStatus).
 func (s *Server) handleImportStatus(w http.ResponseWriter, r *http.Request, p principal) {
-	st, err := s.ImportStatus(r.Context(), p.org, r.PathValue("id"))
+	st, err := s.ImportStatus(r.Context(), p.as(r.Context()), r.PathValue("id"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -160,9 +190,14 @@ func (s *Server) handleImportStatus(w http.ResponseWriter, r *http.Request, p pr
 	writeJSON(w, http.StatusOK, st)
 }
 
-// ImportStatus returns one import's state; an unknown id is KindNotFound.
-func (s *Service) ImportStatus(ctx context.Context, org, id string) (ImportStatus, error) {
-	ir, err := s.importRow(ctx, s.st, org, id)
+// ImportStatus returns one import's state; an unknown id is KindNotFound,
+// and so is an import into an app a may not read (app.read).
+func (s *Service) ImportStatus(ctx context.Context, a Actor, id string) (ImportStatus, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return ImportStatus{}, err
+	}
+	ir, err := scopedImportRow(ctx, sc, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return ImportStatus{}, serviceErr(KindNotFound, "no such import")
 	}
@@ -206,8 +241,10 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 		res.Error = res.Error[:maxRunError] + "..."
 	}
 	var refused string
+	node := s.nodeScope(p)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		ir, err := s.importRow(ctx, tx, p.org, res.RequestID)
+		nc := node.In(tx)
+		ir, err := nodeImportRow(ctx, nc, res.RequestID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			refused = fmt.Sprintf("no import %q", res.RequestID)
@@ -233,8 +270,7 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Q().ExecContext(ctx, `UPDATE imports SET done_at=?, ok=?, error=?, result=? WHERE org_id=? AND id=?`,
-			time.Now().UnixNano(), res.OK, res.Error, string(raw), p.org, ir.id); err != nil {
+		if err := nc.FinishImport(ctx, ir.id, res.OK, res.Error, string(raw), time.Now()); err != nil {
 			return err
 		}
 		data := map[string]any{"request": ir.id, "ok": res.OK, "from": importFrom(ir.spec), "replace": ir.spec.Replace}
@@ -252,7 +288,7 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			data["source_files"], data["source_bytes"] = res.SourceFiles, res.SourceBytes
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "import." + ir.spec.Kind,
-			Target: ir.app + "/" + ir.resource, Data: data})
+			Target: ir.app + "/" + ir.resource, App: ir.app, Data: data})
 		return err
 	})
 	if err != nil {
@@ -266,29 +302,20 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// pendingImports lists the node's imports not yet reported (at most
-// requestTTL old), oldest first, as requests.
-func (s *Server) pendingImports(ctx context.Context, org, nodeID string) ([]BackupRequest, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT id, app, resource, spec FROM imports
-		WHERE org_id=? AND node_id=? AND done_at=0 AND created_at>? ORDER BY created_at, rowid`,
-		org, nodeID, time.Now().Add(-requestTTL).UnixNano())
+// pendingImports lists the imports of nc's node not yet reported (at
+// most requestTTL old), oldest first, as requests.
+func (s *Server) pendingImports(ctx context.Context, nc *store.NodeScoped) ([]BackupRequest, error) {
+	rows, err := nc.PendingImports(ctx, time.Now().Add(-requestTTL))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []BackupRequest
-	for rows.Next() {
-		q := BackupRequest{Kind: backup.KindImport}
-		var spec string
-		if err := rows.Scan(&q.ID, &q.App, &q.Resource, &spec); err != nil {
-			return nil, err
-		}
+	for _, r := range rows {
 		var im backup.ImportSpec
-		if err := json.Unmarshal([]byte(spec), &im); err != nil {
-			return nil, fmt.Errorf("import %s: spec: %w", q.ID, err)
+		if err := json.Unmarshal([]byte(r.Spec), &im); err != nil {
+			return nil, fmt.Errorf("import %s: spec: %w", r.ID, err)
 		}
-		q.Import = &im
-		out = append(out, q)
+		out = append(out, BackupRequest{ID: r.ID, App: r.App, Resource: r.Resource, Kind: backup.KindImport, Import: &im})
 	}
-	return out, rows.Err()
+	return out, nil
 }

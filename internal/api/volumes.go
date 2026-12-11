@@ -22,55 +22,49 @@ import (
 // replaces its stored usage. A capped volume at its cap refuses new deploys
 // of its app; status shows every app volume with its level.
 
-// putVolumeUsage replaces nodeID's stored volume usage with vols, keeping
-// only volumes in the node's current assignment. It runs inside the
-// report's transaction.
-func putVolumeUsage(ctx context.Context, tx *store.Store, org, nodeID string, vols []VolumeUsage, at time.Time) error {
-	if _, err := tx.Q().ExecContext(ctx, `DELETE FROM volume_usage WHERE org_id=? AND node_id=?`, org, nodeID); err != nil {
+// putVolumeUsage replaces the stored volume usage of nc's node with vols,
+// keeping only volumes in the node's current assignment. nc is bound to
+// the report's transaction.
+func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, vols []VolumeUsage, at time.Time) error {
+	var keep []store.VolumeUsage
+	body, _, err := nc.Assignment(ctx)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// nothing assigned: no volume is ours to record
+	case err != nil:
 		return err
-	}
-	body, _, err := tx.Assignment(ctx, org, nodeID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil // nothing assigned: no volume is ours to record
-	}
-	if err != nil {
-		return err
-	}
-	var a model.Assignment
-	if err := json.Unmarshal(body, &a); err != nil {
-		return fmt.Errorf("assignment of %s: %w", nodeID, err)
-	}
-	assigned := map[string]bool{}
-	for _, v := range a.Volumes {
-		assigned[v.Name] = true
-	}
-	for _, v := range vols {
-		if !assigned[v.Name] {
-			continue
+	default:
+		var a model.Assignment
+		if err := json.Unmarshal(body, &a); err != nil {
+			return fmt.Errorf("assignment of %s: %w", nc.Node(), err)
 		}
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO volume_usage(org_id, node_id, name, used_bytes, cap_bytes, at)
-			VALUES(?,?,?,?,?,?) ON CONFLICT(org_id, node_id, name) DO UPDATE SET
-			used_bytes=excluded.used_bytes, cap_bytes=excluded.cap_bytes, at=excluded.at`,
-			org, nodeID, v.Name, v.UsedBytes, v.CapBytes, at.UnixNano()); err != nil {
-			return err
+		assigned := map[string]bool{}
+		for _, v := range a.Volumes {
+			assigned[v.Name] = true
+		}
+		for _, v := range vols {
+			if assigned[v.Name] {
+				keep = append(keep, store.VolumeUsage{Name: v.Name, UsedBytes: v.UsedBytes, CapBytes: v.CapBytes})
+			}
 		}
 	}
-	return nil
+	return nc.PutVolumeUsage(ctx, keep, at)
 }
 
-// volumeUsed is the highest use any node reported for the volume, and
-// whether any did.
-func (s *Service) volumeUsed(ctx context.Context, org, name string) (int64, bool, error) {
+// volumeUsed is the highest use any node of sc's organisation reported
+// for the volume, and whether any did.
+func (s *Service) volumeUsed(ctx context.Context, sc *store.Scoped, name string) (int64, bool, error) {
 	var used sql.NullInt64
-	err := s.st.Q().QueryRowContext(ctx, `SELECT MAX(used_bytes) FROM volume_usage WHERE org_id=? AND name=?`,
-		org, name).Scan(&used)
+	err := sc.Q().QueryRowContext(ctx, `SELECT MAX(used_bytes) FROM volume_usage WHERE org_id=@sg_org AND name=@name`,
+		sql.Named("name", name)).Scan(&used)
 	return used.Int64, used.Valid, err
 }
 
 // fullVolumes returns a message naming every capped volume of a that its
 // latest reported use has filled, or "" if none. The cap is the one a asks
-// for, so raising it in the spec lets the deploy through.
-func (s *Service) fullVolumes(ctx context.Context, org string, a *spec.App) (string, error) {
+// for, so raising it in the spec lets the deploy through. sc is the
+// deploy's handle.
+func (s *Service) fullVolumes(ctx context.Context, sc *store.Scoped, a *spec.App) (string, error) {
 	var full []string
 	for _, rn := range slices.Sorted(maps.Keys(a.Resources)) {
 		r := a.Resources[rn]
@@ -82,7 +76,7 @@ func (s *Service) fullVolumes(ctx context.Context, org string, a *spec.App) (str
 			continue // a bad size is reported by resolve; no size grows
 		}
 		name := "sg-" + a.Name + "-" + rn
-		used, ok, err := s.volumeUsed(ctx, org, name)
+		used, ok, err := s.volumeUsed(ctx, sc, name)
 		if err != nil {
 			return "", err
 		}
@@ -98,38 +92,29 @@ func (s *Service) fullVolumes(ctx context.Context, org string, a *spec.App) (str
 }
 
 // appVolumes returns the latest reported use of the volumes in app's
-// fragments, sorted by name.
-func (s *Service) appVolumes(ctx context.Context, org, app string) ([]VolumeStatus, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, org, app)
+// fragments, sorted by name; none for an app outside sc's apps.
+func (s *Service) appVolumes(ctx context.Context, sc *store.Scoped, app string) ([]VolumeStatus, error) {
+	frags, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}
 	type key struct{ node, name string }
 	var keys []key
-	for rows.Next() {
-		var node, raw string
-		if err := rows.Scan(&node, &raw); err != nil {
-			rows.Close()
-			return nil, err
-		}
+	for _, fr := range frags {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("fragment %s on %s: %w", app, node, err)
+		if err := json.Unmarshal([]byte(fr.fragment), &f); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", app, fr.node, err)
 		}
 		for _, v := range f.Volumes {
-			keys = append(keys, key{node, v.Name})
+			keys = append(keys, key{fr.node, v.Name})
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	out := []VolumeStatus{}
 	for _, k := range keys {
 		v := VolumeStatus{Name: k.name}
-		err := s.st.Q().QueryRowContext(ctx, `SELECT used_bytes, cap_bytes FROM volume_usage
-			WHERE org_id=? AND node_id=? AND name=?`, org, k.node, k.name).Scan(&v.UsedBytes, &v.CapBytes)
+		err := sc.Q().QueryRowContext(ctx, `SELECT used_bytes, cap_bytes FROM volume_usage
+			WHERE org_id=@sg_org AND node_id=@node AND name=@name`,
+			sql.Named("node", k.node), sql.Named("name", k.name)).Scan(&v.UsedBytes, &v.CapBytes)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue // not measured yet
 		}

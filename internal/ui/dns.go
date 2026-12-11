@@ -24,7 +24,7 @@ const dnsSection = "dns"
 // secret (the service's errors never do).
 func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 	p := pages.DNSProps{Layout: u.shell(r, q, "DNS", "dns"), CSRF: q.csrf()}
-	if items, err := u.svc.Checklist(r.Context(), q.sess.Org); err == nil {
+	if items, err := u.svc.Checklist(r.Context(), q.actor); err == nil {
 		for _, it := range items {
 			if it.ID == "cloudflare" {
 				p.NoCloudflare = !it.Done
@@ -33,7 +33,7 @@ func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), u.zonesTimeout)
 	defer cancel()
-	v, err := u.svc.DNS(ctx, q.sess.Org)
+	v, err := u.svc.DNS(ctx, q.actor)
 	if err != nil {
 		_, msg := api.ErrorStatus(err) // an internal error is logged there, and says nothing
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {

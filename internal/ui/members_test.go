@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // inviteFrom posts the invite form as the signed-in session and returns the
@@ -108,7 +111,7 @@ func TestViewerSeesNoWriteButtons(t *testing.T) {
 	// What each role sees of /members.
 	f.signIn(t)
 	owner := f.pageText(t, f.client, "/members")
-	for _, want := range []string{"Change role", ">Remove<", "Make an invite link", `<option value="owner"`} {
+	for _, want := range []string{"Change role", ">Remove member<", "Make an invite link", `<option value="owner"`} {
 		if !strings.Contains(owner, want) {
 			t.Errorf("the owner's members page lacks %q", want)
 		}
@@ -116,7 +119,7 @@ func TestViewerSeesNoWriteButtons(t *testing.T) {
 	for _, who := range []*testAccount{vera, eli} {
 		f.signInAs(t, who)
 		b := f.pageText(t, f.client, "/members")
-		for _, bad := range []string{"Change role", ">Remove<", "Make an invite link", "/members/invite", "/role\"", "/remove\""} {
+		for _, bad := range []string{"Change role", ">Remove member<", ">Remove role<", "Give the role", "Make an invite link", "/members/invite", "/access\"", "/remove\""} {
 			if strings.Contains(b, bad) {
 				t.Errorf("%s sees %q on /members", who.Name, bad)
 			}
@@ -151,7 +154,7 @@ func TestViewerSeesNoWriteButtons(t *testing.T) {
 		path string
 		form url.Values
 	}{
-		{"/members/dana/role", url.Values{"role": {"viewer"}}},
+		{"/members/dana/access", url.Values{"role": {"viewer"}}},
 		{"/members/dana/remove", url.Values{"confirm": {"yes"}}},
 		{"/members/invite", url.Values{"role": {"viewer"}}},
 	} {
@@ -198,7 +201,7 @@ func TestMemberRoleAndRemoval(t *testing.T) {
 	vera := f.account(t, "vera", api.RoleViewer)
 	cv := f.signInAs(t, vera)
 	f.signIn(t) // dana
-	res := f.post(t, "/members/vera/role", url.Values{"role": {"deployer"}})
+	res := f.post(t, "/members/vera/access", url.Values{"role": {"deployer"}})
 	b := body(t, res)
 	if res.StatusCode != http.StatusOK || !strings.Contains(b, "vera is now deployer") || !strings.Contains(b, "Ended 0 tokens and 1 session") {
 		t.Fatalf("change role: status %d, page says %.200s", res.StatusCode, b)
@@ -206,11 +209,11 @@ func TestMemberRoleAndRemoval(t *testing.T) {
 	if f.signedIn(t, cv) {
 		t.Error("the demoted or promoted member's session survived the change")
 	}
-	if es := f.auditOf(t, "member.role"); len(es) != 1 || es[0].Actor != "dana" {
-		t.Errorf("member.role = %+v", es)
+	if es := f.auditOf(t, "member.access"); len(es) != 1 || es[0].Actor != "dana" {
+		t.Errorf("member.access = %+v", es)
 	}
 	// An unknown role is refused with a notice and a status.
-	res = f.post(t, "/members/vera/role", url.Values{"role": {"emperor"}})
+	res = f.post(t, "/members/vera/access", url.Values{"role": {"emperor"}})
 	if res.StatusCode != http.StatusBadRequest || !strings.Contains(body(t, res), "unknown role") {
 		t.Errorf("unknown role: status %d", res.StatusCode)
 	}
@@ -237,7 +240,7 @@ func TestMemberRoleAndRemoval(t *testing.T) {
 		form url.Values
 	}{
 		{"/members/dana/remove", url.Values{"confirm": {"yes"}}},
-		{"/members/dana/role", url.Values{"role": {"viewer"}}},
+		{"/members/dana/access", url.Values{"role": {"viewer"}}},
 	} {
 		res := f.post(t, c.path, c.form)
 		if res.StatusCode < 400 {
@@ -254,7 +257,7 @@ func TestOwnRoleChangeSignsOut(t *testing.T) {
 	f := newUIFixture(t)
 	f.account(t, "olly", api.RoleOwner) // a second owner, so dana may step down
 	f.signIn(t)
-	res := f.post(t, "/members/dana/role", url.Values{"role": {"viewer"}})
+	res := f.post(t, "/members/dana/access", url.Values{"role": {"viewer"}})
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in" {
 		t.Fatalf("status %d to %q, want 303 to /sign-in", res.StatusCode, res.Header.Get("Location"))
 	}
@@ -327,7 +330,7 @@ func TestTokenShownOnce(t *testing.T) {
 		t.Errorf("Cache-Control = %q", got)
 	}
 	a, err := f.svc.Authenticate(context.Background(), tok)
-	if err != nil || a.Name != "dana" || !a.Perms.Has(api.PermRead|api.PermDeploy) || a.Perms.Has(api.PermWrite) {
+	if err != nil || a.Name != "dana" || !a.Holds(authz.AppRead) || !a.Holds(authz.Deploy) || a.Holds(authz.OrgWrite) {
 		t.Fatalf("the token acts as %+v, %v", a, err)
 	}
 	other := f.signInAs(t, f.dana)
@@ -430,4 +433,187 @@ func regexpFirst(t *testing.T, s, pattern string) string {
 		t.Fatalf("no %q in the page", pattern)
 	}
 	return m[1]
+}
+
+// bindingsIn is account id's bindings in the fixture's organisation as
+// role@scope (role@org, role@<app name>), sorted.
+func bindingsIn(t *testing.T, f *uiFixture, id string, names map[string]string) []string {
+	t.Helper()
+	bs, err := allApps(f.st, fixtureOrg).Bindings(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, b := range bs {
+		scope := "org"
+		if b.ScopeKind == store.ScopeKindApp {
+			scope = names[b.ScopeID]
+		}
+		out = append(out, b.RoleID+"@"+scope)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// On the members page an app binding's row has no role select, and its
+// Remove ends that binding alone: nothing posted from it creates, changes
+// or removes an organisation binding. The organisation row's select
+// preselects the member's own role, never a default owner, and lists the
+// roles least powerful first. A member whose one role is on an app is
+// removed whole from the page.
+func TestMembersPageAppRows(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	all := allApps(f.st, fixtureOrg)
+	names := map[string]string{}
+	for _, n := range []string{"shop", "blog"} {
+		a, err := all.EnsureApp(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[a.ID] = n
+	}
+	vera := f.account(t, "vera", api.RoleViewer)
+	owner := api.OwnerActor(fixtureOrg, api.SourceCLI)
+	if _, err := f.svc.SetMemberAccess(ctx, owner, "vera", api.AccessRequest{Role: api.RoleDeployer, Apps: []string{"shop", "blog"}}); err != nil {
+		t.Fatal(err)
+	}
+	// ada holds roles on apps alone.
+	ada := f.account(t, "ada", api.RoleViewer)
+	if _, err := f.svc.SetMemberAccess(ctx, owner, "ada", api.AccessRequest{Role: api.RoleAdmin, Apps: []string{"shop"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RemoveMemberAccess(ctx, owner, "ada", ""); err != nil {
+		t.Fatal(err)
+	}
+	c := f.signIn(t) // dana, the owner
+	page := body(t, f.get(t, c, "/members", nil))
+	// One select per organisation binding (dana, vera), each with its own
+	// id and the member's role selected; none for ada, who has none.
+	selects := regexp.MustCompile(`<select id="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	var ids []string
+	for _, m := range selects {
+		ids = append(ids, m[1])
+	}
+	if !slices.Equal(ids, []string{"role-dana", "role-vera"}) {
+		t.Errorf("role selects = %v, want role-dana and role-vera", ids)
+	}
+	sel := regexp.MustCompile(`(?s)<select id="role-vera".*?</select>`).FindString(page)
+	if !regexp.MustCompile(`<option value="viewer" selected`).MatchString(sel) || strings.Contains(sel, `value="owner" selected`) {
+		t.Errorf("vera's select = %s, want viewer selected", sel)
+	}
+	if got := regexp.MustCompile(`<option value="(\w+)"`).FindAllStringSubmatch(sel, -1); len(got) != 4 || got[0][1] != "viewer" || got[3][1] != "owner" {
+		t.Errorf("vera's select lists %v, want viewer first and owner last", got)
+	}
+	// A select with no role chosen yet (giving one) preselects the blank.
+	give := regexp.MustCompile(`(?s)action="/members/ada/access">.*?</select>`).FindString(page)
+	if !strings.Contains(give, `<option value="" disabled selected>`) || strings.Contains(give, `value="owner" selected`) {
+		t.Errorf("ada's give-a-role select = %s, want the blank selected", give)
+	}
+	adaRow := regexp.MustCompile(`(?s)<tr data-member="ada" data-scope="shop">.*?</tr>`).FindString(page)
+	if strings.Contains(page, `id="role-ada"`) || !strings.Contains(adaRow, "<td>admin</td><td>shop</td>") {
+		t.Errorf("ada's row: %s", adaRow)
+	}
+	if !strings.Contains(adaRow, `action="/members/ada/remove"`) || strings.Contains(adaRow, `/members/ada/access/remove`) {
+		t.Errorf("ada's row offers no whole removal, or removing her last role: %s", adaRow)
+	}
+	if n := strings.Count(page, `name="app" value="shop"`); n != 1 {
+		t.Errorf("%d remove forms for shop, want 1 (vera's; ada's is her last role)", n)
+	}
+	allIDs := regexp.MustCompile(` id="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	seen := map[string]bool{}
+	for _, m := range allIDs {
+		if seen[m[1]] {
+			t.Errorf("id %q appears twice", m[1])
+		}
+		seen[m[1]] = true
+	}
+
+	// Remove on vera's shop row ends that binding alone.
+	res := f.post(t, "/members/vera/access/remove", url.Values{"confirm": {"yes"}, "app": {"shop"}})
+	if b := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(b, "vera no longer has a role on shop") {
+		t.Fatalf("remove vera on shop = %d %.300s", res.StatusCode, b)
+	}
+	if got, want := bindingsIn(t, f, vera.ID, names), []string{"deployer@blog", "viewer@org"}; !slices.Equal(got, want) {
+		t.Errorf("vera = %v, want %v", got, want)
+	}
+	// ada's last binding: refused, nothing changes, and she gains no
+	// organisation binding.
+	res = f.post(t, "/members/ada/access/remove", url.Values{"confirm": {"yes"}, "app": {"shop"}})
+	if res.StatusCode != http.StatusConflict {
+		t.Errorf("remove ada's last binding = %d, want 409", res.StatusCode)
+	}
+	if got, want := bindingsIn(t, f, ada.ID, names), []string{"admin@shop"}; !slices.Equal(got, want) {
+		t.Errorf("ada = %v, want %v", got, want)
+	}
+	if es := f.auditOf(t, "member.remove"); len(es) != 0 {
+		t.Errorf("a whole membership was removed: %+v", es)
+	}
+	// Removing ada, the member, works from the page.
+	res = f.post(t, "/members/ada/remove", url.Values{"confirm": {"yes"}})
+	if b := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(b, "ada is no longer a member") {
+		t.Fatalf("remove ada = %d %.300s", res.StatusCode, b)
+	}
+	if es := f.auditOf(t, "member.remove"); len(es) != 1 || es[0].Target != "ada" {
+		t.Errorf("member.remove = %+v", es)
+	}
+}
+
+// The members page lists one row per binding (account, role, where), and
+// its forms post the role and the apps: a role given on an app lands on
+// that app alone; a form that says "apps" with none ticked, or the
+// organisation with apps ticked, changes nothing.
+func TestMembersPageBindings(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	owner := api.OwnerActor(fixtureOrg, api.SourceCLI)
+	all := allApps(f.st, fixtureOrg)
+	names := map[string]string{}
+	a, err := all.EnsureApp(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names[a.ID] = "shop"
+	f.account(t, "ann", api.RoleOwner)
+	dee := f.account(t, "dee", api.RoleViewer)
+	if _, err := f.svc.SetMemberAccess(ctx, owner, "dee", api.AccessRequest{Role: api.RoleDeployer, Apps: []string{"shop"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RemoveMemberAccess(ctx, owner, "dee", ""); err != nil {
+		t.Fatal(err)
+	}
+	c := f.signIn(t)
+	page := body(t, f.get(t, c, "/members", nil))
+	row := regexp.MustCompile(`(?s)<tr data-member="([^"]+)" data-scope="([^"]+)"><td><b>[^<]+</b>.*?</td><td>([^<]+)</td><td>([^<]+)</td>`)
+	var rows []string
+	for _, m := range row.FindAllStringSubmatch(page, -1) {
+		rows = append(rows, m[1]+" "+m[3]+" "+m[4])
+	}
+	for _, want := range []string{"dee deployer shop", "ann owner Organisation"} {
+		if !slices.Contains(rows, want) {
+			t.Errorf("rows %q lack %q", rows, want)
+		}
+	}
+	// What the give-a-role form posts.
+	for _, c := range []struct {
+		form url.Values
+		code int
+		want []string
+	}{
+		{url.Values{"role": {"viewer"}, "scope": {"apps"}}, http.StatusBadRequest, []string{"deployer@shop"}},
+		{url.Values{"role": {"viewer"}, "scope": {"organisation"}, "apps": {"shop"}}, http.StatusBadRequest, []string{"deployer@shop"}},
+		{url.Values{"role": {"admin"}, "scope": {"apps"}, "apps": {"shop"}}, http.StatusOK, []string{"admin@shop"}},
+		{url.Values{"role": {"viewer"}, "scope": {"organisation"}}, http.StatusOK, []string{"admin@shop", "viewer@org"}},
+	} {
+		res := f.post(t, "/members/dee/access", c.form)
+		if res.StatusCode != c.code {
+			t.Errorf("POST /members/dee/access %v = %d, want %d", c.form, res.StatusCode, c.code)
+		}
+		if got := bindingsIn(t, f, dee.ID, names); !slices.Equal(got, c.want) {
+			t.Errorf("after %v dee = %v, want %v", c.form, got, c.want)
+		}
+	}
+	if es := f.auditOf(t, "member.access"); len(es) != 3 { // the set-up's and the two that changed
+		t.Errorf("member.access entries = %d, want 3", len(es))
+	}
 }

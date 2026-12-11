@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"io"
 	"log"
 	"net/http"
@@ -29,14 +30,14 @@ func sealedGalerie(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, ingress.TunnelTokenSecret, tunnelToken, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, ingress.TunnelTokenSecret, tunnelToken, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
 		t.Fatal(err)
 	}
 	markDone(t, f, "galerie")
-	if err := f.vault.Set(ctx, org, "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -45,7 +46,7 @@ func sealedGalerie(t *testing.T) *fixture {
 // secretValues are the values no keyed node may be sent or stored in the clear.
 func secretValues(t *testing.T, f *fixture) []string {
 	t.Helper()
-	local, err := f.vault.Resolve(context.Background(), org, backup.PlatformApp, backup.LocalPasswordSecret)
+	local, err := f.vault.Resolve(context.Background(), allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret)
 	if err != nil {
 		t.Fatalf("local backup password: %v", err)
 	}
@@ -359,7 +360,7 @@ func TestKeyedNodeWithoutSealCapabilityIsRefused(t *testing.T) {
 		noneIn(t, p, body, secretValues(t, f))
 	}
 	// Refused before the store is touched: the run is still queued, unclaimed.
-	row, err := f.st.Run(ctx, org, info.ID)
+	row, err := allApps(f.st, org).Run(ctx, info.ID)
 	if err != nil || !row.FetchedAt.IsZero() || row.PendingEnv == nil {
 		t.Errorf("run touched by a refused fetch: %+v %v", row, err)
 	}
@@ -408,7 +409,7 @@ func TestRunDeliverySealsVaultAndPendingEnv(t *testing.T) {
 		t.Errorf("a plain value was changed: %q", c.Env["STORAGE_ROOT"])
 	}
 	// The queued row holds nothing readable after delivery.
-	row, _ := f.st.Run(ctx, org, info.ID)
+	row, _ := allApps(f.st, org).Run(ctx, info.ID)
 	if row.PendingEnv != nil {
 		t.Errorf("pending env kept: %v", row.PendingEnv)
 	}
@@ -472,7 +473,7 @@ func TestNoSilentDowngrade(t *testing.T) {
 		}
 	}
 	// A key that cannot be sealed to is never answered with plaintext.
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
 		seal.EncodePublic(seal.PublicKey{1}), org, f.nodeID); err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +562,7 @@ func TestSealingNeverLogsOrAuditsSecrets(t *testing.T) {
 	f := sealedGalerie(t)
 	ctx := context.Background()
 	f.keyNode(t)
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
 		seal.EncodePublic(seal.PublicKey{1}), org, f.nodeID); err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +605,7 @@ func TestChangedSealedEnvValueRaisesGenerationOnAKeyedNode(t *testing.T) {
 	k := f.keyNode(t)
 	_, g1 := f.storedBody(t)
 	const rotated = "session-secret-rotated-value"
-	if err := f.vault.Set(ctx, org, "galerie", "SESSION_SECRET", rotated, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "SESSION_SECRET", rotated, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {

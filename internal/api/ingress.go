@@ -68,7 +68,7 @@ func (s *Service) directEntry(ctx context.Context, org string, snap *settings.Sn
 	d := &ingress.DirectEntry{Hostname: snap.Public.Hostname, Listen: s.publicListen, DNS01: snap.Public.DNS01}
 	if d.DNS01 {
 		e, _ := settings.Lookup("public.dns01_token")
-		tok, err := s.vault.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
+		tok, err := s.vault.Resolve(ctx, s.systemScope(org), settings.PlatformApp, e.VaultName)
 		if err != nil {
 			return nil, fmt.Errorf("public.dns01_token (the DNS challenge token): %w", err)
 		}
@@ -99,46 +99,42 @@ type hostedRoute struct {
 	network string
 }
 
-// nodeRoutes lists the routes of every app with a fragment on nodeID, from
-// each app's latest spec (sorted by app, then domain), skipping app skip.
-func nodeRoutes(ctx context.Context, q *store.Store, org, nodeID, skip string) ([]hostedRoute, error) {
-	rows, err := q.Q().QueryContext(ctx, `SELECT app, fragment FROM app_fragments WHERE org_id=? AND node_id=? ORDER BY app`, org, nodeID)
+// nodeRoutes lists the routes of every app with a fragment on nodeID,
+// from each app's latest spec (sorted by app, then domain), skipping app
+// skip. all is a handle on every app of the organisation: the ingress
+// serves every app's routes, and a clash check must see them all, so a
+// handle on fewer apps is refused.
+func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
+	if !all.AppSet().All {
+		return nil, fmt.Errorf("routes on %s: the ingress needs a handle on every app of the organisation", nodeID)
+	}
+	rows, err := nodeFragments(ctx, all, nodeID)
 	if err != nil {
 		return nil, err
 	}
 	frags := map[string]model.Assignment{}
 	var apps []string
-	for rows.Next() {
-		var app, raw string
-		if err := rows.Scan(&app, &raw); err != nil {
-			rows.Close()
-			return nil, err
-		}
+	for _, r := range rows {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, err)
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
 		}
-		frags[app] = f
-		apps = append(apps, app)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+		frags[r.app] = f
+		apps = append(apps, r.app)
 	}
 	var out []hostedRoute
 	for _, app := range apps {
 		if app == skip {
 			continue
 		}
-		raw, _, err := q.LatestSpec(ctx, org, app)
+		raw, _, err := all.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		a, err := effectiveSpec(ctx, q, org, app, raw)
+		a, err := effectiveSpec(ctx, all, app, raw)
 		if err != nil {
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}
@@ -158,8 +154,9 @@ func nodeRoutes(ctx context.Context, q *store.Store, org, nodeID, skip string) (
 // add appends the platform containers and network to a, the composed
 // assignment of the ingress node. rolling is whether the node's agent can
 // roll a container: its connector then has two slots (ingress.Platform).
-func (p *platform) add(ctx context.Context, q *store.Store, org string, rolling bool, a *model.Assignment) error {
-	hosted, err := nodeRoutes(ctx, q, org, p.nodeID, "")
+func (p *platform) add(ctx context.Context, all *store.Scoped, rolling bool, a *model.Assignment) error {
+	org := all.Org()
+	hosted, err := nodeRoutes(ctx, all, p.nodeID, "")
 	if err != nil {
 		return err
 	}
@@ -189,8 +186,9 @@ func (p *platform) add(ctx context.Context, q *store.Store, org string, rolling 
 // checkExposed returns why a's domains cannot be routed under snap ("" if
 // they can): no ingress node, a service exposed on another node, or a
 // domain another app on the ingress node already has. It reads the other
-// apps' routes through q (the store, or a deploy's transaction).
-func checkExposed(ctx context.Context, q *store.Store, org string, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
+// apps' routes through all, a handle on every app (bound to a deploy's
+// transaction, or not).
+func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
 	exps := ingress.Exposures(a)
 	if len(exps) == 0 {
 		return "", nil
@@ -227,7 +225,7 @@ func checkExposed(ctx context.Context, q *store.Store, org string, snap *setting
 			}
 		}
 	}
-	others, err := nodeRoutes(ctx, q, org, ingID, a.Name)
+	others, err := nodeRoutes(ctx, all, ingID, a.Name)
 	if err != nil {
 		return "", err
 	}
@@ -274,12 +272,12 @@ func (s *Service) prepareTunnel(ctx context.Context, org string, snap *settings.
 			}
 		} else {
 			t.id = id
-			cur, err := s.vault.Resolve(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret)
+			cur, err := s.vault.Resolve(ctx, s.systemScope(org), ingress.PlatformApp, ingress.TunnelTokenSecret)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return nil, "", err
 			}
 			if token != "" && token != cur {
-				if err := s.vault.Set(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret, token, auditSystemActor); err != nil {
+				if err := s.vault.Set(ctx, s.systemScope(org), ingress.PlatformApp, ingress.TunnelTokenSecret, token, auditSystemActor); err != nil {
 					return nil, "", err
 				}
 			}
@@ -294,7 +292,7 @@ func (s *Service) prepareTunnel(ctx context.Context, org string, snap *settings.
 
 // tunnelToken is the stored tunnel token, "" when there is none.
 func (s *Service) tunnelToken(ctx context.Context, org string) (string, error) {
-	token, err := s.vault.Resolve(ctx, org, ingress.PlatformApp, ingress.TunnelTokenSecret)
+	token, err := s.vault.Resolve(ctx, s.systemScope(org), ingress.PlatformApp, ingress.TunnelTokenSecret)
 	if errors.Is(err, store.ErrNotFound) {
 		return "", nil
 	}
@@ -325,7 +323,7 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 			internal("audit "+action+" "+target, err)
 		}
 	}
-	hosted, err := nodeRoutes(ctx, s.st, org, ingID, "")
+	hosted, err := nodeRoutes(ctx, s.systemScope(org), ingID, "")
 	if err != nil {
 		internal("tunnel routes", err)
 	} else {
@@ -400,8 +398,8 @@ func unconfiguredWarning(app string, ds []string) string {
 
 // storedApp is app's latest stored spec (the file, without overrides), nil
 // if it has none.
-func (s *Service) storedApp(ctx context.Context, org, app string) (*spec.App, error) {
-	raw, _, err := s.st.LatestSpec(ctx, org, app)
+func storedApp(ctx context.Context, sc *store.Scoped, app string) (*spec.App, error) {
+	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}

@@ -82,18 +82,18 @@ func TestNewConsentReplacesGrant(t *testing.T) {
 	eve := putMember(t, e.f.st, org, "eve", RoleAdmin, false)
 	e.deviceTokens(t, dana.ID, "read")
 	e.deviceTokens(t, eve.ID, "read")
-	first, _ := e.f.st.Grants(ctx, org, dana.ID)
+	first, _ := allApps(e.f.st, org).Grants(ctx, dana.ID)
 	if len(first) != 1 {
 		t.Fatalf("grants = %d", len(first))
 	}
 	e.clk.Add(time.Minute)
 	e.deviceTokens(t, dana.ID, "deploy")
-	gs, _ := e.f.st.Grants(ctx, org, dana.ID)
+	gs, _ := allApps(e.f.st, org).Grants(ctx, dana.ID)
 	if len(gs) != 1 || gs[0].ID == first[0].ID || len(gs[0].Scopes) != 1 || gs[0].Scopes[0] != "deploy" {
 		t.Fatalf("after a new consent: %+v", gs)
 	}
 	// The other person's grant is untouched.
-	if gs, _ := e.f.st.Grants(ctx, org, eve.ID); len(gs) != 1 {
+	if gs, _ := allApps(e.f.st, org).Grants(ctx, eve.ID); len(gs) != 1 {
 		t.Errorf("eve's grants = %d", len(gs))
 	}
 	es := auditEntries(t, e.f, org, "oauth.grant_replaced")

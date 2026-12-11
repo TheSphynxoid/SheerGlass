@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -136,9 +137,14 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string
 		return nil, false
 	}
 	gen := genNumber(risk.TargetGen)
+	appID, err := s.holdAppID(ctx, a, req)
+	if err != nil {
+		internalError(w, err)
+		return nil, false
+	}
 	now := time.Now()
 	if id := r.Header.Get("Approval"); id != "" {
-		if !s.useTicket(w, ctx, p, a, id, method, hash, gen, now) {
+		if !s.useTicket(w, ctx, p, a, id, method, hash, gen, appID, now) {
 			return nil, false
 		}
 		return r, true
@@ -156,11 +162,11 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string
 		return nil, false
 	}
 	hold := store.ApprovalHold{ID: id, OrgID: p.org, GrantID: p.grantID, AccountID: p.accountID, Method: method, Pattern: pattern,
-		Summary: risk.Summary, RequestHash: hash, MaskedRequest: masked, TargetGen: gen, State: "pending",
+		Summary: risk.Summary, RequestHash: hash, MaskedRequest: masked, TargetGen: gen, AppID: appID, State: "pending",
 		CreatedAt: now, ExpiresAt: now.Add(holdTTL)}
 	errCap := errors.New("too many pending holds")
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		ok, err := tx.PutHoldCapped(ctx, hold, maxPendingHolds)
+		ok, err := s.systemScope(p.org).In(tx).PutHoldCapped(ctx, hold, maxPendingHolds)
 		if err != nil {
 			return err
 		}
@@ -188,12 +194,95 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string
 	return nil, false
 }
 
+// recordRoutes are the routes whose request names a record by id rather
+// than an app: a hold on one acts on the record's app.
+var recordRoutes = map[string]bool{
+	"GET /v1/deployments/{id}": true, "GET /v1/imports/{id}": true, "GET /v1/runs/{id}": true,
+	"GET /v1/runs/{id}/output": true, "POST /v1/runs/{id}/stop": true,
+}
+
+// holdAppID is the id of the app a's request req acts on: its route's
+// {app}, the app of the record an id route names (as a's handle sees it),
+// or the app an on-demand backup's body names; "" for none, and for an
+// app that does not exist (yet) or that a cannot see.
+func (s *Server) holdAppID(ctx context.Context, a Actor, req HeldRequest) (string, error) {
+	app := req.Path["app"]
+	switch {
+	case app != "":
+	case recordRoutes[req.Pattern]:
+		sc, err := s.scope(ctx, a, authz.AppRead)
+		if err != nil {
+			return "", nil // the route refuses it
+		}
+		id := req.Path["id"]
+		var lerr error
+		switch {
+		case req.Pattern == "GET /v1/deployments/{id}":
+			var d store.Deployment
+			d, lerr = sc.Deployment(ctx, id)
+			app = d.App
+		case req.Pattern == "GET /v1/imports/{id}":
+			var ir *importRow
+			if ir, lerr = scopedImportRow(ctx, sc, id); lerr == nil {
+				app = ir.app
+			}
+		default:
+			var run store.Run
+			run, lerr = sc.Run(ctx, id)
+			app = run.App
+		}
+		if errors.Is(lerr, store.ErrNotFound) {
+			return "", nil
+		}
+		if lerr != nil {
+			return "", lerr
+		}
+	case req.Pattern == "POST /v1/backups/run" || req.Pattern == "POST /v1/backups/check":
+		var body BackupRunRequest
+		if !decodeBody(req, &body) {
+			return "", nil
+		}
+		app = body.App
+	}
+	if app == "" || checkApp(app) != nil {
+		return "", nil
+	}
+	id, err := s.st.AppIDByName(ctx, a.Org, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	return id, err
+}
+
+// holdAllowed reports whether p may still do method on the app with id
+// appID ("" at organisation scope) in org: the permission the method needs
+// (MethodPerms), on the app for a method that acts on one. A method that
+// needs only membership needs nothing more here.
+func holdAllowed(ctx context.Context, p authz.Principal, org, method, appID string) bool {
+	c, ok := MethodPerms[method]
+	if !ok {
+		return false
+	}
+	if c.Perm == "" {
+		return c.Kind == CheckMember || c.Kind == CheckNone
+	}
+	app := ""
+	if c.Kind == CheckApp || c.Kind == CheckRecord || c.Kind == CheckFilter {
+		app = appID
+	}
+	return authorizer.Can(ctx, authz.Request{Principal: p, Permission: c.Perm, Org: org, App: app}).Allow
+}
+
 // useTicket spends the ticket id for the request just judged. The hold
-// must be the grant's own for this method, and what the request acts on
-// must be where it was; the store then checks the state, the time and the
-// request hash in one statement. A ticket that does not fit is refused
+// must be the grant's own for this method, on the same app (appID, by id,
+// so an app deleted and made again is not the same), and what the request
+// acts on must be where it was; the person's access, read again in the
+// transaction that spends the ticket and narrowed by the grant, must still
+// allow the method there; the store then checks the state, the time and
+// the request hash in one statement. A ticket that does not fit is refused
 // without saying which check failed.
-func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p principal, a Actor, id, method, hash string, gen int64, now time.Time) bool {
+func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p principal, a Actor, id, method, hash string, gen int64, appID string,
+	now time.Time) bool {
 	refuse := func() bool {
 		writeError(w, http.StatusForbidden, holdRefused)
 		return false
@@ -206,14 +295,32 @@ func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p princip
 		internalError(w, err)
 		return false
 	}
-	if h.OrgID != p.org || h.GrantID != p.grantID || h.AccountID != p.accountID || h.Method != method || h.TargetGen != gen {
+	if h.OrgID != p.org || h.GrantID != p.grantID || h.AccountID != p.accountID || h.Method != method || h.TargetGen != gen ||
+		h.AppID != appID {
 		return refuse()
 	}
+	if hook := s.beforeTicketTx.Load(); hook != nil {
+		(*hook)()
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		// The person's access now, narrowed by the grant: a binding
+		// removed since the approval (or since this request's own check)
+		// refuses the ticket.
+		access, err := loadAccessIn(ctx, tx, p.org, p.accountID, a.Access.Limits...)
+		if errors.Is(err, errNotMember) {
+			return store.ErrTicketRefused
+		}
+		if err != nil {
+			return err
+		}
+		access.Agent = true
+		if !holdAllowed(ctx, access, p.org, method, appID) {
+			return store.ErrTicketRefused
+		}
 		if _, err := tx.UseTicket(ctx, id, hash, now); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: a.Name, Action: "approval.used", Target: id,
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: a.Name, Action: "approval.used", Target: id,
 			Data: map[string]any{"method": method, "summary": h.Summary}})
 		return err
 	})
@@ -242,7 +349,7 @@ type ApprovalStateView struct {
 // or the person whose grant that is. Anyone else is told it does not exist.
 // A hold past its time reads as expired whether or not it has been swept.
 func (s *Service) ApprovalState(ctx context.Context, a Actor, id string) (ApprovalStateView, error) {
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return ApprovalStateView{}, err
 	}
 	h, err := s.st.Hold(ctx, id)
@@ -293,7 +400,8 @@ type HoldView struct {
 	Created, Expires           time.Time
 	CanDecide                  bool
 	// Fill: the request asks the person to type a value (App and Name say
-	// which secret), not to approve anything.
+	// which secret), not to approve anything. App is, for any request, the
+	// app it acts on, "" for none or one the caller does not reach.
 	Fill      bool
 	App, Name string
 	// Images is, for a held Deploy or Redeploy, each service's image
@@ -304,7 +412,8 @@ type HoldView struct {
 // holdImages reads a held deploy's images from its masked request (the
 // spec and image references are not secret fields) against what runs now.
 // Anything it cannot read gives none: the page still shows the request.
-func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHold) []HoldImage {
+// sc is the approver's handle: what a request names outside it shows none.
+func (s *Service) holdImages(ctx context.Context, sc *store.Scoped, h store.ApprovalHold) []HoldImage {
 	if h.Method != "Deploy" && h.Method != "Redeploy" {
 		return nil
 	}
@@ -333,7 +442,7 @@ func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHo
 		if len(doc.Body) > 0 && !decodeBody(HeldRequest{Body: doc.Body}, &body) {
 			return nil
 		}
-		in, err := s.planRedeploy(ctx, org, app, body.DeploymentID)
+		in, err := s.planRedeploy(ctx, sc, app, body.DeploymentID)
 		if err != nil {
 			return nil
 		}
@@ -342,7 +451,7 @@ func (s *Service) holdImages(ctx context.Context, org string, h store.ApprovalHo
 		}
 		images = in.images
 	}
-	pl, err := s.planDeploy(ctx, org, app, sp)
+	pl, err := s.planDeploy(ctx, sc, app, sp)
 	if err != nil || pl.next == nil {
 		return nil
 	}
@@ -356,17 +465,30 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 	if err := refuseAgent(a, "Approvals"); err != nil {
 		return nil, err
 	}
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return nil, err
 	}
 	if a.Account == "" {
 		return []HoldView{}, nil // an integration token has no agents
 	}
 	account := a.Account
-	if role, err := s.callerRole(ctx, s.st, a); err == nil && role == RoleOwner {
+	// An organisation owner sees every person's holds, unless what it acts
+	// through is narrowed to apps: a hold's summary is free text that may
+	// name any app, so an app-scoped principal sees only its own.
+	if owner, err := isOrgOwner(ctx, s.st, a); err != nil {
+		return nil, fmt.Errorf("api: approvals: %w", err)
+	} else if owner && a.Holds(authz.OrgRead) {
 		account = ""
 	}
-	hs, err := s.st.Holds(ctx, a.Org, account, "pending")
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	hs, err := sc.Holds(ctx, account, "pending")
+	if err != nil {
+		return nil, fmt.Errorf("api: approvals: %w", err)
+	}
+	names, err := appNames(ctx, sc) // the apps the caller reaches: no other is named
 	if err != nil {
 		return nil, fmt.Errorf("api: approvals: %w", err)
 	}
@@ -396,7 +518,7 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 			agents[h.GrantID] = agent
 		}
 		v := HoldView{ID: h.ID, Agent: agent, Person: person, Summary: h.Summary, Masked: h.MaskedRequest,
-			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, a.Org, h)}
+			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, sc, h), App: names[h.AppID]}
 		if h.Method == fillMethod {
 			v.Fill = true
 			v.App, v.Name, _ = fillTarget(h)
@@ -412,7 +534,7 @@ func decider(a Actor, method, sessionHash string) error {
 	if err := refuseAgent(a, method); err != nil {
 		return err
 	}
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return err
 	}
 	if a.Account == "" || a.SessionHash == "" || a.SessionHash != sessionHash {
@@ -491,12 +613,22 @@ func (s *Service) ownHold(ctx context.Context, tx *store.Store, a Actor, id stri
 	return h, nil
 }
 
+// errHoldNotAllowed refuses approving a hold the person's access no
+// longer allows (their role, or their binding on the hold's app, changed).
+var errHoldNotAllowed = serviceErr(KindForbidden, "forbidden: your access no longer allows this request, so it cannot be approved")
+
 // decide moves a's own hold id to state and audits action, with the
-// method and summary, never the request.
+// method and summary, never the request. Approving (a ticket) needs the
+// person's access, read again in the same transaction, to still allow the
+// held method on the hold's app.
 func (s *Service) decide(ctx context.Context, a Actor, id, state, action string, ticket time.Duration, check func(tx *store.Store, now time.Time, h store.ApprovalHold) error) error {
 	ctx = a.with(ctx)
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return err
+	}
 	now := s.now()
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		h, err := s.ownHold(ctx, tx, a, id, now)
 		if err != nil {
 			return err
@@ -506,11 +638,23 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 				return err
 			}
 		}
+		if ticket > 0 {
+			p, err := freshAccess(ctx, tx, a)
+			if notAMember(err) {
+				return errHoldNotAllowed
+			}
+			if err != nil {
+				return err
+			}
+			if !holdAllowed(ctx, p, a.Org, h.Method, h.AppID) {
+				return errHoldNotAllowed
+			}
+		}
 		var until time.Time
 		if ticket > 0 {
 			until = now.Add(ticket)
 		}
-		if err := tx.DecideHold(ctx, id, state, until); err != nil {
+		if err := sc.In(tx).DecideHold(ctx, id, state, until); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: id,

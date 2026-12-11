@@ -71,7 +71,7 @@ func runRow(app string, r api.RunInfo) pages.RunRow {
 // runsProps fills the Runs section of p: the jobs of the app's spec with
 // their last runs, and the history.
 func (u *UI) runsProps(r *http.Request, q *request, p *pages.AppProps, d api.AppDetail) error {
-	runs, err := u.svc.Runs(r.Context(), q.sess.Org, p.Name, "")
+	runs, err := u.svc.Runs(r.Context(), q.actor, p.Name, "")
 	if err != nil {
 		return err
 	}
@@ -181,7 +181,7 @@ func (u *UI) runRefused(w http.ResponseWriter, r *http.Request, q *request, app,
 // ownRun is run id of app, answering 404 (and reporting false) for an
 // unknown run or another app's.
 func (u *UI) ownRun(w http.ResponseWriter, r *http.Request, q *request, app, id string) (api.RunInfo, bool) {
-	info, err := u.svc.RunInfo(r.Context(), q.sess.Org, id)
+	info, err := u.svc.RunInfo(r.Context(), q.actor, id)
 	if err == nil && info.App != app {
 		err = &api.ServiceError{Kind: api.KindNotFound, Message: "no such run"}
 	}
@@ -213,7 +213,7 @@ func completeUTF8(b []byte) int {
 // runProps is the Runs section showing run id of app: its record and the
 // output kept so far. An unknown run, or another app's, is a not-found.
 func (u *UI) runProps(r *http.Request, q *request, app, id string) (pages.AppProps, error) {
-	info, err := u.svc.RunInfo(r.Context(), q.sess.Org, id)
+	info, err := u.svc.RunInfo(r.Context(), q.actor, id)
 	if err == nil && info.App != app {
 		err = &api.ServiceError{Kind: api.KindNotFound, Message: "no such run"}
 	}

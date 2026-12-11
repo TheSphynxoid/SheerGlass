@@ -93,6 +93,11 @@ func sealBackups(pub seal.PublicKey, jobs []model.BackupJob) error {
 // not fall back to plaintext).
 func nodePublicKey(ctx context.Context, q *store.Store, org, nodeID string) (pub seal.PublicKey, ok bool, err error) {
 	enc, _, err := q.NodeKey(ctx, org, nodeID)
+	return decodeNodeKey(nodeID, enc, err)
+}
+
+// decodeNodeKey is nodePublicKey of a stored key enc read with err.
+func decodeNodeKey(nodeID, enc string, err error) (pub seal.PublicKey, ok bool, _ error) {
 	if errors.Is(err, store.ErrNotFound) || (err == nil && enc == "") {
 		return seal.PublicKey{}, false, nil
 	}
@@ -107,11 +112,13 @@ func nodePublicKey(ctx context.Context, q *store.Store, org, nodeID string) (pub
 }
 
 // sealAssignment seals the secret values of a, a freshly composed assignment
-// of nodeID, to the node's key, in place: every SecretEnv value of its
+// of node's, to the node's key, in place: every SecretEnv value of its
 // containers and every backup target password; a.SealedTo is then the key id.
 // A node with no key leaves a unchanged and reports false.
-func sealAssignment(ctx context.Context, tx *store.Store, org, nodeID string, a *model.Assignment) (sealed bool, err error) {
-	pub, ok, err := nodePublicKey(ctx, tx, org, nodeID)
+func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assignment) (sealed bool, err error) {
+	nodeID := node.Node()
+	enc, _, err := node.NodeKey(ctx)
+	pub, ok, err := decodeNodeKey(nodeID, enc, err)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -215,7 +222,8 @@ func (s *Service) checkedBehind(ctx context.Context, org, nodeID string, a *mode
 	if a.Generation > 0 && s.sealChecked.clean(k, a.Generation) {
 		return false, nil
 	}
-	behind, err := sealedBehind(ctx, s.st, org, nodeID, a)
+	// The node runs every app placed on it: each one's fragment counts.
+	behind, err := sealedBehind(ctx, s.systemScope(org), nodeID, a)
 	if err == nil && !behind && a.Generation > 0 {
 		s.sealChecked.set(k, a.Generation)
 	}
@@ -227,33 +235,29 @@ func (s *Service) checkedBehind(ctx context.Context, org, nodeID string, a *mode
 // fragments, names secret: stored before those names were known (an app
 // deployed before sealing whose fragment was backfilled, with the reseal
 // that follows it failed or cut short). Such an assignment is never served
-// as it is.
-func sealedBehind(ctx context.Context, q *store.Store, org, nodeID string, a *model.Assignment) (bool, error) {
+// as it is. all is a handle on every app of the node's organisation: a
+// handle on fewer apps is refused, since it would miss the other apps'
+// secret names.
+func sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *model.Assignment) (bool, error) {
+	if !all.AppSet().All {
+		return false, fmt.Errorf("assignment of %s: the seal check needs a handle on every app of the organisation", nodeID)
+	}
 	if a.SealedTo == "" {
 		return false, nil
 	}
 	names := map[string][]string{}
-	rows, err := q.Q().QueryContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND node_id=?`, org, nodeID)
+	rows, err := nodeFragments(ctx, all, nodeID)
 	if err != nil {
 		return false, err
 	}
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			rows.Close()
-			return false, err
-		}
+	for _, r := range rows {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 			continue // compose refuses it; nothing to compare
 		}
 		for _, c := range f.Containers {
 			names[c.Name] = append(names[c.Name], c.SecretEnv...)
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return false, err
 	}
 	for _, c := range a.Containers {
 		for _, n := range slices.Concat(c.SecretEnv, names[c.Name]) {
@@ -299,7 +303,8 @@ func (s *Service) ResealAll(ctx context.Context) error {
 	for _, o := range orgs {
 		// The backfill comes first and does not need the node list: a
 		// failure to list nodes must not leave apps unfilled.
-		backfilled, err := s.backfillSecretEnv(ctx, o.ID)
+		all := s.systemScope(o.ID)
+		backfilled, err := s.backfillSecretEnv(ctx, all)
 		s.sealChecked.reset() // fragments changed without a new generation
 		if err != nil {
 			// The cause names apps, nodes and containers, never values.
@@ -318,7 +323,7 @@ func (s *Service) ResealAll(ctx context.Context) error {
 			if !slices.Contains(backfilled, n.ID) {
 				if a, err := s.assignment(ctx, o.ID, n.ID); err == nil && a != nil {
 					want, werr := s.wantSealedTo(ctx, o.ID, n.ID)
-					behind, berr := sealedBehind(ctx, s.st, o.ID, n.ID, a)
+					behind, berr := sealedBehind(ctx, all, n.ID, a)
 					if werr == nil && berr == nil && a.SealedTo == want && !behind {
 						continue
 					}

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -72,26 +71,18 @@ func (s *Service) nodeStatuses(ctx context.Context, org, registry string, nodes 
 	if err != nil {
 		return out, nil // not a repository: nothing to compare
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, body FROM node_reports WHERE org_id=?`, org)
+	reports, err := s.st.NodeReports(ctx, org)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	hosts := map[string][]string{}
-	for rows.Next() {
-		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
-			return nil, err
-		}
+	for _, r := range reports {
 		var rep struct {
 			RegistryHosts []string `json:"registry_hosts"`
 		}
-		if json.Unmarshal([]byte(body), &rep) == nil && rep.RegistryHosts != nil {
-			hosts[id] = rep.RegistryHosts
+		if json.Unmarshal([]byte(r.Body), &rep) == nil && rep.RegistryHosts != nil {
+			hosts[r.NodeID] = rep.RegistryHosts
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	for i := range out {
 		if hs, ok := hosts[out[i].ID]; ok {
@@ -153,18 +144,17 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		if replace != "" && replace != req.Node.Name {
 			return errNameTaken{fmt.Sprintf("this join token may only re-register node %q, not %q", replace, req.Node.Name)}
 		}
-		id := newID
-		err = tx.Q().QueryRowContext(ctx, `SELECT id FROM nodes WHERE org_id=? AND name=? ORDER BY id LIMIT 1`,
-			org, req.Node.Name).Scan(&id)
+		id, err := tx.NodeIDByName(ctx, org, req.Node.Name)
 		switch {
 		case err == nil && replace != req.Node.Name:
 			return errNameTaken{fmt.Sprintf("node %q is already registered; to replace it, mint a token with "+
 				"`sheerglassd join-token --replace %s`", req.Node.Name, req.Node.Name)}
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
+		case errors.Is(err, store.ErrNotFound):
+			id = newID
+		case err != nil:
 			return err
 		}
-		if _, err := tx.Q().ExecContext(ctx, `UPDATE join_tokens SET node_id=? WHERE org_id=? AND hash=?`,
-			id, org, hashToken(bearer(r))); err != nil {
+		if err := tx.SetJoinTokenNode(ctx, org, hashToken(bearer(r)), id); err != nil {
 			return err
 		}
 		if err := tx.UpsertNode(ctx, org, toStoreNode(id, req.Node, time.Now())); err != nil {
@@ -216,9 +206,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 }
 
 func (s *Server) touch(ctx context.Context, org, nodeID string) error {
-	_, err := s.st.Q().ExecContext(ctx, `UPDATE nodes SET last_seen=? WHERE org_id=? AND id=?`,
-		time.Now().UnixNano(), org, nodeID)
-	return err
+	return s.st.TouchNode(ctx, org, nodeID, time.Now())
 }
 
 // assignment returns the node's assignment with its stored generation, or
@@ -265,7 +253,7 @@ func (s *Service) registryLogin(ctx context.Context, org, image string) (*model.
 		}
 		user = DefaultRegistryUser
 	}
-	token, err := s.vault.Resolve(ctx, org, backup.PlatformApp, settings.RegistryPullTokenVault)
+	token, err := s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, settings.RegistryPullTokenVault)
 	if err != nil {
 		return nil, fmt.Errorf("registry pull token: %w", err)
 	}
@@ -457,9 +445,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		// step per report: a node token cannot push the counter to the
 		// int64 limit, where the next assignment would overflow. The
 		// clamped values are what is stored, audited and tracked.
-		var stored int64
-		if err := tx.Q().QueryRowContext(ctx, `SELECT generation FROM assignments WHERE org_id=? AND node_id=?`,
-			p.org, p.nodeID).Scan(&stored); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		stored, err := tx.AssignmentGeneration(ctx, p.org, p.nodeID)
+		if err != nil {
 			return err
 		}
 		ceiling := stored + maxGenerationRaise
@@ -470,16 +457,13 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			return err
 		}
 		now := time.Now()
-		if _, err := tx.Q().ExecContext(ctx, `UPDATE nodes SET last_seen=? WHERE org_id=? AND id=?`,
-			now.UnixNano(), p.org, p.nodeID); err != nil {
+		if err := tx.TouchNode(ctx, p.org, p.nodeID, now); err != nil {
 			return err
 		}
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,?)
-			ON CONFLICT(org_id, node_id) DO UPDATE SET body=excluded.body, at=excluded.at`,
-			p.org, p.nodeID, string(body), now.UnixNano()); err != nil {
+		if err := tx.PutNodeReport(ctx, p.org, p.nodeID, string(body), now); err != nil {
 			return err
 		}
-		if err := putVolumeUsage(ctx, tx, p.org, p.nodeID, rep.Volumes, now); err != nil {
+		if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), rep.Volumes, now); err != nil {
 			return err
 		}
 		log := s.log.In(tx)

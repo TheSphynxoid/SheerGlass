@@ -22,7 +22,7 @@ var platformPages = []string{"/platform", "/platform/orgs", "/platform/orgs/" + 
 // platformEntries are the platform log's entries with action.
 func (f *uiFixture) platformEntries(t *testing.T, action string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), platformLog, audit.Filter{Action: action})
+	es, err := f.log.List(context.Background(), allApps(f.st, platformLog), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestPlatformPagesShowWhatTheyShould(t *testing.T) {
 	f.signIn(t)
 	// An admin who has not confirmed an authenticator.
 	ctx := context.Background()
-	code, err := f.svc.CreateInvite(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), api.RoleAdmin)
+	code, err := f.svc.CreateInvite(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), api.InviteRequest{Role: api.RoleAdmin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestPlatformOnlySessionCanSwitchIntoANewMembership(t *testing.T) {
 	if strings.Contains(body(t, f.get(t, c, "/platform", nil)), `action="/org/switch"`) {
 		t.Error("a switcher with no organisation to switch to")
 	}
-	if err := f.st.SetMember(context.Background(), fixtureOrg, opie.ID, "viewer"); err != nil {
+	if err := allApps(f.st, fixtureOrg).SetMember(context.Background(), opie.ID, "viewer", ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(body(t, f.get(t, c, "/platform", nil)), `action="/org/switch"`) {

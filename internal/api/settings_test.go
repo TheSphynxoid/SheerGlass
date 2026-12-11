@@ -193,7 +193,7 @@ func TestDryRunChangesNothing(t *testing.T) {
 		t.Errorf("dry run changed sg-caddy to %s", c.Image)
 	}
 	_ = a
-	_, rows, err := f.settings.Load(ctx, org)
+	_, rows, err := f.settings.Load(ctx, allApps(f.st, org))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestCloudflareSettingsReachNextDeploy(t *testing.T) {
 func TestTelemetryTurnsOnWithoutRestart(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	if _, err := f.srv.Service().Metrics(ctx, org, "galerie"); err == nil ||
+	if _, err := f.srv.Service().Metrics(ctx, OwnerActor(org, SourceCLI), "galerie"); err == nil ||
 		!strings.Contains(err.Error(), "sheerglass settings set telemetry.enabled=true") || strings.Contains(err.Error(), "sheerglassd.yaml") {
 		t.Errorf("metrics with telemetry off: err = %v", err)
 	}
@@ -435,7 +435,7 @@ func TestTelemetryTurnsOnWithoutRestart(t *testing.T) {
 	}
 	// The query client follows the snapshot: the store (nothing listens on
 	// the default port here) is asked, not refused as off.
-	_, err := f.srv.Service().Metrics(ctx, org, "galerie")
+	_, err := f.srv.Service().Metrics(ctx, OwnerActor(org, SourceCLI), "galerie")
 	var se *ServiceError
 	if !errors.As(err, &se) || se.Kind == KindConflict {
 		t.Errorf("metrics with telemetry on: err = %v, want the store asked", err)
@@ -552,7 +552,7 @@ func TestRecomposeNamesBackupJobChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, gen := storedAssignment(t, f)
-	if err := f.vault.Set(ctx, org, "_platform", "B2_RESTIC_PASSWORD", "r0tated-b2-password", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "_platform", "B2_RESTIC_PASSWORD", "r0tated-b2-password", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"Updates backup jobs on box."}
@@ -679,7 +679,7 @@ func newRescheduleFixture(t *testing.T, conf config.BackupConf, rec *rescheduleR
 		o.Settings["backup.targets"] = conf.Targets
 		o.Settings["backup.self_target"] = conf.SelfTarget
 	})
-	if err := f.vault.Set(context.Background(), org, backup.PlatformApp, "B2_RESTIC_PASSWORD", b2Password, "owner"); err != nil {
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), backup.PlatformApp, "B2_RESTIC_PASSWORD", b2Password, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -717,7 +717,7 @@ func TestTargetsChangeReplansJobs(t *testing.T) {
 	ctx := context.Background()
 	without := slices.Clone(b2Conf.Targets)
 	with := append(slices.Clone(b2Conf.Targets), offsite)
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, offsite.PasswordSecret, "0ffsite-p4ssword", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, offsite.PasswordSecret, "0ffsite-p4ssword", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	mustSaveSettings(t, f, map[string]any{"backup.targets": with}, false)
@@ -825,7 +825,7 @@ func TestApplyFailureKeepsValueAndWarns(t *testing.T) {
 	if len(res.Warnings) == 0 {
 		t.Errorf("result = %+v, want a warning", res)
 	}
-	_, rows, err := f.settings.Load(ctx, org)
+	_, rows, err := f.settings.Load(ctx, allApps(f.st, org))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,7 +847,7 @@ func TestApplyFailureKeepsValueAndWarns(t *testing.T) {
 		t.Errorf("warning carries the internal error: %q", ws[0].Message)
 	}
 	// Another org sees none of it.
-	other, err := f.srv.Service().Status(ctx, "acme")
+	other, err := f.srv.Service().Status(ctx, OwnerActor("acme", SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -908,7 +908,7 @@ func TestStatusWarnsSelfBackupNeverRunOrStale(t *testing.T) {
 	svc := f.srv.Service()
 	selfWarnings := func(when string) []Warning {
 		t.Helper()
-		st, err := svc.Status(ctx, org)
+		st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -965,7 +965,7 @@ func TestStartupRecomposesStaleNodes(t *testing.T) {
 	start := func() []NodeEffect {
 		t.Helper()
 		svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
-			Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+			Settings: settings.NewHolder(org, settingsLoad(f.settings, f.st)), SettingsStore: f.settings})
 		es, err := svc.RecomposeStale(ctx, org)
 		if err != nil {
 			t.Fatal(err)
@@ -981,7 +981,7 @@ func TestStartupRecomposesStaleNodes(t *testing.T) {
 	if _, _, err := f.st.Assignment(ctx, org, idle); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("an unchanged start gave the idle node an assignment: %v", err)
 	}
-	if _, err := f.st.DB().ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
 		VALUES(?, 'ingress.caddy_image', '"caddy:2.9"', 1, 'owner')`, org); err != nil {
 		t.Fatal(err)
 	}
@@ -1016,7 +1016,7 @@ func TestServerStartDoesNotRecompose(t *testing.T) {
 	}
 	// Make the stored fragments what a pre-upgrade deploy left: app
 	// containers with no Log, hashed that way.
-	rows, err := f.st.DB().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
+	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1048,7 +1048,7 @@ func TestServerStartDoesNotRecompose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.st.DB().ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
 			string(b), org, fr.app, fr.node); err != nil {
 			t.Fatal(err)
 		}
@@ -1056,7 +1056,7 @@ func TestServerStartDoesNotRecompose(t *testing.T) {
 	start := func() {
 		t.Helper()
 		svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
-			Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+			Settings: settings.NewHolder(org, settingsLoad(f.settings, f.st)), SettingsStore: f.settings})
 		if _, err := svc.RecomposeStale(ctx, org); err != nil {
 			t.Fatal(err)
 		}
@@ -1096,22 +1096,22 @@ func TestStartupRecomposeFailureWarns(t *testing.T) {
 	// A spec that no longer parses fails compose (its backup jobs), not
 	// Status.
 	var good []byte
-	if err := f.st.DB().QueryRowContext(ctx, `SELECT raw FROM specs WHERE org_id=? AND app='galerie'`, org).Scan(&good); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT raw FROM specs WHERE org_id=? AND app='galerie'`, org).Scan(&good); err != nil {
 		t.Fatal(err)
 	}
 	setSpec := func(v []byte) {
 		t.Helper()
-		if _, err := f.st.DB().ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='galerie'`, v, org); err != nil {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='galerie'`, v, org); err != nil {
 			t.Fatal(err)
 		}
 	}
 	setSpec([]byte("name: [broken"))
 	svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
-		Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+		Settings: settings.NewHolder(org, settingsLoad(f.settings, f.st)), SettingsStore: f.settings})
 	if _, err := svc.RecomposeStale(ctx, org); err == nil {
 		t.Fatal("a broken fragment recomposed")
 	}
-	st, err := svc.Status(ctx, org)
+	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1128,14 +1128,14 @@ func TestStartupRecomposeFailureWarns(t *testing.T) {
 	if err != nil || len(res.Warnings) != 0 {
 		t.Fatalf("telemetry save: %+v, %v", res, err)
 	}
-	if st, _ := svc.Status(ctx, org); len(warningsOf(st.Warnings, WarnSettingApply)) != 1 {
+	if st, _ := svc.Status(ctx, OwnerActor(org, SourceCLI)); len(warningsOf(st.Warnings, WarnSettingApply)) != 1 {
 		t.Errorf("a clean recomposing save cleared the startup warning: %+v", st.Warnings)
 	}
 	setSpec(good)
 	if _, err := svc.RecomposeStale(ctx, org); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := svc.Status(ctx, org); len(warningsOf(st.Warnings, WarnSettingApply)) != 0 {
+	if st, _ := svc.Status(ctx, OwnerActor(org, SourceCLI)); len(warningsOf(st.Warnings, WarnSettingApply)) != 0 {
 		t.Errorf("warnings after a good recompose = %+v", st.Warnings)
 	}
 }
@@ -1553,12 +1553,12 @@ func TestRecomposeConfirmsRemovingOnlyPlatformContainers(t *testing.T) {
 			t.Fatal("no sg-caddy on box to start with")
 		}
 		if atStart {
-			if _, err := f.st.DB().ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
+			if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
 				VALUES(?, 'ingress.node', '"laptop"', 1, 'owner')`, org); err != nil {
 				t.Fatal(err)
 			}
 			svc := NewService(Options{Store: f.st, Audit: f.log, Vault: f.vault, Data: fakeDriver{},
-				Settings: settings.NewHolder(org, f.settings.Snapshot), SettingsStore: f.settings})
+				Settings: settings.NewHolder(org, settingsLoad(f.settings, f.st)), SettingsStore: f.settings})
 			if _, err := svc.RecomposeStale(ctx, org); err != nil {
 				t.Fatal(err)
 			}
@@ -1685,7 +1685,7 @@ func TestFailedApplyWordingNamesRecovery(t *testing.T) {
 	// The recompose cannot read the assignments: the apply fails after the
 	// save committed.
 	hook := func() {
-		if _, err := f.st.DB().Exec(`ALTER TABLE assignments RENAME TO assignments_gone`); err != nil {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `ALTER TABLE assignments RENAME TO assignments_gone`); err != nil {
 			t.Error(err)
 		}
 	}
@@ -1722,7 +1722,7 @@ func TestBackupRepoPasswordMaskedInViews(t *testing.T) {
 			t.Errorf("%s does not show the masked repo: %.300s", path, b)
 		}
 	}
-	snap, err := f.settings.Snapshot(context.Background(), org)
+	snap, err := f.settings.Snapshot(context.Background(), allApps(f.st, org))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1831,5 +1831,13 @@ func TestZonesNeedTheToken(t *testing.T) {
 	v, err := f.owner.Zones(context.Background())
 	if err != nil || len(v.Zones) != 1 || v.Zones[0].Managed || built != 1 {
 		t.Errorf("zones = %+v, %v (clients built %d)", v.Zones, err, built)
+	}
+}
+
+// settingsLoad is a Holder's load function over ss: each org through an
+// all-apps handle on st.
+func settingsLoad(ss *settings.Store, st *store.Store) func(context.Context, string) (*settings.Snapshot, error) {
+	return func(ctx context.Context, org string) (*settings.Snapshot, error) {
+		return ss.Snapshot(ctx, allApps(st, org))
 	}
 }

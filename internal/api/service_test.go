@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
@@ -42,12 +43,12 @@ func TestServiceDeployWithoutHTTP(t *testing.T) {
 	if !ok || e.Source != audit.SourceUI || e.Actor != ActorOwner || e.Data["deployment"] != res.DeploymentID {
 		t.Errorf("deploy.start = %+v (found %v)", e, ok)
 	}
-	d, err := svc.Deployment(ctx, org, res.DeploymentID)
+	d, err := svc.Deployment(ctx, OwnerActor(org, SourceCLI), res.DeploymentID)
 	if err != nil || d.ID != res.DeploymentID || d.App != "galerie" || d.State != DeployRunning {
 		t.Errorf("Deployment = %+v, %v", d, err)
 	}
 	// Another org sees no such deployment.
-	if _, err := svc.Deployment(ctx, "other", res.DeploymentID); kindOf(err) != KindNotFound {
+	if _, err := svc.Deployment(ctx, OwnerActor("other", SourceCLI), res.DeploymentID); kindOf(err) != KindNotFound {
 		t.Errorf("other org: err = %v", err)
 	}
 	if err := svc.SetEnv(ctx, OwnerActor(org, SourceUI), "galerie", "api.LOG_LEVEL", "debug"); err != nil {
@@ -210,15 +211,15 @@ func TestServiceBackupRunQueues(t *testing.T) {
 	if _, err := svc.RunBackup(ctx, OwnerActor("other", SourceUI), BackupRunRequest{App: "galerie", Resource: "db"}); kindOf(err) != KindNotFound {
 		t.Errorf("other org: err = %v", err)
 	}
-	bs, err := svc.Backups(ctx, org)
+	bs, err := svc.Backups(ctx, OwnerActor(org, SourceCLI))
 	if err != nil || len(bs) == 0 {
 		t.Errorf("Backups = %v, %v", bs, err)
 	}
-	st, err := svc.Status(ctx, org)
+	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
 	if err != nil || len(st.Apps) != 1 || st.Apps[0].Name != "galerie" || len(st.Nodes) != 1 || len(st.Backups) == 0 {
 		t.Errorf("Status = %+v, %v", st, err)
 	}
-	if st, err := svc.Status(ctx, "other"); err != nil || len(st.Apps) != 0 || len(st.Nodes) != 0 {
+	if st, err := svc.Status(ctx, OwnerActor("other", SourceCLI)); err != nil || len(st.Apps) != 0 || len(st.Nodes) != 0 {
 		t.Errorf("other org Status = %+v, %v", st, err)
 	}
 }
@@ -251,11 +252,11 @@ func TestServiceImportValidation(t *testing.T) {
 	if e, ok := findEntry(f.auditActions(t), "import.request"); !ok || e.Source != audit.SourceUI || e.Data["request"] != res.RequestID {
 		t.Errorf("import.request = %+v (found %v)", e, ok)
 	}
-	st, err := svc.ImportStatus(ctx, org, res.RequestID)
+	st, err := svc.ImportStatus(ctx, OwnerActor(org, SourceCLI), res.RequestID)
 	if err != nil || st.State != ImportPending || st.App != "galerie" {
 		t.Errorf("ImportStatus = %+v, %v", st, err)
 	}
-	if _, err := svc.ImportStatus(ctx, "other", res.RequestID); kindOf(err) != KindNotFound {
+	if _, err := svc.ImportStatus(ctx, OwnerActor("other", SourceCLI), res.RequestID); kindOf(err) != KindNotFound {
 		t.Errorf("other org: err = %v", err)
 	}
 }
@@ -279,7 +280,7 @@ func TestServiceLogsTelemetryOff(t *testing.T) {
 		t.Errorf("Logs past = %q, %v", b, err)
 	}
 	rc.Close()
-	if _, err := svc.Metrics(ctx, org, "galerie"); kindOf(err) != KindConflict {
+	if _, err := svc.Metrics(ctx, OwnerActor(org, SourceCLI), "galerie"); kindOf(err) != KindConflict {
 		t.Errorf("Metrics: err = %v", err)
 	}
 	if _, err := svc.Logs(ctx, OwnerActor(org, SourceCLI), "Bad_App", "", time.Hour, false); kindOf(err) != KindInvalid {
@@ -311,7 +312,7 @@ func TestServiceAudit(t *testing.T) {
 	if _, err := svc.Audit(ctx, OwnerActor(org, SourceCLI), AuditQuery{App: "Bad_App"}); kindOf(err) != KindInvalid {
 		t.Errorf("bad app: err = %v", err)
 	}
-	if bad, err := svc.VerifyAudit(ctx, org); err != nil || bad != 0 {
+	if bad, err := svc.VerifyAudit(ctx, OwnerActor(org, SourceCLI)); err != nil || bad != 0 {
 		t.Errorf("VerifyAudit = %d, %v", bad, err)
 	}
 }
@@ -348,13 +349,13 @@ func TestUnknownAccessPanics(t *testing.T) {
 	f := newFixture(t, time.Second)
 	for _, rt := range routeTable {
 		switch {
-		case rt.access.kind == byPerm && rt.access.need != 0:
+		case rt.access.kind == byPerm && (rt.access.perms != 0 || rt.access == member || rt.access == orgOperator):
 		case rt.access == operatorOnly, rt.access == nodeOnly, rt.access == anyone, rt.access == signedIn:
 		default:
 			t.Errorf("%s has access %+v", rt.pattern, rt.access)
 		}
 	}
-	for _, a := range []access{{kind: 99}, {kind: byPerm}, {kind: byOperator, need: PermRead | PermOperator}} {
+	for _, a := range []access{{kind: 99}, {kind: byPerm}, {kind: byOperator, check: CheckOrg, perms: authz.SetOf(authz.OrgRead)}, {kind: byPerm, check: CheckOrg}, {kind: byPerm, check: CheckMember, perms: authz.SetOf(authz.OrgRead)}} {
 		func() {
 			defer func() {
 				if recover() == nil {
@@ -397,7 +398,7 @@ func TestBackupNights(t *testing.T) {
 	}
 	// The app was first deployed six nights ago: the night before, it
 	// had nothing to back up.
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE deployments SET started_at=? WHERE org_id=?`, at(5).UnixNano(), org); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE deployments SET started_at=? WHERE org_id=?`, at(5).UnixNano(), org); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []int{0, 2, 5} {
@@ -409,7 +410,7 @@ func TestBackupNights(t *testing.T) {
 	post("media", true, backup.KindCheck, at(3))              // a check is not a backup
 	post("db", true, backup.KindBackup, at(9))                // outside the window
 
-	nights, err := svc.BackupNights(ctx, org, 7, now)
+	nights, err := svc.BackupNights(ctx, OwnerActor(org, SourceCLI), 7, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +442,7 @@ func TestBackupNights(t *testing.T) {
 	if okNights != 3 {
 		t.Errorf("OK nights = %d, want 3", okNights)
 	}
-	other, err := svc.BackupNights(ctx, "other", 7, now)
+	other, err := svc.BackupNights(ctx, OwnerActor("other", SourceCLI), 7, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,24 +474,24 @@ func TestReportedContainersAndDataVolumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := f.srv.Service()
-	cs, err := svc.ReportedContainers(ctx, org)
+	cs, err := svc.ReportedContainers(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := CountContainers(cs); got != (ContainerCounts{Running: 1, Restarting: 1, Failed: 2}) {
 		t.Errorf("counts = %+v (%d containers)", got, len(cs))
 	}
-	if other, err := svc.ReportedContainers(ctx, "other"); err != nil || len(other) != 0 {
+	if other, err := svc.ReportedContainers(ctx, OwnerActor("other", SourceCLI)); err != nil || len(other) != 0 {
 		t.Errorf("other org: %v, %v", other, err)
 	}
-	dv, err := svc.DataVolumes(ctx, org)
+	dv, err := svc.DataVolumes(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v, ok := dv[f.nodeID]; !ok || v.UsedBytes != 0 {
 		t.Errorf("data volume = %+v (%v)", v, ok)
 	}
-	ds, err := svc.AppDomains(ctx, org)
+	ds, err := svc.AppDomains(ctx, OwnerActor(org, SourceCLI))
 	if err != nil || len(ds["galerie"]) == 0 {
 		t.Errorf("AppDomains = %v, %v", ds, err)
 	}
@@ -519,7 +520,7 @@ func TestAppContainerStatesMatchExactNames(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := f.srv.Service().AppContainerStates(ctx, org)
+	st, err := f.srv.Service().AppContainerStates(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +549,7 @@ func TestStaleReportsAreNotShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := f.srv.Service()
-	if cs, _ := svc.ReportedContainers(ctx, org); len(cs) != 1 {
+	if cs, _ := svc.ReportedContainers(ctx, OwnerActor(org, SourceCLI)); len(cs) != 1 {
 		t.Fatalf("online node: %d containers", len(cs))
 	}
 	nodes, err := svc.Nodes(ctx, org)
@@ -561,10 +562,10 @@ func TestStaleReportsAreNotShown(t *testing.T) {
 		LastSeen: time.Now().Add(-NodeOnlineWithin - time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	if cs, err := svc.ReportedContainers(ctx, org); err != nil || len(cs) != 0 {
+	if cs, err := svc.ReportedContainers(ctx, OwnerActor(org, SourceCLI)); err != nil || len(cs) != 0 {
 		t.Errorf("offline node: %v, %v", cs, err)
 	}
-	st, err := svc.AppContainerStates(ctx, org)
+	st, err := svc.AppContainerStates(ctx, OwnerActor(org, SourceCLI))
 	if err != nil || !st["foo"].Unknown || st["foo"].Running != 0 {
 		t.Errorf("foo on an offline node = %+v, %v", st["foo"], err)
 	}
@@ -581,7 +582,7 @@ func TestBackupNightsAttemptedAndBounds(t *testing.T) {
 		Kind: backup.KindBackup, OK: false, Error: "boom", At: now}); err != nil {
 		t.Fatal(err)
 	}
-	nights, err := f.srv.Service().BackupNights(ctx, org, 7, now)
+	nights, err := f.srv.Service().BackupNights(ctx, OwnerActor(org, SourceCLI), 7, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,11 +590,11 @@ func TestBackupNightsAttemptedAndBounds(t *testing.T) {
 		t.Errorf("today = %+v, want OK 0, Attempted 1, Total 2", last)
 	}
 	for _, n := range []int{0, MaxBackupNights + 1} {
-		if _, err := f.srv.Service().BackupNights(ctx, org, n, now); kindOf(err) != KindInvalid {
+		if _, err := f.srv.Service().BackupNights(ctx, OwnerActor(org, SourceCLI), n, now); kindOf(err) != KindInvalid {
 			t.Errorf("n=%d: err = %v", n, err)
 		}
 	}
-	if _, err := f.srv.Service().BackupNights(ctx, org, MaxBackupNights, now); err != nil {
+	if _, err := f.srv.Service().BackupNights(ctx, OwnerActor(org, SourceCLI), MaxBackupNights, now); err != nil {
 		t.Errorf("n=%d: %v", MaxBackupNights, err)
 	}
 }
@@ -613,7 +614,7 @@ func TestContainersUnknownMakesAppsUnknown(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation, ContainersUnknown: true}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := f.srv.Service().AppContainerStates(ctx, org)
+	st, err := f.srv.Service().AppContainerStates(ctx, OwnerActor(org, SourceCLI))
 	if err != nil || !st["foo"].Unknown {
 		t.Errorf("foo = %+v, %v", st["foo"], err)
 	}
@@ -621,7 +622,7 @@ func TestContainersUnknownMakesAppsUnknown(t *testing.T) {
 
 func checklistByID(t *testing.T, f *fixture) map[string]ChecklistItem {
 	t.Helper()
-	items, err := f.srv.Service().Checklist(context.Background(), org)
+	items, err := f.srv.Service().Checklist(context.Background(), OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,7 +686,7 @@ func TestChecklistItems(t *testing.T) {
 		t.Error("recovery-key not done after confirming")
 	}
 	local := config.TargetConf{Name: "local2", Repo: "/srv/restic", PasswordSecret: "LOCAL_PW"}
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, "LOCAL_PW", "pw", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, "LOCAL_PW", "pw", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	mustSaveSettings(t, f, map[string]any{"backup.targets": []config.TargetConf{local}, "backup.self_target": nil}, false)
@@ -693,7 +694,7 @@ func TestChecklistItems(t *testing.T) {
 		t.Error("offbox-backup done with no self target")
 	}
 	b2 := b2Conf.Targets[0]
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, b2.PasswordSecret, b2Password, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, b2.PasswordSecret, b2Password, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	mustSaveSettings(t, f, map[string]any{"backup.targets": []config.TargetConf{b2}}, false)
@@ -739,13 +740,13 @@ func TestChecklistRegistryLoginAndFirstApp(t *testing.T) {
 	if item("first-app").Done {
 		t.Error("first-app done before any deploy")
 	}
-	if err := f.st.PutDeployment(ctx, store.Deployment{ID: "d1", OrgID: org, App: "galerie", State: DeployRunning, StartedAt: time.Now()}); err != nil {
+	if err := allApps(f.st, org).PutDeployment(ctx, store.Deployment{ID: "d1", OrgID: org, App: "galerie", State: DeployRunning, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if item("first-app").Done {
 		t.Error("first-app done with only a running deployment")
 	}
-	if err := f.st.PutDeployment(ctx, store.Deployment{ID: "d2", OrgID: org, App: "galerie", State: DeployDone, StartedAt: time.Now()}); err != nil {
+	if err := allApps(f.st, org).PutDeployment(ctx, store.Deployment{ID: "d2", OrgID: org, App: "galerie", State: DeployDone, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if !item("first-app").Done {
@@ -760,8 +761,8 @@ func TestChecklistNoNodes(t *testing.T) {
 	}
 	defer st.Close()
 	log := audit.New(st)
-	svc := NewService(Options{Store: st, Audit: log, Vault: secrets.New(st, log, make([]byte, secrets.KeySize))})
-	items, err := svc.Checklist(context.Background(), DefaultOrg)
+	svc := NewService(Options{Store: st, Audit: log, Vault: secrets.New(log, make([]byte, secrets.KeySize))})
+	items, err := svc.Checklist(context.Background(), OwnerActor(DefaultOrg, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}

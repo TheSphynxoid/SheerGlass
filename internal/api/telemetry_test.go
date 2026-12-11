@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"io"
 	"net"
 	"net/http"
@@ -368,12 +369,12 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 		end  func(tok string)
 	}{
 		{"token revoked", func(tok string) {
-			if _, err := f.st.DB().Exec(`DELETE FROM api_tokens WHERE hash=?`, hashToken(tok)); err != nil {
+			if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `DELETE FROM api_tokens WHERE hash=?`, hashToken(tok)); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{"member removed", func(string) {
-			if err := f.st.RemoveMember(context.Background(), org, vic.Account); err != nil {
+			if err := allApps(f.st, org).RemoveMember(context.Background(), vic.Account); err != nil {
 				t.Fatal(err)
 			}
 		}},

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -134,13 +135,14 @@ func secretRefs(sp *spec.App) map[string]bool {
 	return refs
 }
 
-// addedSecretsRefusal refuses a deploy of next, by a, that hands a secret
-// to the app's containers which prev (the stored spec, nil for none) did
-// not: without PermSecrets, a deployer could otherwise give a secret to
-// code they control. Unchanged references are allowed. The refusal names
-// the secrets, never their values; "" when the deploy may go on.
-func addedSecretsRefusal(a Actor, prev, next *spec.App) string {
-	if a.Perms.Has(PermSecrets) {
+// addedSecretsRefusal refuses a deploy of next, by a deployer that may not
+// read the app's secrets (mayReadSecrets: secrets.read on the app), that
+// hands a secret to the app's containers which prev (the stored spec, nil
+// for none) did not: a deployer could otherwise give a secret to code they
+// control. Unchanged references are allowed. The refusal names the
+// secrets, never their values; "" when the deploy may go on.
+func addedSecretsRefusal(mayReadSecrets bool, prev, next *spec.App) string {
+	if mayReadSecrets {
 		return ""
 	}
 	had := secretRefs(prev)
@@ -156,7 +158,7 @@ func addedSecretsRefusal(a Actor, prev, next *spec.App) string {
 	slices.Sort(added)
 	return fmt.Sprintf("forbidden: this spec gives the app secret(s) %s, which its stored spec does not; "+
 		"adding a secret reference needs the %s permission (ask an owner or admin to deploy it)",
-		strings.Join(added, ", "), PermSecrets)
+		strings.Join(added, ", "), authz.SecretsRead)
 }
 
 // handleDeploy answers POST /v1/apps/{app}/deploy (Service.Deploy).
@@ -205,10 +207,26 @@ type redeploy struct {
 	domainChange bool
 }
 
+// deployPerm is the permission a deploy's handle is scoped with: a domain
+// change's redeploy runs under SetDomain or ResetDomain's (domain.write),
+// any other deploy under Deploy's.
+func deployPerm(domainChange bool) authz.Permission {
+	if domainChange {
+		return authz.DomainWrite
+	}
+	return authz.Deploy
+}
+
 // deploy is Deploy and Redeploy's shared path.
 func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployRequest, rd redeploy) (DeployResponse, error) {
 	ctx = a.with(ctx)
 	if err := checkApp(app); err != nil {
+		return DeployResponse{}, err
+	}
+	// Who may not read the app's secrets may not hand it new ones either.
+	mayReadSecrets := s.can(ctx, a, authz.SecretsRead, app) == nil
+	sc, err := s.scope(ctx, a, deployPerm(rd.domainChange))
+	if err != nil {
 		return DeployResponse{}, err
 	}
 	depID, err := newDeploymentID()
@@ -250,22 +268,22 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// The dashboard's domain overrides apply on top of the file: from here
 	// on, sp is the effective app. A file whose domain moved under an
 	// override is flagged.
-	ovr, err := s.st.Overrides(ctx, a.Org, app)
+	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	prev, err := s.storedApp(ctx, a.Org, app)
+	prev, err := storedApp(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	if msg := addedSecretsRefusal(a, prev, sp); msg != "" {
+	if msg := addedSecretsRefusal(mayReadSecrets, prev, sp); msg != "" {
 		return failKind(KindForbidden, msg)
 	}
 	overrideWarnings := domainOverrideWarnings(prev, sp, ovr)
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
 	}
-	full, err := s.fullVolumes(ctx, a.Org, sp)
+	full, err := s.fullVolumes(ctx, sc, sp)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -278,13 +296,16 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,
-		Nodes: nodes, Sizes: snap.Sizes, Vault: s.vault, Data: s.data,
+		Nodes: nodes, Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data,
 		PlatformEnv: platformEnv(snap, a.Org, app),
 	})
 	if err != nil {
 		return fail(err.Error())
 	}
-	msg, err := checkExposed(ctx, s.st, a.Org, snap, sp, frags, nodes)
+	// Composition, and the routes a new domain must not clash with, span
+	// every app of the organisation.
+	all := s.systemScope(a.Org)
+	msg, err := checkExposed(ctx, all, snap, sp, frags, nodes)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -341,6 +362,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	var gens map[string]int64
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		txs := sc.In(tx)
 		// The settings as they are now: a save between the checks above
 		// and this transaction recomposed the nodes, and this deploy's
 		// compose must not undo it.
@@ -366,17 +388,17 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if !reflect.DeepEqual(cur.Backup.Targets, snap.Backup.Targets) {
 			return errDeployRetry{fmt.Sprintf("the backup targets changed while app %s was deploying; deploy again", app)}
 		}
-		msg, err := checkExposed(ctx, tx, a.Org, cur, sp, frags, nodes)
+		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes)
 		if err != nil {
 			return err
 		}
 		if msg != "" {
 			return errDeployInvalid{msg}
 		}
-		if !a.Perms.Has(PermSecrets) {
+		if !mayReadSecrets {
 			// Again against the spec stored now: a deploy since the check
 			// above may have dropped a reference this spec keeps.
-			raw, _, err := tx.LatestSpec(ctx, a.Org, app)
+			raw, _, err := txs.LatestSpec(ctx, app)
 			var cur *spec.App
 			switch {
 			case errors.Is(err, store.ErrNotFound):
@@ -387,12 +409,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 					return err
 				}
 			}
-			if msg := addedSecretsRefusal(a, cur, sp); msg != "" {
+			if msg := addedSecretsRefusal(mayReadSecrets, cur, sp); msg != "" {
 				return errDeployForbidden{msg}
 			}
 		}
 		if rd.of != "" {
-			_, latest, err := tx.LatestSpec(ctx, a.Org, app)
+			_, latest, err := txs.LatestSpec(ctx, app)
 			if err != nil {
 				return err
 			}
@@ -408,14 +430,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			public, direct = nil, nil // not routed on a stale decision; recomposed after the commit
 		}
 		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: public, direct: direct}
-		version, err := tx.PutSpec(ctx, a.Org, app, []byte(req.Spec), digest)
+		version, err := txs.PutSpec(ctx, app, []byte(req.Spec), digest)
 		if err != nil {
 			return err
 		}
-		if err := s.supersede(ctx, tx, a, app, depID); err != nil {
+		if err := s.supersede(ctx, tx, txs, a, app, depID); err != nil {
 			return err
 		}
-		if gens, err = replaceFragments(ctx, tx, a.Org, app, depID, frags, plat, targets); err != nil {
+		if gens, err = replaceFragments(ctx, txs, all.In(tx), app, depID, frags, plat, targets); err != nil {
 			return err
 		}
 		now := time.Now()
@@ -424,11 +446,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if len(frags) == 0 { // nothing to run: complete at once
 			d.State, d.FinishedAt = DeployDone, now
 		}
-		if err := tx.PutDeployment(ctx, d); err != nil {
+		if err := txs.PutDeployment(ctx, d); err != nil {
 			return err
 		}
-		log := s.log.In(tx)
-		if _, err := log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "spec.put", Target: app,
+		// The deploy's entries are about app: written through its handle.
+		log := s.log.In(tx).With(txs)
+		if _, err := log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "spec.put", Target: app, App: app,
 			Data: map[string]any{"version": version, "digest": digest}}); err != nil {
 			return err
 		}
@@ -440,7 +463,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if rd.of != "" {
 			start["redeploy_of"] = rd.of
 		}
-		_, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, Data: start})
+		_, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, App: app, Data: start})
 		return err
 	})
 	var retry errDeployRetry
@@ -479,7 +502,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// The deploy is done: failing to keep its warnings must not answer
 	// it as failed.
 	if len(warnings) > 0 {
-		if err := s.st.SetDeploymentWarnings(ctx, a.Org, depID, warnings); err != nil {
+		if err := sc.SetDeploymentWarnings(ctx, depID, warnings); err != nil {
 			log.Printf("sheerglassd: api: keep warnings of %s: %v", depID, err)
 		}
 	}
@@ -488,7 +511,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 
 // handleDeployment answers GET /v1/deployments/{id} (Service.Deployment).
 func (s *Server) handleDeployment(w http.ResponseWriter, r *http.Request, p principal) {
-	d, err := s.Deployment(r.Context(), p.org, r.PathValue("id"))
+	d, err := s.Deployment(r.Context(), p.as(r.Context()), r.PathValue("id"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -496,9 +519,15 @@ func (s *Server) handleDeployment(w http.ResponseWriter, r *http.Request, p prin
 	writeJSON(w, http.StatusOK, d)
 }
 
-// Deployment returns one deployment's state, error and warnings.
-func (s *Service) Deployment(ctx context.Context, org, id string) (DeploymentStatus, error) {
-	d, err := s.st.Deployment(ctx, org, id)
+// Deployment returns one deployment's state, error and warnings. A
+// deployment of an app a may not read (app.read) is KindNotFound, as an
+// unknown one is.
+func (s *Service) Deployment(ctx context.Context, a Actor, id string) (DeploymentStatus, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return DeploymentStatus{}, err
+	}
+	d, err := sc.Deployment(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return DeploymentStatus{}, serviceErr(KindNotFound, "no such deployment")
 	}
@@ -509,9 +538,10 @@ func (s *Service) Deployment(ctx context.Context, org, id string) (DeploymentSta
 }
 
 // supersede fails every running deployment of app other than depID: the new
-// deployment replaces their fragments, so they could never settle.
-func (s *Service) supersede(ctx context.Context, tx *store.Store, a Actor, app, depID string) error {
-	ds, err := tx.Deployments(ctx, a.Org, app)
+// deployment replaces their fragments, so they could never settle. sc is
+// the deploy's handle, bound to tx.
+func (s *Service) supersede(ctx context.Context, tx *store.Store, sc *store.Scoped, a Actor, app, depID string) error {
+	ds, err := sc.Deployments(ctx, app)
 	if err != nil {
 		return err
 	}
@@ -521,11 +551,11 @@ func (s *Service) supersede(ctx context.Context, tx *store.Store, a Actor, app, 
 		}
 		msg := "superseded by " + depID
 		d.State, d.Error, d.FinishedAt = DeployFailed, msg, time.Now()
-		if err := tx.PutDeployment(ctx, d); err != nil {
+		if err := sc.PutDeployment(ctx, d); err != nil {
 			return err
 		}
-		if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed",
-			Target: app, Data: map[string]any{"deployment": d.ID, "error": msg, "superseded_by": depID}}); err != nil {
+		if _, err := s.log.In(tx).With(sc).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed",
+			Target: app, App: app, Data: map[string]any{"deployment": d.ID, "error": msg, "superseded_by": depID}}); err != nil {
 			return err
 		}
 	}
@@ -555,7 +585,11 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err := checkApp(app); err != nil {
 		return nil, err
 	}
-	raw, _, err := s.st.LatestSpec(ctx, org, app)
+	sc, err := s.scope(ctx, who, authz.EnvRead)
+	if err != nil {
+		return nil, err
+	}
+	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, serviceErr(KindNotFound, "app %q has no spec", app)
 	}
@@ -566,7 +600,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
-	ovr, err := s.st.Overrides(ctx, org, app)
+	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +611,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
-	deps, err := s.st.Deployments(ctx, org, app)
+	deps, err := sc.Deployments(ctx, app)
 	if err != nil {
 		return nil, err
 	}
@@ -591,7 +625,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	}
 	view, err := resolve.EnvView(ctx, resolve.Input{
 		Org: org, App: a, Images: images, Overrides: ovr, Nodes: nodes,
-		Sizes: snap.Sizes, Vault: s.vault, Data: s.data, PlatformEnv: platformEnv(snap, org, app),
+		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	})
 	if err != nil {
 		return nil, &ServiceError{Kind: KindConflict, Message: err.Error()}
@@ -623,7 +657,11 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 	if !found || !appNameRe.MatchString(svc) || !spec.EnvNameRe.MatchString(env) {
 		return serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
 	}
-	raw, _, err := s.st.LatestSpec(ctx, a.Org, app)
+	sc, err := s.scope(ctx, a, authz.EnvWrite)
+	if err != nil {
+		return err
+	}
+	raw, _, err := sc.LatestSpec(ctx, app)
 	switch {
 	case err == nil:
 		sp, err := spec.Parse(raw)
@@ -641,11 +679,11 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 		return err
 	}
 	return s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.PutOverride(ctx, a.Org, app, svc+".env."+env, value, a.Name); err != nil {
+		if err := sc.In(tx).PutOverride(ctx, app, svc+".env."+env, value, a.Name); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.set",
-			Target: app + "/" + name, Data: map[string]any{"app": app, "service": svc, "name": env}})
+			Target: app + "/" + name, App: app, Data: map[string]any{"app": app, "service": svc, "name": env}})
 		return err
 	})
 }
@@ -671,12 +709,16 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 	if !found || !appNameRe.MatchString(svc) || !spec.EnvNameRe.MatchString(env) {
 		return serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
 	}
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.DeleteOverride(ctx, a.Org, app, svc+".env."+env); err != nil {
+	sc, err := s.scope(ctx, a, authz.EnvWrite)
+	if err != nil {
+		return err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := sc.In(tx).DeleteOverride(ctx, app, svc+".env."+env); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.reset",
-			Target: app + "/" + name, Data: map[string]any{"app": app, "service": svc, "name": env}})
+			Target: app + "/" + name, App: app, Data: map[string]any{"app": app, "service": svc, "name": env}})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
@@ -709,7 +751,7 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 // revealing them is refused (RevealSecret).
 func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value string) error {
 	ctx = a.with(ctx)
-	if err := needSecrets(a); err != nil {
+	if err := s.can(ctx, a, authz.SecretsWrite, app); err != nil {
 		return err
 	}
 	if app != backup.PlatformApp {
@@ -752,7 +794,18 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 		}
 		return s.SetBackupSecret(ctx, a, name, value)
 	}
-	return s.vault.Set(ctx, a.Org, app, name, value, a.Name)
+	sc, err := s.scope(ctx, a, authz.SecretsWrite)
+	if err != nil {
+		return err
+	}
+	// A secret set before the app's first deploy makes its apps row, in
+	// the same transaction, so the app is in every scoped list.
+	return sc.Tx(ctx, func(tx *store.Scoped) error {
+		if _, err := tx.EnsureApp(ctx, app); err != nil {
+			return err
+		}
+		return s.vault.Set(ctx, tx, app, name, value, a.Name)
+	})
 }
 
 // handleReveal answers POST /v1/apps/{app}/secrets/{name}/reveal
@@ -773,7 +826,7 @@ func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (
 	if err := s.requireMember(ctx, a, "RevealSecret"); err != nil {
 		return "", err
 	}
-	if err := needSecrets(a); err != nil {
+	if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
 		return "", err
 	}
 	if app == backup.PlatformApp {
@@ -785,24 +838,18 @@ func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (
 	if err := checkSecretName(name); err != nil {
 		return "", err
 	}
-	v, err := s.vault.Reveal(ctx, a.Org, app, name, a.Name)
+	sc, err := s.scope(ctx, a, authz.SecretsRead)
+	if err != nil {
+		return "", err
+	}
+	v, err := s.vault.Reveal(ctx, sc, app, name, a.Name)
 	if errors.Is(err, store.ErrNotFound) {
 		return "", serviceErr(KindNotFound, "secret %s/%s not found", app, name)
 	}
 	if err != nil {
-		return "", err
+		return "", outOfScope(err, app)
 	}
 	return v, nil
-}
-
-// needSecrets refuses an actor without PermSecrets. The routes already
-// need it; the service checks again so that no other caller can set or
-// reveal a secret without it.
-func needSecrets(a Actor) error {
-	if !a.Perms.Has(PermSecrets) {
-		return serviceErr(KindForbidden, "forbidden: this needs the %s permission", PermSecrets)
-	}
-	return nil
 }
 
 // refusePlatformReveal refuses to reveal a platform secret (tunnel token,
@@ -823,9 +870,9 @@ func (s *Service) refusePlatformReveal(ctx context.Context, a Actor, name string
 // secret.set_refused) to replace the local restic password once it exists:
 // every node's local repository is encrypted with it, so a new value would
 // make them unreadable. Setting it while absent (restoring a control plane)
-// is allowed: it returns nil.
-func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, a Actor) error {
-	_, err := s.vault.Resolve(ctx, a.Org, backup.PlatformApp, backup.LocalPasswordSecret)
+// is allowed: it returns nil. sc is the handle on a.Org's vault.
+func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, sc *store.Scoped, a Actor) error {
+	_, err := s.vault.Resolve(ctx, sc, backup.PlatformApp, backup.LocalPasswordSecret)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -844,7 +891,7 @@ func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, a Actor) err
 
 // auditDeployFailed records a refused deploy or redeploy as deploy.failed.
 func (s *Service) auditDeployFailed(ctx context.Context, a Actor, app, depID, msg string) error {
-	_, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed", Target: app,
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed", Target: app, App: app,
 		Data: map[string]any{"deployment": depID, "error": msg}})
 	return err
 }

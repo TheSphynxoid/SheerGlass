@@ -610,9 +610,10 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 
 func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master []byte, legacy *config.Legacy, logw io.Writer) (*server, error) {
 	log := audit.New(st)
-	vault := secrets.New(st, log, master)
-	ss := settings.NewStore(st, vault, log)
-	res, err := settings.Import(ctx, ss, cfg.OrgDefault, legacy, os.ReadFile)
+	vault := secrets.New(log, master)
+	system := systemVault(st, vault)
+	ss := settings.NewStore(vault, log)
+	res, err := settings.Import(ctx, ss, systemSettings(st, cfg.OrgDefault), legacy, os.ReadFile)
 	if err != nil {
 		return nil, err
 	}
@@ -630,14 +631,16 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	if len(ignored) > 0 {
 		fmt.Fprintf(logw, "sheerglassd: values in sheerglassd.yaml are ignored; remove them: %s\n", strings.Join(ignored, ", "))
 	}
-	holder := settings.NewHolder(cfg.OrgDefault, ss.Snapshot)
+	holder := settings.NewHolder(cfg.OrgDefault, func(ctx context.Context, org string) (*settings.Snapshot, error) {
+		return ss.Snapshot(ctx, systemSettings(st, org))
+	})
 	// Load the default org's settings now, so stored settings that no
 	// longer validate stop serve instead of the first request.
 	if _, err := holder.For(ctx, cfg.OrgDefault); err != nil {
 		return nil, err
 	}
 	opts := api.Options{
-		Store: st, Audit: log, Vault: vault, Data: newDataDriver(vault, holder),
+		Store: st, Audit: log, Vault: vault, Data: newDataDriver(system, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
 		UpdatePaths: serverUpdatePaths(cfg.StateDir),
 		// The public listener tells Status whether the proxies reach it.
@@ -649,7 +652,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 			// The token is read from the org's vault on every call.
 			e, _ := settings.Lookup("cloudflare.api_token")
 			return ingress.NewCloudflare(cf.AccountID, func(ctx context.Context) (string, error) {
-				return vault.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
+				return system.Resolve(ctx, org, settings.PlatformApp, e.VaultName)
 			}, log, org)
 		},
 	}
@@ -660,10 +663,30 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	return &server{cfg: cfg, st: st, holder: holder, opts: opts}, nil
 }
 
+// systemVault is the vault for SheerGlass's own parts that name an
+// organisation with each secret: the managed-Postgres driver (an app's
+// generated resource passwords, for a deploy that checked its caller) and
+// the Cloudflare token reader (the _platform pseudo-app, which only an
+// all-apps handle reaches).
+func systemVault(st *store.Store, v *secrets.Vault) secrets.Orgs {
+	return v.Orgs(func(org string) *store.Scoped {
+		return st.For(store.NewScope(org, store.AppSet{All: true}))
+	})
+}
+
+// systemSettings is SheerGlass's own handle on org's settings: the legacy
+// import at start and the server's settings holder, which loads each org's
+// snapshot for the running server, outside any caller's access. Settings
+// are organisation rows whose secrets live under the pseudo-app
+// settings.PlatformApp, which only an all-apps handle reaches.
+func systemSettings(st *store.Store, org string) *store.Scoped {
+	return st.For(store.NewScope(org, store.AppSet{All: true}))
+}
+
 // newDataDriver runs managed PostgreSQL with the limits of the org's
 // "small" size, read from its settings at each deploy (an error when sizes
 // has no small entry), keeping passwords in vault.
-func newDataDriver(vault *secrets.Vault, holder *settings.Holder) *postgres.Driver {
+func newDataDriver(vault secrets.Orgs, holder *settings.Holder) *postgres.Driver {
 	return postgres.New(vault, postgres.Options{Size: func(ctx context.Context, org string) (config.Size, error) {
 		snap, err := holder.For(ctx, org)
 		if err != nil {

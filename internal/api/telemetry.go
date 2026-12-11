@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -184,7 +185,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 				case <-ctx.Done():
 					return
 				case <-tick.C:
-					if !s.stillAllowed(ctx, r, p, PermRead, "Logs") {
+					if !s.stillAllowed(ctx, r, p, authz.LogsRead, app, "Logs") {
 						cancel()
 						body.Close()
 						return
@@ -221,12 +222,12 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 const defaultLogsRecheck = 5 * time.Second
 
 // stillAllowed reports whether the request r, admitted as p by a route
-// needing need, would still be admitted, and still pass method's
+// needing perm on app, would still be admitted, and still pass method's
 // membership check: its bearer token authenticates again as the same
-// principal (same org and account, not revoked or expired) with need,
-// and its account is still a member. A failed check is logged without
-// the token.
-func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal, need Perm, method string) bool {
+// principal (same org and account, not revoked or expired), with its
+// access read again, holding perm on app, and its account is still a
+// member. A failed check is logged without the token.
+func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal, perm authz.Permission, app, method string) bool {
 	now, err := s.authenticate(ctx, bearer(r))
 	if err != nil {
 		if !errors.Is(err, errNoToken) && ctx.Err() == nil {
@@ -234,11 +235,14 @@ func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal
 		}
 		return false
 	}
-	if now.kind != p.kind || now.org != p.org || now.accountID != p.accountID || now.org == "" || !now.perms.Has(need) {
+	if now.kind != p.kind || now.org != p.org || now.accountID != p.accountID || now.org == "" {
 		return false
 	}
 	if now.kind == kindBox {
 		return false // the box token reaches no stream
+	}
+	if err := s.can(ctx, now.as(ctx), perm, app); err != nil {
+		return false
 	}
 	return s.requireMember(ctx, now.as(ctx), method) == nil
 }
@@ -262,7 +266,19 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 	if err := checkLogsTarget(app, service); err != nil {
 		return nil, err
 	}
+	// logs.read on the app, before anything is read: the telemetry store
+	// is read by app name, not through a handle, and an app outside a's
+	// scope answers as an unknown one does.
+	if err := s.can(ctx, a, authz.LogsRead, app); err != nil {
+		return nil, err
+	}
 	if err := checkLogsSince(since); err != nil {
+		return nil, err
+	}
+	// The app's nodes and containers are read through the reader's handle,
+	// taken before anything else is read.
+	sc, err := s.scope(ctx, a, authz.LogsRead)
+	if err != nil {
 		return nil, err
 	}
 	snap, err := s.snapshot(ctx, org)
@@ -271,9 +287,9 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 	}
 	q := s.telemetryQuery(org, snap)
 	if follow {
-		return s.followLogs(ctx, snap, q, org, app, service, since)
+		return s.followLogs(ctx, snap, q, sc, app, service, since)
 	}
-	return s.pastLogs(ctx, snap, q, org, app, service, since, s.now())
+	return s.pastLogs(ctx, snap, q, sc, app, service, since, s.now())
 }
 
 // handleMetrics answers GET /v1/apps/{app}/metrics (Service.Metrics).
@@ -284,7 +300,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request, p princip
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("range %q must be a duration like 1h or 24h", v))
 			return
 		}
-		ser, err := s.MetricsSeries(r.Context(), p.org, r.PathValue("app"), rng)
+		ser, err := s.MetricsSeries(r.Context(), p.as(r.Context()), r.PathValue("app"), rng)
 		if err != nil {
 			serviceError(w, err)
 			return
@@ -292,7 +308,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request, p princip
 		writeJSON(w, http.StatusOK, ser)
 		return
 	}
-	sum, err := s.Metrics(r.Context(), p.org, r.PathValue("app"))
+	sum, err := s.Metrics(r.Context(), p.as(r.Context()), r.PathValue("app"))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -300,12 +316,18 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request, p princip
 	writeJSON(w, http.StatusOK, sum)
 }
 
-// Metrics returns app's recent resource use per service. Telemetry off is
-// KindConflict; the store not answering is KindUnavailable.
-func (s *Service) Metrics(ctx context.Context, org, app string) (MetricsSummary, error) {
+// Metrics returns app's recent resource use per service. It needs
+// app.read on app; an app outside a's scope answers as an unknown one.
+// Telemetry off is KindConflict; the store not answering is
+// KindUnavailable.
+func (s *Service) Metrics(ctx context.Context, a Actor, app string) (MetricsSummary, error) {
 	if err := checkApp(app); err != nil {
 		return MetricsSummary{}, err
 	}
+	if err := s.can(ctx, a, authz.AppRead, app); err != nil {
+		return MetricsSummary{}, err
+	}
+	org := a.Org
 	q, err := s.telemetryQueryOf(ctx, org)
 	if err != nil {
 		return MetricsSummary{}, err
@@ -325,12 +347,17 @@ const (
 )
 
 // MetricsSeries returns app's CPU and memory over the last rng (5m to 7d,
-// else KindInvalid), at a step of rng/60 (at least 15s). Telemetry off is
-// KindConflict; the store not answering is KindUnavailable.
-func (s *Service) MetricsSeries(ctx context.Context, org, app string, rng time.Duration) (Series, error) {
+// else KindInvalid), at a step of rng/60 (at least 15s). It needs app.read
+// on app, as Metrics does. Telemetry off is KindConflict; the store not
+// answering is KindUnavailable.
+func (s *Service) MetricsSeries(ctx context.Context, a Actor, app string, rng time.Duration) (Series, error) {
 	if err := checkApp(app); err != nil {
 		return Series{}, err
 	}
+	if err := s.can(ctx, a, authz.AppRead, app); err != nil {
+		return Series{}, err
+	}
+	org := a.Org
 	if rng < MinMetricsRange || rng > MaxMetricsRange {
 		return Series{}, serviceErr(KindInvalid, "range must be between %s and %s", MinMetricsRange, MaxMetricsRange)
 	}

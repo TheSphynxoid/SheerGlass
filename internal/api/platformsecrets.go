@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -95,7 +96,7 @@ func (s *Server) handleSetPlatformSecret(w http.ResponseWriter, r *http.Request,
 // once it exists. The vault audits secret.set; the value is never audited.
 func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value string) error {
 	ctx = a.with(ctx)
-	if !a.Perms.Has(PermOperator) {
+	if !a.Operator {
 		return serviceErr(KindForbidden, "forbidden: setting a box secret needs an operator")
 	}
 	if err := checkSecretName(name); err != nil {
@@ -118,16 +119,19 @@ func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value st
 			"while no backup.self_target names its target; once one does it is the box's own, and only an operator replaces it here (sheerglass platform secret set)",
 			name, ingress.TunnelTokenSecret, backupSecretRoute)
 	}
+	// The box's own secret, in the default organisation's _platform: the
+	// operator check above is what admits a.
+	vault := s.systemScope(def)
 	if name == backup.LocalPasswordSecret {
 		// Stored in the default organisation's vault, so checked (and the
 		// refusal audited) there.
 		inDef := a
 		inDef.Org = def
-		if err := s.refuseLocalPasswordOverwrite(ctx, inDef); err != nil {
+		if err := s.refuseLocalPasswordOverwrite(ctx, vault, inDef); err != nil {
 			return err
 		}
 	}
-	return s.vault.Set(ctx, def, backup.PlatformApp, name, value, a.Name)
+	return s.vault.Set(ctx, vault, backup.PlatformApp, name, value, a.Name)
 }
 
 // handleSetBackupSecret answers PUT /v1/backups/secrets/{name}
@@ -152,7 +156,7 @@ func (s *Server) handleSetBackupSecret(w http.ResponseWriter, r *http.Request, p
 // be replaced once it exists.
 func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value string) error {
 	ctx = a.with(ctx)
-	if err := needSecrets(a); err != nil {
+	if err := needPerm(a, authz.SecretsWrite); err != nil {
 		return err
 	}
 	if err := checkSecretName(name); err != nil {
@@ -181,12 +185,16 @@ func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value stri
 	if box {
 		return serviceErr(KindForbidden, "forbidden: %s is a box secret; an operator sets it with PUT %s{name}", name, platformSecretRoute)
 	}
+	sc, err := s.scope(ctx, a, authz.SecretsWrite)
+	if err != nil {
+		return err
+	}
 	if name == backup.LocalPasswordSecret {
-		if err := s.refuseLocalPasswordOverwrite(ctx, a); err != nil {
+		if err := s.refuseLocalPasswordOverwrite(ctx, sc, a); err != nil {
 			return err
 		}
 	}
-	return s.vault.Set(ctx, a.Org, backup.PlatformApp, name, value, a.Name)
+	return s.vault.Set(ctx, sc, backup.PlatformApp, name, value, a.Name)
 }
 
 // platformSecretNotice is the notice of a set through the old apps route

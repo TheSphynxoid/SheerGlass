@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -95,7 +96,7 @@ func parseRef(ref string) (app, name string, err error) {
 // the value is returned to the caller alone: never echoed, never audited.
 // The read is audited as secret.pipe with names only.
 func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, error) {
-	if err := needSecrets(a); err != nil {
+	if err := s.canAny(ctx, a, authz.SecretsRead); err != nil {
 		return "", err
 	}
 	if err := s.requireMember(ctx, a, "SetSecret"); err != nil {
@@ -105,14 +106,37 @@ func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, 
 	if err != nil {
 		return "", err
 	}
-	v, err := s.vault.Resolve(ctx, a.Org, app, name)
+	// The value is read from the source app: it needs secrets.read there,
+	// checked before the vault is read. An app outside a's scope answers
+	// as an unknown one does (404 `app "<name>" not found`); an app a sees
+	// without secrets.read is 403 naming secrets.read. The target's
+	// secrets.write is the caller's check (SetSecret, SetBackupSecret).
+	//
+	// A pipe is a copy made now, not a link: a deploy resolves only the
+	// app's own secrets (resolve.Input.Vault is asked for App.Name alone),
+	// so no later deploy reads the source on anyone's behalf, and this is
+	// the only check a pipe needs.
+	if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
+		return "", err
+	}
+	sc, err := s.scope(ctx, a, authz.SecretsRead)
+	if err != nil {
+		return "", err
+	}
+	if h := s.beforePipeRead.Load(); h != nil {
+		(*h)(app)
+	}
+	v, err := s.vault.Resolve(ctx, sc, app, name)
 	if errors.Is(err, store.ErrNotFound) {
 		return "", serviceErr(KindNotFound, "secret %s/%s not found", app, name)
+	}
+	if errors.Is(err, store.ErrOutOfScope) {
+		return "", appNotFound(app)
 	}
 	if err != nil {
 		return "", fmt.Errorf("api: read the secret to copy: %w", err)
 	}
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "secret.pipe", Target: app + "/" + name,
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "secret.pipe", Target: app + "/" + name, App: app,
 		Data: map[string]any{"app": app, "name": name}}); err != nil {
 		return "", fmt.Errorf("api: audit the secret to copy: %w", err)
 	}
@@ -181,7 +205,7 @@ func (s *Server) handleSecretFill(w http.ResponseWriter, r *http.Request, p prin
 // (FillSecret). It carries no value. For anyone else the route has nothing
 // to do: a person sets the value directly.
 func (s *Service) RequestSecretFill(ctx context.Context, a Actor, app, name string) error {
-	if err := needSecrets(a); err != nil {
+	if err := s.can(ctx, a, authz.SecretsWrite, app); err != nil {
 		return err
 	}
 	if app == backup.PlatformApp {
@@ -223,9 +247,6 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 	if err := decider(a, "FillSecret", sessionHash); err != nil {
 		return err
 	}
-	if err := needSecrets(a); err != nil {
-		return err
-	}
 	if value == "" {
 		return serviceErr(KindInvalid, "secret value is empty")
 	}
@@ -233,8 +254,12 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		return serviceErr(KindInvalid, "secret value is over %d bytes", maxFillValue)
 	}
 	ctx = a.with(ctx)
+	sc, err := s.scope(ctx, a, authz.SecretsWrite)
+	if err != nil {
+		return err
+	}
 	now := s.now()
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		h, err := s.ownHold(ctx, tx, a, id, now)
 		if err != nil {
 			return err
@@ -249,13 +274,25 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if err != nil {
 			return err
 		}
-		if err := s.vault.In(tx).Set(ctx, a.Org, app, name, value, a.Name); err != nil {
+		// secrets.write on the hold's app, which a's handle holds or not:
+		// an app outside a's scope answers as an unknown one does.
+		if err := canIn(ctx, tx, a, authz.SecretsWrite, app); err != nil {
 			return err
 		}
-		if err := tx.FinishHold(ctx, id); err != nil {
+		// A secret filled before the app's first deploy makes its apps
+		// row in the same transaction, as SetSecret does, so the app is in
+		// every scoped list.
+		in := sc.In(tx)
+		if _, err := in.EnsureApp(ctx, app); err != nil {
+			return outOfScope(err, app)
+		}
+		if err := s.vault.Set(ctx, in, app, name, value, a.Name); err != nil {
+			return outOfScope(err, app)
+		}
+		if err := in.FinishHold(ctx, id); err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.fill", Target: id,
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.fill", Target: id, App: app,
 			Data: map[string]any{"app": app, "name": name, "grant": h.GrantID}})
 		return err
 	})

@@ -22,28 +22,28 @@ func openTest(t *testing.T) *Store {
 func TestSpecVersionsIncrease(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	v1, err := s.PutSpec(ctx, "default", "galerie", []byte("a"), "d1")
+	v1, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("a"), "d1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2, err := s.PutSpec(ctx, "default", "galerie", []byte("b"), "d2")
+	v2, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("b"), "d2")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v1 != 1 || v2 != 2 {
 		t.Fatalf("versions = %d, %d", v1, v2)
 	}
-	raw, v, err := s.LatestSpec(ctx, "default", "galerie")
+	raw, v, err := scopeAll(s, "default").LatestSpec(ctx, "galerie")
 	if err != nil || string(raw) != "b" || v != 2 {
 		t.Fatalf("latest = %q %d %v", raw, v, err)
 	}
-	if raw, err := s.Spec(ctx, "default", "galerie", 1); err != nil || string(raw) != "a" {
+	if raw, err := scopeAll(s, "default").Spec(ctx, "galerie", 1); err != nil || string(raw) != "a" {
 		t.Fatalf("spec 1 = %q %v", raw, err)
 	}
-	if _, err := s.Spec(ctx, "default", "galerie", 3); !errors.Is(err, ErrNotFound) {
+	if _, err := scopeAll(s, "default").Spec(ctx, "galerie", 3); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("spec 3: %v", err)
 	}
-	if _, err := s.Spec(ctx, "other", "galerie", 1); !errors.Is(err, ErrNotFound) {
+	if _, err := scopeAll(s, "other").Spec(ctx, "galerie", 1); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other org's spec: %v", err)
 	}
 }
@@ -51,10 +51,10 @@ func TestSpecVersionsIncrease(t *testing.T) {
 func TestOrgIsolation(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := s.PutSpec(ctx, "default", "galerie", []byte("a"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("a"), "d"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutOverride(ctx, "default", "galerie", "env.X", "1", "me"); err != nil {
+	if err := scopeAll(s, "default").PutOverride(ctx, "galerie", "env.X", "1", "me"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UpsertNode(ctx, "default", Node{ID: "n1", Name: "n1"}); err != nil {
@@ -63,13 +63,13 @@ func TestOrgIsolation(t *testing.T) {
 	if _, err := s.PutAssignment(ctx, "default", "n1", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutDeployment(ctx, Deployment{ID: "d1", OrgID: "default", App: "galerie", State: "pending"}); err != nil {
+	if err := scopeAll(s, "default").PutDeployment(ctx, Deployment{ID: "d1", OrgID: "default", App: "galerie", State: "pending"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.LatestSpec(ctx, "other", "galerie"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := scopeAll(s, "other").LatestSpec(ctx, "galerie"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("spec leaked: %v", err)
 	}
-	if o, _ := s.Overrides(ctx, "other", "galerie"); len(o) != 0 {
+	if o, _ := scopeAll(s, "other").Overrides(ctx, "galerie"); len(o) != 0 {
 		t.Fatal("override leaked")
 	}
 	if n, _ := s.Nodes(ctx, "other"); len(n) != 0 {
@@ -78,10 +78,10 @@ func TestOrgIsolation(t *testing.T) {
 	if _, _, err := s.Assignment(ctx, "other", "n1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("assignment leaked: %v", err)
 	}
-	if d, _ := s.Deployments(ctx, "other", "galerie"); len(d) != 0 {
+	if d, _ := scopeAll(s, "other").Deployments(ctx, "galerie"); len(d) != 0 {
 		t.Fatal("deployment leaked")
 	}
-	if o, _ := s.Overrides(ctx, "default", "galerie"); len(o) != 1 {
+	if o, _ := scopeAll(s, "default").Overrides(ctx, "galerie"); len(o) != 1 {
 		t.Fatal("override missing in default")
 	}
 }
@@ -112,7 +112,7 @@ func TestMigrationsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutSpec(context.Background(), "default", "a", []byte("x"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(context.Background(), "a", []byte("x"), "d"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -121,13 +121,13 @@ func TestMigrationsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, v, err := s.LatestSpec(context.Background(), "default", "a"); err != nil || v != 1 {
+	if _, v, err := scopeAll(s, "default").LatestSpec(context.Background(), "a"); err != nil || v != 1 {
 		t.Fatalf("%d %v", v, err)
 	}
 	files, _ := migrationFS.ReadDir("migrations")
 	want := len(files)
 	var n int
-	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != want {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != want {
 		t.Fatalf("migrations rows = %d %v", n, err)
 	}
 }
@@ -150,15 +150,15 @@ func TestNodeAndDeploymentRoundTrip(t *testing.T) {
 		t.Fatalf("%+v %v", ns, err)
 	}
 	d := Deployment{ID: "d1", OrgID: "default", App: "g", SpecVersion: 1, Images: map[string]string{"web": "img"}, State: "pending", Actor: "me", StartedAt: seen}
-	if err := s.PutDeployment(ctx, d); err != nil {
+	if err := scopeAll(s, "default").PutDeployment(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 	d.State = "done"
 	d.FinishedAt = seen.Add(time.Minute)
-	if err := s.PutDeployment(ctx, d); err != nil {
+	if err := scopeAll(s, "default").PutDeployment(ctx, d); err != nil {
 		t.Fatal(err)
 	}
-	ds, err := s.Deployments(ctx, "default", "g")
+	ds, err := scopeAll(s, "default").Deployments(ctx, "g")
 	if err != nil || len(ds) != 1 || ds[0].State != "done" || ds[0].Images["web"] != "img" || !ds[0].FinishedAt.Equal(seen.Add(time.Minute)) {
 		t.Fatalf("%+v %v", ds, err)
 	}
@@ -167,28 +167,28 @@ func TestNodeAndDeploymentRoundTrip(t *testing.T) {
 func TestDeploymentByIDAndWarnings(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.PutDeployment(ctx, Deployment{ID: "d1", OrgID: "default", App: "g", State: "running"}); err != nil {
+	if err := scopeAll(s, "default").PutDeployment(ctx, Deployment{ID: "d1", OrgID: "default", App: "g", State: "running"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDeploymentWarnings(ctx, "default", "d1", []string{"no dns"}); err != nil {
+	if err := scopeAll(s, "default").SetDeploymentWarnings(ctx, "d1", []string{"no dns"}); err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.Deployment(ctx, "default", "d1")
+	d, err := scopeAll(s, "default").Deployment(ctx, "d1")
 	if err != nil || d.App != "g" || len(d.Warnings) != 1 || d.Warnings[0] != "no dns" {
 		t.Fatalf("%+v %v", d, err)
 	}
 	// A later state change keeps the warnings it read.
 	d.State = "done"
-	if err := s.PutDeployment(ctx, d); err != nil {
+	if err := scopeAll(s, "default").PutDeployment(ctx, d); err != nil {
 		t.Fatal(err)
 	}
-	if d, err = s.Deployment(ctx, "default", "d1"); err != nil || d.State != "done" || len(d.Warnings) != 1 {
+	if d, err = scopeAll(s, "default").Deployment(ctx, "d1"); err != nil || d.State != "done" || len(d.Warnings) != 1 {
 		t.Fatalf("%+v %v", d, err)
 	}
-	if _, err := s.Deployment(ctx, "other", "d1"); !errors.Is(err, ErrNotFound) {
+	if _, err := scopeAll(s, "other").Deployment(ctx, "d1"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("other org: err = %v", err)
 	}
-	if err := s.SetDeploymentWarnings(ctx, "default", "nope", nil); !errors.Is(err, ErrNotFound) {
+	if err := scopeAll(s, "default").SetDeploymentWarnings(ctx, "nope", nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown id: err = %v", err)
 	}
 }
@@ -198,7 +198,7 @@ func TestTxRollbackAndBackup(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("boom")
 	err := s.Tx(ctx, func(tx *Store) error {
-		if _, err := tx.PutSpec(ctx, "default", "a", []byte("x"), "d"); err != nil {
+		if _, err := scopeAll(tx, "default").PutSpec(ctx, "a", []byte("x"), "d"); err != nil {
 			return err
 		}
 		return boom
@@ -206,11 +206,11 @@ func TestTxRollbackAndBackup(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatal(err)
 	}
-	if _, _, err := s.LatestSpec(ctx, "default", "a"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := scopeAll(s, "default").LatestSpec(ctx, "a"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("rollback failed: %v", err)
 	}
 	if err := s.Tx(ctx, func(tx *Store) error {
-		_, err := tx.PutSpec(ctx, "default", "a", []byte("x"), "d")
+		_, err := scopeAll(tx, "default").PutSpec(ctx, "a", []byte("x"), "d")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -224,7 +224,7 @@ func TestTxRollbackAndBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	if _, v, err := b.LatestSpec(ctx, "default", "a"); err != nil || v != 1 {
+	if _, v, err := scopeAll(b, "default").LatestSpec(ctx, "a"); err != nil || v != 1 {
 		t.Fatalf("backup: %d %v", v, err)
 	}
 }
@@ -233,10 +233,10 @@ func TestPragmas(t *testing.T) {
 	s := openTest(t)
 	var mode string
 	var busy int
-	if err := s.DB().QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
 		t.Fatalf("journal_mode = %q %v", mode, err)
 	}
-	if err := s.DB().QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 5000 {
+	if err := s.db.QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 5000 {
 		t.Fatalf("busy_timeout = %d %v", busy, err)
 	}
 }
@@ -244,7 +244,7 @@ func TestPragmas(t *testing.T) {
 func TestConcurrentReadThenWriteTx(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := s.DB().Exec(`CREATE TABLE chain (v INTEGER PRIMARY KEY)`); err != nil {
+	if _, err := s.db.Exec(`CREATE TABLE chain (v INTEGER PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
 	const n = 50
@@ -253,10 +253,10 @@ func TestConcurrentReadThenWriteTx(t *testing.T) {
 		go func() {
 			errs <- s.Tx(ctx, func(tx *Store) error {
 				var max int
-				if err := tx.Q().QueryRowContext(ctx, `SELECT COALESCE(MAX(v),0) FROM chain`).Scan(&max); err != nil {
+				if err := tx.q.QueryRowContext(ctx, `SELECT COALESCE(MAX(v),0) FROM chain`).Scan(&max); err != nil {
 					return err
 				}
-				_, err := tx.Q().ExecContext(ctx, `INSERT INTO chain(v) VALUES(?)`, max+1)
+				_, err := tx.q.ExecContext(ctx, `INSERT INTO chain(v) VALUES(?)`, max+1)
 				return err
 			})
 		}()
@@ -267,7 +267,7 @@ func TestConcurrentReadThenWriteTx(t *testing.T) {
 		}
 	}
 	var cnt, mx int
-	if err := s.DB().QueryRow(`SELECT COUNT(*), MAX(v) FROM chain`).Scan(&cnt, &mx); err != nil || cnt != n || mx != n {
+	if err := s.db.QueryRow(`SELECT COUNT(*), MAX(v) FROM chain`).Scan(&cnt, &mx); err != nil || cnt != n || mx != n {
 		t.Fatalf("count=%d max=%d %v", cnt, mx, err)
 	}
 }
@@ -301,15 +301,15 @@ func TestDeploymentsLimit(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for i, id := range []string{"d1", "d2", "d3"} {
-		if err := s.PutDeployment(ctx, Deployment{ID: id, OrgID: "default", App: "g", State: "done", StartedAt: at.Add(time.Duration(i) * time.Hour)}); err != nil {
+		if err := scopeAll(s, "default").PutDeployment(ctx, Deployment{ID: id, OrgID: "default", App: "g", State: "done", StartedAt: at.Add(time.Duration(i) * time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	two, err := s.DeploymentsLimit(ctx, "default", "g", 2)
+	two, err := scopeAll(s, "default").DeploymentsLimit(ctx, "g", 2)
 	if err != nil || len(two) != 2 || two[0].ID != "d3" || two[1].ID != "d2" {
 		t.Fatalf("limit 2 = %+v, %v", two, err)
 	}
-	if all, err := s.DeploymentsLimit(ctx, "default", "g", 0); err != nil || len(all) != 3 {
+	if all, err := scopeAll(s, "default").DeploymentsLimit(ctx, "g", 0); err != nil || len(all) != 3 {
 		t.Fatalf("no limit = %d, %v", len(all), err)
 	}
 }
@@ -318,17 +318,17 @@ func TestDeploymentCommitRoundTrip(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	c := strings.Repeat("ab", 20) + "-dirty"
-	if err := s.PutDeployment(ctx, Deployment{ID: "d1", OrgID: "default", App: "g", State: "done", Commit: c}); err != nil {
+	if err := scopeAll(s, "default").PutDeployment(ctx, Deployment{ID: "d1", OrgID: "default", App: "g", State: "done", Commit: c}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutDeployment(ctx, Deployment{ID: "d2", OrgID: "default", App: "g", State: "done"}); err != nil {
+	if err := scopeAll(s, "default").PutDeployment(ctx, Deployment{ID: "d2", OrgID: "default", App: "g", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.Deployment(ctx, "default", "d1")
+	d, err := scopeAll(s, "default").Deployment(ctx, "d1")
 	if err != nil || d.Commit != c {
 		t.Fatalf("%+v %v", d, err)
 	}
-	ds, err := s.Deployments(ctx, "default", "g")
+	ds, err := scopeAll(s, "default").Deployments(ctx, "g")
 	if err != nil || len(ds) != 2 {
 		t.Fatal(ds, err)
 	}
@@ -365,5 +365,207 @@ func TestStoreNodeRolling(t *testing.T) {
 	}
 	if _, err := s.SetNodeRolling(ctx, "other", "n1", true); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other org's node: %v", err)
+	}
+}
+
+// scopeAll is a handle on every app of org, for the repository methods'
+// tests.
+func scopeAll(s *Store, org string) *Scoped { return s.For(NewScope(org, AppSet{All: true})) }
+
+// scopedPair is org o1's handles over seedScoped's data: one on app a
+// alone, one on every app.
+func scopedPair(t *testing.T, s *Store) (one, every *Scoped) {
+	t.Helper()
+	ids := seedScoped(t, s)
+	return s.For(NewScope("o1", AppSet{IDs: []string{ids["a"]}})), s.For(NewScope("o1", AppSet{All: true}))
+}
+
+// Every spec, override, deployment and app statement on the handle sees
+// only its organisation's rows and, on an app handle, only its apps': o1's
+// all-apps handle never reaches o2, o1's app-a handle never reaches b.
+func TestSpecsOverridesDeploymentsStayInScope(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	one, every := scopedPair(t, s)
+	for _, org := range []string{"o1", "o2"} {
+		for _, app := range []string{"a", "b"} {
+			h := scopeAll(s, org)
+			if err := h.PutOverride(ctx, app, "web.env.X", org+"/"+app, "t"); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.PutDeployment(ctx, Deployment{ID: "d-" + app, App: app, State: "done", Actor: org + "/" + app}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Reads: o1's all-apps handle sees o1's b, never o2's.
+	if raw, v, err := every.LatestSpec(ctx, "b"); err != nil || string(raw) != "o1/b" || v != 1 {
+		t.Errorf("every LatestSpec(b) = %q, %d, %v", raw, v, err)
+	}
+	if raw, err := every.Spec(ctx, "b", 1); err != nil || string(raw) != "o1/b" {
+		t.Errorf("every Spec(b) = %q, %v", raw, err)
+	}
+	if o, err := every.Overrides(ctx, "b"); err != nil || len(o) != 1 || o[0].Value != "o1/b" {
+		t.Errorf("every Overrides(b) = %+v, %v", o, err)
+	}
+	if d, err := every.Deployment(ctx, "d-b"); err != nil || d.Actor != "o1/b" || d.OrgID != "o1" {
+		t.Errorf("every Deployment(d-b) = %+v, %v", d, err)
+	}
+	if ds, err := every.Deployments(ctx, "b"); err != nil || len(ds) != 1 || ds[0].Actor != "o1/b" {
+		t.Errorf("every Deployments(b) = %+v, %v", ds, err)
+	}
+	// The app-a handle reaches a and nothing of b.
+	if raw, _, err := one.LatestSpec(ctx, "a"); err != nil || string(raw) != "o1/a" {
+		t.Errorf("one LatestSpec(a) = %q, %v", raw, err)
+	}
+	if _, _, err := one.LatestSpec(ctx, "b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one LatestSpec(b): err = %v", err)
+	}
+	if _, err := one.Spec(ctx, "b", 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one Spec(b): err = %v", err)
+	}
+	if o, err := one.Overrides(ctx, "b"); err != nil || len(o) != 0 {
+		t.Errorf("one Overrides(b) = %+v, %v", o, err)
+	}
+	if _, err := one.Deployment(ctx, "d-b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one Deployment(d-b): err = %v", err)
+	}
+	if ds, err := one.DeploymentsLimit(ctx, "b", 5); err != nil || len(ds) != 0 {
+		t.Errorf("one DeploymentsLimit(b) = %+v, %v", ds, err)
+	}
+	if d, err := one.Deployment(ctx, "d-a"); err != nil || d.Actor != "o1/a" {
+		t.Errorf("one Deployment(d-a) = %+v, %v", d, err)
+	}
+	// Apps, their ids and count.
+	names := func(as []App) []string {
+		var out []string
+		for _, a := range as {
+			out = append(out, a.OrgID+"/"+a.Name)
+		}
+		return out
+	}
+	if as, err := every.Apps(ctx); err != nil || strings.Join(names(as), ",") != "o1/a,o1/b" {
+		t.Errorf("every Apps = %v, %v", names(as), err)
+	}
+	if as, err := one.Apps(ctx); err != nil || strings.Join(names(as), ",") != "o1/a" {
+		t.Errorf("one Apps = %v, %v", names(as), err)
+	}
+	if n, err := every.AppCount(ctx); err != nil || n != 2 {
+		t.Errorf("every AppCount = %d, %v", n, err)
+	}
+	if n, err := one.AppCount(ctx); err != nil || n != 1 {
+		t.Errorf("one AppCount = %d, %v", n, err)
+	}
+	if _, err := one.AppIDByName(ctx, "b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one AppIDByName(b): err = %v", err)
+	}
+	o2b, _ := s.AppIDByName(ctx, "o2", "b")
+	if id, err := every.AppIDByName(ctx, "b"); err != nil || id == o2b {
+		t.Errorf("every AppIDByName(b) = %q (o2's %q), %v", id, o2b, err)
+	}
+	if a, err := every.EnsureApp(ctx, "b"); err != nil || a.ID == o2b {
+		t.Errorf("every EnsureApp(b) = %+v (o2's %q), %v", a, o2b, err)
+	}
+	// Writes outside the app-a handle are refused or reach nothing.
+	if _, err := one.EnsureApp(ctx, "b"); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("one EnsureApp(b): err = %v", err)
+	}
+	if _, err := one.EnsureApp(ctx, "c"); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("one EnsureApp(new c): err = %v", err)
+	}
+	if _, err := every.EnsureApp(ctx, "_platform"); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("every EnsureApp(_platform): err = %v", err)
+	}
+	if _, err := one.PutSpec(ctx, "b", []byte("x"), "x"); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("one PutSpec(b): err = %v", err)
+	}
+	if err := one.PutOverride(ctx, "b", "web.env.X", "x", "t"); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("one PutOverride(b): err = %v", err)
+	}
+	if err := one.DeleteOverride(ctx, "b", "web.env.X"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one DeleteOverride(b): err = %v", err)
+	}
+	if err := one.PutDeployment(ctx, Deployment{ID: "d-b", App: "b", State: "failed"}); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("one PutDeployment(b): err = %v", err)
+	}
+	if err := one.SetDeploymentWarnings(ctx, "d-b", []string{"x"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one SetDeploymentWarnings(d-b): err = %v", err)
+	}
+	if err := every.PutDeployment(ctx, Deployment{ID: "d-a", OrgID: "o2", App: "a"}); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("every PutDeployment(of o2): err = %v", err)
+	}
+	// o1's all-apps writes change o1 alone.
+	if _, err := every.PutSpec(ctx, "b", []byte("o1/b2"), "d"); err != nil {
+		t.Fatal(err)
+	}
+	if err := every.PutOverride(ctx, "b", "web.env.X", "changed", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := every.SetDeploymentWarnings(ctx, "d-b", []string{"w"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := every.PutDeployment(ctx, Deployment{ID: "d-b", App: "b", State: "failed", Actor: "changed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := every.DeleteOverride(ctx, "a", "web.env.X"); err != nil {
+		t.Fatal(err)
+	}
+	o2 := scopeAll(s, "o2")
+	for _, app := range []string{"a", "b"} {
+		if raw, v, err := o2.LatestSpec(ctx, app); err != nil || string(raw) != "o2/"+app || v != 1 {
+			t.Errorf("o2 LatestSpec(%s) = %q, %d, %v", app, raw, v, err)
+		}
+		if o, err := o2.Overrides(ctx, app); err != nil || len(o) != 1 || o[0].Value != "o2/"+app {
+			t.Errorf("o2 Overrides(%s) = %+v, %v", app, o, err)
+		}
+		if d, err := o2.Deployment(ctx, "d-"+app); err != nil || d.Actor != "o2/"+app || d.State != "done" || len(d.Warnings) != 0 {
+			t.Errorf("o2 Deployment(d-%s) = %+v, %v", app, d, err)
+		}
+	}
+	if d, err := every.Deployment(ctx, "d-b"); err != nil || d.Actor != "changed" || len(d.Warnings) != 0 {
+		t.Errorf("o1 d-b after PutDeployment = %+v, %v", d, err)
+	}
+}
+
+// Rescope gives a handle of another scope on the same organisation bound
+// where the handle is: inside Tx, writes through it join the transaction
+// and roll back with it. A scope on another organisation refuses
+// everything.
+func TestScopedRescope(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if _, err := scopeAll(s, "o1").EnsureApp(ctx, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	none := s.For(NewScope("o1", AppSet{}))
+	if err := none.CheckApp("shop"); !errors.Is(err, ErrOutOfScope) {
+		t.Fatalf("a no-app handle reaches shop: %v", err)
+	}
+	if err := none.Rescope(NewScope("o1", AppSet{All: true})).CheckApp("shop"); err != nil {
+		t.Fatalf("rescoped to every app: %v", err)
+	}
+	other := none.Rescope(NewScope("o2", AppSet{All: true}))
+	if err := other.CheckApp("shop"); !errors.Is(err, ErrOutOfScope) {
+		t.Fatalf("a rescope to another organisation reaches shop: %v", err)
+	}
+	if _, err := other.Apps(ctx); !errors.Is(err, ErrOutOfScope) {
+		t.Fatalf("a rescope to another organisation reads: %v", err)
+	}
+	boom := errors.New("boom")
+	err := none.Tx(ctx, func(tx *Scoped) error {
+		all := tx.Rescope(NewScope("o1", AppSet{All: true}))
+		if all.st != tx.st || !all.st.tx {
+			t.Fatal("the rescoped handle is not bound to the transaction")
+		}
+		if _, err := all.EnsureApp(ctx, "blog"); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Tx err = %v", err)
+	}
+	if apps, err := scopeAll(s, "o1").Apps(ctx); err != nil || len(apps) != 1 || apps[0].Name != "shop" {
+		t.Fatalf("after the rollback: %v, %v", apps, err)
 	}
 }

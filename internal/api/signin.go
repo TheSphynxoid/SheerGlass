@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -101,6 +102,11 @@ type (
 		ExpiresAt time.Time `json:"expires_at,omitzero"`
 		TOTPURI   string    `json:"totp_uri,omitempty"`
 	}
+	// JoinOrgBody is POST /v1/account/join's body: an organisation
+	// invite's code, taken by the signed-in account.
+	JoinOrgBody struct {
+		Code string `json:"code"`
+	}
 	// AcceptInviteBody is POST /v1/invites/accept's body.
 	AcceptInviteBody struct {
 		Code     string `json:"code"`
@@ -155,6 +161,57 @@ func checkPassword(pw string) error {
 		return serviceErr(KindInvalid, "the password must be at most %d bytes", maxPasswordLen)
 	}
 	return nil
+}
+
+// inviteBindings are the bindings an app-scoped invite gives: its role on
+// each of its apps that still exists in sc's organisation (sc on every
+// app), with their names. An invite left with no app (every one deleted
+// since, or none stored) gives nothing: it is refused, never widened to
+// the organisation.
+func inviteBindings(ctx context.Context, sc *store.Scoped, inv store.Invite) ([]store.RoleBinding, []string, error) {
+	names, err := appNames(ctx, sc)
+	if err != nil {
+		return nil, nil, err
+	}
+	var bs []store.RoleBinding
+	var kept []string
+	for _, id := range inv.Apps {
+		name, ok := names[id]
+		if !ok || slices.Contains(kept, name) {
+			continue
+		}
+		bs = append(bs, store.RoleBinding{RoleID: inv.Role, ScopeKind: store.ScopeKindApp, ScopeID: id, CreatedBy: inv.CreatedBy})
+		kept = append(kept, name)
+	}
+	if len(bs) == 0 {
+		return nil, nil, serviceErr(KindConflict, "the apps this invite names no longer exist; ask for a new one")
+	}
+	return bs, kept, nil
+}
+
+// takeInviteAccess gives account the access an organisation invite carries
+// in sc's organisation (sc on every app): the invite's role at
+// organisation scope, or on each of its apps that still exists
+// (inviteBindings: never widened to the organisation). It returns the
+// member.join entry's data: the role, and the apps' names when it names
+// apps.
+func takeInviteAccess(ctx context.Context, sc *store.Scoped, account string, inv store.Invite) (map[string]any, error) {
+	if validRole(Role(inv.Role)) != nil {
+		return nil, serviceErr(KindConflict, "this invite names no valid role; ask for a new one")
+	}
+	join := map[string]any{"role": inv.Role}
+	if inv.Apps == nil {
+		return join, sc.SetMember(ctx, account, inv.Role, inv.CreatedBy)
+	}
+	bs, names, err := inviteBindings(ctx, sc, inv)
+	if err != nil {
+		return nil, err
+	}
+	if err := sc.SetBindings(ctx, account, bs); err != nil {
+		return nil, err
+	}
+	join["apps"] = names
+	return join, nil
 }
 
 // AcceptInvite takes the invite code (single use) and creates the account
@@ -220,22 +277,23 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 		if err := tx.SetAccountTOTP(ctx, id, totpPending); err != nil {
 			return err
 		}
-		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(id),
+		if err := s.vault.Set(ctx, s.seeds(tx), accountsApp, totpSecretName(id),
 			base64.RawStdEncoding.EncodeToString(secret), name); err != nil {
 			return err
 		}
 		log := s.log.In(tx)
 		data := map[string]any{"operator": inv.Operator}
 		if inv.OrgID != "" {
-			if validRole(Role(inv.Role)) != nil {
-				return serviceErr(KindConflict, "this invite names no valid role; ask for a new one")
-			}
-			if err := tx.SetMember(ctx, inv.OrgID, id, inv.Role); err != nil {
+			join, err := takeInviteAccess(ctx, s.systemScope(inv.OrgID).In(tx), id, inv)
+			if err != nil {
 				return err
+			}
+			if apps, ok := join["apps"]; ok {
+				data["apps"] = apps
 			}
 			data["org"], data["role"] = inv.OrgID, inv.Role
 			if _, err := log.Append(ctx, audit.Entry{OrgID: inv.OrgID, Actor: name, Action: "member.join", Target: name,
-				Data: map[string]any{"role": inv.Role}}); err != nil {
+				Data: join}); err != nil {
 				return err
 			}
 		}
@@ -262,9 +320,95 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 	return "", "", fmt.Errorf("api: accept invite: %w", err)
 }
 
+// errPlatformInviteJoin refuses an operator invite taken by an existing
+// account: it makes a new account, of no organisation.
+var errPlatformInviteJoin = serviceErr(KindInvalid,
+	"this invite makes a new operator account, not a membership: accept it signed out (`sheerglass accept-invite` without a saved token, or the invite page in a private window)")
+
+// JoinOrg takes an organisation invite code (single use) for the signed-in
+// account a, which joins the invite's organisation with the invite's
+// access (takeInviteAccess: its role at organisation scope, or on its apps
+// that still exist, never widened), as AcceptInvite gives a new account.
+// The account's memberships, sessions and tokens elsewhere are untouched.
+// Only an account's own sign-in (a personal token, a UI session) may call
+// it, never an agent. Every code tried counts under the account, with
+// AcceptInvite's limit (twenty in 15 minutes), and a code that is unknown,
+// used or expired, or tried past the limit, is the one errBadInvite, as
+// AcceptInvite answers; no password is hashed. An operator invite is
+// refused (it makes a new account), and so is an account already a member
+// of the organisation: in both cases the invite stays unused. Audited as
+// member.join in the invite's organisation.
+func (s *Service) JoinOrg(ctx context.Context, a Actor, code string) (OrgView, error) {
+	if err := refuseAgent(a, "JoinOrg"); err != nil {
+		return OrgView{}, err
+	}
+	ctx = a.with(ctx)
+	if a.Account == "" || a.credential() == "" {
+		return OrgView{}, serviceErr(KindForbidden,
+			"forbidden: only your own sign-in (sheerglass login, or the web UI) can accept an invitation for your account")
+	}
+	now := s.now()
+	key := "invite:" + accountKey(ctx, a.Account)
+	n, err := s.st.ReserveLoginAttempt(ctx, key, now, loginWindow, addressLimitAfter)
+	if err != nil {
+		return OrgView{}, fmt.Errorf("api: join org: %w", err)
+	}
+	if n > addressLimitAfter {
+		return OrgView{}, errBadInvite
+	}
+	var o store.Org
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		inv, err := tx.TakeInvite(ctx, hashToken(code), now)
+		if err != nil {
+			return err
+		}
+		if inv.Operator || inv.OrgID == "" {
+			return errPlatformInviteJoin
+		}
+		if o, err = tx.Org(ctx, inv.OrgID); err != nil {
+			return err
+		}
+		sc := s.systemScope(inv.OrgID).In(tx)
+		switch _, err := sc.Member(ctx, a.Account); {
+		case err == nil:
+			return serviceErr(KindConflict, "you are already a member of %s", o.Slug)
+		case !errors.Is(err, store.ErrNotFound):
+			return err
+		}
+		join, err := takeInviteAccess(ctx, sc, a.Account, inv)
+		if err != nil {
+			return err
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: inv.OrgID, Actor: a.Name, Action: "member.join", Target: a.Name, Data: join})
+		return err
+	})
+	var se *ServiceError
+	switch {
+	case err == nil:
+		// A joined invite does not count against the account; a refused
+		// one does.
+		if err := s.st.ReleaseLoginAttempt(ctx, key); err != nil {
+			return OrgView{}, fmt.Errorf("api: join org: %w", err)
+		}
+		return orgView(o), nil
+	case errors.As(err, &se):
+		return OrgView{}, err
+	case errors.Is(err, store.ErrInviteInvalid), errors.Is(err, store.ErrInviteUsed), errors.Is(err, store.ErrInviteExpired):
+		return OrgView{}, errBadInvite
+	}
+	return OrgView{}, fmt.Errorf("api: join org: %w", err)
+}
+
+// seeds is the vault's handle on the accounts' TOTP seeds: the platform
+// organisation's pseudo-app accountsApp, which only an all-apps handle
+// reaches, on q (a transaction's store, which it joins, or s.st).
+func (s *Service) seeds(q *store.Store) *store.Scoped {
+	return s.systemScope(platformOrg).In(q)
+}
+
 // totpSecret is accountID's TOTP seed from the vault.
 func (s *Service) totpSecret(ctx context.Context, accountID string) ([]byte, error) {
-	v, err := s.vault.Resolve(ctx, platformOrg, accountsApp, totpSecretName(accountID))
+	v, err := s.vault.Resolve(ctx, s.seeds(s.st), accountsApp, totpSecretName(accountID))
 	if err != nil {
 		return nil, err
 	}
@@ -499,10 +643,10 @@ func (s *Service) enrolTOTP(ctx context.Context, acc store.Account) (string, err
 		if !ok {
 			return errNoToken
 		}
-		if _, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpNextName(acc.ID), acc.Name); err != nil {
+		if _, err := s.vault.Delete(ctx, s.seeds(tx), accountsApp, totpNextName(acc.ID), acc.Name); err != nil {
 			return err // a pending replacement of the earlier seed
 		}
-		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
+		if err := s.vault.Set(ctx, s.seeds(tx), accountsApp, totpSecretName(acc.ID),
 			base64.RawStdEncoding.EncodeToString(secret), acc.Name); err != nil {
 			return err
 		}
@@ -609,23 +753,37 @@ func (s *Service) accountOrgs(ctx context.Context, accountID string) ([]OrgView,
 	return out, nil
 }
 
-// roleScopes are every scope role r allows: what a sign-in's token carries.
-func roleScopes(r Role) []string {
+// setScopes are every scope the permissions of set allow.
+func setScopes(set authz.Set) []string {
 	var out []string
 	for _, sc := range []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeBuilds, ScopeAdmin} {
-		if sc == ScopeBuilds && !r.Perms().Has(PermDeploy) {
+		if sc == ScopeBuilds && !set.Has(authz.Deploy) {
 			continue
 		}
-		if r.Perms().Has(scopeNeeds(sc)) {
+		if set.Covers(scopeNeeds(sc)) {
 			out = append(out, string(sc))
 		}
 	}
 	return out
 }
 
+// boundScopes are the scopes a sign-in's token carries for a member bound
+// as bs: every scope allowed by the roles it holds, at any scope (an app
+// binding's role counts whole). The token never acts beyond the bindings:
+// its permissions are the scopes' limited to the member's access, so a
+// role held on an app reaches that app alone and nothing at organisation
+// scope. No binding, no scope.
+func boundScopes(bs []store.RoleBinding) []string {
+	var set authz.Set
+	for _, b := range bs {
+		set |= roleSet(Role(b.RoleID))
+	}
+	return setScopes(set)
+}
+
 // signInToken issues the token of a sign-in: a personal token of the
 // account in the organisation slug (one of res.Orgs; "" for the first),
-// with every scope its role allows, for SignInTokenTTL. Audited as
+// with every scope its roles allow (boundScopes), for SignInTokenTTL. Audited as
 // token.create in that organisation's log and, in the same transaction,
 // signin (from addr) in the platform log.
 func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr string) (SignInResponse, error) {
@@ -652,11 +810,18 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 	out := SignInResponse{Token: tok, Account: acc.Name, Org: o, Orgs: res.Orgs, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
 	name := "signin " + now.UTC().Format(time.RFC3339)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		m, err := tx.Member(ctx, o.ID, acc.ID)
+		own := s.systemScope(o.ID).In(tx)
+		// A member's row is needed (as for every access load); the scopes
+		// come from its bindings, never members.role, which is empty for a
+		// member whose roles are all on apps.
+		if _, err := own.Member(ctx, acc.ID); err != nil {
+			return err
+		}
+		bs, err := own.Bindings(ctx, acc.ID)
 		if err != nil {
 			return err
 		}
-		scopes := roleScopes(Role(m.Role))
+		scopes := boundScopes(bs)
 		if acc.Operator && !slices.Contains(scopes, string(ScopeAdmin)) {
 			// The operator's powers ride on the admin scope (tokenPrincipal);
 			// the role still clamps the org perms (Clamp).
@@ -665,7 +830,7 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 		if len(scopes) == 0 {
 			return serviceErr(KindForbidden, "forbidden: your role in %q allows no token", o.Slug)
 		}
-		put, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: o.ID, AccountID: acc.ID, Kind: kindPersonal,
+		put, err := own.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: o.ID, AccountID: acc.ID, Kind: kindPersonal,
 			Name: name, Scopes: scopes, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
 		if err != nil {
 			return err
@@ -711,7 +876,7 @@ func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, add
 	out := SignInResponse{Token: tok, Account: acc.Name, Orgs: []OrgView{}, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
 	name := "signin " + now.UTC().Format(time.RFC3339)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		put, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: "", AccountID: acc.ID, Kind: kindPersonal,
+		put, err := tx.PutPlatformToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: "", AccountID: acc.ID, Kind: kindPersonal,
 			Name: name, Scopes: []string{string(ScopeAdmin)}, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
 		if err != nil {
 			return err
@@ -731,8 +896,11 @@ func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, add
 }
 
 // PublicHostnameReady reports whether every owner, admin and operator
-// account has confirmed TOTP, and lists, by name, those that have not. It
-// fails closed: an error reading the accounts is not ready.
+// account has confirmed TOTP, and lists, by name, those that have not. An
+// owner or admin is an account bound owner or admin in any organisation,
+// at any scope (an admin on one app included), read from its role
+// bindings. It fails closed: an error reading the accounts or their
+// bindings is not ready.
 func (s *Service) PublicHostnameReady(ctx context.Context) (bool, []string) {
 	as, err := s.st.Accounts(ctx)
 	if err != nil {
@@ -752,8 +920,15 @@ func (s *Service) PublicHostnameReady(ctx context.Context) (bool, []string) {
 				return false, nil
 			}
 			for _, m := range ms {
-				if r := Role(m.Role); r == RoleOwner || r == RoleAdmin {
-					need = true
+				bs, err := s.systemScope(m.OrgID).Bindings(ctx, a.ID)
+				if err != nil {
+					log.Printf("sheerglassd: api: public hostname check: %v", err)
+					return false, nil
+				}
+				for _, b := range bs {
+					if r := Role(b.RoleID); r == RoleOwner || r == RoleAdmin {
+						need = true
+					}
 				}
 			}
 		}
@@ -842,4 +1017,19 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request, _ pr
 		return
 	}
 	writeOnce(w, AcceptInviteResponse{AccountID: id, TOTPURI: uri})
+}
+
+// handleJoinOrg answers POST /v1/account/join with the organisation the
+// signed-in account joined.
+func (s *Server) handleJoinOrg(w http.ResponseWriter, r *http.Request, p principal) {
+	var body JoinOrgBody
+	if !readJSON(w, r, &body) {
+		return
+	}
+	o, err := s.JoinOrg(r.Context(), p.as(r.Context()), body.Code)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
 }

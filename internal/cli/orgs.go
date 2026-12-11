@@ -12,7 +12,7 @@ import (
 
 const (
 	orgsUsage    = "orgs create <slug> [--name N] | orgs rename [--slug S] [--name N] | orgs delete [--yes]"
-	membersUsage = "members [--json] | members set <account> <role> | members remove <account> | members leave"
+	membersUsage = "members [--json] | members set <account> <role> [--app A]... | members unset <account> --app A | members remove <account> | members leave"
 )
 
 // orgs creates, renames and deletes organisations. rename and delete act
@@ -116,6 +116,8 @@ func (c *CLI) members(ctx context.Context, args []string) error {
 		switch args[0] {
 		case "set":
 			return c.membersSet(ctx, args[1:])
+		case "unset":
+			return c.membersUnset(ctx, args[1:])
 		case "remove":
 			return c.membersRemove(ctx, args[1:])
 		case "leave":
@@ -143,15 +145,23 @@ func (c *CLI) members(ctx context.Context, args []string) error {
 		return printJSON(c.Stdout, ms)
 	}
 	t := newTable(c.Stdout)
-	fmt.Fprintln(t, "ACCOUNT\tROLE")
+	fmt.Fprintln(t, "ACCOUNT\tROLE\tSCOPE")
 	for _, m := range ms {
-		fmt.Fprintf(t, "%s\t%s\n", m.Account, m.Role)
+		scope := m.App
+		if scope == "" {
+			scope = "organisation"
+		}
+		fmt.Fprintf(t, "%s\t%s\t%s\n", m.Account, m.Role, scope)
 	}
 	return t.Flush()
 }
 
+// membersSet gives a member a role on the organisation (replacing its
+// organisation-wide role), or with --app on each named app.
 func (c *CLI) membersSet(ctx context.Context, args []string) error {
-	f := c.newFlags("members set", "members set <account> <role>")
+	f := c.newFlags("members set", "members set <account> <role> [--app A]...")
+	var apps listFlags
+	f.Var(&apps, "app", "give the role on this app only, not the organisation (repeatable)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -163,11 +173,39 @@ func (c *CLI) membersSet(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	ch, err := cl.SetMemberRole(ctx, pos[0], api.Role(pos[1]))
+	ch, err := cl.SetMemberAccess(ctx, pos[0], api.AccessRequest{Role: api.Role(pos[1]), Apps: apps})
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Stdout, "%s is now %s; %s\n", pos[0], pos[1], revoked(ch))
+	where := "on the organisation"
+	if len(apps) > 0 {
+		where = "on " + strings.Join(apps, ", ")
+	}
+	fmt.Fprintf(c.Stdout, "%s is now %s %s; %s\n", pos[0], pos[1], where, revoked(ch))
+	return nil
+}
+
+// membersUnset removes a member's role on one app; its last access is
+// removed with members remove.
+func (c *CLI) membersUnset(ctx context.Context, args []string) error {
+	f := c.newFlags("members unset", "members unset <account> --app A")
+	app := f.String("app", "", "the app to remove the member's role on")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || *app == "" {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	ch, err := cl.RemoveMemberAccess(ctx, pos[0], *app)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "%s no longer has a role on %s; %s\n", pos[0], *app, revoked(ch))
 	return nil
 }
 
@@ -222,15 +260,17 @@ func revoked(ch api.MemberChange) string {
 // invite issues a single-use invite code to the organisation (or, with
 // --platform, for an operator account) and prints it once.
 func (c *CLI) invite(ctx context.Context, args []string) error {
-	f := c.newFlags("invite", "invite [--role R] | invite --platform --reason \"...\"")
+	f := c.newFlags("invite", "invite [--role R] [--app A]... | invite --platform --reason \"...\"")
 	role := f.String("role", "", "the invitee's role: owner, admin, deployer or viewer (default viewer)")
+	var apps listFlags
+	f.Var(&apps, "app", "the role is on this app only, not the organisation (repeatable)")
 	platform := f.Bool("platform", false, "invite an operator of this SheerGlass (operators only)")
 	reason := f.String("reason", "", "why (required with --platform; recorded in the platform audit log)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 0 || (*platform && *role != "") || (!*platform && *reason != "") {
+	if len(pos) != 0 || (*platform && (*role != "" || len(apps) > 0)) || (!*platform && *reason != "") {
 		return f.usageError()
 	}
 	if *platform && strings.TrimSpace(*reason) == "" {
@@ -250,8 +290,11 @@ func (c *CLI) invite(ctx context.Context, args []string) error {
 		if r == "" {
 			r = api.RoleViewer
 		}
-		inv, err = cl.CreateInvite(ctx, r)
+		inv, err = cl.CreateInvite(ctx, api.InviteRequest{Role: r, Apps: apps})
 		what = "a " + string(r) + " of this organisation"
+		if len(apps) > 0 {
+			what = "a " + string(r) + " on " + strings.Join(apps, ", ")
+		}
 	}
 	if err != nil {
 		return err
@@ -259,4 +302,34 @@ func (c *CLI) invite(ctx context.Context, args []string) error {
 	fmt.Fprintf(c.Stdout, "Invite code for %s (single use; expires %s). It will not be shown again.\n\n    %s\n",
 		what, when(inv.ExpiresAt), inv.Code)
 	return nil
+}
+
+// roles lists the built-in roles and their permissions.
+func (c *CLI) roles(ctx context.Context, args []string) error {
+	f := c.newFlags("roles", "roles [--json]")
+	jsonOut := f.Bool("json", false, "print JSON")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	rs, err := cl.Roles(ctx)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return printJSON(c.Stdout, rs)
+	}
+	t := newTable(c.Stdout)
+	fmt.Fprintln(t, "ROLE\tPERMISSIONS")
+	for _, r := range rs {
+		fmt.Fprintf(t, "%s\t%s\n", r.ID, strings.Join(r.Permissions, " "))
+	}
+	return t.Flush()
 }

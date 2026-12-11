@@ -114,10 +114,10 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	var vault *secrets.Vault
 	f := newUIFixtureUI(t, func(o *api.Options) {
 		vault = o.Vault
-		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
-		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
+		ss := settings.NewStore(o.Vault, o.Audit)
+		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
-		o.Data = postgres.New(o.Vault, postgres.Options{})
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 		if cf != nil {
 			o.Cloudflare = cf
 		}
@@ -171,7 +171,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	if err := f.svc.SetSecret(ctx, a, backup.PlatformApp, "B2_RESTIC_PASSWORD", s.secretValues["backup password"]); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := vault.Resolve(ctx, fixtureOrg, backup.PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != s.secretValues["cloudflare"] {
+	if got, err := vault.Resolve(ctx, allApps(f.st, fixtureOrg), backup.PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != s.secretValues["cloudflare"] {
 		t.Fatalf("_platform/CLOUDFLARE_API_TOKEN was not seeded: %v", err)
 	}
 	if err := f.svc.SetSecret(ctx, a, "galerie", "SESSION_SECRET", s.secretValues["app secret"]); err != nil {
@@ -198,7 +198,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	s.secretValues["database password"] = pw
 	// A finished run whose record names a secret, for the sweeps of the run page.
 	now := time.Now()
-	if err := f.st.InsertRun(ctx, store.Run{Org: fixtureOrg, ID: sweepRunID, App: "galerie", Service: "api", Trigger: store.TriggerManual,
+	if err := allApps(f.st, fixtureOrg).InsertRun(ctx, store.Run{Org: fixtureOrg, ID: sweepRunID, App: "galerie", Service: "api", Trigger: store.TriggerManual,
 		Actor: "owner", NodeID: "n1", Image: "img", Command: []string{"rake", "x"}, EnvNames: []string{"MODE"}, SecretNames: []string{"SESSION_SECRET"},
 		Timeout: time.Hour, State: store.RunSucceeded, CreatedAt: now, FetchedAt: now, StartedAt: now, FinishedAt: now}); err != nil {
 		t.Fatal(err)
@@ -454,23 +454,28 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/redeploy":         {form: url.Values{"deployment_id": {"no-such-deployment"}}},
 		"POST /dns/delete":                  {form: url.Values{"zone": {"no-such-zone"}, "id": {cf}, "confirm": {"yes"}}},
 		// A host is not a secret, so none is typed in: an unknown service.
-		"POST /apps/{app}/domains/preview": {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
-		"POST /apps/{app}/domains":         {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/domains/reset":   {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/jobs/{job}/run":  {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
-		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
-		"POST /recovery-key/confirm":       {none: "it takes no input, and confirming again succeeds"},
-		"POST /members/{account}/role":     {form: url.Values{"role": {"emperor"}}},
-		"POST /members/{account}/remove":   {form: url.Values{"confirm": {"yes"}}},
-		"POST /members/invite":             {form: url.Values{"role": {"emperor"}}},
-		"POST /org/leave":                  {form: url.Values{}},
-		"POST /tokens":                     {form: url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}},
-		"POST /tokens/{id}/revoke":         {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
-		"POST /grants/{id}/revoke":         {path: "/grants/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/domains/preview":      {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
+		"POST /apps/{app}/domains":              {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/domains/reset":        {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/jobs/{job}/run":       {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/runs/{id}/stop":       {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
+		"POST /recovery-key/confirm":            {none: "it takes no input, and confirming again succeeds"},
+		"POST /members/{account}/access":        {form: url.Values{"role": {"emperor"}}},
+		"POST /members/{account}/access/remove": {form: url.Values{"confirm": {"yes"}, "app": {"nosuch"}}},
+		"POST /members/{account}/remove":        {form: url.Values{"confirm": {"yes"}}},
+		"POST /members/invite":                  {form: url.Values{"role": {"emperor"}}},
+		"POST /org/leave":                       {form: url.Values{}},
+		"POST /tokens":                          {form: url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}},
+		"POST /tokens/{id}/revoke":              {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
+		"POST /grants/{id}/revoke":              {path: "/grants/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
 		// A secret typed as the password and as the code: neither is echoed.
 		"POST /account/totp/rotate":         {form: url.Values{"password": {app}, "code": {"not a code"}}},
 		"POST /account/totp/rotate/confirm": {form: url.Values{"code": {app}}},
 		"POST /invite":                      {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
+		// The code is put back in the form, as POST /invite does: no secret.
+		"POST /invite/join": {form: url.Values{"code": {"no-such-invite"}}},
+		// A bad slug; the secret typed as the name is not echoed.
+		"POST /orgs": {form: url.Values{"slug": {"Not A Slug!"}, "name": {app}}},
 		// No reason: refused before anything acts. The reason is not a secret,
 		// so a typed-in secret goes where a slip could put one.
 		"POST /platform/invites":                       {form: url.Values{"reason": {""}, "confirm": {"yes"}}},

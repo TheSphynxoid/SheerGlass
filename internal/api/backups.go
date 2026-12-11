@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -31,11 +33,13 @@ const requestTTL = 24 * time.Hour
 // auditSelfActor is the actor of the control plane's own state backups.
 const auditSelfActor = "sheerglass"
 
-// recordRun stores r (reported by nodeID, "" for the control plane) and
-// audits it: backup.failed for any failed run, else backup.ok for backups
-// and backup.check for checks. An on-demand request named by r is marked
-// done.
-func (s *Service) recordRun(ctx context.Context, org, nodeID, actor string, r BackupResult) error {
+// recordRun stores r through put, in the transaction tx it is given (a
+// node's run through its handle, marking done the on-demand request r
+// names; the control plane's own through an all-apps handle) and audits
+// it: backup.failed for any failed run, else backup.ok for backups and
+// backup.check for checks.
+func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult,
+	put func(tx *store.Store, run store.BackupRun, requestID string) error) error {
 	if len(r.Error) > maxRunError {
 		r.Error = r.Error[:maxRunError] + "..."
 	}
@@ -43,16 +47,10 @@ func (s *Service) recordRun(ctx context.Context, org, nodeID, actor string, r Ba
 		r.At = time.Now()
 	}
 	return s.st.Tx(ctx, func(tx *store.Store) error {
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
-			VALUES(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM backup_runs WHERE org_id=?), ?,?,?,?,?,?,?,?,?)`,
-			org, org, nodeID, r.App, r.Resource, r.Target, r.Kind, r.OK, r.Error, r.SizeBytes, r.At.UnixNano()); err != nil {
+		run := store.BackupRun{App: r.App, Resource: r.Resource, Target: r.Target, Kind: r.Kind,
+			OK: r.OK, Error: r.Error, SizeBytes: r.SizeBytes, At: r.At}
+		if err := put(tx, run, r.RequestID); err != nil {
 			return err
-		}
-		if r.RequestID != "" {
-			if _, err := tx.Q().ExecContext(ctx, `UPDATE backup_requests SET done_at=? WHERE org_id=? AND id=? AND node_id=? AND done_at=0`,
-				time.Now().UnixNano(), org, r.RequestID, nodeID); err != nil {
-				return err
-			}
 		}
 		action := "backup.failed" // any failed run, checks included
 		switch {
@@ -69,7 +67,7 @@ func (s *Service) recordRun(ctx context.Context, org, nodeID, actor string, r Ba
 			data["request"] = r.RequestID
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: action,
-			Target: r.App + "/" + r.Resource, Data: data})
+			Target: r.App + "/" + r.Resource, App: r.App, Data: data})
 		return err
 	})
 }
@@ -110,7 +108,18 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%s/%s has no backup target %q", res.App, res.Resource, res.Target))
 		return
 	}
-	if err := s.recordRun(ctx, p.org, p.nodeID, p.actor(), res); err != nil {
+	nc := s.nodeScope(p)
+	err = s.recordRun(ctx, p.org, p.actor(), res, func(tx *store.Store, run store.BackupRun, requestID string) error {
+		n := nc.In(tx)
+		if err := n.PutBackupRun(ctx, run); err != nil {
+			return err
+		}
+		if requestID == "" {
+			return nil
+		}
+		return n.FinishBackupRequest(ctx, requestID, time.Now())
+	})
+	if err != nil {
 		internalError(w, err)
 		return
 	}
@@ -120,7 +129,10 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 // RecordSelfBackup stores and audits a run of the control plane's own
 // state backup.
 func (s *Service) RecordSelfBackup(ctx context.Context, org string, r backup.Result) error {
-	return s.recordRun(ctx, org, "", auditSelfActor, r)
+	all := s.systemScope(org)
+	return s.recordRun(ctx, org, auditSelfActor, r, func(tx *store.Store, run store.BackupRun, _ string) error {
+		return all.In(tx).PutBackupRun(ctx, run)
+	})
 }
 
 // SelfBackupTarget returns the off-box target the control plane's state
@@ -135,7 +147,7 @@ func (s *Service) SelfBackupTarget(ctx context.Context, org string) (*model.Back
 	if !ok {
 		return nil, nil
 	}
-	pw, err := s.vault.Resolve(ctx, org, backup.PlatformApp, t.PasswordSecret)
+	pw, err := s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, t.PasswordSecret)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, fmt.Errorf("backup target %q has no password: set the secret %s/%s", t.Name, backup.PlatformApp, t.PasswordSecret)
 	}
@@ -145,10 +157,12 @@ func (s *Service) SelfBackupTarget(ctx context.Context, org string) (*model.Back
 	return &model.BackupTarget{Name: t.Name, Repo: t.Repo, Password: pw, Offbox: t.Offbox}, nil
 }
 
-// runs returns app/resource's runs, oldest first.
-func (s *Service) runs(ctx context.Context, org, app, resource string) ([]backup.Result, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT target, kind, ok, error, size_bytes, at FROM backup_runs
-		WHERE org_id=? AND app=? AND resource=? ORDER BY at, seq`, org, app, resource)
+// runs returns app/resource's runs, oldest first; none when app is not
+// one of sc's.
+func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup.Result, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT target, kind, ok, error, size_bytes, at FROM backup_runs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND app=@app AND resource=@resource ORDER BY at, seq`, sql.Named("app", app), sql.Named("resource", resource))
 	if err != nil {
 		return nil, err
 	}
@@ -166,9 +180,10 @@ func (s *Service) runs(ctx context.Context, org, app, resource string) ([]backup
 	return out, rows.Err()
 }
 
-// backupStatuses computes the status of every backup job in the org's
-// assignments, sorted by resource.
-func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatus, error) {
+// backupStatuses computes the status of every backup job of sc's apps in
+// the organisation's assignments, sorted by resource.
+func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]BackupStatus, error) {
+	org := sc.Org()
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {
 		return nil, err
@@ -188,6 +203,9 @@ func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatu
 			continue
 		}
 		for _, j := range a.Backups {
+			if !inScope(sc, j.App) {
+				continue
+			}
 			var targets []backup.TargetInfo
 			for _, t := range j.Targets {
 				ti := backup.TargetInfo{Name: t.Name, Offbox: t.Offbox}
@@ -196,7 +214,7 @@ func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatu
 				}
 				targets = append(targets, ti)
 			}
-			runs, err := s.runs(ctx, org, j.App, j.Resource)
+			runs, err := runs(ctx, sc, j.App, j.Resource)
 			if err != nil {
 				return nil, err
 			}
@@ -214,9 +232,10 @@ func (s *Service) backupStatuses(ctx context.Context, org string) ([]BackupStatu
 // selfBackupStatus is the status line of the control plane's own backup,
 // its state (backup.SelfState, from the same inputs as the line), and its
 // off-box target's name ("" when none). The state is not backed up off-box
-// unless the state is backup.SelfProtected.
-func (s *Service) selfBackupStatus(ctx context.Context, org string) (line, state, target string, err error) {
-	snap, err := s.snapshot(ctx, org)
+// unless the state is backup.SelfProtected. Its runs are the platform's
+// own (backup.SelfApp): sc must be a handle on every app.
+func (s *Service) selfBackupStatus(ctx context.Context, sc *store.Scoped) (line, state, target string, err error) {
+	snap, err := s.snapshot(ctx, sc.Org())
 	if err != nil {
 		return "", "", "", err
 	}
@@ -224,7 +243,7 @@ func (s *Service) selfBackupStatus(ctx context.Context, org string) (line, state
 	if !ok {
 		return backup.NoSelfBackup, backup.SelfNone, "", nil
 	}
-	runs, err := s.runs(ctx, org, backup.SelfApp, backup.SelfResource)
+	runs, err := runs(ctx, sc, backup.SelfApp, backup.SelfResource)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -260,7 +279,7 @@ func backupWarnings(selfLine string, notBackedUp bool, bs []BackupStatus) []Warn
 
 // handleBackups answers GET /v1/backups (Service.Backups).
 func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.Backups(r.Context(), p.org)
+	out, err := s.Backups(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -268,9 +287,14 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request, p princip
 	writeJSON(w, http.StatusOK, out)
 }
 
-// Backups lists every resource's backup status, sorted by resource.
-func (s *Service) Backups(ctx context.Context, org string) ([]BackupStatus, error) {
-	return s.backupStatuses(ctx, org)
+// Backups lists the backup status of every resource of the apps a may
+// read (app.read), sorted by resource.
+func (s *Service) Backups(ctx context.Context, a Actor) ([]BackupStatus, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return nil, err
+	}
+	return s.backupStatuses(ctx, sc)
 }
 
 // handleBackupRun answers POST /v1/backups/run (Service.RunBackup).
@@ -331,8 +355,20 @@ func (s *Service) CheckBackup(ctx context.Context, a Actor, req BackupRunRequest
 }
 
 // queueBackup queues an on-demand run of kind for the node holding the
-// resource, audits backup.request and wakes the node.
+// resource, audits backup.request and wakes the node. It needs deploy on
+// the app req names (at organisation scope when it names none), checked
+// before any job is looked for: an app outside a's scope answers as an
+// unknown one does, never telling whether it has a backup job. A refusal
+// there is audited as auth.refuse, as the route's own refusals are
+// (refuseBackup).
 func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest, kind string) (BackupRunResponse, error) {
+	if err := s.can(ctx, a, authz.Deploy, req.App); err != nil {
+		return BackupRunResponse{}, s.refuseBackup(ctx, a, req, kind, err)
+	}
+	sc, err := s.scope(ctx, a, authz.Deploy)
+	if err != nil {
+		return BackupRunResponse{}, err
+	}
 	nodeID, job, err := s.findJob(ctx, a.Org, req.App, req.Resource)
 	if err != nil {
 		return BackupRunResponse{}, err
@@ -348,12 +384,15 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 		return BackupRunResponse{}, err
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
-			VALUES(?,?,?,?,?,?,?,?)`, a.Org, id, nodeID, req.App, req.Resource, kind, a.Name, time.Now().UnixNano()); err != nil {
+		txs := sc.In(tx)
+		if _, err := txs.Q().ExecContext(ctx, `INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
+			VALUES(@sg_org, @id, @node, @app, @resource, @kind, @actor, @at)`,
+			sql.Named("id", id), sql.Named("node", nodeID), sql.Named("app", req.App), sql.Named("resource", req.Resource),
+			sql.Named("kind", kind), sql.Named("actor", a.Name), sql.Named("at", time.Now().UnixNano())); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "backup.request",
-			Target: req.App + "/" + req.Resource, Data: map[string]any{"request": id, "kind": kind, "node": nodeID}})
+		_, err := s.log.In(tx).With(txs).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "backup.request",
+			Target: req.App + "/" + req.Resource, App: req.App, Data: map[string]any{"request": id, "kind": kind, "node": nodeID}})
 		return err
 	})
 	if err != nil {
@@ -361,6 +400,26 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 	}
 	s.wake.notify(nodeKey(a.Org, nodeID)) // the node fetches it now, not at its next poll
 	return BackupRunResponse{RequestID: id}, nil
+}
+
+// refuseBackup records queueBackup's refusal err of a's on-demand run of
+// kind: auth.refuse naming the route the API serves it on, the deploy
+// permission and req.App (in Data only, as perm records it: the entry's
+// app is empty, so an app outside a's scope and an unknown one write the
+// same row). It returns err, or the audit's failure.
+func (s *Service) refuseBackup(ctx context.Context, a Actor, req BackupRunRequest, kind string, err error) error {
+	var se *ServiceError
+	if a.Org == "" || !errors.As(err, &se) || se.Kind != KindForbidden && se.Kind != KindNotFound {
+		return err
+	}
+	route := "POST /v1/backups/run"
+	if kind != backup.KindBackup {
+		route = "POST /v1/backups/check"
+	}
+	if aerr := s.auditRefusal(ctx, a.Org, a.Name, route, string(authz.Deploy), req.App); aerr != nil {
+		return aerr
+	}
+	return err
 }
 
 // findJob returns the node whose assignment has app/resource's backup job,
@@ -391,28 +450,17 @@ func (s *Service) findJob(ctx context.Context, org, app, resource string) (strin
 // requestTTL old), oldest first, then its pending imports.
 func (s *Server) handleBackupRequests(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT id, app, resource, kind FROM backup_requests
-		WHERE org_id=? AND node_id=? AND done_at=0 AND created_at>? ORDER BY created_at, rowid`,
-		p.org, p.nodeID, time.Now().Add(-requestTTL).UnixNano())
+	nc := s.nodeScope(p)
+	reqs, err := nc.PendingBackupRequests(ctx, time.Now().Add(-requestTTL))
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	defer rows.Close()
 	out := BackupRequestsResponse{Requests: []BackupRequest{}}
-	for rows.Next() {
-		var q BackupRequest
-		if err := rows.Scan(&q.ID, &q.App, &q.Resource, &q.Kind); err != nil {
-			internalError(w, err)
-			return
-		}
-		out.Requests = append(out.Requests, q)
+	for _, q := range reqs {
+		out.Requests = append(out.Requests, BackupRequest{ID: q.ID, App: q.App, Resource: q.Resource, Kind: q.Kind})
 	}
-	if err := rows.Err(); err != nil {
-		internalError(w, err)
-		return
-	}
-	imports, err := s.pendingImports(ctx, p.org, p.nodeID)
+	imports, err := s.pendingImports(ctx, nc)
 	if err != nil {
 		internalError(w, err)
 		return

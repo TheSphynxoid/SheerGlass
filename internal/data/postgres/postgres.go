@@ -34,7 +34,7 @@ var (
 	secretRe  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 )
 
-// Secrets stores the generated passwords; *secrets.Vault satisfies it.
+// Secrets stores the generated passwords; secrets.Orgs satisfies it.
 // Resolve returns an error wrapping store.ErrNotFound when a secret is absent.
 type Secrets interface {
 	Resolve(ctx context.Context, org, app, name string) (string, error)

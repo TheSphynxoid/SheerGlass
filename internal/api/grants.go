@@ -12,37 +12,45 @@ import (
 )
 
 // GrantView is an agent grant as listings show it: who gave it, to which
-// client, for which scopes and until when. Never a token.
+// client, for which scopes and apps (null: every app; an app the caller
+// does not reach is not named) and until when. Never a token.
 type GrantView struct {
 	ID       string    `json:"id"`
 	ClientID string    `json:"client_id"`
 	Client   string    `json:"client"`
 	Account  string    `json:"account"`
 	Scopes   []string  `json:"scopes"`
+	Apps     []string  `json:"apps"`
 	Created  time.Time `json:"created"`
 	LastUsed time.Time `json:"last_used,omitzero"`
 	Expires  time.Time `json:"expires"`
 }
 
-// isManager reports whether a is an owner or admin of its organisation.
-func (s *Service) isManager(ctx context.Context, a Actor) bool {
-	cr, err := s.callerRole(ctx, s.st, a)
-	return err == nil && (cr == RoleOwner || cr == RoleAdmin)
-}
-
-// Grants lists the caller's own agent grants in its organisation; owners
-// and admins see every grant of the organisation.
+// Grants lists the caller's own agent grants in its organisation; with
+// tokens.manage, every grant of the organisation.
 func (s *Service) Grants(ctx context.Context, a Actor) ([]GrantView, error) {
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return nil, err
 	}
 	account := a.Account
-	if s.isManager(ctx, a) {
+	manager, err := isManager(ctx, s.st, a)
+	if err != nil {
+		return nil, fmt.Errorf("api: grants: %w", err)
+	}
+	if manager {
 		account = ""
 	} else if account == "" {
 		return []GrantView{}, nil // an integration token holds no grants of its own
 	}
-	gs, err := s.st.Grants(ctx, a.Org, account)
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	gs, err := sc.Grants(ctx, account)
+	if err != nil {
+		return nil, fmt.Errorf("api: grants: %w", err)
+	}
+	appNames, err := appNamesIn(ctx, sc)
 	if err != nil {
 		return nil, fmt.Errorf("api: grants: %w", err)
 	}
@@ -66,25 +74,29 @@ func (s *Service) Grants(ctx context.Context, a Actor) ([]GrantView, error) {
 			}
 			accounts[g.AccountID] = an
 		}
-		out = append(out, GrantView{ID: g.ID, ClientID: g.ClientID, Client: cn, Account: an, Scopes: g.Scopes,
+		out = append(out, GrantView{ID: g.ID, ClientID: g.ClientID, Client: cn, Account: an, Scopes: g.Scopes, Apps: appNames(g.Apps),
 			Created: g.CreatedAt, LastUsed: g.LastUsed, Expires: g.ExpiresAt})
 	}
 	return out, nil
 }
 
 // RevokeGrant ends grant id in a's organisation with its access and
-// refresh tokens. A person may revoke its own grants; owners and admins
+// refresh tokens. A person may revoke its own grants; with tokens.manage,
 // any of the organisation's. Another's grant is KindNotFound to anyone
 // else. Never for an agent. Audited as oauth.revoke.
 func (s *Service) RevokeGrant(ctx context.Context, a Actor, id string) error {
 	if err := refuseAgent(a, "RevokeGrant"); err != nil {
 		return err
 	}
-	if err := needPerm(a, PermRead); err != nil {
+	if err := needMember(a); err != nil {
 		return err
 	}
 	ctx = a.with(ctx)
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	sc, err := s.memberScope(ctx, a)
+	if err != nil {
+		return err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		g, err := tx.Grant(ctx, id)
 		if err == nil && g.OrgID != a.Org {
 			err = store.ErrNotFound
@@ -96,12 +108,11 @@ func (s *Service) RevokeGrant(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if a.Account == "" || g.AccountID != a.Account {
-			cr, err := s.callerRole(ctx, tx, a)
-			var se *ServiceError
-			if err != nil && !errors.As(err, &se) {
+			manager, err := isManager(ctx, tx, a)
+			if err != nil {
 				return err
 			}
-			if err != nil || (cr != RoleOwner && cr != RoleAdmin) {
+			if !manager {
 				return serviceErr(KindNotFound, "no grant %q", id)
 			}
 		}
@@ -109,7 +120,7 @@ func (s *Service) RevokeGrant(ctx context.Context, a Actor, id string) error {
 		if c, err := tx.OAuthClient(ctx, g.ClientID); err == nil {
 			name = c.Name
 		}
-		if err := tx.DeleteGrant(ctx, g.ID); err != nil {
+		if err := sc.In(tx).DeleteGrant(ctx, g.ID); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(audit.WithAgent(ctx, g.ClientID, name, g.ID), audit.Entry{OrgID: a.Org, Actor: a.Name,

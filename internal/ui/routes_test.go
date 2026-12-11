@@ -36,14 +36,15 @@ var readRouteExempt = map[string]string{
 var serviceReads = []string{
 	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "Authenticate", "BackupNights", "Backups",
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
-	"ListSecrets", "Logs", "Members", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
+	"ListSecrets", "Logs", "Members", "Roles", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
+	"Admit",                                      // answers whether the session passes a route's check
 	"AccountOrgs", "HasAccounts", "SessionActor", // a session's account: what it may switch to, whether any exists, what it acts as
 	"PendingAuthorize", // checks an authorization request and shows who asks: stores nothing
 	// The operator's reads. PlatformOrgs, Accounts and PlatformAudit write audit
 	// entries (the operator's reads are recorded in the platform log), and a read
 	// which only writes audit entries counts as a read.
 	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites",
-	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "Tokens", "Grants", "ApprovalState", "Approvals", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
+	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "TokenChoices", "Tokens", "Grants", "ApprovalState", "Approvals", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
 // serviceWrites are the *api.Service methods that change state or write an
@@ -54,9 +55,10 @@ var serviceWrites = []string{
 	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "ResealAll", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
 	"SetSecret", "SetBackupSecret", "SetPlatformSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
-	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberRole", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
+	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
 	"CreateToken", "RevokeToken", "RevokeGrant", "LeaveOrg",
 	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
+	"JoinOrg", // takes an invite and adds a membership
 	"SetOperator", "UnlockAccount", "ResetTOTP",
 	"RotateTOTP", "ConfirmRotateTOTP", // the first returns the new seed, shown once
 	// The OAuth protocol: each stores or uses a client, code or token.
@@ -147,10 +149,14 @@ func TestRouteTableGuards(t *testing.T) {
 	}
 }
 
-// uiIndex indexes the ui package's functions and *UI methods.
+// uiIndex indexes the ui package's functions and *UI methods. A hit is a
+// selector on the service (onService), so a field that shares a method's
+// name is no call (TestServiceOnlyInUISvc keeps that sound).
 func uiIndex(t *testing.T) *astcheck.Index {
 	t.Helper()
-	return astcheck.NewIndex(parsePackage(t, "."), "UI")
+	ix := astcheck.NewIndex(parsePackage(t, "."), "UI")
+	ix.HitOn = onService
+	return ix
 }
 
 // GET handlers never reach a state-changing service method.

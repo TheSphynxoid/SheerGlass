@@ -245,3 +245,20 @@ func TestSidebarFootClaimsNoReachability(t *testing.T) {
 		t.Errorf("no version: %q", got)
 	}
 }
+
+// An app-scoped member's sidebar is their apps, their tokens and their
+// agents' approvals, on either listener.
+func TestNavOfAppScoped(t *testing.T) {
+	for _, public := range []bool{false, true} {
+		var keys []string
+		for _, it := range NavOf(public, true) {
+			keys = append(keys, it.Key)
+		}
+		if got := strings.Join(keys, ","); got != "apps,tokens,approvals" {
+			t.Errorf("app-scoped nav (public %v) = %s, want apps,tokens,approvals", public, got)
+		}
+	}
+	if len(NavOf(false, false)) != len(Nav) {
+		t.Error("NavOf(false, false) is not all of Nav")
+	}
+}

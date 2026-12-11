@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -36,7 +37,7 @@ func putAgent(t *testing.T, st *store.Store, org, account string, scopes []strin
 	if expires.IsZero() {
 		expires = time.Now().Add(24 * time.Hour)
 	}
-	if err := st.PutGrant(ctx, store.AgentGrant{ID: gid, OrgID: org, AccountID: account, ClientID: "client-1",
+	if err := allApps(st, org).PutGrant(ctx, store.AgentGrant{ID: gid, OrgID: org, AccountID: account, ClientID: "client-1",
 		Scopes: scopes, ExpiresAt: expires.UTC()}); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func putAgent(t *testing.T, st *store.Store, org, account string, scopes []strin
 		t.Fatal(err)
 	}
 	tok = "sga_" + tok
-	if _, err := st.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: account, Kind: kindAgent,
+	if _, err := allApps(st, org).PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: account, Kind: kindAgent,
 		Name: "agent", Scopes: scopes, GrantID: gid, ExpiresAt: time.Now().Add(time.Hour).UTC()}); err != nil {
 		t.Fatal(err)
 	}
@@ -68,12 +69,11 @@ func TestAgentTokenIsThePersonClamped(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: %v", scopes, err)
 		}
-		sc, _ := ParseScopes(scopes)
-		if want := Clamp(RoleAdmin, sc); p.perms != want {
-			t.Errorf("%v: perms = %v, want Clamp(admin, scopes) = %v", scopes, p.perms, want)
+		if want := authz.ScopeSet(scopes, false) & roleSet(RoleAdmin); orgSet(p.access, org) != want {
+			t.Errorf("%v: holds %v, want admin's within the scopes = %v", scopes, orgSet(p.access, org).Names(), want.Names())
 		}
-		if p.perms.Has(PermOperator) || p.operator {
-			t.Errorf("%v: an agent principal holds PermOperator", scopes)
+		if p.operator || !p.access.Agent {
+			t.Errorf("%v: an agent principal holds the operator flag, or is not marked an agent", scopes)
 		}
 		if p.tokenHash != "" {
 			t.Errorf("%v: an agent principal carries a tokenHash", scopes)
@@ -89,7 +89,7 @@ func TestAgentTokenIsThePersonClamped(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !a.IsAgent() || a.GrantID != c.GrantID || a.ClientName != "Claude Code" || a.Name != "opie" || a.Account != opie.ID ||
-			a.TokenHash != "" || a.SessionHash != "" || a.Perms.Has(PermOperator) {
+			a.TokenHash != "" || a.SessionHash != "" || a.Operator {
 			t.Errorf("%v: actor = %+v", scopes, a)
 		}
 	}
@@ -121,7 +121,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); err != nil {
 		t.Fatalf("live grant: %v", err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `DELETE FROM agent_grants WHERE id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM agent_grants WHERE id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -130,7 +130,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	// A token and grant of different accounts.
 	eve := putMember(t, f.st, org, "eve", RoleAdmin, false)
 	c = putAgent(t, f.st, org, eve.ID, []string{"read"}, time.Time{})
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE api_tokens SET account_id=? WHERE grant_id=?`, dana.ID, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE api_tokens SET account_id=? WHERE grant_id=?`, dana.ID, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -141,14 +141,14 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); err != nil {
 		t.Fatalf("live grant: %v", err)
 	}
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE agent_grants SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_grants SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
 		t.Errorf("grant with no expiry: %v, want errNoToken", err)
 	}
 	c = putAgent(t, f.st, org, eve.ID, []string{"read"}, time.Time{})
-	if _, err := f.st.Q().ExecContext(ctx, `UPDATE api_tokens SET expires_at=0 WHERE grant_id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE api_tokens SET expires_at=0 WHERE grant_id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -173,7 +173,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	}
 	// A member removed from the org (the grant row is left behind).
 	c = putAgent(t, f.st, org, dana.ID, []string{"read"}, time.Time{})
-	if err := f.st.RemoveMember(ctx, org, dana.ID); err != nil {
+	if err := allApps(f.st, org).RemoveMember(ctx, dana.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -183,7 +183,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 
 func auditEntriesAll(t *testing.T, f *fixture, org string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), org, audit.Filter{})
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 	if !seen {
 		t.Error("no entry by dana's own token with source cli")
 	}
-	if v, err := f.log.Verify(ctx, org); err != nil || v != 0 {
+	if v, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || v != 0 {
 		t.Errorf("verify = %d, %v", v, err)
 	}
 }
@@ -241,7 +241,7 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 // agentActor is an actor that reached a method as an agent, with every perm
 // (the operator's included) so only the agent rule can refuse it.
 func agentActor() Actor {
-	return Actor{Org: org, Name: "dana", Account: "acc", Perms: ownerPerms | PermOperator, Source: audit.SourceOAuth,
+	return Actor{Org: org, Name: "dana", Account: "acc", Access: testAccess(org, "acc", RoleOwner), Operator: true, Source: audit.SourceOAuth,
 		TokenHash: "x", SessionHash: "y", GrantID: "g1", ClientID: "c1", ClientName: "Claude Code"}
 }
 
@@ -254,7 +254,7 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.CreateToken(ctx, a, TokenRequest{Name: "x", Scopes: []Scope{ScopeRead}})
 			return err
 		},
-		"CreateInvite": func() error { _, err := svc.CreateInvite(ctx, a, RoleViewer); return err },
+		"CreateInvite": func() error { _, err := svc.CreateInvite(ctx, a, InviteRequest{Role: RoleViewer}); return err },
 		"CreatePlatformInvite": func() error {
 			_, err := svc.CreatePlatformInvite(ctx, a, "reason")
 			return err
@@ -265,6 +265,8 @@ func TestNeverForAgents(t *testing.T) {
 		// principal: its refusal is structural (checked below by its
 		// signature), and it has no call here.
 		"AcceptInvite": nil,
+		// JoinOrg takes the account's own sign-in: never an agent's.
+		"JoinOrg": func() error { _, err := svc.JoinOrg(ctx, a, "code"); return err },
 		// Consent: an agent can never grant itself (or another) access.
 		"PendingCode": func() error { _, err := svc.PendingCode(ctx, a, "BCDF-GHJK"); return err },
 		"PendingAuthorize": func() error {
@@ -350,7 +352,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 		t.Helper()
 		count := func(q string) int {
 			var n int
-			if err := st.Q().QueryRowContext(ctx, q, c.GrantID).Scan(&n); err != nil {
+			if err := store.Unscoped(st, "test").QueryRowContext(ctx, q, c.GrantID).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			return n
@@ -393,7 +395,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 		dana := putMember(t, f.st, org, "dana", RoleAdmin, false)
 		c := putAgent(t, f.st, org, dana.ID, []string{"read"}, time.Time{})
 		had(t, f.st, c)
-		mc, err := svc.SetMemberRole(ctx, OwnerActor(org, audit.SourceCLI), "dana", RoleViewer)
+		mc, err := svc.SetMemberAccess(ctx, OwnerActor(org, audit.SourceCLI), "dana", AccessRequest{Role: RoleViewer})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -452,7 +454,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 		}
 		c := putAgent(t, f.st, o.ID, ann.Account, []string{"read"}, time.Time{})
 		had(t, f.st, c)
-		acme := Actor{Org: o.ID, Name: "ann", Account: ann.Account, Perms: RoleOwner.Perms(), Source: audit.SourceCLI}
+		acme := Actor{Org: o.ID, Name: "ann", Account: ann.Account, Access: testAccess(o.ID, ann.Account, RoleOwner), Source: audit.SourceCLI}
 		if err := svc.DeleteOrg(ctx, acme); err != nil {
 			t.Fatal(err)
 		}
@@ -465,7 +467,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 		if _, err := f.st.EnsureOrg(ctx, "other"); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.st.SetMember(ctx, "other", dana.ID, string(RoleViewer)); err != nil {
+		if err := allApps(f.st, "other").SetMember(ctx, dana.ID, string(RoleViewer), ""); err != nil {
 			t.Fatal(err)
 		}
 		here := putAgent(t, f.st, org, dana.ID, []string{"read"}, time.Time{})

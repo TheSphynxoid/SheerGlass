@@ -15,14 +15,14 @@ import (
 )
 
 // adminOf is a non-operator admin of o; operatorOf is the same with
-// PermOperator.
+// the operator flag.
 func adminOf(o string) Actor {
-	return Actor{Org: o, Name: "alice", Account: "alice", Source: SourceCLI, Perms: adminPerms}
+	return Actor{Org: o, Name: "alice", Account: "alice", Source: SourceCLI, Access: testAccess(o, "alice", RoleAdmin)}
 }
 
 func operatorOf(o string) Actor {
 	a := adminOf(o)
-	a.Perms |= PermOperator
+	a.Operator = true
 	return a
 }
 
@@ -150,7 +150,7 @@ func TestSelfTargetEntryNeedsOperator(t *testing.T) {
 		PasswordSecret: "OTHER_RESTIC_PASSWORD", Offbox: true}
 	for _, o := range []string{org, "acme"} {
 		for _, tc := range []config.TargetConf{offsite, other} {
-			if err := f.vault.Set(ctx, o, backup.PlatformApp, tc.PasswordSecret, "p4ssword-"+tc.Name, "owner"); err != nil {
+			if err := f.vault.Set(ctx, allApps(f.st, o), backup.PlatformApp, tc.PasswordSecret, "p4ssword-"+tc.Name, "owner"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -212,7 +212,7 @@ func targetsFixture(t *testing.T, self string) (*fixture, config.TargetConf, con
 	other := config.TargetConf{Name: "other", Repo: "sftp:backup@example.com:/srv/other",
 		PasswordSecret: "OTHER_RESTIC_PASSWORD", Offbox: true}
 	for _, tc := range []config.TargetConf{offsite, other} {
-		if err := f.vault.Set(ctx, org, backup.PlatformApp, tc.PasswordSecret, "p4ssword-"+tc.Name, "owner"); err != nil {
+		if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, tc.PasswordSecret, "p4ssword-"+tc.Name, "owner"); err != nil {
 			t.Fatal(err)
 		}
 	}

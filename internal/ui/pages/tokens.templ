@@ -1,11 +1,16 @@
 package pages
 
-import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+import (
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
 
 // TokenRow is one API token of the Tokens page. Never the token or its hash.
 type TokenRow struct {
 	ID, Name, Kind, Account, CreatedBy string
 	Scopes                             string
+	Apps                               string // "every app", or the apps it is limited to
 	Created, Expires, LastUsed         string
 	// CanRevoke: the session may revoke this token.
 	CanRevoke bool
@@ -14,6 +19,7 @@ type TokenRow struct {
 // GrantRow is one agent grant of the Tokens page. Never a token.
 type GrantRow struct {
 	ID, Client, Account, Scopes string
+	Apps                        string // "every app", or the apps it is limited to
 	Created, Expires, LastUsed  string
 	// CanRevoke: the session may revoke this grant.
 	CanRevoke bool
@@ -46,8 +52,11 @@ type TokensProps struct {
 	Scopes      []ScopeChoice
 	Expiries    []ExpiryChoice
 	Integration bool
-	New         *NewToken
-	Notice      *Notice
+	// OnlyApps, when not nil, are the apps a token of this session is
+	// limited to (its roles are on them alone): the form names them.
+	OnlyApps []string
+	New      *NewToken
+	Notice   *Notice
 }
 
 // Tokens lists API tokens, makes new ones and revokes them.
@@ -65,7 +74,8 @@ templ Tokens(p TokensProps) {
 						<tr>
 							<th scope="col">Name</th>
 							<th scope="col">Acts as</th>
-							<th scope="col">Scopes</th>
+<th scope="col">Scopes</th>
+							<th scope="col">Apps</th>
 							<th scope="col">Created</th>
 							<th scope="col">Expires</th>
 							<th scope="col">Last used</th>
@@ -89,7 +99,8 @@ templ Tokens(p TokensProps) {
 										<div class="cell-sub">{ "by " + t.CreatedBy }</div>
 									}
 								</td>
-								<td class="cell-muted">{ t.Scopes }</td>
+<td class="cell-muted">{ t.Scopes }</td>
+								<td class="cell-muted">{ t.Apps }</td>
 								<td class="cell-muted whitespace-nowrap">{ t.Created }</td>
 								<td class="cell-muted whitespace-nowrap">{ t.Expires }</td>
 								<td class="cell-muted whitespace-nowrap">{ t.LastUsed }</td>
@@ -122,7 +133,8 @@ templ Tokens(p TokensProps) {
 						<tr>
 							<th scope="col">Agent</th>
 							<th scope="col">Acts as</th>
-							<th scope="col">Scopes</th>
+<th scope="col">Scopes</th>
+							<th scope="col">Apps</th>
 							<th scope="col">Approved</th>
 							<th scope="col">Expires</th>
 							<th scope="col">Last used</th>
@@ -137,7 +149,8 @@ templ Tokens(p TokensProps) {
 									<div class="cell-muted">{ g.ID }</div>
 								</td>
 								<td>{ g.Account }</td>
-								<td class="cell-muted">{ g.Scopes }</td>
+<td class="cell-muted">{ g.Scopes }</td>
+								<td class="cell-muted">{ g.Apps }</td>
 								<td class="cell-muted whitespace-nowrap">{ g.Created }</td>
 								<td class="cell-muted whitespace-nowrap">{ g.Expires }</td>
 								<td class="cell-muted whitespace-nowrap">{ g.LastUsed }</td>
@@ -161,7 +174,7 @@ templ Tokens(p TokensProps) {
 		</section>
 		<section id="new-token" class="panel" aria-labelledby="new-token-h">
 			<h2 id="new-token-h" class="section-title">New token</h2>
-			<p class="panel-note">A token acts with your role in this organisation, limited to the scopes you tick. It is shown once, here.</p>
+			<p class="panel-note">A token acts with your role in this organisation, limited to the scopes you tick, and to the apps you name if you name any. It is shown once, here.</p>
 			<form class="action-form" method="post" action="/tokens">
 				<input type="hidden" name="csrf" value={ p.CSRF }/>
 				<label class="field">
@@ -177,6 +190,14 @@ templ Tokens(p TokensProps) {
 						</label>
 					}
 				</fieldset>
+				<label class="field">
+					if p.OnlyApps != nil {
+						<span class="label">{ "Apps (optional: names separated by commas; none for all of yours: " + strings.Join(p.OnlyApps, ", ") + ")" }</span>
+					} else {
+						<span class="label">Apps (optional: names separated by commas; none for every app you reach)</span>
+					}
+					<input class="input" type="text" name="apps" maxlength="1024" autocomplete="off"/>
+				</label>
 				<label class="field">
 					<span class="label">Expires</span>
 					<select class="input" name="expires">

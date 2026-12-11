@@ -198,7 +198,7 @@ func backupNote(verb string, req api.BackupRunRequest, out api.BackupRunResponse
 // none was asked for), so it redeploys exactly what was previewed.
 func (u *UI) redeployPreview(w http.ResponseWriter, r *http.Request, q *request) {
 	app, id := r.PathValue("app"), formValue(r, "deployment_id")
-	plan, err := u.svc.PlanRedeploy(r.Context(), q.sess.Org, app, id)
+	plan, err := u.svc.PlanRedeploy(r.Context(), q.actor, app, id)
 	if err != nil {
 		u.appAnswer(w, r, q, app, answered{section: secDeployments}, err)
 		return

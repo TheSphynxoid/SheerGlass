@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -52,7 +53,7 @@ func newRotateWorld(t *testing.T) *rotateWorld {
 		t.Fatal(err)
 	}
 	w.session = "session-hash-of-dana"
-	if _, err := f.st.Q().ExecContext(context.Background(),
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(),
 		`INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 		org, w.session, 1, 1, id); err != nil {
 		t.Fatal(err)
@@ -65,7 +66,7 @@ func newRotateWorld(t *testing.T) *rotateWorld {
 func (w *rotateWorld) count(t *testing.T, q string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := w.f.st.Q().QueryRowContext(context.Background(), q, args...).Scan(&n); err != nil {
+	if err := store.Unscoped(w.f.st, "test").QueryRowContext(context.Background(), q, args...).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -146,8 +147,8 @@ func TestRotateTOTPNeedsTheAccountsOwnSignIn(t *testing.T) {
 	code := totpAt(w.secret, w.clock.Now())
 	for name, a := range map[string]Actor{
 		"legacy owner":      OwnerActor(org, audit.SourceCLI),
-		"linked old token":  {Org: org, Name: "dana", Account: w.actorA.Account, Perms: w.actorA.Perms},
-		"integration token": {Org: org, Name: "token:ci", Perms: PermRead},
+		"linked old token":  {Org: org, Name: "dana", Account: w.actorA.Account, Access: w.actorA.Access},
+		"integration token": {Org: org, Name: "token:ci", Access: authz.Principal{Org: org, Integration: true, Bindings: []authz.Binding{{Role: RoleAdmin, Scope: authz.BindingScope{Kind: authz.ScopeOrg}}}, Limits: []authz.Limit{{Perms: authz.ScopeSet([]string{"read"}, true)}}}},
 	} {
 		if _, err := w.svc.RotateTOTP(ctx, a, danaPassword, code); kindOf(err) != KindForbidden || err == errRotateRefused {
 			t.Errorf("%s: %v", name, err)
@@ -271,7 +272,7 @@ func TestRotateTOTPNeverLogsSecrets(t *testing.T) {
 	secrets := []string{danaPassword, wrong, oldCode, newCode, w.tokenA, hashToken(w.tokenA), w.session,
 		uri, string(ns), identitySetupKey(t, uri)}
 	for _, o := range []string{platformOrg, org} {
-		es, err := w.f.log.List(ctx, o, audit.Filter{})
+		es, err := w.f.log.List(ctx, allApps(w.f.st, o), audit.Filter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -396,7 +397,7 @@ func TestPendingSeedBelongsToItsStarterAndExpires(t *testing.T) {
 func TestConfirmRotateCountsIntegrationTokensKept(t *testing.T) {
 	w := newRotateWorld(t)
 	ctx := context.Background()
-	if _, err := w.f.st.PutAPIToken(ctx, store.APIToken{Hash: hashToken("ci-token"), OrgID: org, Kind: kindIntegration, Name: "ci",
+	if _, err := allApps(w.f.st, org).PutAPIToken(ctx, store.APIToken{Hash: hashToken("ci-token"), OrgID: org, Kind: kindIntegration, Name: "ci",
 		Scopes: []string{"read"}, CreatedBy: w.actorA.Account}); err != nil {
 		t.Fatal(err)
 	}

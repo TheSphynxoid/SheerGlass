@@ -31,7 +31,7 @@ These come before everything else in this guide.
    the session, and an approval covers only what it named. Read-only commands
    are fine without asking: `status`, `apps`, `app`, `env`, `secret list`,
    `settings list|get|explain`, `logs`, `metrics`, `audit`, `backup list`,
-   `dns list`, `zones`, `docs`, `members`, `tokens`, `grants`.
+   `dns list`, `zones`, `docs`, `members`, `roles`, `tokens`, `grants`.
 2. **Never print a secret.** Secret values go in on stdin
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
@@ -48,8 +48,8 @@ These come before everything else in this guide.
 4. **Destructive flags need an explicit yes:** `--replace` on imports,
    `rollback`, `--allow-downgrade`, `join-token --replace`, changes to
    `expose.domain`, `dns delete` (it changes Cloudflare, outside the box),
-   `orgs delete`, `members set` and `members remove` (they revoke that
-   member's tokens and sessions).
+   `orgs delete`, `members set`, `members unset` and `members remove` (they
+   revoke that member's tokens and sessions).
 5. **Don't guess at failures.** Every command fails with a reason. Read it,
    check with `status` or `audit`, and report it to the owner before trying
    anything else.
@@ -100,15 +100,15 @@ These come before everything else in this guide.
   personal or integration token. Its config is `sheerglass/cli.yaml` under the user config
   directory (`~/.config` on Linux, `%AppData%` on Windows). Every command
   takes `--server <url>` and `--token-file <path>` to override it.
-  Each API route needs a permission (read, deploy, write, secrets, or
-  operator for `POST /v1/update`, `POST /v1/upgrades`,
-  `POST /v1/join-tokens` and `POST /v1/platform/invites`; members for
-  changing members and deleteorg for deleting the organisation; settings changes and copy-out need secrets too,
-  and so does the output of a run given secrets); a token has the
-  permissions of its scopes within its creator's role (see Roles and token
-  scopes below), and the legacy owner token of an older box holds them all. A token without one gets 403 naming the permission, and a
-  refused change (anything beyond read) is audited as `auth.refuse` with
-  the route and the actor.
+  Each API route needs a permission (see Permissions and roles below), on
+  the app it names or at organisation scope, or the operator flag for
+  `POST /v1/update`, `POST /v1/upgrades`, `POST /v1/join-tokens` and
+  `POST /v1/platform/invites`; the output of a run given secrets needs
+  `secrets.read` too. A token has the permissions of its scopes within its
+  creator's access (see Token scopes below), and the legacy owner token of
+  an older box holds them all. A token without one gets 403 naming the
+  permission, and a refused change (anything beyond reading) is audited as
+  `auth.refuse` with the route and the actor.
 - **An app is described by `sheerglass.yaml`** at the root of its repo:
   - its services (image or build), sizes and env;
   - secrets, by name only;
@@ -220,6 +220,11 @@ sheerglass version
 ```
 
 Most read commands take `--json`.
+
+A member whose roles are on apps alone sees only those apps here: `apps`,
+`status` and `audit` list theirs (the audit entries about their apps),
+and any other app answers `app "<name>" not found`. `audit --verify` checks
+the whole chain and needs `audit.read` on the organisation.
 
 `sheerglass logs` works with telemetry off: it reads past logs from the nodes
 (`--since` default 1h, at most 24h, larger is refused; at most 10 MiB per
@@ -493,7 +498,9 @@ sheerglass backup check --full galerie/db   # restores into a scratch database (
 ```
 
 Runs and checks are queued on the node, and `backup list` shows their
-outcome. The state `on-box-only` means it was verified but there is no
+outcome. `backup run` and `backup check` need `deploy` on the app, so a
+member with a role on an app alone runs them on that app; `backup list`
+shows the apps you reach. The state `on-box-only` means it was verified but there is no
 off-box target yet (`backup.targets`, `backup.self_target`).
 
 Backup passwords (value on stdin, never an argument):
@@ -682,6 +689,7 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
 
 ```sh
 sheerglass accept-invite <code>     # create your account from an invite; prints the authenticator URI once
+                                    # (signed in: join the invite's organisation with your account)
 sheerglass login [--org acme]       # account, password and authenticator code; writes a 12-hour token
 sheerglass login --pin sha256:...   # first sign-in to an https:// server: trust that key (saved to server_pins)
 sheerglass org use acme             # sign in again, for another of your organisations
@@ -700,11 +708,28 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   confirms it and signs in. Until a code is confirmed the account cannot
   sign in otherwise; `login --confirm` does it later. An organisation
   invite makes the account a member with the invite's role; a platform
-  invite makes an operator of no organisation. An invite always creates a
-  new account: an account that already exists cannot accept one, so a
-  person in two organisations needs two accounts (or, with one account,
-  creates the second organisation with `orgs create`; joining an
-  organisation from an existing account is a follow-up).
+  invite makes an operator of no organisation.
+- **Joining another organisation with your account.** Signed in (a token
+  in the token file), `accept-invite <code>` asks nothing: your account
+  joins the invite's organisation with the invite's role (on the
+  organisation, or on the apps it names that still exist; an invite whose
+  apps are all gone is refused, 409, and nothing changes). One account,
+  a member of both; your memberships, tokens and sessions elsewhere stay
+  as they are, and your token stays the one it was: `sheerglass org use
+  <slug>` signs in to the new organisation. In the web UI, the invite page
+  of a signed-in browser offers "Join with this account" (the session
+  then moves to the organisation). Refused: an agent's token (only your
+  own sign-in can accept an invitation), an operator invite (it makes a
+  new account: accept it signed out), an organisation you are already a
+  member of (`you are already a member of <slug>`), and a code that is
+  unknown, used or expired (`invalid invite`, the same answer as for a
+  new account; every code tried counts under your account, twenty in 15
+  minutes). A refused join leaves the invite unused. To create a separate
+  account while signed in, pass `--token-file` with a new file. Audited
+  as `member.join` in the organisation joined. API:
+  `POST /v1/account/join` with any personal token of your account (a
+  sign-in token or one from `tokens create`, even one limited to apps;
+  body `{"code":"..."}`, answers the organisation `{"id","slug","name"}`).
 - An operator of no organisation signs in to a **platform token**: 12
   hours, the operator permission only, of no organisation. It reaches only
   the `/v1/platform/` routes (`sheerglass platform ...`,
@@ -780,6 +805,7 @@ holds a token that acts as that person, limited to what they approved.
 
 ```sh
 sheerglass login --agent [--org acme] [--scope deploy ...]   # the agent runs this; the person approves in a browser
+sheerglass login --agent --scope deploy --app shop          # the same, limited to shop (repeat --app for more)
 sheerglass grants [--json]                                   # the agent access people approved (yours; owners and admins: the organisation's)
 sheerglass grants revoke <id>                                # end an agent's access at once (a person runs it, not an agent)
 ```
@@ -802,6 +828,19 @@ sheerglass grants revoke <id>                                # end an agent's ac
   choose; it is a hint, the person decides) and how long the access lasts
   (8 hours, 24 hours, 7 days or the organisation's maximum, setting
   `agents.max_grant_days`, default 30 days). Nothing secret is printed.
+- **Asking for apps.** An OAuth client may name apps as resources (RFC
+  8707): `resource=app:<name>`, repeatable, beside or without the box's
+  own address, on `/oauth/device_authorization` and `/oauth/authorize`.
+  The person sees each named app they can reach, ticked; they may untick
+  some, never add one, and must keep at least one. The access is then
+  limited to the ticked apps: other apps answer as apps that do not exist,
+  and the organisation itself (settings, DNS, members) is refused. A request
+  naming only apps the person cannot reach is refused with one answer,
+  whether the apps exist or not. The token request of the code flow must
+  name the same resources as the authorization request. `login --agent
+  --app <name>` (repeatable) asks for apps this way; without `--app` the
+  access is the person's on every app they reach, which a person whose
+  roles are on apps alone cannot approve: they need `--app`.
 - **The token file** (`token_file`) then holds JSON, not a bare token:
   `{"access_token","refresh_token","expires_at"}`, mode 0600. The access
   token lasts one hour; every command renews it by itself when it expires
@@ -833,7 +872,7 @@ sheerglass grants revoke <id>                                # end an agent's ac
   grant ids in the data. The audit page's source filter has `oauth`.
 - API (a person's token; an agent may list but not revoke):
   `GET /v1/grants` (answers `[{"id","client_id","client","account","scopes",
-  "created","last_used","expires"}]`), `DELETE /v1/grants/{id}`. The OAuth
+  "apps","created","last_used","expires"}]`; `apps` null for every app), `DELETE /v1/grants/{id}`. The OAuth
   endpoints are `POST /oauth/device_authorization`, `POST /oauth/token`,
   `POST /oauth/register`, `POST /oauth/revoke` and the browser's
   `/oauth/authorize`, all on the public entry.
@@ -861,8 +900,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
-  member's role, removes a member, leaves or deletes the organisation;
-  creates a token or an invite; deploys or redeploys with a new image, a
+  member's role, removes a member, creates, leaves or deletes an
+  organisation; creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
   command, update mode (`update`), mounts or network of a service, or (in
@@ -894,14 +933,21 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   same request again with `Approval: <id>`: it works once, within 5 minutes,
   only for exactly the same request (any changed byte, including a secret
   value, is refused), and only if the role, the grant and what it acts on
-  are as they were. A secret value in a held request is never stored: the
+  are as they were. A held request names its app (by its identity: an app
+  deleted and made again under the same name is another); approving it, and
+  then using the ticket, each check again that the person may still do it
+  on that app, so a role or app binding removed in between refuses it. A secret value in a held request is never stored: the
   person sees `••••`, and you send the value again with the ticket.
 - **Secret pipes.** A secret write takes `{"value":"…"}` or
   `{"from":"<app>/<NAME>"}` (`PUT /v1/apps/{app}/secrets/{name}` and
   `PUT /v1/backups/secrets/{name}`); not both. The source is a secret of the
   same organisation (platform secrets are never copied), read when the
   request runs, with the person's own rights (they need the secrets
-  permission and membership). A copy by an agent is always held, with the
+  permission and membership): `secrets.read` on the source app as well as
+  `secrets.write` on the target. A source app outside your scope answers
+  as an unknown one does (404 `app "<name>" not found`); one you see
+  without `secrets.read` is 403. A pipe is a copy made then: a deploy
+  reads only the app's own secrets. A copy by an agent is always held, with the
   summary "copy KEY from api to web"; nobody, agent or person, sees the
   value. A pipe goes only into a secret of SheerGlass: no URL, registry or
   webhook setting takes a reference.
@@ -923,14 +969,19 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
 sheerglass orgs create acme --name "Acme Ltd"   # a new organisation; you become its owner
 sheerglass orgs rename --slug acme-co --name "Acme Co"   # the token's organisation
 sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps or nodes
-sheerglass members                              # account names and roles
-sheerglass members set dee viewer               # owner, admin, deployer or viewer
+sheerglass members                              # ACCOUNT  ROLE  SCOPE, one line per binding
+sheerglass members set dee viewer               # owner, admin, deployer or viewer, on the organisation (replaces dee's organisation role)
+sheerglass members set dee deployer --app shop  # on one app (repeat --app for more)
+sheerglass members unset dee --app shop         # remove dee's role on one app (not the last: use members remove)
 sheerglass members remove dee
 sheerglass members leave                        # leave the token's organisation yourself
+sheerglass roles                                # the built-in roles and their permissions
 sheerglass invite --role deployer               # a single-use invite code (default role viewer), shown once
+sheerglass invite --role viewer --app shop      # an invite whose role is on shop alone (repeat --app for more)
 sheerglass invite --platform --reason "second operator"   # an invite for an operator account (operators only; the reason is recorded)
 sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
+sheerglass tokens create --name ci-shop --scope deploy --app shop   # limited to shop (repeat --app for more)
 sheerglass tokens revoke <id>
 ```
 
@@ -939,22 +990,78 @@ The web UI does the same: it signs in with an account, password and code
 Members, Tokens and Account pages, and `/invite/<code>` to accept an invite
 in the browser. An invite link or a new token is in the response to the
 request that made it, once, and on no later page. Each UI action is one of
-the commands above (`members set|remove|leave`, `invite`, `tokens create|
-revoke`, `accept-invite`; `login --confirm` for the authenticator).
+the commands above (`members set|unset|remove|leave`, `invite`, `tokens
+create|revoke`, `accept-invite`; `login --confirm` for the authenticator).
+The Members page has one row per role (account, role, where: the
+organisation or an app): an organisation role has a role select; a role
+on an app is removed alone (`members unset`), never changed in place; a
+member's whole membership is removed with **Remove member** (`members
+remove`), an app-scoped one's too; **Give a role** and the invite form ask
+for the role and where it applies, the whole organisation or the apps
+ticked (a form that says apps with none ticked changes nothing). Role
+selects list the roles least powerful first, and a select with no role
+chosen starts blank, never on owner. An app's Settings section lists
+**People with access** (who has a role on the app or on the
+organisation) to an organisation reader. The Approvals page names the app
+each request acts on.
 
-- Roles. A member holds one role in an organisation; the **operator** is
-  not a role but a flag on an account (see Operators), and gives powers over
-  the box, not over an organisation's content.
+- Permissions and roles. A member holds a role **at a scope**: on the
+  organisation, or on one app. A member may hold several (viewer on the
+  organisation and deployer on `shop`); their access is the union. The
+  **operator** is not a role but a flag on an account (see Operators), and
+  gives powers over the box, not over an organisation's content.
 
-  | Permission | owner | admin | deployer | viewer | operator |
-  |---|---|---|---|---|---|
-  | read: apps, status, logs, metrics, runs, audit | yes | yes | yes | yes | only as a member |
-  | deploy: deploy, redeploy, env, domain, runs, jobs, backup now | yes | yes | yes | no | only as a member |
-  | write: imports, DNS, organisation name, create organisations, invites | yes | yes | no | no | only as a member |
-  | secrets: set and reveal secrets, settings, copy out | yes | yes | no | no | only as a member |
-  | members: change roles, remove members | yes | no | no | no | no |
-  | deleteorg: delete the organisation | yes | no | no | no | no |
-  | operator: upgrades, join tokens, accounts, platform views | no | no | no | no | yes (upgrades and join tokens as a member of the default organisation in A1) |
+  The permissions. On an app (an organisation binding holds them on every
+  app): `app.read` (the app, its status, deployments, runs, metrics),
+  `env.read`, `logs.read`, `audit.read` (the app's audit entries),
+  `deploy` (deploy, redeploy, runs, jobs, backup now), `env.write`,
+  `domain.write`, `secrets.read` (reveal, copy out), `secrets.write`,
+  `data.import`, `app.manage`, `app.move`. At organisation scope only (an
+  app binding never holds them): `org.read` (members, nodes, DNS, zones,
+  the whole audit chain), `settings.read`, `settings.write`, `dns.write`,
+  `org.write` (the organisation's name, creating organisations),
+  `members.invite`, `members.manage`, `tokens.manage` (others' tokens and
+  agent grants, integration tokens), `org.delete`.
+
+  The built-in roles (`sheerglass roles` lists them):
+
+  | Role | Permissions |
+  |---|---|
+  | viewer | `app.read env.read logs.read audit.read org.read settings.read` |
+  | deployer | viewer's, and `deploy env.write domain.write` |
+  | admin | deployer's, and `secrets.read secrets.write data.import app.manage settings.write dns.write org.write members.invite tokens.manage` |
+  | owner | admin's, and `members.manage org.delete app.move` |
+
+  A role on an app gives only its app permissions, on that app. A member
+  whose roles are all on apps (app-scoped) sees only those apps: an app
+  outside them answers 404 `app "<name>" not found`, as an unknown app
+  does; lists (`apps`, `status`, `backup list`, `audit`, `tokens`,
+  `grants`) show only theirs; `GET /v1/audit` lists the entries about
+  their apps (verifying the whole chain, `audit --verify`, needs
+  `audit.read` at organisation scope); `backup run|check <app>/<resource>`
+  works on their apps with `deploy` there. An organisation route
+  (settings, DNS, zones, nodes, invites, member changes) answers 403
+  `forbidden: this needs the <perm> permission at organisation scope`.
+  `members` shows such a member only their own bindings, never the member
+  list. `status` lists, besides their apps, the nodes that hold them (the
+  web UI shows such a member no node). `sheerglass login` gives them a
+  token with the scopes their roles allow (a deployer's: `read`,
+  `deploy`, `builds`); it acts on their apps alone, as their roles do.
+
+  In the web UI an app-scoped member has the sidebar's Apps, Tokens and
+  Approvals (and Account, in the top bar): their apps' pages work within
+  their role, and an app outside their scope answers 404 as an unknown
+  one does. Their pages show nothing of the organisation itself: no
+  node in the breadcrumb, no update notice, no setup checklist beyond
+  "Deploy your first app" (which they cannot dismiss), no SheerGlass state
+  row on Backups, no audit chain badge, no platform secrets, no managed
+  zones in the domain picker (they type a whole host), no People with
+  access. The organisation's pages (Members, Nodes, DNS, Settings,
+  Updates) answer 403 `... at organisation scope`. Filling in a secret an
+  agent asked for (Approvals) still needs `secrets.write` at organisation
+  scope. The Tokens page offers them the scopes their roles hold on every
+  one of their apps, and a token made there with no app named is limited
+  to their apps (as `sheerglass tokens create --app` names them).
 
   A viewer also reads app logs, and a run's command line as typed. An
   operator who is not a member of an organisation sees only names and
@@ -964,40 +1071,57 @@ revoke`, `accept-invite`; `login --confirm` for the authenticator).
   cannot give the app a secret it did not have: a deploy that adds a
   secret reference (a service's or a job's `secrets:` entry, or
   `${secrets.NAME}` in env) is refused with 403, naming the secrets (never
-  their values), unless the caller has the secrets permission. Redeploying
+  their values), unless the caller has `secrets.read` on the app. Redeploying
   or deploying a spec with the same references is allowed. An owner or an
   admin deploys the spec that adds the reference; later deploys by a
   deployer may keep it.
-- Token scopes. `read`, `deploy`, `write`, `secrets` and `admin` grant the
-  permission of the same name (`deploy`, `write` and `secrets` include
-  read; `admin` is every permission but operator). `builds` grants nothing yet.
-  A token holds the scopes' permissions **limited to its creator's role**,
-  never more: a deployer's `admin` token deploys and reads, an admin's
-  lacks members and deleteorg. An integration token (made by an owner or
-  an admin; it belongs to the organisation, not an account) is limited to
-  an admin's permissions. The operator permission is added to a sign-in token
+- Token scopes. `read` carries a viewer's permissions; `deploy` adds
+  `deploy env.write domain.write`; `write` adds `data.import app.manage
+  dns.write org.write members.invite tokens.manage`; `secrets` adds
+  `secrets.read secrets.write`; `write` and `secrets` together add
+  `settings.write`; `admin` carries an owner's. `builds` grants nothing yet.
+  A token holds the scopes' permissions **limited to its creator's
+  access**, never more: a deployer's `admin` token deploys and reads, an
+  admin's lacks `members.manage` and `org.delete`. An integration token
+  (made by an owner or an admin; it belongs to the organisation, not an
+  account) is limited to an admin's permissions and never holds
+  `tokens.manage`, `members.manage`, `org.delete` or `app.move`. The operator permission is added to a sign-in token
   of an operator account, to a platform token, and to the account-less
   owner token of an older box, never by a scope. The box token reaches four
   routes only (see Nodes and tokens).
-- `orgs create` needs the write permission in the token's organisation
+- `orgs create` needs `org.write` in the token's organisation
   (owners and admins) and an account: the account-less owner token of an
   older box is refused until `sheerglassd claim-owner` links it to one.
-- `orgs delete` needs the deleteorg permission (owners). It is refused for
+  An agent's `orgs create` is held for the person's approval. In the web
+  UI, "New organisation" in the top bar (slug and name; owners and admins)
+  does the same, and the browser's session moves to the new organisation.
+- `orgs delete` needs `org.delete` (owners). It is refused for
   the server's default organisation and while the organisation has apps or
   nodes. Otherwise it deletes the organisation's settings, secrets (and
   their data key), members, invites, tokens and web sessions at once. Its
   audit log stays; `org.delete` is written to it and to the `_platform` log.
-- `members set` and `members remove` need the members permission (owners).
-  No one is given a role above the caller's own role or the calling
-  token's permissions, and the last owner cannot be demoted or removed.
-  The member's tokens and web sessions in the organisation are revoked at
-  once, and so are the integration tokens they created when they are
-  removed or made deployer or viewer; the command prints how many.
-  `members leave` needs no more than read; the last owner cannot leave.
-- `invite` needs an owner or an admin, and invites at most to the inviter's
-  own role and the calling token's permissions. The code is single use,
-  expires in 72 hours, and is not kept: only its hash is stored, and the
-  audit entry (`invite.create`) names the role and the inviter, never the
+- `members set`, `members unset` and `members remove` need
+  `members.manage` at organisation scope (owners). `members set` without
+  `--app` replaces the member's organisation role and keeps their app
+  roles; with `--app` it sets the role on each app (replacing their role
+  there) and keeps the rest. `members unset` removes one app role; a
+  member's last access is removed with `members remove`. No one is given a
+  role at a scope where the caller, or the calling token, lacks one of its
+  permissions (the refusal names them), and the last organisation owner
+  cannot be demoted or removed. Each change revokes the member's tokens
+  and web sessions in the organisation at once, and the integration tokens
+  they created when they are removed or left without `tokens.manage`; the
+  command prints how many. Changes are audited as `member.access` (the
+  role and the apps), `member.unset` and `member.remove`. `members leave`
+  needs no more than membership; the last owner cannot leave.
+- `invite` needs `members.invite` at organisation scope (owners and
+  admins), and invites only to a role whose permissions the inviter and the
+  calling token hold at the invite's scope: an admin cannot invite an
+  owner. With `--app` the invitee's role is on those apps alone, written
+  when the invite is accepted (an app deleted since is left out; with none
+  left the invite is refused). The code is single use, expires in 72
+  hours, and is not kept: only its hash is stored, and the audit entry
+  (`invite.create`) names the role, the apps and the inviter, never the
   code. Platform invites are audited in the `_platform` log.
 - `tokens create` is open to every member and needs at least one scope (`read`, `deploy`, `write`, `secrets`, `builds`, `admin`;
   deploy, write and secrets imply read). A scope beyond your role, or
@@ -1005,16 +1129,31 @@ revoke`, `accept-invite`; `login --confirm` for the authenticator).
   down. A personal token acts as you, within your role, and has no expiry
   unless `--expires` is given (whole seconds). An `--integration` token
   belongs to the organisation, not to an account; it never manages members
-  or deletes the organisation. A token is shown once; listings show its id,
-  the account it acts as and who created it. Members see and revoke their
-  own tokens; owners and admins see and revoke all of the organisation's.
+  or deletes the organisation. `--app` (repeatable) limits a token to those
+  apps: it acts on them alone, answers any other app as one that does not
+  exist, and never acts on the organisation's settings, DNS or other
+  members, whatever its scopes. It still acts on its own account: it can
+  leave the organisation, make and revoke the account's own tokens and
+  grants, and join another organisation. A member whose role is on apps (`members set
+  --app`) names their apps this way; an app they do not reach is refused as
+  `app "<name>" not found`, the answer for one that does not exist, and a
+  scope is checked on each app named. A token is shown once; listings show
+  its id, the account it acts as, who created it and its apps (`all`, or the
+  apps named). Members see and revoke their own tokens; owners and admins
+  see and revoke all of the organisation's. These tokens are for scripts
+  and CI; an AI agent signs in with `login --agent` (Agent access).
 - API: `POST /v1/orgs`, `PATCH /v1/org`, `DELETE /v1/org`,
-  `GET /v1/org/members`, `PUT|DELETE /v1/org/members/{account}` (body
-  `{"role":"viewer"}`) and `POST /v1/org/leave`, which answer
+  `GET /v1/org/members` (one `{"account":"dee","role":"deployer","app":"shop"}`
+  per binding; no `app` is the organisation), `GET /v1/roles`,
+  `PUT /v1/org/members/{account}` (body `{"role":"deployer","apps":["shop"]}`;
+  no `apps`: the organisation), `DELETE /v1/org/members/{account}/access?app=shop`
+  (no `app`: the organisation role), `DELETE /v1/org/members/{account}` and
+  `POST /v1/org/leave`, which answer
   `{"tokens_revoked":N,"sessions_revoked":N}`, `POST /v1/org/invites` (body
-  `{"role":"..."}`), `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
-  `{"name":"ci","scopes":["deploy"],"integration":false,"expires_seconds":0}`,
-  0 for no expiry), `DELETE /v1/tokens/{id}`. Answers carrying an invite
+  `{"role":"...","apps":["shop"]}`, `apps` optional), `POST /v1/platform/invites`, `GET|POST /v1/tokens` (body
+  `{"name":"ci","scopes":["deploy"],"integration":false,"expires_seconds":0,"apps":["shop"]}`,
+  0 for no expiry, `apps` optional: null or absent for every app, never
+  empty; a listing's `apps` is null for every app), `DELETE /v1/tokens/{id}`. Answers carrying an invite
   code or a token are `Cache-Control: no-store`.
 
 ### Operators: the platform
@@ -1399,6 +1538,18 @@ Flags:
   `--backup <UTC time>` names a backup.
 - On the box, the same is `sudo sheerglassd rollback [--backup DIR] [--yes]`.
   Without `--yes` it only prints the plan.
+- Going back from v0.15.0 to v0.14.0 needs this snapshot: it is the only
+  supported way back. Never run an older `sheerglassd` on a v0.15.0
+  database, and do not count on reinstalling v0.15.0 to repair it:
+  - the older one ignores app limits on tokens, agent grants and invites
+    (they would act on the whole organisation), and members whose roles
+    are all on apps lose access;
+  - `audit --verify` fails for good, under it and under v0.15.0 again;
+  - v0.15.0 reinstalled ignores the member changes made meanwhile: a
+    demotion is undone, and new members or accepted invites get no
+    access.
+
+  See docs/install.md, "Upgrading to v0.15.0".
 
 Run `upgrade --ssh` in the foreground with a terminal, or with stdin closed
 (`< /dev/null`). A copy that is suspended because it lost its terminal

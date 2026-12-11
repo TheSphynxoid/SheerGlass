@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // htmxHeaders is what htmx sends with a form post.
@@ -401,10 +402,10 @@ func TestSettingsReadOnlyKey(t *testing.T) {
 
 func TestIgnoredKeysBanner(t *testing.T) {
 	f := newUIFixtureWith(t, func(o *api.Options) {
-		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
-		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
+		ss := settings.NewStore(o.Vault, o.Audit)
+		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
-		o.Data = postgres.New(o.Vault, postgres.Options{})
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 		o.IgnoredKeys = []string{"domain", "cloudflare.api_token_file"}
 	})
 	f.signIn(t)
@@ -444,7 +445,7 @@ func TestBackupRepoPasswordMasked(t *testing.T) {
 		t.Fatalf("save: status %d: %s", res.StatusCode, body(t, res))
 	}
 	var stored string
-	if err := f.st.DB().QueryRow(`SELECT value FROM settings WHERE org_id=? AND key='backup.targets'`, fixtureOrg).Scan(&stored); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='backup.targets'`, fixtureOrg).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stored, pw) || strings.Contains(stored, settings.RepoPasswordMask) || !strings.Contains(stored, "0.01") {
@@ -519,5 +520,13 @@ func TestSettingsSystemReadOnlyForNonOperator(t *testing.T) {
 	}
 	if after := settingValue(t, f, "backup.schedule"); string(after.Value) != string(before.Value) || after.Source != before.Source {
 		t.Error("a refused save stored the value")
+	}
+}
+
+// settingsLoad is a Holder's load function over ss: each org through an
+// all-apps handle on st.
+func settingsLoad(ss *settings.Store, st *store.Store) func(context.Context, string) (*settings.Snapshot, error) {
+	return func(ctx context.Context, org string) (*settings.Snapshot, error) {
+		return ss.Snapshot(ctx, allApps(st, org))
 	}
 }

@@ -2,37 +2,122 @@ package pages
 
 import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
 
-// MemberRow is one member of the Members page.
+// MemberRow is one of a member's roles on the Members page.
 type MemberRow struct {
 	Account, Role string
+	// App is the app of an app binding's row, "" for the organisation
+	// binding. An app row has no role select, and its Remove ends that
+	// binding alone.
+	App string
 	// Self is the signed-in account's own row.
 	Self bool
+	// First is the member's first row: it offers giving a role and
+	// removing the whole membership. Others is set when the member has
+	// more than this role, so this one alone may be removed.
+	First, Others bool
+}
+
+// Scope is the row's scope as the page names it: "Organisation" or the app.
+func (m MemberRow) Scope() string {
+	if m.App == "" {
+		return "Organisation"
+	}
+	return m.App
+}
+
+// on is the row's scope as a sentence says it.
+func (m MemberRow) on() string {
+	if m.App == "" {
+		return "the organisation"
+	}
+	return m.App
 }
 
 // InviteLink is an invite just made: shown once, in the answer to the
 // post that made it, and on no other page.
 type InviteLink struct {
 	URL, Code, Role, Expires string
+	Apps                     []string // none: the organisation
 }
 
 // MembersProps is the Members page. The controls show only to a session
 // whose perms allow them (the server checks again on every action): Manage
-// is the role select and remove button, InviteRoles the roles an invite may
-// carry (none: no invite form). Invite is set only on the answer to making
-// one.
+// is the role select and remove buttons, InviteRoles the roles an invite
+// may carry (none: no invite form). Roles are listed least powerful first;
+// Apps are the apps a role or an invite may be given on. Invite is set
+// only on the answer to making one.
 type MembersProps struct {
 	Layout      components.LayoutProps
 	CSRF        string
 	Rows        []MemberRow
 	Roles       []string
+	Apps        []string
 	Manage      bool
 	InviteRoles []string
 	Invite      *InviteLink
 	Notice      *Notice
 }
 
-// Members lists the organisation's members with their roles, and invites
-// new ones.
+// knownRole reports whether role is one of roles.
+func knownRole(roles []string, role string) bool {
+	for _, r := range roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+// inviteWhere is an invite's scope as its answer says it.
+func inviteWhere(apps []string) string {
+	if len(apps) == 0 {
+		return ""
+	}
+	s := ""
+	for i, a := range apps {
+		if i > 0 {
+			s += ", "
+		}
+		s += a
+	}
+	return " on " + s
+}
+
+// roleOptions are a role select's options: a disabled blank first, chosen
+// when selected is no role of roles, so an unknown role never shows as
+// another (owner least of all).
+templ roleOptions(roles []string, selected string) {
+	<option value="" disabled selected?={ !knownRole(roles, selected) }>Choose a role</option>
+	for _, r := range roles {
+		<option value={ r } selected?={ r == selected }>{ r }</option>
+	}
+}
+
+// scopeFields are a form's "where": the organisation or the apps ticked
+// (scope says which, so a forgotten tick is refused, not taken for the
+// organisation).
+templ scopeFields(apps []string) {
+	<fieldset class="field">
+		<legend class="label">Where</legend>
+		<label class="check">
+			<input type="radio" name="scope" value="organisation" required/>
+			<span>The whole organisation</span>
+		</label>
+		<label class="check">
+			<input type="radio" name="scope" value="apps" required/>
+			<span>Only these apps:</span>
+		</label>
+		for _, a := range apps {
+			<label class="check">
+				<input type="checkbox" name="apps" value={ a }/>
+				<span>{ a }</span>
+			</label>
+		}
+	</fieldset>
+}
+
+// Members lists the organisation's members with their roles, one row per
+// role (on the organisation or on an app), and invites new ones.
 templ Members(p MembersProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Members", p.Layout.Org)
@@ -44,6 +129,7 @@ templ Members(p MembersProps) {
 					<tr>
 						<th scope="col">Account</th>
 						<th scope="col">Role</th>
+						<th scope="col">Where</th>
 						if p.Manage {
 							<th scope="col"><span class="sr-only">Actions</span></th>
 						}
@@ -51,7 +137,7 @@ templ Members(p MembersProps) {
 				</thead>
 				<tbody>
 					for _, m := range p.Rows {
-						<tr>
+						<tr data-member={ m.Account } data-scope={ m.Scope() }>
 							<td>
 								<b>{ m.Account }</b>
 								if m.Self {
@@ -59,26 +145,55 @@ templ Members(p MembersProps) {
 								}
 							</td>
 							<td>{ m.Role }</td>
+							<td>{ m.Scope() }</td>
 							if p.Manage {
 								<td class="cell-end whitespace-nowrap">
-									<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/role") }>
-										<input type="hidden" name="csrf" value={ p.CSRF }/>
-										<label class="sr-only" for={ "role-" + m.Account }>{ "Role of " + m.Account }</label>
-										<select id={ "role-" + m.Account } class="input" name="role">
-											for _, r := range p.Roles {
-												<option value={ r } selected?={ r == m.Role }>{ r }</option>
-											}
-										</select>
-										<button type="submit" class="btn">Change role</button>
-									</form>
-									<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/remove") }>
-										<input type="hidden" name="csrf" value={ p.CSRF }/>
-										<label class="check">
-											<input type="checkbox" name="confirm" value="yes"/>
-											<span>{ "Remove " + m.Account }</span>
-										</label>
-										<button type="submit" class="btn">Remove</button>
-									</form>
+									if m.App == "" {
+										<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<input type="hidden" name="scope" value="organisation"/>
+											<label class="sr-only" for={ "role-" + m.Account }>{ "Role of " + m.Account + " on the organisation" }</label>
+											<select id={ "role-" + m.Account } class="input" name="role" required>
+												@roleOptions(p.Roles, m.Role)
+											</select>
+											<button type="submit" class="btn">Change role</button>
+										</form>
+									}
+									if m.Others {
+										<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access/remove") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<input type="hidden" name="app" value={ m.App }/>
+											<label class="check">
+												<input type="checkbox" name="confirm" value="yes"/>
+												<span>{ "Remove " + m.Account + "'s role on " + m.on() }</span>
+											</label>
+											<button type="submit" class="btn">Remove role</button>
+										</form>
+									}
+									if m.First {
+										<details class="menu" data-menu>
+											<summary class="btn">{ "Give " + m.Account + " a role" }</summary>
+											<form class="menu-list" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access") }>
+												<input type="hidden" name="csrf" value={ p.CSRF }/>
+												<label class="field">
+													<span class="label">Role</span>
+													<select class="input" name="role" required>
+														@roleOptions(p.Roles, "")
+													</select>
+												</label>
+												@scopeFields(p.Apps)
+												<button type="submit" class="btn btn-primary">Give the role</button>
+											</form>
+										</details>
+										<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/remove") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<label class="check">
+												<input type="checkbox" name="confirm" value="yes"/>
+												<span>{ "Remove " + m.Account + " from the organisation" }</span>
+											</label>
+											<button type="submit" class="btn">Remove member</button>
+										</form>
+									}
 								</td>
 							}
 						</tr>
@@ -86,7 +201,7 @@ templ Members(p MembersProps) {
 				</tbody>
 			</table>
 			if p.Manage {
-				<p class="panel-note">Changing a role or removing a member ends their tokens and sessions here.</p>
+				<p class="panel-note">Giving, changing or removing a role, or removing a member, ends their tokens and sessions here. A role on an app gives nothing on the organisation or other apps.</p>
 			}
 		</section>
 		if len(p.InviteRoles) > 0 {
@@ -103,6 +218,7 @@ templ Members(p MembersProps) {
 							}
 						</select>
 					</label>
+					@scopeFields(p.Apps)
 					<button type="submit" class="btn btn-primary">
 						@components.Icon("users")
 						<span>Make an invite link</span>
@@ -110,7 +226,7 @@ templ Members(p MembersProps) {
 				</form>
 				if p.Invite != nil {
 					<div class="token-result" aria-live="polite">
-						<p class="panel-note" role="status">{ "Invite for the role " + p.Invite.Role + " made. Copy the link now: it is not shown again. It expires " + p.Invite.Expires + "." }</p>
+						<p class="panel-note" role="status">{ "Invite for the role " + p.Invite.Role + inviteWhere(p.Invite.Apps) + " made. Copy the link now: it is not shown again. It expires " + p.Invite.Expires + "." }</p>
 						@components.CopyBox(p.Invite.URL)
 						<p class="panel-note">Or give the code to <code>sheerglass accept-invite</code>:</p>
 						@components.CopyBox(p.Invite.Code)

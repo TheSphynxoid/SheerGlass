@@ -28,7 +28,7 @@ func (f *uiFixture) hxPost(t *testing.T, path string, form url.Values) (*http.Re
 // auditOf lists the audit entries of action.
 func (f *uiFixture) auditOf(t *testing.T, action string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: action})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,17 +195,17 @@ func TestBackupNowQueues(t *testing.T) {
 func secondDeployment(t *testing.T, f *secretsFixture) string {
 	t.Helper()
 	ctx := context.Background()
-	ds, err := f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
+	ds, err := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := ds[0].ID
-	dep, err := f.st.Deployment(ctx, fixtureOrg, first)
+	dep, err := allApps(f.st, fixtureOrg).Deployment(ctx, first)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dep.State = api.DeployDone
-	if err := f.st.PutDeployment(ctx, dep); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
 	spec := specOf(t, f)
@@ -214,16 +214,16 @@ func secondDeployment(t *testing.T, f *secretsFixture) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ds, err = f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
+	ds, err = f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep, err = f.st.Deployment(ctx, fixtureOrg, ds[0].ID)
+	dep, err = allApps(f.st, fixtureOrg).Deployment(ctx, ds[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dep.State = api.DeployDone
-	if err := f.st.PutDeployment(ctx, dep); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
 	return first
@@ -231,7 +231,7 @@ func secondDeployment(t *testing.T, f *secretsFixture) string {
 
 func specOf(t *testing.T, f *secretsFixture) string {
 	t.Helper()
-	raw, _, err := f.st.LatestSpec(context.Background(), fixtureOrg, "galerie")
+	raw, _, err := allApps(f.st, fixtureOrg).LatestSpec(context.Background(), "galerie")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestRedeployPreviewListsChanges(t *testing.T) {
 	first := secondDeployment(t, f)
 	ctx := context.Background()
 	deps := func() int {
-		ds, err := f.svc.Deployments(ctx, fixtureOrg, "galerie", 100)
+		ds, err := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,7 +271,7 @@ func TestRedeployPreviewListsChanges(t *testing.T) {
 	}
 	// "Redeploy latest" pins what it previewed: the confirmation names the
 	// latest deployment, not "".
-	ds, _ := f.svc.Deployments(ctx, fixtureOrg, "galerie", 1)
+	ds, _ := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	_, lb := f.hxPost(t, "/apps/galerie/redeploy/preview", url.Values{})
 	if !strings.Contains(lb, "name=\"deployment_id\" value=\""+ds[0].ID+"\"") {
 		t.Errorf("the latest preview does not pin the deployment %s", ds[0].ID)
@@ -290,11 +290,11 @@ func TestRedeployFromUI(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status %d: %s", res.StatusCode, b)
 	}
-	ds, err := f.svc.Deployments(context.Background(), fixtureOrg, "galerie", 1)
+	ds, err := f.svc.Deployments(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep, err := f.st.Deployment(context.Background(), fixtureOrg, ds[0].ID)
+	dep, err := allApps(f.st, fixtureOrg).Deployment(context.Background(), ds[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}

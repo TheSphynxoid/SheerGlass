@@ -332,7 +332,7 @@ func newKeyPlane(t *testing.T) *keyPlane {
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	vault := secrets.New(st, log, master)
+	vault := secrets.New(log, master)
 	h := api.New(api.Options{Store: st, Audit: log, Vault: vault, PollTimeout: 100 * time.Millisecond}).Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/assignment") {
@@ -374,7 +374,7 @@ func (kp *keyPlane) storedKeyID(t *testing.T) string {
 
 func (kp *keyPlane) auditCount(t *testing.T, action string) int {
 	t.Helper()
-	es, err := kp.log.List(context.Background(), "default", audit.Filter{Action: action})
+	es, err := kp.log.List(context.Background(), kp.st.For(store.NewScope("default", store.AppSet{All: true})), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}

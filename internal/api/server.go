@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 )
@@ -34,14 +35,15 @@ type route struct {
 	h       func(*Server, http.ResponseWriter, *http.Request, principal)
 }
 
-// access is who a route admits: an API token of an organisation holding
-// the perm need (byPerm), an operator's token, of an organisation or of
+// access is who a route admits: an API token of an organisation passing
+// check for perms (byPerm), an operator's token, of an organisation or of
 // none (byOperator: the platform routes), the token of the node named in
 // the path (nodeOnly) or anyone (no token: the handler authenticates
-// itself).
+// itself). It is comparable: the guard tests compare routes' access.
 type access struct {
-	kind accessKind
-	need Perm
+	kind  accessKind
+	check CheckKind
+	perms authz.Set
 }
 
 type accessKind int
@@ -54,16 +56,38 @@ const (
 	byAccount
 )
 
-// needs admits an API token whose perms include need and PermRead: every
-// route acts in an org it reads. A route needs at least the perms of every
-// *Service method its handler reaches (MethodPerms;
-// TestRoutePermCoversReachedMethods).
-func needs(need Perm) access { return access{kind: byPerm, need: PermRead | need} }
+// A route covers the check of every *Service method its handler reaches
+// (MethodPerms; TestRoutePermCoversReachedMethods): it holds the method's
+// permission, at a scope that fits the method's kind.
+
+// needsOrg admits a token holding every one of ps at organisation scope.
+func needsOrg(ps ...authz.Permission) access {
+	return access{kind: byPerm, check: CheckOrg, perms: authz.SetOf(ps...)}
+}
+
+// needsApp admits a token holding every one of ps on the app its path
+// names ({app}).
+func needsApp(ps ...authz.Permission) access {
+	return access{kind: byPerm, check: CheckApp, perms: authz.SetOf(ps...)}
+}
+
+// needsAny admits a token holding every one of ps somewhere in its
+// organisation, at organisation scope or on an app: the lists and the id
+// routes, whose methods return or load only what the token may see.
+func needsAny(ps ...authz.Permission) access {
+	return access{kind: byPerm, check: CheckFilter, perms: authz.SetOf(ps...)}
+}
 
 var (
-	// operatorOnly admits a token holding PermOperator, a platform token
-	// (of no organisation) included: the /v1/platform/ routes.
-	operatorOnly = access{kind: byOperator, need: PermOperator}
+	// member admits a member of the organisation (isMember): what a person
+	// does to their own tokens, grants and membership.
+	member = access{kind: byPerm, check: CheckMember}
+	// orgOperator admits a member holding the operator flag: the operator
+	// routes that act in an organisation (R2 moves them).
+	orgOperator = access{kind: byPerm, check: CheckOperator}
+	// operatorOnly admits a token holding the operator flag, a platform
+	// token (of no organisation) included: the /v1/platform/ routes.
+	operatorOnly = access{kind: byOperator, check: CheckOperator}
 	nodeOnly     = access{kind: byNode}
 	// signedIn admits an account's own sign-in token, of an organisation or
 	// of none: the account routes, which act on the account, not an
@@ -73,74 +97,86 @@ var (
 	anyone   = access{kind: byNobody}
 )
 
+// operator reports whether a needs the operator flag.
+func (a access) operator() bool { return a.check == CheckOperator }
+
+// permNames are a's permissions, in authz's order.
+func (a access) permNames() []string { return a.perms.Names() }
+
+// isWrite reports whether a route of access a changes something: a refusal
+// of it is audited.
+func (a access) isWrite() bool { return isWrite(a.check, a.perms) }
+
 // routeTable is every API route. NewServer registers it and Routes lists it,
 // so the two cannot drift apart.
 var routeTable = []route{
-	{"GET /v1/info", needs(PermRead), ClassPublic, (*Server).handleInfo},
-	{"POST /v1/apps/{app}/deploy", needs(PermDeploy), ClassPublic, (*Server).handleDeploy},
-	{"POST /v1/apps/{app}/redeploy", needs(PermDeploy), ClassPublic, (*Server).handleRedeploy},
-	{"GET /v1/deployments/{id}", needs(PermRead), ClassPublic, (*Server).handleDeployment},
-	{"GET /v1/apps", needs(PermRead), ClassPublic, (*Server).handleApps},
-	{"GET /v1/apps/{app}", needs(PermRead), ClassPublic, (*Server).handleApp},
-	{"GET /v1/apps/{app}/deployments", needs(PermRead), ClassPublic, (*Server).handleDeployments},
-	{"GET /v1/apps/{app}/secrets", needs(PermRead), ClassPublic, (*Server).handleSecrets},
-	{"GET /v1/apps/{app}/env", needs(PermRead), ClassPublic, (*Server).handleEnv},
-	{"PUT /v1/apps/{app}/env/{name}", needs(PermDeploy), ClassPublic, (*Server).handleSetEnv},
-	{"DELETE /v1/apps/{app}/env/{name}", needs(PermDeploy), ClassPublic, (*Server).handleResetEnv},
-	{"PUT /v1/apps/{app}/domains/{service}", needs(PermDeploy), ClassPublic, (*Server).handleDomain},
-	{"DELETE /v1/apps/{app}/domains/{service}", needs(PermDeploy), ClassPublic, (*Server).handleDomain},
-	{"PUT /v1/apps/{app}/secrets/{name}", needs(PermSecrets), ClassPublic, (*Server).handleSetSecret},
-	{"POST /v1/apps/{app}/secrets/{name}/reveal", needs(PermSecrets), ClassPublic, (*Server).handleReveal},
-	{"POST /v1/apps/{app}/secrets/{name}/fill", needs(PermSecrets), ClassPublic, (*Server).handleSecretFill},
-	{"GET /v1/apps/{app}/logs", needs(PermRead), ClassPublic, (*Server).handleLogs},
-	{"GET /v1/apps/{app}/metrics", needs(PermRead), ClassPublic, (*Server).handleMetrics},
-	{"GET /v1/status", needs(PermRead), ClassPublic, (*Server).handleStatus},
-	{"GET /v1/audit", needs(PermRead), ClassPublic, (*Server).handleAudit},
-	{"GET /v1/audit/verify", needs(PermRead), ClassPublic, (*Server).handleAuditVerify},
-	{"POST /v1/recovery-key/confirm", needs(PermWrite), ClassPrivate, (*Server).handleConfirmRecoveryKey},
-	{"POST /v1/upgrades", needs(PermOperator), ClassPrivate, (*Server).handleRecordUpgrade},
-	{"GET /v1/update", needs(PermRead), ClassPrivate, (*Server).handleUpdateInfo},
-	{"POST /v1/update", needs(PermOperator), ClassPrivate, (*Server).handleRequestUpdate},
-	{"POST /v1/join-tokens", needs(PermOperator), ClassPrivate, (*Server).handleJoinToken},
+	{"GET /v1/info", needsAny(authz.AppRead), ClassPublic, (*Server).handleInfo},
+	{"POST /v1/apps/{app}/deploy", needsApp(authz.Deploy), ClassPublic, (*Server).handleDeploy},
+	{"POST /v1/apps/{app}/redeploy", needsApp(authz.Deploy), ClassPublic, (*Server).handleRedeploy},
+	{"GET /v1/deployments/{id}", needsAny(authz.AppRead), ClassPublic, (*Server).handleDeployment},
+	{"GET /v1/apps", needsAny(authz.AppRead), ClassPublic, (*Server).handleApps},
+	{"GET /v1/apps/{app}", needsApp(authz.AppRead), ClassPublic, (*Server).handleApp},
+	{"GET /v1/apps/{app}/deployments", needsApp(authz.AppRead), ClassPublic, (*Server).handleDeployments},
+	{"GET /v1/apps/{app}/secrets", needsApp(authz.AppRead), ClassPublic, (*Server).handleSecrets},
+	{"GET /v1/apps/{app}/env", needsApp(authz.EnvRead), ClassPublic, (*Server).handleEnv},
+	{"PUT /v1/apps/{app}/env/{name}", needsApp(authz.EnvWrite), ClassPublic, (*Server).handleSetEnv},
+	{"DELETE /v1/apps/{app}/env/{name}", needsApp(authz.EnvWrite), ClassPublic, (*Server).handleResetEnv},
+	{"PUT /v1/apps/{app}/domains/{service}", needsApp(authz.DomainWrite, authz.AppRead), ClassPublic, (*Server).handleDomain},
+	{"DELETE /v1/apps/{app}/domains/{service}", needsApp(authz.DomainWrite, authz.AppRead), ClassPublic, (*Server).handleDomain},
+	{"PUT /v1/apps/{app}/secrets/{name}", needsApp(authz.SecretsWrite), ClassPublic, (*Server).handleSetSecret},
+	{"POST /v1/apps/{app}/secrets/{name}/reveal", needsApp(authz.SecretsRead), ClassPublic, (*Server).handleReveal},
+	{"POST /v1/apps/{app}/secrets/{name}/fill", needsApp(authz.SecretsWrite), ClassPublic, (*Server).handleSecretFill},
+	{"GET /v1/apps/{app}/logs", needsApp(authz.LogsRead), ClassPublic, (*Server).handleLogs},
+	{"GET /v1/apps/{app}/metrics", needsApp(authz.AppRead), ClassPublic, (*Server).handleMetrics},
+	{"GET /v1/status", needsAny(authz.AppRead), ClassPublic, (*Server).handleStatus},
+	{"GET /v1/audit", needsAny(authz.AuditRead), ClassPublic, (*Server).handleAudit},
+	{"GET /v1/audit/verify", needsOrg(authz.AuditRead), ClassPublic, (*Server).handleAuditVerify},
+	{"POST /v1/recovery-key/confirm", needsOrg(authz.OrgWrite), ClassPrivate, (*Server).handleConfirmRecoveryKey},
+	{"POST /v1/upgrades", orgOperator, ClassPrivate, (*Server).handleRecordUpgrade},
+	{"GET /v1/update", needsOrg(authz.OrgRead), ClassPrivate, (*Server).handleUpdateInfo},
+	{"POST /v1/update", orgOperator, ClassPrivate, (*Server).handleRequestUpdate},
+	{"POST /v1/join-tokens", orgOperator, ClassPrivate, (*Server).handleJoinToken},
 	{"POST /v1/nodes/register", anyone, ClassPrivate, (*Server).handleRegister},
 	{"GET /v1/nodes/{id}/assignment", nodeOnly, ClassNode, (*Server).handleAssignment},
 	{"GET /v1/nodes/{id}/registry-login", nodeOnly, ClassNode, (*Server).handleRegistryLogin},
 	{"POST /v1/nodes/{id}/report", nodeOnly, ClassNode, (*Server).handleReport},
-	{"GET /v1/backups", needs(PermRead), ClassPublic, (*Server).handleBackups},
-	{"POST /v1/backups/run", needs(PermDeploy), ClassPublic, (*Server).handleBackupRun},
-	{"POST /v1/backups/check", needs(PermDeploy), ClassPublic, (*Server).handleBackupCheck},
+	{"GET /v1/backups", needsAny(authz.AppRead), ClassPublic, (*Server).handleBackups},
+	{"POST /v1/backups/run", needsAny(authz.Deploy), ClassPublic, (*Server).handleBackupRun},
+	{"POST /v1/backups/check", needsAny(authz.Deploy), ClassPublic, (*Server).handleBackupCheck},
 	{"GET /v1/nodes/{id}/backup-requests", nodeOnly, ClassNode, (*Server).handleBackupRequests},
 	{"POST /v1/nodes/{id}/backups", nodeOnly, ClassNode, (*Server).handleBackupResult},
-	{"POST /v1/apps/{app}/resources/{resource}/import", needs(PermWrite), ClassPublic, (*Server).handleImport},
-	{"GET /v1/imports/{id}", needs(PermRead), ClassPublic, (*Server).handleImportStatus},
+	{"POST /v1/apps/{app}/resources/{resource}/import", needsApp(authz.DataImport), ClassPublic, (*Server).handleImport},
+	{"GET /v1/imports/{id}", needsAny(authz.AppRead), ClassPublic, (*Server).handleImportStatus},
 	{"POST /v1/nodes/{id}/imports", nodeOnly, ClassNode, (*Server).handleImportResult},
-	{"POST /v1/apps/{app}/runs", needs(PermDeploy), ClassPublic, (*Server).handleStartRun},
-	{"POST /v1/apps/{app}/jobs/{job}/run", needs(PermDeploy), ClassPublic, (*Server).handleRunJob},
-	{"GET /v1/apps/{app}/runs", needs(PermRead), ClassPublic, (*Server).handleRuns},
-	{"GET /v1/runs/{id}", needs(PermRead), ClassPublic, (*Server).handleRunInfo},
-	{"GET /v1/runs/{id}/output", needs(PermRead), ClassPublic, (*Server).handleRunOutput},
-	{"POST /v1/runs/{id}/stop", needs(PermDeploy), ClassPublic, (*Server).handleStopRun},
+	{"POST /v1/apps/{app}/runs", needsApp(authz.Deploy), ClassPublic, (*Server).handleStartRun},
+	{"POST /v1/apps/{app}/jobs/{job}/run", needsApp(authz.Deploy), ClassPublic, (*Server).handleRunJob},
+	{"GET /v1/apps/{app}/runs", needsApp(authz.AppRead), ClassPublic, (*Server).handleRuns},
+	{"GET /v1/runs/{id}", needsAny(authz.AppRead), ClassPublic, (*Server).handleRunInfo},
+	{"GET /v1/runs/{id}/output", needsAny(authz.LogsRead), ClassPublic, (*Server).handleRunOutput},
+	{"POST /v1/runs/{id}/stop", needsAny(authz.Deploy), ClassPublic, (*Server).handleStopRun},
 	{"GET /v1/nodes/{id}/runs", nodeOnly, ClassNode, (*Server).handleNodeRuns},
 	{"POST /v1/nodes/{id}/runs/{run}/started", nodeOnly, ClassNode, (*Server).handleRunStarted},
 	{"POST /v1/nodes/{id}/runs/{run}/output", nodeOnly, ClassNode, (*Server).handleRunOutputChunk},
 	{"POST /v1/nodes/{id}/runs/{run}/finish", nodeOnly, ClassNode, (*Server).handleRunFinish},
-	{"GET /v1/apps/{app}/volumes/{volume}/files", needs(PermSecrets), ClassPublic, (*Server).handleCopyOut},
+	{"GET /v1/apps/{app}/volumes/{volume}/files", needsApp(authz.SecretsRead), ClassPublic, (*Server).handleCopyOut},
 	{"POST /v1/nodes/{id}/copies/{copy}", nodeOnly, ClassNode, (*Server).handleCopyAnswer},
 	{"POST /v1/nodes/{id}/logs/{req}", nodeOnly, ClassNode, (*Server).handleLogsAnswer},
-	{"GET /v1/settings", needs(PermRead), ClassPrivate, (*Server).handleSettings},
-	{"GET /v1/settings/{key}", needs(PermRead), ClassPrivate, (*Server).handleSetting},
-	{"PUT /v1/settings", needs(PermWrite | PermSecrets), ClassPrivate, (*Server).handlePutSettings},
-	{"GET /v1/zones", needs(PermRead), ClassPrivate, (*Server).handleZones},
-	{"GET /v1/dns", needs(PermRead), ClassPrivate, (*Server).handleDNS},
-	{"DELETE /v1/dns/{zone}/{id}", needs(PermWrite), ClassPrivate, (*Server).handleDeleteDNS},
-	{"POST /v1/orgs", needs(PermWrite), ClassPublic, (*Server).handleCreateOrg},
-	{"PATCH /v1/org", needs(PermWrite), ClassPublic, (*Server).handleRenameOrg},
-	{"DELETE /v1/org", needs(PermDeleteOrg), ClassPublic, (*Server).handleDeleteOrg},
-	{"GET /v1/org/members", needs(PermRead), ClassPublic, (*Server).handleMembers},
-	{"PUT /v1/org/members/{account}", needs(PermMembers), ClassPublic, (*Server).handleSetMember},
-	{"DELETE /v1/org/members/{account}", needs(PermMembers), ClassPublic, (*Server).handleRemoveMember},
-	{"POST /v1/org/leave", needs(PermRead), ClassPublic, (*Server).handleLeave},
-	{"POST /v1/org/invites", needs(PermWrite), ClassPublic, (*Server).handleInvite},
+	{"GET /v1/settings", needsOrg(authz.SettingsRead), ClassPrivate, (*Server).handleSettings},
+	{"GET /v1/settings/{key}", needsOrg(authz.SettingsRead), ClassPrivate, (*Server).handleSetting},
+	{"PUT /v1/settings", needsOrg(authz.SettingsWrite), ClassPrivate, (*Server).handlePutSettings},
+	{"GET /v1/zones", needsOrg(authz.OrgRead), ClassPrivate, (*Server).handleZones},
+	{"GET /v1/dns", needsOrg(authz.OrgRead), ClassPrivate, (*Server).handleDNS},
+	{"DELETE /v1/dns/{zone}/{id}", needsOrg(authz.DNSWrite), ClassPrivate, (*Server).handleDeleteDNS},
+	{"POST /v1/orgs", needsOrg(authz.OrgWrite), ClassPublic, (*Server).handleCreateOrg},
+	{"PATCH /v1/org", needsOrg(authz.OrgWrite), ClassPublic, (*Server).handleRenameOrg},
+	{"DELETE /v1/org", needsOrg(authz.OrgDelete), ClassPublic, (*Server).handleDeleteOrg},
+	{"GET /v1/org/members", member, ClassPublic, (*Server).handleMembers},
+	{"PUT /v1/org/members/{account}", needsOrg(authz.MembersManage), ClassPublic, (*Server).handleSetMember},
+	{"DELETE /v1/org/members/{account}", needsOrg(authz.MembersManage), ClassPublic, (*Server).handleRemoveMember},
+	{"DELETE /v1/org/members/{account}/access", needsOrg(authz.MembersManage), ClassPublic, (*Server).handleRemoveAccess},
+	{"GET /v1/roles", member, ClassPublic, (*Server).handleRoles},
+	{"POST /v1/org/leave", member, ClassPublic, (*Server).handleLeave},
+	{"POST /v1/org/invites", needsOrg(authz.MembersInvite), ClassPublic, (*Server).handleInvite},
 	{"POST /v1/platform/invites", operatorOnly, ClassPrivate, (*Server).handlePlatformInvite},
 	{"GET /v1/platform/orgs", operatorOnly, ClassPrivate, (*Server).handlePlatformOrgs},
 	{"GET /v1/platform/accounts", operatorOnly, ClassPrivate, (*Server).handlePlatformAccounts},
@@ -149,17 +185,18 @@ var routeTable = []route{
 	{"POST /v1/platform/accounts/{account}/reset-totp", operatorOnly, ClassPrivate, (*Server).handleResetTOTP},
 	{"GET /v1/platform/audit", operatorOnly, ClassPrivate, (*Server).handlePlatformAudit},
 	{"PUT /v1/platform/secrets/{name}", operatorOnly, ClassPrivate, (*Server).handleSetPlatformSecret},
-	{"PUT /v1/backups/secrets/{name}", needs(PermSecrets), ClassPublic, (*Server).handleSetBackupSecret},
-	{"GET /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleTokens},
-	{"POST /v1/tokens", needs(PermRead), ClassPublic, (*Server).handleCreateToken},
-	{"DELETE /v1/tokens/{id}", needs(PermRead), ClassPublic, (*Server).handleRevokeToken},
-	{"GET /v1/approvals/{id}", needs(PermRead), ClassPublic, (*Server).handleApprovalState},
-	{"GET /v1/grants", needs(PermRead), ClassPublic, (*Server).handleGrants},
-	{"DELETE /v1/grants/{id}", needs(PermRead), ClassPublic, (*Server).handleRevokeGrant},
+	{"PUT /v1/backups/secrets/{name}", needsOrg(authz.SecretsWrite), ClassPublic, (*Server).handleSetBackupSecret},
+	{"GET /v1/tokens", member, ClassPublic, (*Server).handleTokens},
+	{"POST /v1/tokens", member, ClassPublic, (*Server).handleCreateToken},
+	{"DELETE /v1/tokens/{id}", member, ClassPublic, (*Server).handleRevokeToken},
+	{"GET /v1/approvals/{id}", member, ClassPublic, (*Server).handleApprovalState},
+	{"GET /v1/grants", member, ClassPublic, (*Server).handleGrants},
+	{"DELETE /v1/grants/{id}", member, ClassPublic, (*Server).handleRevokeGrant},
 	{"POST /v1/signin", anyone, ClassPublic, (*Server).handleSignIn},
 	{"POST /v1/invites/accept", anyone, ClassPublic, (*Server).handleAcceptInvite},
 	{"POST /v1/account/totp", anyone, ClassPublic, (*Server).handleConfirmTOTP},
 	{"POST /v1/account/totp/rotate", signedIn, ClassPublic, (*Server).handleRotateTOTP},
+	{"POST /v1/account/join", signedIn, ClassPublic, (*Server).handleJoinOrg},
 	{"POST /v1/account/totp/rotate/confirm", signedIn, ClassPublic, (*Server).handleConfirmRotateTOTP},
 }
 
@@ -216,8 +253,10 @@ var routeMethod = map[string]string{
 	"PATCH /v1/org":                                   "RenameOrg",
 	"DELETE /v1/org":                                  "DeleteOrg",
 	"GET /v1/org/members":                             "Members",
-	"PUT /v1/org/members/{account}":                   "SetMemberRole",
+	"PUT /v1/org/members/{account}":                   "SetMemberAccess",
 	"DELETE /v1/org/members/{account}":                "RemoveMember",
+	"DELETE /v1/org/members/{account}/access":         "RemoveMemberAccess",
+	"GET /v1/roles":                                   "Roles",
 	"POST /v1/org/leave":                              "LeaveOrg",
 	"POST /v1/org/invites":                            "CreateInvite",
 	"PUT /v1/backups/secrets/{name}":                  "SetBackupSecret",
@@ -293,10 +332,11 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 // panics: a route must never be served unauthenticated by mistake.
 func (s *Server) guard(pattern string, a access, h handler) http.HandlerFunc {
 	switch {
-	case a.kind == byPerm && a.need != 0:
-		return s.perm(pattern, a.need, false, h)
-	case a.kind == byOperator && a.need == PermOperator:
-		return s.perm(pattern, a.need, true, h)
+	case a.kind == byPerm && (a.check == CheckOrg || a.check == CheckApp || a.check == CheckFilter) && a.perms != 0,
+		a.kind == byPerm && (a.check == CheckMember || a.check == CheckOperator) && a.perms == 0:
+		return s.perm(pattern, a, false, h)
+	case a.kind == byOperator && a.check == CheckOperator && a.perms == 0:
+		return s.perm(pattern, a, true, h)
 	case a.kind == byNode:
 		return s.node(h)
 	case a.kind == byAccount:
@@ -454,7 +494,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 
 // handleInfo serves the registry, domain and version (Service.Info).
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request, p principal) {
-	info, err := s.Info(r.Context(), p.org)
+	info, err := s.Info(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -462,25 +502,40 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request, p principal)
 	writeJSON(w, http.StatusOK, info)
 }
 
-// Info returns org's registry and domain, read from its current settings,
-// and the server's version.
-func (s *Service) Info(ctx context.Context, org string) (Info, error) {
-	snap, err := s.snapshot(ctx, org)
+// Info returns a's organisation's registry, read from its current
+// settings, and the server's version: what a deploy that builds needs, so
+// anyone who may read an app has it. The base domain is organisation state:
+// it is returned only to a that holds org.read at organisation scope, and
+// is blank otherwise.
+func (s *Service) Info(ctx context.Context, a Actor) (Info, error) {
+	if err := s.canAny(ctx, a, authz.AppRead); err != nil {
+		return Info{}, err
+	}
+	snap, err := s.snapshot(ctx, a.Org)
 	if err != nil {
 		return Info{}, err
 	}
-	return Info{Registry: snap.Registry, Domain: snap.Domain, Version: s.version}, nil
+	info := Info{Registry: snap.Registry, Version: s.version}
+	if a.Holds(authz.OrgRead) {
+		info.Domain = snap.Domain
+	}
+	return info, nil
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, p principal)
 
-// perm admits an API token whose perms include need; a node token holds
-// none. A token of no organisation (a platform token) is admitted only
-// with platform. Any other is refused with 403 before h runs. A refused
-// write (a route needing more than PermRead) is audited as auth.refuse,
-// naming the route and the actor, in the token's org (the platform log for
-// a platform token); a refused read is not.
-func (s *Server) perm(pattern string, need Perm, platform bool, h handler) http.HandlerFunc {
+// perm admits an API token passing a's check; a node token passes none. A
+// token of no organisation (a platform token) is admitted only with
+// platform. Any other is refused, with 403 (or, for an app it does not
+// reach, the 404 of an unknown app) before h runs. A refused write (a
+// route needing more than reading) is audited as auth.refuse, naming the
+// route, the actor, the permission and the app, in the token's org (the
+// platform log for a platform token); a refused read is not.
+func (s *Server) perm(pattern string, a access, platform bool, h handler) http.HandlerFunc {
+	first := "operator"
+	if names := a.permNames(); len(names) > 0 {
+		first = names[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, ok := s.auth(w, r)
 		if !ok {
@@ -490,9 +545,26 @@ func (s *Server) perm(pattern string, need Perm, platform bool, h handler) http.
 		if p.kind == kindAgent {
 			ctx = audit.WithAgent(audit.WithSource(r.Context(), audit.SourceOAuth), p.clientID, p.clientName, p.grantID)
 		}
+		app := ""
+		if a.check == CheckApp {
+			app = r.PathValue("app")
+		}
+		refuse := func(permission string, code int, msg string) {
+			if a.isWrite() {
+				org := p.org
+				if org == "" {
+					org = platformOrg
+				}
+				if err := s.auditRefusal(ctx, org, p.actor(), pattern, permission, app); err != nil {
+					internalError(w, err)
+					return
+				}
+			}
+			writeError(w, code, msg)
+		}
 		if p.kind == kindBox && !slices.Contains(boxRoutes, pattern) {
 			// The box token reaches the upgrade path's routes only.
-			if err := s.auditRefusal(ctx, p.org, p.actor(), pattern, need); err != nil {
+			if err := s.auditRefusal(ctx, p.org, p.actor(), pattern, first, app); err != nil {
 				internalError(w, err)
 				return
 			}
@@ -500,27 +572,22 @@ func (s *Server) perm(pattern string, need Perm, platform bool, h handler) http.
 			return
 		}
 		if p.org == "" && !platform {
-			if need != PermRead {
-				if err := s.auditRefusal(ctx, platformOrg, p.actor(), pattern, need); err != nil {
-					internalError(w, err)
-					return
-				}
-			}
-			writeError(w, http.StatusForbidden, errNoOrg.Message)
+			refuse(first, http.StatusForbidden, errNoOrg.Message)
 			return
 		}
-		if !p.perms.Has(need) {
-			if need != PermRead {
-				org := p.org
-				if org == "" {
-					org = platformOrg
-				}
-				if err := s.auditRefusal(ctx, org, p.actor(), pattern, need); err != nil {
-					internalError(w, err)
-					return
-				}
+		check := func() (string, error) { return s.admits(ctx, p.as(ctx), a, app) }
+		if platform {
+			// The /v1/platform/ routes: the operator flag alone, a platform
+			// token's (of no organisation) included.
+			check = func() (string, error) { return "operator", needOperator(p.as(ctx)) }
+		}
+		if permission, err := check(); err != nil {
+			if code, _ := ErrorStatus(err); code == http.StatusInternalServerError {
+				internalError(w, err)
+				return
 			}
-			writeError(w, http.StatusForbidden, refusal(need))
+			code, msg := refusal(err, permission)
+			refuse(permission, code, msg)
 			return
 		}
 		r = r.WithContext(ctx)
@@ -533,6 +600,42 @@ func (s *Server) perm(pattern string, need Perm, platform bool, h handler) http.
 		}
 		h(w, r, p)
 	}
+}
+
+// admits checks actor against a route's access a, on app for an app
+// route: every permission at the route's scope, membership, or the
+// operator flag. It returns the permission refused ("operator" for the
+// flag) with the refusal.
+func (s *Service) admits(ctx context.Context, actor Actor, a access, app string) (string, error) {
+	switch a.check {
+	case CheckMember:
+		return "org.read", needMember(actor)
+	case CheckOperator:
+		if err := needMember(actor); err != nil {
+			return "org.read", err
+		}
+		return "operator", needOperator(actor)
+	}
+	for _, perm := range authz.All() {
+		if !a.perms.Has(perm) {
+			continue
+		}
+		var err error
+		switch a.check {
+		case CheckOrg:
+			err = s.can(ctx, actor, perm, "")
+		case CheckApp:
+			err = s.can(ctx, actor, perm, app)
+		case CheckFilter:
+			err = s.canAny(ctx, actor, perm)
+		default:
+			err = serviceErr(KindForbidden, "forbidden: this route has no check")
+		}
+		if err != nil {
+			return string(perm), err
+		}
+	}
+	return "", nil
 }
 
 // account admits a token that is an account's own sign-in (a personal

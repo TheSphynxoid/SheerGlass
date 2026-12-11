@@ -138,12 +138,13 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 					return fmt.Errorf("assignment of %s: %w", name, err)
 				}
 			}
-			a, err := compose(ctx, tx, org, id, plat, targets)
+			all := s.systemScope(org).In(tx)
+			a, err := compose(ctx, all, id, plat, targets)
 			if err != nil {
 				return err
 			}
 			// Config hashes are set (of plaintext); now seal.
-			if _, err := sealAssignment(ctx, tx, org, id, a); err != nil {
+			if _, err := sealAssignment(ctx, all.ForNode(id), a); err != nil {
 				return err
 			}
 			keepDeployments(old, a)

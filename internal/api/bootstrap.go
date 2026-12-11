@@ -47,7 +47,10 @@ func CreateInitInvite(ctx context.Context, st *store.Store, log *audit.Log, org 
 		if _, err := tx.EnsureOrg(ctx, org); err != nil {
 			return err
 		}
-		if err := tx.PutInvite(ctx, store.Invite{Hash: hashToken(code), OrgID: org, Role: string(RoleOwner), Operator: true,
+		// The box's first invite is written before any principal exists:
+		// invites is the organisation's, reached with no app.
+		own := tx.For(store.NewScope(org, store.AppSet{}))
+		if err := own.PutInvite(ctx, store.Invite{Hash: hashToken(code), OrgID: org, Role: string(RoleOwner), Operator: true,
 			CreatedBy: systemActor, ExpiresAt: time.Now().Add(InviteTTL).UTC()}); err != nil {
 			return err
 		}
@@ -83,7 +86,10 @@ func CreateBoxToken(ctx context.Context, st *store.Store, log *audit.Log, org st
 		if err != nil {
 			return err
 		}
-		if _, err := tx.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, Kind: kindBox, Name: actorBox,
+		// The box token is written by root before any principal exists:
+		// api_tokens is the organisation's, reached with no app.
+		own := tx.For(store.NewScope(org, store.AppSet{}))
+		if _, err := own.PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, Kind: kindBox, Name: actorBox,
 			CreatedBy: systemActor, Scopes: []string{string(ScopeRead)}}); err != nil {
 			return err
 		}
@@ -177,14 +183,20 @@ func ClaimOwner(ctx context.Context, st *store.Store, log *audit.Log, vault *sec
 		if err := tx.SetAccountTOTP(ctx, acc.ID, totpPending); err != nil {
 			return err
 		}
-		if err := vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
+		// The account's TOTP seed lives in the platform organisation's
+		// pseudo-app, which only an all-apps handle reaches.
+		seeds := tx.For(store.NewScope(platformOrg, store.AppSet{All: true}))
+		if err := vault.Set(ctx, seeds, accountsApp, totpSecretName(acc.ID),
 			base64.RawStdEncoding.EncodeToString(secret), name); err != nil {
 			return err
 		}
-		if err := tx.SetMember(ctx, org, acc.ID, string(RoleOwner)); err != nil {
+		// The box's first operator becomes the organisation's owner before
+		// any principal exists: a handle on no app reaches the membership.
+		own := tx.For(store.NewScope(org, store.AppSet{}))
+		if err := own.SetMember(ctx, acc.ID, string(RoleOwner), systemActor); err != nil {
 			return err
 		}
-		if res.Linked, err = tx.LinkLegacyOwnerTokens(ctx, org, acc.ID); err != nil {
+		if res.Linked, err = own.LinkLegacyOwnerTokens(ctx, acc.ID); err != nil {
 			return err
 		}
 		l := log.In(tx)

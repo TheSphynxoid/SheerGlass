@@ -12,7 +12,7 @@ import (
 // not, so day-to-day work on secretless apps still runs.
 func TestEnvChangeRiskFollowsSecrets(t *testing.T) {
 	f := deployedGalerie(t) // galerie names SESSION_SECRET
-	if _, err := f.st.PutSpec(context.Background(), org, "plain",
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "plain",
 		[]byte("name: plain\nservices:\n  web:\n    image: nginx:1\n    env:\n      FOO: bar\n"), "sha256:p"); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestEnvChangeRiskFollowsSecrets(t *testing.T) {
 		t.Errorf("reset on a secretless app: risky (%s)", r.Summary)
 	}
 	// A secret in the vault counts even when the spec names none.
-	if err := f.vault.Set(context.Background(), org, "plain", "TOKEN", "v", "owner"); err != nil {
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), "plain", "TOKEN", "v", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if r := set("plain"); !r.Risky {

@@ -109,7 +109,7 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 		return "", err
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpNextName(acc.ID), string(pending), acc.Name); err != nil {
+		if err := s.vault.Set(ctx, s.seeds(tx), accountsApp, totpNextName(acc.ID), string(pending), acc.Name); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.rotate.start", Target: acc.Name})
@@ -123,10 +123,9 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 
 // readPending is accountID's pending seed as the vault holds it (raw, to
 // compare later) and parsed; ok is false when there is none.
-func (s *Service) readPending(ctx context.Context, v interface {
-	Resolve(ctx context.Context, org, app, name string) (string, error)
-}, accountID string) (raw string, p pendingSeed, secret []byte, ok bool) {
-	raw, err := v.Resolve(ctx, platformOrg, accountsApp, totpNextName(accountID))
+// It reads through seeds (see Service.seeds).
+func (s *Service) readPending(ctx context.Context, seeds *store.Scoped, accountID string) (raw string, p pendingSeed, secret []byte, ok bool) {
+	raw, err := s.vault.Resolve(ctx, seeds, accountsApp, totpNextName(accountID))
 	if err != nil || json.Unmarshal([]byte(raw), &p) != nil {
 		return "", pendingSeed{}, nil, false
 	}
@@ -162,7 +161,7 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		return 0, s.rotateRefused(ctx, acc, "locked")
 	}
 	step, matched := int64(0), false
-	raw, p, secret, found := s.readPending(ctx, s.vault, acc.ID)
+	raw, p, secret, found := s.readPending(ctx, s.seeds(s.st), acc.ID)
 	if found && acc.TOTP == totpConfirmed && p.By == a.credential() && now.Sub(time.Unix(p.Created, 0)) <= rotatePendingTTL {
 		step, matched = identity.CheckTOTP(secret, code, now, 0)
 	}
@@ -173,13 +172,13 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		return 0, s.rotateRefused(ctx, acc, "code")
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if again, _, _, ok := s.readPending(ctx, s.vault.In(tx), acc.ID); !ok || again != raw {
+		if again, _, _, ok := s.readPending(ctx, s.seeds(tx), acc.ID); !ok || again != raw {
 			return errRotateRefused // replaced, reset or taken since it was read
 		}
-		if _, err := s.vault.In(tx).Delete(ctx, platformOrg, accountsApp, totpNextName(acc.ID), acc.Name); err != nil {
+		if _, err := s.vault.Delete(ctx, s.seeds(tx), accountsApp, totpNextName(acc.ID), acc.Name); err != nil {
 			return err
 		}
-		if err := s.vault.In(tx).Set(ctx, platformOrg, accountsApp, totpSecretName(acc.ID),
+		if err := s.vault.Set(ctx, s.seeds(tx), accountsApp, totpSecretName(acc.ID),
 			base64.RawStdEncoding.EncodeToString(secret), acc.Name); err != nil {
 			return err
 		}

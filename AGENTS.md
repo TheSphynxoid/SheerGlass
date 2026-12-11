@@ -32,6 +32,16 @@ code:
 - `internal/ui`'s `TestGetHandlersOnlyRead` needs every exported
   `*api.Service` method listed as a read or a write. A method that returns a
   credential should not be exported to the UI at all.
+- `internal/ui`'s `TestRoutePermCoversReachedMethods` checks the kind fit
+  too: a route admitted at app scope (or on any app) reaches no
+  organisation read. A page an app-scoped member may open reads the
+  organisation's state (or one app named in its query) only through a gate
+  in `internal/ui/gates.go`, whose reach `TestGatedReadsStayInTheirGate`
+  checks against what its constructor admits; `TestGatesOnlyFromTheirConstructors`
+  keeps a gate from being made, kept or changed outside its constructor, and
+  `TestServiceOnlyInUISvc` keeps `*api.Service` in `UI.svc` alone, which the
+  route checks rely on. `TestUINoUnsafe` keeps `unsafe` out of
+  `internal/ui`: with it a gate could be written through a pointer.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
 - The docs ship inside the binaries (`docs.go` at the root embeds them;
@@ -42,13 +52,45 @@ code:
 - `internal/api` guards who may do what. `TestRoutePermCoversReachedMethods`
   (in `internal/api`, and its counterpart in `internal/ui`) keeps every
   route's permission at least what the service methods it reaches need
-  (`MethodPerms`); a new method needs an entry there.
+  (`MethodPerms`); a new method needs an entry there. An entry holds a
+  permission and the kind of check: at organisation scope, on the app the
+  call names, a filter over the apps the actor reaches, a record checked
+  against its own app, membership, or the operator flag; a route's kind
+  must fit the methods it reaches as well as their permissions.
+  `TestEveryMethodHasAPermission` keeps every exported method listed, and
+  an organisation-only permission out of every kind but the organisation's.
   `TestScopesNeverExceedRole` keeps a token from holding more than its
   creator's role allows. `TestOperatorNonMemberCannotReadContent` keeps an
   operator who is not a member of an organisation away from its env,
   logs, secrets, settings and audit log. `TestSignInNeverLogsSecrets` keeps
   passwords, authenticator codes and tokens out of logs, errors and audit
   entries on the sign-in path.
+- `internal/api` guards scoped access (a role is held on the organisation
+  or on one app). `TestBuiltinRolesMatchLegacy` and
+  `TestInMethodChecksMatchLegacy` keep the built-in roles and token scopes
+  allowing exactly what v0.14.0 allowed, in the methods' checks
+  (`MethodPerms`) and in the checks method bodies make
+  (`perm_legacy_test.go` freezes v0.14.0's); the one listed exception is
+  that a token with neither `write` nor `admin` no longer manages others'
+  tokens. `TestIntegrationTokenNeverManages` keeps an integration token
+  from managing tokens, members or invites. `TestRollbackFailsClosed`
+  keeps the role written to `members.role` (what an older release reads)
+  no wider than the member's organisation access. `TestAppScopedMemberSeesOnlyItsApp`,
+  and its UI twins `TestAppScopedMemberUIRoutesHideOtherApps` and
+  `TestAppScopedMemberSeesOnlyItsAppUI`, answer an app outside a member's
+  scope exactly as an app that does not exist, on every route; a new route
+  fails them until it has a case. `TestRecordsOutsideScopeNotFound` and
+  `TestPerAppMapsCarryOnlyScopedApps` do the same for records and per-app
+  maps, and `TestAppScopedAuditSeesOnlyItsApp` for the audit log.
+  `TestGrantNeverExceedsGranter` refuses a role or an invite at a scope
+  where the granter lacks one of its permissions.
+  `TestConsentAppOutsideScopeSameAsUnknown` keeps an agent's consent from
+  telling which apps exist. `TestSecretPipeNeedsSourceApp` keeps a secret
+  pipe reading its source with the caller's own rights (`secrets.read` on
+  the source app). `TestAgentCreateOrgHeld` holds an agent's new
+  organisation for the person's approval. `TestSystemScopeCallersListed`
+  keeps every caller of `systemScope` (a handle on every app of an
+  organisation) listed with its reason.
 - `internal/api` guards agent access. A new exported `*Service` method needs
   a risk rule in `RiskRules` (`TestEveryMethodHasARiskRule`), and a new perm
   route a `routeMethod` entry (`TestAgentRoutesAllRuled`). `TestNeverForAgents`
@@ -88,6 +130,23 @@ code:
   one before it). Never edit a released migration; add a new one, then run
   `go test ./internal/store/ -run TestMigrationsAreNotEdited -update` to
   append it to `migrations.sum`, and commit both.
+- `internal/store` keeps organisations and apps apart. Raw SQL lives only
+  in `internal/store`: everything else reaches an organisation's rows
+  through a handle (`store.For`, `ForNode`), and `TestStoreScopedOnly`
+  fails on a new raw query, a new maker of handles outside its allowlist,
+  or a store method on an owned table that is not the handle's (a box-wide
+  one goes in `storeExceptions` with its reason). `TestScopedHandleNeverLeaks`
+  calls every handle method against two organisations of two apps and two
+  nodes each; a new handle method needs a fixture there, aimed at the
+  other organisation, app and node. A new table with an `org_id`, `app` or
+  `app_id` column is classified in `internal/store/owned.go` (owned, with
+  its app column, or an exception with its reason): `TestOwnedTablesListed`
+  fails until it is. SQL on an owned table goes through a handle's `Q()`
+  with its markers (`@sg_org`, and the app predicate on `@sg_apps` or, on
+  `apps` and `audit`, `@sg_app_ids`); the handle refuses a statement
+  without them. A new `sc.Q()` statement outside the store (the vault,
+  settings, the audit log) needs its own test with two organisations of
+  two apps each, aimed at the other organisation and the other app.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

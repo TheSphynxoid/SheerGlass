@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"net/http"
 	"strings"
 	"testing"
@@ -95,7 +96,7 @@ func TestVolumeCapRefusesDeployWhenFull(t *testing.T) {
 		VolumeUsage{Name: "sg-files-media", UsedBytes: 10_000_000_000, CapBytes: 10_000_000_000},
 		VolumeUsage{Name: "sg-blog-files", UsedBytes: 5, CapBytes: 1})
 	var n int
-	if err := f.st.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM volume_usage WHERE name='sg-blog-files'`).Scan(&n); err != nil || n != 0 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM volume_usage WHERE name='sg-blog-files'`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("unassigned volume stored: %d rows, %v", n, err)
 	}
 	_, err = f.owner.Deploy(ctx, "files", strings.Replace(filesSpec, "1.27", "1.29", 1), nil)

@@ -128,7 +128,7 @@ func domainsFixture(t *testing.T) *secretsFixture {
 
 func overrides(t *testing.T, f *secretsFixture) []string {
 	t.Helper()
-	d, err := f.svc.App(context.Background(), fixtureOrg, "galerie")
+	d, err := f.svc.App(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestDomainsSectionShowsPlanBeforeChange(t *testing.T) {
 	if got := overrides(t, f); len(got) != 1 || got[0] != "live.example.net" {
 		t.Errorf("domains after the change: %v", got)
 	}
-	ds, _ := f.svc.Deployments(context.Background(), fixtureOrg, "galerie", 1)
+	ds, _ := f.svc.Deployments(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
 	for _, want := range []string{`id="domains-panel"`, ds[0].ID, "overridden in dashboard", "live.example.net"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the answer lacks %q", want)

@@ -28,7 +28,7 @@ func putHold(t *testing.T, f *uiFixture, id, grant, account, masked string) {
 func putHoldOf(t *testing.T, f *uiFixture, id, method, grant, account, masked string) {
 	t.Helper()
 	now := time.Now().UTC()
-	err := f.st.PutHold(context.Background(), store.ApprovalHold{ID: id, OrgID: fixtureOrg, GrantID: grant, AccountID: account,
+	err := allApps(f.st, fixtureOrg).PutHold(context.Background(), store.ApprovalHold{ID: id, OrgID: fixtureOrg, GrantID: grant, AccountID: account,
 		Method: method, Pattern: "PUT /v1/apps/{app}/secrets/{name}", Summary: "set the secret TUNNEL of the platform itself",
 		RequestHash: "hash-" + id, MaskedRequest: json.RawMessage(masked), State: "pending",
 		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)})
@@ -278,7 +278,7 @@ func TestApprovalAuditNoValues(t *testing.T) {
 	f.post(t, "/approvals/h1/approve", nil)
 	f.post(t, "/approvals/h2/deny", nil)
 
-	entries, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	entries, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestApprovalPageShowsDeployImages(t *testing.T) {
 	f := newUIFixture(t)
 	dana := f.defaultAccount(t)
 	putUIGrant(t, f, "g1", dana.ID, []string{"read", "deploy"})
-	err := f.st.PutDeployment(context.Background(), store.Deployment{ID: "dp-1", OrgID: fixtureOrg, App: "blog", SpecVersion: 1, State: "done",
+	err := allApps(f.st, fixtureOrg).PutDeployment(context.Background(), store.Deployment{ID: "dp-1", OrgID: fixtureOrg, App: "blog", SpecVersion: 1, State: "done",
 		Images:    map[string]string{"site": "ghcr.io/x/site@sha256:old", "gone": "ghcr.io/x/gone@sha256:g1", "keep": "ghcr.io/x/keep@sha256:k1"},
 		StartedAt: time.Now().Add(-time.Hour), FinishedAt: time.Now().Add(-time.Hour)})
 	if err != nil {
@@ -392,7 +392,7 @@ func TestFillInPage(t *testing.T) {
 	if err != nil || got != value {
 		t.Errorf("stored = %q, %v", got, err)
 	}
-	entries, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	entries, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,5 +415,44 @@ func TestFillInPage(t *testing.T) {
 	f.reauth(t, dana, "f2", "")
 	if res := f.post(t, "/approvals/f2/approve", nil); res.StatusCode < 400 {
 		t.Errorf("approve of a fill request: %d", res.StatusCode)
+	}
+}
+
+// The Approvals page and a hold's page name the app each request acts on;
+// a request on no app shows none.
+func TestApprovalsShowTheHoldsApp(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"deploy"})
+	shop, err := allApps(f.st, fixtureOrg).EnsureApp(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, h := range []store.ApprovalHold{
+		{ID: "h-shop", AppID: shop.ID, Summary: "redeploy shop"},
+		{ID: "h-none", Summary: "make a token"},
+	} {
+		h.OrgID, h.GrantID, h.AccountID, h.Method, h.Pattern = fixtureOrg, "g1", dana.ID, "Redeploy", "POST /v1/apps/{app}/redeploy"
+		h.RequestHash, h.MaskedRequest, h.State, h.CreatedAt, h.ExpiresAt = "hash-"+h.ID, json.RawMessage(`{}`), "pending", now, now.Add(15*time.Minute)
+		if err := allApps(f.st, fixtureOrg).PutHold(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.signIn(t)
+	b := f.pageText(t, f.client, "/approvals")
+	shopRow := b[strings.Index(b, "redeploy shop"):]
+	shopRow = shopRow[:strings.Index(shopRow, "</tr>")]
+	if !strings.Contains(shopRow, "<td>shop</td>") {
+		t.Errorf("the shop request's row names no app: %s", shopRow)
+	}
+	noneRow := b[strings.Index(b, "make a token"):]
+	noneRow = noneRow[:strings.Index(noneRow, "</tr>")]
+	if strings.Contains(noneRow, "shop") {
+		t.Errorf("the request on no app names one: %s", noneRow)
+	}
+	if p := f.pageText(t, f.client, "/approvals/h-shop"); !strings.Contains(p, "<dt>App</dt><dd>shop</dd>") {
+		t.Error("the shop request's page names no app")
 	}
 }

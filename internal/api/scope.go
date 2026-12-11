@@ -1,0 +1,211 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// The store reaches an organisation's rows only through a handle bound to
+// the organisation and a set of its apps (store.Scoped). A route-reached
+// method takes its handle from the principal's access with scope; what
+// SheerGlass does for itself takes systemScope, each caller listed in
+// systemScopeCallers with the reason (TestSystemScopeCallersListed).
+
+// scope is the handle for a's work that needs perm: a's organisation, and
+// the apps where a may do perm there (every app for a principal holding it
+// at organisation scope). A principal that may do perm on no app is
+// refused, as can refuses it.
+func (s *Service) scope(ctx context.Context, a Actor, perm authz.Permission) (*store.Scoped, error) {
+	if a.Org == "" {
+		return nil, errNoOrg
+	}
+	if a.Access.Org != a.Org {
+		return nil, serviceErr(KindForbidden, "forbidden: this needs the %s permission", perm)
+	}
+	sc, err := authz.StoreScope(ctx, authorizer, a.Access, perm)
+	if errors.Is(err, authz.ErrNoAccess) {
+		return nil, serviceErr(KindForbidden, "forbidden: this needs the %s permission", perm)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.st.For(sc), nil
+}
+
+// memberScope is the handle for what a member does to their own
+// credentials and agents (CheckMember): where they may read, the
+// organisation (org.read) or else their apps (app.read), as needMember
+// admits them.
+func (s *Service) memberScope(ctx context.Context, a Actor) (*store.Scoped, error) {
+	if err := needMember(a); err != nil {
+		return nil, err
+	}
+	if a.Holds(authz.OrgRead) {
+		return s.scope(ctx, a, authz.OrgRead)
+	}
+	return s.scope(ctx, a, authz.AppRead)
+}
+
+// systemScope is a handle on every app of org, for what SheerGlass does
+// for itself (the scheduler, composition, the check's own records). Every
+// function that calls it is a key of systemScopeCallers.
+func (s *Service) systemScope(org string) *store.Scoped {
+	return s.st.For(store.NewScope(org, store.AppSet{All: true}))
+}
+
+// nodeScope is the handle on the node principal p's own work: its
+// organisation and id, which authenticate took from its node token. Any
+// other principal gets a handle that refuses everything.
+func (s *Service) nodeScope(p principal) *store.NodeScoped {
+	if p.kind != kindNode || p.org == "" || p.nodeID == "" {
+		return s.st.ForNode("", "")
+	}
+	return s.st.ForNode(p.org, p.nodeID)
+}
+
+// systemScopeCallers are the functions that call systemScope, each with
+// why it acts on every app of the organisation.
+var systemScopeCallers = map[string]string{
+	// Membership itself: who is a member is read or written before any
+	// access exists to scope it.
+	"Service.CreateOrg":           "the new organisation's first owner is written before anyone holds access in it",
+	"Service.AcceptInvite":        "the invitee joins the organisation: no access of theirs exists there yet",
+	"Service.JoinOrg":             "an existing account joins the invite's organisation: no access of theirs exists there yet",
+	"Service.signInToken":         "sign-in reads the account's membership to build its access",
+	"Service.requireMember":       "reads whether the caller is a member, the check that admits them",
+	"Service.PlatformOrgs":        "the operator's list of every organisation and its members (an operator route)",
+	"Service.PublicHostnameReady": "the box's check that every owner and admin, at any scope, has an authenticator reads each account's bindings in every organisation",
+
+	// OAuth: the token or code is the credential; no actor exists yet.
+	"Service.grantFromCode":    "an authorization code becomes tokens for the grant it names, before any actor exists",
+	"Service.RevokeOAuthToken": "revocation by the token itself (RFC 7009): the token names its organisation",
+	"Service.endGrant":         "a reused code or refresh token, or revocation by the token, ends the grant it names, before any actor exists",
+	"Service.issueTokens":      "an agent's access token is stored for the grant a code or refresh token names, before any actor exists",
+	"Server.holdGate":          "an agent's risky request is held in its own grant's organisation (the principal's), before the request is run; holds are the organisation's, not an app's",
+
+	// Composition: a node's assignment, the ingress routes and the hosts
+	// in use span every app of the organisation.
+	"Service.deploy":         "composition and the domain clash check read every app placed on the nodes; the app's own writes use the caller's scope",
+	"Service.recomposeWith":  "a node's assignment carries every app placed on it",
+	"Service.checkedBehind":  "a node's stored assignment is checked, before it is served, against every fragment on the node (every app placed on it)",
+	"Service.publish":        "the tunnel's routes are every app's exposed hosts",
+	"Service.hostAppsStrict": "which app uses a host must see every app, or a DNS delete fails open",
+	"Service.fragmentNodes":  "a backup settings change recomposes every node holding any app's fragment",
+	"Service.planDomain":     "a domain move must not clash with any app's host on the ingress node",
+
+	// The scheduler and the node ring act for the spec's author.
+	"Service.JobTick":    "the scheduler fires every app's jobs",
+	"Service.startRun":   "a scheduled run acts for the spec's author (TriggerSchedule); a person's run uses their scope",
+	"Service.nodeRuns":   "a node's fetch first finishes every app's lost runs (the sweep is SheerGlass's, not the node's)",
+	"Service.prepareRun": "a node's run is prepared from its app's spec, whoever queued it",
+	"Server.track":       "a node's report settles the deployments of every app placed on it",
+
+	// The legacy backfill seals fragments of every app.
+	"Service.ResealAll":     "at start, SheerGlass backfills every app's legacy fragments and reseals each node's assignment against every fragment on it",
+	"Service.readLegacyApp": "the legacy backfill reads every app's overrides",
+	"Service.legacySpec":    "the legacy backfill reads the spec each fragment ran",
+
+	// The platform's own secrets: the vault's pseudo-apps (_platform,
+	// _accounts) are not apps, and only an all-apps handle reaches them.
+	"Service.backupTargets":     "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
+	"Service.SelfBackupTarget":  "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
+	"Service.RecordSelfBackup":  "the control plane's own backup run is recorded under the _platform pseudo-app, next in a sequence that counts every app's runs",
+	"Service.directEntry":       "the DNS challenge token is a _platform secret, read for the box's own ingress",
+	"Service.prepareTunnel":     "the tunnel token is a _platform secret, read and stored for the box's own ingress",
+	"Service.tunnelToken":       "the tunnel token is a _platform secret, read for the box's own ingress",
+	"Service.registryLogin":     "the registry pull token is a _platform secret, handed to a node for SheerGlass's own pulls",
+	"Service.settingViews":      "reads the stored settings and says which secret settings are set (names only, never a value): they are _platform secrets, and a server setting is the default organisation's, which the caller may not belong to",
+	"Service.SetPlatformSecret": "the box's own secret, in the default organisation's _platform; the method checks the operator itself (TestBoxSecretNeedsOperator)",
+	"Service.seeds":             "accounts' TOTP seeds live in the platform organisation's _accounts, read and written for the account itself, outside any organisation's access",
+
+	// The organisation's own audit entries, which carry no app id.
+	"Service.lastWriter":      "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",
+	"Service.recordUnchecked": "the legacy backfill's own marker entries, read so each is written once",
+	"Service.PlatformAudit":   "the operator reads the platform organisation's log (an operator route; the method checks the operator)",
+}
+
+// inScope reports whether app is one of sc's apps (every app, for an
+// all-apps handle). A read filtered by scope keeps only these.
+func inScope(sc *store.Scoped, app string) bool {
+	return sc.CheckApp(app) == nil
+}
+
+// specApps lists sc's apps that have a spec, by name.
+func specApps(ctx context.Context, sc *store.Scoped) ([]string, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT DISTINCT app FROM specs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var apps []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		apps = append(apps, a)
+	}
+	return apps, rows.Err()
+}
+
+// fragmentRow is one stored fragment: an app's part on a node.
+type fragmentRow struct {
+	app, node, fragment string
+}
+
+// fragments lists sc's apps' stored fragments, by app then node.
+func fragments(ctx context.Context, sc *store.Scoped) ([]fragmentRow, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app, node_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []fragmentRow
+	for rows.Next() {
+		var f fragmentRow
+		if err := rows.Scan(&f.app, &f.node, &f.fragment); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// appFragments lists app's stored fragments through sc, by node: none
+// for an app outside sc's apps.
+func appFragments(ctx context.Context, sc *store.Scoped, app string) ([]fragmentRow, error) {
+	return scanFragments(sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
+		ORDER BY node_id`, sql.Named("app", app)))
+}
+
+// nodeFragments lists the stored fragments of sc's apps on nodeID, by
+// app. Composition reads them through a handle on every app (a node's
+// assignment carries every app placed on it).
+func nodeFragments(ctx context.Context, sc *store.Scoped, nodeID string) ([]fragmentRow, error) {
+	return scanFragments(sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND node_id=@node
+		ORDER BY app`, sql.Named("node", nodeID)))
+}
+
+func scanFragments(rows *sql.Rows, err error) ([]fragmentRow, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []fragmentRow
+	for rows.Next() {
+		var f fragmentRow
+		if err := rows.Scan(&f.app, &f.node, &f.fragment); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}

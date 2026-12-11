@@ -965,18 +965,40 @@ func (c *Client) DeleteOrg(ctx context.Context) error {
 	return err
 }
 
-// Members lists the organisation's members and their roles.
-func (c *Client) Members(ctx context.Context) ([]MemberView, error) {
-	var out []MemberView
+// Members lists the organisation's members' bindings (only the caller's
+// own for a member without org.read at organisation scope).
+func (c *Client) Members(ctx context.Context) ([]BindingView, error) {
+	var out []BindingView
 	_, err := c.do(ctx, http.MethodGet, "/v1/org/members", c.Token, nil, &out)
 	return out, err
 }
 
-// SetMemberRole changes a member's role; its tokens and sessions in the
-// organisation are revoked.
-func (c *Client) SetMemberRole(ctx context.Context, account string, r Role) (MemberChange, error) {
+// SetMemberAccess gives a member a role on the organisation (no apps) or
+// on each named app; its tokens and sessions in the organisation are
+// revoked.
+func (c *Client) SetMemberAccess(ctx context.Context, account string, req AccessRequest) (MemberChange, error) {
 	var out MemberChange
-	_, err := c.do(ctx, http.MethodPut, "/v1/org/members/"+seg(account), c.Token, SetMemberRequest{Role: r}, &out)
+	_, err := c.do(ctx, http.MethodPut, "/v1/org/members/"+seg(account), c.Token, req, &out)
+	return out, err
+}
+
+// RemoveMemberAccess removes a member's binding on app ("" for its
+// organisation binding); its tokens and sessions in the organisation are
+// revoked.
+func (c *Client) RemoveMemberAccess(ctx context.Context, account, app string) (MemberChange, error) {
+	var out MemberChange
+	path := "/v1/org/members/" + seg(account) + "/access"
+	if app != "" {
+		path += "?app=" + url.QueryEscape(app)
+	}
+	_, err := c.do(ctx, http.MethodDelete, path, c.Token, nil, &out)
+	return out, err
+}
+
+// Roles lists the built-in roles and their permissions.
+func (c *Client) Roles(ctx context.Context) ([]RoleView, error) {
+	var out []RoleView
+	_, err := c.do(ctx, http.MethodGet, "/v1/roles", c.Token, nil, &out)
 	return out, err
 }
 
@@ -994,10 +1016,11 @@ func (c *Client) LeaveOrg(ctx context.Context) (MemberChange, error) {
 	return out, err
 }
 
-// CreateInvite issues an invite code to the organisation with role r.
-func (c *Client) CreateInvite(ctx context.Context, r Role) (InviteResponse, error) {
+// CreateInvite issues an invite code to the organisation with a role on
+// the organisation (no apps) or on each named app.
+func (c *Client) CreateInvite(ctx context.Context, req InviteRequest) (InviteResponse, error) {
 	var out InviteResponse
-	_, err := c.do(ctx, http.MethodPost, "/v1/org/invites", c.Token, InviteRequest{Role: r}, &out)
+	_, err := c.do(ctx, http.MethodPost, "/v1/org/invites", c.Token, req, &out)
 	return out, err
 }
 
@@ -1059,6 +1082,15 @@ func (c *Client) SignIn(ctx context.Context, body SignInBody) (SignInResponse, e
 func (c *Client) AcceptInvite(ctx context.Context, code, name, password string) (AcceptInviteResponse, error) {
 	var out AcceptInviteResponse
 	_, err := c.do(ctx, http.MethodPost, "/v1/invites/accept", "", AcceptInviteBody{Code: code, Name: name, Password: password}, &out)
+	return out, err
+}
+
+// JoinOrg takes an organisation invite code for the signed-in account (the
+// client's own sign-in token), which joins the invite's organisation, and
+// returns that organisation.
+func (c *Client) JoinOrg(ctx context.Context, code string) (OrgView, error) {
+	var out OrgView
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/join", c.Token, JoinOrgBody{Code: code}, &out)
 	return out, err
 }
 

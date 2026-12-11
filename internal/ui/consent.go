@@ -99,6 +99,11 @@ func consentProps(v api.ConsentView, org string) *pages.ConsentProps {
 		// Every scope reads: read alone is always the narrowest choice.
 		p.Scopes = append(p.Scopes, pages.ConsentChoice{Value: string(api.ScopeRead), Label: string(api.ScopeRead) + ": " + scopeHint[api.ScopeRead]})
 	}
+	// The apps asked for that the person reaches, ticked: they may untick,
+	// never add one.
+	for _, a := range v.AskedApps {
+		p.AppChoices = append(p.AppChoices, pages.ConsentChoice{Value: a, Label: a, Selected: true})
+	}
 	// The lifetimes of every organisation, each organisation's maximum
 	// named; the service refuses one its organisation does not offer.
 	labels := map[time.Duration]string{}
@@ -126,7 +131,7 @@ func consentProps(v api.ConsentView, org string) *pages.ConsentProps {
 }
 
 // consentAnswer is the consent form's answer: the decision and, to
-// approve, the organisation, the scopes ticked and the lifetime.
+// approve, the organisation, the scopes and apps ticked and the lifetime.
 func consentAnswer(r *http.Request) (api.Consent, error) {
 	var c api.Consent
 	switch r.PostFormValue("decision") {
@@ -143,6 +148,7 @@ func consentAnswer(r *http.Request) (api.Consent, error) {
 		return c, errors.New("Unknown scope.")
 	}
 	c.Scopes = scopes
+	c.OnApps = r.PostForm["grant_app"]
 	if c.Lifetime, err = time.ParseDuration(r.PostFormValue("lifetime")); err != nil {
 		return c, errors.New("Choose how long the access lasts.")
 	}
@@ -216,10 +222,20 @@ func (u *UI) deviceConsent(w http.ResponseWriter, r *http.Request, q *request) {
 
 // authorizeRequest is the authorization request in r's query (a GET) or
 // form (the consent form's POST). A parameter given twice is refused
-// (RFC 6749 §3.1).
+// (RFC 6749 §3.1), except resource (RFC 8707).
 func (u *UI) authorizeRequest(vals url.Values) (api.AuthorizeRequest, [][2]string, error) {
 	var kept [][2]string
 	for _, k := range authorizeParams {
+		if k == "resource" {
+			// RFC 8707: a request may name several resources (this box and
+			// its apps); the service checks each.
+			for _, v := range vals[k] {
+				if v != "" {
+					kept = append(kept, [2]string{k, v})
+				}
+			}
+			continue
+		}
 		if len(vals[k]) > 1 {
 			return api.AuthorizeRequest{}, nil, &api.ServiceError{Kind: api.KindInvalid, Message: "The request gives " + k + " more than once."}
 		}
@@ -230,7 +246,7 @@ func (u *UI) authorizeRequest(vals url.Values) (api.AuthorizeRequest, [][2]strin
 	return api.AuthorizeRequest{Issuer: u.issuer(), ResponseType: vals.Get("response_type"), ClientID: vals.Get("client_id"),
 		RedirectURI: vals.Get("redirect_uri"), Scope: vals.Get("scope"), State: vals.Get("state"),
 		CodeChallenge: vals.Get("code_challenge"), CodeChallengeMethod: vals.Get("code_challenge_method"),
-		Resource: vals.Get("resource")}, kept, nil
+		Resources: vals["resource"]}, kept, nil
 }
 
 func (u *UI) authorizeProps(q *request) pages.AuthorizeProps {

@@ -82,8 +82,10 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/apps/{app}/jobs/{job}/run", APIHandler: "handleRunJob", CLI: "run"},
 	{UIRoute: "POST /apps/{app}/runs/{id}/stop", UIHandler: "stopRun", ServiceMethod: "StopRun",
 		APIRoute: "POST /v1/runs/{id}/stop", APIHandler: "handleStopRun", CLI: "runs stop"},
-	{UIRoute: "POST /members/{account}/role", UIHandler: "setMemberRole", ServiceMethod: "SetMemberRole",
+	{UIRoute: "POST /members/{account}/access", UIHandler: "setMemberAccess", ServiceMethod: "SetMemberAccess",
 		APIRoute: "PUT /v1/org/members/{account}", APIHandler: "handleSetMember", CLI: "members set"},
+	{UIRoute: "POST /members/{account}/access/remove", UIHandler: "removeMemberAccess", ServiceMethod: "RemoveMemberAccess",
+		APIRoute: "DELETE /v1/org/members/{account}/access", APIHandler: "handleRemoveAccess", CLI: "members unset"},
 	{UIRoute: "POST /members/{account}/remove", UIHandler: "removeMember", ServiceMethod: "RemoveMember",
 		APIRoute: "DELETE /v1/org/members/{account}", APIHandler: "handleRemoveMember", CLI: "members remove"},
 	{UIRoute: "POST /members/invite", UIHandler: "makeInvite", ServiceMethod: "CreateInvite",
@@ -110,6 +112,10 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/account/totp/rotate/confirm", APIHandler: "handleConfirmRotateTOTP", CLI: "account rotate-totp"},
 	{UIRoute: "POST /invite", UIHandler: "acceptInvite", ServiceMethod: "AcceptInvite",
 		APIRoute: "POST /v1/invites/accept", APIHandler: "handleAcceptInvite", CLI: "accept-invite"},
+	{UIRoute: "POST /invite/join", UIHandler: "joinOrg", ServiceMethod: "JoinOrg",
+		APIRoute: "POST /v1/account/join", APIHandler: "handleJoinOrg", CLI: "accept-invite"},
+	{UIRoute: "POST /orgs", UIHandler: "createOrg", ServiceMethod: "CreateOrg",
+		APIRoute: "POST /v1/orgs", APIHandler: "handleCreateOrg", CLI: "orgs create"},
 }
 
 // parityExempt are the state-changing UI routes that are not service
@@ -152,18 +158,25 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/runs/{id}/stop":  {"confirm": {"yes"}},
 	// An unknown member: the page answers with its refusal, and no member
 	// changes.
-	"POST /members/{account}/role":   {"role": {"viewer"}},
-	"POST /members/{account}/remove": {"confirm": {"yes"}},
-	"POST /members/invite":           {"role": {"viewer"}},
-	"POST /org/leave":                {},
-	"POST /tokens":                   {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
-	"POST /tokens/{id}/revoke":       {"confirm": {"yes"}},
-	"POST /grants/{id}/revoke":       {"confirm": {"yes"}},
+	"POST /members/{account}/access":        {"role": {"viewer"}},
+	"POST /members/{account}/access/remove": {"confirm": {"yes"}, "app": {"galerie"}},
+	"POST /members/{account}/remove":        {"confirm": {"yes"}},
+	"POST /members/invite":                  {"role": {"viewer"}},
+	"POST /org/leave":                       {},
+	"POST /tokens":                          {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
+	"POST /tokens/{id}/revoke":              {"confirm": {"yes"}},
+	"POST /grants/{id}/revoke":              {"confirm": {"yes"}},
 	// The valid variant of rotate is built per post (parityDynamic): a
 	// current code is good once. Confirm gets a wrong code: the new seed
 	// is shown once, so the sweep cannot know it.
 	"POST /account/totp/rotate/confirm": {"code": {"000000"}},
 	"POST /invite":                      {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
+	// Like POST /invite, an unknown code: a join, like a new organisation,
+	// answers with a redirect alone and moves the session, which the
+	// sweep after the parity posts still reads; a taken slug answers with
+	// the Account page and its refusal.
+	"POST /invite/join": {"code": {"no-such-invite"}},
+	"POST /orgs":        {"slug": {"default"}, "name": {"Taken"}},
 	// An unknown account: the answer is the page with its refusal.
 	"POST /platform/invites":                       {"reason": {"a second operator for the rota"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},
@@ -358,7 +371,7 @@ func mutationRoutes(t *testing.T, u *UI) []Route {
 // auditCount is how many audit entries the org has.
 func (f *uiFixture) auditCount(t *testing.T) int {
 	t.Helper()
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}

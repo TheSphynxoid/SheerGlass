@@ -17,6 +17,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -108,7 +109,11 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err := s.checkSystemSave(ctx, a, req.Values, cur); err != nil {
 		return SettingsResult{}, err
 	}
-	proposed, _, err := s.ss.Propose(ctx, a.Org, req.Values)
+	sc, err := s.scope(ctx, a, authz.SettingsWrite)
+	if err != nil {
+		return SettingsResult{}, err
+	}
+	proposed, _, err := s.ss.Propose(ctx, sc, req.Values)
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
 	}
@@ -148,7 +153,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	// snapshot the save replaces: a save that changed backup.self_target
 	// since the check above cannot let this one through.
 	check := func(old *settings.Snapshot) error { return s.checkSystemSave(ctx, a, req.Values, old) }
-	_, _, err = s.ss.SaveChecked(ctx, a.Name, a.Org, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
+	_, _, err = s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
 		ran = true
 		if h := s.afterSettingsCommit.Load(); h != nil {
 			(*h)()
@@ -197,14 +202,14 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 }
 
 // checkSystemSave refuses a save that touches what the installation runs on
-// unless a holds PermOperator: a system setting (settings.Entry.IsSystem),
+// unless a holds the operator flag: a system setting (settings.Entry.IsSystem),
 // and in the default organisation a change to the backup target entry that
 // holds the control plane's own backup (the one backup.self_target names now
 // or in this save). cur is the org's current snapshot. The refusal is
 // audited as settings.refused in a's organisation with the key only, never a
 // value; a value that does not decode is left for Propose to report.
 func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[string]json.RawMessage, cur *settings.Snapshot) error {
-	if a.Perms.Has(PermOperator) {
+	if a.Operator {
 		return nil
 	}
 	def := s.settings.DefaultOrg()
@@ -495,22 +500,13 @@ func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Sn
 // fragmentNodes returns the ids of org's nodes that hold a fragment of an
 // app, by node name.
 func (s *Service) fragmentNodes(ctx context.Context, org string) ([]string, error) {
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT DISTINCT node_id FROM app_fragments WHERE org_id=?`, org)
+	frags, err := fragments(ctx, s.systemScope(org))
 	if err != nil {
 		return nil, err
 	}
 	held := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		held[id] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+	for _, f := range frags {
+		held[f.node] = true
 	}
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {
@@ -595,11 +591,11 @@ func (s *Service) settingViews(ctx context.Context, org string, es []settings.En
 		if d := loaded[o]; d != nil {
 			return d, nil
 		}
-		_, rows, err := s.ss.Load(ctx, o)
+		_, rows, err := s.ss.Load(ctx, s.systemScope(o))
 		if err != nil {
 			return nil, err
 		}
-		ms, err := s.vault.List(ctx, o, settings.PlatformApp)
+		ms, err := s.vault.List(ctx, s.systemScope(o), settings.PlatformApp)
 		if err != nil {
 			return nil, fmt.Errorf("settings: list secret settings of org %q: %w", o, err)
 		}
@@ -763,7 +759,11 @@ func (s *Service) ConfirmRecoveryKey(ctx context.Context, a Actor) error {
 	if s.ss == nil {
 		return errors.New("settings: this server stores no settings")
 	}
-	_, _, err := s.ss.SaveReadOnly(ctx, a.Name, a.Org, recoveryKeySetting, json.RawMessage("true"),
+	sc, err := s.scope(ctx, a, authz.OrgWrite)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.ss.SaveReadOnly(ctx, a.Name, sc, recoveryKeySetting, json.RawMessage("true"),
 		settings.ActionRecoveryKeyConfirm, s.settings)
 	return settingsError(err)
 }

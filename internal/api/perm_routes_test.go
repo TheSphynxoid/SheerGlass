@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
 )
 
@@ -22,12 +23,28 @@ func apiIndex(t *testing.T) *astcheck.Index {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return astcheck.NewIndex(files, "Server", "Service")
+	ix := astcheck.NewIndex(files, "Server", "Service")
+	ix.NotCalls = func(in, name string) bool { _, ok := apiNotServiceCalls[in+" "+name]; return ok }
+	return ix
 }
 
-// Every exported *Service method declares the perm it needs, and every
-// MethodPerms and memberOnly name is such a method.
-func TestEveryServiceMethodHasAPerm(t *testing.T) {
+// apiNotServiceCalls are selectors the reach check would take for a service
+// call but are not one ("function name"), each with the reason. The check
+// matches by name, so a field sharing a method's name is a hit unless
+// listed here.
+var apiNotServiceCalls = map[string]string{
+	"reaches Apps":                "authz.Limit.Apps is a limit's app ids, not Service.Apps",
+	"Service.tokenPrincipal Apps": "store.APIToken.Apps is the token's app limit, not Service.Apps",
+	"Service.agentPrincipal Apps": "store.Grant.Apps is the grant's app limit, not Service.Apps",
+	"Server.handleAudit App":      "AuditQuery.App is the filter's app name, not Service.App",
+}
+
+// Every exported *Service method has a check with a valid kind, and every
+// MethodPerms and memberOnly name is such a method. A CheckOrg entry may
+// name any permission (an app permission at organisation scope included);
+// a CheckApp, CheckFilter or CheckRecord entry never names an org-only
+// one; the unscoped kinds name none.
+func TestEveryMethodHasAPermission(t *testing.T) {
 	files, err := astcheck.ParseDir(".")
 	if err != nil {
 		t.Fatal(err)
@@ -36,9 +53,28 @@ func TestEveryServiceMethodHasAPerm(t *testing.T) {
 	if len(methods) < 30 {
 		t.Fatalf("found only %d exported Service methods; the parse is broken", len(methods))
 	}
+	known := authz.SetOf(authz.All()...)
 	for _, m := range methods {
-		if _, ok := MethodPerms[m]; !ok {
+		c, ok := MethodPerms[m]
+		if !ok {
 			t.Errorf("(*Service).%s has no entry in MethodPerms", m)
+			continue
+		}
+		switch c.Kind {
+		case CheckNone, CheckMember, CheckOperator:
+			if c.Perm != "" {
+				t.Errorf("%s: a %v check names %q", m, c.Kind, c.Perm)
+			}
+		case CheckOrg:
+			if !known.Has(c.Perm) {
+				t.Errorf("%s: an org check names %q, not a permission", m, c.Perm)
+			}
+		case CheckApp, CheckFilter, CheckRecord:
+			if !known.Has(c.Perm) || c.Perm.OrgOnly() {
+				t.Errorf("%s: a %v check names %q, which is not an app permission", m, c.Kind, c.Perm)
+			}
+		default:
+			t.Errorf("%s: check kind %d is not valid", m, c.Kind)
 		}
 	}
 	for m := range MethodPerms {
@@ -53,6 +89,37 @@ func TestEveryServiceMethodHasAPerm(t *testing.T) {
 	}
 }
 
+// inMethodChecked are the methods a route reaches beyond what its check
+// covers ("route method"), each with the reason it is safe: the method
+// checks its own permission and refuses whoever the route admitted
+// without it. Each entry must be needed (TestRoutePermCoversReachedMethods).
+var inMethodChecked = map[string]string{
+	"GET /v1/audit VerifyAudit": "only with ?verify=1: VerifyAudit walks the whole chain, so it needs audit.read at " +
+		"organisation scope and checks it itself (needPerm); an app-scoped reader is refused the verification, not the list",
+}
+
+// reachableKinds are the method check kinds a route of each check kind
+// covers: an org route any kind; an app route what acts on one app or
+// filters (the named app is inside what the principal reaches); an
+// any-scope route only what filters or checks its record itself; a member
+// route only what a member may do; an operator route what needs the flag.
+var reachableKinds = map[CheckKind][]CheckKind{
+	CheckOrg:      {CheckNone, CheckMember, CheckOrg, CheckApp, CheckFilter, CheckRecord},
+	CheckApp:      {CheckNone, CheckMember, CheckApp, CheckFilter, CheckRecord},
+	CheckFilter:   {CheckNone, CheckMember, CheckFilter, CheckRecord},
+	CheckMember:   {CheckNone, CheckMember},
+	CheckOperator: {CheckNone, CheckMember, CheckOperator},
+}
+
+// covers reports whether a route checking kind for perms covers method
+// check c: its kind fits and its permissions hold c's.
+func covers(kind CheckKind, perms authz.Set, c Check) bool {
+	if !slices.Contains(reachableKinds[kind], c.Kind) {
+		return false
+	}
+	return c.Perm == "" || perms.Has(c.Perm)
+}
+
 // routeHandlerName is the method name of a route's handler, "" when it is
 // not a method of *Server.
 func routeHandlerName(h any) string {
@@ -65,32 +132,58 @@ func routeHandlerName(h any) string {
 	return strings.TrimSuffix(full[i+len(marker):], "-fm")
 }
 
-// Every perm route's perm covers every *Service method its handler
-// reaches. Node routes are the agent's protocol: they act for no person
-// and hold no perm, so they are only checked to sit under /v1/nodes/ (the
-// reach is by name, and store methods share names with the service's).
-// The tokenless routes are node registration, sign-in, accepting an invite
-// and confirming TOTP: each checks its own credential. Operator routes
-// (which admit a platform token, of no org) need exactly PermOperator and
-// sit under /v1/platform/.
+// Every perm route's check covers the check of every *Service method its
+// handler reaches (covers). Node routes are the agent's protocol: they act
+// for no person and hold no permission, so they are only checked to sit
+// under /v1/nodes/ (the reach is by name, and store methods share names
+// with the service's). The tokenless routes are node registration,
+// sign-in, accepting an invite and confirming TOTP: each checks its own
+// credential. Operator routes (which admit a platform token, of no org)
+// need the operator flag alone and sit under /v1/platform/.
 func TestRoutePermCoversReachedMethods(t *testing.T) {
 	tokenless := []string{"POST /v1/nodes/register", "POST /v1/signin", "POST /v1/invites/accept", "POST /v1/account/totp"}
 	ix := apiIndex(t)
+	for k := range apiNotServiceCalls {
+		if fn, _, _ := strings.Cut(k, " "); !ix.Has(fn) {
+			t.Errorf("apiNotServiceCalls %q: no function %s", k, fn)
+		}
+	}
 	names := slices.Sorted(maps.Keys(MethodPerms))
+	used := map[string]bool{}
+	defer func() {
+		for key := range inMethodChecked {
+			if !used[key] {
+				t.Errorf("inMethodChecked %q: no route reaches it", key)
+			}
+		}
+	}()
 	for _, rt := range routeTable {
 		name := routeHandlerName(rt.h)
 		if name == "" || !ix.Has("Server."+name) {
 			t.Errorf("%s: handler is not a method of *Server", rt.pattern)
 			continue
 		}
+		kind, perms := rt.access.check, rt.access.perms
 		switch rt.access.kind {
 		case byPerm:
-			if !rt.access.need.Has(PermRead) {
-				t.Errorf("%s: needs %v, without read", rt.pattern, rt.access.need)
+			switch kind {
+			case CheckOrg, CheckApp, CheckFilter:
+				if perms == 0 {
+					t.Errorf("%s: a %v route needing no permission", rt.pattern, kind)
+				}
+			case CheckMember, CheckOperator:
+				if perms != 0 {
+					t.Errorf("%s: a %v route naming permissions %v", rt.pattern, kind, perms.Names())
+				}
+			default:
+				t.Errorf("%s: check kind %v", rt.pattern, kind)
+			}
+			if _, path, _ := strings.Cut(rt.pattern, " "); kind == CheckApp && !strings.Contains(path, "{app}") {
+				t.Errorf("%s: an app route without {app}", rt.pattern)
 			}
 		case byOperator:
-			if rt.access.need != PermOperator {
-				t.Errorf("%s: an operator route needing %v, want operator", rt.pattern, rt.access.need)
+			if rt.access != operatorOnly {
+				t.Errorf("%s: an operator route with access %+v, want operatorOnly", rt.pattern, rt.access)
 			}
 			if _, path, _ := strings.Cut(rt.pattern, " "); !strings.HasPrefix(path, "/v1/platform/") {
 				t.Errorf("%s: an operator route outside /v1/platform/", rt.pattern)
@@ -104,8 +197,10 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 			if _, path, _ := strings.Cut(rt.pattern, " "); !strings.HasPrefix(path, "/v1/account/") {
 				t.Errorf("%s: an account route outside /v1/account/", rt.pattern)
 			}
-			// Falls through to the reached-method check: an account route's
-			// need is 0, so every method it reaches must need nothing more.
+			// Falls through to the reached-method check: an account route
+			// checks nothing of an organisation, so every method it reaches
+			// must need nothing.
+			kind = CheckNone
 		case byNobody:
 			if !slices.Contains(tokenless, rt.pattern) {
 				t.Errorf("%s: tokenless; only %v may be", rt.pattern, tokenless)
@@ -117,9 +212,21 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 		}
 		reached := ix.ReachesAll("Server."+name, names)
 		for _, m := range slices.Sorted(maps.Keys(reached)) {
-			if need := MethodPerms[m]; !rt.access.need.Has(need) {
-				t.Errorf("%s needs %v but reaches (*Service).%s, which needs %v, through %s",
-					rt.pattern, rt.access.need, m, need, strings.Join(reached[m], " → "))
+			c := MethodPerms[m]
+			ok := covers(kind, perms, c)
+			if kind == CheckNone {
+				ok = c.Kind == CheckNone
+			}
+			if key := rt.pattern + " " + m; inMethodChecked[key] != "" {
+				if ok {
+					t.Errorf("inMethodChecked %q: the route's check covers it; remove the entry", key)
+				}
+				used[key] = true
+				continue
+			}
+			if !ok {
+				t.Errorf("%s (%v %v) reaches (*Service).%s, which needs %v %q, through %s",
+					rt.pattern, kind, perms.Names(), m, c.Kind, c.Perm, strings.Join(reached[m], " → "))
 			}
 		}
 	}
@@ -213,33 +320,34 @@ func TestUpdateRoutesNeedOperator(t *testing.T) {
 		}
 	}
 	for _, rt := range routeTable {
-		if (rt.pattern == "POST /v1/update" || rt.pattern == "POST /v1/upgrades") && !rt.access.need.Has(PermOperator) {
-			t.Errorf("%s needs %v, want operator", rt.pattern, rt.access.need)
+		if (rt.pattern == "POST /v1/update" || rt.pattern == "POST /v1/upgrades") && !rt.access.operator() {
+			t.Errorf("%s needs %+v, want operator", rt.pattern, rt.access)
 		}
 	}
 	// The legacy owner token is the operator: not refused.
 	if code, msg := postAs(t, f, http.MethodPost, "/v1/upgrades", f.owner.Token, `{}`); code == http.StatusForbidden {
 		t.Errorf("legacy owner POST /v1/upgrades = %d %q, want not 403", code, msg)
 	}
-	// The owner's token holds members (admin scope, owner role).
+	// The owner's token holds members.manage and org.delete (admin scope,
+	// owner role), and not the operator flag.
 	a, err := f.srv.Service().Authenticate(context.Background(), tok)
-	if err != nil || !a.Perms.Has(PermMembers|PermDeleteOrg) {
-		t.Errorf("owner's admin-scoped token = %+v, %v; want members and deleteorg", a, err)
+	if err != nil || !a.Holds(authz.MembersManage) || !a.Holds(authz.OrgDelete) || a.Operator {
+		t.Errorf("owner's admin-scoped token = %+v, %v; want members.manage and org.delete", a, err)
 	}
 }
 
-// The service refuses secrets to an actor without PermSecrets, whatever
-// route it came through.
+// The service refuses secrets to an actor without secrets.read and
+// secrets.write, whatever route it came through.
 func TestSecretsNeedPermSecretsInTheService(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	a := Actor{Org: org, Name: "dee", Perms: PermRead | PermDeploy | PermWrite}
+	a := Actor{Org: org, Name: "dee", Access: testAccess(org, "", RoleOwner, "read", "deploy", "write")}
 	for name, err := range map[string]error{
 		"SetSecret":    f.srv.Service().SetSecret(ctx, a, "galerie", "DB_PASSWORD", "v4lue"),
 		"RevealSecret": func() error { _, err := f.srv.Service().RevealSecret(ctx, a, "galerie", "DB_PASSWORD"); return err }(),
 	} {
 		if code, _ := ErrorStatus(err); code != http.StatusForbidden {
-			t.Errorf("%s without PermSecrets: %v, want 403", name, err)
+			t.Errorf("%s without the secrets permissions: %v, want 403", name, err)
 		}
 	}
 }

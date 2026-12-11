@@ -45,7 +45,7 @@ func (u *UI) overview(w http.ResponseWriter, r *http.Request, q *request) {
 // overviewPage renders the whole Overview with status code, and notices
 // (what an action answered) above its content.
 func (u *UI) overviewPage(w http.ResponseWriter, r *http.Request, q *request, code int, notices []pages.WarnLine) {
-	body, err := u.overviewBody(r.Context(), q.sess.Org, q.csrf())
+	body, err := u.overviewBody(r.Context(), q.actor, q.csrf())
 	if err != nil {
 		internalError(w, err)
 		return
@@ -63,7 +63,7 @@ func (u *UI) overviewEvents(w http.ResponseWriter, r *http.Request, q *request) 
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
 	}
-	last, err := u.renderOverview(r.Context(), q.sess.Org, q.csrf())
+	last, err := u.renderOverview(r.Context(), q.actor, q.csrf())
 	if err != nil {
 		internalError(w, err)
 		return
@@ -95,7 +95,7 @@ func (u *UI) overviewEvents(w http.ResponseWriter, r *http.Request, q *request) 
 			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
 				return
 			}
-			cur, err := u.renderOverview(r.Context(), q.sess.Org, q.csrf())
+			cur, err := u.renderOverview(r.Context(), q.actor, q.csrf())
 			if err != nil {
 				if msg := err.Error(); msg != lastErr {
 					lastErr = msg
@@ -116,8 +116,8 @@ func (u *UI) overviewEvents(w http.ResponseWriter, r *http.Request, q *request) 
 }
 
 // renderOverview is the Overview's body as the fragment an event carries.
-func (u *UI) renderOverview(ctx context.Context, org, csrf string) (string, error) {
-	body, err := u.overviewBody(ctx, org, csrf)
+func (u *UI) renderOverview(ctx context.Context, a api.Actor, csrf string) (string, error) {
+	body, err := u.overviewBody(ctx, a, csrf)
 	if err != nil {
 		return "", err
 	}
@@ -128,35 +128,37 @@ func (u *UI) renderOverview(ctx context.Context, org, csrf string) (string, erro
 	return buf.String(), nil
 }
 
-// overviewBody gathers everything the Overview shows, from the service.
-func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.OverviewBody, error) {
+// overviewBody gathers everything the Overview shows, from the service, as
+// a may see it: only the apps it may read are listed, counted, or have
+// their metrics read.
+func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.OverviewBody, error) {
 	var b pages.OverviewBody
-	st, err := u.svc.Status(ctx, org)
+	st, err := u.svc.Status(ctx, a)
 	if err != nil {
 		return b, err
 	}
 	now := time.Now()
-	nights, err := u.svc.BackupNights(ctx, org, overviewNights, now)
+	nights, err := u.svc.BackupNights(ctx, a, overviewNights, now)
 	if err != nil {
 		return b, err
 	}
-	reported, err := u.svc.ReportedContainers(ctx, org)
+	reported, err := u.svc.ReportedContainers(ctx, a)
 	if err != nil {
 		return b, err
 	}
-	appStates, err := u.svc.AppContainerStates(ctx, org)
+	appStates, err := u.svc.AppContainerStates(ctx, a)
 	if err != nil {
 		return b, err
 	}
-	vols, err := u.svc.DataVolumes(ctx, org)
+	vols, err := u.svc.DataVolumes(ctx, a)
 	if err != nil {
 		return b, err
 	}
-	doms, err := u.svc.AppDomains(ctx, org)
+	doms, err := u.svc.AppDomains(ctx, a)
 	if err != nil {
 		return b, err
 	}
-	telemetry, err := u.svc.TelemetryOn(ctx, org)
+	telemetry, err := u.svc.TelemetryOn(ctx, a)
 	if err != nil {
 		return b, err
 	}
@@ -168,7 +170,7 @@ func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.Overview
 	if !public {
 		// The checklist is the box owner's (settings, recovery key, nodes), and
 		// so are the nodes.
-		if b.Checklist, open, err = u.overviewChecklist(ctx, org, csrf); err != nil {
+		if b.Checklist, open, err = u.overviewChecklist(ctx, a, csrf); err != nil {
 			return b, err
 		}
 		for _, n := range st.Nodes {
@@ -198,7 +200,11 @@ func (u *UI) overviewBody(ctx context.Context, org, csrf string) (pages.Overview
 	}
 	var series map[string]api.Series
 	if telemetry {
-		series = u.spark.get(u.svc.MetricsSeries, org, names)
+		fetch := u.series
+		if fetch == nil {
+			fetch = u.gatedSeries
+		}
+		series = u.spark.get(fetch, a, names)
 	}
 	for _, a := range st.Apps {
 		row := pages.AppRow{Name: a.Name, Href: "/apps/" + a.Name, Domain: strings.Join(doms[a.Name], ", "),
@@ -428,14 +434,17 @@ type sparkEntry struct {
 	fetching bool // some caller is fetching it now
 }
 
-// seriesFunc fetches one app's series.
-type seriesFunc func(ctx context.Context, org, app string, rng time.Duration) (api.Series, error)
+// seriesFunc fetches one app's series, as the actor a may read it.
+type seriesFunc func(ctx context.Context, a api.Actor, app string, rng time.Duration) (api.Series, error)
 
 // sparkParallel bounds the fetches one get runs at once.
 const sparkParallel = 4
 
-// get returns the series of apps in org that the store answered for.
-func (c *sparkCache) get(fetch seriesFunc, org string, apps []string) map[string]api.Series {
+// get returns the series of apps in a's organisation that the store
+// answered for. a asks only for apps it may read; an entry it fetches is
+// read as a, and shared with the organisation's other readers of the app.
+func (c *sparkCache) get(fetch seriesFunc, a api.Actor, apps []string) map[string]api.Series {
+	org := a.Org
 	now := time.Now()
 	var due []string
 	c.mu.Lock()
@@ -456,8 +465,10 @@ func (c *sparkCache) get(fetch seriesFunc, org string, apps []string) map[string
 			due = append(due, app)
 		}
 	}
-	for key := range c.m { // forget the org's apps that are gone
-		if strings.HasPrefix(key, org+"/") && !keep[key] && !c.m[key].fetching {
+	// Forget the org's apps that are gone. A caller asks only for the apps
+	// it may read, so another's apps are kept while their series is fresh.
+	for key, e := range c.m {
+		if strings.HasPrefix(key, org+"/") && !keep[key] && !e.fetching && now.Sub(e.at) >= sparkTTL {
 			delete(c.m, key)
 		}
 	}
@@ -474,7 +485,7 @@ func (c *sparkCache) get(fetch seriesFunc, org string, apps []string) map[string
 			// Not the request's context: one tab leaving must not spoil
 			// the entry every other tab reads.
 			ctx, cancel := context.WithTimeout(context.Background(), sparkWait)
-			s, err := fetch(ctx, org, app, sparkRange)
+			s, err := fetch(ctx, a, app, sparkRange)
 			cancel()
 			c.mu.Lock()
 			if e := c.m[org+"/"+app]; e != nil {

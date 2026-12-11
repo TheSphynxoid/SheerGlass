@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"maps"
 	"net/http"
 	"net/url"
@@ -14,70 +15,94 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
-// notServiceCalls are selectors the reach check would take for a service
-// call but are not one ("function name"), each with the reason. The check
-// matches by name, so a field sharing a method's name is a hit unless
-// listed here.
-var notServiceCalls = map[string]string{
-	"UI.platformOrgsPage Apps":     "PlatformOrg.Usage.Apps is a count, not Service.Apps",
-	"UI.platformOrgsPage Members":  "PlatformOrg.Usage.Members is a count, not Service.Members",
-	"UI.platformOrgPage Apps":      "PlatformOrg.Apps is a field, not Service.Apps",
-	"UI.platformOrgPage Members":   "PlatformOrg.Members is a field, not Service.Members",
-	"UI.platformOrgPage Status":    "AppState.Status is a field, not Service.Status",
-	"stateCounts Status":           "AppState.Status is a field, not Service.Status",
-	"backupsRows SelfBackupTarget": "st.SelfBackupTarget is api.Status's field naming the target, not the method returning its password",
+// uiReachableKinds are the scoped method kinds a route checking kind
+// covers, as internal/api's reachableKinds: an organisation route (and a
+// member's or the operator's, whose permissions are asked at organisation
+// scope) any; an app route what acts on its app or filters (the app is
+// inside what the actor reaches); an any-scope route only what filters or
+// checks its record itself. An organisation read on a page an app-scoped
+// member may open goes through a gate (gates.go), never the route.
+func uiReachableKinds(kind api.CheckKind) []api.CheckKind {
+	switch kind {
+	case api.CheckOrg, api.CheckMember, api.CheckOperator:
+		return []api.CheckKind{api.CheckOrg, api.CheckApp, api.CheckFilter, api.CheckRecord}
+	case api.CheckApp:
+		return []api.CheckKind{api.CheckApp, api.CheckFilter, api.CheckRecord}
+	case api.CheckFilter:
+		return []api.CheckKind{api.CheckFilter, api.CheckRecord}
+	}
+	return nil
 }
 
-// shellReads are the read-level methods (*UI).shell reaches (the breadcrumb's
-// node, the update notice, the pending approvals count); a platform route renders it only for a session
-// with an organisation.
-var shellReads = []string{"Nodes", "UpdateAvailable", "Approvals"}
+// uiCovers reports whether a route (or gate) of kind needing perms covers
+// method check c: a member's method needs a member's route (or more; a
+// platform route is a member of none), the operator's an operator's route,
+// and a scoped method a route whose kind fits (uiReachableKinds) and whose
+// permissions hold c's.
+func uiCovers(kind api.CheckKind, perms authz.Set, isPlatform bool, c api.Check) bool {
+	switch c.Kind {
+	case api.CheckNone:
+		return true
+	case api.CheckMember:
+		return kind != api.CheckNone && !isPlatform
+	case api.CheckOperator:
+		return kind == api.CheckOperator
+	}
+	return slices.Contains(uiReachableKinds(kind), c.Kind) && perms.Has(c.Perm)
+}
 
-// Every route's need covers every *api.Service method its handler reaches
-// (api.MethodPerms). Routes without a session need nothing and reach only
-// methods that need nothing (Authenticate).
+// Every route's need covers the check of every *api.Service method its
+// handler reaches (api.MethodPerms; uiCovers), kind included: a page an
+// app-scoped member may open reaches no organisation read but through a
+// gate (TestGatedReadsStayInTheirGate). Routes without a session need
+// nothing and reach only methods that need nothing (Authenticate). There
+// is no exemption list.
 func TestRoutePermCoversReachedMethods(t *testing.T) {
 	ix := uiIndex(t)
-	ix.NotCalls = func(in, name string) bool { _, ok := notServiceCalls[in+" "+name]; return ok }
-	for k := range notServiceCalls {
-		if fn, _, _ := strings.Cut(k, " "); !ix.Has(fn) && !ix.Has("UI."+fn) {
-			t.Errorf("notServiceCalls %q: no function %s", k, fn)
-		}
-	}
 	names := slices.Sorted(maps.Keys(api.MethodPerms))
 	for _, rt := range routes {
 		key := routeKey(rt.Route)
+		kind := rt.need.kind
 		switch rt.guard {
 		case public, sameOrigin:
-			if rt.need != 0 {
-				t.Errorf("%s: no session, but needs %v", key, rt.need)
+			if rt.need != needNone {
+				t.Errorf("%s: no session, but needs %+v", key, rt.need)
 			}
+			kind = api.CheckNone
 		case platform:
-			// The operator's routes need the operator flag alone: a session of
-			// no organisation has no read. What they reach through (*UI).shell
-			// (the breadcrumb's node, the update notice) is reached only for a
-			// session that has an organisation, whose role always reads, so
-			// the reach check below allows exactly those methods.
+			// The operator's routes need the operator flag alone: a session
+			// of no organisation has nothing else.
 			if rt.need != needPlatform {
-				t.Errorf("%s: a platform route needs %v, want %v", key, rt.need, needPlatform)
+				t.Errorf("%s: a platform route needs %+v, want %+v", key, rt.need, needPlatform)
 			}
 		default:
-			if !rt.need.Has(api.PermRead) && !(rt.need == needSession && sessionOnly[key]) {
-				t.Errorf("%s: needs %v, without read", key, rt.need)
+			switch kind {
+			case api.CheckOrg, api.CheckApp, api.CheckFilter:
+				if rt.need.perms == 0 {
+					t.Errorf("%s: a scoped route naming no permission", key)
+				}
+			case api.CheckMember, api.CheckOperator:
+			case api.CheckNone:
+				if !sessionOnly[key] {
+					t.Errorf("%s: needs only a session, and is not sessionOnly", key)
+				}
+			default:
+				t.Errorf("%s: need kind %v", key, kind)
+			}
+			if kind == api.CheckApp && !strings.Contains(rt.Pattern, "{app}") {
+				t.Errorf("%s: an app route without {app}", key)
 			}
 		}
 		reached := ix.ReachesAll("UI."+handlerName(rt.h), names)
 		for _, m := range slices.Sorted(maps.Keys(reached)) {
-			allowed := rt.need
-			if rt.guard == platform && slices.Contains(shellReads, m) {
-				allowed |= api.PermRead
-			}
-			if need := api.MethodPerms[m]; !allowed.Has(need) {
-				t.Errorf("%s needs %v but reaches (*api.Service).%s, which needs %v, through %s",
-					key, rt.need, m, need, strings.Join(reached[m], " → "))
+			c := api.MethodPerms[m]
+			if !uiCovers(kind, rt.need.perms, rt.guard == platform, c) {
+				t.Errorf("%s (%v %v) reaches (*api.Service).%s, which needs %v %q, through %s",
+					key, kind, rt.need.perms.Names(), m, c.Kind, c.Perm, strings.Join(reached[m], " → "))
 			}
 		}
 	}
@@ -103,7 +128,8 @@ func TestSessionWithoutPermIsRefused(t *testing.T) {
 	f := newUIFixture(t)
 	f.signIn(t)
 	f.ui.actorOf = func(_ context.Context, s session.Session) (api.Actor, error) {
-		return api.Actor{Org: s.Org, Name: "vera", Account: "acc-vera", Source: api.SourceUI, Perms: api.PermRead}, nil
+		return api.Actor{Org: s.Org, Name: "vera", Account: "acc-vera", Source: api.SourceUI, Access: authz.Principal{Org: s.Org, Account: "acc-vera",
+			Bindings: []authz.Binding{{Role: api.RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeOrg}}}}}, nil
 	}
 	if res := f.get(t, f.client, "/apps", nil); res.StatusCode != http.StatusOK {
 		t.Errorf("viewer GET /apps = %d, want 200", res.StatusCode)
@@ -159,7 +185,7 @@ func TestSessionActorFollowsTheRole(t *testing.T) {
 		t.Errorf("auth.refuse = %+v, want one by vera", es)
 	}
 	// Promoted without signing in again: the next request has the perms.
-	if err := f.st.SetMember(ctx, fixtureOrg, vera.ID, string(api.RoleDeployer)); err != nil {
+	if err := allApps(f.st, fixtureOrg).SetMember(ctx, vera.ID, string(api.RoleDeployer), ""); err != nil {
 		t.Fatal(err)
 	}
 	if res := f.post(t, "/apps/galerie/redeploy", url.Values{"deployment_id": {"x"}}); res.StatusCode == http.StatusForbidden {
@@ -167,7 +193,7 @@ func TestSessionActorFollowsTheRole(t *testing.T) {
 	}
 	// No longer a member (removed behind the session's back): the session
 	// is over, the next page is the sign-in.
-	if _, err := f.st.DB().Exec(`DELETE FROM members WHERE account_id=?`, vera.ID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `DELETE FROM members WHERE account_id=?`, vera.ID); err != nil {
 		t.Fatal(err)
 	}
 	res = f.get(t, f.client, "/apps", nil)
@@ -192,12 +218,12 @@ func TestPreAccountSessionIsDeletedOnFirstUse(t *testing.T) {
 	const cookie = "pre-accounts-session-cookie-value-0123456789"
 	h := sha256.Sum256([]byte(cookie))
 	now := time.Now().UnixNano()
-	if _, err := f.st.DB().Exec(`INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO sessions(org_id, id_hash, created_at, last_seen) VALUES(?,?,?,?)`,
 		fixtureOrg, hex.EncodeToString(h[:]), now, now); err != nil {
 		t.Fatal(err)
 	}
 	var acc string
-	if err := f.st.DB().QueryRow(`SELECT account_id FROM sessions`).Scan(&acc); err != nil || acc != "" {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT account_id FROM sessions`).Scan(&acc); err != nil || acc != "" {
 		t.Fatalf("a row made without an account has account_id %q, %v; want ''", acc, err)
 	}
 	req, _ := http.NewRequest(http.MethodGet, f.hs.URL+"/", nil)
@@ -211,7 +237,7 @@ func TestPreAccountSessionIsDeletedOnFirstUse(t *testing.T) {
 		t.Errorf("status %d to %q, want 303 to /sign-in", res.StatusCode, res.Header.Get("Location"))
 	}
 	var n int
-	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("%d sessions left, %v", n, err)
 	}
 }

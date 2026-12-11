@@ -72,7 +72,7 @@ func getPage(t *testing.T, f *secretsFixture, path string) string {
 func TestOverviewRenders(t *testing.T) {
 	f := newSecretsFixture(t)
 	overviewNode(t, f)
-	doms, err := f.svc.AppDomains(context.Background(), fixtureOrg)
+	doms, err := f.svc.AppDomains(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil || len(doms["galerie"]) == 0 {
 		t.Fatalf("galerie domains: %v, %v", doms, err)
 	}
@@ -368,7 +368,7 @@ func TestOverviewStreamDoesNotTouchSession(t *testing.T) {
 	f.signIn(t)
 	lastSeen := func() int64 {
 		var v int64
-		if err := f.st.Q().QueryRowContext(context.Background(), `SELECT last_seen FROM sessions`).Scan(&v); err != nil {
+		if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT last_seen FROM sessions`).Scan(&v); err != nil {
 			t.Fatal(err)
 		}
 		return v
@@ -431,7 +431,7 @@ func TestSparkCacheDoesNotHoldItsLockAcrossAFetch(t *testing.T) {
 	started := make(chan struct{}, 8)
 	var mu sync.Mutex
 	calls := map[string]int{}
-	fetch := func(ctx context.Context, org, app string, rng time.Duration) (api.Series, error) {
+	fetch := func(ctx context.Context, _ api.Actor, app string, rng time.Duration) (api.Series, error) {
 		mu.Lock()
 		calls[app]++
 		mu.Unlock()
@@ -440,12 +440,12 @@ func TestSparkCacheDoesNotHoldItsLockAcrossAFetch(t *testing.T) {
 		return api.Series{App: app}, nil
 	}
 	slow := make(chan map[string]api.Series, 1)
-	go func() { slow <- c.get(fetch, "org", []string{"a", "b"}) }()
+	go func() { slow <- c.get(fetch, api.Actor{Org: "org"}, []string{"a", "b"}) }()
 	<-started
 	<-started // both apps are fetching, in parallel
 
 	quick := make(chan map[string]api.Series, 1)
-	go func() { quick <- c.get(fetch, "org", []string{"a", "b", "c"}) }()
+	go func() { quick <- c.get(fetch, api.Actor{Org: "org"}, []string{"a", "b", "c"}) }()
 	// The other caller fetches only the app nobody has, and is not stuck
 	// behind a and b.
 	<-started

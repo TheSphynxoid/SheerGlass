@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/url"
 	"slices"
@@ -31,7 +32,7 @@ func held(t *testing.T, method, pattern string, path map[string]string, q url.Va
 // agentOf is an agent acting for account in org, with every scope.
 func agentOf(account string) Actor {
 	return Actor{Org: org, Name: "vera", Account: account, Source: "oauth", GrantID: "g1", ClientID: "c1", ClientName: "Claude Code",
-		Perms: PermRead | PermDeploy | PermWrite | PermSecrets}
+		Access: testAccess(org, account, RoleOwner, "read", "deploy", "write", "secrets")}
 }
 
 func assess(t *testing.T, f *fixture, a Actor, method string, req HeldRequest) Risk {
@@ -120,7 +121,7 @@ func specWith(t *testing.T, old, new string) string {
 func TestDeployRisk(t *testing.T) {
 	f := deployedGalerie(t)
 	markDone(t, f, "galerie")
-	deps, err := f.st.Deployments(context.Background(), org, "galerie")
+	deps, err := allApps(f.st, org).Deployments(context.Background(), "galerie")
 	if err != nil || len(deps) == 0 {
 		t.Fatal(deps, err)
 	}
@@ -178,7 +179,7 @@ func TestDeployRisk(t *testing.T) {
 	}
 	old := store.Deployment{ID: "dp-old", OrgID: org, App: "galerie", SpecVersion: deps[0].SpecVersion, State: DeployDone,
 		Images: newImages, StartedAt: time.Now().Add(-time.Hour), FinishedAt: time.Now().Add(-time.Hour)}
-	if err := f.st.PutDeployment(context.Background(), old); err != nil {
+	if err := allApps(f.st, "default").PutDeployment(context.Background(), old); err != nil {
 		t.Fatal(err)
 	}
 	if r := rd("dp-old"); !r.Risky {
@@ -204,7 +205,7 @@ func TestRunRisk(t *testing.T) {
 	if r := run(req); !r.Risky {
 		t.Error("an argv never run: not risky")
 	}
-	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", reqKey(req)); err != nil {
+	if err := allApps(f.st, org).RecordCommand(ctx, acc.ID, "galerie", reqKey(req)); err != nil {
 		t.Fatal(err)
 	}
 	r := run(req)
@@ -220,7 +221,7 @@ func TestRunRisk(t *testing.T) {
 	if !run(withSecret).Risky {
 		t.Error("a known argv given a new secret: not risky")
 	}
-	if err := f.st.RecordCommand(ctx, org, acc.ID, "galerie", commandKey("api", req.Command, []string{"B", "A"}, nil)); err != nil {
+	if err := allApps(f.st, org).RecordCommand(ctx, acc.ID, "galerie", commandKey("api", req.Command, []string{"B", "A"}, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if r := run(RunRequest{Service: "api", Command: req.Command, Secrets: []string{"A", "B"}}); r.Risky {
@@ -253,10 +254,10 @@ func TestStartRunRecordsTheCommand(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
 	acc := putMember(t, f.st, org, "vera", RoleAdmin, false)
-	a := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "test", Perms: PermRead | PermDeploy | PermSecrets}
+	a := Actor{Org: org, Name: "vera", Account: acc.ID, Source: "test", Access: testAccess(org, acc.ID, RoleAdmin, "read", "deploy", "secrets")}
 	req := RunRequest{Service: "api", Command: []string{"rake", "db:migrate"}}
 	known := func() bool {
-		ok, err := f.st.KnownCommand(ctx, org, acc.ID, "galerie", reqKey(req))
+		ok, err := allApps(f.st, org).KnownCommand(ctx, acc.ID, "galerie", reqKey(req))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -336,13 +337,13 @@ func TestSetSecretAndOthersRisk(t *testing.T) {
 	if r := set("_platform"); !r.Risky {
 		t.Error("a platform secret is not risky")
 	}
-	for _, m := range []string{"RevealSecret", "CopyOut", "SetBackupSecret", "DeleteOrg", "SetMemberRole", "RemoveMember",
-		"LeaveOrg", "SetDomain", "ResetDomain", "DeleteDNS"} {
+	for _, m := range []string{"RevealSecret", "CopyOut", "SetBackupSecret", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember",
+		"LeaveOrg", "SetDomain", "ResetDomain", "DeleteDNS", "CreateOrg"} {
 		if r := assess(t, f, a, m, HeldRequest{}); !r.Risky || r.Summary == "" {
 			t.Errorf("%s: %+v, want risky with a summary", m, r)
 		}
 	}
-	for _, m := range []string{"Apps", "SetEnv", "StopRun", "CreateOrg"} {
+	for _, m := range []string{"Apps", "SetEnv", "StopRun", "RenameOrg"} {
 		if r := assess(t, f, a, m, HeldRequest{}); r.Risky {
 			t.Errorf("%s is risky", m)
 		}
@@ -443,5 +444,33 @@ func TestSummariesCarryNoValues(t *testing.T) {
 		if r, err := f.srv.Service().assessRisk(context.Background(), a, m, HeldRequest{}); err == nil && strings.Contains(r.Summary, v) {
 			t.Errorf("%s: %q", m, r.Summary)
 		}
+	}
+}
+
+// An agent's request to create an organisation is held for the person's
+// approval, and creates nothing until then; the person's own is not.
+func TestAgentCreateOrgHeld(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	code, _, body := h.call(t, h.agent.Token, "POST", "/v1/orgs", `{"slug":"acme","name":"Acme"}`, nil)
+	if code != 403 || !strings.Contains(body, "approval_required") {
+		t.Fatalf("agent create org = %d %s, want held", code, body)
+	}
+	if _, err := h.st.OrgBySlug(ctx, "acme"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("acme after the agent's held request: %v", err)
+	}
+	if r := assess(t, h.fixture, agentOf(h.person.ID), "CreateOrg", HeldRequest{}); !r.Risky || r.Summary != "create an organisation" {
+		t.Errorf("risk = %+v", r)
+	}
+	code, _, body = h.call(t, h.own, "POST", "/v1/orgs", `{"slug":"acme","name":"Acme"}`, nil)
+	if code != 201 {
+		t.Fatalf("person create org = %d %s, want 201", code, body)
+	}
+	o, err := h.st.OrgBySlug(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, err := allApps(h.st, o.ID).Member(ctx, h.person.ID); err != nil || m.Role != string(RoleOwner) {
+		t.Errorf("creator in acme = %+v, %v", m, err)
 	}
 }

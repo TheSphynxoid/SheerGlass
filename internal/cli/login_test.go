@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -69,17 +70,19 @@ func uriSecret(t *testing.T, uri string) []byte {
 	return s
 }
 
-// signInServer is a real API server with a vault and a fake clock, and a
-// CLI configured for it whose token file does not exist yet.
+// signInServer is a real API server with a vault and a fake clock (and
+// what opts change of its options), and a CLI configured for it whose
+// token file does not exist yet.
 type signInServer struct {
 	srv   *api.Server
 	h     *harness
 	svc   *api.Service
 	st    *store.Store
+	log   *audit.Log
 	clock *fakeClock
 }
 
-func newSignInServer(t *testing.T) *signInServer {
+func newSignInServer(t *testing.T, opts ...func(*api.Options)) *signInServer {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -94,7 +97,11 @@ func newSignInServer(t *testing.T) *signInServer {
 		t.Fatal(err)
 	}
 	clock := &fakeClock{t: time.Now().UTC().Truncate(time.Second)} // tokens expire by the real clock
-	srv := api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(st, log, master), Now: clock.Now})
+	o := api.Options{Store: st, Audit: log, Vault: secrets.New(log, master), Now: clock.Now}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	srv := api.New(o)
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	if _, err := st.EnsureOrg(ctx, api.DefaultOrg); err != nil {
@@ -107,7 +114,7 @@ func newSignInServer(t *testing.T) *signInServer {
 	}
 	h := &harness{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, runner: &fakeRunner{}, url: hs.URL, tokenFile: tokenFile}
 	h.cli = &CLI{Stdin: strings.NewReader(""), Stdout: h.stdout, Stderr: h.stderr, Runner: h.runner, ConfigPath: cfg, PollInterval: time.Millisecond}
-	return &signInServer{srv: srv, h: h, svc: srv.Service(), st: st, clock: clock}
+	return &signInServer{srv: srv, h: h, svc: srv.Service(), st: st, log: log, clock: clock}
 }
 
 const loginPassword = "correct horse battery staple"
@@ -118,7 +125,7 @@ const loginPassword = "correct horse battery staple"
 func (s *signInServer) account(t *testing.T, name string, role api.Role) []byte {
 	t.Helper()
 	ctx := context.Background()
-	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), role)
+	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), api.InviteRequest{Role: role})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +192,7 @@ func TestLoginWritesToken(t *testing.T) {
 	}
 	checkTokenFile(t, s.h.tokenFile)
 	a := s.tokenOrg(t)
-	if a.Name != "dana" || a.Org != api.DefaultOrg || a.Perms != api.RoleDeployer.Perms() {
+	if a.Name != "dana" || a.Org != api.DefaultOrg || !holdsRole(a, api.RoleDeployer) {
 		t.Errorf("token acts as %+v", a)
 	}
 	tok, _ := os.ReadFile(s.h.tokenFile)
@@ -217,14 +224,14 @@ func TestOrgUseSignsInToAnotherOrg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.st.SetMember(ctx, acme.ID, acc.ID, string(api.RoleAdmin)); err != nil {
+	if err := allApps(s.st, acme.ID).SetMember(ctx, acc.ID, string(api.RoleAdmin), ""); err != nil {
 		t.Fatal(err)
 	}
 	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
 	if code := s.h.run("org", "use", "acme"); code != 0 {
 		t.Fatalf("exit %d: %s", code, s.h.stderr)
 	}
-	if a := s.tokenOrg(t); a.Org != acme.ID || a.Perms != api.RoleAdmin.Perms() {
+	if a := s.tokenOrg(t); a.Org != acme.ID || !holdsRole(a, api.RoleAdmin) {
 		t.Errorf("token acts as %+v, want an admin of acme", a)
 	}
 	s.clock.Add(30 * time.Second)
@@ -271,7 +278,7 @@ func (w *uriWatcher) String() string {
 func TestAcceptInviteCommand(t *testing.T) {
 	s := newSignInServer(t)
 	ctx := context.Background()
-	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), api.RoleViewer)
+	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(api.DefaultOrg, audit.SourceCLI), api.InviteRequest{Role: api.RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +306,7 @@ func TestAcceptInviteCommand(t *testing.T) {
 		t.Errorf("stdout = %q", stdout)
 	}
 	checkTokenFile(t, s.h.tokenFile)
-	if a := s.tokenOrg(t); a.Name != "vic" || a.Perms != api.RoleViewer.Perms() {
+	if a := s.tokenOrg(t); a.Name != "vic" || !holdsRole(a, api.RoleViewer) {
 		t.Errorf("token acts as %+v", a)
 	}
 	if strings.Contains(stdout+s.h.stderr.String(), loginPassword) {
@@ -397,5 +404,147 @@ func TestAccountRotateTOTP(t *testing.T) {
 	s.h.cli.Stdin = strings.NewReader("wrong password here\n123456\n")
 	if code := s.h.run("account", "rotate-totp"); code == 0 || !strings.Contains(s.h.stderr.String(), "refused") {
 		t.Errorf("a wrong password: exit %d, stderr %q", code, s.h.stderr)
+	}
+}
+
+// holdsRole reports whether a holds exactly role r's permissions in its
+// organisation, at organisation scope.
+func holdsRole(a api.Actor, r api.Role) bool {
+	want, _ := authz.BuiltinRole(r)
+	for _, p := range authz.All() {
+		if a.Holds(p) != want.Has(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// Signed in, accept-invite joins the invite's organisation with the
+// account's own token: nothing is asked, no account is made, the token
+// file is unchanged, and the account is a member of both. The used code
+// is then refused.
+func TestAcceptInviteJoinsWhenSignedIn(t *testing.T) {
+	s := newSignInServer(t)
+	ctx := context.Background()
+	secret := s.account(t, "dana", api.RoleDeployer)
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if c := s.h.run("login"); c != 0 {
+		t.Fatalf("login: exit %d: %s", c, s.h.stderr)
+	}
+	before, err := os.ReadFile(s.h.tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acme, err := s.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := s.svc.CreateInvite(ctx, api.OwnerActor(acme.ID, audit.SourceCLI), api.InviteRequest{Role: api.RoleViewer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.h.cli.Stdin = strings.NewReader("")
+	s.h.stdout.Reset()
+	if c := s.h.run("accept-invite", code); c != 0 {
+		t.Fatalf("join: exit %d: %s", c, s.h.stderr)
+	}
+	if out := s.h.stdout.String(); !strings.Contains(out, "You joined Acme (acme)") || !strings.Contains(out, "org use acme") || strings.Contains(out, code) {
+		t.Errorf("stdout = %q", out)
+	}
+	if after, _ := os.ReadFile(s.h.tokenFile); string(after) != string(before) {
+		t.Error("the join changed the token file")
+	}
+	acc, err := s.st.AccountByName(ctx, "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ms, err := s.st.Memberships(ctx, acc.ID); err != nil || len(ms) != 2 {
+		t.Errorf("memberships = %+v, %v", ms, err)
+	}
+	s.h.stderr.Reset()
+	if c := s.h.run("accept-invite", code); c == 0 || !strings.Contains(s.h.stderr.String(), "invalid invite") || strings.Contains(s.h.stderr.String(), code) {
+		t.Errorf("second join: exit %d, %s", c, s.h.stderr)
+	}
+}
+
+// A member whose roles are all on apps signs in with the CLI: the token
+// carries the scopes of its roles and acts within its bindings alone. It
+// reaches its app, answers another app exactly as one that does not
+// exist, and is refused at organisation scope. A member with no binding
+// at all gets no token.
+func TestLoginAppScopedMember(t *testing.T) {
+	s := newSignInServer(t)
+	ctx := context.Background()
+	for _, app := range []string{"x", "y"} {
+		if _, err := allApps(s.st, api.DefaultOrg).EnsureApp(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := s.account(t, "pat", api.RoleViewer)
+	owner := api.OwnerActor(api.DefaultOrg, audit.SourceCLI)
+	for _, app := range []string{"x", "y"} {
+		if err := s.svc.SetSecret(ctx, owner, app, "KEY", "value-of-"+app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.svc.SetMemberAccess(ctx, owner, "pat", api.AccessRequest{Role: api.RoleDeployer, Apps: []string{"x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.svc.RemoveMemberAccess(ctx, owner, "pat", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.h.cli.Stdin = strings.NewReader("pat\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("login"); code != 0 {
+		t.Fatalf("login of an app-scoped member: exit %d: %s", code, s.h.stderr)
+	}
+	a := s.tokenOrg(t)
+	deploy := api.Check{Perm: authz.Deploy, Kind: api.CheckApp}
+	if err := s.svc.Admit(ctx, a, deploy, "x"); err != nil {
+		t.Errorf("deploying x: %v", err)
+	}
+	for _, app := range []string{"y", "nosuch"} {
+		if err := s.svc.Admit(ctx, a, deploy, app); err == nil || err.Error() != `app "`+app+`" not found` {
+			t.Errorf("deploying %s: %v, want %s not found", app, err, app)
+		}
+	}
+	// Through the CLI and the API: x is served, y answers as nosuch does,
+	// and the organisation's settings are refused at organisation scope.
+	run := func(args ...string) (int, string) {
+		s.h.stdout.Reset()
+		s.h.stderr.Reset()
+		code := s.h.run(args...)
+		return code, s.h.stdout.String() + s.h.stderr.String()
+	}
+	if code, out := run("secret", "list", "x"); code != 0 {
+		t.Errorf("secret list x: exit %d: %s", code, out)
+	}
+	_, outY := run("secret", "list", "y")
+	_, outN := run("secret", "list", "nosuch")
+	if !strings.Contains(outY, `app "y" not found`) || strings.ReplaceAll(outY, `"y"`, `"nosuch"`) != outN {
+		t.Errorf("secret list y = %q, nosuch = %q: want the same not found", outY, outN)
+	}
+	if code, out := run("settings", "list"); code == 0 || !strings.Contains(out, "403") || !strings.Contains(out, "at organisation scope") {
+		t.Errorf("settings list: exit %d: %s, want 403 at organisation scope", code, out)
+	}
+	if code, out := run("roles"); code != 0 {
+		t.Errorf("roles: exit %d: %s", code, out)
+	}
+
+	// No binding at all (a members row alone): no token.
+	nosecret := s.account(t, "nob", api.RoleViewer)
+	nob, err := s.st.AccountByName(ctx, "nob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(s.st, "test").ExecContext(ctx, `DELETE FROM role_bindings WHERE principal_id=?`, nob.ID); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(s.h.tokenFile)
+	s.h.cli.Stdin = strings.NewReader("nob\n" + loginPassword + "\n" + totpCode(nosecret, s.clock.Now()) + "\n")
+	if code, out := run("login"); code == 0 || !strings.Contains(out, "allows no token") {
+		t.Errorf("login with no binding: exit %d: %s, want allows no token", code, out)
+	}
+	if after, _ := os.ReadFile(s.h.tokenFile); string(after) != string(before) {
+		t.Error("a refused login changed the token file")
 	}
 }

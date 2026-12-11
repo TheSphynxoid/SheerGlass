@@ -45,14 +45,14 @@ func newStoreFixture(t *testing.T) storeFixture {
 		t.Fatal(err)
 	}
 	log := audit.New(st)
-	vault := secrets.New(st, log, master)
-	return storeFixture{s: NewStore(st, vault, log), st: st, vault: vault, log: log}
+	vault := secrets.New(log, master)
+	return storeFixture{s: NewStore(vault, log), st: st, vault: vault, log: log}
 }
 
 func (f storeFixture) rowCount(t *testing.T, org string) int {
 	t.Helper()
 	var n int
-	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM settings WHERE org_id=?`, org).Scan(&n); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings WHERE org_id=?`, org).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -60,7 +60,7 @@ func (f storeFixture) rowCount(t *testing.T, org string) int {
 
 func (f storeFixture) entries(t *testing.T, org, action string) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), org, audit.Filter{Action: action})
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func (f storeFixture) entries(t *testing.T, org, action string) []audit.Entry {
 func TestCommitIsOneGroupOneTxOneEntry(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := audit.WithSource(context.Background(), audit.SourceUI)
-	snap, changes, err := f.s.Commit(ctx, "owner", "default", vals(t,
+	snap, changes, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t,
 		"ingress.node", "box",
 		"ingress.local_port", 18081,
 		"ingress.caddy_image", "caddy:2.9",
@@ -108,7 +108,7 @@ func TestCommitIsOneGroupOneTxOneEntry(t *testing.T) {
 	}
 
 	// Load sees the same.
-	got, rows, err := f.s.Load(context.Background(), "default")
+	got, rows, err := f.s.Load(context.Background(), allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestCommitIsOneGroupOneTxOneEntry(t *testing.T) {
 	}
 
 	// Saving the same values again changes nothing and audits nothing.
-	_, changes, err = f.s.Commit(ctx, "owner", "default", vals(t, "ingress.node", "box"))
+	_, changes, err = f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "ingress.node", "box"))
 	if err != nil || len(changes) != 0 {
 		t.Fatalf("unchanged save: changes = %+v, err = %v", changes, err)
 	}
@@ -129,7 +129,7 @@ func TestCommitIsOneGroupOneTxOneEntry(t *testing.T) {
 
 func TestCommitRefusesMixedGroups(t *testing.T) {
 	f := newStoreFixture(t)
-	_, _, err := f.s.Commit(context.Background(), "owner", "default", vals(t,
+	_, _, err := f.s.Commit(context.Background(), "owner", allApps(f.st, "default"), vals(t,
 		"cloudflare.account_id", "0123456789abcdef0123456789abcdef",
 		"ingress.node", "box",
 	))
@@ -148,11 +148,11 @@ func TestCommitRefusesMixedGroups(t *testing.T) {
 
 func TestCommitRefusesUnknownAndEmpty(t *testing.T) {
 	f := newStoreFixture(t)
-	if _, _, err := f.s.Commit(context.Background(), "owner", "default", vals(t, "ingress.nope", 1)); err == nil ||
+	if _, _, err := f.s.Commit(context.Background(), "owner", allApps(f.st, "default"), vals(t, "ingress.nope", 1)); err == nil ||
 		!strings.Contains(err.Error(), "ingress.nope") {
 		t.Fatalf("unknown key err = %v", err)
 	}
-	if _, _, err := f.s.Commit(context.Background(), "owner", "default", nil); err == nil {
+	if _, _, err := f.s.Commit(context.Background(), "owner", allApps(f.st, "default"), nil); err == nil {
 		t.Fatal("empty save accepted")
 	}
 }
@@ -160,10 +160,10 @@ func TestCommitRefusesUnknownAndEmpty(t *testing.T) {
 func TestNullResetsToDefault(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	if _, _, err := f.s.Commit(ctx, "owner", "default", vals(t, "ingress.local_port", 19000)); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "ingress.local_port", 19000)); err != nil {
 		t.Fatal(err)
 	}
-	snap, changes, err := f.s.Commit(ctx, "owner", "default",
+	snap, changes, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"),
 		map[string]json.RawMessage{"ingress.local_port": json.RawMessage("null")})
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +189,7 @@ func TestNullResetsToDefault(t *testing.T) {
 
 func TestInvalidGroupWritesNothing(t *testing.T) {
 	f := newStoreFixture(t)
-	_, _, err := f.s.Commit(context.Background(), "owner", "default", vals(t,
+	_, _, err := f.s.Commit(context.Background(), "owner", allApps(f.st, "default"), vals(t,
 		"ingress.node", "box",
 		"ingress.edge_subnet", "10.0.0.0/30",
 		"ingress.local_port", 18081,
@@ -219,7 +219,7 @@ func leaks(t *testing.T, f storeFixture, org string, extra ...any) []string {
 			where = append(where, fmt.Sprintf("audit entry %d (%s)", e.Seq, e.Action))
 		}
 	}
-	rows, err := f.st.DB().Query(`SELECT key, value FROM settings`)
+	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT key, value FROM settings`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func leaks(t *testing.T, f storeFixture, org string, extra ...any) []string {
 func TestSecretSettingGoesToVault(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	snap, changes, err := f.s.Commit(ctx, "owner", "default", vals(t,
+	snap, changes, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t,
 		"cloudflare.api_token", testToken,
 		"cloudflare.account_id", "0123456789abcdef0123456789abcdef",
 	))
@@ -254,12 +254,12 @@ func TestSecretSettingGoesToVault(t *testing.T) {
 	if !snap.Cloudflare.TokenSet {
 		t.Fatal("snapshot: token not set")
 	}
-	got, err := f.vault.Resolve(ctx, "default", PlatformApp, "CLOUDFLARE_API_TOKEN")
+	got, err := f.vault.Resolve(ctx, allApps(f.st, "default"), PlatformApp, "CLOUDFLARE_API_TOKEN")
 	if err != nil || got != testToken {
 		t.Fatalf("vault _platform/CLOUDFLARE_API_TOKEN holds the token = %v, err = %v", got == testToken, err)
 	}
 	var n int
-	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM settings WHERE key='cloudflare.api_token'`).Scan(&n); err != nil || n != 0 {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings WHERE key='cloudflare.api_token'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("settings rows for the token = %d, %v", n, err)
 	}
 	if n := f.rowCount(t, "default"); n != 1 {
@@ -299,7 +299,7 @@ func TestSecretSettingGoesToVault(t *testing.T) {
 		t.Fatalf("token found in: %s", strings.Join(w, ", "))
 	}
 	// Load reports it set from the vault.
-	loaded, rows, err := f.s.Load(ctx, "default")
+	loaded, rows, err := f.s.Load(ctx, allApps(f.st, "default"))
 	if err != nil || !loaded.Cloudflare.TokenSet {
 		t.Fatalf("load: token set = %v, err = %v", loaded != nil && loaded.Cloudflare.TokenSet, err)
 	}
@@ -311,7 +311,7 @@ func TestSecretSettingGoesToVault(t *testing.T) {
 func TestSecretSettingErrorsNeverQuoteValue(t *testing.T) {
 	f := newStoreFixture(t)
 	// A secret given as a non-string, with a non-secret error alongside.
-	_, _, err := f.s.Commit(context.Background(), "owner", "default", map[string]json.RawMessage{
+	_, _, err := f.s.Commit(context.Background(), "owner", allApps(f.st, "default"), map[string]json.RawMessage{
 		"cloudflare.api_token":  json.RawMessage(`{"t":"` + testToken + `"}`),
 		"cloudflare.account_id": json.RawMessage(`"not an id!"`),
 	})
@@ -321,7 +321,7 @@ func TestSecretSettingErrorsNeverQuoteValue(t *testing.T) {
 	if w := leaks(t, f, "default", err); len(w) > 0 {
 		t.Fatalf("token found in: %s", strings.Join(w, ", "))
 	}
-	if _, err := f.vault.Resolve(context.Background(), "default", PlatformApp, "CLOUDFLARE_API_TOKEN"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.vault.Resolve(context.Background(), allApps(f.st, "default"), PlatformApp, "CLOUDFLARE_API_TOKEN"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("vault holds a value after a refused save: %v", err)
 	}
 }
@@ -329,26 +329,26 @@ func TestSecretSettingErrorsNeverQuoteValue(t *testing.T) {
 func TestSecretSettingCannotReset(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	if _, _, err := f.s.Commit(ctx, "owner", "default", vals(t, "cloudflare.api_token", testToken)); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "cloudflare.api_token", testToken)); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := f.s.Commit(ctx, "owner", "default",
+	_, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"),
 		map[string]json.RawMessage{"cloudflare.api_token": json.RawMessage("null")})
 	if !errors.Is(err, ErrSetOnly) || !strings.Contains(err.Error(), "cloudflare.api_token") {
 		t.Fatalf("err = %v, want ErrSetOnly naming the key", err)
 	}
-	if got, err := f.vault.Resolve(ctx, "default", PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != testToken {
+	if got, err := f.vault.Resolve(ctx, allApps(f.st, "default"), PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != testToken {
 		t.Fatalf("token kept = %v, err = %v", got == testToken, err)
 	}
 }
 
 func TestReadOnlyRefused(t *testing.T) {
 	f := newStoreFixture(t)
-	_, _, err := f.s.Commit(context.Background(), "owner", "default", vals(t, "backup.recovery_key_confirmed", true))
+	_, _, err := f.s.Commit(context.Background(), "owner", allApps(f.st, "default"), vals(t, "backup.recovery_key_confirmed", true))
 	if !errors.Is(err, ErrReadOnly) || !strings.Contains(err.Error(), "backup.recovery_key_confirmed") {
 		t.Fatalf("err = %v, want ErrReadOnly naming the key", err)
 	}
-	if _, _, err := f.s.Propose(context.Background(), "default", vals(t, "backup.recovery_key_confirmed", true)); !errors.Is(err, ErrReadOnly) {
+	if _, _, err := f.s.Propose(context.Background(), allApps(f.st, "default"), vals(t, "backup.recovery_key_confirmed", true)); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("propose err = %v", err)
 	}
 	if n := f.rowCount(t, "default"); n != 0 {
@@ -359,7 +359,7 @@ func TestReadOnlyRefused(t *testing.T) {
 func TestProposeWritesNothing(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	snap, changes, err := f.s.Propose(ctx, "default", vals(t, "domain", "example.test", "registry", "ghcr.io/example"))
+	snap, changes, err := f.s.Propose(ctx, allApps(f.st, "default"), vals(t, "domain", "example.test", "registry", "ghcr.io/example"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestProposeWritesNothing(t *testing.T) {
 	if es := f.entries(t, "default", ""); len(es) != 0 {
 		t.Fatalf("audit entries = %d", len(es))
 	}
-	if _, _, err := f.s.Propose(ctx, "default", vals(t, "domain", "not a domain")); err == nil {
+	if _, _, err := f.s.Propose(ctx, allApps(f.st, "default"), vals(t, "domain", "not a domain")); err == nil {
 		t.Fatal("propose accepted a bad domain")
 	}
 }
@@ -380,20 +380,20 @@ func TestProposeWritesNothing(t *testing.T) {
 func TestOrgIsolation(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	if _, _, err := f.s.Commit(ctx, "owner", "a", vals(t, "domain", "a.example.test")); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "a"), vals(t, "domain", "a.example.test")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.Commit(ctx, "owner", "a", vals(t, "cloudflare.api_token", testToken)); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "a"), vals(t, "cloudflare.api_token", testToken)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.Commit(ctx, "owner", "b", vals(t, "domain", "b.example.test")); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "b"), vals(t, "domain", "b.example.test")); err != nil {
 		t.Fatal(err)
 	}
-	sa, ra, err := f.s.Load(ctx, "a")
+	sa, ra, err := f.s.Load(ctx, allApps(f.st, "a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sb, rb, err := f.s.Load(ctx, "b")
+	sb, rb, err := f.s.Load(ctx, allApps(f.st, "b"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,12 +403,12 @@ func TestOrgIsolation(t *testing.T) {
 	if !sa.Cloudflare.TokenSet || sb.Cloudflare.TokenSet {
 		t.Fatalf("token set: a = %v, b = %v", sa.Cloudflare.TokenSet, sb.Cloudflare.TokenSet)
 	}
-	sc, rc, err := f.s.Load(ctx, "c")
+	sc, rc, err := f.s.Load(ctx, allApps(f.st, "c"))
 	if err != nil || sc.Domain != "" || len(rc) != 0 {
 		t.Fatalf("c = %+v %v %v", sc, rc, err)
 	}
 	for org, want := range map[string]bool{"a": false, "b": false, "c": true} {
-		if empty, err := f.s.Empty(ctx, org); err != nil || empty != want {
+		if empty, err := f.s.Empty(ctx, allApps(f.st, org)); err != nil || empty != want {
 			t.Errorf("Empty(%s) = %v, %v; want %v", org, empty, err, want)
 		}
 	}
@@ -420,16 +420,16 @@ func TestOrgIsolation(t *testing.T) {
 func TestImported(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	if ok, err := f.s.Imported(ctx, "default"); err != nil || ok {
+	if ok, err := f.s.Imported(ctx, allApps(f.st, "default")); err != nil || ok {
 		t.Fatalf("before = %v, %v", ok, err)
 	}
 	if _, err := f.log.Append(ctx, audit.Entry{OrgID: "default", Actor: "sheerglass", Action: "settings.imported"}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := f.s.Imported(ctx, "default"); err != nil || !ok {
+	if ok, err := f.s.Imported(ctx, allApps(f.st, "default")); err != nil || !ok {
 		t.Fatalf("after = %v, %v", ok, err)
 	}
-	if ok, err := f.s.Imported(ctx, "other"); err != nil || ok {
+	if ok, err := f.s.Imported(ctx, allApps(f.st, "other")); err != nil || ok {
 		t.Fatalf("other org = %v, %v", ok, err)
 	}
 }
@@ -448,19 +448,19 @@ func TestServerScopeIsIngressPublicTelemetryAndAutoPatch(t *testing.T) {
 func TestHolderServerScopeFromDefaultOrg(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	if _, _, err := f.s.Commit(ctx, "owner", "default", vals(t, "ingress.node", "box", "ingress.local_port", 18081)); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "ingress.node", "box", "ingress.local_port", 18081)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.Commit(ctx, "owner", "default", vals(t, "telemetry.enabled", false, "telemetry.vm_port", 18500)); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "telemetry.enabled", false, "telemetry.vm_port", 18500)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.Commit(ctx, "owner", "acme", vals(t, "ingress.node", "elsewhere")); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "acme"), vals(t, "ingress.node", "elsewhere")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.Commit(ctx, "owner", "acme", vals(t, "domain", "acme.example.test")); err != nil {
+	if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "acme"), vals(t, "domain", "acme.example.test")); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHolder("default", f.s.Snapshot)
+	h := NewHolder("default", f.snapshot)
 	s, err := h.For(ctx, "acme")
 	if err != nil {
 		t.Fatal(err)
@@ -475,7 +475,7 @@ func TestHolderServerScopeFromDefaultOrg(t *testing.T) {
 		t.Fatal("For returned a new snapshot without a change")
 	}
 	// A swap of the default org reaches every org's server scope.
-	def, _, err := f.s.Commit(ctx, "owner", "default", vals(t, "ingress.node", "edge"))
+	def, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "ingress.node", "edge"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +485,7 @@ func TestHolderServerScopeFromDefaultOrg(t *testing.T) {
 		t.Fatalf("after default swap: %+v, %v", s2, err)
 	}
 	// An org's own swap keeps the default's server scope.
-	own, _, err := f.s.Commit(ctx, "owner", "acme", vals(t, "domain", "new.acme.example.test"))
+	own, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "acme"), vals(t, "domain", "new.acme.example.test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +512,7 @@ func TestHolderLoadError(t *testing.T) {
 func (f storeFixture) localPortRow(t *testing.T, org string) string {
 	t.Helper()
 	var v string
-	err := f.st.DB().QueryRow(`SELECT value FROM settings WHERE org_id=? AND key='ingress.local_port'`, org).Scan(&v)
+	err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='ingress.local_port'`, org).Scan(&v)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
@@ -525,11 +525,11 @@ func (f storeFixture) localPortRow(t *testing.T, org string) string {
 func TestSaveSerialisesCommitSwapAndApply(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	h := NewHolder("default", f.s.Snapshot)
+	h := NewHolder("default", f.snapshot)
 	inA, release := make(chan struct{}), make(chan struct{})
 	aDone := make(chan error, 1)
 	go func() {
-		_, _, err := f.s.Save(ctx, "owner", "default", vals(t, "ingress.local_port", 20001), h,
+		_, _, err := f.s.Save(ctx, "owner", allApps(f.st, "default"), vals(t, "ingress.local_port", 20001), h,
 			func(old, snap *Snapshot, _ []Change) {
 				if old.Ingress.LocalPort != config.DefaultIngressLocalPort || snap.Ingress.LocalPort != 20001 {
 					t.Errorf("A's apply: old %d, new %d", old.Ingress.LocalPort, snap.Ingress.LocalPort)
@@ -548,7 +548,7 @@ func TestSaveSerialisesCommitSwapAndApply(t *testing.T) {
 	bApplied := make(chan struct{})
 	var bOld int
 	go func() {
-		_, _, err := f.s.Save(ctx, "owner", "default", vals(t, "ingress.local_port", 20002), h,
+		_, _, err := f.s.Save(ctx, "owner", allApps(f.st, "default"), vals(t, "ingress.local_port", 20002), h,
 			func(old, _ *Snapshot, _ []Change) {
 				bOld = old.Ingress.LocalPort
 				close(bApplied)
@@ -591,7 +591,7 @@ func TestSaveSerialisesCommitSwapAndApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, _, err := f.s.Load(ctx, "default")
+	db, _, err := f.s.Load(ctx, allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,8 +603,8 @@ func TestSaveSerialisesCommitSwapAndApply(t *testing.T) {
 func TestSaveSkipsRefusedAndNoOpSaves(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	h := NewHolder("default", f.s.Snapshot)
-	if _, _, err := f.s.Save(ctx, "owner", "default", vals(t, "domain", "example.test"), h, nil); err != nil {
+	h := NewHolder("default", f.snapshot)
+	if _, _, err := f.s.Save(ctx, "owner", allApps(f.st, "default"), vals(t, "domain", "example.test"), h, nil); err != nil {
 		t.Fatal(err)
 	}
 	before, err := h.For(ctx, "default")
@@ -613,10 +613,10 @@ func TestSaveSkipsRefusedAndNoOpSaves(t *testing.T) {
 	}
 	called := false
 	then := func(_, _ *Snapshot, _ []Change) { called = true }
-	if _, _, err := f.s.Save(ctx, "owner", "default", vals(t, "domain", "bad domain"), h, then); err == nil || called {
+	if _, _, err := f.s.Save(ctx, "owner", allApps(f.st, "default"), vals(t, "domain", "bad domain"), h, then); err == nil || called {
 		t.Fatalf("refused save: err = %v, then called = %v", err, called)
 	}
-	_, changes, err := f.s.Save(ctx, "owner", "default", vals(t, "domain", "example.test"), h, then)
+	_, changes, err := f.s.Save(ctx, "owner", allApps(f.st, "default"), vals(t, "domain", "example.test"), h, then)
 	if err != nil || len(changes) != 0 || called {
 		t.Fatalf("no-op save: changes = %+v, err = %v, then called = %v", changes, err, called)
 	}
@@ -630,11 +630,11 @@ func TestCommitRollsBackAfterVaultWrite(t *testing.T) {
 	ctx := context.Background()
 	// The settings.change append is the last write of a commit; make it
 	// fail after the row and the vault write (with its secret.set entry).
-	if _, err := f.st.DB().Exec(`CREATE TRIGGER fail_settings_change BEFORE INSERT ON audit
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `CREATE TRIGGER fail_settings_change BEFORE INSERT ON audit
 		WHEN NEW.action = 'settings.change' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := f.s.Commit(ctx, "owner", "default", vals(t,
+	_, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t,
 		"cloudflare.account_id", "0123456789abcdef0123456789abcdef",
 		"cloudflare.api_token", testToken,
 	))
@@ -647,7 +647,7 @@ func TestCommitRollsBackAfterVaultWrite(t *testing.T) {
 	if n := f.rowCount(t, "default"); n != 0 {
 		t.Fatalf("rows = %d, want 0", n)
 	}
-	if _, err := f.vault.Resolve(ctx, "default", PlatformApp, "CLOUDFLARE_API_TOKEN"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.vault.Resolve(ctx, allApps(f.st, "default"), PlatformApp, "CLOUDFLARE_API_TOKEN"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("vault holds the token after the rollback: err = %v", err)
 	}
 	if es := f.entries(t, "default", ""); len(es) != 0 {
@@ -668,16 +668,16 @@ func TestRefusedSaveIsErrInvalid(t *testing.T) {
 		"read-only":  vals(t, "backup.recovery_key_confirmed", true),
 		"cross-key":  vals(t, "cloudflare.enabled", true),
 	} {
-		if _, _, err := f.s.Propose(ctx, "default", values); !errors.Is(err, ErrInvalid) {
+		if _, _, err := f.s.Propose(ctx, allApps(f.st, "default"), values); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
 		}
 	}
-	if _, _, err := f.s.Propose(ctx, "default", vals(t, "domain", "example.com")); err != nil {
+	if _, _, err := f.s.Propose(ctx, allApps(f.st, "default"), vals(t, "domain", "example.com")); err != nil {
 		t.Fatal(err)
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := f.s.Propose(cctx, "default", vals(t, "domain", "example.com")); err == nil || errors.Is(err, ErrInvalid) {
+	if _, _, err := f.s.Propose(cctx, allApps(f.st, "default"), vals(t, "domain", "example.com")); err == nil || errors.Is(err, ErrInvalid) {
 		t.Errorf("store failure err = %v, want an error that is not ErrInvalid", err)
 	}
 }
@@ -690,7 +690,7 @@ func TestSaveWithoutHolderPassesStoredOld(t *testing.T) {
 	var olds []string
 	then := func(old, _ *Snapshot, _ []Change) { olds = append(olds, old.Domain) }
 	for _, d := range []string{"a.example.com", "b.example.com"} {
-		if _, _, err := f.s.Save(ctx, "owner", "default", vals(t, "domain", d), nil, then); err != nil {
+		if _, _, err := f.s.Save(ctx, "owner", allApps(f.st, "default"), vals(t, "domain", d), nil, then); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -704,15 +704,15 @@ const confirmKey = "backup.recovery_key_confirmed"
 func TestSaveReadOnlyWritesAuditsAndSwaps(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := audit.WithSource(context.Background(), audit.SourceCLI)
-	h := NewHolder("default", f.s.Snapshot)
-	snap, changed, err := f.s.SaveReadOnly(ctx, "owner", "default", confirmKey, json.RawMessage("true"), ActionRecoveryKeyConfirm, h)
+	h := NewHolder("default", f.snapshot)
+	snap, changed, err := f.s.SaveReadOnly(ctx, "owner", allApps(f.st, "default"), confirmKey, json.RawMessage("true"), ActionRecoveryKeyConfirm, h)
 	if err != nil || !changed || !snap.RecoveryKeyConfirmed {
 		t.Fatalf("snap = %+v, changed = %v, err = %v", snap, changed, err)
 	}
 	if got, _ := h.For(ctx, "default"); got != snap {
 		t.Error("the holder was not swapped to the new snapshot")
 	}
-	if stored, _, _ := f.s.Load(ctx, "default"); !stored.RecoveryKeyConfirmed {
+	if stored, _, _ := f.s.Load(ctx, allApps(f.st, "default")); !stored.RecoveryKeyConfirmed {
 		t.Error("the stored settings are not confirmed")
 	}
 	es := f.entries(t, "default", "recovery_key.confirm")
@@ -723,7 +723,7 @@ func TestSaveReadOnlyWritesAuditsAndSwaps(t *testing.T) {
 		t.Errorf("%d settings.change entries; the dedicated action stands alone", n)
 	}
 	// Confirming again succeeds and changes nothing: no second entry.
-	snap2, changed, err := f.s.SaveReadOnly(ctx, "owner", "default", confirmKey, json.RawMessage("true"), ActionRecoveryKeyConfirm, h)
+	snap2, changed, err := f.s.SaveReadOnly(ctx, "owner", allApps(f.st, "default"), confirmKey, json.RawMessage("true"), ActionRecoveryKeyConfirm, h)
 	if err != nil || changed || !snap2.RecoveryKeyConfirmed {
 		t.Fatalf("again: snap = %+v, changed = %v, err = %v", snap2, changed, err)
 	}
@@ -736,7 +736,7 @@ func TestSaveReadOnlyRefusesOtherKeys(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
 	for key, value := range map[string]string{"domain": `"x.example.com"`, "no.such.key": "true", confirmKey: `"yes"`} {
-		_, _, err := f.s.SaveReadOnly(ctx, "owner", "default", key, json.RawMessage(value), "x.action", nil)
+		_, _, err := f.s.SaveReadOnly(ctx, "owner", allApps(f.st, "default"), key, json.RawMessage(value), "x.action", nil)
 		if err == nil {
 			t.Errorf("%s = %s was saved", key, value)
 		}
@@ -748,7 +748,7 @@ func TestSaveReadOnlyRefusesOtherKeys(t *testing.T) {
 
 func TestReadOnlyRefusalNamesItsCommand(t *testing.T) {
 	f := newStoreFixture(t)
-	_, _, err := f.s.Commit(context.Background(), "owner", "default", vals(t, confirmKey, true))
+	_, _, err := f.s.Commit(context.Background(), "owner", allApps(f.st, "default"), vals(t, confirmKey, true))
 	if !errors.Is(err, ErrReadOnly) || !strings.Contains(err.Error(), "sheerglass recovery-key confirm") {
 		t.Fatalf("err = %v, want it to name sheerglass recovery-key confirm", err)
 	}
@@ -757,25 +757,25 @@ func TestReadOnlyRefusalNamesItsCommand(t *testing.T) {
 func TestSaveReadOnlyRacesWithSave(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()
-	h := NewHolder("default", f.s.Snapshot)
+	h := NewHolder("default", f.snapshot)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			if _, _, err := f.s.SaveReadOnly(ctx, "owner", "default", confirmKey, json.RawMessage("true"), ActionRecoveryKeyConfirm, h); err != nil {
+			if _, _, err := f.s.SaveReadOnly(ctx, "owner", allApps(f.st, "default"), confirmKey, json.RawMessage("true"), ActionRecoveryKeyConfirm, h); err != nil {
 				t.Error(err)
 			}
 		}()
 		go func(i int) {
 			defer wg.Done()
-			if _, _, err := f.s.Save(ctx, "owner", "default", vals(t, "backup.schedule", fmt.Sprintf("%d 3 * * *", i)), h, nil); err != nil {
+			if _, _, err := f.s.Save(ctx, "owner", allApps(f.st, "default"), vals(t, "backup.schedule", fmt.Sprintf("%d 3 * * *", i)), h, nil); err != nil {
 				t.Error(err)
 			}
 		}(i)
 	}
 	wg.Wait()
-	stored, _, err := f.s.Load(ctx, "default")
+	stored, _, err := f.s.Load(ctx, allApps(f.st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,4 +783,114 @@ func TestSaveReadOnlyRacesWithSave(t *testing.T) {
 	if !held.RecoveryKeyConfirmed || held.Backup.Schedule != stored.Backup.Schedule {
 		t.Errorf("holder (confirmed=%v, %q) differs from the store (%q)", held.RecoveryKeyConfirmed, held.Backup.Schedule, stored.Backup.Schedule)
 	}
+}
+
+// allApps is an all-apps handle on org.
+func allApps(st *store.Store, org string) *store.Scoped {
+	return st.For(store.NewScope(org, store.AppSet{All: true}))
+}
+
+// TestSettingsOtherOrgInvisible runs every settings statement through a
+// handle on one of two organisations with two apps each: org 2's handle
+// loads none of org 1's rows or secret settings, and its Commit, reset,
+// read-only save and Empty never see or change org 1's rows. Settings are
+// organisation rows whose secrets live under the pseudo-app _platform, so
+// an app-scoped handle never reaches them.
+func TestSettingsOtherOrgInvisible(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	o1, o2 := allApps(f.st, "o1"), allApps(f.st, "o2")
+	for _, sc := range []*store.Scoped{o1, o2} {
+		for _, app := range []string{"a", "b"} {
+			if _, err := sc.EnsureApp(ctx, app); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", o1, vals(t, "domain", "one.example.net")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", o1, vals(t, "registry", "registry.example.net/one")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", o1, vals(t, "cloudflare.api_token", testToken)); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := f.s.Load(ctx, o1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Org 2 sees none of org 1's rows or secrets.
+	snap, rows, err := f.s.Load(ctx, o2)
+	if err != nil || len(rows) != 0 || snap.Domain != "" || snap.Cloudflare.TokenSet {
+		t.Fatalf("org 2 load = %d rows, domain %q, token set %v, err %v", len(rows), snap.Domain, snap.Cloudflare.TokenSet, err)
+	}
+	if empty, err := f.s.Empty(ctx, o2); err != nil || !empty {
+		t.Fatalf("org 2 Empty = %v, %v", empty, err)
+	}
+	// Org 2 writes, updates and resets the same keys, and confirms its
+	// recovery key.
+	if _, _, err := f.s.Commit(ctx, "owner", o2, vals(t, "domain", "two.example.net")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", o2, vals(t, "domain", "two-b.example.net")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", o2, vals(t, "registry", "registry.example.net/two")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", o2, map[string]json.RawMessage{"registry": json.RawMessage("null")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.SaveReadOnly(ctx, "owner", o2, "backup.recovery_key_confirmed", json.RawMessage("true"), ActionRecoveryKeyConfirm, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", o2, vals(t, "cloudflare.api_token", "other-token")); err != nil {
+		t.Fatal(err)
+	}
+
+	after, rows1, err := f.s.Load(ctx, o1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows1) != 2 || after.Domain != before.Domain || after.Registry != before.Registry ||
+		after.RecoveryKeyConfirmed || !after.Cloudflare.TokenSet {
+		t.Fatalf("org 1 after org 2's saves: %d rows, domain %q, registry %q, confirmed %v",
+			len(rows1), after.Domain, after.Registry, after.RecoveryKeyConfirmed)
+	}
+	if got, err := f.vault.Resolve(ctx, o1, PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != testToken {
+		t.Fatalf("org 1's secret setting changed by org 2's save (err %v)", err)
+	}
+	snap2, rows2, err := f.s.Load(ctx, o2)
+	if err != nil || len(rows2) != 2 || snap2.Domain != "two-b.example.net" || snap2.Registry != "" || !snap2.RecoveryKeyConfirmed {
+		t.Fatalf("org 2 = %d rows, domain %q, registry %q, confirmed %v, err %v",
+			len(rows2), snap2.Domain, snap2.Registry, snap2.RecoveryKeyConfirmed, err)
+	}
+	if f.rowCount(t, "o1") != 2 || f.rowCount(t, "o2") != 2 {
+		t.Fatalf("rows: o1 %d, o2 %d", f.rowCount(t, "o1"), f.rowCount(t, "o2"))
+	}
+
+	// A handle on one app of org 1 never reaches the _platform secret
+	// settings: settings need an all-apps handle.
+	id, err := o1.AppIDByName(ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appOnly := f.st.For(store.NewScope("o1", store.AppSet{IDs: []string{id}}))
+	if _, _, err := f.s.Load(ctx, appOnly); !errors.Is(err, store.ErrOutOfScope) {
+		t.Fatalf("load through an app handle = %v, want ErrOutOfScope", err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", appOnly, vals(t, "domain", "x.example.net")); !errors.Is(err, store.ErrOutOfScope) {
+		t.Fatalf("commit through an app handle = %v, want ErrOutOfScope", err)
+	}
+	if got, _, _ := f.s.Load(ctx, o1); got.Domain != before.Domain {
+		t.Fatalf("org 1 domain = %q after a refused commit", got.Domain)
+	}
+}
+
+// snapshot is a Holder's load function over f's store: each org through an
+// all-apps handle.
+func (f storeFixture) snapshot(ctx context.Context, org string) (*Snapshot, error) {
+	return f.s.Snapshot(ctx, allApps(f.st, org))
 }

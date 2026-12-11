@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -26,7 +27,7 @@ const recoveryKeySetting = "backup.recovery_key_confirmed"
 
 // handleStatus answers GET /v1/status (Service.Status).
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.Status(r.Context(), p.org)
+	out, err := s.Status(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -42,20 +43,125 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, p principa
 // run failed or timed out, each app with a container built by an older
 // SheerGlass (WarnOlderBuild) and, until ConfirmRecoveryKey, the recovery
 // key not confirmed.
-func (s *Service) Status(ctx context.Context, org string) (Status, error) {
+//
+// A principal that may read (app.read) only some apps sees only theirs:
+// their apps, backups and warnings, and the nodes holding them; not the
+// organisation's own state (the control plane's backup, settings,
+// updates, the recovery key, sealing and the public entry), whose
+// warnings are the organisation's.
+func (s *Service) Status(ctx context.Context, a Actor) (Status, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return Status{}, err
+	}
+	if sc.AppSet().All {
+		return s.orgStatus(ctx, sc)
+	}
+	return s.appsStatus(ctx, sc)
+}
+
+// statusApps is Status's apps: sc's, with their latest deployment and
+// volume use.
+func (s *Service) statusApps(ctx context.Context, sc *store.Scoped) ([]AppStatus, error) {
+	out := []AppStatus{}
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, MAX(version) FROM specs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) GROUP BY app ORDER BY app`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var a AppStatus
+		if err := rows.Scan(&a.Name, &a.SpecVersion); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		ds, err := sc.DeploymentsLimit(ctx, out[i].Name, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(ds) > 0 {
+			out[i].LatestDeployment = toDeployment(ds[0])
+		}
+		if out[i].Volumes, err = s.appVolumes(ctx, sc, out[i].Name); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// appsStatus is Status for a handle on some apps: theirs alone.
+func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, error) {
+	org := sc.Org()
 	out := Status{Apps: []AppStatus{}, Nodes: []NodeStatus{}, Warnings: []Warning{}}
 	var err error
-	if out.SelfBackup, out.SelfBackupState, out.SelfBackupTarget, err = s.selfBackupStatus(ctx, org); err != nil {
+	if out.Backups, err = s.backupStatuses(ctx, sc); err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, backupWarnings("", false, out.Backups)...)
+	jobs, err := s.jobWarnings(ctx, sc)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, jobs...)
+	if out.Apps, err = s.statusApps(ctx, sc); err != nil {
+		return Status{}, err
+	}
+	frags, err := fragments(ctx, sc)
+	if err != nil {
+		return Status{}, err
+	}
+	held := map[string]bool{}
+	for _, f := range frags {
+		held[f.node] = true
+	}
+	nodes, err := s.st.Nodes(ctx, org)
+	if err != nil {
+		return Status{}, err
+	}
+	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !held[n.ID] })
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return Status{}, err
+	}
+	if out.Nodes, err = s.nodeStatuses(ctx, org, snap.Registry, nodes); err != nil {
+		return Status{}, err
+	}
+	legacy, err := s.legacyWarnings(ctx, sc)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, legacy...)
+	older, err := olderBuildWarnings(ctx, s.st, sc)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, older...)
+	return out, nil
+}
+
+// orgStatus is Status for a handle on every app: the organisation's.
+func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, error) {
+	org := sc.Org()
+	out := Status{Apps: []AppStatus{}, Nodes: []NodeStatus{}, Warnings: []Warning{}}
+	var err error
+	if out.SelfBackup, out.SelfBackupState, out.SelfBackupTarget, err = s.selfBackupStatus(ctx, sc); err != nil {
 		return Status{}, err
 	}
 	notBackedUp := out.SelfBackupState != backup.SelfProtected
-	if out.Backups, err = s.backupStatuses(ctx, org); err != nil {
+	if out.Backups, err = s.backupStatuses(ctx, sc); err != nil {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, backupWarnings(out.SelfBackup, notBackedUp, out.Backups)...)
 	out.Warnings = append(out.Warnings, s.applyWarnings(org)...)
 	out.Warnings = append(out.Warnings, s.updateWarning(org)...)
-	jobs, err := s.jobWarnings(ctx, org)
+	jobs, err := s.jobWarnings(ctx, sc)
 	if err != nil {
 		return Status{}, err
 	}
@@ -68,33 +174,8 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnRecoveryKey, Message: recoveryKeyWarning,
 			Key: recoveryKeySetting})
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT app, MAX(version) FROM specs WHERE org_id=? GROUP BY app ORDER BY app`, org)
-	if err != nil {
+	if out.Apps, err = s.statusApps(ctx, sc); err != nil {
 		return Status{}, err
-	}
-	for rows.Next() {
-		var a AppStatus
-		if err := rows.Scan(&a.Name, &a.SpecVersion); err != nil {
-			rows.Close()
-			return Status{}, err
-		}
-		out.Apps = append(out.Apps, a)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return Status{}, err
-	}
-	for i := range out.Apps {
-		ds, err := s.st.Deployments(ctx, org, out.Apps[i].Name)
-		if err != nil {
-			return Status{}, err
-		}
-		if len(ds) > 0 {
-			out.Apps[i].LatestDeployment = toDeployment(ds[0])
-		}
-		if out.Apps[i].Volumes, err = s.appVolumes(ctx, org, out.Apps[i].Name); err != nil {
-			return Status{}, err
-		}
 	}
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {
@@ -123,17 +204,19 @@ func (s *Service) Status(ctx context.Context, org string) (Status, error) {
 	} else if kind != "" {
 		out.Warnings = append(out.Warnings, Warning{Kind: kind, Message: msg})
 	}
-	legacy, err := s.legacyWarnings(ctx, org)
+	legacy, err := s.legacyWarnings(ctx, sc)
 	if err != nil {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, legacy...)
-	older, err := olderBuildWarnings(ctx, s.st, org)
+	older, err := olderBuildWarnings(ctx, s.st, sc)
 	if err != nil {
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, older...)
-	rot, err := s.log.List(ctx, org, audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
+	// The organisation's node.key_rotate entries carry no app id: only a
+	// handle on every app reads them.
+	rot, err := s.log.List(ctx, sc, audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
 	if err != nil {
 		return Status{}, err
 	}
@@ -209,7 +292,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 	}
 	out := AuditResponse{Entries: es}
 	if v := q.Get("verify"); v == "1" || v == "true" {
-		bad, err := s.VerifyAudit(ctx, p.org)
+		bad, err := s.VerifyAudit(ctx, p.as(ctx))
 		if err != nil {
 			serviceError(w, err)
 			return
@@ -224,7 +307,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 // every call and caches nothing: an edit to an old row leaves the head's seq
 // and hash unchanged, so no cheap fingerprint could tell it from a clean chain.
 func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p principal) {
-	bad, err := s.VerifyAudit(r.Context(), p.org)
+	bad, err := s.VerifyAudit(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -235,17 +318,24 @@ func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p pri
 // Audit lists the org's audit chain filtered by q (q.Verify is ignored:
 // see VerifyAudit). A malformed app, a negative limit or before is
 // KindInvalid. It is member-only: an operator who is not a member of a's
-// org reads the platform log (PlatformAudit), not the org's.
+// org reads the platform log (PlatformAudit), not the org's. A principal
+// holding audit.read on some apps only reads the entries about them
+// (audit.Log.List); an app filter outside them lists nothing, as an
+// unknown app's does.
 func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Audit"); err != nil {
 		return nil, err
 	}
-	return s.auditList(ctx, a.Org, q)
+	sc, err := s.scope(ctx, a, authz.AuditRead)
+	if err != nil {
+		return nil, err
+	}
+	return s.auditList(ctx, sc, q)
 }
 
-// auditList lists org's audit chain filtered by q.
-func (s *Service) auditList(ctx context.Context, org string, q AuditQuery) ([]AuditEntry, error) {
+// auditList lists the handle's audit chain filtered by q.
+func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery) ([]AuditEntry, error) {
 	if err := checkAuditApp(q.App); err != nil {
 		return nil, err
 	}
@@ -255,7 +345,7 @@ func (s *Service) auditList(ctx context.Context, org string, q AuditQuery) ([]Au
 	if q.Limit < 0 {
 		return nil, serviceErr(KindInvalid, "limit must be a non-negative number")
 	}
-	es, err := s.log.List(ctx, org, audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
+	es, err := s.log.List(ctx, sc, audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
 		Source: q.Source, App: q.App, Newest: q.Newest, Before: q.Before, Limit: q.Limit})
 	if err != nil {
 		return nil, err
@@ -268,10 +358,18 @@ func (s *Service) auditList(ctx context.Context, org string, q AuditQuery) ([]Au
 	return out, nil
 }
 
-// VerifyAudit checks the org's hash chain: firstBad is the seq of the first
-// entry that does not verify, 0 when the chain is intact.
-func (s *Service) VerifyAudit(ctx context.Context, org string) (firstBad int64, err error) {
-	return s.log.Verify(ctx, org)
+// VerifyAudit checks the hash chain of a's org: firstBad is the seq of the
+// first entry that does not verify, 0 when the chain is intact. It walks
+// the whole chain, so it needs audit.read at organisation scope.
+func (s *Service) VerifyAudit(ctx context.Context, a Actor) (firstBad int64, err error) {
+	if err := needPerm(a, authz.AuditRead); err != nil {
+		return 0, err
+	}
+	sc, err := s.scope(ctx, a, authz.AuditRead)
+	if err != nil {
+		return 0, err
+	}
+	return s.log.Verify(ctx, sc)
 }
 
 // Nodes lists the org's nodes ordered by ID, without the rest of Status.

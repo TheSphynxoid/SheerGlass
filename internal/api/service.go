@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -138,9 +139,11 @@ type Service struct {
 	// before the group is applied.
 	beforeDeployTx      atomic.Pointer[func()]
 	beforeGrantTx       atomic.Pointer[func()]       // CreateToken and putInvite, before their transaction
+	beforeTicketTx      atomic.Pointer[func()]       // useTicket, after its checks and before its transaction
 	beforeBackfillWrite atomic.Pointer[func() error] // backfillFragment, before its write; an error fails it
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
+	beforePipeRead      atomic.Pointer[func(app string)] // resolveRef, just before it reads the source secret from the vault
 }
 
 // NewService returns a Service over opts.
@@ -234,10 +237,15 @@ const (
 
 // Actor is who a service call acts as: the org it acts in, the audit
 // actor name, the account it acts for ("" for an integration token, a
-// node or the legacy owner), what it may do and the audit source.
+// node or the legacy owner), what it may do there (Access: its bindings
+// and what narrows them, loaded once per request), whether it holds the
+// operator flag, and the audit source.
 type Actor struct {
 	Org, Name, Account, Source string
-	Perms                      Perm
+	Access                     authz.Principal `json:"-"`
+	// Operator is the account flag (or the legacy owner's, the box's): never
+	// a permission a role holds, and never an agent's.
+	Operator bool
 	// TokenHash or SessionHash identify the credential of an account's own
 	// sign-in (a personal token, a UI session): RotateTOTP needs one, and
 	// keeps that credential when it ends the others. Never printed or
@@ -256,10 +264,10 @@ type Actor struct {
 func (a Actor) IsAgent() bool { return a.GrantID != "" }
 
 // OwnerActor is the org's legacy owner (today's owner token, linked to no
-// account) acting through source: every perm, PermOperator included, under
-// the actor name owner.
+// account) acting through source: the built-in owner at organisation
+// scope and the operator flag, under the actor name owner.
 func OwnerActor(org, source string) Actor {
-	return Actor{Org: org, Name: ActorOwner, Source: source, Perms: ownerPerms | PermOperator}
+	return Actor{Org: org, Name: ActorOwner, Source: source, Access: orgOwnerAccess(org), Operator: true}
 }
 
 // ContextWithSource returns ctx carrying source (SourceUI, SourceCLI, ...)

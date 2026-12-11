@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // addAudit appends an entry with the given source.
@@ -77,7 +82,7 @@ func TestAuditPaging(t *testing.T) {
 func TestAuditBrokenBadge(t *testing.T) {
 	f := newSecretsFixture(t)
 	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
-	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	b := getPage(t, f, "/audit")
@@ -94,7 +99,7 @@ func TestAuditVerifyCache(t *testing.T) {
 	}
 	// Same head: the result is reused (a quiet tamper stays unseen by the page
 	// until the head moves; the verify endpoint and the CLI always re-check).
-	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain verified") {
@@ -104,6 +109,59 @@ func TestAuditVerifyCache(t *testing.T) {
 	addAudit(t, f, "ui", "owner", "zz.more", "galerie", nil)
 	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain broken at #1") {
 		t.Error("a new head did not invalidate the cache")
+	}
+}
+
+// The verification cache holds the organisation's result: a member bound
+// to one app gets no orgReader, so never the cached state, even when the
+// newest entry it reads is the organisation's head; VerifyAudit refuses it
+// too.
+func TestAuditVerifyCacheGatedFirst(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	if _, err := f.log.Append(ctx, audit.Entry{OrgID: fixtureOrg, Actor: "owner", Action: "zz.head", Target: "galerie", App: "galerie"}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/audit", nil)
+	o, ok := f.ui.orgReads(api.OwnerActor(fixtureOrg, api.SourceUI))
+	if !ok {
+		t.Fatal("the owner has no orgReader")
+	}
+	if bad, err := o.chainState(r); err != nil || bad != 0 {
+		t.Fatalf("owner's chain state = %d, %v", bad, err)
+	}
+	every := f.st.For(store.NewScope(fixtureOrg, store.AppSet{All: true}))
+	apps, err := every.Apps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := f.st.CreateAccount(ctx, "vera", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := every.SetMember(ctx, acc.ID, string(api.RoleViewer), ""); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	for _, a := range apps {
+		if a.Name == "galerie" {
+			id = a.ID
+		}
+	}
+	vera := api.Actor{Org: fixtureOrg, Name: "vera", Account: acc.ID, Source: api.SourceUI, Access: authz.Principal{Org: fixtureOrg, Account: acc.ID,
+		Bindings: []authz.Binding{{Role: api.RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: id}}}}}
+	head, err := f.svc.Audit(ctx, vera, api.AuditQuery{Newest: true, Limit: 1})
+	if err != nil || len(head) != 1 || head[0].Action != "zz.head" {
+		t.Fatalf("vera's newest entry = %v, %v; want the organisation's head", head, err)
+	}
+	if _, ok := f.ui.orgReads(vera); ok {
+		t.Error("an app-scoped member has an orgReader")
+	}
+	if _, err := f.svc.VerifyAudit(ctx, vera); err == nil {
+		t.Error("VerifyAudit admitted an app-scoped member")
+	}
+	if b := getPageAs(t, f, vera, "/audit"); strings.Contains(b, "Chain verified") || strings.Contains(b, "Hash chain") {
+		t.Error("an app-scoped member's audit page shows the chain state")
 	}
 }
 

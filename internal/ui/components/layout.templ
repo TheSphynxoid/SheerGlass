@@ -37,10 +37,18 @@ type LayoutProps struct {
 	// Public is the public listener's shell: no operator screens (the
 	// caller leaves Operator and UpdateNotice unset too).
 	Operator, PlatformOnly bool
-	Public bool
+	Public                 bool
 	// Pending is how many requests wait for the signed-in person's
 	// approval; the sidebar shows it beside Approvals.
 	Pending int
+	// NewOrg offers "New organisation" beside the switcher: the session's
+	// actor holds org.write at organisation scope (what creating one
+	// asks).
+	NewOrg bool
+	// AppScoped is a member who does not read the organisation (their
+	// roles are on apps alone): the sidebar has only their screens
+	// (NavOf).
+	AppScoped bool
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form
@@ -89,7 +97,7 @@ templ Layout(p LayoutProps) {
 			if p.Context != nil {
 				@ContextSidebar(*p.Context, p.Version)
 			} else {
-				@SidebarPending(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.Pending)
+				@SidebarFor(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.Pending)
 			}
 			<div class="shell-main">
 				@Topbar(p)

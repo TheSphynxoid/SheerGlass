@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"log"
 	"net/http"
 	"net/netip"
@@ -42,7 +43,7 @@ func TestAgentNeverReachesPlatform(t *testing.T) {
 	checked := map[string]bool{}
 	for _, rt := range routeTable {
 		_, path, _ := strings.Cut(rt.pattern, " ")
-		if rt.access.kind != byOperator && !rt.access.need.Has(PermOperator) && !strings.HasPrefix(path, "/v1/platform/") {
+		if rt.access.kind != byOperator && !rt.access.operator() && !strings.HasPrefix(path, "/v1/platform/") {
 			continue
 		}
 		n++
@@ -71,7 +72,7 @@ func TestAgentNeverReachesPlatform(t *testing.T) {
 	if n < 8 {
 		t.Errorf("only %d platform or operator routes checked", n)
 	}
-	if es, _ := h.st.Holds(context.Background(), org, ""); len(es) != 0 {
+	if es, _ := allApps(h.st, org).Holds(context.Background(), ""); len(es) != 0 {
 		t.Errorf("%d holds were made by platform routes", len(es))
 	}
 }
@@ -131,10 +132,10 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		redirect = "http://127.0.0.1:4312/cb"
 	)
 	keep(sessionSecret, pipeSrc, typedVal)
-	if err := f.vault.Set(ctx, org, "api", "KEY", pipeSrc, "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), "api", "KEY", pipeSrc, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Perms: ownerPerms}
+	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleOwner)}
 
 	// Register, then the device flow with the person's consent.
 	client := e.register(t, "Claude Code", redirect)
@@ -169,7 +170,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	agent := r.str("access_token")
 
 	// Holds, approval and tickets: a reveal, a pipe and a typed value.
-	if _, err := f.st.Q().ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 		org, "sh", 1, 1, h.person.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 
 	e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.str("refresh_token")}, "client_id": {client}})
 	var trail strings.Builder
-	rows, err := f.st.Q().QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
+	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +227,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 			}
 		}
 	}
-	holds, err := f.st.Holds(ctx, org, "")
+	holds, err := allApps(f.st, org).Holds(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}

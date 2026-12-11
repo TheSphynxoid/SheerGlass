@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -70,13 +71,10 @@ type pendingCopy = pending[NodeCopy, copyAnswer]
 // copyAnswer is the head of the node's answer: its kind, or its refusal.
 type copyAnswer struct{ kind, refusal string }
 
-// canReadVolume admits who may copy files out of a volume: PermRead and
-// PermSecrets, since a volume may hold keys and credentials.
-func canReadVolume(a Actor) error {
-	if need := PermRead | PermSecrets; !a.Perms.Has(need) {
-		return serviceErr(KindForbidden, "copying files out of a volume needs the %s permission", need)
-	}
-	return nil
+// canReadVolume admits who may copy files out of app's volume: secrets.read
+// on it, since a volume may hold keys and credentials.
+func (s *Service) canReadVolume(ctx context.Context, a Actor, app string) error {
+	return s.can(ctx, a, authz.SecretsRead, app)
 }
 
 // handleCopyOut answers GET /v1/apps/{app}/volumes/{volume}/files?path=&max=
@@ -148,7 +146,7 @@ func (f flushWriter) Write(p []byte) (int, error) {
 // KindConflict, carrying its message.
 func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string, max int64, w io.Writer, setKind func(string)) error {
 	ctx = a.with(ctx)
-	if err := canReadVolume(a); err != nil {
+	if err := s.canReadVolume(ctx, a, app); err != nil {
 		return err
 	}
 	if err := s.requireMember(ctx, a, "CopyOut"); err != nil {
@@ -170,7 +168,11 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if max < 0 || max > DefaultCopyMax {
 		return serviceErr(KindInvalid, "max must be between 1 byte and 2 GiB")
 	}
-	node, vs, err := s.copyVolume(ctx, a.Org, app, volume)
+	sc, err := s.scope(ctx, a, authz.SecretsRead)
+	if err != nil {
+		return err
+	}
+	node, vs, err := s.copyVolume(ctx, sc, app, volume)
 	if err != nil {
 		return err
 	}
@@ -180,7 +182,7 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "volume.read",
-			Target: app + "/" + volume, Data: map[string]any{"app": app, "volume": volume, "path": clean, "max": max, "node": node, "copy": id}})
+			Target: app + "/" + volume, App: app, Data: map[string]any{"app": app, "volume": volume, "path": clean, "max": max, "node": node, "copy": id}})
 		return err
 	})
 	if err != nil {
@@ -243,8 +245,8 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 
 // copyVolume finds the node holding app and the spec of its volume
 // resource volume, from the app's live fragments.
-func (s *Service) copyVolume(ctx context.Context, org, app, volume string) (string, model.VolumeSpec, error) {
-	sp, err := s.storedApp(ctx, org, app)
+func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume string) (string, model.VolumeSpec, error) {
+	sp, err := storedApp(ctx, sc, app)
 	if err != nil {
 		return "", model.VolumeSpec{}, err
 	}
@@ -258,29 +260,21 @@ func (s *Service) copyVolume(ctx context.Context, org, app, volume string) (stri
 	if res.Volume == nil {
 		return "", model.VolumeSpec{}, serviceErr(KindInvalid, "resource %q of %s is not a volume", volume, app)
 	}
-	rows, err := s.st.Q().QueryContext(ctx, `SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=? ORDER BY node_id`, org, app)
+	frags, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return "", model.VolumeSpec{}, err
 	}
-	defer rows.Close()
 	want := "sg-" + app + "-" + volume
-	for rows.Next() {
-		var node, raw string
-		if err := rows.Scan(&node, &raw); err != nil {
-			return "", model.VolumeSpec{}, err
-		}
+	for _, fr := range frags {
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			return "", model.VolumeSpec{}, fmt.Errorf("fragment %s on %s: %w", app, node, err)
+		if err := json.Unmarshal([]byte(fr.fragment), &f); err != nil {
+			return "", model.VolumeSpec{}, fmt.Errorf("fragment %s on %s: %w", app, fr.node, err)
 		}
 		for _, v := range f.Volumes {
 			if v.Name == want {
-				return node, v, nil
+				return fr.node, v, nil
 			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", model.VolumeSpec{}, err
 	}
 	return "", model.VolumeSpec{}, serviceErr(KindNotFound, "volume %q of %s is not deployed on any node: deploy the app first", volume, app)
 }

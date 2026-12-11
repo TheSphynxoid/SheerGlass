@@ -22,6 +22,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // testClock is a settable clock for Options.Now.
@@ -83,7 +84,7 @@ func newAccount(t *testing.T, f *fixture, clock *testClock, name, password strin
 	t.Helper()
 	ctx := context.Background()
 	svc := f.srv.Service()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), role)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: role})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +198,7 @@ func TestSignInRefusalIsUniform(t *testing.T) {
 		_, _ = svc.SignIn(ctx, SignInRequest{Account: "lena", Password: "not lena's password", TOTP: "000000", Addr: addrB})
 	}
 	// An account whose TOTP is not confirmed yet.
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +278,7 @@ func TestSignInNeverLogsSecrets(t *testing.T) {
 		t.Errorf("entries: %+v / %+v", ok[0], refused[0])
 	}
 	for _, o := range []string{platformOrg, org} {
-		es, err := f.log.List(ctx, o, audit.Filter{})
+		es, err := f.log.List(ctx, allApps(f.st, o), audit.Filter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -302,7 +303,7 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	owner := OwnerActor(org, audit.SourceCLI)
-	code, err := svc.CreateInvite(ctx, owner, RoleDeployer)
+	code, err := svc.CreateInvite(ctx, owner, InviteRequest{Role: RoleDeployer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,11 +337,11 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 	if acc.Name != "dana" || acc.TOTP != 1 || acc.Operator || acc.Password == danaPassword {
 		t.Errorf("account = %+v", acc)
 	}
-	if m, err := f.st.Member(ctx, org, id); err != nil || Role(m.Role) != RoleDeployer {
+	if m, err := allApps(f.st, org).Member(ctx, id); err != nil || Role(m.Role) != RoleDeployer {
 		t.Errorf("membership = %+v, %v", m, err)
 	}
 	// The seed is in the vault, under the account's id.
-	stored, err := f.vault.Resolve(ctx, platformOrg, "_accounts", "TOTP_"+strings.ToUpper(id))
+	stored, err := f.vault.Resolve(ctx, allApps(f.st, platformOrg), "_accounts", "TOTP_"+strings.ToUpper(id))
 	if err != nil || stored == "" {
 		t.Fatalf("vault seed: %v", err)
 	}
@@ -376,7 +377,7 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 func TestAcceptInviteAndConfirmOverHTTP(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
-	inv, err := f.owner.CreateInvite(ctx, RoleDeployer)
+	inv, err := f.owner.CreateInvite(ctx, InviteRequest{Role: RoleDeployer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +401,7 @@ func TestAcceptInviteAndConfirmOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "dana" || a.Org != org || a.Perms != RoleDeployer.Perms() {
+	if a.Name != "dana" || a.Org != org || orgSet(a.Access, org) != roleSet(RoleDeployer) || a.Operator {
 		t.Errorf("actor = %+v, want dana with deployer perms", a)
 	}
 	tv, err := f.st.APIToken(ctx, hashToken(res.Token))
@@ -473,9 +474,31 @@ func TestPublicHostnameReady(t *testing.T) {
 	if _, err := f.st.CreateAccount(ctx, "opal", "hash", true); err != nil { // an operator without TOTP
 		t.Fatal(err)
 	}
+	// ari is admin on app x alone (members.role is ''), with no TOTP.
+	ari, err := f.st.CreateAccount(ctx, "ari", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := allApps(f.st, org).SetBindings(ctx, ari.ID, []store.RoleBinding{appBinding(RoleAdmin, scopeApps(t, f.st, "x")["x"])}); err != nil {
+		t.Fatal(err)
+	}
 	ok, missing := svc.PublicHostnameReady(ctx)
-	if ok || strings.Join(missing, ",") != "adam,opal" {
-		t.Errorf("ready = %v, missing %v; want adam and opal", ok, missing)
+	if ok || strings.Join(missing, ",") != "adam,ari,opal" {
+		t.Errorf("ready = %v, missing %v; want adam, ari and opal", ok, missing)
+	}
+}
+
+// The check fails closed: when the bindings cannot be read, it is not
+// ready.
+func TestPublicHostnameReadyFailsClosed(t *testing.T) {
+	f, _ := signInFixture(t)
+	ctx := context.Background()
+	putMember(t, f.st, org, "adam", RoleAdmin, false) // no TOTP
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DROP TABLE role_bindings`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := f.srv.Service().PublicHostnameReady(ctx); ok {
+		t.Error("ready with unreadable bindings, want not ready")
 	}
 }
 
@@ -518,7 +541,7 @@ func TestAcceptInviteBadCodesLimited(t *testing.T) {
 	f, _ := signInFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +639,7 @@ func TestAcceptInviteFailedTxCountsAgainstAddress(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleViewer)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleViewer})
 	if err != nil {
 		t.Fatal(err)
 	}

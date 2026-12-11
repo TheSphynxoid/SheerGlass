@@ -49,13 +49,13 @@ func when(t time.Time) string {
 
 // appsPage lists the org's apps.
 func (u *UI) appsPage(w http.ResponseWriter, r *http.Request, q *request) {
-	ctx, org := r.Context(), q.sess.Org
-	apps, err := u.svc.Apps(ctx, org)
+	ctx := r.Context()
+	apps, err := u.svc.Apps(ctx, q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	states, err := u.svc.AppContainerStates(ctx, org)
+	states, err := u.svc.AppContainerStates(ctx, q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -142,16 +142,16 @@ func appFailed(w http.ResponseWriter, err error) {
 // answer with a part of. Every section reads the app, its deployments, env,
 // secrets and backups; the rest is read for its own section only.
 func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppProps, error) {
-	ctx, org := r.Context(), q.sess.Org
-	d, err := u.svc.App(ctx, org, app)
+	ctx := r.Context()
+	d, err := u.svc.App(ctx, q.actor, app)
 	if err != nil {
 		return pages.AppProps{}, err
 	}
-	states, err := u.svc.AppContainerStates(ctx, org)
+	states, err := u.svc.AppContainerStates(ctx, q.actor)
 	if err != nil {
 		return pages.AppProps{}, err
 	}
-	telemetry, err := u.svc.TelemetryOn(ctx, org)
+	telemetry, err := u.svc.TelemetryOn(ctx, q.actor)
 	if err != nil {
 		return pages.AppProps{}, err
 	}
@@ -186,7 +186,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 			p.OlderBuild = w.Message
 		}
 	}
-	ds, err := u.svc.Deployments(ctx, org, app, timelineDeployments)
+	ds, err := u.svc.Deployments(ctx, q.actor, app, timelineDeployments)
 	if err != nil {
 		return p, err
 	}
@@ -214,7 +214,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	for _, s := range secrets {
 		p.Secrets = append(p.Secrets, pages.SecretRow{Name: s.Name, Set: when(s.UpdatedAt)})
 	}
-	bs, err := u.svc.Backups(ctx, org)
+	bs, err := u.svc.Backups(ctx, q.actor)
 	if err != nil {
 		return p, err
 	}
@@ -250,6 +250,13 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	case pages.SecResources:
 		p.Resources = resourceRows(d, p.Backups)
 	case pages.SecSettings:
+		if o, ok := u.orgReads(q.actor); ok {
+			// Who reaches the app: an organisation reader's view (an app-scoped
+			// member sees no member list).
+			if p.People, err = o.peopleOn(ctx, app); err != nil {
+				return p, err
+			}
+		}
 		p.SpecOverrides = map[string]string{}
 		for _, x := range d.Exposed {
 			if x.Overridden {
@@ -446,8 +453,8 @@ func backupRow(b api.BackupStatus) pages.BackupRow {
 }
 
 // appKnown answers 404 (and reports false) for an app that has no spec.
-func (u *UI) appKnown(w http.ResponseWriter, r *http.Request, org, app string) bool {
-	if _, err := u.svc.Deployments(r.Context(), org, app, 1); err != nil {
+func (u *UI) appKnown(w http.ResponseWriter, r *http.Request, a api.Actor, app string) bool {
+	if _, err := u.svc.Deployments(r.Context(), a, app, 1); err != nil {
 		serviceRefusal(w, err)
 		return false
 	}
@@ -456,8 +463,8 @@ func (u *UI) appKnown(w http.ResponseWriter, r *http.Request, org, app string) b
 
 // renderTimeline is the deployment timeline as the fragment an event
 // carries, with whether the latest deployment is still running.
-func (u *UI) renderTimeline(ctx context.Context, org, app, csrf string) (string, bool, error) {
-	ds, err := u.svc.Deployments(ctx, org, app, timelineDeployments)
+func (u *UI) renderTimeline(ctx context.Context, a api.Actor, app, csrf string) (string, bool, error) {
+	ds, err := u.svc.Deployments(ctx, a, app, timelineDeployments)
 	if err != nil {
 		return "", false, err
 	}
@@ -475,15 +482,15 @@ func (u *UI) renderTimeline(ctx context.Context, org, app, csrf string) (string,
 // It also ends when the client goes, the session does, or the server shuts
 // down.
 func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
-	org, app := q.sess.Org, r.PathValue("app")
+	app := r.PathValue("app")
 	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
 	}
-	if !u.appKnown(w, r, org, app) {
+	if !u.appKnown(w, r, q.actor, app) {
 		return
 	}
-	last, running, err := u.renderTimeline(r.Context(), org, app, q.csrf())
+	last, running, err := u.renderTimeline(r.Context(), q.actor, app, q.csrf())
 	if err != nil {
 		internalError(w, err)
 		return
@@ -518,7 +525,7 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
 				return
 			}
-			cur, running, err := u.renderTimeline(r.Context(), org, app, q.csrf())
+			cur, running, err := u.renderTimeline(r.Context(), q.actor, app, q.csrf())
 			if err != nil {
 				if msg := err.Error(); msg != lastErr {
 					lastErr = msg
@@ -557,7 +564,9 @@ func logLine(line string) string {
 // ends with the client, the session or the server, and closes the
 // upstream read with it.
 func (u *UI) logStream(w http.ResponseWriter, r *http.Request, q *request) {
-	u.streamLogs(w, r, q, r.PathValue("app"))
+	if ar, ok := u.appReadsOr(w, r, q.actor, r.PathValue("app")); ok {
+		u.streamLogs(w, r, q, ar)
+	}
 }
 
 // logSince is ?since= (default 1h, positive, at most maxLogSince); a bad one is
@@ -592,8 +601,8 @@ func lastLogTime(r *http.Request) (time.Time, bool) {
 }
 
 // streamLogs is logStream for app, shared with the Logs page's stream.
-func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app string) {
-	org := q.sess.Org
+func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, ar appReader) {
+	app := ar.app
 	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
@@ -609,12 +618,13 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 	if resuming {
 		since = min(since, max(time.Since(resume)+time.Second, time.Second))
 	}
-	if !u.appKnown(w, r, org, app) {
+	if _, err := ar.deployments(r.Context(), 1); err != nil {
+		serviceRefusal(w, err)
 		return
 	}
 	// The stream follows with or without telemetry: the past lines, then
 	// the nodes' live ones.
-	body, err := u.svc.Logs(r.Context(), q.actor, app, r.URL.Query().Get("service"), since, true)
+	body, err := ar.logs(r.Context(), r.URL.Query().Get("service"), since, true)
 	if err != nil {
 		serviceRefusal(w, err)
 		return
@@ -695,12 +705,15 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 
 // appMetrics answers the chart's data (uplotData) for ?range= (default 1h).
 func (u *UI) appMetrics(w http.ResponseWriter, r *http.Request, q *request) {
-	u.serveMetrics(w, r, q, r.PathValue("app"))
+	if ar, ok := u.appReadsOr(w, r, q.actor, r.PathValue("app")); ok {
+		u.serveMetrics(w, r, q, ar)
+	}
 }
 
 // serveMetrics is appMetrics for app, shared with the Logs page.
-func (u *UI) serveMetrics(w http.ResponseWriter, r *http.Request, q *request, app string) {
-	if !u.appKnown(w, r, q.sess.Org, app) {
+func (u *UI) serveMetrics(w http.ResponseWriter, r *http.Request, q *request, ar appReader) {
+	if _, err := ar.deployments(r.Context(), 1); err != nil {
+		serviceRefusal(w, err)
 		return
 	}
 	rng := defaultMetricsRange
@@ -712,7 +725,7 @@ func (u *UI) serveMetrics(w http.ResponseWriter, r *http.Request, q *request, ap
 		}
 		rng = d
 	}
-	ser, err := u.svc.MetricsSeries(r.Context(), q.sess.Org, app, rng)
+	ser, err := ar.series(r.Context(), rng)
 	if err != nil {
 		serviceRefusal(w, err)
 		return

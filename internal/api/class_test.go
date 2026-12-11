@@ -31,7 +31,7 @@ func TestEveryRouteHasAClass(t *testing.T) {
 		if (rt.access.kind == byNode) != (rt.class == ClassNode) {
 			t.Errorf("%s: class %v; node routes and only they are ClassNode", rt.pattern, rt.class)
 		}
-		if (rt.access.need&PermOperator != 0 || strings.HasPrefix(path, "/v1/platform/")) && rt.class != ClassPrivate {
+		if (rt.access.operator() || strings.HasPrefix(path, "/v1/platform/")) && rt.class != ClassPrivate {
 			t.Errorf("%s: a route holding the operator bit, or a platform route, must be private-only, is %v", rt.pattern, rt.class)
 		}
 		want := rt.class == ClassPrivate

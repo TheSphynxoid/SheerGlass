@@ -140,9 +140,9 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	vault := secrets.New(st, log, master)
-	ss := settings.NewStore(st, vault, log)
-	holder := settings.NewHolder(org, ss.Snapshot)
+	vault := secrets.New(log, master)
+	ss := settings.NewStore(vault, log)
+	holder := settings.NewHolder(org, settingsLoad(ss, st))
 	conf := fixtureConf{
 		Options:  Options{Store: st, Audit: log, Vault: vault, Data: fakeDriver{}, PollTimeout: poll, Settings: holder, SettingsStore: ss},
 		Settings: defaultSettings(),
@@ -156,7 +156,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		conf.Settings["cloudflare.zones"] = []config.ZoneConf{
 			{ID: zoneIDExample, Name: "example.com"}, {ID: zoneIDTest, Name: "example.test"}, {ID: zoneIDGalerie, Name: "example.net"}}
 	}
-	seedSettings(t, ss, conf.Settings)
+	seedSettings(t, ss, st, conf.Settings)
 	opts := conf.Options
 	srv := New(opts)
 	hs := httptest.NewServer(srv.Handler())
@@ -185,7 +185,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	}
 	f.node = testClient(t, hs.URL, reg.NodeToken)
 	f.nodeTok = reg.NodeToken
-	if err := vault.Set(ctx, org, "galerie", "SESSION_SECRET", sessionSecret, "owner"); err != nil {
+	if err := vault.Set(ctx, allApps(st, org), "galerie", "SESSION_SECRET", sessionSecret, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -193,7 +193,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 
 // seedSettings stores values (setting key to a Go value; nil is skipped)
 // in the default org, one Commit per group, before the server reads them.
-func seedSettings(t *testing.T, ss *settings.Store, values map[string]any) {
+func seedSettings(t *testing.T, ss *settings.Store, st *store.Store, values map[string]any) {
 	t.Helper()
 	byGroup := map[settings.Group]map[string]json.RawMessage{}
 	for k, v := range values {
@@ -215,7 +215,7 @@ func seedSettings(t *testing.T, ss *settings.Store, values map[string]any) {
 	}
 	for _, g := range settings.Groups() {
 		if vs := byGroup[g]; vs != nil {
-			if _, _, err := ss.Commit(context.Background(), "owner", org, vs); err != nil {
+			if _, _, err := ss.Commit(context.Background(), "owner", allApps(st, org), vs); err != nil {
 				t.Fatalf("seed %s: %v", g, err)
 			}
 		}
@@ -224,7 +224,7 @@ func seedSettings(t *testing.T, ss *settings.Store, values map[string]any) {
 
 func (f *fixture) auditActions(t *testing.T) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), org, audit.Filter{})
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +677,7 @@ func TestRegisterConsumesJoinToken(t *testing.T) {
 	}
 	// Tokens are stored hashed.
 	for _, tbl := range []string{"api_tokens", "node_tokens", "join_tokens"} {
-		rows, err := f.st.DB().Query(`SELECT hash FROM ` + tbl)
+		rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT hash FROM `+tbl)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -766,7 +766,7 @@ func TestAuditEndpointVerifies(t *testing.T) {
 	if r.Verified == nil || !*r.Verified || r.FirstBad != 0 || len(r.Entries) == 0 {
 		t.Errorf("audit = %+v", r)
 	}
-	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	r, err = f.owner.Audit(ctx, true)
@@ -790,7 +790,7 @@ func TestAuditVerifyEndpoint(t *testing.T) {
 	}
 	// An edited row below the head leaves the head seq unchanged: the
 	// endpoint must still see it.
-	if _, err := f.st.DB().Exec(`UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
 	r, err = f.owner.VerifyAudit(ctx)
@@ -836,7 +836,7 @@ func TestRedeploySupersedesRunningDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ds, err := f.st.Deployments(ctx, org, "blog")
+	ds, err := allApps(f.st, org).Deployments(ctx, "blog")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1012,13 +1012,13 @@ func TestAuditSourceFromTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := f.auditActions(t)
-	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV2 {
+	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV3 {
 		t.Errorf("deploy.start = %+v (found %v)", e, ok)
 	}
 	if e, ok := findEntry(es, "node.event"); !ok || e.Source != audit.SourceAgent {
 		t.Errorf("node.event = %+v (found %v)", e, ok)
 	}
-	if bad, err := f.log.Verify(ctx, org); err != nil || bad != 0 {
+	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad != 0 {
 		t.Errorf("verify %d %v", bad, err)
 	}
 	// The API exposes source and filters on it, newest first, with a cursor.
@@ -1161,7 +1161,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		aged := time.Now().Add(-JoinTokenTTL - time.Minute).UnixNano()
-		if _, err := f.st.DB().Exec(`UPDATE join_tokens SET created_at=? WHERE hash=?`, aged, hashToken(join)); err != nil {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE join_tokens SET created_at=? WHERE hash=?`, aged, hashToken(join)); err != nil {
 			t.Fatal(err)
 		}
 		name := "edge"
@@ -1176,7 +1176,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 			t.Errorf("replace=%v: refusal = %v", replace, err)
 		}
 		var used int64
-		if err := f.st.DB().QueryRow(`SELECT used_at FROM join_tokens WHERE hash=?`, hashToken(join)).Scan(&used); err != nil || used != 0 {
+		if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT used_at FROM join_tokens WHERE hash=?`, hashToken(join)).Scan(&used); err != nil || used != 0 {
 			t.Errorf("replace=%v: used_at = %d, %v; want the token left unused", replace, used, err)
 		}
 	}
@@ -1186,7 +1186,7 @@ func TestExpiredJoinTokenRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := time.Now().Add(-JoinTokenTTL + time.Minute).UnixNano()
-	if _, err := f.st.DB().Exec(`UPDATE join_tokens SET created_at=? WHERE hash=?`, fresh, hashToken(join)); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE join_tokens SET created_at=? WHERE hash=?`, fresh, hashToken(join)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Register(ctx, join, NodeInfo{Name: "edge", Arch: "arm64"}, ""); err != nil {

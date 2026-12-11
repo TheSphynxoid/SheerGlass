@@ -442,16 +442,44 @@ use, or 7 days after sign-in, whichever comes first. **Sign out** ends this
 browser's session; **Sign out everywhere** ends every session of your
 account, in every organisation.
 
+An invite for an organisation you are not yet in can be accepted with the
+account you have: open its link while signed in and choose **Join with
+this account** (or run `sheerglass accept-invite <code>` signed in). Your
+account becomes a member with the invite's role, and the browser moves to
+that organisation. Owners and admins make a new organisation from **New
+organisation** in the top bar (a slug and a name); they become its owner,
+and the browser moves to it.
+
 With more than one organisation the top bar has a switcher. It lists only
 the organisations you are a member of, an operator's too: operators see
 other organisations through the Platform pages, not by switching. The
-sidebar's **Members** page lists the organisation's members with their
-roles; owners change roles and remove members there, owners and admins make
-invite links (single use, 72 hours, shown once, at most your own role).
+sidebar's **Members** page lists the organisation's members, one row per
+role: on the whole organisation or on one app. Owners change an
+organisation role, give a role on the organisation or on apps, remove one
+role, or remove a member altogether there; owners and admins make invite
+links (single use, 72 hours, shown once, at most your own role, on the
+organisation or on the apps ticked). An app's Settings section lists who
+has access to it.
 **Tokens** lists API tokens (yours; owners and admins see all), makes new
 ones (shown once) and revokes them. **Account** (the top bar's menu) shows
 your role and leaves the organisation. A control shows only to a session
 whose role allows it, and the server checks every action again.
+
+A member whose roles are all on apps (app-scoped) sees a shorter sidebar:
+**Apps**, **Tokens** and **Approvals**, with **Account** in the top bar.
+Their apps' pages work as for anyone with their role; every other app
+answers 404, as one that does not exist. Nothing of the organisation
+itself is shown to them: not the node, the update notice, the setup
+checklist (beyond deploying a first app), the control plane's own backup,
+the audit chain's badge, the platform's secrets, the managed zones (the
+domain form takes a whole host) or who else has access; Members, Nodes,
+DNS and Settings answer 403. The CLI and the API answer them the same way:
+lists (`apps`, `status`, `backup list`, `audit`, `tokens`, `grants`) hold
+only their apps, any other app is `app "<name>" not found`, and an
+organisation route answers 403 `forbidden: this needs the <perm>
+permission at organisation scope` (see [docs/agents.md](agents.md),
+"Permissions and roles"). `sheerglass login` works for them as for anyone,
+and a token they make on **Tokens** is limited to their apps.
 
 An **operator** account also sees a **Platform** group at the foot of the
 sidebar, under its own label: **Overview** (counts of organisations,
@@ -778,15 +806,17 @@ Connecting an agent, from your side:
    code; you come back to the same page.
 3. Type the code the agent printed, check the agent's name and what it asks
    for, then choose the organisation, the scopes (you can only narrow what
-   it asked for) and how long it lasts (8 hours, 24 hours, 7 days or
+   it asked for), the apps when it asked for some (untick any you do not
+   want it to reach) and how long it lasts (8 hours, 24 hours, 7 days or
    `agents.max_grant_days`), and approve with a fresh authenticator code.
-   Approve only a code you saw the agent start just now.
+   Approve only a code you saw the agent start just now. If your roles are
+   on apps alone, the agent must name them with `login --agent --app <app>`.
 4. The agent's access is now yours, limited to what you chose and never more
-   than your role. It renews itself hourly until it ends; your browser
+   than your roles. It renews itself hourly until it ends; your browser
    session ending does not end it. It ends at once if you revoke it
    (Tokens page, "Agent access", or `sheerglass grants revoke <id>`), or if
-   you are removed, your role is lowered, you replace your authenticator or end your
-   tokens.
+   you are removed, your roles are lowered, you replace your authenticator
+   or end your tokens.
 5. Each risky request the agent makes (revealing a secret, deleting,
    changing domains or members, and so on) waits on the Approvals page for
    your approval, again with a fresh authenticator code.
@@ -1134,6 +1164,31 @@ audit record; what to do depends on where it went back to:
   migrate it forward again. `box-token` and `revoke-legacy-tokens` refuse a
   database whose schema is not their own ("this database is schema N; run
   the matching sheerglassd") and leave it untouched.
+
+**Upgrading to v0.15.0 (scoped access).** v0.15.0 is a minor release with
+a migration (0020). It gives every member a role on the whole organisation,
+the one they had, so nobody's access changes, with one deliberate
+exception: a token of an owner or an admin that has neither the `write`
+nor the `admin` scope (`read`, `deploy` or `secrets` alone) no longer lists
+or revokes other people's tokens and agent grants, and no longer makes
+integration tokens; it still sees and revokes its own. Agent requests
+waiting for approval, and approvals not yet used, expire at the upgrade:
+the agent asks again. Going back from v0.15.0 to v0.14.0 needs the
+database the upgrade snapshotted, which `sheerglass rollback` restores
+(anything done since is lost, roles on apps included). Restoring that
+snapshot is the only supported way back. Never run v0.14.0 on the v0.15.0
+database (a rollback by hand that keeps `state.db`), and do not count on
+reinstalling v0.15.0 to repair it:
+
+- v0.14.0 reads only a member's role on the organisation, so a member
+  whose roles are all on apps loses all access.
+- It ignores app limits, so a token, an agent grant or a pending invite
+  limited to apps acts on (or gives a role on) the whole organisation.
+- `audit --verify` fails for good: v0.14.0 refuses the v0.15.0 entries,
+  and v0.15.0, once back, reports v0.14.0's entries as tampering.
+- v0.15.0 reinstalled afterwards ignores the member changes v0.14.0 made:
+  a demotion is undone (the member has the old role again), and members
+  added or invites accepted under v0.14.0 get no access.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To

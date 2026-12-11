@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -34,7 +35,9 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 	if rep.ContainersUnknown {
 		return nil // no information: neither fails nor completes anything
 	}
-	pending, err := unsettled(ctx, tx, p.org, p.nodeID)
+	// A node's report settles the deployments of every app placed on it.
+	sc := s.systemScope(p.org).In(tx)
+	pending, err := unsettled(ctx, sc, p.nodeID)
 	if err != nil {
 		return err
 	}
@@ -46,12 +49,12 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 		if rep.Generation < pf.generation {
 			continue
 		}
-		d, err := deploymentByID(ctx, tx, p.org, pf.app, pf.deployment)
+		d, err := deploymentByID(ctx, sc, pf.app, pf.deployment)
 		if err != nil {
 			return err
 		}
 		if d == nil || d.State != DeployRunning {
-			if err := settle(ctx, tx, p.org, p.nodeID, pf); err != nil {
+			if err := settle(ctx, sc, p.nodeID, pf); err != nil {
 				return err
 			}
 			continue
@@ -69,24 +72,26 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 		}
 		switch {
 		case len(errs) > 0:
-			if err := settle(ctx, tx, p.org, p.nodeID, pf); err != nil {
+			if err := settle(ctx, sc, p.nodeID, pf); err != nil {
 				return err
 			}
 			msg := strings.Join(errs, "; ")
-			if err := s.finish(ctx, tx, p, *d, DeployFailed, msg); err != nil {
+			if err := s.finish(ctx, tx, sc, p, *d, DeployFailed, msg); err != nil {
 				return err
 			}
 		case up:
-			if err := settle(ctx, tx, p.org, p.nodeID, pf); err != nil {
+			if err := settle(ctx, sc, p.nodeID, pf); err != nil {
 				return err
 			}
 			var left int
-			if err := tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_fragments
-				WHERE org_id=? AND deployment=? AND settled=0`, p.org, pf.deployment).Scan(&left); err != nil {
+			if err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_fragments
+				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+				AND app=@app AND deployment=@deployment AND settled=0`,
+				sql.Named("app", pf.app), sql.Named("deployment", pf.deployment)).Scan(&left); err != nil {
 				return err
 			}
 			if left == 0 {
-				if err := s.finish(ctx, tx, p, *d, DeployDone, ""); err != nil {
+				if err := s.finish(ctx, tx, sc, p, *d, DeployDone, ""); err != nil {
 					return err
 				}
 			}
@@ -97,9 +102,9 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 
 // finish records a deployment's final state and audits deploy.done or
 // deploy.failed.
-func (s *Server) finish(ctx context.Context, tx *store.Store, p principal, d store.Deployment, state, msg string) error {
+func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, p principal, d store.Deployment, state, msg string) error {
 	d.State, d.Error, d.FinishedAt = state, msg, time.Now()
-	if err := tx.PutDeployment(ctx, d); err != nil {
+	if err := sc.PutDeployment(ctx, d); err != nil {
 		return err
 	}
 	data := map[string]any{"deployment": d.ID, "node": p.nodeID}
@@ -107,13 +112,16 @@ func (s *Server) finish(ctx context.Context, tx *store.Store, p principal, d sto
 		data["error"] = msg
 	}
 	_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "deploy." + state,
-		Target: d.App, Data: data})
+		Target: d.App, App: d.App, Data: data})
 	return err
 }
 
-func unsettled(ctx context.Context, tx *store.Store, org, nodeID string) ([]pendingFragment, error) {
-	rows, err := tx.Q().QueryContext(ctx, `SELECT app, deployment, generation, fragment FROM app_fragments
-		WHERE org_id=? AND node_id=? AND settled=0 ORDER BY app`, org, nodeID)
+// unsettled lists the fragments of sc's apps on nodeID that no report has
+// settled yet, by app.
+func unsettled(ctx context.Context, sc *store.Scoped, nodeID string) ([]pendingFragment, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, deployment, generation, fragment FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND node_id=@node AND settled=0 ORDER BY app`, sql.Named("node", nodeID))
 	if err != nil {
 		return nil, err
 	}
@@ -133,14 +141,17 @@ func unsettled(ctx context.Context, tx *store.Store, org, nodeID string) ([]pend
 	return out, rows.Err()
 }
 
-func settle(ctx context.Context, tx *store.Store, org, nodeID string, pf pendingFragment) error {
-	_, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET settled=1 WHERE org_id=? AND app=? AND node_id=?
-		AND deployment=?`, org, pf.app, nodeID, pf.deployment)
+// settle marks pf, a fragment of sc's apps on nodeID, settled.
+func settle(ctx context.Context, sc *store.Scoped, nodeID string, pf pendingFragment) error {
+	_, err := sc.Q().ExecContext(ctx, `UPDATE app_fragments SET settled=1
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND app=@app AND node_id=@node AND deployment=@deployment`,
+		sql.Named("app", pf.app), sql.Named("node", nodeID), sql.Named("deployment", pf.deployment))
 	return err
 }
 
-func deploymentByID(ctx context.Context, tx *store.Store, org, app, id string) (*store.Deployment, error) {
-	ds, err := tx.Deployments(ctx, org, app)
+func deploymentByID(ctx context.Context, sc *store.Scoped, app, id string) (*store.Deployment, error) {
+	ds, err := sc.Deployments(ctx, app)
 	if err != nil {
 		return nil, err
 	}

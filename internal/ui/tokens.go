@@ -2,10 +2,14 @@ package ui
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -24,15 +28,6 @@ var scopeHints = []struct {
 	{api.ScopeWrite, "change settings, DNS and imports"},
 	{api.ScopeSecrets, "set and reveal secrets"},
 	{api.ScopeAdmin, "everything an admin can do"},
-}
-
-// scopeNeed is what granting scope sc asks of the actor (api's rule: admin
-// asks for an admin's perms).
-func scopeNeed(sc api.Scope) api.Perm {
-	if sc == api.ScopeAdmin {
-		return api.RoleAdmin.Perms()
-	}
-	return api.ScopePerms([]api.Scope{sc})
 }
 
 // expiries are the lifetimes the form offers.
@@ -67,12 +62,12 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		internalError(w, err)
 		return
 	}
-	manager := q.actor.Perms.Has(api.PermWrite) // owners and admins
+	manager := q.actor.Holds(authz.TokensManage) // others' tokens and grants, integration tokens
 	p := pages.TokensProps{Layout: u.shell(r, q, "Tokens", "tokens"), CSRF: q.csrf(), Expiries: expiries,
 		Integration: manager, New: nt, Notice: n}
 	for _, t := range ts {
 		p.Rows = append(p.Rows, pages.TokenRow{ID: t.ID, Name: t.Name, Kind: t.Kind, Account: t.Account, CreatedBy: t.CreatedBy,
-			Scopes: joinScopes(t.Scopes), Created: stamp(t.CreatedAt, ""), Expires: stamp(t.ExpiresAt, "never"), LastUsed: stamp(t.LastUsed, "never"),
+			Scopes: joinScopes(t.Scopes), Apps: appsLabel(t.Apps), Created: stamp(t.CreatedAt, ""), Expires: stamp(t.ExpiresAt, "never"), LastUsed: stamp(t.LastUsed, "never"),
 			CanRevoke: manager || (t.Account != "" && t.Account == q.actor.Name)})
 	}
 	gs, err := u.svc.Grants(r.Context(), q.actor)
@@ -81,16 +76,34 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		return
 	}
 	for _, g := range gs {
-		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Account: g.Account, Scopes: joinScopes(g.Scopes),
+		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Account: g.Account, Scopes: joinScopes(g.Scopes), Apps: appsLabel(g.Apps),
 			Created: stamp(g.Created, ""), Expires: stamp(g.Expires, "never"), LastUsed: stamp(g.LastUsed, "never"),
 			CanRevoke: manager || g.Account == q.actor.Name})
 	}
+	choices, err := u.svc.TokenChoices(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
 	for _, s := range scopeHints {
-		if q.actor.Perms.Has(scopeNeed(s.scope)) {
+		if slices.Contains(choices.Scopes, s.scope) {
 			p.Scopes = append(p.Scopes, pages.ScopeChoice{Name: string(s.scope), Hint: s.hint})
 		}
 	}
+	p.OnlyApps = choices.Apps
 	render(w, r, code, pages.Tokens(p))
+}
+
+// appsLabel says which apps a token or grant is limited to: every app
+// (nil), or the ones named (none named: none the session reaches).
+func appsLabel(apps []string) string {
+	switch {
+	case apps == nil:
+		return "every app"
+	case len(apps) == 0:
+		return "none you reach"
+	}
+	return joinScopes(apps)
 }
 
 func joinScopes(ss []string) string {
@@ -120,10 +133,27 @@ func (u *UI) revokeGrant(w http.ResponseWriter, r *http.Request, q *request) {
 }
 
 // createToken makes a token and answers with it, once: this response is the
-// only one that carries it. The scopes, name and lifetime come from the
-// form; the service bounds them by the actor's role.
+// only one that carries it. The scopes, apps, name and lifetime come from
+// the form; the service bounds them by the actor's access.
 func (u *UI) createToken(w http.ResponseWriter, r *http.Request, q *request) {
-	req := api.TokenRequest{Name: formValue(r, "name"), Integration: formValue(r, "integration") == "yes"}
+	// The apps, when any are named: the token is limited to them (none
+	// named is nil, every app the session reaches).
+	var limit []string
+	if names := strings.FieldsFunc(formValue(r, "apps"), func(c rune) bool { return c == ',' || unicode.IsSpace(c) }); len(names) > 0 {
+		limit = names
+	} else {
+		// A member whose roles are on apps makes tokens limited to the
+		// apps it reaches, as `tokens create --app` names them.
+		choices, err := u.svc.TokenChoices(r.Context(), q.actor)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if choices.Apps != nil {
+			limit = choices.Apps
+		}
+	}
+	req := api.TokenRequest{Name: formValue(r, "name"), Integration: formValue(r, "integration") == "yes", Apps: limit}
 	for _, s := range r.PostForm["scope"] {
 		req.Scopes = append(req.Scopes, api.Scope(s))
 	}

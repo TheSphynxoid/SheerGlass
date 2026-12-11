@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -45,7 +47,7 @@ func enablePublic(t *testing.T, f *fixture, mode string) (SettingsResult, error)
 // storedPublicRows is the public.* rows in the settings store.
 func storedPublicRows(t *testing.T, f *fixture) []string {
 	t.Helper()
-	_, rows, err := f.settings.Load(context.Background(), org)
+	_, rows, err := f.settings.Load(context.Background(), allApps(f.st, org))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +83,7 @@ func TestPublicModeRefusedUntilEveryAdminHasTOTP(t *testing.T) {
 	f, cf, clock := publicEntryFixture(t)
 	svc := f.srv.Service()
 	ctx := context.Background()
-	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), RoleAdmin)
+	code, err := svc.CreateInvite(ctx, OwnerActor(org, audit.SourceCLI), InviteRequest{Role: RoleAdmin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +285,7 @@ func TestPublicSettingsRefusedForNonDefaultOrgs(t *testing.T) {
 		}
 	}
 	// Saving needs the admin rights the other server settings need.
-	if MethodPerms["SaveSettings"]&PermSecrets == 0 {
+	if c := MethodPerms["SaveSettings"]; c.Perm != authz.SettingsWrite || c.Kind != CheckOrg {
 		t.Error("SaveSettings no longer needs admin rights")
 	}
 }
@@ -342,7 +344,7 @@ func TestPublicSaveRetryApplyErrorIsAWarning(t *testing.T) {
 	// The stored assignment becomes unreadable after the dry run, so the
 	// retry's recompose fails.
 	hook := func() {
-		if _, err := f.st.Q().ExecContext(context.Background(), `UPDATE assignments SET body = 'not json'`); err != nil {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE assignments SET body = 'not json'`); err != nil {
 			t.Error(err)
 		}
 	}

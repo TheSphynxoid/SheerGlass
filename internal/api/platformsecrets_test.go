@@ -37,7 +37,7 @@ func putSecret(t *testing.T, f *fixture, path, tok, value string) (int, string, 
 // vaultHas reports whether org's _platform holds name.
 func vaultHas(t *testing.T, f *fixture, o, name string) bool {
 	t.Helper()
-	ms, err := f.vault.List(context.Background(), o, backup.PlatformApp)
+	ms, err := f.vault.List(context.Background(), allApps(f.st, o), backup.PlatformApp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestOrgBackupSecretKeepsWorking(t *testing.T) {
 func TestLocalPasswordNotReplacedOnAnyRoute(t *testing.T) {
 	f := newBackupFixture(t, selfConf)
 	ctx := context.Background()
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret, "l0cal-pw-value", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret, "l0cal-pw-value", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/v1/apps/_platform/secrets/" + backup.LocalPasswordSecret, "/v1/backups/secrets/" + backup.LocalPasswordSecret} {
@@ -197,7 +197,7 @@ func TestLocalPasswordNotReplacedOnAnyRoute(t *testing.T) {
 			t.Errorf("PUT %s = %d %s, want 409", path, code, body)
 		}
 	}
-	got, err := f.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret)
+	got, err := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret)
 	if err != nil || got != "l0cal-pw-value" {
 		t.Errorf("the local password changed")
 	}
@@ -255,7 +255,7 @@ func TestSettingsVaultNamesOnlyThroughSettings(t *testing.T) {
 		}
 		n++
 		const was = "0riginal-value"
-		if err := f.vault.Set(ctx, org, backup.PlatformApp, e.VaultName, was, "owner"); err != nil {
+		if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, e.VaultName, was, "owner"); err != nil {
 			t.Fatal(err)
 		}
 		for _, path := range []string{"/v1/backups/secrets/" + e.VaultName, "/v1/apps/_platform/secrets/" + e.VaultName} {
@@ -274,7 +274,7 @@ func TestSettingsVaultNamesOnlyThroughSettings(t *testing.T) {
 		if code, _, body := putSecret(t, f, "/v1/platform/secrets/"+e.VaultName, f.owner.Token, "0perat0r-value"); code != http.StatusBadRequest {
 			t.Errorf("operator PUT /v1/platform/secrets/%s = %d, body %s; want 400", e.VaultName, code, body)
 		}
-		if got, err := f.vault.Resolve(ctx, org, backup.PlatformApp, e.VaultName); err != nil || got != was {
+		if got, err := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, e.VaultName); err != nil || got != was {
 			t.Errorf("%s changed in the vault", e.VaultName)
 		}
 		notice := svc.platformSecretNotice(ctx, org, e.VaultName)
@@ -298,7 +298,7 @@ func TestLocalPasswordNotReplacedAsBoxSecret(t *testing.T) {
 	if box, err := f.srv.Service().boxSecret(ctx, org, backup.LocalPasswordSecret); err != nil || !box {
 		t.Fatalf("the configuration does not make %s a box secret: %v %v", backup.LocalPasswordSecret, box, err)
 	}
-	if err := f.vault.Set(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret, "l0cal-pw-value", "owner"); err != nil {
+	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret, "l0cal-pw-value", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/v1/platform/secrets/" + backup.LocalPasswordSecret, "/v1/apps/_platform/secrets/" + backup.LocalPasswordSecret} {
@@ -306,7 +306,7 @@ func TestLocalPasswordNotReplacedAsBoxSecret(t *testing.T) {
 			t.Errorf("PUT %s = %d %s, want 409", path, code, body)
 		}
 	}
-	if got, err := f.vault.Resolve(ctx, org, backup.PlatformApp, backup.LocalPasswordSecret); err != nil || got != "l0cal-pw-value" {
+	if got, err := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret); err != nil || got != "l0cal-pw-value" {
 		t.Error("the local password changed")
 	}
 }

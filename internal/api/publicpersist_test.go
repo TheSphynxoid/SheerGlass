@@ -70,7 +70,7 @@ func TestReportedGatewayOutlivesARestart(t *testing.T) {
 	if !ok || gw.String() != "10.254.254.1" {
 		t.Fatalf("after a restart: gateway %v known %v", gw, ok)
 	}
-	st, err := s.Status(context.Background(), org)
+	st, err := s.Status(context.Background(), OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}

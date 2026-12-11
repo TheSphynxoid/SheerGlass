@@ -22,10 +22,10 @@ import (
 func newFreshFixture(t *testing.T) *secretsFixture {
 	t.Helper()
 	f := newUIFixtureWith(t, func(o *api.Options) {
-		ss := settings.NewStore(o.Store, o.Vault, o.Audit)
-		o.Settings = settings.NewHolder(fixtureOrg, ss.Snapshot)
+		ss := settings.NewStore(o.Vault, o.Audit)
+		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
 		o.SettingsStore = ss
-		o.Data = postgres.New(o.Vault, postgres.Options{})
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 	})
 	f.signIn(t)
 	return &secretsFixture{uiFixture: f, secretValues: map[string]string{}}
@@ -50,7 +50,7 @@ func listed(page string) (open, dismissed []string) {
 
 func settingsChanges(t *testing.T, f *uiFixture) []audit.Entry {
 	t.Helper()
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: "settings.change"})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: "settings.change"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,11 +102,11 @@ func TestChecklistAllDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The deploy waits for its node's report; a finished one is what counts.
-	if err := f.st.PutDeployment(ctx, store.Deployment{ID: "done-1", OrgID: fixtureOrg, App: "galerie",
+	if err := allApps(f.st, fixtureOrg).PutDeployment(ctx, store.Deployment{ID: "done-1", OrgID: fixtureOrg, App: "galerie",
 		State: api.DeployDone, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	items, err := f.svc.Checklist(ctx, fixtureOrg)
+	items, err := f.svc.Checklist(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestDismissIsSettingAndAudited(t *testing.T) {
 	if e := es[len(es)-1]; e.Source != audit.SourceUI || !strings.Contains(fmt.Sprint(e.Data["changes"]), "ui.checklist.dismissed") {
 		t.Errorf("entry = %+v, want source ui and ui.checklist.dismissed", e)
 	}
-	snap, err := f.svc.Checklist(context.Background(), fixtureOrg)
+	snap, err := f.svc.Checklist(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestRestoreNotDismissedIsHarmless(t *testing.T) {
 	if res := f.post(t, "/checklist/telemetry/restore", nil); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("status %d, want 303", res.StatusCode)
 	}
-	items, err := f.svc.Checklist(context.Background(), fixtureOrg)
+	items, err := f.svc.Checklist(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestConfirmRecoveryFromOverview(t *testing.T) {
 	if res := f.post(t, "/recovery-key/confirm", nil); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("second confirm: status %d", res.StatusCode)
 	}
-	es, err := f.log.List(context.Background(), fixtureOrg, audit.Filter{Action: settings.ActionRecoveryKeyConfirm})
+	es, err := f.log.List(context.Background(), allApps(f.st, fixtureOrg), audit.Filter{Action: settings.ActionRecoveryKeyConfirm})
 	if err != nil {
 		t.Fatal(err)
 	}

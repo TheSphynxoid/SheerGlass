@@ -16,7 +16,7 @@ func operatorServer(t *testing.T) (*harness, *store.Store) {
 	t.Helper()
 	h, st := realServer(t)
 	ctx := context.Background()
-	if _, err := st.Q().ExecContext(ctx, `UPDATE accounts SET operator=1, totp=2 WHERE name='olive'`); err != nil {
+	if _, err := store.Unscoped(st, "test").ExecContext(ctx, `UPDATE accounts SET operator=1, totp=2 WHERE name='olive'`); err != nil {
 		t.Fatal(err)
 	}
 	acc, err := st.CreateAccount(ctx, "dana", "hash", false)
@@ -26,7 +26,7 @@ func operatorServer(t *testing.T) (*harness, *store.Store) {
 	if err := st.SetAccountTOTP(ctx, acc.ID, 2); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetMember(ctx, api.DefaultOrg, acc.ID, string(api.RoleViewer)); err != nil {
+	if err := allApps(st, api.DefaultOrg).SetMember(ctx, acc.ID, string(api.RoleViewer), ""); err != nil {
 		t.Fatal(err)
 	}
 	return h, st
@@ -71,7 +71,7 @@ func TestPlatformAccountWritesNeedReason(t *testing.T) {
 		}
 		h.stderr.Reset()
 	}
-	if es, _ := audit.New(st).List(ctx, "_platform", audit.Filter{Action: "account.unlock"}); len(es) != 0 {
+	if es, _ := audit.New(st).List(ctx, allApps(st, "_platform"), audit.Filter{Action: "account.unlock"}); len(es) != 0 {
 		t.Fatalf("a refused write was sent: %+v", es)
 	}
 	for _, args := range [][]string{
@@ -84,7 +84,7 @@ func TestPlatformAccountWritesNeedReason(t *testing.T) {
 			t.Errorf("%v: exit %d: %s", args, code, h.stderr)
 		}
 	}
-	es, err := audit.New(st).List(ctx, "_platform", audit.Filter{Target: "dana"})
+	es, err := audit.New(st).List(ctx, allApps(st, "_platform"), audit.Filter{Target: "dana"})
 	if err != nil {
 		t.Fatal(err)
 	}

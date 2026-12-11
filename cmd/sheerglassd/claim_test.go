@@ -51,7 +51,7 @@ func newBox(t *testing.T) *box {
 		t.Fatal(err)
 	}
 	log := audit.New(b.st)
-	vault := secrets.New(b.st, log, master)
+	vault := secrets.New(log, master)
 	b.svc = api.NewService(api.Options{Store: b.st, Audit: log, Vault: vault})
 	return b
 }
@@ -135,7 +135,7 @@ func TestInitWritesInviteNotOwnerToken(t *testing.T) {
 		t.Error("init wrote an owner token")
 	}
 	ctx := context.Background()
-	ts, err := b.st.APITokens(ctx, "default")
+	ts, err := allApps(b.st, "default").APITokens(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestInitWritesInviteNotOwnerToken(t *testing.T) {
 	if err != nil || !acc.Operator {
 		t.Errorf("account = %+v, %v", acc, err)
 	}
-	if m, err := b.st.Member(ctx, "default", id); err != nil || m.Role != "owner" {
+	if m, err := allApps(b.st, "default").Member(ctx, id); err != nil || m.Role != "owner" {
 		t.Errorf("member = %+v, %v", m, err)
 	}
 	// A second init refuses, names what to remove for a retry (no
@@ -196,14 +196,14 @@ func TestClaimOwnerLinksLegacyTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "opal" || a.Account == "" || !a.Perms.Has(api.PermOperator) {
+	if a.Name != "opal" || a.Account == "" || !a.Operator {
 		t.Errorf("the owner token acts as %+v", a)
 	}
 	acc, err := b.st.AccountByName(ctx, "opal")
 	if err != nil || !acc.Operator || acc.TOTP != 1 {
 		t.Errorf("account = %+v, %v", acc, err)
 	}
-	if m, err := b.st.Member(ctx, "default", acc.ID); err != nil || m.Role != "owner" {
+	if m, err := allApps(b.st, "default").Member(ctx, acc.ID); err != nil || m.Role != "owner" {
 		t.Errorf("member = %+v, %v", m, err)
 	}
 }
@@ -355,11 +355,11 @@ func TestBoxCommandsRefuseAnOlderSchema(t *testing.T) {
 	b := newBox(t)
 	owner := b.legacyOwner(t)
 	ctx := context.Background()
-	db := b.st.DB()
-	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version > 15`); err != nil {
+	db := store.Unscoped(b.st, "test")
+	if _, err := db.ExecContext(context.Background(), `DELETE FROM schema_migrations WHERE version > 15`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+	if _, err := db.ExecContext(context.Background(), `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadServer(b.cfg)
@@ -407,7 +407,7 @@ func TestBoxCommandsRefuseAnOlderSchema(t *testing.T) {
 // A database newer than the binary is refused the same way.
 func TestBoxTokenRefusesANewerSchema(t *testing.T) {
 	b := newBox(t)
-	if _, err := b.st.DB().Exec(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'999_future.sql',0)`); err != nil {
+	if _, err := store.Unscoped(b.st, "test").ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'999_future.sql',0)`); err != nil {
 		t.Fatal(err)
 	}
 	asRoot(t, true)
@@ -415,4 +415,9 @@ func TestBoxTokenRefusesANewerSchema(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "schema 999") {
 		t.Errorf("box-token on a newer database: %v", err)
 	}
+}
+
+// allApps is a test's handle on every app of org.
+func allApps(st *store.Store, org string) *store.Scoped {
+	return st.For(store.NewScope(org, store.AppSet{All: true}))
 }

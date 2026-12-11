@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -82,14 +83,14 @@ func ruleIsNotRisky(r RiskRule) bool {
 // ones with agents.extra_risky (assessRisk); it cannot take one away.
 var RiskRules = map[string]RiskRule{
 	// Reads, and what only the box's own scheduler and upgrade reach.
-	"Authenticate": notRisky, "AuditRefusal": notRisky, "AccountOrgs": notRisky, "HasAccounts": notRisky, "SessionActor": notRisky,
+	"Authenticate": notRisky, "AuditRefusal": notRisky, "Admit": notRisky, "AccountOrgs": notRisky, "HasAccounts": notRisky, "SessionActor": notRisky,
 	"ApprovalState": notRisky, "App": notRisky, "AppContainerStates": notRisky, "AppDomains": notRisky, "Apps": notRisky, "Audit": notRisky,
 	"BackupNights": notRisky, "Backups": notRisky, "Checklist": notRisky, "DataVolumes": notRisky, "Deployment": notRisky,
 	"Deployments": notRisky, "DNS": notRisky, "Env": notRisky, "Grants": notRisky, "IgnoredKeys": notRisky, "ImportStatus": notRisky,
-	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,
+	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Roles": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,
 	"Nodes": notRisky, "PlanDomainChange": notRisky, "PlanRedeploy": notRisky, "ReportedContainers": notRisky, "RunInfo": notRisky,
 	"RunOutput": notRisky, "Runs": notRisky, "SecretApps": notRisky, "Setting": notRisky, "Settings": notRisky, "Status": notRisky,
-	"TelemetryOn": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
+	"TelemetryOn": notRisky, "TokenChoices": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
 	"VerifyAudit": notRisky, "Zones": notRisky,
 	"AutoUpdate": notRisky, "JobTick": notRisky, "PublicHostnameReady": notRisky, "RecomposeStale": notRisky, "RecordSelfBackup": notRisky,
 	"RecordUpgrade": notRisky, "ResealAll": notRisky, "SelfBackupTarget": notRisky, "SweepOAuth": notRisky,
@@ -98,7 +99,7 @@ var RiskRules = map[string]RiskRule{
 	// Writes an agent may do on its own: they are bounded (a run of a
 	// command the person has run, an env value, a backup now) or they only
 	// start what the spec already says.
-	"CheckBackup": notRisky, "ConfirmRecoveryKey": notRisky, "CreateOrg": notRisky, "RenameOrg": notRisky,
+	"CheckBackup": notRisky, "ConfirmRecoveryKey": notRisky, "RenameOrg": notRisky,
 	"RunBackup": notRisky, "RunJob": notRisky, "StopRun": notRisky,
 
 	// Held for an app that holds secrets: an env value could repoint the
@@ -107,16 +108,18 @@ var RiskRules = map[string]RiskRule{
 	"ResetEnv": envRule("reset"),
 
 	// Always held.
-	"RevealSecret":    always("reveal a secret's value"),
-	"CopyOut":         always("copy files out of an app's volume"),
-	"SetBackupSecret": setBackupSecretRule,
-	"DeleteOrg":       always("delete the organisation and everything in it"),
-	"SetMemberRole":   always("change a member's role"),
-	"RemoveMember":    always("remove a member from the organisation"),
-	"LeaveOrg":        always("leave the organisation"),
-	"SetDomain":       always("change the domain an app is served on"),
-	"ResetDomain":     always("reset the domain an app is served on to the one in its spec"),
-	"DeleteDNS":       always("delete a DNS record"),
+	"RevealSecret":       always("reveal a secret's value"),
+	"CopyOut":            always("copy files out of an app's volume"),
+	"SetBackupSecret":    setBackupSecretRule,
+	"CreateOrg":          always("create an organisation"),
+	"DeleteOrg":          always("delete the organisation and everything in it"),
+	"SetMemberAccess":    always("change a member's access"),
+	"RemoveMemberAccess": always("remove a member's access to an app"),
+	"RemoveMember":       always("remove a member from the organisation"),
+	"LeaveOrg":           always("leave the organisation"),
+	"SetDomain":          always("change the domain an app is served on"),
+	"ResetDomain":        always("reset the domain an app is served on to the one in its spec"),
+	"DeleteDNS":          always("delete a DNS record"),
 
 	// Refused to agents whatever they ask (neverForAgents); held too, so a
 	// loosened refusal would not let them through. And the operator's own
@@ -127,6 +130,7 @@ var RiskRules = map[string]RiskRule{
 	"RotateTOTP":           always("replace the account's authenticator"),
 	"ConfirmRotateTOTP":    always("replace the account's authenticator"),
 	"AcceptInvite":         always("accept an invitation"),
+	"JoinOrg":              always("accept an invitation"),
 	"PendingCode":          always("look up a consent request"),
 	"PendingAuthorize":     always("look up a consent request"),
 	"ConsentDevice":        always("grant an agent access"),
@@ -261,6 +265,20 @@ func refusedAnyway(err error) bool {
 	return errors.As(err, &se) || errors.As(err, &ref)
 }
 
+// ruleScope is the handle a risk rule judges a's request through: where a
+// may do perm, the permission of the method held. A principal that may do
+// it nowhere gets nil: the method refuses it whatever the rule says, so
+// the rule finds nothing risky. A rule reads no more than a may reach, so
+// whether a request is held never tells of an app outside a's scope.
+func (s *Service) ruleScope(ctx context.Context, a Actor, perm authz.Permission) (*store.Scoped, error) {
+	sc, err := s.scope(ctx, a, perm)
+	var se *ServiceError
+	if errors.As(err, &se) {
+		return nil, nil
+	}
+	return sc, err
+}
+
 // ---- deploys ----
 
 func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
@@ -284,7 +302,11 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 		return Risk{}, nil
 	}
 	app := req.Path["app"]
-	in, err := s.planRedeploy(ctx, a.Org, app, body.DeploymentID)
+	sc, err := s.ruleScope(ctx, a, authz.Deploy)
+	if sc == nil || err != nil {
+		return Risk{}, err
+	}
+	in, err := s.planRedeploy(ctx, sc, app, body.DeploymentID)
 	if refusedAnyway(err) {
 		return Risk{}, nil
 	}
@@ -306,7 +328,11 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if checkApp(app) != nil {
 		return Risk{}, nil
 	}
-	pl, err := s.planDeploy(ctx, a.Org, app, sp)
+	sc, err := s.ruleScope(ctx, a, authz.Deploy)
+	if sc == nil || err != nil {
+		return Risk{}, err
+	}
+	pl, err := s.planDeploy(ctx, sc, app, sp)
 	if err != nil {
 		return Risk{}, err
 	}
@@ -349,7 +375,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	}
 	// An app that holds secrets: a changed env could repoint where they go.
 	// Any app: a service moved to another network reaches other services.
-	secrets, err := s.appHoldsSecrets(ctx, a.Org, app, next, pl.prev)
+	secrets, err := s.appHoldsSecrets(ctx, sc, app, next, pl.prev)
 	if err != nil {
 		return Risk{}, err
 	}
@@ -400,20 +426,20 @@ type deployPlan struct {
 	next *spec.App
 }
 
-func (s *Service) planDeploy(ctx context.Context, org, app string, sp *spec.App) (deployPlan, error) {
+func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, sp *spec.App) (deployPlan, error) {
 	var pl deployPlan
 	var err error
-	if pl.deps, err = s.st.Deployments(ctx, org, app); err != nil {
+	if pl.deps, err = sc.Deployments(ctx, app); err != nil {
 		return pl, err
 	}
-	if pl.live, err = s.liveImages(ctx, org, app, pl.deps); err != nil {
+	if pl.live, err = liveImages(ctx, sc, app, pl.deps); err != nil {
 		return pl, err
 	}
-	ovr, err := s.st.Overrides(ctx, org, app)
+	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return pl, err
 	}
-	prev, err := s.storedApp(ctx, org, app)
+	prev, err := storedApp(ctx, sc, app)
 	if err != nil {
 		return pl, err
 	}
@@ -549,9 +575,13 @@ func netOf(s spec.Service) string {
 // appHoldsSecrets reports whether app holds secrets: any in the vault, or
 // any named by a service or job of the given specs (nil ones skipped), the
 // stored spec too when none is given. A failed read is an error, so a
-// rule that asks never takes an app for secretless when it cannot tell.
-func (s *Service) appHoldsSecrets(ctx context.Context, org, app string, specs ...*spec.App) (bool, error) {
-	ms, err := s.vault.List(ctx, org, app)
+// rule that asks never takes an app for secretless when it cannot tell. It
+// reads through sc, the rule's handle.
+func (s *Service) appHoldsSecrets(ctx context.Context, sc *store.Scoped, app string, specs ...*spec.App) (bool, error) {
+	ms, err := s.vault.List(ctx, sc, app)
+	if errors.Is(err, store.ErrOutOfScope) {
+		return false, nil // the method refuses an app outside sc
+	}
 	if err != nil {
 		return false, err
 	}
@@ -559,7 +589,7 @@ func (s *Service) appHoldsSecrets(ctx context.Context, org, app string, specs ..
 		return true, nil
 	}
 	if len(specs) == 0 {
-		prev, err := s.storedApp(ctx, org, app)
+		prev, err := storedApp(ctx, sc, app)
 		if err != nil {
 			return false, err
 		}
@@ -591,7 +621,11 @@ func envRule(verb string) RiskRule {
 		if checkApp(app) != nil {
 			return Risk{}, nil
 		}
-		held, err := s.appHoldsSecrets(ctx, a.Org, app)
+		sc, err := s.ruleScope(ctx, a, authz.EnvWrite)
+		if sc == nil || err != nil {
+			return Risk{}, err
+		}
+		held, err := s.appHoldsSecrets(ctx, sc, app)
 		if err != nil || !held {
 			return Risk{}, err
 		}
@@ -622,8 +656,11 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	}
 	known := false
 	if a.Account != "" {
-		var err error
-		if known, err = s.st.KnownCommand(ctx, a.Org, a.Account, app, reqKey(body)); err != nil {
+		sc, err := s.ruleScope(ctx, a, authz.Deploy)
+		if sc == nil || err != nil {
+			return Risk{}, err
+		}
+		if known, err = sc.KnownCommand(ctx, a.Account, app, reqKey(body)); err != nil {
 			return Risk{}, err
 		}
 	}
@@ -668,7 +705,15 @@ func setPlatformSecretRule(_ context.Context, _ *Service, _ Actor, req HeldReque
 
 // revokeTokenRule holds revoking a token that is not the person's own.
 func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
-	t, err := s.st.APITokenByID(ctx, a.Org, req.Path["id"])
+	sc, err := s.memberScope(ctx, a)
+	var se *ServiceError
+	if errors.As(err, &se) {
+		return Risk{}, nil // RevokeToken refuses a, whatever the rule says
+	}
+	if err != nil {
+		return Risk{}, err
+	}
+	t, err := sc.APITokenByID(ctx, req.Path["id"])
 	if errors.Is(err, store.ErrNotFound) {
 		return Risk{}, nil
 	}

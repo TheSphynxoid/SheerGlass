@@ -26,12 +26,12 @@ const usage = `usage: sheerglass <command> [flags] [args]
 commands:
   login [--org slug] [--confirm] [--pin sha256:...]
                                  (sign in with your account, password and authenticator code; writes a 12-hour token)
-  login --agent [--org slug] [--scope S ...]
-                                 (for an agent: prints a code for the person to approve in the browser; the token renews itself)
+  login --agent [--org slug] [--scope S ...] [--app A ...]
+                                 (for an agent: prints a code for the person to approve in the browser; the token renews itself; --app limits it to those apps)
   org use <slug>                 (sign in again, for another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
   accept-invite <code> [--pin sha256:...]
-                                 (create your account from an invite and set up its authenticator)
+                                 (create your account from an invite and set up its authenticator; signed in, join the invite's organisation with your account)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]
@@ -67,15 +67,19 @@ commands:
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
   orgs rename [--slug S] [--name N]
   orgs delete [--yes]            (the token's organisation; it must have no apps)
-  members [--json]
-  members set <account> <role>   (owner, admin, deployer or viewer; revokes their tokens and sessions here)
+  members [--json]               (ACCOUNT ROLE SCOPE, one line per binding; without org.read, only yours)
+  members set <account> <role> [--app A]...
+                                 (owner, admin, deployer or viewer, on the organisation or on each app; revokes their tokens and sessions here)
+  members unset <account> --app A
+                                 (remove their role on one app; not their last access: use members remove)
   members remove <account>
   members leave                  (leave the token's organisation; not its last owner)
-  invite [--role R] | invite --platform --reason "..."
+  invite [--role R] [--app A]... | invite --platform --reason "..."
                                  (a single-use invite code, shown once; expires in 72 hours)
+  roles [--json]                 (the built-in roles and their permissions)
   tokens [--json]
-  tokens create --name N --scope S... [--integration] [--expires D]
-                                 (an API token for CI and integrations, shown once; an AI agent uses login --agent)
+  tokens create --name N --scope S... [--app A]... [--integration] [--expires D]
+                                 (an API token for CI and integrations, shown once; --app limits it to those apps; an AI agent uses login --agent)
   tokens revoke <id>
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
   grants revoke <id>             (end an agent's access at once)
@@ -237,6 +241,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.members(ctx, args)
 	case "invite":
 		return c.invite(ctx, args)
+	case "roles":
+		return c.roles(ctx, args)
 	case "tokens":
 		return c.tokens(ctx, args)
 	case "grants":

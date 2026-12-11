@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -41,8 +42,13 @@ func putToken(t *testing.T, st *store.Store, org, account, kind, name string, sc
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutAPIToken(context.Background(), store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: account,
-		Kind: kind, Name: name, Scopes: scopes, ExpiresAt: expires}); err != nil {
+	row := store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: account, Kind: kind, Name: name, Scopes: scopes, ExpiresAt: expires}
+	if org == "" {
+		_, err = st.PutPlatformToken(context.Background(), row)
+	} else {
+		_, err = allApps(st, org).PutAPIToken(context.Background(), row)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	return tok
@@ -56,7 +62,7 @@ func putMember(t *testing.T, st *store.Store, org, name string, role Role, opera
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetMember(ctx, org, a.ID, string(role)); err != nil {
+	if err := allApps(st, org).SetMember(ctx, a.ID, string(role), ""); err != nil {
 		t.Fatal(err)
 	}
 	return a
@@ -73,8 +79,7 @@ func TestLegacyOwnerTokenStillWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := ownerPerms | PermOperator
-	if a.Org != org || a.Name != ActorOwner || a.Account != "" || a.Perms != all {
+	if a.Org != org || a.Name != ActorOwner || a.Account != "" || orgSet(a.Access, org) != roleSet(RoleOwner) || !a.Operator {
 		t.Errorf("actor = %+v, want owner of %s with all perms", a, org)
 	}
 	if o, err := f.st.Org(ctx, org); err != nil || o.ID != org || o.Prefix == "" {
@@ -95,7 +100,7 @@ func TestLinkedLegacyOwnerTokenTakesTheAccountsRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "alice" || a.Account != acc.ID || a.Perms != PermRead|PermDeploy|PermOperator {
+	if a.Name != "alice" || a.Account != acc.ID || orgSet(a.Access, org) != roleSet(RoleDeployer) || !a.Operator {
 		t.Errorf("actor = %+v", a)
 	}
 }
@@ -109,7 +114,7 @@ func TestPersonalTokenClampedToRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Perms != PermRead|PermDeploy || a.Name != "dee" || a.Account != acc.ID || a.Org != org {
+	if orgSet(a.Access, org) != roleSet(RoleDeployer) || a.Operator || a.Name != "dee" || a.Account != acc.ID || a.Org != org {
 		t.Errorf("actor = %+v, want dee with read|deploy", a)
 	}
 	// A deployer reads, but may not change settings.
@@ -121,20 +126,20 @@ func TestPersonalTokenClampedToRole(t *testing.T) {
 	}
 }
 
-// An operator's personal token carries PermOperator only with the admin
-// scope (R21); the role still clamps its org perms.
+// An operator's personal token carries the operator flag only with the
+// admin scope (R21); the role still clamps its org permissions.
 func TestPersonalTokenOfOperatorCarriesOperator(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	acc := putMember(t, f.st, org, "op", RoleViewer, true)
 	tok := putToken(t, f.st, org, acc.ID, "personal", "t", []string{"read"}, time.Time{})
 	a, err := f.srv.Service().Authenticate(ctx, tok)
-	if err != nil || a.Perms != PermRead {
+	if err != nil || orgSet(a.Access, org) != roleSet(RoleViewer) || a.Operator {
 		t.Errorf("read-scoped: actor = %+v, %v; want read only", a, err)
 	}
 	tok = putToken(t, f.st, org, acc.ID, "personal", "t2", []string{"read", "admin"}, time.Time{})
 	a, err = f.srv.Service().Authenticate(ctx, tok)
-	if err != nil || a.Perms != PermRead|PermOperator {
+	if err != nil || orgSet(a.Access, org) != roleSet(RoleViewer) || !a.Operator {
 		t.Errorf("admin-scoped: actor = %+v, %v; want read and operator", a, err)
 	}
 }
@@ -147,14 +152,14 @@ func TestTokenOfRemovedMemberRefused(t *testing.T) {
 	if _, err := f.srv.Service().Authenticate(ctx, tok); err != nil {
 		t.Fatalf("member: %v", err)
 	}
-	if err := f.st.RemoveMember(ctx, org, acc.ID); err != nil {
+	if err := allApps(f.st, org).RemoveMember(ctx, acc.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.srv.Service().Authenticate(ctx, tok); !IsUnauthenticated(err) {
 		t.Errorf("removed member: err = %v, want errNoToken", err)
 	}
 	// A member of another org only is refused too.
-	if err := f.st.SetMember(ctx, "elsewhere", acc.ID, string(RoleOwner)); err != nil {
+	if err := allApps(f.st, "elsewhere").SetMember(ctx, acc.ID, string(RoleOwner), ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.srv.Service().Authenticate(ctx, tok); !IsUnauthenticated(err) {
@@ -186,7 +191,7 @@ func TestIntegrationActorName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "token:github" || a.Account != "" || a.Perms != RoleAdmin.Perms() {
+	if a.Name != "token:github" || a.Account != "" || orgSet(a.Access, org) != roleSet(RoleAdmin)&^authz.SetOf(authz.TokensManage) || a.Operator {
 		t.Errorf("actor = %+v, want token:github with admin perms", a)
 	}
 }
@@ -212,7 +217,7 @@ func TestAuthenticateRefusesNodeAndEmptyTokens(t *testing.T) {
 	}
 	// The node token still authenticates as its node.
 	p, err := f.srv.authenticate(ctx, f.node.Token)
-	if err != nil || p.kind != kindNode || p.nodeID != f.nodeID || p.actor() != "node:box" || p.perms != 0 {
+	if err != nil || p.kind != kindNode || p.nodeID != f.nodeID || p.actor() != "node:box" || p.access.Member() || p.operator {
 		t.Errorf("node principal = %+v, %v", p, err)
 	}
 }
@@ -245,7 +250,7 @@ func TestLastUsedFailureDoesNotFailTheRequest(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	// A failing update is logged, not returned.
-	if _, err := f.st.Q().ExecContext(ctx, `CREATE TRIGGER no_last_used BEFORE UPDATE OF last_used ON api_tokens
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER no_last_used BEFORE UPDATE OF last_used ON api_tokens
 		BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +299,7 @@ func TestNodeLookupFailureIs500(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	if _, err := f.st.DB().Exec(`ALTER TABLE nodes RENAME TO nodes_away`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `ALTER TABLE nodes RENAME TO nodes_away`); err != nil {
 		t.Fatal(err)
 	}
 	code, body := get()
