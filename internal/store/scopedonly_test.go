@@ -773,3 +773,14 @@ func foldString(e ast.Expr) (string, []*ast.BasicLit, bool) {
 	}
 	return "", nil, false
 }
+
+// Unscoped needs a reason: an empty one panics.
+func TestUnscopedNeedsAReason(t *testing.T) {
+	s := openTest(t)
+	defer func() {
+		if recover() == nil {
+			t.Error("Unscoped with no reason did not panic")
+		}
+	}()
+	Unscoped(s, "")
+}

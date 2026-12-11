@@ -54,11 +54,13 @@ func NewScope(org string, apps AppSet) Scope {
 	return Scope{org: org, apps: set}
 }
 
-// Unscoped returns the store's raw executor, for the allowlisted callers
-// that work across organisations or before a principal exists; reason
-// says why, for the reader of the allowlist.
+// Unscoped returns the store's raw executor, past every handle. It is for
+// tests alone (seeding rows, breaking a table): no production code calls
+// it. reason says why, for the reader; an empty reason panics.
 func Unscoped(s *Store, reason string) Querier {
-	_ = reason
+	if reason == "" {
+		panic("store: Unscoped needs a reason")
+	}
 	return s.q
 }
 

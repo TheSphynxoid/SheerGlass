@@ -452,10 +452,6 @@ func TestWithAppendsThroughTheHandle(t *testing.T) {
 	}
 }
 
-// An app-scoped handle lists its apps' entries: those with their ids, and
-// those from before app ids (app_id ”) whose target is one of its apps'
-// names, current or former (an app.rename's from), or below one. Entries
-// about the organisation and other apps never show.
 // insertOld writes a row of org's chain as a binary before v3 did (v1: no
 // source, no version; v2: no app_id), with raw SQL, and returns its hash.
 func insertOld(t *testing.T, st *store.Store, org string, ver int, prev string, seq int64, action, target string) string {

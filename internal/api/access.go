@@ -141,9 +141,9 @@ func orgOwnerAccess(org string, limits ...authz.Limit) authz.Principal {
 
 // freshAccess is a's access re-read from st (inside the transaction of the
 // write it guards, so a change of bindings cannot land between the check
-// and the write), with a's limits. An actor of no account (the legacy
-// owner, an integration token) keeps its access: it has no bindings to
-// re-read.
+// and the write), with a's limits. Of the actors of no account, the
+// legacy owner keeps its access (it has no bindings to re-read); an
+// integration token or the box is refused (errNotAMembersToken).
 func freshAccess(ctx context.Context, st *store.Store, a Actor) (authz.Principal, error) {
 	if a.Account == "" {
 		if a.Name != ActorOwner {

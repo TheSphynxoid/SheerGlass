@@ -807,7 +807,7 @@ func (s *Store) RevokeAccountTokens(ctx context.Context, account string) (int, e
 }
 
 // RevokePlatformTokens deletes an account's platform tokens (organisation
-// ”) and returns how many there were.
+// '') and returns how many there were.
 func (s *Store) RevokePlatformTokens(ctx context.Context, account string) (int, error) {
 	return s.execCount(ctx, `DELETE FROM api_tokens WHERE org_id='' AND account_id=? AND account_id<>''`, account)
 }
