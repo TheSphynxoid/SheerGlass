@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // A symlink in the volume that points outside it, named directly or as a
@@ -64,7 +66,7 @@ func TestVolumeReadTarSkipsSpecialFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("WriteTar blocked (opened the FIFO?)")
 	}
 	got := tarEntries(t, buf.Bytes())
@@ -92,7 +94,7 @@ func TestVolumeReadTarSkipsSpecialFiles(t *testing.T) {
 		if err == nil {
 			t.Error("Open of a FIFO succeeded")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("Open of a FIFO blocked")
 	}
 }
@@ -136,7 +138,7 @@ func TestOpenRegularNeverOpensSpecialFiles(t *testing.T) {
 			if !errors.Is(err, errNotRegular) {
 				t.Errorf("%s: %v, want errNotRegular", n, err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(testwait.Ceiling):
 			t.Fatalf("%s: openRegular blocked: it opened the file", n)
 		}
 	}
@@ -178,7 +180,7 @@ func TestWriteTarNeverOpensANonDirectoryAsADirectory(t *testing.T) {
 		select {
 		case err := <-done:
 			return err
-		case <-time.After(2 * time.Second):
+		case <-time.After(testwait.Ceiling):
 			t.Fatalf("%s blocked: it opened a non-directory", what)
 			return nil
 		}

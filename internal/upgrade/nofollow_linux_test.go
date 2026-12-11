@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // A FIFO in place of the request must not block the root side.
@@ -26,7 +28,7 @@ func TestReadRequestFIFODoesNotBlock(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "regular") {
 			t.Fatalf("err = %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Ceiling):
 		t.Fatal("blocked on a FIFO")
 	}
 	if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
