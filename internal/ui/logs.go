@@ -29,14 +29,18 @@ func logsApp(w http.ResponseWriter, r *http.Request) (string, bool) {
 // logsStream tails ?app='s logs: the app page's stream.
 func (u *UI) logsStream(w http.ResponseWriter, r *http.Request, q *request) {
 	if app, ok := logsApp(w, r); ok {
-		u.streamLogs(w, r, q, app)
+		if ar, ok := u.appReadsOr(w, r, q.actor, app); ok {
+			u.streamLogs(w, r, q, ar)
+		}
 	}
 }
 
 // logsMetrics answers ?app='s chart data: the app page's metrics.json.
 func (u *UI) logsMetrics(w http.ResponseWriter, r *http.Request, q *request) {
 	if app, ok := logsApp(w, r); ok {
-		u.serveMetrics(w, r, q, app)
+		if ar, ok := u.appReadsOr(w, r, q.actor, app); ok {
+			u.serveMetrics(w, r, q, ar)
+		}
 	}
 }
 
@@ -89,8 +93,12 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		render(w, r, http.StatusOK, pages.Logs(p))
 		return
 	}
+	ar, ok := u.appReadsOr(w, r, q.actor, app)
+	if !ok {
+		return
+	}
 	var services, resources []string
-	switch env, err := u.svc.Env(ctx, q.actor, app); {
+	switch env, err := ar.env(ctx); {
 	case err == nil:
 		for _, s := range envServices(env) {
 			services = append(services, s.Name)
@@ -98,7 +106,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	default:
 		log.Printf("sheerglassd: ui: logs page: services of %s: %v", app, err)
 	}
-	switch d, err := u.svc.App(ctx, q.actor, app); {
+	switch d, err := ar.detail(ctx); {
 	case err == nil:
 		resources = d.LogResources
 	default:

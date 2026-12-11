@@ -149,10 +149,14 @@ func TestRouteTableGuards(t *testing.T) {
 	}
 }
 
-// uiIndex indexes the ui package's functions and *UI methods.
+// uiIndex indexes the ui package's functions and *UI methods. A hit is a
+// selector on the service (onService), so a field that shares a method's
+// name is no call (TestServiceIsOnlyUISvc keeps that sound).
 func uiIndex(t *testing.T) *astcheck.Index {
 	t.Helper()
-	return astcheck.NewIndex(parsePackage(t, "."), "UI")
+	ix := astcheck.NewIndex(parsePackage(t, "."), "UI")
+	ix.HitOn = onService
+	return ix
 }
 
 // GET handlers never reach a state-changing service method.

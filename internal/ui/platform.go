@@ -73,7 +73,11 @@ func (u *UI) platformOverview(w http.ResponseWriter, r *http.Request, q *request
 	p := pages.PlatformProps{
 		Layout: u.platformShell(r, q, "Platform", "platform"),
 		Orgs:   len(orgs), Accounts: len(accounts), Pending: pending, Missing: missing,
-		Update: u.svc.UpdateAvailable(""),
+	}
+	// The release notice is read as the shell reads it: an orgReader (an
+	// operator of no organisation, or one reading the session's).
+	if o, ok := u.orgReads(q.actor); ok {
+		p.Update = o.updateNotice("")
 	}
 	if !p.Layout.PlatformOnly {
 		p.UpdateHref = "/settings/updates"

@@ -400,7 +400,8 @@ type HoldView struct {
 	Created, Expires           time.Time
 	CanDecide                  bool
 	// Fill: the request asks the person to type a value (App and Name say
-	// which secret), not to approve anything.
+	// which secret), not to approve anything. App is, for any request, the
+	// app it acts on, "" for none or one the caller does not reach.
 	Fill      bool
 	App, Name string
 	// Images is, for a held Deploy or Redeploy, each service's image
@@ -487,6 +488,10 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("api: approvals: %w", err)
 	}
+	names, err := appNames(ctx, sc) // the apps the caller reaches: no other is named
+	if err != nil {
+		return nil, fmt.Errorf("api: approvals: %w", err)
+	}
 	now := s.now()
 	people, agents := map[string]string{}, map[string]string{}
 	out := []HoldView{}
@@ -513,7 +518,7 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 			agents[h.GrantID] = agent
 		}
 		v := HoldView{ID: h.ID, Agent: agent, Person: person, Summary: h.Summary, Masked: h.MaskedRequest,
-			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, sc, h)}
+			Created: h.CreatedAt, Expires: h.ExpiresAt, CanDecide: h.AccountID == a.Account, Images: s.holdImages(ctx, sc, h), App: names[h.AppID]}
 		if h.Method == fillMethod {
 			v.Fill = true
 			v.App, v.Name, _ = fillTarget(h)

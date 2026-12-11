@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
-	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
@@ -67,16 +66,13 @@ func (c *verifyCache) put(org string, v verified) {
 }
 
 // chainState is the badge of the page: 0 means verified, else the first bad
-// seq. The result is reused while the head (seq and hash) is the same. The
-// cache holds the organisation's result, so it is read only for an actor
-// VerifyAudit admits (audit.read at organisation scope); any other gets
-// VerifyAudit's own answer, never the cached one.
-func (u *UI) chainState(r *http.Request, a api.Actor) (int64, error) {
-	ctx, org := r.Context(), a.Org
-	if !a.Holds(authz.AuditRead) {
-		return u.svc.VerifyAudit(ctx, a)
-	}
-	head, err := u.svc.Audit(ctx, a, api.AuditQuery{Newest: true, Limit: 1})
+// seq. The result is reused while the head (seq and hash) is the same. It
+// is read through an orgReader (audit.read at organisation scope, what
+// VerifyAudit asks), so the cached organisation's result reaches no one
+// else; an app-scoped reader's page has no badge.
+func (o orgReader) chainState(r *http.Request) (int64, error) {
+	ctx, org, a := r.Context(), o.a.Org, o.a
+	head, err := o.u.svc.Audit(ctx, a, api.AuditQuery{Newest: true, Limit: 1})
 	if err != nil {
 		return 0, err
 	}
@@ -85,14 +81,14 @@ func (u *UI) chainState(r *http.Request, a api.Actor) (int64, error) {
 	if len(head) > 0 {
 		seq, hash = head[0].Seq, head[0].Hash
 	}
-	if bad, ok := u.verify.get(org, seq, hash, time.Now()); ok {
+	if bad, ok := o.u.verify.get(org, seq, hash, time.Now()); ok {
 		return bad, nil
 	}
-	bad, err := u.svc.VerifyAudit(ctx, a)
+	bad, err := o.verifyAudit(ctx)
 	if err != nil {
 		return 0, err
 	}
-	u.verify.put(org, verified{seq: seq, hash: hash, firstBad: bad, at: time.Now()})
+	o.u.verify.put(org, verified{seq: seq, hash: hash, firstBad: bad, at: time.Now()})
 	return bad, nil
 }
 
@@ -138,16 +134,20 @@ func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 		internalError(w, err)
 		return
 	}
-	bad, err := u.chainState(r, q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
 	p := pages.AuditProps{Layout: u.shell(r, q, "Audit", "audit"), Filters: f, Before: before}
-	if bad == 0 {
-		p.ChainKind, p.ChainWord = components.BadgeOK, "Chain verified"
-	} else {
-		p.ChainKind, p.ChainWord = components.BadgeErr, "Chain broken at #"+strconv.FormatInt(bad, 10)
+	// The chain is the organisation's whole log: its badge is for an
+	// organisation reader alone.
+	if o, ok := u.orgReads(q.actor); ok {
+		bad, err := o.chainState(r)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if bad == 0 {
+			p.ChainKind, p.ChainWord = components.BadgeOK, "Chain verified"
+		} else {
+			p.ChainKind, p.ChainWord = components.BadgeErr, "Chain broken at #"+strconv.FormatInt(bad, 10)
+		}
 	}
 	if len(es) > auditPageSize {
 		es = es[:auditPageSize]

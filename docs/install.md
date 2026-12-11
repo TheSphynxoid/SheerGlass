@@ -445,13 +445,27 @@ account, in every organisation.
 With more than one organisation the top bar has a switcher. It lists only
 the organisations you are a member of, an operator's too: operators see
 other organisations through the Platform pages, not by switching. The
-sidebar's **Members** page lists the organisation's members with their
-roles; owners change roles and remove members there, owners and admins make
-invite links (single use, 72 hours, shown once, at most your own role).
+sidebar's **Members** page lists the organisation's members, one row per
+role: on the whole organisation or on one app. Owners change an
+organisation role, give a role on the organisation or on apps, remove one
+role, or remove a member altogether there; owners and admins make invite
+links (single use, 72 hours, shown once, at most your own role, on the
+organisation or on the apps ticked). An app's Settings section lists who
+has access to it.
 **Tokens** lists API tokens (yours; owners and admins see all), makes new
 ones (shown once) and revokes them. **Account** (the top bar's menu) shows
 your role and leaves the organisation. A control shows only to a session
 whose role allows it, and the server checks every action again.
+
+A member whose roles are all on apps (app-scoped) sees a shorter sidebar:
+**Apps**, **Tokens** and **Approvals**, with **Account** in the top bar.
+Their apps' pages work as for anyone with their role; every other app
+answers 404, as one that does not exist. Nothing of the organisation
+itself is shown to them: not the node, the update notice, the setup
+checklist (beyond deploying a first app), the control plane's own backup,
+the audit chain's badge, the platform's secrets, the managed zones (the
+domain form takes a whole host) or who else has access; Members, Nodes,
+DNS and Settings answer 403.
 
 An **operator** account also sees a **Platform** group at the foot of the
 sidebar, under its own label: **Overview** (counts of organisations,

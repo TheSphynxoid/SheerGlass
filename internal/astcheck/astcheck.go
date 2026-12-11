@@ -75,6 +75,13 @@ type Index struct {
 	// field read calls nothing). A selector in a call's function position
 	// is always counted and followed: a real call is never hidden.
 	NotCalls func(in, name string) bool
+	// HitOn, when set, decides which selectors can be a hit at all: a
+	// selector whose name is in names is a hit only when HitOn(its X) is
+	// true (the selector is on the value whose methods names lists, such
+	// as the service). Any other selector is followed by name, as one not
+	// in names is. A package that sets it must prove HitOn sees every way
+	// to that value (a test that the value is never aliased or passed on).
+	HitOn func(x ast.Expr) bool
 }
 
 // NewIndex indexes files' package functions and the methods of recvs.
@@ -127,7 +134,9 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 			return
 		}
 		trail = append(slices.Clip(trail), key)
-		isHit := func(name string) bool { return slices.Contains(names, name) }
+		isHit := func(sel *ast.SelectorExpr) bool {
+			return slices.Contains(names, sel.Sel.Name) && (ix.HitOn == nil || ix.HitOn(sel.X))
+		}
 		notCall := func(name string) bool {
 			return slices.Contains(names, name) && ix.NotCalls != nil && ix.NotCalls(key, name)
 		}
@@ -145,7 +154,7 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 			switch fn := c.Fun.(type) {
 			case *ast.SelectorExpr:
 				callFuns[fn] = true
-				if isHit(fn.Sel.Name) {
+				if isHit(fn) {
 					stopped = hit(fn.Sel.Name, trail)
 					return !stopped
 				}
@@ -160,7 +169,7 @@ func (ix *Index) walk(start string, names []string, hit func(name string, path [
 				return false
 			}
 			if sel, ok := n.(*ast.SelectorExpr); ok && (callFuns[sel] || !notCall(sel.Sel.Name)) {
-				if isHit(sel.Sel.Name) {
+				if isHit(sel) {
 					stopped = hit(sel.Sel.Name, trail)
 				} else {
 					follow(sel.Sel.Name, trail)

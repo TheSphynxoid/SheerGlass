@@ -108,8 +108,8 @@ func TestTokensPageAppLimit(t *testing.T) {
 	for _, v := range ts {
 		if v.Name == "ci-shop" {
 			found = true
-			if strings.Join(v.AppLimit, ",") != "blog,shop" {
-				t.Errorf("ci-shop apps = %v, want blog and shop", v.AppLimit)
+			if strings.Join(v.Apps, ",") != "blog,shop" {
+				t.Errorf("ci-shop apps = %v, want blog and shop", v.Apps)
 			}
 		}
 	}

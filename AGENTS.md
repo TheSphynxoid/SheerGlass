@@ -32,6 +32,12 @@ code:
 - `internal/ui`'s `TestGetHandlersOnlyRead` needs every exported
   `*api.Service` method listed as a read or a write. A method that returns a
   credential should not be exported to the UI at all.
+- `internal/ui`'s `TestRoutePermCoversReachedMethods` checks the kind fit
+  too: a route admitted at app scope (or on any app) reaches no
+  organisation read. A page an app-scoped member may open reads the
+  organisation's state (or one app named in its query) only through a gate
+  in `internal/ui/gates.go`, whose reach `TestGatedReadsStayInTheirGate`
+  checks against what its constructor admits.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
 - The docs ship inside the binaries (`docs.go` at the root embeds them;

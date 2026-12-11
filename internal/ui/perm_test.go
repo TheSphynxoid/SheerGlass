@@ -19,44 +19,50 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
-// notServiceCalls are selectors the reach check would take for a service
-// call but are not one ("function name"), each with the reason. The check
-// matches by name, so a field sharing a method's name is a hit unless
-// listed here.
-var notServiceCalls = map[string]string{
-	"UI.platformOrgsPage Apps":     "PlatformOrg.Usage.Apps is a count, not Service.Apps",
-	"UI.platformOrgsPage Members":  "PlatformOrg.Usage.Members is a count, not Service.Members",
-	"UI.platformOrgPage Apps":      "PlatformOrg.Apps is a field, not Service.Apps",
-	"UI.platformOrgPage Members":   "PlatformOrg.Members is a field, not Service.Members",
-	"UI.platformOrgPage Status":    "AppState.Status is a field, not Service.Status",
-	"stateCounts Status":           "AppState.Status is a field, not Service.Status",
-	"backupsRows SelfBackupTarget": "st.SelfBackupTarget is api.Status's field naming the target, not the method returning its password",
+// uiReachableKinds are the scoped method kinds a route checking kind
+// covers, as internal/api's reachableKinds: an organisation route (and a
+// member's or the operator's, whose permissions are asked at organisation
+// scope) any; an app route what acts on its app or filters (the app is
+// inside what the actor reaches); an any-scope route only what filters or
+// checks its record itself. An organisation read on a page an app-scoped
+// member may open goes through a gate (gates.go), never the route.
+func uiReachableKinds(kind api.CheckKind) []api.CheckKind {
+	switch kind {
+	case api.CheckOrg, api.CheckMember, api.CheckOperator:
+		return []api.CheckKind{api.CheckOrg, api.CheckApp, api.CheckFilter, api.CheckRecord}
+	case api.CheckApp:
+		return []api.CheckKind{api.CheckApp, api.CheckFilter, api.CheckRecord}
+	case api.CheckFilter:
+		return []api.CheckKind{api.CheckFilter, api.CheckRecord}
+	}
+	return nil
 }
 
-// shellReads are the read-level methods (*UI).shell reaches (the breadcrumb's
-// node, the update notice, the pending approvals count); a platform route
-// renders it only for a session with an organisation.
-var shellReads = []string{"Nodes", "UpdateAvailable", "Approvals"}
+// uiCovers reports whether a route (or gate) of kind needing perms covers
+// method check c: a member's method needs a member's route (or more; a
+// platform route is a member of none), the operator's an operator's route,
+// and a scoped method a route whose kind fits (uiReachableKinds) and whose
+// permissions hold c's.
+func uiCovers(kind api.CheckKind, perms authz.Set, isPlatform bool, c api.Check) bool {
+	switch c.Kind {
+	case api.CheckNone:
+		return true
+	case api.CheckMember:
+		return kind != api.CheckNone && !isPlatform
+	case api.CheckOperator:
+		return kind == api.CheckOperator
+	}
+	return slices.Contains(uiReachableKinds(kind), c.Kind) && perms.Has(c.Perm)
+}
 
 // Every route's need covers the check of every *api.Service method its
-// handler reaches (api.MethodPerms): it holds the method's permission, a
-// member's methods need a member's route (or more), and the operator's
-// need an operator's route. Routes without a session need nothing and
-// reach only methods that need nothing (Authenticate).
-//
-// The kind fit (an app route reaches only what acts on one app or filters,
-// an any-scope route only what filters, a member route only a member's
-// own) is not checked here yet: today's pages reach organisation reads.
-// Task 19 adds it with the page restructuring; Task 20 confirms it is on.
-// internal/api's counterpart checks it already.
+// handler reaches (api.MethodPerms; uiCovers), kind included: a page an
+// app-scoped member may open reaches no organisation read but through a
+// gate (TestGatedReadsStayInTheirGate). Routes without a session need
+// nothing and reach only methods that need nothing (Authenticate). There
+// is no exemption list.
 func TestRoutePermCoversReachedMethods(t *testing.T) {
 	ix := uiIndex(t)
-	ix.NotCalls = func(in, name string) bool { _, ok := notServiceCalls[in+" "+name]; return ok }
-	for k := range notServiceCalls {
-		if fn, _, _ := strings.Cut(k, " "); !ix.Has(fn) && !ix.Has("UI."+fn) {
-			t.Errorf("notServiceCalls %q: no function %s", k, fn)
-		}
-	}
 	names := slices.Sorted(maps.Keys(api.MethodPerms))
 	for _, rt := range routes {
 		key := routeKey(rt.Route)
@@ -94,25 +100,7 @@ func TestRoutePermCoversReachedMethods(t *testing.T) {
 		reached := ix.ReachesAll("UI."+handlerName(rt.h), names)
 		for _, m := range slices.Sorted(maps.Keys(reached)) {
 			c := api.MethodPerms[m]
-			var ok bool
-			switch c.Kind {
-			case api.CheckNone:
-				ok = true
-			case api.CheckMember:
-				// A platform route needs the operator flag alone: a session of
-				// no organisation is a member of none.
-				ok = kind != api.CheckNone && rt.guard != platform
-			case api.CheckOperator:
-				ok = kind == api.CheckOperator
-			default:
-				ok = rt.need.perms.Has(c.Perm)
-			}
-			if rt.guard == platform && slices.Contains(shellReads, m) {
-				// Reached through the shell only for a session that has an
-				// organisation, whose role always reads it.
-				ok = true
-			}
-			if !ok {
+			if !uiCovers(kind, rt.need.perms, rt.guard == platform, c) {
 				t.Errorf("%s (%v %v) reaches (*api.Service).%s, which needs %v %q, through %s",
 					key, kind, rt.need.perms.Names(), m, c.Kind, c.Perm, strings.Join(reached[m], " → "))
 			}

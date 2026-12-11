@@ -417,3 +417,42 @@ func TestFillInPage(t *testing.T) {
 		t.Errorf("approve of a fill request: %d", res.StatusCode)
 	}
 }
+
+// The Approvals page and a hold's page name the app each request acts on;
+// a request on no app shows none.
+func TestApprovalsShowTheHoldsApp(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"deploy"})
+	shop, err := allApps(f.st, fixtureOrg).EnsureApp(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, h := range []store.ApprovalHold{
+		{ID: "h-shop", AppID: shop.ID, Summary: "redeploy shop"},
+		{ID: "h-none", Summary: "make a token"},
+	} {
+		h.OrgID, h.GrantID, h.AccountID, h.Method, h.Pattern = fixtureOrg, "g1", dana.ID, "Redeploy", "POST /v1/apps/{app}/redeploy"
+		h.RequestHash, h.MaskedRequest, h.State, h.CreatedAt, h.ExpiresAt = "hash-"+h.ID, json.RawMessage(`{}`), "pending", now, now.Add(15*time.Minute)
+		if err := allApps(f.st, fixtureOrg).PutHold(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.signIn(t)
+	b := f.pageText(t, f.client, "/approvals")
+	shopRow := b[strings.Index(b, "redeploy shop"):]
+	shopRow = shopRow[:strings.Index(shopRow, "</tr>")]
+	if !strings.Contains(shopRow, "<td>shop</td>") {
+		t.Errorf("the shop request's row names no app: %s", shopRow)
+	}
+	noneRow := b[strings.Index(b, "make a token"):]
+	noneRow = noneRow[:strings.Index(noneRow, "</tr>")]
+	if strings.Contains(noneRow, "shop") {
+		t.Errorf("the request on no app names one: %s", noneRow)
+	}
+	if p := f.pageText(t, f.client, "/approvals/h-shop"); !strings.Contains(p, "<dt>App</dt><dd>shop</dd>") {
+		t.Error("the shop request's page names no app")
+	}
+}

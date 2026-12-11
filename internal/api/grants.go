@@ -20,7 +20,7 @@ type GrantView struct {
 	Client   string    `json:"client"`
 	Account  string    `json:"account"`
 	Scopes   []string  `json:"scopes"`
-	AppLimit []string  `json:"apps"`
+	Apps     []string  `json:"apps"`
 	Created  time.Time `json:"created"`
 	LastUsed time.Time `json:"last_used,omitzero"`
 	Expires  time.Time `json:"expires"`
@@ -74,7 +74,7 @@ func (s *Service) Grants(ctx context.Context, a Actor) ([]GrantView, error) {
 			}
 			accounts[g.AccountID] = an
 		}
-		out = append(out, GrantView{ID: g.ID, ClientID: g.ClientID, Client: cn, Account: an, Scopes: g.Scopes, AppLimit: appNames(g.Apps),
+		out = append(out, GrantView{ID: g.ID, ClientID: g.ClientID, Client: cn, Account: an, Scopes: g.Scopes, Apps: appNames(g.Apps),
 			Created: g.CreatedAt, LastUsed: g.LastUsed, Expires: g.ExpiresAt})
 	}
 	return out, nil

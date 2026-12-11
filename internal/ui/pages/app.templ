@@ -147,6 +147,9 @@ type AppProps struct {
 	// SpecOverrides maps a spec path to the dashboard's value replacing
 	// the file's (the domain overrides), for the Settings section.
 	SpecOverrides map[string]string
+	// People are who has a role reaching the app ("dee (deployer)"), for
+	// an organisation reader alone; nil: the panel is not shown.
+	People []string
 	// Audit: the app's newest entries, and the Audit page filtered to it.
 	Audit     []AuditRow
 	AuditHref string
@@ -276,6 +279,9 @@ templ App(p AppProps) {
 				@LogsPanel(p)
 			case SecSettings:
 				@SpecPanel(p)
+				if p.People != nil {
+					@PeoplePanel(p)
+				}
 			case SecAudit:
 				@AppAuditPanel(p)
 			default:

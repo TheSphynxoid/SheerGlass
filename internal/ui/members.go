@@ -26,8 +26,9 @@ const (
 	secAccount = "account"
 )
 
-// allRoles are the roles, most powerful first.
-var allRoles = []api.Role{api.RoleOwner, api.RoleAdmin, api.RoleDeployer, api.RoleViewer}
+// allRoles are the roles, least powerful first: a list or select that
+// starts from it offers the smallest role first.
+var allRoles = []api.Role{api.RoleViewer, api.RoleDeployer, api.RoleAdmin, api.RoleOwner}
 
 // roleNames are roles as the page's selects carry them.
 func roleNames(rs []api.Role) []string {
@@ -67,16 +68,27 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 		internalError(w, err)
 		return
 	}
+	apps, err := u.svc.Apps(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
 	p := pages.MembersProps{
 		Layout: u.shell(r, q, "Members", "members"), CSRF: q.csrf(),
 		Roles: roleNames(allRoles), Manage: q.actor.Holds(authz.MembersManage),
-		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n,
+		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n, Apps: appNames(apps),
 	}
 	// One row per binding. Only the organisation binding's row has a role
 	// select (it changes the organisation role); an app binding's row
-	// removes that binding alone.
+	// removes that binding alone. A member's first row also offers giving
+	// a role and removing the whole membership.
+	count := map[string]int{}
 	for _, m := range ms {
-		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: string(m.Role), App: m.AppScope(), Self: m.Account == q.actor.Name})
+		count[m.Account]++
+	}
+	for i, m := range ms {
+		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: string(m.Role), App: m.App,
+			Self: m.Account == q.actor.Name, First: i == 0 || ms[i-1].Account != m.Account, Others: count[m.Account] > 1})
 	}
 	render(w, r, code, pages.Members(p))
 }
@@ -115,10 +127,51 @@ func (u *UI) afterOwnChange(w http.ResponseWriter, r *http.Request, q *request, 
 	return true
 }
 
-// setMemberRole changes a member's role.
-func (u *UI) setMemberRole(w http.ResponseWriter, r *http.Request, q *request) {
+// scopeForm is where a role or an invite posted applies: the apps ticked
+// (apps), none for the organisation. A form that says where (scope:
+// "organisation" or "apps") must agree with its ticks, so a forgotten
+// tick never gives a role on the whole organisation.
+func scopeForm(r *http.Request) ([]string, error) {
+	_ = r.ParseForm()
+	var apps []string
+	for _, a := range r.PostForm["apps"] {
+		if a = strings.TrimSpace(a); a != "" {
+			apps = append(apps, a)
+		}
+	}
+	switch formValue(r, "scope") {
+	case "":
+	case "organisation":
+		if len(apps) > 0 {
+			return nil, &api.ServiceError{Kind: api.KindInvalid, Message: "The organisation was chosen and apps were ticked: choose one. Nothing was changed."}
+		}
+	case "apps":
+		if len(apps) == 0 {
+			return nil, &api.ServiceError{Kind: api.KindInvalid, Message: "Tick at least one app. Nothing was changed."}
+		}
+	default:
+		return nil, &api.ServiceError{Kind: api.KindInvalid, Message: "Choose the organisation or apps. Nothing was changed."}
+	}
+	return apps, nil
+}
+
+// where names the scope of apps for a note.
+func where(apps []string) string {
+	if len(apps) == 0 {
+		return "the organisation"
+	}
+	return strings.Join(apps, ", ")
+}
+
+// setMemberAccess gives a member a role: on the organisation (no apps;
+// the organisation row's role select) or on each app ticked.
+func (u *UI) setMemberAccess(w http.ResponseWriter, r *http.Request, q *request) {
 	account, role := r.PathValue("account"), api.Role(formValue(r, "role"))
-	ch, err := u.svc.SetMemberAccess(r.Context(), u.actor(q), account, api.AccessRequest{Role: role})
+	apps, err := scopeForm(r)
+	var ch api.MemberChange
+	if err == nil {
+		ch, err = u.svc.SetMemberAccess(r.Context(), u.actor(q), account, api.AccessRequest{Role: role, Apps: apps})
+	}
 	if err != nil {
 		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
 		return
@@ -126,22 +179,52 @@ func (u *UI) setMemberRole(w http.ResponseWriter, r *http.Request, q *request) {
 	if u.afterOwnChange(w, r, q, account, ch) {
 		return
 	}
-	n := pages.Notice{Section: secMembers, Message: changed(fmt.Sprintf("%s is now %s.", account, role), ch)}
+	what := fmt.Sprintf("%s is now %s.", account, role)
+	if len(apps) > 0 {
+		what = fmt.Sprintf("%s is now %s on %s.", account, role, where(apps))
+	}
+	n := pages.Notice{Section: secMembers, Message: changed(what, ch)}
 	u.membersPageWith(w, r, q, http.StatusOK, &n, nil)
 }
 
-// removeMember removes a member, or with an app only its role on that
-// app, after the box was ticked: a post without it changes nothing.
-func (u *UI) removeMember(w http.ResponseWriter, r *http.Request, q *request) {
+// removeMemberAccess removes one of a member's roles (the app's, or the
+// organisation's when the form names no app), after the box was ticked:
+// a post without it changes nothing. A member's last role is not removed
+// here (the service answers 409): removing the member does that.
+func (u *UI) removeMemberAccess(w http.ResponseWriter, r *http.Request, q *request) {
 	account, app := r.PathValue("account"), formValue(r, "app")
 	var err error
 	var ch api.MemberChange
-	switch {
-	case formValue(r, "confirm") != "yes":
-		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to remove the member. Nothing was changed."}
-	case app != "":
+	if formValue(r, "confirm") != "yes" {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to remove the role. Nothing was changed."}
+	} else {
 		ch, err = u.svc.RemoveMemberAccess(r.Context(), u.actor(q), account, app)
-	default:
+	}
+	if err != nil {
+		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	if u.afterOwnChange(w, r, q, account, ch) {
+		return
+	}
+	what := account + " no longer has a role on the organisation."
+	if app != "" {
+		what = account + " no longer has a role on " + app + "."
+	}
+	n := pages.Notice{Section: secMembers, Message: changed(what, ch)}
+	u.membersPageWith(w, r, q, http.StatusOK, &n, nil)
+}
+
+// removeMember removes a member (every role it has, on the organisation
+// and on apps), after the box was ticked: a post without it changes
+// nothing.
+func (u *UI) removeMember(w http.ResponseWriter, r *http.Request, q *request) {
+	account := r.PathValue("account")
+	var err error
+	var ch api.MemberChange
+	if formValue(r, "confirm") != "yes" {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to remove the member. Nothing was changed."}
+	} else {
 		ch, err = u.svc.RemoveMember(r.Context(), u.actor(q), account)
 	}
 	if err != nil {
@@ -151,19 +234,20 @@ func (u *UI) removeMember(w http.ResponseWriter, r *http.Request, q *request) {
 	if u.afterOwnChange(w, r, q, account, ch) {
 		return
 	}
-	what := account + " is no longer a member."
-	if app != "" {
-		what = account + " no longer has a role on " + app + "."
-	}
-	n := pages.Notice{Section: secMembers, Message: changed(what, ch)}
+	n := pages.Notice{Section: secMembers, Message: changed(account+" is no longer a member.", ch)}
 	u.membersPageWith(w, r, q, http.StatusOK, &n, nil)
 }
 
-// makeInvite makes an invite for a role and answers with its link, once:
-// this response is the only one that carries it.
+// makeInvite makes an invite for a role, on the organisation or on the
+// apps ticked, and answers with its link, once: this response is the only
+// one that carries it.
 func (u *UI) makeInvite(w http.ResponseWriter, r *http.Request, q *request) {
 	role := api.Role(formValue(r, "role"))
-	code, err := u.svc.CreateInvite(r.Context(), u.actor(q), api.InviteRequest{Role: role})
+	apps, err := scopeForm(r)
+	var code string
+	if err == nil {
+		code, err = u.svc.CreateInvite(r.Context(), u.actor(q), api.InviteRequest{Role: role, Apps: apps})
+	}
 	if err != nil {
 		u.refused(w, r, q, secMembers, err, func(code int, n *pages.Notice) { u.membersPageWith(w, r, q, code, n, nil) })
 		return
@@ -178,7 +262,7 @@ func (u *UI) makeInvite(w http.ResponseWriter, r *http.Request, q *request) {
 		scheme = "https"
 	}
 	inv := pages.InviteLink{
-		URL: scheme + "://" + host + "/invite/" + code, Code: code, Role: string(role),
+		URL: scheme + "://" + host + "/invite/" + code, Code: code, Role: string(role), Apps: apps,
 		Expires: time.Now().Add(api.InviteTTL).UTC().Format("2006-01-02 15:04 UTC"),
 	}
 	u.membersPageWith(w, r, q, http.StatusOK, nil, &inv)

@@ -57,11 +57,6 @@ type BindingView struct {
 	App     string       `json:"app,omitempty"` // "": the organisation
 }
 
-// AppScope is the binding's app, "" for the organisation. (The UI reads it
-// through this method: its static check takes a field named App for the
-// App service method.)
-func (b BindingView) AppScope() string { return b.App }
-
 // RoleAt is the binding's role as one line shows it: the role, and "on
 // <app>" for an app binding.
 func (b BindingView) RoleAt() string {
@@ -122,7 +117,7 @@ func (r *TokenRequest) UnmarshalJSON(b []byte) error {
 }
 
 // TokenView is a token as listings show it: its id, never the token or its
-// hash. AppLimit names the apps it is limited to: null for every app; an app
+// hash. Apps names the apps it is limited to: null for every app; an app
 // the caller does not reach is not named.
 type TokenView struct {
 	ID        string    `json:"id"`
@@ -131,7 +126,7 @@ type TokenView struct {
 	Account   string    `json:"account,omitempty"`
 	CreatedBy string    `json:"created_by,omitempty"`
 	Scopes    []string  `json:"scopes"`
-	AppLimit  []string  `json:"apps"`
+	Apps      []string  `json:"apps"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	LastUsed  time.Time `json:"last_used,omitzero"`
@@ -1190,7 +1185,7 @@ func (s *Service) Tokens(ctx context.Context, a Actor) ([]TokenView, error) {
 			continue
 		}
 		out = append(out, TokenView{ID: t.ID, Name: t.Name, Kind: t.Kind, Account: name(t.AccountID),
-			CreatedBy: name(t.CreatedBy), Scopes: t.Scopes, AppLimit: appNames(t.Apps), CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
+			CreatedBy: name(t.CreatedBy), Scopes: t.Scopes, Apps: appNames(t.Apps), CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
 			LastUsed: t.LastUsed})
 	}
 	return out, nil

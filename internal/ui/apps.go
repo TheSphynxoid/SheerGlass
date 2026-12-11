@@ -250,6 +250,13 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	case pages.SecResources:
 		p.Resources = resourceRows(d, p.Backups)
 	case pages.SecSettings:
+		if o, ok := u.orgReads(q.actor); ok {
+			// Who reaches the app: an organisation reader's view (an app-scoped
+			// member sees no member list).
+			if p.People, err = o.peopleOn(ctx, app); err != nil {
+				return p, err
+			}
+		}
 		p.SpecOverrides = map[string]string{}
 		for _, x := range d.Exposed {
 			if x.Overridden {
@@ -557,7 +564,9 @@ func logLine(line string) string {
 // ends with the client, the session or the server, and closes the
 // upstream read with it.
 func (u *UI) logStream(w http.ResponseWriter, r *http.Request, q *request) {
-	u.streamLogs(w, r, q, r.PathValue("app"))
+	if ar, ok := u.appReadsOr(w, r, q.actor, r.PathValue("app")); ok {
+		u.streamLogs(w, r, q, ar)
+	}
 }
 
 // logSince is ?since= (default 1h, positive, at most maxLogSince); a bad one is
@@ -592,7 +601,8 @@ func lastLogTime(r *http.Request) (time.Time, bool) {
 }
 
 // streamLogs is logStream for app, shared with the Logs page's stream.
-func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app string) {
+func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, ar appReader) {
+	app := ar.app
 	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
@@ -608,12 +618,13 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 	if resuming {
 		since = min(since, max(time.Since(resume)+time.Second, time.Second))
 	}
-	if !u.appKnown(w, r, q.actor, app) {
+	if _, err := ar.deployments(r.Context(), 1); err != nil {
+		serviceRefusal(w, err)
 		return
 	}
 	// The stream follows with or without telemetry: the past lines, then
 	// the nodes' live ones.
-	body, err := u.svc.Logs(r.Context(), q.actor, app, r.URL.Query().Get("service"), since, true)
+	body, err := ar.logs(r.Context(), r.URL.Query().Get("service"), since, true)
 	if err != nil {
 		serviceRefusal(w, err)
 		return
@@ -694,12 +705,15 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, app 
 
 // appMetrics answers the chart's data (uplotData) for ?range= (default 1h).
 func (u *UI) appMetrics(w http.ResponseWriter, r *http.Request, q *request) {
-	u.serveMetrics(w, r, q, r.PathValue("app"))
+	if ar, ok := u.appReadsOr(w, r, q.actor, r.PathValue("app")); ok {
+		u.serveMetrics(w, r, q, ar)
+	}
 }
 
 // serveMetrics is appMetrics for app, shared with the Logs page.
-func (u *UI) serveMetrics(w http.ResponseWriter, r *http.Request, q *request, app string) {
-	if !u.appKnown(w, r, q.actor, app) {
+func (u *UI) serveMetrics(w http.ResponseWriter, r *http.Request, q *request, ar appReader) {
+	if _, err := ar.deployments(r.Context(), 1); err != nil {
+		serviceRefusal(w, err)
 		return
 	}
 	rng := defaultMetricsRange
@@ -711,7 +725,7 @@ func (u *UI) serveMetrics(w http.ResponseWriter, r *http.Request, q *request, ap
 		}
 		rng = d
 	}
-	ser, err := u.svc.MetricsSeries(r.Context(), q.actor, app, rng)
+	ser, err := ar.series(r.Context(), rng)
 	if err != nil {
 		serviceRefusal(w, err)
 		return

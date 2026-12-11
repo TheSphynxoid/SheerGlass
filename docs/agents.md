@@ -973,9 +973,20 @@ The web UI does the same: it signs in with an account, password and code
 Members, Tokens and Account pages, and `/invite/<code>` to accept an invite
 in the browser. An invite link or a new token is in the response to the
 request that made it, once, and on no later page. Each UI action is one of
-the commands above (`members set|remove|leave`, `invite`, `tokens create|
-revoke`, `accept-invite`; `login --confirm` for the authenticator). Roles on
-apps are set from the CLI or the API for now.
+the commands above (`members set|unset|remove|leave`, `invite`, `tokens
+create|revoke`, `accept-invite`; `login --confirm` for the authenticator).
+The Members page has one row per role (account, role, where: the
+organisation or an app): an organisation role has a role select; a role
+on an app is removed alone (`members unset`), never changed in place; a
+member's whole membership is removed with **Remove member** (`members
+remove`), an app-scoped one's too; **Give a role** and the invite form ask
+for the role and where it applies, the whole organisation or the apps
+ticked (a form that says apps with none ticked changes nothing). Role
+selects list the roles least powerful first, and a select with no role
+chosen starts blank, never on owner. An app's Settings section lists
+**People with access** (who has a role on the app or on the
+organisation) to an organisation reader. The Approvals page names the app
+each request acts on.
 
 - Permissions and roles. A member holds a role **at a scope**: on the
   organisation, or on one app. A member may hold several (viewer on the
@@ -1016,6 +1027,20 @@ apps are set from the CLI or the API for now.
   `forbidden: this needs the <perm> permission at organisation scope`.
   `members` shows such a member only their own bindings, never the member
   list.
+
+  In the web UI an app-scoped member has the sidebar's Apps, Tokens and
+  Approvals (and Account, in the top bar): their apps' pages work within
+  their role, and an app outside their scope answers 404 as an unknown
+  one does. Their pages show nothing of the organisation itself: no
+  node in the breadcrumb, no update notice, no setup checklist beyond
+  "Deploy your first app" (which they cannot dismiss), no SheerGlass state
+  row on Backups, no audit chain badge, no platform secrets, no managed
+  zones in the domain picker (they type a whole host), no People with
+  access. The organisation's pages (Members, Nodes, DNS, Settings,
+  Updates) answer 403 `... at organisation scope`. Filling in a secret an
+  agent asked for (Approvals) still needs `secrets.write` at organisation
+  scope, and the Tokens page offers them no scope: they make tokens with
+  `sheerglass tokens create --app`.
 
   A viewer also reads app logs, and a run's command line as typed. An
   operator who is not a member of an organisation sees only names and

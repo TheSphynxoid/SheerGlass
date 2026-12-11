@@ -9,6 +9,7 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -28,12 +29,17 @@ func (u *UI) overviewChecklist(ctx context.Context, a api.Actor, csrf string) (c
 	}
 	open = map[string]bool{}
 	p := pages.ChecklistProps{CSRF: csrf}
+	// The dismissed list is an organisation setting (settings.write at
+	// organisation scope changes it): anyone else, an app-scoped member
+	// above all, neither dismisses nor restores, so a save of theirs never
+	// rewrites the organisation's list.
+	change := a.Holds(authz.SettingsWrite)
 	var todo bool // an item is open and not dismissed
 	for _, it := range items {
 		row := pages.ChecklistRow{ID: it.ID, Title: it.Title, Explain: it.Explain, Link: it.Link,
-			Done: it.Done, Dismissable: it.Dismissable}
+			Done: it.Done, Dismissable: it.Dismissable && change}
 		switch {
-		case it.Dismissed && it.Done:
+		case it.Dismissed && (it.Done || !change):
 			// nothing left to restore
 		case it.Dismissed:
 			p.Dismissed = append(p.Dismissed, row)

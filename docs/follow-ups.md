@@ -583,6 +583,24 @@ listed.
 - **The stream code depends on vendored htmx and sse-extension internals.**
   The hidden-tab pause and focus restore rely on htmx 2.0.11 and sse 2.2.4.
   Re-check them on any upgrade.
+- **App-scoped members (A2a Task 19 leftovers).**
+  - The Tokens page offers an app-scoped member no scope (it checks the
+    scope's permissions at organisation scope); they make tokens with
+    `sheerglass tokens create --app`. Fix: offer a scope held on every app
+    the form names, through an appReader-like gate.
+  - Filling in a secret an agent asked for (`POST /approvals/{id}/fill`)
+    needs `secrets.write` at organisation scope: the route names no app, so
+    it cannot ask for the hold's app. Fix: a record-kind route that reads
+    the hold's app before the check.
+  - An operator who is app-scoped in the session's organisation sees no
+    update notice on `/platform` (the notice is read through the
+    orgReader gate). A platform-only session sees it.
+  - The Members page's "Give a role" and invite forms tick only deployed
+    apps (Service.Apps); an app that holds only secrets is named with
+    `members set --app`.
+  - The gates (`internal/ui/gates.go`) ask for the viewer's whole set at
+    organisation scope or on the app: right for the built-in roles; a
+    custom role lacking one of them would lose the gated parts.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 

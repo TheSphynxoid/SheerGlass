@@ -907,7 +907,7 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 	if err != nil || len(gs) != 1 || len(gs[0].Apps) != 1 || gs[0].Apps[0] != xID {
 		t.Fatalf("ada's grants = %+v %v, want one, for x (%s)", gs, err, xID)
 	}
-	if views, err := svc.Grants(ctx, person); err != nil || len(views) != 1 || strings.Join(views[0].AppLimit, ",") != "x" {
+	if views, err := svc.Grants(ctx, person); err != nil || len(views) != 1 || strings.Join(views[0].Apps, ",") != "x" {
 		t.Errorf("grants listed %+v %v, want apps [x]", views, err)
 	}
 	if e, ok := findEntry(f.auditActions(t), "oauth.grant.issue"); !ok || fmt.Sprint(e.Data["apps"]) != "[x]" || fmt.Sprint(e.Data["app_ids"]) != "["+xID+"]" {

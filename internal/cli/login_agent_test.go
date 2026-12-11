@@ -502,7 +502,7 @@ func TestLoginAgentApp(t *testing.T) {
 		t.Fatalf("grants: exit %d: %s", code, e.h.stderr)
 	}
 	var gs []api.GrantView
-	if err := json.Unmarshal(e.h.stdout.Bytes(), &gs); err != nil || len(gs) != 1 || strings.Join(gs[0].AppLimit, ",") != "x" {
+	if err := json.Unmarshal(e.h.stdout.Bytes(), &gs); err != nil || len(gs) != 1 || strings.Join(gs[0].Apps, ",") != "x" {
 		t.Errorf("grants = %s, %v, want one limited to x", e.h.stdout, err)
 	}
 	// --app is for --agent.

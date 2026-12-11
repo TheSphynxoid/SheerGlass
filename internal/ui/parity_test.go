@@ -82,8 +82,10 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/apps/{app}/jobs/{job}/run", APIHandler: "handleRunJob", CLI: "run"},
 	{UIRoute: "POST /apps/{app}/runs/{id}/stop", UIHandler: "stopRun", ServiceMethod: "StopRun",
 		APIRoute: "POST /v1/runs/{id}/stop", APIHandler: "handleStopRun", CLI: "runs stop"},
-	{UIRoute: "POST /members/{account}/role", UIHandler: "setMemberRole", ServiceMethod: "SetMemberAccess",
+	{UIRoute: "POST /members/{account}/access", UIHandler: "setMemberAccess", ServiceMethod: "SetMemberAccess",
 		APIRoute: "PUT /v1/org/members/{account}", APIHandler: "handleSetMember", CLI: "members set"},
+	{UIRoute: "POST /members/{account}/access/remove", UIHandler: "removeMemberAccess", ServiceMethod: "RemoveMemberAccess",
+		APIRoute: "DELETE /v1/org/members/{account}/access", APIHandler: "handleRemoveAccess", CLI: "members unset"},
 	{UIRoute: "POST /members/{account}/remove", UIHandler: "removeMember", ServiceMethod: "RemoveMember",
 		APIRoute: "DELETE /v1/org/members/{account}", APIHandler: "handleRemoveMember", CLI: "members remove"},
 	{UIRoute: "POST /members/invite", UIHandler: "makeInvite", ServiceMethod: "CreateInvite",
@@ -156,13 +158,14 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/runs/{id}/stop":  {"confirm": {"yes"}},
 	// An unknown member: the page answers with its refusal, and no member
 	// changes.
-	"POST /members/{account}/role":   {"role": {"viewer"}},
-	"POST /members/{account}/remove": {"confirm": {"yes"}},
-	"POST /members/invite":           {"role": {"viewer"}},
-	"POST /org/leave":                {},
-	"POST /tokens":                   {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
-	"POST /tokens/{id}/revoke":       {"confirm": {"yes"}},
-	"POST /grants/{id}/revoke":       {"confirm": {"yes"}},
+	"POST /members/{account}/access":        {"role": {"viewer"}},
+	"POST /members/{account}/access/remove": {"confirm": {"yes"}, "app": {"galerie"}},
+	"POST /members/{account}/remove":        {"confirm": {"yes"}},
+	"POST /members/invite":                  {"role": {"viewer"}},
+	"POST /org/leave":                       {},
+	"POST /tokens":                          {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
+	"POST /tokens/{id}/revoke":              {"confirm": {"yes"}},
+	"POST /grants/{id}/revoke":              {"confirm": {"yes"}},
 	// The valid variant of rotate is built per post (parityDynamic): a
 	// current code is good once. Confirm gets a wrong code: the new seed
 	// is shown once, so the sweep cannot know it.

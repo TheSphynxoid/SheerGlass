@@ -134,3 +134,18 @@ templ AppAuditPanel(p AppProps) {
 		</p>
 	</section>
 }
+
+// PeoplePanel lists who has a role reaching the app: on the app itself,
+// or on the whole organisation. Read-only: roles change on the Members
+// page.
+templ PeoplePanel(p AppProps) {
+	<section id="people-panel" class="panel" aria-labelledby="people-h">
+		<h2 id="people-h" class="section-title">People with access</h2>
+		<ul class="people">
+			for _, who := range p.People {
+				<li>{ who }</li>
+			}
+		</ul>
+		<p class="panel-note">Roles are given and removed on the <a href="/members">Members</a> page.</p>
+	</section>
+}

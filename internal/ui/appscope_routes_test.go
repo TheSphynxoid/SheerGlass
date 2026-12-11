@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -25,8 +26,9 @@ type uiAppCase struct {
 // The UI twin of the API's TestAppScopedMemberSeesOnlyItsApp: for a member
 // bound deployer on x alone, every UI route that names an app answers y
 // exactly as it answers an app that does not exist, status and body (with
-// the name swapped). Whether x itself is served is Task 19's (app pages
-// still need organisation reads). Every route of the UI's table has a
+// the name swapped); x, the control, is served: its answer is not the
+// unknown app's, never "not found" and never the organisation-scope
+// refusal, and its pages are 200. Every route of the UI's table has a
 // case, and every case a route.
 func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 	f := newSecretsFixtureUI(t, nil)
@@ -74,9 +76,10 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /orgs":                org,
 		"POST /account/totp/rotate": session, "POST /account/totp/rotate/confirm": session,
 		"POST /sign-out": session, "POST /sign-out-everywhere": session,
-		"GET /members": org, "POST /members/invite": org, "POST /members/{account}/role": org,
-		"POST /members/{account}/remove": org,
-		"GET /tokens":                    member, "POST /tokens": member, "POST /tokens/{id}/revoke": member, "POST /grants/{id}/revoke": member,
+		"GET /members": org, "POST /members/invite": org, "POST /members/{account}/access": org,
+		"POST /members/{account}/access/remove": org,
+		"POST /members/{account}/remove":        org,
+		"GET /tokens":                           member, "POST /tokens": member, "POST /tokens/{id}/revoke": member, "POST /grants/{id}/revoke": member,
 		"GET /device": member, "POST /device": member, "GET /oauth/authorize": member, "POST /oauth/authorize": member,
 		"GET /approvals": member, "GET /approvals/{id}": member, "POST /approvals/reauth": member,
 		"POST /approvals/{id}/approve": member, "POST /approvals/{id}/deny": member, "POST /approvals/{id}/fill": member,
@@ -84,7 +87,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /platform/accounts": platform, "GET /platform/audit": platform, "POST /platform/invites": platform,
 		"POST /platform/accounts/{account}/operator": platform, "POST /platform/accounts/{account}/unlock": platform,
 		"POST /platform/accounts/{account}/reset-totp": platform,
-		"GET /{$}": list, "GET /events/overview": list, "GET /apps": list, "GET /audit": list, "GET /backups": list,
+		"GET /{$}": list, "GET /events/overview": list, "GET /apps": list, "GET /audit": query, "GET /backups": list,
 		"GET /secrets":    list,
 		"GET /apps/{app}": path, "GET /apps/{app}/deployments": path, "GET /apps/{app}/domains": path,
 		"GET /apps/{app}/env": path, "GET /apps/{app}/resources": path, "GET /apps/{app}/backups": path,
@@ -123,6 +126,8 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 	vars := map[string]string{"id": "rn-0123456789", "job": "nightly"}
 	call := func(pattern string, c uiAppCase, app string) (int, string) {
 		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second) // a stream is read for a while, then cut
+		defer cancel()
 		method, p, _ := strings.Cut(pattern, " ")
 		for {
 			i := strings.Index(p, "{")
@@ -143,13 +148,24 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		if c.in == "form" {
 			vals.Set("app", app)
 		}
-		var res *http.Response
-		if method == http.MethodGet {
-			res = f.get(t, client, p, nil)
-		} else {
+		var body io.Reader
+		if method != http.MethodGet {
 			vals.Set("csrf", f.csrf())
-			res = f.postForm(t, client, p, f.origin(), vals, nil)
+			body = strings.NewReader(vals.Encode())
 		}
+		req, err := http.NewRequestWithContext(ctx, method, f.hs.URL+p, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if method != http.MethodGet {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", f.origin())
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s on %s: %v", pattern, app, err)
+		}
+		defer res.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		return res.StatusCode, string(b)
 	}
@@ -167,11 +183,25 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		if want := strings.ReplaceAll(ubody, unknownApp, "y"); ycode != ucode || ybody != want {
 			t.Errorf("%s on y = %d %q, want %d %q as for an unknown app", pattern, ycode, ybody, ucode, want)
 		}
-		if ucode < 400 {
+		// The audit page's ?app= is a filter: an app it does not reach shows
+		// an empty list (as for y), not a refusal.
+		if ucode < 400 && pattern != "GET /audit" {
 			t.Errorf("%s on an unknown app = %d %q, want a refusal", pattern, ucode, ubody)
 		}
 		if cs.in == "path" && (ucode != http.StatusNotFound || !strings.Contains(ubody, `app "`+unknownApp+`" not found`)) {
 			t.Errorf("%s on an unknown app = %d %q, want 404 app not found", pattern, ucode, ubody)
+		}
+		// The control: x is the member's own app.
+		xcode, xbody := call(pattern, cs, "x")
+		switch {
+		case xcode == ucode && xbody == strings.ReplaceAll(ubody, unknownApp, "x"):
+			t.Errorf("%s on x = %d %q, the answer of an unknown app", pattern, xcode, xbody)
+		case strings.Contains(xbody, `app "x" not found`), strings.Contains(xbody, "at organisation scope"):
+			t.Errorf("%s on x = %d %q, refused as outside the member's scope", pattern, xcode, xbody)
+		}
+		if method, p, _ := strings.Cut(pattern, " "); method == http.MethodGet && !strings.Contains(p, "{id}") && xcode != http.StatusOK &&
+			!(xcode == http.StatusConflict && strings.Contains(xbody, "telemetry is off")) { // the charts' data: served, telemetry is off
+			t.Errorf("%s on x = %d %.200q, want 200", pattern, xcode, xbody)
 		}
 	}
 }

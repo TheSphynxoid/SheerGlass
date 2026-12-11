@@ -10,6 +10,8 @@ type ApprovalRow struct {
 	// CanDecide: the session is the hold's own person and may approve or
 	// deny it. For someone else's hold the page has no buttons.
 	CanDecide bool
+	// App is the app the request acts on, "" for none (or one the session
+	// no longer reaches).
 	// Fill: the agent asks the person to type the value of the secret Name
 	// of App; there is nothing to approve. The value goes to the vault.
 	Fill      bool
@@ -67,6 +69,7 @@ templ Approvals(p ApprovalsProps) {
 					<thead>
 						<tr>
 							<th scope="col">Request</th>
+							<th scope="col">App</th>
 							<th scope="col">Agent</th>
 							<th scope="col">Asked</th>
 							<th scope="col">Runs out</th>
@@ -81,6 +84,13 @@ templ Approvals(p ApprovalsProps) {
 									<div class="cell-muted">{ r.ID }</div>
 									if !r.CanDecide {
 										<div class="cell-sub">{ "for " + r.Person }</div>
+									}
+								</td>
+								<td>
+									if r.App != "" {
+										{ r.App }
+									} else {
+										<span class="cell-muted">—</span>
 									}
 								</td>
 								<td>{ r.Agent }</td>
@@ -118,6 +128,10 @@ templ Approval(p ApprovalProps) {
 			<section class="panel" aria-labelledby="approval-h">
 				<h2 id="approval-h" class="section-title">{ p.Row.Summary }</h2>
 				<dl class="kv">
+					if p.Row.App != "" {
+						<dt>App</dt>
+						<dd>{ p.Row.App }</dd>
+					}
 					<dt>Agent</dt>
 					<dd>{ p.Row.Agent }</dd>
 					<dt>Asked</dt>

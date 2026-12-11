@@ -50,7 +50,7 @@ func (c *CLI) tokens(ctx context.Context, args []string) error {
 			expires = when(v.ExpiresAt)
 		}
 		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, v.Name, v.Kind, orDash(v.Account), orDash(v.CreatedBy),
-			strings.Join(v.Scopes, ","), appsColumn(v.AppLimit), when(v.CreatedAt), expires, when(v.LastUsed))
+			strings.Join(v.Scopes, ","), appsColumn(v.Apps), when(v.CreatedAt), expires, when(v.LastUsed))
 	}
 	return t.Flush()
 }

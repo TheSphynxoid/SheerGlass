@@ -37,7 +37,7 @@ func (c *CLI) grants(ctx context.Context, args []string) error {
 	t := newTable(c.Stdout)
 	fmt.Fprintln(t, "ID\tAGENT\tACCOUNT\tSCOPES\tAPPS\tAPPROVED\tEXPIRES\tLAST USED")
 	for _, g := range gs {
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.Client, g.Account, strings.Join(g.Scopes, ","), appsColumn(g.AppLimit),
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.Client, g.Account, strings.Join(g.Scopes, ","), appsColumn(g.Apps),
 			when(g.Created), when(g.Expires), when(g.LastUsed))
 	}
 	return t.Flush()

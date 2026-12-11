@@ -113,8 +113,9 @@ func TestAuditVerifyCache(t *testing.T) {
 }
 
 // The verification cache holds the organisation's result: a member bound
-// to one app is refused by VerifyAudit's gate even when the newest entry it
-// reads is the organisation's head, whose result is cached.
+// to one app gets no orgReader, so never the cached state, even when the
+// newest entry it reads is the organisation's head; VerifyAudit refuses it
+// too.
 func TestAuditVerifyCacheGatedFirst(t *testing.T) {
 	f := newSecretsFixture(t)
 	ctx := context.Background()
@@ -122,7 +123,11 @@ func TestAuditVerifyCacheGatedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequest(http.MethodGet, "/audit", nil)
-	if bad, err := f.ui.chainState(r, api.OwnerActor(fixtureOrg, api.SourceUI)); err != nil || bad != 0 {
+	o, ok := f.ui.orgReads(api.OwnerActor(fixtureOrg, api.SourceUI))
+	if !ok {
+		t.Fatal("the owner has no orgReader")
+	}
+	if bad, err := o.chainState(r); err != nil || bad != 0 {
 		t.Fatalf("owner's chain state = %d, %v", bad, err)
 	}
 	every := f.st.For(store.NewScope(fixtureOrg, store.AppSet{All: true}))
@@ -149,8 +154,14 @@ func TestAuditVerifyCacheGatedFirst(t *testing.T) {
 	if err != nil || len(head) != 1 || head[0].Action != "zz.head" {
 		t.Fatalf("vera's newest entry = %v, %v; want the organisation's head", head, err)
 	}
-	if bad, err := f.ui.chainState(r, vera); err == nil {
-		t.Errorf("an app-scoped member got the cached chain state %d", bad)
+	if _, ok := f.ui.orgReads(vera); ok {
+		t.Error("an app-scoped member has an orgReader")
+	}
+	if _, err := f.svc.VerifyAudit(ctx, vera); err == nil {
+		t.Error("VerifyAudit admitted an app-scoped member")
+	}
+	if b := getPageAs(t, f, vera, "/audit"); strings.Contains(b, "Chain verified") || strings.Contains(b, "Hash chain") {
+		t.Error("an app-scoped member's audit page shows the chain state")
 	}
 }
 

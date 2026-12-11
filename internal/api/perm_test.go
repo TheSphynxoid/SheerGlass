@@ -214,11 +214,11 @@ func scopesNeverExceedRoleOnApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range stored {
-		if v.Name == "for-x" && (len(v.AppLimit) != 1 || v.AppLimit[0] != "x") {
-			t.Errorf("listed for-x with apps %v, want [x]", v.AppLimit)
+		if v.Name == "for-x" && (len(v.Apps) != 1 || v.Apps[0] != "x") {
+			t.Errorf("listed for-x with apps %v, want [x]", v.Apps)
 		}
-		if v.Name == "laptop" && v.AppLimit != nil {
-			t.Errorf("listed laptop with apps %v, want every app (nil)", v.AppLimit)
+		if v.Name == "laptop" && v.Apps != nil {
+			t.Errorf("listed laptop with apps %v, want every app (nil)", v.Apps)
 		}
 	}
 	if e, ok := findEntry(f.auditActions(t), "token.create"); !ok || e.Data["apps"] != "x" {

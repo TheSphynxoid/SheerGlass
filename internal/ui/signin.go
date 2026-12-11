@@ -208,28 +208,25 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 		Title: title, Active: active, Org: q.sess.Org, Account: q.actor.Name,
 		CSRF: q.csrf(), Assets: u.assets, Version: u.version, Operator: q.actor.Operator,
 	}
-	// The node and the update notice are the organisation's (org.read at
-	// organisation scope): shown only to an actor holding it there, or to an
-	// operator's session of no organisation.
+	// The node and the update notice are the organisation's: shown only
+	// through an orgReader (to an actor reading the organisation, or to an
+	// operator's session of no organisation). Anyone else is an app-scoped
+	// member, whose sidebar has only their screens.
 	// Creating an organisation asks for org.write here (CreateOrg).
 	l.NewOrg = q.actor.Holds(authz.OrgWrite)
-	if q.actor.Org == "" || q.actor.Holds(authz.OrgRead) {
-		l.Node, l.UpdateNotice = u.nodeName(r, q.sess.Org), u.svc.UpdateAvailable(q.sess.Org)
+	if o, ok := u.orgReads(q.actor); ok {
+		l.Node, l.UpdateNotice = o.nodeName(r.Context(), q.sess.Org), o.updateNotice(q.sess.Org)
+	} else {
+		l.AppScoped = true
 	}
 	if api.IsPublic(r.Context()) {
 		// Nothing of the box's own: no operator screens, no update notice,
 		// no node name.
 		l.Public, l.Operator, l.UpdateNotice, l.Node = true, false, "", ""
 	}
-	if q.sess.Org != "" {
+	if m, ok := u.memberReads(r.Context(), q.actor); ok && q.sess.Org != "" {
 		// The requests waiting for this person (not an owner's view of others').
-		if hs, err := u.svc.Approvals(r.Context(), q.actor); err == nil {
-			for _, h := range hs {
-				if h.CanDecide {
-					l.Pending++
-				}
-			}
-		}
+		l.Pending = m.pending(r)
 	}
 	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
 	if err != nil {
@@ -244,21 +241,4 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 		l.Orgs = append(l.Orgs, components.OrgChoice{Slug: o.Slug, Name: o.Name, Current: cur})
 	}
 	return l
-}
-
-// nodeName is the node the breadcrumb names: the first node by ID, by its
-// name when it has one; "" when none has joined or the lookup fails.
-func (u *UI) nodeName(r *http.Request, org string) string {
-	nodes, err := u.svc.Nodes(r.Context(), org)
-	if err != nil {
-		log.Printf("sheerglassd: ui: nodes for the breadcrumb: %v", err)
-		return ""
-	}
-	if len(nodes) == 0 {
-		return ""
-	}
-	if nodes[0].Name != "" {
-		return nodes[0].Name
-	}
-	return nodes[0].ID
 }

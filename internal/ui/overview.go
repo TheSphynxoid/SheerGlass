@@ -202,7 +202,7 @@ func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.
 	if telemetry {
 		fetch := u.series
 		if fetch == nil {
-			fetch = u.svc.MetricsSeries
+			fetch = u.gatedSeries
 		}
 		series = u.spark.get(fetch, a, names)
 	}

@@ -66,7 +66,7 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		Integration: manager, New: nt, Notice: n}
 	for _, t := range ts {
 		p.Rows = append(p.Rows, pages.TokenRow{ID: t.ID, Name: t.Name, Kind: t.Kind, Account: t.Account, CreatedBy: t.CreatedBy,
-			Scopes: joinScopes(t.Scopes), Apps: appsLabel(t.AppLimit), Created: stamp(t.CreatedAt, ""), Expires: stamp(t.ExpiresAt, "never"), LastUsed: stamp(t.LastUsed, "never"),
+			Scopes: joinScopes(t.Scopes), Apps: appsLabel(t.Apps), Created: stamp(t.CreatedAt, ""), Expires: stamp(t.ExpiresAt, "never"), LastUsed: stamp(t.LastUsed, "never"),
 			CanRevoke: manager || (t.Account != "" && t.Account == q.actor.Name)})
 	}
 	gs, err := u.svc.Grants(r.Context(), q.actor)
@@ -75,7 +75,7 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		return
 	}
 	for _, g := range gs {
-		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Account: g.Account, Scopes: joinScopes(g.Scopes), Apps: appsLabel(g.AppLimit),
+		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Account: g.Account, Scopes: joinScopes(g.Scopes), Apps: appsLabel(g.Apps),
 			Created: stamp(g.Created, ""), Expires: stamp(g.Expires, "never"), LastUsed: stamp(g.LastUsed, "never"),
 			CanRevoke: manager || g.Account == q.actor.Name})
 	}

@@ -51,9 +51,14 @@ func (u *UI) secretsGroups(r *http.Request, a api.Actor) (groups []pages.Secrets
 		}
 	}
 	sort.Strings(names)
-	names = append(names, backup.PlatformApp)
+	o, orgReader := u.orgReads(a)
+	if orgReader {
+		// The platform's own secrets are the organisation's: an app-scoped
+		// member has no such group.
+		names = append(names, backup.PlatformApp)
+	}
 	for _, app := range names {
-		g, err := u.secretsGroup(r, a, app)
+		g, err := u.secretsGroup(r, a, o, app)
 		if err != nil {
 			log.Printf("sheerglassd: ui: secrets of %s: %v", app, err)
 			g.Notice = &pages.Notice{Section: "secrets-" + app, Error: true, Word: "Failed", Message: "The secrets of " + app + " could not be read."}
@@ -71,9 +76,24 @@ func appNames(apps []api.AppSummary) []string {
 	return out
 }
 
-func (u *UI) secretsGroup(r *http.Request, a api.Actor, app string) (pages.SecretsGroup, error) {
+// secretsGroup reads app's group: the platform's through o (an orgReader;
+// the caller asks for it only with one), an app's through an appReader.
+func (u *UI) secretsGroup(r *http.Request, a api.Actor, o orgReader, app string) (pages.SecretsGroup, error) {
 	g := pages.SecretsGroup{App: app, Platform: app == backup.PlatformApp}
-	ss, err := u.svc.ListSecrets(r.Context(), a, app)
+	var ss []api.SecretInfo
+	var err error
+	switch {
+	case g.Platform && o.u == nil:
+		// No orgReader: the platform's group is not this reader's.
+		err = &api.ServiceError{Kind: api.KindNotFound, Message: fmt.Sprintf("app %q not found", app)}
+	case g.Platform:
+		ss, err = o.platformSecrets(r.Context())
+	default:
+		var ar appReader
+		if ar, err = u.appReads(r.Context(), a, app); err == nil {
+			ss, err = ar.secrets(r.Context())
+		}
+	}
 	if err != nil {
 		return g, err
 	}
@@ -153,7 +173,8 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 		http.Redirect(w, r, "/secrets", http.StatusSeeOther)
 		return
 	}
-	g, err := u.secretsGroup(r, q.actor, app)
+	o, _ := u.orgReads(q.actor)
+	g, err := u.secretsGroup(r, q.actor, o, app)
 	note := fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04"))
 	if err != nil {
 		// The write went through; only the list could not be read back.
