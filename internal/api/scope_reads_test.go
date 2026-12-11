@@ -473,18 +473,20 @@ func TestRecordsOutsideScopeNotFound(t *testing.T) {
 	}
 }
 
-// Info needs org.read at organisation scope: an app-scoped member is
-// refused, the owner answered.
-func TestInfoNeedsOrgRead(t *testing.T) {
+// Info is a deploy's: an app-scoped member reads the registry and the
+// version (a deploy that builds pushes to the registry), never the base
+// domain, which needs org.read at organisation scope; the owner reads all
+// three.
+func TestInfoDomainNeedsOrgRead(t *testing.T) {
 	r := newScopedReads(t)
 	ctx := context.Background()
-	_, err := r.svc.Info(ctx, r.dee)
-	wantKind(t, "an app-scoped Info", err, KindForbidden)
-	if want := "forbidden: this needs the org.read permission at organisation scope"; err.Error() != want {
-		t.Errorf("Info refusal = %q, want %q", err, want)
+	info, err := r.svc.Info(ctx, r.dee)
+	if err != nil || info.Registry == "" || info.Domain != "" {
+		t.Errorf("an app-scoped Info = %+v, %v; want the registry and no domain", info, err)
 	}
-	if _, err := r.svc.Info(ctx, r.owner); err != nil {
-		t.Errorf("the owner's Info: %v", err)
+	info, err = r.svc.Info(ctx, r.owner)
+	if err != nil || info.Registry == "" || info.Domain == "" {
+		t.Errorf("the owner's Info = %+v, %v; want the registry and the domain", info, err)
 	}
 }
 

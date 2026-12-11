@@ -110,7 +110,7 @@ func (a access) isWrite() bool { return isWrite(a.check, a.perms) }
 // routeTable is every API route. NewServer registers it and Routes lists it,
 // so the two cannot drift apart.
 var routeTable = []route{
-	{"GET /v1/info", needsOrg(authz.OrgRead), ClassPublic, (*Server).handleInfo},
+	{"GET /v1/info", needsAny(authz.AppRead), ClassPublic, (*Server).handleInfo},
 	{"POST /v1/apps/{app}/deploy", needsApp(authz.Deploy), ClassPublic, (*Server).handleDeploy},
 	{"POST /v1/apps/{app}/redeploy", needsApp(authz.Deploy), ClassPublic, (*Server).handleRedeploy},
 	{"GET /v1/deployments/{id}", needsAny(authz.AppRead), ClassPublic, (*Server).handleDeployment},
@@ -502,18 +502,24 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request, p principal)
 	writeJSON(w, http.StatusOK, info)
 }
 
-// Info returns a's organisation's registry and domain, read from its
-// current settings, and the server's version. It needs org.read at
-// organisation scope.
+// Info returns a's organisation's registry, read from its current
+// settings, and the server's version: what a deploy that builds needs, so
+// anyone who may read an app has it. The base domain is organisation state:
+// it is returned only to a that holds org.read at organisation scope, and
+// is blank otherwise.
 func (s *Service) Info(ctx context.Context, a Actor) (Info, error) {
-	if err := needPerm(a, authz.OrgRead); err != nil {
+	if err := s.canAny(ctx, a, authz.AppRead); err != nil {
 		return Info{}, err
 	}
 	snap, err := s.snapshot(ctx, a.Org)
 	if err != nil {
 		return Info{}, err
 	}
-	return Info{Registry: snap.Registry, Domain: snap.Domain, Version: s.version}, nil
+	info := Info{Registry: snap.Registry, Version: s.version}
+	if a.Holds(authz.OrgRead) {
+		info.Domain = snap.Domain
+	}
+	return info, nil
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, p principal)

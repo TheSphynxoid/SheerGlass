@@ -170,7 +170,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 	skipAccount := routeScopeCase{kind: scopeSkip, why: "an account route: it acts on the account, in no organisation"}
 	org403 := routeScopeCase{kind: scopeOrg}
 	cases := map[string]routeScopeCase{
-		"GET /v1/info": org403,
+		"GET /v1/info": {kind: scopeList},
 		"POST /v1/apps/{app}/deploy": {kind: scopeApp, held: true,
 			body: appBody(func(app string) any { return DeployRequest{Spec: strings.Replace(xJobs, "name: x", "name: "+app, 1)} })},
 		"POST /v1/apps/{app}/redeploy":              {kind: scopeApp, held: true, body: func(string) string { return `{}` }},
@@ -297,6 +297,30 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 				t.Errorf("%s names %q: %s", pattern, m, b)
 			}
 		}
+	}
+
+	// A deploy that builds reads the registry from GET /v1/info: dee's
+	// token and an owner's token limited to x read it; the base domain,
+	// organisation state, is blank for both.
+	otto := putMember(t, f.st, org, "otto", RoleOwner, false)
+	ottoX, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := all.PutAPIToken(ctx, store.APIToken{Hash: hashToken(ottoX), OrgID: org, AccountID: otto.ID, Kind: kindPersonal,
+		Name: "ci-x", Scopes: []string{"read", "deploy"}, Apps: []string{appIDOf(t, f.st, org, "x")}}); err != nil {
+		t.Fatal(err)
+	}
+	for who, token := range map[string]string{"dee": tok, "otto's token limited to x": ottoX} {
+		code, _, b := f.call(t, token, "GET", "/v1/info", "", nil)
+		var info Info
+		if code != http.StatusOK || json.Unmarshal([]byte(b), &info) != nil || info.Registry != "ghcr.io/example" ||
+			info.Domain != "" {
+			t.Errorf("%s: GET /v1/info = %d %s, want 200 with the registry and no domain", who, code, b)
+		}
+	}
+	if info, err := svc.Info(ctx, r.owner); err != nil || info.Registry != "ghcr.io/example" || info.Domain != "example.com" {
+		t.Errorf("the owner's Info = %+v, %v; want the registry and the domain", info, err)
 	}
 
 	// The approvals page lists a person's own holds: never olga's.

@@ -899,7 +899,7 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 		}
 	}
 	routes("ada's agent for x", agent, map[string]int{"/v1/apps/x": 200, "/v1/apps/y": 404, "/v1/apps/nosuch": 404,
-		"/v1/apps/y/env": 404, "/v1/info": 403, "/v1/settings": 403})
+		"/v1/apps/y/env": 404, "/v1/info": 200, "/v1/settings": 403})
 	if code, _, body := f.call(t, agent, "GET", "/v1/apps/y", "", nil); !strings.Contains(body, `app \"y\" not found`) && !strings.Contains(body, `app "y" not found`) {
 		t.Errorf("y answered %d %s, want the unknown app's answer", code, body)
 	}
@@ -933,7 +933,7 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 	if pr.status != http.StatusOK {
 		t.Fatalf("device poll = %d %s", pr.status, pr.raw)
 	}
-	routes("ada's agent for y", pr.str("access_token"), map[string]int{"/v1/apps/y": 200, "/v1/apps/x": 404, "/v1/info": 403})
+	routes("ada's agent for y", pr.str("access_token"), map[string]int{"/v1/apps/y": 200, "/v1/apps/x": 404, "/v1/info": 200})
 	if g, err := allApps(f.st, org).Grants(ctx, ada.ID); err != nil || len(g) != 2 {
 		t.Fatalf("grants = %+v %v", g, err)
 	} else {

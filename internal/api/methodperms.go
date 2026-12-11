@@ -168,7 +168,7 @@ var MethodPerms = map[string]Check{
 	"VerifyAudit":        orgCheck(authz.AuditRead), // walks the whole chain
 
 	// The organisation's own reads.
-	"Info":            orgCheck(authz.OrgRead),
+	"Info":            filterCheck(authz.AppRead),
 	"Nodes":           orgCheck(authz.OrgRead),
 	"Zones":           orgCheck(authz.OrgRead),
 	"DNS":             orgCheck(authz.OrgRead),

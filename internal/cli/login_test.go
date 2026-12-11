@@ -70,17 +70,19 @@ func uriSecret(t *testing.T, uri string) []byte {
 	return s
 }
 
-// signInServer is a real API server with a vault and a fake clock, and a
-// CLI configured for it whose token file does not exist yet.
+// signInServer is a real API server with a vault and a fake clock (and
+// what opts change of its options), and a CLI configured for it whose
+// token file does not exist yet.
 type signInServer struct {
 	srv   *api.Server
 	h     *harness
 	svc   *api.Service
 	st    *store.Store
+	log   *audit.Log
 	clock *fakeClock
 }
 
-func newSignInServer(t *testing.T) *signInServer {
+func newSignInServer(t *testing.T, opts ...func(*api.Options)) *signInServer {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -95,7 +97,11 @@ func newSignInServer(t *testing.T) *signInServer {
 		t.Fatal(err)
 	}
 	clock := &fakeClock{t: time.Now().UTC().Truncate(time.Second)} // tokens expire by the real clock
-	srv := api.New(api.Options{Store: st, Audit: log, Vault: secrets.New(log, master), Now: clock.Now})
+	o := api.Options{Store: st, Audit: log, Vault: secrets.New(log, master), Now: clock.Now}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	srv := api.New(o)
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	if _, err := st.EnsureOrg(ctx, api.DefaultOrg); err != nil {
@@ -108,7 +114,7 @@ func newSignInServer(t *testing.T) *signInServer {
 	}
 	h := &harness{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, runner: &fakeRunner{}, url: hs.URL, tokenFile: tokenFile}
 	h.cli = &CLI{Stdin: strings.NewReader(""), Stdout: h.stdout, Stderr: h.stderr, Runner: h.runner, ConfigPath: cfg, PollInterval: time.Millisecond}
-	return &signInServer{srv: srv, h: h, svc: srv.Service(), st: st, clock: clock}
+	return &signInServer{srv: srv, h: h, svc: srv.Service(), st: st, log: log, clock: clock}
 }
 
 const loginPassword = "correct horse battery staple"
