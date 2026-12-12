@@ -68,6 +68,9 @@ subcommands:
                                sheerglass-update-check.service
   rollback [--backup DIR] [--yes]
                                put back the release an upgrade replaced, database included, as root
+  restore --repo REPO [--snapshot ID] [--repo-password-file FILE]
+                               on a new box where init never ran: restore the state database from
+                               its off-box backup, with the recovery key read on stdin
   version                      print the build's version
 `
 
@@ -115,6 +118,8 @@ func run(args []string, out io.Writer) error {
 		return runUpgrade(args[1:], out)
 	case "rollback":
 		return runRollback(args[1:], out)
+	case "restore":
+		return runRestore(args[1:], out)
 	case "version", "--version":
 		return runVersion(out)
 	default:
@@ -494,6 +499,7 @@ func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfB
 		Store:   s.st,
 		Restic:  &backup.Restic{Runner: backup.ExecRunner{Path: s.cfg.ResticPath}, DataRoot: s.cfg.StateDir},
 		TempDir: s.cfg.StateDir,
+		Master:  s.master,
 		Org:     org,
 		Target: func(ctx context.Context) (*model.BackupTarget, error) {
 			return srv.SelfBackupTarget(ctx, org)
@@ -561,6 +567,9 @@ type server struct {
 	shutdown context.Context
 	// public is the public listener's state (the zero value: off).
 	public publicState
+	// master is the vault's master key: the state backup's recovery key
+	// password is derived from it.
+	master []byte
 }
 
 // openServer loads the bootstrap config at cfgPath, opens the state,
@@ -661,7 +670,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		// The gateways the nodes reported outlive a restart.
 		opts.EdgeGatewaysFile = filepath.Join(cfg.StateDir, api.EdgeGatewaysFile)
 	}
-	return &server{cfg: cfg, st: st, holder: holder, opts: opts}, nil
+	return &server{cfg: cfg, st: st, holder: holder, opts: opts, master: append([]byte(nil), master...)}, nil
 }
 
 // systemVault is the vault for SheerGlass's own parts that name an

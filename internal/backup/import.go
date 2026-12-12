@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,19 +47,34 @@ const DefaultRsyncPath = "rsync"
 // copies the host directory FromPath. Replace allows an import over data
 // the target already has: pg_restore --clean --if-exists, or rsync
 // --delete (which deletes only in the volume, never in the source).
+//
+// A restore is an import whose source is one of the resource's own
+// backups: FromBackup names the backup target and Snapshot the snapshot
+// (empty: the newest of the resource's snapshots there), and the other
+// source fields stay empty. An agent older than restores refuses one, as
+// it finds no source container or path.
 type ImportSpec struct {
 	Kind          string `json:"kind"`
 	FromContainer string `json:"from_container,omitempty"`
 	Database      string `json:"database,omitempty"`
 	User          string `json:"user,omitempty"`
 	FromPath      string `json:"from_path,omitempty"`
+	FromBackup    string `json:"from_backup,omitempty"`
+	Snapshot      string `json:"snapshot,omitempty"`
 	Replace       bool   `json:"replace,omitempty"`
 }
+
+// targetNameRe is what a backup target's name may be (as settings
+// validate it).
+var targetNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 
 // Validate checks the fields of im's kind are set and well formed, and
 // the others empty. The agent checks the source path further (exists, a
 // directory, outside its data root).
 func (im ImportSpec) Validate() error {
+	if im.FromBackup != "" || im.Snapshot != "" {
+		return im.validateRestore()
+	}
 	switch im.Kind {
 	case ImportPostgres:
 		if im.FromPath != "" {
@@ -95,6 +111,22 @@ func (im ImportSpec) Validate() error {
 	return nil
 }
 
+func (im ImportSpec) validateRestore() error {
+	if !targetNameRe.MatchString(im.FromBackup) {
+		return fmt.Errorf("from_backup %q must name a backup target", im.FromBackup)
+	}
+	if im.Kind != ImportPostgres && im.Kind != ImportVolume {
+		return fmt.Errorf("import kind %q must be %s or %s", im.Kind, ImportPostgres, ImportVolume)
+	}
+	if im.FromContainer != "" || im.Database != "" || im.User != "" || im.FromPath != "" {
+		return errors.New("a restore from a backup takes no from_container, database, user or from_path")
+	}
+	if im.Snapshot != "" && !ValidSnapshotID(im.Snapshot) {
+		return fmt.Errorf("snapshot %q must be a snapshot id (8 to 64 lowercase hex digits)", im.Snapshot)
+	}
+	return nil
+}
+
 // isAbs accepts a Linux path (the agent's) or one of the host's own.
 func isAbs(p string) bool { return path.IsAbs(p) || filepath.IsAbs(p) }
 
@@ -110,7 +142,9 @@ func isRoot(p string) bool {
 // text and the verification's findings only, never env or passwords. A
 // postgres import reports the source's tables and rows and the tables
 // whose counts differ in the target; a volume import reports file count
-// and apparent bytes on both sides.
+// and apparent bytes on both sides. A restore reports the snapshot it
+// restored, and the tables and rows, or files and bytes, it left in the
+// target.
 type ImportResult struct {
 	RequestID   string    `json:"request_id"`
 	App         string    `json:"app"`
@@ -125,6 +159,7 @@ type ImportResult struct {
 	SourceBytes int64     `json:"source_bytes,omitempty"`
 	Files       int64     `json:"files,omitempty"`
 	Bytes       int64     `json:"bytes,omitempty"`
+	Snapshot    string    `json:"snapshot,omitempty"`
 	At          time.Time `json:"at"`
 }
 
@@ -183,6 +218,9 @@ func (s *Scheduler) importInto(ctx context.Context, j model.BackupJob, im Import
 	}
 	if j.Kind != im.Kind {
 		return fmt.Errorf("%s/%s is a %s resource, not %s", j.App, j.Resource, j.Kind, im.Kind)
+	}
+	if im.FromBackup != "" {
+		return s.restoreBackup(ctx, j, im, res)
 	}
 	if im.Kind == ImportPostgres {
 		return s.importPostgres(ctx, j, im, res)
@@ -304,18 +342,36 @@ func (s *Scheduler) importVolume(ctx context.Context, j model.BackupJob, im Impo
 	if s.Rsync == nil {
 		return errors.New("this agent has no rsync configured")
 	}
-	dir, err := volumeDir(s.DataRoot, j)
+	dir, err := s.volumeTarget(j)
 	if err != nil {
 		return err
-	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return fmt.Errorf("volume %s/%s has no directory yet (%s): deploy the app first", j.App, j.Resource, dir)
 	}
 	from, err := s.importSource(im.FromPath)
 	if err != nil {
 		return err
 	}
-	if !im.Replace {
+	return s.copyIntoVolume(ctx, j, dir, from, im.Replace, res,
+		"if the source changed during the import, re-run it during a pause in uploads (with --replace if files were deleted)")
+}
+
+// volumeTarget is j's volume directory, which must exist.
+func (s *Scheduler) volumeTarget(j model.BackupJob) (string, error) {
+	dir, err := volumeDir(s.DataRoot, j)
+	if err != nil {
+		return "", err
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("volume %s/%s has no directory yet (%s): deploy the app first", j.App, j.Resource, dir)
+	}
+	return dir, nil
+}
+
+// copyIntoVolume copies the directory from into the volume directory dir
+// with rsync, gives the copy to the volume's owner and compares file
+// count and bytes; hint ends the error when they differ. A volume that
+// already has entries is refused unless replace.
+func (s *Scheduler) copyIntoVolume(ctx context.Context, j model.BackupJob, dir, from string, replace bool, res *ImportResult, hint string) error {
+	if !replace {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return fmt.Errorf("volume %s/%s: %w", j.App, j.Resource, err)
@@ -325,13 +381,14 @@ func (s *Scheduler) importVolume(ctx context.Context, j model.BackupJob, im Impo
 		}
 	}
 	var uid, gid int
+	var err error
 	if j.Owner != "" {
 		if uid, gid, err = parseOwner(j.Owner); err != nil {
 			return fmt.Errorf("volume %s/%s: %w", j.App, j.Resource, err)
 		}
 	}
 	args := []string{"-aHAX", "--numeric-ids"}
-	if im.Replace {
+	if replace {
 		args = append(args, "--delete") // deletes in the volume only
 	}
 	args = append(args, from+"/", dir+"/")
@@ -350,8 +407,8 @@ func (s *Scheduler) importVolume(ctx context.Context, j model.BackupJob, im Impo
 		return err
 	}
 	if res.Files != res.SourceFiles || res.Bytes != res.SourceBytes {
-		return fmt.Errorf("the copy differs: the source has %d files (%d bytes), the volume %d files (%d bytes); if the source changed during the import, re-run it during a pause in uploads (with --replace if files were deleted)",
-			res.SourceFiles, res.SourceBytes, res.Files, res.Bytes)
+		return fmt.Errorf("the copy differs: the source has %d files (%d bytes), the volume %d files (%d bytes); %s",
+			res.SourceFiles, res.SourceBytes, res.Files, res.Bytes, hint)
 	}
 	return nil
 }

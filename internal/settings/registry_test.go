@@ -198,6 +198,7 @@ func TestRegistryShape(t *testing.T) {
 		"backup.schedule":               {"string", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.targets":                {"list", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.self_target":            {"string", GroupBackups, ScopeOrg, ApplyReschedule},
+		"backup.offbox_default":         {"string", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.recovery_key_confirmed": {"bool", GroupBackups, ScopeOrg, ApplyLive},
 		"telemetry.enabled":             {"bool", GroupTelemetry, ScopeServer, ApplyRecompose},
 		"telemetry.node":                {"string", GroupTelemetry, ScopeServer, ApplyRecompose},

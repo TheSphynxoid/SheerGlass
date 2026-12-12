@@ -45,7 +45,8 @@ These come before everything else in this guide.
    named `sg-*`. Leave every other container alone, and treat other projects'
    files (their `.env` files included) as read-only unless the owner says
    otherwise.
-4. **Destructive flags need an explicit yes:** `--replace` on imports,
+4. **Destructive flags need an explicit yes:** `--replace` on imports and
+   restores (`backup restore`), `sheerglassd restore`,
    `rollback`, `--allow-downgrade`, `join-token --replace`, changes to
    `expose.domain`, `dns delete` (it changes Cloudflare, outside the box),
    `orgs delete`, `members set`, `members unset` and `members remove` (they
@@ -501,7 +502,34 @@ Runs and checks are queued on the node, and `backup list` shows their
 outcome. `backup run` and `backup check` need `deploy` on the app, so a
 member with a role on an app alone runs them on that app; `backup list`
 shows the apps you reach. The state `on-box-only` means it was verified but there is no
-off-box target yet (`backup.targets`, `backup.self_target`).
+off-box target yet (`backup.targets`, `backup.self_target`, and for apps
+`backup.offbox_default` or the spec's `backup.offbox`).
+
+`backup.offbox_default` names the off-box target every resource is also
+backed up to when its app's spec names no `backup.offbox`; it must be an
+off-box target in `backup.targets` with its password set. Saving it (a
+settings change, so the owner's yes first) replans every deployed app's
+backup jobs.
+
+Restore a resource from one of its backups (`backup list` shows its
+targets):
+
+```sh
+sheerglass backup restore galerie/db --from offsite                     # the newest snapshot of galerie/db there
+sheerglass backup restore galerie/media --from local --snapshot 1a2b3c4d --replace
+```
+
+- A restore reads only that resource's own snapshots and never creates a
+  repository. It downloads the snapshot whole before it touches the
+  resource, then restores a database with `pg_restore` (after
+  `pg_restore --list`) or copies a volume in with rsync and compares file
+  count and size with the snapshot.
+- A resource that already has data (tables, or files) is refused without
+  `--replace`, which needs the owner's yes. Ask the owner to stop the
+  app's writers first.
+- It needs `data.import` on the app, like an import, and is audited as
+  `import.postgres` or `import.volume`, from `backup <target>`, with the
+  snapshot's id. `--no-wait` and `--timeout` work as for imports.
 
 Backup passwords (value on stdin, never an argument):
 
@@ -1258,6 +1286,18 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   stop working). It refuses while `box.token` is missing or its token no
   longer works. It leaves `/etc/sheerglass/owner.token` for the operator
   to delete.
+- `sudo -E sheerglassd restore --repo <repo> [--snapshot <id>] [--repo-password-file <file>]`
+  rebuilds a lost box's state from its off-box state backup (the repo of
+  `backup.self_target`): it writes `state.db` from the newest state
+  snapshot and the master key from the recovery key, which it reads from the
+  terminal or one line of stdin, never a flag, so the person runs it. It
+  refuses over an existing `state.db` or master key, checks the key
+  decrypts the restored vault, removes what it wrote on any failure, and
+  prints the next steps ("Recovering a lost box" in install.md). It opens
+  the repository with a restic key worked out from the recovery key, which
+  each state backup adds; `--repo-password-file` opens it with the
+  target's own password instead, for a repository no state backup of this
+  release has reached.
 - `sheerglassd join-token` mints a join token (it carries the private
   listener's pin, from `<state_dir>/tls/server.crt`).
 - `sheerglassd serve` is what the systemd unit runs.

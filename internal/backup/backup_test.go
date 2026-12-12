@@ -49,6 +49,10 @@ type fakeRunner struct {
 	// restore, if set, runs for "restore" with the --target directory.
 	restore func(target string, includes []string)
 	inited  map[string]bool
+	// keys, when set, models restic's keys: the passwords that open each
+	// repository. init adds its password, key add the one in its
+	// --new-password-file, and every other command needs one of them.
+	keys map[string]map[string]bool
 }
 
 func newFakeRunner() *fakeRunner {
@@ -86,6 +90,25 @@ func (f *fakeRunner) Run(ctx context.Context, c Cmd) error {
 	}
 	if sub == "init" {
 		f.inited[cl.repo] = true
+	}
+	if f.keys != nil {
+		pw := c.Env["RESTIC_PASSWORD"]
+		switch {
+		case sub == "init":
+			if f.keys[cl.repo] == nil {
+				f.keys[cl.repo] = map[string]bool{}
+			}
+			f.keys[cl.repo][pw] = true
+		case !failing && !f.keys[cl.repo][pw]:
+			msg, failing = "Fatal: wrong password or no key found", true
+		case !failing && sub == "key" && len(c.Args) == 4 && c.Args[1] == "add" && c.Args[2] == "--new-password-file":
+			b, err := os.ReadFile(c.Args[3])
+			if err != nil {
+				msg, failing = "Fatal: "+err.Error(), true
+			} else {
+				f.keys[cl.repo][string(b)] = true
+			}
+		}
 	}
 	out := f.out[sub]
 	restore := f.restore
@@ -940,7 +963,7 @@ func TestSelfBackupStreamsSnapshot(t *testing.T) {
 	var rec []Result
 	tmp := filepath.Join(dir, "tmp")
 	os.MkdirAll(tmp, 0o700)
-	self := &Self{Store: st, Restic: &Restic{Runner: r}, TempDir: tmp, Org: "default",
+	self := &Self{Store: st, Restic: &Restic{Runner: r}, TempDir: tmp, Org: "default", Master: testMaster,
 		Target: func(context.Context) (*model.BackupTarget, error) { t := offboxTarget; return &t, nil },
 		Record: func(_ context.Context, res Result) error { rec = append(rec, res); return nil }}
 	res, ran := self.Once(context.Background())

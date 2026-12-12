@@ -350,6 +350,13 @@ var registry = []Entry{
 			"While it is empty, the status warns that the state is not backed up off the box.",
 	}, "", validSelfTarget, func(s *Snapshot, v string) { s.Backup.SelfTarget = v }),
 	def(Entry{
+		Key: "backup.offbox_default", Title: "Off-box copy of app backups", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
+		Type: "string", Default: "", Example: "offsite",
+		Explain: "The off-box target that every app's volumes and databases are also backed up to when the app's spec names no backup.offbox of its own. " +
+			"It must be one of the targets above, marked offbox, with its password secret set. " +
+			"While it is empty, a resource whose spec names no backup.offbox is backed up on its node only.",
+	}, "", validSelfTarget, func(s *Snapshot, v string) { s.Backup.OffboxDefault = v }),
+	def(Entry{
 		Key: "backup.recovery_key_confirmed", Title: "Recovery key stored", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyLive,
 		Type: "bool", Default: false, ReadOnly: true, Action: recoveryKeyCommand,
 		Explain: "Whether you confirmed that the recovery key is stored somewhere off the box. " +

@@ -679,6 +679,16 @@ func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 	if !decodeBody(req, &body) || !body.Replace {
 		return Risk{}, nil
 	}
+	if probe := body; probe.FromBackup != "" {
+		if probe.Kind == "" {
+			probe.Kind = backup.ImportVolume
+		}
+		if probe.Validate() != nil {
+			// Shown to the person as it is only once it is well formed.
+			return Risk{Risky: true, Summary: fmt.Sprintf("restore %s/%s from a backup, replacing what it holds", req.Path["app"], req.Path["resource"])}, nil
+		}
+		return Risk{Risky: true, Summary: fmt.Sprintf("restore %s/%s from backup target %s, replacing what it holds", req.Path["app"], req.Path["resource"], body.FromBackup)}, nil
+	}
 	return Risk{Risky: true, Summary: fmt.Sprintf("import into %s/%s, replacing what it holds", req.Path["app"], req.Path["resource"])}, nil
 }
 
@@ -731,7 +741,7 @@ func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) 
 // change which images the box runs as its own telemetry.
 func riskySetting(key string) bool {
 	switch key {
-	case "domain", "backup.targets", "backup.self_target", "registry", "telemetry.images":
+	case "domain", "backup.targets", "backup.self_target", "backup.offbox_default", "registry", "telemetry.images":
 		return true
 	}
 	for _, p := range []string{"cloudflare.", "public.", "ingress.", "listen.", "agents.", "registry."} {

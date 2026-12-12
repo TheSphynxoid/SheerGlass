@@ -226,6 +226,15 @@ func (s *Snapshot) Check() error {
 	if t := s.Backup.SelfTarget; t != "" && !slices.ContainsFunc(s.Backup.Targets, func(c config.TargetConf) bool { return c.Name == t }) {
 		errs = append(errs, fmt.Errorf("backup.self_target: %q is not one of backup.targets", t))
 	}
+	if t := s.Backup.OffboxDefault; t != "" {
+		i := slices.IndexFunc(s.Backup.Targets, func(c config.TargetConf) bool { return c.Name == t })
+		switch {
+		case i < 0:
+			errs = append(errs, fmt.Errorf("backup.offbox_default: %q is not one of backup.targets", t))
+		case !s.Backup.Targets[i].Offbox:
+			errs = append(errs, fmt.Errorf("backup.offbox_default: %q is not an off-box target (mark it offbox in backup.targets)", t))
+		}
+	}
 	return errors.Join(errs...)
 }
 

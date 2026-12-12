@@ -232,6 +232,33 @@ listed.
 - **Shutdown doesn't wait for the self-backup loop before closing the
   store.** This causes log noise only, with no corruption, and predates the
   milestone. Fix: wait on a `done` channel, bounded.
+- **Restore is command-line only.** `sheerglass backup restore` and
+  `sheerglassd restore` have no UI button; the UI design asks for a design
+  of its own first (choosing a snapshot, the `--replace` warning).
+- **A restore needs the snapshot's size free twice.** The snapshot is
+  downloaded whole into a scratch directory under the node's data root
+  before it is copied in, so a broken download never half-replaces the
+  resource. Fix: a free-space check before the download, naming the
+  shortfall.
+- **A volume restore races a running app.** Like a volume import, it copies
+  into the live volume while the app runs, and the comparison fails if the
+  app writes meanwhile. Fix: stop the app's services that mount the volume
+  for the copy, or restore into a new volume and swap it in.
+- **There is no on-demand state backup.** The recovery key's restic key is
+  added at the next scheduled state backup after an upgrade; until then
+  only the target's own password opens the repository. Fix: a
+  `sheerglass backup run` for the control plane's own state (operator only).
+- **The state repository's URL and storage credentials live in the state.**
+  On a lost box the owner must have written them down beside the recovery
+  key (`sheerglassd restore --repo`). Fix: print them with the recovery key
+  when `backup.self_target` is first set, and show them on the Backups page.
+- **A spec cannot opt out of `backup.offbox_default`.** A resource whose
+  spec names no `backup.offbox` is copied off the box whenever the default
+  is set; only `backup.off` stops it, which also stops the local backup.
+  Fix: a spec value such as `backup.offbox: none`.
+- **The recovery key's restic key is never removed.** Rotating the master
+  key (not possible today) would leave the old derived key on the state
+  repository. Fix: remove it with `restic key remove` when rotation lands.
 
 ## API, service and telemetry
 

@@ -1,0 +1,240 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// fakeRestic is a restic stand-in for a local repository directory: keys
+// holds one password per line, snapshots one JSON object per line, and
+// snap-<id>-<name> each snapshot's single file. It checks the password on
+// every command but init, as restic does; it ignores filters, which the
+// caller applies to the JSON again.
+const fakeRestic = `#!/bin/sh
+repo="$RESTIC_REPOSITORY"
+ok() {
+	if [ -f "$repo/keys" ] && grep -qxF -- "$RESTIC_PASSWORD" "$repo/keys"; then return 0; fi
+	echo "Fatal: wrong password or no key found" >&2
+	exit 12
+}
+cmd="$1"; shift
+case "$cmd" in
+init)
+	[ -f "$repo/keys" ] && { echo "Fatal: config file already exists" >&2; exit 1; }
+	mkdir -p "$repo" && printf '%s\n' "$RESTIC_PASSWORD" > "$repo/keys" && : > "$repo/snapshots" ;;
+cat) ok ;;
+key)
+	ok
+	[ "$1" = add ] && [ "$2" = --new-password-file ] || { echo "Fatal: bad key args" >&2; exit 2; }
+	{ cat "$3"; echo; } >> "$repo/keys" ;;
+backup)
+	ok
+	name="$3"; tags="$5"
+	n=$(($(wc -l < "$repo/snapshots") + 1))
+	id=$(printf '%08x%08x' "$n" "$n")
+	cat > "$repo/snap-$id-$name"
+	printf '{"id":"%s","short_id":"%s","time":"2026-12-12T03:%02d:00Z","paths":["/%s"],"tags":["%s"]}\n' \
+		"$id" "$(echo "$id" | cut -c1-8)" "$n" "$name" "$(echo "$tags" | sed 's/,/","/g')" >> "$repo/snapshots" ;;
+forget) ok ;;
+stats) ok; echo '{"total_size":42}' ;;
+snapshots) ok; printf '['; paste -sd, "$repo/snapshots"; printf ']\n' ;;
+dump) ok; cat "$repo/snap-$1-$2" ;;
+*) echo "Fatal: unknown command $cmd" >&2; exit 2 ;;
+esac
+`
+
+var recoveryKeyRe = regexp.MustCompile(`(?m)^\s+([A-Z2-7]{4}(?:-[A-Z2-7]{1,4})+)\s*$`)
+
+// restoreBox is a box directory with its config, whose restic is fakeRestic.
+type restoreBox struct {
+	dir, cfg, state string
+}
+
+func newRestoreBox(t *testing.T, restic string) restoreBox {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "sheerglassd.yaml")
+	state := filepath.Join(dir, "state")
+	body := "listen: 127.0.0.1:7700\nstate_dir: " + filepath.ToSlash(state) + "\nrestic_path: " + filepath.ToSlash(restic) + "\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return restoreBox{dir: dir, cfg: cfg, state: state}
+}
+
+func (b restoreBox) restore(t *testing.T, recovery string, args ...string) (string, error) {
+	t.Helper()
+	old, oldOut := stdin, promptOut
+	stdin, promptOut = strings.NewReader(recovery+"\n"), &bytes.Buffer{}
+	t.Cleanup(func() { stdin, promptOut = old, oldOut })
+	var out bytes.Buffer
+	err := run(append([]string{"restore", "-config", b.cfg}, args...), &out)
+	return out.String(), err
+}
+
+const localSecret = "l0cal-p4ssword-in-the-vault"
+
+// lostBox initialises a box, keeps a secret in its vault, backs its state
+// up to repo the way serve does, and returns its recovery key.
+func lostBox(t *testing.T, restic, repo, ownerPassword string) string {
+	t.Helper()
+	b := newRestoreBox(t, restic)
+	var out bytes.Buffer
+	if err := run([]string{"init", "-config", b.cfg, "-invite-file", filepath.Join(b.dir, "invite"),
+		"-box-token-file", filepath.Join(b.dir, "box.token")}, &out); err != nil {
+		t.Fatal(err)
+	}
+	m := recoveryKeyRe.FindStringSubmatch(out.String())
+	if m == nil {
+		t.Fatalf("no recovery key in init's output:\n%s", out.String())
+	}
+	master, err := secrets.LoadMasterKey(filepath.Join(b.state, masterKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(b.state, stateDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	vault := secrets.New(audit.New(st), master)
+	if err := vault.Set(ctx, systemSettings(st, "default"), backup.PlatformApp, backup.LocalPasswordSecret, localSecret, "test"); err != nil {
+		t.Fatal(err)
+	}
+	self := &backup.Self{Store: st, Restic: &backup.Restic{Runner: backup.ExecRunner{Path: restic}, DataRoot: b.state},
+		TempDir: b.state, Master: master, Org: "default",
+		Target: func(context.Context) (*model.BackupTarget, error) {
+			return &model.BackupTarget{Name: "offsite", Repo: repo, Password: ownerPassword, Offbox: true}, nil
+		},
+		Record: func(context.Context, backup.Result) error { return nil }}
+	if res, _ := self.Once(ctx); !res.OK {
+		t.Fatalf("state backup = %+v", res)
+	}
+	return m[1]
+}
+
+func writeFakeRestic(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake restic is a shell script")
+	}
+	p := filepath.Join(t.TempDir(), "restic")
+	if err := os.WriteFile(p, []byte(fakeRestic), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A box lost after a state backup comes back from that backup with the
+// recovery key alone: the database, the master key, and a vault it opens.
+func TestRestoreRebuildsALostBoxFromItsStateBackup(t *testing.T) {
+	restic := writeFakeRestic(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	const ownerPassword = "0wner-ch0sen-self-target-p4ss"
+	recovery := lostBox(t, restic, repo, ownerPassword)
+
+	b := newRestoreBox(t, restic)
+	out, err := b.restore(t, recovery, "-repo", repo)
+	if err != nil {
+		t.Fatalf("restore: %v\n%s", err, out)
+	}
+	for _, s := range []string{recovery, ownerPassword, localSecret} {
+		if strings.Contains(out, s) {
+			t.Fatalf("restore's output carries a secret:\n%s", out)
+		}
+	}
+	if !strings.Contains(out, "decrypts the restored vault") || !strings.Contains(out, "sheerglass backup restore") {
+		t.Errorf("output:\n%s", out)
+	}
+	master, err := secrets.LoadMasterKey(filepath.Join(b.state, masterKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := secrets.MasterKeyFromRecovery(recovery); !bytes.Equal(master, want) {
+		t.Fatal("the master key is not the recovery key's")
+	}
+	st, err := store.Open(filepath.Join(b.state, stateDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	got, err := secrets.New(audit.New(st), master).Resolve(context.Background(), systemSettings(st, "default"), backup.PlatformApp, backup.LocalPasswordSecret)
+	if err != nil || got != localSecret {
+		t.Fatalf("restored vault: %q, %v", got, err)
+	}
+	if fi, _ := os.Stat(filepath.Join(b.state, stateDB)); fi.Mode().Perm() != 0o600 {
+		t.Errorf("restored database mode %v", fi.Mode().Perm())
+	}
+
+	// A second restore over the restored state is refused.
+	if _, err := b.restore(t, recovery, "-repo", repo); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("restore over existing state: %v", err)
+	}
+}
+
+func TestRestoreWithAnotherRecoveryKeyLeavesNothing(t *testing.T) {
+	restic := writeFakeRestic(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	recovery := lostBox(t, restic, repo, "0wner-p4ss")
+	other := lostBox(t, restic, filepath.Join(t.TempDir(), "repo2"), "0ther-p4ss")
+
+	b := newRestoreBox(t, restic)
+	_, err := b.restore(t, other, "-repo", repo)
+	if err == nil || strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), "recovery key") {
+		t.Fatalf("restore with another box's key: %v", err)
+	}
+	if es, _ := os.ReadDir(b.state); len(es) != 0 {
+		t.Fatalf("files left after a failed restore: %v", es)
+	}
+	for _, bad := range []string{"", "not base32 !!", recovery[:10]} {
+		if _, err := b.restore(t, bad, "-repo", repo); err == nil {
+			t.Errorf("recovery key %q accepted", bad)
+		}
+	}
+	if _, err := b.restore(t, recovery); err == nil || !strings.Contains(err.Error(), "--repo") {
+		t.Errorf("restore without --repo: %v", err)
+	}
+	if _, err := b.restore(t, recovery, "-repo", repo, "-snapshot", "latest"); err == nil {
+		t.Error("--snapshot latest accepted (the newest is the default)")
+	}
+	if out, err := b.restore(t, recovery, "-repo", repo); err != nil {
+		t.Fatalf("restore with the right key after failures: %v\n%s", err, out)
+	}
+}
+
+// A repository whose state backups ran only before the recovery key
+// existed opens with the self target's own password.
+func TestRestoreWithTheRepositoryPassword(t *testing.T) {
+	restic := writeFakeRestic(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	const ownerPassword = "0wner-p4ss-kept-with-the-key"
+	recovery := lostBox(t, restic, repo, ownerPassword)
+	// Take the recovery key off the repository, as before this release.
+	if err := os.WriteFile(filepath.Join(repo, "keys"), []byte(ownerPassword+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	b := newRestoreBox(t, restic)
+	if _, err := b.restore(t, recovery, "-repo", repo); err == nil {
+		t.Fatal("restored without a key the recovery key opens")
+	}
+	pwFile := filepath.Join(t.TempDir(), "pw")
+	os.WriteFile(pwFile, []byte(ownerPassword+"\n"), 0o600)
+	out, err := b.restore(t, recovery, "-repo", repo, "-repo-password-file", pwFile)
+	if err != nil || strings.Contains(out, ownerPassword) {
+		t.Fatalf("restore with the repository password: %v\n%s", err, out)
+	}
+}
