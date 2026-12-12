@@ -1,0 +1,47 @@
+package components
+
+// A table row's actions: one "Actions" menu at the row's end, each item
+// opening a dialog that holds that action's form (app.js opens and closes
+// them through data-open-dialog and data-close-dialog). The row itself
+// shows data only.
+
+// RowActions is a row's "Actions" menu; its children are ActionItems.
+// id is its button's (stable, so focus survives a panel's swap); label
+// names the row for a screen reader ("Actions for ada").
+templ RowActions(id, label string) {
+	<details class="menu row-menu" data-menu>
+		<summary id={ id } class="btn" aria-label={ label }>
+			<span>Actions</span>
+			@Icon("chevron-down")
+		</summary>
+		<div class="menu-list">
+			{ children... }
+		</div>
+	</details>
+}
+
+// ActionItem is a menu item that opens the dialog with id dialog.
+templ ActionItem(dialog, label string) {
+	<button type="button" id={ dialog + "-open" } class="menu-item" data-open-dialog={ dialog }>{ label }</button>
+}
+
+// Dialog is a modal with a title; its children are its text and form,
+// which end with DialogButtons.
+templ Dialog(id, title string) {
+	<dialog id={ id } class="modal modal-narrow" aria-labelledby={ id + "-h" }>
+		<div class="modal-body">
+			<h3 id={ id + "-h" } class="modal-title">{ title }</h3>
+			{ children... }
+		</div>
+	</dialog>
+}
+
+// DialogButtons are the buttons of the dialog with id dialog, at its
+// bottom right: Cancel, which closes it, then its children (the action's
+// submit button).
+templ DialogButtons(dialog string) {
+	<div class="modal-actions">
+		<button type="button" id={ dialog + "-cancel" } class="btn" data-close-dialog>Cancel</button>
+		{ children... }
+	</div>
+}

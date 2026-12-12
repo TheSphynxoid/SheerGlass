@@ -1,34 +1,25 @@
 package pages
 
-import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+import (
+	"strconv"
 
-// MemberRow is one of a member's roles on the Members page.
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// MemberRow is one of a member's roles on the Members page: the handler
+// lists one per role, and the page groups them by person (People).
 type MemberRow struct {
 	Account, Role string
-	// App is the app of an app binding's row, "" for the organisation
-	// binding. An app row has no role select, and its Remove ends that
-	// binding alone.
+	// App is the app of an app binding, "" for the organisation binding.
 	App string
-	// Self is the signed-in account's own row.
+	// Self is the signed-in account's own role.
 	Self bool
-	// First is the member's first row: it offers giving a role and
-	// removing the whole membership. Others is set when the member has
-	// more than this role, so this one alone may be removed.
-	First, Others bool
 }
 
 // Scope is the row's scope as the page names it: "Organisation" or the app.
 func (m MemberRow) Scope() string {
 	if m.App == "" {
 		return "Organisation"
-	}
-	return m.App
-}
-
-// on is the row's scope as a sentence says it.
-func (m MemberRow) on() string {
-	if m.App == "" {
-		return "the organisation"
 	}
 	return m.App
 }
@@ -116,84 +107,103 @@ templ scopeFields(apps []string) {
 	</fieldset>
 }
 
-// Members lists the organisation's members with their roles, one row per
-// role (on the organisation or on an app), and invites new ones.
+
+// Member is one person of the Members page: every role they hold, on the
+// organisation or on an app, one line each.
+type Member struct {
+	Account string
+	Self    bool
+	Roles   []MemberRow
+}
+
+// People groups the page's rows (one per role) by person, in the order
+// each person first appears.
+func People(rows []MemberRow) []Member {
+	var out []Member
+	at := map[string]int{}
+	for _, r := range rows {
+		i, ok := at[r.Account]
+		if !ok {
+			i = len(out)
+			at[r.Account] = i
+			out = append(out, Member{Account: r.Account, Self: r.Self})
+		}
+		out[i].Roles = append(out[i].Roles, r)
+	}
+	return out
+}
+
+// roleLine is one of a person's roles as the Roles cell says it.
+func roleLine(r MemberRow) string { return r.Role + " · " + r.Scope() }
+
+// memberDialog is the id of the i-th person's dialog for action.
+func memberDialog(i int, action string) string {
+	return "member-" + strconv.Itoa(i) + "-" + action
+}
+
+// onlyRole is the person's role when they hold one, "" otherwise: what
+// the change dialog preselects.
+func onlyRole(m Member) string {
+	if len(m.Roles) == 1 {
+		return m.Roles[0].Role
+	}
+	return ""
+}
+
+// Members lists the organisation's members, one row per person with each
+// of their roles, and invites new ones. Each person's actions are in their
+// row's Actions menu, each in its own dialog.
 templ Members(p MembersProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Members", p.Layout.Org)
 		@SectionNotice(p.Notice, "members")
 		<section class="panel" aria-labelledby="members-h">
-			<h2 id="members-h" class="section-title">Members</h2>
+			<div class="panel-head">
+				<h2 id="members-h" class="section-title">Members</h2>
+				if len(p.InviteRoles) > 0 {
+					<div class="panel-head-actions">
+						<button type="button" class="btn btn-primary" data-open-dialog="invite-dialog">
+							@components.Icon("users")
+							<span>Invite someone</span>
+						</button>
+					</div>
+				}
+			</div>
+			if p.Invite != nil {
+				<div id="invite" class="token-result" aria-live="polite">
+					<p class="panel-note" role="status">{ "Invite for the role " + p.Invite.Role + inviteWhere(p.Invite.Apps) + " made. Copy the link now: it is not shown again. It expires " + p.Invite.Expires + "." }</p>
+					@components.CopyBox(p.Invite.URL)
+					<p class="panel-note">Or give the code to <code>sheerglass accept-invite</code>:</p>
+					@components.CopyBox(p.Invite.Code)
+				</div>
+			}
 			<table class="tbl">
 				<thead>
 					<tr>
 						<th scope="col">Account</th>
-						<th scope="col">Role</th>
-						<th scope="col">Where</th>
+						<th scope="col">Roles</th>
 						if p.Manage {
 							<th scope="col"><span class="sr-only">Actions</span></th>
 						}
 					</tr>
 				</thead>
 				<tbody>
-					for _, m := range p.Rows {
-						<tr data-member={ m.Account } data-scope={ m.Scope() }>
+					for i, m := range People(p.Rows) {
+						<tr data-member={ m.Account }>
 							<td>
 								<b>{ m.Account }</b>
 								if m.Self {
 									<span class="cell-muted">{ " (you)" }</span>
 								}
 							</td>
-							<td>{ m.Role }</td>
-							<td>{ m.Scope() }</td>
+							<td>
+								for _, r := range m.Roles {
+									<div class="role-line" data-scope={ r.Scope() }>{ roleLine(r) }</div>
+								}
+							</td>
 							if p.Manage {
 								<td class="cell-end">
-									if m.App == "" {
-										<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access") }>
-											<input type="hidden" name="csrf" value={ p.CSRF }/>
-											<input type="hidden" name="scope" value="organisation"/>
-											<label class="sr-only" for={ "role-" + m.Account }>{ "Role of " + m.Account + " on the organisation" }</label>
-											<select id={ "role-" + m.Account } class="input" name="role" required>
-												@roleOptions(p.Roles, m.Role)
-											</select>
-											<button type="submit" class="btn">Change role</button>
-										</form>
-									}
-									if m.Others {
-										<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access/remove") }>
-											<input type="hidden" name="csrf" value={ p.CSRF }/>
-											<input type="hidden" name="app" value={ m.App }/>
-											<label class="check">
-												<input type="checkbox" name="confirm" value="yes"/>
-												<span>{ "Remove " + m.Account + "'s role on " + m.on() }</span>
-											</label>
-											<button type="submit" class="btn">Remove role</button>
-										</form>
-									}
-									if m.First {
-										<details class="menu" data-menu>
-											<summary class="btn">{ "Give " + m.Account + " a role" }</summary>
-											<form class="menu-list" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access") }>
-												<input type="hidden" name="csrf" value={ p.CSRF }/>
-												<label class="field">
-													<span class="label">Role</span>
-													<select class="input" name="role" required>
-														@roleOptions(p.Roles, "")
-													</select>
-												</label>
-												@scopeFields(p.Apps)
-												<button type="submit" class="btn btn-primary">Give the role</button>
-											</form>
-										</details>
-										<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/remove") }>
-											<input type="hidden" name="csrf" value={ p.CSRF }/>
-											<label class="check">
-												<input type="checkbox" name="confirm" value="yes"/>
-												<span>{ "Remove " + m.Account + " from the organisation" }</span>
-											</label>
-											<button type="submit" class="btn">Remove member</button>
-										</form>
-									}
+									@memberActions(p, m, i)
 								</td>
 							}
 						</tr>
@@ -205,11 +215,10 @@ templ Members(p MembersProps) {
 			}
 		</section>
 		if len(p.InviteRoles) > 0 {
-			<section id="invite" class="panel" aria-labelledby="invite-h">
-				<h2 id="invite-h" class="section-title">Invite someone</h2>
-				<p class="panel-note">An invite is single use, expires 72 hours after it is made, and its link is shown once, here. An invite never gives a role above your own.</p>
-				<form class="action-form" method="post" action="/members/invite">
+			@components.Dialog("invite-dialog", "Invite someone") {
+				<form class="dialog-form" method="post" action="/members/invite">
 					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<p class="modal-note">An invite is single use, expires 72 hours after it is made, and its link is shown once, on this page. An invite never gives a role above your own.</p>
 					<label class="field">
 						<span class="label">Role</span>
 						<select class="input" name="role">
@@ -219,20 +228,101 @@ templ Members(p MembersProps) {
 						</select>
 					</label>
 					@scopeFields(p.Apps)
-					<button type="submit" class="btn btn-primary">
-						@components.Icon("users")
-						<span>Make an invite link</span>
-					</button>
+					@components.DialogButtons("invite-dialog") {
+						<button type="submit" class="btn btn-primary">
+							@components.Icon("users")
+							<span>Make an invite link</span>
+						</button>
+					}
 				</form>
-				if p.Invite != nil {
-					<div class="token-result" aria-live="polite">
-						<p class="panel-note" role="status">{ "Invite for the role " + p.Invite.Role + inviteWhere(p.Invite.Apps) + " made. Copy the link now: it is not shown again. It expires " + p.Invite.Expires + "." }</p>
-						@components.CopyBox(p.Invite.URL)
-						<p class="panel-note">Or give the code to <code>sheerglass accept-invite</code>:</p>
-						@components.CopyBox(p.Invite.Code)
-					</div>
-				}
-			</section>
+			}
 		}
+	}
+}
+
+// memberActions is a person's Actions menu and the dialogs its items open.
+templ memberActions(p MembersProps, m Member, i int) {
+	@components.RowActions(memberDialog(i, "menu"), "Actions for "+m.Account) {
+		@components.ActionItem(memberDialog(i, "change"), "Change a role…")
+		@components.ActionItem(memberDialog(i, "give"), "Give a role…")
+		if len(m.Roles) > 1 {
+			@components.ActionItem(memberDialog(i, "remove-role"), "Remove a role…")
+		}
+		@components.ActionItem(memberDialog(i, "remove"), "Remove from organisation…")
+	}
+	@components.Dialog(memberDialog(i, "change"), "Change a role of "+m.Account) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access") }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<label class="field">
+				<span class="label">Role to change</span>
+				<select class="input" name="apps" required>
+					for _, r := range m.Roles {
+						<option value={ r.App }>{ roleLine(r) }</option>
+					}
+				</select>
+			</label>
+			<label class="field">
+				<span class="label">New role</span>
+				<select class="input" name="role" required>
+					@roleOptions(p.Roles, onlyRole(m))
+				</select>
+			</label>
+			<p class="modal-note">{ "This ends " + m.Account + "'s tokens and sessions here." }</p>
+			@components.DialogButtons(memberDialog(i, "change")) {
+				<button type="submit" class="btn btn-primary">Change role</button>
+			}
+		</form>
+	}
+	@components.Dialog(memberDialog(i, "give"), "Give "+m.Account+" a role") {
+		<form class="dialog-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access") }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<label class="field">
+				<span class="label">Role</span>
+				<select class="input" name="role" required>
+					@roleOptions(p.Roles, "")
+				</select>
+			</label>
+			@scopeFields(p.Apps)
+			<p class="modal-note">{ "A role on an app gives nothing on the organisation or other apps. This ends " + m.Account + "'s tokens and sessions here." }</p>
+			@components.DialogButtons(memberDialog(i, "give")) {
+				<button type="submit" class="btn btn-primary">Give the role</button>
+			}
+		</form>
+	}
+	if len(m.Roles) > 1 {
+		@components.Dialog(memberDialog(i, "remove-role"), "Remove a role of "+m.Account) {
+			<form class="dialog-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access/remove") }>
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="field">
+					<span class="label">Role to remove</span>
+					<select class="input" name="app" required>
+						for _, r := range m.Roles {
+							<option value={ r.App }>{ roleLine(r) }</option>
+						}
+					</select>
+				</label>
+				<p class="modal-note">{ m.Account + " keeps their other roles. Their tokens and sessions here end." }</p>
+				<label class="check">
+					<input type="checkbox" name="confirm" value="yes" required/>
+					<span>{ "Remove this role of " + m.Account }</span>
+				</label>
+				@components.DialogButtons(memberDialog(i, "remove-role")) {
+					<button type="submit" class="btn btn-danger">Remove role</button>
+				}
+			</form>
+		}
+	}
+	@components.Dialog(memberDialog(i, "remove"), "Remove "+m.Account+" from the organisation") {
+		<form class="dialog-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/remove") }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">{ m.Account + " loses every role here, on the organisation and on its apps, and their tokens and sessions here end. Their account stays, with any other organisations." }</p>
+			<label class="check">
+				<input type="checkbox" name="confirm" value="yes" required/>
+				<span>{ "Remove " + m.Account + " from the organisation" }</span>
+			</label>
+			@components.DialogButtons(memberDialog(i, "remove")) {
+				<button type="submit" class="btn btn-danger">Remove member</button>
+			}
+		</form>
 	}
 }

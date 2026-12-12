@@ -1427,6 +1427,46 @@
   .modal .tbl td {
     height: auto;
   }
+  /* A row action's dialog: narrower, and it sits in its row's cell, so it
+     takes none of the cell's alignment. */
+  .modal-narrow {
+    width: min(520px, calc(100vw - 32px));
+    text-align: left;
+    white-space: normal;
+  }
+  .modal-note {
+    margin: 0;
+    font-size: 13px;
+    color: var(--color-muted);
+  }
+  .dialog-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  /* A dialog's buttons: at its bottom right, 8px apart. */
+  .modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  /* A person's roles, one per line. */
+  .role-line + .role-line {
+    margin-top: 2px;
+  }
+  /* A row's Actions menu: its items on one line each. An open menu's panel
+     comes above the panels after it, and a scrolling table lets it out. */
+  .row-menu .menu-list {
+    white-space: nowrap;
+  }
+  .panel:has(.menu[open]) {
+    position: relative;
+    z-index: 30;
+  }
+  .table-wrap:has(.menu[open]) {
+    overflow: visible;
+  }
 
   /* ---------- actions in a table row ---------- */
 

@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -241,6 +242,22 @@ func (o orgReader) peopleOn(ctx context.Context, app string) ([]string, error) {
 			out = append(out, m.Account+" ("+string(m.Role)+")")
 		case "":
 			out = append(out, m.Account+" ("+string(m.Role)+", organisation)")
+		}
+	}
+	return out, nil
+}
+
+// appNames are the organisation's apps by name, those of SheerGlass's own
+// ("_" first) left out: what a new token may be limited to.
+func (o orgReader) appNames(ctx context.Context) ([]string, error) {
+	as, err := o.u.svc.Apps(ctx, o.a)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, a := range as {
+		if !strings.HasPrefix(a.Name, "_") {
+			out = append(out, a.Name)
 		}
 	}
 	return out, nil

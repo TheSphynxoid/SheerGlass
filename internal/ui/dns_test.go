@@ -123,13 +123,13 @@ func TestDNSPageTimesOut(t *testing.T) {
 	}
 }
 
-// The delete is folded behind a "Delete…" disclosure with a danger button,
-// and the tables scroll inside their panel instead of overflowing it.
+// The delete is in the row's Actions menu, its dialog with a danger
+// button, and the tables scroll inside their panel instead of overflowing it.
 func TestDNSPageActionsFitTheirRow(t *testing.T) {
 	f, _ := dnsFixture(t, nil)
 	deployGalerie(t, f)
 	page := getPage(t, f, "/dns")
-	for _, s := range []string{`<details class="row-action"`, `btn btn-danger`, `class="table-wrap"`} {
+	for _, s := range []string{`<details class="menu row-menu"`, `>Delete record…<`, `-delete" class="modal modal-narrow"`, `btn btn-danger`, `class="table-wrap"`} {
 		if !strings.Contains(page, s) {
 			t.Errorf("the page lacks %q", s)
 		}

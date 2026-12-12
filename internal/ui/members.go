@@ -78,19 +78,10 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 		Roles: roleNames(allRoles), Manage: q.actor.Holds(authz.MembersManage),
 		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n, Apps: appNames(apps),
 	}
-	// One row per binding. Only the organisation binding's row has a role
-	// select (it changes the organisation role); an app binding's row
-	// removes that binding alone. A member's first row also offers giving
-	// a role and removing the whole membership.
-	count := map[string]int{}
-	for _, m := range ms {
-		count[m.Account]++
-	}
-	seen := map[string]bool{} // whatever order Members returns: one First per account
+	// One row per binding; the page groups them by person.
 	for _, m := range ms {
 		p.Rows = append(p.Rows, pages.MemberRow{Account: m.Account, Role: string(m.Role), App: m.App,
-			Self: m.Account == q.actor.Name, First: !seen[m.Account], Others: count[m.Account] > 1})
-		seen[m.Account] = true
+			Self: m.Account == q.actor.Name})
 	}
 	render(w, r, code, pages.Members(p))
 }
@@ -165,8 +156,9 @@ func where(apps []string) string {
 	return strings.Join(apps, ", ")
 }
 
-// setMemberAccess gives a member a role: on the organisation (no apps;
-// the organisation row's role select) or on each app ticked.
+// setMemberAccess gives a member a role, or changes one: on the
+// organisation (no apps) or on each app ticked (the change dialog names
+// the one app whose role it changes).
 func (u *UI) setMemberAccess(w http.ResponseWriter, r *http.Request, q *request) {
 	account, role := r.PathValue("account"), api.Role(formValue(r, "role"))
 	apps, err := scopeForm(r)

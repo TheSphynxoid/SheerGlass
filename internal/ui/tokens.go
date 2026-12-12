@@ -90,7 +90,18 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 			p.Scopes = append(p.Scopes, pages.ScopeChoice{Name: string(s.scope), Hint: s.hint})
 		}
 	}
-	p.OnlyApps = choices.Apps
+	p.Apps = choices.Apps
+	if p.Apps == nil {
+		// A role on the organisation reaches every app: listed through the
+		// organisation reader, as only such a role holds one. An app-scoped
+		// member's apps are the choices' own.
+		if o, ok := u.orgReads(q.actor); ok {
+			if p.Apps, err = o.appNames(r.Context()); err != nil {
+				internalError(w, err)
+				return
+			}
+		}
+	}
 	render(w, r, code, pages.Tokens(p))
 }
 
@@ -139,7 +150,7 @@ func (u *UI) createToken(w http.ResponseWriter, r *http.Request, q *request) {
 	// The apps, when any are named: the token is limited to them (none
 	// named is nil, every app the session reaches).
 	var limit []string
-	if names := strings.FieldsFunc(formValue(r, "apps"), func(c rune) bool { return c == ',' || unicode.IsSpace(c) }); len(names) > 0 {
+	if names := tokenApps(r); len(names) > 0 {
 		limit = names
 	} else {
 		// A member whose roles are on apps makes tokens limited to the
@@ -169,6 +180,22 @@ func (u *UI) createToken(w http.ResponseWriter, r *http.Request, q *request) {
 		}
 	}
 	u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
+}
+
+// tokenApps are the apps a token form names: one per ticked box (apps,
+// repeated), each value also split at commas and spaces, as an older form
+// named them in one field.
+func tokenApps(r *http.Request) []string {
+	_ = r.ParseForm()
+	var out []string
+	for _, v := range r.PostForm["apps"] {
+		for _, a := range strings.FieldsFunc(v, func(c rune) bool { return c == ',' || unicode.IsSpace(c) }) {
+			if !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 // revokeToken deletes a token, after the box was ticked.

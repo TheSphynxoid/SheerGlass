@@ -391,7 +391,7 @@ func TestPlatformPagesShowWhatTheyShould(t *testing.T) {
 		t.Error("/platform/orgs lacks the organisation or its link")
 	}
 	page = body(t, f.get(t, f.client, "/platform/accounts", nil))
-	for _, want := range []string{"dana", "pam", `formaction="/platform/accounts/pam/unlock"`, `formaction="/platform/accounts/pam/reset-totp"`, `name="reason"`} {
+	for _, want := range []string{"dana", "pam", `action="/platform/accounts/pam/unlock"`, `action="/platform/accounts/pam/reset-totp"`, `name="reason"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("/platform/accounts lacks %q", want)
 		}

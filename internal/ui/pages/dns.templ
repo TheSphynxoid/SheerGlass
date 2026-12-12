@@ -102,19 +102,24 @@ templ DNS(p DNSProps) {
 								<td class="cell-muted whitespace-nowrap" title={ createdTitle(r.Created) }>{ orDashStr(r.Updated) }</td>
 								<td class="cell-end">
 									if r.Deletable {
-										<details class="row-action">
-											<summary class="btn"><span class="when-closed">Delete…</span><span class="when-open">Cancel</span></summary>
-											<form class="confirm-form" method="post" action="/dns/delete">
+										@components.RowActions(rowDialog("dns", i, "menu"), "Actions for "+r.Host) {
+											@components.ActionItem(rowDialog("dns", i, "delete"), "Delete record…")
+										}
+										@components.Dialog(rowDialog("dns", i, "delete"), "Delete the record of "+r.Host) {
+											<form class="dialog-form" method="post" action="/dns/delete">
 												<input type="hidden" name="csrf" value={ p.CSRF }/>
 												<input type="hidden" name="zone" value={ r.ZoneID }/>
 												<input type="hidden" name="id" value={ r.ID }/>
+												<p class="modal-note">{ "The " + r.Type + " record of " + r.Host + " is deleted in Cloudflare. No deployed app uses it; " + r.Host + " stops resolving." }</p>
 												<label class="check">
-													<input type="checkbox" name="confirm" value="yes"/>
+													<input type="checkbox" name="confirm" value="yes" required/>
 													<span>Delete the record of { r.Host }</span>
 												</label>
-												<button type="submit" class="btn btn-danger">Delete record</button>
+												@components.DialogButtons(rowDialog("dns", i, "delete")) {
+													<button type="submit" class="btn btn-danger">Delete record</button>
+												}
 											</form>
-										</details>
+										}
 									}
 								</td>
 							</tr>

@@ -558,8 +558,8 @@ sections after this one; this is how they fit together.
    ```
 
    Try it before its first time with `sheerglass run galerie --job cleanup`.
-   In the web UI the app's Runs section lists every run, with Run now for a
-   job and Stop for a run that is queued or running.
+   In the web UI the app's Runs section lists every run, with Run now in a
+   job's Actions menu and Stop for a run that is queued or running.
 3. Read what happened: `sheerglass runs galerie`, `sheerglass runs logs
    <id>`. A job that failed shows in `sheerglass status`.
 4. Take the result away: `sheerglass cp galerie:media/exports/latest.csv ./`.
@@ -992,15 +992,25 @@ in the browser. An invite link or a new token is in the response to the
 request that made it, once, and on no later page. Each UI action is one of
 the commands above (`members set|unset|remove|leave`, `invite`, `tokens
 create|revoke`, `accept-invite`; `login --confirm` for the authenticator).
-The Members page has one row per role (account, role, where: the
-organisation or an app): an organisation role has a role select; a role
-on an app is removed alone (`members unset`), never changed in place; a
-member's whole membership is removed with **Remove member** (`members
-remove`), an app-scoped one's too; **Give a role** and the invite form ask
-for the role and where it applies, the whole organisation or the apps
-ticked (a form that says apps with none ticked changes nothing). Role
+The Members page has one row per person, listing each of their roles
+("deployer · shop"), and each row's actions are in its **Actions** menu,
+each in its own dialog: **Change a role** picks one of the person's roles
+(the organisation's or an app's) and sets a new one in its place
+(`members set`); **Give a role** asks for the role and where it applies;
+**Remove a role** (offered only to a person with more than one) removes
+that role alone (`members unset`); **Remove from organisation** removes the
+whole membership (`members remove`), an app-scoped one's too. **Invite
+someone**, at the top of the list, opens the invite form. The give and
+invite forms ask where the role applies, the whole organisation or the
+apps ticked (a form that says apps with none ticked changes nothing). Role
 selects list the roles least powerful first, and a select with no role
-chosen starts blank, never on owner. An app's Settings section lists
+chosen starts blank, never on owner. The Tokens page's **New token**
+dialog asks who the token is for (you, or the organisation: an
+integration token), its scopes, the apps it is limited to (none ticked:
+every app you reach) and when it expires; a token's or an agent's access
+is revoked from its row's Actions menu. On every page, a row's actions
+(back up, check, run a job, rotate a secret, delete a DNS record) are in
+its Actions menu, each confirmed in a dialog. An app's Settings section lists
 **People with access** (who has a role on the app or on the
 organisation) to an organisation reader. The Approvals page names the app
 each request acts on.

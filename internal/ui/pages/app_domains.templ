@@ -91,24 +91,32 @@ templ DomainsPanel(p AppProps) {
 							<td><code>{ orDash(d.FileHost) }</code></td>
 							<td class="cell-end">
 								if d.Overridden {
-									<form class="action-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/domains/reset")) } { actionPost(appPath(p.Name, "/domains/reset"), "#domains-panel")... }>
-										<input type="hidden" name="csrf" value={ p.CSRF }/>
-										<input type="hidden" name="service" value={ d.Service }/>
-										if d.ResetGap != "" {
-											<p class="cell-muted cell-sub">{ d.ResetGap }</p>
-										}
-										<label class="check">
-											<input type="checkbox" name="confirm" value="yes" required/>
-											<span>Move { d.Service } back to { orDash(d.FileHost) }</span>
-										</label>
-										if d.ResetOldRecord != "" {
+									@components.RowActions("domain-reset-"+d.Service+"-menu", "Actions for "+d.Service) {
+										@components.ActionItem("domain-reset-"+d.Service+"-dialog", "Reset to file…")
+									}
+									@components.Dialog("domain-reset-"+d.Service+"-dialog", "Reset "+d.Service+" to the file") {
+										<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/domains/reset")) } { actionPost(appPath(p.Name, "/domains/reset"), "#domains-panel")... }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<input type="hidden" name="service" value={ d.Service }/>
+											<p class="modal-note">{ d.Service + " moves from " + orDash(d.Host) + " back to the spec file's " + orDash(d.FileHost) + ", and the dashboard's override is dropped." }</p>
+											if d.ResetGap != "" {
+												<p class="modal-note">{ d.ResetGap }</p>
+											}
 											<label class="check">
-												<input type="checkbox" name="delete_old" value="yes"/>
-												<span>Also delete the old DNS record ({ d.ResetOldRecord })</span>
+												<input type="checkbox" name="confirm" value="yes" required/>
+												<span>Move { d.Service } back to { orDash(d.FileHost) }</span>
 											</label>
-										}
-										<button type="submit" id={ "domain-reset-" + d.Service } class="btn">Reset to file</button>
-									</form>
+											if d.ResetOldRecord != "" {
+												<label class="check">
+													<input type="checkbox" name="delete_old" value="yes"/>
+													<span>Also delete the old DNS record ({ d.ResetOldRecord })</span>
+												</label>
+											}
+											@components.DialogButtons("domain-reset-" + d.Service + "-dialog") {
+												<button type="submit" id={ "domain-reset-" + d.Service } class="btn btn-danger">Reset to file</button>
+											}
+										</form>
+									}
 								}
 							</td>
 						</tr>

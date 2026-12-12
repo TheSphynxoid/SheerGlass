@@ -509,7 +509,7 @@ templ SecretsPanel(p AppProps) {
 					<tr>
 						<th scope="col">Name</th>
 						<th scope="col">Last set</th>
-						<th scope="col"><span class="sr-only">Rotate</span></th>
+						<th scope="col"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
 				<tbody>
@@ -518,10 +518,12 @@ templ SecretsPanel(p AppProps) {
 							<td><b>{ s.Name }</b></td>
 							<td class="cell-muted">{ s.Set }</td>
 							<td class="cell-end">
-								<details class="rotate">
-									<summary id={ "rotate-" + s.Name } class="btn"><span class="when-closed">Rotate</span><span class="when-open">Cancel</span></summary>
-									@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Name: s.Name, Button: "Rotate"})
-								</details>
+								@components.RowActions("rotate-"+s.Name+"-menu", "Actions for "+s.Name) {
+									@components.ActionItem("rotate-"+s.Name, "Rotate…")
+								}
+								@components.Dialog("rotate-"+s.Name, "Rotate "+s.Name) {
+									@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Name: s.Name, Button: "Rotate", Dialog: "rotate-" + s.Name})
+								}
 							</td>
 						</tr>
 					}
@@ -579,30 +581,45 @@ templ BackupsPanel(p AppProps) {
 	</section>
 }
 
-// BackupButtons are one job's Run and Check forms.
+// BackupButtons are one job's Actions menu, with its Back up now and Check
+// now dialogs (each holding the form that posts it).
 templ BackupButtons(f BackupForms) {
-	<form class="inline-form" method="post" action={ templ.SafeURL(f.RunAction) } { actionPost(f.RunAction, f.Target)... }>
-		<input type="hidden" name="csrf" value={ f.CSRF }/>
-		if f.App != "" {
-			<input type="hidden" name="app" value={ f.App }/>
-		}
-		<input type="hidden" name="resource" value={ f.Resource }/>
-		<button type="submit" id={ actionID(f.RunAction, f.App, f.Resource) } class="btn" aria-label={ "Back up " + f.Label + " now" }>Back up now</button>
-	</form>
-	<form class="inline-form" method="post" action={ templ.SafeURL(f.CheckAction) } { actionPost(f.CheckAction, f.Target)... }>
-		<input type="hidden" name="csrf" value={ f.CSRF }/>
-		if f.App != "" {
-			<input type="hidden" name="app" value={ f.App }/>
-		}
-		<input type="hidden" name="resource" value={ f.Resource }/>
-		if f.Full {
-			<label class="check-inline">
-				<input type="checkbox" name="full" value="true"/>
-				<span>Full</span>
-			</label>
-		}
-		<button type="submit" id={ actionID(f.CheckAction, f.App, f.Resource) } class="btn" aria-label={ "Check " + f.Label + " now" }>Check now</button>
-	</form>
+	@components.RowActions(actionID(f.RunAction, f.App, f.Resource)+"-menu", "Actions for "+f.Label) {
+		@components.ActionItem(actionID(f.RunAction, f.App, f.Resource)+"-dialog", "Back up now…")
+		@components.ActionItem(actionID(f.CheckAction, f.App, f.Resource)+"-dialog", "Check now…")
+	}
+	@components.Dialog(actionID(f.RunAction, f.App, f.Resource)+"-dialog", "Back up "+f.Label+" now") {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(f.RunAction) } { actionPost(f.RunAction, f.Target)... }>
+			<input type="hidden" name="csrf" value={ f.CSRF }/>
+			if f.App != "" {
+				<input type="hidden" name="app" value={ f.App }/>
+			}
+			<input type="hidden" name="resource" value={ f.Resource }/>
+			<p class="modal-note">A backup of { f.Label } is taken now and sent to its targets, as a scheduled one is. The job's state shows when it is done.</p>
+			@components.DialogButtons(actionID(f.RunAction, f.App, f.Resource) + "-dialog") {
+				<button type="submit" id={ actionID(f.RunAction, f.App, f.Resource) } class="btn btn-primary" aria-label={ "Back up " + f.Label + " now" }>Back up now</button>
+			}
+		</form>
+	}
+	@components.Dialog(actionID(f.CheckAction, f.App, f.Resource)+"-dialog", "Check "+f.Label+" now") {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(f.CheckAction) } { actionPost(f.CheckAction, f.Target)... }>
+			<input type="hidden" name="csrf" value={ f.CSRF }/>
+			if f.App != "" {
+				<input type="hidden" name="app" value={ f.App }/>
+			}
+			<input type="hidden" name="resource" value={ f.Resource }/>
+			<p class="modal-note">The check reads a sample of the backups of { f.Label } at their targets and verifies it.</p>
+			if f.Full {
+				<label class="check">
+					<input type="checkbox" name="full" value="true"/>
+					<span>Full: restore into a scratch database, or read every file (slower)</span>
+				</label>
+			}
+			@components.DialogButtons(actionID(f.CheckAction, f.App, f.Resource) + "-dialog") {
+				<button type="submit" id={ actionID(f.CheckAction, f.App, f.Resource) } class="btn btn-primary" aria-label={ "Check " + f.Label + " now" }>Check now</button>
+			}
+		</form>
+	}
 }
 
 func currentIf(on bool) string {

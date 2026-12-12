@@ -1,7 +1,7 @@
 package pages
 
 import (
-	"strings"
+	"strconv"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 )
@@ -52,11 +52,16 @@ type TokensProps struct {
 	Scopes      []ScopeChoice
 	Expiries    []ExpiryChoice
 	Integration bool
-	// OnlyApps, when not nil, are the apps a token of this session is
-	// limited to (its roles are on them alone): the form names them.
-	OnlyApps []string
+	// Apps are the apps the session reaches, which a new token may be
+	// limited to (none ticked: every one of them).
+	Apps   []string
 	New      *NewToken
 	Notice   *Notice
+}
+
+// rowDialog is the id of the i-th row's dialog of a list (kind) for action.
+func rowDialog(kind string, i int, action string) string {
+	return kind + "-" + strconv.Itoa(i) + "-" + action
 }
 
 // Tokens lists API tokens, makes new ones and revokes them.
@@ -65,16 +70,31 @@ templ Tokens(p TokensProps) {
 		@components.PageHeader("Tokens", p.Layout.Org)
 		@SectionNotice(p.Notice, "tokens")
 		<section class="panel" aria-labelledby="tokens-h">
-			<h2 id="tokens-h" class="section-title">API tokens</h2>
+			<div class="panel-head">
+				<h2 id="tokens-h" class="section-title">API tokens</h2>
+				<div class="panel-head-actions">
+					<button type="button" id="new-token-open" class="btn btn-primary" data-open-dialog="new-token">
+						@components.Icon("key")
+						<span>New token</span>
+					</button>
+				</div>
+			</div>
+			if p.New != nil {
+				<div class="token-result" aria-live="polite">
+					<p class="panel-note" role="status">{ "Token " + p.New.Name + " created. Copy it now: it is not shown again." }</p>
+					@components.CopyBox(p.New.Token)
+				</div>
+			}
 			if len(p.Rows) == 0 {
 				<p class="panel-note">No token yet.</p>
 			} else {
+				<div class="table-wrap">
 				<table class="tbl">
 					<thead>
 						<tr>
 							<th scope="col">Name</th>
 							<th scope="col">Acts as</th>
-<th scope="col">Scopes</th>
+							<th scope="col">Scopes</th>
 							<th scope="col">Apps</th>
 							<th scope="col">Created</th>
 							<th scope="col">Expires</th>
@@ -83,7 +103,7 @@ templ Tokens(p TokensProps) {
 						</tr>
 					</thead>
 					<tbody>
-						for _, t := range p.Rows {
+						for i, t := range p.Rows {
 							<tr>
 								<td>
 									<b>{ t.Name }</b>
@@ -99,27 +119,36 @@ templ Tokens(p TokensProps) {
 										<div class="cell-sub">{ "by " + t.CreatedBy }</div>
 									}
 								</td>
-<td class="cell-muted">{ t.Scopes }</td>
+								<td class="cell-muted">{ t.Scopes }</td>
 								<td class="cell-muted">{ t.Apps }</td>
-								<td class="cell-muted whitespace-nowrap">{ t.Created }</td>
-								<td class="cell-muted whitespace-nowrap">{ t.Expires }</td>
-								<td class="cell-muted whitespace-nowrap">{ t.LastUsed }</td>
+								<td class="cell-muted">{ t.Created }</td>
+								<td class="cell-muted">{ t.Expires }</td>
+								<td class="cell-muted">{ t.LastUsed }</td>
 								<td class="cell-end">
 									if t.CanRevoke {
-										<form class="action-form" method="post" action={ templ.SafeURL("/tokens/" + t.ID + "/revoke") }>
-											<input type="hidden" name="csrf" value={ p.CSRF }/>
-											<label class="check">
-												<input type="checkbox" name="confirm" value="yes"/>
-												<span>{ "Revoke " + t.Name }</span>
-											</label>
-											<button type="submit" class="btn">Revoke</button>
-										</form>
+										@components.RowActions(rowDialog("token", i, "menu"), "Actions for "+t.Name) {
+											@components.ActionItem(rowDialog("token", i, "revoke"), "Revoke…")
+										}
+										@components.Dialog(rowDialog("token", i, "revoke"), "Revoke "+t.Name) {
+											<form class="dialog-form" method="post" action={ templ.SafeURL("/tokens/" + t.ID + "/revoke") }>
+												<input type="hidden" name="csrf" value={ p.CSRF }/>
+												<p class="modal-note">Anything that uses this token is refused from now on. This cannot be undone: a new token has to be made.</p>
+												<label class="check">
+													<input type="checkbox" name="confirm" value="yes" required/>
+													<span>{ "Revoke " + t.Name }</span>
+												</label>
+												@components.DialogButtons(rowDialog("token", i, "revoke")) {
+													<button type="submit" class="btn btn-danger">Revoke</button>
+												}
+											</form>
+										}
 									}
 								</td>
 							</tr>
 						}
 					</tbody>
 				</table>
+				</div>
 			}
 		</section>
 		<section class="panel" aria-labelledby="grants-h">
@@ -128,12 +157,13 @@ templ Tokens(p TokensProps) {
 			if len(p.Grants) == 0 {
 				<p class="panel-note">No agent has access.</p>
 			} else {
+				<div class="table-wrap">
 				<table class="tbl">
 					<thead>
 						<tr>
 							<th scope="col">Agent</th>
 							<th scope="col">Acts as</th>
-<th scope="col">Scopes</th>
+							<th scope="col">Scopes</th>
 							<th scope="col">Apps</th>
 							<th scope="col">Approved</th>
 							<th scope="col">Expires</th>
@@ -142,87 +172,108 @@ templ Tokens(p TokensProps) {
 						</tr>
 					</thead>
 					<tbody>
-						for _, g := range p.Grants {
+						for i, g := range p.Grants {
 							<tr>
 								<td>
 									<b>{ g.Client }</b>
 									<div class="cell-muted">{ g.ID }</div>
 								</td>
 								<td>{ g.Account }</td>
-<td class="cell-muted">{ g.Scopes }</td>
+								<td class="cell-muted">{ g.Scopes }</td>
 								<td class="cell-muted">{ g.Apps }</td>
-								<td class="cell-muted whitespace-nowrap">{ g.Created }</td>
-								<td class="cell-muted whitespace-nowrap">{ g.Expires }</td>
-								<td class="cell-muted whitespace-nowrap">{ g.LastUsed }</td>
+								<td class="cell-muted">{ g.Created }</td>
+								<td class="cell-muted">{ g.Expires }</td>
+								<td class="cell-muted">{ g.LastUsed }</td>
 								<td class="cell-end">
 									if g.CanRevoke {
-										<form class="action-form" method="post" action={ templ.SafeURL("/grants/" + g.ID + "/revoke") }>
-											<input type="hidden" name="csrf" value={ p.CSRF }/>
-											<label class="check">
-												<input type="checkbox" name="confirm" value="yes"/>
-												<span>{ "Revoke access of " + g.Client }</span>
-											</label>
-											<button type="submit" class="btn">Revoke</button>
-										</form>
+										@components.RowActions(rowDialog("grant", i, "menu"), "Actions for "+g.Client) {
+											@components.ActionItem(rowDialog("grant", i, "revoke"), "Revoke…")
+										}
+										@components.Dialog(rowDialog("grant", i, "revoke"), "Revoke the access of "+g.Client) {
+											<form class="dialog-form" method="post" action={ templ.SafeURL("/grants/" + g.ID + "/revoke") }>
+												<input type="hidden" name="csrf" value={ p.CSRF }/>
+												<p class="modal-note">{ "The agent's access for " + g.Account + " ends at once. To give it access again, approve it again." }</p>
+												<label class="check">
+													<input type="checkbox" name="confirm" value="yes" required/>
+													<span>{ "Revoke access of " + g.Client }</span>
+												</label>
+												@components.DialogButtons(rowDialog("grant", i, "revoke")) {
+													<button type="submit" class="btn btn-danger">Revoke</button>
+												}
+											</form>
+										}
 									}
 								</td>
 							</tr>
 						}
 					</tbody>
 				</table>
+				</div>
 			}
 		</section>
-		<section id="new-token" class="panel" aria-labelledby="new-token-h">
-			<h2 id="new-token-h" class="section-title">New token</h2>
-			<p class="panel-note">A token acts with your role in this organisation, limited to the scopes you tick, and to the apps you name if you name any. It is shown once, here.</p>
-			<form class="action-form" method="post" action="/tokens">
-				<input type="hidden" name="csrf" value={ p.CSRF }/>
-				<label class="field">
-					<span class="label">Name</span>
-					<input class="input" type="text" name="name" required maxlength="64" autocomplete="off"/>
-				</label>
+		@newTokenDialog(p)
+	}
+}
+
+// newTokenDialog makes a token: one vertical form. A token acts with the
+// session's role, limited to the scopes ticked and to the apps ticked.
+templ newTokenDialog(p TokensProps) {
+	@components.Dialog("new-token", "New token") {
+		<form class="dialog-form" method="post" action="/tokens">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">A token acts with your role in this organisation, limited to the scopes and apps you tick. It is shown once, on this page.</p>
+			<label class="field">
+				<span class="label">Name</span>
+				<input class="input" type="text" name="name" required maxlength="64" autocomplete="off"/>
+			</label>
+			if p.Integration {
 				<fieldset class="field">
-					<legend class="label">Scopes</legend>
-					for _, s := range p.Scopes {
-						<label class="check">
-							<input type="checkbox" name="scope" value={ s.Name }/>
-							<span>{ s.Name + " — " + s.Hint }</span>
-						</label>
-					}
-				</fieldset>
-				<label class="field">
-					if p.OnlyApps != nil {
-						<span class="label">{ "Apps (optional: names separated by commas; none for all of yours: " + strings.Join(p.OnlyApps, ", ") + ")" }</span>
-					} else {
-						<span class="label">Apps (optional: names separated by commas; none for every app you reach)</span>
-					}
-					<input class="input" type="text" name="apps" maxlength="1024" autocomplete="off"/>
-				</label>
-				<label class="field">
-					<span class="label">Expires</span>
-					<select class="input" name="expires">
-						for _, e := range p.Expiries {
-							<option value={ e.Seconds }>{ e.Label }</option>
-						}
-					</select>
-				</label>
-				if p.Integration {
+					<legend class="label">For</legend>
 					<label class="check">
-						<input type="checkbox" name="integration" value="yes"/>
-						<span>An integration token: it belongs to the organisation, not to you (for CI)</span>
+						<input type="radio" name="integration" value="" checked/>
+						<span>Me</span>
+					</label>
+					<label class="check">
+						<input type="radio" name="integration" value="yes"/>
+						<span>The organisation (an integration token, for CI)</span>
+					</label>
+				</fieldset>
+			}
+			<fieldset class="field">
+				<legend class="label">Scopes</legend>
+				for _, s := range p.Scopes {
+					<label class="check">
+						<input type="checkbox" name="scope" value={ s.Name }/>
+						<span>{ s.Name + " — " + s.Hint }</span>
 					</label>
 				}
+			</fieldset>
+			if len(p.Apps) > 0 {
+				<fieldset class="field">
+					<legend class="label">Apps (optional)</legend>
+					for _, a := range p.Apps {
+						<label class="check">
+							<input type="checkbox" name="apps" value={ a }/>
+							<span>{ a }</span>
+						</label>
+					}
+					<p class="modal-note">None ticked: every app you reach.</p>
+				</fieldset>
+			}
+			<label class="field">
+				<span class="label">Expires</span>
+				<select class="input" name="expires">
+					for _, e := range p.Expiries {
+						<option value={ e.Seconds }>{ e.Label }</option>
+					}
+				</select>
+			</label>
+			@components.DialogButtons("new-token") {
 				<button type="submit" class="btn btn-primary">
 					@components.Icon("key")
 					<span>Create token</span>
 				</button>
-			</form>
-			if p.New != nil {
-				<div class="token-result" aria-live="polite">
-					<p class="panel-note" role="status">{ "Token " + p.New.Name + " created. Copy it now: it is not shown again." }</p>
-					@components.CopyBox(p.New.Token)
-				</div>
 			}
-		</section>
+		</form>
 	}
 }

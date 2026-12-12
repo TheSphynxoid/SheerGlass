@@ -84,14 +84,22 @@ templ RunsPanel(p AppProps) {
 								}
 							</td>
 							<td class="cell-end">
-								<form class="inline-form" method="post" action={ templ.SafeURL(jobRunPath(p.Name, j.Name)) } { actionPost(jobRunPath(p.Name, j.Name), "#runs-panel")... }>
-									<input type="hidden" name="csrf" value={ p.CSRF }/>
-									<label class="check">
-										<input type="checkbox" name="confirm" value="yes" required/>
-										<span>Run { j.Name } now</span>
-									</label>
-									<button type="submit" id={ actionID(jobRunPath(p.Name, j.Name)) } class="btn" aria-label={ "Run " + j.Name + " now" }>Run now</button>
-								</form>
+								@components.RowActions(actionID(jobRunPath(p.Name, j.Name))+"-menu", "Actions for "+j.Name) {
+									@components.ActionItem(actionID(jobRunPath(p.Name, j.Name))+"-dialog", "Run now…")
+								}
+								@components.Dialog(actionID(jobRunPath(p.Name, j.Name))+"-dialog", "Run "+j.Name+" now") {
+									<form class="dialog-form" method="post" action={ templ.SafeURL(jobRunPath(p.Name, j.Name)) } { actionPost(jobRunPath(p.Name, j.Name), "#runs-panel")... }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<p class="modal-note">{ j.Name + " runs now, outside its schedule (" + j.Schedule + "), on " + j.Service + ": " + j.Command }</p>
+										<label class="check">
+											<input type="checkbox" name="confirm" value="yes" required/>
+											<span>Run { j.Name } now</span>
+										</label>
+										@components.DialogButtons(actionID(jobRunPath(p.Name, j.Name)) + "-dialog") {
+											<button type="submit" id={ actionID(jobRunPath(p.Name, j.Name)) } class="btn btn-primary" aria-label={ "Run " + j.Name + " now" }>Run now</button>
+										}
+									</form>
+								}
 							</td>
 						</tr>
 					}

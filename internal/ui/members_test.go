@@ -83,7 +83,7 @@ func TestInviteRolesFollowTheInviter(t *testing.T) {
 	adm := f.account(t, "adam", api.RoleAdmin)
 	f.signInAs(t, adm)
 	b := f.pageText(t, f.client, "/members")
-	section := b[strings.Index(b, `id="invite"`):]
+	section := b[strings.Index(b, `id="invite-dialog"`):]
 	for _, want := range []string{`<option value="admin"`, `<option value="deployer"`, `<option value="viewer"`} {
 		if !strings.Contains(section, want) {
 			t.Errorf("an admin's invite form lacks %q", want)
@@ -455,12 +455,13 @@ func bindingsIn(t *testing.T, f *uiFixture, id string, names map[string]string) 
 	return out
 }
 
-// On the members page an app binding's row has no role select, and its
-// Remove ends that binding alone: nothing posted from it creates, changes
-// or removes an organisation binding. The organisation row's select
-// preselects the member's own role, never a default owner, and lists the
-// roles least powerful first. A member whose one role is on an app is
-// removed whole from the page.
+// On the members page each person has one row, their roles one per line,
+// and their actions in dialogs: the change dialog names the role it
+// changes (the organisation's or an app's) and preselects the person's own
+// role only when they hold one, never a default owner, listing the roles
+// least powerful first; removing a role is offered only to a person with
+// more than one, and ends that binding alone. A member whose one role is
+// on an app is removed whole from the page.
 func TestMembersPageAppRows(t *testing.T) {
 	f := newUIFixture(t)
 	ctx := context.Background()
@@ -488,37 +489,53 @@ func TestMembersPageAppRows(t *testing.T) {
 	}
 	c := f.signIn(t) // dana, the owner
 	page := body(t, f.get(t, c, "/members", nil))
-	// One select per organisation binding (dana, vera), each with its own
-	// id and the member's role selected; none for ada, who has none.
-	selects := regexp.MustCompile(`<select id="([^"]+)"`).FindAllStringSubmatch(page, -1)
-	var ids []string
-	for _, m := range selects {
-		ids = append(ids, m[1])
+	rowOf := func(account string) string {
+		return regexp.MustCompile(`(?s)<tr data-member="` + account + `">.*?</tr>`).FindString(page)
 	}
-	if !slices.Equal(ids, []string{"role-dana", "role-vera"}) {
-		t.Errorf("role selects = %v, want role-dana and role-vera", ids)
+	for _, who := range []string{"dana", "vera", "ada"} {
+		if n := strings.Count(page, `<tr data-member="`+who+`">`); n != 1 {
+			t.Errorf("%s has %d rows, want 1", who, n)
+		}
 	}
-	sel := regexp.MustCompile(`(?s)<select id="role-vera".*?</select>`).FindString(page)
-	if !regexp.MustCompile(`<option value="viewer" selected`).MatchString(sel) || strings.Contains(sel, `value="owner" selected`) {
-		t.Errorf("vera's select = %s, want viewer selected", sel)
+	veraRow, adaRow, danaRow := rowOf("vera"), rowOf("ada"), rowOf("dana")
+	for _, line := range []string{`data-scope="Organisation">viewer · Organisation<`, `data-scope="shop">deployer · shop<`, `data-scope="blog">deployer · blog<`} {
+		if !strings.Contains(veraRow, line) {
+			t.Errorf("vera's roles lack %q: %s", line, veraRow)
+		}
 	}
-	if got := regexp.MustCompile(`<option value="(\w+)"`).FindAllStringSubmatch(sel, -1); len(got) != 4 || got[0][1] != "viewer" || got[3][1] != "owner" {
-		t.Errorf("vera's select lists %v, want viewer first and owner last", got)
+	// The change dialog: which role, then the new one.
+	change := func(row string) string {
+		return regexp.MustCompile(`(?s)<dialog id="member-\d+-change".*?</dialog>`).FindString(row)
+	}
+	newRole := func(row string) string {
+		return regexp.MustCompile(`(?s)<select class="input" name="role" required>.*?</select>`).FindString(change(row))
+	}
+	if got := regexp.MustCompile(`<option value="(\w*)">`).FindAllStringSubmatch(
+		regexp.MustCompile(`(?s)name="apps" required>.*?</select>`).FindString(change(veraRow)), -1); len(got) != 3 || got[0][1] != "" {
+		t.Errorf("vera's change dialog offers %v, want the organisation and her two apps", got)
+	}
+	if sel := newRole(veraRow); !strings.Contains(sel, `<option value="" disabled selected>`) || strings.Contains(sel, `" selected>`+"owner") {
+		t.Errorf("vera's new role = %s, want the blank selected (she holds three)", sel)
+	}
+	if sel := newRole(adaRow); !strings.Contains(sel, `<option value="admin" selected>`) {
+		t.Errorf("ada's new role = %s, want her own admin selected", sel)
+	}
+	if sel := newRole(danaRow); !strings.Contains(sel, `<option value="owner" selected>`) {
+		t.Errorf("dana's new role = %s, want her own owner selected", sel)
+	}
+	if got := regexp.MustCompile(`<option value="(\w+)"`).FindAllStringSubmatch(newRole(veraRow), -1); len(got) != 4 || got[0][1] != "viewer" || got[3][1] != "owner" {
+		t.Errorf("vera's new role lists %v, want viewer first and owner last", got)
 	}
 	// A select with no role chosen yet (giving one) preselects the blank.
-	give := regexp.MustCompile(`(?s)action="/members/ada/access">.*?</select>`).FindString(page)
+	give := regexp.MustCompile(`(?s)<dialog id="member-\d+-give".*?</select>`).FindString(adaRow)
 	if !strings.Contains(give, `<option value="" disabled selected>`) || strings.Contains(give, `value="owner" selected`) {
 		t.Errorf("ada's give-a-role select = %s, want the blank selected", give)
 	}
-	adaRow := regexp.MustCompile(`(?s)<tr data-member="ada" data-scope="shop">.*?</tr>`).FindString(page)
-	if strings.Contains(page, `id="role-ada"`) || !strings.Contains(adaRow, "<td>admin</td><td>shop</td>") {
-		t.Errorf("ada's row: %s", adaRow)
-	}
-	if !strings.Contains(adaRow, `action="/members/ada/remove"`) || strings.Contains(adaRow, `/members/ada/access/remove`) {
+	if !strings.Contains(adaRow, `action="/members/ada/remove"`) || strings.Contains(adaRow, `/members/ada/access/remove`) || strings.Contains(adaRow, "Remove a role…") {
 		t.Errorf("ada's row offers no whole removal, or removing her last role: %s", adaRow)
 	}
-	if n := strings.Count(page, `name="app" value="shop"`); n != 1 {
-		t.Errorf("%d remove forms for shop, want 1 (vera's; ada's is her last role)", n)
+	if !strings.Contains(veraRow, `action="/members/vera/access/remove"`) || !strings.Contains(veraRow, "Remove a role…") {
+		t.Errorf("vera's row offers no role removal: %s", veraRow)
 	}
 	allIDs := regexp.MustCompile(` id="([^"]+)"`).FindAllStringSubmatch(page, -1)
 	seen := map[string]bool{}
@@ -584,15 +601,29 @@ func TestMembersPageBindings(t *testing.T) {
 	}
 	c := f.signIn(t)
 	page := body(t, f.get(t, c, "/members", nil))
-	row := regexp.MustCompile(`(?s)<tr data-member="([^"]+)" data-scope="([^"]+)"><td><b>[^<]+</b>.*?</td><td>([^<]+)</td><td>([^<]+)</td>`)
+	row := regexp.MustCompile(`(?s)<tr data-member="([^"]+)">.*?</tr>`)
+	line := regexp.MustCompile(`<div class="role-line" data-scope="([^"]+)">(\w+) · ([^<]+)</div>`)
 	var rows []string
 	for _, m := range row.FindAllStringSubmatch(page, -1) {
-		rows = append(rows, m[1]+" "+m[3]+" "+m[4])
+		for _, l := range line.FindAllStringSubmatch(m[0], -1) {
+			if l[1] != l[3] {
+				t.Errorf("role line %q: data-scope %q", l[0], l[1])
+			}
+			rows = append(rows, m[1]+" "+l[2]+" "+l[3])
+		}
 	}
 	for _, want := range []string{"dee deployer shop", "ann owner Organisation"} {
 		if !slices.Contains(rows, want) {
 			t.Errorf("rows %q lack %q", rows, want)
 		}
+	}
+	// What the change dialog posts: the app whose role it changes, no
+	// scope (an empty app is the organisation's).
+	if res := f.post(t, "/members/dee/access", url.Values{"apps": {"shop"}, "role": {"viewer"}}); res.StatusCode != http.StatusOK {
+		t.Errorf("change dee on shop = %d", res.StatusCode)
+	}
+	if got := bindingsIn(t, f, dee.ID, names); !slices.Equal(got, []string{"viewer@shop"}) {
+		t.Errorf("after the change dee = %v, want viewer@shop", got)
 	}
 	// What the give-a-role form posts.
 	for _, c := range []struct {
@@ -600,8 +631,8 @@ func TestMembersPageBindings(t *testing.T) {
 		code int
 		want []string
 	}{
-		{url.Values{"role": {"viewer"}, "scope": {"apps"}}, http.StatusBadRequest, []string{"deployer@shop"}},
-		{url.Values{"role": {"viewer"}, "scope": {"organisation"}, "apps": {"shop"}}, http.StatusBadRequest, []string{"deployer@shop"}},
+		{url.Values{"role": {"viewer"}, "scope": {"apps"}}, http.StatusBadRequest, []string{"viewer@shop"}},
+		{url.Values{"role": {"viewer"}, "scope": {"organisation"}, "apps": {"shop"}}, http.StatusBadRequest, []string{"viewer@shop"}},
 		{url.Values{"role": {"admin"}, "scope": {"apps"}, "apps": {"shop"}}, http.StatusOK, []string{"admin@shop"}},
 		{url.Values{"role": {"viewer"}, "scope": {"organisation"}}, http.StatusOK, []string{"admin@shop", "viewer@org"}},
 	} {
@@ -613,7 +644,7 @@ func TestMembersPageBindings(t *testing.T) {
 			t.Errorf("after %v dee = %v, want %v", c.form, got, c.want)
 		}
 	}
-	if es := f.auditOf(t, "member.access"); len(es) != 3 { // the set-up's and the two that changed
-		t.Errorf("member.access entries = %d, want 3", len(es))
+	if es := f.auditOf(t, "member.access"); len(es) != 4 { // the set-up's, the change dialog's and the two that changed
+		t.Errorf("member.access entries = %d, want 4", len(es))
 	}
 }

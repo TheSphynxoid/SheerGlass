@@ -140,7 +140,7 @@ func TestTokensPageAppScopedMember(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("GET /tokens: %d", res.StatusCode)
 	}
-	for _, want := range []string{`name="scope" value="read"`, `name="scope" value="deploy"`, "none for all of yours: shop"} {
+	for _, want := range []string{`name="scope" value="read"`, `name="scope" value="deploy"`, `name="apps" value="shop"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the tokens page lacks %q", want)
 		}
@@ -171,4 +171,36 @@ func TestTokensPageAppScopedMember(t *testing.T) {
 	if res := f.post(t, "/tokens", url.Values{"name": {"ci-dee-write"}, "scope": {"write"}, "expires": {"0"}}); res.StatusCode != http.StatusForbidden {
 		t.Errorf("a write token for dee: %d, want 403", res.StatusCode)
 	}
+}
+
+// The new-token dialog ticks apps one box each: the form posts apps
+// repeated, and the token is limited to every one ticked. The dialog lists
+// the apps the session reaches, as the Members page lists them.
+func TestTokensPageAppsTicked(t *testing.T) {
+	f := newSecretsFixture(t) // galerie deployed
+	ctx := context.Background()
+	if _, err := allApps(f.st, fixtureOrg).EnsureApp(ctx, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	page := getPage(t, f, "/tokens")
+	if !strings.Contains(page, `name="apps" value="galerie"`) {
+		t.Error("the new-token dialog has no box for galerie")
+	}
+	res := f.post(t, "/tokens", url.Values{"name": {"ci-ticked"}, "scope": {"read"}, "apps": {"galerie", "shop"}, "expires": {"0"}})
+	if res.StatusCode != http.StatusOK || !strings.Contains(body(t, res), "ci-ticked created") {
+		t.Fatalf("create a token with two apps ticked: %d", res.StatusCode)
+	}
+	ts, err := f.svc.Tokens(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range ts {
+		if v.Name == "ci-ticked" {
+			if strings.Join(v.Apps, ",") != "galerie,shop" {
+				t.Errorf("ci-ticked apps = %v, want galerie and shop", v.Apps)
+			}
+			return
+		}
+	}
+	t.Fatal("no ci-ticked token")
 }

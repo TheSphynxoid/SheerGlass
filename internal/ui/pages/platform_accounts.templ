@@ -89,7 +89,7 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 					</tr>
 				</thead>
 				<tbody>
-					for _, a := range p.Rows {
+					for i, a := range p.Rows {
 						<tr>
 							<td><b>{ a.Name }</b></td>
 							<td>
@@ -116,18 +116,22 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 								}
 							</td>
 							<td class="cell-end">
-								<form class="action-form" method="post" action={ templ.SafeURL(accountPath(a.Name, "unlock")) }>
-									<input type="hidden" name="csrf" value={ p.CSRF }/>
-									<label class="sr-only" for={ "reason-" + a.Name }>{ "Reason for an action on " + a.Name }</label>
-									<input id={ "reason-" + a.Name } class="input" type="text" name="reason" required maxlength="500" placeholder="Reason (kept in the platform log)" autocomplete="off"/>
-									<button type="submit" class="btn" formaction={ templ.SafeURL(accountPath(a.Name, "unlock")) }>Unlock</button>
-									<button type="submit" class="btn" formaction={ templ.SafeURL(accountPath(a.Name, "reset-totp")) }>Reset authenticator</button>
+								@components.RowActions(rowDialog("account", i, "menu"), "Actions for "+a.Name) {
+									@components.ActionItem(rowDialog("account", i, "unlock"), "Unlock…")
+									@components.ActionItem(rowDialog("account", i, "reset-totp"), "Reset authenticator…")
 									if a.Operator {
-										<button type="submit" class="btn" name="on" value="false" formaction={ templ.SafeURL(accountPath(a.Name, "operator")) }>Remove operator</button>
+										@components.ActionItem(rowDialog("account", i, "operator"), "Remove operator…")
 									} else {
-										<button type="submit" class="btn" name="on" value="true" formaction={ templ.SafeURL(accountPath(a.Name, "operator")) }>Make operator</button>
+										@components.ActionItem(rowDialog("account", i, "operator"), "Make operator…")
 									}
-								</form>
+								}
+								@accountDialog(p.CSRF, rowDialog("account", i, "unlock"), "Unlock "+a.Name, accountPath(a.Name, "unlock"), "", "Unlock")
+								@accountDialog(p.CSRF, rowDialog("account", i, "reset-totp"), "Reset the authenticator of "+a.Name, accountPath(a.Name, "reset-totp"), "", "Reset authenticator")
+								if a.Operator {
+									@accountDialog(p.CSRF, rowDialog("account", i, "operator"), "Remove "+a.Name+" as operator", accountPath(a.Name, "operator"), "false", "Remove operator")
+								} else {
+									@accountDialog(p.CSRF, rowDialog("account", i, "operator"), "Make "+a.Name+" an operator", accountPath(a.Name, "operator"), "true", "Make operator")
+								}
 							</td>
 						</tr>
 					}
@@ -157,5 +161,26 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 				</div>
 			}
 		</section>
+	}
+}
+
+// accountDialog asks for an account action's reason; the post answers with
+// what the action will do, to confirm (on, when set, is posted as is).
+templ accountDialog(csrf, id, title, action, on, button string) {
+	@components.Dialog(id, title) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(action) }>
+			<input type="hidden" name="csrf" value={ csrf }/>
+			if on != "" {
+				<input type="hidden" name="on" value={ on }/>
+			}
+			<label class="field">
+				<span class="label">Reason (kept in the platform log)</span>
+				<input class="input" type="text" name="reason" required maxlength="500" autocomplete="off"/>
+			</label>
+			<p class="modal-note">Nothing changes yet: the next page says what this will do and asks you to confirm.</p>
+			@components.DialogButtons(id) {
+				<button type="submit" class="btn btn-primary">{ button }</button>
+			}
+		</form>
 	}
 }

@@ -22,7 +22,18 @@
     var opener = e.target.closest("[data-open-dialog]");
     if (opener) {
       var d = document.getElementById(opener.getAttribute("data-open-dialog"));
-      if (d && typeof d.showModal === "function") d.showModal();
+      if (!d || typeof d.showModal !== "function") return;
+      // An item of a row's Actions menu: the menu closes, and focus goes
+      // back to its button when the dialog closes (the item is hidden).
+      var menu = opener.closest("details[data-menu]");
+      if (menu) {
+        menu.removeAttribute("open");
+        var back = menu.querySelector("summary");
+        d.addEventListener("close", function () {
+          if (back && document.contains(back)) back.focus();
+        }, { once: true });
+      }
+      d.showModal();
       return;
     }
     var closer = e.target.closest("[data-close-dialog]");
