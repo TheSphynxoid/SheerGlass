@@ -24,7 +24,9 @@ go test ./...
 
 No test depends on real time passing within a window. A wait for
 something to happen uses `testwait.For`; code with a deadline, timeout or
-interval takes a `clock.Clock`, and its tests use `clock.NewFake`. CI runs
+interval takes a `clock.Clock`, and its tests use `clock.NewFake`
+(`testing/synctest` is fine for code that blocks only on channels and
+timers, not on the network). CI runs
 a nightly stress pass (`.github/workflows/stress.yml`): the race detector,
 each test several times, on one CPU and on two.
 

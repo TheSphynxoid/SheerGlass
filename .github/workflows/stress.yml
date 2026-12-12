@@ -13,9 +13,9 @@ permissions: {}
 jobs:
   stress:
     runs-on: ubuntu-latest
-    # internal/api alone takes several minutes a race run; six runs of
-    # every package fit well inside this.
-    timeout-minutes: 300
+    # internal/api takes about 6 minutes a race run; six runs of every
+    # package fit well inside this. A hung test reports at 120 minutes.
+    timeout-minutes: 180
     permissions:
       contents: read
     steps:
@@ -26,6 +26,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race -count=3 -cpu=1,2 -timeout 240m ./...
+      - run: go test -race -count=3 -cpu=1,2 -timeout 120m ./...
         env:
           CGO_ENABLED: "1"

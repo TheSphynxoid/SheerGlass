@@ -144,9 +144,7 @@ type CLI struct {
 	RunRetry, RunCall time.Duration
 	// Version is this build's version ("" prints "dev").
 	Version string
-	// Now is the clock for token renewal and expiry (nil: time.Now); Sleep
-	// waits between agent sign-in polls (nil: a timer).
-	Now   func() time.Time
+	// Sleep waits between agent sign-in polls (nil: a timer).
 	Sleep func(context.Context, time.Duration) error
 
 	// clk is the clock of the agent token refresh and its lock (nil:

@@ -107,12 +107,8 @@ func (c *CLI) clock() clock.Clock {
 	return clock.Real
 }
 
-// now is the CLI's time for token renewal and expiry: c.Now if set, else
-// the CLI's clock.
+// now is the CLI's time for token renewal and expiry: the CLI's clock.
 func (c *CLI) now() time.Time {
-	if c.Now != nil {
-		return c.Now()
-	}
 	return c.clock().Now()
 }
 
@@ -167,7 +163,9 @@ func lockTokenFile(ctx context.Context, path string, clk clock.Clock) (func(), e
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				// A timer re-armed after each touch, every lockStale/4.
+				// A touch every lockStale/4: the timer is re-armed as it
+				// fires, before the touch, so a slow touch does not stretch
+				// the period (as with a ticker).
 				t := clk.NewTimer(lockStale / 4)
 				defer t.Stop()
 				for {
@@ -175,11 +173,11 @@ func lockTokenFile(ctx context.Context, path string, clk clock.Clock) (func(), e
 					case <-stop:
 						return
 					case <-t.C():
+						t.Reset(lockStale / 4)
 						if lockOwner(lock) == id {
 							now := clk.Now()
 							os.Chtimes(lock, now, now)
 						}
-						t.Reset(lockStale / 4)
 					}
 				}
 			}()

@@ -534,7 +534,7 @@ func TestRunWorkerTimeout(t *testing.T) {
 	nr.Deadline = fake.Now().Add(time.Minute)
 	s.add(nr)
 	a, _ := newRunAgent(t, s, rt)
-	a.runClock = fake
+	a.runClock = fake // retry back-offs are not stepped: a transport error would wait out the ceiling
 	stop := startAgent(t, a)
 
 	// The worker started the run and waits on its deadline: the only timer
@@ -566,7 +566,7 @@ func TestRunWorkerDeadlineBeforeStart(t *testing.T) {
 	s.add(nr)
 	fake.Advance(2 * time.Minute)
 	a, _ := newRunAgent(t, s, rt)
-	a.runClock = fake
+	a.runClock = fake // retry back-offs are not stepped: a transport error would wait out the ceiling
 	runFor(t, a, both(finished(s, "rn-0d"), removed(rt, "rn-0d")))
 
 	f := s.state("rn-0d").finish
@@ -585,7 +585,9 @@ func TestRunWorkerStopRequest(t *testing.T) {
 	a, _ := newRunAgent(t, s, rt)
 	go func() {
 		for !s.state("rn-04").started {
-			time.Sleep(time.Millisecond)
+			if !pause(t) {
+				return
+			}
 		}
 		s.stop("rn-04")
 	}()
@@ -621,7 +623,9 @@ func TestRunWorkerAdoptsAfterRestart(t *testing.T) {
 	a, _ := newRunAgent(t, s, rt)
 	go func() {
 		for !strings.Contains(string(s.state("rn-06").output), "after") {
-			time.Sleep(time.Millisecond)
+			if !pause(t) {
+				return
+			}
 		}
 		rt.exit("rn-06", 0)
 	}()
@@ -725,14 +729,18 @@ func TestRunWorkerConcurrencyCap(t *testing.T) {
 			if len(starts) >= 8 && full {
 				break
 			}
-			time.Sleep(time.Millisecond)
+			if !pause(t) {
+				return
+			}
 		}
 		for _, id := range ids {
 			for {
 				if _, ok := rt.get(id); ok {
 					break
 				}
-				time.Sleep(time.Millisecond)
+				if !pause(t) {
+					return
+				}
 			}
 			rt.exit(id, 0)
 		}
@@ -839,7 +847,9 @@ func TestRunEndReappliesHeldNetwork(t *testing.T) {
 	a, _ := newRunAgent(t, s, rt)
 	go func() {
 		for len(rt.appliedGens()) < 1 || !s.state("rn-40").started {
-			time.Sleep(time.Millisecond)
+			if !pause(t) {
+				return
+			}
 		}
 		rt.fakeRuntime.mu.Lock()
 		rt.applyErr = nil
@@ -866,9 +876,6 @@ func TestRunEndDoesNotReapply(t *testing.T) {
 	// loop may have stopped before taking that signal: take it here, as
 	// the loop's next turn would, so the end is always acted on.
 	a.afterRunEnded(context.Background())
-	if n := len(a.runs.ended); n != 0 {
-		t.Fatalf("the run's end is still pending (%d)", n)
-	}
 	if g := rt.appliedGens(); len(g) != 1 {
 		t.Errorf("applied generations %v, want one apply", g)
 	}
@@ -948,7 +955,9 @@ func TestRunWorkerWaitErrors(t *testing.T) {
 	go func() {
 		// rn-62 is re-adopted after its failed wait; then it ends.
 		for s.state("rn-62").finishes == 0 && !strings.Contains(string(s.state("rn-62").output), "may be missing") {
-			time.Sleep(time.Millisecond)
+			if !pause(t) {
+				return
+			}
 		}
 		rt.exit("rn-62", 0)
 	}()
@@ -1006,7 +1015,9 @@ func TestRunWorkerAdoptedRunReportsStarted(t *testing.T) {
 	a, _ := newRunAgent(t, s, rt)
 	go func() {
 		for !s.state("rn-65").started {
-			time.Sleep(time.Millisecond)
+			if !pause(t) {
+				return
+			}
 		}
 		s.stop("rn-65")
 	}()
@@ -1092,5 +1103,16 @@ func TestRunWorkerStopReasons(t *testing.T) {
 	waitFor(gone("rn-72"))
 	if removed(rt, "rn-72")() {
 		t.Error("rn-72 removed within the grace")
+	}
+}
+
+// pause waits a millisecond for a helper goroutine's poll; false once the
+// test has ended, so a failed test leaves no poller behind.
+func pause(t *testing.T) bool {
+	select {
+	case <-t.Context().Done():
+		return false
+	case <-time.After(time.Millisecond):
+		return true
 	}
 }

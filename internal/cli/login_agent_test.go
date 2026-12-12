@@ -180,7 +180,7 @@ func TestLoginAgentDeviceFlow(t *testing.T) {
 	tf := readAgentFile(t, e.h.tokenFile)
 	checkTokenFile(t, e.h.tokenFile)
 	if !strings.HasPrefix(tf.Access, "sga_") || !strings.HasPrefix(tf.Refresh, "sgr_") {
-		t.Errorf("token file = %+v", tf)
+		t.Errorf("token file holds tokens without the sga_/sgr_ prefixes (access %d chars, refresh %d chars)", len(tf.Access), len(tf.Refresh))
 	}
 	if d := tf.Expires.Sub(e.clk.Now()); d < 50*time.Minute || d > 61*time.Minute {
 		t.Errorf("expires_at is %v away, want about an hour", d)
@@ -344,7 +344,8 @@ func TestConcurrentRefreshKeepsGrant(t *testing.T) {
 	}
 	after := readAgentFile(t, e.h.tokenFile)
 	if after.Refresh == before.Refresh || after.Access == before.Access || after.Expires.Sub(e.clk.Now()) < 50*time.Minute {
-		t.Errorf("token file was not renewed: %+v", after)
+		t.Errorf("token file was not renewed: refresh changed %v, access changed %v, expires %v away",
+			after.Refresh != before.Refresh, after.Access != before.Access, after.Expires.Sub(e.clk.Now()))
 	}
 	if _, err := os.Stat(e.h.tokenFile + ".lock"); err == nil {
 		t.Error("the lock file was left behind")

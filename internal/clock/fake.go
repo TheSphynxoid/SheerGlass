@@ -147,8 +147,9 @@ func (f *Fake) Mark() uint64 {
 // that took another case counts too; use BlockUntilNew where that matters.
 // If the count is not reached within 15 s of real time, it panics with
 // "clock: BlockUntil(n): k waiting". A panic rather than a testing.TB, so
-// it can be called from any goroutine and the signature stays small; the
-// panic fails the test that runs it.
+// it can be called from any goroutine and the signature stays small. On
+// the test's goroutine the panic fails that test; on any other it crashes
+// the whole test binary, with the same message.
 func (f *Fake) BlockUntil(n int) {
 	f.block(fmt.Sprintf("BlockUntil(%d)", n), n, func(*fakeTimer) bool { return true })
 }
