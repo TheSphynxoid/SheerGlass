@@ -53,6 +53,34 @@ func recoveryString(key []byte) string {
 	return strings.Join(groups, "-")
 }
 
+// WriteMasterKey writes key (from MasterKeyFromRecovery) to path, mode
+// 0600, as a box restored from its backup needs it. It refuses to
+// overwrite an existing file.
+func WriteMasterKey(path string, key []byte) error {
+	if len(key) != KeySize {
+		return fmt.Errorf("secrets: master key has %d bytes, want %d", len(key), KeySize)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("secrets: create master key file: %w", err)
+	}
+	if _, err := f.Write(key); err != nil {
+		f.Close()
+		os.Remove(path)
+		return fmt.Errorf("secrets: write master key file: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(path)
+		return fmt.Errorf("secrets: write master key file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return fmt.Errorf("secrets: write master key file: %w", err)
+	}
+	return nil
+}
+
 // LoadMasterKey reads the master key file at path.
 func LoadMasterKey(path string) ([]byte, error) {
 	b, err := os.ReadFile(path)

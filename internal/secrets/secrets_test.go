@@ -262,6 +262,28 @@ func TestRecoveryKeyRoundTrip(t *testing.T) {
 	if _, err := MasterKeyFromRecovery("!!!!"); err == nil {
 		t.Fatal("garbage recovery key accepted")
 	}
+
+	// A box restored from its backup writes the key back from the
+	// recovery key, and never over an existing file.
+	restored := filepath.Join(dir, "restored.key")
+	fromRec, _ := MasterKeyFromRecovery(rec)
+	if err := WriteMasterKey(restored, fromRec); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadMasterKey(restored); err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("restored key = %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, _ := os.Stat(restored); fi.Mode().Perm() != 0o600 {
+			t.Fatalf("restored key mode = %v", fi.Mode().Perm())
+		}
+	}
+	if err := WriteMasterKey(path, fromRec); err == nil {
+		t.Fatal("WriteMasterKey overwrote an existing key")
+	}
+	if err := WriteMasterKey(filepath.Join(dir, "short.key"), fromRec[:16]); err == nil {
+		t.Fatal("WriteMasterKey took a short key")
+	}
 }
 
 func TestErrorsNeverContainValue(t *testing.T) {

@@ -177,9 +177,10 @@ health checks and audit records, and it reaches no other API route). It
 prints:
 
 - the **recovery key, shown once**. Store it **off the box** (a password
-  manager). It is the only way to decrypt the secret vault and backups if
-  the box is lost. Once it is stored, run `sheerglass recovery-key confirm`
-  so the status stops warning about it;
+  manager). If the box is lost, it opens the control plane's off-box state
+  backup and decrypts the secret vault in it, which holds every backup
+  target's password (see "Recovering a lost box"). Once it is stored, run
+  `sheerglass recovery-key confirm` so the status stops warning about it;
 - your invite (also in the file): single use, valid for 72 hours. Step 9
   accepts it; the account it makes is an operator and the owner of the
   default organisation. If it expires before you use it, run
@@ -410,7 +411,16 @@ box's own, and only an operator replaces it, with
 marked off-box. No restart is needed. The off-box copy of
 `state.db` is a restic
 snapshot, encrypted with that password; it is as secret-bearing as the
-database itself. An
+database itself. Each state backup also gives the repository a second
+restic key, worked out from the recovery key, so that on a new box the
+recovery key alone opens it: write the target's `repo` down beside the
+recovery key, with whatever restic needs to reach it (for `s3:` the access
+keys, for `sftp:` the ssh key). See "Recovering a lost box".
+
+To copy every app's volumes and databases off the box as well, set
+`backup.offbox_default` to an off-box target (the same one or another):
+each resource whose spec names no `backup.offbox` of its own is then backed
+up there too, besides its node's local repository. An
 `sftp:` target runs ssh as the user doing the backup: `sheerglass` for the
 state (keys in `/var/lib/sheerglassd/.ssh`), root for volumes and databases
 (`/root/.ssh`). Accept the host key once by hand as each user.
@@ -593,7 +603,8 @@ records were not set.
 
 **Backups.** Leave `backup.self_target` unset until an off-box target exists
 and its password is set (step 9); until then `sheerglass status` warns that
-the state is not backed up off-box.
+the state is not backed up off-box. Set `backup.offbox_default` to the same
+target to copy the apps' volumes and databases off the box too.
 
 **Telemetry** (optional, off by default). To turn it on, pin the three
 `telemetry.images` versions (`sheerglass settings explain telemetry.images`
@@ -831,6 +842,88 @@ elsewhere and the app would send its credentials there. For an app with no
 secrets they run without approval; to hold those too, add `SetEnv` and
 `ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites,
 approve their own requests or reach the platform routes.
+
+## Recovering a lost box
+
+When the box is gone, its replacement is rebuilt from two backups: the
+control plane's own state, from `backup.self_target`, and each app
+resource's volumes and databases, from the off-box target it is backed up
+to (its spec's `backup.offbox`, or `backup.offbox_default`). Keep, off the
+box and together:
+
+- the recovery key;
+- the `repo` of the `backup.self_target` target, and what restic needs to
+  reach it (for `s3:` the access keys in the environment, for `sftp:` an ssh
+  key the repository accepts).
+
+Every off-box target's password is in the vault inside the state backup, so
+the recovery key is the only secret you need: SheerGlass gives the state
+repository a second restic key, worked out from the recovery key, at each
+state backup. A box upgraded from a release before this one adds that key
+at its first scheduled state backup after the upgrade (`backup.schedule`;
+`sheerglass status` shows when the last one ran). Older snapshots in the repository
+open with it too, since a restic key opens the whole repository. Until that
+first run, or if a state backup ever fails to add the key, the state
+backup's run shows failed; `sheerglassd restore --repo-password-file`
+then opens the repository with the target's own password instead, if you
+kept it.
+
+1. **Install the box** as in steps 1 to 4: the data volume, restic and
+   rsync, the `sheerglass` user and directories, the binaries and units, and
+   the same `sheerglassd.yaml` (in particular `state_dir` and `org_default`).
+   Do not run `sheerglassd init`.
+2. **Restore the state**, as root, with restic's credentials for the
+   repository in the environment:
+
+   ```sh
+   sudo -E sheerglassd restore --repo 's3:https://s3.example.com/bucket'
+   # Recovery key: (typed, not shown; or piped on stdin)
+   ```
+
+   It writes `state.db` from the newest state snapshot (`--snapshot <id>`
+   for another) and the master key from the recovery key, checks that the
+   key decrypts the restored vault, and prints the next steps. It refuses
+   to run over an existing `state.db` or master key, never creates a
+   repository, and removes what it wrote if anything fails. With a wrong
+   recovery key it fails without writing anything.
+3. **Bring the server up.** `chown -R sheerglass:sheerglass` and
+   `chmod -R go=` the state directory, mint the box token with
+   `sudo sheerglassd box-token`, and start `sheerglassd`. The TLS key is
+   new, so every client needs the new pin
+   (`sudo -u sheerglass sheerglassd tls fingerprint`): `sheerglass login
+   --pin <pin>` on the laptop, `sheerglass-agent pins add <pin>` on nodes
+   that survived.
+4. **Re-register the lost nodes** with
+   `sudo -u sheerglass sheerglassd join-token --replace <node-name>` and
+   `sheerglass-agent join --token <join-token>` (step 7), then redeploy the
+   apps: the deploy recreates their containers, empty volumes and empty
+   databases.
+5. **Restore each resource's data** from its off-box target:
+
+   ```sh
+   sheerglass backup list                         # each resource's targets
+   sheerglass backup restore galerie/db --from offsite --replace
+   sheerglass backup restore galerie/media --from offsite --replace
+   ```
+
+   A restore reads only the resource's own snapshots (tagged with its
+   organisation, app and resource), the newest unless `--snapshot <id>`
+   names one. It downloads the snapshot whole into a scratch directory under
+   the node's data root before it touches the resource, so a broken
+   download leaves the resource as it was; the scratch directory needs as
+   much free space as the snapshot. A database is listed by `pg_restore
+   --list`, then restored (`--replace`: `pg_restore --clean --if-exists`);
+   a volume is copied in with rsync (`--replace`: `--delete`, in the volume
+   only), given to the volume's owner, and its file count and size are
+   compared with the snapshot's. Without `--replace` a restore is refused
+   over a database with tables or a volume with files. Stop the app's other
+   services first if they write to the resource. The node runs restores one
+   at a time with backups, and the audit log records each as
+   `import.postgres` or `import.volume`, from `backup <target>`.
+
+`sheerglass backup restore` also puts back a resource's own earlier
+snapshot on a box that was not lost, from any of its targets, `local`
+included.
 
 ## Upgrading
 
@@ -1848,6 +1941,14 @@ Control plane backup target. Type: string. Default: `""`. Scope: org. Applies: r
 The backup target the control plane's own state goes to; it must be one of the targets above. While it is empty, the status warns that the state is not backed up off the box.
 
 System setting in the default organisation: an operator saves it there.
+
+Example: `offsite`
+
+#### `backup.offbox_default`
+
+Off-box copy of app backups. Type: string. Default: `""`. Scope: org. Applies: reschedule.
+
+The off-box target that every app's volumes and databases are also backed up to when the app's spec names no backup.offbox of its own. It must be one of the targets above, marked offbox, with its password secret set. While it is empty, a resource whose spec names no backup.offbox is backed up on its node only.
 
 Example: `offsite`
 

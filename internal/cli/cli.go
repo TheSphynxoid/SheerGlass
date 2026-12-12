@@ -96,6 +96,8 @@ commands:
   backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
   backup run <app>/<resource>
   backup check [--full] <app>/<resource>
+  backup restore <app>/<resource> --from <target> [--snapshot <id>] [--replace]
+                                 (put a backup back into the resource; default: its newest snapshot there)
   resource import postgres <app>/<db> --from-container <name> --database <name> --user <user> [--replace]
   resource import volume <app>/<volume> --from-path <dir> [--replace]
   upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)

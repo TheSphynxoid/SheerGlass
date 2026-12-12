@@ -155,6 +155,9 @@ func (w *pgWorld) handle(c pgCall) (string, error) {
 		if c.stdin != dumpBytes {
 			return "", fmt.Errorf("pg_restore read %q", c.stdin)
 		}
+		if slices.Contains(c.cmd, "--list") {
+			return "; Archive created at 2026-12-11 03:00:00 UTC\n215; 1259 16385 TABLE public users galerie\n", nil
+		}
 		to := w.restoreTo
 		if to == nil {
 			to = w.src
@@ -402,6 +405,27 @@ func (f *fakeRsync) Run(_ context.Context, c Cmd) error {
 		return errors.New(f.fail)
 	}
 	src, dst := c.Args[len(c.Args)-2], c.Args[len(c.Args)-1]
+	if slices.Contains(c.Args, "--delete") {
+		// Delete in dst what src lacks.
+		err := filepath.WalkDir(dst, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(dst, p)
+			if _, serr := os.Lstat(filepath.Join(src, rel)); errors.Is(serr, fs.ErrNotExist) {
+				if err := os.RemoveAll(p); err != nil {
+					return err
+				}
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

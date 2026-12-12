@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -32,8 +35,16 @@ func newImportID() (string, error) {
 	return "im-" + hex.EncodeToString(b), nil
 }
 
-// importFrom is the source an import names, for audit entries.
+// importFrom is the source an import names, for audit entries: a restore
+// names its backup target and snapshot ("backup b2", "backup b2 snapshot
+// 1a2b3c4d").
 func importFrom(im backup.ImportSpec) string {
+	if im.FromBackup != "" {
+		if im.Snapshot != "" {
+			return "backup " + im.FromBackup + " snapshot " + im.Snapshot
+		}
+		return "backup " + im.FromBackup
+	}
 	if im.Kind == backup.ImportVolume {
 		return im.FromPath
 	}
@@ -65,12 +76,19 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request, p principa
 // request (a managed source container included) or a resource of another
 // kind is KindInvalid; a resource on no node KindNotFound; a pending
 // import of it KindConflict.
+//
+// A restore (req.FromBackup) may leave Kind empty: it is the resource's.
+// Its target must be one the resource is backed up to.
 func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req ImportRequest) (ImportResponse, error) {
 	ctx = a.with(ctx)
 	if err := checkApp(app); err != nil {
 		return ImportResponse{}, err
 	}
-	if err := req.Validate(); err != nil {
+	probe := req
+	if probe.FromBackup != "" && probe.Kind == "" {
+		probe.Kind = backup.ImportVolume // filled from the resource below
+	}
+	if err := probe.Validate(); err != nil {
 		return ImportResponse{}, &ServiceError{Kind: KindInvalid, Message: err.Error()}
 	}
 	// The app first: one outside a's scope answers as an unknown one does,
@@ -86,9 +104,18 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if err != nil {
 		return ImportResponse{}, err
 	}
+	if job != nil && req.FromBackup != "" && req.Kind == "" {
+		req.Kind = job.Kind
+	}
 	switch {
 	case job == nil:
 		return ImportResponse{}, serviceErr(KindNotFound, "%s/%s is not deployed on any node: deploy the app first", app, resource)
+	case req.FromBackup != "" && !slices.ContainsFunc(job.Targets, func(t model.BackupTarget) bool { return t.Name == req.FromBackup }):
+		names := make([]string, 0, len(job.Targets))
+		for _, t := range job.Targets {
+			names = append(names, t.Name)
+		}
+		return ImportResponse{}, serviceErr(KindInvalid, "%s/%s is not backed up to %q (its targets: %s)", app, resource, req.FromBackup, strings.Join(names, ", "))
 	case job.Kind != req.Kind:
 		return ImportResponse{}, serviceErr(KindInvalid, "%s/%s is a %s resource, not %s", app, resource, job.Kind, req.Kind)
 	}
@@ -121,7 +148,7 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 			return err
 		}
 		data := map[string]any{"request": id, "kind": req.Kind, "node": nodeID, "from": importFrom(req), "replace": req.Replace}
-		if req.Kind == backup.ImportPostgres {
+		if req.Kind == backup.ImportPostgres && req.FromBackup == "" {
 			data["database"], data["user"] = req.Database, req.User
 		}
 		_, err = s.log.In(tx).With(txs).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "import.request",
@@ -277,9 +304,15 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 		if res.Error != "" {
 			data["error"] = res.Error
 		}
+		if ir.spec.FromBackup != "" && res.Snapshot != "" {
+			data["snapshot"] = res.Snapshot
+		}
 		switch ir.spec.Kind {
 		case backup.ImportPostgres:
-			data["database"], data["tables"], data["rows"] = ir.spec.Database, res.Tables, res.Rows
+			data["tables"], data["rows"] = res.Tables, res.Rows
+			if ir.spec.Database != "" {
+				data["database"] = ir.spec.Database
+			}
 			if len(res.Mismatched) > 0 {
 				data["mismatched"] = res.Mismatched
 			}

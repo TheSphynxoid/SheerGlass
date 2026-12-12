@@ -100,7 +100,10 @@ type Self struct {
 	Store   *store.Store
 	Restic  *Restic
 	TempDir string // where the copy is made (the state dir)
-	Org     string // the org the runs are recorded and tagged under
+	// Master is the vault's master key: the recovery key's password on
+	// the target's repository is derived from it (SelfRecoveryPassword).
+	Master []byte
+	Org    string // the org the runs are recorded and tagged under
 	// Target returns the off-box target with its password; nil, nil when
 	// none is configured. Its errors never carry the password.
 	Target func(ctx context.Context) (*model.BackupTarget, error)
@@ -145,6 +148,9 @@ func (s *Self) Once(ctx context.Context) (Result, bool) {
 		if t != nil {
 			err = scrub(err, t.Password)
 		}
+		if pw, perr := SelfRecoveryPassword(s.Master); perr == nil {
+			err = scrub(err, pw)
+		}
 		r.Error = err.Error()
 		s.logf("sheerglassd: backup of the state database failed: %s", r.Error)
 	}
@@ -177,6 +183,11 @@ func (s *Self) backup(ctx context.Context, t model.BackupTarget) (int64, error) 
 		return 0, err
 	}
 	if err := s.Restic.Retain(ctx, t, tags); err != nil {
+		return 0, err
+	}
+	// A backup the recovery key cannot open is no use once the box is
+	// lost: the run fails until the repository has the recovery key.
+	if err := s.ensureRecoveryKey(ctx, t, dir); err != nil {
 		return 0, err
 	}
 	return s.Restic.Size(ctx, t, tags)

@@ -17,16 +17,24 @@ import (
 
 // Backup planning. Every resource of an app is backed up by the agent of
 // the node holding it, to the implicit "local" target and to the off-box
-// target its spec names. compose adds the jobs to each node's assignment
+// target its spec names (or, when it names none, the one
+// backup.offbox_default names). compose adds the jobs to each node's assignment
 // with the targets' passwords, which are read from the vault before the
 // deploy's transaction (the vault writes in its own).
+
+// defaultOffbox is the key, in the targets backupTargets returns, of the
+// target backup.offbox_default names: a resource whose spec names no
+// backup.offbox (the empty name, which no target has) is backed up there
+// too.
+const defaultOffbox = ""
 
 // localPasswordBytes is the random length of the local target's password.
 const localPasswordBytes = 32
 
 // backupTargets returns the targets jobs can use under snap, with their
 // passwords: local and every configured target whose password secret is
-// set. With generate, local's password is generated on first use; without
+// set, and under defaultOffbox the one backup.offbox_default names (if its
+// password is set). With generate, local's password is generated on first use; without
 // it, a local target without a password is left out (no deploy has made
 // one, so no job uses it).
 func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.Snapshot, generate bool) (map[string]model.BackupTarget, error) {
@@ -53,6 +61,9 @@ func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.
 			return nil, err
 		}
 		out[t.Name] = model.BackupTarget{Name: t.Name, Repo: t.Repo, Password: pw, Offbox: t.Offbox}
+	}
+	if t, ok := out[snap.Backup.OffboxDefault]; ok && snap.Backup.OffboxDefault != "" && t.Offbox {
+		out[defaultOffbox] = t
 	}
 	return out, nil
 }
@@ -130,6 +141,7 @@ func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Ass
 		}
 		if !j.Off {
 			j.Targets = []model.BackupTarget{targets[backup.LocalTarget]}
+			// A spec without backup.offbox looks up defaultOffbox.
 			if t, ok := targets[r.Backup.Offbox]; ok && t.Offbox {
 				j.Targets = append(j.Targets, t)
 			}

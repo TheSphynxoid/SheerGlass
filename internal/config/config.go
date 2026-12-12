@@ -66,6 +66,10 @@ type BackupConf struct {
 	SelfTarget string       `yaml:"self_target"`
 	Targets    []TargetConf `yaml:"targets"`
 	Schedule   string       `yaml:"schedule"`
+	// OffboxDefault is the off-box target app resources whose spec names
+	// no backup.offbox are backed up to as well (a setting only; no
+	// legacy config sets it).
+	OffboxDefault string `yaml:"-"`
 }
 
 // TelemetryConf places the telemetry stores and collector (sg-otel,

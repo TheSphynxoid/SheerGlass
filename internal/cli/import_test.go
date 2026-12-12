@@ -161,3 +161,51 @@ func TestImportNoWaitAndTimeout(t *testing.T) {
 		t.Errorf("stderr = %q", h.stderr)
 	}
 }
+
+func TestBackupRestore(t *testing.T) {
+	h := newHarness(t)
+	var got api.ImportRequest
+	snap := strings.Repeat("ab", 32)
+	h.serveImport(t, "galerie", "db", &got,
+		api.ImportStatus{ID: "im-1", State: api.ImportPending},
+		api.ImportStatus{ID: "im-1", App: "galerie", Resource: "db", Kind: "postgres", State: api.ImportDone,
+			Result: &api.ImportResult{OK: true, Kind: "postgres", Tables: 3, Rows: 263, Snapshot: snap}})
+	if code := h.run("backup", "restore", "galerie/db", "--from", "b2", "--replace"); code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, h.stderr)
+	}
+	if want := (api.ImportRequest{FromBackup: "b2", Replace: true}); got != want {
+		t.Errorf("request = %+v, want %+v", got, want)
+	}
+	out := h.stdout.String()
+	for _, s := range []string{"restore im-1", "newest snapshot on backup target b2", "snapshot ababab", "263 rows"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("stdout %q does not say %q", out, s)
+		}
+	}
+
+	h, got = newHarness(t), api.ImportRequest{}
+	h.serveImport(t, "galerie", "media", &got, api.ImportStatus{ID: "im-1", State: api.ImportFailed, Error: "volume galerie/media is not empty"})
+	if code := h.run("backup", "restore", "galerie/media", "--from", "local", "--snapshot", "1a2b3c4d"); code == 0 {
+		t.Fatal("a failed restore exited 0")
+	}
+	if want := (api.ImportRequest{FromBackup: "local", Snapshot: "1a2b3c4d"}); got != want {
+		t.Errorf("request = %+v, want %+v", got, want)
+	}
+	if e := h.stderr.String(); !strings.Contains(e, "restore im-1 into galerie/media failed: volume galerie/media is not empty") {
+		t.Errorf("stderr = %q", e)
+	}
+
+	for _, args := range [][]string{
+		{"backup", "restore", "galerie/db"},
+		{"backup", "restore", "galerie", "--from", "b2"},
+		{"backup", "restore", "--from", "b2"},
+	} {
+		h := newHarness(t)
+		if code := h.run(args...); code == 0 {
+			t.Errorf("%q exited 0", args)
+		}
+		if sent := h.sent(); len(sent) != 0 {
+			t.Errorf("%q sent %q", args, sent)
+		}
+	}
+}

@@ -18,11 +18,13 @@ func (c *CLI) backup(ctx context.Context, args []string) error {
 			return c.backupRun(ctx, args[1:], false)
 		case "check":
 			return c.backupRun(ctx, args[1:], true)
+		case "restore":
+			return c.backupRestore(ctx, args[1:])
 		case "secret":
 			return c.secretScoped(ctx, "backup secret", args[1:], (*api.Client).SetBackupSecret)
 		}
 	}
-	return errors.New("usage: sheerglass backup list|run|check|secret set")
+	return errors.New("usage: sheerglass backup list|run|check|restore|secret set")
 }
 
 // backupList prints every resource's backup state.
