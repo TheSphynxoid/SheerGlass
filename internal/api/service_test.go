@@ -22,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // The service is usable without HTTP, and its audit entries carry the
@@ -755,7 +756,7 @@ func TestChecklistRegistryLoginAndFirstApp(t *testing.T) {
 }
 
 func TestChecklistNoNodes(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := storetest.Open(t, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

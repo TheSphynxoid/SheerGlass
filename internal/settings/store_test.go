@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
@@ -32,7 +33,7 @@ type storeFixture struct {
 func newStoreFixture(t *testing.T) storeFixture {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "state.db"))
+	st, err := storetest.Open(t, filepath.Join(dir, "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

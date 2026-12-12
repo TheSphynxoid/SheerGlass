@@ -22,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -117,7 +118,7 @@ func newUIFixtureWith(t *testing.T, opt func(o *api.Options)) *uiFixture {
 func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Options)) *uiFixture {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := storetest.Open(t, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -39,6 +39,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race ./...
+      # go test stops a package at 10 minutes by default; internal/api and
+      # internal/ui come within a few minutes of that under -race on a
+      # shared runner. The job's own limit stays the backstop.
+      - run: go test -race -timeout 25m ./...
         env:
           CGO_ENABLED: "1"
