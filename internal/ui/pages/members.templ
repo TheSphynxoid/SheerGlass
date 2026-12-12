@@ -147,7 +147,7 @@ templ Members(p MembersProps) {
 							<td>{ m.Role }</td>
 							<td>{ m.Scope() }</td>
 							if p.Manage {
-								<td class="cell-end whitespace-nowrap">
+								<td class="cell-end">
 									if m.App == "" {
 										<form class="action-form" method="post" action={ templ.SafeURL("/members/" + m.Account + "/access") }>
 											<input type="hidden" name="csrf" value={ p.CSRF }/>

@@ -104,7 +104,7 @@ templ Tokens(p TokensProps) {
 								<td class="cell-muted whitespace-nowrap">{ t.Created }</td>
 								<td class="cell-muted whitespace-nowrap">{ t.Expires }</td>
 								<td class="cell-muted whitespace-nowrap">{ t.LastUsed }</td>
-								<td class="cell-end whitespace-nowrap">
+								<td class="cell-end">
 									if t.CanRevoke {
 										<form class="action-form" method="post" action={ templ.SafeURL("/tokens/" + t.ID + "/revoke") }>
 											<input type="hidden" name="csrf" value={ p.CSRF }/>
@@ -154,7 +154,7 @@ templ Tokens(p TokensProps) {
 								<td class="cell-muted whitespace-nowrap">{ g.Created }</td>
 								<td class="cell-muted whitespace-nowrap">{ g.Expires }</td>
 								<td class="cell-muted whitespace-nowrap">{ g.LastUsed }</td>
-								<td class="cell-end whitespace-nowrap">
+								<td class="cell-end">
 									if g.CanRevoke {
 										<form class="action-form" method="post" action={ templ.SafeURL("/grants/" + g.ID + "/revoke") }>
 											<input type="hidden" name="csrf" value={ p.CSRF }/>

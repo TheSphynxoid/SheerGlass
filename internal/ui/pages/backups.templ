@@ -95,7 +95,7 @@ templ BackupsTable(p BackupsProps) {
 								—
 							}
 						</td>
-						<td class="cell-end whitespace-nowrap">
+						<td class="cell-end">
 							@BackupButtons(BackupForms{RunAction: "/backups/run", CheckAction: "/backups/check", Target: "#backups-panel",
 								CSRF: p.CSRF, App: b.App, Resource: b.Name, Label: b.Resource, Full: true})
 						</td>

@@ -296,9 +296,10 @@ templ settingField(f SettingField) {
 					<span class="cell-muted">Only an operator can change this.</span>
 				case f.Kind == FieldBool:
 					<input type="hidden" name={ "v." + f.Key } value="false"/>
-					<label class="check">
-						<input type="checkbox" name={ "v." + f.Key } value="true" checked?={ f.On } aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key }/>
-						<span>On</span>
+					<label class="switch">
+						<input type="checkbox" role="switch" name={ "v." + f.Key } value="true" checked?={ f.On } aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key }/>
+						<span class="switch-on" aria-hidden="true">On</span>
+						<span class="switch-off" aria-hidden="true">Off</span>
 					</label>
 				case f.Kind == FieldJSON:
 					<textarea class="input json" id={ "f-" + f.Key } name={ "v." + f.Key } rows={ strconv.Itoa(jsonRows(f.Value)) } spellcheck="false" aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key } { invalid(f.Err)... }>{ f.Value }</textarea>

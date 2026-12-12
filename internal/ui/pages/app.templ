@@ -567,7 +567,7 @@ templ BackupsPanel(p AppProps) {
 							<td class="cell-muted whitespace-nowrap">{ b.LastCheck }</td>
 							<td class="cell-muted">{ b.Targets }</td>
 							<td class="cell-muted whitespace-nowrap">{ b.Size }</td>
-							<td class="cell-end whitespace-nowrap">
+							<td class="cell-end">
 								@BackupButtons(BackupForms{RunAction: appPath(p.Name, "/backups/run"), CheckAction: appPath(p.Name, "/backups/check"),
 									Target: "#backups-panel", CSRF: p.CSRF, Resource: b.Name, Label: b.Resource})
 							</td>
