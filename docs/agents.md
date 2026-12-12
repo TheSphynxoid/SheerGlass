@@ -1219,6 +1219,15 @@ sheerglass join-token --replace box    # re-register an existing node (destructi
 sheerglass recovery-key confirm        # after the owner stored the recovery key off the box
 ```
 
+**Where an app runs.** An app runs on one node. A deploy, a run and a job
+keep it on the node it runs on now while every service's `placement`
+(`node`, `arch`, `location`, `needs`) still admits that node, so a node
+that joins later takes no running app, whatever its name. An app deployed
+for the first time, or one whose placement no longer admits its node,
+goes to the first node by name that meets every placement; a move leaves
+its volumes and Postgres data behind on the old node. Set
+`placement.node` to choose the node yourself.
+
 On the box itself, the same commands exist as `sheerglassd`, run as the
 `sheerglass` user or root:
 

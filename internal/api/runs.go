@@ -169,8 +169,12 @@ func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (
 	if err != nil {
 		return nil, err
 	}
+	current, err := s.appNodeIDs(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
 	return &runInputs{app: a, live: live, in: resolve.Input{
-		Org: org, App: a, Images: maps.Clone(live), Overrides: ovr, Nodes: nodes,
+		Org: org, App: a, Images: maps.Clone(live), Overrides: ovr, Nodes: nodes, Current: current,
 		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	}}, nil
 }
