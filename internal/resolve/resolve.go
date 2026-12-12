@@ -43,9 +43,14 @@ type Input struct {
 	Images     map[string]string // service -> image (by digest); required for build services
 	Overrides  []store.Override
 	Nodes      []store.Node
-	Sizes      map[string]config.Size
-	Vault      SecretSource
-	Data       data.Driver
+	// Current are the ids of the nodes the app runs on now (its live
+	// fragments); none for an app not yet deployed. While every service's
+	// placement admits one of them, the app stays there, so a node that
+	// joins later takes no app that already runs elsewhere.
+	Current []string
+	Sizes   map[string]config.Size
+	Vault   SecretSource
+	Data    data.Driver
 	// PlatformEnv returns the env the platform injects into a service
 	// placed on node (lowest precedence: the file and dashboard override
 	// it); nil means none. Resource containers get none.
@@ -115,6 +120,7 @@ type resolver struct {
 	outputs map[string]map[string]data.Output // resource -> outputs
 	svcNode map[string]store.Node             // service -> node
 	resNode map[string]store.Node             // resource -> node
+	cands   []store.Node                      // nodes place chooses among: the app's home alone, or every node
 	resCont map[string][]string               // resource -> its container names
 	ovr     map[string]map[string]string      // service -> NAME -> override value
 	domOvr  map[string]string                 // service -> overridden domain
@@ -199,8 +205,12 @@ func (r *resolver) run() (map[string]*model.Assignment, map[string][]EnvVar, err
 // so ServiceContainer uses it too.
 func (r *resolver) place() (map[string][]string, error) {
 	app := r.in.App
+	r.cands = r.in.Nodes
+	if home, ok := r.home(); ok {
+		r.cands = []store.Node{home}
+	}
 	for _, sn := range sortedKeys(app.Services) {
-		n, err := Place(app.Services[sn].Placement, r.in.Nodes)
+		n, err := Place(app.Services[sn].Placement, r.cands)
 		if err != nil {
 			return nil, fmt.Errorf("service %q: %w", sn, err)
 		}
@@ -222,6 +232,28 @@ func (r *resolver) place() (map[string][]string, error) {
 		return nil, err
 	}
 	return consumers, nil
+}
+
+// home is the node the app runs on now, when it is still registered and
+// every service's placement admits it. Without one, the app is placed as a
+// first deploy is: the first candidate by name.
+func (r *resolver) home() (store.Node, bool) {
+	for _, n := range r.in.Nodes {
+		if !slices.Contains(r.in.Current, n.ID) {
+			continue
+		}
+		fits := true
+		for _, s := range r.in.App.Services {
+			if _, err := Place(s.Placement, []store.Node{n}); err != nil {
+				fits = false
+				break
+			}
+		}
+		if fits {
+			return n, true
+		}
+	}
+	return store.Node{}, false
 }
 
 // prepareResource adds one resource's volume or containers to a, and records
@@ -452,7 +484,7 @@ func (r *resolver) placeResource(rn string, users []string) (store.Node, error) 
 		if svcs := sortedKeys(r.svcNode); len(svcs) > 0 {
 			return r.svcNode[svcs[0]], nil
 		}
-		n, err := Place(spec.Placement{}, r.in.Nodes)
+		n, err := Place(spec.Placement{}, r.cands)
 		if err != nil {
 			return store.Node{}, fmt.Errorf("resource %q: %w", rn, err)
 		}

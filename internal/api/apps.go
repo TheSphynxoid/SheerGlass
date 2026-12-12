@@ -294,9 +294,15 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	// The app stays on the node it runs on now unless its placement no
+	// longer admits it: a node that joins later takes no running app.
+	current, err := s.appNodeIDs(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
+	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,
-		Nodes: nodes, Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data,
+		Nodes: nodes, Current: current, Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data,
 		PlatformEnv: platformEnv(snap, a.Org, app),
 	})
 	if err != nil {
@@ -623,8 +629,12 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
+	current, err := s.appNodeIDs(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
 	view, err := resolve.EnvView(ctx, resolve.Input{
-		Org: org, App: a, Images: images, Overrides: ovr, Nodes: nodes,
+		Org: org, App: a, Images: images, Overrides: ovr, Nodes: nodes, Current: current,
 		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	})
 	if err != nil {

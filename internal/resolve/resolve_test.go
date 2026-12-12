@@ -781,3 +781,78 @@ func TestResolveCarriesUpdateAndStopGrace(t *testing.T) {
 		t.Errorf("postgres update = %q, want stop-first", db.Update)
 	}
 }
+
+// A node that joins with a name sorting first takes no app that already
+// runs elsewhere: an app stays on the node it runs on while every service's
+// placement still admits that node.
+func TestAppStaysOnItsCurrentNode(t *testing.T) {
+	in := input(t)
+	first := store.Node{ID: "n0", Name: "abox", Arch: "amd64", Location: "datacenter"}
+	in.Nodes = []store.Node{first, dcNode}
+	in.Current = []string{dcNode.ID}
+	as, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(as) != 1 || as[dcNode.ID] == nil {
+		t.Fatalf("assignments on %v, want only %s", slices.Collect(maps.Keys(as)), dcNode.ID)
+	}
+	setup, err := ServiceContainer(context.Background(), in, "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setup.NodeID != dcNode.ID {
+		t.Errorf("api's run placed on %s, want %s", setup.NodeID, dcNode.ID)
+	}
+
+	// Without a current node (a first deploy), the first by name wins.
+	in.Current = nil
+	as, _, err = Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(as) != 1 || as[first.ID] == nil {
+		t.Fatalf("first deploy on %v, want only %s", slices.Collect(maps.Keys(as)), first.ID)
+	}
+}
+
+// A placement that no longer admits the current node moves the app, as it
+// did before: the current node is a preference, never a constraint.
+func TestAppLeavesItsCurrentNodeWhenPlacementExcludesIt(t *testing.T) {
+	in := input(t)
+	other := store.Node{ID: "n2", Name: "zbox", Arch: "amd64", Location: "home"}
+	in.Nodes = []store.Node{dcNode, other}
+	in.Current = []string{dcNode.ID}
+	for sn, s := range in.App.Services {
+		s.Placement.Node = "zbox"
+		in.App.Services[sn] = s
+	}
+	as, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(as) != 1 || as[other.ID] == nil {
+		t.Fatalf("assignments on %v, want only %s", slices.Collect(maps.Keys(as)), other.ID)
+	}
+
+	// One service that cannot run on the current node: the app is placed
+	// as if it had none, so the error is the one it always was.
+	in = input(t)
+	in.Nodes = []store.Node{dcNode, other}
+	in.Current = []string{dcNode.ID}
+	in.App.Services["worker"] = spec.Service{Kind: "service", Image: "worker:1", Placement: spec.Placement{Node: "zbox"}}
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "one machine") {
+		t.Fatalf("split app: err = %v", err)
+	}
+
+	// A current node that is no longer registered is ignored.
+	in = input(t)
+	in.Current = []string{"n-gone"}
+	as, _, err = Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(as) != 1 || as[dcNode.ID] == nil {
+		t.Fatalf("assignments on %v, want only %s", slices.Collect(maps.Keys(as)), dcNode.ID)
+	}
+}
