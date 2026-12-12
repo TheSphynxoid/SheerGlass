@@ -96,7 +96,7 @@ templ Approvals(p ApprovalsProps) {
 								<td>{ r.Agent }</td>
 								<td class="cell-muted whitespace-nowrap">{ r.Created }</td>
 								<td class="cell-muted whitespace-nowrap">{ r.Expires }</td>
-								<td class="cell-end whitespace-nowrap">
+								<td class="cell-end">
 									if r.CanDecide {
 										<a class="btn btn-primary" href={ templ.SafeURL("/approvals/" + r.ID) }>
 											@components.Icon("arrow-right")
