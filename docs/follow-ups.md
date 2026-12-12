@@ -626,10 +626,21 @@ listed.
   jobs of every org with stored specs, in one pass, with no per-org limit
   on how many run and no fair queue between orgs (needed for
   multi-tenant use).
-- **`TestBacksOffWhenPersistFails` is flaky under `-race`.** It counts
-  polls within 300 ms, which a loaded machine (other packages testing in
-  parallel) can push out of range. Fix: count from a fake clock or widen
-  the bounds.
+- **Some waits in tests still run on real time.** None can fail a test
+  by luck; each is either generous or checks that something does not
+  happen. Each would need a seam to be exact:
+  - copy and log idle is a connection deadline and an `AfterFunc`, not
+    the clock: the two "follow is not cut" tests rely on a 5 s idle
+    against gaps under 50 ms;
+  - the CLI's per-call run-follow timeouts are contexts:
+    `TestRunHungOutputCallTimesOutThenDetaches` widens them to seconds;
+  - the UI streams' tickers, the sparkline cache's TTL and the API's
+    followed-log recheck ticker: "stays open" and "queries shared" checks
+    wait short real times;
+  - the settings save lock and the Docker driver's apply lock have no
+    hook: "waits while the other applies" is a 300 ms absence check;
+  - `TestCloseCancelsTheBackoffWait` cannot fail, because the accept
+    backoff is capped at 1 s; it needs a backoff seam.
 - **A streak of skips is one record, dated at its first skip.** Skips
   from separate outages with no run between them merge, and `runs` does
   not say how long a streak lasted. Fix: keep a count and the last time on

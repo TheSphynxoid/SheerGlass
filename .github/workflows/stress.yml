@@ -1,0 +1,31 @@
+name: stress
+
+# A nightly stress pass: the race detector, each test several times, on
+# one CPU and on two. A test that depends on real time passing within a
+# window fails here first. It reports; it is never a required check.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    # internal/api alone takes several minutes a race run; six runs of
+    # every package fit well inside this.
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test -race -count=3 -cpu=1,2 -timeout 240m ./...
+        env:
+          CGO_ENABLED: "1"

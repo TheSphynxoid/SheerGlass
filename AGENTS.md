@@ -22,6 +22,12 @@ go vet ./... && GOOS=linux go vet ./cmd/... ./internal/upgrade/
 go test ./...
 ```
 
+No test depends on real time passing within a window. A wait for
+something to happen uses `testwait.For`; code with a deadline, timeout or
+interval takes a `clock.Clock`, and its tests use `clock.NewFake`. CI runs
+a nightly stress pass (`.github/workflows/stress.yml`): the race detector,
+each test several times, on one CPU and on two.
+
 Run all three before saying a change is done. Some tests guard more than
 code:
 
