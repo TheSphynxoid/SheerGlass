@@ -304,7 +304,9 @@ source, such as `import_roots: ["/data/galerie"]`, restart the agent, and
 empty it again when the imports are done. Whatever it says, imports never
 read `/etc`, `/root`, `/home`, `/proc`, `/sys`, `/dev`, `/boot`, `/run`,
 the agent's `state_dir`, the data root, `/var/lib/sheerglassd` or
-`/var/lib/sheerglass`.
+`/var/lib/sheerglass`. The copy is given to the volume's owner without
+following a symlink, even one the app swaps in while the import runs, so
+no host file changes owner.
 
 ## 7. Join the agent
 

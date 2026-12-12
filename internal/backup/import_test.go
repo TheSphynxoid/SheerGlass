@@ -192,11 +192,18 @@ func newImportHarness(t *testing.T) *importHarness {
 	// Sources (mediaSource) and the data root share this test's temporary
 	// parent directory.
 	h.s.ImportRoots = []string{filepath.Dir(h.root)}
-	h.s.Chown = func(path string, uid, gid int) error {
+	// The fake records every path under the directory it is given; the
+	// real ownTree is tested in owntree_linux_test.go.
+	h.s.OwnTree = func(dir string, uid, gid int) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		h.chowned[path] = fmt.Sprintf("%d:%d", uid, gid)
-		return nil
+		return filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			h.chowned[p] = fmt.Sprintf("%d:%d", uid, gid)
+			return nil
+		})
 	}
 	h.s.ReportImport = func(_ context.Context, r ImportResult) error {
 		h.mu.Lock()
