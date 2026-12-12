@@ -9,6 +9,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 const org = "default"
@@ -21,7 +22,7 @@ func (c *clock) add(d time.Duration) { c.t = c.t.Add(d) }
 
 func newStore(t *testing.T) (*Store, *store.Store, *audit.Log, *clock) {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := storetest.Open(t, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
