@@ -771,6 +771,8 @@ listed.
 
 - **A2b final review leftovers (each small; fail closed or cosmetic).**
   - A sent rename whose container gains a mount (a deploy adds a volume) before the agent confirms it is held for good: the agent refuses a mounted container's rename, no pass takes the sent target back, and the deploy never applies on that container (the server resends until `stuck`). Fix: clear a sent target whose container is now kept (`keptName`) and write its fragment back to its PriorName, as the dropped path does for unsent ones.
+  - A same-organisation name clash a node already holds is allowed by count, not by which apps hold it: with two clashed legacy apps of one organisation, one could stop using the name while another starts in the same compose and pass. Fix: compare the holding apps (the containers' `sheerglass.app` labels), not the count.
+  - The log line for a held same-organisation clash is written on every compose of that node (deploys, settings saves, capability changes). Fix: log it once per change of the clash set.
   - `platformEnv` (and `applyRecompose`) match `telemetry.node` by name among all nodes, not the default organisation's granted ones: another organisation's node that later takes that name gets OTLP env pointing at no collector. Fix: pass the default organisation's granted nodes.
   - `noteRenames` sets a node's rename flag back to true after a failed recompose (fail-safe: the poll answers 500 and retries). Fix: set it only once the recompose succeeds.
   - A deploy's in-transaction backup re-check includes the default organisation even when no node is shared, so its backups save makes another organisation's deploy retry. Fix: check only organisations on the composed nodes.
