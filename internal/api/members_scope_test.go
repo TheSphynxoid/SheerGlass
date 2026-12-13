@@ -205,11 +205,13 @@ func TestLastOrgOwnerKept(t *testing.T) {
 	}
 }
 
-// An older release reads members.role alone. From v0.16.0 the store writes
-// it "" for every set of bindings (one or two of the four roles on the
-// organisation, x or y; at most one organisation role and one role per
-// app), so a database an older release opened by mistake grants nobody
-// anything; a rollback restores the upgrade's snapshot instead.
+// A release before v0.15.0 reads members.role alone (v0.15.x reads the
+// bindings). From v0.16.0 the store writes it "" for every set of bindings
+// (one or two of the four roles on the organisation, x or y; at most one
+// organisation role and one role per app), so on a database such a
+// release opened by mistake a member added or changed since the upgrade
+// has no access at all; a rollback restores the upgrade's snapshot
+// instead.
 func TestRollbackFailsClosed(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()

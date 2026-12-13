@@ -322,4 +322,55 @@ func TestDefaultOrgCloudflareUnchangedAfterUpgrade(t *testing.T) {
 	if cnames["photos.example.net"] != tun+".cfargotunnel.com" {
 		t.Errorf("the domain set's record for photos.example.net: %q", cnames["photos.example.net"])
 	}
+
+	// M6: a zones save (now through zoneBoundary and assignedZoneDropped)
+	// goes through as on v0.15.3: a zone added, then dropped again.
+	snap, err := svc.snapshot(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zones := slices.Clone(snap.Cloudflare.Zones)
+	var net config.ZoneConf
+	for _, z := range zones {
+		if z.Name == "example.net" {
+			net = z
+		}
+	}
+	if net.ID == "" {
+		t.Fatalf("fixture zones %+v: no example.net", zones)
+	}
+	added := append(slices.Clone(zones), config.ZoneConf{ID: "33333333333333333333333333333333", Name: "extra.example"})
+	for _, zs := range [][]config.ZoneConf{added, zones} {
+		if _, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"cloudflare.zones": zs}), false); err != nil {
+			t.Fatalf("zones save %v after the upgrade: %v", zs, err)
+		}
+		now, err := svc.snapshot(ctx, org)
+		if err != nil || !slices.Equal(now.Cloudflare.Zones, zs) {
+			t.Errorf("zones after the save %+v, %v; want %+v", now.Cloudflare.Zones, err, zs)
+		}
+	}
+
+	// M6: dns delete (now through HostHolder) deletes a tagged record no
+	// app uses and refuses one in use, naming the app, as on v0.15.3.
+	cf.mu.Lock()
+	if cf.records == nil {
+		cf.records = map[string][]ingress.Record{}
+	}
+	cf.records[net.ID] = append(cf.records[net.ID],
+		ingress.Record{ID: "r-unused", ZoneID: net.ID, Name: "old.example.net", Type: "CNAME", Managed: true},
+		ingress.Record{ID: "r-photos", ZoneID: net.ID, Name: "photos.example.net", Type: "CNAME", Managed: true})
+	cf.mu.Unlock()
+	if err := svc.DeleteDNS(ctx, owner, net.ID, "r-unused"); err != nil {
+		t.Errorf("dns delete of an unused record after the upgrade: %v", err)
+	}
+	err = svc.DeleteDNS(ctx, owner, net.ID, "r-photos")
+	if kindOf(err) != KindConflict || !strings.Contains(err.Error(), "galerie") {
+		t.Errorf("dns delete of a record in use = %v, want a conflict naming galerie", err)
+	}
+	cf.mu.Lock()
+	deleted := slices.Clone(cf.deleted)
+	cf.mu.Unlock()
+	if !slices.Equal(deleted, []string{net.ID + "/r-unused"}) {
+		t.Errorf("deleted %v, want the unused record only", deleted)
+	}
 }

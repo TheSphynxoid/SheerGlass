@@ -706,13 +706,20 @@ func TestLogsHandlerCutsAClientThatReadsNothing(t *testing.T) {
 	l := nextLogs(t, f.node, f.nodeID)
 	line := "2026-12-07T10:00:00Z web " + strings.Repeat("x", 1000) + "\n"
 	body := io.LimitReader(repeatReader(line), 9<<20)
-	select {
-	case err := <-answerAsync(f.node, f.nodeID, l.ID, body):
-		if err == nil {
-			t.Error("the upload to a reader that reads nothing succeeded")
+	// Waited for as an event (testwait), not for a span of time: the cut
+	// comes from the handler's idle write deadline, however slow the box.
+	done := answerAsync(f.node, f.nodeID, l.ID, body)
+	var upErr error
+	testwait.For(t, "the upload's end once its reader reads nothing", func() bool {
+		select {
+		case upErr = <-done:
+			return true
+		default:
+			return false
 		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("a client that reads nothing still holds the read")
+	})
+	if upErr == nil {
+		t.Error("the upload to a reader that reads nothing succeeded")
 	}
 	// The handler is not left blocked on the client: its write timed out,
 	// so the response was aborted, not ended cleanly once the client reads.
