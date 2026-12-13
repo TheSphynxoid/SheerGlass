@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -343,6 +344,118 @@ func (v *Vault) Apps(ctx context.Context, sc *store.Scoped) ([]string, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// Rehome moves every secret of from's app to to's newName, re-encrypting
+// each with to's data key (made if missing) and its new AAD
+// (<to's org>/<newName>/<name>), keeping its source, set_by and set_at, and
+// deletes the source rows. It returns the names moved, sorted, and audits
+// nothing.
+//
+// It is store.RehomeApp's SecretsRehomer, and only that call reaches it
+// usefully: RehomeApp gives it two all-apps handles bound to one
+// transaction, after the app's rows are at their new home, and checks that
+// every secret moved. Rehome refuses to run before that (an app newName in
+// to, none called app in from), so it cannot move the secrets without the
+// rows. A pseudo-app (the platform's _platform and _accounts: the settings'
+// and the box's own secrets) is refused with store.ErrOutOfScope, as is a
+// handle on some apps only. Values are never in an error: a secret that
+// does not decrypt is named, with ErrDecrypt.
+func (v *Vault) Rehome(ctx context.Context, from, to *store.Scoped, app, newName string) ([]string, error) {
+	src, dst := from.Org(), to.Org()
+	if app == "" || newName == "" || strings.HasPrefix(app, "_") || strings.HasPrefix(newName, "_") {
+		return nil, fmt.Errorf("secrets: rehome %s/%s to %s/%s: a pseudo-app is not an app: %w", src, app, dst, newName, store.ErrOutOfScope)
+	}
+	if !from.AppSet().All || !to.AppSet().All {
+		return nil, fmt.Errorf("secrets: rehome %s/%s to %s/%s: needs handles on every app: %w", src, app, dst, newName, store.ErrOutOfScope)
+	}
+	if src == dst && app == newName {
+		return nil, fmt.Errorf("secrets: rehome %s/%s: the app is already there", src, app)
+	}
+	// The rows go first (store.RehomeApp): the app is to's newName now, and
+	// from has no app called app.
+	if _, err := to.AppIDByName(ctx, newName); err != nil {
+		return nil, fmt.Errorf("secrets: rehome %s/%s to %s/%s: the app is not there yet (store.RehomeApp moves it, then its secrets): %w",
+			src, app, dst, newName, err)
+	}
+	switch _, err := from.AppIDByName(ctx, app); {
+	case err == nil:
+		return nil, fmt.Errorf("secrets: rehome %s/%s to %s/%s: the app is still %s/%s (store.RehomeApp moves it, then its secrets)",
+			src, app, dst, newName, src, app)
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, fmt.Errorf("secrets: rehome %s/%s to %s/%s: %w", src, app, dst, newName, err)
+	}
+
+	type row struct {
+		name, source, by string
+		at               int64
+		ct               []byte
+	}
+	rows, err := from.Q().QueryContext(ctx, `SELECT name, ciphertext, source, set_by, set_at FROM secrets
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app ORDER BY name`,
+		sql.Named("app", app))
+	if err != nil {
+		return nil, fmt.Errorf("secrets: rehome %s/%s: load: %w", src, app, err)
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.name, &r.ct, &r.source, &r.by, &r.at); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("secrets: rehome %s/%s: load: %w", src, app, err)
+		}
+		all = append(all, r)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("secrets: rehome %s/%s: load: %w", src, app, err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("secrets: rehome %s/%s: load: %w", src, app, err)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+
+	srcKey, err := v.dataKey(ctx, from, false)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(srcKey)
+	dstKey, err := v.dataKey(ctx, to, true)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(dstKey)
+	names := make([]string, 0, len(all))
+	for _, r := range all {
+		// One plaintext at a time, as bytes, wiped once sealed again.
+		pt, err := open(srcKey, r.ct, secretAAD(src, app, r.name))
+		if err != nil {
+			return nil, fmt.Errorf("secrets: rehome: decrypt %s/%s/%s: %w", src, app, r.name, err)
+		}
+		ct, err := seal(dstKey, pt, secretAAD(dst, newName, r.name))
+		clear(pt)
+		if err != nil {
+			return nil, fmt.Errorf("secrets: rehome: encrypt %s/%s/%s: %w", dst, newName, r.name, err)
+		}
+		if _, err := to.Q().ExecContext(ctx, `INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at)
+			VALUES(@sg_org, @app, @name, @ct, @source, @by, @at)`,
+			sql.Named("app", newName), sql.Named("name", r.name), sql.Named("ct", ct),
+			sql.Named("source", r.source), sql.Named("by", r.by), sql.Named("at", r.at)); err != nil {
+			return nil, fmt.Errorf("secrets: rehome: store %s/%s/%s: %w", dst, newName, r.name, err)
+		}
+		names = append(names, r.name)
+	}
+	res, err := from.Q().ExecContext(ctx, `DELETE FROM secrets
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app`,
+		sql.Named("app", app))
+	if err != nil {
+		return nil, fmt.Errorf("secrets: rehome %s/%s: delete: %w", src, app, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != int64(len(all)) {
+		return nil, fmt.Errorf("secrets: rehome %s/%s: deleted %d of %d secrets: %v", src, app, n, len(all), err)
+	}
+	return names, nil
 }
 
 // Source is the vault bound to a handle, for a resolver that names the

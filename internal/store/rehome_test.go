@@ -99,7 +99,33 @@ var rehomeCut = time.Unix(0, 1000)
 // rehomeSeeded is how many rows each table holds for one app of the world.
 var rehomeSeeded = map[string]int{
 	"apps": 1, "specs": 2, "overrides": 1, "deployments": 1, "app_fragments": 2, "imports": 2, "runs": 2, "job_state": 1,
-	"approved_commands": 1, "objects": 2, "volume_usage": 2, "backup_runs": 2, "backup_requests": 2,
+	"approved_commands": 1, "objects": 2, "volume_usage": 2, "backup_runs": 2, "backup_requests": 2, "secrets": 1,
+}
+
+// rawSecrets is the rehome tests' SecretsRehomer: it moves the app's
+// secrets as they are (the vault, which re-encrypts them, imports the
+// store; internal/secrets tests the two together).
+type rawSecrets struct{}
+
+func (rawSecrets) Rehome(ctx context.Context, from, to *Scoped, app, newName string) ([]string, error) {
+	rows, err := from.st.q.QueryContext(ctx, `SELECT name FROM secrets WHERE org_id=? AND app=? ORDER BY name`, from.scope.org, app)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	_, err = from.st.q.ExecContext(ctx, `UPDATE secrets SET org_id=?, app=? WHERE org_id=? AND app=?`, to.scope.org, newName, from.scope.org, app)
+	return names, err
 }
 
 // rehomeRows is what a move of one app of the world changes: every row,
@@ -155,7 +181,7 @@ func appWhere(table, org, name, id, volume string) string {
 		return fmt.Sprintf("app_id='%s'", id)
 	case table == "volume_usage":
 		return fmt.Sprintf("name='%s'", volume)
-	case slices.Contains(rehomeByName, table) || table == "backup_runs":
+	case slices.Contains(rehomeByName, table) || table == "backup_runs" || table == "secrets":
 		return fmt.Sprintf("org_id='%s' AND app='%s'", org, name)
 	}
 	return ""
@@ -181,7 +207,7 @@ func rehomeIn(t *testing.T, s *Store, from, to, app, newName string) (Rehomed, e
 	var got Rehomed
 	var rerr error
 	if err := s.Tx(context.Background(), func(tx *Store) error {
-		got, rerr = RehomeApp(context.Background(), scopeAll(s, from).In(tx), scopeAll(s, to).In(tx), app, newName, rehomeCut)
+		got, rerr = RehomeApp(context.Background(), scopeAll(s, from).In(tx), scopeAll(s, to).In(tx), app, newName, rehomeCut, rawSecrets{})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -224,7 +250,7 @@ func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, or
 				if newOrg != org && r["repo_org"] == "" {
 					r["repo_org"] = org
 				}
-			case slices.Contains(rehomeByName, table):
+			case slices.Contains(rehomeByName, table) || table == "secrets":
 				r["app"] = newName
 			}
 			want = append(want, r)
@@ -238,7 +264,7 @@ func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, or
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("%s after the rehome:\n got %v\nwant %v", table, got, want)
 		}
-		if (slices.Contains(rehomeByName, table) || table == "backup_runs") && (org != newOrg || name != newName) {
+		if (slices.Contains(rehomeByName, table) || table == "backup_runs" || table == "secrets") && (org != newOrg || name != newName) {
 			if left := rowsWhere(t, s, table, appWhere(table, org, name, id, volume)); len(left) != 0 {
 				t.Errorf("%s still holds %d rows under %s/%s", table, len(left), org, name)
 			}
@@ -267,9 +293,10 @@ func appRows(t *testing.T, s *Store, org, name, id, volume string) map[string][]
 // is o2's store's now, as it was but for those two columns; objects keep
 // name, ref and app_id; the apps row keeps its id and its data identity
 // (o1, shop) and is names=final; its backup history follows it (see
-// TestRehomeKeepsBackupHistory). Every other row (o1's blog, o2's shop
-// and wiki, the organisations' own rows naming the app, and shop's
-// secrets, audit and bindings) is byte-identical.
+// TestRehomeKeepsBackupHistory), and its secrets follow it through the
+// SecretsRehomer. Every other row (o1's blog, o2's shop and wiki, the
+// organisations' own rows naming the app, and shop's audit and bindings)
+// is byte-identical.
 func TestRehomeMovesEveryRow(t *testing.T) {
 	s := seedRehome(t)
 	const id, vol = "id-o1-shop", "sg-o1-shop-data"
@@ -391,27 +418,27 @@ func TestRehomeNeedsOneTransaction(t *testing.T) {
 	ctx := context.Background()
 	before := protectedRows(t, s, func(string) string { return "1" })
 	o1, o2 := scopeAll(s, "o1"), scopeAll(s, "o2")
-	if _, err := RehomeApp(ctx, o1, o2, "shop", "store", rehomeCut); err == nil {
+	if _, err := RehomeApp(ctx, o1, o2, "shop", "store", rehomeCut, rawSecrets{}); err == nil {
 		t.Error("RehomeApp outside a transaction was accepted")
 	}
 	some := s.For(NewScope("o1", AppSet{IDs: []string{"id-o1-shop"}}))
 	if err := s.Tx(ctx, func(tx *Store) error {
-		if _, err := RehomeApp(ctx, o1.In(tx), o2, "shop", "store", rehomeCut); err == nil {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2, "shop", "store", rehomeCut, rawSecrets{}); err == nil {
 			t.Error("RehomeApp with one handle outside the transaction was accepted")
 		}
-		if _, err := RehomeApp(ctx, o1, o2.In(tx), "shop", "store", rehomeCut); err == nil {
+		if _, err := RehomeApp(ctx, o1, o2.In(tx), "shop", "store", rehomeCut, rawSecrets{}); err == nil {
 			t.Error("RehomeApp with the other handle outside the transaction was accepted")
 		}
-		if _, err := RehomeApp(ctx, some.In(tx), o2.In(tx), "shop", "store", rehomeCut); !errors.Is(err, ErrOutOfScope) {
+		if _, err := RehomeApp(ctx, some.In(tx), o2.In(tx), "shop", "store", rehomeCut, rawSecrets{}); !errors.Is(err, ErrOutOfScope) {
 			t.Errorf("RehomeApp from a handle on some apps = %v, want ErrOutOfScope", err)
 		}
-		if _, err := RehomeApp(ctx, o1.In(tx), s.For(NewScope("o2", AppSet{})).In(tx), "shop", "store", rehomeCut); !errors.Is(err, ErrOutOfScope) {
+		if _, err := RehomeApp(ctx, o1.In(tx), s.For(NewScope("o2", AppSet{})).In(tx), "shop", "store", rehomeCut, rawSecrets{}); !errors.Is(err, ErrOutOfScope) {
 			t.Errorf("RehomeApp to a handle on no app = %v, want ErrOutOfScope", err)
 		}
-		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "_platform", rehomeCut); !errors.Is(err, ErrOutOfScope) {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "_platform", rehomeCut, rawSecrets{}); !errors.Is(err, ErrOutOfScope) {
 			t.Errorf("RehomeApp onto a pseudo-app = %v, want ErrOutOfScope", err)
 		}
-		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "store", time.Time{}); err == nil {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "store", time.Time{}, rawSecrets{}); err == nil {
 			t.Error("RehomeApp with no cut-off for stale requests was accepted")
 		}
 		return nil
@@ -423,7 +450,7 @@ func TestRehomeNeedsOneTransaction(t *testing.T) {
 	// A failure after the rehome, in the same transaction, undoes it.
 	boom := errors.New("boom")
 	err := s.Tx(ctx, func(tx *Store) error {
-		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "store", rehomeCut); err != nil {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "store", rehomeCut, rawSecrets{}); err != nil {
 			return err
 		}
 		return boom
@@ -604,7 +631,7 @@ func TestRehomeKeepsBackupHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := s.Tx(ctx, func(tx *Store) error {
-			_, err := RehomeApp(ctx, o2.In(tx), o2.In(tx), "store", "market", rehomeCut)
+			_, err := RehomeApp(ctx, o2.In(tx), o2.In(tx), "store", "market", rehomeCut, rawSecrets{})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -620,4 +647,100 @@ func TestRehomeKeepsBackupHistory(t *testing.T) {
 			t.Errorf("a new o1 shop lists runs %q", got)
 		}
 	})
+}
+
+// secretsFunc is a SecretsRehomer made of a function.
+type secretsFunc func(ctx context.Context, from, to *Scoped, app, newName string) ([]string, error)
+
+func (f secretsFunc) Rehome(ctx context.Context, from, to *Scoped, app, newName string) ([]string, error) {
+	return f(ctx, from, to, app, newName)
+}
+
+// TestRehomeMovesSecretsOrNothing: the app's rows and its secrets move
+// together. RehomeApp needs a SecretsRehomer, calls it once the app is at
+// its new home, and refuses whatever it did unless every secret moved;
+// any failure in it, or after the rows moved, leaves every row as it was
+// even when the caller commits its transaction.
+func TestRehomeMovesSecretsOrNothing(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("boom")
+	moveThen := func(err error) secretsFunc {
+		return func(ctx context.Context, from, to *Scoped, app, newName string) ([]string, error) {
+			names, merr := rawSecrets{}.Rehome(ctx, from, to, app, newName)
+			if merr != nil {
+				return nil, merr
+			}
+			return names, err
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		secrets SecretsRehomer
+		want    error // nil: any error
+	}{
+		{"no rehomer", nil, nil},
+		{"rehomer fails after moving", moveThen(boom), boom},
+		{"rehomer moves nothing", secretsFunc(func(context.Context, *Scoped, *Scoped, string, string) ([]string, error) {
+			return []string{"S"}, nil
+		}), nil},
+		{"rehomer deletes the secrets", secretsFunc(func(ctx context.Context, from, to *Scoped, app, _ string) ([]string, error) {
+			_, err := from.st.q.ExecContext(ctx, `DELETE FROM secrets WHERE org_id=? AND app=?`, from.scope.org, app)
+			return []string{"S"}, err
+		}), nil},
+		{"rehomer names none", secretsFunc(func(ctx context.Context, from, to *Scoped, app, newName string) ([]string, error) {
+			_, err := rawSecrets{}.Rehome(ctx, from, to, app, newName)
+			return nil, err
+		}), nil},
+	} {
+		for _, to := range []string{"o1", "o2"} {
+			t.Run(c.name+" to "+to, func(t *testing.T) {
+				s := seedRehome(t)
+				before := protectedRows(t, s, func(string) string { return "1" })
+				var rerr error
+				if err := s.Tx(ctx, func(tx *Store) error {
+					_, rerr = RehomeApp(ctx, scopeAll(s, "o1").In(tx), scopeAll(s, to).In(tx), "shop", "store", rehomeCut, c.secrets)
+					return nil // committed whatever happened
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if rerr == nil || c.want != nil && !errors.Is(rerr, c.want) {
+					t.Fatalf("RehomeApp = %v, want a refusal (%v)", rerr, c.want)
+				}
+				checkUnchanged(t, c.name, before, protectedRows(t, s, func(string) string { return "1" }))
+			})
+		}
+	}
+
+	// The rehomer runs once, after the rows: the app is to's store, and
+	// from has no shop; a refusal before any write never calls it.
+	s := seedRehome(t)
+	calls := 0
+	spy := secretsFunc(func(ctx context.Context, from, to *Scoped, app, newName string) ([]string, error) {
+		calls++
+		if _, err := to.AppIDByName(ctx, newName); err != nil {
+			t.Errorf("the rehomer ran before the app was at its new home: %v", err)
+		}
+		if _, err := from.AppIDByName(ctx, app); !errors.Is(err, ErrNotFound) {
+			t.Errorf("the rehomer ran while from still had the app: %v", err)
+		}
+		return rawSecrets{}.Rehome(ctx, from, to, app, newName)
+	})
+	if err := s.Tx(ctx, func(tx *Store) error {
+		if _, err := RehomeApp(ctx, scopeAll(s, "o1").In(tx), scopeAll(s, "o2").In(tx), "shop", "wiki", rehomeCut, spy); !errors.Is(err, ErrAppExists) {
+			t.Errorf("RehomeApp onto wiki = %v, want ErrAppExists", err)
+		}
+		got, err := RehomeApp(ctx, scopeAll(s, "o1").In(tx), scopeAll(s, "o2").In(tx), "shop", "store", rehomeCut, spy)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(got.Secrets, []string{"S"}) || got.Rows["secrets"] != 1 {
+			t.Errorf("Rehomed secrets = %v, rows %d; want [S], 1", got.Secrets, got.Rows["secrets"])
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Errorf("the rehomer ran %d times, want once", calls)
+	}
 }

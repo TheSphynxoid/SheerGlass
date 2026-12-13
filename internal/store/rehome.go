@@ -29,18 +29,30 @@ var ErrDataNameTaken = errors.New("store: an app of the organisation already hol
 
 // Rehomed is what RehomeApp changed: the app's id, and the rows it changed
 // in each table it touches (0 where none), with the stale backup requests
-// it deleted under RowsStaleRequests.
+// it deleted under RowsStaleRequests; and the names of the secrets that
+// followed the app, sorted.
 type Rehomed struct {
-	AppID string
-	Rows  map[string]int
+	AppID   string
+	Rows    map[string]int
+	Secrets []string
+}
+
+// SecretsRehomer moves an app's secrets after its rows: secrets.Vault, which
+// re-encrypts each for its new organisation and name. RehomeApp calls it
+// with its own two handles, once the app's rows are at their new home, and
+// checks what it did; a caller cannot move the rows without the secrets.
+type SecretsRehomer interface {
+	// Rehome moves every secret of from's app to to's newName (none left
+	// under the old organisation and name) and returns their names.
+	Rehome(ctx context.Context, from, to *Scoped, app, newName string) ([]string, error)
 }
 
 // rehomeByName are the app-owned tables, by the app's name, whose rows
 // follow the app to its new organisation and name as they are. The backup
-// runs follow it too, renumbered on a move (rehomeRuns). The vault's
-// secrets (re-encrypted, a later step), the audit log (by the app's id)
-// and access (bindings, tokens, grants: revoked by the caller) are not
-// among them.
+// runs follow it too, renumbered on a move (rehomeRuns), and so do its
+// secrets, re-encrypted by the SecretsRehomer RehomeApp is given. The audit
+// log (by the app's id) and access (bindings, tokens, grants: revoked by
+// the caller) are not among them.
 var rehomeByName = []string{
 	"specs", "overrides", "deployments", "app_fragments", "imports", "runs", "job_state", "approved_commands",
 	"backup_requests",
@@ -48,7 +60,7 @@ var rehomeByName = []string{
 
 // rehomeNameHeld are the tables whose rows under a name, with no app of
 // that name, keep the name from being free: the rehomed ones, and the
-// vault's secrets, which a later step of the same transaction moves.
+// vault's secrets, which RehomeApp's SecretsRehomer moves.
 var rehomeNameHeld = append(slices.Clone(rehomeByName), "backup_runs", "secrets")
 
 // RehomeApp moves the app called app from from's organisation to to's,
@@ -70,21 +82,31 @@ var rehomeNameHeld = append(slices.Clone(rehomeByName), "backup_runs", "secrets"
 // repo_org: its snapshot is in the source organisation's repository, and
 // is never restored from the target's. Its unanswered backup requests made
 // at or before staleBefore (which no node is offered any more) are
-// deleted; its answered ones follow it. Nothing else is touched.
+// deleted; its answered ones follow it.
+//
+// Its secrets follow it last: secrets moves them (secrets.Vault, which
+// re-encrypts each for the target), through from and to, once every row
+// above is at the new home. RehomeApp then checks that none is left under
+// the old organisation and name and that as many are under the new one as
+// there were. Any failure after the first write (a secret that does not
+// decrypt, say) rolls back everything RehomeApp and secrets wrote, to a
+// savepoint, before the error is returned: the rows never move without
+// the secrets, nor the secrets without the rows, even if the caller then
+// commits. Nothing else is touched.
 //
 // Refused, changing nothing: newName already used in to's organisation, by
 // an app or by rows left under it (rehomeNameHeld; ErrAppExists, the app's
 // own name in its own organisation included); another app of to's
 // organisation holds this app's data name (ErrDataNameTaken); an
 // unanswered backup request of the app made after staleBefore
-// (ErrRequestInFlight); a zero staleBefore. An app that is not from's is
-// ErrNotFound.
+// (ErrRequestInFlight); a zero staleBefore; a nil secrets. An app that is
+// not from's is ErrNotFound.
 //
 // The UPDATEs assign org_id and the app column, which a handle refuses
 // (Scoped.Q); this function is the store's one exception for them
 // (storeExceptions), reached only with two all-apps handles in one
 // transaction.
-func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string, staleBefore time.Time) (Rehomed, error) {
+func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string, staleBefore time.Time, secrets SecretsRehomer) (Rehomed, error) {
 	if from == nil || to == nil || from.scope.org == "" || to.scope.org == "" {
 		return Rehomed{}, fmt.Errorf("%w: a rehome needs two handles on organisations", ErrOutOfScope)
 	}
@@ -102,6 +124,9 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string, stale
 	}
 	if staleBefore.IsZero() {
 		return Rehomed{}, errors.New("store: rehome app: the cut-off for stale backup requests is not set")
+	}
+	if secrets == nil {
+		return Rehomed{}, errors.New("store: rehome app: nothing to move the app's secrets (secrets.Vault)")
 	}
 	q := from.st.q
 	src, dst := from.scope.org, to.scope.org
@@ -148,6 +173,38 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string, stale
 		return Rehomed{}, ErrRequestInFlight
 	}
 
+	var nSecrets int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE org_id=? AND app=?`, src, app).Scan(&nSecrets); err != nil {
+		return Rehomed{}, fmt.Errorf("store: rehome app: %w", err)
+	}
+
+	// From the first write on, any failure rolls back to here: the rows
+	// and the secrets move together or not at all, whatever the caller
+	// does with its transaction after the error.
+	if _, err := q.ExecContext(ctx, `SAVEPOINT sg_rehome_app`); err != nil {
+		return Rehomed{}, fmt.Errorf("store: rehome app: %w", err)
+	}
+	out, err := rehomeWrites(ctx, from, to, q, src, dst, id, app, newName, staleBefore, nSecrets, secrets)
+	if err != nil {
+		if _, rerr := q.ExecContext(ctx, `ROLLBACK TO sg_rehome_app`); rerr != nil {
+			return Rehomed{}, errors.Join(err, fmt.Errorf("store: rehome app: roll back: %w", rerr))
+		}
+		if _, rerr := q.ExecContext(ctx, `RELEASE sg_rehome_app`); rerr != nil {
+			return Rehomed{}, errors.Join(err, fmt.Errorf("store: rehome app: release: %w", rerr))
+		}
+		return Rehomed{}, err
+	}
+	if _, err := q.ExecContext(ctx, `RELEASE sg_rehome_app`); err != nil {
+		return Rehomed{}, fmt.Errorf("store: rehome app: release: %w", err)
+	}
+	return out, nil
+}
+
+// rehomeWrites is RehomeApp's writes, after its refusals, inside its
+// savepoint (called only by it, on its transaction): the rows, then the
+// secrets through secrets, then the check that the secrets all moved.
+func rehomeWrites(ctx context.Context, from, to *Scoped, q Querier, src, dst, id, app, newName string,
+	staleBefore time.Time, nSecrets int, secrets SecretsRehomer) (Rehomed, error) {
 	out := Rehomed{AppID: id, Rows: map[string]int{}}
 	exec := func(table, stmt string, args ...any) error {
 		res, err := q.ExecContext(ctx, stmt, args...)
@@ -195,6 +252,27 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string, stale
 			return Rehomed{}, err
 		}
 	}
+
+	// The secrets, last: the app is at its new home now, which is what the
+	// vault checks before it moves anything.
+	names, err := secrets.Rehome(ctx, from, to, app, newName)
+	if err != nil {
+		return Rehomed{}, fmt.Errorf("store: rehome app: secrets: %w", err)
+	}
+	var left, there int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE org_id=? AND app=?`, src, app).Scan(&left); err != nil {
+		return Rehomed{}, fmt.Errorf("store: rehome app: secrets: %w", err)
+	}
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE org_id=? AND app=?`, dst, newName).Scan(&there); err != nil {
+		return Rehomed{}, fmt.Errorf("store: rehome app: secrets: %w", err)
+	}
+	if left != 0 || there != nSecrets || len(names) != nSecrets {
+		return Rehomed{}, fmt.Errorf("store: rehome app: secrets: %d of the app's %d secrets moved, %d left under the old name, %d named",
+			there, nSecrets, left, len(names))
+	}
+	out.Rows["secrets"] = nSecrets
+	out.Secrets = slices.Clone(names)
+	slices.Sort(out.Secrets)
 	return out, nil
 }
 
