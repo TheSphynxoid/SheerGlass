@@ -74,7 +74,7 @@ func (s *Service) publicQuietProblem(ctx context.Context, org string, snap *sett
 	if id == "" {
 		return "", "", nil
 	}
-	if gw, ok := s.edgeGW.get(org, id); !ok || gw != listenAddr(s.publicListen) {
+	if gw, ok := s.edgeGW.get(id); !ok || gw != listenAddr(s.publicListen) {
 		return "", "", nil // not routed: publicGatewayProblem says why
 	}
 	since := time.Unix(0, s.publicWatch.Load())

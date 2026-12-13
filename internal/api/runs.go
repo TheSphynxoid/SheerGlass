@@ -432,7 +432,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if err != nil {
 		return RunInfo{}, err
 	}
-	s.wake.notify(nodeKey(a.Org, setup.NodeID)) // the node fetches it now, not at its next poll
+	s.wake.notify(nodeKey(setup.NodeID)) // the node fetches it now, not at its next poll
 	return runInfo(run), nil
 }
 
@@ -738,7 +738,7 @@ func (s *Service) StopRun(ctx context.Context, a Actor, id string) error {
 		return err
 	}
 	s.wake.notify(runKey(a.Org, id))
-	s.wake.notify(nodeKey(a.Org, r.NodeID))
+	s.wake.notify(nodeKey(r.NodeID))
 	return nil
 }
 
@@ -783,7 +783,7 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 		}
 		limit = n
 	}
-	if !s.requireSealCapability(w, r, p.org, p.nodeID) {
+	if !s.requireSealCapability(w, r, p.nodeID) {
 		return
 	}
 	out, err := s.nodeRuns(r.Context(), s.nodeScope(p), limit)
@@ -805,13 +805,16 @@ func (s *Server) handleNodeRuns(w http.ResponseWriter, r *http.Request, p princi
 // resolves is finished as failed, its error naming names only.
 func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int) (NodeRuns, error) {
 	nodeID := nc.Node()
-	org, err := s.nodeOrg(ctx, nodeID)
+	orgs, err := nc.Orgs(ctx)
 	if err != nil {
 		return NodeRuns{}, err
 	}
-	// A node's fetch sweeps every app's lost runs, for SheerGlass.
-	if err := s.sweepLostRuns(ctx, s.systemScope(org), time.Now()); err != nil {
-		return NodeRuns{}, err
+	// A node's fetch sweeps every app's lost runs, for SheerGlass, in each
+	// organisation it serves.
+	for _, org := range orgs {
+		if err := s.sweepLostRuns(ctx, s.systemScope(org), time.Now()); err != nil {
+			return NodeRuns{}, err
+		}
 	}
 	pending, err := nc.PendingRuns(ctx)
 	if err != nil {
@@ -861,8 +864,8 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 		}
 		out.Runs = append(out.Runs, nr)
 	}
-	out.Copies = s.copies.take(org, nodeID) // last: a failure above loses none
-	out.Logs = s.logReads.take(org, nodeID)
+	out.Copies = s.copies.take(orgs, nodeID) // last: a failure above loses none
+	out.Logs = s.logReads.take(orgs, nodeID)
 	return out, nil
 }
 
@@ -880,7 +883,10 @@ func (s *Service) endRun(ctx context.Context, nc *store.NodeScoped, org, id, sta
 // prepareRun resolves r's container. why is set (names only, never a
 // value) when the run cannot be prepared; err is for store failures.
 func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, r store.Run, now time.Time) (NodeRun, string, error) {
-	ri, ok := inputs[r.App]
+	// Keyed by organisation and app: two organisations a node serves may
+	// each have an app of the name.
+	key := r.Org + "\x00" + r.App
+	ri, ok := inputs[key]
 	if !ok {
 		var err error
 		if ri, err = s.runInputs(ctx, s.systemScope(r.Org), r.App); err != nil {
@@ -891,7 +897,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 			log.Printf("sheerglassd: run %s: %v", r.ID, err)
 			return NodeRun{}, "could not prepare the run: internal error", nil
 		}
-		inputs[r.App] = ri
+		inputs[key] = ri
 	}
 	svc, ok := ri.app.Services[r.Service]
 	if !ok {
@@ -944,7 +950,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	// service's secrets, the run's own secrets and its --env values (not
 	// declared secret, but not for the wire in the clear either).
 	run.SecretEnv = slices.Sorted(maps.Keys(secretNames(c.SecretEnv, r.SecretNames, r.PendingEnv)))
-	pub, keyed, err := nodePublicKey(ctx, s.st, r.Org, r.NodeID)
+	pub, keyed, err := nodePublicKey(ctx, s.st, r.NodeID)
 	if err != nil {
 		return NodeRun{}, "", err
 	}
@@ -1058,11 +1064,11 @@ func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // finishRun records how the node's run ended, once (KindConflict after
-// that). It audits run.finished for runs an owner started (one-off or a
-// job run now) and for scheduled runs that failed or timed out.
+// that). It audits run.finished, in the run's organisation, for runs an
+// owner started (one-off or a job run now) and for scheduled runs that
+// failed or timed out.
 func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, id string, f RunFinish) error {
 	ctx = a.with(ctx)
-	org := a.Org
 	switch f.State {
 	case store.RunSucceeded, store.RunFailed, store.RunTimedOut, store.RunStopped:
 	default:
@@ -1073,6 +1079,7 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, 
 	if err != nil {
 		return err
 	}
+	org := r.Org
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := nc.In(tx).FinishRun(ctx, id, f.State, f.ExitCode, f.Error, time.Now()); err != nil {
 			return err

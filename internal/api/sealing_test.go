@@ -420,6 +420,7 @@ func TestRegistryLoginSealedForKeyedNode(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	const img = "ghcr.io/example/galerie-api@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	deployImage(t, f.owner, "api", img)
 	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"registry.pull_token": registryPullToken}), false); err != nil {
 		t.Fatal(err)
 	}

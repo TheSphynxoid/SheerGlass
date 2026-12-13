@@ -239,10 +239,10 @@ func TestRollingAuditsOnce(t *testing.T) {
 	if code, _, body := f.poll(t, g+1, true); code != http.StatusNoContent {
 		t.Fatalf("second rolling poll: %d %s", code, body)
 	}
-	if n := f.auditCount(t, "node.rolling"); n != 1 {
+	if n := f.platformCount(t, "node.rolling"); n != 1 {
 		t.Fatalf("%d node.rolling entries, want 1", n)
 	}
-	e, _ := findEntry(f.auditActions(t), "node.rolling")
+	e, _ := findEntry(f.platformActions(t), "node.rolling")
 	if e.Data["on"] != true || e.Target != f.nodeID {
 		t.Errorf("entry: target %q data %v", e.Target, e.Data)
 	}

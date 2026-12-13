@@ -146,10 +146,10 @@ func (l *liveLogs) ask(node, name string, sel NodeLogs, cs []NodeLogsContainer, 
 	req.Max = logsSlack
 	pl := newPending[NodeLogs, string](l.org, node, id, req)
 	n.pl, n.active, n.left, n.endedAt = pl, true, false, time.Time{}
-	n.version = l.s.follow.version(nodeKey(l.org, node))
+	n.version = l.s.follow.version(nodeKey(node))
 	n.old = false // read sets it again only when this ask is answered as a past read
 	l.s.logReads.add(pl)
-	l.s.wake.notify(nodeKey(l.org, node))
+	l.s.wake.notify(nodeKey(node))
 	l.wg.Add(1)
 	go l.source(n, pl, name, joined)
 }
@@ -615,7 +615,7 @@ func (tr *followTracker) check(ctx context.Context) {
 		}
 		// An agent that cannot follow is asked again only once the version
 		// it polls with changed (it was upgraded).
-		if st.old && tr.s.follow.version(nodeKey(tr.org, node)) == st.version {
+		if st.old && tr.s.follow.version(nodeKey(node)) == st.version {
 			continue
 		}
 		short := st.endedAt.Sub(tn.askedAt) < followSettled

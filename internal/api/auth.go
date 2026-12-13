@@ -69,7 +69,7 @@ const lastUsedEvery = time.Minute
 
 // principal is who a request acts as: its access in its org (bindings
 // and what narrows them) and the operator flag. A node principal has kind
-// kindNode and no access.
+// kindNode, its node and no org or access.
 type principal struct {
 	org, accountID, name string
 	tokenHash            string // of a personal token only
@@ -292,11 +292,8 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 		// caller's: the error names no token.
 		return principal{}, fmt.Errorf("api: node token lookup: %w", err)
 	}
-	// A node's organisation is its one grant, until the node handlers act
-	// for each organisation they serve (A2b Task 5 removes nodeOrg).
-	if p.org, err = s.nodeOrg(ctx, p.nodeID); err != nil {
-		return principal{}, err
-	}
+	// A node principal carries its node alone: a node is the box's, and
+	// each node handler takes the organisation from the record it acts on.
 	return p, nil
 }
 

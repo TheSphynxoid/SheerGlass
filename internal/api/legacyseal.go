@@ -502,22 +502,53 @@ func (u *uncheckedFrags) apps(org, node string) []string {
 	return out
 }
 
+// uncheckedApp reports whether a container labelled labels is of an app in
+// apps (org -> apps). One without an organisation label (made before
+// organisations) is matched by its app in any organisation: it fails
+// towards sealing.
+func uncheckedApp(apps map[string][]string, labels map[string]string) bool {
+	app := labels[resolve.LabelApp]
+	if org, ok := labels[resolve.LabelOrg]; ok && org != "" {
+		return slices.Contains(apps[org], app)
+	}
+	for _, as := range apps {
+		if slices.Contains(as, app) {
+			return true
+		}
+	}
+	return false
+}
+
+// onNode returns the apps unchecked on node, by organisation.
+func (u *uncheckedFrags) onNode(node string) map[string][]string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	out := map[string][]string{}
+	for org, nodes := range u.m {
+		if as := nodes[node]; len(as) > 0 {
+			out[org] = slices.Clone(as)
+		}
+	}
+	return out
+}
+
 // sealUnchecked seals, in a (a keyed node's assignment about to be served,
-// a fresh copy), every env value of the containers of apps whose fragment
-// on nodeID could not be checked and that hold no sealed value: they are
-// never served in the clear. Nothing stored and no config hash changes.
-func (s *Service) sealUnchecked(ctx context.Context, org, nodeID string, a *model.Assignment) error {
-	apps := s.unchecked.apps(org, nodeID)
+// a fresh copy), every env value of the containers of apps, of any
+// organisation, whose fragment on nodeID could not be checked and that hold
+// no sealed value: they are never served in the clear. Nothing stored and
+// no config hash changes.
+func (s *Service) sealUnchecked(ctx context.Context, nodeID string, a *model.Assignment) error {
+	apps := s.unchecked.onNode(nodeID) // org -> apps
 	if len(apps) == 0 {
 		return nil
 	}
-	pub, ok, err := nodePublicKey(ctx, s.st, org, nodeID)
+	pub, ok, err := nodePublicKey(ctx, s.st, nodeID)
 	if err != nil || !ok {
 		return err
 	}
 	for i := range a.Containers {
 		c := &a.Containers[i]
-		if !slices.Contains(apps, c.Labels[resolve.LabelApp]) || len(c.Sealed) > 0 || len(c.Env) == 0 {
+		if !uncheckedApp(apps, c.Labels) || len(c.Sealed) > 0 || len(c.Env) == 0 {
 			continue
 		}
 		c.Env = maps.Clone(c.Env)

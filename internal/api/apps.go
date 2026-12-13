@@ -553,7 +553,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return DeployResponse{}, err
 	}
 	for _, nodeID := range slices.Sorted(maps.Keys(gens)) {
-		s.wakeNode(ctx, nodeID)
+		s.wakeNode(nodeID)
 	}
 	if boxIng := in.box.nodeID; boxIng != "" && s.edgeGW.epoch() != gwEpoch {
 		// A gateway moved during the deploy: decide the route again from

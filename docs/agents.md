@@ -1573,7 +1573,8 @@ like the box's own updates, installs it the way `sheerglassd upgrade`
 installs an agent (backup, release directory, link), restarts the agent and
 waits up to 2 minutes for it to reach the server, else swaps back. The
 outcome is audited as `upgrade.completed`, `upgrade.rolled_back` or
-`upgrade.failed`, with the node id as target. A node follows only with
+`upgrade.failed`, with the node id as target, in the platform log
+(`sheerglass platform audit`, as every node's own entries, `node.*`). A node follows only with
 `/etc/sheerglass/release.yaml` (`sheerglass-agent release-config`), only
 from an agent that is itself a release (not `dev`) and sends its version
 (this release on), and never to a version whose self-upgrade rolled back

@@ -237,15 +237,15 @@ func (nc *NodeScoped) NodeKey(ctx context.Context) (publicKey, keyID string, err
 }
 
 // NodeRequest is an on-demand request queued for a node: a backup run or
-// check (Kind) or an import (Spec, its JSON).
+// check (Kind) or an import (Spec, its JSON), of organisation Org's app.
 type NodeRequest struct {
-	ID, App, Resource, Kind, Spec string
+	ID, Org, App, Resource, Kind, Spec string
 }
 
 // PendingBackupRequests lists the node's backup requests not yet done and
 // made after since, oldest first.
 func (nc *NodeScoped) PendingBackupRequests(ctx context.Context, since time.Time) ([]NodeRequest, error) {
-	rows, err := nc.Q().QueryContext(ctx, `SELECT id, app, resource, kind FROM backup_requests
+	rows, err := nc.Q().QueryContext(ctx, `SELECT id, org_id, app, resource, kind FROM backup_requests
 		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND done_at=0 AND created_at>@since ORDER BY created_at, rowid`,
 		sql.Named("since", since.UnixNano()))
 	if err != nil {
@@ -255,7 +255,7 @@ func (nc *NodeScoped) PendingBackupRequests(ctx context.Context, since time.Time
 	var out []NodeRequest
 	for rows.Next() {
 		var r NodeRequest
-		if err := rows.Scan(&r.ID, &r.App, &r.Resource, &r.Kind); err != nil {
+		if err := rows.Scan(&r.ID, &r.Org, &r.App, &r.Resource, &r.Kind); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -263,12 +263,13 @@ func (nc *NodeScoped) PendingBackupRequests(ctx context.Context, since time.Time
 	return out, rows.Err()
 }
 
-// FinishBackupRequest marks the node's backup request id done at at; a
-// request already done, unknown or another node's is left as it is.
-func (nc *NodeScoped) FinishBackupRequest(ctx context.Context, id string, at time.Time) error {
+// FinishBackupRequest marks the node's backup request id of org done at
+// at; a request already done, unknown, another node's or another
+// organisation's is left as it is.
+func (nc *NodeScoped) FinishBackupRequest(ctx context.Context, org, id string, at time.Time) error {
 	_, err := nc.Q().ExecContext(ctx, `UPDATE backup_requests SET done_at=@at
-		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id AND done_at=0`,
-		sql.Named("at", at.UnixNano()), sql.Named("id", id))
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND org_id=@org AND node_id=@sg_node AND id=@id AND done_at=0`,
+		sql.Named("at", at.UnixNano()), sql.Named("org", org), sql.Named("id", id))
 	return err
 }
 
@@ -312,7 +313,7 @@ func (sc *Scoped) PutBackupRun(ctx context.Context, r BackupRun) error {
 // PendingImports lists the node's imports not yet reported and asked for
 // after since, oldest first.
 func (nc *NodeScoped) PendingImports(ctx context.Context, since time.Time) ([]NodeRequest, error) {
-	rows, err := nc.Q().QueryContext(ctx, `SELECT id, app, resource, spec FROM imports
+	rows, err := nc.Q().QueryContext(ctx, `SELECT id, org_id, app, resource, spec FROM imports
 		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND done_at=0 AND created_at>@since ORDER BY created_at, rowid`,
 		sql.Named("since", since.UnixNano()))
 	if err != nil {
@@ -322,7 +323,7 @@ func (nc *NodeScoped) PendingImports(ctx context.Context, since time.Time) ([]No
 	var out []NodeRequest
 	for rows.Next() {
 		var r NodeRequest
-		if err := rows.Scan(&r.ID, &r.App, &r.Resource, &r.Spec); err != nil {
+		if err := rows.Scan(&r.ID, &r.Org, &r.App, &r.Resource, &r.Spec); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

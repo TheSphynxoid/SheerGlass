@@ -119,7 +119,7 @@ func TestNoRenameSentWithoutCapability(t *testing.T) {
 	if code != http.StatusNoContent {
 		t.Fatalf("poll without rename=1: %d %s, want nothing new", code, body)
 	}
-	if n := f.auditCount(t, "node.renames"); n != 0 {
+	if n := f.platformCount(t, "node.renames"); n != 0 {
 		t.Fatalf("%d node.renames entries before any poll said rename=1", n)
 	}
 
@@ -139,10 +139,10 @@ func TestNoRenameSentWithoutCapability(t *testing.T) {
 	if code, _, body := f.pollCaps(t, g, true); code != http.StatusNoContent {
 		t.Fatalf("second rename poll: %d %s", code, body)
 	}
-	if n := f.auditCount(t, "node.renames"); n != 1 {
+	if n := f.platformCount(t, "node.renames"); n != 1 {
 		t.Fatalf("%d node.renames entries, want 1", n)
 	}
-	e, _ := findEntry(f.auditActions(t), "node.renames")
+	e, _ := findEntry(f.platformActions(t), "node.renames")
 	if e.Data["on"] != true || e.Target != f.nodeID {
 		t.Errorf("entry: target %q data %v", e.Target, e.Data)
 	}

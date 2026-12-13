@@ -133,7 +133,7 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 	if err != nil {
 		return nil, err
 	}
-	pub, direct, err := s.gatePublic(ctx, def, ingNode, s.publicEntry(def, snap), direct)
+	pub, direct, err := s.gatePublic(ctx, ingNode, s.publicEntry(def, snap), direct)
 	if err != nil {
 		return nil, err
 	}

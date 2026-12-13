@@ -66,7 +66,7 @@ func TestReportedGatewayOutlivesARestart(t *testing.T) {
 	}
 
 	s := restarted(f, file)
-	gw, ok := s.edgeGW.get(org, f.nodeID)
+	gw, ok := s.edgeGW.get(f.nodeID)
 	if !ok || gw.String() != "10.254.254.1" {
 		t.Fatalf("after a restart: gateway %v known %v", gw, ok)
 	}
@@ -80,8 +80,8 @@ func TestReportedGatewayOutlivesARestart(t *testing.T) {
 		}
 	}
 	// A later report still moves it, and is kept.
-	s.edgeGW.note(org, f.nodeID, "10.254.254.128")
-	if gw, _ := restarted(f, file).edgeGW.get(org, f.nodeID); gw.String() != "10.254.254.128" {
+	s.edgeGW.note(f.nodeID, "10.254.254.128")
+	if gw, _ := restarted(f, file).edgeGW.get(f.nodeID); gw.String() != "10.254.254.128" {
 		t.Errorf("a report after the restart was not kept: %v", gw)
 	}
 }
@@ -92,7 +92,7 @@ func TestNoOrBadGatewaysFileIsUnknown(t *testing.T) {
 	dir := t.TempDir()
 	var g reportedGateways
 	g.load(filepath.Join(dir, "missing.json"))
-	if _, ok := g.get(org, "n"); ok {
+	if _, ok := g.get("n"); ok {
 		t.Error("known from a missing file")
 	}
 	bad := filepath.Join(dir, EdgeGatewaysFile)
@@ -101,7 +101,7 @@ func TestNoOrBadGatewaysFileIsUnknown(t *testing.T) {
 	}
 	var g2 reportedGateways
 	g2.load(bad)
-	if _, ok := g2.get(org, "n"); ok {
+	if _, ok := g2.get("n"); ok {
 		t.Error("known from a malformed file")
 	}
 	if err := os.WriteFile(bad, []byte(`{"gateways":[{"org":"default","node":"n","gateway":"fe80::1"},{"org":"default","node":"m","gateway":"10.0.0.1"}]}`), 0o600); err != nil {
@@ -109,10 +109,10 @@ func TestNoOrBadGatewaysFileIsUnknown(t *testing.T) {
 	}
 	var g3 reportedGateways
 	g3.load(bad)
-	if _, ok := g3.get("default", "n"); ok {
+	if _, ok := g3.get("n"); ok {
 		t.Error("an IPv6 gateway was taken")
 	}
-	if a, ok := g3.get("default", "m"); !ok || a.String() != "10.0.0.1" {
+	if a, ok := g3.get("m"); !ok || a.String() != "10.0.0.1" {
 		t.Errorf("m: %v %v", a, ok)
 	}
 }
@@ -232,14 +232,14 @@ func TestFailedGatewaySaveLeavesNoStaleFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), EdgeGatewaysFile)
 	f, _ := publicFixtureWith(t, time.Second, func(o *fixtureConf) { o.EdgeGatewaysFile = file })
 	reportGateway(t, f, "10.254.254.128")
-	if gw, ok := restarted(f, file).edgeGW.get(org, f.nodeID); !ok || gw.String() != "10.254.254.128" {
+	if gw, ok := restarted(f, file).edgeGW.get(f.nodeID); !ok || gw.String() != "10.254.254.128" {
 		t.Fatalf("fixture: kept %v %v", gw, ok)
 	}
 	old := writeGateways
 	writeGateways = func(string, []byte) error { return os.ErrPermission }
 	t.Cleanup(func() { writeGateways = old })
 	reportGateway(t, f, "10.254.254.1")
-	if gw, ok := restarted(f, file).edgeGW.get(org, f.nodeID); ok {
+	if gw, ok := restarted(f, file).edgeGW.get(f.nodeID); ok {
 		t.Errorf("after a failed save the next start trusts %v", gw)
 	}
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
@@ -248,8 +248,8 @@ func TestFailedGatewaySaveLeavesNoStaleFile(t *testing.T) {
 }
 
 // Only the public entry's own route moving restarts the quiet window: a
-// gateway change of another node, or of a node of another org, does not
-// hide the warning.
+// gateway change of another node does not hide the warning. (A gateway is
+// a node's, whichever organisations it serves.)
 func TestOnlyTheIngressNodeRestartsTheQuietWindow(t *testing.T) {
 	act := &PublicActivity{}
 	f, clock := publicFixtureWith(t, time.Second, func(o *fixtureConf) { o.PublicActivity = act })
@@ -259,8 +259,7 @@ func TestOnlyTheIngressNodeRestartsTheQuietWindow(t *testing.T) {
 	clock.Add(11 * time.Minute)
 	s := f.srv.Service()
 	ctx := context.Background()
-	s.noteEdgeGateway(ctx, org, "another-node", "10.0.0.1")
-	s.noteEdgeGateway(ctx, "another-org", f.nodeID, "10.0.0.2")
+	s.noteEdgeGateway(ctx, "another-node", "10.0.0.1")
 	if msg := warningOf(t, f, WarnPublicEntryNoRequest); msg == "" {
 		t.Error("another node's gateway change restarted the quiet window")
 	}

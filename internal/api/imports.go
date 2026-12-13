@@ -161,30 +161,30 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if busy != "" {
 		return ImportResponse{}, serviceErr(KindConflict, "import %s into %s/%s is still pending", busy, app, resource)
 	}
-	s.wake.notify(nodeKey(a.Org, nodeID)) // the node fetches it now, not at its next poll
+	s.wake.notify(nodeKey(nodeID)) // the node fetches it now, not at its next poll
 	return ImportResponse{RequestID: id}, nil
 }
 
 // importRow is one stored import.
 type importRow struct {
-	id, node, app, resource string
-	spec                    backup.ImportSpec
-	created, done           int64
-	ok                      bool
-	errText, result         string
+	org, id, node, app, resource string
+	spec                         backup.ImportSpec
+	created, done                int64
+	ok                           bool
+	errText, result              string
 }
 
 // nodeImportRow is import id of nc's node: another node's import is
 // store.ErrNotFound, as an unknown one is.
 func nodeImportRow(ctx context.Context, nc *store.NodeScoped, id string) (*importRow, error) {
-	return scanImportRow(nc.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+	return scanImportRow(nc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec, created_at, done_at, ok, error, result
 		FROM imports WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)), id)
 }
 
 // scopedImportRow is importRow through sc: an import of an app outside sc
 // is store.ErrNotFound, as an unknown one is.
 func scopedImportRow(ctx context.Context, sc *store.Scoped, id string) (*importRow, error) {
-	return scanImportRow(sc.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+	return scanImportRow(sc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec, created_at, done_at, ok, error, result
 		FROM imports WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
 		sql.Named("id", id)), id)
 }
@@ -193,7 +193,7 @@ func scopedImportRow(ctx context.Context, sc *store.Scoped, id string) (*importR
 func scanImportRow(row *sql.Row, id string) (*importRow, error) {
 	var ir importRow
 	var spec string
-	err := row.Scan(&ir.id, &ir.node, &ir.app, &ir.resource, &spec,
+	err := row.Scan(&ir.org, &ir.id, &ir.node, &ir.app, &ir.resource, &spec,
 		&ir.created, &ir.done, &ir.ok, &ir.errText, &ir.result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
@@ -320,7 +320,8 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			data["files"], data["bytes"] = res.Files, res.Bytes
 			data["source_files"], data["source_bytes"] = res.SourceFiles, res.SourceBytes
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "import." + ir.spec.Kind,
+		// Audited in the import's own organisation: the node serves several.
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: ir.org, Actor: p.actor(), Action: "import." + ir.spec.Kind,
 			Target: ir.app + "/" + ir.resource, App: ir.app, Data: data})
 		return err
 	})
@@ -348,7 +349,7 @@ func (s *Server) pendingImports(ctx context.Context, nc *store.NodeScoped) ([]Ba
 		if err := json.Unmarshal([]byte(r.Spec), &im); err != nil {
 			return nil, fmt.Errorf("import %s: spec: %w", r.ID, err)
 		}
-		out = append(out, BackupRequest{ID: r.ID, App: r.App, Resource: r.Resource, Kind: backup.KindImport, Import: &im})
+		out = append(out, BackupRequest{ID: r.ID, Org: r.Org, App: r.App, Resource: r.Resource, Kind: backup.KindImport, Import: &im})
 	}
 	return out, nil
 }

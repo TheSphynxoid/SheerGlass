@@ -23,11 +23,18 @@ import (
 // replaces its stored usage. A capped volume at its cap refuses new deploys
 // of its app; status shows every app volume with its level.
 
-// putVolumeUsage replaces org's stored volume usage of nc's node with
-// vols, keeping only volumes in the node's current assignment. nc is bound
-// to the report's transaction.
-func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, org string, vols []VolumeUsage, at time.Time) error {
-	var keep []store.VolumeUsage
+// putVolumeUsage replaces the stored volume usage of nc's node with vols,
+// in each organisation the node is granted to: each volume goes to the
+// organisation whose recorded object it is (ObjectOwners), and only a
+// volume in the node's current assignment counts. A volume no granted
+// organisation has recorded is dropped. nc is bound to the report's
+// transaction.
+func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, vols []VolumeUsage, at time.Time) error {
+	orgs, err := nc.Orgs(ctx)
+	if err != nil {
+		return err
+	}
+	byOrg := map[string][]store.VolumeUsage{}
 	body, _, err := nc.Assignment(ctx)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -43,13 +50,30 @@ func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, org string, vols 
 		for _, v := range a.Volumes {
 			assigned[v.Name] = true
 		}
+		var held []string
 		for _, v := range vols {
 			if assigned[v.Name] {
-				keep = append(keep, store.VolumeUsage{Name: v.Name, UsedBytes: v.UsedBytes, CapBytes: v.CapBytes})
+				held = append(held, v.Name)
 			}
 		}
+		owners, err := nc.ObjectOwners(ctx, held)
+		if err != nil {
+			return err
+		}
+		for _, v := range vols {
+			o, ok := owners[v.Name]
+			if !assigned[v.Name] || !ok || o.Kind != string(names.Volume) {
+				continue
+			}
+			byOrg[o.Org] = append(byOrg[o.Org], store.VolumeUsage{Name: v.Name, UsedBytes: v.UsedBytes, CapBytes: v.CapBytes})
+		}
 	}
-	return nc.PutVolumeUsage(ctx, org, keep, at)
+	for _, org := range orgs {
+		if err := nc.PutVolumeUsage(ctx, org, byOrg[org], at); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // volumeUsed is the highest use any node of sc's organisation reported

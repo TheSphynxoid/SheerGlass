@@ -200,7 +200,7 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	// The owner leaving wakes a read blocked on a slow node at once.
 	stopAfter := context.AfterFunc(ctx, func() { pr.CloseWithError(errCopyOwnerGone) })
 	defer stopAfter()
-	s.wake.notify(nodeKey(a.Org, node))
+	s.wake.notify(nodeKey(node))
 
 	wait := s.copyWait
 	if wait <= 0 {
@@ -299,7 +299,12 @@ func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p prin
 		writeError(w, http.StatusBadRequest, "X-SheerGlass-Kind must be file or tar, or X-SheerGlass-Error set")
 		return
 	}
-	pc := s.copies.claim(p.org, p.nodeID, r.PathValue("copy"), ans)
+	orgs, err := s.nodeScope(p).Orgs(r.Context())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	pc := s.copies.claim(orgs, p.nodeID, r.PathValue("copy"), ans)
 	if pc == nil {
 		writeError(w, http.StatusNotFound, "no such copy")
 		return
@@ -311,7 +316,7 @@ func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p prin
 	}
 	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
 	body := &idleReader{r: http.MaxBytesReader(w, r.Body, pc.req.Max+copySlack), rc: http.NewResponseController(w), idle: s.idle()}
-	_, err := io.Copy(pc.pw, body)
+	_, err = io.Copy(pc.pw, body)
 	var tooBig *http.MaxBytesError
 	switch {
 	case err == nil:

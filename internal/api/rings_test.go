@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -77,7 +78,8 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
 	b, bID := registerNodeNamed(t, f, "box2")
-	if _, err := f.st.CreateOrg(ctx, "acme", "Acme"); err != nil {
+	acme, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
 		t.Fatal(err)
 	}
 	joinTok, err := CreateJoinToken(ctx, f.st, f.log, "acme", "sheerglass", "")
@@ -266,6 +268,236 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 	}
 	if err != nil || !slices.Equal(ids, []string{bkp, imp2}) {
 		t.Errorf("node A's requests: %v %v, want %s then %s", ids, err, bkp, imp2)
+	}
+
+	sharedNodeWork(t, f, acme.ID, []nodeCaller{{"node sharing both organisations", bID, b.Token}, {"node of acme alone", cID, cTok}})
+}
+
+// nodeCaller is a node token and its node's id.
+type nodeCaller struct{ name, id, token string }
+
+// acmeGalerieSpec is acme's galerie, an app of the default organisation's
+// app's name, placed on box (node A) with a database.
+const acmeGalerieSpec = `name: galerie
+services:
+  api:
+    image: nginx:1.27
+    env:
+      DATABASE_URL: ${resources.db.url}
+    placement:
+      node: box
+resources:
+  db:
+    postgres: "17"
+`
+
+// sharedNodeWork is TestNodeRoutesActOnlyOnOwnWork on a node several
+// organisations share: node A (f's) and the callers' nodes are granted to
+// acme too, and acme's galerie runs on A. acme's run, import, restore from
+// a backup and backup result there are A's to answer, each recorded in
+// acme's organisation; no caller, of either organisation, reaches them.
+func sharedNodeWork(t *testing.T, f *fixture, acme string, callers []nodeCaller) {
+	t.Helper()
+	ctx := context.Background()
+	for _, c := range append([]nodeCaller{{"A", f.nodeID, ""}}, callers...) {
+		if err := f.st.GrantNode(ctx, c.id, acme, "test", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.srv.Service().SaveSettings(ctx, OwnerActor(acme, SourceCLI), settingsRequest(t, map[string]any{
+		"domain": "acme.test", "registry": "ghcr.io/acme"}), false); err != nil {
+		t.Fatal(err)
+	}
+	deployAs(t, f, acme, "galerie", acmeGalerieSpec, nil)
+	markDoneIn(t, f, acme, "galerie")
+	svc, owner := f.srv.Service(), OwnerActor(acme, SourceCLI)
+	run, err := svc.StartRun(ctx, owner, "galerie", RunRequest{Service: "api", Command: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nr, err := f.node.NodeRuns(ctx, f.nodeID, 8); err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != run.ID {
+		t.Fatalf("node A's runs %+v %v, want acme's %s", nr, err, run.ID)
+	}
+	bkp, err := svc.RunBackup(ctx, owner, BackupRunRequest{App: "galerie", Resource: "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp, err := svc.Import(ctx, owner, "galerie", "db", pgImportReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A's requests: acme's, each naming acme, beside the default
+	// organisation's of the same app, resource and kind.
+	ofAcme := func() []BackupRequest {
+		t.Helper()
+		reqs, err := f.node.BackupRequests(ctx, f.nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []BackupRequest
+		for _, q := range reqs {
+			switch {
+			case q.Org == acme:
+				out = append(out, q)
+			case q.Org != org:
+				t.Errorf("request %s names %q", q.ID, q.Org)
+			}
+		}
+		return out
+	}
+	if reqs := ofAcme(); len(reqs) != 2 || reqs[0].ID != bkp.RequestID || reqs[1].ID != imp.RequestID {
+		t.Fatalf("node A's requests of acme %+v, want its backup and import", reqs)
+	}
+	for _, c := range callers {
+		cl := testClient(t, f.http.URL, c.token)
+		if nr, err := cl.NodeRuns(ctx, c.id, 8); err != nil || len(nr.Runs) != 0 {
+			t.Errorf("the %s's run fetch: %+v %v, want nothing of node A's", c.name, nr, err)
+		}
+		if rs, err := cl.BackupRequests(ctx, c.id); err != nil || len(rs) != 0 {
+			t.Errorf("the %s's requests: %+v %v, want nothing of node A's", c.name, rs, err)
+		}
+	}
+
+	result := BackupResult{Org: acme, RequestID: bkp.RequestID, App: "galerie", Resource: "db", Target: "local", Kind: backup.KindBackup, OK: true, At: time.Now().UTC()}
+	importRes := ImportResult{RequestID: imp.RequestID, App: "galerie", Resource: "db", Kind: backup.ImportPostgres, OK: true}
+	refused := func(what string, cases map[string]string) {
+		t.Helper()
+		for pattern, body := range cases {
+			method, tmpl, _ := strings.Cut(pattern, " ")
+			for _, c := range callers {
+				own := strings.Replace(tmpl, "{id}", c.id, 1)
+				if got := nodeCall(t, f, method, own, c.token, body, nil); got < 400 || got >= 500 {
+					t.Errorf("%s: %s as the %s under its own id: %d, want a refusal", what, pattern, c.name, got)
+				}
+				theirs := strings.Replace(tmpl, "{id}", f.nodeID, 1)
+				if got := nodeCall(t, f, method, theirs, c.token, body, nil); got != http.StatusForbidden {
+					t.Errorf("%s: %s as the %s under node A's id: %d, want 403", what, pattern, c.name, got)
+				}
+			}
+		}
+	}
+	refused("acme's work", map[string]string{
+		"POST /v1/nodes/{id}/runs/" + run.ID + "/started":         "",
+		"POST /v1/nodes/{id}/runs/" + run.ID + "/output?offset=0": "x",
+		"POST /v1/nodes/{id}/runs/" + run.ID + "/finish":          `{"state":"failed"}`,
+		"POST /v1/nodes/{id}/imports":                             toJSON(t, importRes),
+		"POST /v1/nodes/{id}/backups":                             toJSON(t, result),
+	})
+	backupRuns := func(orgID string) int {
+		var n int
+		if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_runs WHERE org_id=?`, orgID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	defaultRuns := backupRuns(org)
+	if n := backupRuns(acme); n != 0 {
+		t.Fatalf("acme has %d backup runs after the refusals", n)
+	}
+	if row, err := allApps(f.st, acme).Run(ctx, run.ID); err != nil || row.State != store.RunQueued || row.OutputLen != 0 {
+		t.Fatalf("acme's run after the refusals: %+v %v", row, err)
+	}
+
+	// Node A answers each, as acme's.
+	if err := f.node.RunStarted(ctx, f.nodeID, run.ID); err != nil {
+		t.Errorf("node A starting acme's run: %v", err)
+	}
+	if err := f.node.FinishRun(ctx, f.nodeID, run.ID, RunFinish{State: store.RunFailed}); err != nil {
+		t.Errorf("node A finishing acme's run: %v", err)
+	}
+	if err := f.node.ReportImport(ctx, f.nodeID, importRes); err != nil {
+		t.Errorf("node A's import result for acme: %v", err)
+	}
+	if err := f.node.BackupResult(ctx, f.nodeID, result); err != nil {
+		t.Errorf("node A's backup result for acme: %v", err)
+	}
+	if row, err := allApps(f.st, acme).Run(ctx, run.ID); err != nil || row.State != store.RunFailed {
+		t.Errorf("acme's run: %+v %v, want failed", row, err)
+	}
+	if n := backupRuns(acme); n != 1 {
+		t.Errorf("acme's backup runs: %d, want 1", n)
+	}
+	if n := backupRuns(org); n != defaultRuns {
+		t.Errorf("the default organisation's backup runs: %d, want %d", n, defaultRuns)
+	}
+	// The default organisation's result of the same app and resource, from
+	// the same node, is the default organisation's.
+	own := result
+	own.Org, own.RequestID = org, ""
+	if err := f.node.BackupResult(ctx, f.nodeID, own); err != nil {
+		t.Errorf("node A's backup result for the default organisation: %v", err)
+	}
+	if n, m := backupRuns(org), backupRuns(acme); n != defaultRuns+1 || m != 1 {
+		t.Errorf("backup runs: %d of the default organisation, %d of acme; want %d, 1", n, m, defaultRuns+1)
+	}
+	if reqs := ofAcme(); len(reqs) != 0 {
+		t.Errorf("node A's requests of acme after its answers: %+v, want none", reqs)
+	}
+
+	// A restore from a backup on the shared node: queued naming acme, and
+	// reported by A alone.
+	rest, err := svc.Import(ctx, owner, "galerie", "db", ImportRequest{FromBackup: backup.LocalTarget, Replace: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqs := ofAcme(); len(reqs) != 1 || reqs[0].ID != rest.RequestID || reqs[0].Import == nil || reqs[0].Import.FromBackup != backup.LocalTarget {
+		t.Fatalf("node A's restore request of acme %+v", reqs)
+	}
+	restRes := ImportResult{RequestID: rest.RequestID, App: "galerie", Resource: "db", Kind: backup.ImportPostgres, OK: true, Snapshot: strings.Repeat("ab", 32)}
+	refused("acme's restore", map[string]string{"POST /v1/nodes/{id}/imports": toJSON(t, restRes)})
+	if st, err := svc.ImportStatus(ctx, owner, rest.RequestID); err != nil || st.State != ImportPending {
+		t.Fatalf("acme's restore after the refusals: %+v %v", st, err)
+	}
+	if err := f.node.ReportImport(ctx, f.nodeID, restRes); err != nil {
+		t.Errorf("node A's restore result for acme: %v", err)
+	}
+	if st, err := svc.ImportStatus(ctx, owner, rest.RequestID); err != nil || st.State != ImportDone {
+		t.Errorf("acme's restore: %+v %v, want done", st, err)
+	}
+
+	// Each answer is audited in acme's log, none in the default
+	// organisation's.
+	actions := func(orgID string) []string {
+		es, err := f.log.List(ctx, allApps(f.st, orgID), audit.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range es {
+			if strings.HasPrefix(e.Actor, "node:") {
+				out = append(out, e.Action+" "+e.Target)
+			}
+		}
+		return out
+	}
+	acmeGot := actions(acme)
+	for _, want := range []string{"run.finished galerie/api", "import.postgres galerie/db", "backup.ok galerie/db"} {
+		if !slices.Contains(acmeGot, want) {
+			t.Errorf("acme's log %v has no %q", acmeGot, want)
+		}
+	}
+	if n := slices.Index(acmeGot, "import.postgres galerie/db"); n < 0 || slices.Index(acmeGot[n+1:], "import.postgres galerie/db") < 0 {
+		t.Errorf("acme's log %v: want the import and the restore", acmeGot)
+	}
+	for _, e := range actions(org) {
+		if strings.HasPrefix(e, "run.finished") && strings.Contains(e, run.ID) {
+			t.Errorf("acme's run audited in the default organisation's log: %s", e)
+		}
+	}
+}
+
+// markDoneIn is markDone for app of orgID.
+func markDoneIn(t *testing.T, f *fixture, orgID, app string) {
+	t.Helper()
+	ctx := context.Background()
+	deps, err := allApps(f.st, orgID).Deployments(ctx, app)
+	if err != nil || len(deps) == 0 {
+		t.Fatalf("deployments: %v %v", deps, err)
+	}
+	d := deps[0]
+	d.State, d.FinishedAt = DeployDone, time.Now()
+	if err := allApps(f.st, orgID).PutDeployment(ctx, d); err != nil {
+		t.Fatal(err)
 	}
 }
 

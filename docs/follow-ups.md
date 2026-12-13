@@ -504,6 +504,22 @@ listed.
   stored fragments, and an app left with no record names every new object
   in the legacy form without recording it. Fix: record such names when
   the prefix rename gives the app its own.
+- **An agent older than A2b on a node two organisations share matches an
+  on-demand request by app and resource alone.** The server names each
+  backup, check, import and restore request's organisation (`org`), and an
+  A2b agent runs only that organisation's job; an older agent ignores the
+  field, so on a node where two organisations each run an app and resource
+  of one name, its request may run against the other organisation's job.
+  Its backup results name no organisation and are refused on such a node
+  (dropped, logged). Agents follow the server's release (`follow.go`), so
+  the window is the upgrade's. Fix if it matters: hold such requests back
+  for a node whose agent has not polled with `rename=1` (an A2b agent).
+- **A node's pull login covers only the images its organisations use on
+  it.** It is the login of the organisation whose fragments, or whose run
+  queued for the node, name exactly the image; an image named nowhere
+  there (a run started before this release with an image of its own, an
+  agent pulling something else) gets none, and the agent falls back to its
+  own `docker login`.
 - **The live prefix rename (A2b) has three gaps the agent alone cannot
   close.** The agent renames a container whose assignment entry carries
   `PriorName`; the server side (A2b Tasks 4 and 9) must close these:

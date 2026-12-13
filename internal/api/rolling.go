@@ -240,19 +240,20 @@ func normaliseEmpty(c *model.Container) {
 }
 
 // noteRolling stores whether nodeID's agent said it can roll (on). When that
-// changes it audits node.rolling (as actor) and recomposes the node, so its
+// changes it audits node.rolling (as actor, in the platform log: a node is
+// the box's) and recomposes the node, so its
 // assignment gains or loses the U1 fields under a raised generation, which
 // answers the poll that said so. When it does not change but the stored
 // assignment's form disagrees with it (formDisagrees: a recompose lost to
 // two failures, say), the node is recomposed all the same. A poll that
 // changes nothing only reads.
-func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on bool) error {
+func (s *Server) noteRolling(ctx context.Context, nodeID, actor string, on bool) error {
 	changed, err := s.st.SetNodeRolling(ctx, nodeID, on)
 	if err != nil {
 		return err
 	}
 	if !changed {
-		stale, err := formDisagrees(ctx, s.st, org, nodeID, on)
+		stale, err := formDisagrees(ctx, s.st, nodeID, on)
 		if err != nil || !stale {
 			return err
 		}
@@ -269,7 +270,7 @@ func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on 
 	// The change is made: a failed audit append is logged, not returned,
 	// since failing the poll would not bring the entry back (the next poll
 	// sees no change).
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "node.rolling",
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: "node.rolling",
 		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
 		log.Printf("sheerglassd: api: node %s: audit node.rolling (on=%v): %v", nodeID, on, err)
 	}
@@ -284,7 +285,7 @@ func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on 
 // assignment still carries a rename (a recompose lost to two failures,
 // say), the node is recomposed all the same. A poll that changes nothing
 // only reads.
-func (s *Server) noteRenames(ctx context.Context, org, nodeID, actor string, on bool) error {
+func (s *Server) noteRenames(ctx context.Context, nodeID, actor string, on bool) error {
 	changed, err := s.st.SetNodeRenames(ctx, nodeID, on)
 	if err != nil {
 		return err
@@ -306,7 +307,7 @@ func (s *Server) noteRenames(ctx context.Context, org, nodeID, actor string, on 
 		}
 		return err
 	}
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "node.renames",
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: "node.renames",
 		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
 		log.Printf("sheerglassd: api: node %s: audit node.renames (on=%v): %v", nodeID, on, err)
 	}
@@ -341,7 +342,7 @@ func carriesRename(ctx context.Context, q *store.Store, nodeID string) (bool, er
 // version while the flag is off, or, while it is on, containers none of
 // which is stamped. A node with no stored assignment, or one with no
 // container, agrees with either.
-func formDisagrees(ctx context.Context, q *store.Store, org, nodeID string, on bool) (bool, error) {
+func formDisagrees(ctx context.Context, q *store.Store, nodeID string, on bool) (bool, error) {
 	body, _, err := q.Assignment(ctx, nodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil

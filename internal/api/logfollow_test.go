@@ -937,7 +937,7 @@ func TestFollowOlderAgentNotReasked(t *testing.T) {
 	fk := onFakeClock(f)
 	tick := followTicker(t, f, fk, time.Second)
 	svc.followBase = time.Second
-	key := nodeKey(org, f.nodeID)
+	key := nodeKey(f.nodeID)
 	svc.follow.seen(key, "v0.10.0", time.Now())
 	l, ch, live := startFollowLive(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
 	// A released agent answers the follow as a past read.
@@ -1014,7 +1014,7 @@ func TestFollowUpgradedNodeRefusedIsAskedAgain(t *testing.T) {
 	f := deployedGalerie(t)
 	svc := f.srv.Service()
 	svc.followEvery, svc.followBase = 5*time.Millisecond, 5*time.Millisecond
-	key := nodeKey(org, f.nodeID)
+	key := nodeKey(f.nodeID)
 	svc.follow.seen(key, "v0.10.0", time.Now())
 	ch, live := startFollowOf(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
 	answerAsync(f.node, f.nodeID, live.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))

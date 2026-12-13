@@ -192,8 +192,8 @@ func TestServiceBackupRunQueues(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []BackupRequest{
-		{ID: run.RequestID, App: "galerie", Resource: "db", Kind: backup.KindBackup},
-		{ID: check.RequestID, App: "galerie", Resource: "media", Kind: backup.KindCheckFull},
+		{ID: run.RequestID, Org: org, App: "galerie", Resource: "db", Kind: backup.KindBackup},
+		{ID: check.RequestID, Org: org, App: "galerie", Resource: "media", Kind: backup.KindCheckFull},
 	}
 	if !slices.Equal(reqs, want) {
 		t.Fatalf("requests = %+v, want %+v", reqs, want)

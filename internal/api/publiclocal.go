@@ -60,7 +60,7 @@ const reportAskEvery = time.Minute
 // from file at start and written to it at each change.
 type reportedGateways struct {
 	mu sync.Mutex
-	m  map[string]netip.Addr // nodeKey(org, node) -> gateway; absent: unknown
+	m  map[string]netip.Addr // node id -> gateway; absent: unknown
 	// changes counts the changes note reported, so a decision made from
 	// get can tell whether a gateway moved since (see epoch).
 	changes uint64
@@ -77,8 +77,10 @@ type gatewaysFile struct {
 	Gateways []gatewayEntry `json:"gateways"`
 }
 
+// Org is what a file written before A2b names (a node then served one
+// organisation); it is read and no longer written: a gateway is the node's.
 type gatewayEntry struct {
-	Org     string `json:"org"`
+	Org     string `json:"org,omitempty"`
 	Node    string `json:"node"`
 	Gateway string `json:"gateway"`
 }
@@ -108,13 +110,13 @@ func (g *reportedGateways) load(file string) {
 	}
 	for _, e := range f.Gateways {
 		a, err := netip.ParseAddr(e.Gateway)
-		if err != nil || !a.Is4() || e.Org == "" || e.Node == "" {
+		if err != nil || !a.Is4() || e.Node == "" {
 			continue
 		}
 		if g.m == nil {
 			g.m = map[string]netip.Addr{}
 		}
-		g.m[nodeKey(e.Org, e.Node)] = a
+		g.m[e.Node] = a
 	}
 }
 
@@ -126,13 +128,10 @@ func (g *reportedGateways) save() {
 		return
 	}
 	f := gatewaysFile{Gateways: []gatewayEntry{}}
-	for k, a := range g.m {
-		org, node, _ := strings.Cut(k, "\x00")
-		f.Gateways = append(f.Gateways, gatewayEntry{Org: org, Node: node, Gateway: a.String()})
+	for node, a := range g.m {
+		f.Gateways = append(f.Gateways, gatewayEntry{Node: node, Gateway: a.String()})
 	}
-	slices.SortFunc(f.Gateways, func(a, b gatewayEntry) int {
-		return strings.Compare(a.Org+"\x00"+a.Node, b.Org+"\x00"+b.Node)
-	})
+	slices.SortFunc(f.Gateways, func(a, b gatewayEntry) int { return strings.Compare(a.Node, b.Node) })
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err == nil {
 		err = writeGateways(g.file, append(b, '\n'))
@@ -156,24 +155,24 @@ var writeGateways = func(path string, data []byte) error {
 	return writeFileAtomic("edge gateways", path, data)
 }
 
-// heardFrom records that org's node reported since start.
-func (g *reportedGateways) heardFrom(org, nodeID string) {
+// heardFrom records that node nodeID reported since start.
+func (g *reportedGateways) heardFrom(nodeID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.heard == nil {
 		g.heard = map[string]bool{}
 	}
-	g.heard[nodeKey(org, nodeID)] = true
-	delete(g.asked, nodeKey(org, nodeID))
+	g.heard[nodeID] = true
+	delete(g.asked, nodeID)
 }
 
-// askReport reports whether a poll's answer to org's node should ask it to
-// report: it has not reported since start and was not asked within
+// askReport reports whether a poll's answer to node nodeID should ask it
+// to report: it has not reported since start and was not asked within
 // reportAskEvery. It records the ask.
-func (g *reportedGateways) askReport(org, nodeID string, now time.Time) bool {
+func (g *reportedGateways) askReport(nodeID string, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	k := nodeKey(org, nodeID)
+	k := nodeID
 	if g.heard[k] {
 		return false
 	}
@@ -187,17 +186,17 @@ func (g *reportedGateways) askReport(org, nodeID string, now time.Time) bool {
 	return true
 }
 
-// note records gw for org's node and reports whether it is a gateway that
+// note records gw for node nodeID and reports whether it is a gateway that
 // differs from the last one known. An empty or invalid gw (an older agent,
 // or sg-edge not there) changes nothing: the last known one stands until
 // another is reported.
-func (g *reportedGateways) note(org, nodeID, gw string) bool {
+func (g *reportedGateways) note(nodeID, gw string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.m == nil {
 		g.m = map[string]netip.Addr{}
 	}
-	k := nodeKey(org, nodeID)
+	k := nodeID
 	a, err := netip.ParseAddr(gw)
 	if err != nil || !a.Is4() {
 		return false
@@ -219,11 +218,12 @@ func (g *reportedGateways) epoch() uint64 {
 	return g.changes
 }
 
-// get returns org's node's last reported gateway; ok is false when unknown.
-func (g *reportedGateways) get(org, nodeID string) (netip.Addr, bool) {
+// get returns node nodeID's last reported gateway; ok is false when
+// unknown.
+func (g *reportedGateways) get(nodeID string) (netip.Addr, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	a, ok := g.m[nodeKey(org, nodeID)]
+	a, ok := g.m[nodeID]
 	return a, ok
 }
 
@@ -241,11 +241,11 @@ func listenAddr(listen string) netip.Addr {
 // composed with (see the top of this file): pub and direct when
 // public_listen is its reported gateway, none when it is not, and, when the
 // gateway is unknown, those its stored assignment already routes.
-func (s *Service) gatePublic(ctx context.Context, org, nodeID string, pub *ingress.PublicEntry, direct *ingress.DirectEntry) (*ingress.PublicEntry, *ingress.DirectEntry, error) {
+func (s *Service) gatePublic(ctx context.Context, nodeID string, pub *ingress.PublicEntry, direct *ingress.DirectEntry) (*ingress.PublicEntry, *ingress.DirectEntry, error) {
 	if pub == nil && direct == nil {
 		return nil, nil, nil
 	}
-	if gw, ok := s.edgeGW.get(org, nodeID); ok {
+	if gw, ok := s.edgeGW.get(nodeID); ok {
 		if gw == listenAddr(s.publicListen) {
 			return pub, direct, nil
 		}
@@ -294,7 +294,7 @@ func (s *Service) publicGatewayProblem(ctx context.Context, org string, snap *se
 	if id == "" {
 		return "", "", nil
 	}
-	gw, ok := s.edgeGW.get(org, id)
+	gw, ok := s.edgeGW.get(id)
 	if !ok {
 		return WarnEdgeGatewayUnknown, fmt.Sprintf("The public entry is on and waiting for node %s to report sg-edge's gateway, which it has not done since sheerglassd started "+
 			"(its agent may be older than 0.11.1, or sg-edge does not exist yet). Until it does, a route already in place is kept and none is added, "+
@@ -310,26 +310,25 @@ func (s *Service) publicGatewayProblem(ctx context.Context, org string, snap *se
 }
 
 // noteEdgeGateway records the sg-edge gateway nodeID reported and, when it
-// is a known one that changed and nodeID is org's ingress node with the
-// public entry on, recomposes it so the route follows. Failures are logged:
-// the report is not refused for them.
-func (s *Service) noteEdgeGateway(ctx context.Context, org, nodeID, gw string) {
-	if !s.edgeGW.note(org, nodeID, gw) {
+// is a known one that changed and nodeID is the box's ingress node with the
+// public entry (the default organisation's) on, recomposes it so the route
+// follows. Failures are logged: the report is not refused for them.
+func (s *Service) noteEdgeGateway(ctx context.Context, nodeID, gw string) {
+	if !s.edgeGW.note(nodeID, gw) {
 		return
 	}
-	snap, err := s.snapshot(ctx, org)
+	def := s.settings.DefaultOrg()
+	snap, err := s.snapshot(ctx, def)
 	if err != nil || snap.Public.Mode == settings.PublicOff || s.publicListen == "" {
 		return
 	}
-	nodes, err := s.st.Nodes(ctx, org)
+	nodes, err := s.st.AllNodes(ctx)
 	if err != nil || ingressNodeID(snap, nodes) != nodeID {
 		return
 	}
-	if org == s.settings.DefaultOrg() {
-		// Only the public entry's own route moving restarts its quiet
-		// window (publicquiet.go).
-		s.watchPublic()
-	}
+	// Only the public entry's own route moving restarts its quiet window
+	// (publicquiet.go).
+	s.watchPublic()
 	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
 		log.Printf("sheerglassd: node %s: recompose after its sg-edge gateway changed: %v", nodeID, err)
 	}

@@ -185,7 +185,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if conf.PublicListen != "" {
 		// The fixture's node reported its sg-edge gateway: public_listen's.
 		host, _, _ := net.SplitHostPort(conf.PublicListen)
-		srv.service.edgeGW.note(org, f.nodeID, host)
+		srv.service.edgeGW.note(f.nodeID, host)
 	}
 	f.node = testClient(t, hs.URL, reg.NodeToken)
 	f.nodeTok = reg.NodeToken
@@ -233,6 +233,28 @@ func (f *fixture) auditActions(t *testing.T) []audit.Entry {
 		t.Fatal(err)
 	}
 	return es
+}
+
+// platformActions is the platform log, where a node's own entries go
+// (node.*, its upgrade.* outcomes): a node is the box's.
+func (f *fixture) platformActions(t *testing.T) []audit.Entry {
+	t.Helper()
+	es, err := f.log.List(context.Background(), allApps(f.st, platformOrg), audit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return es
+}
+
+// platformCount is how many platform log entries have action.
+func (f *fixture) platformCount(t *testing.T, action string) int {
+	n := 0
+	for _, e := range f.platformActions(t) {
+		if e.Action == action {
+			n++
+		}
+	}
+	return n
 }
 
 func findEntry(es []audit.Entry, action string) (audit.Entry, bool) {
@@ -897,7 +919,7 @@ func TestReportRaisesGenerationAfterReset(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: 7, Containers: []ContainerState{}}); err != nil {
 		t.Fatal(err)
 	}
-	e, ok := findEntry(f.auditActions(t), "node.generation_raised")
+	e, ok := findEntry(f.platformActions(t), "node.generation_raised")
 	if !ok || e.Target != f.nodeID || e.Data["old"] != float64(0) || e.Data["new"] != float64(7) {
 		t.Fatalf("node.generation_raised = %+v (found %v)", e, ok)
 	}
@@ -913,7 +935,7 @@ func TestReportRaisesGenerationAfterReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := 0
-	for _, e := range f.auditActions(t) {
+	for _, e := range f.platformActions(t) {
 		if e.Action == "node.generation_raised" {
 			n++
 		}
@@ -948,7 +970,7 @@ func TestReportGenerationRaiseIsBounded(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: math.MaxInt64, Seen: math.MaxInt64, Containers: []ContainerState{}}); err != nil {
 		t.Fatal(err)
 	}
-	e, ok := findEntry(f.auditActions(t), "node.generation_raised")
+	e, ok := findEntry(f.platformActions(t), "node.generation_raised")
 	if !ok || e.Data["old"] != float64(0) || e.Data["new"] != float64(maxGenerationRaise) {
 		t.Fatalf("node.generation_raised = %+v (found %v), want new %d", e, ok, maxGenerationRaise)
 	}
@@ -1017,7 +1039,7 @@ func TestAuditSourceFromTransport(t *testing.T) {
 	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV3 {
 		t.Errorf("deploy.start = %+v (found %v)", e, ok)
 	}
-	if e, ok := findEntry(es, "node.event"); !ok || e.Source != audit.SourceAgent {
+	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Source != audit.SourceAgent {
 		t.Errorf("node.event = %+v (found %v)", e, ok)
 	}
 	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad != 0 {
@@ -1227,10 +1249,20 @@ func TestAPIResponsesNoSniff(t *testing.T) {
 
 // The registry pull login is served to a node for images on the configured
 // registry only, and never shown or audited.
+// deployImage deploys app, one service web running image, on f's node: a
+// node is handed a pull login only for an image its organisations use.
+func deployImage(t *testing.T, owner *Client, app, image string) {
+	t.Helper()
+	if _, err := owner.Deploy(context.Background(), app, "name: "+app+"\nservices:\n  web:\n    image: "+image+"\n", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRegistryLoginIsServedForTheRegistryOnly(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	const img = "ghcr.io/example/galerie-api@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	deployImage(t, f.owner, "api", img)
 	if l, err := f.node.RegistryLogin(ctx, f.nodeID, img); err != nil || l != nil {
 		t.Fatalf("without a token: %+v %v", l, err)
 	}
@@ -1257,6 +1289,7 @@ func TestRegistryLoginIsServedForTheRegistryOnly(t *testing.T) {
 	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"registry.username": "", "registry": "registry.example/team"}), false); err != nil {
 		t.Fatal(err)
 	}
+	deployImage(t, f.owner, "team", "registry.example/team/x:1")
 	if l, err := f.node.RegistryLogin(ctx, f.nodeID, "registry.example/team/x:1"); err != nil || l != nil {
 		t.Fatalf("no user on registry.example: %+v %v", l, err)
 	}

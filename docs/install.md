@@ -1148,7 +1148,9 @@ not, the previous agent is put back and restarted. The stage directory is
 removed at the end. The outcome goes to
 `/var/lib/sheerglass/upgrade-result.json`; the agent reports it at its next
 poll, and the server audits it as `upgrade.completed`, `upgrade.rolled_back`
-or `upgrade.failed` with the node id as target. A version whose self-upgrade
+or `upgrade.failed` with the node id as target, in the platform log
+(`sheerglass platform audit`): a node is the box's, whichever organisations
+it serves. A version whose self-upgrade
 rolled back (or failed after changing something) is not tried again on that
 node; remove `upgrade-result.json` to allow it, or upgrade the node by hand.
 A self-upgrade that fails before anything changed (no agent for this
@@ -1560,7 +1562,11 @@ plane sealed to it, and sends the new public key. The control plane re-seals
 the node's secrets to the new key; the agent switches when it has applied that
 assignment, keeps the old key (`node.key.prev`) until then and removes it
 afterwards. Check with `sheerglass status` (the key-changed warning names the
-node, as expected) and the agent's journal. If the agent is stopped when you
+node, as expected) and the agent's journal. A node's key changes, its
+generation raises, its self-upgrades and its events (`node.*`) are audited in
+the platform log (`sheerglass platform audit`), not in an organisation's: a
+node is the box's, and its events name containers of every organisation it
+serves. If the agent is stopped when you
 run `rotate-key`, it does the same on its next start. `rotate-key` refuses
 while a previous rotation is still finishing.
 

@@ -37,9 +37,13 @@ const maxPendingResults = 200
 // maxHandledRequests bounds the remembered request ids.
 const maxHandledRequests = 1000
 
-// Request is an on-demand run asked for through the control plane.
+// Request is an on-demand run asked for through the control plane, of
+// organisation Org's app (a node may serve several organisations, each
+// with an app of the name). A server older than A2b sends no Org: the
+// request is then of the node's one organisation.
 type Request struct {
 	ID       string `json:"id"`
+	Org      string `json:"org,omitempty"`
 	App      string `json:"app"`
 	Resource string `json:"resource"`
 	Kind     string `json:"kind"` // KindBackup, KindCheck, KindCheckFull or KindImport
@@ -173,6 +177,20 @@ func (s *Scheduler) Run(ctx context.Context) error {
 
 func key(j model.BackupJob) string { return j.Org + "/" + j.App + "/" + j.Resource }
 
+// jobOf is the index in jobs of request r's job (-1 for none): the job of
+// r's organisation, app and resource. A request naming no organisation (a
+// server older than A2b, whose node serves one) is matched by app and
+// resource alone, as before.
+func jobOf(jobs []model.BackupJob, r Request) int {
+	i := -1
+	for k, j := range jobs {
+		if j.App == r.App && j.Resource == r.Resource && (r.Org == "" || j.Org == r.Org) {
+			i = k
+		}
+	}
+	return i
+}
+
 // Tick delivers undelivered results, runs queued requests, then every
 // backup and weekly check that is due, one at a time. At the first tick,
 // backup and weekly check that is due, one at a time. At the first tick,
@@ -193,12 +211,7 @@ func (s *Scheduler) Tick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		i := -1
-		for k, j := range jobs {
-			if j.App == r.App && j.Resource == r.Resource {
-				i = k
-			}
-		}
+		i := jobOf(jobs, r)
 		switch {
 		case r.Kind == KindImport: // whatever the resource's backups
 			s.runImport(ctx, jobs, r)

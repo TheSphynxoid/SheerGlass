@@ -305,8 +305,8 @@ func TestBackupRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []BackupRequest{
-		{ID: runID, App: "galerie", Resource: "db", Kind: backup.KindBackup},
-		{ID: checkID, App: "galerie", Resource: "media", Kind: backup.KindCheckFull},
+		{ID: runID, Org: org, App: "galerie", Resource: "db", Kind: backup.KindBackup},
+		{ID: checkID, Org: org, App: "galerie", Resource: "media", Kind: backup.KindCheckFull},
 	}
 	if !slices.Equal(reqs, want) {
 		t.Fatalf("requests = %+v, want %+v", reqs, want)
@@ -495,7 +495,7 @@ func TestRequestsWakeTheNodesLongPoll(t *testing.T) {
 			// The long-poll's timeout runs on a fake clock never stepped:
 			// an answer comes from the request.
 			fk := onFakeClock(f)
-			key := nodeKey(org, f.nodeID)
+			key := nodeKey(f.nodeID)
 			before := wakeWaiters(f, key) // the first poll's entry lingers
 			type res struct {
 				a   *model.Assignment

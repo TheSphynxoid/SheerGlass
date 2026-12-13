@@ -101,7 +101,7 @@ func TestRotationWithoutProofIsRefused(t *testing.T) {
 	if _, g2 := f.storedBody(t); g2 != g1 {
 		t.Errorf("generation %d -> %d on a refused rotation", g1, g2)
 	}
-	e, ok := findEntry(f.auditActions(t), "node.key_rotate_refused")
+	e, ok := findEntry(f.platformActions(t), "node.key_rotate_refused")
 	if !ok {
 		t.Fatal("the refusal was not audited")
 	}
@@ -109,7 +109,7 @@ func TestRotationWithoutProofIsRefused(t *testing.T) {
 	if !strings.Contains(d, k1.KeyID()) || !strings.Contains(d, k2.KeyID()) || strings.Contains(d, seal.EncodePublic(k2.Public)) {
 		t.Errorf("refusal audit = %s", d)
 	}
-	if f.auditCount(t, "node.key_rotate") != 0 {
+	if f.platformCount(t, "node.key_rotate") != 0 {
 		t.Error("a rotation was audited as done")
 	}
 }
@@ -152,10 +152,10 @@ func TestRotationProofMustBeRightFreshAndOnce(t *testing.T) {
 	if got := f.storedKeyID(t); got != k2.KeyID() {
 		t.Errorf("a replayed proof changed the key to %s", got)
 	}
-	if n := f.auditCount(t, "node.key_rotate_refused"); n != 5 {
+	if n := f.platformCount(t, "node.key_rotate_refused"); n != 5 {
 		t.Errorf("%d refusals audited, want 5", n)
 	}
-	if f.auditCount(t, "node.key_rotate") != 1 {
+	if f.platformCount(t, "node.key_rotate") != 1 {
 		t.Error("the accepted rotation was not audited once")
 	}
 }

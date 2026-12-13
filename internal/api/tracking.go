@@ -29,21 +29,36 @@ type pendingFragment struct {
 	frag            model.Assignment
 }
 
-// track advances the deployments rep completes or fails. It runs inside the
-// report's transaction.
-func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Report) error {
+// track advances the deployments rep, node nodeID's report, completes or
+// fails, in every organisation the node is granted to; actor is the node's
+// audit name. It runs inside the report's transaction.
+func (s *Server) track(ctx context.Context, tx *store.Store, nodeID, actor string, rep Report) error {
 	if rep.ContainersUnknown {
 		return nil // no information: neither fails nor completes anything
 	}
-	// A node's report settles the deployments of every app placed on it.
-	sc := s.systemScope(p.org).In(tx)
-	pending, err := unsettled(ctx, sc, p.nodeID)
+	orgs, err := tx.NodeGrants(ctx, nodeID)
 	if err != nil {
 		return err
 	}
 	states := map[string]ContainerState{}
 	for _, c := range rep.Containers {
 		states[c.Name] = c
+	}
+	for _, org := range orgs {
+		// A node's report settles the deployments of every app placed on
+		// it, of each organisation it serves.
+		if err := s.trackOrg(ctx, tx, s.systemScope(org).In(tx), nodeID, actor, rep, states); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// trackOrg is track for the apps of sc's organisation.
+func (s *Server) trackOrg(ctx context.Context, tx *store.Store, sc *store.Scoped, nodeID, actor string, rep Report, states map[string]ContainerState) error {
+	pending, err := unsettled(ctx, sc, nodeID)
+	if err != nil {
+		return err
 	}
 	for _, pf := range pending {
 		if rep.Generation < pf.generation {
@@ -54,7 +69,7 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 			return err
 		}
 		if d == nil || d.State != DeployRunning {
-			if err := settle(ctx, sc, p.nodeID, pf); err != nil {
+			if err := settle(ctx, sc, nodeID, pf); err != nil {
 				return err
 			}
 			continue
@@ -72,15 +87,15 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 		}
 		switch {
 		case len(errs) > 0:
-			if err := settle(ctx, sc, p.nodeID, pf); err != nil {
+			if err := settle(ctx, sc, nodeID, pf); err != nil {
 				return err
 			}
 			msg := strings.Join(errs, "; ")
-			if err := s.finish(ctx, tx, sc, p, *d, DeployFailed, msg); err != nil {
+			if err := s.finish(ctx, tx, sc, nodeID, actor, *d, DeployFailed, msg); err != nil {
 				return err
 			}
 		case up:
-			if err := settle(ctx, sc, p.nodeID, pf); err != nil {
+			if err := settle(ctx, sc, nodeID, pf); err != nil {
 				return err
 			}
 			var left int
@@ -91,7 +106,7 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 				return err
 			}
 			if left == 0 {
-				if err := s.finish(ctx, tx, sc, p, *d, DeployDone, ""); err != nil {
+				if err := s.finish(ctx, tx, sc, nodeID, actor, *d, DeployDone, ""); err != nil {
 					return err
 				}
 			}
@@ -101,17 +116,17 @@ func (s *Server) track(ctx context.Context, tx *store.Store, p principal, rep Re
 }
 
 // finish records a deployment's final state and audits deploy.done or
-// deploy.failed.
-func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, p principal, d store.Deployment, state, msg string) error {
+// deploy.failed in its organisation (sc's), by actor, node nodeID's name.
+func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, nodeID, actor string, d store.Deployment, state, msg string) error {
 	d.State, d.Error, d.FinishedAt = state, msg, time.Now()
 	if err := sc.PutDeployment(ctx, d); err != nil {
 		return err
 	}
-	data := map[string]any{"deployment": d.ID, "node": p.nodeID}
+	data := map[string]any{"deployment": d.ID, "node": nodeID}
 	if msg != "" {
 		data["error"] = msg
 	}
-	_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "deploy." + state,
+	_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: sc.Org(), Actor: actor, Action: "deploy." + state,
 		Target: d.App, App: d.App, Data: data})
 	return err
 }

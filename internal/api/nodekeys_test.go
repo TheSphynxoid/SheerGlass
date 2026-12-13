@@ -94,7 +94,7 @@ func TestReportSetsKeyOnce(t *testing.T) {
 		t.Fatalf("key id %q, want %q", k, id)
 	}
 	n := 0
-	for _, e := range f.auditActions(t) {
+	for _, e := range f.platformActions(t) {
 		if strings.HasPrefix(e.Action, "node.key") {
 			n++
 			if strings.Contains(toJSON(t, e.Data), pub) {
@@ -118,7 +118,7 @@ func TestReportKeyChangeAuditsRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.rotateTo(t, k1, k2)
-	e, ok := findEntry(f.auditActions(t), "node.key_rotate")
+	e, ok := findEntry(f.platformActions(t), "node.key_rotate")
 	if !ok {
 		t.Fatal("no node.key_rotate entry")
 	}
@@ -215,7 +215,7 @@ func TestRegisterStoresCanonicalKey(t *testing.T) {
 	if err := edge.Report(ctx, reg.NodeID, Report{PublicKey: pub}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := findEntry(f.auditActions(t), "node.key_rotate"); ok {
+	if _, ok := findEntry(f.platformActions(t), "node.key_rotate"); ok {
 		t.Error("false rotation")
 	}
 }

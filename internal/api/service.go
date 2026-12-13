@@ -367,9 +367,6 @@ func IsUnauthenticated(err error) bool { return errors.Is(err, errNoToken) }
 // (IsUnauthenticated).
 func (s *Service) Authenticate(ctx context.Context, token string) (Actor, error) {
 	p, err := s.authenticate(ctx, token)
-	if errors.Is(err, errNodeOrg) {
-		return Actor{}, errNoToken // a node token reaches no API or UI route here
-	}
 	if err != nil {
 		return Actor{}, err
 	}

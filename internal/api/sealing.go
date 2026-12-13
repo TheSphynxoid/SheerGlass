@@ -91,7 +91,7 @@ func sealBackups(pub seal.PublicKey, jobs []model.BackupJob) error {
 // nodePublicKey returns the key stored for nodeID: ok is false when it has
 // none. A stored key that cannot be sealed to is an error (the caller must
 // not fall back to plaintext).
-func nodePublicKey(ctx context.Context, q *store.Store, org, nodeID string) (pub seal.PublicKey, ok bool, err error) {
+func nodePublicKey(ctx context.Context, q *store.Store, nodeID string) (pub seal.PublicKey, ok bool, err error) {
 	enc, _, err := q.NodeKey(ctx, nodeID)
 	return decodeNodeKey(nodeID, enc, err)
 }
@@ -140,7 +140,7 @@ func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assign
 // wantSealedTo is the key id an assignment stored for nodeID must be sealed
 // to: "" for a node with no key.
 func (s *Service) wantSealedTo(ctx context.Context, nodeID string) (string, error) {
-	pub, ok, err := nodePublicKey(ctx, s.st, "", nodeID)
+	pub, ok, err := nodePublicKey(ctx, s.st, nodeID)
 	if err != nil || !ok {
 		return "", err
 	}
@@ -151,12 +151,12 @@ func (s *Service) wantSealedTo(ctx context.Context, nodeID string) (string, erro
 // sent it: sealed to its key now (none: unsealed). One stored before its key
 // was set or changed is made again first, so the node is never sent
 // plaintext it holds a key for, nor values sealed to a key it no longer has.
-func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *model.Assignment) (*model.Assignment, error) {
+func (s *Service) sealedAssignment(ctx context.Context, nodeID string, a *model.Assignment) (*model.Assignment, error) {
 	want, err := s.wantSealedTo(ctx, nodeID)
 	if err != nil {
 		return nil, err
 	}
-	behind, err := s.checkedBehind(ctx, org, nodeID, a)
+	behind, err := s.checkedBehind(ctx, nodeID, a)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,7 @@ func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *m
 			return nil, fmt.Errorf("assignment of %s is not sealed to its key", nodeID)
 		}
 		if a != nil {
-			if behind, err := s.checkedBehind(ctx, org, nodeID, a); err != nil {
+			if behind, err := s.checkedBehind(ctx, nodeID, a); err != nil {
 				return nil, err
 			} else if behind {
 				return nil, fmt.Errorf("assignment of %s leaves secret values unsealed", nodeID)
@@ -181,7 +181,7 @@ func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *m
 	if a == nil || a.SealedTo == "" {
 		return a, nil
 	}
-	return a, s.sealUnchecked(ctx, org, nodeID, a)
+	return a, s.sealUnchecked(ctx, nodeID, a)
 }
 
 // sealChecks remembers, per node, the generation of the stored assignment
@@ -215,19 +215,30 @@ func (c *sealChecks) reset() {
 	c.m = nil
 }
 
-// checkedBehind is sealedBehind, skipped for a generation already found
-// clean since the last backfill.
-func (s *Service) checkedBehind(ctx context.Context, org, nodeID string, a *model.Assignment) (bool, error) {
-	k := nodeKey(org, nodeID)
+// checkedBehind is sealedBehind for each organisation granted nodeID (any
+// one behind is behind), skipped for a generation already found clean
+// since the last backfill.
+func (s *Service) checkedBehind(ctx context.Context, nodeID string, a *model.Assignment) (bool, error) {
+	k := nodeKey(nodeID)
 	if a.Generation > 0 && s.sealChecked.clean(k, a.Generation) {
 		return false, nil
 	}
-	// The node runs every app placed on it: each one's fragment counts.
-	behind, err := sealedBehind(ctx, s.systemScope(org), nodeID, a)
-	if err == nil && !behind && a.Generation > 0 {
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return false, err
+	}
+	// The node runs every app placed on it, of every organisation it
+	// serves: each one's fragment counts.
+	for _, org := range orgs {
+		behind, err := sealedBehind(ctx, s.systemScope(org), nodeID, a)
+		if err != nil || behind {
+			return behind, err
+		}
+	}
+	if a.Generation > 0 {
 		s.sealChecked.set(k, a.Generation)
 	}
-	return behind, err
+	return false, nil
 }
 
 // sealedBehind reports whether a, nodeID's stored assignment, is sealed to
@@ -368,7 +379,7 @@ func (s *Service) sealedRight(ctx context.Context, nodeID string) (bool, error) 
 // not send seal=1: it cannot open what it would be sent, and is never sent
 // plaintext. It answers before anything is stored. ok is false when the
 // request was answered.
-func (s *Server) requireSealCapability(w http.ResponseWriter, r *http.Request, org, nodeID string) bool {
+func (s *Server) requireSealCapability(w http.ResponseWriter, r *http.Request, nodeID string) bool {
 	enc, _, err := s.st.NodeKey(r.Context(), nodeID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		internalError(w, err)

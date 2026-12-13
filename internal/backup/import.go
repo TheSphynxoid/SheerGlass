@@ -190,7 +190,7 @@ func psqlArgs(user, database, query string) []string {
 func (s *Scheduler) runImport(ctx context.Context, jobs []model.BackupJob, r Request) {
 	res := ImportResult{RequestID: r.ID, App: r.App, Resource: r.Resource}
 	var err error
-	switch i := slices.IndexFunc(jobs, func(j model.BackupJob) bool { return j.App == r.App && j.Resource == r.Resource }); {
+	switch i := jobOf(jobs, r); {
 	case r.Import == nil:
 		err = errors.New("the request says nothing to import")
 	case i < 0:

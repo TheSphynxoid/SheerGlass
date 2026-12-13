@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -92,20 +93,23 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 		internalError(w, err)
 		return
 	}
-	// A result naming its organisation (Org, from an A2b agent) is of that
-	// organisation's job alone; one of another organisation than the
-	// node's, or naming no job of the node, is refused the same way. One
-	// naming none (an older agent) is matched as before.
-	var job *model.BackupJob
-	if a != nil && (res.Org == "" || res.Org == p.org) {
-		for i := range a.Backups {
-			if a.Backups[i].App == res.App && a.Backups[i].Resource == res.Resource &&
-				(res.Org == "" || a.Backups[i].Org == res.Org) {
-				job = &a.Backups[i]
-			}
-		}
+	nc := s.nodeScope(p)
+	orgs, err := nc.Orgs(ctx)
+	if err != nil {
+		internalError(w, err)
+		return
 	}
-	if job == nil {
+	job, org, ok := resultJob(a, orgs, res)
+	switch {
+	case ok && job == nil:
+		// An older agent's result (no Org) on a node several organisations
+		// share: which one it is of cannot be told. It is dropped, logged
+		// without its values, and the agent is answered as for an unknown
+		// job so it does not retry it.
+		log.Printf("sheerglassd: node %s: a backup result naming no organisation dropped: the node serves %d", p.nodeID, len(orgs))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("this node has no backup job for %s/%s", res.App, res.Resource))
+		return
+	case job == nil:
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("this node has no backup job for %s/%s", res.App, res.Resource))
 		return
 	}
@@ -113,22 +117,51 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%s/%s has no backup target %q", res.App, res.Resource, res.Target))
 		return
 	}
-	nc := s.nodeScope(p)
-	err = s.recordRun(ctx, p.org, p.actor(), res, func(tx *store.Store, run store.BackupRun, requestID string) error {
+	err = s.recordRun(ctx, org, p.actor(), res, func(tx *store.Store, run store.BackupRun, requestID string) error {
 		n := nc.In(tx)
-		if err := n.PutBackupRun(ctx, p.org, run); err != nil {
+		if err := n.PutBackupRun(ctx, org, run); err != nil {
 			return err
 		}
 		if requestID == "" {
 			return nil
 		}
-		return n.FinishBackupRequest(ctx, requestID, time.Now())
+		return n.FinishBackupRequest(ctx, org, requestID, time.Now())
 	})
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// resultJob is the job of a, a node's assignment, that backup result res
+// is of, and its organisation, one of orgs (those the node is granted to).
+// A result naming its organisation (Org, from an A2b agent) is of that
+// organisation's job alone; one naming none (an older agent) is of the
+// node's one organisation's, and when the node serves several, ambiguous
+// is true and job nil. job is nil for a result of no job the node holds:
+// of another organisation, unknown, or with no assignment.
+func resultJob(a *model.Assignment, orgs []string, res BackupResult) (job *model.BackupJob, org string, ambiguous bool) {
+	if a == nil {
+		return nil, "", false
+	}
+	org = res.Org
+	if org == "" {
+		if len(orgs) != 1 {
+			return nil, "", len(orgs) > 1
+		}
+		org = orgs[0]
+	}
+	if !slices.Contains(orgs, org) {
+		return nil, "", false
+	}
+	for i := range a.Backups {
+		j := &a.Backups[i]
+		if j.Org == org && j.App == res.App && j.Resource == res.Resource {
+			return j, org, false
+		}
+	}
+	return nil, "", false
 }
 
 // RecordSelfBackup stores and audits a run of the control plane's own
@@ -403,7 +436,7 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 	if err != nil {
 		return BackupRunResponse{}, err
 	}
-	s.wake.notify(nodeKey(a.Org, nodeID)) // the node fetches it now, not at its next poll
+	s.wake.notify(nodeKey(nodeID)) // the node fetches it now, not at its next poll
 	return BackupRunResponse{RequestID: id}, nil
 }
 
@@ -427,8 +460,9 @@ func (s *Service) refuseBackup(ctx context.Context, a Actor, req BackupRunReques
 	return err
 }
 
-// findJob returns the node whose assignment has app/resource's backup job,
-// and the job; a nil job when none has.
+// findJob returns the node whose assignment has org's app/resource backup
+// job, and the job; a nil job when none has. A node may hold another
+// organisation's job of the same app and resource: it is not org's.
 func (s *Service) findJob(ctx context.Context, org, app, resource string) (string, *model.BackupJob, error) {
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {
@@ -443,7 +477,7 @@ func (s *Service) findJob(ctx context.Context, org, app, resource string) (strin
 			continue
 		}
 		for i, j := range a.Backups {
-			if j.App == app && j.Resource == resource {
+			if j.Org == org && j.App == app && j.Resource == resource {
 				return n.ID, &a.Backups[i], nil
 			}
 		}
@@ -463,7 +497,7 @@ func (s *Server) handleBackupRequests(w http.ResponseWriter, r *http.Request, p 
 	}
 	out := BackupRequestsResponse{Requests: []BackupRequest{}}
 	for _, q := range reqs {
-		out.Requests = append(out.Requests, BackupRequest{ID: q.ID, App: q.App, Resource: q.Resource, Kind: q.Kind})
+		out.Requests = append(out.Requests, BackupRequest{ID: q.ID, Org: q.Org, App: q.App, Resource: q.Resource, Kind: q.Kind})
 	}
 	imports, err := s.pendingImports(ctx, nc)
 	if err != nil {

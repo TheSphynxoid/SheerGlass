@@ -369,7 +369,7 @@ func (s *Service) stopJobRuns(ctx context.Context, sc *store.Scoped, job string,
 	}
 	for _, r := range runs {
 		s.wake.notify(runKey(r.Org, r.ID))
-		s.wake.notify(nodeKey(r.Org, r.NodeID))
+		s.wake.notify(nodeKey(r.NodeID))
 	}
 	return nil
 }

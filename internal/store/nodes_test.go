@@ -189,10 +189,10 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 	if len(reqs) != 2 || reqs[0].ID[:3] != "n1-" || reqs[1].ID[:3] != "n1-" {
 		t.Errorf("PendingBackupRequests = %+v, want n1's two", reqs)
 	}
-	if err := n1.FinishBackupRequest(ctx, "n2-a", at); err != nil {
+	if err := n1.FinishBackupRequest(ctx, "o1", "n2-a", at); err != nil {
 		t.Fatal(err)
 	}
-	if err := n1.FinishBackupRequest(ctx, "n1-a", at); err != nil {
+	if err := n1.FinishBackupRequest(ctx, "o1", "n1-a", at); err != nil {
 		t.Fatal(err)
 	}
 	reqDone := `SELECT done_at<>0 FROM backup_requests WHERE org_id=? AND id=?`
@@ -337,7 +337,7 @@ func TestNodeScopedRefusesWithoutNode(t *testing.T) {
 		calls["FinishRun"] = nc.FinishRun(ctx, "n1-a", RunFailed, nil, "", at)
 		_, calls["AppendRunOutput"] = nc.AppendRunOutput(ctx, "n1-a", 0, []byte("x"))
 		_, calls["PendingBackupRequests"] = nc.PendingBackupRequests(ctx, time.Unix(0, 0))
-		calls["FinishBackupRequest"] = nc.FinishBackupRequest(ctx, "n1-a", at)
+		calls["FinishBackupRequest"] = nc.FinishBackupRequest(ctx, "o1", "n1-a", at)
 		calls["PutBackupRun"] = nc.PutBackupRun(ctx, "o1", BackupRun{App: "a"})
 		_, calls["PendingImports"] = nc.PendingImports(ctx, time.Unix(0, 0))
 		calls["FinishImport"] = nc.FinishImport(ctx, "n1-a", true, "", "", at)

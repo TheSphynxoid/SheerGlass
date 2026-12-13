@@ -144,7 +144,7 @@ func TestReportedUpgradeOutcomeIsAuditedOnTheNode(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, rep); err != nil {
 		t.Fatal(err)
 	}
-	es := auditActions(t, f, "upgrade.rolled_back")
+	es := platformEntries(t, f, "upgrade.rolled_back")
 	if len(es) != 1 {
 		t.Fatalf("entries %v", es)
 	}
@@ -157,14 +157,14 @@ func TestReportedUpgradeOutcomeIsAuditedOnTheNode(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, rep); err != nil {
 		t.Fatal(err)
 	}
-	if es := auditActions(t, f, "upgrade.started"); len(es) != 0 {
+	if es := platformEntries(t, f, "upgrade.started"); len(es) != 0 {
 		t.Fatalf("started recorded from a node: %v", es)
 	}
 	rep.Upgrade = &UpgradeRecord{Event: "completed", From: "v0.4.0", To: "v0.5.0", Agent: "upgraded"}
 	if err := f.node.Report(ctx, f.nodeID, rep); err != nil {
 		t.Fatal(err)
 	}
-	if es := auditActions(t, f, "upgrade.completed"); len(es) != 1 || es[0].Target != f.nodeID {
+	if es := platformEntries(t, f, "upgrade.completed"); len(es) != 1 || es[0].Target != f.nodeID {
 		t.Fatalf("completed %v", es)
 	}
 }

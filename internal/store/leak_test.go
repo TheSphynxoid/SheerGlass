@@ -396,7 +396,14 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 			return []result{res(err, v)}
 		},
 		"FinishBackupRequest": func(nc *NodeScoped) []result {
-			return []result{res(nc.FinishBackupRequest(ctx, "breq-a1-"+other(nc), at)), res(nc.FinishBackupRequest(ctx, "breq-a2-"+other(nc), at))}
+			var out []result
+			for _, o := range []string{"o1", "o2", "o9"} {
+				out = append(out, res(nc.FinishBackupRequest(ctx, o, "breq-a1-"+other(nc), at)), res(nc.FinishBackupRequest(ctx, o, "breq-a2-"+other(nc), at)))
+			}
+			if nc.Node() == "n1" { // o2 is not granted n1: its own request there stays
+				out = append(out, res(nc.FinishBackupRequest(ctx, "o2", "breq-a1-n1", at)))
+			}
+			return out
 		},
 		"PutBackupRun": func(nc *NodeScoped) []result {
 			r := BackupRun{App: "a2", Resource: "r", Target: "t", Kind: "k", At: at}

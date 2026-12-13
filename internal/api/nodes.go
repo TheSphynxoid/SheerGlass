@@ -18,6 +18,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	sgregistry "github.com/TheSphynxoid/sheerglass/internal/registry"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -183,7 +184,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		if _, _, err := tx.SetNodeKey(ctx, id, req.PublicKey, keyID, time.Now()); err != nil {
 			return err
 		}
-		s.challenges.forget(nodeKey(org, id))
+		s.challenges.forget(nodeKey(id))
 		tok, err := putNodeToken(ctx, tx, id)
 		if err != nil {
 			return err
@@ -245,12 +246,77 @@ func (s *Service) assignment(ctx context.Context, nodeID string) (*model.Assignm
 	return &a, nil
 }
 
-// registryLogin returns the org's registry pull login (registry,
-// registry.username, registry.pull_token) for pulling image, or nil when
-// there is none for it: no token set, image on another registry, or no user
-// for a registry other than ghcr.io (which takes any user with a token).
-func (s *Service) registryLogin(ctx context.Context, org, image string) (*model.RegistryAuth, error) {
-	snap, err := s.snapshot(ctx, org)
+// registryLogin returns the registry pull login for nc's node pulling
+// image: the login (registry, registry.username, registry.pull_token) of
+// the first organisation granted the node (the default first, then by id)
+// that uses exactly image there, in a fragment on the node or a run queued
+// for it (the box's platform containers, such as a Caddy image of its own,
+// are the default organisation's), and has a login for it. nil when none
+// does: no organisation of the node uses the image, or none that does has
+// a token set for its registry. Another organisation's login is never
+// handed for an image it does not use.
+func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image string) (*model.RegistryAuth, error) {
+	nodeID := nc.Node()
+	granted, err := nc.Orgs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := nc.PendingRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a, err := s.assignment(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	def := s.settings.DefaultOrg()
+	platform := a != nil && slices.ContainsFunc(a.Containers, func(c model.Container) bool {
+		return c.Labels[resolve.LabelApp] == resolve.PlatformApp && c.Image == image
+	})
+	for _, org := range nodeOrgs(def, granted) {
+		all := s.systemScope(org)
+		uses := (org == def && platform) || slices.ContainsFunc(runs, func(r store.Run) bool { return r.Org == org && r.Image == image })
+		if !uses {
+			if uses, err = fragmentsUse(ctx, all, nodeID, image); err != nil {
+				return nil, err
+			}
+		}
+		if !uses {
+			continue
+		}
+		l, err := s.pullLogin(ctx, all, image)
+		if err != nil || l != nil {
+			return l, err
+		}
+	}
+	return nil, nil
+}
+
+// fragmentsUse reports whether a fragment of all's apps on nodeID has a
+// container of image.
+func fragmentsUse(ctx context.Context, all *store.Scoped, nodeID, image string) (bool, error) {
+	rows, err := nodeFragments(ctx, all, nodeID)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			continue // compose refuses it; it is not run
+		}
+		if slices.ContainsFunc(f.Containers, func(c model.Container) bool { return c.Image == image }) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// pullLogin returns the pull login of all's organisation for image, or nil
+// when there is none for it: no token set, image on another registry, or no
+// user for a registry other than ghcr.io (which takes any user with a
+// token). all is a handle on every app: the token is a _platform secret.
+func (s *Service) pullLogin(ctx context.Context, all *store.Scoped, image string) (*model.RegistryAuth, error) {
+	snap, err := s.snapshot(ctx, all.Org())
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +337,7 @@ func (s *Service) registryLogin(ctx context.Context, org, image string) (*model.
 		}
 		user = DefaultRegistryUser
 	}
-	token, err := s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, settings.RegistryPullTokenVault)
+	token, err := s.vault.Resolve(ctx, all, backup.PlatformApp, settings.RegistryPullTokenVault)
 	if err != nil {
 		return nil, fmt.Errorf("registry pull token: %w", err)
 	}
@@ -290,16 +356,16 @@ func (s *Server) handleRegistryLogin(w http.ResponseWriter, r *http.Request, p p
 		writeError(w, http.StatusBadRequest, "image is required")
 		return
 	}
-	if !s.requireSealCapability(w, r, p.org, p.nodeID) {
+	if !s.requireSealCapability(w, r, p.nodeID) {
 		return
 	}
-	l, err := s.registryLogin(r.Context(), p.org, image)
+	l, err := s.registryLogin(r.Context(), s.nodeScope(p), image)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	if l != nil {
-		pub, keyed, err := nodePublicKey(r.Context(), s.st, p.org, p.nodeID)
+		pub, keyed, err := nodePublicKey(r.Context(), s.st, p.nodeID)
 		if err != nil {
 			internalError(w, err)
 			return
@@ -339,18 +405,18 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		}
 		after = n
 	}
-	if !s.requireSealCapability(w, r, p.org, p.nodeID) {
+	if !s.requireSealCapability(w, r, p.nodeID) {
 		return
 	}
 	// A change of the agent's rolling capability recomposes the node; the
 	// raised generation answers this poll.
-	if err := s.noteRolling(ctx, p.org, p.nodeID, p.actor(), r.URL.Query().Get(rollingCapability) == "1"); err != nil {
+	if err := s.noteRolling(ctx, p.nodeID, p.actor(), r.URL.Query().Get(rollingCapability) == "1"); err != nil {
 		internalError(w, err)
 		return
 	}
 	// So does a change of its rename capability: a node that cannot rename
 	// is sent no rename (keepOldNames).
-	if err := s.noteRenames(ctx, p.org, p.nodeID, p.actor(), r.URL.Query().Get(renameCapability) == "1"); err != nil {
+	if err := s.noteRenames(ctx, p.nodeID, p.actor(), r.URL.Query().Get(renameCapability) == "1"); err != nil {
 		internalError(w, err)
 		return
 	}
@@ -358,15 +424,15 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		internalError(w, err)
 		return
 	}
-	key := nodeKey(p.org, p.nodeID)
+	key := nodeKey(p.nodeID)
 	s.follow.seen(key, r.URL.Query().Get("version"), time.Now())
 	answered := func() {
 		s.setTarget(w, key)
-		s.setChallenge(w, r, p.org, p.nodeID)
+		s.setChallenge(w, r, p.nodeID)
 		// A node not heard from since this server started is asked to
 		// report, so its sg-edge gateway (publiclocal.go) is known without
 		// waiting for its next event.
-		if s.edgeGW.askReport(p.org, p.nodeID, s.now()) {
+		if s.edgeGW.askReport(p.nodeID, s.now()) {
 			w.Header().Set(ReportRequestHeader, "1")
 		}
 	}
@@ -381,7 +447,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		}
 		if a != nil {
 			// Never serve what is not sealed to the node's key now.
-			if a, err = s.sealedAssignment(ctx, p.org, p.nodeID, a); err != nil {
+			if a, err = s.sealedAssignment(ctx, p.nodeID, a); err != nil {
 				internalError(w, err)
 				return
 			}
@@ -487,7 +553,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		if err := tx.PutNodeReport(ctx, p.nodeID, string(body), now); err != nil {
 			return err
 		}
-		if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), p.org, rep.Volumes, now); err != nil {
+		if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), rep.Volumes, now); err != nil {
 			return err
 		}
 		log := s.log.In(tx)
@@ -507,12 +573,12 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			}
 			if changed {
 				keyChanged = true
-				s.challenges.forget(nodeKey(p.org, p.nodeID))
+				s.challenges.forget(nodeKey(p.nodeID))
 				action, data := "node.key_set", map[string]any{"key_id": seal.KeyID(newKey)}
 				if rotated {
 					action, data = "node.key_rotate", map[string]any{"old_key_id": oldID, "new_key_id": seal.KeyID(newKey)}
 				}
-				if _, err := log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: action,
+				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: action,
 					Target: p.nodeID, Data: data}); err != nil {
 					return err
 				}
@@ -523,24 +589,24 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			return err
 		}
 		if raised {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "node.generation_raised",
+			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.generation_raised",
 				Target: p.nodeID, Data: map[string]any{"old": prev, "new": top}}); err != nil {
 				return err
 			}
 		}
 		if upgradeAudit != nil {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "upgrade." + up.Event,
+			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "upgrade." + up.Event,
 				Target: p.nodeID, Data: upgradeAudit}); err != nil {
 				return err
 			}
 		}
 		for _, ev := range rep.Events {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "node.event",
+			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.event",
 				Target: p.nodeID, Data: map[string]any{"kind": ev.Kind, "message": ev.Message, "generation": rep.Generation}}); err != nil {
 				return err
 			}
 		}
-		return s.track(ctx, tx, p, rep)
+		return s.track(ctx, tx, p.nodeID, p.actor(), rep)
 	})
 	if errors.Is(err, errKeyMoved) {
 		writeError(w, http.StatusConflict, "the node's key changed while this report was handled; send it again")
@@ -558,8 +624,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	if gw, err := netip.ParseAddr(rep.EdgeGateway); err == nil && gw.Is4() {
 		// Only a report carrying a gateway answers the ask: one without
 		// (an older agent, sg-edge not readable now) leaves it asked.
-		s.edgeGW.heardFrom(p.org, p.nodeID)
+		s.edgeGW.heardFrom(p.nodeID)
 	}
-	s.noteEdgeGateway(ctx, p.org, p.nodeID, rep.EdgeGateway)
+	s.noteEdgeGateway(ctx, p.nodeID, rep.EdgeGateway)
 	w.WriteHeader(http.StatusNoContent)
 }

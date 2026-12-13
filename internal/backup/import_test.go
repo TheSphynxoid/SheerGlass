@@ -787,3 +787,52 @@ func TestImportVolumeDenylist(t *testing.T) {
 		}
 	}
 }
+
+// A node may serve two organisations with an app and resource of one name.
+// A request naming its organisation runs that organisation's job alone,
+// whichever comes first in the assignment: an import goes into its own
+// organisation's database, a backup reports its own organisation. One
+// naming none (a server older than A2b, whose node serves one) is matched
+// by app and resource, as before.
+func TestRequestRunsItsOrganisationsJob(t *testing.T) {
+	mine, theirs := pgJob(), pgJob()
+	mine.Org, theirs.Org = "o1", "o2"
+	theirs.Container = "sg-o2pfx-galerie-db"
+	for _, jobs := range [][]model.BackupJob{{mine, theirs}, {theirs, mine}} {
+		h := newImportHarness(t)
+		h.world.src = pgDB{"users": 3}
+		h.s.SetJobs(jobs)
+		im := pgImport()
+		h.s.Request(Request{ID: "im-1", Org: "o1", App: "galerie", Resource: "db", Kind: KindImport, Import: &im})
+		h.s.Tick(context.Background())
+		calls := len(h.pg.all())
+		for _, c := range h.pg.all() {
+			if !c.export && c.container != mine.Container {
+				t.Errorf("jobs %s first: the import ran %q in %s, want o1's %s", jobs[0].Org, c.cmd[0], c.container, mine.Container)
+			}
+		}
+		h.s.Request(Request{ID: "br-1", Org: "o2", App: "galerie", Resource: "db", Kind: KindBackup})
+		h.s.Tick(context.Background())
+		for _, c := range h.pg.all()[calls:] {
+			if c.container != theirs.Container {
+				t.Errorf("jobs %s first: the backup ran %q in %s, want o2's %s", jobs[0].Org, c.cmd[0], c.container, theirs.Container)
+			}
+		}
+		h.mu.Lock()
+		imports := slices.Clone(h.imports)
+		h.mu.Unlock()
+		if len(imports) != 1 || !imports[0].OK {
+			t.Errorf("jobs %s first: import results %+v", jobs[0].Org, imports)
+		}
+		res := h.reported()
+		if len(res) != 1 || res[0].RequestID != "br-1" || res[0].Org != "o2" {
+			t.Errorf("jobs %s first: backup results %+v, want br-1 of o2", jobs[0].Org, res)
+		}
+	}
+	if i := jobOf([]model.BackupJob{mine}, Request{App: "galerie", Resource: "db"}); i != 0 {
+		t.Errorf("a request naming no organisation: job %d, want 0", i)
+	}
+	if i := jobOf([]model.BackupJob{mine}, Request{Org: "o2", App: "galerie", Resource: "db"}); i != -1 {
+		t.Errorf("a request of another organisation: job %d, want none", i)
+	}
+}

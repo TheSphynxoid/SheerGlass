@@ -72,14 +72,14 @@ func (t *pendingTable[R, A]) add(ps ...*pending[R, A]) {
 	}
 }
 
-// take hands out the node's undelivered requests in id order, marking
-// them delivered.
-func (t *pendingTable[R, A]) take(org, node string) []R {
+// take hands out the node's undelivered requests of the organisations
+// orgs (those it is granted to) in id order, marking them delivered.
+func (t *pendingTable[R, A]) take(orgs []string, node string) []R {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var ps []*pending[R, A]
 	for _, p := range t.m {
-		if p.org == org && p.node == node && !p.delivered {
+		if slices.Contains(orgs, p.org) && p.node == node && !p.delivered {
 			p.delivered = true
 			ps = append(ps, p)
 		}
@@ -109,13 +109,20 @@ func (t *pendingTable[R, A]) count(org, node string, keep func(R) bool) int {
 	return n
 }
 
-// claim takes the node's answer a to request id: only the node it was
-// handed to, once. nil when there is no such request for this node.
-func (t *pendingTable[R, A]) claim(org, node, id string, a A) *pending[R, A] {
+// claim takes the node's answer a to request id, of one of the
+// organisations orgs (those it is granted to): only the node it was handed
+// to, once. nil when there is no such request for this node.
+func (t *pendingTable[R, A]) claim(orgs []string, node, id string, a A) *pending[R, A] {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p, ok := t.m[pendingKey(org, id)]
-	if !ok || p.node != node || !p.delivered || p.answered {
+	var p *pending[R, A]
+	for _, org := range orgs {
+		if q, ok := t.m[pendingKey(org, id)]; ok && q.node == node {
+			p = q
+			break
+		}
+	}
+	if p == nil || !p.delivered || p.answered {
 		return nil
 	}
 	p.answered = true

@@ -373,9 +373,11 @@ func (kp *keyPlane) storedKeyID(t *testing.T) string {
 	return id
 }
 
+// auditCount counts action in the platform log, where a node's key
+// entries go (a node is the box's).
 func (kp *keyPlane) auditCount(t *testing.T, action string) int {
 	t.Helper()
-	es, err := kp.log.List(context.Background(), kp.st.For(store.NewScope("default", store.AppSet{All: true})), audit.Filter{Action: action})
+	es, err := kp.log.List(context.Background(), kp.st.For(store.NewScope("_platform", store.AppSet{All: true})), audit.Filter{Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}

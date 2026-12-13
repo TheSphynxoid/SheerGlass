@@ -18,7 +18,9 @@ type waiters struct {
 
 func newNotifier() *notifier { return &notifier{ch: map[string]*waiters{}} }
 
-func nodeKey(org, nodeID string) string { return org + "\x00" + nodeID }
+// nodeKey is the key of node nodeID's wake, follow, key challenge, seal
+// check and sg-edge gateway: the node's, whichever organisations it serves.
+func nodeKey(nodeID string) string { return "node\x00" + nodeID }
 
 // wait returns a channel closed at the next notify of key. Take it before
 // reading the stored generation so a change in between is not missed. The

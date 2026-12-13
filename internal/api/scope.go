@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -69,25 +68,6 @@ func (s *Service) nodeScope(p principal) *store.NodeScoped {
 	return s.st.ForNode(p.nodeID)
 }
 
-// errNodeOrg is nodeOrg's refusal of a node with no grant or several.
-var errNodeOrg = errors.New("api: a node needs exactly one organisation")
-
-// nodeOrg is the one organisation node nodeID is granted to: what a node
-// handler acted for while a node had one organisation. A node with no
-// grant, or with several, is an error naming neither. Temporary: A2b Task
-// 5 makes each node handler act for every organisation it serves, and
-// deletes this.
-func (s *Service) nodeOrg(ctx context.Context, nodeID string) (string, error) {
-	orgs, err := s.st.NodeGrants(ctx, nodeID)
-	if err != nil {
-		return "", fmt.Errorf("api: node %s grants: %w", nodeID, err)
-	}
-	if len(orgs) != 1 {
-		return "", fmt.Errorf("%w: node %s is granted to %d organisations, not one", errNodeOrg, nodeID, len(orgs))
-	}
-	return orgs[0], nil
-}
-
 // systemScopeCallers are the functions that call systemScope, each with
 // why it acts on every app of the organisation.
 var systemScopeCallers = map[string]string{
@@ -119,11 +99,12 @@ var systemScopeCallers = map[string]string{
 	"Service.planDomain":     "a domain move must not clash with any app's host on the ingress node",
 
 	// The scheduler and the node ring act for the spec's author.
-	"Service.JobTick":    "the scheduler fires every app's jobs",
-	"Service.startRun":   "a scheduled run acts for the spec's author (TriggerSchedule); a person's run uses their scope",
-	"Service.nodeRuns":   "a node's fetch first finishes every app's lost runs (the sweep is SheerGlass's, not the node's)",
-	"Service.prepareRun": "a node's run is prepared from its app's spec, whoever queued it",
-	"Server.track":       "a node's report settles the deployments of every app placed on it",
+	"Service.JobTick":      "the scheduler fires every app's jobs",
+	"Service.startRun":     "a scheduled run acts for the spec's author (TriggerSchedule); a person's run uses their scope",
+	"Service.nodeRuns":     "a node's fetch first finishes every app's lost runs (the sweep is SheerGlass's, not the node's)",
+	"Service.prepareRun":   "a node's run is prepared from its app's spec, whoever queued it",
+	"Server.track":         "a node's report settles the deployments of every app placed on it, in every organisation the node is granted to",
+	"Service.keyRotations": "a node's key is the box's: its rotations are in the platform log, read for the organisation's own nodes' warning",
 
 	// The legacy backfill seals fragments of every app.
 	"Service.ResealAll":     "at start, SheerGlass backfills every app's legacy fragments and reseals each node's assignment against every fragment on it",

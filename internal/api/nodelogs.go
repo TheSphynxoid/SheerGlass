@@ -257,7 +257,7 @@ func (s *Service) readNodeLogs(ctx context.Context, sc *store.Scoped, app, servi
 	srcs := make([]io.Reader, len(pls))
 	for i, pl := range pls {
 		srcs[i] = &nodeLogSource{ctx: rctx, t: s.logReads, pl: pl, name: names.of(pl.node), wait: wait, deadline: deadline, clk: clk}
-		s.wake.notify(nodeKey(org, pl.node))
+		s.wake.notify(nodeKey(pl.node))
 	}
 
 	out, merged := io.Pipe()
@@ -639,7 +639,12 @@ func LogLineTime(line []byte) (time.Time, bool) {
 // reading the rest of the upload; 413 past the limit.
 func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p principal) {
 	refusal := copyRefusal(r.Header.Get(HeaderCopyError))
-	pl := s.logReads.claim(p.org, p.nodeID, r.PathValue("req"), refusal)
+	orgs, err := s.nodeScope(p).Orgs(r.Context())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	pl := s.logReads.claim(orgs, p.nodeID, r.PathValue("req"), refusal)
 	if pl == nil {
 		// Close the connection after the answer rather than drain the
 		// upload: a follow's (one the reader left before it came) never
@@ -680,7 +685,7 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 		case <-watched:
 		}
 	}()
-	_, err := io.Copy(pl.pw, body)
+	_, err = io.Copy(pl.pw, body)
 	var tooBig *http.MaxBytesError
 	switch {
 	case err == nil:

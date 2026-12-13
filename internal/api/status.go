@@ -214,9 +214,9 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, older...)
-	// The organisation's node.key_rotate entries carry no app id: only a
-	// handle on every app reads them.
-	rot, err := s.log.List(ctx, sc, audit.Filter{Action: "node.key_rotate", Since: time.Now().Add(-keyChangeWindow)})
+	// A node's key is the box's: its node.key_rotate entries are in the
+	// platform log, and only those of the organisation's nodes are read.
+	rot, err := s.keyRotations(ctx, time.Now().Add(-keyChangeWindow))
 	if err != nil {
 		return Status{}, err
 	}
@@ -235,6 +235,12 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 			Message: "The sealing key of node " + nm + " changed in the last 7 days; check that the change was yours"})
 	}
 	return out, nil
+}
+
+// keyRotations are the platform log's node.key_rotate entries since since.
+// Each names a node and key ids only; the caller keeps its own nodes'.
+func (s *Service) keyRotations(ctx context.Context, since time.Time) ([]audit.Entry, error) {
+	return s.log.List(ctx, s.systemScope(platformOrg), audit.Filter{Action: "node.key_rotate", Since: since})
 }
 
 // keyChangeWindow is how long a recorded key rotation is a warning.

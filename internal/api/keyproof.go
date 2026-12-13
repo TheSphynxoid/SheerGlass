@@ -110,15 +110,15 @@ func (c *keyChallenges) forget(key string) {
 // setChallenge puts a sealed challenge on a poll's answer when the node has a
 // key and asked for one. A failure is logged by node id and the poll goes on
 // without one.
-func (s *Service) setChallenge(w http.ResponseWriter, r *http.Request, org, nodeID string) {
+func (s *Service) setChallenge(w http.ResponseWriter, r *http.Request, nodeID string) {
 	if r.URL.Query().Get(rotateQuery) != "1" {
 		return
 	}
-	pub, ok, err := nodePublicKey(r.Context(), s.st, org, nodeID)
+	pub, ok, err := nodePublicKey(r.Context(), s.st, nodeID)
 	if err != nil || !ok {
 		return
 	}
-	nonce, err := s.challenges.issue(nodeKey(org, nodeID), seal.KeyID(pub), s.now())
+	nonce, err := s.challenges.issue(nodeKey(nodeID), seal.KeyID(pub), s.now())
 	if err != nil {
 		log.Printf("sheerglassd: node %s: cannot make a key challenge", nodeID)
 		return
@@ -146,10 +146,10 @@ func (s *Server) acceptKey(w http.ResponseWriter, r *http.Request, p principal, 
 	if oldID == "" || oldID == newID {
 		return oldID, true
 	}
-	if proof != "" && s.challenges.consume(nodeKey(p.org, p.nodeID), oldID, proof, s.now()) {
+	if proof != "" && s.challenges.consume(nodeKey(p.nodeID), oldID, proof, s.now()) {
 		return oldID, true
 	}
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: p.org, Actor: p.actor(), Action: "node.key_rotate_refused",
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.key_rotate_refused",
 		Target: p.nodeID, Data: map[string]any{"old_key_id": oldID, "new_key_id": newID}}); err != nil {
 		internalError(w, err)
 		return "", false

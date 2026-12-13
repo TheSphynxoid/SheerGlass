@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 
@@ -161,26 +160,16 @@ func (s *Service) recompose(ctx context.Context, nodeIDs []string, override map[
 	}
 	if !dryRun {
 		for _, id := range woken {
-			s.wakeNode(ctx, id)
+			s.wakeNode(id)
 		}
 	}
 	return effects, nil
 }
 
-// wakeNode wakes nodeID's assignment poll, under the key of each
-// organisation it is granted to (a node polls as the organisation its
-// token names until A2b Task 5 keys the wake by node alone). A failure to
-// read the grants is logged: the node then takes the change at its next
-// poll.
-func (s *Service) wakeNode(ctx context.Context, nodeID string) {
-	orgs, err := s.st.NodeGrants(ctx, nodeID)
-	if err != nil {
-		log.Printf("sheerglassd: api: node %s: wake: %v", nodeID, err)
-		return
-	}
-	for _, org := range orgs {
-		s.wake.notify(nodeKey(org, nodeID))
-	}
+// wakeNode wakes nodeID's assignment poll: a node polls as itself,
+// whichever organisations it serves.
+func (s *Service) wakeNode(nodeID string) {
+	s.wake.notify(nodeKey(nodeID))
 }
 
 // keepDeployments gives each container and network of a that old also
