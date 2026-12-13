@@ -1,0 +1,458 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// rehomeApps is the rehome world: o1 {shop, blog}, o2 {shop, wiki}. Data
+// names are the apps' names but two: o2's shop's is shop-2a, so o1's shop
+// (data name shop) may move to o2 under another name; o2's wiki holds data
+// name blog (as if renamed from blog), so o1's blog may not move to o2.
+var rehomeApps = []struct{ org, app, dataName string }{
+	{"o1", "shop", "shop"}, {"o1", "blog", "blog"}, {"o2", "shop", "shop-2a"}, {"o2", "wiki", "blog"},
+}
+
+// seedRehome makes the rehome world with a row of every owned app table
+// for each app, a container and a volume recorded for each, the volume's
+// measured use on two nodes, an app-scoped binding and an audit entry for
+// each.
+func seedRehome(t *testing.T) *Store {
+	t.Helper()
+	s := openTest(t)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("seed %q: %v", q, err)
+		}
+	}
+	for _, o := range []string{"o1", "o2"} {
+		if _, err := s.EnsureOrg(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, a := range rehomeApps {
+		o, app := a.org, a.app
+		id := "id-" + o + "-" + app
+		mk := func(rest string) string { return "m-" + o + "-" + app + "-" + rest }
+		exec(`INSERT INTO apps(id,org_id,name,created_at,names,data_org,data_name) VALUES(?,?,?,7,'legacy',?,?)`, id, o, app, o, a.dataName)
+		exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,created_at) VALUES(?,?,'container','web',?,1)`, o, id, "sg-"+o+"-"+app+"-web")
+		exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,created_at) VALUES(?,?,'volume','data',?,1)`, o, id, "sg-"+o+"-"+app+"-data")
+		for v := 1; v <= 2; v++ {
+			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,?,?,?,1)`, o, app, v, []byte(mk(fmt.Sprint("spec", v))), mk("digest"))
+		}
+		exec(`INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,'p',?,'x',1)`, o, app, mk("override"))
+		exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)
+			VALUES(?,?,?,2,'{}','done',?,'x',1,1)`, o, "dep-"+o+"-"+app, app, mk("deployment"))
+		exec(`INSERT INTO secrets(org_id,app,name,ciphertext,source,set_by,set_at) VALUES(?,?,'S',?,'set','x',1)`, o, app, []byte(mk("secret")))
+		exec(`INSERT INTO job_state(org_id,app,job,last_fire,schedule) VALUES(?,?,'job',1,?)`, o, app, mk("schedule"))
+		exec(`INSERT INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(?,'acc',?,?)`, o, app, mk("argv"))
+		exec(`INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash,app_id) VALUES(?,?,'x','app.x',?,'{}',1,'','',?)`,
+			o, i+1, mk("audit"), id)
+		exec(`INSERT INTO role_bindings(org_id,principal_kind,principal_id,role_id,scope_kind,scope_id,created_at,created_by)
+			VALUES(?,'account','acc','viewer','app',?,1,?)`, o, id, mk("binding"))
+		for _, n := range []string{"n1", "n2"} {
+			exec(`INSERT INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,?,?,?,'d',1)`, o, app, n, mk(n+"-fragment"))
+			exec(`INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at) VALUES(?,?,?,?,'r',?,'k',1,'',0,1)`,
+				o, 10*i+int(n[1]-'0'), n, app, mk(n+"-run"))
+			exec(`INSERT INTO backup_requests(org_id,id,node_id,app,resource,kind,actor,created_at) VALUES(?,?,?,?,'r','k',?,10)`,
+				o, "breq-"+o+"-"+app+"-"+n, n, app, mk(n+"-request"))
+			exec(`INSERT INTO imports(org_id,id,node_id,app,resource,spec,actor,created_at) VALUES(?,?,?,?,'r',?,'x',10)`,
+				o, "imp-"+o+"-"+app+"-"+n, n, app, mk(n+"-import"))
+			exec(`INSERT INTO runs(org_id,id,app,service,job,trigger,actor,node_id,image,command,timeout_ns,state,created_at)
+				VALUES(?,?,?,'s','job','manual',?,?,'i','["x"]',1,'queued',1)`, o, "run-"+o+"-"+app+"-"+n, app, mk(n+"-actor"), n)
+			exec(`INSERT INTO volume_usage(org_id,node_id,name,used_bytes,cap_bytes,at) VALUES(?,?,?,?,0,1)`, o, n, "sg-"+o+"-"+app+"-data", 100+i)
+		}
+	}
+	return s
+}
+
+// rehomeRows is how many rows each table holds for one app of the world.
+var rehomeRows = map[string]int{
+	"apps": 1, "specs": 2, "overrides": 1, "deployments": 1, "app_fragments": 2, "imports": 2, "runs": 2, "job_state": 1,
+	"approved_commands": 1, "objects": 2, "volume_usage": 2,
+}
+
+// rowsWhere reads the rows of table where where holds, each as its columns
+// and values, sorted.
+func rowsWhere(t *testing.T, s *Store, table, where string) []map[string]any {
+	t.Helper()
+	rows, err := s.q.QueryContext(context.Background(), `SELECT * FROM `+table+` WHERE `+where)
+	if err != nil {
+		t.Fatalf("read %s: %v", table, err)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	var out []map[string]any
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]any{}
+		for i, c := range cols {
+			v := vals[i]
+			if b, ok := v.([]byte); ok {
+				v = string(b)
+			}
+			m[c] = v
+		}
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return fmt.Sprint(out[i]) < fmt.Sprint(out[j]) })
+	return out
+}
+
+// appWhere selects one app's rows of table (by its org and name, its id,
+// or its volume's name); "" for a table no app's rows are in.
+func appWhere(table, org, name, id, volume string) string {
+	switch {
+	case table == "apps":
+		return fmt.Sprintf("id='%s'", id)
+	case table == "objects":
+		return fmt.Sprintf("app_id='%s'", id)
+	case table == "volume_usage":
+		return fmt.Sprintf("name='%s'", volume)
+	case slices.Contains(rehomeByName, table):
+		return fmt.Sprintf("org_id='%s' AND app='%s'", org, name)
+	}
+	return ""
+}
+
+// othersExcept snapshots every row of every owned table but the moving
+// app's rows (where its own rows are excluded by appWhere).
+func othersExcept(t *testing.T, s *Store, org, name, id, volume string) map[string][]string {
+	t.Helper()
+	return protectedRows(t, s, func(table string) string {
+		if w := appWhere(table, org, name, id, volume); w != "" {
+			return "NOT (" + w + ")"
+		}
+		return "1"
+	})
+}
+
+// rehomeIn runs RehomeApp in a transaction of s with all-apps handles on
+// from and to, committing even when it fails (so a refusal is shown to
+// have written nothing by itself, not by the rollback).
+func rehomeIn(t *testing.T, s *Store, from, to, app, newName string) (Rehomed, error) {
+	t.Helper()
+	var got Rehomed
+	var rerr error
+	if err := s.Tx(context.Background(), func(tx *Store) error {
+		got, rerr = RehomeApp(context.Background(), scopeAll(s, from).In(tx), scopeAll(s, to).In(tx), app, newName)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return got, rerr
+}
+
+// checkRehomed checks that the app (org, name, id) now is (newOrg,
+// newName): each of its rows is as before but for its organisation and
+// name; its apps row keeps id, created_at, state and data identity and is
+// names=final; nothing is left under the old organisation and name.
+func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, org, name, newOrg, newName, id, volume string) {
+	t.Helper()
+	for table, rows := range before {
+		var want []map[string]any
+		for _, r := range rows {
+			r = maps.Clone(r)
+			if _, ok := r["org_id"]; ok {
+				r["org_id"] = newOrg
+			}
+			switch {
+			case table == "apps":
+				r["name"], r["names"] = newName, NamesFinal
+			case slices.Contains(rehomeByName, table):
+				r["app"] = newName
+			}
+			want = append(want, r)
+		}
+		sort.Slice(want, func(i, j int) bool { return fmt.Sprint(want[i]) < fmt.Sprint(want[j]) })
+		got := rowsWhere(t, s, table, appWhere(table, newOrg, newName, id, volume))
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s after the rehome:\n got %v\nwant %v", table, got, want)
+		}
+		if slices.Contains(rehomeByName, table) && (org != newOrg || name != newName) {
+			if left := rowsWhere(t, s, table, appWhere(table, org, name, id, volume)); len(left) != 0 {
+				t.Errorf("%s still holds %d rows under %s/%s", table, len(left), org, name)
+			}
+		}
+	}
+	app := rowsWhere(t, s, "apps", "id='"+id+"'")
+	if len(app) != 1 || app[0]["org_id"] != newOrg || app[0]["name"] != newName || app[0]["names"] != NamesFinal {
+		t.Errorf("apps row = %v; want %s/%s, names final", app, newOrg, newName)
+	}
+}
+
+// appRows reads every row of one app (org, name, id, volume), by table.
+func appRows(t *testing.T, s *Store, org, name, id, volume string) map[string][]map[string]any {
+	t.Helper()
+	out := map[string][]map[string]any{}
+	for table := range rehomeRows {
+		out[table] = rowsWhere(t, s, table, appWhere(table, org, name, id, volume))
+		if len(out[table]) != rehomeRows[table] {
+			t.Fatalf("seeded %d rows of %s for %s/%s, want %d", len(out[table]), table, org, name, rehomeRows[table])
+		}
+	}
+	return out
+}
+
+// TestRehomeMovesEveryRow: o1's shop moved to o2 as store. Every row of it
+// is o2's store's now, as it was but for those two columns; objects keep
+// name, ref and app_id; the apps row keeps its id and its data identity
+// (o1, shop) and is names=final. Every other row (o1's blog, o2's shop and
+// wiki, and shop's secrets, audit, backup runs and requests, bindings) is
+// byte-identical.
+func TestRehomeMovesEveryRow(t *testing.T) {
+	s := seedRehome(t)
+	const id, vol = "id-o1-shop", "sg-o1-shop-data"
+	before := appRows(t, s, "o1", "shop", id, vol)
+	others := othersExcept(t, s, "o1", "shop", id, vol)
+
+	got, err := rehomeIn(t, s, "o1", "o2", "shop", "store")
+	if err != nil {
+		t.Fatalf("RehomeApp: %v", err)
+	}
+	if got.AppID != id {
+		t.Errorf("AppID = %q, want %q", got.AppID, id)
+	}
+	if !maps.Equal(got.Rows, rehomeRows) {
+		t.Errorf("Rows = %v, want %v", got.Rows, rehomeRows)
+	}
+	checkRehomed(t, s, before, "o1", "shop", "o2", "store", id, vol)
+	checkUnchanged(t, "o1 shop moved to o2 store", others, othersExcept(t, s, "o2", "store", id, vol))
+
+	// The data identity is the one the app was made with.
+	if d, err := scopeAll(s, "o2").AppData(context.Background(), "store"); err != nil || d != (DataIdentity{"o1", "shop"}) {
+		t.Errorf("AppData(o2 store) = %v, %v; want {o1 shop}", d, err)
+	}
+	objs, err := scopeAll(s, "o2").Objects(context.Background(), "store")
+	if err != nil || len(objs) != 2 || objs[0].Name != "sg-o1-shop-web" && objs[1].Name != "sg-o1-shop-web" {
+		t.Errorf("o2 store's objects = %+v, %v; want its two recorded names", objs, err)
+	}
+	if _, err := scopeAll(s, "o1").AppIDByName(context.Background(), "shop"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("o1 still has an app shop: %v", err)
+	}
+}
+
+// TestRehomeRenameInPlace: o1's shop renamed store in o1. Its rows follow
+// the name; its objects and volume use stay where they are (Rows 0); o2's
+// shop, and everything else, is untouched; the data identity is kept.
+func TestRehomeRenameInPlace(t *testing.T) {
+	s := seedRehome(t)
+	const id, vol = "id-o1-shop", "sg-o1-shop-data"
+	before := appRows(t, s, "o1", "shop", id, vol)
+	others := othersExcept(t, s, "o1", "shop", id, vol)
+
+	got, err := rehomeIn(t, s, "o1", "o1", "shop", "store")
+	if err != nil {
+		t.Fatalf("RehomeApp: %v", err)
+	}
+	want := maps.Clone(rehomeRows)
+	want["objects"], want["volume_usage"] = 0, 0
+	if got.AppID != id || !maps.Equal(got.Rows, want) {
+		t.Errorf("Rehomed = %+v, want %s %v", got, id, want)
+	}
+	checkRehomed(t, s, before, "o1", "shop", "o1", "store", id, vol)
+	checkUnchanged(t, "o1 shop renamed store", others, othersExcept(t, s, "o1", "store", id, vol))
+	if d, err := scopeAll(s, "o1").AppData(context.Background(), "store"); err != nil || d != (DataIdentity{"o1", "shop"}) {
+		t.Errorf("AppData(o1 store) = %v, %v; want {o1 shop}", d, err)
+	}
+	if d, err := scopeAll(s, "o2").AppData(context.Background(), "shop"); err != nil || d != (DataIdentity{"o2", "shop-2a"}) {
+		t.Errorf("AppData(o2 shop) = %v, %v; want {o2 shop-2a}", d, err)
+	}
+}
+
+// TestRehomeRefusals: a name in use in the target (an app's, the app's
+// own, or rows left under it with no app), another app's data name in the
+// target, and an unknown app are refused, and leave every row as it was.
+func TestRehomeRefusals(t *testing.T) {
+	everything := func(t *testing.T, s *Store) map[string][]string {
+		return protectedRows(t, s, func(string) string { return "1" })
+	}
+	for _, c := range []struct {
+		name               string
+		from, to, app, new string
+		left               string // a table holding rows under new in to, with no app
+		want               error
+	}{
+		{"name taken in place", "o1", "o1", "shop", "blog", "", ErrAppExists},
+		{"own name", "o1", "o1", "shop", "shop", "", ErrAppExists},
+		{"name taken in target", "o1", "o2", "shop", "wiki", "", ErrAppExists},
+		{"same name in target", "o1", "o2", "shop", "shop", "", ErrAppExists},
+		{"rows left under the name", "o1", "o2", "shop", "ghost", "job_state", ErrAppExists},
+		{"data name taken", "o1", "o2", "blog", "journal", "", ErrDataNameTaken},
+		{"unknown app", "o1", "o2", "nope", "journal", "", ErrNotFound},
+		{"other organisation's app", "o1", "o1", "wiki", "journal", "", ErrNotFound},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := seedRehome(t)
+			if c.left != "" {
+				if _, err := s.q.ExecContext(context.Background(),
+					`INSERT INTO job_state(org_id,app,job,last_fire,schedule) VALUES(?,?,'job',1,'')`, c.to, c.new); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := everything(t, s)
+			_, err := rehomeIn(t, s, c.from, c.to, c.app, c.new)
+			if !errors.Is(err, c.want) {
+				t.Fatalf("RehomeApp(%s %s → %s %s) = %v, want %v", c.from, c.app, c.to, c.new, err, c.want)
+			}
+			checkUnchanged(t, c.name, before, everything(t, s))
+		})
+	}
+}
+
+// TestRehomeNeedsOneTransaction: handles outside a transaction, in
+// another, or on some apps only are refused, and nothing changes.
+func TestRehomeNeedsOneTransaction(t *testing.T) {
+	s := seedRehome(t)
+	ctx := context.Background()
+	before := protectedRows(t, s, func(string) string { return "1" })
+	o1, o2 := scopeAll(s, "o1"), scopeAll(s, "o2")
+	if _, err := RehomeApp(ctx, o1, o2, "shop", "store"); err == nil {
+		t.Error("RehomeApp outside a transaction was accepted")
+	}
+	some := s.For(NewScope("o1", AppSet{IDs: []string{"id-o1-shop"}}))
+	if err := s.Tx(ctx, func(tx *Store) error {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2, "shop", "store"); err == nil {
+			t.Error("RehomeApp with one handle outside the transaction was accepted")
+		}
+		if _, err := RehomeApp(ctx, o1, o2.In(tx), "shop", "store"); err == nil {
+			t.Error("RehomeApp with the other handle outside the transaction was accepted")
+		}
+		if _, err := RehomeApp(ctx, some.In(tx), o2.In(tx), "shop", "store"); !errors.Is(err, ErrOutOfScope) {
+			t.Errorf("RehomeApp from a handle on some apps = %v, want ErrOutOfScope", err)
+		}
+		if _, err := RehomeApp(ctx, o1.In(tx), s.For(NewScope("o2", AppSet{})).In(tx), "shop", "store"); !errors.Is(err, ErrOutOfScope) {
+			t.Errorf("RehomeApp to a handle on no app = %v, want ErrOutOfScope", err)
+		}
+		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "_platform"); !errors.Is(err, ErrOutOfScope) {
+			t.Errorf("RehomeApp onto a pseudo-app = %v, want ErrOutOfScope", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkUnchanged(t, "refused rehomes", before, protectedRows(t, s, func(string) string { return "1" }))
+
+	// A failure after the rehome, in the same transaction, undoes it.
+	boom := errors.New("boom")
+	err := s.Tx(ctx, func(tx *Store) error {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "store"); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Tx = %v, want boom", err)
+	}
+	checkUnchanged(t, "a rolled-back rehome", before, protectedRows(t, s, func(string) string { return "1" }))
+}
+
+// TestRewriteSpecsKeepsVersions: every version of the app is rewritten in
+// place: its number kept, its raw the rewrite, its digest the rewrite's;
+// the deployments' spec versions and the other apps' specs are unchanged.
+// An error from fn changes no version.
+func TestRewriteSpecsKeepsVersions(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	for _, o := range []string{"o1", "o2"} {
+		if _, err := s.EnsureOrg(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o1, o2 := scopeAll(s, "o1"), scopeAll(s, "o2")
+	spec := func(v int) string {
+		return fmt.Sprintf("# v%d\nname: galerie # codename\nservices:\n  web:\n    image: example.net/web:%d\n", v, v)
+	}
+	for v := 1; v <= 3; v++ {
+		for _, sc := range []*Scoped{o1, o2} {
+			if _, err := sc.PutSpec(ctx, "galerie", []byte(spec(v)), "old"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := o1.PutDeployment(ctx, Deployment{ID: "dep-1", App: "galerie", SpecVersion: 2, State: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	others := protectedRows(t, s, func(table string) string {
+		if table == "specs" {
+			return "NOT (org_id='o1' AND app='galerie')"
+		}
+		return "1"
+	})
+
+	// A failing rewrite (at the second version) changes nothing.
+	boom := errors.New("boom")
+	n := 0
+	err := o1.RewriteSpecs(ctx, "galerie", func(raw []byte) ([]byte, error) {
+		if n++; n == 2 {
+			return nil, boom
+		}
+		return []byte("changed"), nil
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("RewriteSpecs = %v, want boom", err)
+	}
+	for v := 1; v <= 3; v++ {
+		if raw, err := o1.Spec(ctx, "galerie", v); err != nil || string(raw) != spec(v) {
+			t.Fatalf("after a failed rewrite, version %d = %q, %v", v, raw, err)
+		}
+	}
+
+	if err := o1.RewriteSpecs(ctx, "galerie", func(raw []byte) ([]byte, error) {
+		return []byte(strings.Replace(string(raw), "name: galerie", "name: perline", 1)), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := rowsWhere(t, s, "specs", "org_id='o1' AND app='galerie'")
+	if len(got) != 3 {
+		t.Fatalf("o1 galerie has %d versions, want 3", len(got))
+	}
+	sort.Slice(got, func(i, j int) bool { return got[i]["version"].(int64) < got[j]["version"].(int64) })
+	for i, r := range got {
+		v := i + 1
+		want := fmt.Sprintf("# v%d\nname: perline # codename\nservices:\n  web:\n    image: example.net/web:%d\n", v, v)
+		sum := sha256.Sum256([]byte(want))
+		if r["version"] != int64(v) || r["raw"] != want || r["digest"] != "sha256:"+hex.EncodeToString(sum[:]) {
+			t.Errorf("version %d = %v; want raw %q and its digest", v, r, want)
+		}
+	}
+	if d, err := o1.Deployment(ctx, "dep-1"); err != nil || d.SpecVersion != 2 {
+		t.Errorf("deployment's spec version = %d, %v; want 2", d.SpecVersion, err)
+	}
+	checkUnchanged(t, "RewriteSpecs of o1 galerie", others, protectedRows(t, s, func(table string) string {
+		if table == "specs" {
+			return "NOT (org_id='o1' AND app='galerie')"
+		}
+		return "1"
+	}))
+
+	// A handle on another app reaches none of galerie's specs.
+	if _, err := o1.EnsureApp(ctx, "blog"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := o1.AppIDByName(ctx, "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blogOnly := s.For(NewScope("o1", AppSet{IDs: []string{id}}))
+	if err := blogOnly.RewriteSpecs(ctx, "galerie", func([]byte) ([]byte, error) { return []byte("x"), nil }); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("RewriteSpecs from a handle on blog = %v, want ErrOutOfScope", err)
+	}
+}

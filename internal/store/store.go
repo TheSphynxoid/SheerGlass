@@ -5,8 +5,10 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -290,6 +292,59 @@ func (sc *Scoped) Spec(ctx context.Context, app string, version int) ([]byte, er
 		return nil, ErrNotFound
 	}
 	return raw, err
+}
+
+// RewriteSpecs replaces every stored version of the handle's app app with
+// fn's rewrite of it, in one transaction (the caller's, inside Tx). Each
+// version keeps its number; its digest becomes "sha256:" and the hex of
+// the new raw's SHA-256, as a deploy computes it. An error from fn changes
+// no version. An app with no stored version is left as it is; an app
+// outside the handle's apps is ErrOutOfScope.
+func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []byte) ([]byte, error)) error {
+	if err := sc.checkApp(ctx, app); err != nil {
+		return err
+	}
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		rows, err := tx.Q().QueryContext(ctx, `SELECT version, raw FROM specs
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
+			ORDER BY version`, sql.Named("app", app))
+		if err != nil {
+			return err
+		}
+		type version struct {
+			n   int
+			raw []byte
+		}
+		var vs []version
+		for rows.Next() {
+			var v version
+			if err := rows.Scan(&v.n, &v.raw); err != nil {
+				rows.Close()
+				return err
+			}
+			vs = append(vs, v)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, v := range vs {
+			raw, err := fn(v.raw)
+			if err != nil {
+				return fmt.Errorf("store: rewrite spec version %d: %w", v.n, err)
+			}
+			sum := sha256.Sum256(raw)
+			if _, err := tx.Q().ExecContext(ctx, `UPDATE specs SET raw=@raw, digest=@digest
+				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND version=@version`,
+				sql.Named("raw", raw), sql.Named("digest", "sha256:"+hex.EncodeToString(sum[:])),
+				sql.Named("app", app), sql.Named("version", v.n)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Override is a per-app value that takes precedence over the spec file.

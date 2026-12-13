@@ -434,6 +434,15 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			b2, err2 := sc.Spec(ctx, "a2", 1)
 			return []result{res(err1, string(b1)), res(err2, string(b2))}
 		},
+		"RewriteSpecs": func(sc *Scoped) []result {
+			// What fn is given is returned: another organisation's or app's
+			// spec shows as its marker. a2 is outside a handle on a1.
+			var seen []string
+			rewrite := func(raw []byte) ([]byte, error) { seen = append(seen, string(raw)); return []byte("new"), nil }
+			err1 := sc.RewriteSpecs(ctx, "a1", rewrite)
+			err2 := sc.RewriteSpecs(ctx, "a2", rewrite)
+			return []result{res(err1), res(err2), res(nil, seen)}
+		},
 		"PutOverride": func(sc *Scoped) []result {
 			return []result{res(sc.PutOverride(ctx, "a2", "p", "new", "x"))}
 		},
