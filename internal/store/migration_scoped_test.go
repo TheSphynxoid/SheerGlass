@@ -88,7 +88,7 @@ func TestMigration0020(t *testing.T) {
 			b.ScopeKind != "org" || b.ScopeID != "" || b.CreatedBy != "migration" || b.CreatedAt.IsZero() {
 			t.Errorf("%s: binding = %+v", m.account, b)
 		}
-		if mem, err := scopeAll(s, "default").Member(ctx, m.account); err != nil || mem.Role != m.role {
+		if mem, err := scopeAll(s, "default").Member(ctx, m.account); err != nil || mem.AccountID != m.account {
 			t.Errorf("%s: member = %+v, %v", m.account, mem, err)
 		}
 	}

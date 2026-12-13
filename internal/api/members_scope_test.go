@@ -205,32 +205,11 @@ func TestLastOrgOwnerKept(t *testing.T) {
 	}
 }
 
-// legacyBits is the v0.14.0 permission bits whose every new permission p
-// holds at organisation scope: read is a viewer's set, and so on.
-func legacyBits(p authz.Principal) legacyPerm {
-	have := orgSet(p, org)
-	var out legacyPerm
-	for bit, needs := range map[legacyPerm]authz.Set{
-		legacyPermRead:   roleSet(RoleViewer),
-		legacyPermDeploy: authz.SetOf(authz.Deploy, authz.EnvWrite, authz.DomainWrite),
-		legacyPermWrite: authz.SetOf(authz.DataImport, authz.AppManage, authz.DNSWrite, authz.OrgWrite, authz.MembersInvite,
-			authz.TokensManage),
-		legacyPermSecrets:   authz.SetOf(authz.SecretsRead, authz.SecretsWrite, authz.SettingsWrite),
-		legacyPermMembers:   authz.SetOf(authz.MembersManage),
-		legacyPermDeleteOrg: authz.SetOf(authz.OrgDelete),
-	} {
-		if have.Covers(needs) {
-			out |= bit
-		}
-	}
-	return out
-}
-
-// Going back to v0.14.0 reads members.role alone. For every set of bindings
-// the new code writes (one or two of the four roles on the organisation,
-// x or y; at most one organisation role and one role per app), the role
-// v0.14.0 would read never gives more than the member's organisation
-// access gives now: an app role never becomes an organisation one.
+// An older release reads members.role alone. From v0.16.0 the store writes
+// it "" for every set of bindings (one or two of the four roles on the
+// organisation, x or y; at most one organisation role and one role per
+// app), so a database an older release opened by mistake grants nobody
+// anything; a rollback restores the upgrade's snapshot instead.
 func TestRollbackFailsClosed(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
@@ -291,22 +270,42 @@ func TestRollbackFailsClosed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, err := allApps(f.st, org).Member(ctx, acc.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := svc.loadAccess(ctx, org, acc.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		oracle, now := legacyRole(m.Role).Perms(), legacyBits(p)
-		if !now.Has(oracle) {
-			t.Errorf("%v: members.role %q gives %s after a rollback, more than the organisation access %s", set, m.Role, oracle, now)
-		}
-		if orgRole == "" && m.Role != "" {
-			t.Errorf("%v: members.role = %q, want none", set, m.Role)
+		if role := membersRole(t, f.st, org, acc.ID); role != "" {
+			t.Errorf("%v: members.role = %q, want empty", set, role)
 		}
 	}
+}
+
+// membersRole is the members.role column of account in org: what an older
+// release would read.
+func membersRole(t *testing.T, st *store.Store, org, account string) string {
+	t.Helper()
+	var role string
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(),
+		`SELECT role FROM members WHERE org_id=? AND account_id=?`, org, account).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	return role
+}
+
+// bindingsIn is account's bindings in orgID as role@org or role@<app id>,
+// sorted.
+func bindingsIn(t *testing.T, st *store.Store, orgID, account string) []string {
+	t.Helper()
+	bs, err := allApps(st, orgID).Bindings(context.Background(), account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, b := range bs {
+		scope := "org"
+		if b.ScopeKind == store.ScopeKindApp {
+			scope = b.ScopeID
+		}
+		out = append(out, b.RoleID+"@"+scope)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // An app-scoped member is listed only itself: never the member list, nor

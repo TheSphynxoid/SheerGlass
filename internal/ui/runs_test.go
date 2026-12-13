@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -407,4 +408,22 @@ func TestRunStatesAreTheStores(t *testing.T) {
 // allApps is a test's handle on every app of org.
 func allApps(st *store.Store, org string) *store.Scoped {
 	return st.For(store.NewScope(org, store.AppSet{All: true}))
+}
+
+// orgRoles is account's organisation-scope roles in org, sorted: its
+// access since members.role is no longer written.
+func orgRoles(t *testing.T, st *store.Store, org, account string) []string {
+	t.Helper()
+	bs, err := allApps(st, org).Bindings(context.Background(), account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, b := range bs {
+		if b.ScopeKind == store.ScopeKindOrg {
+			out = append(out, b.RoleID)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

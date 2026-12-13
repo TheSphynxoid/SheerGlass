@@ -156,10 +156,10 @@ func (sc *Scoped) Bindings(ctx context.Context, account string) ([]RoleBinding, 
 // SetBindings replaces an account's bindings in the handle's organisation
 // with bs, in one transaction, and makes the account a member. Each
 // binding's org and principal are the handle's organisation and the
-// account, whatever bs says. members.role is kept in step for a rollback:
-// the account's one org-scope built-in role, or "" when there is not
-// exactly one. At least one binding is needed: a member is removed with
-// RemoveMember.
+// account, whatever bs says. members.role is written "": nothing reads it
+// since v0.16.0, and a rollback to an older release restores the
+// upgrade's snapshot, not this database. At least one binding is needed: a
+// member is removed with RemoveMember.
 func (sc *Scoped) SetBindings(ctx context.Context, account string, bs []RoleBinding) error {
 	if sc.Org() == "" || account == "" {
 		return errors.New("store: set bindings: needs an organisation and an account")
@@ -168,24 +168,15 @@ func (sc *Scoped) SetBindings(ctx context.Context, account string, bs []RoleBind
 		return errors.New("store: set bindings: a member needs at least one binding")
 	}
 	now := time.Now().UTC()
-	builtin := 0
-	role := ""
 	for _, b := range bs {
 		switch {
 		case b.RoleID == "":
 			return errors.New("store: set bindings: a binding needs a role")
 		case b.ScopeKind == ScopeKindOrg && b.ScopeID == "":
-			if IsBuiltinRole(b.RoleID) {
-				builtin++
-				role = b.RoleID
-			}
 		case b.ScopeKind == ScopeKindApp && b.ScopeID != "":
 		default:
 			return fmt.Errorf("store: set bindings: scope %q is neither the organisation nor an app", b.ScopeKind)
 		}
-	}
-	if builtin != 1 {
-		role = ""
 	}
 	return sc.Tx(ctx, func(tx *Scoped) error {
 		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM role_bindings WHERE org_id=@sg_org AND principal_kind=@kind AND principal_id=@account`,
@@ -205,16 +196,12 @@ func (sc *Scoped) SetBindings(ctx context.Context, account string, bs []RoleBind
 				return err
 			}
 		}
-		res, err := tx.Q().ExecContext(ctx, `UPDATE members SET role=@role WHERE org_id=@sg_org AND account_id=@account`,
-			sql.Named("role", role), sql.Named("account", account))
-		if err != nil {
+		if _, err := tx.Q().ExecContext(ctx, `UPDATE members SET role='' WHERE org_id=@sg_org AND account_id=@account`,
+			sql.Named("account", account)); err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil || n > 0 {
-			return err
-		}
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO members(org_id,account_id,role) VALUES(@sg_org,@account,@role)`,
-			sql.Named("account", account), sql.Named("role", role))
+		_, err := tx.Q().ExecContext(ctx, `INSERT OR IGNORE INTO members(org_id,account_id,role) VALUES(@sg_org,@account,'')`,
+			sql.Named("account", account))
 		return err
 	})
 }

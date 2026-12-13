@@ -11,29 +11,6 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
-// The oracle (perm_legacy_test.go) is v0.14.0's: the roles' bits as they
-// were.
-func TestRolePerms(t *testing.T) {
-	all := []legacyPerm{legacyPermRead, legacyPermDeploy, legacyPermWrite, legacyPermSecrets, legacyPermMembers, legacyPermDeleteOrg, legacyPermOperator}
-	names := []string{"read", "deploy", "write", "secrets", "members", "deleteorg", "operator"}
-	want := map[legacyRole][]bool{
-		legacyRoleOwner:    {true, true, true, true, true, true, false},
-		legacyRoleAdmin:    {true, true, true, true, false, false, false},
-		legacyRoleDeployer: {true, true, false, false, false, false, false},
-		legacyRoleViewer:   {true, false, false, false, false, false, false},
-	}
-	for r, exp := range want {
-		for i, p := range all {
-			if got := r.Perms().Has(p); got != exp[i] {
-				t.Errorf("%s has %s = %v, want %v", r, names[i], got, exp[i])
-			}
-		}
-	}
-	if legacyRole("bogus").Perms() != 0 {
-		t.Error("unknown role must have no perms")
-	}
-}
-
 func TestScopesNeverExceedRole(t *testing.T) {
 	all := []string{"read", "deploy", "write", "secrets", "builds", "admin"}
 	adminSet, ownerSet, viewerSet := roleSet(RoleAdmin), roleSet(RoleOwner), roleSet(RoleViewer)

@@ -8,16 +8,20 @@ import (
 	"time"
 )
 
+// memberRole is the members.role column of account in org, which nothing
+// reads since v0.16.0.
 func memberRole(t *testing.T, s *Store, org, account string) string {
 	t.Helper()
-	m, err := scopeAll(s, org).Member(context.Background(), account)
-	if err != nil {
+	var role string
+	if err := s.q.QueryRowContext(context.Background(), `SELECT role FROM members WHERE org_id=? AND account_id=?`, org, account).Scan(&role); err != nil {
 		t.Fatal(err)
 	}
-	return m.Role
+	return role
 }
 
-func TestSetBindingsKeepsMembersRole(t *testing.T) {
+// Every binding set leaves members.role empty: a rollback restores the
+// upgrade's snapshot, never reads what v0.16.0 wrote.
+func TestSetBindingsLeavesMembersRoleEmpty(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -25,9 +29,9 @@ func TestSetBindingsKeepsMembersRole(t *testing.T) {
 		bs   []RoleBinding
 		want string
 	}{
-		{"viewer@org", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}}, "viewer"},
+		{"viewer@org", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}}, ""},
 		{"deployer@app", []RoleBinding{{RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}, ""},
-		{"viewer@org+deployer@app", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}, "viewer"},
+		{"viewer@org+deployer@app", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "deployer", ScopeKind: "app", ScopeID: "x"}}, ""},
 		{"custom@org", []RoleBinding{{RoleID: "r-custom", ScopeKind: "org"}}, ""},
 		{"two built-ins@org", []RoleBinding{{RoleID: "viewer", ScopeKind: "org"}, {RoleID: "admin", ScopeKind: "org"}}, ""},
 	} {
@@ -53,6 +57,16 @@ func TestSetBindingsKeepsMembersRole(t *testing.T) {
 	if ms, _ := scopeAll(s, "o").Members(ctx); len(ms) != 1 {
 		t.Errorf("members = %+v, want one", ms)
 	}
+	// A row an older release wrote is emptied when its bindings are set.
+	if _, err := s.q.ExecContext(ctx, `INSERT INTO members(org_id,account_id,role) VALUES('o','old','owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := scopeAll(s, "o").SetMember(ctx, "old", "owner", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := memberRole(t, s, "o", "old"); got != "" {
+		t.Errorf("an older row: members.role = %q, want empty", got)
+	}
 }
 
 func TestSetBindingsRefusesBadBindings(t *testing.T) {
@@ -76,7 +90,7 @@ func TestSetBindingsRefusesBadBindings(t *testing.T) {
 	if bs, _ := scopeAll(s, "o").Bindings(ctx, "acc"); len(bs) != 1 || bs[0].RoleID != "admin" {
 		t.Errorf("bindings = %+v", bs)
 	}
-	if got := memberRole(t, s, "o", "acc"); got != "admin" {
+	if got := memberRole(t, s, "o", "acc"); got != "" {
 		t.Errorf("members.role = %q", got)
 	}
 }
@@ -97,7 +111,7 @@ func TestSetMemberWritesTheOrgBinding(t *testing.T) {
 	if len(bs) != 1 || bs[0].RoleID != "viewer" || bs[0].ScopeKind != "org" || bs[0].ScopeID != "" {
 		t.Errorf("bindings = %+v, want one viewer@org", bs)
 	}
-	if got := memberRole(t, s, "o", "acc"); got != "viewer" {
+	if got := memberRole(t, s, "o", "acc"); got != "" {
 		t.Errorf("members.role = %q", got)
 	}
 	// Another organisation's bindings are its own.

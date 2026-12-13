@@ -470,7 +470,7 @@ func TestAgentCreateOrgHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, err := allApps(h.st, o.ID).Member(ctx, h.person.ID); err != nil || m.Role != string(RoleOwner) {
-		t.Errorf("creator in acme = %+v, %v", m, err)
+	if got := bindingsIn(t, h.st, o.ID, h.person.ID); !slices.Equal(got, []string{"owner@org"}) {
+		t.Errorf("creator in acme = %v", got)
 	}
 }

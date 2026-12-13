@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,8 +157,8 @@ func TestInitWritesInviteNotOwnerToken(t *testing.T) {
 	if err != nil || !acc.Operator {
 		t.Errorf("account = %+v, %v", acc, err)
 	}
-	if m, err := allApps(b.st, "default").Member(ctx, id); err != nil || m.Role != "owner" {
-		t.Errorf("member = %+v, %v", m, err)
+	if got := orgRoles(t, b.st, "default", id); !slices.Equal(got, []string{"owner"}) {
+		t.Errorf("member = %v", got)
 	}
 	// A second init refuses, names what to remove for a retry (no
 	// secrets), and leaves the files.
@@ -203,8 +204,8 @@ func TestClaimOwnerLinksLegacyTokens(t *testing.T) {
 	if err != nil || !acc.Operator || acc.TOTP != 1 {
 		t.Errorf("account = %+v, %v", acc, err)
 	}
-	if m, err := allApps(b.st, "default").Member(ctx, acc.ID); err != nil || m.Role != "owner" {
-		t.Errorf("member = %+v, %v", m, err)
+	if got := orgRoles(t, b.st, "default", acc.ID); !slices.Equal(got, []string{"owner"}) {
+		t.Errorf("member = %v", got)
 	}
 }
 
@@ -420,4 +421,22 @@ func TestBoxTokenRefusesANewerSchema(t *testing.T) {
 // allApps is a test's handle on every app of org.
 func allApps(st *store.Store, org string) *store.Scoped {
 	return st.For(store.NewScope(org, store.AppSet{All: true}))
+}
+
+// orgRoles is account's organisation-scope roles in org, sorted: its
+// access since members.role is no longer written.
+func orgRoles(t *testing.T, st *store.Store, org, account string) []string {
+	t.Helper()
+	bs, err := allApps(st, org).Bindings(context.Background(), account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, b := range bs {
+		if b.ScopeKind == store.ScopeKindOrg {
+			out = append(out, b.RoleID)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

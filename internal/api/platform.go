@@ -126,7 +126,7 @@ func checkReason(r string) error {
 }
 
 // PlatformOrgs lists every organisation by slug with its members (names
-// and roles), its apps with their state, and counts. It needs
+// and their bindings, as accessLine shows them), its apps with their state, and counts. It needs
 // PermOperator. Audited as platform.orgs in the platform log, naming the
 // organisations listed.
 func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, error) {
@@ -142,7 +142,12 @@ func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, err
 	slugs := make([]string, 0, len(all))
 	for _, o := range all {
 		p := PlatformOrg{Slug: o.Slug, Name: o.Name, Members: []MemberView{}, Apps: []AppState{}}
-		ms, err := s.systemScope(o.ID).Members(ctx)
+		sys := s.systemScope(o.ID)
+		ms, err := sys.Members(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("api: platform orgs: %w", err)
+		}
+		names, err := appNames(ctx, sys)
 		if err != nil {
 			return nil, fmt.Errorf("api: platform orgs: %w", err)
 		}
@@ -151,7 +156,11 @@ func (s *Service) PlatformOrgs(ctx context.Context, a Actor) ([]PlatformOrg, err
 			if err != nil {
 				return nil, fmt.Errorf("api: platform orgs: %w", err)
 			}
-			p.Members = append(p.Members, MemberView{Account: acc.Name, Role: Role(m.Role)})
+			bs, err := sys.Bindings(ctx, m.AccountID)
+			if err != nil {
+				return nil, fmt.Errorf("api: platform orgs: %w", err)
+			}
+			p.Members = append(p.Members, MemberView{Account: acc.Name, Role: accessLine(bs, names)})
 		}
 		apps, err := s.apps(ctx, s.systemScope(o.ID))
 		if err != nil {

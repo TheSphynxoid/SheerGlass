@@ -156,7 +156,7 @@ func (u *UI) platformOrgPage(w http.ResponseWriter, r *http.Request, q *request)
 	p := pages.PlatformOrgProps{Layout: u.platformShell(r, q, o.Name, "platform-orgs"), CSRF: q.csrf(),
 		Slug: o.Slug, Name: o.Name, Nodes: o.Usage.Nodes}
 	for _, m := range o.Members {
-		p.Members = append(p.Members, pages.PlatformMember{Account: m.Account, Role: string(m.Role)})
+		p.Members = append(p.Members, pages.PlatformMember{Account: m.Account, Role: m.Role})
 	}
 	for _, a := range o.Apps {
 		p.Apps = append(p.Apps, pages.PlatformApp{Name: a.Name, Status: a.Status, Node: a.Node})

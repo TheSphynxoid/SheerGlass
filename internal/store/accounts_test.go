@@ -96,7 +96,7 @@ func TestAccountsOrgsAndMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	ms, err := scopeAll(s, o.ID).Members(ctx)
-	if err != nil || len(ms) != 1 || ms[0].Role != "viewer" {
+	if err != nil || len(ms) != 1 || ms[0].AccountID != a.ID {
 		t.Errorf("members = %+v, %v", ms, err)
 	}
 	if ms, err := s.Memberships(ctx, a.ID); err != nil || len(ms) != 1 || ms[0].OrgID != o.ID {
@@ -161,7 +161,7 @@ func TestMember(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := scopeAll(s, "o").Member(ctx, "a")
-	if err != nil || m != (Member{OrgID: "o", AccountID: "a", Role: "deployer"}) {
+	if err != nil || m != (Member{OrgID: "o", AccountID: "a"}) {
 		t.Errorf("member = %+v, %v", m, err)
 	}
 	if _, err := scopeAll(s, "p").Member(ctx, "a"); !errors.Is(err, ErrNotFound) {
@@ -438,7 +438,7 @@ func TestAccessRecordsStayInScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if m, err := every.Member(ctx, "acc"); err != nil || m.OrgID != "o1" || m.Role != "deployer" {
+	if m, err := every.Member(ctx, "acc"); err != nil || m.OrgID != "o1" || m.AccountID != "acc" {
 		t.Errorf("Member = %+v, %v", m, err)
 	}
 	if ms, err := every.Members(ctx); err != nil || len(ms) != 1 || ms[0].OrgID != "o1" {
@@ -488,7 +488,7 @@ func TestAccessRecordsStayInScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	o2 := scopeAll(s, "o2")
-	if m, err := o2.Member(ctx, "acc"); err != nil || m.Role != "deployer" {
+	if m, err := o2.Member(ctx, "acc"); err != nil || m.OrgID != "o2" {
 		t.Errorf("o2 Member = %+v, %v", m, err)
 	}
 	if bs, err := o2.Bindings(ctx, "acc"); err != nil || len(bs) != 1 || bs[0].RoleID != "deployer" {

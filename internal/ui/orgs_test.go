@@ -34,8 +34,8 @@ func TestUICreateOrg(t *testing.T) {
 		t.Fatalf("AccountOrgs = %+v", orgs)
 	}
 	acme := orgs[i]
-	if m, err := allApps(f.st, acme.ID).Member(ctx, f.dana.ID); err != nil || m.Role != string(api.RoleOwner) {
-		t.Errorf("dana in acme = %+v, %v; want owner", m, err)
+	if got := orgRoles(t, f.st, acme.ID, f.dana.ID); !slices.Equal(got, []string{"owner"}) {
+		t.Errorf("dana in acme = %v; want owner", got)
 	}
 	sess, err := f.sessions.Lookup(ctx, f.cookie)
 	if err != nil || sess.Org != acme.ID {
@@ -93,11 +93,11 @@ func TestUIJoinOrg(t *testing.T) {
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {
 		t.Fatalf("join: %d to %q", res.StatusCode, res.Header.Get("Location"))
 	}
-	if m, err := allApps(f.st, acme.ID).Member(ctx, f.dana.ID); err != nil || m.Role != string(api.RoleViewer) {
-		t.Errorf("dana in acme = %+v, %v; want viewer", m, err)
+	if got := orgRoles(t, f.st, acme.ID, f.dana.ID); !slices.Equal(got, []string{"viewer"}) {
+		t.Errorf("dana in acme = %v; want viewer", got)
 	}
-	if m, err := allApps(f.st, fixtureOrg).Member(ctx, f.dana.ID); err != nil || m.Role != string(api.RoleOwner) {
-		t.Errorf("dana in the first organisation = %+v, %v; want owner", m, err)
+	if got := orgRoles(t, f.st, fixtureOrg, f.dana.ID); !slices.Equal(got, []string{"owner"}) {
+		t.Errorf("dana in the first organisation = %v; want owner", got)
 	}
 	if sess, err := f.sessions.Lookup(ctx, f.cookie); err != nil || sess.Org != acme.ID {
 		t.Errorf("session after the join = %+v, %v", sess, err)

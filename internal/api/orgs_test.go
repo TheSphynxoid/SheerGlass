@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -463,8 +464,8 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	}
 	_, err = svc.CreateOrg(ctx, ann, "acme", "again")
 	wantKind(t, "taken slug", err, KindConflict)
-	if m, err := allApps(f.st, o.ID).Member(ctx, ann.Account); err != nil || m.Role != "owner" {
-		t.Errorf("creator membership = %+v, %v", m, err)
+	if got := bindingsIn(t, f.st, o.ID, ann.Account); !slices.Equal(got, []string{"owner@org"}) {
+		t.Errorf("creator membership = %v", got)
 	}
 	if len(auditEntries(t, f, o.ID, "org.create")) != 1 {
 		t.Errorf("org.create not in the new org's log")
@@ -775,8 +776,8 @@ func TestExistingAccountJoins(t *testing.T) {
 	if got := bindingsOf(t, f.st, "dee"); len(got) != 1 || got[0] != "deployer@"+ids["x"] {
 		t.Errorf("dee in %s = %v, want deployer on x alone", org, got)
 	}
-	if m, err := allApps(f.st, other.ID).Member(ctx, dee.ID); err != nil || m.Role != string(RoleDeployer) {
-		t.Errorf("dee in other = %+v, %v", m, err)
+	if got := bindingsIn(t, f.st, other.ID, dee.ID); !slices.Equal(got, []string{"deployer@org"}) {
+		t.Errorf("dee in other = %v", got)
 	}
 	if ms, err := f.st.Memberships(ctx, dee.ID); err != nil || len(ms) != 2 {
 		t.Errorf("memberships = %+v, %v", ms, err)

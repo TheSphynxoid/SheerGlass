@@ -218,7 +218,7 @@ func TestOperatorListsOrgs(t *testing.T) {
 		t.Fatalf("orgs = %+v, want %s", orgs, org)
 	}
 	o := orgs[i]
-	if !slices.ContainsFunc(o.Members, func(m MemberView) bool { return m.Account == "dana" && m.Role == RoleDeployer }) {
+	if !slices.ContainsFunc(o.Members, func(m MemberView) bool { return m.Account == "dana" && m.Role == "deployer" }) {
 		t.Errorf("members = %+v, want dana (deployer)", o.Members)
 	}
 	if len(o.Apps) != 1 || o.Apps[0].Name != "galerie" || o.Apps[0].Status == "" {
@@ -585,5 +585,56 @@ func TestOperatorNonMemberGets403OnAppEnv(t *testing.T) {
 	tok := putToken(t, f.st, org, opal.ID, kindPersonal, "t", []string{"admin"}, time.Time{})
 	if code, _ := postAs(t, f, http.MethodGet, "/v1/apps/galerie/env", tok, ""); code != http.StatusUnauthorized {
 		t.Errorf("non-member personal token GET env = %d, want 401", code)
+	}
+}
+
+// The operator's list shows a member's bindings, never the members.role
+// column (written "" since v0.16.0): an app-scoped member shows
+// "deployer on shop", a member of two scopes both.
+func TestPlatformOrgsShowsBindings(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	ids := scopeApps(t, f.st, "shop", "web")
+	newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
+	newAccount(t, f, clock, "vic", danaPassword, RoleViewer)
+	dana, err := f.st.AccountByName(ctx, "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vic, err := f.st.AccountByName(ctx, "vic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := allApps(f.st, org).SetBindings(ctx, dana.ID, []store.RoleBinding{
+		{RoleID: string(RoleDeployer), ScopeKind: store.ScopeKindApp, ScopeID: ids["shop"]}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := allApps(f.st, org).SetBindings(ctx, vic.ID, []store.RoleBinding{
+		{RoleID: string(RoleViewer), ScopeKind: store.ScopeKindOrg},
+		{RoleID: string(RoleDeployer), ScopeKind: store.ScopeKindApp, ScopeID: ids["web"]},
+		{RoleID: string(RoleAdmin), ScopeKind: store.ScopeKindApp, ScopeID: ids["shop"]}}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := operatorAccount(t, f, clock, "opal")
+	orgs, err := svc.PlatformOrgs(ctx, Actor{Name: "opal", Account: id, Operator: true, Source: audit.SourceCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(orgs, func(o PlatformOrg) bool { return o.Slug == org })
+	if i < 0 {
+		t.Fatalf("orgs = %+v, want %s", orgs, org)
+	}
+	want := map[string]string{"dana": "deployer on shop", "vic": "viewer, admin on shop, deployer on web"}
+	for _, m := range orgs[i].Members {
+		if w, ok := want[m.Account]; ok {
+			if m.Role != w {
+				t.Errorf("%s shows %q, want %q", m.Account, m.Role, w)
+			}
+			delete(want, m.Account)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("members = %+v; missing %v", orgs[i].Members, want)
 	}
 }

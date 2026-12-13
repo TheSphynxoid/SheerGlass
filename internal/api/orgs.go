@@ -36,10 +36,12 @@ type OrgView struct {
 	Name string `json:"name"`
 }
 
-// MemberView is a member of an organisation: the account's name and role.
+// MemberView is a member of an organisation: the account's name and its
+// bindings as one line shows them ("owner", "deployer on shop, viewer on
+// web"; see accessLine).
 type MemberView struct {
 	Account string `json:"account"`
-	Role    Role   `json:"role"`
+	Role    string `json:"role"`
 }
 
 // AccessRequest asks for a member's access: a built-in role on the
@@ -478,6 +480,20 @@ func bindingViews(account string, bs []store.RoleBinding, names map[string]strin
 	return out
 }
 
+// accessLine is a member's bindings as one line shows them: the
+// organisation's role first, then each app's as "<role> on <app>", joined
+// by ", " ("owner", "deployer on shop"). An app binding whose app names
+// lacks is left out.
+func accessLine(bs []store.RoleBinding, names map[string]string) string {
+	vs := bindingViews("", bs, names, func(string) bool { return true })
+	sortBindingViews(vs)
+	parts := make([]string, len(vs))
+	for i, v := range vs {
+		parts[i] = v.RoleAt()
+	}
+	return strings.Join(parts, ", ")
+}
+
 // sortBindingViews orders views by account, the organisation first, then
 // by app name.
 func sortBindingViews(vs []BindingView) {
@@ -783,10 +799,15 @@ func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, 
 		if err := grantable(ctx, p, a.Org, req.Role, ids, names, "give the role"); err != nil {
 			return err
 		}
-		acc, m, old, err := s.target(ctx, tx, sc, account)
+		acc, _, old, err := s.target(ctx, tx, sc, account)
 		if err != nil {
 			return err
 		}
+		all, err := appNames(ctx, sc)
+		if err != nil {
+			return err
+		}
+		from := accessLine(old, all)
 		var changed bool
 		if ch, changed, err = changeAccess(ctx, tx, sc, acc, old, withAccess(old, req.Role, ids, actorBy(a))); err != nil || !changed {
 			return err
@@ -796,7 +817,7 @@ func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, 
 			apps = []string{}
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "member.access", Target: account,
-			Data: map[string]any{"role": string(req.Role), "apps": apps, "from": m.Role,
+			Data: map[string]any{"role": string(req.Role), "apps": apps, "from": from,
 				"tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
 		return err
 	})
@@ -875,7 +896,11 @@ func (s *Service) RemoveMemberAccess(ctx context.Context, a Actor, account, app 
 // revoking its tokens, sessions and the integration tokens it created, and
 // audits action. sc is a's handle, bound to tx.
 func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, a Actor, account, action string) (MemberChange, error) {
-	acc, m, bs, err := s.target(ctx, tx, sc, account)
+	acc, _, bs, err := s.target(ctx, tx, sc, account)
+	if err != nil {
+		return MemberChange{}, err
+	}
+	names, err := appNames(ctx, sc)
 	if err != nil {
 		return MemberChange{}, err
 	}
@@ -892,7 +917,7 @@ func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.S
 		return MemberChange{}, err
 	}
 	_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: account,
-		Data: map[string]any{"role": m.Role, "tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
+		Data: map[string]any{"role": accessLine(bs, names), "tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
 	return ch, err
 }
 

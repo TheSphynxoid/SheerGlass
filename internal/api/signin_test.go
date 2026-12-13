@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -337,8 +338,8 @@ func TestAcceptInviteThenTOTP(t *testing.T) {
 	if acc.Name != "dana" || acc.TOTP != 1 || acc.Operator || acc.Password == danaPassword {
 		t.Errorf("account = %+v", acc)
 	}
-	if m, err := allApps(f.st, org).Member(ctx, id); err != nil || Role(m.Role) != RoleDeployer {
-		t.Errorf("membership = %+v, %v", m, err)
+	if got := bindingsIn(t, f.st, org, id); !slices.Equal(got, []string{"deployer@org"}) {
+		t.Errorf("membership = %v", got)
 	}
 	// The seed is in the vault, under the account's id.
 	stored, err := f.vault.Resolve(ctx, allApps(f.st, platformOrg), "_accounts", "TOTP_"+strings.ToUpper(id))

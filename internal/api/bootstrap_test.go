@@ -194,9 +194,8 @@ func TestInitInviteMakesOperatorOwner(t *testing.T) {
 	if err != nil || !acc.Operator {
 		t.Fatalf("account = %+v, %v", acc, err)
 	}
-	m, err := allApps(f.st, "fresh").Member(ctx, id)
-	if err != nil || m.Role != string(RoleOwner) {
-		t.Errorf("member = %+v, %v", m, err)
+	if got := bindingsIn(t, f.st, "fresh", id); !slices.Equal(got, []string{"owner@org"}) {
+		t.Errorf("member = %v", got)
 	}
 	if strings.Contains(auditText(t, f.st), code) {
 		t.Error("the audit log carries the invite code")
@@ -219,8 +218,8 @@ func TestClaimOwnerLinksTheLegacyToken(t *testing.T) {
 	if err != nil || !acc.Operator || acc.TOTP != totpPending || acc.ID != res.AccountID {
 		t.Fatalf("account = %+v, %v", acc, err)
 	}
-	if m, err := allApps(f.st, org).Member(ctx, acc.ID); err != nil || m.Role != string(RoleOwner) {
-		t.Errorf("member = %+v, %v", m, err)
+	if got := bindingsIn(t, f.st, org, acc.ID); !slices.Equal(got, []string{"owner@org"}) {
+		t.Errorf("member = %v", got)
 	}
 	seed, err := f.srv.Service().totpSecret(ctx, acc.ID)
 	if err != nil || string(seed) != string(uriSecret(t, res.TOTPURI)) {

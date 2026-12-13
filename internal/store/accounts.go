@@ -46,9 +46,11 @@ type Account struct {
 	CreatedAt          time.Time
 }
 
-// Member is an account's role in an organisation.
+// Member is an account's membership of an organisation. Its access is its
+// role bindings (Bindings); the members.role column is written "" and read
+// by nothing since v0.16.0.
 type Member struct {
-	OrgID, AccountID, Role string
+	OrgID, AccountID string
 }
 
 // Invite is a single-use invitation. Hash is the sha256 of the code. OrgID is
@@ -303,8 +305,7 @@ func (s *Store) AccountByName(ctx context.Context, name string) (Account, error)
 
 // SetMember adds an account to the handle's organisation or changes its
 // role: its bindings there become one org-scope binding of role, made by
-// by (the acting account, "" for none), and members.role is kept in step
-// (see SetBindings).
+// by (the acting account, "" for none) (see SetBindings).
 func (sc *Scoped) SetMember(ctx context.Context, account, role, by string) error {
 	return sc.SetBindings(ctx, account, []RoleBinding{{RoleID: role, ScopeKind: ScopeKindOrg, CreatedBy: by}})
 }
@@ -336,7 +337,7 @@ func scanMembers(rows *sql.Rows, err error) ([]Member, error) {
 	var out []Member
 	for rows.Next() {
 		var m Member
-		if err := rows.Scan(&m.OrgID, &m.AccountID, &m.Role); err != nil {
+		if err := rows.Scan(&m.OrgID, &m.AccountID); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -348,8 +349,9 @@ func scanMembers(rows *sql.Rows, err error) ([]Member, error) {
 // ErrNotFound if it is not a member.
 func (sc *Scoped) Member(ctx context.Context, account string) (Member, error) {
 	m := Member{OrgID: sc.Org(), AccountID: account}
-	err := sc.Q().QueryRowContext(ctx, `SELECT role FROM members WHERE org_id=@sg_org AND account_id=@account`,
-		sql.Named("account", account)).Scan(&m.Role)
+	var one int
+	err := sc.Q().QueryRowContext(ctx, `SELECT 1 FROM members WHERE org_id=@sg_org AND account_id=@account`,
+		sql.Named("account", account)).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Member{}, ErrNotFound
 	}
@@ -361,13 +363,13 @@ func (sc *Scoped) Member(ctx context.Context, account string) (Member, error) {
 
 // Members lists the handle's organisation's members.
 func (sc *Scoped) Members(ctx context.Context) ([]Member, error) {
-	return scanMembers(sc.Q().QueryContext(ctx, `SELECT org_id,account_id,role FROM members WHERE org_id=@sg_org ORDER BY org_id,account_id`))
+	return scanMembers(sc.Q().QueryContext(ctx, `SELECT org_id,account_id FROM members WHERE org_id=@sg_org ORDER BY org_id,account_id`))
 }
 
 // Memberships lists the organisations an account belongs to. It stays on
 // the store: it reads across organisations, for the account itself.
 func (s *Store) Memberships(ctx context.Context, account string) ([]Member, error) {
-	return scanMembers(s.q.QueryContext(ctx, `SELECT org_id,account_id,role FROM members WHERE account_id=? ORDER BY org_id,account_id`, account))
+	return scanMembers(s.q.QueryContext(ctx, `SELECT org_id,account_id FROM members WHERE account_id=? ORDER BY org_id,account_id`, account))
 }
 
 // PutInvite stores an invite to the handle's organisation (by hash; the
