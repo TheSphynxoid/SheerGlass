@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -142,10 +143,6 @@ func TestPSAllOrgsOperatorOnlyAndAudited(t *testing.T) {
 	if es := auditEntries(t, f, platformOrg, "ps.all_orgs"); len(es) != 0 {
 		t.Errorf("a refused call left %d ps.all_orgs entries", len(es))
 	}
-	es := auditEntries(t, f, acme.ID, "ps.all_orgs.refused")
-	if len(es) != 1 || es[0].Actor != adminOf(acme.ID).Name {
-		t.Errorf("the refusal left %d entries in the caller's log, want 1 naming the caller", len(es))
-	}
 	rows, err := svc.PlatformPS(ctx, grantOp(), PSFilter{})
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +164,27 @@ func TestPSAllOrgsOperatorOnlyAndAudited(t *testing.T) {
 	}
 	if rows, err = svc.PlatformPS(ctx, grantOp(), PSFilter{Node: "box", App: "shop"}); err != nil || len(rows) != 2 {
 		t.Errorf("all-orgs --app shop --node box = %+v, %v", rows, err)
+	}
+}
+
+// M4: a non-operator's GET /v1/platform/ps is refused by the route and
+// leaves exactly one entry, auth.refuse naming the route, in the caller's
+// own log; the platform log is not written.
+func TestPlatformPSRouteRefusalAuditedOnce(t *testing.T) {
+	f, acme := sharedShops(t)
+	owner := putMember(t, f.st, acme.ID, "olga", RoleOwner, false)
+	tok := putToken(t, f.st, acme.ID, owner.ID, kindPersonal, "laptop", []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
+	before := len(auditEntriesAll(t, f, acme.ID))
+	platformBefore := len(auditEntriesAll(t, f, platformOrg))
+	if code := nodeCall(t, f, http.MethodGet, "/v1/platform/ps", tok, "", nil); code != http.StatusForbidden {
+		t.Fatalf("GET /v1/platform/ps by an owner = %d, want 403", code)
+	}
+	es := auditEntriesAll(t, f, acme.ID)[before:]
+	if len(es) != 1 || es[0].Action != "auth.refuse" || es[0].Target != "GET /v1/platform/ps" {
+		t.Errorf("the refusal left %+v in the caller's log, want one auth.refuse of the route", es)
+	}
+	if n := len(auditEntriesAll(t, f, platformOrg)); n != platformBefore {
+		t.Errorf("the refusal wrote %d platform entries", n-platformBefore)
 	}
 }
 

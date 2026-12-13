@@ -51,14 +51,9 @@ func (s *Service) PS(ctx context.Context, a Actor, f PSFilter) ([]PSRow, error) 
 // platform log: it names organisations.
 func (s *Service) PlatformPS(ctx context.Context, a Actor, f PSFilter) ([]PSRow, error) {
 	ctx = a.with(ctx)
+	// GET /v1/platform/ps is operatorOnly: the route refuses anyone else,
+	// and audits the refusal as auth.refuse, before this runs.
 	if err := needOperator(a); err != nil {
-		// A refused read is not audited by the route layer; this one is, in
-		// the caller's own log: the action and the caller, nothing else.
-		if a.Org != "" {
-			if _, aerr := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "ps.all_orgs.refused", Target: "ps"}); aerr != nil {
-				return nil, fmt.Errorf("api: ps: %w", aerr)
-			}
-		}
 		return nil, err
 	}
 	orgs, err := s.st.Orgs(ctx)
