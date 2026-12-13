@@ -204,7 +204,7 @@ func TestDirectEntryIsTheDefaultOrgsOnly(t *testing.T) {
 	if d, err := svc.directEntry(ctx, o.ID, snap, "n-1"); d != nil || err != nil {
 		t.Errorf("another org got %+v, %v", d, err)
 	}
-	if _, err := svc.recompose(ctx, o.ID, nil, false); err != nil {
+	if _, err := svc.recompose(ctx, nil, nil, false); err != nil {
 		t.Errorf("another org's recompose: %v", err)
 	}
 	dsnap, _ := svc.snapshot(ctx, org)

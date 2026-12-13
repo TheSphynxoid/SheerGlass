@@ -536,10 +536,10 @@ func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfB
 	}
 	svc := api.NewService(opts)
 	srv = api.NewServer(svc, api.PrivateSurface())
-	// Only the default org is recomposed: the server-scoped groups
-	// (Ingress, Telemetry) are saved by it alone, and in practice it is the
-	// only org with nodes. Another org's lost Backups recompose waits for
-	// its next deploy or save.
+	// Every node of the box is recomposed, with every organisation's apps
+	// on it under that organisation's settings and the box's platform under
+	// the default organisation's; a failure is the default organisation's
+	// Status warning (it saves the server-scoped groups).
 	effects, err := svc.RecomposeStale(ctx, org)
 	if err != nil {
 		fmt.Fprintf(logw, "sheerglassd: recompose at start failed (Status warns of it): %v\n", err)
@@ -547,8 +547,8 @@ func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfB
 	for _, e := range effects {
 		fmt.Fprintf(logw, "sheerglassd: recomposed at start: %s\n", e.Text())
 	}
-	// Every keyed node's stored assignment is sealed to its key now; every
-	// other org is covered here too (RecomposeStale is the default org's).
+	// Every keyed node's stored assignment is sealed to its key now, and
+	// every organisation's apps deployed before sealing are backfilled.
 	if err := svc.ResealAll(ctx); err != nil {
 		fmt.Fprintf(logw, "sheerglassd: sealing stored assignments at start failed: %v\n", err)
 	}

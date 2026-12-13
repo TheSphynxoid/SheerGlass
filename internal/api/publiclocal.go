@@ -330,7 +330,7 @@ func (s *Service) noteEdgeGateway(ctx context.Context, org, nodeID, gw string) {
 		// window (publicquiet.go).
 		s.watchPublic()
 	}
-	if _, err := s.recompose(ctx, org, []string{nodeID}, false); err != nil {
+	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
 		log.Printf("sheerglassd: node %s: recompose after its sg-edge gateway changed: %v", nodeID, err)
 	}
 }

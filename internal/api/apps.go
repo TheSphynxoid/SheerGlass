@@ -296,9 +296,21 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if full != "" {
 		return fail(full)
 	}
+	// The app is placed on the nodes granted to its organisation.
 	nodes, err := s.st.Nodes(ctx, a.Org)
 	if err != nil {
 		return DeployResponse{}, err
+	}
+	if len(nodes) == 0 {
+		o, err := s.st.Org(ctx, a.Org)
+		if err != nil {
+			return DeployResponse{}, err
+		}
+		return failKind(KindConflict, fmt.Sprintf("no node is granted to organisation %s; an operator grants one with sheerglass platform nodes grant <node> %s", o.Slug, o.Slug))
+	}
+	nodeNames := map[string]string{}
+	for _, n := range nodes {
+		nodeNames[n.ID] = n.Name
 	}
 	// The app stays on the node it runs on now unless its placement no
 	// longer admits it: a node that joins later takes no running app.
@@ -344,25 +356,34 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// its token in this deploy's assignment.
 	had := hadDomains(prev, ovr) || rd.domainChange
 	var tun *tunnel
-	var token string
 	warnings := overrideWarnings
 	ingID := ingressNodeID(snap, nodes)
 	if ingID != "" {
-		tun, token, err = s.prepareTunnel(ctx, a.Org, snap, cf, len(newDomains) > 0 || had)
+		tun, _, err = s.prepareTunnel(ctx, a.Org, snap, cf, len(newDomains) > 0 || had)
 		if err != nil {
 			return DeployResponse{}, err
 		}
 	}
-	direct, err := s.directEntry(ctx, a.Org, snap, ingID)
+	// The public entry is routed only to sg-edge's reported gateway
+	// (publiclocal.go); decided (in nodeInputs) before the transaction,
+	// which the stored assignment is read outside of. A gateway that moves
+	// meanwhile (its report's recompose may commit before this deploy)
+	// voids the decision: see gwEpoch below.
+	gwEpoch := s.edgeGW.epoch()
+	// What composing the nodes the app holds or will hold needs, read
+	// before the transaction (vault reads cannot run inside it): the box's
+	// platform, and each organisation granted one of them; this
+	// organisation's targets are the ones just read, with local's password
+	// made on first use.
+	affected := slices.Concat(slices.Sorted(maps.Keys(frags)), current)
+	in, err := s.nodeInputs(ctx, affected, map[string]*settings.Snapshot{a.Org: snap})
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	// Routed only to sg-edge's reported gateway (publiclocal.go); decided
-	// before the transaction, which the stored assignment is read outside of.
-	// A gateway that moves meanwhile (its report's recompose may commit
-	// before this deploy) voids the decision: see gwEpoch below.
-	gwEpoch := s.edgeGW.epoch()
-	gatedPub, direct, err := s.gatePublic(ctx, a.Org, ingID, s.publicEntry(a.Org, snap), direct)
+	own := in.orgs[a.Org]
+	own.targets = targets
+	in.orgs[a.Org] = own
+	allNodes, err := s.st.AllNodes(ctx)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -400,6 +421,18 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if !reflect.DeepEqual(cur.Backup.Targets, snap.Backup.Targets) {
 			return errDeployRetry{fmt.Sprintf("the backup targets changed while app %s was deploying; deploy again", app)}
 		}
+		// Each node the app is placed on is still granted to this
+		// organisation: a grant revoked since the placement is no node to
+		// compose the app onto.
+		for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
+			gs, err := tx.NodeGrants(ctx, nodeID)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(gs, a.Org) {
+				return errDeployRetry{fmt.Sprintf("node %s is no longer granted to this organisation; deploy again", nodeNames[nodeID])}
+			}
+		}
 		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes)
 		if err != nil {
 			return err
@@ -434,14 +467,15 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return errDeployRetry{"the app changed since the redeploy was planned; try again"}
 			}
 		}
-		public := s.publicEntry(a.Org, cur)
-		if gatedPub == nil {
-			public = nil
-		}
+		// The box's platform under the settings as they are now (the
+		// server-scoped groups are the default organisation's in every
+		// snapshot), as decided before the transaction.
+		box := *in.box
+		box.conf, box.deployment, box.telemetry = cur.Ingress, depID, telemetryNode(cur, allNodes)
 		if s.edgeGW.epoch() != gwEpoch {
-			public, direct = nil, nil // not routed on a stale decision; recomposed after the commit
+			box.public, box.direct = nil, nil // not routed on a stale decision; recomposed after the commit
 		}
-		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: public, direct: direct}
+		in := &nodeInputs{box: &box, orgs: in.orgs}
 		version, err := txs.PutSpec(ctx, app, []byte(req.Spec), digest)
 		if err != nil {
 			return err
@@ -452,7 +486,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err := s.supersede(ctx, tx, txs, a, app, depID); err != nil {
 			return err
 		}
-		if gens, err = replaceFragments(ctx, tx, txs, all.In(tx), app, depID, frags, plat, targets); err != nil {
+		if gens, err = s.replaceFragments(ctx, txs, tx, app, depID, frags, in); errors.Is(err, errGrantsMoved) {
+			return errDeployRetry{fmt.Sprintf("the organisations sharing a node of app %s changed while it was deploying; deploy again", app)}
+		} else if err != nil {
 			return err
 		}
 		now := time.Now()
@@ -494,15 +530,15 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	case err != nil:
 		return DeployResponse{}, err
 	}
-	for nodeID := range gens {
-		s.wake.notify(nodeKey(a.Org, nodeID))
+	for _, nodeID := range slices.Sorted(maps.Keys(gens)) {
+		s.wakeNode(ctx, nodeID)
 	}
-	if ingID != "" && s.edgeGW.epoch() != gwEpoch {
+	if boxIng := in.box.nodeID; boxIng != "" && s.edgeGW.epoch() != gwEpoch {
 		// A gateway moved during the deploy: decide the route again from
 		// it, over what this deploy stored. A move after this check is
 		// recomposed by its report, after this commit.
-		if _, err := s.recompose(ctx, a.Org, []string{ingID}, false); err != nil {
-			log.Printf("sheerglassd: api: recompose %s after its sg-edge gateway moved during deploy %s: %v", ingID, depID, err)
+		if _, err := s.recompose(ctx, []string{boxIng}, nil, false); err != nil {
+			log.Printf("sheerglassd: api: recompose %s after its sg-edge gateway moved during deploy %s: %v", boxIng, depID, err)
 		}
 	}
 	switch {

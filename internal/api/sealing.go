@@ -139,8 +139,8 @@ func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assign
 
 // wantSealedTo is the key id an assignment stored for nodeID must be sealed
 // to: "" for a node with no key.
-func (s *Service) wantSealedTo(ctx context.Context, org, nodeID string) (string, error) {
-	pub, ok, err := nodePublicKey(ctx, s.st, org, nodeID)
+func (s *Service) wantSealedTo(ctx context.Context, nodeID string) (string, error) {
+	pub, ok, err := nodePublicKey(ctx, s.st, "", nodeID)
 	if err != nil || !ok {
 		return "", err
 	}
@@ -152,7 +152,7 @@ func (s *Service) wantSealedTo(ctx context.Context, org, nodeID string) (string,
 // was set or changed is made again first, so the node is never sent
 // plaintext it holds a key for, nor values sealed to a key it no longer has.
 func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *model.Assignment) (*model.Assignment, error) {
-	want, err := s.wantSealedTo(ctx, org, nodeID)
+	want, err := s.wantSealedTo(ctx, nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *m
 		return nil, err
 	}
 	if a.SealedTo != want || behind {
-		if err := s.resealNode(ctx, org, nodeID); err != nil {
+		if err := s.resealNode(ctx, nodeID); err != nil {
 			return nil, err
 		}
 		if a, err = s.assignment(ctx, nodeID); err != nil {
@@ -274,7 +274,7 @@ func sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *mode
 // what is stored: the generation then rises. It is a recompose; one that
 // changes nothing leaves the generation alone. A node with no stored
 // assignment is left without one.
-func (s *Service) resealNode(ctx context.Context, org, nodeID string) error {
+func (s *Service) resealNode(ctx context.Context, nodeID string) error {
 	// A node with nothing stored has nothing to seal; a recompose would
 	// make it the platform containers of its settings.
 	if _, _, err := s.st.Assignment(ctx, nodeID); errors.Is(err, store.ErrNotFound) {
@@ -282,15 +282,15 @@ func (s *Service) resealNode(ctx context.Context, org, nodeID string) error {
 	} else if err != nil {
 		return err
 	}
-	_, err := s.recompose(ctx, org, []string{nodeID}, false)
+	_, err := s.recompose(ctx, []string{nodeID}, nil, false)
 	return err
 }
 
-// ResealAll recomposes every node of every organisation, so a stored
-// assignment that is not sealed to its node's current key (a key set or
-// changed without the reseal that follows it: a crash between the two, or
-// nodes keyed before this version) is stored again sealed. First it fills
-// in the secret env names of apps deployed before sealing
+// ResealAll recomposes every node of the box, so a stored assignment that
+// is not sealed to its node's current key (a key set or changed without
+// the reseal that follows it: a crash between the two, or nodes keyed
+// before this version) is stored again sealed. First it fills in the
+// secret env names of every organisation's apps deployed before sealing
 // (backfillSecretEnv), and recomposes the nodes that run them. sheerglassd
 // runs it once at start. A node whose assignment is right keeps its
 // generation.
@@ -300,43 +300,68 @@ func (s *Service) ResealAll(ctx context.Context) error {
 		return err
 	}
 	var errs []error
+	backfilled := map[string]bool{}
 	for _, o := range orgs {
 		// The backfill comes first and does not need the node list: a
 		// failure to list nodes must not leave apps unfilled.
-		all := s.systemScope(o.ID)
-		backfilled, err := s.backfillSecretEnv(ctx, all)
+		ids, err := s.backfillSecretEnv(ctx, s.systemScope(o.ID))
 		s.sealChecked.reset() // fragments changed without a new generation
 		if err != nil {
 			// The cause names apps, nodes and containers, never values.
 			log.Printf("sheerglassd: org %s: filling in the secret env of apps deployed before sealing: %v", o.ID, err)
 			errs = append(errs, fmt.Errorf("org %s: %w", o.ID, err))
 		}
-		nodes, err := s.st.Nodes(ctx, o.ID)
-		if err != nil {
-			errs = append(errs, err)
-			continue
+		for _, id := range ids {
+			backfilled[id] = true
 		}
-		for _, n := range nodes {
-			// One sealed to its key already, with every value its
-			// fragments name secret sealed, is left alone (no recompose),
-			// unless an app on it was just backfilled.
-			if !slices.Contains(backfilled, n.ID) {
-				if a, err := s.assignment(ctx, n.ID); err == nil && a != nil {
-					want, werr := s.wantSealedTo(ctx, o.ID, n.ID)
-					behind, berr := sealedBehind(ctx, all, n.ID, a)
-					if werr == nil && berr == nil && a.SealedTo == want && !behind {
-						continue
-					}
-				}
+	}
+	nodes, err := s.st.AllNodes(ctx)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	for _, n := range nodes {
+		// One sealed to its key already, with every value its fragments
+		// (of every organisation granted the node) name secret sealed, is
+		// left alone (no recompose), unless an app on it was just
+		// backfilled.
+		if !backfilled[n.ID] {
+			if ok, err := s.sealedRight(ctx, n.ID); err == nil && ok {
+				continue
 			}
-			if err := s.resealNode(ctx, o.ID, n.ID); err != nil {
-				// The cause names ids, containers and env names, never values.
-				log.Printf("sheerglassd: node %s: reseal failed: %v", n.ID, err)
-				errs = append(errs, fmt.Errorf("node %s: %w", n.ID, err))
-			}
+		}
+		if err := s.resealNode(ctx, n.ID); err != nil {
+			// The cause names ids, containers and env names, never values.
+			log.Printf("sheerglassd: node %s: reseal failed: %v", n.ID, err)
+			errs = append(errs, fmt.Errorf("node %s: %w", n.ID, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// sealedRight reports whether nodeID's stored assignment is sealed to the
+// node's key now and holds no value in the clear that it, or a fragment of
+// any organisation granted the node, names secret. A node with nothing
+// stored is not.
+func (s *Service) sealedRight(ctx context.Context, nodeID string) (bool, error) {
+	a, err := s.assignment(ctx, nodeID)
+	if err != nil || a == nil {
+		return false, err
+	}
+	want, err := s.wantSealedTo(ctx, nodeID)
+	if err != nil || a.SealedTo != want {
+		return false, err
+	}
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return false, err
+	}
+	for _, o := range orgs {
+		behind, err := sealedBehind(ctx, s.systemScope(o), nodeID, a)
+		if err != nil || behind {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // requireSealCapability refuses (409) a node that has a stored key and did

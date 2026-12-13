@@ -25,8 +25,11 @@ import (
 // of the apps on it. Cloudflare's tunnel routes and DNS records are changed
 // after the deploy is stored; failures there are warnings, never rollbacks.
 
-// platform is what compose needs to add the platform containers.
+// platform is what compose needs to add the box's platform containers.
+// They are the box's, made once whichever organisations a node serves:
+// labelled with org, the default organisation, from its settings.
 type platform struct {
+	org        string // the default organisation
 	conf       config.IngressConf
 	nodeID     string // the ingress node; "" when there is none
 	deployment string
@@ -92,20 +95,23 @@ func ingressNodeID(snap *settings.Snapshot, nodes []store.Node) string {
 	return ""
 }
 
-// hostedRoute is a route with the app that owns it and the network its
-// upstream container is on.
+// hostedRoute is a route with the organisation and app that own it and the
+// network its upstream container is on.
 type hostedRoute struct {
+	org     string
 	app     string
 	route   ingress.Route
 	network string
 }
 
-// nodeRoutes lists the routes of every app with a fragment on nodeID,
-// from each app's latest spec (sorted by app, then domain), skipping app
-// skip. all is a handle on every app of the organisation: the ingress
-// serves every app's routes, and a clash check must see them all, so a
-// handle on fewer apps is refused. Each upstream dials the service's
-// container by its fragment's name: the new one while a rename is pending.
+// nodeRoutes lists the routes of every app of all's organisation with a
+// fragment on nodeID, from each app's latest spec (sorted by app, then
+// domain), skipping app skip. all is a handle on every app of the
+// organisation: the ingress serves every app's routes, and a clash check
+// must see them all, so a handle on fewer apps is refused. compose reads
+// it once for each organisation the ingress node is granted to. Each
+// upstream dials the service's container by its fragment's name: the new
+// one while a rename is pending.
 func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
 	return nodeRoutesAs(ctx, all, nodeID, skip, true)
 }
@@ -164,23 +170,21 @@ func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, r
 			if i < 0 || len(f.Containers[i].Networks) == 0 {
 				continue // not on this node (refused at deploy)
 			}
-			out = append(out, hostedRoute{app: app, route: e.Route, network: f.Containers[i].Networks[0]})
+			out = append(out, hostedRoute{org: all.Org(), app: app, route: e.Route, network: f.Containers[i].Networks[0]})
 		}
 	}
 	return out, nil
 }
 
-// add appends the platform containers and network to a, the composed
-// assignment of the ingress node. rolling is whether the node's agent can
-// roll a container: its connector then has two slots (ingress.Platform).
-// renames is whether it can rename one: when not, every route dials the
-// name the node keeps (nodeRoutesAs), as keepOldNames composes it.
-func (p *platform) add(ctx context.Context, all *store.Scoped, rolling, renames bool, a *model.Assignment) error {
-	org := all.Org()
-	hosted, err := nodeRoutesAs(ctx, all, p.nodeID, "", renames)
-	if err != nil {
-		return err
-	}
+// add appends the box's platform containers and network to a, the
+// composed assignment of the ingress node, routing hosted: the routes of
+// every organisation's apps on the node (each read with nodeRoutesAs for
+// the node's renames flag, so that on a node that cannot rename every
+// route dials the name the node keeps, as keepOldNames composes it).
+// rolling is whether the node's agent can roll a container: its connector
+// then has two slots (ingress.Platform).
+func (p *platform) add(hosted []hostedRoute, rolling bool, a *model.Assignment) error {
+	org := p.org
 	var routes []ingress.Route
 	var nets []string
 	for _, h := range hosted {

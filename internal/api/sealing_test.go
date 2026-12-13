@@ -288,7 +288,7 @@ func TestRecomposeWithoutChangeKeepsGeneration(t *testing.T) {
 	f.keyNode(t)
 	body, g := f.storedBody(t)
 	for i := 0; i < 3; i++ {
-		es, err := f.srv.service.recomposeAll(context.Background(), org)
+		es, err := f.srv.service.recomposeAll(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}

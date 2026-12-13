@@ -399,8 +399,9 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 }
 
 // applyRecompose recomposes the nodes named in nodes: those that hold the
-// saved group's containers (ingress or telemetry) under old or cur. A dry
-// run composes under cur and rolls back. (A telemetry node that follows
+// saved group's containers (ingress or telemetry) under old or cur, each
+// with every organisation's apps on it and the box's platform. A dry run
+// composes under cur (org's settings) and rolls back. (A telemetry node that follows
 // the ingress node is the ingress node, so an Ingress save covers it.)
 func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *settings.Snapshot, nodes []string, dryRun bool) (applied, error) {
 	var names []string
@@ -410,7 +411,9 @@ func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *sett
 		}
 	}
 	slices.Sort(names)
-	registered, err := s.st.Nodes(ctx, org)
+	// The ingress and telemetry nodes are the box's: named among every
+	// node of the box.
+	registered, err := s.st.AllNodes(ctx)
 	if err != nil {
 		return applied{}, err
 	}
@@ -425,9 +428,9 @@ func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *sett
 	var effects []string
 	var nes []NodeEffect
 	if dryRun {
-		nes, err = s.recomposeWith(ctx, org, cur, ids, true)
+		nes, err = s.recompose(ctx, ids, map[string]*settings.Snapshot{org: cur}, true)
 	} else {
-		nes, err = s.recompose(ctx, org, ids, false)
+		nes, err = s.recompose(ctx, ids, nil, false)
 	}
 	if err != nil {
 		return applied{}, err
@@ -481,9 +484,9 @@ func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Sn
 	}
 	var nes []NodeEffect
 	if dryRun {
-		nes, err = s.recomposeWith(ctx, org, cur, ids, true)
+		nes, err = s.recompose(ctx, ids, map[string]*settings.Snapshot{org: cur}, true)
 	} else {
-		nes, err = s.recompose(ctx, org, ids, false)
+		nes, err = s.recompose(ctx, ids, nil, false)
 	}
 	if err != nil {
 		return applied{}, err
@@ -497,8 +500,9 @@ func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Sn
 	return out, nil
 }
 
-// fragmentNodes returns the ids of org's nodes that hold a fragment of an
-// app, by node name.
+// fragmentNodes returns the ids of org's nodes that hold a fragment of one
+// of its apps, by node name. Recomposing them recomposes every
+// organisation's apps on them too: a node's assignment is one.
 func (s *Service) fragmentNodes(ctx context.Context, org string) ([]string, error) {
 	frags, err := fragments(ctx, s.systemScope(org))
 	if err != nil {

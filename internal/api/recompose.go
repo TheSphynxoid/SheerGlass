@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 
@@ -71,22 +72,14 @@ func joinAnd(ws []string) string {
 // errDryRun rolls back a dry run's transaction.
 var errDryRun = errors.New("dry run")
 
-// recompose composes nodeIDs' assignments again with the platform parts
-// of org's current settings and stores those whose body changed (raising
-// their generation), then wakes them. A dry run computes the same effects
-// and rolls back. Unknown node ids are skipped.
-func (s *Service) recompose(ctx context.Context, org string, nodeIDs []string, dryRun bool) ([]NodeEffect, error) {
-	snap, err := s.snapshot(ctx, org)
-	if err != nil {
-		return nil, err
-	}
-	return s.recomposeWith(ctx, org, snap, nodeIDs, dryRun)
-}
-
-// recomposeWith is recompose under the settings snap: the current ones,
-// or for a dry run of a save, the ones it would make.
-func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.Snapshot, nodeIDs []string, dryRun bool) ([]NodeEffect, error) {
-	nodes, err := s.st.Nodes(ctx, org)
+// recompose composes nodeIDs' assignments again (compose: every granted
+// organisation's apps, the box's platform under the default organisation's
+// settings) and stores those whose body changed (raising their
+// generation), then wakes them. override replaces an organisation's
+// current settings (a dry run's of a save). A dry run computes the same
+// effects and rolls back. Unknown node ids are skipped.
+func (s *Service) recompose(ctx context.Context, nodeIDs []string, override map[string]*settings.Snapshot, dryRun bool) ([]NodeEffect, error) {
+	nodes, err := s.st.AllNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -97,25 +90,10 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 	// Vault reads happen before the transaction (the vault reads and
 	// writes through the store, not the transaction). A recompose never
 	// makes a password: it only rebuilds jobs deploys made.
-	targets, err := s.backupTargets(ctx, org, snap, false)
+	in, err := s.nodeInputs(ctx, nodeIDs, override)
 	if err != nil {
 		return nil, err
 	}
-	token, err := s.tunnelToken(ctx, org)
-	if err != nil {
-		return nil, err
-	}
-	ingNode := ingressNodeID(snap, nodes)
-	direct, err := s.directEntry(ctx, org, snap, ingNode)
-	if err != nil {
-		return nil, err
-	}
-	pub, direct, err := s.gatePublic(ctx, org, ingNode, s.publicEntry(org, snap), direct)
-	if err != nil {
-		return nil, err
-	}
-	plat := &platform{conf: snap.Ingress, nodeID: ingNode, token: token,
-		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct}
 
 	var effects []NodeEffect
 	var woken []string
@@ -138,9 +116,8 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 					return fmt.Errorf("assignment of %s: %w", name, err)
 				}
 			}
-			all := s.systemScope(org).In(tx)
 			node := tx.ForNode(id)
-			a, err := compose(ctx, all, node, plat, targets)
+			a, err := s.compose(ctx, tx, id, in)
 			if err != nil {
 				return err
 			}
@@ -184,10 +161,26 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 	}
 	if !dryRun {
 		for _, id := range woken {
-			s.wake.notify(nodeKey(org, id))
+			s.wakeNode(ctx, id)
 		}
 	}
 	return effects, nil
+}
+
+// wakeNode wakes nodeID's assignment poll, under the key of each
+// organisation it is granted to (a node polls as the organisation its
+// token names until A2b Task 5 keys the wake by node alone). A failure to
+// read the grants is logged: the node then takes the change at its next
+// poll.
+func (s *Service) wakeNode(ctx context.Context, nodeID string) {
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		log.Printf("sheerglassd: api: node %s: wake: %v", nodeID, err)
+		return
+	}
+	for _, org := range orgs {
+		s.wake.notify(nodeKey(org, nodeID))
+	}
 }
 
 // keepDeployments gives each container and network of a that old also
@@ -339,17 +332,17 @@ func emptyAssignment(a *model.Assignment) bool {
 	return len(a.Containers) == 0 && len(a.Networks) == 0 && len(a.Volumes) == 0 && len(a.Backups) == 0
 }
 
-// RecomposeStale recomposes, once, each of org's nodes whose stored
-// assignment differs from a fresh compose under org's current settings,
-// and returns what changed on those nodes. sheerglassd runs it at start,
-// so a recompose lost to a crash between a settings save and its apply is
-// made then, not lost; an unchanged start changes nothing. A failure is
-// returned and kept as a setting-apply warning in Status (with no key: the
-// group whose apply was lost is not known) until a later RecomposeStale
-// succeeds, at the next start. A settings save does not clear it: it may
-// recompose other nodes, or none.
+// RecomposeStale recomposes, once, each node of the box whose stored
+// assignment differs from a fresh compose under the current settings, and
+// returns what changed on those nodes. sheerglassd runs it at start (for
+// the default organisation, org), so a recompose lost to a crash between a
+// settings save and its apply is made then, not lost; an unchanged start
+// changes nothing. A failure is returned and kept as org's setting-apply
+// warning in Status (with no key: the group whose apply was lost is not
+// known) until a later RecomposeStale succeeds, at the next start. A
+// settings save does not clear it: it may recompose other nodes, or none.
 func (s *Service) RecomposeStale(ctx context.Context, org string) ([]NodeEffect, error) {
-	es, err := s.recomposeAll(ctx, org)
+	es, err := s.recomposeAll(ctx)
 	if err != nil {
 		s.setStartFailure(org, startFailure)
 		return nil, err
@@ -364,9 +357,9 @@ func (s *Service) RecomposeStale(ctx context.Context, org string) ([]NodeEffect,
 	return changed, nil
 }
 
-// recomposeAll recomposes every node of org.
-func (s *Service) recomposeAll(ctx context.Context, org string) ([]NodeEffect, error) {
-	nodes, err := s.st.Nodes(ctx, org)
+// recomposeAll recomposes every node of the box.
+func (s *Service) recomposeAll(ctx context.Context) ([]NodeEffect, error) {
+	nodes, err := s.st.AllNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -374,5 +367,5 @@ func (s *Service) recomposeAll(ctx context.Context, org string) ([]NodeEffect, e
 	for _, n := range nodes {
 		ids = append(ids, n.ID)
 	}
-	return s.recompose(ctx, org, ids, false)
+	return s.recompose(ctx, ids, nil, false)
 }

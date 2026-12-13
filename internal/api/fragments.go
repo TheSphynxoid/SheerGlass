@@ -4,38 +4,135 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
-// A node runs many apps. Each app's part of a node's assignment (its
-// fragment, as resolve returns it) is kept per node; the node's assignment is
-// the union of its fragments, ordered by app and then by each fragment's own
-// order, followed on the ingress node by the ingress containers and on the
-// telemetry node by the telemetry containers.
+// A node runs many apps, of every organisation it is granted to. Each
+// app's part of a node's assignment (its fragment, as resolve returns it)
+// is kept per node; the node's assignment is the union of its fragments,
+// organisations in id order with the default organisation first, apps by
+// name and then each fragment's own order, followed on the ingress node by
+// the box's ingress containers and on the telemetry node by the box's
+// telemetry containers (each once, whichever organisations the node
+// serves).
+
+// nodeInputs is what composing nodes needs that is read before a
+// transaction (vault reads cannot run inside one): the box's platform
+// containers, and for each organisation granted one of the nodes its
+// prefix and backup targets.
+type nodeInputs struct {
+	box  *platform
+	orgs map[string]orgInputs
+}
+
+// orgInputs is one organisation's part of nodeInputs: its prefix and its
+// backup targets with their passwords (backupTargets: the defaultOffbox
+// key included).
+type orgInputs struct {
+	prefix  string
+	targets map[string]model.BackupTarget
+}
+
+// errGrantsMoved is compose's refusal of a node whose organisations
+// changed since its inputs were read: an organisation with fragments on it
+// has none.
+var errGrantsMoved = errors.New("the organisations a node is granted to changed while it was being composed")
+
+// nodeInputs reads the inputs of composing nodeIDs: the box's platform from
+// the default organisation's settings (its ingress and telemetry nodes
+// among every node of the box, its tunnel token, its public entry), and
+// for the default organisation, each organisation granted one of nodeIDs
+// and each organisation override names, its prefix and backup targets
+// under its settings. override replaces an organisation's current settings
+// (a deploy's snapshot, a dry run's). A recompose never makes a password: a target without one is left
+// out (backupTargets).
+func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map[string]*settings.Snapshot) (*nodeInputs, error) {
+	def := s.settings.DefaultOrg()
+	orgs := append([]string{def}, slices.Collect(maps.Keys(override))...)
+	for _, id := range nodeIDs {
+		gs, err := s.st.NodeGrants(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		orgs = append(orgs, gs...)
+	}
+	slices.Sort(orgs)
+	orgs = slices.Compact(orgs)
+	snapOf := func(org string) (*settings.Snapshot, error) {
+		if snap := override[org]; snap != nil {
+			return snap, nil
+		}
+		return s.snapshot(ctx, org)
+	}
+	all, err := s.st.Orgs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prefix := map[string]string{}
+	for _, o := range all {
+		prefix[o.ID] = o.Prefix
+	}
+	in := &nodeInputs{orgs: map[string]orgInputs{}}
+	for _, org := range orgs {
+		snap, err := snapOf(org)
+		if err != nil {
+			return nil, err
+		}
+		targets, err := s.backupTargets(ctx, org, snap, false)
+		if err != nil {
+			return nil, err
+		}
+		in.orgs[org] = orgInputs{prefix: prefix[org], targets: targets}
+	}
+	snap, err := snapOf(def)
+	if err != nil {
+		return nil, err
+	}
+	if in.box, err = s.boxPlatform(ctx, snap); err != nil {
+		return nil, err
+	}
+	return in, nil
+}
+
+// boxPlatform is the box's platform under snap, the default organisation's
+// settings: its ingress node and telemetry node among every node of the
+// box, the default organisation's tunnel token and public entry.
+func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*platform, error) {
+	def := s.settings.DefaultOrg()
+	nodes, err := s.st.AllNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	token, err := s.tunnelToken(ctx, def)
+	if err != nil {
+		return nil, err
+	}
+	ingNode := ingressNodeID(snap, nodes)
+	direct, err := s.directEntry(ctx, def, snap, ingNode)
+	if err != nil {
+		return nil, err
+	}
+	pub, direct, err := s.gatePublic(ctx, def, ingNode, s.publicEntry(def, snap), direct)
+	if err != nil {
+		return nil, err
+	}
+	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
+		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct}, nil
+}
 
 // replaceFragments makes frags (node id -> fragment) app's only fragments,
-// recomposes every node that gains, keeps or loses one, and returns those
-// nodes' new generations. It must run inside a transaction, the two
-// handles bound to it. plat (nil for none) adds the platform containers;
-// targets are the backup targets with their passwords (see
-// backupTargets).
-//
-// own is the deploy's handle: app's fragments are written through it,
-// and it reaches no other app's. all is composition's: every app of the
-// organisation, since a node's assignment carries every app placed on it;
-// each node's rows of the node ring (its key, its assignment) are reached
-// through its node handle, bound to tx (the transaction own and all are
-// bound to).
-func replaceFragments(ctx context.Context, tx *store.Store, own, all *store.Scoped, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
-	org := all.Org()
-	if own.Org() != org {
-		return nil, fmt.Errorf("fragments of %s: the deploy's handle and composition's name different organisations", app)
-	}
+// written through own (the deploy's handle, which reaches no other app's
+// rows), recomposes every node that gains, keeps or loses one (compose,
+// with in), and returns those nodes' new generations. It must run inside
+// the transaction tx, own bound to it.
+func (s *Service) replaceFragments(ctx context.Context, own *store.Scoped, tx *store.Store, app, deployment string, frags map[string]*model.Assignment, in *nodeInputs) (map[string]int64, error) {
 	affected, err := writeFragments(ctx, own, app, deployment, frags)
 	if err != nil {
 		return nil, err
@@ -43,7 +140,7 @@ func replaceFragments(ctx context.Context, tx *store.Store, own, all *store.Scop
 	gens := map[string]int64{}
 	for _, nodeID := range affected {
 		node := tx.ForNode(nodeID)
-		a, err := compose(ctx, all, node, plat, targets)
+		a, err := s.compose(ctx, tx, nodeID, in)
 		if err != nil {
 			return nil, err
 		}
@@ -107,22 +204,39 @@ func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment strin
 	return slices.Compact(affected), nil
 }
 
-// compose returns the union of nodeID's fragments with their apps' backup
-// jobs (passwords from targets), then, on the ingress node, the ingress
-// containers and, on the telemetry node, the telemetry containers (every
-// container before them then logs to sg-otel). Generation is left 0; it is
-// set from the store when served. It ends with finishAssignment: pending
-// renames undone for a node that cannot rename, the U1 fields stamped for
-// a rolling node, stripped for any other. all is the
-// handle on every app of the organisation, node the node's handle (its
-// rows of the node ring), both bound to the same transaction: a handle on
-// fewer apps is refused, since the assignment it composed would drop the
-// others' containers from the node.
-func compose(ctx context.Context, all *store.Scoped, node *store.NodeScoped, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
-	org := all.Org()
-	nodeID := node.Node()
-	if !all.AppSet().All {
-		return nil, fmt.Errorf("assignment of %s: composition needs a handle on every app of the organisation", nodeID)
+// nodeOrgs is the order a node's organisations are composed in: the
+// default organisation first, then the others by id.
+func nodeOrgs(def string, granted []string) []string {
+	out := make([]string, 0, len(granted))
+	if slices.Contains(granted, def) {
+		out = append(out, def)
+	}
+	for _, o := range granted {
+		if o != def {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// compose returns nodeID's assignment: the union of the fragments of every
+// organisation the node is granted to (read inside tx, each through that
+// organisation's handle on every app), then their apps' backup jobs
+// (passwords from the organisation's targets in in), then, on the ingress
+// node, the box's ingress containers routing every granted organisation's
+// apps there and, on the telemetry node, the box's telemetry containers
+// (every container before them then logs to sg-otel): each once. The
+// organisations come in id order with the default organisation first, each
+// one's apps by name. Generation is left 0; it is set from the store when
+// served. It ends with finishAssignment: pending renames undone for a node
+// that cannot rename, the U1 fields stamped for a rolling node, stripped
+// for any other. An organisation with fragments on the node and no inputs
+// in in (granted since they were read) is errGrantsMoved.
+func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, in *nodeInputs) (*model.Assignment, error) {
+	node := tx.ForNode(nodeID)
+	granted, err := node.Orgs(ctx)
+	if err != nil {
+		return nil, err
 	}
 	rolling, err := node.Rolling(ctx)
 	if err != nil {
@@ -132,37 +246,64 @@ func compose(ctx context.Context, all *store.Scoped, node *store.NodeScoped, pla
 	if err != nil {
 		return nil, err
 	}
-	rows, err := nodeFragments(ctx, all, nodeID)
-	if err != nil {
-		return nil, err
-	}
 	out := &model.Assignment{NodeID: nodeID, Containers: []model.Container{}, Networks: []model.NetworkSpec{}, Volumes: []model.VolumeSpec{}}
-	var apps []string
-	frags := map[string]*model.Assignment{}
-	for _, r := range rows {
-		var f model.Assignment
-		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
-			return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
-		}
-		out.Containers = append(out.Containers, f.Containers...)
-		out.Networks = append(out.Networks, f.Networks...)
-		out.Volumes = append(out.Volumes, f.Volumes...)
-		apps, frags[r.app] = append(apps, r.app), &f
+	type orgPart struct {
+		all   *store.Scoped
+		apps  []string
+		frags map[string]*model.Assignment
 	}
-	for _, app := range apps {
-		jobs, err := backupJobs(ctx, all, app, frags[app], targets)
+	var parts []orgPart
+	for _, org := range nodeOrgs(s.settings.DefaultOrg(), granted) {
+		all := s.systemScope(org).In(tx)
+		rows, err := nodeFragments(ctx, all, nodeID)
 		if err != nil {
 			return nil, err
 		}
-		out.Backups = append(out.Backups, jobs...)
+		p := orgPart{all: all, frags: map[string]*model.Assignment{}}
+		for _, r := range rows {
+			var f model.Assignment
+			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+				return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+			}
+			out.Containers = append(out.Containers, f.Containers...)
+			out.Networks = append(out.Networks, f.Networks...)
+			out.Volumes = append(out.Volumes, f.Volumes...)
+			p.apps, p.frags[r.app] = append(p.apps, r.app), &f
+		}
+		if len(p.apps) == 0 {
+			continue
+		}
+		if _, ok := in.orgs[org]; !ok {
+			return nil, fmt.Errorf("assignment of %s: %w", nodeID, errGrantsMoved)
+		}
+		parts = append(parts, p)
 	}
+	for _, p := range parts {
+		targets := in.orgs[p.all.Org()].targets
+		for _, app := range p.apps {
+			jobs, err := backupJobs(ctx, p.all, app, p.frags[app], targets)
+			if err != nil {
+				return nil, err
+			}
+			out.Backups = append(out.Backups, jobs...)
+		}
+	}
+	plat := in.box
 	if plat != nil && plat.nodeID == nodeID {
-		if err := plat.add(ctx, all, rolling, renames, out); err != nil {
+		var hosted []hostedRoute
+		for _, org := range nodeOrgs(s.settings.DefaultOrg(), granted) {
+			hs, err := nodeRoutesAs(ctx, s.systemScope(org).In(tx), nodeID, "", renames)
+			if err != nil {
+				return nil, err
+			}
+			hosted = append(hosted, hs...)
+		}
+		if err := plat.add(hosted, rolling, out); err != nil {
 			return nil, err
 		}
 	}
 	if plat != nil && plat.telemetry != nil && plat.telemetry.nodeID == nodeID {
-		if err := plat.telemetry.add(org, plat.deployment, out); err != nil {
+		if err := plat.telemetry.add(plat.org, plat.deployment, out); err != nil {
 			return nil, err
 		}
 	}

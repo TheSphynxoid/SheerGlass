@@ -134,13 +134,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		return
 	}
 	var resp RegisterResponse
-	var regOrg string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		org, replace, err := consumeJoinToken(ctx, tx, bearer(r))
 		if err != nil {
 			return err
 		}
-		regOrg = org
 		if replace != "" && replace != req.Node.Name {
 			return errNameTaken{fmt.Sprintf("this join token may only re-register node %q, not %q", replace, req.Node.Name)}
 		}
@@ -219,7 +217,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 	// A re-registration changes the node's key (or clears it): what is stored
 	// for it is sealed again. A failure is not the node's to see; the
 	// assignment route seals again before it serves anything.
-	if err := s.resealNode(ctx, regOrg, resp.NodeID); err != nil {
+	if err := s.resealNode(ctx, resp.NodeID); err != nil {
 		log.Printf("sheerglassd: node %s: reseal after registration failed", resp.NodeID)
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -553,7 +551,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		return
 	}
 	if keyChanged {
-		if err := s.resealNode(ctx, p.org, p.nodeID); err != nil {
+		if err := s.resealNode(ctx, p.nodeID); err != nil {
 			log.Printf("sheerglassd: node %s: reseal after a key change failed: %v", p.nodeID, err)
 		}
 	}

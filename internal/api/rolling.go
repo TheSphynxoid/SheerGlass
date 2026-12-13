@@ -256,10 +256,10 @@ func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on 
 		if err != nil || !stale {
 			return err
 		}
-		_, err = s.recompose(ctx, org, []string{nodeID}, false)
+		_, err = s.recompose(ctx, []string{nodeID}, nil, false)
 		return err
 	}
-	if _, err := s.recompose(ctx, org, []string{nodeID}, false); err != nil {
+	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
 		// Put the flag back, so the next poll tries again (and audits).
 		if _, rerr := s.st.SetNodeRolling(ctx, nodeID, !on); rerr != nil {
 			log.Printf("sheerglassd: api: node %s: restoring its rolling flag: %v", nodeID, rerr)
@@ -297,10 +297,10 @@ func (s *Server) noteRenames(ctx context.Context, org, nodeID, actor string, on 
 		if err != nil || !stale {
 			return err
 		}
-		_, err = s.recompose(ctx, org, []string{nodeID}, false)
+		_, err = s.recompose(ctx, []string{nodeID}, nil, false)
 		return err
 	}
-	if _, err := s.recompose(ctx, org, []string{nodeID}, false); err != nil {
+	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
 		if _, rerr := s.st.SetNodeRenames(ctx, nodeID, !on); rerr != nil {
 			log.Printf("sheerglassd: api: node %s: restoring its renames flag: %v", nodeID, rerr)
 		}

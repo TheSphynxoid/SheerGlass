@@ -240,12 +240,23 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		t.Errorf("nodeFragments(dee) = %q, want x", got)
 	}
 
-	// compose: every app of the organisation, and only on such a handle.
-	if _, err := compose(ctx, dee, st.ForNode(node), nil, nil); err == nil {
-		t.Error("compose on a handle on x alone: no error, want a refusal (it would drop y's containers)")
+	// compose: every app of every organisation the node is granted to
+	// (the default organisation alone: shop's rows on the node id are of
+	// no grant), each read through its own handle on every app.
+	if gs, err := st.NodeGrants(ctx, node); err != nil || !slices.Equal(gs, []string{org}) {
+		t.Fatalf("the node's grants = %v, %v; want the default organisation alone", gs, err)
 	}
-	a, err := compose(ctx, all, st.ForNode(node), nil, nil)
+	in, err := svc.nodeInputs(ctx, []string{node}, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	in.box = nil
+	var a *model.Assignment
+	if err := st.Tx(ctx, func(tx *store.Store) error {
+		var err error
+		a, err = svc.compose(ctx, tx, node, in)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	n := map[string]int{}

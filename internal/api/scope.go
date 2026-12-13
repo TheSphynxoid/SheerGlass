@@ -111,7 +111,7 @@ var systemScopeCallers = map[string]string{
 	// Composition: a node's assignment, the ingress routes and the hosts
 	// in use span every app of the organisation.
 	"Service.deploy":         "composition and the domain clash check read every app placed on the nodes; the app's own writes use the caller's scope",
-	"Service.recomposeWith":  "a node's assignment carries every app placed on it",
+	"Service.compose":        "a node's assignment carries every app placed on it, of every organisation the node is granted to",
 	"Service.checkedBehind":  "a node's stored assignment is checked, before it is served, against every fragment on the node (every app placed on it)",
 	"Service.publish":        "the tunnel's routes are every app's exposed hosts",
 	"Service.hostAppsStrict": "which app uses a host must see every app, or a DNS delete fails open",
@@ -127,6 +127,7 @@ var systemScopeCallers = map[string]string{
 
 	// The legacy backfill seals fragments of every app.
 	"Service.ResealAll":     "at start, SheerGlass backfills every app's legacy fragments and reseals each node's assignment against every fragment on it",
+	"Service.sealedRight":   "a node's stored assignment is checked against every fragment on it, of every organisation the node is granted to",
 	"Service.readLegacyApp": "the legacy backfill reads every app's overrides",
 	"Service.legacySpec":    "the legacy backfill reads the spec each fragment ran",
 

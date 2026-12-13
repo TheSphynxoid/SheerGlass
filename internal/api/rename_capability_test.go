@@ -108,7 +108,7 @@ func TestNoRenameSentWithoutCapability(t *testing.T) {
 
 	// Composed for a node without the capability: what it was, so no new
 	// generation is even stored.
-	if _, err := f.srv.recompose(ctx, org, []string{f.nodeID}, false); err != nil {
+	if _, err := f.srv.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, sg := f.storedBody(t); sg != g {
@@ -252,7 +252,7 @@ func TestNoRenameRouteDialsTheKeptName(t *testing.T) {
 	old := objName(t, f.st, org, "shop", "web")
 	const next = "sg-zz9zz9-shop-web"
 	renameInFragment(t, f, "shop", old, next)
-	if _, err := f.srv.recompose(ctx, org, []string{f.nodeID}, false); err != nil {
+	if _, err := f.srv.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	code, a, body := f.pollCaps(t, 0, false)
