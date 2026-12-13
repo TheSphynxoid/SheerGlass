@@ -100,7 +100,7 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if err != nil {
 		return ImportResponse{}, err
 	}
-	nodeID, job, err := s.findJob(ctx, a.Org, app, resource)
+	nodeID, job, err := s.findJob(ctx, sc, app, resource)
 	if err != nil {
 		return ImportResponse{}, err
 	}
@@ -289,10 +289,17 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			// change that.
 			refused = fmt.Sprintf("import %s expired %s after it was asked for", ir.id, requestTTL)
 			return nil
-		case ir.app != res.App || ir.resource != res.Resource || ir.spec.Kind != res.Kind:
+		}
+		// The node names the app by its data name, as its job does.
+		dn, known, err := nodeDataNames(nc)(ctx, ir.org, ir.app)
+		switch {
+		case err != nil:
+			return err
+		case !known || dn != res.App || ir.resource != res.Resource || ir.spec.Kind != res.Kind:
 			refused = fmt.Sprintf("import %s is a %s import into %s/%s", ir.id, ir.spec.Kind, ir.app, ir.resource)
 			return nil
 		}
+		res.App = ir.app // stored, and shown, under the app's name
 		raw, err := json.Marshal(res)
 		if err != nil {
 			return err
@@ -337,8 +344,11 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 }
 
 // pendingImports lists the imports of nc's node not yet reported (at
-// most requestTTL old), oldest first, as requests.
-func (s *Server) pendingImports(ctx context.Context, nc *store.NodeScoped) ([]BackupRequest, error) {
+// most requestTTL old), oldest first, as requests naming each app by its
+// data name (dataNames, nodeDataNames's lookup): the node's jobs do. An
+// import of an app that is gone is left out.
+func (s *Server) pendingImports(ctx context.Context, dataNames func(ctx context.Context, org, app string) (string, bool, error),
+	nc *store.NodeScoped) ([]BackupRequest, error) {
 	rows, err := nc.PendingImports(ctx, time.Now().Add(-requestTTL))
 	if err != nil {
 		return nil, err
@@ -349,7 +359,14 @@ func (s *Server) pendingImports(ctx context.Context, nc *store.NodeScoped) ([]Ba
 		if err := json.Unmarshal([]byte(r.Spec), &im); err != nil {
 			return nil, fmt.Errorf("import %s: spec: %w", r.ID, err)
 		}
-		out = append(out, BackupRequest{ID: r.ID, Org: r.Org, App: r.App, Resource: r.Resource, Kind: backup.KindImport, Import: &im})
+		dn, ok, err := dataNames(ctx, r.Org, r.App)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, BackupRequest{ID: r.ID, Org: r.Org, App: dn, Resource: r.Resource, Kind: backup.KindImport, Import: &im})
 	}
 	return out, nil
 }

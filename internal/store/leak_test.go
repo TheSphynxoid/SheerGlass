@@ -521,6 +521,20 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 			}
 			return out
 		},
+		"AppDataNames": func(nc *NodeScoped) []result {
+			out := []result{}
+			for _, o := range []string{"o9", "o2", "o1"} {
+				if o == "o2" && nc.Node() != "n1" {
+					continue // n2 is granted to o2: its apps are its own
+				}
+				v, err := nc.AppDataNames(ctx, o)
+				if o != "o1" && (err == nil || len(v) > 0) {
+					return []result{res(err, leak("AppDataNames read "+o+"'s apps"))}
+				}
+				out = append(out, res(err, v))
+			}
+			return out
+		},
 		"PendingImports": func(nc *NodeScoped) []result {
 			v, err := nc.PendingImports(ctx, time.Unix(0, 0))
 			return []result{res(err, v)}

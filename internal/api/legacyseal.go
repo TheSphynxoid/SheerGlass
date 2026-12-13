@@ -80,6 +80,8 @@ type legacyApp struct {
 	outputs   map[string]map[string]data.Output
 	resources map[string][]model.Container
 	names     *names.Table // nil: unreadable
+	data      store.DataIdentity
+	dataOK    bool // data was read
 }
 
 // legacyRow is one stored fragment.
@@ -232,6 +234,9 @@ func (s *Service) readLegacyApp(ctx context.Context, org, app string) *legacyApp
 	if nm, err := s.appNames(ctx, s.systemScope(org), app); err == nil {
 		la.names = nm
 	}
+	if id, err := s.systemScope(org).AppData(ctx, app); err == nil {
+		la.data, la.dataOK = id, true
+	}
 	if ovr, err := s.systemScope(org).Overrides(ctx, app); err == nil {
 		la.ovr, la.ovrOK = ovr, true
 	}
@@ -338,10 +343,10 @@ func (s *Service) legacyOutputs(ctx context.Context, org, appName string, app *s
 		return outs, nil
 	}
 	res, ok := app.Resources[rn]
-	if !ok || res.Postgres == "" || s.data == nil || la.names == nil {
+	if !ok || res.Postgres == "" || s.data == nil || la.names == nil || !la.dataOK {
 		return nil, fmt.Errorf("resource %q has no outputs", rn)
 	}
-	outs, err := s.data.Outputs(ctx, la.names, org, appName, rn, res)
+	outs, err := s.data.Outputs(ctx, la.names, la.data, org, appName, rn, res)
 	if err != nil {
 		return nil, fmt.Errorf("resource %q: outputs could not be read", rn)
 	}
@@ -356,10 +361,10 @@ func (s *Service) legacyResource(ctx context.Context, org, appName string, app *
 		return cs, nil
 	}
 	res, ok := app.Resources[rn]
-	if !ok || res.Postgres == "" || s.data == nil || la.names == nil {
+	if !ok || res.Postgres == "" || s.data == nil || la.names == nil || !la.dataOK {
 		return nil, fmt.Errorf("resource %q has no containers", rn)
 	}
-	cs, _, err := s.data.Containers(ctx, la.names, org, appName, rn, res)
+	cs, _, err := s.data.Containers(ctx, la.names, la.data, org, appName, rn, res)
 	if err != nil {
 		return nil, fmt.Errorf("resource %q: containers could not be read", rn)
 	}

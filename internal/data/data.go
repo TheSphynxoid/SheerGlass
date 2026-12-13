@@ -8,6 +8,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // Output is one value a resource offers to services, e.g. a postgres url.
@@ -21,9 +22,16 @@ type Output struct {
 // through it. An output never carries a container's name: a service
 // reaches the resource by the resource's name, its alias on the app's
 // networks.
+//
+// id is the app's data identity, the organisation and name its data was
+// made under: the volume's path, the role, the database and the health
+// check come from it, never from the app's current organisation and name,
+// so a renamed or moved app keeps its data. org and app (the app's current
+// organisation and name) are used only for the vault, where the app's
+// secrets are.
 type Driver interface {
-	Containers(ctx context.Context, nm *names.Table, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error)
-	Outputs(ctx context.Context, nm *names.Table, org, app, name string, r spec.Resource) (map[string]Output, error)
+	Containers(ctx context.Context, nm *names.Table, id store.DataIdentity, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error)
+	Outputs(ctx context.Context, nm *names.Table, id store.DataIdentity, org, app, name string, r spec.Resource) (map[string]Output, error)
 }
 
 // noCreateKey marks a context in which a driver must not create anything,

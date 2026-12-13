@@ -24,7 +24,7 @@ func TestSecretEnvNamesMatchesResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outs, err := (fakeDriver{password: dbPassword}).Outputs(context.Background(), in.Names, in.Org, in.App.Name, "db", in.App.Resources["db"])
+	outs, err := (fakeDriver{password: dbPassword}).Outputs(context.Background(), in.Names, in.Data, in.Org, in.App.Name, "db", in.App.Resources["db"])
 	if err != nil {
 		t.Fatal(err)
 	}

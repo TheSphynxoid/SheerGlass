@@ -43,6 +43,10 @@ func (s *Service) backupJobSet(ctx context.Context, sc *store.Scoped) (map[strin
 	if err != nil {
 		return nil, err
 	}
+	byData, err := appsByData(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]bool{}
 	for _, n := range nodes {
 		a, err := s.assignment(ctx, n.ID)
@@ -53,8 +57,9 @@ func (s *Service) backupJobSet(ctx context.Context, sc *store.Scoped) (map[strin
 			continue
 		}
 		for _, j := range a.Backups {
-			if j.Org == sc.Org() && !j.Off && inScope(sc, j.App) {
-				out[j.App+"/"+j.Resource] = true
+			// A job names its app by its data name.
+			if app, ok := byData[j.App]; ok && j.Org == sc.Org() && !j.Off {
+				out[app+"/"+j.Resource] = true
 			}
 		}
 	}

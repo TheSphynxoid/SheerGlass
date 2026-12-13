@@ -122,6 +122,34 @@ func (sc *Scoped) AppByDataName(ctx context.Context, dataName string) (string, e
 	return name, err
 }
 
+// AppDataNames maps the data name of each app of org, one of the
+// organisations the handle's node is granted to (else ErrOutOfScope), to
+// the app's current name. A node's backup jobs and requests name an app by
+// its data name; its results are filed under the app's current name.
+func (nc *NodeScoped) AppDataNames(ctx context.Context, org string) (map[string]string, error) {
+	if err := nc.checkOrg(ctx, org); err != nil {
+		return nil, err
+	}
+	// Apps are no node's: the statement names its node only as the node
+	// handle's statements must.
+	rows, err := nc.Q().QueryContext(ctx, `SELECT name, data_name FROM apps
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND org_id=@org AND @sg_node<>''`,
+		sql.Named("org", org))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var name, data string
+		if err := rows.Scan(&name, &data); err != nil {
+			return nil, err
+		}
+		out[data] = name
+	}
+	return out, rows.Err()
+}
+
 // dataNameHeld reports whether an app holds name as its data name in org,
 // or holds org and name as its data path (an app whose data was made in
 // org and that was moved away since), in any organisation. It reads only

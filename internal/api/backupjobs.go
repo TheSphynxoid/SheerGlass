@@ -120,6 +120,12 @@ func checkOffbox(snap *settings.Snapshot, a *spec.App, targets map[string]model.
 // holds, from app's latest spec. A resource whose off-box target is no
 // longer usable keeps its local target only (the deploy that named it was
 // checked). all is composition's handle (every app of the organisation).
+//
+// A job names the app by its data name (store.DataIdentity), never its
+// current name: its tags (org=<org>,app=<data name>,resource=<r>), its dump
+// name and its postgres user and database are the data's, which a rename
+// or a move keeps. Its Org is the app's organisation now: the node files
+// the job's results there, and that organisation's repository holds it.
 func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Assignment, targets map[string]model.BackupTarget) ([]model.BackupJob, error) {
 	org := all.Org()
 	raw, _, err := all.LatestSpec(ctx, app)
@@ -137,10 +143,14 @@ func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Ass
 	if err != nil {
 		return nil, err
 	}
+	id, err := all.AppData(ctx, app)
+	if err != nil {
+		return nil, fmt.Errorf("data identity of %s: %w", app, err)
+	}
 	var jobs []model.BackupJob
 	for _, rn := range slices.Sorted(maps.Keys(a.Resources)) {
 		r := a.Resources[rn]
-		j := model.BackupJob{Org: org, App: app, Resource: rn, Schedule: r.Backup.Schedule, Off: r.Backup.Off}
+		j := model.BackupJob{Org: org, App: id.Name, Resource: rn, Schedule: r.Backup.Schedule, Off: r.Backup.Off}
 		switch {
 		case r.Volume != nil:
 			name, ok := findRecorded(rec, names.Volume, rn)
@@ -154,10 +164,10 @@ func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Ass
 			if i < 0 {
 				continue
 			}
-			// The managed postgres user and database are the app's name. The
-			// container is reached by the name it runs under: its old one
-			// until its rename is confirmed.
-			j.Kind, j.Container, j.User, j.Database = model.BackupPostgres, runningName(f.Containers[i], rec), app, app
+			// The managed postgres user and database are the app's data
+			// name. The container is reached by the name it runs under: its
+			// old one until its rename is confirmed.
+			j.Kind, j.Container, j.User, j.Database = model.BackupPostgres, runningName(f.Containers[i], rec), id.Name, id.Name
 		default:
 			continue
 		}

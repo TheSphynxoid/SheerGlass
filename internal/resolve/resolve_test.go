@@ -37,7 +37,7 @@ func (v fakeVault) Resolve(_ context.Context, org, app, name string) (string, er
 
 type fakeDriver struct{ password string }
 
-func (d fakeDriver) Containers(_ context.Context, nm *names.Table, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+func (d fakeDriver) Containers(_ context.Context, nm *names.Table, id store.DataIdentity, _, _, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
 	vol := nm.Name(names.Volume, name+"-data")
 	return []model.Container{{
 			Name:   nm.Name(names.Container, name),
@@ -46,11 +46,11 @@ func (d fakeDriver) Containers(_ context.Context, nm *names.Table, org, app, nam
 			Mounts: []model.Mount{{Volume: vol, ContainerPath: "/var/lib/postgresql/data"}},
 			Health: &model.Health{Cmd: []string{"pg_isready"}},
 		}},
-		[]model.VolumeSpec{{Name: vol, Path: org + "/" + app + "/" + name}}, nil
+		[]model.VolumeSpec{{Name: vol, Path: id.Org + "/" + id.Name + "/" + name}}, nil
 }
 
-func (d fakeDriver) Outputs(_ context.Context, _ *names.Table, _, app, name string, _ spec.Resource) (map[string]data.Output, error) {
-	host := name
+func (d fakeDriver) Outputs(_ context.Context, _ *names.Table, id store.DataIdentity, _, _, name string, _ spec.Resource) (map[string]data.Output, error) {
+	host, app := name, id.Name
 	return map[string]data.Output{
 		"url":      {Value: "postgres://" + app + ":" + d.password + "@" + host + ":5432/" + app, Secret: true},
 		"host":     {Value: host},
@@ -95,10 +95,11 @@ func input(t *testing.T) Input {
 			"web":   "ghcr.io/x/galerie-web@sha256:bbb",
 			"caddy": "ghcr.io/x/galerie-caddy@sha256:ccc",
 		},
-		Nodes: []store.Node{dcNode},
-		Sizes: sizes,
-		Vault: fakeVault{"default/galerie/SESSION_SECRET": sessionSecret},
-		Data:  fakeDriver{password: dbPassword},
+		Nodes:      []store.Node{dcNode},
+		Sizes:      sizes,
+		Vault:      fakeVault{"default/galerie/SESSION_SECRET": sessionSecret},
+		DataDriver: fakeDriver{password: dbPassword},
+		Data:       store.DataIdentity{Org: "default", Name: "galerie"},
 	}
 }
 
@@ -917,5 +918,60 @@ func TestResolveNeedsNames(t *testing.T) {
 	}
 	if _, err := ServiceContainer(context.Background(), in, "api"); err == nil {
 		t.Error("ServiceContainer without a names table")
+	}
+}
+
+// TestVolumePathFromIdentity: a volume's path is the app's data identity's
+// (<data org>/<data name>/<resource>), never its current organisation and
+// name: galerie renamed perline (in o1) or moved into o2 keeps
+// o1/galerie/media, and the data driver is handed the same identity. An
+// app with a volume and no identity is refused.
+func TestVolumePathFromIdentity(t *testing.T) {
+	for _, org := range []string{"o1", "o2"} {
+		in := input(t)
+		in.App.Name = "perline"
+		in.Org, in.Names = org, names.NewLegacyTable("perline", nil)
+		in.Data = store.DataIdentity{Org: "o1", Name: "galerie"}
+		// The app's secrets are its own, under its current name.
+		in.Vault = fakeVault{org + "/perline/SESSION_SECRET": sessionSecret}
+		as, _, err := Resolve(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths := map[string]string{}
+		for _, a := range as {
+			for _, v := range a.Volumes {
+				paths[v.Name] = v.Path
+			}
+			for _, c := range a.Containers {
+				if c.Labels[LabelOrg] != org || c.Labels[LabelApp] != "perline" {
+					t.Errorf("in %s: %s is labelled %s/%s, want the app's current %s/perline", org, c.Name,
+						c.Labels[LabelOrg], c.Labels[LabelApp], org)
+				}
+			}
+		}
+		want := map[string]string{"sg-perline-media": "o1/galerie/media", "sg-perline-db-data": "o1/galerie/db"}
+		if !maps.Equal(paths, want) {
+			t.Errorf("in %s: volume paths %v, want %v", org, paths, want)
+		}
+	}
+
+	in := input(t)
+	in.Data = store.DataIdentity{}
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "no data identity") {
+		t.Errorf("Resolve without a data identity: %v; want a refusal", err)
+	}
+	if _, err := EnvView(context.Background(), in); err == nil || !strings.Contains(err.Error(), "no data identity") {
+		t.Errorf("EnvView without a data identity: %v; want a refusal", err)
+	}
+	// An app with no volume and no managed resource needs none.
+	delete(in.App.Resources, "db")
+	delete(in.App.Resources, "media")
+	for sn, s := range in.App.Services {
+		s.Mounts, s.Env = nil, nil
+		in.App.Services[sn] = s
+	}
+	if _, _, err := Resolve(context.Background(), in); err != nil {
+		t.Errorf("Resolve of an app with no data: %v", err)
 	}
 }

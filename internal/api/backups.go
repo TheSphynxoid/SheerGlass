@@ -117,6 +117,24 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%s/%s has no backup target %q", res.App, res.Resource, res.Target))
 		return
 	}
+	// The job names the app by its data name; the run is the app's, filed
+	// under its name now.
+	byData, err := nc.AppDataNames(ctx, org)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	app, ok := byData[res.App]
+	if !ok {
+		// No app of the organisation holds the data name (deleted since
+		// the job was sent): the run is no app's. Dropped, logged by
+		// names, and answered as an unknown job so the agent does not
+		// retry it.
+		log.Printf("sheerglassd: node %s: a backup result of %s/%s dropped: no app's data is named so", p.nodeID, res.App, res.Resource)
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("this node has no backup job for %s/%s", res.App, res.Resource))
+		return
+	}
+	res.App = app
 	err = s.recordRun(ctx, org, p.actor(), res, func(tx *store.Store, run store.BackupRun, requestID string) error {
 		n := nc.In(tx)
 		if err := n.PutBackupRun(ctx, org, run); err != nil {
@@ -135,7 +153,8 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 }
 
 // resultJob is the job of a, a node's assignment, that backup result res
-// is of, and its organisation, one of orgs (those the node is granted to).
+// is of (both name the app by its data name), and its organisation, one
+// of orgs (those the node is granted to).
 // A result naming its organisation (Org, from an A2b agent) is of that
 // organisation's job alone; one naming none (an older agent) is of the
 // node's one organisation's, and when the node serves several, ambiguous
@@ -232,6 +251,10 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 	if err != nil {
 		return nil, err
 	}
+	byData, err := appsByData(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	out := []BackupStatus{}
 	for _, n := range nodes {
@@ -243,9 +266,11 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 			continue
 		}
 		for _, j := range a.Backups {
-			if j.Org != org || !inScope(sc, j.App) {
+			app, ok := byData[j.App]
+			if j.Org != org || !ok {
 				continue
 			}
+			j.App = app
 			var targets []backup.TargetInfo
 			for _, t := range j.Targets {
 				ti := backup.TargetInfo{Name: t.Name, Offbox: t.Offbox}
@@ -266,6 +291,20 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 		}
 	}
 	slices.SortFunc(out, func(a, b BackupStatus) int { return strings.Compare(a.Resource, b.Resource) })
+	return out, nil
+}
+
+// appsByData maps the data name of each of sc's apps to its name: a
+// backup job names its app by its data name. An app outside sc is absent.
+func appsByData(ctx context.Context, sc *store.Scoped) (map[string]string, error) {
+	apps, err := sc.Apps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(apps))
+	for _, a := range apps {
+		out[a.DataName] = a.Name
+	}
 	return out, nil
 }
 
@@ -409,7 +448,7 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 	if err != nil {
 		return BackupRunResponse{}, err
 	}
-	nodeID, job, err := s.findJob(ctx, a.Org, req.App, req.Resource)
+	nodeID, job, err := s.findJob(ctx, sc, req.App, req.Resource)
 	if err != nil {
 		return BackupRunResponse{}, err
 	}
@@ -462,10 +501,19 @@ func (s *Service) refuseBackup(ctx context.Context, a Actor, req BackupRunReques
 	return err
 }
 
-// findJob returns the node whose assignment has org's app/resource backup
-// job, and the job; a nil job when none has. A node may hold another
-// organisation's job of the same app and resource: it is not org's.
-func (s *Service) findJob(ctx context.Context, org, app, resource string) (string, *model.BackupJob, error) {
+// findJob returns the node whose assignment has the backup job of sc's
+// app/resource, and the job; a nil job when none has, or app is not one
+// of sc's. Jobs name the app by its data name. A node may hold another
+// organisation's job of the same data name and resource: it is not sc's.
+func (s *Service) findJob(ctx context.Context, sc *store.Scoped, app, resource string) (string, *model.BackupJob, error) {
+	org := sc.Org()
+	id, err := sc.AppData(ctx, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
 	nodes, err := s.st.Nodes(ctx, org)
 	if err != nil {
 		return "", nil, err
@@ -479,7 +527,7 @@ func (s *Service) findJob(ctx context.Context, org, app, resource string) (strin
 			continue
 		}
 		for i, j := range a.Backups {
-			if j.Org == org && j.App == app && j.Resource == resource {
+			if j.Org == org && j.App == id.Name && j.Resource == resource {
 				return n.ID, &a.Backups[i], nil
 			}
 		}
@@ -497,15 +545,49 @@ func (s *Server) handleBackupRequests(w http.ResponseWriter, r *http.Request, p 
 		internalError(w, err)
 		return
 	}
+	// A request is stored under the app's name; the node's jobs name the
+	// app by its data name, and so does what it is sent.
+	dataNames := nodeDataNames(nc)
 	out := BackupRequestsResponse{Requests: []BackupRequest{}}
 	for _, q := range reqs {
-		out.Requests = append(out.Requests, BackupRequest{ID: q.ID, Org: q.Org, App: q.App, Resource: q.Resource, Kind: q.Kind})
+		dn, ok, err := dataNames(ctx, q.Org, q.App)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if !ok {
+			continue // the app is gone: no job of its is the node's
+		}
+		out.Requests = append(out.Requests, BackupRequest{ID: q.ID, Org: q.Org, App: dn, Resource: q.Resource, Kind: q.Kind})
 	}
-	imports, err := s.pendingImports(ctx, nc)
+	imports, err := s.pendingImports(ctx, dataNames, nc)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	out.Requests = append(out.Requests, imports...)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// nodeDataNames returns a lookup of an app's data name by its organisation
+// and name, through nc (the organisations its node is granted to), each
+// organisation read once. ok is false for an app that does not exist.
+func nodeDataNames(nc *store.NodeScoped) func(ctx context.Context, org, app string) (string, bool, error) {
+	byOrg := map[string]map[string]string{} // org -> app -> data name
+	return func(ctx context.Context, org, app string) (string, bool, error) {
+		m, ok := byOrg[org]
+		if !ok {
+			byData, err := nc.AppDataNames(ctx, org)
+			if err != nil {
+				return "", false, err
+			}
+			m = make(map[string]string, len(byData))
+			for d, a := range byData {
+				m[a] = d
+			}
+			byOrg[org] = m
+		}
+		d, ok := m[app]
+		return d, ok, nil
+	}
 }

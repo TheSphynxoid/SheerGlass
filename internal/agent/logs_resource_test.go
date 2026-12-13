@@ -50,10 +50,11 @@ func TestAgentLogsReadsWhatTheServerNamesResourceIncluded(t *testing.T) {
 			"web":   "ghcr.io/x/galerie-web@sha256:bbb",
 			"caddy": "ghcr.io/x/galerie-caddy@sha256:ccc",
 		},
-		Nodes: []store.Node{node},
-		Sizes: map[string]config.Size{"small": {CPUs: 0.5, MemoryMB: 512}, "medium": {CPUs: 1, MemoryMB: 1024}, "large": {CPUs: 2, MemoryMB: 4096}},
-		Vault: fixedSecrets{},
-		Data:  postgres.New(fixedSecrets{}, postgres.Options{}),
+		Nodes:      []store.Node{node},
+		Sizes:      map[string]config.Size{"small": {CPUs: 0.5, MemoryMB: 512}, "medium": {CPUs: 1, MemoryMB: 1024}, "large": {CPUs: 2, MemoryMB: 4096}},
+		Vault:      fixedSecrets{},
+		DataDriver: postgres.New(fixedSecrets{}, postgres.Options{}),
+		Data:       store.DataIdentity{Org: "default", Name: app.Name},
 	})
 	if err != nil {
 		t.Fatal(err)

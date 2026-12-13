@@ -58,7 +58,14 @@ type Input struct {
 	// carries its current name as PriorName (Table.Prior).
 	Names *names.Table
 	Vault SecretSource
-	Data  data.Driver
+	// DataDriver runs the app's managed resources (postgres).
+	DataDriver data.Driver
+	// Data is the app's data identity (store.App's DataOrg and DataName):
+	// every volume's path is <Data.Org>/<Data.Name>/<resource>, and the
+	// data driver takes it for its paths, role and database. It is never
+	// the app's current organisation and name, which a rename or a move
+	// changes. An app with a volume or a managed resource needs one.
+	Data store.DataIdentity
 	// PlatformEnv returns the env the platform injects into a service
 	// placed on node (lowest precedence: the file and dashboard override
 	// it); nil means none. Resource containers get none.
@@ -159,6 +166,13 @@ func newResolver(ctx context.Context, in Input) (*resolver, error) {
 	}
 	if in.Names.App() != in.App.Name {
 		return nil, fmt.Errorf("resolve %s: the names table is %s's", in.App.Name, in.Names.App())
+	}
+	if in.Data.Org == "" || in.Data.Name == "" {
+		for _, rn := range sortedKeys(in.App.Resources) {
+			if r := in.App.Resources[rn]; r.Volume != nil || r.Postgres != "" {
+				return nil, fmt.Errorf("resolve %s: resource %q: the app has no data identity", in.App.Name, rn)
+			}
+		}
 	}
 	return &resolver{
 		ctx: ctx, in: in, netRef: map[string]string{},
@@ -290,18 +304,18 @@ func (r *resolver) prepareResource(rn string, a *model.Assignment, users []strin
 			return fmt.Errorf("resource %q: size: %w", rn, err)
 		}
 		a.Volumes = append(a.Volumes, model.VolumeSpec{
-			Name: r.in.Names.Name(names.Volume, rn), Path: r.in.Org + "/" + app.Name + "/" + rn,
+			Name: r.in.Names.Name(names.Volume, rn), Path: r.in.Data.Org + "/" + r.in.Data.Name + "/" + rn,
 			Owner: res.Volume.Owner, CapBytes: capBytes,
 		})
 	case res.Postgres != "":
-		if r.in.Data == nil {
+		if r.in.DataDriver == nil {
 			return fmt.Errorf("resource %q: no data driver", rn)
 		}
-		cs, vols, err := r.in.Data.Containers(r.ctx, r.in.Names, r.in.Org, app.Name, rn, res)
+		cs, vols, err := r.in.DataDriver.Containers(r.ctx, r.in.Names, r.in.Data, r.in.Org, app.Name, rn, res)
 		if err != nil {
 			return fmt.Errorf("resource %q: %w", rn, err)
 		}
-		outs, err := r.in.Data.Outputs(r.ctx, r.in.Names, r.in.Org, app.Name, rn, res)
+		outs, err := r.in.DataDriver.Outputs(r.ctx, r.in.Names, r.in.Data, r.in.Org, app.Name, rn, res)
 		if err != nil {
 			return fmt.Errorf("resource %q: outputs: %w", rn, err)
 		}

@@ -167,8 +167,8 @@ type v015Driver struct {
 	old *atomic.Bool
 }
 
-func (d v015Driver) Outputs(ctx context.Context, nm *names.Table, org, app, name string, r spec.Resource) (map[string]data.Output, error) {
-	outs, err := d.fakeDriver.Outputs(ctx, nm, org, app, name, r)
+func (d v015Driver) Outputs(ctx context.Context, nm *names.Table, id store.DataIdentity, org, app, name string, r spec.Resource) (map[string]data.Output, error) {
+	outs, err := d.fakeDriver.Outputs(ctx, nm, id, org, app, name, r)
 	if err != nil || !d.old.Load() {
 		return outs, err
 	}

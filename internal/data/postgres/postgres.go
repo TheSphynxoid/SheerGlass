@@ -66,10 +66,15 @@ func New(secrets Secrets, opts Options) *Driver {
 
 // Containers returns the resource's container and its data volume, named
 // through nm: the container is the resource's name, the volume its name
-// with "-pgdata".
-func (d *Driver) Containers(ctx context.Context, nm *names.Table, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+// with "-pgdata". The volume's path (<id.Org>/<id.Name>/<name>-pgdata), the
+// role and the database (id.Name) are the app's data identity's; the
+// password is the app's secret, read from the vault as (org, app).
+func (d *Driver) Containers(ctx context.Context, nm *names.Table, id store.DataIdentity, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
 	if nm == nil {
 		return nil, nil, fmt.Errorf("postgres %s: no names", name)
+	}
+	if err := checkIdentity(name, id); err != nil {
+		return nil, nil, err
 	}
 	dataDir, err := dataDir(name, r.Postgres)
 	if err != nil {
@@ -86,14 +91,14 @@ func (d *Driver) Containers(ctx context.Context, nm *names.Table, org, app, name
 		return nil, nil, err
 	}
 	vol := model.VolumeSpec{
-		Name: nm.Name(names.Volume, name+"-pgdata"), Path: org + "/" + app + "/" + name + "-pgdata", Owner: owner,
+		Name: nm.Name(names.Volume, name+"-pgdata"), Path: id.Org + "/" + id.Name + "/" + name + "-pgdata", Owner: owner,
 	}
 	c := model.Container{
 		Name:  nm.Name(names.Container, name),
 		Image: "postgres:" + r.Postgres + "-alpine",
 		Env: map[string]string{
-			"POSTGRES_USER":     app,
-			"POSTGRES_DB":       app,
+			"POSTGRES_USER":     id.Name,
+			"POSTGRES_DB":       id.Name,
 			"POSTGRES_PASSWORD": pw,
 		},
 		// The password is a secret from the moment it is made: it is sealed
@@ -103,7 +108,7 @@ func (d *Driver) Containers(ctx context.Context, nm *names.Table, org, app, name
 		CPUs:      size.CPUs,
 		MemoryMB:  size.MemoryMB,
 		Health: &model.Health{
-			Cmd:      []string{"pg_isready", "-U", app, "-d", app},
+			Cmd:      []string{"pg_isready", "-U", id.Name, "-d", id.Name},
 			Interval: 5 * time.Second, Timeout: 3 * time.Second, Retries: 10,
 		},
 	}
@@ -113,9 +118,12 @@ func (d *Driver) Containers(ctx context.Context, nm *names.Table, org, app, name
 // Outputs returns url (secret: it embeds the password), host, port, user
 // and database. host is the resource's name, its container's alias on
 // every network of the services using it: never the container's name,
-// which a rename changes.
-func (d *Driver) Outputs(ctx context.Context, _ *names.Table, org, app, name string, r spec.Resource) (map[string]data.Output, error) {
+// which a rename changes. user and database are id.Name, as in Containers.
+func (d *Driver) Outputs(ctx context.Context, _ *names.Table, id store.DataIdentity, org, app, name string, r spec.Resource) (map[string]data.Output, error) {
 	if _, err := dataDir(name, r.Postgres); err != nil {
+		return nil, err
+	}
+	if err := checkIdentity(name, id); err != nil {
 		return nil, err
 	}
 	pw, err := d.password(ctx, org, app, name)
@@ -123,16 +131,25 @@ func (d *Driver) Outputs(ctx context.Context, _ *names.Table, org, app, name str
 		return nil, err
 	}
 	u := url.URL{
-		Scheme: "postgres", User: url.UserPassword(app, pw), Host: name + ":" + Port,
-		Path: "/" + app, RawQuery: "sslmode=disable",
+		Scheme: "postgres", User: url.UserPassword(id.Name, pw), Host: name + ":" + Port,
+		Path: "/" + id.Name, RawQuery: "sslmode=disable",
 	}
 	return map[string]data.Output{
 		"url":      {Value: u.String(), Secret: true},
 		"host":     {Value: name},
 		"port":     {Value: Port},
-		"user":     {Value: app},
-		"database": {Value: app},
+		"user":     {Value: id.Name},
+		"database": {Value: id.Name},
 	}, nil
+}
+
+// checkIdentity refuses an empty data identity: its path would be another
+// app's, or none.
+func checkIdentity(name string, id store.DataIdentity) error {
+	if id.Org == "" || id.Name == "" {
+		return fmt.Errorf("resource %q: the app has no data identity", name)
+	}
+	return nil
 }
 
 // dataDir is where the image keeps its data: the 18+ images declare

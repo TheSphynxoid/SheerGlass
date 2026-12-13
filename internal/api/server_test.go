@@ -38,7 +38,7 @@ const (
 
 type fakeDriver struct{}
 
-func (fakeDriver) Containers(_ context.Context, nm *names.Table, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+func (fakeDriver) Containers(_ context.Context, nm *names.Table, id store.DataIdentity, _, _, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
 	vol := nm.Name(names.Volume, name+"-data")
 	return []model.Container{{
 			Name:      nm.Name(names.Container, name),
@@ -47,12 +47,12 @@ func (fakeDriver) Containers(_ context.Context, nm *names.Table, org, app, name 
 			SecretEnv: []string{"POSTGRES_PASSWORD"},
 			Mounts:    []model.Mount{{Volume: vol, ContainerPath: "/var/lib/postgresql/data"}},
 		}},
-		[]model.VolumeSpec{{Name: vol, Path: org + "/" + app + "/" + name}}, nil
+		[]model.VolumeSpec{{Name: vol, Path: id.Org + "/" + id.Name + "/" + name}}, nil
 }
 
 // Outputs are the postgres driver's: the resource is reached by its name.
-func (fakeDriver) Outputs(_ context.Context, _ *names.Table, _, app, name string, _ spec.Resource) (map[string]data.Output, error) {
-	host := name
+func (fakeDriver) Outputs(_ context.Context, _ *names.Table, id store.DataIdentity, _, _, name string, _ spec.Resource) (map[string]data.Output, error) {
+	host, app := name, id.Name
 	return map[string]data.Output{
 		"url":      {Value: "postgres://" + app + ":" + dbPassword + "@" + host + ":5432/" + app, Secret: true},
 		"host":     {Value: host},

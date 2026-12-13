@@ -202,6 +202,23 @@ func (s *Service) Deploy(ctx context.Context, a Actor, app string, req DeployReq
 	return s.deploy(ctx, a, app, req, redeploy{})
 }
 
+// deployData is app's data identity, read through sc; an app with no apps
+// row yet is made first (store.Scoped.EnsureApp), which records its
+// identity: a new app's data name may take its id (when another app of the
+// organisation holds its name as a data name), so it cannot be told
+// before the row exists.
+func deployData(ctx context.Context, sc *store.Scoped, app string) (store.DataIdentity, error) {
+	id, err := sc.AppData(ctx, app)
+	if !errors.Is(err, store.ErrNotFound) {
+		return id, err
+	}
+	a, err := sc.EnsureApp(ctx, app)
+	if err != nil {
+		return store.DataIdentity{}, err
+	}
+	return store.DataIdentity{Org: a.DataOrg, Name: a.DataName}, nil
+}
+
 // redeploy is what a redeploy adds to a deploy: of is the deployment whose
 // images it reuses (recorded in deploy.start), specVersion the spec version
 // it was planned against.
@@ -325,10 +342,17 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	// The app's data identity, which its volume paths, postgres role and
+	// database and backup tags keep for good. A new app's is recorded now,
+	// with its apps row, since it may depend on the row's id.
+	dataID, err := deployData(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
+	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,
-		Nodes: nodes, Current: current, Names: nm, Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data,
-		PlatformEnv: platformEnv(snap, a.Org, app),
+		Nodes: nodes, Current: current, Names: nm, Sizes: snap.Sizes, Vault: s.vault.Source(sc), DataDriver: s.data,
+		Data: dataID, PlatformEnv: platformEnv(snap, a.Org, app),
 	})
 	if err != nil {
 		return fail(err.Error())
@@ -533,6 +557,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			if latest != rd.specVersion {
 				return errDeployRetry{"the app changed since the redeploy was planned; try again"}
 			}
+		}
+		// The fragments name the data identity read before the
+		// transaction; it never changes, but an app made again since under
+		// the same name would have its own.
+		if now, err := txs.AppData(ctx, app); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		} else if now != dataID {
+			return errDeployRetry{fmt.Sprintf("app %s changed while it was deploying; deploy again", app)}
 		}
 		// The box's platform under the settings as they are now (the
 		// server-scoped groups are the default organisation's in every
@@ -790,9 +822,13 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
+	dataID, err := sc.AppData(ctx, app)
+	if err != nil {
+		return nil, err
+	}
 	view, err := resolve.EnvView(ctx, resolve.Input{
 		Org: org, App: a, Images: images, Overrides: ovr, Nodes: nodes, Current: current, Names: nm,
-		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
+		Sizes: snap.Sizes, Vault: s.vault.Source(sc), DataDriver: s.data, Data: dataID, PlatformEnv: platformEnv(snap, org, app),
 	})
 	if err != nil {
 		return nil, &ServiceError{Kind: KindConflict, Message: err.Error()}

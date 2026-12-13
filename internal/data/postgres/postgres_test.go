@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -68,7 +69,7 @@ func tbl(app string) *names.Table { return names.NewLegacyTable(app, nil) }
 
 func TestPostgresOutputsURLIsSecret(t *testing.T) {
 	d := New(newFake(), Options{})
-	outs, err := d.Outputs(context.Background(), tbl("galerie"), "default", "galerie", "db", res17)
+	outs, err := d.Outputs(context.Background(), tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,15 +101,15 @@ func TestPasswordGeneratedOnceThenStable(t *testing.T) {
 	ctx := context.Background()
 	f := newFake()
 	d := New(f, Options{})
-	cs, _, err := d.Containers(ctx, tbl("galerie"), "default", "galerie", "main-db", res17)
+	cs, _, err := d.Containers(ctx, tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "main-db", res17)
 	if err != nil {
 		t.Fatal(err)
 	}
-	outs, err := d.Outputs(ctx, tbl("galerie"), "default", "galerie", "main-db", res17)
+	outs, err := d.Outputs(ctx, tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "main-db", res17)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs2, _, err := d.Containers(ctx, tbl("galerie"), "default", "galerie", "main-db", res17)
+	cs2, _, err := d.Containers(ctx, tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "main-db", res17)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestPasswordGeneratedOnceThenStable(t *testing.T) {
 
 func TestPostgresContainer(t *testing.T) {
 	d := New(newFake(), Options{Size: fixedSize(config.Size{CPUs: 0.5, MemoryMB: 512})})
-	cs, vols, err := d.Containers(context.Background(), tbl("galerie"), "acme", "galerie", "db", res17)
+	cs, vols, err := d.Containers(context.Background(), tbl("galerie"), store.DataIdentity{Org: "acme", Name: "galerie"}, "acme", "galerie", "db", res17)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +168,7 @@ func TestPostgresMountByMajorVersion(t *testing.T) {
 		{"17.2", "postgres:17.2-alpine", "/var/lib/postgresql/data"},
 		{"18", "postgres:18-alpine", "/var/lib/postgresql"},
 	} {
-		cs, _, err := New(newFake(), Options{}).Containers(context.Background(), tbl("a"), "default", "a", "db",
+		cs, _, err := New(newFake(), Options{}).Containers(context.Background(), tbl("a"), store.DataIdentity{Org: "default", Name: "a"}, "default", "a", "db",
 			spec.Resource{Postgres: tc.version})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.version, err)
@@ -182,7 +183,7 @@ func TestBadVersionIsAnError(t *testing.T) {
 	f := newFake()
 	d := New(f, Options{})
 	for _, v := range []string{"latest", "17-alpine", "", "1 7"} {
-		_, _, err := d.Containers(context.Background(), tbl("a"), "default", "a", "maindb", spec.Resource{Postgres: v})
+		_, _, err := d.Containers(context.Background(), tbl("a"), store.DataIdentity{Org: "default", Name: "a"}, "default", "a", "maindb", spec.Resource{Postgres: v})
 		if err == nil || !strings.Contains(err.Error(), "maindb") {
 			t.Errorf("version %q: err = %v", v, err)
 		}
@@ -205,16 +206,16 @@ func TestErrorsNeverContainPassword(t *testing.T) {
 	f := newFake()
 	f.vals[key("default", "a", "DB_PASSWORD")] = sentinel
 	d := New(f, Options{})
-	_, _, err := d.Containers(ctx, tbl("a"), "default", "a", "db", spec.Resource{Postgres: "x"})
+	_, _, err := d.Containers(ctx, tbl("a"), store.DataIdentity{Org: "default", Name: "a"}, "default", "a", "db", spec.Resource{Postgres: "x"})
 	check("bad version containers", err)
-	_, err = d.Outputs(ctx, tbl("a"), "default", "a", "db", spec.Resource{Postgres: "x"})
+	_, err = d.Outputs(ctx, tbl("a"), store.DataIdentity{Org: "default", Name: "a"}, "default", "a", "db", spec.Resource{Postgres: "x"})
 	check("bad version outputs", err)
 
 	// A store failure other than not-found is returned, not hidden by Generate.
 	f = newFake()
 	f.resolveErr = errors.New("disk on fire")
 	d = New(f, Options{})
-	_, err = d.Outputs(ctx, tbl("a"), "default", "a", "db", res17)
+	_, err = d.Outputs(ctx, tbl("a"), store.DataIdentity{Org: "default", Name: "a"}, "default", "a", "db", res17)
 	check("resolve failure", err)
 	if f.generated != 0 {
 		t.Error("Generate called after a resolve failure")
@@ -225,7 +226,7 @@ func TestErrorsNeverContainPassword(t *testing.T) {
 
 	f = newFake()
 	f.genErr = errors.New("no entropy")
-	_, _, err = New(f, Options{}).Containers(ctx, tbl("a"), "default", "a", "db", res17)
+	_, _, err = New(f, Options{}).Containers(ctx, tbl("a"), store.DataIdentity{Org: "default", Name: "a"}, "default", "a", "db", res17)
 	check("generate failure", err)
 }
 
@@ -243,7 +244,7 @@ func TestPostgresReadsSizePerDeploy(t *testing.T) {
 		return cur, nil
 	}})
 	ctx := context.Background()
-	cs, _, err := d.Containers(ctx, tbl("galerie"), "acme", "galerie", "db", res17)
+	cs, _, err := d.Containers(ctx, tbl("galerie"), store.DataIdentity{Org: "acme", Name: "galerie"}, "acme", "galerie", "db", res17)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +252,7 @@ func TestPostgresReadsSizePerDeploy(t *testing.T) {
 		t.Fatalf("first = %v CPUs, %d MB", cs[0].CPUs, cs[0].MemoryMB)
 	}
 	cur = config.Size{CPUs: 1, MemoryMB: 768}
-	cs, _, err = d.Containers(ctx, tbl("galerie"), "acme", "galerie", "db", res17)
+	cs, _, err = d.Containers(ctx, tbl("galerie"), store.DataIdentity{Org: "acme", Name: "galerie"}, "acme", "galerie", "db", res17)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +266,7 @@ func TestPostgresReadsSizePerDeploy(t *testing.T) {
 	d = New(newFake(), Options{Size: func(context.Context, string) (config.Size, error) {
 		return config.Size{}, errors.New("settings unavailable")
 	}})
-	if _, _, err := d.Containers(ctx, tbl("galerie"), "acme", "galerie", "db", res17); err == nil || !strings.Contains(err.Error(), "settings unavailable") {
+	if _, _, err := d.Containers(ctx, tbl("galerie"), store.DataIdentity{Org: "acme", Name: "galerie"}, "acme", "galerie", "db", res17); err == nil || !strings.Contains(err.Error(), "settings unavailable") {
 		t.Errorf("err = %v, want the size error", err)
 	}
 }
@@ -274,7 +275,7 @@ func TestPostgresReadsSizePerDeploy(t *testing.T) {
 // so it is sealed to the node's key on its way (package seal). Any env name
 // that looks like a credential must be marked.
 func TestDriverContainersMarkTheirSecretEnv(t *testing.T) {
-	cs, _, err := New(newFake(), Options{}).Containers(context.Background(), tbl("galerie"), "default", "galerie", "db", res17)
+	cs, _, err := New(newFake(), Options{}).Containers(context.Background(), tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,17 +299,17 @@ func TestNoCreateNeverGeneratesAPassword(t *testing.T) {
 	ctx := data.NoCreate(context.Background())
 	f := newFake()
 	d := New(f, Options{})
-	if _, _, err := d.Containers(ctx, tbl("galerie"), "default", "galerie", "db", res17); !errors.Is(err, data.ErrNotCreated) {
+	if _, _, err := d.Containers(ctx, tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17); !errors.Is(err, data.ErrNotCreated) {
 		t.Errorf("Containers: %v, want ErrNotCreated", err)
 	}
-	if _, err := d.Outputs(ctx, tbl("galerie"), "default", "galerie", "db", res17); !errors.Is(err, data.ErrNotCreated) {
+	if _, err := d.Outputs(ctx, tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17); !errors.Is(err, data.ErrNotCreated) {
 		t.Errorf("Outputs: %v, want ErrNotCreated", err)
 	}
 	if f.generated != 0 || len(f.vals) != 0 {
 		t.Fatalf("a lookup created a password (%d generated)", f.generated)
 	}
 	f.vals[key("default", "galerie", "DB_PASSWORD")] = sentinel
-	if _, _, err := d.Containers(ctx, tbl("galerie"), "default", "galerie", "db", res17); err != nil {
+	if _, _, err := d.Containers(ctx, tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17); err != nil {
 		t.Errorf("an existing password: %v", err)
 	}
 }
@@ -330,7 +331,7 @@ func TestPostgresOutputsUseTheAlias(t *testing.T) {
 		nm        *names.Table
 		container string
 	}{{"legacy", legacy, "sg-galerie-db"}, {"new", fresh, "sg-k3f9q2-galerie-db"}} {
-		cs, vols, err := d.Containers(ctx, tc.nm, "default", "galerie", "db", res17)
+		cs, vols, err := d.Containers(ctx, tc.nm, store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -340,7 +341,7 @@ func TestPostgresOutputsUseTheAlias(t *testing.T) {
 		if want := tc.container + "-pgdata"; vols[0].Name != want || cs[0].Mounts[0].Volume != want {
 			t.Errorf("%s: volume %q mounted as %q, want %q", tc.what, vols[0].Name, cs[0].Mounts[0].Volume, want)
 		}
-		outs, err := d.Outputs(ctx, tc.nm, "default", "galerie", "db", res17)
+		outs, err := d.Outputs(ctx, tc.nm, store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +361,108 @@ func TestPostgresOutputsUseTheAlias(t *testing.T) {
 			}
 		}
 	}
-	if _, _, err := d.Containers(ctx, nil, "default", "galerie", "db", res17); err == nil {
+	if _, _, err := d.Containers(ctx, nil, store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17); err == nil {
 		t.Error("Containers without names: no error")
+	}
+}
+
+// TestPostgresFromIdentity: the volume's path, the role, the database, the
+// health check and the user, database and url outputs come from the app's
+// data identity (o1/galerie); the password is the app's secret, read from
+// the vault under its current organisation and name (o2, perline). An
+// empty identity is refused.
+func TestPostgresFromIdentity(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	f.vals[key("o2", "perline", "DB_PASSWORD")] = sentinel
+	d := New(f, Options{})
+	id := store.DataIdentity{Org: "o1", Name: "galerie"}
+	cs, vols, err := d.Containers(ctx, tbl("perline"), id, "o2", "perline", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.generated != 0 {
+		t.Errorf("a password was generated: the vault was not read as o2/perline")
+	}
+	if len(cs) != 1 || len(vols) != 1 {
+		t.Fatalf("containers %d, volumes %d", len(cs), len(vols))
+	}
+	c, v := cs[0], vols[0]
+	if v.Path != "o1/galerie/db-pgdata" {
+		t.Errorf("volume path %q, want o1/galerie/db-pgdata", v.Path)
+	}
+	if c.Env["POSTGRES_USER"] != "galerie" || c.Env["POSTGRES_DB"] != "galerie" || c.Env["POSTGRES_PASSWORD"] != sentinel {
+		t.Errorf("env user %q db %q (password from the vault: %v)", c.Env["POSTGRES_USER"], c.Env["POSTGRES_DB"], c.Env["POSTGRES_PASSWORD"] == sentinel)
+	}
+	if want := []string{"pg_isready", "-U", "galerie", "-d", "galerie"}; c.Health == nil || !slices.Equal(c.Health.Cmd, want) {
+		t.Errorf("health %+v, want %v", c.Health, want)
+	}
+	outs, err := d.Outputs(ctx, tbl("perline"), id, "o2", "perline", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outs["user"].Value != "galerie" || outs["database"].Value != "galerie" {
+		t.Errorf("outputs user %q database %q, want galerie", outs["user"].Value, outs["database"].Value)
+	}
+	if want := "postgres://galerie:" + sentinelInURL + "@db:5432/galerie?sslmode=disable"; outs["url"].Value != want {
+		t.Error("url is not galerie's role and database at db")
+	}
+
+	for _, bad := range []store.DataIdentity{{}, {Org: "o1"}, {Name: "galerie"}} {
+		if _, _, err := d.Containers(ctx, tbl("perline"), bad, "o2", "perline", "db", res17); err == nil {
+			t.Errorf("Containers with identity %+v: no error", bad)
+		}
+		if _, err := d.Outputs(ctx, tbl("perline"), bad, "o2", "perline", "db", res17); err == nil {
+			t.Errorf("Outputs with identity %+v: no error", bad)
+		}
+	}
+}
+
+// TestPostgresIdentityAsBefore: an app whose data identity is its
+// organisation and name (every app until a rename or a move, and every app
+// an upgrade from v0.16.0 recorded) gets exactly the container, volume and
+// outputs v0.16.0 made from its organisation and name.
+func TestPostgresIdentityAsBefore(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	f.vals[key("default", "galerie", "DB_PASSWORD")] = sentinel
+	d := New(f, Options{})
+	cs, vols, err := d.Containers(ctx, tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// v0.16.0's, written out.
+	wantC := model.Container{
+		Name:      "sg-galerie-db",
+		Image:     "postgres:17-alpine",
+		Env:       map[string]string{"POSTGRES_USER": "galerie", "POSTGRES_DB": "galerie", "POSTGRES_PASSWORD": sentinel},
+		SecretEnv: []string{"POSTGRES_PASSWORD"},
+		Mounts:    []model.Mount{{Volume: "sg-galerie-db-pgdata", ContainerPath: "/var/lib/postgresql/data"}},
+		Health: &model.Health{Cmd: []string{"pg_isready", "-U", "galerie", "-d", "galerie"},
+			Interval: 5 * time.Second, Timeout: 3 * time.Second, Retries: 10},
+	}
+	wantV := model.VolumeSpec{Name: "sg-galerie-db-pgdata", Path: "default/galerie/db-pgdata", Owner: "70:70"}
+	if len(cs) != 1 || len(vols) != 1 {
+		t.Fatalf("containers %d, volumes %d", len(cs), len(vols))
+	}
+	if !reflect.DeepEqual(cs[0], wantC) {
+		t.Error("the container differs from v0.16.0's")
+	}
+	if !reflect.DeepEqual(vols[0], wantV) {
+		t.Errorf("volume %+v, want v0.16.0's %+v", vols[0], wantV)
+	}
+	outs, err := d.Outputs(ctx, tbl("galerie"), store.DataIdentity{Org: "default", Name: "galerie"}, "default", "galerie", "db", res17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]data.Output{
+		"url":      {Value: "postgres://galerie:" + sentinelInURL + "@db:5432/galerie?sslmode=disable", Secret: true},
+		"host":     {Value: "db"},
+		"port":     {Value: "5432"},
+		"user":     {Value: "galerie"},
+		"database": {Value: "galerie"},
+	}
+	if !maps.Equal(outs, want) {
+		t.Error("the outputs differ from v0.16.0's")
 	}
 }
