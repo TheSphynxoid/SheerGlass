@@ -52,6 +52,13 @@ func (s *Service) PS(ctx context.Context, a Actor, f PSFilter) ([]PSRow, error) 
 func (s *Service) PlatformPS(ctx context.Context, a Actor, f PSFilter) ([]PSRow, error) {
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
+		// A refused read is not audited by the route layer; this one is, in
+		// the caller's own log: the action and the caller, nothing else.
+		if a.Org != "" {
+			if _, aerr := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "ps.all_orgs.refused", Target: "ps"}); aerr != nil {
+				return nil, fmt.Errorf("api: ps: %w", aerr)
+			}
+		}
 		return nil, err
 	}
 	orgs, err := s.st.Orgs(ctx)
@@ -80,7 +87,7 @@ func (s *Service) PlatformPS(ctx context.Context, a Actor, f PSFilter) ([]PSRow,
 	}
 	sortPS(out)
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "ps.all_orgs", Target: platformOrg,
-		Data: map[string]any{"method": "PlatformPS", "rows": len(out)}}); err != nil {
+		Data: map[string]any{"method": "PlatformPS", "rows": len(out), "app": f.App, "node": f.Node}}); err != nil {
 		return nil, fmt.Errorf("api: ps: %w", err)
 	}
 	return out, nil
@@ -101,6 +108,19 @@ func (s *Service) psRows(ctx context.Context, sc *store.Scoped, f PSFilter, org 
 	nodes, err := s.st.Nodes(ctx, sc.Org())
 	if err != nil {
 		return nil, err
+	}
+	if !sc.AppSet().All {
+		// Like Status: an app-scoped member knows only the nodes holding
+		// their apps, so any other node answers as one that does not exist.
+		frags, err := fragments(ctx, sc)
+		if err != nil {
+			return nil, err
+		}
+		held := map[string]bool{}
+		for _, fr := range frags {
+			held[fr.node] = true
+		}
+		nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !held[n.ID] })
 	}
 	names := map[string]string{} // node id -> name
 	granted := map[string]bool{}

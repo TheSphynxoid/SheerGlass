@@ -68,11 +68,18 @@ func TestPSOnlyScopedApps(t *testing.T) {
 		t.Errorf("ps --node nope: %v, want not found", err)
 	}
 
+	registerFar(t, f, acme.ID) // acme's node holding none of dee's apps
 	dee := memberActor(t, f.st, acme.ID, "dee", RoleDeployer)
 	dee.Access.Bindings = []authz.Binding{{Role: RoleDeployer,
 		Scope: authz.BindingScope{Kind: authz.ScopeApp, App: appIDOf(t, f.st, acme.ID, "shop")}}}
 	if rows, err = svc.PS(ctx, dee, PSFilter{}); err != nil || !slices.Equal(psContainers(rows), []string{aShop}) {
 		t.Errorf("dee's ps %v, %v, want %s alone", psContainers(rows), err, aShop)
+	}
+	if _, err := svc.PS(ctx, dee, PSFilter{Node: "far"}); kindOf(err) != KindNotFound {
+		t.Errorf("dee asking for a node holding none of its apps: %v, want not found", err)
+	}
+	if rows, err = svc.PS(ctx, dee, PSFilter{Node: "box"}); err != nil || len(rows) != 1 {
+		t.Errorf("dee ps --node box = %+v, %v", rows, err)
 	}
 	_, outside := svc.PS(ctx, dee, PSFilter{App: "files"})
 	_, missing := svc.PS(ctx, dee, PSFilter{App: "nonesuch"})
@@ -133,7 +140,11 @@ func TestPSAllOrgsOperatorOnlyAndAudited(t *testing.T) {
 		t.Errorf("PlatformPS by a non-operator = %v, want forbidden", err)
 	}
 	if es := auditEntries(t, f, platformOrg, "ps.all_orgs"); len(es) != 0 {
-		t.Errorf("a refused call left %d entries", len(es))
+		t.Errorf("a refused call left %d ps.all_orgs entries", len(es))
+	}
+	es := auditEntries(t, f, acme.ID, "ps.all_orgs.refused")
+	if len(es) != 1 || es[0].Actor != adminOf(acme.ID).Name {
+		t.Errorf("the refusal left %d entries in the caller's log, want 1 naming the caller", len(es))
 	}
 	rows, err := svc.PlatformPS(ctx, grantOp(), PSFilter{})
 	if err != nil {
@@ -170,11 +181,9 @@ func TestPSSkipsUnmanaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rows := range [][]PSRow{all} {
-		for _, r := range rows {
-			if r.Container == "sg-stray-web" || r.Container == "unrelated" {
-				t.Errorf("shown: %+v", r)
-			}
+	for _, r := range all {
+		if r.Container == "sg-stray-web" || r.Container == "unrelated" {
+			t.Errorf("shown: %+v", r)
 		}
 	}
 	for _, a := range []Actor{OwnerActor(org, SourceCLI), OwnerActor(acme.ID, SourceCLI)} {
