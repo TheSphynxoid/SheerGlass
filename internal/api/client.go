@@ -1129,6 +1129,27 @@ func (c *Client) PlatformOrgs(ctx context.Context) ([]PlatformOrg, error) {
 	return out, err
 }
 
+// PlatformNodes lists every node of the box with the organisations it is
+// granted to (operators only).
+func (c *Client) PlatformNodes(ctx context.Context) ([]PlatformNode, error) {
+	var out []PlatformNode
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/nodes", c.Token, nil, &out)
+	return out, err
+}
+
+// GrantNode lets organisation org (a slug) use node (operators only).
+func (c *Client) GrantNode(ctx context.Context, node, org string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, nil)
+	return err
+}
+
+// RevokeNodeGrant takes node away from organisation org (operators only);
+// refused while the organisation still uses it.
+func (c *Client) RevokeNodeGrant(ctx context.Context, node, org string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, nil)
+	return err
+}
+
 // Accounts lists every account (operators only).
 func (c *Client) Accounts(ctx context.Context) ([]AccountView, error) {
 	var out []AccountView

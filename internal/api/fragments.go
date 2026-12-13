@@ -49,6 +49,13 @@ type orgInputs struct {
 // has none.
 var errGrantsMoved = errors.New("the organisations a node is granted to changed while it was being composed")
 
+// errUngrantedFragments is compose's refusal of a node holding fragments
+// of an organisation it is not granted to: composing it would drop that
+// organisation's containers from the node. A revoke is refused while the
+// organisation has fragments there (RevokeNodeGrant), so this is a store
+// out of step; the refusal names no organisation.
+var errUngrantedFragments = errors.New("the node holds apps of an organisation it is not granted to; it is not composed until an operator grants it again")
+
 // nodeInputs reads the inputs of composing nodeIDs: the box's platform from
 // the default organisation's settings (its ingress and telemetry nodes
 // among every node of the box, its tunnel token, its public entry), and
@@ -251,6 +258,18 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 	granted, err := node.Orgs(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// Fail closed on fragments of an organisation the node is not granted
+	// to, rather than composing without them (which would remove that
+	// organisation's containers).
+	held, err := tx.FragmentOrgs(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range held {
+		if !slices.Contains(granted, o) {
+			return nil, fmt.Errorf("assignment of %s: %w", nodeID, errUngrantedFragments)
+		}
 	}
 	rolling, err := node.Rolling(ctx)
 	if err != nil {

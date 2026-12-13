@@ -142,9 +142,14 @@ func newScopedReads(t *testing.T) *scopedReads {
 	}
 	r.yImport = imp
 
-	// The second organisation: an x and a y, every row marked "shop".
+	// The second organisation: an x and a y, every row marked "shop". It
+	// shares the node (composition refuses a node holding the fragments of
+	// an organisation it is not granted to).
 	o, err := f.st.CreateOrg(ctx, "shop", "shop")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, f.nodeID, o.ID, "test", now); err != nil {
 		t.Fatal(err)
 	}
 	shop := allApps(f.st, o.ID)
@@ -164,8 +169,7 @@ func newScopedReads(t *testing.T) *scopedReads {
 		if err := f.vault.Set(ctx, shop, app, "SHOPKEY", "shop-value", "shop"); err != nil {
 			t.Fatal(err)
 		}
-		// The node's id is the default organisation's: shop's rows on it
-		// must stay shop's.
+		// The node is shared: shop's rows on it must stay shop's.
 		db := store.Unscoped(f.st, "test")
 		for _, q := range []struct {
 			sql  string

@@ -1208,6 +1208,9 @@ each request acts on.
 
 ```sh
 sheerglass platform orgs [--json]               # every organisation: names, members and roles, apps and their state, counts
+sheerglass platform nodes [--json]              # every node: the organisations it is granted to, its apps, when its agent last polled
+sheerglass platform nodes grant box acme        # let organisation acme place its apps on node box
+sheerglass platform nodes revoke box acme       # take box away from acme: refused while acme still uses it
 sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, a lock in force, organisations
 sheerglass platform accounts operator dana on --reason "second operator"   # or off
 sheerglass platform accounts unlock dana --reason "ticket 42"
@@ -1229,7 +1232,26 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   the organisation's audit log. Each such refusal is written to the
   `_platform` log as `operator.refuse` with the organisation and the
   method. The operator's reads are written there too: `platform.orgs`,
-  `platform.accounts` and `platform.audit.read`.
+  `platform.nodes`, `platform.accounts` and `platform.audit.read`.
+- **Nodes are the box's, granted to organisations.** An organisation's
+  apps are placed only on the nodes granted to it; with none, its deploy
+  is refused and names `platform nodes grant`. `platform nodes` lists
+  every node with every organisation it serves (only an operator sees
+  this: an organisation's own views never name the others sharing its
+  node). `grant` lets one more organisation use a node; granting a node
+  to a second organisation is refused (409) until the node's agent is
+  upgraded to this release (it says `rename=1` when it polls), since an
+  older agent cannot keep two organisations' backups apart. `revoke` is
+  refused (409, naming what is in the way) while the organisation still
+  has apps on the node, a run not finished there, or an import or backup
+  request the node has yet to answer: move or delete the apps, let the
+  work finish (or stop the run), then revoke. A deploy that loses its
+  grant while it runs is refused ("deploy again") and stores nothing.
+  Granting an existing grant changes nothing. Each grant and revoke is
+  written to the `_platform` log (`node.grant`, `node.revoke`, naming
+  the node and the organisation) and to the organisation's own log
+  (naming the node alone), and the node is recomposed. Agents never
+  grant or revoke, whatever their scopes.
 - Each account change needs `--reason` (non-empty, at most 500
   characters); it is refused before anything is sent without one, and the
   reason is written with the change to the `_platform` log
@@ -1257,7 +1279,10 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   `PUT /v1/platform/accounts/{account}/operator` (body
   `{"on":true,"reason":"..."}`), `POST /v1/platform/accounts/{account}/unlock`
   and `POST /v1/platform/accounts/{account}/reset-totp` (body
-  `{"reason":"..."}`; 204), `GET /v1/platform/audit?action=&actor=&target=&order=desc&limit=`.
+  `{"reason":"..."}`; 204), `GET /v1/platform/audit?action=&actor=&target=&order=desc&limit=`,
+  `GET /v1/platform/nodes` (`[{"id","name","orgs":["acme"],"last_seen","apps"}]`),
+  `PUT /v1/platform/nodes/{node}/grants/{org}` and
+  `DELETE /v1/platform/nodes/{node}/grants/{org}` (no body; 204).
 
 ### Nodes and tokens
 
@@ -1266,6 +1291,13 @@ sheerglass join-token                  # a single-use token for `sheerglass-agen
 sheerglass join-token --replace box    # re-register an existing node (destructive for that node's identity)
 sheerglass recovery-key confirm        # after the owner stored the recovery key off the box
 ```
+
+**Which nodes an organisation uses.** A node belongs to the box. A join
+token makes a new node and grants it to the organisation it was minted
+in; an operator grants it to more organisations, or takes it away, with
+`sheerglass platform nodes grant <node> <org>` and
+`sheerglass platform nodes revoke <node> <org>` (see Operators: the
+platform). An organisation's apps go only to the nodes granted to it.
 
 **Where an app runs.** An app runs on one node. A deploy, a run and a job
 keep it on the node it runs on now while every service's `placement`

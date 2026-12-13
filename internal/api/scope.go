@@ -79,6 +79,8 @@ var systemScopeCallers = map[string]string{
 	"Service.signInToken":         "sign-in reads the account's membership to build its access",
 	"Service.requireMember":       "reads whether the caller is a member, the check that admits them",
 	"Service.PlatformOrgs":        "the operator's list of every organisation and its members (an operator route)",
+	"Service.PlatformNodes":       "the operator's list of every node counts the apps of each organisation it is granted to (an operator route)",
+	"Service.RevokeNodeGrant":     "an operator's revoke is refused while any app of the organisation holds anything on the node (an operator route)",
 	"Service.PublicHostnameReady": "the box's check that every owner and admin, at any scope, has an authenticator reads each account's bindings in every organisation",
 
 	// OAuth: the token or code is the credential; no actor exists yet.

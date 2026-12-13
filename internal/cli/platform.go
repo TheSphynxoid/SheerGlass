@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	platformUsage         = "platform orgs | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit"
+	platformUsage         = "platform orgs | platform nodes [grant|revoke <node> <org>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit"
 	platformAccountsUsage = "platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] [--json] [--reason \"...\"]"
 )
 
@@ -18,8 +18,8 @@ const (
 // is sent.
 var errNoReason = errors.New("--reason is required: say why (it is recorded in the platform audit log)")
 
-// platform runs the operator's commands: organisations by name, accounts
-// and the platform audit log.
+// platform runs the operator's commands: organisations by name, the box's
+// nodes and their grants, accounts and the platform audit log.
 func (c *CLI) platform(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: sheerglass " + platformUsage)
@@ -27,6 +27,8 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "orgs":
 		return c.platformOrgs(ctx, args[1:])
+	case "nodes":
+		return c.platformNodes(ctx, args[1:])
 	case "accounts":
 		return c.platformAccounts(ctx, args[1:])
 	case "audit":

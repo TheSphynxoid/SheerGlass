@@ -237,6 +237,10 @@ var MethodPerms = map[string]Check{
 	"ResetTOTP":      operatorCheck(),
 	"SetOperator":    operatorCheck(),
 	"UnlockAccount":  operatorCheck(),
+	// The box's nodes: which organisations use each.
+	"PlatformNodes":   operatorCheck(),
+	"GrantNode":       operatorCheck(),
+	"RevokeNodeGrant": operatorCheck(),
 	// The box's own platform secrets: the tunnel token and the self-backup
 	// target's password.
 	"SetPlatformSecret": operatorCheck(),
@@ -300,6 +304,8 @@ var neverForAgents = map[string]bool{
 	"ApproveHold":          true,
 	"DenyHold":             true,
 	"FillSecret":           true,
+	"GrantNode":            true,
+	"RevokeNodeGrant":      true,
 }
 
 // neverForAgentsWhat is what each method does, for the refusal: "agents
@@ -322,6 +328,8 @@ var neverForAgentsWhat = map[string]string{
 	"ApproveHold":          "approve requests",
 	"DenyHold":             "deny requests",
 	"FillSecret":           "type the value of a requested secret",
+	"GrantNode":            "grant nodes",
+	"RevokeNodeGrant":      "revoke node grants",
 }
 
 // refuseAgent is the KindForbidden refusal when a is an agent calling

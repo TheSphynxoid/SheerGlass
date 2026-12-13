@@ -285,6 +285,9 @@ func TestNeverForAgents(t *testing.T) {
 		"ApproveHold":    func() error { return svc.ApproveHold(ctx, a, "sh", "h1") },
 		"DenyHold":       func() error { return svc.DenyHold(ctx, a, "sh", "h1") },
 		"FillSecret":     func() error { return svc.FillSecret(ctx, a, "sh", "h1", "value") },
+		// Node grants: an operator's alone (the agent here holds the flag).
+		"GrantNode":       func() error { return svc.GrantNode(ctx, a, "box", org) },
+		"RevokeNodeGrant": func() error { return svc.RevokeNodeGrant(ctx, a, "box", org) },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

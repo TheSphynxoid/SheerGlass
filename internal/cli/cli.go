@@ -85,6 +85,11 @@ commands:
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
   grants revoke <id>             (end an agent's access at once)
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
+  platform nodes [--json]        (operators: every node, the organisations it is granted to, its apps)
+  platform nodes grant <node> <org>
+                                 (let an organisation place its apps on a node; a second one needs an upgraded agent)
+  platform nodes revoke <node> <org>
+                                 (refused while the organisation has apps, runs, imports or backups there)
   platform accounts [--json]     (operators: every account, its TOTP, lock and organisations)
   platform accounts operator <account> on|off --reason "..."
   platform accounts unlock <account> --reason "..."

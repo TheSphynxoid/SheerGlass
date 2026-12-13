@@ -511,9 +511,11 @@ listed.
   field, so on a node where two organisations each run an app and resource
   of one name, its request may run against the other organisation's job.
   Its backup results name no organisation and are refused on such a node
-  (dropped, logged). Agents follow the server's release (`follow.go`), so
-  the window is the upgrade's. Fix if it matters: hold such requests back
-  for a node whose agent has not polled with `rename=1` (an A2b agent).
+  (dropped, logged). An operator cannot grant a node to a second
+  organisation until its agent has polled with `rename=1` (an A2b agent),
+  so the window left is an agent downgraded, or replaced by an older one,
+  on a node already shared. Fix if it matters: hold such requests back
+  for a shared node whose agent no longer says `rename=1`.
 - **A node's pull login covers only the images its organisations use on
   it.** It is the login of the organisation whose fragments, or whose run
   queued for the node, name exactly the image; an image named nowhere

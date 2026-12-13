@@ -74,7 +74,7 @@ func containersOf(t *testing.T, a *model.Assignment, prefix string) string {
 // alone deploys x. The node's composed assignment still carries y's
 // containers unchanged (composition reads every app), and the deploy's
 // audit entries, fragment rows and tracking name x alone; nothing of y's or
-// of another organisation's changes.
+// of another organisation's changes, though shop shares the node.
 func TestDeployPathStaysInScope(t *testing.T) {
 	r := newScopedReads(t)
 	ctx := context.Background()
@@ -84,7 +84,10 @@ func TestDeployPathStaysInScope(t *testing.T) {
 	yFrags := `SELECT node_id, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app='y' ORDER BY node_id`
 	yDeps := `SELECT id, state, error, finished_at FROM deployments WHERE org_id=? AND app='y' ORDER BY id`
 	elsewhere := []string{
-		`SELECT org_id, app, node_id, fragment, deployment, generation, settled FROM app_fragments WHERE org_id<>? ORDER BY 1, 2, 3`,
+		// Not settled: the node's report settles shop's fragments there
+		// (their deployments are done), as it does every granted
+		// organisation's.
+		`SELECT org_id, app, node_id, fragment, deployment, generation FROM app_fragments WHERE org_id<>? ORDER BY 1, 2, 3`,
 		`SELECT org_id, id, app, state, error FROM deployments WHERE org_id<>? ORDER BY 1, 2`,
 		`SELECT org_id, seq, hash FROM audit WHERE org_id<>? ORDER BY 1, 2`,
 		`SELECT org_id, app, version FROM specs WHERE org_id<>? ORDER BY 1, 2, 3`,
@@ -240,9 +243,15 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		t.Errorf("nodeFragments(dee) = %q, want x", got)
 	}
 
-	// compose: every app of every organisation the node is granted to
-	// (the default organisation alone: shop's rows on the node id are of
-	// no grant), each read through its own handle on every app.
+	// compose: every app of every organisation the node is granted to,
+	// each read through its own handle on every app. With shop's grant
+	// gone, shop's rows on the node's id are of no grant: compose refuses
+	// the node rather than leave shop's out (which would remove its
+	// containers). Without them (rolled back), it takes the default
+	// organisation's x and y once each.
+	if err := st.RevokeNodeGrant(ctx, node, shopOrg); err != nil {
+		t.Fatal(err)
+	}
 	if gs, err := st.NodeGrants(ctx, node); err != nil || !slices.Equal(gs, []string{org}) {
 		t.Fatalf("the node's grants = %v, %v; want the default organisation alone", gs, err)
 	}
@@ -251,12 +260,24 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.box = nil
+	err = st.Tx(ctx, func(tx *store.Store) error {
+		_, err := svc.compose(ctx, tx, node, in)
+		return err
+	})
+	if !errors.Is(err, errUngrantedFragments) || strings.Contains(err.Error(), "shop") {
+		t.Errorf("compose with shop's ungranted fragments on the node = %v; want errUngrantedFragments, naming no organisation", err)
+	}
 	var a *model.Assignment
 	if err := st.Tx(ctx, func(tx *store.Store) error {
+		if _, err := store.Unscoped(tx, "test").ExecContext(ctx, `DELETE FROM app_fragments WHERE org_id=? AND node_id=?`, shopOrg, node); err != nil {
+			return err
+		}
 		var err error
-		a, err = svc.compose(ctx, tx, node, in)
-		return err
-	}); err != nil {
+		if a, err = svc.compose(ctx, tx, node, in); err != nil {
+			return err
+		}
+		return errDryRun
+	}); !errors.Is(err, errDryRun) {
 		t.Fatal(err)
 	}
 	n := map[string]int{}

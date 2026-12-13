@@ -270,6 +270,29 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			r2, err2 := sc.Runs(ctx, "a2", "job", 10)
 			return []result{res(err1, r1), res(err2, r2)}
 		},
+		"NodeUse": func(sc *Scoped) []result {
+			// Each app holds one fragment, run, import and request on each
+			// node, in each organisation, under the same names: only the
+			// counts tell another organisation's or app's rows apart.
+			want := 1
+			if sc.AppSet().All {
+				want = 2
+			}
+			var out []result
+			for _, n := range leakNodes {
+				u, err := sc.NodeUse(ctx, n, time.Unix(0, 0))
+				out = append(out, res(err, u))
+				for kind, apps := range map[string][]string{"apps": u.Apps, "runs": u.Runs, "imports": u.Imports, "requests": u.BackupRequests} {
+					if len(apps) > want {
+						out = append(out, res(nil, leak(fmt.Sprintf("NodeUse(%s) %s %v: more than the handle's %d", n, kind, apps, want))))
+					}
+					if !sc.AppSet().All && slices.Contains(apps, "a2") {
+						out = append(out, res(nil, leak(fmt.Sprintf("NodeUse(%s) %s names a2", n, kind))))
+					}
+				}
+			}
+			return out
+		},
 		"RunOutput": func(sc *Scoped) []result {
 			var out []result
 			for _, id := range []string{"run-a1-n1", "run-a2-n1"} {
