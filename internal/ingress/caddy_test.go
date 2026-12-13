@@ -414,3 +414,96 @@ func TestCaddyTrustsBothConnectors(t *testing.T) {
 		t.Error("two slots on a /29 edge were accepted")
 	}
 }
+
+// TestCaddyFallbackUpstream: a route with a Fallback proxies to its
+// upstream, then its fallback, the first that answers, a failed dial
+// leaving that upstream out for a moment; a route without one is byte for
+// byte what it was (the golden file), and the other routes are untouched.
+func TestCaddyFallbackUpstream(t *testing.T) {
+	routes := galerieRoutes(t)
+	plain, err := CaddyConfig(routes, edge, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(sourcePath(t, "testdata/caddy_galerie.golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(plain, want) {
+		t.Fatal("a route without a fallback is not the golden config")
+	}
+
+	renamed := []Route{
+		{Domain: "galerie.example.net", Upstream: "sg-k3f9q2-galerie-caddy:80", Fallback: "sg-galerie-caddy:80"},
+		{Domain: "shop.example.net", Upstream: "sg-shop-web:8080"},
+	}
+	b, err := CaddyConfig(renamed, edge, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxies := map[string]map[string]any{}
+	var cfg map[string]any
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := cfg["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
+	for _, r := range srv["routes"].([]any) {
+		rm := r.(map[string]any)
+		ms, _ := rm["match"].([]any)
+		if len(ms) != 1 {
+			continue
+		}
+		hosts, _ := ms[0].(map[string]any)["host"].([]any)
+		if len(hosts) != 1 {
+			continue
+		}
+		proxies[hosts[0].(string)] = rm["handle"].([]any)[0].(map[string]any)
+	}
+	g := proxies["galerie.example.net"]
+	ups, _ := json.Marshal(g["upstreams"])
+	if string(ups) != `[{"dial":"sg-k3f9q2-galerie-caddy:80"},{"dial":"sg-galerie-caddy:80"}]` {
+		t.Errorf("galerie upstreams %s, want the new name then the old", ups)
+	}
+	lb, _ := json.Marshal(g["load_balancing"])
+	if string(lb) != `{"selection_policy":{"policy":"first"},"try_duration":"5s"}` {
+		t.Errorf("galerie load balancing %s", lb)
+	}
+	hc, _ := json.Marshal(g["health_checks"])
+	if string(hc) != `{"passive":{"fail_duration":"1s","max_fails":1}}` {
+		t.Errorf("galerie health checks %s", hc)
+	}
+	s := proxies["shop.example.net"]
+	ups, _ = json.Marshal(s["upstreams"])
+	if string(ups) != `[{"dial":"sg-shop-web:8080"}]` || s["load_balancing"] != nil || s["health_checks"] != nil {
+		t.Errorf("shop's route without a fallback changed: %v", s)
+	}
+	// Everything but galerie's proxy is as for one upstream.
+	one, err := CaddyConfig([]Route{{Domain: "galerie.example.net", Upstream: "sg-k3f9q2-galerie-caddy:80"}, renamed[1]}, edge, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strip := func(b []byte) string {
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		srv := m["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
+		for _, r := range srv["routes"].([]any) {
+			for _, h := range r.(map[string]any)["handle"].([]any) {
+				if h := h.(map[string]any); h["handler"] == "reverse_proxy" {
+					delete(h, "upstreams")
+					delete(h, "load_balancing")
+					delete(h, "health_checks")
+				}
+			}
+		}
+		out, _ := json.Marshal(m)
+		return string(out)
+	}
+	if strip(b) != strip(one) {
+		t.Errorf("a fallback changed more than its route's proxy:\n%s\n%s", strip(b), strip(one))
+	}
+	if _, err := CaddyConfig([]Route{{Domain: "x.example.net", Upstream: "a:80", Fallback: "b"}}, edge, false); err == nil {
+		t.Error("a fallback that is not container:port was taken")
+	}
+}

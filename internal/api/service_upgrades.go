@@ -33,7 +33,8 @@ var (
 const maxUpgradeError = 4000
 
 // RecordUpgrade writes rec to the audit log as upgrade.<event>, with the
-// node as its target.
+// node as its target. A completed upgrade recorded in the default
+// organisation wakes the prefix rename (rename.go).
 func (s *Service) RecordUpgrade(ctx context.Context, a Actor, rec UpgradeRecord) error {
 	data, err := upgradeData(&rec)
 	if err != nil {
@@ -44,6 +45,10 @@ func (s *Service) RecordUpgrade(ctx context.Context, a Actor, rec UpgradeRecord)
 		target = "sheerglass"
 	}
 	_, err = s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "upgrade." + rec.Event, Target: target, Data: data})
+	if err == nil && rec.Event == "completed" && a.Org == s.settings.DefaultOrg() {
+		// The prefix rename waits for this record (renameGate).
+		s.wakeRenames()
+	}
 	return err
 }
 

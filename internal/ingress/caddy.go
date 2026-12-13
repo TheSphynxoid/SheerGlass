@@ -18,6 +18,13 @@ const (
 	// adminListen keeps Caddy's admin API on the container's loopback:
 	// no Docker network reaches it. Config arrives as a watched file.
 	adminListen = "localhost:2019"
+	// fallbackFailDuration is how long a route with a Fallback leaves an
+	// upstream whose dial failed out of its choice: one request in that
+	// time pays the failed dial, the others go straight to the other one.
+	// It is well below the route's try_duration (5s), so at a rename, when
+	// the name that answered stops answering while the other is still left
+	// out, a request waits at most this long for the other, never fails.
+	fallbackFailDuration = "1s"
 )
 
 // untrustedClientIPHeaders are client-address headers no peer may set:
@@ -47,7 +54,11 @@ var untrustedClientIPHeaders = []string{"True-Client-IP", "Forwarded", "X-Client
 //     (untrustedClientIPHeaders) are deleted from every request, whatever
 //     the peer;
 //   - logs: request URIs (paths and query strings) and Referer are deleted
-//     from every log, except access logs of LogPaths routes.
+//     from every log, except access logs of LogPaths routes;
+//   - a route with a Fallback (a container being renamed live) proxies to
+//     Upstream, else Fallback: the first that answers, a failed dial
+//     leaving that upstream out for fallbackFailDuration. A route without
+//     one is exactly as before.
 func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, error) {
 	cfdIP, alt, two, err := ConnectorAddresses(edgeSubnet)
 	if err != nil {
@@ -76,9 +87,11 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 			return nil, fmt.Errorf("ingress: domain %s is routed twice", r.Domain)
 		}
 		seen[r.Domain] = true
-		host, port, err := net.SplitHostPort(r.Upstream)
-		if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
+		if !hostPort(r.Upstream) {
 			return nil, fmt.Errorf("ingress: domain %s: upstream %q is not container:port", r.Domain, r.Upstream)
+		}
+		if r.Fallback != "" && !hostPort(r.Fallback) {
+			return nil, fmt.Errorf("ingress: domain %s: fallback upstream %q is not container:port", r.Domain, r.Fallback)
 		}
 		if r.LogPaths {
 			loud[r.Domain] = pathsLog
@@ -102,20 +115,37 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 				"terminal": true,
 			})
 		}
-		caddyRoutes = append(caddyRoutes, map[string]any{
-			"match": []any{map[string]any{"host": []string{r.Domain}}},
-			"handle": []any{map[string]any{
-				"handler":        "reverse_proxy",
-				"upstreams":      []any{map[string]any{"dial": r.Upstream}},
-				"flush_interval": -1,
-				"headers": map[string]any{"request": map[string]any{
-					"set": map[string]any{
-						"X-Forwarded-For": []string{"{http.vars.client_ip}"},
-						"X-Real-IP":       []string{"{http.vars.client_ip}"},
-					},
-					"delete": untrustedClientIPHeaders,
-				}},
+		proxy := map[string]any{
+			"handler":        "reverse_proxy",
+			"upstreams":      []any{map[string]any{"dial": r.Upstream}},
+			"flush_interval": -1,
+			"headers": map[string]any{"request": map[string]any{
+				"set": map[string]any{
+					"X-Forwarded-For": []string{"{http.vars.client_ip}"},
+					"X-Real-IP":       []string{"{http.vars.client_ip}"},
+				},
+				"delete": untrustedClientIPHeaders,
 			}},
+		}
+		if r.Fallback != "" {
+			// Across a live rename: the first upstream that answers. A dial
+			// failure (the name nothing runs under yet, or no longer) counts
+			// as a failure of that upstream for a moment (passive health
+			// checks), so the retry within try_duration dials the other one;
+			// without it the first policy would pick the failed one again.
+			proxy["upstreams"] = []any{map[string]any{"dial": r.Upstream}, map[string]any{"dial": r.Fallback}}
+			proxy["load_balancing"] = map[string]any{
+				"selection_policy": map[string]any{"policy": "first"},
+				"try_duration":     "5s",
+			}
+			proxy["health_checks"] = map[string]any{"passive": map[string]any{
+				"fail_duration": fallbackFailDuration,
+				"max_fails":     1,
+			}}
+		}
+		caddyRoutes = append(caddyRoutes, map[string]any{
+			"match":    []any{map[string]any{"host": []string{r.Domain}}},
+			"handle":   []any{proxy},
 			"terminal": true,
 		})
 	}
@@ -164,4 +194,11 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 		return nil, fmt.Errorf("ingress: caddy config: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// hostPort reports whether s is container:port, the port 1 to 65535.
+func hostPort(s string) bool {
+	host, port, err := net.SplitHostPort(s)
+	p, perr := strconv.Atoi(port)
+	return err == nil && host != "" && perr == nil && p >= 1 && p <= 65535
 }

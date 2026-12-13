@@ -1,0 +1,917 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// The one-time prefix rename (A2b). An app that ran before organisations
+// had prefixes keeps its containers' legacy names (sg-<app>-<rest>) until
+// each is renamed, live, to its organisation's (sg-<prefix>-<app>-<rest>):
+// Docker's rename of the running container, nothing stopped, created or
+// removed. A container is renamed only when all of these hold:
+//
+//   - the default organisation's audit log holds upgrade.completed whose
+//     to is the running version (renameGate);
+//   - every node holding the app has an agent that renames (rename=1);
+//   - no Env value (nor command argument) of the app's stored fragments
+//     contains its name: in practice after the app's first deploy on
+//     v0.16.0, which moves postgres consumers to the alias db; a
+//     hand-written value naming it keeps it waiting (audited, names only);
+//   - it carries no files (its files directory is named after it);
+//   - for an exposed one, the ingress node has applied a Caddy config that
+//     dials it under both names.
+//
+// The pass runs in steps, per app, each step a later pass:
+//
+//  1. Routes: the containers' new names are recorded as their pending
+//     rename's target (objects.next_name); the ingress node is recomposed,
+//     its routes to them dialling the new name, then the old one
+//     (Route.Fallback); apps.rename_gen is that node's generation. An app
+//     with nothing exposed goes on to step 2 at once.
+//  2. Renames: once the ingress node reported that generation applied
+//     (the report marks rename_gen negative) and renameSettle has passed,
+//     the app's fragments name each container by its new name with its
+//     old one as PriorName, and the app's nodes are recomposed: the agent
+//     renames.
+//  3. Retry: a rename not confirmed renameRetry later has its nodes'
+//     assignments stored again (generation raised, body unchanged).
+//
+// Only what a node reports observing is recorded (confirmRenames): until
+// then every reader (backup jobs, log reads, Caddy's fallback) keeps the
+// old name. Once no rename of the app is pending, the fragments lose their
+// PriorName, Caddy its fallback, and app.names is audited; once every
+// container has the prefix, the app's names are prefixed.
+
+// renameSettle is how long after the ingress node's report of the
+// two-upstream Caddy config the renames wait: Caddy reads its config file
+// about once a second.
+const renameSettle = 10 * time.Second
+
+// renameRetry is how long a step sent and not confirmed waits before it is
+// sent again.
+const renameRetry = 30 * time.Minute
+
+// renameState serialises the rename pass and the reports' confirmations,
+// and remembers when each app's last step was sent (org/app -> time; lost
+// at a restart, which then sends again at once).
+type renameState struct {
+	mu   sync.Mutex
+	sent map[string]time.Time
+}
+
+// wakeRenames asks the rename loop for a pass (Options.RenameWake); a wake
+// already waiting covers this one.
+func (s *Service) wakeRenames() {
+	if s.renameWake == nil {
+		return
+	}
+	select {
+	case s.renameWake <- struct{}{}:
+	default:
+	}
+}
+
+// renameGate reports whether the box's upgrade to this version is
+// complete: the default organisation's audit log holds upgrade.completed
+// whose to is the running version. A server with no version never opens
+// it.
+func (s *Service) renameGate(ctx context.Context) (bool, error) {
+	if s.version == "" {
+		return false, nil
+	}
+	es, err := s.log.List(ctx, s.systemScope(s.settings.DefaultOrg()), audit.Filter{Action: "upgrade.completed"})
+	if err != nil {
+		return false, err
+	}
+	for _, e := range es {
+		if to, _ := e.Data["to"].(string); to == s.version {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// renamable is the refs of app's recorded containers (objs) that may be
+// renamed now: no rename pending, held by one of frags (the app's stored
+// fragments) under their recorded name, with no files, and whose name no
+// Env value of the app's containers contains (renameCandidates).
+func renamable(frags []*model.Assignment, app string, objs []store.Object) []string {
+	ok, _ := renameCandidates(frags, app, objs)
+	return ok
+}
+
+// renameCandidates is renamable's refs, and the names of the containers
+// that would be renamable but for an Env value (or a command argument) of
+// the app's containers, or of any container of others (the organisation's
+// other fragments on the app's nodes), naming them: they wait, re-checked
+// at every pass.
+func renameCandidates(frags []*model.Assignment, app string, objs []store.Object, others ...*model.Assignment) (ok, waiting []string) {
+	held := map[string]model.Container{}
+	var texts []string
+	for _, f := range others {
+		for _, c := range f.Containers {
+			for _, v := range c.Env {
+				texts = append(texts, v)
+			}
+			texts = append(texts, c.Cmd...)
+		}
+	}
+	for _, f := range frags {
+		for _, c := range f.Containers {
+			if c.Labels[resolve.LabelApp] != app || c.Labels[resolve.LabelRun] != "" {
+				continue
+			}
+			held[c.Name] = c
+			for _, v := range c.Env {
+				texts = append(texts, v)
+			}
+			texts = append(texts, c.Cmd...)
+		}
+	}
+	for _, o := range objs {
+		if o.Kind != string(names.Container) || o.NextName != "" {
+			continue
+		}
+		c, found := held[o.Name]
+		if !found || c.PriorName != "" || len(c.Files) > 0 {
+			continue
+		}
+		if slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(t, o.Name) }) {
+			waiting = append(waiting, o.Name)
+			continue
+		}
+		ok = append(ok, o.Ref)
+	}
+	slices.Sort(ok)
+	slices.Sort(waiting)
+	return ok, waiting
+}
+
+// pendingRenames is app's pending renames, read through sc: each
+// container's recorded name to its target. None for an app with none.
+func pendingRenames(ctx context.Context, sc *store.Scoped, app string) (map[string]string, error) {
+	objs, err := sc.Objects(ctx, app)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, o := range objs {
+		if o.Kind == string(names.Container) && o.NextName != "" {
+			out[o.Name] = o.NextName
+		}
+	}
+	return out, nil
+}
+
+// keepUnconfirmedNames renames, in f (one of app's fragments), each
+// container whose rename is sent but not confirmed (its name a pending
+// target of pending, as pendingRenames reads it) back to its PriorName:
+// the name it runs under until the node reports the rename.
+func keepUnconfirmedNames(f *model.Assignment, pending map[string]string) {
+	targets := map[string]bool{}
+	for _, n := range pending {
+		targets[n] = true
+	}
+	for i := range f.Containers {
+		if c := &f.Containers[i]; c.PriorName != "" && targets[c.Name] {
+			c.Name = c.PriorName
+		}
+	}
+}
+
+// runningName is the name c (of a fragment) runs under now: its PriorName
+// while its rename is sent and not confirmed (rec, the app's recorded
+// names, holds c's name as a pending target), else its name.
+func runningName(c model.Container, rec []names.Recorded) string {
+	if c.PriorName == "" {
+		return c.Name
+	}
+	if slices.ContainsFunc(rec, func(r names.Recorded) bool { return r.Kind == names.Container && r.NextName == c.Name }) {
+		return c.PriorName
+	}
+	return c.Name
+}
+
+// RenamePrefixes is the box's rename pass (see the top of this file): for
+// each organisation's legacy app, once the gate is open, it sets the next
+// renames, sends those whose Caddy step is applied, and sends again those
+// not confirmed. now is the pass's time. One app's failure is logged and
+// returned with the others'; the other apps go on.
+func (s *Service) RenamePrefixes(ctx context.Context, now time.Time) error {
+	open, err := s.renameGate(ctx)
+	if err != nil || !open {
+		return err
+	}
+	s.renames.mu.Lock()
+	defer s.renames.mu.Unlock()
+	orgs, err := s.st.Orgs(ctx)
+	if err != nil {
+		return err
+	}
+	ingID, err := s.ingressNode(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, o := range orgs {
+		all := s.systemScope(o.ID)
+		apps, err := all.LegacyApps(ctx)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, app := range apps {
+			if err := s.renameApp(ctx, all, o.Prefix, ingID, app, now); err != nil {
+				errs = append(errs, fmt.Errorf("rename of %s/%s: %w", o.ID, app, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ingressNode is the id of the box's ingress node, "" when none is set or
+// registered.
+func (s *Service) ingressNode(ctx context.Context) (string, error) {
+	snap, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	if err != nil {
+		return "", err
+	}
+	nodes, err := s.boxNodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	return ingressNodeID(snap, nodes), nil
+}
+
+// appFrags is app's stored fragments, read through all, by node.
+func appFrags(ctx context.Context, all *store.Scoped, app string) (map[string]*model.Assignment, error) {
+	rows, err := appFragments(ctx, all, app)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*model.Assignment{}
+	for _, r := range rows {
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
+		}
+		out[r.node] = &f
+	}
+	return out, nil
+}
+
+// renameApp is the pass for org's legacy app (see RenamePrefixes).
+func (s *Service) renameApp(ctx context.Context, all *store.Scoped, prefix, ingID, app string, now time.Time) error {
+	if prefix == "" {
+		return nil
+	}
+	org := all.Org()
+	objs, err := all.Objects(ctx, app)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(objs, func(o store.Object) bool { return o.Kind == string(names.Container) }) {
+		return nil // no records: it keeps its legacy names
+	}
+	frags, err := appFrags(ctx, all, app)
+	if err != nil || len(frags) == 0 {
+		return err
+	}
+	nodeIDs := slices.Sorted(maps.Keys(frags))
+	for _, n := range nodeIDs {
+		on, err := s.st.NodeRenames(ctx, n)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if !on {
+			return nil // a node holding it cannot rename yet
+		}
+	}
+	key := org + "/" + app
+	fragList := slices.Collect(maps.Values(frags))
+	held := map[string]bool{}
+	for _, f := range fragList {
+		for _, c := range f.Containers {
+			held[c.Name] = true
+		}
+	}
+
+	// A pending rename whose container no fragment holds any more (its
+	// service gone) is dropped.
+	stale := map[string]string{}
+	for _, o := range objs {
+		if o.Kind == string(names.Container) && o.NextName != "" && !held[o.Name] && !held[o.NextName] {
+			stale[o.Ref] = ""
+		}
+	}
+	if len(stale) > 0 {
+		if err := all.SetNextNames(ctx, app, stale); err != nil {
+			return err
+		}
+		if objs, err = all.Objects(ctx, app); err != nil {
+			return err
+		}
+	}
+
+	pfx := names.Object(prefix, app, "")
+	// The organisation's other apps on these nodes: a value of theirs
+	// naming one of app's containers keeps it waiting too.
+	var others []*model.Assignment
+	for _, n := range nodeIDs {
+		rows, err := nodeFragments(ctx, all, n)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.app == app {
+				continue
+			}
+			var f model.Assignment
+			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+				return fmt.Errorf("fragment %s on %s: %w", r.app, r.node, err)
+			}
+			others = append(others, &f)
+		}
+	}
+	ok, waiting := renameCandidates(fragList, app, objs, others...)
+	ok = slices.DeleteFunc(ok, func(ref string) bool {
+		i := slices.IndexFunc(objs, func(o store.Object) bool { return o.Kind == string(names.Container) && o.Ref == ref })
+		return strings.HasPrefix(objs[i].Name, pfx)
+	})
+	waiting = slices.DeleteFunc(waiting, func(n string) bool { return strings.HasPrefix(n, pfx) })
+	if len(waiting) > 0 {
+		// Names only: never the env key or value that names them.
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "app.names", Target: app,
+			Data: map[string]any{"waiting": waiting}}); err != nil {
+			return err
+		}
+	}
+	pending := slices.ContainsFunc(objs, func(o store.Object) bool { return o.Kind == string(names.Container) && o.NextName != "" })
+	if !pending && len(ok) > 0 {
+		// Step 1: the targets. One taken (another object holds it) keeps
+		// its container's name; the others go on.
+		for _, ref := range ok {
+			err := all.SetNextNames(ctx, app, map[string]string{ref: names.Object(prefix, app, ref)})
+			if errors.Is(err, store.ErrNameTaken) {
+				log.Printf("sheerglassd: rename: %s/%s: the new name of container %s is taken; it keeps its name", org, app, ref)
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if objs, err = all.Objects(ctx, app); err != nil {
+			return err
+		}
+		if err := all.SetRenameGen(ctx, app, 0); err != nil {
+			return err
+		}
+	}
+
+	// The pending renames: sent (the fragments hold the new name) or not.
+	var unsent, sent []string
+	for _, o := range objs {
+		if o.Kind != string(names.Container) || o.NextName == "" {
+			continue
+		}
+		if held[o.NextName] {
+			sent = append(sent, o.Ref)
+		} else {
+			unsent = append(unsent, o.Ref)
+		}
+	}
+	if len(unsent) == 0 && len(sent) == 0 {
+		return s.finishRenames(ctx, all, prefix, ingID, app)
+	}
+	if len(unsent) > 0 {
+		exposed, err := s.exposedOn(ctx, all, app, ingID, frags)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(unsent, func(ref string) bool { return exposed[ref] }) {
+			gen, err := all.RenameGen(ctx, app)
+			if err != nil {
+				return err
+			}
+			switch {
+			case gen == 0:
+				// Caddy first: dial the new name, then the old.
+				return s.routeRenames(ctx, all, app, ingID, now)
+			case gen > 0:
+				// Not yet reported applied: sent again after a while.
+				if now.Sub(s.renameSent(key)) < renameRetry {
+					return nil
+				}
+				return s.routeRenames(ctx, all, app, ingID, now)
+			}
+			_, at, err := s.st.NodeReportOf(ctx, ingID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if err != nil || now.Sub(at) < renameSettle {
+				return nil
+			}
+		}
+		// Step 2.
+		if err := s.sendRenames(ctx, all, app, ingID, nodeIDs, unsent); err != nil {
+			return err
+		}
+		s.markRenameSent(key, now)
+		return nil
+	}
+	// Step 3: sent and not confirmed.
+	if now.Sub(s.renameSent(key)) < renameRetry {
+		return nil
+	}
+	if err := s.resendAssignments(ctx, nodeIDs); err != nil {
+		return err
+	}
+	s.markRenameSent(key, now)
+	return nil
+}
+
+func (s *Service) renameSent(key string) time.Time {
+	return s.renames.sent[key]
+}
+
+func (s *Service) markRenameSent(key string, at time.Time) {
+	if s.renames.sent == nil {
+		s.renames.sent = map[string]time.Time{}
+	}
+	s.renames.sent[key] = at
+}
+
+// exposedOn is the refs of app's services exposed on the ingress node
+// ingID (their container in the app's fragment there), from its latest
+// spec: none when there is no ingress node or no fragment on it.
+func (s *Service) exposedOn(ctx context.Context, all *store.Scoped, app, ingID string, frags map[string]*model.Assignment) (map[string]bool, error) {
+	out := map[string]bool{}
+	f := frags[ingID]
+	if ingID == "" || f == nil {
+		return out, nil
+	}
+	raw, _, err := all.LatestSpec(ctx, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a, err := effectiveSpec(ctx, all, app, raw)
+	if err != nil {
+		return nil, fmt.Errorf("spec of %s: %w", app, err)
+	}
+	for _, e := range ingress.Exposures(a, nil) {
+		if labelled(f, resolve.LabelService, e.Service) >= 0 {
+			out[e.Service] = true
+		}
+	}
+	return out, nil
+}
+
+// routeRenames is step 1's Caddy part: the ingress node is recomposed (its
+// routes to app's containers with a pending rename dial the new name, then
+// the old), its assignment stored again when the compose changed nothing
+// (so a new generation is applied and reported), and app's rename_gen set
+// to that generation.
+func (s *Service) routeRenames(ctx context.Context, all *store.Scoped, app, ingID string, now time.Time) error {
+	if err := s.resendAssignments(ctx, []string{ingID}); err != nil {
+		return err
+	}
+	g, err := s.st.AssignmentGeneration(ctx, ingID)
+	if err != nil {
+		return err
+	}
+	if err := all.SetRenameGen(ctx, app, g); err != nil {
+		return err
+	}
+	s.markRenameSent(all.Org()+"/"+app, now)
+	return nil
+}
+
+// resendAssignments recomposes nodeIDs and stores again, generation
+// raised and body unchanged, the assignment of each that the compose did
+// not change, then wakes them all: each applies its assignment again.
+func (s *Service) resendAssignments(ctx context.Context, nodeIDs []string) error {
+	in, nodeNames, err := s.renameInputs(ctx, nodeIDs)
+	if err != nil {
+		return err
+	}
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		_, woken, err := s.recomposeIn(ctx, tx, nodeIDs, nodeNames, in)
+		if err != nil {
+			return err
+		}
+		for _, id := range nodeIDs {
+			if slices.Contains(woken, id) {
+				continue
+			}
+			body, _, err := tx.Assignment(ctx, id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := tx.PutAssignment(ctx, id, body); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range nodeIDs {
+		s.wakeNode(id)
+	}
+	return nil
+}
+
+// renameInputs is what composing nodeIDs needs (nodeInputs) and the box's
+// node names by id.
+func (s *Service) renameInputs(ctx context.Context, nodeIDs []string) (*nodeInputs, map[string]string, error) {
+	nodes, err := s.st.AllNodes(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	nodeNames := map[string]string{}
+	for _, n := range nodes {
+		nodeNames[n.ID] = n.Name
+	}
+	in, err := s.nodeInputs(ctx, nodeIDs, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return in, nodeNames, nil
+}
+
+// sendRenames is step 2: in one transaction, app's fragments name each
+// container of refs by its pending rename's target, its current name as
+// its PriorName (DependsOn mapped, config hash taken again), and the app's
+// nodes and the ingress node are recomposed; then they are woken.
+func (s *Service) sendRenames(ctx context.Context, all *store.Scoped, app, ingID string, nodeIDs, refs []string) error {
+	ids := slices.Clone(nodeIDs)
+	if ingID != "" && !slices.Contains(ids, ingID) {
+		ids = append(ids, ingID)
+	}
+	in, nodeNames, err := s.renameInputs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	var woken []string
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		own := all.In(tx)
+		objs, err := own.Objects(ctx, app)
+		if err != nil {
+			return err
+		}
+		targets := map[string]string{}
+		for _, o := range objs {
+			if o.Kind == string(names.Container) && o.NextName != "" && slices.Contains(refs, o.Ref) {
+				targets[o.Name] = o.NextName
+			}
+		}
+		if err := rewriteFragments(ctx, own, app, func(f *model.Assignment) (bool, error) {
+			return renameContainers(f, targets)
+		}); err != nil {
+			return err
+		}
+		if err := own.SetRenameGen(ctx, app, 0); err != nil {
+			return err
+		}
+		_, woken, err = s.recomposeIn(ctx, tx, ids, nodeNames, in)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range woken {
+		s.wakeNode(id)
+	}
+	return nil
+}
+
+// rewriteFragments applies change to each of app's stored fragments,
+// through all (bound to the caller's transaction), and stores those it
+// changed; nothing else of the fragment row (its deployment, generation,
+// settled state) moves.
+func rewriteFragments(ctx context.Context, all *store.Scoped, app string, change func(*model.Assignment) (bool, error)) error {
+	rows, err := appFragments(ctx, all, app)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
+		}
+		changed, err := change(&f)
+		if err != nil {
+			return fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
+		}
+		if !changed {
+			continue
+		}
+		b, err := json.Marshal(&f)
+		if err != nil {
+			return err
+		}
+		if _, err := all.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=@fragment
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND node_id=@node`,
+			sql.Named("fragment", string(b)), sql.Named("app", app), sql.Named("node", r.node)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// renameContainers names each container of f whose name targets maps by
+// its target, with its old name as PriorName, maps every DependsOn
+// through targets, and takes again the config hash of each container so
+// changed (over the names it has now, as a deploy would). It reports
+// whether f changed.
+func renameContainers(f *model.Assignment, targets map[string]string) (bool, error) {
+	changed := false
+	for i := range f.Containers {
+		c := &f.Containers[i]
+		moved := false
+		if next, ok := targets[c.Name]; ok && c.PriorName == "" {
+			c.PriorName, c.Name, moved = c.Name, next, true
+		}
+		for j, d := range c.DependsOn {
+			if next, ok := targets[d]; ok {
+				if !moved {
+					c.DependsOn = slices.Clone(c.DependsOn)
+				}
+				c.DependsOn[j], moved = next, true
+			}
+		}
+		if !moved {
+			continue
+		}
+		c.Labels = maps.Clone(c.Labels)
+		if err := resolve.SetConfigHash(c); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// finishRenames ends org's app's renames once none is pending: its
+// fragments lose their PriorNames (the routes their fallbacks), its
+// rename_gen is cleared, the renames are audited (app.names, names only),
+// and once every one of its containers has the prefix and every object of
+// its fragments is recorded its names are prefixed; then its nodes and the
+// ingress node are recomposed. With a rename still pending it does
+// nothing.
+func (s *Service) finishRenames(ctx context.Context, all *store.Scoped, prefix, ingID, app string) error {
+	org := all.Org()
+	objs, err := all.Objects(ctx, app)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(objs, func(o store.Object) bool { return o.Kind == string(names.Container) && o.NextName != "" }) {
+		return nil
+	}
+	frags, err := appFrags(ctx, all, app)
+	if err != nil {
+		return err
+	}
+	recorded := map[string]bool{}
+	for _, o := range objs {
+		recorded[o.Kind+"/"+o.Name] = true
+	}
+	pfx := names.Object(prefix, app, "")
+	var renamed []map[string]string
+	prefixed := prefix != ""
+	for _, n := range slices.Sorted(maps.Keys(frags)) {
+		f := frags[n]
+		for _, c := range f.Containers {
+			if c.PriorName != "" {
+				renamed = append(renamed, map[string]string{"from": c.PriorName, "to": c.Name})
+			}
+			if !strings.HasPrefix(c.Name, pfx) || !recorded[string(names.Container)+"/"+c.Name] {
+				prefixed = false
+			}
+		}
+		for _, v := range f.Volumes {
+			prefixed = prefixed && recorded[string(names.Volume)+"/"+v.Name]
+		}
+		for _, nw := range f.Networks {
+			prefixed = prefixed && recorded[string(names.Network)+"/"+nw.Name]
+		}
+	}
+	mode, err := all.AppNames(ctx, app)
+	if err != nil {
+		return err
+	}
+	prefixed = prefixed && mode == store.NamesLegacy
+	if len(renamed) == 0 && !prefixed {
+		return nil
+	}
+	ids := slices.Sorted(maps.Keys(frags))
+	if ingID != "" && !slices.Contains(ids, ingID) {
+		ids = append(ids, ingID)
+	}
+	in, nodeNames, err := s.renameInputs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	var woken []string
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		own := all.In(tx)
+		if err := rewriteFragments(ctx, own, app, func(f *model.Assignment) (bool, error) {
+			changed := false
+			for i := range f.Containers {
+				if f.Containers[i].PriorName != "" {
+					// The config hash is over neither: it stays.
+					f.Containers[i].PriorName, changed = "", true
+				}
+			}
+			return changed, nil
+		}); err != nil {
+			return err
+		}
+		if err := own.SetRenameGen(ctx, app, 0); err != nil {
+			return err
+		}
+		data := map[string]any{}
+		if len(renamed) > 0 {
+			data["renamed"] = renamed
+		}
+		if prefixed {
+			if err := own.SetAppNames(ctx, app, store.NamesPrefixed); err != nil {
+				return err
+			}
+			data["names"] = store.NamesPrefixed
+		}
+		if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "app.names", Target: app, Data: data}); err != nil {
+			return err
+		}
+		_, woken, err = s.recomposeIn(ctx, tx, ids, nodeNames, in)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range woken {
+		s.wakeNode(id)
+	}
+	return nil
+}
+
+// confirmedRenames follows a confirmation of some of app's renames: with
+// none pending any more they are finished (finishRenames); with some
+// still pending, the app's nodes are recomposed, so what reaches a
+// container by name (its backup job) reaches the confirmed ones by their
+// new names.
+func (s *Service) confirmedRenames(ctx context.Context, all *store.Scoped, prefix, ingID, app string) error {
+	pending, err := pendingRenames(ctx, all, app)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return s.finishRenames(ctx, all, prefix, ingID, app)
+	}
+	frags, err := appFrags(ctx, all, app)
+	if err != nil {
+		return err
+	}
+	ids := slices.Sorted(maps.Keys(frags))
+	in, nodeNames, err := s.renameInputs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	var woken []string
+	if err := s.st.Tx(ctx, func(tx *store.Store) error {
+		_, woken, err = s.recomposeIn(ctx, tx, ids, nodeNames, in)
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, id := range woken {
+		s.wakeNode(id)
+	}
+	return nil
+}
+
+// noteRenameReport is what a node's report (rep, stored) does to the
+// renames: the renames of the apps placed on the node that it shows made
+// (a container observed under its target: ContainersUnknown and entries
+// with no state are no observation) are recorded, and an app none of whose
+// renames is pending any more is finished (finishRenames). From the
+// ingress node, a clean report of an app's rename_gen or later (no failed
+// or refused apply among its events, sg-caddy running without an error)
+// marks it applied (negative) and wakes the pass, as does any report while
+// an app waits so.
+func (s *Service) noteRenameReport(ctx context.Context, nodeID string, rep Report) error {
+	if rep.ContainersUnknown {
+		return nil
+	}
+	s.renames.mu.Lock()
+	defer s.renames.mu.Unlock()
+	var present []string
+	for _, c := range rep.Containers {
+		if c.State != "" {
+			present = append(present, c.Name)
+		}
+	}
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	ingID, err := s.ingressNode(ctx)
+	if err != nil {
+		return err
+	}
+	clean := cleanApply(rep)
+	wake := false
+	for _, org := range orgs {
+		all := s.systemScope(org)
+		apps, err := all.LegacyApps(ctx)
+		if err != nil || len(apps) == 0 {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		rows, err := nodeFragments(ctx, all, nodeID)
+		if err != nil {
+			return err
+		}
+		here := map[string]bool{}
+		for _, r := range rows {
+			here[r.app] = true
+		}
+		o, err := s.st.Org(ctx, org)
+		if err != nil {
+			return err
+		}
+		for _, app := range apps {
+			if here[app] {
+				confirmed, err := all.ConfirmNames(ctx, app, present)
+				if err != nil {
+					return err
+				}
+				if len(confirmed) > 0 {
+					if err := s.confirmedRenames(ctx, all, o.Prefix, ingID, app); err != nil {
+						return err
+					}
+				}
+			}
+			if nodeID != ingID {
+				continue
+			}
+			g, err := all.RenameGen(ctx, app)
+			if err != nil {
+				return err
+			}
+			switch {
+			case g > 0 && rep.Generation >= g && clean:
+				if err := all.SetRenameGen(ctx, app, -g); err != nil {
+					return err
+				}
+				wake = true
+			case g < 0:
+				wake = true
+			}
+		}
+	}
+	if wake {
+		s.wakeRenames()
+	}
+	return nil
+}
+
+// cleanApply reports whether rep shows its generation applied in full: no
+// failed or refused apply among its events, and the box's Caddy running
+// without an error (its config is a file the apply writes).
+func cleanApply(rep Report) bool {
+	for _, e := range rep.Events {
+		if e.Kind == "apply.failed" || e.Kind == "assignment.rejected" {
+			return false
+		}
+	}
+	return slices.ContainsFunc(rep.Containers, func(c ContainerState) bool {
+		return c.Name == ingress.CaddyName && c.State == StateRunning && c.Error == ""
+	})
+}

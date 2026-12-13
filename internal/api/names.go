@@ -19,7 +19,8 @@ import (
 // that makes it.
 
 // recordedNames are app's names as sc reads them: its recorded objects
-// and, for an app with legacy names, every legacy name its stored
+// (a pending rename's target only once the rename is sent) and, for an
+// app with legacy names, every legacy name its stored
 // fragments hold that is not recorded for it (the name it lost to another
 // app's record at migration 0021, which is still what runs). noRecords
 // reports a legacy app with no record at all: its names keep the legacy
@@ -48,6 +49,25 @@ func recordedNames(ctx context.Context, sc *store.Scoped, app string) (rec []nam
 	frags, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return nil, false, err
+	}
+	// A rename's target becomes a name only once the rename pass sends it
+	// (its fragments hold the new name, rename.go): until then the
+	// container keeps its name, for a deploy too, and its route its new
+	// name's fallback.
+	sent := map[string]bool{}
+	for _, fr := range frags {
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(fr.fragment), &f); err != nil {
+			return nil, false, fmt.Errorf("fragment %s on %s: %w", app, fr.node, err)
+		}
+		for _, c := range f.Containers {
+			sent[c.Name] = true
+		}
+	}
+	for i := range rec {
+		if rec[i].Kind == names.Container && rec[i].NextName != "" && !sent[rec[i].NextName] {
+			rec[i].NextName = ""
+		}
 	}
 	pin := func(k names.Kind, name string) {
 		ref, ok := names.LegacyRef(app, name)

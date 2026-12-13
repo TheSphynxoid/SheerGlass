@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 )
@@ -95,7 +96,8 @@ func (sc *Scoped) AppNames(ctx context.Context, app string) (string, error) {
 // twice is recorded once. A name another object holds is ErrNameTaken (a
 // *NameTakenError) and records nothing: in a transaction of its own, or
 // inside the caller's, which the caller then rolls back. The app must
-// exist (ErrNotFound) and be within the handle's apps.
+// exist (ErrNotFound) and be within the handle's apps. A name another
+// object holds as its pending rename's target (next_name) is taken too.
 func (sc *Scoped) RecordObjects(ctx context.Context, app string, objs []Object) error {
 	if len(objs) == 0 {
 		return nil
@@ -121,7 +123,15 @@ func (sc *Scoped) RecordObjects(ctx context.Context, app string, objs []Object) 
 				continue
 			}
 			seen[k] = true
-			_, err := tx.Q().ExecContext(ctx, `INSERT INTO objects(org_id, app_id, kind, ref, name, origin, created_at)
+			// A name another object is being renamed to is taken too.
+			held, err := tx.st.objectNameHeld(ctx, o.Kind, o.Name, "", "", "")
+			if err != nil {
+				return err
+			}
+			if held {
+				return &NameTakenError{Kind: o.Kind, Ref: o.Ref}
+			}
+			_, err = tx.Q().ExecContext(ctx, `INSERT INTO objects(org_id, app_id, kind, ref, name, origin, created_at)
 				VALUES(@sg_org, @app_id, @kind, @ref, @name, 'deploy', @at)`,
 				sql.Named("app_id", id), sql.Named("kind", o.Kind), sql.Named("ref", o.Ref),
 				sql.Named("name", o.Name), sql.Named("at", at))
@@ -172,4 +182,198 @@ func (nc *NodeScoped) ObjectOwners(ctx context.Context, names []string) (map[str
 		}
 	}
 	return out, rows.Err()
+}
+
+// objectNameHeld reports whether an object of kind other than the one
+// (org, appID, ref) names holds name, as its name or as its pending
+// rename's target, in any organisation. It reads only whether one does:
+// a name must be one object's box-wide, as Docker's are.
+func (s *Store) objectNameHeld(ctx context.Context, kind, name, org, appID, ref string) (bool, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM objects
+		WHERE kind=? AND (name=? OR next_name=?) AND NOT (org_id=? AND app_id=? AND ref=?)`,
+		kind, name, name, org, appID, ref).Scan(&n)
+	return n > 0, err
+}
+
+// LegacyApps lists the names of the handle's apps whose objects keep their
+// legacy names (apps.names legacy), sorted.
+func (sc *Scoped) LegacyApps(ctx context.Context) ([]string, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT name FROM apps
+		WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND names=@legacy
+		ORDER BY name`, sql.Named("legacy", NamesLegacy))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// SetNextNames sets the pending rename's target of each of the handle's
+// app app's containers named in next (its ref to its new name; "" clears
+// it). A target another object holds, as its name or as its own pending
+// rename's target, in any organisation, is ErrNameTaken (a
+// *NameTakenError naming the ref) and sets nothing; so is a ref the app
+// has no container of (ErrNotFound). The app must be within the handle's
+// apps.
+func (sc *Scoped) SetNextNames(ctx context.Context, app string, next map[string]string) error {
+	if len(next) == 0 {
+		return nil
+	}
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		id, err := tx.AppIDByName(ctx, app)
+		if err != nil {
+			return fmt.Errorf("store: next names of %s: %w", app, err)
+		}
+		for _, ref := range slices.Sorted(maps.Keys(next)) {
+			name := next[ref]
+			if name != "" {
+				held, err := tx.st.objectNameHeld(ctx, "container", name, tx.scope.org, id, ref)
+				if err != nil {
+					return err
+				}
+				if held {
+					return &NameTakenError{Kind: "container", Ref: ref}
+				}
+			}
+			res, err := tx.Q().ExecContext(ctx, `UPDATE objects SET next_name=@next
+				WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+				AND app_id=@id AND kind='container' AND ref=@ref`,
+				sql.Named("next", name), sql.Named("id", id), sql.Named("ref", ref))
+			if isUnique(err) {
+				return &NameTakenError{Kind: "container", Ref: ref}
+			}
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 {
+				return fmt.Errorf("store: next name of %s's container %s: %w", app, ref, ErrNotFound)
+			}
+		}
+		return nil
+	})
+}
+
+// ConfirmNames records the renames of the handle's app app that present
+// (the container names a node observed) shows made: each container whose
+// pending rename's target is in present takes it as its name, its target
+// cleared. It returns the names so confirmed, sorted; none for an app that
+// does not exist or is outside the handle's apps.
+func (sc *Scoped) ConfirmNames(ctx context.Context, app string, present []string) ([]string, error) {
+	if len(present) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(present)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	err = sc.Tx(ctx, func(tx *Scoped) error {
+		id, err := tx.AppIDByName(ctx, app)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Q().QueryContext(ctx, `SELECT next_name FROM objects
+			WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+			AND app_id=@id AND kind='container' AND next_name<>'' AND next_name IN (SELECT value FROM json_each(@present))
+			ORDER BY next_name`, sql.Named("id", id), sql.Named("present", string(b)))
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				rows.Close()
+				return err
+			}
+			out = append(out, n)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		_, err = tx.Q().ExecContext(ctx, `UPDATE objects SET name=next_name, next_name=''
+			WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+			AND app_id=@id AND kind='container' AND next_name<>'' AND next_name IN (SELECT value FROM json_each(@present))`,
+			sql.Named("id", id), sql.Named("present", string(b)))
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SetAppNames sets how the handle's app app names its objects
+// (NamesLegacy or NamesPrefixed). The app must exist (ErrNotFound) and be
+// within the handle's apps.
+func (sc *Scoped) SetAppNames(ctx context.Context, app, state string) error {
+	if state != NamesLegacy && state != NamesPrefixed {
+		return fmt.Errorf("store: app names %q is neither %s nor %s", state, NamesLegacy, NamesPrefixed)
+	}
+	return sc.setApp(ctx, app, "names", state)
+}
+
+// RenameGen is the ingress node's generation the handle's app app's
+// pending renames wait for (apps.rename_gen): 0 for none, negative once
+// the ingress node reported it applied. 0 for an app that does not exist
+// or is outside the handle's apps.
+func (sc *Scoped) RenameGen(ctx context.Context, app string) (int64, error) {
+	var g int64
+	err := sc.Q().QueryRowContext(ctx, `SELECT rename_gen FROM apps
+		WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND name=@name`,
+		sql.Named("name", app)).Scan(&g)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return g, err
+}
+
+// SetRenameGen sets the handle's app app's rename_gen (see RenameGen); 0
+// clears it. The app must exist (ErrNotFound) and be within the handle's
+// apps.
+func (sc *Scoped) SetRenameGen(ctx context.Context, app string, gen int64) error {
+	return sc.setApp(ctx, app, "rename_gen", gen)
+}
+
+// setApp sets the column col (names or rename_gen) of the handle's app
+// app to v.
+func (sc *Scoped) setApp(ctx context.Context, app, col string, v any) error {
+	q := `UPDATE apps SET names=@v
+		WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND name=@name`
+	if col == "rename_gen" {
+		q = `UPDATE apps SET rename_gen=@v
+		WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND name=@name`
+	}
+	if err := sc.checkApp(ctx, app); err != nil {
+		return err
+	}
+	res, err := sc.Q().ExecContext(ctx, q, sql.Named("v", v), sql.Named("name", app))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("store: app %s: %w", app, ErrNotFound)
+	}
+	return nil
 }

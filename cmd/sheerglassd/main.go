@@ -319,6 +319,7 @@ func runServe(args []string) error {
 	go runAutoUpdates(ctx, srv.Service(), s.cfg.OrgDefault, 5*time.Minute, time.Hour)
 	go runJobScheduler(ctx, srv.Service(), 30*time.Second)
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
+	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
 	if ph != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
@@ -658,6 +659,8 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		// Join tokens carry the private listener's pin as it is on disk now,
 		// so a `tls rotate` is followed by the next token.
 		ServerPin: func() string { return localPin(cfg.StateDir) },
+		// The prefix rename's loop (rename.go) runs a pass when woken.
+		RenameWake: make(chan struct{}, 1),
 		NewCloudflare: func(cf settings.Cloudflare, org string) ingress.Cloudflare {
 			// The token is read from the org's vault on every call.
 			e, _ := settings.Lookup("cloudflare.api_token")

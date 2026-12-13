@@ -154,8 +154,10 @@ func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Ass
 			if i < 0 {
 				continue
 			}
-			// The managed postgres user and database are the app's name.
-			j.Kind, j.Container, j.User, j.Database = model.BackupPostgres, f.Containers[i].Name, app, app
+			// The managed postgres user and database are the app's name. The
+			// container is reached by the name it runs under: its old one
+			// until its rename is confirmed.
+			j.Kind, j.Container, j.User, j.Database = model.BackupPostgres, runningName(f.Containers[i], rec), app, app
 		default:
 			continue
 		}

@@ -436,6 +436,36 @@ func TestRouteChangeReloadsWithoutRestart(t *testing.T) {
 	}
 }
 
+// TestFallbackUpstreamAcrossRename: a route whose upstream is a name
+// nothing runs under yet, with the running container's name as its
+// fallback, is served by the fallback; once the container is renamed (with
+// Docker's rename, live) to the upstream's name, the same config serves it
+// under the new name, the old one failing at DNS. Every request answers
+// 200, before, at and after the rename: Caddy is never left without an
+// upstream.
+func TestFallbackUpstreamAcrossRename(t *testing.T) {
+	r := newRig(t)
+	const host = "renamed.example.test"
+	renamed := r.upstream + "-new"
+	route := ingress.Route{Domain: host, Upstream: renamed + ":" + upPort, Fallback: r.upstream + ":" + upPort}
+	r.apply(r.assignment([]ingress.Route{route}))
+	r.waitRoute(host)
+	all200 := func(when string, n int) {
+		t.Helper()
+		for i := range n {
+			out, err := r.get(r.clientName, host, "/headers", "192.0.2.1")
+			if err != nil || !strings.HasPrefix(out, "status=200") {
+				t.Fatalf("%s, request %d: %q %v", when, i, out, err)
+			}
+		}
+	}
+	all200("before the rename (the fallback)", 5)
+	if _, err := r.cli.ContainerRename(r.ctx, r.upstream, client.ContainerRenameOptions{NewName: renamed}); err != nil {
+		t.Fatal(err)
+	}
+	all200("after the rename (the upstream)", 10)
+}
+
 // logs returns a container's stdout and stderr.
 func (r *rig) logs(name string) string {
 	r.t.Helper()

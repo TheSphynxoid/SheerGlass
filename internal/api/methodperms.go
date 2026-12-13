@@ -247,6 +247,8 @@ var MethodPerms = map[string]Check{
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": operatorCheck(),
 	"JobTick":              operatorCheck(),
+	// The box's one-time prefix rename pass (sheerglassd's loop).
+	"RenamePrefixes": operatorCheck(),
 	// The hourly clean-up of agent access (the scheduler's).
 	"SweepOAuth": operatorCheck(),
 	// A join token (with replace, for a registered name) can take over a

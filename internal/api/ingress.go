@@ -123,7 +123,9 @@ func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]
 // nodeRoutesAs is nodeRoutes for a node whose agent can rename a running
 // container (renames) or not: for one that cannot, an upstream dials a
 // container being renamed by its PriorName, the name it keeps there
-// (keepOldNames), never the new one nothing runs under.
+// (keepOldNames), never the new one nothing runs under, and no fallback;
+// for one that can, a container with a pending rename is dialled by its
+// new name with its old one as the route's Fallback.
 func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, renames bool) ([]hostedRoute, error) {
 	if !all.AppSet().All {
 		return nil, fmt.Errorf("routes on %s: the ingress needs a handle on every app of the organisation", nodeID)
@@ -159,20 +161,42 @@ func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, r
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}
 		f := frags[app]
-		// The upstream is the service's container as the fragment holds it,
-		// under the name the node runs it by.
-		for _, e := range ingress.Exposures(a, func(sn string) string {
-			if i := labelled(&f, resolve.LabelService, sn); i >= 0 {
-				if c := f.Containers[i]; !renames && c.PriorName != "" {
-					return c.PriorName
-				}
-				return f.Containers[i].Name
+		var pending map[string]string // a pending rename's target by the name the container has
+		if renames {
+			if pending, err = pendingRenames(ctx, all, app); err != nil {
+				return nil, err
 			}
-			return ""
+		}
+		// The upstream is the service's container as the fragment holds it,
+		// under the name the node runs it by. While a rename is pending on
+		// a node that renames, it dials the new name first and the old one
+		// as its fallback (Route.Fallback), before the rename is sent (the
+		// fragment holds the old name, its record the new) and until it is
+		// confirmed (the fragment holds the new name, its PriorName the old).
+		fallback := map[string]string{}
+		for _, e := range ingress.Exposures(a, func(sn string) string {
+			i := labelled(&f, resolve.LabelService, sn)
+			if i < 0 {
+				return ""
+			}
+			c := f.Containers[i]
+			switch {
+			case !renames && c.PriorName != "":
+				return c.PriorName
+			case c.PriorName != "":
+				fallback[sn] = c.PriorName
+			case pending[c.Name] != "":
+				fallback[sn] = c.Name
+				return pending[c.Name]
+			}
+			return c.Name
 		}) {
 			i := labelled(&f, resolve.LabelService, e.Service)
 			if i < 0 || len(f.Containers[i].Networks) == 0 {
 				continue // not on this node (refused at deploy)
+			}
+			if fb := fallback[e.Service]; fb != "" {
+				e.Route.Fallback = fb + e.Route.Upstream[strings.LastIndex(e.Route.Upstream, ":"):]
 			}
 			out = append(out, hostedRoute{org: all.Org(), app: app, route: e.Route, network: f.Containers[i].Networks[0]})
 		}

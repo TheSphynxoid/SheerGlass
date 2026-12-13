@@ -80,6 +80,10 @@ type Options struct {
 	ReleaseHTTP *http.Client
 	// Now is the clock of sign-in, lockout and TOTP; nil means time.Now.
 	Now func() time.Time
+	// RenameWake is sent to (never blocking) when the prefix rename has
+	// something to do now (rename.go): sheerglassd's rename loop runs a
+	// pass. nil: no wake is sent.
+	RenameWake chan struct{}
 }
 
 // Service is the control plane's operations over its dependencies.
@@ -119,6 +123,8 @@ type Service struct {
 	publicAct    *PublicActivity  // Options.PublicActivity
 	publicWatch  atomic.Int64     // when the public entry's quiet window began, unix ns (publicquiet.go)
 	sealChecked  sealChecks       // nodes found sealed in full (sealing.go)
+	renames      renameState      // the prefix rename's lock and sends (rename.go)
+	renameWake   chan struct{}    // Options.RenameWake
 	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
 	clock        func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem      chan struct{}    // argon2id slots (signin.go)
@@ -163,7 +169,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
-		poll: opts.PollTimeout, clock: opts.Now, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {

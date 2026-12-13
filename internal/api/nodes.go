@@ -620,6 +620,11 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		internalError(w, err)
 		return
 	}
+	// The renames it shows made are recorded; a failure is logged, and the
+	// next report, or the pass's retry, records them.
+	if err := s.noteRenameReport(ctx, p.nodeID, rep); err != nil {
+		log.Printf("sheerglassd: node %s: recording its renames: %v", p.nodeID, err)
+	}
 	if keyChanged {
 		if err := s.resealNode(ctx, p.nodeID); err != nil {
 			log.Printf("sheerglassd: node %s: reseal after a key change failed: %v", p.nodeID, err)

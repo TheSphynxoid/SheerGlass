@@ -177,12 +177,19 @@ func (s *Service) logContainers(ctx context.Context, sc *store.Scoped, app, name
 	if err != nil {
 		return nil, telemetry.LogsFilter{}, NodeLogs{}, err
 	}
+	pending, err := pendingRenames(ctx, sc, app)
+	if err != nil {
+		return nil, telemetry.LogsFilter{}, NodeLogs{}, err
+	}
 	frags := map[string]model.Assignment{}
 	for _, r := range rows {
 		var f model.Assignment
 		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 			return nil, telemetry.LogsFilter{}, NodeLogs{}, fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
 		}
+		// A container is read under the name it runs under: its old one
+		// until its rename is confirmed.
+		keepUnconfirmedNames(&f, pending)
 		frags[r.node] = f
 	}
 	cs, lf, sel := logSelection(frags, sc.Org(), app, name)

@@ -117,20 +117,10 @@ func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map
 // box, the default organisation's tunnel token and public entry.
 func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*platform, error) {
 	def := s.settings.DefaultOrg()
-	// A node name was unique per organisation before 0021: among nodes of
-	// one name, the default organisation's is the box's ingress or
-	// telemetry node (ingressNodeID and telemetryNode take the first).
-	own, err := s.st.Nodes(ctx, def)
+	nodes, err := s.boxNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.st.AllNodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	nodes := slices.Concat(own, slices.DeleteFunc(all, func(n store.Node) bool {
-		return slices.ContainsFunc(own, func(o store.Node) bool { return o.ID == n.ID })
-	}))
 	token, err := s.tunnelToken(ctx, def)
 	if err != nil {
 		return nil, err
@@ -146,6 +136,24 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
 		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct}, nil
+}
+
+// boxNodes is every node of the box, the default organisation's first: a
+// node name was unique per organisation before 0021, so among nodes of one
+// name the default organisation's is the box's ingress or telemetry node
+// (ingressNodeID and telemetryNode take the first).
+func (s *Service) boxNodes(ctx context.Context) ([]store.Node, error) {
+	own, err := s.st.Nodes(ctx, s.settings.DefaultOrg())
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.st.AllNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(own, slices.DeleteFunc(all, func(n store.Node) bool {
+		return slices.ContainsFunc(own, func(o store.Node) bool { return o.ID == n.ID })
+	})), nil
 }
 
 // replaceFragments makes frags (node id -> fragment) app's only fragments,

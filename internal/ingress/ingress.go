@@ -52,6 +52,10 @@ type Route struct {
 	// HTTPSOnly answers a request cloudflared reports as plain http with a
 	// 308 to https before the proxy (the public hostname's route).
 	HTTPSOnly bool
+	// Fallback is a second upstream ("container:port"), dialled when
+	// Upstream fails: the name a container has until its live rename to
+	// Upstream's is confirmed. "" for none.
+	Fallback string
 }
 
 // PublicEntry is the public entry as the ingress node's platform sees it in

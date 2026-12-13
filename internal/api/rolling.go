@@ -83,12 +83,13 @@ func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling, rena
 	}
 	for i := range a.Containers {
 		c := &a.Containers[i]
-		normaliseEmpty(c)
 		o := previous(old, *c)
 		if o != nil && o.BuildVersion == 0 && o.Name != c.Name && c.PriorName != "" {
 			// A container stored before U1's stamping carries the legacy
 			// hash, taken over its names as they were: compared so, a
-			// rename alone keeps it.
+			// rename alone keeps it. It is taken before normaliseEmpty,
+			// over the container as resolved (an empty env is {} there,
+			// as when the legacy hash was taken).
 			h, err := legacyHashAsBefore(*c, priorOf)
 			if err != nil {
 				return fmt.Errorf("assignment of %s: %w", nodeID, err)
@@ -97,6 +98,7 @@ func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling, rena
 				c.ConfigHash = h
 			}
 		}
+		normaliseEmpty(c)
 		if err := resolve.StampBuild(c, o); err != nil {
 			return fmt.Errorf("assignment of %s: %w", nodeID, err)
 		}
@@ -310,6 +312,10 @@ func (s *Server) noteRenames(ctx context.Context, nodeID, actor string, on bool)
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: "node.renames",
 		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
 		log.Printf("sheerglassd: api: node %s: audit node.renames (on=%v): %v", nodeID, on, err)
+	}
+	if on {
+		// An app waiting for its nodes to rename may go on (rename.go).
+		s.wakeRenames()
 	}
 	return nil
 }

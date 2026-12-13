@@ -172,8 +172,14 @@ These come before everything else in this guide.
 - **Containers are named `sg-<prefix>-<app>-<service>`**, a database
   `sg-<prefix>-<app>-<db>`, where `<prefix>` is the organisation's
   six-character prefix; volumes and networks the same way. An app
-  deployed before v0.16.0 keeps the names its objects have
-  (`sg-<app>-<service>`); only its new ones take the prefix. Volumes live
+  deployed before v0.16.0 keeps the names its volumes and networks have
+  (`sg-<app>-<service>`); its containers are renamed live (Docker's
+  rename, nothing restarted) once every node holding it runs an agent of
+  this release and no env value of the app names the container: for a
+  database, after the app's first deploy on v0.16.0. A value written by
+  hand that names one keeps it waiting (audit `app.names`, `waiting`).
+  Backups and log reads use the old name until the node reports the
+  rename (audit `app.names`, `renamed`). Volumes live
   under `/srv/sheerglass/volumes/default/<app>/<volume>`.
 - **A service reaches a postgres resource by the resource's name.** Its
   outputs: `host` is the resource's name (`db` for `resources.db`), its

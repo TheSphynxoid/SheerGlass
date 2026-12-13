@@ -49,6 +49,14 @@ func fixtureMaster() []byte {
 // Cloudflare.
 func openV0153(t *testing.T) (*store.Store, *Service, *secrets.Vault) {
 	t.Helper()
+	st, srv, vault := openV0153With(t, nil)
+	return st, srv.Service(), vault
+}
+
+// openV0153With is openV0153 with the server's options changed by opt
+// (nil: none), returning the server.
+func openV0153With(t *testing.T, opt func(*Options)) (*store.Store, *Server, *secrets.Vault) {
+	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "v0_15_3", "sheerglass.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -66,9 +74,12 @@ func openV0153(t *testing.T) (*store.Store, *Service, *secrets.Vault) {
 	vault := secrets.New(log, fixtureMaster())
 	ss := settings.NewStore(vault, log)
 	holder := settings.NewHolder(org, settingsLoad(ss, st))
-	srv := New(Options{Store: st, Audit: log, Vault: vault, Data: fakeDriver{}, PollTimeout: time.Second,
-		Settings: holder, SettingsStore: ss, Cloudflare: newFakeCloudflare()})
-	return st, srv.Service(), vault
+	opts := Options{Store: st, Audit: log, Vault: vault, Data: fakeDriver{}, PollTimeout: time.Second,
+		Settings: holder, SettingsStore: ss, Cloudflare: newFakeCloudflare()}
+	if opt != nil {
+		opt(&opts)
+	}
+	return st, New(opts), vault
 }
 
 // storedNodes is every node's stored assignment, by node id, with its

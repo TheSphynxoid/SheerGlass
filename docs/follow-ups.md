@@ -543,6 +543,21 @@ listed.
   may hold a port or memory. Fix: an operator-only view, on a
   `/v1/platform/` route, of each node's reported containers that no
   organisation records.
+- **The prefix rename leaves a container with files, and an app whose
+  names lost a clash, under their legacy names.** The pass (A2b Task 9)
+  never renames a container that carries files (its files directory is
+  named after the container, see below), nor any container of an app with
+  no `objects` rows. No app container has files today. Fix: key the files
+  directory by service (root code, `internal/agent`), then drop the
+  exclusion; record a clashed app's names when it is next deployed.
+- **The prefix rename's waiting audit repeats each pass.** A container
+  whose name an env value of its app holds is audited `app.names
+  waiting` at every pass (hourly, and on each wake) until the value
+  changes. Fix if it is noise: audit a wait only when its list changes.
+- **A rename's retry is remembered in memory.** The pass sends a step
+  again after 30 minutes without a confirmation, measured from when this
+  server sent it; a restart sends it again at once (a raised generation,
+  the same body: harmless).
 - **The live prefix rename (A2b) has three gaps the agent alone cannot
   close.** The agent renames a container whose assignment entry carries
   `PriorName`; the server side (A2b Tasks 4 and 9) must close these:
@@ -551,16 +566,17 @@ listed.
     Task 4 a node whose agent has not polled with `rename=1` is composed
     with every pending rename undone (`keepOldNames`: the old name, its
     dependants and backup jobs naming it, its legacy hash), and a change of
-    the capability recomposes the node. The rename pass (Task 9) should
-    still set a `NextName` only once every node holding the app says
-    `rename=1`, so the routes do not wait on a rename that is never sent.
+    the capability recomposes the node. The rename pass (Task 9) sets a
+    `NextName` only once every node holding the app says `rename=1`, so
+    the routes do not wait on a rename that is never sent.
     An agent downgraded after renaming is sent the old name back, and
     recreates the container under it.
   - Exec, log reads and backup jobs reach a container by name (the agent
     admits a log read of an entry's `PriorName` as the entry's). Until the
     agent reports the new name, they must use the current recorded name
     (`objects.name`), not `next_name`: a rename may fail and be held, and
-    a pending one lasts until the agent's next apply.
+    a pending one lasts until the agent's next apply. Task 9's backup jobs
+    and log reads do so (`runningName`, `keepUnconfirmedNames`).
   - A renamed container's files directory keeps its old name. The agent
     finds it during the rename's apply only; after that a Reload file
     would be written where the container does not look. No app container

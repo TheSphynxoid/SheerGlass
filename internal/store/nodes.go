@@ -129,6 +129,18 @@ func (s *Store) PutNodeReport(ctx context.Context, nodeID, body string, at time.
 	return err
 }
 
+// NodeReportOf returns node nodeID's latest stored report and when it was
+// made; ErrNotFound when it has none.
+func (s *Store) NodeReportOf(ctx context.Context, nodeID string) (string, time.Time, error) {
+	var body string
+	var at int64
+	err := s.q.QueryRowContext(ctx, `SELECT body, at FROM node_reports WHERE node_id=?`, nodeID).Scan(&body, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", time.Time{}, ErrNotFound
+	}
+	return body, fromTS(at), err
+}
+
 // AssignmentGeneration returns node nodeID's stored generation; 0 when it
 // has no assignment.
 func (s *Store) AssignmentGeneration(ctx context.Context, nodeID string) (int64, error) {

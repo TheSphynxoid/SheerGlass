@@ -1290,6 +1290,38 @@ reinstalling v0.15.0 to repair it:
   a demotion is undone (the member has the old role again), and members
   added or invites accepted under v0.14.0 get no access.
 
+**Upgrading to v0.16.0 (organisation prefixes).** Containers deployed
+before v0.16.0 are named `sg-<app>-<service>`; v0.16.0 names an
+organisation's new ones `sg-<prefix>-<app>-<service>`. Once the upgrade is
+recorded as `upgrade.completed` (to v0.16.0), the server renames each
+existing container to its prefixed name with Docker's rename of the
+running container: nothing is stopped, recreated or pulled, and volumes and
+networks keep their names. A container is renamed only when:
+
+- every node holding its app runs an agent of this release (it says
+  `rename=1` when it polls);
+- no env value (nor command argument) of its app names it. A service whose
+  `DATABASE_URL` named the database container (`sg-<app>-db`) gets the
+  alias `db` at the app's next deploy, so an app's database waits for one
+  deploy on v0.16.0. A value you wrote by hand that names a container keeps
+  it waiting: the audit log says `app.names` with `waiting` and the
+  container's name (never the value), each pass, until you change it;
+- it has no files (none of an app's do today).
+
+An exposed container's Caddy route first dials the new name, then the old
+one, and the rename is sent only after the ingress node reports that
+configuration applied, so a request is never left without a container to
+reach. Backups and log reads use the name a container runs under until its
+node reports the rename. The server checks once at start, every hour, and
+soon after the completion record, a node's first `rename=1` poll, or the
+ingress node's report; a rename not reported within 30 minutes is sent
+again. When an app's renames are reported, the audit log says `app.names`
+with `renamed` (old and new names), and, once every container of the app
+has the prefix, `names: prefixed`. Rolling back to v0.15.x afterwards
+(`sheerglass rollback` restores the database from before the upgrade) makes
+the older agent recreate the renamed containers under their old names: a
+restart of each, its volumes kept.
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.

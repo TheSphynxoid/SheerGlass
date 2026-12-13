@@ -92,13 +92,16 @@ var systemScopeCallers = map[string]string{
 
 	// Composition: a node's assignment, the ingress routes and the hosts
 	// in use span every app of the organisation.
-	"Service.deploy":         "composition and the domain clash check read every app placed on the nodes; the app's own writes use the caller's scope",
-	"Service.compose":        "a node's assignment carries every app placed on it, of every organisation the node is granted to",
-	"Service.checkedBehind":  "a node's stored assignment is checked, before it is served, against every fragment on the node (every app placed on it)",
-	"Service.publish":        "the tunnel's routes are every app's exposed hosts",
-	"Service.hostAppsStrict": "which app uses a host must see every app, or a DNS delete fails open",
-	"Service.fragmentNodes":  "a backup settings change recomposes every node holding any app's fragment",
-	"Service.planDomain":     "a domain move must not clash with any app's host on the ingress node",
+	"Service.deploy":           "composition and the domain clash check read every app placed on the nodes; the app's own writes use the caller's scope",
+	"Service.renameGate":       "the prefix rename waits for the default organisation's upgrade.completed record, an organisation-level audit entry",
+	"Service.RenamePrefixes":   "the box's prefix rename pass renames every legacy app's containers, of every organisation, and composes their nodes",
+	"Service.noteRenameReport": "a node's report records the renames it made, of every app placed on it, in each organisation it is granted to",
+	"Service.compose":          "a node's assignment carries every app placed on it, of every organisation the node is granted to",
+	"Service.checkedBehind":    "a node's stored assignment is checked, before it is served, against every fragment on the node (every app placed on it)",
+	"Service.publish":          "the tunnel's routes are every app's exposed hosts",
+	"Service.hostAppsStrict":   "which app uses a host must see every app, or a DNS delete fails open",
+	"Service.fragmentNodes":    "a backup settings change recomposes every node holding any app's fragment",
+	"Service.planDomain":       "a domain move must not clash with any app's host on the ingress node",
 
 	// The scheduler and the node ring act for the spec's author.
 	"Service.JobTick":      "the scheduler fires every app's jobs",

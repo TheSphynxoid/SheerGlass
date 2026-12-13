@@ -110,3 +110,132 @@ func TestObjectOwners(t *testing.T) {
 		t.Errorf("n2: %v, %v; want %v", got, err, want)
 	}
 }
+
+// TestNextNamesAreTaken: a rename's target is one object's box-wide. A
+// target another organisation's object holds, as its name or as its own
+// pending target, is refused naming only the ref, and so is recording a
+// name that is another object's pending target.
+func TestNextNamesAreTaken(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	for _, o := range []string{"o1", "o2"} {
+		if _, err := s.EnsureOrg(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scopeAll(s, o).EnsureApp(ctx, "shop"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o1, o2 := scopeAll(s, "o1"), scopeAll(s, "o2")
+	if err := o1.RecordObjects(ctx, "shop", []Object{{Kind: "container", Ref: "web", Name: "sg-shop-web"},
+		{Kind: "container", Ref: "api", Name: "sg-shop-api"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := o2.RecordObjects(ctx, "shop", []Object{{Kind: "container", Ref: "web", Name: "sg-p2-shop-web"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := o1.SetNextNames(ctx, "shop", map[string]string{"web": "sg-p1-shop-web"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ what, ref, name string }{
+		{"another organisation's name", "api", "sg-p2-shop-web"},
+		{"another object's pending target", "api", "sg-p1-shop-web"},
+		{"another object's name in the app", "api", "sg-shop-web"},
+	} {
+		err := o1.SetNextNames(ctx, "shop", map[string]string{c.ref: c.name})
+		if !errors.Is(err, ErrNameTaken) {
+			t.Errorf("%s: %v, want ErrNameTaken", c.what, err)
+			continue
+		}
+		if strings.Contains(err.Error(), c.name) || strings.Contains(err.Error(), "o2") {
+			t.Errorf("%s: the refusal names the holder: %v", c.what, err)
+		}
+	}
+	// Its own target again, and a ref it has no container of.
+	if err := o1.SetNextNames(ctx, "shop", map[string]string{"web": "sg-p1-shop-web"}); err != nil {
+		t.Errorf("setting the same target again: %v", err)
+	}
+	if err := o1.SetNextNames(ctx, "shop", map[string]string{"ghost": "sg-p1-shop-ghost"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a ref with no container: %v, want ErrNotFound", err)
+	}
+	// A deploy recording o1's pending target as o2's new name is refused.
+	err := o2.RecordObjects(ctx, "shop", []Object{{Kind: "container", Ref: "worker", Name: "sg-p1-shop-web"}})
+	if !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("recording another object's pending target: %v, want ErrNameTaken", err)
+	}
+	if strings.Contains(err.Error(), "sg-p1-shop-web") {
+		t.Errorf("the refusal names the name: %v", err)
+	}
+	got, err := o1.Objects(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Object{{App: "shop", Kind: "container", Ref: "api", Name: "sg-shop-api"},
+		{App: "shop", Kind: "container", Ref: "web", Name: "sg-shop-web", NextName: "sg-p1-shop-web"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("Objects = %v, want %v", got, want)
+	}
+	// Cleared, the target is free again.
+	if err := o1.SetNextNames(ctx, "shop", map[string]string{"web": ""}); err != nil {
+		t.Fatal(err)
+	}
+	if err := o1.SetNextNames(ctx, "shop", map[string]string{"api": "sg-p1-shop-web"}); err != nil {
+		t.Errorf("a cleared target: %v", err)
+	}
+}
+
+// TestConfirmNamesOnlyPresent: only a pending rename whose target the node
+// observed is recorded; the others keep their name and target.
+func TestConfirmNamesOnlyPresent(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if _, err := s.EnsureOrg(ctx, "o1"); err != nil {
+		t.Fatal(err)
+	}
+	o1 := scopeAll(s, "o1")
+	if _, err := o1.EnsureApp(ctx, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := o1.RecordObjects(ctx, "shop", []Object{{Kind: "container", Ref: "web", Name: "sg-shop-web"},
+		{Kind: "container", Ref: "worker", Name: "sg-shop-worker"}, {Kind: "volume", Ref: "data", Name: "sg-shop-data"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := o1.SetNextNames(ctx, "shop", map[string]string{"web": "sg-p1-shop-web", "worker": "sg-p1-shop-worker"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := o1.ConfirmNames(ctx, "shop", []string{"sg-p1-shop-web", "sg-shop-worker", "sg-shop-data"})
+	if err != nil || !slices.Equal(got, []string{"sg-p1-shop-web"}) {
+		t.Fatalf("ConfirmNames = %v, %v; want web's alone", got, err)
+	}
+	objs, err := o1.Objects(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Object{{App: "shop", Kind: "container", Ref: "web", Name: "sg-p1-shop-web"},
+		{App: "shop", Kind: "container", Ref: "worker", Name: "sg-shop-worker", NextName: "sg-p1-shop-worker"},
+		{App: "shop", Kind: "volume", Ref: "data", Name: "sg-shop-data"}}
+	if !slices.Equal(objs, want) {
+		t.Errorf("Objects = %v, want %v", objs, want)
+	}
+	if got, err := o1.ConfirmNames(ctx, "ghost", []string{"sg-p1-shop-worker"}); err != nil || len(got) != 0 {
+		t.Errorf("ConfirmNames of an app that does not exist = %v, %v", got, err)
+	}
+	if err := o1.SetAppNames(ctx, "shop", "other"); err == nil {
+		t.Error("SetAppNames took a state that is neither legacy nor prefixed")
+	}
+	if err := o1.SetRenameGen(ctx, "ghost", 3); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetRenameGen of an app that does not exist: %v", err)
+	}
+	if err := o1.SetRenameGen(ctx, "shop", -3); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := o1.RenameGen(ctx, "shop"); err != nil || g != -3 {
+		t.Errorf("RenameGen = %d, %v", g, err)
+	}
+	if err := o1.SetAppNames(ctx, "shop", NamesLegacy); err != nil {
+		t.Fatal(err)
+	}
+	if apps, err := o1.LegacyApps(ctx); err != nil || !slices.Equal(apps, []string{"shop"}) {
+		t.Errorf("LegacyApps = %v, %v", apps, err)
+	}
+}

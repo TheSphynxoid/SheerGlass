@@ -43,7 +43,7 @@ var scopeAllowlist = []allowed{
 	{"internal/api/scope.go", "Service.nodeScope", "the node ring: a node's own work, on the node id authenticate took from the node principal's token, in the organisations it is granted to (any other principal gets a handle that refuses everything)"},
 	{"internal/api/fragments.go", "Service.replaceFragments", "a deploy composes, seals and stores each affected node's assignment through that node's handle, bound to the deploy's transaction"},
 	{"internal/api/fragments.go", "Service.compose", "composition reads the node's granted organisations, its flags and its stored assignment through that node's handle, bound to the caller's transaction"},
-	{"internal/api/recompose.go", "Service.recompose", "a recompose composes and seals each node's assignment to its key through that node's handle, bound to the recompose's transaction"},
+	{"internal/api/recompose.go", "Service.recomposeIn", "a recompose composes and seals each node's assignment to its key through that node's handle, bound to the recompose's transaction"},
 	{"cmd/sheerglassd/main.go", "systemSettings", "SheerGlass's own settings reads: the legacy import at start and the server's settings holder, which loads each organisation's snapshot outside any caller's access; settings secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
@@ -60,6 +60,7 @@ var rescopeAllowlist = []allowed{
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
 	{"internal/store/store.go", "Store.logSkippedObjects", "box: once at start, after migration 0021, the operator's log names the object names in every organisation's stored fragments that the migration could not record (names only)"},
+	{"internal/store/objects.go", "Store.objectNameHeld", "box: a Docker name is one object's box-wide, so a name recorded or a rename's target set (RecordObjects, SetNextNames) is refused while any organisation's object holds it, as its name or its pending target; it reads only a count"},
 	{"internal/store/grants.go", "Store.FragmentOrgs", "box: composition refuses a node holding fragments of an organisation it is not granted to, instead of dropping them; it reads organisation ids only"},
 	{"internal/store/accounts.go", "Store.allocPrefix", "box: a new organisation's prefix must differ from every organisation's prefix and every app's name, in every organisation; it reads only a count"},
 	{"internal/store/accounts.go", "Store.DeleteTokensOfKind", "box: the box's own credentials (the box token, the legacy owner tokens), deleted by kind in every organisation"},

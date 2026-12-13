@@ -131,6 +131,45 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(taken),
 				res(sc.RecordObjects(ctx, "a2", []Object{{Kind: "volume", Ref: "new", Name: "new-a2-volume"}}))}
 		},
+		"LegacyApps": func(sc *Scoped) []result {
+			// o2's a1 is legacy too: never listed for o1.
+			if err := sc.SetAppNames(ctx, "a1", NamesLegacy); err != nil {
+				return []result{res(err)}
+			}
+			v, err := sc.LegacyApps(ctx)
+			return []result{res(err, v)}
+		},
+		"SetAppNames": func(sc *Scoped) []result {
+			return []result{res(sc.SetAppNames(ctx, "a1", NamesLegacy)), res(sc.SetAppNames(ctx, "a2", NamesLegacy))}
+		},
+		"RenameGen": func(sc *Scoped) []result {
+			a1, err1 := sc.RenameGen(ctx, "a1")
+			a2, err2 := sc.RenameGen(ctx, "a2")
+			return []result{res(err1, a1), res(err2, a2)}
+		},
+		"SetRenameGen": func(sc *Scoped) []result {
+			return []result{res(sc.SetRenameGen(ctx, "a1", 7)), res(sc.SetRenameGen(ctx, "a2", 7))}
+		},
+		"SetNextNames": func(sc *Scoped) []result {
+			// The other organisation's name and its pending target are
+			// taken: refused without naming them; the other app's rows are
+			// not the handle's to write.
+			out := []result{}
+			for _, held := range []string{"canary-o2-a1-object", "canary-o2-a1-object-next"} {
+				err := sc.SetNextNames(ctx, "a1", map[string]string{"web": held})
+				if err != nil && !errors.Is(err, ErrNameTaken) {
+					err = fmt.Errorf("want ErrNameTaken: %w", err)
+				}
+				out = append(out, res(err))
+			}
+			return append(out, res(sc.SetNextNames(ctx, "a2", map[string]string{"web": "new-a2-next"})))
+		},
+		"ConfirmNames": func(sc *Scoped) []result {
+			present := []string{"canary-o1-a1-object-next", "canary-o1-a2-object-next", "canary-o2-a1-object-next", "canary-o2-a2-object-next"}
+			a1, err1 := sc.ConfirmNames(ctx, "a1", present)
+			a2, err2 := sc.ConfirmNames(ctx, "a2", present)
+			return []result{res(err1, a1), res(err2, a2)}
+		},
 		"AppIDByName": func(sc *Scoped) []result {
 			a1, err1 := sc.AppIDByName(ctx, "a1")
 			a2, err2 := sc.AppIDByName(ctx, "a2")

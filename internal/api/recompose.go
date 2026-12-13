@@ -97,58 +97,9 @@ func (s *Service) recompose(ctx context.Context, nodeIDs []string, override map[
 	var effects []NodeEffect
 	var woken []string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		for _, id := range nodeIDs {
-			name, ok := names[id]
-			if !ok {
-				continue
-			}
-			old := &model.Assignment{}
-			body, _, err := tx.Assignment(ctx, id)
-			stored := true
-			switch {
-			case errors.Is(err, store.ErrNotFound):
-				stored = false
-			case err != nil:
-				return err
-			default:
-				if err := json.Unmarshal(body, old); err != nil {
-					return fmt.Errorf("assignment of %s: %w", name, err)
-				}
-			}
-			node := tx.ForNode(id)
-			a, err := s.compose(ctx, tx, id, in)
-			if err != nil {
-				return err
-			}
-			// Config hashes are set (of plaintext); now seal.
-			if _, err := sealAssignment(ctx, node, a); err != nil {
-				return err
-			}
-			keepDeployments(old, a)
-			confirmPlatformRemoval(old, a)
-			e, err := diffAssignments(name, old, a)
-			if err != nil {
-				return err
-			}
-			same, err := sameAssignment(old, a)
-			if err != nil {
-				return err
-			}
-			// A node with no assignment that gets nothing keeps none.
-			if same || (!stored && emptyAssignment(a)) {
-				effects = append(effects, e)
-				continue
-			}
-			e.raised = true
-			effects = append(effects, e)
-			b, err := json.Marshal(a)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.PutAssignment(ctx, id, b); err != nil {
-				return err
-			}
-			woken = append(woken, id)
+		var err error
+		if effects, woken, err = s.recomposeIn(ctx, tx, nodeIDs, names, in); err != nil {
+			return err
 		}
 		if dryRun {
 			return errDryRun
@@ -164,6 +115,70 @@ func (s *Service) recompose(ctx context.Context, nodeIDs []string, override map[
 		}
 	}
 	return effects, nil
+}
+
+// recomposeIn is recompose's work inside its transaction tx: each of
+// nodeIDs named in names (node id -> name; others are skipped) is
+// composed with in and stored when its body changed. It returns every
+// node's effect and the nodes whose assignment was stored, for the caller
+// to wake once tx commits.
+func (s *Service) recomposeIn(ctx context.Context, tx *store.Store, nodeIDs []string, names map[string]string, in *nodeInputs) ([]NodeEffect, []string, error) {
+	var effects []NodeEffect
+	var woken []string
+	for _, id := range nodeIDs {
+		name, ok := names[id]
+		if !ok {
+			continue
+		}
+		old := &model.Assignment{}
+		body, _, err := tx.Assignment(ctx, id)
+		stored := true
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			stored = false
+		case err != nil:
+			return nil, nil, err
+		default:
+			if err := json.Unmarshal(body, old); err != nil {
+				return nil, nil, fmt.Errorf("assignment of %s: %w", name, err)
+			}
+		}
+		node := tx.ForNode(id)
+		a, err := s.compose(ctx, tx, id, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Config hashes are set (of plaintext); now seal.
+		if _, err := sealAssignment(ctx, node, a); err != nil {
+			return nil, nil, err
+		}
+		keepDeployments(old, a)
+		confirmPlatformRemoval(old, a)
+		e, err := diffAssignments(name, old, a)
+		if err != nil {
+			return nil, nil, err
+		}
+		same, err := sameAssignment(old, a)
+		if err != nil {
+			return nil, nil, err
+		}
+		// A node with no assignment that gets nothing keeps none.
+		if same || (!stored && emptyAssignment(a)) {
+			effects = append(effects, e)
+			continue
+		}
+		e.raised = true
+		effects = append(effects, e)
+		b, err := json.Marshal(a)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err := node.PutAssignment(ctx, b); err != nil {
+			return nil, nil, err
+		}
+		woken = append(woken, id)
+	}
+	return effects, woken, nil
 }
 
 // wakeNode wakes nodeID's assignment poll: a node polls as itself,
