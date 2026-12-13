@@ -1328,6 +1328,21 @@ has the prefix, `names: prefixed`. Rolling back to v0.15.x afterwards
 the older agent recreate the renamed containers under their old names: a
 restart of each, its volumes kept.
 
+**Upgrading to v0.16.0 (hosts and subnets between organisations).** From
+v0.16.0 an organisation other than the default serves only hostnames an
+operator assigned to it (`sheerglass platform hosts assign <host> --to
+<org>`). A deploy or `domain set` naming any other host is refused before
+anything is stored, with the same text whoever holds the host, Cloudflare
+on or off; an app that served its own domain before keeps running, but its
+next deploy is refused until the host is assigned. Its own domains come
+later, with custom domains. The default organisation keeps its hosts, but
+is refused a host another organisation's app serves. Every organisation is
+refused a network subnet pinned over another organisation's network on a
+node they share, or over the box's edge network (`ingress.edge_subnet`) on
+the ingress node; and a `cloudflare.zones` entry another organisation
+already lists. `ingress.node` and `telemetry.node` must name a node the
+default organisation is granted (or one not registered yet).
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.

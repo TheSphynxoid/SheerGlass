@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -193,20 +194,12 @@ func (s *Service) RevokeNodeGrant(ctx context.Context, a Actor, node, org string
 	if err != nil {
 		return err
 	}
-	// The box's platform runs on the default organisation's ingress and
-	// telemetry nodes: its grant there stays while they are.
-	var carries []string
-	if def := s.settings.DefaultOrg(); o.ID == def {
-		snap, err := s.snapshot(ctx, def)
-		if err != nil {
-			return err
-		}
-		if snap.Ingress.Node == node {
-			carries = append(carries, "ingress (ingress.node)")
-		}
-		if snap.Telemetry.Node == node {
-			carries = append(carries, "telemetry (telemetry.node)")
-		}
+	def := s.settings.DefaultOrg()
+	if o.ID == def {
+		// An ingress.node or telemetry.node save checks the default
+		// organisation's grant (settingsBoundary): one at a time.
+		s.boundaryMu.Lock()
+		defer s.boundaryMu.Unlock()
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		gs, err := tx.NodeGrants(ctx, nodeID)
@@ -215,6 +208,22 @@ func (s *Service) RevokeNodeGrant(ctx context.Context, a Actor, node, org string
 		}
 		if !slices.Contains(gs, o.ID) {
 			return serviceErr(KindNotFound, "node %s is not granted to %s", node, o.Slug)
+		}
+		// The box's platform runs on the default organisation's ingress
+		// and telemetry nodes: its grant there stays while they are, as
+		// the settings stand in this transaction.
+		var carries []string
+		if o.ID == def {
+			snap, err := s.platformNodeSettings(ctx, tx, def)
+			if err != nil {
+				return err
+			}
+			if snap.Ingress.Node == node {
+				carries = append(carries, "ingress (ingress.node)")
+			}
+			if snap.Telemetry.Node == node {
+				carries = append(carries, "telemetry (telemetry.node)")
+			}
 		}
 		if len(carries) > 0 {
 			return serviceErr(KindConflict, "node %s carries the box's platform (%s); the default organisation keeps its grant there until the setting names another node",
@@ -241,6 +250,15 @@ func (s *Service) RevokeNodeGrant(ctx context.Context, a Actor, node, org string
 	}
 	s.recomposeGranted(ctx, nodeID, "revoke")
 	return nil
+}
+
+// platformNodeSettings is org's settings as stored, read through tx; the
+// held snapshot on a server that stores no settings.
+func (s *Service) platformNodeSettings(ctx context.Context, tx *store.Store, org string) (*settings.Snapshot, error) {
+	if s.ss == nil {
+		return s.snapshot(ctx, org)
+	}
+	return s.ss.Snapshot(ctx, s.systemScope(org).In(tx))
 }
 
 // inTheWay is the refusal of a revoke of node from organisation slug while

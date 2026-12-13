@@ -123,6 +123,12 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 				"ingress.edge_subnet: %v; the public listener is bound by public_listen in sheerglassd.yaml, so change that and run `sheerglassd install-units` first", err)
 		}
 	}
+	if crossesBoundary(req.Values) {
+		// Checked again under boundaryMu, with the save.
+		if err := s.settingsBoundary(ctx, a.Org, req.Values, cur, proposed); err != nil {
+			return SettingsResult{}, err
+		}
+	}
 	g := saveGroup(req.Values)
 	keys := slices.Sorted(maps.Keys(req.Values))
 	if g == settings.GroupPublic {
@@ -152,7 +158,22 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	// The system check runs again under the save lock, against the
 	// snapshot the save replaces: a save that changed backup.self_target
 	// since the check above cannot let this one through.
-	check := func(old *settings.Snapshot) error { return s.checkSystemSave(ctx, a, req.Values, old) }
+	if crossesBoundary(req.Values) {
+		// Held to the save's end, so its check and its commit are one step
+		// for another organisation's zones save, and for a revoke of the
+		// default organisation's grant (RevokeNodeGrant).
+		s.boundaryMu.Lock()
+		defer s.boundaryMu.Unlock()
+	}
+	check := func(old *settings.Snapshot) error {
+		if err := s.checkSystemSave(ctx, a, req.Values, old); err != nil {
+			return err
+		}
+		if crossesBoundary(req.Values) {
+			return s.settingsBoundary(ctx, a.Org, req.Values, old, proposed)
+		}
+		return nil
+	}
 	_, _, err = s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
 		ran = true
 		if h := s.afterSettingsCommit.Load(); h != nil {
@@ -199,6 +220,62 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		s.setApplyFailure(a.Org, g, out.failed)
 	}
 	return res, nil
+}
+
+// boundaryKeys are the settings whose save is checked against other
+// organisations' state (settingsBoundary).
+var boundaryKeys = []string{"cloudflare.zones", "ingress.node", "telemetry.node"}
+
+// crossesBoundary reports whether values saves a boundary key.
+func crossesBoundary(values map[string]json.RawMessage) bool {
+	return slices.ContainsFunc(boundaryKeys, func(k string) bool { _, ok := values[k]; return ok })
+}
+
+// settingsBoundary refuses (KindConflict) a save of values by org that
+// would reach into another organisation: a cloudflare.zones entry another
+// organisation manages (zoneBoundary), or an ingress.node or
+// telemetry.node naming a registered node the default organisation is not
+// granted (the box's platform runs there under the default organisation's
+// grant; a node not registered yet is let through, as before). cur is the
+// snapshot the save replaces, proposed the one it makes.
+func (s *Service) settingsBoundary(ctx context.Context, org string, values map[string]json.RawMessage, cur, proposed *settings.Snapshot) error {
+	if _, ok := values["cloudflare.zones"]; ok {
+		msg, err := s.zoneBoundary(ctx, org, cur.Cloudflare.Zones, proposed.Cloudflare.Zones)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return serviceErr(KindConflict, "%s", msg)
+		}
+	}
+	for _, k := range []struct{ key, node string }{
+		{"ingress.node", proposed.Ingress.Node}, {"telemetry.node", proposed.Telemetry.Node}} {
+		if _, ok := values[k.key]; !ok || k.node == "" {
+			continue
+		}
+		nodes, err := s.st.AllNodes(ctx)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(nodes, func(n store.Node) bool { return n.Name == k.node })
+		if i < 0 {
+			continue
+		}
+		def := s.settings.DefaultOrg()
+		gs, err := s.st.NodeGrants(ctx, nodes[i].ID)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(gs, def) {
+			o, err := s.st.Org(ctx, def)
+			if err != nil {
+				return err
+			}
+			return serviceErr(KindConflict, "%s: node %s is not granted to the default organisation, whose grant carries the box's platform; "+
+				"an operator grants it first with sheerglass platform nodes grant %s %s", k.key, k.node, k.node, o.Slug)
+		}
+	}
+	return nil
 }
 
 // checkSystemSave refuses a save that touches what the installation runs on

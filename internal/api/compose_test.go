@@ -18,9 +18,9 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
-// acmeShopSpec is acme's shop: web exposed on shop.acme.test (acme's own
-// zone of the test Cloudflare, which until A2b Task 11 serves every
-// organisation), mounting the volume files.
+// acmeShopSpec is acme's shop: web exposed on shop.acme.test (a host
+// twoOrgs assigns to acme, in acme's own zone of the test Cloudflare, which
+// until A2b Task 11 serves every organisation), mounting the volume files.
 const acmeShopSpec = `name: shop
 services:
   web:
@@ -80,7 +80,13 @@ func twoOrgs(t *testing.T, grant bool) (*fixture, store.Org) {
 		t.Fatal(err)
 	}
 	if err := saveAs(t, f, operatorOf(acme.ID), map[string]any{
-		"cloudflare.zones": []config.ZoneConf{{ID: "22222222222222222222222222222222", Name: "acme.test"}}}, false); err != nil {
+		"cloudflare.zones": []config.ZoneConf{{ID: "55555555555555555555555555555555", Name: "acme.test"}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	// acme serves only hosts assigned to it (A2b Task 10): acme.test and
+	// every name under it.
+	if err := f.st.PutHostAssignment(ctx, store.HostAssignment{Host: "acme.test", Subtree: true, Org: acme.ID,
+		CreatedAt: time.Now(), CreatedBy: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	if grant {

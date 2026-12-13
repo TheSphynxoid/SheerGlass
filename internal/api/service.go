@@ -88,6 +88,12 @@ type Options struct {
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
+	// boundaryMu orders the saves and revokes whose checks read another
+	// organisation's state: a cloudflare.zones save (no zone in two
+	// organisations), an ingress.node or telemetry.node save, and a revoke
+	// of the default organisation's grant (the box's platform nodes stay
+	// granted to it). Taken before any settings save lock or transaction.
+	boundaryMu   sync.Mutex
 	serverPin    func() string // Options.ServerPin
 	st           *store.Store
 	log          *audit.Log

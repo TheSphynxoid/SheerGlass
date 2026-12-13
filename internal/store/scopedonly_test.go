@@ -61,6 +61,7 @@ var rescopeAllowlist = []allowed{
 var storeExceptions = []allowed{
 	{"internal/store/store.go", "Store.logSkippedObjects", "box: once at start, after migration 0021, the operator's log names the object names in every organisation's stored fragments that the migration could not record (names only)"},
 	{"internal/store/objects.go", "Store.objectNameHeld", "box: a Docker name is one object's box-wide, so a name recorded or a rename's target set (RecordObjects, SetNextNames) is refused while any organisation's object holds it, as its name or its pending target; it reads only a count"},
+	{"internal/store/hosts.go", "Store.PutHostAssignment", "box: an operator assigns the box's hosts"},
 	{"internal/store/grants.go", "Store.FragmentOrgs", "box: composition refuses a node holding fragments of an organisation it is not granted to, instead of dropping them; it reads organisation ids only"},
 	{"internal/store/accounts.go", "Store.allocPrefix", "box: a new organisation's prefix must differ from every organisation's prefix and every app's name, in every organisation; it reads only a count"},
 	{"internal/store/accounts.go", "Store.DeleteTokensOfKind", "box: the box's own credentials (the box token, the legacy owner tokens), deleted by kind in every organisation"},

@@ -184,6 +184,15 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 	if to == from {
 		return ch, serviceErr(KindInvalid, "service %q of app %q already answers on %s", service, app, to)
 	}
+	if to != "" {
+		// First: an unassigned host is refused alike whatever else is true
+		// of it.
+		if msg, err := s.hostBoundary(ctx, s.st, org, []string{to}); err != nil {
+			return ch, err
+		} else if msg != "" {
+			return ch, serviceErr(KindConflict, "%s", msg)
+		}
+	}
 	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return ch, err

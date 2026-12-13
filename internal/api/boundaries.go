@@ -1,0 +1,248 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// The boundaries between organisations. Organisations share the box's
+// nodes, its edge network and its ingress, so what one organisation
+// deploys must not reach into what another holds: a pinned subnet that
+// overlaps another organisation's network on a shared node (or the box's
+// sg-edge), a host another organisation serves, a zone another
+// organisation manages. An organisation other than the default serves
+// only the hosts an operator assigned to it. No refusal names the other
+// organisation, its apps or its networks, or tells whether one exists:
+// an unassigned host is refused with one text whoever holds it.
+
+// checkBoundaries returns why deploying sp, placed as frags (node id to
+// the app's fragment there), would cross into another organisation, ""
+// when it stays within its own. It reads through tx: the store before a
+// deploy's transaction, the transaction inside it (where it runs again,
+// so a concurrent deploy of another organisation cannot slip between).
+func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org string, sp *spec.App, frags map[string]*model.Assignment) (string, error) {
+	if msg, err := s.hostBoundary(ctx, tx, org, domains(sp)); msg != "" || err != nil {
+		return msg, err
+	}
+	pins := pinnedSubnets(frags)
+	if len(pins) == 0 {
+		return "", nil
+	}
+	nodes, err := tx.AllNodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	names := map[string]string{}
+	for _, n := range nodes {
+		names[n.ID] = n.Name
+	}
+	box, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	if err != nil {
+		return "", err
+	}
+	ingID := ingressNodeID(box, nodes)
+	edge, edgeErr := netip.ParsePrefix(box.Ingress.EdgeSubnet)
+	for _, nodeID := range slices.Sorted(maps.Keys(pins)) {
+		own := pins[nodeID]
+		if nodeID == ingID && edgeErr == nil {
+			for _, p := range own {
+				if p.prefix.Overlaps(edge) {
+					return fmt.Sprintf("network %s pins %s, which overlaps the box's edge network (ingress.edge_subnet)", p.network, p.prefix), nil
+				}
+			}
+		}
+		grants, err := tx.NodeGrants(ctx, nodeID)
+		if err != nil {
+			return "", err
+		}
+		for _, o := range grants {
+			if o == org {
+				continue
+			}
+			rows, err := nodeFragments(ctx, s.systemScope(o).In(tx), nodeID)
+			if err != nil {
+				return "", err
+			}
+			for _, r := range rows {
+				var f model.Assignment
+				if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+					return "", fmt.Errorf("a fragment on node %s: %w", names[nodeID], err)
+				}
+				for _, theirs := range networkSubnets(f.Networks) {
+					for _, p := range own {
+						if p.prefix.Overlaps(theirs.prefix) {
+							return fmt.Sprintf("network %s pins %s, which overlaps a network of another organisation on node %s",
+								p.network, p.prefix, names[nodeID]), nil
+						}
+					}
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// pinnedSubnet is a subnet a network pins: the network's name in its
+// app's spec, and the subnet.
+type pinnedSubnet struct {
+	network string
+	prefix  netip.Prefix
+}
+
+// pinnedSubnets lists the subnets the networks of frags pin, by node.
+func pinnedSubnets(frags map[string]*model.Assignment) map[string][]pinnedSubnet {
+	out := map[string][]pinnedSubnet{}
+	for nodeID, f := range frags {
+		if f == nil {
+			continue
+		}
+		if ps := networkSubnets(f.Networks); len(ps) > 0 {
+			out[nodeID] = ps
+		}
+	}
+	return out
+}
+
+// networkSubnets lists the IPv4 and IPv6 subnets nets pin, each under its
+// network's spec name (its stored name when it has none). A subnet that
+// does not parse pins nothing here (a spec's is validated before).
+func networkSubnets(nets []model.NetworkSpec) []pinnedSubnet {
+	var out []pinnedSubnet
+	for _, n := range nets {
+		name := n.Labels[resolve.LabelNetwork]
+		if name == "" {
+			name = n.Name
+		}
+		for _, sub := range []string{n.IPv4Subnet, n.IPv6Subnet} {
+			if sub == "" {
+				continue
+			}
+			p, err := netip.ParsePrefix(sub)
+			if err != nil {
+				continue
+			}
+			out = append(out, pinnedSubnet{network: name, prefix: p.Masked()})
+		}
+	}
+	return out
+}
+
+// hostBoundary returns why org may not serve hosts, "" when it may, read
+// through tx (the store, or a transaction). An organisation other than
+// the default serves only the hosts an operator assigned to it; any other
+// host is refused with one text, whether another organisation holds it,
+// serves it, or nobody does. Every organisation is refused a host another
+// organisation's app serves.
+func (s *Service) hostBoundary(ctx context.Context, tx *store.Store, org string, hosts []string) (string, error) {
+	if len(hosts) == 0 {
+		return "", nil
+	}
+	hosts = slices.Sorted(slices.Values(hosts))
+	def := s.settings.DefaultOrg()
+	if org != def {
+		assigned, err := s.systemScope(org).In(tx).AssignedHosts(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, h := range hosts {
+			if !slices.ContainsFunc(assigned, func(a store.HostAssignment) bool { return store.HostCovers(a, h) }) {
+				o, err := tx.Org(ctx, org)
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("domain %s is not assigned to this organisation; an operator assigns it with sheerglass platform hosts assign %s --to %s",
+					h, h, o.Slug), nil
+			}
+		}
+	}
+	// The hosts other organisations' apps serve: the routes of their apps
+	// on the box's ingress node, the one node that serves any.
+	box, err := s.snapshot(ctx, def)
+	if err != nil {
+		return "", err
+	}
+	nodes, err := tx.AllNodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	ingID := ingressNodeID(box, nodes)
+	if ingID == "" {
+		return "", nil
+	}
+	grants, err := tx.NodeGrants(ctx, ingID)
+	if err != nil {
+		return "", err
+	}
+	for _, o := range grants {
+		if o == org {
+			continue
+		}
+		routes, err := nodeRoutes(ctx, s.systemScope(o).In(tx), ingID, "")
+		if err != nil {
+			return "", err
+		}
+		for _, h := range hosts {
+			if slices.ContainsFunc(routes, func(r hostedRoute) bool { return r.route.Domain == h }) {
+				return fmt.Sprintf("domain %s is served by another organisation", h), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// zoneBoundary returns why org may not manage zones, "" when it may: a
+// zone whose id or name another organisation lists in its
+// cloudflare.zones is refused, without naming that organisation. A zone
+// org already lists (cur) is let through: a save that keeps it changes
+// nothing about who manages it.
+func (s *Service) zoneBoundary(ctx context.Context, org string, cur, zones []config.ZoneConf) (string, error) {
+	var added []config.ZoneConf
+	for _, z := range zones {
+		if !slices.ContainsFunc(cur, func(c config.ZoneConf) bool { return sameZone(c, z) }) {
+			added = append(added, z)
+		}
+	}
+	if len(added) == 0 {
+		return "", nil
+	}
+	orgs, err := s.st.Orgs(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, o := range orgs {
+		if o.ID == org {
+			continue
+		}
+		snap, err := s.snapshot(ctx, o.ID)
+		if err != nil {
+			return "", err
+		}
+		for _, z := range added {
+			if slices.ContainsFunc(snap.Cloudflare.Zones, func(c config.ZoneConf) bool { return sameZone(c, z) }) {
+				name := z.Name
+				if name == "" {
+					name = z.ID
+				}
+				return fmt.Sprintf("zone %s is managed by another organisation", name), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// sameZone reports whether a and b name one zone: the same id, or the
+// same name.
+func sameZone(a, b config.ZoneConf) bool {
+	return (a.ID != "" && strings.EqualFold(a.ID, b.ID)) || (a.Name != "" && strings.EqualFold(strings.TrimSuffix(a.Name, "."), strings.TrimSuffix(b.Name, ".")))
+}

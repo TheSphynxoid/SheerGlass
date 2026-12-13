@@ -73,15 +73,16 @@ func (s *Service) nodeScope(p principal) *store.NodeScoped {
 var systemScopeCallers = map[string]string{
 	// Membership itself: who is a member is read or written before any
 	// access exists to scope it.
-	"Service.CreateOrg":           "the new organisation's first owner is written before anyone holds access in it",
-	"Service.AcceptInvite":        "the invitee joins the organisation: no access of theirs exists there yet",
-	"Service.JoinOrg":             "an existing account joins the invite's organisation: no access of theirs exists there yet",
-	"Service.signInToken":         "sign-in reads the account's membership to build its access",
-	"Service.requireMember":       "reads whether the caller is a member, the check that admits them",
-	"Service.PlatformOrgs":        "the operator's list of every organisation and its members (an operator route)",
-	"Service.PlatformNodes":       "the operator's list of every node counts the apps of each organisation it is granted to (an operator route)",
-	"Service.RevokeNodeGrant":     "an operator's revoke is refused while any app of the organisation holds anything on the node (an operator route)",
-	"Service.PublicHostnameReady": "the box's check that every owner and admin, at any scope, has an authenticator reads each account's bindings in every organisation",
+	"Service.CreateOrg":            "the new organisation's first owner is written before anyone holds access in it",
+	"Service.AcceptInvite":         "the invitee joins the organisation: no access of theirs exists there yet",
+	"Service.JoinOrg":              "an existing account joins the invite's organisation: no access of theirs exists there yet",
+	"Service.signInToken":          "sign-in reads the account's membership to build its access",
+	"Service.requireMember":        "reads whether the caller is a member, the check that admits them",
+	"Service.PlatformOrgs":         "the operator's list of every organisation and its members (an operator route)",
+	"Service.PlatformNodes":        "the operator's list of every node counts the apps of each organisation it is granted to (an operator route)",
+	"Service.RevokeNodeGrant":      "an operator's revoke is refused while any app of the organisation holds anything on the node (an operator route)",
+	"Service.platformNodeSettings": "an operator's revoke of the default organisation's grant reads its stored settings (the platform nodes) in the revoke's transaction; the settings and their secret names are the organisation's, not an app's",
+	"Service.PublicHostnameReady":  "the box's check that every owner and admin, at any scope, has an authenticator reads each account's bindings in every organisation",
 
 	// OAuth: the token or code is the credential; no actor exists yet.
 	"Service.grantFromCode":    "an authorization code becomes tokens for the grant it names, before any actor exists",
@@ -102,6 +103,8 @@ var systemScopeCallers = map[string]string{
 	"Service.hostAppsStrict":   "which app uses a host must see every app, or a DNS delete fails open",
 	"Service.fragmentNodes":    "a backup settings change recomposes every node holding any app's fragment",
 	"Service.planDomain":       "a domain move must not clash with any app's host on the ingress node",
+	"Service.checkBoundaries":  "a pinned subnet must not overlap a network of any app of another organisation granted the same node (it reads only network subnets)",
+	"Service.hostBoundary":     "a host must not be served by any app of another organisation on the ingress node, and outside the default organisation must be assigned to the deploying one (it reads only hosts)",
 
 	// The scheduler and the node ring act for the spec's author.
 	"Service.JobTick":      "the scheduler fires every app's jobs",

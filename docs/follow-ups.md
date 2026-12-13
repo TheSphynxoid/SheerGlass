@@ -325,6 +325,25 @@ listed.
 
 ## Organisations
 
+- **An organisation other than the default serves only assigned hosts
+  (v0.16.0).** Until custom domains exist (an organisation's own domain,
+  verified by a CNAME or TXT record pointing at the box), a deploy or
+  `domain set` outside the default organisation is refused any host an
+  operator did not assign to it, even in a zone of its own Cloudflare
+  account and even with Cloudflare off. Fix: custom domains.
+- **Subnet and host checks read stored fragments, not Docker.** The
+  boundary checks compare a pinned subnet with the networks of other
+  organisations' stored fragments on the node (and `sg-edge` on the
+  ingress node only), and a host with the routes of other organisations'
+  apps on the ingress node. A network Docker holds outside SheerGlass, an
+  app's subnet on a node that later becomes the ingress node, or a route
+  of an app off the ingress node after `ingress.node` moves, is not
+  checked. Fix, if it matters: check `ingress.node` and
+  `ingress.edge_subnet` saves against the stored fragments.
+- **A zone listed before v0.16.0 by two organisations stays listed.** A
+  `cloudflare.zones` save refuses only an entry the organisation adds;
+  one both organisations already listed is kept by each. Fix: the
+  pre-release box check lists them; an operator removes one.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no

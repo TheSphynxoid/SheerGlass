@@ -89,6 +89,12 @@ type errDeployRetry struct{ msg string }
 
 func (e errDeployRetry) Error() string { return e.msg }
 
+// errDeployConflict is a deploy refused inside its transaction for what
+// another organisation holds (checkBoundaries).
+type errDeployConflict struct{ msg string }
+
+func (e errDeployConflict) Error() string { return e.msg }
+
 // errDeployInvalid is a deploy refused inside its transaction for its
 // spec (audited as deploy.failed once the transaction is rolled back).
 type errDeployInvalid struct{ msg string }
@@ -326,6 +332,15 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return fail(err.Error())
 	}
+	// What the app pins and serves stays within its organisation: a host
+	// of another's (or, outside the default organisation, one no operator
+	// assigned to it), a subnet overlapping another's network on a shared
+	// node or the box's edge network. Checked again in the transaction.
+	if msg, err := s.checkBoundaries(ctx, s.st, a.Org, sp, frags); err != nil {
+		return DeployResponse{}, err
+	} else if msg != "" {
+		return failKind(KindConflict, msg)
+	}
 	// Composition, and the routes a new domain must not clash with, span
 	// every app of the organisation.
 	all := s.systemScope(a.Org)
@@ -450,6 +465,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return errDeployRetry{fmt.Sprintf("node %s is no longer granted to this organisation; deploy again", nodeNames[nodeID])}
 			}
 		}
+		// Another organisation's deploy committed since the check above may
+		// have taken a host or a subnet.
+		if msg, err := s.checkBoundaries(ctx, tx, a.Org, sp, frags); err != nil {
+			return err
+		} else if msg != "" {
+			return errDeployConflict{msg}
+		}
 		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes)
 		if err != nil {
 			return err
@@ -540,11 +562,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return err
 	})
 	var retry errDeployRetry
+	var conflict errDeployConflict
 	var invalid errDeployInvalid
 	var forbidden errDeployForbidden
 	switch {
 	case errors.As(err, &retry):
 		return failKind(KindConflict, retry.msg)
+	case errors.As(err, &conflict):
+		return failKind(KindConflict, conflict.msg)
 	case errors.As(err, &forbidden):
 		return failKind(KindForbidden, forbidden.msg)
 	case errors.As(err, &invalid):

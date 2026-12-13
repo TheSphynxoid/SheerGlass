@@ -309,6 +309,10 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			r2, err2 := sc.Runs(ctx, "a2", "job", 10)
 			return []result{res(err1, r1), res(err2, r2)}
 		},
+		"AssignedHosts": func(sc *Scoped) []result {
+			hs, err := sc.AssignedHosts(ctx)
+			return []result{res(err, hs)}
+		},
 		"NodeUse": func(sc *Scoped) []result {
 			// Each app holds one fragment, run, import and request on each
 			// node, in each organisation, under the same names: only the
@@ -588,6 +592,7 @@ func seedLeakWorld(t *testing.T) *Store {
 		org := mk("org")
 		exec(`INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash,app_id) VALUES(?,?,'x','org.x',?,'{}',1,'','','')`, o, seq, org)
 		exec(`INSERT INTO secret_data_keys(org_id,wrapped,created_at) VALUES(?,?,1)`, o, []byte(org))
+		exec(`INSERT INTO host_assignments(host,subtree,org_id,created_at,created_by) VALUES(?,1,?,1,?)`, org+"-host", o, org+"-host-by")
 		exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,'k',?,1,'x')`, o, `"`+org+`"`)
 		exec(`INSERT INTO members(org_id,account_id,role) VALUES(?,'shared',?)`, o, org+"-role")
 		exec(`INSERT INTO members(org_id,account_id,role) VALUES(?,?,?)`, o, o+"only", org+"-only-role")
