@@ -512,11 +512,13 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 			if !looksLikeSQL(q) {
 				return
 			}
-			// A node handle's INSERT writes org_id as @org (checked against
-			// the node's grants) and names @sg_node, not @sg_node_orgs.
-			if toks := sqlTokens(q); len(ownedTablesIn(q)) > 0 && countParam(toks, markOrg) == 0 &&
-				countParam(toks, markNodeOrgs) == 0 && countParam(toks, markNode) == 0 {
-				add("sql", "SQL names owned table "+ownedTablesIn(q)[0]+" without "+markOrg+", "+markNodeOrgs+" or "+markNode)
+			// A node handle's statement carries @sg_node_orgs, but for an
+			// INSERT, which writes org_id as @org (checked against the
+			// node's grants).
+			toks := sqlTokens(q)
+			nodeInsert := len(toks) > 0 && toks[0].is("insert") && countParam(toks, "@org") > 0
+			if len(ownedTablesIn(q)) > 0 && countParam(toks, markOrg) == 0 && countParam(toks, markNodeOrgs) == 0 && !nodeInsert {
+				add("sql", "SQL names owned table "+ownedTablesIn(q)[0]+" without "+markOrg+" or "+markNodeOrgs+" (or, an INSERT, @org)")
 			}
 		}
 		ast.Inspect(body, func(n ast.Node) bool {

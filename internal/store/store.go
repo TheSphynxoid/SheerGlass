@@ -56,9 +56,10 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if slices.Contains(applied, sharedNodesMigration) {
+		// Best effort: the migration is committed; a failed report must not
+		// keep the store from opening (and would not run again).
 		if err := s.logSkippedObjects(context.Background()); err != nil {
-			db.Close()
-			return nil, err
+			log.Printf("sheerglassd: store: migration 0021's report of unrecorded object names failed: %v", err)
 		}
 	}
 	if err := s.FillOrgPrefixes(context.Background()); err != nil {
@@ -160,8 +161,9 @@ const sharedNodesMigration = 21
 // logSkippedObjects logs, once migration 0021 has run, each object a
 // stored fragment names with its app's legacy prefix that the migration
 // could not record for that app: its name was another app's too (app a's
-// b-c and app a-b's c are both sg-a-b-c). Its app's next deploy records
-// it. The line names objects only, for the box's operator.
+// b-c and app a-b's c are both sg-a-b-c). The object keeps its legacy
+// name, unrecorded for that app. The line names objects only, for the box's
+// operator.
 func (s *Store) logSkippedObjects(ctx context.Context) error {
 	rows, err := s.q.QueryContext(ctx, `SELECT DISTINCT o.kind, o.name FROM (
 			SELECT f.org_id, f.app, 'container' AS kind, json_extract(e.value, '$.name') AS name
@@ -196,7 +198,7 @@ func (s *Store) logSkippedObjects(ctx context.Context) error {
 	}
 	if len(skipped) > 0 {
 		log.Printf("sheerglassd: store: migration 0021 left %d object name(s) unrecorded, each another app's too; "+
-			"each is recorded at its app's next deploy: %s", len(skipped), strings.Join(skipped, ", "))
+			"each is kept by its legacy name, not recorded for its app: %s", len(skipped), strings.Join(skipped, ", "))
 	}
 	return nil
 }

@@ -69,6 +69,9 @@ func (s *Service) nodeScope(p principal) *store.NodeScoped {
 	return s.st.ForNode(p.nodeID)
 }
 
+// errNodeOrg is nodeOrg's refusal of a node with no grant or several.
+var errNodeOrg = errors.New("api: a node needs exactly one organisation")
+
 // nodeOrg is the one organisation node nodeID is granted to: what a node
 // handler acted for while a node had one organisation. A node with no
 // grant, or with several, is an error naming neither. Temporary: A2b Task
@@ -80,7 +83,7 @@ func (s *Service) nodeOrg(ctx context.Context, nodeID string) (string, error) {
 		return "", fmt.Errorf("api: node %s grants: %w", nodeID, err)
 	}
 	if len(orgs) != 1 {
-		return "", fmt.Errorf("api: node %s is granted to %d organisations, not one", nodeID, len(orgs))
+		return "", fmt.Errorf("%w: node %s is granted to %d organisations, not one", errNodeOrg, nodeID, len(orgs))
 	}
 	return orgs[0], nil
 }

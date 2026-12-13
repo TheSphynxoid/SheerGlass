@@ -147,12 +147,23 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		// A node's name is the box's: free across every organisation,
 		// unless the token was minted to replace it.
 		id, err := tx.NodeIDByName(ctx, req.Node.Name)
+		fresh := false
 		switch {
 		case err == nil && replace != req.Node.Name:
 			return errNameTaken{fmt.Sprintf("node %q is already registered; to replace it, mint a token with "+
 				"`sheerglassd join-token --replace %s`", req.Node.Name, req.Node.Name)}
+		case err == nil:
+			// A replace token re-binds only a node granted to its own
+			// organisation (the grant may have ended since it was minted).
+			grants, err := tx.NodeGrants(ctx, id)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(grants, org) {
+				return errNameTaken{fmt.Sprintf("this join token may not re-register node %q", req.Node.Name)}
+			}
 		case errors.Is(err, store.ErrNotFound):
-			id = newID
+			id, fresh = newID, true
 		case err != nil:
 			return err
 		}
@@ -162,10 +173,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		if err := tx.UpsertNode(ctx, toStoreNode(id, req.Node, time.Now())); err != nil {
 			return err
 		}
-		// The node is granted to the token's organisation (a re-registered
-		// node keeps the grants it has).
-		if err := tx.GrantNode(ctx, id, org, "node:"+req.Node.Name, time.Now()); err != nil {
-			return err
+		// A new node is granted to the token's organisation; a re-registered
+		// node keeps its grants, and gains none.
+		if fresh {
+			if err := tx.GrantNode(ctx, id, org, "node:"+req.Node.Name, time.Now()); err != nil {
+				return err
+			}
 		}
 		// A registration is a new machine: it replaces any earlier key (and
 		// clears it when this one sent none).

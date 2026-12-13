@@ -190,7 +190,8 @@ func optionalPin(pin string) (string, error) {
 // CreateReplaceJoinToken issues a single-use join token that may re-bind the
 // registered node name node (keeping its id; its old node token stops
 // working). Other join tokens are refused for registered names. A name no
-// node has fails with errNoSuchNode. The audit entry names actor.
+// node of org has (an unknown name, or one only another organisation's
+// node has) fails with errNoSuchNode. The audit entry names actor.
 func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log, org, node, actor, pin string) (string, error) {
 	if org == "" {
 		return "", errors.New("api: org required")
@@ -205,13 +206,17 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 	}
 	tok := joinToken(pin, secret)
 	err = st.Tx(ctx, func(tx *store.Store) error {
-		id, err := tx.NodeIDByName(ctx, node)
-		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: no node named %q is registered", errNoSuchNode, node)
-		}
+		// Only a node granted to org: a name unknown and a name held by
+		// another organisation's node are refused alike.
+		nodes, err := tx.Nodes(ctx, org)
 		if err != nil {
 			return err
 		}
+		i := slices.IndexFunc(nodes, func(n store.Node) bool { return n.Name == node })
+		if i < 0 {
+			return fmt.Errorf("%w: no node named %q is registered", errNoSuchNode, node)
+		}
+		id := nodes[i].ID
 		if err := tx.PutJoinToken(ctx, org, hashToken(tok), time.Now(), node); err != nil {
 			return err
 		}
