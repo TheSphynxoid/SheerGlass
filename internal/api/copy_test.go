@@ -76,7 +76,7 @@ func TestCopyOutPipesAndAudits(t *testing.T) {
 	ctx := context.Background()
 	ch := startCopy(ctx, f, "media", "photos/a.jpg", 0)
 	c := nextCopy(t, f.node, f.nodeID)
-	if !strings.HasPrefix(c.ID, "cp-") || c.Volume.Name != "sg-galerie-media" || c.Volume.Path != org+"/galerie/media" ||
+	if !strings.HasPrefix(c.ID, "cp-") || c.Volume.Name != objName(t, f.st, org, "galerie", "media") || c.Volume.Path != org+"/galerie/media" ||
 		c.Path != "photos/a.jpg" || c.Max != DefaultCopyMax {
 		t.Errorf("copy %+v", c)
 	}

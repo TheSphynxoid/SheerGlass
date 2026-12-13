@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 const dnsCaddyImage = "registry.example/caddy-cloudflare:2"
@@ -222,7 +223,13 @@ func TestPlatformNamesCannotBeAppNames(t *testing.T) {
 	if _, err := enablePublic(t, f, "direct"); err != nil {
 		t.Fatal(err)
 	}
-	// An app named to collide: container sg-caddy-public, volume sg-caddy-data.
+	// An app named to collide, in the legacy form: container sg-caddy-public,
+	// volume sg-caddy-data. A new app's names carry the prefix; one that
+	// keeps the legacy form (it lost its names in a clash) does not.
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(),
+		`INSERT INTO apps(id, org_id, name, created_at, names) VALUES('id-caddy', ?, 'caddy', 1, 'legacy')`, org); err != nil {
+		t.Fatal(err)
+	}
 	spec := `name: caddy
 services:
   public:

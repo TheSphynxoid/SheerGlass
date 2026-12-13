@@ -111,6 +111,26 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			}
 			return out
 		},
+		"Objects": func(sc *Scoped) []result {
+			a1, err1 := sc.Objects(ctx, "a1")
+			a2, err2 := sc.Objects(ctx, "a2")
+			return []result{res(err1, a1), res(err2, a2)}
+		},
+		"AppNames": func(sc *Scoped) []result {
+			a1, err1 := sc.AppNames(ctx, "a1")
+			a2, err2 := sc.AppNames(ctx, "a2")
+			return []result{res(err1, a1), res(err2, a2)}
+		},
+		"RecordObjects": func(sc *Scoped) []result {
+			// The other organisation's names are taken: refused without
+			// naming them; the other app's rows are not the handle's to write.
+			taken := sc.RecordObjects(ctx, "a1", []Object{{Kind: "container", Ref: "other", Name: "canary-o2-a1-object"}})
+			if taken != nil && !errors.Is(taken, ErrNameTaken) {
+				taken = fmt.Errorf("want ErrNameTaken: %w", taken)
+			}
+			return []result{res(taken),
+				res(sc.RecordObjects(ctx, "a2", []Object{{Kind: "volume", Ref: "new", Name: "new-a2-volume"}}))}
+		},
 		"AppIDByName": func(sc *Scoped) []result {
 			a1, err1 := sc.AppIDByName(ctx, "a1")
 			a2, err2 := sc.AppIDByName(ctx, "a2")
@@ -386,6 +406,16 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 		"FinishImport": func(nc *NodeScoped) []result {
 			return []result{res(nc.FinishImport(ctx, "imp-a1-"+other(nc), true, "", "{}", at)), res(nc.FinishImport(ctx, "imp-a2-"+other(nc), true, "", "{}", at))}
 		},
+		"ObjectOwners": func(nc *NodeScoped) []result {
+			var all []string
+			for _, o := range leakOrgs {
+				for _, a := range leakApps {
+					all = append(all, "canary-"+o+"-"+a+"-object", "canary-"+o+"-"+a+"-object-next")
+				}
+			}
+			v, err := nc.ObjectOwners(ctx, all)
+			return []result{res(err, v)}
+		},
 		"PutVolumeUsage": func(nc *NodeScoped) []result {
 			out := []result{res(nc.PutVolumeUsage(ctx, "o9", []VolumeUsage{{Name: "new", UsedBytes: 1}}, at))}
 			if nc.Node() == "n1" {
@@ -452,7 +482,9 @@ func seedLeakWorld(t *testing.T) *Store {
 		seq := 1 + 100*oi // o2's backup runs start at 101: o1's next is never past 100
 		for _, a := range leakApps {
 			id := "id-" + o + "-" + a
-			exec(`INSERT INTO apps(id,org_id,name,created_at) VALUES(?,?,?,1)`, id, o, a)
+			exec(`INSERT INTO apps(id,org_id,name,created_at,names) VALUES(?,?,?,1,?)`, id, o, a, mk(a+"-names"))
+			exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,next_name,created_at) VALUES(?,?,'container','web',?,?,1)`,
+				o, id, mk(a+"-object"), mk(a+"-object-next"))
 			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,1,?,?,1)`, o, a, []byte(mk(a+"-spec")), mk(a))
 			exec(`INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,'p',?,'x',1)`, o, a, mk(a+"-override"))
 			exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)

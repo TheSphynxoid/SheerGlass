@@ -16,6 +16,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
@@ -52,9 +53,9 @@ func overviewNode(t *testing.T, f *secretsFixture) (*api.Client, string) {
 		t.Fatal("galerie has no volume")
 	}
 	if err := c.Report(ctx, n.ID, api.Report{Generation: a.Generation, Volumes: vols, Containers: []api.ContainerState{
-		{Name: "sg-galerie-api", State: "running", Health: "healthy"},
-		{Name: "sg-galerie-web", State: "running"},
-		{Name: "sg-galerie-caddy", State: "restarting"},
+		{Name: galerieName(t, f, "api"), State: "running", Health: "healthy"},
+		{Name: galerieName(t, f, "web"), State: "running"},
+		{Name: galerieName(t, f, "caddy"), State: "restarting"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -567,4 +568,15 @@ func TestAppStatusBadgeMatchesDerivedStatus(t *testing.T) {
 			t.Errorf("%s: badge = %v %q, want %v %q", c.status, kind, word, c.kind, c.word)
 		}
 	}
+}
+
+// galerieName is the name galerie's object rest gets in the fixture's
+// organisation (its prefix's form).
+func galerieName(t *testing.T, f *secretsFixture, rest string) string {
+	t.Helper()
+	o, err := f.st.Org(context.Background(), fixtureOrg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names.Object(o.Prefix, "galerie", rest)
 }

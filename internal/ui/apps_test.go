@@ -81,7 +81,7 @@ func TestAppPage(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"sg-galerie-api", "sg-galerie-caddy", // containers
+		galerieName(t, f, "api"), galerieName(t, f, "caddy"), // containers
 		d.Deployments[0].ID,         // deployment history
 		"STORAGE_ROOT", "Spec file", // env with its source
 		"SESSION_SECRET", "DB_PASSWORD", // secrets by name
@@ -623,8 +623,8 @@ func TestAppPageShowsOlderBuild(t *testing.T) {
 		t.Fatalf("poll: %+v, %v", ans, err)
 	}
 	rep := api.Report{Generation: ans.Assignment.Generation, Containers: []api.ContainerState{
-		{Name: "sg-galerie-api", State: "running", Health: "healthy", BuildVersion: 1},
-		{Name: "sg-galerie-web", State: "running", BuildVersion: 2},
+		{Name: galerieName(t, f, "api"), State: "running", Health: "healthy", BuildVersion: 1},
+		{Name: galerieName(t, f, "web"), State: "running", BuildVersion: 2},
 	}}
 	if err := c.Report(ctx, id, rep); err != nil {
 		t.Fatal(err)

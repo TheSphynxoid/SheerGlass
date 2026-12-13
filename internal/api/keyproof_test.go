@@ -176,7 +176,7 @@ func TestRotationReSealsToTheNewKey(t *testing.T) {
 		t.Fatalf("SealedTo %s, want the new key %s", a.SealedTo, k2.KeyID())
 	}
 	opened := openedCopy(t, a, k2)
-	if c, _ := container(opened, "sg-galerie-api"); c.Env["SESSION_SECRET"] != sessionSecret {
+	if c, _ := container(opened, objName(t, f.st, org, "galerie", "api")); c.Env["SESSION_SECRET"] != sessionSecret {
 		t.Error("the new key does not open the secret")
 	}
 	// The old key no longer gets a challenge it can open.

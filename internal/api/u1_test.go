@@ -43,7 +43,7 @@ func rollingBox(t *testing.T) (*fixture, int64) {
 	}
 	_, g := f.storedBody(t)
 	a := rollOn(t, f, g)
-	for _, n := range []string{ingress.CaddyName, ingress.CloudflaredName, "sg-shop-web", "sg-blog-web"} {
+	for _, n := range []string{ingress.CaddyName, ingress.CloudflaredName, objName(t, f.st, org, "shop", "web"), objName(t, f.st, org, "blog", "web")} {
 		if _, ok := container(a, n); !ok {
 			t.Fatalf("no %s in %v", n, containerNames(a))
 		}
@@ -108,7 +108,7 @@ func TestUpgradeKeepsEveryHash(t *testing.T) {
 			t.Errorf("%s: build version %d, label %q after shop's deploy, want %d", c.Name, c.BuildVersion, c.Labels[resolve.LabelBuildVersion], want)
 		}
 	}
-	if _, ok := container(storedPlain(t, f), "sg-shop-web"); !ok {
+	if _, ok := container(storedPlain(t, f), objName(t, f.st, org, "shop", "web")); !ok {
 		t.Fatalf("no sg-shop-web in %v", containerNames(storedPlain(t, f)))
 	}
 }
@@ -129,7 +129,7 @@ func TestNewExposedAppKeepsCaddyHash(t *testing.T) {
 	if caddy.ConfigHash != caddy0.ConfigHash {
 		t.Errorf("caddy's config hash moved: %q -> %q", caddy0.ConfigHash, caddy.ConfigHash)
 	}
-	if !slices.Contains(caddy.Networks, "sg-news-default") || slices.Contains(caddy0.Networks, "sg-news-default") {
+	if !slices.Contains(caddy.Networks, objName(t, f.st, org, "news", "default")) || slices.Contains(caddy0.Networks, objName(t, f.st, org, "news", "default")) {
 		t.Errorf("caddy's networks %v, were %v", caddy.Networks, caddy0.Networks)
 	}
 }

@@ -1,0 +1,80 @@
+package names
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestObjectNames(t *testing.T) {
+	if got := Object("k3f9q2", "galerie", "web"); got != "sg-k3f9q2-galerie-web" {
+		t.Errorf("Object = %q", got)
+	}
+	if got := Run("k3f9q2", "galerie", "rn-ab12"); got != "sg-k3f9q2-galerie_run_ab12" {
+		t.Errorf("Run = %q", got)
+	}
+	if got := Object("", "galerie", "web"); got != "sg-galerie-web" {
+		t.Errorf("legacy Object = %q", got)
+	}
+	if got := Run("", "galerie", "rn-ab12"); got != "sg-galerie_run_ab12" {
+		t.Errorf("legacy Run = %q", got)
+	}
+}
+
+func TestTableReadsRecords(t *testing.T) {
+	if _, err := NewTable("", "galerie", nil); err == nil {
+		t.Error("NewTable with no prefix: want an error")
+	}
+	tb, err := NewTable("k3f9q2", "galerie", []Recorded{
+		{Kind: Container, Ref: "web", Name: "sg-galerie-web"},
+		{Kind: Volume, Ref: "media", Name: "sg-galerie-media", NextName: "sg-k3f9q2-galerie-media"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tb.Name(Container, "web"); got != "sg-galerie-web" {
+		t.Errorf("Name(web) = %q, want the recorded sg-galerie-web", got)
+	}
+	if got := tb.Prior(Container, "web"); got != "" {
+		t.Errorf("Prior(web) = %q, want none", got)
+	}
+	if got := tb.Name(Container, "worker"); got != "sg-k3f9q2-galerie-worker" {
+		t.Errorf("Name(worker) = %q", got)
+	}
+	// A volume and a container of one ref are two objects.
+	if got := tb.Name(Volume, "web"); got != "sg-k3f9q2-galerie-web" {
+		t.Errorf("Name(volume web) = %q", got)
+	}
+	if got, want := tb.Made(), []Recorded{
+		{Kind: Container, Ref: "worker", Name: "sg-k3f9q2-galerie-worker"},
+		{Kind: Volume, Ref: "web", Name: "sg-k3f9q2-galerie-web"},
+	}; !slices.Equal(got, want) {
+		t.Errorf("Made = %v, want %v", got, want)
+	}
+	if got := tb.Name(Volume, "media"); got != "sg-k3f9q2-galerie-media" {
+		t.Errorf("Name(media) = %q, want its NextName", got)
+	}
+	if got := tb.Prior(Volume, "media"); got != "sg-galerie-media" {
+		t.Errorf("Prior(media) = %q, want sg-galerie-media", got)
+	}
+	if got := tb.Run("rn-ab12"); got != "sg-k3f9q2-galerie_run_ab12" {
+		t.Errorf("Run = %q", got)
+	}
+}
+
+// An app that lost its names in a clash keeps the legacy form for every
+// object, and makes nothing to record.
+func TestLegacyTableNeverPrefixes(t *testing.T) {
+	tb := NewLegacyTable("shop", nil)
+	if got := tb.Name(Container, "web"); got != "sg-shop-web" {
+		t.Errorf("Name(web) = %q, want sg-shop-web", got)
+	}
+	if got := tb.Name(Network, "default"); got != "sg-shop-default" {
+		t.Errorf("Name(default) = %q", got)
+	}
+	if got := tb.Run("rn-ab12"); got != "sg-shop_run_ab12" {
+		t.Errorf("Run = %q", got)
+	}
+	if m := tb.Made(); len(m) != 0 {
+		t.Errorf("Made = %v, want none", m)
+	}
+}

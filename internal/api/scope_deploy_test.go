@@ -104,7 +104,7 @@ func TestDeployPathStaysInScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	yBefore := containersOf(t, asg, "sg-y-")
+	yBefore := containersOf(t, asg, r.yPre)
 	if yBefore == "" {
 		t.Fatal("the node runs none of y's containers")
 	}
@@ -126,11 +126,11 @@ func TestDeployPathStaysInScope(t *testing.T) {
 	if after.Generation <= asg.Generation {
 		t.Fatalf("generation %d after the deploy, %d before", after.Generation, asg.Generation)
 	}
-	if got := containersOf(t, after, "sg-y-"); got != yBefore {
+	if got := containersOf(t, after, r.yPre); got != yBefore {
 		t.Errorf("y's containers changed with x's deploy:\nbefore\n%s\nafter\n%s", yBefore, got)
 	}
-	if !strings.Contains(containersOf(t, after, "sg-x-web"), "nginx:1.28") {
-		t.Errorf("x's web is not the deployed image: %s", containersOf(t, after, "sg-x-"))
+	if !strings.Contains(containersOf(t, after, r.xPre+"web"), "nginx:1.28") {
+		t.Errorf("x's web is not the deployed image: %s", containersOf(t, after, r.xPre))
 	}
 	if got := dumpRows(t, db, `SELECT DISTINCT app FROM app_fragments WHERE deployment=?`, res.DeploymentID); got != "x\n" {
 		t.Errorf("the deploy's fragment rows are of %q, want x alone", got)
@@ -258,7 +258,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	for _, v := range a.Volumes {
 		n[v.Name]++
 	}
-	if n["sg-x-web"] != 1 || n["sg-y-web"] != 1 || n["sg-x-media"] != 1 || n["sg-y-media"] != 1 {
+	if n[r.xPre+"web"] != 1 || n[r.yPre+"web"] != 1 || n[r.xPre+"media"] != 1 || n[r.yPre+"media"] != 1 || n["sg-x-web"] != 0 {
 		t.Errorf("compose: %v, want x's and y's once each", n)
 	}
 
@@ -343,8 +343,8 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	}
 
 	// volumeUsed and appVolumes: x's use, not shop's 777777.
-	if used, ok, err := svc.volumeUsed(ctx, dee, "sg-x-media"); err != nil || !ok || used != xVolumeUse {
-		t.Errorf("volumeUsed(dee, sg-x-media) = %d %v %v, want %d", used, ok, err, xVolumeUse)
+	if used, ok, err := svc.volumeUsed(ctx, dee, r.xPre+"media"); err != nil || !ok || used != xVolumeUse {
+		t.Errorf("volumeUsed(dee, x's media) = %d %v %v, want %d", used, ok, err, xVolumeUse)
 	}
 	vs, err := svc.appVolumes(ctx, dee, "x")
 	if err != nil || len(vs) == 0 {
@@ -374,7 +374,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		t.Fatalf("logContainers(dee, x) = %v, %v", cs, err)
 	}
 	for _, c := range cs[node] {
-		if !strings.HasPrefix(c.Name, "sg-x-") {
+		if !strings.HasPrefix(c.Name, r.xPre) {
 			t.Errorf("logContainers(dee, x) reads %s", c.Name)
 		}
 	}
@@ -391,7 +391,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(context.Background(), `UPDATE node_reports SET body=? WHERE node_id=?`,
-		`{"containers":[{"name":"sg-x-web","state":"running"},{"name":"sg-y-web","state":"running"}]}`, node); err != nil {
+		`{"containers":[{"name":"`+r.xPre+`web","state":"running"},{"name":"`+r.yPre+`web","state":"running"}]}`, node); err != nil {
 		t.Fatal(err)
 	}
 	keys := func(sc *store.Scoped) string {

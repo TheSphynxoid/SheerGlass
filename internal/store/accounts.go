@@ -87,7 +87,9 @@ func isUnique(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
-// allocPrefix picks a prefix no other organisation and no app uses.
+// allocPrefix picks a prefix no other organisation uses and that no
+// object name can be read as: no app is called p or p-<x> (whose legacy
+// names start sg-p-), and no recorded object name starts sg-p-.
 func (s *Store) allocPrefix(ctx context.Context) (string, error) {
 	for range maxPrefixTries {
 		p, err := newPrefix()
@@ -96,7 +98,11 @@ func (s *Store) allocPrefix(ctx context.Context) (string, error) {
 		}
 		var n int
 		err = s.q.QueryRowContext(ctx, `SELECT
-			(SELECT COUNT(*) FROM orgs WHERE prefix=?) + (SELECT COUNT(*) FROM specs WHERE app=?)`, p, p).Scan(&n)
+			(SELECT COUNT(*) FROM orgs WHERE prefix=@p)
+			+ (SELECT COUNT(*) FROM specs WHERE app=@p OR substr(app, 1, length(@p)+1)=@p||'-')
+			+ (SELECT COUNT(*) FROM apps WHERE name=@p OR substr(name, 1, length(@p)+1)=@p||'-')
+			+ (SELECT COUNT(*) FROM objects WHERE substr(name, 1, length(@p)+4)='sg-'||@p||'-'
+				OR substr(next_name, 1, length(@p)+4)='sg-'||@p||'-')`, sql.Named("p", p)).Scan(&n)
 		if err != nil {
 			return "", err
 		}

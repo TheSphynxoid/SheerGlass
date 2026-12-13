@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/volumeread"
 )
@@ -260,11 +261,18 @@ func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume 
 	if res.Volume == nil {
 		return "", model.VolumeSpec{}, serviceErr(KindInvalid, "resource %q of %s is not a volume", volume, app)
 	}
+	rec, _, err := recordedNames(ctx, sc, app)
+	if err != nil {
+		return "", model.VolumeSpec{}, err
+	}
+	want, ok := findRecorded(rec, names.Volume, volume)
+	if !ok {
+		return "", model.VolumeSpec{}, serviceErr(KindNotFound, "volume %q of %s is not deployed on any node: deploy the app first", volume, app)
+	}
 	frags, err := appFragments(ctx, sc, app)
 	if err != nil {
 		return "", model.VolumeSpec{}, err
 	}
-	want := "sg-" + app + "-" + volume
 	for _, fr := range frags {
 		var f model.Assignment
 		if err := json.Unmarshal([]byte(fr.fragment), &f); err != nil {

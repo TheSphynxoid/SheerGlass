@@ -8,12 +8,13 @@ import (
 	"time"
 )
 
-func healthyGalerie(gen int64) Report {
+func healthyGalerie(t *testing.T, f *fixture, gen int64) Report {
+	p := appPrefix(t, f.st, org, "galerie")
 	return Report{Generation: gen, Containers: []ContainerState{
-		{Name: "sg-galerie-api", State: "running", Health: "healthy"},
-		{Name: "sg-galerie-web", State: "running"},
-		{Name: "sg-galerie-caddy", State: "running"},
-		{Name: "sg-galerie-db", State: "running", Health: "healthy"},
+		{Name: p + "api", State: "running", Health: "healthy"},
+		{Name: p + "web", State: "running"},
+		{Name: p + "caddy", State: "running"},
+		{Name: p + "db", State: "running", Health: "healthy"},
 	}}
 }
 
@@ -39,7 +40,7 @@ func TestAppsAndApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.node.Report(ctx, f.nodeID, healthyGalerie(a.Generation)); err != nil {
+	if err := f.node.Report(ctx, f.nodeID, healthyGalerie(t, f, a.Generation)); err != nil {
 		t.Fatal(err)
 	}
 	apps, err = f.owner.Apps(ctx)
@@ -81,7 +82,7 @@ func TestAppsAndApp(t *testing.T) {
 
 	// A container that stops makes the app degraded; an unlisted node
 	// makes it unknown.
-	rep := healthyGalerie(a.Generation)
+	rep := healthyGalerie(t, f, a.Generation)
 	rep.Containers[1].State = "exited"
 	if err := f.node.Report(ctx, f.nodeID, rep); err != nil {
 		t.Fatal(err)

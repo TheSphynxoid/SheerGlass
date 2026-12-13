@@ -11,8 +11,8 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
-	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -178,8 +178,8 @@ type NodeContainer struct {
 }
 
 // appContainerNames maps each container name sc's apps' latest specs
-// define (a service, or a postgres resource, named as ingress.ContainerName
-// does) to its app.
+// define (a service, or a postgres resource, by its recorded name) to its
+// app.
 func appContainerNames(ctx context.Context, sc *store.Scoped) (map[string]string, error) {
 	apps, err := specApps(ctx, sc)
 	if err != nil {
@@ -198,12 +198,20 @@ func appContainerNames(ctx context.Context, sc *store.Scoped) (map[string]string
 		if err != nil {
 			continue
 		}
-		for sn := range a.Services {
-			out[ingress.ContainerName(app, sn)] = app
+		rec, _, err := recordedNames(ctx, sc, app)
+		if err != nil {
+			return nil, err
 		}
-		for rn, r := range a.Resources {
-			if r.Postgres != "" {
-				out[ingress.ContainerName(app, rn)] = app
+		// A container is reported under its recorded name, or under a
+		// pending rename's target once renamed.
+		for _, r := range rec {
+			_, svc := a.Services[r.Ref]
+			if r.Kind != names.Container || !svc && a.Resources[r.Ref].Postgres == "" {
+				continue
+			}
+			out[r.Name] = app
+			if r.NextName != "" {
+				out[r.NextName] = app
 			}
 		}
 	}

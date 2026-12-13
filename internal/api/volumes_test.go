@@ -27,7 +27,7 @@ resources:
 func reportVolumes(t *testing.T, f *fixture, gen int64, vols ...VolumeUsage) {
 	t.Helper()
 	if err := f.node.Report(context.Background(), f.nodeID, Report{Generation: gen,
-		Containers: []ContainerState{{Name: "sg-files-site", State: "running"}}, Volumes: vols}); err != nil {
+		Containers: []ContainerState{{Name: objName(t, f.st, org, "files", "site"), State: "running"}}, Volumes: vols}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -63,13 +63,13 @@ func TestVolumeCapRefusesDeployWhenFull(t *testing.T) {
 	// 90% of the cap: a warning in status; deploys still go through. The
 	// uncapped volume grows without limit.
 	reportVolumes(t, f, a.Generation,
-		VolumeUsage{Name: "sg-files-media", UsedBytes: 9_000_000_000, CapBytes: 10_000_000_000},
-		VolumeUsage{Name: "sg-files-scratch", UsedBytes: 1 << 40})
+		VolumeUsage{Name: objName(t, f.st, org, "files", "media"), UsedBytes: 9_000_000_000, CapBytes: 10_000_000_000},
+		VolumeUsage{Name: objName(t, f.st, org, "files", "scratch"), UsedBytes: 1 << 40})
 	vs := appVolumes(t, f, "files")
-	if v := vs["sg-files-media"]; v.Level != "warn" || v.UsedBytes != 9_000_000_000 || v.CapBytes != 10_000_000_000 {
+	if v := vs[objName(t, f.st, org, "files", "media")]; v.Level != "warn" || v.UsedBytes != 9_000_000_000 || v.CapBytes != 10_000_000_000 {
 		t.Errorf("media = %+v", v)
 	}
-	if v := vs["sg-files-scratch"]; v.Level != "ok" || v.CapBytes != 0 {
+	if v := vs[objName(t, f.st, org, "files", "scratch")]; v.Level != "ok" || v.CapBytes != 0 {
 		t.Errorf("scratch = %+v", v)
 	}
 	if _, err := f.owner.Deploy(ctx, "files", strings.Replace(filesSpec, "1.27", "1.28", 1), nil); err != nil {
@@ -83,31 +83,31 @@ func TestVolumeCapRefusesDeployWhenFull(t *testing.T) {
 	// Full: status says so and a new deploy is refused, naming the volume,
 	// its use and its cap; the assignment is unchanged.
 	reportVolumes(t, f, b.Generation,
-		VolumeUsage{Name: "sg-files-media", UsedBytes: 10_000_000_000, CapBytes: 10_000_000_000})
-	if v := appVolumes(t, f, "files")["sg-files-media"]; v.Level != "full" {
+		VolumeUsage{Name: objName(t, f.st, org, "files", "media"), UsedBytes: 10_000_000_000, CapBytes: 10_000_000_000})
+	if v := appVolumes(t, f, "files")[objName(t, f.st, org, "files", "media")]; v.Level != "full" {
 		t.Errorf("media = %+v", v)
 	}
-	if _, ok := appVolumes(t, f, "files")["sg-files-scratch"]; ok {
+	if _, ok := appVolumes(t, f, "files")[objName(t, f.st, org, "files", "scratch")]; ok {
 		t.Error("a report without scratch still shows it: usage is not replaced per report")
 	}
 	// A full volume the node is not assigned is ignored: it cannot block
 	// another app's deploy.
 	reportVolumes(t, f, b.Generation,
-		VolumeUsage{Name: "sg-files-media", UsedBytes: 10_000_000_000, CapBytes: 10_000_000_000},
-		VolumeUsage{Name: "sg-blog-files", UsedBytes: 5, CapBytes: 1})
+		VolumeUsage{Name: objName(t, f.st, org, "files", "media"), UsedBytes: 10_000_000_000, CapBytes: 10_000_000_000},
+		VolumeUsage{Name: objName(t, f.st, org, "blog", "files"), UsedBytes: 5, CapBytes: 1})
 	var n int
 	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM volume_usage WHERE name='sg-blog-files'`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("unassigned volume stored: %d rows, %v", n, err)
 	}
 	_, err = f.owner.Deploy(ctx, "files", strings.Replace(filesSpec, "1.27", "1.29", 1), nil)
 	wantStatus(t, err, http.StatusBadRequest)
-	for _, want := range []string{"sg-files-media", "10.0 GB"} {
+	for _, want := range []string{objName(t, f.st, org, "files", "media"), "10.0 GB"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
 	e, ok := findEntry(f.auditActions(t), "deploy.failed")
-	if !ok || e.Target != "files" || !strings.Contains(e.Data["error"].(string), "sg-files-media") {
+	if !ok || e.Target != "files" || !strings.Contains(e.Data["error"].(string), objName(t, f.st, org, "files", "media")) {
 		t.Errorf("deploy.failed = %+v (found %v)", e, ok)
 	}
 	if c, err := f.node.Assignment(ctx, f.nodeID, 0); err != nil || c.Generation != b.Generation {

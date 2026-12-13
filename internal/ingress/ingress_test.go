@@ -139,13 +139,17 @@ func TestExposures(t *testing.T) {
 		"worker": {},
 		"hidden": {Expose: &spec.Expose{Port: 1}}, // no domain: not routed
 	}}
-	got := Exposures(a)
+	got := Exposures(a, func(sn string) string { return "sg-k3f9q2-shop-" + sn })
 	want := []Exposed{
-		{Service: "admin", Route: Route{Domain: "admin.example.test", Upstream: "sg-shop-admin:9000"}},
-		{Service: "web", Route: Route{Domain: "shop.example.test", Upstream: "sg-shop-web:8080", LogPaths: true}},
+		{Service: "admin", Route: Route{Domain: "admin.example.test", Upstream: "sg-k3f9q2-shop-admin:9000"}},
+		{Service: "web", Route: Route{Domain: "shop.example.test", Upstream: "sg-k3f9q2-shop-web:8080", LogPaths: true}},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Exposures = %+v, want %+v", got, want)
+	}
+	// Without a namer, the domains alone.
+	if got := Exposures(a, nil); len(got) != 2 || got[0].Route.Upstream != "" || got[1].Route.Domain != "shop.example.test" {
+		t.Errorf("Exposures(nil) = %+v", got)
 	}
 }
 

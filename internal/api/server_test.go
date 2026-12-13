@@ -21,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -37,10 +38,10 @@ const (
 
 type fakeDriver struct{}
 
-func (fakeDriver) Containers(_ context.Context, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
-	vol := "sg-" + app + "-" + name + "-data"
+func (fakeDriver) Containers(_ context.Context, nm *names.Table, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+	vol := nm.Name(names.Volume, name+"-data")
 	return []model.Container{{
-			Name:      "sg-" + app + "-" + name,
+			Name:      nm.Name(names.Container, name),
 			Image:     "postgres:" + r.Postgres,
 			Env:       map[string]string{"POSTGRES_PASSWORD": dbPassword},
 			SecretEnv: []string{"POSTGRES_PASSWORD"},
@@ -49,8 +50,9 @@ func (fakeDriver) Containers(_ context.Context, org, app, name string, r spec.Re
 		[]model.VolumeSpec{{Name: vol, Path: org + "/" + app + "/" + name}}, nil
 }
 
-func (fakeDriver) Outputs(_ context.Context, _, app, name string, _ spec.Resource) (map[string]data.Output, error) {
-	host := "sg-" + app + "-" + name
+// Outputs are the postgres driver's: the resource is reached by its name.
+func (fakeDriver) Outputs(_ context.Context, _ *names.Table, _, app, name string, _ spec.Resource) (map[string]data.Output, error) {
+	host := name
 	return map[string]data.Output{
 		"url":      {Value: "postgres://" + app + ":" + dbPassword + "@" + host + ":5432/" + app, Secret: true},
 		"host":     {Value: host},
@@ -279,7 +281,7 @@ func TestDeployCreatesAssignmentAndAudit(t *testing.T) {
 	if a == nil || a.Generation < 1 || a.NodeID != f.nodeID {
 		t.Fatalf("assignment = %+v", a)
 	}
-	for _, n := range []string{"sg-galerie-api", "sg-galerie-web", "sg-galerie-caddy", "sg-galerie-db"} {
+	for _, n := range []string{objName(t, f.st, org, "galerie", "api"), objName(t, f.st, org, "galerie", "web"), objName(t, f.st, org, "galerie", "caddy"), objName(t, f.st, org, "galerie", "db")} {
 		if !slices.Contains(containerNames(a), n) {
 			t.Errorf("assignment lacks %s: %v", n, containerNames(a))
 		}
@@ -331,18 +333,18 @@ func TestAssignmentIsUnionOfApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := containerNames(a)
-	if !slices.Contains(names, "sg-blog-site") || !slices.Contains(names, "sg-galerie-api") {
+	if !slices.Contains(names, objName(t, f.st, org, "blog", "site")) || !slices.Contains(names, objName(t, f.st, org, "galerie", "api")) {
 		t.Fatalf("union lacks an app: %v", names)
 	}
 	// Sorted by app: blog before galerie.
-	if slices.Index(names, "sg-blog-site") > slices.Index(names, "sg-galerie-api") {
+	if slices.Index(names, objName(t, f.st, org, "blog", "site")) > slices.Index(names, objName(t, f.st, org, "galerie", "api")) {
 		t.Errorf("containers not ordered by app: %v", names)
 	}
 	var nets []string
 	for _, n := range a.Networks {
 		nets = append(nets, n.Name)
 	}
-	if !slices.Contains(nets, "sg-blog-default") || !slices.Contains(nets, "sg-galerie-default") {
+	if !slices.Contains(nets, objName(t, f.st, org, "blog", "default")) || !slices.Contains(nets, objName(t, f.st, org, "galerie", "default")) {
 		t.Errorf("networks = %v", nets)
 	}
 
@@ -360,14 +362,14 @@ func TestAssignmentIsUnionOfApps(t *testing.T) {
 	}
 	var site model.Container
 	for _, c := range b.Containers {
-		if c.Name == "sg-blog-site" {
+		if c.Name == objName(t, f.st, org, "blog", "site") {
 			site = c
 		}
 	}
 	if site.Image != "nginx:1.28" {
 		t.Errorf("blog site image = %q", site.Image)
 	}
-	if len(b.Containers) != len(a.Containers) || !slices.Contains(containerNames(b), "sg-galerie-api") {
+	if len(b.Containers) != len(a.Containers) || !slices.Contains(containerNames(b), objName(t, f.st, org, "galerie", "api")) {
 		t.Errorf("galerie fragment changed: %v", containerNames(b))
 	}
 }
@@ -429,14 +431,14 @@ func TestReportCompletesDeployment(t *testing.T) {
 	}
 	// An older generation does not complete it.
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation - 1,
-		Containers: []ContainerState{{Name: "sg-blog-site", State: "running"}}}); err != nil {
+		Containers: []ContainerState{{Name: objName(t, f.st, org, "blog", "site"), State: "running"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if d := latest(t, f, "blog"); d.State != "running" {
 		t.Fatalf("state after stale report = %q", d.State)
 	}
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation,
-		Containers: []ContainerState{{Name: "sg-blog-site", State: "running", Health: "healthy"}}}); err != nil {
+		Containers: []ContainerState{{Name: objName(t, f.st, org, "blog", "site"), State: "running", Health: "healthy"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if d := latest(t, f, "blog"); d.ID != depID || d.State != "done" || d.FinishedAt.IsZero() {
@@ -456,7 +458,7 @@ func TestReportCompletesDeployment(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: b.Generation,
-		Containers: []ContainerState{{Name: "sg-blog-site", State: "exited", Error: "pull failed"}},
+		Containers: []ContainerState{{Name: objName(t, f.st, org, "blog", "site"), State: "exited", Error: "pull failed"}},
 		Events:     []Event{{Kind: "apply.error", Message: "pull failed"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -871,7 +873,7 @@ func TestHealthCheckedContainerNeedsHealthy(t *testing.T) {
 	}
 	for _, h := range []string{"", "starting", "unhealthy"} {
 		if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation,
-			Containers: []ContainerState{{Name: "sg-blog-site", State: "running", Health: h}}}); err != nil {
+			Containers: []ContainerState{{Name: objName(t, f.st, org, "blog", "site"), State: "running", Health: h}}}); err != nil {
 			t.Fatal(err)
 		}
 		if d := latest(t, f, "blog"); d.State != DeployRunning {
@@ -879,7 +881,7 @@ func TestHealthCheckedContainerNeedsHealthy(t *testing.T) {
 		}
 	}
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation,
-		Containers: []ContainerState{{Name: "sg-blog-site", State: "running", Health: HealthOK}}}); err != nil {
+		Containers: []ContainerState{{Name: objName(t, f.st, org, "blog", "site"), State: "running", Health: HealthOK}}}); err != nil {
 		t.Fatal(err)
 	}
 	if d := latest(t, f, "blog"); d.State != DeployDone {
@@ -903,7 +905,7 @@ func TestReportRaisesGenerationAfterReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, err := f.node.Assignment(ctx, f.nodeID, 7)
-	if err != nil || a == nil || a.Generation != 8 || !slices.Contains(containerNames(a), "sg-blog-site") {
+	if err != nil || a == nil || a.Generation != 8 || !slices.Contains(containerNames(a), objName(t, f.st, org, "blog", "site")) {
 		t.Fatalf("assignment after raise = %+v, %v; want generation 8", a, err)
 	}
 	// A report at or below the stored generation raises nothing.
@@ -989,7 +991,7 @@ func TestContainersUnknownIsNoInformation(t *testing.T) {
 	}
 	// The fragment is still pending: a real report completes it.
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation,
-		Containers: []ContainerState{{Name: "sg-blog-site", State: "running"}}}); err != nil {
+		Containers: []ContainerState{{Name: objName(t, f.st, org, "blog", "site"), State: "running"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if d := latest(t, f, "blog"); d.State != "done" {

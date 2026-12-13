@@ -183,10 +183,10 @@ func TestDeployAddsPlatformIngress(t *testing.T) {
 	if !ok {
 		t.Fatalf("no sg-caddy in %v", containerNames(a))
 	}
-	if !slices.Equal(caddy.Networks, []string{ingress.EdgeNetwork, "sg-galerie-default"}) {
+	if !slices.Equal(caddy.Networks, []string{ingress.EdgeNetwork, objName(t, f.st, org, "galerie", "default")}) {
 		t.Errorf("sg-caddy networks = %v", caddy.Networks)
 	}
-	if len(caddy.Files) != 1 || !strings.Contains(string(caddy.Files[0].Content), `"sg-galerie-caddy:80"`) {
+	if len(caddy.Files) != 1 || !strings.Contains(string(caddy.Files[0].Content), `"`+objName(t, f.st, org, "galerie", "caddy")+`:80"`) {
 		t.Errorf("sg-caddy files = %+v", caddy.Files)
 	}
 	if _, ok := container(a, ingress.CloudflaredName); ok {
@@ -214,10 +214,10 @@ func TestDeployAddsPlatformIngress(t *testing.T) {
 	}
 	caddy2, _ := container(b, ingress.CaddyName)
 	conf := string(caddy2.Files[0].Content)
-	if !strings.Contains(conf, "galerie.example.net") || !strings.Contains(conf, `"sg-shop-web:8080"`) {
+	if !strings.Contains(conf, "galerie.example.net") || !strings.Contains(conf, `"`+objName(t, f.st, org, "shop", "web")+`:8080"`) {
 		t.Errorf("caddy.json lacks a route:\n%s", conf)
 	}
-	if !slices.Equal(caddy2.Networks, []string{ingress.EdgeNetwork, "sg-galerie-default", "sg-shop-default"}) {
+	if !slices.Equal(caddy2.Networks, []string{ingress.EdgeNetwork, objName(t, f.st, org, "galerie", "default"), objName(t, f.st, org, "shop", "default")}) {
 		t.Errorf("sg-caddy networks = %v", caddy2.Networks)
 	}
 	// Domains are unique across apps.
@@ -334,7 +334,7 @@ func TestDNSRefusalIsAWarning(t *testing.T) {
 		t.Errorf("response = %+v", res)
 	}
 	a, err := f.node.Assignment(ctx, f.nodeID, 0)
-	if err != nil || !slices.Contains(containerNames(a), "sg-shop-web") {
+	if err != nil || !slices.Contains(containerNames(a), objName(t, f.st, org, "shop", "web")) {
 		t.Fatalf("deploy rolled back: %v %v", err, a)
 	}
 	e, ok := findEntry(f.auditActions(t), "dns.change")

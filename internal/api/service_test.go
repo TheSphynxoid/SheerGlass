@@ -467,10 +467,10 @@ func TestReportedContainersAndDataVolumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation, Containers: []ContainerState{
-		{Name: "sg-galerie-api", State: "running", Health: "healthy"},
-		{Name: "sg-galerie-web", State: "restarting"},
-		{Name: "sg-galerie-caddy", State: "exited", Error: "boom"},
-		{Name: "sg-galerie-db", State: "running", Health: "unhealthy"},
+		{Name: objName(t, f.st, org, "galerie", "api"), State: "running", Health: "healthy"},
+		{Name: objName(t, f.st, org, "galerie", "web"), State: "restarting"},
+		{Name: objName(t, f.st, org, "galerie", "caddy"), State: "exited", Error: "boom"},
+		{Name: objName(t, f.st, org, "galerie", "db"), State: "running", Health: "unhealthy"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -515,8 +515,8 @@ func TestAppContainerStatesMatchExactNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation, Containers: []ContainerState{
-		{Name: "sg-foo-web", State: "running"},
-		{Name: "sg-foo-bar-web", State: "restarting"},
+		{Name: objName(t, f.st, org, "foo", "web"), State: "running"},
+		{Name: objName(t, f.st, org, "foo", "bar-web"), State: "restarting"},
 		{Name: "sg-otel", State: "running"},
 	}}); err != nil {
 		t.Fatal(err)
@@ -546,7 +546,7 @@ func TestStaleReportsAreNotShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation,
-		Containers: []ContainerState{{Name: "sg-foo-web", State: "running"}}}); err != nil {
+		Containers: []ContainerState{{Name: objName(t, f.st, org, "foo", "web"), State: "running"}}}); err != nil {
 		t.Fatal(err)
 	}
 	svc := f.srv.Service()

@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -78,6 +79,7 @@ type legacyApp struct {
 	specs     map[string]*spec.App // deployment id -> its spec; nil: unreadable
 	outputs   map[string]map[string]data.Output
 	resources map[string][]model.Container
+	names     *names.Table // nil: unreadable
 }
 
 // legacyRow is one stored fragment.
@@ -227,6 +229,9 @@ func (s *Service) recordUnchecked(ctx context.Context, org string, r legacyRow) 
 // of the app is then told exactly.
 func (s *Service) readLegacyApp(ctx context.Context, org, app string) *legacyApp {
 	la := &legacyApp{specs: map[string]*spec.App{}, outputs: map[string]map[string]data.Output{}, resources: map[string][]model.Container{}}
+	if nm, err := s.appNames(ctx, s.systemScope(org), app); err == nil {
+		la.names = nm
+	}
 	if ovr, err := s.systemScope(org).Overrides(ctx, app); err == nil {
 		la.ovr, la.ovrOK = ovr, true
 	}
@@ -333,10 +338,10 @@ func (s *Service) legacyOutputs(ctx context.Context, org, appName string, app *s
 		return outs, nil
 	}
 	res, ok := app.Resources[rn]
-	if !ok || res.Postgres == "" || s.data == nil {
+	if !ok || res.Postgres == "" || s.data == nil || la.names == nil {
 		return nil, fmt.Errorf("resource %q has no outputs", rn)
 	}
-	outs, err := s.data.Outputs(ctx, org, appName, rn, res)
+	outs, err := s.data.Outputs(ctx, la.names, org, appName, rn, res)
 	if err != nil {
 		return nil, fmt.Errorf("resource %q: outputs could not be read", rn)
 	}
@@ -351,10 +356,10 @@ func (s *Service) legacyResource(ctx context.Context, org, appName string, app *
 		return cs, nil
 	}
 	res, ok := app.Resources[rn]
-	if !ok || res.Postgres == "" || s.data == nil {
+	if !ok || res.Postgres == "" || s.data == nil || la.names == nil {
 		return nil, fmt.Errorf("resource %q has no containers", rn)
 	}
-	cs, _, err := s.data.Containers(ctx, org, appName, rn, res)
+	cs, _, err := s.data.Containers(ctx, la.names, org, appName, rn, res)
 	if err != nil {
 		return nil, fmt.Errorf("resource %q: containers could not be read", rn)
 	}

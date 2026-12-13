@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -36,10 +37,10 @@ func (v fakeVault) Resolve(_ context.Context, org, app, name string) (string, er
 
 type fakeDriver struct{ password string }
 
-func (d fakeDriver) Containers(_ context.Context, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
-	vol := "sg-" + app + "-" + name + "-data"
+func (d fakeDriver) Containers(_ context.Context, nm *names.Table, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+	vol := nm.Name(names.Volume, name+"-data")
 	return []model.Container{{
-			Name:   "sg-" + app + "-" + name,
+			Name:   nm.Name(names.Container, name),
 			Image:  "postgres:" + r.Postgres,
 			Env:    map[string]string{"POSTGRES_PASSWORD": d.password},
 			Mounts: []model.Mount{{Volume: vol, ContainerPath: "/var/lib/postgresql/data"}},
@@ -48,8 +49,8 @@ func (d fakeDriver) Containers(_ context.Context, org, app, name string, r spec.
 		[]model.VolumeSpec{{Name: vol, Path: org + "/" + app + "/" + name}}, nil
 }
 
-func (d fakeDriver) Outputs(_ context.Context, _, app, name string, _ spec.Resource) (map[string]data.Output, error) {
-	host := "sg-" + app + "-" + name
+func (d fakeDriver) Outputs(_ context.Context, _ *names.Table, _, app, name string, _ spec.Resource) (map[string]data.Output, error) {
+	host := name
 	return map[string]data.Output{
 		"url":      {Value: "postgres://" + app + ":" + d.password + "@" + host + ":5432/" + app, Secret: true},
 		"host":     {Value: host},
@@ -87,6 +88,7 @@ func input(t *testing.T) Input {
 	return Input{
 		Org:        "default",
 		App:        galerie(t),
+		Names:      names.NewLegacyTable("galerie", nil),
 		Deployment: "dep-1",
 		Images: map[string]string{
 			"api":   "ghcr.io/x/galerie-api@sha256:aaa",

@@ -13,6 +13,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -139,9 +140,14 @@ func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}
 		f := frags[app]
-		for _, e := range ingress.Exposures(a) {
-			name := ingress.ContainerName(app, e.Service)
-			i := slices.IndexFunc(f.Containers, func(c model.Container) bool { return c.Name == name })
+		// The upstream is the service's container as the fragment holds it.
+		for _, e := range ingress.Exposures(a, func(sn string) string {
+			if i := labelled(&f, resolve.LabelService, sn); i >= 0 {
+				return f.Containers[i].Name
+			}
+			return ""
+		}) {
+			i := labelled(&f, resolve.LabelService, e.Service)
 			if i < 0 || len(f.Containers[i].Networks) == 0 {
 				continue // not on this node (refused at deploy)
 			}
@@ -189,7 +195,7 @@ func (p *platform) add(ctx context.Context, all *store.Scoped, rolling bool, a *
 // apps' routes through all, a handle on every app (bound to a deploy's
 // transaction, or not).
 func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
-	exps := ingress.Exposures(a)
+	exps := ingress.Exposures(a, nil)
 	if len(exps) == 0 {
 		return "", nil
 	}
@@ -214,12 +220,11 @@ func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapsho
 		names[n.ID] = n.Name
 	}
 	for _, e := range exps {
-		name := ingress.ContainerName(a.Name, e.Service)
 		for nodeID, f := range frags {
 			if nodeID == ingID {
 				continue
 			}
-			if slices.ContainsFunc(f.Containers, func(c model.Container) bool { return c.Name == name }) {
+			if labelled(f, resolve.LabelService, e.Service) >= 0 {
 				return fmt.Sprintf("service %q exposes %s but is placed on %s; public ingress is on %s in this release",
 					e.Service, e.Route.Domain, names[nodeID], ing), nil
 			}
@@ -371,7 +376,7 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 // domains lists a's exposed domains.
 func domains(a *spec.App) []string {
 	var out []string
-	for _, e := range ingress.Exposures(a) {
+	for _, e := range ingress.Exposures(a, nil) {
 		out = append(out, e.Route.Domain)
 	}
 	return out

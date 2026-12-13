@@ -78,22 +78,23 @@ type Exposed struct {
 	Route   Route
 }
 
-// ContainerName is the container of an app's service.
-func ContainerName(app, service string) string { return "sg-" + app + "-" + service }
-
 // Exposures lists a's services that expose a domain, sorted by domain.
-func Exposures(a *spec.App) []Exposed {
+// container names a service's container (from the app's recorded names or
+// its stored fragment): the route's upstream is that name and the
+// service's port. A nil container leaves Upstream empty, for callers that
+// want the domains alone.
+func Exposures(a *spec.App, container func(service string) string) []Exposed {
 	var out []Exposed
 	for _, sn := range slices.Sorted(maps.Keys(a.Services)) {
 		e := a.Services[sn].Expose
 		if e == nil || e.Domain == "" {
 			continue
 		}
-		out = append(out, Exposed{Service: sn, Route: Route{
-			Domain:   e.Domain,
-			Upstream: ContainerName(a.Name, sn) + ":" + strconv.Itoa(e.Port),
-			LogPaths: e.LogPaths,
-		}})
+		r := Route{Domain: e.Domain, LogPaths: e.LogPaths}
+		if container != nil {
+			r.Upstream = container(sn) + ":" + strconv.Itoa(e.Port)
+		}
+		out = append(out, Exposed{Service: sn, Route: r})
 	}
 	slices.SortFunc(out, func(x, y Exposed) int {
 		switch {

@@ -26,7 +26,7 @@ func galerieRoutes(t *testing.T) []Route {
 		t.Fatal(err)
 	}
 	var routes []Route
-	for _, e := range Exposures(a) {
+	for _, e := range Exposures(a, func(sn string) string { return "sg-galerie-" + sn }) {
 		routes = append(routes, e.Route)
 	}
 	if len(routes) != 1 || routes[0] != (Route{Domain: "galerie.example.net", Upstream: "sg-galerie-caddy:80"}) {

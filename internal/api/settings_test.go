@@ -106,7 +106,7 @@ func TestSizesApplyToNextDeploy(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, gen := storedAssignment(t, f)
-	if api, _ := container(a, "sg-galerie-api"); api.MemoryMB != 512 {
+	if api, _ := container(a, objName(t, f.st, org, "galerie", "api")); api.MemoryMB != 512 {
 		t.Fatalf("api memory = %d before the save", api.MemoryMB)
 	}
 	// A saved sizes replaces the whole map.
@@ -126,7 +126,7 @@ func TestSizesApplyToNextDeploy(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, _ = storedAssignment(t, f)
-	if api, _ := container(a, "sg-galerie-api"); api.MemoryMB != 768 {
+	if api, _ := container(a, objName(t, f.st, org, "galerie", "api")); api.MemoryMB != 768 {
 		t.Errorf("api memory = %d after the next deploy, want 768", api.MemoryMB)
 	}
 }
@@ -304,7 +304,7 @@ func TestSettingsSaveRacingDeployEndsWithNewSettings(t *testing.T) {
 	if c, _ := container(a, ingress.CaddyName); c.Image != "caddy:2.9" {
 		t.Errorf("final sg-caddy image = %s, want caddy:2.9", c.Image)
 	}
-	if _, ok := container(a, "sg-shop-web"); !ok {
+	if _, ok := container(a, objName(t, f.st, org, "shop", "web")); !ok {
 		t.Errorf("shop not deployed: %v", containerNames(a))
 	}
 }
@@ -382,7 +382,7 @@ func TestExposedDomainWithoutCloudflareWarns(t *testing.T) {
 		t.Errorf("warning names the yaml: %q", w)
 	}
 	a, _ := storedAssignment(t, f)
-	if _, ok := container(a, "sg-shop-web"); !ok {
+	if _, ok := container(a, objName(t, f.st, org, "shop", "web")); !ok {
 		t.Errorf("shop not deployed: %v", containerNames(a))
 	}
 }

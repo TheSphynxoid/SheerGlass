@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 )
 
@@ -16,9 +17,13 @@ type Output struct {
 }
 
 // Driver turns a managed resource into containers, volumes and outputs.
+// nm is the app's names table: every container and volume is named
+// through it. An output never carries a container's name: a service
+// reaches the resource by the resource's name, its alias on the app's
+// networks.
 type Driver interface {
-	Containers(ctx context.Context, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error)
-	Outputs(ctx context.Context, org, app, name string, r spec.Resource) (map[string]Output, error)
+	Containers(ctx context.Context, nm *names.Table, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error)
+	Outputs(ctx context.Context, nm *names.Table, org, app, name string, r spec.Resource) (map[string]Output, error)
 }
 
 // noCreateKey marks a context in which a driver must not create anything,

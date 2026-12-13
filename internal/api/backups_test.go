@@ -72,7 +72,7 @@ func TestDeployPlansBackupJobs(t *testing.T) {
 	}
 	db, ok := jobOf(a, "db")
 	wantDB := model.BackupJob{Org: org, App: "galerie", Resource: "db", Kind: model.BackupPostgres,
-		Container: "sg-galerie-db", User: "galerie", Database: "galerie", Schedule: "0 3 * * *",
+		Container: objName(t, f.st, org, "galerie", "db"), User: "galerie", Database: "galerie", Schedule: "0 3 * * *",
 		Targets: []model.BackupTarget{{Name: "local", Repo: "backups/restic", Password: local}}}
 	if !ok || !jobsEqual(db, wantDB) {
 		t.Errorf("db job = %+v, want %+v", db, wantDB)

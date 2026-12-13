@@ -46,6 +46,8 @@ type scopedReads struct {
 	svc   *Service
 	owner Actor
 	dee   Actor
+	// xPre and yPre start x's and y's object names.
+	xPre, yPre string
 	// x's latest deployment; y's records; shop's records.
 	xDep                string
 	yDep, yRun, yImport string
@@ -72,14 +74,15 @@ func newScopedReads(t *testing.T) *scopedReads {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &scopedReads{f: f, svc: svc, owner: OwnerActor(org, SourceCLI)}
+	r := &scopedReads{f: f, svc: svc, owner: OwnerActor(org, SourceCLI),
+		xPre: appPrefix(t, f.st, org, "x"), yPre: appPrefix(t, f.st, org, "y")}
 	var vols []VolumeUsage
 	for _, v := range asg.Volumes {
 		switch {
-		case strings.HasPrefix(v.Name, "sg-x-"):
+		case strings.HasPrefix(v.Name, r.xPre):
 			vols = append(vols, VolumeUsage{Name: v.Name, UsedBytes: xVolumeUse})
 			r.xVolumes++
-		case strings.HasPrefix(v.Name, "sg-y-"):
+		case strings.HasPrefix(v.Name, r.yPre):
 			vols = append(vols, VolumeUsage{Name: v.Name, UsedBytes: yVolumeUse})
 		}
 	}
@@ -87,9 +90,9 @@ func newScopedReads(t *testing.T) *scopedReads {
 		t.Fatalf("x has no volume in %+v", asg.Volumes)
 	}
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: asg.Generation, Volumes: vols, Containers: []ContainerState{
-		{Name: "sg-x-web", State: "running"},
-		{Name: "sg-y-web", State: "running"},
-		{Name: "sg-y-db", State: "running"},
+		{Name: r.xPre + "web", State: "running"},
+		{Name: r.yPre + "web", State: "running"},
+		{Name: r.yPre + "db", State: "running"},
 		{Name: "sg-otel", State: "running"},
 	}}); err != nil {
 		t.Fatal(err)
@@ -200,7 +203,7 @@ func (r *scopedReads) leaks(t *testing.T, what string, v any) string {
 		t.Fatal(err)
 	}
 	s := string(b)
-	for _, m := range []string{`"y"`, `"y/`, ` y/`, `sg-y-`, `y.example.net`, `value-of-y`, `y-disk`,
+	for _, m := range []string{`"y"`, `"y/`, ` y/`, `sg-y-`, r.yPre, `y.example.net`, `value-of-y`, `y-disk`,
 		r.yDep, r.yRun, r.yImport, "shop"} {
 		if strings.Contains(s, m) {
 			t.Errorf("%s names %q: %s", what, m, s)
@@ -256,8 +259,8 @@ func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.leaks(t, "ReportedContainers", cs)
-	if len(cs) != 1 || cs[0].App != "x" || cs[0].Name != "sg-x-web" {
-		t.Errorf("ReportedContainers = %+v, want sg-x-web alone", cs)
+	if len(cs) != 1 || cs[0].App != "x" || cs[0].Name != r.xPre+"web" {
+		t.Errorf("ReportedContainers = %+v, want x's web alone", cs)
 	}
 	if all, err := svc.ReportedContainers(ctx, owner); err != nil || len(all) != 4 {
 		t.Errorf("the owner's ReportedContainers = %+v, %v", all, err)

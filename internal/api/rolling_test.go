@@ -112,7 +112,7 @@ func TestLegacyNodeGetsNoU1Fields(t *testing.T) {
 	noU1Fields(t, body)
 	noneIn(t, "served assignment", body, []string{rollingSecret})
 	frag := fragmentHashes(t, f, "a")
-	c, ok := container(openedCopy(t, a, k), "sg-a-web")
+	c, ok := container(openedCopy(t, a, k), objName(t, f.st, org, "a", "web"))
 	if !ok {
 		t.Fatalf("no web container in %v", containerNames(a))
 	}
@@ -161,7 +161,7 @@ func TestRollingPollRecomposesOnce(t *testing.T) {
 			t.Errorf("%s: prior hash %q, generation %d's %q", c.Name, c.PriorHash, g, before[c.Name])
 		}
 	}
-	if web, _ := container(opened, "sg-a-web"); web.Update != "stop-first" || web.StopGrace == 0 {
+	if web, _ := container(opened, objName(t, f.st, org, "a", "web")); web.Update != "stop-first" || web.StopGrace == 0 {
 		t.Errorf("web: update %q stop grace %v", web.Update, web.StopGrace)
 	}
 	if code, _, body := f.poll(t, g+1, true); code != http.StatusNoContent {
@@ -212,16 +212,16 @@ func TestDeployOnRollingNodeCarriesPriorHash(t *testing.T) {
 		t.Fatalf("poll after deploy: %d %s", code, body)
 	}
 	now := openedCopy(t, a, k)
-	web0, _ := container(first, "sg-a-web")
-	web1, _ := container(now, "sg-a-web")
+	web0, _ := container(first, objName(t, f.st, org, "a", "web"))
+	web1, _ := container(now, objName(t, f.st, org, "a", "web"))
 	if web1.PriorHash == "" || web1.PriorHash != web0.PriorHash {
 		t.Errorf("web prior hash %q, was %q", web1.PriorHash, web0.PriorHash)
 	}
 	if web1.ConfigHash != web0.ConfigHash {
 		t.Errorf("web config hash moved: %q -> %q", web0.ConfigHash, web1.ConfigHash)
 	}
-	b0, _ := container(first, "sg-a-b")
-	b1, ok := container(now, "sg-a-b")
+	b0, _ := container(first, objName(t, f.st, org, "a", "b"))
+	b1, ok := container(now, objName(t, f.st, org, "a", "b"))
 	if !ok {
 		t.Fatalf("no b container in %v", containerNames(now))
 	}

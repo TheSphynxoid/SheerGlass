@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 )
@@ -224,7 +225,7 @@ func TestStoredAssignmentHoldsNoPlaintextSecret(t *testing.T) {
 	if !ok || !slices.Equal(cfd.Sealed, []string{"TUNNEL_TOKEN"}) {
 		t.Errorf("sg-cloudflared sealed = %v (present %v)", cfd.Sealed, ok)
 	}
-	db, ok := container(a, "sg-galerie-db")
+	db, ok := container(a, objName(t, f.st, org, "galerie", "db"))
 	if !ok || !slices.Contains(db.Sealed, "POSTGRES_PASSWORD") {
 		t.Errorf("db container sealed = %v (present %v)", db.Sealed, ok)
 	}
@@ -277,7 +278,7 @@ func TestKeyChangeReSealsAndBumpsGeneration(t *testing.T) {
 		t.Errorf("SealedTo = %q, want the new key %q", a.SealedTo, k2.KeyID())
 	}
 	opened := openedCopy(t, &a, k2)
-	if c, _ := container(opened, "sg-galerie-api"); c.Env["SESSION_SECRET"] != sessionSecret {
+	if c, _ := container(opened, objName(t, f.st, org, "galerie", "api")); c.Env["SESSION_SECRET"] != sessionSecret {
 		t.Error("the new key does not open the secret")
 	}
 }
@@ -391,7 +392,7 @@ func TestRunDeliverySealsVaultAndPendingEnv(t *testing.T) {
 		t.Fatalf("runs %s %v", body, err)
 	}
 	c := nr.Runs[0].Container
-	if c.Name != runContainerName("galerie", info.ID) {
+	if c.Name != names.Run(prefixOf(t, f.st, org), "galerie", info.ID) {
 		t.Fatalf("run container %q", c.Name)
 	}
 	for _, n := range []string{"EXTRA", "SESSION_SECRET", "FOO"} {
@@ -617,7 +618,7 @@ func TestChangedSealedEnvValueRaisesGenerationOnAKeyedNode(t *testing.T) {
 	}
 	noneIn(t, "stored assignment", body, append(secretValues(t, f), rotated))
 	a, _ := f.servedAssignment(t)
-	if c, _ := container(openedCopy(t, a, k), "sg-galerie-api"); c.Env["SESSION_SECRET"] != rotated {
+	if c, _ := container(openedCopy(t, a, k), objName(t, f.st, org, "galerie", "api")); c.Env["SESSION_SECRET"] != rotated {
 		t.Error("the node would not be sent the new secret value")
 	}
 }

@@ -495,6 +495,13 @@ listed.
   resource `b-c` and app `a-b` with resource `c` both give `sg-a-b-c`), so
   one app's figure can include another's. Older than scoped access. Fix:
   stored object names per app (A2b).
+- **An app whose legacy names lost a clash keeps them unrecorded.** At
+  migration 0021 two apps whose legacy names are one name (app `a`'s
+  `b-c` and app `a-b`'s `c`, or two organisations' `shop`) keep the first
+  app's record; the other keeps running under its name, read from its
+  stored fragments, and an app left with no record names every new object
+  in the legacy form without recording it. Fix: record such names when
+  the prefix rename gives the app its own.
 - **A mixed-role member is offered only `read` on the Tokens page.** A
   viewer on the organisation and admin on x gets the organisation's
   scopes first (`TokenChoices`). Fix: offer the scopes of the apps

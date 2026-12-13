@@ -169,9 +169,19 @@ These come before everything else in this guide.
   latest finished run failed or timed out shows in `sheerglass status` as
   `job <app>/<job> failed at <time> (exit <code>): sheerglass runs logs
   <id>`. Removing a job from the spec stops it.
-- **Containers are named `sg-<app>-<service>`**, a database
-  `sg-<app>-<db>`. Volumes live under
-  `/srv/sheerglass/volumes/default/<app>/<volume>`.
+- **Containers are named `sg-<prefix>-<app>-<service>`**, a database
+  `sg-<prefix>-<app>-<db>`, where `<prefix>` is the organisation's
+  six-character prefix; volumes and networks the same way. An app
+  deployed before v0.16.0 keeps the names its objects have
+  (`sg-<app>-<service>`); only its new ones take the prefix. Volumes live
+  under `/srv/sheerglass/volumes/default/<app>/<volume>`.
+- **A service reaches a postgres resource by the resource's name.** Its
+  outputs: `host` is the resource's name (`db` for `resources.db`), its
+  alias on the app's network; `url` is
+  `postgres://<user>:<password>@<db>:5432/<database>?sslmode=disable` (a
+  secret); `port` is 5432; `user` and `database` are the app's name.
+  Before v0.16.0 `host` and `url` named the database's container; an app
+  gets the new values at its next deploy, like any env change.
 - **The settings** (domain, image registry, Cloudflare, ingress, backups,
   telemetry, sizes) live in the database. They are edited with
   `sheerglass settings` or on the UI's Settings pages.

@@ -19,10 +19,10 @@ func olderBuild(t *testing.T, f *fixture) []Warning {
 	return out
 }
 
-// reportWeb reports sg-a-web running at build version bv.
+// reportWeb reports a's web running at build version bv.
 func reportWeb(t *testing.T, f *fixture, g int64, bv int) {
 	t.Helper()
-	rep := Report{Generation: g, Containers: []ContainerState{{Name: "sg-a-web", State: StateRunning, BuildVersion: bv}}}
+	rep := Report{Generation: g, Containers: []ContainerState{{Name: objName(t, f.st, org, "a", "web"), State: StateRunning, BuildVersion: bv}}}
 	if err := f.node.Report(context.Background(), f.nodeID, rep); err != nil {
 		t.Fatal(err)
 	}

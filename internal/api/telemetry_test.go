@@ -60,7 +60,7 @@ func TestDeployAddsTelemetryPlatform(t *testing.T) {
 		t.Fatalf("telemetry containers not last: %v", names)
 	}
 	otel, _ := container(a, telemetry.OtelName)
-	if !slices.Equal(otel.Networks, []string{telemetry.Network, "sg-galerie-default"}) {
+	if !slices.Equal(otel.Networks, []string{telemetry.Network, objName(t, f.st, org, "galerie", "default")}) {
 		t.Errorf("sg-otel networks = %v, want sg-telemetry and the app network (not sg-edge)", otel.Networks)
 	}
 	if !strings.Contains(string(otel.Files[0].Content), "value: box") {
@@ -97,12 +97,12 @@ func TestDeployAddsTelemetryPlatform(t *testing.T) {
 
 	// Services get the platform env. It does not name the deployment, so
 	// an unchanged service keeps its hash across deploys.
-	api, _ := container(a, "sg-galerie-api")
+	api, _ := container(a, objName(t, f.st, org, "galerie", "api"))
 	if api.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] != "http://sg-otel:4318" || api.Env["OTEL_SERVICE_NAME"] != "galerie-api" ||
 		api.Env["OTEL_RESOURCE_ATTRIBUTES"] != "sheerglass.org=default,sheerglass.app=galerie,sheerglass.service=api" {
 		t.Errorf("api env lacks the platform env: %v", api.Env)
 	}
-	db, _ := container(a, "sg-galerie-db")
+	db, _ := container(a, objName(t, f.st, org, "galerie", "db"))
 	if _, ok := db.Env["OTEL_SERVICE_NAME"]; ok {
 		t.Errorf("resource container got the platform env: %v", db.Env)
 	}
@@ -158,7 +158,7 @@ func TestTelemetryNodeStillShipsLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"sg-galerie-api", "sg-galerie-web", "sg-galerie-db"} {
+	for _, name := range []string{objName(t, f.st, org, "galerie", "api"), objName(t, f.st, org, "galerie", "web"), objName(t, f.st, org, "galerie", "db")} {
 		c, ok := container(a, name)
 		if !ok {
 			t.Fatalf("no container %s", name)

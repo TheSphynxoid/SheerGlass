@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -63,8 +64,13 @@ func New(secrets Secrets, opts Options) *Driver {
 	return &Driver{secrets: secrets, opts: opts}
 }
 
-// Containers returns the resource's container and its data volume.
-func (d *Driver) Containers(ctx context.Context, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+// Containers returns the resource's container and its data volume, named
+// through nm: the container is the resource's name, the volume its name
+// with "-pgdata".
+func (d *Driver) Containers(ctx context.Context, nm *names.Table, org, app, name string, r spec.Resource) ([]model.Container, []model.VolumeSpec, error) {
+	if nm == nil {
+		return nil, nil, fmt.Errorf("postgres %s: no names", name)
+	}
 	dataDir, err := dataDir(name, r.Postgres)
 	if err != nil {
 		return nil, nil, err
@@ -80,10 +86,10 @@ func (d *Driver) Containers(ctx context.Context, org, app, name string, r spec.R
 		return nil, nil, err
 	}
 	vol := model.VolumeSpec{
-		Name: host(app, name) + "-pgdata", Path: org + "/" + app + "/" + name + "-pgdata", Owner: owner,
+		Name: nm.Name(names.Volume, name+"-pgdata"), Path: org + "/" + app + "/" + name + "-pgdata", Owner: owner,
 	}
 	c := model.Container{
-		Name:  host(app, name),
+		Name:  nm.Name(names.Container, name),
 		Image: "postgres:" + r.Postgres + "-alpine",
 		Env: map[string]string{
 			"POSTGRES_USER":     app,
@@ -105,8 +111,10 @@ func (d *Driver) Containers(ctx context.Context, org, app, name string, r spec.R
 }
 
 // Outputs returns url (secret: it embeds the password), host, port, user
-// and database.
-func (d *Driver) Outputs(ctx context.Context, org, app, name string, r spec.Resource) (map[string]data.Output, error) {
+// and database. host is the resource's name, its container's alias on
+// every network of the services using it: never the container's name,
+// which a rename changes.
+func (d *Driver) Outputs(ctx context.Context, _ *names.Table, org, app, name string, r spec.Resource) (map[string]data.Output, error) {
 	if _, err := dataDir(name, r.Postgres); err != nil {
 		return nil, err
 	}
@@ -115,20 +123,17 @@ func (d *Driver) Outputs(ctx context.Context, org, app, name string, r spec.Reso
 		return nil, err
 	}
 	u := url.URL{
-		Scheme: "postgres", User: url.UserPassword(app, pw), Host: host(app, name) + ":" + Port,
+		Scheme: "postgres", User: url.UserPassword(app, pw), Host: name + ":" + Port,
 		Path: "/" + app, RawQuery: "sslmode=disable",
 	}
 	return map[string]data.Output{
 		"url":      {Value: u.String(), Secret: true},
-		"host":     {Value: host(app, name)},
+		"host":     {Value: name},
 		"port":     {Value: Port},
 		"user":     {Value: app},
 		"database": {Value: app},
 	}, nil
 }
-
-// host is the container name, which is also its DNS name on the network.
-func host(app, name string) string { return "sg-" + app + "-" + name }
 
 // dataDir is where the image keeps its data: the 18+ images declare
 // /var/lib/postgresql as the volume and use a versioned PGDATA under it.

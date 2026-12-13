@@ -1,0 +1,150 @@
+// Package names names the Docker objects SheerGlass makes. A new object is
+// named sg-<prefix>-<app>-<rest>, where prefix is its organisation's; an
+// object that exists keeps the name it was recorded under, read through a
+// Table, and is never named again by rebuilding it. Nothing else in
+// SheerGlass builds an object's name.
+package names
+
+import (
+	"errors"
+	"slices"
+	"strings"
+)
+
+// Kind is the kind of a Docker object.
+type Kind string
+
+// The kinds of object an app has.
+const (
+	Container Kind = "container"
+	Volume    Kind = "volume"
+	Network   Kind = "network"
+)
+
+// Object is the name of an app's object: "sg-<prefix>-<app>-<rest>". An
+// empty prefix gives the legacy form "sg-<app>-<rest>", the name of an
+// object made before organisations had prefixes (tests and fallbacks
+// only).
+func Object(prefix, app, rest string) string {
+	if prefix == "" {
+		return "sg-" + app + "-" + rest
+	}
+	return "sg-" + prefix + "-" + app + "-" + rest
+}
+
+// LegacyRef is the ref of name in app's legacy form (sg-<app>-<ref>), and
+// whether name is in that form.
+func LegacyRef(app, name string) (string, bool) {
+	ref, ok := strings.CutPrefix(name, "sg-"+app+"-")
+	return ref, ok && ref != ""
+}
+
+// Run is the name of a run's container: "sg-<prefix>-<app>_run_<hex>",
+// hex being the run id without its "rn-". A service name cannot hold "_",
+// so it never clashes with a service's container. An empty prefix gives
+// the legacy "sg-<app>_run_<hex>".
+func Run(prefix, app, runID string) string {
+	hex := strings.TrimPrefix(runID, "rn-")
+	if prefix == "" {
+		return "sg-" + app + "_run_" + hex
+	}
+	return "sg-" + prefix + "-" + app + "_run_" + hex
+}
+
+// Recorded is one object's recorded name. Ref is the name the app's spec
+// knows it by (a service, a resource, a network, or a resource's part
+// such as "db-pgdata"); NextName is a pending rename's target, "" when
+// none.
+type Recorded struct {
+	Kind                Kind
+	Ref, Name, NextName string
+}
+
+type key struct {
+	kind Kind
+	ref  string
+}
+
+// Table names one app's objects: the recorded ones by their records, the
+// others by Object. It remembers the names it made, for the caller to
+// record. A Table is not safe for concurrent use.
+type Table struct {
+	prefix, app string
+	legacy      bool
+	recorded    map[key]Recorded
+	made        map[key]string
+}
+
+// NewTable returns the table of app, of the organisation whose prefix is
+// prefix, over its recorded names. An empty prefix is an error: a new
+// object's name needs one.
+func NewTable(prefix, app string, recorded []Recorded) (*Table, error) {
+	if prefix == "" {
+		return nil, errors.New("names: an organisation prefix is needed to name new objects")
+	}
+	return newTable(prefix, app, false, recorded), nil
+}
+
+// NewLegacyTable returns the table of an app that keeps the legacy form:
+// one whose names lost a clash with another app's when they were first
+// recorded, so it has no records of its own. Its unrecorded objects are
+// named Object("", app, ref) and are not remembered as made: recording a
+// name another app holds would fail.
+func NewLegacyTable(app string, recorded []Recorded) *Table {
+	return newTable("", app, true, recorded)
+}
+
+func newTable(prefix, app string, legacy bool, recorded []Recorded) *Table {
+	t := &Table{prefix: prefix, app: app, legacy: legacy, recorded: map[key]Recorded{}, made: map[key]string{}}
+	for _, r := range recorded {
+		t.recorded[key{r.Kind, r.Ref}] = r
+	}
+	return t
+}
+
+// App is the app the table names.
+func (t *Table) App() string { return t.app }
+
+// Name is the name of the app's object k called ref: its pending rename's
+// target, else its recorded name, else a new name (remembered as made).
+func (t *Table) Name(k Kind, ref string) string {
+	if r, ok := t.recorded[key{k, ref}]; ok {
+		if r.NextName != "" {
+			return r.NextName
+		}
+		return r.Name
+	}
+	n := Object(t.prefix, t.app, ref)
+	if !t.legacy {
+		t.made[key{k, ref}] = n
+	}
+	return n
+}
+
+// Prior is the name the object has now while a rename is pending (its
+// recorded Name when NextName is set), else "".
+func (t *Table) Prior(k Kind, ref string) string {
+	if r, ok := t.recorded[key{k, ref}]; ok && r.NextName != "" {
+		return r.Name
+	}
+	return ""
+}
+
+// Run is the name of the app's run runID's container.
+func (t *Table) Run(runID string) string { return Run(t.prefix, t.app, runID) }
+
+// Made lists the names Name made that were not recorded, sorted by kind,
+// then ref.
+func (t *Table) Made() []Recorded {
+	out := make([]Recorded, 0, len(t.made))
+	for k, n := range t.made {
+		out = append(out, Recorded{Kind: k.kind, Ref: k.ref, Name: n})
+	}
+	slices.SortFunc(out, func(a, b Recorded) int {
+		if c := strings.Compare(string(a.Kind), string(b.Kind)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Ref, b.Ref)
+	})
+	return out
+}

@@ -555,3 +555,56 @@ func TestInviteAppsNeverLoadAsEveryApp(t *testing.T) {
 		t.Errorf("an organisation invite = %#v, %v", inv.Apps, err)
 	}
 }
+
+// TestPrefixNeverMatchesALegacyName: a prefix p is never given while an
+// app is called p-<x>: its legacy names (sg-p-x-...) would read as p's.
+func TestPrefixNeverMatchesALegacyName(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if _, err := scopeAll(s, "default").PutSpec(ctx, "abc123-x", []byte("a"), "d"); err != nil {
+		t.Fatal(err)
+	}
+	old := newPrefix
+	t.Cleanup(func() { newPrefix = old })
+	seq := []string{"abc123", "zzz999"}
+	newPrefix = func() (string, error) {
+		p := seq[0]
+		seq = seq[1:]
+		return p, nil
+	}
+	o, err := s.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Prefix != "zzz999" {
+		t.Errorf("prefix = %q, want zzz999", o.Prefix)
+	}
+}
+
+// TestPrefixNeverMatchesARecordedName: nor while a recorded object's name
+// starts sg-p-.
+func TestPrefixNeverMatchesARecordedName(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if _, err := scopeAll(s, "default").EnsureApp(ctx, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := scopeAll(s, "default").RecordObjects(ctx, "shop", []Object{{Kind: "volume", Ref: "x", Name: "sg-abc123-shop-x"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := newPrefix
+	t.Cleanup(func() { newPrefix = old })
+	seq := []string{"abc123", "zzz999"}
+	newPrefix = func() (string, error) {
+		p := seq[0]
+		seq = seq[1:]
+		return p, nil
+	}
+	o, err := s.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Prefix != "zzz999" {
+		t.Errorf("prefix = %q, want zzz999", o.Prefix)
+	}
+}

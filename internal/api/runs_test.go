@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
@@ -221,7 +222,7 @@ func TestNodeRunsResolvesAtFetchAndClearsPendingEnv(t *testing.T) {
 	}
 	r := nr.Runs[0]
 	c := r.Container
-	if r.ID != info.ID || c.Name != "sg-galerie_run_"+strings.TrimPrefix(info.ID, "rn-") || c.Image != galerieImages["api"] ||
+	if r.ID != info.ID || c.Name != names.Run(prefixOf(t, f.st, org), "galerie", info.ID) || c.Image != galerieImages["api"] ||
 		!slices.Equal(c.Cmd, []string{"rake", "db:migrate"}) {
 		t.Errorf("run %+v", r)
 	}

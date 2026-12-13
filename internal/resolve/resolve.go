@@ -21,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -49,8 +50,13 @@ type Input struct {
 	// joins later takes no app that already runs elsewhere.
 	Current []string
 	Sizes   map[string]config.Size
-	Vault   SecretSource
-	Data    data.Driver
+	// Names is the app's names table: every container, volume and
+	// network name comes from it (recorded names are kept; new ones are
+	// remembered as made, for the deploy to record). The server always
+	// sets it; nil (tests) names every object in the legacy form.
+	Names *names.Table
+	Vault SecretSource
+	Data  data.Driver
 	// PlatformEnv returns the env the platform injects into a service
 	// placed on node (lowest precedence: the file and dashboard override
 	// it); nil means none. Resource containers get none.
@@ -116,7 +122,7 @@ type envEntry struct {
 type resolver struct {
 	ctx     context.Context
 	in      Input
-	prefix  string                            // "sg-<app>-"
+	netRef  map[string]string                 // network name -> its name in the spec
 	outputs map[string]map[string]data.Output // resource -> outputs
 	svcNode map[string]store.Node             // service -> node
 	resNode map[string]store.Node             // resource -> node
@@ -133,17 +139,33 @@ func Resolve(ctx context.Context, in Input) (map[string]*model.Assignment, map[s
 	if in.App == nil {
 		return nil, nil, errors.New("resolve: no app")
 	}
-	r := &resolver{
-		ctx: ctx, in: in, prefix: "sg-" + in.App.Name + "-",
-		outputs: map[string]map[string]data.Output{},
-		svcNode: map[string]store.Node{}, resNode: map[string]store.Node{},
-		resCont: map[string][]string{},
+	r, err := newResolver(ctx, in)
+	if err != nil {
+		return nil, nil, err
 	}
 	as, env, err := r.run()
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve %s: %w", in.App.Name, err)
 	}
 	return as, env, nil
+}
+
+// newResolver checks in and returns its resolver.
+func newResolver(ctx context.Context, in Input) (*resolver, error) {
+	if in.Names == nil {
+		// Tests that name nothing they check (the agent's among them)
+		// leave Names out: the legacy form, recording nothing.
+		in.Names = names.NewLegacyTable(in.App.Name, nil)
+	}
+	if in.Names.App() != in.App.Name {
+		return nil, fmt.Errorf("resolve %s: the names table is %s's", in.App.Name, in.Names.App())
+	}
+	return &resolver{
+		ctx: ctx, in: in, netRef: map[string]string{},
+		outputs: map[string]map[string]data.Output{},
+		svcNode: map[string]store.Node{}, resNode: map[string]store.Node{},
+		resCont: map[string][]string{},
+	}, nil
 }
 
 func (r *resolver) run() (map[string]*model.Assignment, map[string][]EnvVar, error) {
@@ -268,18 +290,18 @@ func (r *resolver) prepareResource(rn string, a *model.Assignment, users []strin
 			return fmt.Errorf("resource %q: size: %w", rn, err)
 		}
 		a.Volumes = append(a.Volumes, model.VolumeSpec{
-			Name: r.prefix + rn, Path: r.in.Org + "/" + app.Name + "/" + rn,
+			Name: r.in.Names.Name(names.Volume, rn), Path: r.in.Org + "/" + app.Name + "/" + rn,
 			Owner: res.Volume.Owner, CapBytes: capBytes,
 		})
 	case res.Postgres != "":
 		if r.in.Data == nil {
 			return fmt.Errorf("resource %q: no data driver", rn)
 		}
-		cs, vols, err := r.in.Data.Containers(r.ctx, r.in.Org, app.Name, rn, res)
+		cs, vols, err := r.in.Data.Containers(r.ctx, r.in.Names, r.in.Org, app.Name, rn, res)
 		if err != nil {
 			return fmt.Errorf("resource %q: %w", rn, err)
 		}
-		outs, err := r.in.Data.Outputs(r.ctx, r.in.Org, app.Name, rn, res)
+		outs, err := r.in.Data.Outputs(r.ctx, r.in.Names, r.in.Org, app.Name, rn, res)
 		if err != nil {
 			return fmt.Errorf("resource %q: outputs: %w", rn, err)
 		}
@@ -321,11 +343,9 @@ func ServiceContainer(ctx context.Context, in Input, service string) (ServiceSet
 	if _, ok := in.App.Services[service]; !ok {
 		return ServiceSetup{}, fmt.Errorf("resolve %s: unknown service %q", in.App.Name, service)
 	}
-	r := &resolver{
-		ctx: ctx, in: in, prefix: "sg-" + in.App.Name + "-",
-		outputs: map[string]map[string]data.Output{},
-		svcNode: map[string]store.Node{}, resNode: map[string]store.Node{},
-		resCont: map[string][]string{},
+	r, err := newResolver(ctx, in)
+	if err != nil {
+		return ServiceSetup{}, err
 	}
 	setup, err := r.serviceSetup(service)
 	if err != nil {
@@ -352,7 +372,7 @@ func (r *resolver) serviceSetup(sn string) (ServiceSetup, error) {
 		}
 	}
 	for _, rn := range r.in.App.Services[sn].Mounts {
-		mounted = append(mounted, r.prefix+rn)
+		mounted = append(mounted, r.in.Names.Name(names.Volume, rn))
 	}
 	c, _, err := r.service(sn)
 	if err != nil {
@@ -501,10 +521,18 @@ func (r *resolver) placeResource(rn string, users []string) (store.Node, error) 
 }
 
 func (r *resolver) networkOf(sn string) string {
-	if n := r.in.App.Services[sn].Network; n != "" {
-		return r.prefix + n
+	n := r.in.App.Services[sn].Network
+	if n == "" {
+		n = DefaultNetwork
 	}
-	return r.prefix + DefaultNetwork
+	return r.network(n)
+}
+
+// network is the name of the app's network ref, noted for networks.
+func (r *resolver) network(ref string) string {
+	full := r.in.Names.Name(names.Network, ref)
+	r.netRef[full] = ref
+	return full
 }
 
 // resourceNetworks is the union of its consumers' networks (default if none).
@@ -516,7 +544,7 @@ func (r *resolver) resourceNetworks(users []string) []string {
 		}
 	}
 	if len(nets) == 0 {
-		nets = []string{r.prefix + DefaultNetwork}
+		nets = []string{r.network(DefaultNetwork)}
 	}
 	sort.Strings(nets)
 	return nets
@@ -573,7 +601,7 @@ func (r *resolver) service(sn string) (model.Container, []EnvVar, error) {
 		if r.svcNode[d].ID != node.ID {
 			return model.Container{}, nil, fmt.Errorf("depends on %q, which is on another machine", d)
 		}
-		deps = append(deps, r.prefix+d)
+		deps = append(deps, r.in.Names.Name(names.Container, d))
 	}
 	for _, rn := range s.Mounts {
 		if r.resNode[rn].ID != node.ID {
@@ -584,7 +612,7 @@ func (r *resolver) service(sn string) (model.Container, []EnvVar, error) {
 	deps = slices.Compact(deps)
 
 	c := model.Container{
-		Name:      r.prefix + sn,
+		Name:      r.in.Names.Name(names.Container, sn),
 		Image:     image,
 		Env:       map[string]string{},
 		Networks:  []string{r.networkOf(sn)},
@@ -595,7 +623,7 @@ func (r *resolver) service(sn string) (model.Container, []EnvVar, error) {
 		DependsOn: deps,
 	}
 	for _, p := range sortedKeys(s.Mounts) {
-		c.Mounts = append(c.Mounts, model.Mount{Volume: r.prefix + s.Mounts[p], ContainerPath: p})
+		c.Mounts = append(c.Mounts, model.Mount{Volume: r.in.Names.Name(names.Volume, s.Mounts[p]), ContainerPath: p})
 	}
 	c.Update = s.Update
 	if s.StopGrace != "" {
@@ -794,7 +822,7 @@ func (r *resolver) networks(cs []model.Container) []model.NetworkSpec {
 	sort.Strings(names)
 	var out []model.NetworkSpec
 	for _, full := range names {
-		short := strings.TrimPrefix(full, r.prefix)
+		short := r.netRef[full]
 		nw := r.in.App.Networks[short]
 		out = append(out, model.NetworkSpec{
 			Name: full, IPv4Subnet: nw.IPv4Subnet, IPv6Subnet: nw.IPv6Subnet,

@@ -10,6 +10,8 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -118,24 +120,29 @@ func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Ass
 	if err != nil {
 		return nil, fmt.Errorf("spec of %s: %w", app, err)
 	}
+	rec, _, err := recordedNames(ctx, all, app)
+	if err != nil {
+		return nil, err
+	}
 	var jobs []model.BackupJob
 	for _, rn := range slices.Sorted(maps.Keys(a.Resources)) {
 		r := a.Resources[rn]
-		name := "sg-" + app + "-" + rn
 		j := model.BackupJob{Org: org, App: app, Resource: rn, Schedule: r.Backup.Schedule, Off: r.Backup.Off}
 		switch {
 		case r.Volume != nil:
-			i := slices.IndexFunc(f.Volumes, func(v model.VolumeSpec) bool { return v.Name == name })
+			name, ok := findRecorded(rec, names.Volume, rn)
+			i := slices.IndexFunc(f.Volumes, func(v model.VolumeSpec) bool { return ok && v.Name == name })
 			if i < 0 {
 				continue
 			}
 			j.Kind, j.Path, j.Owner = model.BackupVolume, f.Volumes[i].Path, f.Volumes[i].Owner
 		case r.Postgres != "":
-			if !slices.ContainsFunc(f.Containers, func(c model.Container) bool { return c.Name == name }) {
+			i := labelled(f, resolve.LabelResource, rn)
+			if i < 0 {
 				continue
 			}
 			// The managed postgres user and database are the app's name.
-			j.Kind, j.Container, j.User, j.Database = model.BackupPostgres, name, app, app
+			j.Kind, j.Container, j.User, j.Database = model.BackupPostgres, f.Containers[i].Name, app, app
 		default:
 			continue
 		}

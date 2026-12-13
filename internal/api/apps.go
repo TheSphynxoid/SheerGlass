@@ -283,7 +283,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
 	}
-	full, err := s.fullVolumes(ctx, sc, sp)
+	// The app's names: recorded ones kept, new ones recorded below, in the
+	// deploy's transaction.
+	nm, err := s.appNames(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
+	}
+	full, err := s.fullVolumes(ctx, sc, sp, nm)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -302,7 +308,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,
-		Nodes: nodes, Current: current, Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data,
+		Nodes: nodes, Current: current, Names: nm, Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data,
 		PlatformEnv: platformEnv(snap, a.Org, app),
 	})
 	if err != nil {
@@ -438,6 +444,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		plat := &platform{conf: cur.Ingress, nodeID: ingID, deployment: depID, token: token, telemetry: telemetryNode(cur, nodes), public: public, direct: direct}
 		version, err := txs.PutSpec(ctx, app, []byte(req.Spec), digest)
 		if err != nil {
+			return err
+		}
+		if err := recordMade(ctx, txs, app, nm); err != nil {
 			return err
 		}
 		if err := s.supersede(ctx, tx, txs, a, app, depID); err != nil {
@@ -633,8 +642,12 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
+	nm, err := s.appNames(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
 	view, err := resolve.EnvView(ctx, resolve.Input{
-		Org: org, App: a, Images: images, Overrides: ovr, Nodes: nodes, Current: current,
+		Org: org, App: a, Images: images, Overrides: ovr, Nodes: nodes, Current: current, Names: nm,
 		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	})
 	if err != nil {

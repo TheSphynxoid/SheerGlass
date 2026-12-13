@@ -107,7 +107,7 @@ func TestPre011DeploymentIsSealedWhenItsNodeIsKeyed(t *testing.T) {
 	a, served := f.servedAssignment(t)
 	noneIn(t, "served assignment", served, legacySecrets)
 	opened := openedCopy(t, a, k)
-	if c, _ := container(opened, "sg-galerie-api"); c.Env["SESSION_SECRET"] != sessionSecret {
+	if c, _ := container(opened, objName(t, f.st, org, "galerie", "api")); c.Env["SESSION_SECRET"] != sessionSecret {
 		t.Error("the node would not be sent SESSION_SECRET")
 	}
 	if got := configHashes(opened); !maps.Equal(got, before) {
@@ -271,7 +271,7 @@ func TestPre011ResealCutShortIsSealedAtTheNextStart(t *testing.T) {
 			}
 			a, served := f.servedAssignment(t)
 			noneIn(t, "served assignment", served, legacySecrets)
-			if c, _ := container(openedCopy(t, a, k), "sg-galerie-api"); c.Env["SESSION_SECRET"] != sessionSecret {
+			if c, _ := container(openedCopy(t, a, k), objName(t, f.st, org, "galerie", "api")); c.Env["SESSION_SECRET"] != sessionSecret {
 				t.Error("the node would not be sent SESSION_SECRET")
 			}
 		})
@@ -346,7 +346,7 @@ func TestPre011VaultValueMatchSealsWhatTheSpecMisses(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := range a.Containers {
-			if a.Containers[i].Name == "sg-galerie-web" {
+			if a.Containers[i].Name == objName(t, f.st, org, "galerie", "web") {
 				a.Containers[i].Env["OLD_KEY"] = "k:" + sessionSecret
 			}
 		}
@@ -364,7 +364,7 @@ func TestPre011VaultValueMatchSealsWhatTheSpecMisses(t *testing.T) {
 	if err := f.srv.service.ResealAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if c, _ := container(storedPlain(t, f), "sg-galerie-web"); !slices.Contains(c.Sealed, "OLD_KEY") {
+	if c, _ := container(storedPlain(t, f), objName(t, f.st, org, "galerie", "web")); !slices.Contains(c.Sealed, "OLD_KEY") {
 		t.Errorf("OLD_KEY not sealed: sealed %v", c.Sealed)
 	}
 }
@@ -387,7 +387,7 @@ func TestPre011UncheckedFragmentIsNeverServedInTheClear(t *testing.T) {
 	a, served := f.servedAssignment(t)
 	noneIn(t, "served assignment", served, legacySecrets)
 	opened := openedCopy(t, a, k)
-	if c, _ := container(opened, "sg-galerie-api"); c.Env["SESSION_SECRET"] != sessionSecret {
+	if c, _ := container(opened, objName(t, f.st, org, "galerie", "api")); c.Env["SESSION_SECRET"] != sessionSecret {
 		t.Error("the node would not be sent SESSION_SECRET")
 	}
 	if got := configHashes(opened); !maps.Equal(got, before) {
@@ -460,7 +460,7 @@ func TestPre011BackfillCreatesNoSecret(t *testing.T) {
 	}
 	body, _ := f.storedBody(t)
 	noneIn(t, "stored assignment", body, []string{pw, sessionSecret})
-	db, _ := container(storedPlain(t, f), "sg-galerie-db")
+	db, _ := container(storedPlain(t, f), objName(t, f.st, org, "galerie", "db"))
 	if !slices.Equal(db.SecretEnv, slices.Sorted(maps.Keys(db.Env))) {
 		t.Errorf("db secret env %v, want every env name (sealed whole)", db.SecretEnv)
 	}
@@ -510,7 +510,7 @@ func TestPre011UnreadableOverridesSealWhole(t *testing.T) {
 	}
 	body, _ := f.storedBody(t)
 	noneIn(t, "stored assignment", body, legacySecrets)
-	api, _ := container(storedPlain(t, f), "sg-galerie-api")
+	api, _ := container(storedPlain(t, f), objName(t, f.st, org, "galerie", "api"))
 	if !slices.Equal(api.SecretEnv, slices.Sorted(maps.Keys(api.Env))) {
 		t.Errorf("api secret env %v, want every env name", api.SecretEnv)
 	}

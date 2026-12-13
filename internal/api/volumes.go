@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -63,8 +64,8 @@ func (s *Service) volumeUsed(ctx context.Context, sc *store.Scoped, name string)
 // fullVolumes returns a message naming every capped volume of a that its
 // latest reported use has filled, or "" if none. The cap is the one a asks
 // for, so raising it in the spec lets the deploy through. sc is the
-// deploy's handle.
-func (s *Service) fullVolumes(ctx context.Context, sc *store.Scoped, a *spec.App) (string, error) {
+// deploy's handle, nm the app's names.
+func (s *Service) fullVolumes(ctx context.Context, sc *store.Scoped, a *spec.App, nm *names.Table) (string, error) {
 	var full []string
 	for _, rn := range slices.Sorted(maps.Keys(a.Resources)) {
 		r := a.Resources[rn]
@@ -75,7 +76,7 @@ func (s *Service) fullVolumes(ctx context.Context, sc *store.Scoped, a *spec.App
 		if err != nil || capBytes == 0 {
 			continue // a bad size is reported by resolve; no size grows
 		}
-		name := "sg-" + a.Name + "-" + rn
+		name := nm.Name(names.Volume, rn)
 		used, ok, err := s.volumeUsed(ctx, sc, name)
 		if err != nil {
 			return "", err

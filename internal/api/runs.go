@@ -19,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/redact"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -63,10 +64,12 @@ func newRunID() (string, error) {
 // ids start with "rn-" behind a "run" prefix no org or node id has).
 func runKey(org, id string) string { return "run\x00" + org + "\x00" + id }
 
-// runContainerName is the run's container name. Service names cannot hold
-// "_", so it cannot clash with a service's container.
-func runContainerName(app, id string) string {
-	return "sg-" + app + "_run_" + strings.TrimPrefix(id, "rn-")
+// runContainerName is the container name of run id of the app nm names
+// (names.Run: its organisation's prefix, or the legacy form for an app
+// that keeps it). Service names cannot hold "_", so it cannot clash with a
+// service's container.
+func runContainerName(nm *names.Table, id string) string {
+	return nm.Run(id)
 }
 
 // The permission checks of runs, by the actor's access.
@@ -173,8 +176,12 @@ func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (
 	if err != nil {
 		return nil, err
 	}
+	nm, err := s.appNames(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
 	return &runInputs{app: a, live: live, in: resolve.Input{
-		Org: org, App: a, Images: maps.Clone(live), Overrides: ovr, Nodes: nodes, Current: current,
+		Org: org, App: a, Images: maps.Clone(live), Overrides: ovr, Nodes: nodes, Current: current, Names: nm,
 		Sizes: snap.Sizes, Vault: s.vault.Source(sc), Data: s.data, PlatformEnv: platformEnv(snap, org, app),
 	}}, nil
 }
@@ -920,7 +927,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	}
 	deadline := now.Add(r.Timeout)
 	run := model.Container{
-		Name:     runContainerName(r.App, r.ID),
+		Name:     runContainerName(ri.in.Names, r.ID),
 		Image:    c.Image,
 		Env:      env,
 		Mounts:   c.Mounts,
