@@ -210,11 +210,28 @@ func (s *Service) backfillFragment(ctx context.Context, sc *store.Scoped, r lega
 }
 
 // recordUnchecked appends legacyUncheckedAction for r, once per fragment
-// (app, node and deployment).
+// (app, node and deployment), reading the app's earlier entries by its id.
 func (s *Service) recordUnchecked(ctx context.Context, org string, r legacyRow) error {
-	es, err := s.log.List(ctx, s.systemScope(org), audit.Filter{Action: legacyUncheckedAction, Target: r.app})
+	// The app's entries by its id: a rename keeps them its own, and a new
+	// app on a freed name reads none of another's. A fragment whose app
+	// has no record (no id) was recorded with none: its entries are those
+	// of its name that carry no app id.
+	f := audit.Filter{Action: legacyUncheckedAction}
+	id, err := s.systemScope(org).AppIDByName(ctx, r.app)
+	switch {
+	case err == nil:
+		f.AppID = id
+	case errors.Is(err, store.ErrNotFound):
+		f.Target = r.app
+	default:
+		return err
+	}
+	es, err := s.log.List(ctx, s.systemScope(org), f)
 	if err != nil {
 		return err
+	}
+	if f.AppID == "" {
+		es = slices.DeleteFunc(es, func(e audit.Entry) bool { return e.AppID != "" })
 	}
 	for _, e := range es {
 		if e.Data["deployment"] == r.deployment && e.Data["node"] == r.node {
@@ -386,52 +403,56 @@ func (s *Service) legacyResource(ctx context.Context, org, appName string, app *
 func (s *Service) legacyWarnings(ctx context.Context, sc *store.Scoped) ([]Warning, error) {
 	org := sc.Org()
 	var whole, unchecked []string
-	es, err := s.log.List(ctx, sc, audit.Filter{Action: legacySealedAction})
+	apps, err := sc.Apps(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range es {
-		if slices.Contains(whole, e.Target) {
-			continue
-		}
-		if l, _ := e.Data["all_sealed"].([]any); len(l) == 0 {
-			continue
-		}
-		dep, _ := e.Data["deployment"].(string)
-		var n int
-		if err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_fragments
-			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND deployment=@deployment`,
-			sql.Named("app", e.Target), sql.Named("deployment", dep)).Scan(&n); err != nil {
-			return nil, err
-		}
-		if n > 0 {
-			whole = append(whole, e.Target)
-		}
-	}
-	es, err = s.log.List(ctx, sc, audit.Filter{Action: legacyUncheckedAction})
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range es {
-		if slices.Contains(unchecked, e.Target) {
-			continue
-		}
-		dep, _ := e.Data["deployment"].(string)
-		node, _ := e.Data["node"].(string)
-		var raw string
-		err := sc.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments
-			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
-			AND app=@app AND node_id=@node AND deployment=@deployment`,
-			sql.Named("app", e.Target), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+	// Each app's entries are found by its id (audit.Filter.AppID), so they
+	// stay its own after a rename, and its fragments by its name now.
+	for _, a := range apps {
+		es, err := s.log.List(ctx, sc, audit.Filter{Action: legacySealedAction, AppID: a.ID})
 		if err != nil {
 			return nil, err
 		}
-		var f model.Assignment
-		if json.Unmarshal([]byte(raw), &f) != nil || legacyFragment(&f) {
-			unchecked = append(unchecked, e.Target)
+		for _, e := range es {
+			if l, _ := e.Data["all_sealed"].([]any); len(l) == 0 {
+				continue
+			}
+			dep, _ := e.Data["deployment"].(string)
+			var n int
+			if err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_fragments
+				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND deployment=@deployment`,
+				sql.Named("app", a.Name), sql.Named("deployment", dep)).Scan(&n); err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				whole = append(whole, a.Name)
+				break
+			}
+		}
+		es, err = s.log.List(ctx, sc, audit.Filter{Action: legacyUncheckedAction, AppID: a.ID})
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range es {
+			dep, _ := e.Data["deployment"].(string)
+			node, _ := e.Data["node"].(string)
+			var raw string
+			err := sc.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments
+				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+				AND app=@app AND node_id=@node AND deployment=@deployment`,
+				sql.Named("app", a.Name), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&raw)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			var f model.Assignment
+			if json.Unmarshal([]byte(raw), &f) != nil || legacyFragment(&f) {
+				unchecked = append(unchecked, a.Name)
+				break
+			}
 		}
 	}
 	for _, a := range s.unchecked.apps(org, "") {

@@ -474,8 +474,8 @@ func insertOld(t *testing.T, st *store.Store, org string, ver int, prev string, 
 }
 
 // An app's handle lists its entries: those with its id, and those from
-// before app ids (v1, v2) that name it, current or former, unless their
-// action is the organisation's. An entry written after the upgrade with
+// before app ids (v1, v2) that name it now, unless their action is the
+// organisation's; a former name (an app.rename's from) is never read. An entry written after the upgrade with
 // no app id is the organisation's, whatever its target. Two
 // organisations, each with an app x, see only their own.
 func TestListOnAnAppHandle(t *testing.T) {
@@ -494,6 +494,8 @@ func TestListOnAnAppHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The apps existed before app ids (as 0022 records them).
+	predate(t, st)
 	old := func(org string, rows []Entry) {
 		t.Helper()
 		h := GenesisHash
@@ -564,11 +566,11 @@ func TestListOnAnAppHandle(t *testing.T) {
 		f    Filter
 		want string
 	}{
-		{"all", Filter{}, "[1 3 6 9 10]"},
-		{"newest", Filter{Newest: true}, "[10 9 6 3 1]"},
-		{"newest limit", Filter{Newest: true, Limit: 3}, "[10 9 6]"},
-		{"oldest limit", Filter{Limit: 3}, "[1 3 6]"},
-		{"before", Filter{Newest: true, Before: 9, Limit: 2}, "[6 3]"},
+		{"all", Filter{}, "[1 3 9 10]"},
+		{"newest", Filter{Newest: true}, "[10 9 3 1]"},
+		{"newest limit", Filter{Newest: true, Limit: 3}, "[10 9 3]"},
+		{"oldest limit", Filter{Limit: 3}, "[1 3 9]"},
+		{"before", Filter{Newest: true, Before: 9, Limit: 2}, "[3 1]"},
 		{"action", Filter{Action: "deploy.start"}, "[10]"},
 		{"organisation's action", Filter{Action: "ui.sign_in"}, "[]"},
 		{"app y", Filter{App: "y"}, "[]"},
@@ -676,6 +678,200 @@ func TestOrgActionFamilies(t *testing.T) {
 	for f, p := range seen {
 		if !org[f] && !appFamilies[f] {
 			t.Errorf("%s writes actions of family %s, on neither OrgActionFamilies nor the app families", p, f)
+		}
+	}
+}
+
+// predate marks every app as created before app ids (created_at 0), as
+// migration 0022 records the apps that existed then.
+func predate(t *testing.T, st *store.Store) {
+	t.Helper()
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE apps SET created_at=0`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// noSecrets moves no secret: the apps renamed here hold none.
+type noSecrets struct{}
+
+func (noSecrets) Rehome(context.Context, *store.Scoped, *store.Scoped, string, string) ([]string, error) {
+	return nil, nil
+}
+
+// rename renames org's app to name through store.RehomeApp, and appends
+// app.rename as Task 7 writes it.
+func rename(t *testing.T, l *Log, st *store.Store, org, app, name string) {
+	t.Helper()
+	ctx := context.Background()
+	err := every(st, org).Tx(ctx, func(tx *store.Scoped) error {
+		if _, err := store.RehomeApp(ctx, tx, tx, app, name, time.Now().Add(-time.Hour), noSecrets{}); err != nil {
+			return err
+		}
+		_, err := l.With(tx).Append(ctx, Entry{OrgID: org, Actor: "owner", Action: RenameAction, Target: name, App: name,
+			Data: map[string]any{"from": app, "to": name}})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appWorld is two organisations, o1 and o2, each with the apps galerie and
+// shop, which existed before app ids. Each organisation's log begins with
+// entries from before app ids (v2), then entries with ids:
+//
+//	o1: 1 spec.put galerie (v2)   2 secret.set galerie/KEY (v2)
+//	    3 spec.put perline (v2, an older app of that name, long gone)
+//	    4 spec.put shop (v2)      5 deploy.start galerie (id1)
+//	    6 env.set galerie/web.X (id1)   7 deploy.start shop
+//	    8 app.rename galerie -> perline (id1)   9 deploy.start perline (id1)
+//	o2: 1 spec.put galerie (v2)   2 spec.put perline (v2)
+//	    3 deploy.start galerie    4 deploy.start shop
+type appWorld struct {
+	l                *Log
+	st               *store.Store
+	id1, shop1, gal2 string
+}
+
+func newAppWorld(t *testing.T) appWorld {
+	t.Helper()
+	l, st := newLog(t)
+	ctx := context.Background()
+	w := appWorld{l: l, st: st}
+	for _, org := range []string{"o1", "o2"} {
+		for _, app := range []string{"galerie", "shop"} {
+			a, err := every(st, org).EnsureApp(ctx, app)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case org == "o1" && app == "galerie":
+				w.id1 = a.ID
+			case org == "o1":
+				w.shop1 = a.ID
+			case app == "galerie":
+				w.gal2 = a.ID
+			}
+		}
+	}
+	predate(t, st)
+	old := func(org string, rows [][2]string) {
+		t.Helper()
+		h := GenesisHash
+		for i, r := range rows {
+			h = insertOld(t, st, org, DigestV2, h, int64(i+1), r[0], r[1])
+		}
+	}
+	app := func(org, action, target, app string) {
+		t.Helper()
+		if _, err := l.Append(ctx, Entry{OrgID: org, Actor: "owner", Action: action, Target: target, App: app}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old("o1", [][2]string{{"spec.put", "galerie"}, {"secret.set", "galerie/KEY"}, {"spec.put", "perline"}, {"spec.put", "shop"}})
+	app("o1", "deploy.start", "galerie", "galerie")
+	app("o1", "env.set", "galerie/web.X", "galerie")
+	app("o1", "deploy.start", "shop", "shop")
+	rename(t, l, st, "o1", "galerie", "perline")
+	app("o1", "deploy.start", "perline", "perline")
+	old("o2", [][2]string{{"spec.put", "galerie"}, {"spec.put", "perline"}})
+	app("o2", "deploy.start", "galerie", "galerie")
+	app("o2", "deploy.start", "shop", "shop")
+	return w
+}
+
+// seqsOf lists sc's entries under f as seqs, failing on an entry of
+// another organisation.
+func (w appWorld) seqsOf(t *testing.T, sc *store.Scoped, f Filter) string {
+	t.Helper()
+	es, err := w.l.List(context.Background(), sc, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []int64
+	for _, e := range es {
+		if e.OrgID != sc.Org() {
+			t.Errorf("%s's handle lists %s's entry %d", sc.Org(), e.OrgID, e.Seq)
+		}
+		out = append(out, e.Seq)
+	}
+	return fmt.Sprint(out)
+}
+
+// An app's history follows its id through a rename: its entries with ids
+// from before and after, and none from before app ids under its old name
+// (no former name is read) or its new one (another app's then). The other
+// organisation's galerie and perline entries never show.
+func TestAuditFilterByAppID(t *testing.T) {
+	w := newAppWorld(t)
+	o1, o2 := every(w.st, "o1"), every(w.st, "o2")
+	on1 := w.st.For(store.NewScope("o1", store.AppSet{IDs: []string{w.id1}}))
+	for _, c := range []struct {
+		name string
+		sc   *store.Scoped
+		f    Filter
+		want string
+	}{
+		{"perline by id", o1, Filter{App: "perline", AppID: w.id1}, "[5 6 8 9]"},
+		{"by id alone", o1, Filter{AppID: w.id1}, "[5 6 8 9]"},
+		{"newest", o1, Filter{AppID: w.id1, Newest: true, Limit: 2}, "[9 8]"},
+		{"action", o1, Filter{AppID: w.id1, Action: "deploy.start"}, "[5 9]"},
+		{"the app's handle", on1, Filter{}, "[5 6 8 9]"},
+		{"the app's handle by id", on1, Filter{AppID: w.id1}, "[5 6 8 9]"},
+		// An app never renamed keeps its entries from before app ids.
+		{"shop", o1, Filter{AppID: w.shop1}, "[4 7]"},
+		{"shop on perline's handle", on1, Filter{AppID: w.shop1}, "[]"},
+		{"o2's galerie", o2, Filter{AppID: w.gal2}, "[1 3]"},
+		// Another organisation's id matches nothing here.
+		{"o1's id on o2", o2, Filter{AppID: w.id1}, "[]"},
+		{"o2's id on o1", o1, Filter{AppID: w.gal2}, "[]"},
+		// By name alone, without an id: what the targets say.
+		{"name perline", o1, Filter{App: "perline"}, "[3 8 9]"},
+	} {
+		if got := w.seqsOf(t, c.sc, c.f); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+	for _, sc := range []*store.Scoped{o1, o2} {
+		if bad, err := w.l.Verify(context.Background(), sc); err != nil || bad != 0 {
+			t.Errorf("%s's chain: Verify = %d, %v", sc.Org(), bad, err)
+		}
+	}
+}
+
+// A new app given a freed name starts clean: o1's new galerie, created
+// after the rename, lists its own entries alone, none of the renamed
+// app's and none from before app ids under its name.
+func TestNewAppOnFreedNameAuditClean(t *testing.T) {
+	w := newAppWorld(t)
+	ctx := context.Background()
+	o1 := every(w.st, "o1")
+	g, err := o1.EnsureApp(ctx, "galerie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.ID == w.id1 {
+		t.Fatal("the new galerie took the renamed app's id")
+	}
+	if _, err := w.l.Append(ctx, Entry{OrgID: "o1", Actor: "owner", Action: "deploy.start", Target: "galerie", App: "galerie"}); err != nil {
+		t.Fatal(err)
+	}
+	onNew := w.st.For(store.NewScope("o1", store.AppSet{IDs: []string{g.ID}}))
+	onOld := w.st.For(store.NewScope("o1", store.AppSet{IDs: []string{w.id1}}))
+	for _, c := range []struct {
+		name string
+		sc   *store.Scoped
+		f    Filter
+		want string
+	}{
+		{"the new galerie by id", o1, Filter{App: "galerie", AppID: g.ID}, "[10]"},
+		{"the new galerie's handle", onNew, Filter{}, "[10]"},
+		{"its handle, filtered by its id", onNew, Filter{AppID: g.ID}, "[10]"},
+		{"its handle, the old id", onNew, Filter{AppID: w.id1}, "[]"},
+		{"the renamed app keeps its own", onOld, Filter{}, "[5 6 8 9]"},
+	} {
+		if got := w.seqsOf(t, c.sc, c.f); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
 	}
 }

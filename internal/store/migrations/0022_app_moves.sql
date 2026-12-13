@@ -22,3 +22,13 @@ CREATE UNIQUE INDEX apps_data_name ON apps (org_id, data_name);
 -- moves with the app but whose snapshot stays in the source's repository.
 -- '' is the run's own organisation.
 ALTER TABLE backup_runs ADD COLUMN repo_org TEXT NOT NULL DEFAULT '';
+
+-- An app's audit entries from before app ids (digest below 3) are matched
+-- to it by name only when it was created at or before them. The apps
+-- 0020_scoped_access.sql filled in were given the time of that migration,
+-- after every such entry; they existed before it, since when is not
+-- known. Their created_at becomes 0 (before every entry), so their own
+-- older history stays theirs. An app created since then keeps its time:
+-- older entries naming it were another app's.
+UPDATE apps SET created_at = 0
+WHERE created_at <= (SELECT applied_at FROM schema_migrations WHERE version = 20);

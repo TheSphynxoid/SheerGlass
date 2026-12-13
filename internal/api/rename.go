@@ -989,7 +989,7 @@ func (s *Service) finishRenames(ctx context.Context, all *store.Scoped, prefix, 
 			}
 			data["names"] = store.NamesPrefixed
 		}
-		if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "app.names", Target: app, Data: data}); err != nil {
+		if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "app.names", Target: app, App: app, Data: data}); err != nil {
 			return err
 		}
 		_, woken, err = s.recomposeIn(ctx, tx, ids, nodeNames, in)
@@ -1050,11 +1050,20 @@ func (s *Service) confirmedRenames(ctx context.Context, all *store.Scoped, prefi
 // auditNamesState audits app's containers in state (waiting, kept or
 // stuck) as app.names {state: names} when names differs from the set the
 // app's last entry carrying state named (none: empty), read from the
-// audit log so a restart does not write it again. An empty set after a
-// non-empty one is written too. Names only, never a value naming them.
+// audit log by the app's id so a restart does not write it again. An
+// empty set after a non-empty one is written too. Names only, never a
+// value naming them.
 func (s *Service) auditNamesState(ctx context.Context, all *store.Scoped, app, state string, names []string) error {
-	es, err := s.log.List(ctx, all, audit.Filter{Action: "app.names", Target: app, Newest: true})
-	if err != nil {
+	// The app's own entries, by its id: never another app's that held its
+	// name. An app with no record has none.
+	var es []audit.Entry
+	id, err := all.AppIDByName(ctx, app)
+	switch {
+	case err == nil:
+		if es, err = s.log.List(ctx, all, audit.Filter{Action: "app.names", AppID: id, Newest: true}); err != nil {
+			return err
+		}
+	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
 	var last []string
@@ -1071,7 +1080,7 @@ func (s *Service) auditNamesState(ctx context.Context, all *store.Scoped, app, s
 	if names == nil {
 		names = []string{}
 	}
-	_, err = s.log.Append(ctx, audit.Entry{OrgID: all.Org(), Actor: ActorSystem, Action: "app.names", Target: app,
+	_, err = s.log.Append(ctx, audit.Entry{OrgID: all.Org(), Actor: ActorSystem, Action: "app.names", Target: app, App: app,
 		Data: map[string]any{state: names}})
 	return err
 }

@@ -95,12 +95,25 @@ type Entry struct {
 	PrevHash, Hash               string
 }
 
-// Filter narrows List. Zero fields match everything. App matches the target
-// app and its sub-targets (app/NAME). Newest orders by seq descending; Before,
-// when positive, keeps only entries with a lower seq (a paging cursor).
+// Filter narrows List. Zero fields match everything. Newest orders by seq
+// descending; Before, when positive, keeps only entries with a lower seq (a
+// paging cursor).
+//
+// AppID, an app's permanent id, matches the entries about that app,
+// whatever it was called when they were written: those carrying its id,
+// and, from before entries carried an app id (digest version below 3, no
+// app id), those whose target is the app's name now or below it
+// ("<name>/..."), whose action is of no family in OrgActionFamilies, and
+// written at or after the app was created, provided the app has never
+// been renamed or moved (store.NamesFinal): a name it holds by a rename
+// or a move was another app's when such an entry was written. A former
+// name is never looked up. With AppID set, App is not read.
+//
+// App, without AppID, matches the entries whose target is App or below it,
+// by name alone.
 type Filter struct {
 	Action, Target, Actor string
-	Source, App           string
+	Source, App, AppID    string
 	Since                 time.Time
 	Limit                 int
 	Newest                bool
@@ -293,18 +306,18 @@ func (l *Log) Verify(ctx context.Context, sc *store.Scoped) (int64, error) {
 }
 
 // RenameAction is the action of an app's rename; its data's "from" is the
-// app's former name.
+// app's former name and "to" its new one. Nothing reads former names from
+// it: an app's history is found by its id.
 const RenameAction = "app.rename"
 
 // List returns the entries of the handle's organisation, filtered, in seq
 // order. A handle on every app lists every entry. A handle on some apps
 // lists the entries about them: those carrying one of their ids, and,
 // from before entries carried an app id (digest version below 3), those
-// whose target is one of the apps' names, current or former (an
-// app.rename's from), or starts with "<name>/", and whose action is of no
-// family in OrgActionFamilies. Entries about the organisation never show
-// on it: after the upgrade they carry no app id, and before it they are
-// told apart by their action's family.
+// legacyMatch attributes to one of them (by the name it holds now, never
+// a former one). Entries about the organisation never show on it: after
+// the upgrade they carry no app id, and before it they are told apart by
+// their action's family.
 func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
 	q, args := f.where()
 	out, err := listRows(ctx, sc, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
@@ -340,21 +353,37 @@ var OrgActionFamilies = []string{
 	"org", "platform", "ps", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
 }
 
+// legacyMatch is the condition, on an audit row, that it is from before
+// app ids and about one of the apps whose ids are in the JSON array bound
+// to @<ids>: its action is of no family in the JSON array bound to
+// @<families> (OrgActionFamilies); its target is the app's name now, or
+// below it; the app was created at or before the entry; and the app has
+// never been renamed or moved, so it held that name when the entry was
+// written. Every v3 entry had its app resolved when it was written, so a
+// v3 entry with no app id is the organisation's, never an app's. The apps
+// are read through the statement's handle (its markers).
+func legacyMatch(ids, families string) string {
+	return `(audit.app_id = '' AND audit.digest_version < 3
+		AND NOT EXISTS (SELECT 1 FROM json_each(@` + families + `) o
+			WHERE audit.action = o.value OR substr(audit.action, 1, length(o.value) + 1) = o.value || '.')
+		AND EXISTS (SELECT 1 FROM apps a WHERE a.org_id=@sg_org
+			AND (@sg_all OR a.id IN (SELECT value FROM json_each(@sg_app_ids)))
+			AND a.id IN (SELECT value FROM json_each(@` + ids + `))
+			AND a.names <> '` + store.NamesFinal + `' AND a.created_at <= audit.at
+			AND (audit.target = a.name OR substr(audit.target, 1, length(a.name) + 1) = a.name || '/')))`
+}
+
 // legacy lists, for a handle on some apps, the entries from before app
-// ids (digest version below 3, app_id empty) about its apps by name: target
-// one of the names, current or former, or below one, and an action of no
-// family in OrgActionFamilies. Every v3 entry had its app resolved when it
-// was written, so a v3 entry with no app id is the organisation's, never
-// an app's. Those older rows carry no app, so the handle's own predicate
-// cannot select them; they are read through a handle on every app of its
-// organisation, restricted to them and to the names the caller's handle
-// gives.
+// ids about its apps (legacyMatch). Those older rows carry no app, so the
+// handle's own predicate cannot select them; they are read through a
+// handle on every app of its organisation, restricted to them and to the
+// apps the caller's handle gives.
 func legacy(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
-	names, err := appNames(ctx, sc)
-	if err != nil || len(names) == 0 {
+	ids, err := appIDs(ctx, sc)
+	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	nb, err := json.Marshal(names)
+	ib, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
 	}
@@ -365,54 +394,27 @@ func legacy(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
 	q, args := f.where()
 	every := sc.Rescope(store.NewScope(sc.Org(), store.AppSet{All: true}))
 	return listRows(ctx, every, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
-		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND app_id = '' AND digest_version < 3
-		AND NOT EXISTS (SELECT 1 FROM json_each(@families) o
-			WHERE action = o.value OR substr(action, 1, length(o.value) + 1) = o.value || '.')
-		AND (target IN (SELECT value FROM json_each(@names))
-			OR EXISTS (SELECT 1 FROM json_each(@names) n WHERE substr(target, 1, length(n.value) + 1) = n.value || '/'))`+q,
-		append(args, sql.Named("names", string(nb)), sql.Named("families", string(fb))), f)
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND `+legacyMatch("ids", "families")+q,
+		append(args, sql.Named("ids", string(ib)), sql.Named("families", string(fb))), f)
 }
 
-// appNames are the names of the handle's apps, current and former (read
-// from their app.rename entries), without pseudo-apps.
-func appNames(ctx context.Context, sc *store.Scoped) ([]string, error) {
-	var names []string
-	rows, err := sc.Q().QueryContext(ctx, `SELECT value FROM json_each(@sg_apps)`)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		names = append(names, n)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows, err = sc.Q().QueryContext(ctx, `SELECT COALESCE(json_extract(data, '$.from'), '') FROM audit WHERE org_id=@sg_org
-		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND action=@action`, sql.Named("action", RenameAction))
+// appIDs are the ids of the handle's apps.
+func appIDs(ctx context.Context, sc *store.Scoped) ([]string, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT id FROM apps WHERE org_id=@sg_org
+		AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	var ids []string
 	for rows.Next() {
-		var from any
-		if err := rows.Scan(&from); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		if n, ok := from.(string); ok && n != "" && !strings.HasPrefix(n, "_") {
-			names = append(names, n)
-		}
+		ids = append(ids, id)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	slices.Sort(names)
-	return slices.Compact(names), nil
+	return ids, rows.Err()
 }
 
 const entryCols = `seq, org_id, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash`
@@ -449,7 +451,13 @@ func (f Filter) where() (string, []any) {
 		}
 		q += `)`
 	}
-	if f.App != "" {
+	switch {
+	case f.AppID != "":
+		ib, _ := json.Marshal([]string{f.AppID})
+		fb, _ := json.Marshal(OrgActionFamilies)
+		q += ` AND (app_id=@f_app_id OR ` + legacyMatch("f_app_ids", "f_families") + `)`
+		args = append(args, sql.Named("f_app_id", f.AppID), sql.Named("f_app_ids", string(ib)), sql.Named("f_families", string(fb)))
+	case f.App != "":
 		q += ` AND (target=@f_app OR target LIKE @f_app_below ESCAPE '\')`
 		args = append(args, sql.Named("f_app", f.App), sql.Named("f_app_below", likeEscaper.Replace(f.App)+"/%"))
 	}

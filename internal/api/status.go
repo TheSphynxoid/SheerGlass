@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -366,7 +367,10 @@ func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntr
 	return s.auditList(ctx, sc, q)
 }
 
-// auditList lists the handle's audit chain filtered by q.
+// auditList lists the handle's audit chain filtered by q. An app filter
+// lists the app's entries by its id (audit.Filter.AppID): those from
+// before a rename or a move included, none of another app that held its
+// name before.
 func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery) ([]AuditEntry, error) {
 	if err := checkAuditApp(q.App); err != nil {
 		return nil, err
@@ -377,12 +381,25 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 	if q.Limit < 0 {
 		return nil, serviceErr(KindInvalid, "limit must be a non-negative number")
 	}
-	es, err := s.log.List(ctx, sc, audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
-		Source: q.Source, App: q.App, Newest: q.Newest, Before: q.Before, Limit: q.Limit})
+	f := audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
+		Source: q.Source, Newest: q.Newest, Before: q.Before, Limit: q.Limit}
+	out := []AuditEntry{}
+	if q.App != "" {
+		// The app's history is found by its id, whatever it was called
+		// then; an app the handle does not hold matches nothing.
+		id, err := sc.AppIDByName(ctx, q.App)
+		if errors.Is(err, store.ErrNotFound) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		f.App, f.AppID = q.App, id
+	}
+	es, err := s.log.List(ctx, sc, f)
 	if err != nil {
 		return nil, err
 	}
-	out := []AuditEntry{}
 	for _, e := range es {
 		out = append(out, AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
 			Data: e.Data, At: e.At, PrevHash: e.PrevHash, Hash: e.Hash})

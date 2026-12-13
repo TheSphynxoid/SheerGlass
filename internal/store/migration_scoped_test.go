@@ -105,7 +105,9 @@ func TestMigration0020(t *testing.T) {
 		if err := rows.Scan(&name, &id, &at); err != nil {
 			t.Fatal(err)
 		}
-		if len(id) != 16 || ids[id] || at <= 1 {
+		// 0020 gave them its own time; 0022 then marks them as older
+		// than every audit entry from before app ids (created_at 0).
+		if len(id) != 16 || ids[id] || at != 0 {
 			t.Errorf("app %s: id %q, created_at %d", name, id, at)
 		}
 		ids[id] = true

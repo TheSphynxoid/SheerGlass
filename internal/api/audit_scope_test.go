@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +194,10 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 			}
 		}
 	}
+	// The apps existed before app ids, as migration 0022 records them.
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE apps SET created_at=0`); err != nil {
+		t.Fatal(err)
+	}
 	type entry struct {
 		ver                 int // 1 or 2: written raw, before the upgrade; 0: appended
 		action, target, app string
@@ -228,7 +234,7 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 		{2, "secret.set", "x/KEY", "", nil, true},
 		{2, "spec.put", "y", "", nil, false},
 		{2, "spec.put", "xy", "", nil, false},
-		{2, "secret.set", "old/KEY", "", nil, true},
+		{2, "secret.set", "old/KEY", "", nil, false}, // a former name is never read
 		{2, "token.create", "x", "", nil, false},
 		{2, "member.role", "x", "", nil, false},
 		// After it: with ids.
@@ -309,5 +315,153 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 		if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad != 0 {
 			t.Errorf("%s: owner VerifyAudit = %d, %v", org, bad, err)
 		}
+	}
+
+	// shop's x is renamed to z. Its entries with ids stay its own, read by
+	// its id whatever they were called; the entries from before app ids,
+	// matched only by a name it held then, are forsaken. A new x, given the
+	// freed name, starts clean. The other organisation's x is unchanged.
+	shopOrg := orgs[0]
+	err := allApps(f.st, shopOrg).Tx(ctx, func(tx *store.Scoped) error {
+		if _, err := store.RehomeApp(ctx, tx, tx, "x", "z", time.Now().Add(-requestTTL), f.vault); err != nil {
+			return err
+		}
+		_, err := f.log.With(tx).Append(ctx, audit.Entry{OrgID: shopOrg, Actor: "owner", Action: audit.RenameAction, Target: "z", App: "z",
+			Data: map[string]any{"from": "x", "to": "z"}})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newX, err := allApps(f.st, shopOrg).EnsureApp(ctx, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.log.Append(ctx, audit.Entry{OrgID: shopOrg, Actor: "owner", Action: "deploy.start", Target: "x", App: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	renamed := len(shop) + 1 // the rename's seq; the new x's deploy is the next
+	seqsAs := func(a Actor, q AuditQuery) []string {
+		t.Helper()
+		es, err := svc.Audit(ctx, a, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, e := range es {
+			out = append(out, fmt.Sprint(e.Seq))
+		}
+		return out
+	}
+	z := memberActor(t, f.st, shopOrg, "dee-z", RoleViewer)
+	z.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: appIDOf(t, f.st, shopOrg, "z")}}}
+	nx := memberActor(t, f.st, shopOrg, "dee-new-x", RoleViewer)
+	nx.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: newX.ID}}}
+	owner := OwnerActor(shopOrg, SourceCLI)
+	wantZ := []string{"9", "10", "11", fmt.Sprint(renamed)}
+	wantNewX := []string{fmt.Sprint(renamed + 1)}
+	for _, c := range []struct {
+		name string
+		a    Actor
+		q    AuditQuery
+		want []string
+	}{
+		{"z's member", z, AuditQuery{}, wantZ},
+		{"z's member filtering on z", z, AuditQuery{App: "z"}, wantZ},
+		{"z's member filtering on x", z, AuditQuery{App: "x"}, []string{}},
+		{"the new x's member", nx, AuditQuery{}, wantNewX},
+		{"the new x's member filtering on x", nx, AuditQuery{App: "x"}, wantNewX},
+		{"the new x's member filtering on z", nx, AuditQuery{App: "z"}, []string{}},
+		{"the owner filtering on z", owner, AuditQuery{App: "z"}, wantZ},
+		{"the owner filtering on x", owner, AuditQuery{App: "x"}, wantNewX},
+		{"the owner filtering on an unknown app", owner, AuditQuery{App: "nope"}, []string{}},
+	} {
+		if got := seqsAs(c.a, c.q); !slices.Equal(got, c.want) {
+			t.Errorf("%s: sees %v, want %v", c.name, got, c.want)
+		}
+	}
+	// The other organisation's x still sees its own, and nothing of shop's.
+	ox := memberActor(t, f.st, orgs[1], "dee-ox", RoleViewer)
+	ox.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: appIDOf(t, f.st, orgs[1], "x")}}}
+	if got := seqsAs(ox, AuditQuery{}); !slices.Equal(got, wants[1]) {
+		t.Errorf("the other organisation's x sees %v after shop's rename, want %v", got, wants[1])
+	}
+	if got := seqsAs(OwnerActor(orgs[1], SourceCLI), AuditQuery{App: "x"}); !slices.Equal(got, wants[1]) {
+		t.Errorf("the other organisation's owner filtering on x sees %v, want %v", got, wants[1])
+	}
+	if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad != 0 {
+		t.Errorf("shop's chain after the rename: VerifyAudit = %d, %v", bad, err)
+	}
+}
+
+// An app's app.legacy_unchecked entry is found by its id: after the app is
+// renamed, Status still warns of it (under its new name), and recording
+// the same fragment again writes nothing. A new app given the freed name
+// reads none of it.
+func TestLegacyStateByAppID(t *testing.T) {
+	f := sealedGalerie(t)
+	ctx := context.Background()
+	svc := f.srv.service
+	asPre011(t, f)
+	f.keyNode(t)
+	fail := func() error { return errors.New("the database is failing") }
+	svc.beforeBackfillWrite.Store(&fail)
+	if err := svc.ResealAll(ctx); err == nil {
+		t.Fatal("ResealAll: no error for a write that failed")
+	}
+	svc.beforeBackfillWrite.Store(nil)
+	var entry audit.Entry
+	for _, e := range f.auditActions(t) {
+		if e.Action == legacyUncheckedAction {
+			entry = e
+		}
+	}
+	id := appIDOf(t, f.st, org, "galerie")
+	if entry.AppID != id {
+		t.Fatalf("fixture: %s carries app id %q, want galerie's %s", legacyUncheckedAction, entry.AppID, id)
+	}
+	dep, _ := entry.Data["deployment"].(string)
+	node, _ := entry.Data["node"].(string)
+	// What this process noted in memory goes, as at a restart: the warning
+	// is then the audit log's alone.
+	svc.unchecked.clearOrg(org)
+
+	err := allApps(f.st, org).Tx(ctx, func(tx *store.Scoped) error {
+		if _, err := store.RehomeApp(ctx, tx, tx, "galerie", "perline", time.Now().Add(-requestTTL), f.vault); err != nil {
+			return err
+		}
+		_, err := f.log.With(tx).Append(ctx, audit.Entry{OrgID: org, Actor: "owner", Action: audit.RenameAction, Target: "perline", App: "perline",
+			Data: map[string]any{"from": "galerie", "to": "perline"}})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg := warningOf(t, f, WarnLegacyUnchecked); !strings.Contains(msg, "App perline ") || strings.Contains(msg, "galerie") {
+		t.Errorf("warning after the rename = %q, want one naming perline", msg)
+	}
+	if err := svc.recordUnchecked(ctx, org, legacyRow{app: "perline", node: node, deployment: dep}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countAction(f.auditActions(t), legacyUncheckedAction); n != 1 {
+		t.Errorf("%d %s entries after recording perline's fragment again, want 1", n, legacyUncheckedAction)
+	}
+	// A new galerie has no such entry: the same fragment recorded for it
+	// is a new entry, of its own id.
+	g, err := allApps(f.st, org).EnsureApp(ctx, "galerie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.recordUnchecked(ctx, org, legacyRow{app: "galerie", node: node, deployment: dep}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range f.auditActions(t) {
+		if e.Action == legacyUncheckedAction {
+			ids = append(ids, e.AppID)
+		}
+	}
+	if !slices.Equal(ids, []string{id, g.ID}) {
+		t.Errorf("%s entries carry %v, want [%s %s]", legacyUncheckedAction, ids, id, g.ID)
 	}
 }
