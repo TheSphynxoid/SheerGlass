@@ -443,6 +443,14 @@ func (s *Service) DeleteDNS(ctx context.Context, a Actor, zoneID, id string) err
 		note(host, "refused", "in use by app "+app)
 		return serviceErr(KindConflict, "%s is in use by app %s: change the app's domain first (sheerglass domain set), then delete the record", host, app)
 	}
+	// Again just before the delete: an operator may have assigned the
+	// host since the check above.
+	if held, ok, err := s.st.HostHolder(ctx, host); err != nil {
+		return err
+	} else if ok && held.Org != a.Org {
+		note(host, "refused", "assigned to another organisation")
+		return serviceErr(KindConflict, "the record of %s belongs to a host an operator assigned to another organisation; it cannot be changed here", host)
+	}
 	if err := cf.DeleteRecord(ingress.WithoutAudit(ctx), zone.ID, id); err != nil {
 		if errors.Is(err, ingress.ErrNotOurs) {
 			note(host, "refused", "not managed by SheerGlass")

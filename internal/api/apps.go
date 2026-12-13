@@ -607,6 +607,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	case err != nil:
 		return DeployResponse{}, err
 	}
+	if h := s.afterDeployCommit.Load(); h != nil {
+		(*h)()
+	}
 	for _, nodeID := range slices.Sorted(maps.Keys(gens)) {
 		s.wakeNode(nodeID)
 	}

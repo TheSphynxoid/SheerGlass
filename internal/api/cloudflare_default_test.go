@@ -302,8 +302,8 @@ func TestDefaultOrgCloudflareUnchangedAfterUpgrade(t *testing.T) {
 	if !slices.Equal(tunnels, []string{"sheerglass-box"}) {
 		t.Errorf("tunnels ensured at the deploy: %v, want [sheerglass-box]", tunnels)
 	}
-	if !slices.Contains(routes[tun], "galerie.example.net") {
-		t.Errorf("the deploy's routes %v lack galerie.example.net", routes)
+	if !slices.Equal(routes[tun], []string{"galerie.example.net", "shop.example.test"}) {
+		t.Errorf("the deploy's routes %v, want exactly [galerie.example.net shop.example.test]", routes)
 	}
 	if cnames["galerie.example.net"] != tun+".cfargotunnel.com" {
 		t.Errorf("the deploy's record for galerie.example.net: %q", cnames["galerie.example.net"])
@@ -316,8 +316,8 @@ func TestDefaultOrgCloudflareUnchangedAfterUpgrade(t *testing.T) {
 	if len(tunnels) != 2 || tunnels[1] != "sheerglass-box" {
 		t.Errorf("tunnels ensured after the domain set: %v", tunnels)
 	}
-	if !slices.Contains(routes[tun], "photos.example.net") {
-		t.Errorf("the domain set's routes %v lack photos.example.net", routes)
+	if !slices.Equal(routes[tun], []string{"photos.example.net", "shop.example.test"}) {
+		t.Errorf("the domain set's routes %v, want exactly [photos.example.net shop.example.test]", routes)
 	}
 	if cnames["photos.example.net"] != tun+".cfargotunnel.com" {
 		t.Errorf("the domain set's record for photos.example.net: %q", cnames["photos.example.net"])

@@ -263,6 +263,9 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 			"deploy it with `sheerglass deploy` first (a domain in sheerglass.yaml needs no override)", app)
 	}
 	zoneName := func(h string) string {
+		if assigned {
+			return "" // the box's zones are not this organisation's to see
+		}
 		z, _ := zoneFor(zones, h)
 		return z.Name
 	}

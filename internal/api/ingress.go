@@ -298,9 +298,10 @@ func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapsho
 type tunnel struct {
 	id       string
 	warnings []string
-	// publicHost is the public entry's hostname when it is routed through
-	// the tunnel (tunnel mode), "" otherwise: publish keeps it in the
-	// tunnel's ingress beside the apps' hosts.
+	// publicHost is the public entry's hostname in tunnel mode when the
+	// tunnel was prepared, "" otherwise. The routes and the record are
+	// not built from it: routeTunnel reads the hostname again under
+	// tunnelMu, after the caller's commit.
 	publicHost string
 }
 
@@ -383,12 +384,14 @@ func (s *Service) tunnelHosts(ctx context.Context, ingID, publicHost string) ([]
 		all := s.systemScope(o)
 		routes, err := nodeRoutes(ctx, all, ingID, "")
 		if err != nil {
-			return nil, err
+			// One organisation's unreadable state holds every tunnel
+			// update (fail closed): the log says whose.
+			return nil, fmt.Errorf("routes of organisation %s on %s: %w", o, ingID, err)
 		}
 		var assigned []store.HostAssignment
 		if o != def && len(routes) > 0 {
 			if assigned, err = all.AssignedHosts(ctx); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("assigned hosts of organisation %s: %w", o, err)
 			}
 		}
 		for _, r := range routes {
@@ -407,25 +410,39 @@ func (s *Service) tunnelHosts(ctx context.Context, ingID, publicHost string) ([]
 
 // routeTunnel sets the routes of the box's tunnel t (on ingress node
 // ingID) to tunnelHosts, through cf, the default organisation's client.
-// The list is read and sent under tunnelMu, after the caller's commit, so
-// of two deploys the later sender's list holds both. A failure at
-// Cloudflare is audited in the default organisation's log (org) and
-// returned as failed; a failure to read the list is internal.
-func (s *Service) routeTunnel(ctx context.Context, cf ingress.Cloudflare, org, ingID string, t *tunnel) (failed, internal error) {
+// Everything the list is built from is read under tunnelMu, after the
+// caller's commit: the apps' routes, the assignments, and the public
+// entry's hostname from the default organisation's settings as they are
+// now (never t.publicHost, prepared before the caller's transaction: a
+// public-entry save committed since would be lost, or a withdrawn
+// hostname brought back). So of two writers the later one's list holds
+// both. It returns the public hostname it routed ("" when the entry is
+// not in tunnel mode). A failure at Cloudflare is audited in the default
+// organisation's log (org) and returned as failed; a failure to read the
+// list is internal.
+func (s *Service) routeTunnel(ctx context.Context, cf ingress.Cloudflare, org, ingID string, t *tunnel) (publicHost string, failed, internal error) {
 	s.tunnelMu.Lock()
 	defer s.tunnelMu.Unlock()
-	hosts, err := s.tunnelHosts(ctx, ingID, t.publicHost)
+	def := s.settings.DefaultOrg()
+	snap, err := s.snapshot(ctx, def)
 	if err != nil {
-		return nil, err
+		return "", nil, err
+	}
+	if pe := s.publicEntry(def, snap); pe != nil {
+		publicHost = hostname.Canonical(pe.Hostname)
+	}
+	hosts, err := s.tunnelHosts(ctx, ingID, publicHost)
+	if err != nil {
+		return "", nil, err
 	}
 	if err := cf.PutTunnelIngress(ctx, t.id, hosts, ingress.CaddyService); err != nil {
 		if aerr := s.auditSystem(ctx, org, "tunnel.change", t.id, map[string]any{
 			"tunnel": t.id, "action": "ingress", "outcome": "failed", "error": err.Error()}); aerr != nil {
-			return err, aerr
+			return publicHost, err, aerr
 		}
-		return err, nil
+		return publicHost, err, nil
 	}
-	return nil, nil
+	return publicHost, nil, nil
 }
 
 // publish routes the ingress node's hosts through the tunnel (every
@@ -446,13 +463,17 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 			internal("audit "+action+" "+target, err)
 		}
 	}
-	if failed, err := s.routeTunnel(ctx, cf, org, ingID, t); err != nil {
+	// The public hostname's record is ensured too: the one routed now,
+	// read with the routes (never one withdrawn since t was prepared).
+	pub, failed, err := s.routeTunnel(ctx, cf, org, ingID, t)
+	if err != nil {
 		internal("tunnel routes", err)
+		pub = ""
 	} else if failed != nil {
 		warnings = append(warnings, fmt.Sprintf("tunnel routes: %v", failed))
 	}
-	if t.publicHost != "" && !slices.Contains(domains, t.publicHost) {
-		domains = append(slices.Clone(domains), t.publicHost) // the public hostname's record is ensured too
+	if pub != "" && org == s.settings.DefaultOrg() && !slices.Contains(domains, pub) {
+		domains = append(slices.Clone(domains), pub)
 	}
 	for _, d := range domains {
 		z, ok := zoneFor(zones, d)
@@ -537,7 +558,7 @@ func (s *Service) publishAssigned(ctx context.Context, org, app, deployment stri
 		return []string{fmt.Sprintf("app %s exposes %s: the box's tunnel could not be ensured, so tunnel routes and DNS were not set; "+
 			"the box's operator sees why in the server log", app, strings.Join(hosts, ", "))}
 	}
-	if failed, err := s.routeTunnel(ctx, cf, def, ingID, t); err != nil {
+	if _, failed, err := s.routeTunnel(ctx, cf, def, ingID, t); err != nil {
 		seeLog("tunnel routes", err)
 	} else if failed != nil {
 		seeLog("tunnel routes", failed)

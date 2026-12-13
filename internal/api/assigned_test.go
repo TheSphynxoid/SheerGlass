@@ -373,3 +373,79 @@ func TestAssignHostRefusesZoneApex(t *testing.T) {
 		}
 	}
 }
+
+// Review fix (Task 13, Important 1): the public entry's hostname in the
+// tunnel's routes is read when the routes are written, after the deploy's
+// commit, never from the tunnel prepared before it. A public-entry save
+// landing between a deploy's commit and its publish is kept; a hostname
+// it withdrew is not routed again, nor its record written again.
+func TestDeployPublishKeepsALaterPublicEntry(t *testing.T) {
+	f, cf, acme := assignedBox(t)
+	svc := f.srv.Service()
+	const moved = "sg2.example.net"
+	ensuredSince := func(n int) []string {
+		cf.mu.Lock()
+		defer cf.mu.Unlock()
+		return slices.Clone(cf.ensured[n:])
+	}
+	at := func() int {
+		cf.mu.Lock()
+		defer cf.mu.Unlock()
+		return len(cf.ensured)
+	}
+
+	// The public entry turned on during a deploy, the default
+	// organisation's and acme's.
+	for _, c := range []struct {
+		who, app, host string
+		mode           string
+	}{{org, "shop", "shop.example.test", "tunnel"}, {acme.ID, "perline", perlineHost, "off"}} {
+		hook := func() {
+			svc.afterDeployCommit.Store(nil)
+			if _, err := saveSettings(t, f, map[string]any{"public.mode": c.mode, "public.hostname": publicHost}, false); err != nil {
+				t.Error(err)
+			}
+		}
+		if c.mode == "off" {
+			// acme's case: the entry is on before, turned off during it.
+			if _, err := enablePublic(t, f, "tunnel"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n := at()
+		svc.afterDeployCommit.Store(&hook)
+		deployAs(t, f, c.who, c.app, exposedSpec(c.app, c.host), nil)
+		svc.afterDeployCommit.Store(nil)
+		_, routes, _, _, _ := cfState(cf)
+		if on := c.mode == "tunnel"; slices.Contains(routes, publicHost) != on {
+			t.Errorf("%s's deploy with the entry turned %s meanwhile: routes %v", c.app, c.mode, routes)
+		}
+		if c.mode == "off" && slices.Contains(ensuredSince(n), publicHost) {
+			t.Errorf("acme's deploy wrote the withdrawn public hostname's record: %v", ensuredSince(n))
+		}
+	}
+
+	// The hostname moved during the default organisation's deploy: the new
+	// one routed, the old one neither routed nor written again.
+	if _, err := enablePublic(t, f, "tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	hook := func() {
+		svc.afterDeployCommit.Store(nil)
+		if _, err := saveSettings(t, f, map[string]any{"public.mode": "tunnel", "public.hostname": moved}, false); err != nil {
+			t.Error(err)
+		}
+		n = at()
+	}
+	svc.afterDeployCommit.Store(&hook)
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop3.example.test"), nil)
+	svc.afterDeployCommit.Store(nil)
+	_, routes, _, _, _ := cfState(cf)
+	if want := []string{perlineHost, moved, "shop3.example.test"}; !slices.Equal(routes, want) {
+		t.Errorf("routes after the move = %v, want %v", routes, want)
+	}
+	if got := ensuredSince(n); slices.Contains(got, publicHost) || !slices.Contains(got, moved) {
+		t.Errorf("the deploy after the move ensured %v", got)
+	}
+}

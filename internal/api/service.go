@@ -166,6 +166,7 @@ type Service struct {
 	// afterSettingsCommit runs in SaveSettings after the save commits and
 	// before the group is applied.
 	beforeDeployTx      atomic.Pointer[func()]
+	afterDeployCommit   atomic.Pointer[func()]       // Deploy, after its transaction commits and before it publishes
 	beforeGrantTx       atomic.Pointer[func()]       // CreateToken and putInvite, before their transaction
 	beforeTicketTx      atomic.Pointer[func()]       // useTicket, after its checks and before its transaction
 	beforeBackfillWrite atomic.Pointer[func() error] // backfillFragment, before its write; an error fails it
