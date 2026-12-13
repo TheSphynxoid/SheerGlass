@@ -5,32 +5,51 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 )
 
 // ErrAppExists refuses a rename or a move onto a name the target
 // organisation already uses.
 var ErrAppExists = errors.New("store: an app of that name already exists in the organisation")
 
+// RowsStaleRequests is Rehomed.Rows' key for the stale backup requests
+// deleted (backup_requests counts those that followed the app).
+const RowsStaleRequests = "backup_requests:stale"
+
+// ErrRequestInFlight refuses a rename or a move while a backup request of
+// the app may still be answered (unanswered, and younger than the cut-off
+// the caller gives): its result would be filed under the old name.
+var ErrRequestInFlight = errors.New("store: a backup request of the app is in flight")
+
 // ErrDataNameTaken refuses a move into an organisation where another app
 // already holds the moving app's data name.
 var ErrDataNameTaken = errors.New("store: an app of the organisation already holds that data name")
 
 // Rehomed is what RehomeApp changed: the app's id, and the rows it changed
-// in each table it touches (0 where none).
+// in each table it touches (0 where none), with the stale backup requests
+// it deleted under RowsStaleRequests.
 type Rehomed struct {
 	AppID string
 	Rows  map[string]int
 }
 
 // rehomeByName are the app-owned tables, by the app's name, whose rows
-// follow the app to its new organisation and name. The vault's secrets
-// (re-encrypted, a later step), the audit log, the backup runs and
-// requests (which stay where they were made) and access (bindings, tokens,
-// grants: revoked by the caller) are not among them.
+// follow the app to its new organisation and name as they are. The backup
+// runs follow it too, renumbered on a move (rehomeRuns). The vault's
+// secrets (re-encrypted, a later step), the audit log (by the app's id)
+// and access (bindings, tokens, grants: revoked by the caller) are not
+// among them.
 var rehomeByName = []string{
 	"specs", "overrides", "deployments", "app_fragments", "imports", "runs", "job_state", "approved_commands",
+	"backup_requests",
 }
+
+// rehomeNameHeld are the tables whose rows under a name, with no app of
+// that name, keep the name from being free: the rehomed ones, and the
+// vault's secrets, which a later step of the same transaction moves.
+var rehomeNameHeld = append(slices.Clone(rehomeByName), "backup_runs", "secrets")
 
 // RehomeApp moves the app called app from from's organisation to to's,
 // as newName. to may be on from's organisation: that is a rename. It runs
@@ -43,19 +62,29 @@ var rehomeByName = []string{
 // id and its data identity (data_org, data_name) are kept. The app's rows
 // in rehomeByName take the new organisation and name. objects keep every
 // column but org_id (name, ref, app_id are kept), and volume_usage moves
-// the measured use of the app's recorded volumes. Nothing else is touched.
+// the measured use of the app's recorded volumes.
+//
+// Backup history follows the app. Its backup runs take the new name; on a
+// move they take the new organisation too, numbered after the target's
+// own runs, and a run from before the move records the source as its
+// repo_org: its snapshot is in the source organisation's repository, and
+// is never restored from the target's. Its unanswered backup requests made
+// at or before staleBefore (which no node is offered any more) are
+// deleted; its answered ones follow it. Nothing else is touched.
 //
 // Refused, changing nothing: newName already used in to's organisation, by
-// an app or by rows a rehomed table holds under it (ErrAppExists, the app's
+// an app or by rows left under it (rehomeNameHeld; ErrAppExists, the app's
 // own name in its own organisation included); another app of to's
-// organisation holds this app's data name (ErrDataNameTaken). An app that
-// is not from's is ErrNotFound.
+// organisation holds this app's data name (ErrDataNameTaken); an
+// unanswered backup request of the app made after staleBefore
+// (ErrRequestInFlight); a zero staleBefore. An app that is not from's is
+// ErrNotFound.
 //
 // The UPDATEs assign org_id and the app column, which a handle refuses
 // (Scoped.Q); this function is the store's one exception for them
 // (storeExceptions), reached only with two all-apps handles in one
 // transaction.
-func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string) (Rehomed, error) {
+func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string, staleBefore time.Time) (Rehomed, error) {
 	if from == nil || to == nil || from.scope.org == "" || to.scope.org == "" {
 		return Rehomed{}, fmt.Errorf("%w: a rehome needs two handles on organisations", ErrOutOfScope)
 	}
@@ -70,6 +99,9 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string) (Reho
 	}
 	if strings.HasPrefix(app, "_") || strings.HasPrefix(newName, "_") {
 		return Rehomed{}, fmt.Errorf("%w: a pseudo-app is not an app", ErrOutOfScope)
+	}
+	if staleBefore.IsZero() {
+		return Rehomed{}, errors.New("store: rehome app: the cut-off for stale backup requests is not set")
 	}
 	q := from.st.q
 	src, dst := from.scope.org, to.scope.org
@@ -91,7 +123,7 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string) (Reho
 	if n > 0 {
 		return Rehomed{}, ErrAppExists
 	}
-	for _, table := range rehomeByName {
+	for _, table := range rehomeNameHeld {
 		// Rows left under the name with no app would be merged into this
 		// app (or clash on a key): the name is not free.
 		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=? AND app=?`, dst, newName).Scan(&n); err != nil {
@@ -107,6 +139,13 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string) (Reho
 	}
 	if n > 0 {
 		return Rehomed{}, ErrDataNameTaken
+	}
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_requests WHERE org_id=? AND app=? AND done_at=0 AND created_at>?`,
+		src, app, staleBefore.UnixNano()).Scan(&n); err != nil {
+		return Rehomed{}, fmt.Errorf("store: rehome app: %w", err)
+	}
+	if n > 0 {
+		return Rehomed{}, ErrRequestInFlight
 	}
 
 	out := Rehomed{AppID: id, Rows: map[string]int{}}
@@ -126,11 +165,22 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string) (Reho
 		dst, newName, NamesFinal, id, src, app); err != nil {
 		return Rehomed{}, err
 	}
+	// Unanswered requests past the cut-off: no node is offered them, and
+	// none may answer one under the new name.
+	if err := exec(RowsStaleRequests, `DELETE FROM backup_requests WHERE org_id=? AND app=? AND done_at=0 AND created_at<=?`,
+		src, app, staleBefore.UnixNano()); err != nil {
+		return Rehomed{}, err
+	}
 	for _, table := range rehomeByName {
 		if err := exec(table, `UPDATE `+table+` SET org_id=?, app=? WHERE org_id=? AND app=?`, dst, newName, src, app); err != nil {
 			return Rehomed{}, err
 		}
 	}
+	moved, err := rehomeRuns(ctx, q, src, dst, app, newName)
+	if err != nil {
+		return Rehomed{}, err
+	}
+	out.Rows["backup_runs"] = moved
 	out.Rows["objects"], out.Rows["volume_usage"] = 0, 0
 	if dst != src {
 		// The measured use of the app's volumes, by their recorded names (a
@@ -146,4 +196,51 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string) (Reho
 		}
 	}
 	return out, nil
+}
+
+// rehomeRuns gives the backup runs of src's app to dst's newName and
+// returns how many it changed. In one organisation only the name changes.
+// Into another, each run is numbered after dst's last (seq orders runs
+// within an organisation), in its old order, and one with no repo_org
+// records src as the repository its snapshot is in.
+func rehomeRuns(ctx context.Context, q Querier, src, dst, app, newName string) (int, error) {
+	if src == dst {
+		res, err := q.ExecContext(ctx, `UPDATE backup_runs SET app=? WHERE org_id=? AND app=?`, newName, src, app)
+		if err != nil {
+			return 0, fmt.Errorf("store: rehome app: backup_runs: %w", err)
+		}
+		k, err := res.RowsAffected()
+		return int(k), err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT seq FROM backup_runs WHERE org_id=? AND app=? ORDER BY seq`, src, app)
+	if err != nil {
+		return 0, fmt.Errorf("store: rehome app: backup_runs: %w", err)
+	}
+	var seqs []int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("store: rehome app: backup_runs: %w", err)
+		}
+		seqs = append(seqs, seq)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var last int64
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM backup_runs WHERE org_id=?`, dst).Scan(&last); err != nil {
+		return 0, fmt.Errorf("store: rehome app: backup_runs: %w", err)
+	}
+	for i, seq := range seqs {
+		if _, err := q.ExecContext(ctx, `UPDATE backup_runs SET org_id=?, app=?, seq=?,
+				repo_org=CASE WHEN repo_org='' THEN ? ELSE repo_org END WHERE org_id=? AND seq=?`,
+			dst, newName, last+int64(i)+1, src, src, seq); err != nil {
+			return 0, fmt.Errorf("store: rehome app: backup_runs: %w", err)
+		}
+	}
+	return len(seqs), nil
 }

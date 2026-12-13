@@ -16,3 +16,9 @@ ALTER TABLE apps ADD COLUMN data_name TEXT NOT NULL DEFAULT '';
 UPDATE apps SET data_org = org_id, data_name = name;
 CREATE UNIQUE INDEX apps_data_path ON apps (data_org, data_name);
 CREATE UNIQUE INDEX apps_data_name ON apps (org_id, data_name);
+
+-- The organisation whose backup repository holds a run's snapshot, when
+-- it is not the run's own: a run taken before its app was moved, which
+-- moves with the app but whose snapshot stays in the source's repository.
+-- '' is the run's own organisation.
+ALTER TABLE backup_runs ADD COLUMN repo_org TEXT NOT NULL DEFAULT '';

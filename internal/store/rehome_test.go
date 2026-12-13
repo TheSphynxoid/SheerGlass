@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // rehomeApps is the rehome world: o1 {shop, blog}, o2 {shop, wiki}. Data
@@ -64,8 +65,9 @@ func seedRehome(t *testing.T) *Store {
 			exec(`INSERT INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,?,?,?,'d',1)`, o, app, n, mk(n+"-fragment"))
 			exec(`INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at) VALUES(?,?,?,?,'r',?,'k',1,'',0,1)`,
 				o, 10*i+int(n[1]-'0'), n, app, mk(n+"-run"))
-			exec(`INSERT INTO backup_requests(org_id,id,node_id,app,resource,kind,actor,created_at) VALUES(?,?,?,?,'r','k',?,10)`,
-				o, "breq-"+o+"-"+app+"-"+n, n, app, mk(n+"-request"))
+			// n1's request was answered; n2's never was, and is past the cut.
+			exec(`INSERT INTO backup_requests(org_id,id,node_id,app,resource,kind,actor,created_at,done_at) VALUES(?,?,?,?,'r','k',?,10,?)`,
+				o, "breq-"+o+"-"+app+"-"+n, n, app, mk(n+"-request"), map[string]int{"n1": 20, "n2": 0}[n])
 			exec(`INSERT INTO imports(org_id,id,node_id,app,resource,spec,actor,created_at) VALUES(?,?,?,?,'r',?,'x',10)`,
 				o, "imp-"+o+"-"+app+"-"+n, n, app, mk(n+"-import"))
 			exec(`INSERT INTO runs(org_id,id,app,service,job,trigger,actor,node_id,image,command,timeout_ns,state,created_at)
@@ -73,14 +75,41 @@ func seedRehome(t *testing.T) *Store {
 			exec(`INSERT INTO volume_usage(org_id,node_id,name,used_bytes,cap_bytes,at) VALUES(?,?,?,?,0,1)`, o, n, "sg-"+o+"-"+app+"-data", 100+i)
 		}
 	}
+	// The organisations' own rows that name an app (its id): none is the
+	// rehome's to change.
+	for _, o := range []string{"o1", "o2"} {
+		id := "id-" + o + "-shop"
+		exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,'k','"v"',1,'x')`, o)
+		exec(`INSERT INTO host_assignments(host,subtree,org_id,created_at,created_by) VALUES(?,1,?,1,'x')`, o+".example.net", o)
+		exec(`INSERT INTO api_tokens(hash,id,org_id,account_id,kind,name,scopes,created_by,created_at,apps) VALUES(?,?,?,'acc','integration','t','read','acc',1,?)`,
+			"h-"+o, "tok-"+o, o, `["`+id+`"]`)
+		exec(`INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,apps) VALUES(?,?,'acc','c','read',1,2,?)`,
+			"grant-"+o, o, `["`+id+`"]`)
+		exec(`INSERT INTO invites(hash,org_id,role,created_by,expires_at,apps) VALUES(?,?,'viewer','x',2,?)`, "inv-"+o, o, `["`+id+`"]`)
+		exec(`INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,summary,request_hash,state,created_at,expires_at,app_id)
+			VALUES(?,?,?,'acc','M','s','x','pending',1,2,?)`, "hold-"+o, o, "grant-"+o, id)
+	}
 	return s
 }
 
-// rehomeRows is how many rows each table holds for one app of the world.
-var rehomeRows = map[string]int{
+// rehomeCut is the cut-off the rehome tests give for stale backup
+// requests: the seeded unanswered ones (made at 10) are older.
+var rehomeCut = time.Unix(0, 1000)
+
+// rehomeSeeded is how many rows each table holds for one app of the world.
+var rehomeSeeded = map[string]int{
 	"apps": 1, "specs": 2, "overrides": 1, "deployments": 1, "app_fragments": 2, "imports": 2, "runs": 2, "job_state": 1,
-	"approved_commands": 1, "objects": 2, "volume_usage": 2,
+	"approved_commands": 1, "objects": 2, "volume_usage": 2, "backup_runs": 2, "backup_requests": 2,
 }
+
+// rehomeRows is what a move of one app of the world changes: every row,
+// but of its two backup requests one follows it (answered) and one is
+// deleted (stale).
+var rehomeRows = func() map[string]int {
+	m := maps.Clone(rehomeSeeded)
+	m["backup_requests"], m[RowsStaleRequests] = 1, 1
+	return m
+}()
 
 // rowsWhere reads the rows of table where where holds, each as its columns
 // and values, sorted.
@@ -126,7 +155,7 @@ func appWhere(table, org, name, id, volume string) string {
 		return fmt.Sprintf("app_id='%s'", id)
 	case table == "volume_usage":
 		return fmt.Sprintf("name='%s'", volume)
-	case slices.Contains(rehomeByName, table):
+	case slices.Contains(rehomeByName, table) || table == "backup_runs":
 		return fmt.Sprintf("org_id='%s' AND app='%s'", org, name)
 	}
 	return ""
@@ -152,7 +181,7 @@ func rehomeIn(t *testing.T, s *Store, from, to, app, newName string) (Rehomed, e
 	var got Rehomed
 	var rerr error
 	if err := s.Tx(context.Background(), func(tx *Store) error {
-		got, rerr = RehomeApp(context.Background(), scopeAll(s, from).In(tx), scopeAll(s, to).In(tx), app, newName)
+		got, rerr = RehomeApp(context.Background(), scopeAll(s, from).In(tx), scopeAll(s, to).In(tx), app, newName, rehomeCut)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -163,30 +192,53 @@ func rehomeIn(t *testing.T, s *Store, from, to, app, newName string) (Rehomed, e
 // checkRehomed checks that the app (org, name, id) now is (newOrg,
 // newName): each of its rows is as before but for its organisation and
 // name; its apps row keeps id, created_at, state and data identity and is
-// names=final; nothing is left under the old organisation and name.
+// names=final; nothing is left under the old organisation and name. Its
+// stale backup request is gone; its backup runs record, on a move, the
+// source as their repository (their seq is checked apart).
 func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, org, name, newOrg, newName, id, volume string) {
 	t.Helper()
+	noSeq := func(rows []map[string]any) []map[string]any {
+		var out []map[string]any
+		for _, r := range rows {
+			r = maps.Clone(r)
+			delete(r, "seq")
+			out = append(out, r)
+		}
+		return out
+	}
 	for table, rows := range before {
 		var want []map[string]any
 		for _, r := range rows {
 			r = maps.Clone(r)
+			if table == "backup_requests" && r["done_at"] == int64(0) {
+				continue // stale: deleted
+			}
 			if _, ok := r["org_id"]; ok {
 				r["org_id"] = newOrg
 			}
 			switch {
 			case table == "apps":
 				r["name"], r["names"] = newName, NamesFinal
+			case table == "backup_runs":
+				r["app"] = newName
+				if newOrg != org && r["repo_org"] == "" {
+					r["repo_org"] = org
+				}
 			case slices.Contains(rehomeByName, table):
 				r["app"] = newName
 			}
 			want = append(want, r)
 		}
-		sort.Slice(want, func(i, j int) bool { return fmt.Sprint(want[i]) < fmt.Sprint(want[j]) })
 		got := rowsWhere(t, s, table, appWhere(table, newOrg, newName, id, volume))
+		if table == "backup_runs" {
+			want, got = noSeq(want), noSeq(got)
+		}
+		sort.Slice(want, func(i, j int) bool { return fmt.Sprint(want[i]) < fmt.Sprint(want[j]) })
+		sort.Slice(got, func(i, j int) bool { return fmt.Sprint(got[i]) < fmt.Sprint(got[j]) })
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("%s after the rehome:\n got %v\nwant %v", table, got, want)
 		}
-		if slices.Contains(rehomeByName, table) && (org != newOrg || name != newName) {
+		if (slices.Contains(rehomeByName, table) || table == "backup_runs") && (org != newOrg || name != newName) {
 			if left := rowsWhere(t, s, table, appWhere(table, org, name, id, volume)); len(left) != 0 {
 				t.Errorf("%s still holds %d rows under %s/%s", table, len(left), org, name)
 			}
@@ -202,10 +254,10 @@ func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, or
 func appRows(t *testing.T, s *Store, org, name, id, volume string) map[string][]map[string]any {
 	t.Helper()
 	out := map[string][]map[string]any{}
-	for table := range rehomeRows {
+	for table := range rehomeSeeded {
 		out[table] = rowsWhere(t, s, table, appWhere(table, org, name, id, volume))
-		if len(out[table]) != rehomeRows[table] {
-			t.Fatalf("seeded %d rows of %s for %s/%s, want %d", len(out[table]), table, org, name, rehomeRows[table])
+		if len(out[table]) != rehomeSeeded[table] {
+			t.Fatalf("seeded %d rows of %s for %s/%s, want %d", len(out[table]), table, org, name, rehomeSeeded[table])
 		}
 	}
 	return out
@@ -214,9 +266,10 @@ func appRows(t *testing.T, s *Store, org, name, id, volume string) map[string][]
 // TestRehomeMovesEveryRow: o1's shop moved to o2 as store. Every row of it
 // is o2's store's now, as it was but for those two columns; objects keep
 // name, ref and app_id; the apps row keeps its id and its data identity
-// (o1, shop) and is names=final. Every other row (o1's blog, o2's shop and
-// wiki, and shop's secrets, audit, backup runs and requests, bindings) is
-// byte-identical.
+// (o1, shop) and is names=final; its backup history follows it (see
+// TestRehomeKeepsBackupHistory). Every other row (o1's blog, o2's shop
+// and wiki, the organisations' own rows naming the app, and shop's
+// secrets, audit and bindings) is byte-identical.
 func TestRehomeMovesEveryRow(t *testing.T) {
 	s := seedRehome(t)
 	const id, vol = "id-o1-shop", "sg-o1-shop-data"
@@ -288,22 +341,36 @@ func TestRehomeRefusals(t *testing.T) {
 		name               string
 		from, to, app, new string
 		left               string // a table holding rows under new in to, with no app
+		fresh              bool   // an unanswered backup request of app, after the cut
 		want               error
 	}{
-		{"name taken in place", "o1", "o1", "shop", "blog", "", ErrAppExists},
-		{"own name", "o1", "o1", "shop", "shop", "", ErrAppExists},
-		{"name taken in target", "o1", "o2", "shop", "wiki", "", ErrAppExists},
-		{"same name in target", "o1", "o2", "shop", "shop", "", ErrAppExists},
-		{"rows left under the name", "o1", "o2", "shop", "ghost", "job_state", ErrAppExists},
-		{"data name taken", "o1", "o2", "blog", "journal", "", ErrDataNameTaken},
-		{"unknown app", "o1", "o2", "nope", "journal", "", ErrNotFound},
-		{"other organisation's app", "o1", "o1", "wiki", "journal", "", ErrNotFound},
+		{"name taken in place", "o1", "o1", "shop", "blog", "", false, ErrAppExists},
+		{"own name", "o1", "o1", "shop", "shop", "", false, ErrAppExists},
+		{"name taken in target", "o1", "o2", "shop", "wiki", "", false, ErrAppExists},
+		{"same name in target", "o1", "o2", "shop", "shop", "", false, ErrAppExists},
+		{"rows left under the name", "o1", "o2", "shop", "ghost", "job_state", false, ErrAppExists},
+		{"backup runs left under the name", "o1", "o2", "shop", "ghost", "backup_runs", false, ErrAppExists},
+		{"secrets left under the name", "o1", "o1", "shop", "ghost", "secrets", false, ErrAppExists},
+		{"backup request in flight", "o1", "o1", "shop", "store", "", true, ErrRequestInFlight},
+		{"data name taken", "o1", "o2", "blog", "journal", "", false, ErrDataNameTaken},
+		{"unknown app", "o1", "o2", "nope", "journal", "", false, ErrNotFound},
+		{"other organisation's app", "o1", "o1", "wiki", "journal", "", false, ErrNotFound},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := seedRehome(t)
+			seed := map[string]string{
+				"job_state":   `INSERT INTO job_state(org_id,app,job,last_fire,schedule) VALUES(?,?,'job',1,'')`,
+				"backup_runs": `INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at) VALUES(?,99,'n1',?,'r','t','k',1,'',0,1)`,
+				"secrets":     `INSERT INTO secrets(org_id,app,name,ciphertext,source,set_by,set_at) VALUES(?,?,'S','c','set','x',1)`,
+			}
 			if c.left != "" {
-				if _, err := s.q.ExecContext(context.Background(),
-					`INSERT INTO job_state(org_id,app,job,last_fire,schedule) VALUES(?,?,'job',1,'')`, c.to, c.new); err != nil {
+				if _, err := s.q.ExecContext(context.Background(), seed[c.left], c.to, c.new); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.fresh {
+				if _, err := s.q.ExecContext(context.Background(), `INSERT INTO backup_requests(org_id,id,node_id,app,resource,kind,actor,created_at)
+					VALUES(?,'breq-fresh','n1',?,'r','k','x',?)`, c.from, c.app, rehomeCut.UnixNano()+1); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -324,25 +391,28 @@ func TestRehomeNeedsOneTransaction(t *testing.T) {
 	ctx := context.Background()
 	before := protectedRows(t, s, func(string) string { return "1" })
 	o1, o2 := scopeAll(s, "o1"), scopeAll(s, "o2")
-	if _, err := RehomeApp(ctx, o1, o2, "shop", "store"); err == nil {
+	if _, err := RehomeApp(ctx, o1, o2, "shop", "store", rehomeCut); err == nil {
 		t.Error("RehomeApp outside a transaction was accepted")
 	}
 	some := s.For(NewScope("o1", AppSet{IDs: []string{"id-o1-shop"}}))
 	if err := s.Tx(ctx, func(tx *Store) error {
-		if _, err := RehomeApp(ctx, o1.In(tx), o2, "shop", "store"); err == nil {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2, "shop", "store", rehomeCut); err == nil {
 			t.Error("RehomeApp with one handle outside the transaction was accepted")
 		}
-		if _, err := RehomeApp(ctx, o1, o2.In(tx), "shop", "store"); err == nil {
+		if _, err := RehomeApp(ctx, o1, o2.In(tx), "shop", "store", rehomeCut); err == nil {
 			t.Error("RehomeApp with the other handle outside the transaction was accepted")
 		}
-		if _, err := RehomeApp(ctx, some.In(tx), o2.In(tx), "shop", "store"); !errors.Is(err, ErrOutOfScope) {
+		if _, err := RehomeApp(ctx, some.In(tx), o2.In(tx), "shop", "store", rehomeCut); !errors.Is(err, ErrOutOfScope) {
 			t.Errorf("RehomeApp from a handle on some apps = %v, want ErrOutOfScope", err)
 		}
-		if _, err := RehomeApp(ctx, o1.In(tx), s.For(NewScope("o2", AppSet{})).In(tx), "shop", "store"); !errors.Is(err, ErrOutOfScope) {
+		if _, err := RehomeApp(ctx, o1.In(tx), s.For(NewScope("o2", AppSet{})).In(tx), "shop", "store", rehomeCut); !errors.Is(err, ErrOutOfScope) {
 			t.Errorf("RehomeApp to a handle on no app = %v, want ErrOutOfScope", err)
 		}
-		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "_platform"); !errors.Is(err, ErrOutOfScope) {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "_platform", rehomeCut); !errors.Is(err, ErrOutOfScope) {
 			t.Errorf("RehomeApp onto a pseudo-app = %v, want ErrOutOfScope", err)
+		}
+		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "store", time.Time{}); err == nil {
+			t.Error("RehomeApp with no cut-off for stale requests was accepted")
 		}
 		return nil
 	}); err != nil {
@@ -353,7 +423,7 @@ func TestRehomeNeedsOneTransaction(t *testing.T) {
 	// A failure after the rehome, in the same transaction, undoes it.
 	boom := errors.New("boom")
 	err := s.Tx(ctx, func(tx *Store) error {
-		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "store"); err != nil {
+		if _, err := RehomeApp(ctx, o1.In(tx), o2.In(tx), "shop", "store", rehomeCut); err != nil {
 			return err
 		}
 		return boom
@@ -455,4 +525,99 @@ func TestRewriteSpecsKeepsVersions(t *testing.T) {
 	if err := blogOnly.RewriteSpecs(ctx, "galerie", func([]byte) ([]byte, error) { return []byte("x"), nil }); !errors.Is(err, ErrOutOfScope) {
 		t.Errorf("RewriteSpecs from a handle on blog = %v, want ErrOutOfScope", err)
 	}
+}
+
+// runsOf lists org's backup runs filed under app, by seq: "seq repo_org
+// target".
+func runsOf(t *testing.T, s *Store, org, app string) []string {
+	t.Helper()
+	var out []string
+	for _, r := range rowsWhere(t, s, "backup_runs", fmt.Sprintf("org_id='%s' AND app='%s'", org, app)) {
+		out = append(out, fmt.Sprintf("%d %s %s", r["seq"], r["repo_org"], r["target"]))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// requestsOf lists org's backup request ids filed under app.
+func requestsOf(t *testing.T, s *Store, org, app string) []string {
+	t.Helper()
+	var out []string
+	for _, r := range rowsWhere(t, s, "backup_requests", fmt.Sprintf("org_id='%s' AND app='%s'", org, app)) {
+		out = append(out, r["id"].(string))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestRehomeKeepsBackupHistory: the backup history follows the app.
+//   - Renamed in o1: its runs are listed under the new name, as they were
+//     (same seq, no repo_org); a new app given the freed name lists none,
+//     and no request is left under the old name (the answered one follows,
+//     the stale one is gone).
+//   - Moved to o2: its runs are o2's, numbered after o2's last in their
+//     old order, and marked as in o1's repository; a run reported after
+//     the move is not marked; a later rename in o2 keeps the mark.
+func TestRehomeKeepsBackupHistory(t *testing.T) {
+	ctx := context.Background()
+	t.Run("rename", func(t *testing.T) {
+		s := seedRehome(t)
+		if _, err := rehomeIn(t, s, "o1", "o1", "shop", "store"); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := runsOf(t, s, "o1", "store"), []string{"1  m-o1-shop-n1-run", "2  m-o1-shop-n2-run"}; !slices.Equal(got, want) {
+			t.Errorf("o1 store's runs = %q, want %q", got, want)
+		}
+		if got, want := requestsOf(t, s, "o1", "store"), []string{"breq-o1-shop-n1"}; !slices.Equal(got, want) {
+			t.Errorf("o1 store's requests = %q, want %q", got, want)
+		}
+		if _, err := scopeAll(s, "o1").EnsureApp(ctx, "shop"); err != nil {
+			t.Fatal(err)
+		}
+		if got := runsOf(t, s, "o1", "shop"); len(got) != 0 {
+			t.Errorf("a new o1 shop lists runs %q", got)
+		}
+		if got := requestsOf(t, s, "o1", "shop"); len(got) != 0 {
+			t.Errorf("a new o1 shop lists requests %q", got)
+		}
+	})
+	t.Run("move", func(t *testing.T) {
+		s := seedRehome(t)
+		if _, err := rehomeIn(t, s, "o1", "o2", "shop", "store"); err != nil {
+			t.Fatal(err)
+		}
+		// o2's own runs end at 32 (wiki's).
+		if got, want := runsOf(t, s, "o2", "store"), []string{"33 o1 m-o1-shop-n1-run", "34 o1 m-o1-shop-n2-run"}; !slices.Equal(got, want) {
+			t.Errorf("o2 store's runs = %q, want %q", got, want)
+		}
+		if got := runsOf(t, s, "o1", "shop"); len(got) != 0 {
+			t.Errorf("o1 still lists shop's runs %q", got)
+		}
+		if got := requestsOf(t, s, "o1", "shop"); len(got) != 0 {
+			t.Errorf("o1 still lists shop's requests %q", got)
+		}
+		if got, want := requestsOf(t, s, "o2", "store"), []string{"breq-o1-shop-n1"}; !slices.Equal(got, want) {
+			t.Errorf("o2 store's requests = %q, want %q", got, want)
+		}
+		o2 := scopeAll(s, "o2")
+		if err := o2.PutBackupRun(ctx, BackupRun{App: "store", Resource: "r", Target: "after", Kind: "k", At: time.Unix(0, 50)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Tx(ctx, func(tx *Store) error {
+			_, err := RehomeApp(ctx, o2.In(tx), o2.In(tx), "store", "market", rehomeCut)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"33 o1 m-o1-shop-n1-run", "34 o1 m-o1-shop-n2-run", "35  after"}
+		if got := runsOf(t, s, "o2", "market"); !slices.Equal(got, want) {
+			t.Errorf("o2 market's runs = %q, want %q", got, want)
+		}
+		if _, err := scopeAll(s, "o1").EnsureApp(ctx, "shop"); err != nil {
+			t.Fatal(err)
+		}
+		if got := runsOf(t, s, "o1", "shop"); len(got) != 0 {
+			t.Errorf("a new o1 shop lists runs %q", got)
+		}
+	})
 }

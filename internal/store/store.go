@@ -297,8 +297,11 @@ func (sc *Scoped) Spec(ctx context.Context, app string, version int) ([]byte, er
 // RewriteSpecs replaces every stored version of the handle's app app with
 // fn's rewrite of it, in one transaction (the caller's, inside Tx). Each
 // version keeps its number; its digest becomes "sha256:" and the hex of
-// the new raw's SHA-256, as a deploy computes it. An error from fn changes
-// no version. An app with no stored version is left as it is; an app
+// the new raw's SHA-256, as a deploy computes it. An error from fn is
+// returned and rolls the transaction back: on its own, no version changes;
+// inside a caller's transaction, the caller must return the error (the
+// versions rewritten before it stay written until then). An app with no
+// stored version is left as it is; an app
 // outside the handle's apps is ErrOutOfScope.
 func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []byte) ([]byte, error)) error {
 	if err := sc.checkApp(ctx, app); err != nil {
