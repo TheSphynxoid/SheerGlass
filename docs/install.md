@@ -322,9 +322,11 @@ sheerglass-agent join --token <join-token>
 A join token is single use, and an unused one expires 24 hours after it is
 minted; `join` with an expired token says so, and you mint a new one
 (`sheerglassd join-token` here, `sheerglass join-token` from the laptop, or
-the Nodes page). It registers a new node name only: a name that
-is already registered is refused. To re-register an existing node (a
-reinstalled agent, a wiped state dir), mint a token for that name:
+the Nodes page). It registers a new node name only: node names are
+unique on the box, whichever organisation's token registered them, and a
+name that is already registered is refused. To re-register an existing
+node (a reinstalled agent, a wiped state dir), mint a token for that name
+in an organisation the node is granted to:
 
 ```sh
 sudo -u sheerglass sheerglassd join-token --replace <node-name>
@@ -1289,6 +1291,70 @@ reinstalling v0.15.0 to repair it:
 - v0.15.0 reinstalled afterwards ignores the member changes v0.14.0 made:
   a demotion is undone (the member has the old role again), and members
   added or invites accepted under v0.14.0 get no access.
+
+**Upgrading to v0.16.0 (shared nodes).** v0.16.0 is a minor release with
+a migration (0021). Nodes become the box's, shared between organisations;
+every Docker object SheerGlass made is recorded by name; an operator
+assigns hostnames in the box's zones to organisations. In short:
+
+- **The upgrade restarts nothing and renames nothing at once.** Migration
+  0021 records every existing container, volume and network under the
+  name it has, and the first assignment each node gets afterwards is the
+  one it ran: no container is stopped, created, recreated or pulled.
+  Volumes and networks keep their names for good.
+- **A postgres consumer changes at its app's next deploy.** A postgres
+  resource's `host` and `url` outputs now carry the resource's name (`db`,
+  its alias on the app's networks) instead of the database container's
+  name. A service whose `DATABASE_URL` (or another env value) comes from
+  them gets the new value at its app's next deploy, like any env change:
+  that deploy replaces the consumer's container, rolled start-first where
+  it has a health check. Nothing changes until you deploy.
+- **Containers are renamed live to the organisation's prefix**
+  (`sg-<app>-<service>` becomes `sg-<prefix>-<app>-<service>`) by Docker's
+  rename of the running container, once the upgrade is recorded as
+  complete and nothing the app stores names the old name. For an app with
+  a postgres database that is after its first deploy on v0.16.0 (above);
+  an app whose env names no container is renamed without one. Details
+  below ("organisation prefixes").
+- **Some keep their old names.** A container with files (none of an
+  app's has any today), and every container of an app whose legacy names
+  lost a name clash at migration 0021 (two organisations' `shop`, or app
+  `a`'s `b-c` and app `a-b`'s `c`), keep their names; so does a container
+  that a value you wrote by hand still names, until that value changes. A
+  box upgraded by hand rather than with `sheerglass upgrade` has no
+  `upgrade.completed` record of v0.16.0 and keeps every old name until it
+  is upgraded that way. Until then `docker ps` on a node shows both forms
+  (see "Containers on a node" in the Notes).
+- **Node events move to the platform log.** A node's registration, key
+  changes, raised generations, self-upgrades, rolls and renames
+  (`node.*`) are written to `sheerglass platform audit` (operators), no
+  longer to the default organisation's log: a node is the box's, and its
+  events name every organisation's containers.
+- **Cloudflare is the box's organisation's.** Other organisations can no
+  longer turn `cloudflare.enabled` on or set `cloudflare.zones`; an
+  operator gives one a host in the box's zones with `sheerglass platform
+  hosts assign <host> --to <org>`, and the box publishes it. An app of
+  another organisation that served its own domain keeps running, but its
+  next deploy is refused until the host is assigned. Details below.
+- **Nodes are shared with `sheerglass platform nodes grant <node>
+  <org>`**, and only once the node's agent runs v0.16.0: a grant to a
+  second organisation is refused until the agent has polled as this
+  release (an older agent cannot keep two organisations' backups apart).
+  An upgraded box shares nothing until an operator grants.
+- **Rolling back to v0.15.x needs the pre-upgrade snapshot.**
+  `sheerglass rollback` restores the database the upgrade snapshotted
+  (anything done since is lost: grants, assigned hosts, recorded names).
+  The older agent then recreates each renamed container under its old
+  name: one restart each, its volumes kept. Restoring that snapshot is
+  the only supported way back: never run v0.15.x on the v0.16.0 database
+  (a rollback by hand that keeps `state.db`). From v0.16.0 `members.role`
+  is written empty, so a release older than v0.15.0, which reads only
+  that column, gives such a database's members no access.
+
+`sheerglass platform orgs` and the Platform's Organisations page show each
+member's roles as their bindings (`owner`, `deployer on shop`), and the
+`member.access` and `member.remove` audit entries record a member's
+previous roles the same way.
 
 **Upgrading to v0.16.0 (organisation prefixes).** Containers deployed
 before v0.16.0 are named `sg-<app>-<service>`; v0.16.0 names an

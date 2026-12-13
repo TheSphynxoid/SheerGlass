@@ -369,13 +369,6 @@ listed.
   parse makes a deploy that pins a subnet, or exposes a host, fail as an
   internal error (nothing named). Fix, if it matters: skip and log such a
   row, failing closed only for the node or host it concerns.
-- **Assigning a host (A2b Task 12).** `store.PutHostAssignment` replaces
-  an assignment of the same host, moving it to the new organisation:
-  `AssignHost` must refuse a host assigned to another organisation rather
-  than call it. It must also refuse a subtree that covers any host another
-  organisation serves, not only the exact host: an organisation told
-  `domain <h> is served by another organisation` for a host under its own
-  subtree learns it is in use elsewhere.
 - **An assigned host's old record stays until it is unassigned.** When an
   organisation moves an app off an assigned host (or to another name under
   an assigned subtree), the old host's DNS record stays: the organisation
@@ -537,11 +530,6 @@ listed.
 
 ## Scoped access (v0.15.0)
 
-- **`members.role` and `perm_legacy_test.go` stay for one release.**
-  `members.role` is still written, kept to the member's one organisation
-  role (or empty), so that a release before v0.15.0 reads no wider access
-  after going back; `internal/api/perm_legacy_test.go` freezes v0.14.0's
-  checks for the equivalence tests. Fix: drop both in v0.16.0.
 - **Audit entries from before v0.15.0 are matched to an app by name.**
   They carry no app id, so an app-scoped reader sees the older entries
   whose target is one of their apps' names (current or former). Entries
@@ -558,12 +546,6 @@ listed.
   organisation entry whose target equals an app's name, would be shown to
   that app's readers. Fix: none planned; no box is known to hold such
   entries.
-- **`volume_usage` rows are matched to an app by volume name.** The table
-  has no app column: a volume's use is found by its name,
-  `sg-<app>-<resource>`, which can collide across apps (app `a` with
-  resource `b-c` and app `a-b` with resource `c` both give `sg-a-b-c`), so
-  one app's figure can include another's. Older than scoped access. Fix:
-  stored object names per app (A2b).
 - **An app whose legacy names lost a clash keeps them unrecorded.** At
   migration 0021 two apps whose legacy names are one name (app `a`'s
   `b-c` and app `a-b`'s `c`, or two organisations' `shop`) keep the first
@@ -679,16 +661,7 @@ listed.
   Fix: `deviceErr` shows the server's description.
 - **`JoinOrg` counts attempts per account only.** `accept-invite` counts
   per address too. Codes are 256-bit, so this is low. Fix: count both.
-- **The operator's Organisations page shows `members.role`.** It is
-  empty for a member whose roles are on apps alone
-  (`platform.go`). Fix: show the bindings.
 - **An older CLI's `members` lists one unlabelled row per binding.**
-- **`loadAccessIn` trusts the bindings over `members.role`.** After
-  v0.14.0 ran on the v0.15.0 database (unsupported, documented), v0.15.0
-  ignores member changes made meanwhile. Fix: fail closed when
-  `members.role` differs from the role the bindings give (exactly one
-  organisation built-in, else empty), if it cannot lock out a member
-  with two organisation roles.
 - **Org-owned rows are guarded by the permission, not the handle.** An
   app-scoped handle still reads (and, if asked, writes) members, tokens,
   grants, holds, invites, settings and role bindings; `StoreScope` and
@@ -724,6 +697,46 @@ listed.
   things checked: the UI's gates ask for a viewer's whole set (see UI), and
   an organisation role without `app.read` would make a refusal on an app
   outside scope differ from one on an unknown app.
+
+## Shared nodes and assigned hosts (v0.16.0)
+
+- **Still to come from the old A2 plan's Task 12.** Per-organisation
+  quotas (apps, nodes, members, disk), an operator's emergency actions on
+  an organisation (stop its apps, suspend it), the Platform pages for
+  node grants and assigned hosts, and the DNS hardening (an operator's
+  view and clean-up of records no app uses). Fix: a later milestone.
+- **No per-organisation tunnels or connector slots.** The box has one
+  tunnel and one `sg-cloudflared`, the default organisation's; another
+  organisation's hosts are published through them. Fix: a tunnel (and a
+  connector slot on the ingress node) per organisation, with custom
+  domains or the first organisation that brings its own Cloudflare
+  account.
+- **No custom domains.** An organisation other than the default serves
+  only hosts an operator assigned in the box's zones. Fix: custom domains
+  (an organisation's own domain, verified by a record pointing at the
+  box).
+- **Apps of one organisation do not reach each other by name.** A service
+  reaches only its own app's services, by alias. Fix:
+  `<service>.<app>.internal` between an organisation's apps.
+- **The `sheerglass.org` label goes stale after a move.** A container's
+  `sheerglass.org` label is set when it is created; once A2c moves an app
+  to another organisation, its running containers keep the old
+  organisation's id until they are recreated. Fix: A2c relabels by
+  recreating at the move, or readers stop trusting the label.
+- **A container its app's hand-written env names keeps its legacy name.**
+  The prefix rename waits while any env value (or command argument) of
+  the app names the container, so a value written by hand that names
+  `sg-<app>-<service>` keeps it waiting (audited as `app.names`,
+  `waiting`) until that value changes. Fix: point the value at the
+  service's alias.
+- **No UI for node grants and assigned hosts.** `platform nodes grant`,
+  `revoke` and `platform hosts assign`, `unassign` are CLI and API only;
+  the Platform pages do not show them. Fix: the Platform pages above.
+- **An organisation's stored `cloudflare.enabled` is ignored outside the
+  default organisation.** A value saved before v0.16.0 stays stored and is
+  logged at each start, though nothing
+  acts on it. Fix: clear it when per-organisation tunnels arrive, or show
+  it as ignored.
 
 ## Runs and jobs
 

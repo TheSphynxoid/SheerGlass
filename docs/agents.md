@@ -96,6 +96,26 @@ These come before everything else in this guide.
   plane for its **assignment** (the containers, networks, volumes and backup
   jobs it should run), makes Docker match it, and reports back. Its config is
   `/etc/sheerglass/agent.yaml`.
+- **Nodes are the box's, shared between organisations.** A node is granted
+  to the organisation whose join token made it; an operator grants it to
+  more (`sheerglass platform nodes grant <node> <org>`, once its agent runs
+  v0.16.0) or takes it away (`revoke`, refused while the organisation
+  still uses it). An organisation's apps go only to nodes granted to it.
+  On a shared node each organisation's apps keep their own containers,
+  networks, volumes, runs, logs and backups, even two apps of one name,
+  and an organisation's views (`ps`, `status`, Overview, logs) show only
+  its own; only an operator sees which organisations share a node
+  (`platform nodes`). A node's events (`node.*`) go to the platform log
+  (`sheerglass platform audit`). `sheerglass ps` lists the organisation's
+  containers across its nodes; `ps --all-orgs` (operators) lists every
+  organisation's.
+- **Hostnames in the box's zones are assigned.** Cloudflare (the zones,
+  the tunnel, its token) is the default organisation's. Another
+  organisation serves only the hosts an operator assigns to it
+  (`sheerglass platform hosts assign <host> --to <org>`), published with
+  the box's Cloudflare through the box's tunnel and Caddy; it never sees
+  the box's credentials, and cannot turn `cloudflare.enabled` on or set
+  zones. See Operators: the platform.
 - **`sheerglass`, the CLI, on the owner's laptop.** It talks to the API with
   the token in its token file: the one `sheerglass login` writes, or a
   personal or integration token. Its config is `sheerglass/cli.yaml` under the user config
@@ -178,8 +198,13 @@ These come before everything else in this guide.
   this release and no env value of the app names the container: for a
   database, after the app's first deploy on v0.16.0. A value written by
   hand that names one keeps it waiting (audit `app.names`, `waiting`).
-  Backups and log reads use the old name until the node reports the
-  rename (audit `app.names`, `renamed`). Volumes live
+  A container with files, and every container of an app whose legacy
+  names lost a name clash at the upgrade, keep their names (audit
+  `app.names`, `kept`, for the first). Backups and log reads use the old
+  name until the node reports the rename (audit `app.names`, `renamed`).
+  SheerGlass reads every object's name from its records and never builds
+  one by hand; services reach each other by alias, never a container's
+  name. Volumes live
   under `/srv/sheerglass/volumes/default/<app>/<volume>`.
 - **A service reaches a postgres resource by the resource's name.** Its
   outputs: `host` is the resource's name (`db` for `resources.db`), its
@@ -1228,7 +1253,7 @@ each request acts on.
 ### Operators: the platform
 
 ```sh
-sheerglass platform orgs [--json]               # every organisation: names, members and roles, apps and their state, counts
+sheerglass platform orgs [--json]               # every organisation: names, members and their roles (owner, deployer on shop), apps and their state, counts
 sheerglass platform nodes [--json]              # every node: the organisations it is granted to, its apps, when its agent last polled
 sheerglass platform nodes grant box acme        # let organisation acme place its apps on node box
 sheerglass platform nodes revoke box acme       # take box away from acme: refused while acme still uses it

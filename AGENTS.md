@@ -74,16 +74,13 @@ code:
   passwords, authenticator codes and tokens out of logs, errors and audit
   entries on the sign-in path.
 - `internal/api` guards scoped access (a role is held on the organisation
-  or on one app). `TestBuiltinRolesMatchLegacy` and
-  `TestInMethodChecksMatchLegacy` keep the built-in roles and token scopes
-  allowing exactly what v0.14.0 allowed, in the methods' checks
-  (`MethodPerms`) and in the checks method bodies make
-  (`perm_legacy_test.go` freezes v0.14.0's); the one listed exception is
-  that a token with neither `write` nor `admin` no longer manages others'
-  tokens. `TestIntegrationTokenNeverManages` keeps an integration token
-  from managing tokens, members or invites. `TestRollbackFailsClosed`
-  keeps the role written to `members.role` (what an older release reads)
-  no wider than the member's organisation access. `TestAppScopedMemberSeesOnlyItsApp`,
+  or on one app). `TestBuiltinRoles` (in `internal/api/authz`) keeps the
+  four built-in roles' permission sets frozen.
+  `TestIntegrationTokenNeverManages` keeps an integration token from
+  managing tokens, members or invites. `TestRollbackFailsClosed` keeps
+  `members.role` (what a release before v0.15.0 reads) empty for every set
+  of bindings: a member's access is its bindings alone, and nothing reads
+  that column. `TestAppScopedMemberSeesOnlyItsApp`,
   and its UI twins `TestAppScopedMemberUIRoutesHideOtherApps` and
   `TestAppScopedMemberSeesOnlyItsAppUI`, answer an app outside a member's
   scope exactly as an app that does not exist, on every route; a new route
@@ -152,9 +149,45 @@ code:
   fails until it is. SQL on an owned table goes through a handle's `Q()`
   with its markers (`@sg_org`, and the app predicate on `@sg_apps` or, on
   `apps` and `audit`, `@sg_app_ids`); the handle refuses a statement
-  without them. A new `sc.Q()` statement outside the store (the vault,
-  settings, the audit log) needs its own test with two organisations of
-  two apps each, aimed at the other organisation and the other app.
+  without them. A node handle (`ForNode`) uses `@sg_node` and the
+  organisation predicate `org_id IN (SELECT value FROM
+  json_each(@sg_node_orgs))` (the organisations the node is granted to) in
+  place of `org_id=@sg_org`; a caller's argument named `sg_*` is refused.
+  `TestNodeHandleSeesOnlyGrantedOrgs` keeps a node handle on its own node
+  and its granted organisations. A new `sc.Q()` statement outside the
+  store (the vault, settings, the audit log) needs its own test with two
+  organisations of two apps each, aimed at the other organisation and the
+  other app.
+- `internal/names`, `internal/api` and `internal/runtime/docker` guard
+  names and shared nodes. A Docker object's name is read from its record
+  (`objects`) and built only by `internal/names`
+  (`TestNoNameBuiltByHand` refuses code elsewhere that concatenates onto
+  `sg-`); a service is reached by its alias, never its container's name
+  (`TestPostgresOutputsUseTheAlias`: a postgres resource's `host` and
+  `url` carry the resource's name). `TestExistingNamesKept` keeps every
+  recorded name of an app deployed before v0.16.0 through a redeploy.
+  `TestUpgradeRecreatesNothing` runs migration 0021 over a v0.15.3
+  database and the first composition after it: every node gets the
+  assignment it had, and an unchanged redeploy recreates nothing.
+  The live prefix rename: `TestRenameNeverRecreates` and
+  `TestRenameFailureKeepsOldName` (the Docker driver) rename a running
+  container and nothing else, and a failed one keeps its old name
+  running; `TestRenameChangesOnlyNames` keeps every composed container
+  as it runs; `TestRenameWaitsForCompletionRecord` waits for the
+  upgrade's `upgrade.completed` of this version;
+  `TestRenameWaitsForEnvWithoutOldName` waits while any env value of the
+  app names the container, and audits names only;
+  `TestRenameWaitsForCaddyBothNames` sends no rename until Caddy dials
+  both names; `TestRenamePartialRecordsOnlyConfirmed` records only the
+  renames a node reports. Shared nodes: `TestComposeTwoOrgsOneNode` and
+  `TestSameAppNameTwoOrgsOneNode` keep two organisations' apps (one name
+  in both) apart on one node, and a deploy of one never drops the
+  other's; `TestRevokeGrantRefusedWhileUsed` refuses a revoke while the
+  organisation still uses the node; `TestDeployRechecksGrantInTx` refuses
+  a deploy whose grant went away mid-way;
+  `TestOverlappingSubnetAcrossOrgsRefused` refuses a pinned subnet over
+  another organisation's network or `sg-edge`, naming neither;
+  `TestPSJSONHasOnlyTableFields` keeps `ps --json` to the table's fields.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in
@@ -164,7 +197,19 @@ code:
   told. `TestSetDomainRefusesATargetWithAnUntaggedRecord` and
   `TestSetDomainRefusesWhenTheTargetCannotBeChecked` refuse a domain move
   onto a host with a record SheerGlass does not manage, or whose records
-  cannot be checked.
+  cannot be checked. Cloudflare is the default organisation's:
+  `TestCloudflareOnOnlyInDefaultOrg` refuses `cloudflare.enabled` to any
+  other organisation and ignores it where already stored;
+  `TestZoneManagedByOneOrgOnly` keeps every managed zone the default
+  organisation's; `TestUnassignedHostRefusedAlike` refuses another
+  organisation a host no operator assigned to it, with one text whoever
+  holds it. Assigned hosts: `TestAssignHostOperatorOnly` keeps assigning
+  an operator's (never an agent's); `TestUnassignRefusedWhileUsed`
+  refuses an unassign while an app serves the host;
+  `TestAssignedHostReadOnlyForDefaultOrg` keeps the default organisation
+  from changing an assigned host's record, and keeps the host in the
+  tunnel's routes; `TestAssignedOrgNeverSeesBoxCredentials` keeps the
+  box's token, account id and zone ids from the assigned organisation.
 
 ## Rules
 
@@ -172,7 +217,9 @@ code:
   must not carry secret values or the contents of credential files. Tests
   assert this; keep them.
 - **SheerGlass touches only its own Docker objects**, the ones labelled
-  `sheerglass.managed=true`.
+  `sheerglass.managed=true`. A Docker object's name is read from
+  `objects`, built only by `internal/names`; a service is reached by its
+  alias, never its container's name.
 - **Don't run the CLI or the server against a real box or the owner's
   config from tests or scripts.** Use a temporary server and `--server`.
 - **Releases are signed; keep the guards.** The request path
