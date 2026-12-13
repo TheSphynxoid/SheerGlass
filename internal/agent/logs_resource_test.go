@@ -62,7 +62,7 @@ func TestAgentLogsReadsWhatTheServerNamesResourceIncluded(t *testing.T) {
 	if frag == nil {
 		t.Fatalf("no fragment for n1: %v", as)
 	}
-	cs := api.AppLogContainers(*frag, app.Name, "")
+	cs := api.AppLogContainers(*frag, "default", app.Name, "")
 	rt := &fakeRuntime{logs: map[string][]string{}}
 	var db string
 	for i, c := range frag.Containers {

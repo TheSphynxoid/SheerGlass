@@ -422,7 +422,10 @@ keys, for `sftp:` the ssh key). See "Recovering a lost box".
 To copy every app's volumes and databases off the box as well, set
 `backup.offbox_default` to an off-box target (the same one or another):
 each resource whose spec names no `backup.offbox` of its own is then backed
-up there too, besides its node's local repository. An
+up there too, besides its node's local repository. Each organisation has
+its own local repository on a node, with its own password: the default
+organisation's is `backups/restic` under the node's data root, as it always
+was, and any other organisation's is `backups/restic/<organisation id>`. An
 `sftp:` target runs ssh as the user doing the backup: `sheerglass` for the
 state (keys in `/var/lib/sheerglassd/.ssh`), root for volumes and databases
 (`/root/.ssh`). Accept the host key once by hand as each user.
@@ -2085,7 +2088,8 @@ follow ended`). A container that appears after the follow opened shows
 `# <container> stopped` when its follow ends; one that is not running is
 followed again once it runs. At most 16 log
 streams are open per organisation (`too many log streams are open; close
-one`) and a node follows at most 8 (`node <name> is already following 8 log
+one`) and a node follows at most 8, over every organisation using it
+(`node <name> is already following 8 log
 streams; close one`); close a tab or a `-f` to free one. A follow needs the
 node's agent to be at this release: an older agent shows `# node <name>:
 its agent cannot follow logs; upgrade it`, and its past lines are still

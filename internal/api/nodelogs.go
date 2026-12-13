@@ -93,25 +93,26 @@ func newLogsTable() *logsTable { return newPendingTable[NodeLogs, string]() }
 type pendingLogs = pending[NodeLogs, string]
 
 // AppLogContainers is the containers of a node's assignment a read of
-// app's logs names: app's own (managed, labelled with app, of service
-// when one is given), never a run's or a platform one. A resource's
-// container has Service "" and is named when no service is given. It is
-// exported so the agent's tests can check the agent reads what the
-// server names.
-func AppLogContainers(a model.Assignment, app, service string) []NodeLogsContainer {
-	return appLogContainers(a, app, resolve.LabelService, service)
+// org's app's logs names: its own (managed, labelled with org and app,
+// of service when one is given), never a run's, a platform one, or one
+// of another organisation's app of the same name on a shared node. A
+// resource's container has Service "" and is named when no service is
+// given. It is exported so the agent's tests can check the agent reads
+// what the server names.
+func AppLogContainers(a model.Assignment, org, app, service string) []NodeLogsContainer {
+	return appLogContainers(a, org, app, resolve.LabelService, service)
 }
 
 // appLogContainers is AppLogContainers of the containers whose label key
 // is name (all of app's with name "").
-func appLogContainers(a model.Assignment, app, key, name string) []NodeLogsContainer {
-	if app == resolve.PlatformApp {
+func appLogContainers(a model.Assignment, org, app, key, name string) []NodeLogsContainer {
+	if org == "" || app == resolve.PlatformApp {
 		return nil
 	}
 	var out []NodeLogsContainer
 	for _, c := range a.Containers {
 		l := c.Labels
-		if l[resolve.LabelManaged] != "true" || l[resolve.LabelApp] != app {
+		if l[resolve.LabelManaged] != "true" || l[resolve.LabelOrg] != org || l[resolve.LabelApp] != app {
 			continue
 		}
 		if _, run := l[resolve.LabelRun]; run {
@@ -126,19 +127,19 @@ func appLogContainers(a model.Assignment, app, key, name string) []NodeLogsConta
 }
 
 // logSelection is, by node, the containers of frags (the nodes'
-// assignments of app) a read of name reads, and the store's filter for
+// assignments of org's app) a read of name reads, and the store's filter for
 // the same lines. name "" is all of app's containers; otherwise it is a
 // service's, or, when no node has a service of that name, a resource's
 // (a service wins a name it shares). The store has no resource label, so
 // a resource's lines are filtered there by its containers' names. sel is
 // the agent's selector for a follow of the same lines: Service or
 // Resource set to name, both empty for all.
-func logSelection(frags map[string]model.Assignment, app, name string) (map[string][]NodeLogsContainer, telemetry.LogsFilter, NodeLogs) {
+func logSelection(frags map[string]model.Assignment, org, app, name string) (map[string][]NodeLogsContainer, telemetry.LogsFilter, NodeLogs) {
 	key, lf := resolve.LabelService, telemetry.LogsFilter{Service: name}
 	if name != "" {
 		key = resolve.LabelResource
 		for _, a := range frags {
-			if len(appLogContainers(a, app, resolve.LabelService, name)) > 0 {
+			if len(appLogContainers(a, org, app, resolve.LabelService, name)) > 0 {
 				key = resolve.LabelService
 				break
 			}
@@ -147,7 +148,7 @@ func logSelection(frags map[string]model.Assignment, app, name string) (map[stri
 	out := map[string][]NodeLogsContainer{}
 	var names []string
 	for node, a := range frags {
-		out[node] = appLogContainers(a, app, key, name)
+		out[node] = appLogContainers(a, org, app, key, name)
 		for _, c := range out[node] {
 			names = append(names, c.Name)
 		}
@@ -184,7 +185,7 @@ func (s *Service) logContainers(ctx context.Context, sc *store.Scoped, app, name
 		}
 		frags[r.node] = f
 	}
-	cs, lf, sel := logSelection(frags, app, name)
+	cs, lf, sel := logSelection(frags, sc.Org(), app, name)
 	return cs, lf, sel, nil
 }
 

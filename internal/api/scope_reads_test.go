@@ -266,7 +266,10 @@ func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 	if len(cs) != 1 || cs[0].App != "x" || cs[0].Name != r.xPre+"web" {
 		t.Errorf("ReportedContainers = %+v, want x's web alone", cs)
 	}
-	if all, err := svc.ReportedContainers(ctx, owner); err != nil || len(all) != 4 {
+	// The owner reads x's and y's three; sg-otel, which the node reports
+	// but no assignment holds (telemetry is off) and nobody records, is
+	// read by nobody.
+	if all, err := svc.ReportedContainers(ctx, owner); err != nil || len(all) != 3 {
 		t.Errorf("the owner's ReportedContainers = %+v, %v", all, err)
 	}
 

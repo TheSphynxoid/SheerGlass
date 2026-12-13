@@ -456,6 +456,8 @@ func TestFollowLeaveEndsTheNode(t *testing.T) {
 	}
 }
 
+// A node's follows are counted over every organisation it is granted to:
+// the cap is the node's.
 func TestPendingCountsFollowsPerNode(t *testing.T) {
 	tb := newLogsTable()
 	add := func(o, node string, follow bool) {
@@ -468,13 +470,13 @@ func TestPendingCountsFollowsPerNode(t *testing.T) {
 	add(org, "n2", true)
 	add("other", "n1", true)
 	follows := func(r NodeLogs) bool { return r.Follow }
-	if n := tb.count(org, "n1", follows); n != 2 {
-		t.Errorf("n1: %d follows, want 2", n)
+	if n := tb.count("n1", follows); n != 3 {
+		t.Errorf("n1: %d follows, want 3 (two of org's, one of other's)", n)
 	}
-	if n := tb.count(org, "n2", follows); n != 1 {
+	if n := tb.count("n2", follows); n != 1 {
 		t.Errorf("n2: %d follows, want 1", n)
 	}
-	if n := tb.count(org, "n3", follows); n != 0 {
+	if n := tb.count("n3", follows); n != 0 {
 		t.Errorf("n3: %d follows, want 0", n)
 	}
 }

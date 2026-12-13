@@ -219,7 +219,9 @@ func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup
 }
 
 // backupStatuses computes the status of every backup job of sc's apps in
-// the organisation's assignments, sorted by resource.
+// the organisation's assignments, sorted by resource. A shared node also
+// holds other organisations' jobs, of apps of the same names too: they are
+// left out.
 func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]BackupStatus, error) {
 	org := sc.Org()
 	nodes, err := s.st.Nodes(ctx, org)
@@ -241,7 +243,7 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 			continue
 		}
 		for _, j := range a.Backups {
-			if !inScope(sc, j.App) {
+			if j.Org != org || !inScope(sc, j.App) {
 				continue
 			}
 			var targets []backup.TargetInfo

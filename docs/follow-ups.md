@@ -522,6 +522,19 @@ listed.
   there (a run started before this release with an image of its own, an
   agent pulling something else) gets none, and the agent falls back to its
   own `docker login`.
+- **A shared node's registry login and disk are the node's.** Nodes and
+  Status say whether a node's Docker is logged in to the organisation's
+  registry host from the node's own Docker config, which another
+  organisation sharing the node may have logged in; and a node's data
+  volume size is its disk, while its use counts only the reader's
+  volumes. Neither names another organisation. Fix if it matters: report
+  a login per organisation.
+- **A container a shared node reports that no organisation records is
+  shown to nobody.** The Overview's counts and an app's containers list
+  only the reader's recorded containers (and, for the default
+  organisation, the box's platform ones in the node's assignment); a
+  leftover the agent did not remove, or a platform container the
+  assignment no longer holds, is not counted anywhere.
 - **The live prefix rename (A2b) has three gaps the agent alone cannot
   close.** The agent renames a container whose assignment entry carries
   `PriorName`; the server side (A2b Tasks 4 and 9) must close these:

@@ -50,7 +50,7 @@ func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.
 	}
 	switch {
 	case err == nil:
-		out[backup.LocalTarget] = model.BackupTarget{Name: backup.LocalTarget, Repo: backup.LocalRepo, Password: pw}
+		out[backup.LocalTarget] = model.BackupTarget{Name: backup.LocalTarget, Repo: s.localRepo(org), Password: pw}
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}
@@ -68,6 +68,18 @@ func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.
 		out[defaultOffbox] = t
 	}
 	return out, nil
+}
+
+// localRepo is org's local restic repository on a node (under its data
+// root). Each organisation has its own, with its own password, since a
+// node may be shared: the default organisation keeps backup.LocalRepo, the
+// repository every node has had since before organisations shared nodes;
+// any other has backup.LocalRepo/<org id>.
+func (s *Service) localRepo(org string) string {
+	if org == s.settings.DefaultOrg() {
+		return backup.LocalRepo
+	}
+	return backup.LocalRepo + "/" + org
 }
 
 // targetConf returns the target called name in snap's backup targets.

@@ -249,7 +249,7 @@ past lines, then every node holding the app, followed live; a node the app
 moves to joins and one that no longer holds it leaves (`# node <name>
 joined`, `# node <name> left`), an ended follow (`# node <name>: its
 follow ended`) is asked again, and `# following <container>` and `#
-<container> stopped` mark a container's follow. At most 16 streams are open per organisation and 8 per node (`too
+<container> stopped` mark a container's follow. At most 16 streams are open per organisation and 8 per node, over every organisation sharing it (`too
 many log streams are open; close one`, `node <name> is already following 8
 log streams; close one`). A node whose agent is older than this release shows
 `# node <name>: its agent cannot follow logs; upgrade it`. Containers get a

@@ -95,14 +95,15 @@ func (t *pendingTable[R, A]) take(orgs []string, node string) []R {
 	return out
 }
 
-// count is how many of org's node's requests keep admits, handed out or
-// not, answered or not: a request counts until its caller drops it.
-func (t *pendingTable[R, A]) count(org, node string, keep func(R) bool) int {
+// count is how many of node's requests keep admits, of every organisation
+// (a node is the box's, and may be shared), handed out or not, answered
+// or not: a request counts until its caller drops it.
+func (t *pendingTable[R, A]) count(node string, keep func(R) bool) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	n := 0
 	for _, p := range t.m {
-		if p.org == org && p.node == node && keep(p.req) {
+		if p.node == node && keep(p.req) {
 			n++
 		}
 	}

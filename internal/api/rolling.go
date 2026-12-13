@@ -374,42 +374,50 @@ const olderBuildMessage = "built by an older SheerGlass; applies at the next dep
 // per app (Key) that has a container reported, in the latest report of a
 // rolling node, with a build version below resolve.BuildVersion. It reads
 // only what the nodes last reported (through q, the node ring's rows) and
-// the apps' stored fragments (through sc): no Docker call, and the
-// fragments only when some container is older.
+// the apps' stored fragments (through sc): no Docker call.
 func olderBuildWarnings(ctx context.Context, q *store.Store, sc *store.Scoped) ([]Warning, error) {
 	return olderBuildWarningsOf(ctx, q, sc, "")
 }
 
 // olderBuildWarningsOf is olderBuildWarnings, of app alone unless app is "".
 func olderBuildWarningsOf(ctx context.Context, q *store.Store, sc *store.Scoped, app string) ([]Warning, error) {
-	older, err := olderContainers(ctx, q, sc.Org())
-	if err != nil || len(older) == 0 {
-		return nil, err
-	}
 	var rows []fragmentRow
+	var err error
 	if app != "" {
 		rows, err = appFragments(ctx, sc, app)
 	} else {
 		rows, err = fragments(ctx, sc)
 	}
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	// own is, by node, each of sc's containers there and its app. Only the
+	// container names are read: none is sealed.
+	own := map[string]map[string]string{}
+	for _, r := range rows {
+		var f model.Assignment
+		if json.Unmarshal([]byte(r.fragment), &f) != nil {
+			continue
+		}
+		if own[r.node] == nil {
+			own[r.node] = map[string]string{}
+		}
+		for _, c := range f.Containers {
+			own[r.node][c.Name] = r.app
+			if c.PriorName != "" {
+				own[r.node][c.PriorName] = r.app
+			}
+		}
+	}
+	older, err := olderContainers(ctx, q, sc.Org(), own)
 	if err != nil {
 		return nil, err
 	}
 	var apps []string
-	for _, r := range rows {
-		a, node, raw := r.app, r.node, r.fragment
-		if len(older[node]) == 0 || slices.Contains(apps, a) {
-			continue
-		}
-		// Only the container names are read: none is sealed.
-		var f model.Assignment
-		if json.Unmarshal([]byte(raw), &f) != nil {
-			continue
-		}
-		for _, c := range f.Containers {
-			if slices.Contains(older[node], c.Name) {
+	for node, cs := range older {
+		for _, c := range cs {
+			if a := own[node][c]; !slices.Contains(apps, a) {
 				apps = append(apps, a)
-				break
 			}
 		}
 	}
@@ -422,22 +430,28 @@ func olderBuildWarningsOf(ctx context.Context, q *store.Store, sc *store.Scoped,
 }
 
 // olderContainers maps each rolling node of org to the containers its
-// latest report gives a build version below resolve.BuildVersion. A report
-// whose containers are unknown, and a container reported only with an
-// apply error (no state, not one the node runs), count for none.
-func olderContainers(ctx context.Context, q *store.Store, org string) (map[string][]string, error) {
+// latest report gives a build version below resolve.BuildVersion, of
+// those own names on it (by node: org's own containers there). A node's
+// report is the whole node's, and a shared node's other organisations'
+// containers are not org's: they are never read. A report whose containers
+// are unknown, and a container reported only with an apply error (no
+// state, not one the node runs), count for none.
+func olderContainers(ctx context.Context, q *store.Store, org string, own map[string]map[string]string) (map[string][]string, error) {
 	reports, err := q.RollingNodeReports(ctx, org)
 	if err != nil {
 		return nil, err
 	}
 	older := map[string][]string{}
 	for _, r := range reports {
+		if len(own[r.NodeID]) == 0 {
+			continue
+		}
 		var rep Report
 		if json.Unmarshal([]byte(r.Body), &rep) != nil || rep.ContainersUnknown {
 			continue
 		}
 		for _, c := range rep.Containers {
-			if c.State != "" && c.BuildVersion < resolve.BuildVersion {
+			if _, ok := own[r.NodeID][c.Name]; ok && c.State != "" && c.BuildVersion < resolve.BuildVersion {
 				older[r.NodeID] = append(older[r.NodeID], c.Name)
 			}
 		}

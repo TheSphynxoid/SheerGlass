@@ -400,10 +400,11 @@ func TestNodeLogsShareOfCap(t *testing.T) {
 }
 
 // The read names only the app's own containers (of the service, if
-// given): never a run's, a platform one, or another app's.
+// given): never a run's, a platform one, another app's, or another
+// organisation's app of the same name.
 func TestNodeLogsContainersOfTheApp(t *testing.T) {
 	c := func(name string, labels ...string) model.Container {
-		l := map[string]string{resolve.LabelManaged: "true"}
+		l := map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: org}
 		for i := 0; i+1 < len(labels); i += 2 {
 			l[labels[i]] = labels[i+1]
 		}
@@ -417,23 +418,30 @@ func TestNodeLogsContainersOfTheApp(t *testing.T) {
 		c("sg-caddy", resolve.LabelApp, resolve.PlatformApp, resolve.LabelService, "web"),
 		c("sg-blog-web", resolve.LabelApp, "blog", resolve.LabelService, "web"),
 		c("unlabelled"),
+		c("sg-acme01-galerie-web", resolve.LabelApp, "galerie", resolve.LabelService, "web", resolve.LabelOrg, "acme"),
 	}}
-	got := fmt.Sprint(AppLogContainers(a, "galerie", ""))
+	got := fmt.Sprint(AppLogContainers(a, org, "galerie", ""))
 	if want := "[{sg-galerie-web web} {sg-galerie-api-1 api} {sg-galerie-db }]"; got != want {
 		t.Errorf("all: %s, want %s", got, want)
 	}
-	got = fmt.Sprint(AppLogContainers(a, "galerie", "web"))
+	got = fmt.Sprint(AppLogContainers(a, org, "galerie", "web"))
 	if want := "[{sg-galerie-web web}]"; got != want {
 		t.Errorf("web: %s, want %s", got, want)
 	}
-	if got := AppLogContainers(a, resolve.PlatformApp, ""); len(got) != 0 {
+	if got := AppLogContainers(a, org, resolve.PlatformApp, ""); len(got) != 0 {
 		t.Errorf("platform: %+v", got)
+	}
+	if got, want := fmt.Sprint(AppLogContainers(a, "acme", "galerie", "")), "[{sg-acme01-galerie-web web}]"; got != want {
+		t.Errorf("acme's galerie: %s, want %s", got, want)
+	}
+	if got := AppLogContainers(a, "", "galerie", ""); len(got) != 0 {
+		t.Errorf("no organisation: %+v", got)
 	}
 
 	// A name no service has names a resource: its containers, and the
 	// store's lines of those containers (they carry no service label).
 	frags := map[string]model.Assignment{"n1": a}
-	cs, lf, sel := logSelection(frags, "galerie", "db")
+	cs, lf, sel := logSelection(frags, org, "galerie", "db")
 	if got, want := fmt.Sprint(cs["n1"]), "[{sg-galerie-db }]"; got != want {
 		t.Errorf("db: %s, want %s", got, want)
 	}
@@ -443,21 +451,21 @@ func TestNodeLogsContainersOfTheApp(t *testing.T) {
 	if sel.Resource != "db" || sel.Service != "" {
 		t.Errorf("db selector %+v, want resource db", sel)
 	}
-	if cs, lf, sel = logSelection(frags, "galerie", "web"); fmt.Sprint(cs["n1"]) != "[{sg-galerie-web web}]" || lf.Service != "web" || lf.Containers != nil ||
+	if cs, lf, sel = logSelection(frags, org, "galerie", "web"); fmt.Sprint(cs["n1"]) != "[{sg-galerie-web web}]" || lf.Service != "web" || lf.Containers != nil ||
 		sel.Service != "web" || sel.Resource != "" {
 		t.Errorf("web: %v %+v %+v", cs, lf, sel)
 	}
-	if _, _, sel = logSelection(frags, "galerie", ""); sel.Service != "" || sel.Resource != "" {
+	if _, _, sel = logSelection(frags, org, "galerie", ""); sel.Service != "" || sel.Resource != "" {
 		t.Errorf("all: selector %+v", sel)
 	}
 	// A service wins a name it shares with a resource, on any node.
 	frags["n2"] = model.Assignment{Containers: []model.Container{c("sg-galerie-db-svc", resolve.LabelApp, "galerie", resolve.LabelService, "db")}}
-	if cs, lf, sel = logSelection(frags, "galerie", "db"); len(cs["n1"]) != 0 || fmt.Sprint(cs["n2"]) != "[{sg-galerie-db-svc db}]" || lf.Service != "db" ||
+	if cs, lf, sel = logSelection(frags, org, "galerie", "db"); len(cs["n1"]) != 0 || fmt.Sprint(cs["n2"]) != "[{sg-galerie-db-svc db}]" || lf.Service != "db" ||
 		sel.Service != "db" || sel.Resource != "" {
 		t.Errorf("shared name: %v %+v %+v", cs, lf, sel)
 	}
 	// A name that is neither reads nothing.
-	if cs, lf, _ = logSelection(frags, "galerie", "nope"); len(cs["n1"])+len(cs["n2"]) != 0 || lf.Service != "nope" || lf.Containers != nil {
+	if cs, lf, _ = logSelection(frags, org, "galerie", "nope"); len(cs["n1"])+len(cs["n2"]) != 0 || lf.Service != "nope" || lf.Containers != nil {
 		t.Errorf("nope: %v %+v", cs, lf)
 	}
 

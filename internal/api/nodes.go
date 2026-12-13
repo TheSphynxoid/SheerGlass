@@ -60,6 +60,10 @@ func fromStoreNode(n store.Node) NodeStatus {
 // nodeStatuses converts nodes and sets each one's RegistryLogin from its
 // latest stored report and the live registry setting registry (host/namespace).
 // The login stays nil with no registry set or no report with registry_hosts.
+// Of a node's report it reads only registry_hosts, the node's own Docker
+// config (not one organisation's), and answers only whether org's registry
+// host is among them: never a container, or anything of another
+// organisation sharing the node.
 func (s *Service) nodeStatuses(ctx context.Context, org, registry string, nodes []store.Node) ([]NodeStatus, error) {
 	out := make([]NodeStatus, 0, len(nodes))
 	for _, n := range nodes {

@@ -418,7 +418,9 @@ func (s *Service) followLogs(ctx context.Context, snap *settings.Snapshot, q *te
 
 // admitFollow counts a new follow of org that asks nodes, or refuses it
 // when org has maxOrgLogFollows open or a node already serves
-// maxNodeLogFollows. releaseFollow undoes it.
+// maxNodeLogFollows, counted over every organisation: the cap is the
+// node's, as its agent keeps it, and the refusal names no organisation.
+// releaseFollow undoes it.
 func (s *Service) admitFollow(org string, nodes []string, names nodeNames) error {
 	s.followMu.Lock()
 	defer s.followMu.Unlock()
@@ -427,7 +429,7 @@ func (s *Service) admitFollow(org string, nodes []string, names nodeNames) error
 	}
 	follows := func(r NodeLogs) bool { return r.Follow }
 	for _, node := range nodes {
-		if s.logReads.count(org, node, follows) >= maxNodeLogFollows {
+		if s.logReads.count(node, follows) >= maxNodeLogFollows {
 			return serviceErr(KindConflict, "node %s is already following %d log streams; close one", names.of(node), maxNodeLogFollows)
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -34,7 +35,9 @@ type BackupNight struct {
 }
 
 // backupJobSet returns the "<app>/<resource>" of every backup job of sc's
-// apps in the organisation's assignments that is not off.
+// apps in the organisation's assignments that is not off. A shared node
+// also holds other organisations' jobs, of apps of the same names too:
+// they are not counted.
 func (s *Service) backupJobSet(ctx context.Context, sc *store.Scoped) (map[string]bool, error) {
 	nodes, err := s.st.Nodes(ctx, sc.Org())
 	if err != nil {
@@ -50,7 +53,7 @@ func (s *Service) backupJobSet(ctx context.Context, sc *store.Scoped) (map[strin
 			continue
 		}
 		for _, j := range a.Backups {
-			if !j.Off && inScope(sc, j.App) {
+			if j.Org == sc.Org() && !j.Off && inScope(sc, j.App) {
 				out[j.App+"/"+j.Resource] = true
 			}
 		}
@@ -179,43 +182,51 @@ type NodeContainer struct {
 
 // appContainerNames maps each container name sc's apps' latest specs
 // define (a service, or a postgres resource, by its recorded name) to its
-// app.
-func appContainerNames(ctx context.Context, sc *store.Scoped) (map[string]string, error) {
+// app. others are the rest of those apps' recorded container names (one
+// of a service since removed from the spec, or of a spec that no longer
+// parses): sc's organisation's too, but of no app now.
+func appContainerNames(ctx context.Context, sc *store.Scoped) (out map[string]string, others map[string]bool, err error) {
 	apps, err := specApps(ctx, sc)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[string]string{}
+	out, others = map[string]string{}, map[string]bool{}
 	for _, app := range apps {
 		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		a, err := spec.Parse(raw)
-		if err != nil {
-			continue
-		}
+		a, perr := spec.Parse(raw)
 		rec, _, err := recordedNames(ctx, sc, app)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// A container is reported under its recorded name, or under a
 		// pending rename's target once renamed.
 		for _, r := range rec {
-			_, svc := a.Services[r.Ref]
-			if r.Kind != names.Container || !svc && a.Resources[r.Ref].Postgres == "" {
+			if r.Kind != names.Container {
 				continue
 			}
-			out[r.Name] = app
-			if r.NextName != "" {
-				out[r.NextName] = app
+			ofApp := false
+			if perr == nil {
+				_, svc := a.Services[r.Ref]
+				ofApp = svc || a.Resources[r.Ref].Postgres != ""
+			}
+			for _, n := range []string{r.Name, r.NextName} {
+				switch {
+				case n == "":
+				case ofApp:
+					out[n] = app
+				default:
+					others[n] = true
+				}
 			}
 		}
 	}
-	return out, nil
+	return out, others, nil
 }
 
 // onlineNodes returns the IDs of the org's nodes seen within
@@ -260,19 +271,28 @@ func (s *Service) reportedContainersNow(ctx context.Context, sc *store.Scoped) (
 
 // reportedContainers is ReportedContainers over the online nodes given. It
 // also returns the online nodes whose report says their containers are
-// unknown. A handle on some apps keeps only their containers: one of no
-// app (the platform's own) or of another app is left out.
+// unknown. A node's report is the whole node's, and a node may be shared
+// by several organisations: only sc's organisation's containers are kept.
+// Those are the ones it records (by name, or a pending rename's target)
+// for one of sc's apps, unless the node's stored assignment labels the
+// name with another organisation or app. With a handle on every app it
+// also keeps its recorded containers of no app now and, for the default
+// organisation alone, the box's platform containers (labelled its own and
+// of resolve.PlatformApp in the assignment). Another organisation's
+// container, and one nobody records, is never kept.
 func (s *Service) reportedContainers(ctx context.Context, sc *store.Scoped, online map[string]bool) ([]NodeContainer, map[string]bool, error) {
 	unknown := map[string]bool{}
-	names, err := appContainerNames(ctx, sc)
+	byName, others, err := appContainerNames(ctx, sc)
 	if err != nil {
 		return nil, nil, err
 	}
-	reps, err := s.st.NodeReports(ctx, sc.Org())
+	org := sc.Org()
+	reps, err := s.st.NodeReports(ctx, org)
 	if err != nil {
 		return nil, nil, err
 	}
-	every := sc.AppSet().All
+	own := containerReader{org: org, byName: byName, others: others, every: sc.AppSet().All}
+	own.platform = own.every && org == s.settings.DefaultOrg()
 	var out []NodeContainer
 	for _, r := range reps {
 		if !online[r.NodeID] {
@@ -283,17 +303,63 @@ func (s *Service) reportedContainers(ctx context.Context, sc *store.Scoped, onli
 			unknown[r.NodeID] = true
 			continue
 		}
+		held, err := s.assignment(ctx, r.NodeID)
+		if err != nil {
+			return nil, nil, err
+		}
+		labels := map[string]map[string]string{}
+		if held != nil {
+			for _, c := range held.Containers {
+				labels[c.Name] = c.Labels
+				if c.PriorName != "" {
+					labels[c.PriorName] = c.Labels
+				}
+			}
+		}
 		cs := slices.Clone(rep.Containers)
 		slices.SortFunc(cs, func(a, b ContainerState) int { return strings.Compare(a.Name, b.Name) })
 		for _, c := range cs {
-			app := names[c.Name]
-			if app == "" && !every {
-				continue
+			if app, ok := own.reads(c.Name, labels[c.Name]); ok {
+				out = append(out, NodeContainer{NodeID: r.NodeID, App: app, ContainerState: c})
 			}
-			out = append(out, NodeContainer{NodeID: r.NodeID, App: app, ContainerState: c})
 		}
 	}
 	return out, unknown, nil
+}
+
+// containerReader is what one handle may read of a node's reported
+// containers (see reportedContainers): byName and others are
+// appContainerNames of the handle, every says it is on every app, platform
+// that it is the default organisation's on every app.
+type containerReader struct {
+	org             string
+	byName          map[string]string
+	others          map[string]bool
+	every, platform bool
+}
+
+// reads reports whether the container name, labelled l in its node's
+// stored assignment (nil when the assignment does not hold it), is the
+// reader's, and of which app ("" for none).
+func (r containerReader) reads(name string, l map[string]string) (string, bool) {
+	if l != nil && l[resolve.LabelApp] == resolve.PlatformApp {
+		return "", r.platform && l[resolve.LabelOrg] == r.org
+	}
+	// Where the assignment holds the name, its labels must not gainsay the
+	// record: a recorded name never shows a container labelled with
+	// another organisation or another app. (A container composed before
+	// labels named organisations has none, and the record decides.)
+	agrees := func(app string) bool {
+		o, a := l[resolve.LabelOrg], l[resolve.LabelApp]
+		return (o == "" || o == r.org) && (app == "" || a == "" || a == app)
+	}
+	if app := r.byName[name]; app != "" {
+		return app, agrees(app)
+	}
+	if r.every && r.others[name] {
+		return "", agrees("")
+	}
+	return "", false
 }
 
 // AppContainers is what the nodes report of one app's containers.
