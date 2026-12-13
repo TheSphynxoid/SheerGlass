@@ -464,6 +464,9 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
+		if err := s.refuseChanging(ctx, txs, req.App); err != nil {
+			return err
+		}
 		if _, err := txs.Q().ExecContext(ctx, `INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)
 			VALUES(@sg_org, @id, @node, @app, @resource, @kind, @actor, @at)`,
 			sql.Named("id", id), sql.Named("node", nodeID), sql.Named("app", req.App), sql.Named("resource", req.Resource),

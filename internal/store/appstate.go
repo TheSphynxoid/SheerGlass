@@ -51,6 +51,9 @@ func (sc *Scoped) SetAppState(ctx context.Context, app, state string, at time.Ti
 	if state != AppStateNone && state != AppRenaming && state != AppMoving {
 		return fmt.Errorf("store: app state %q is none of %q, %s, %s", state, AppStateNone, AppRenaming, AppMoving)
 	}
+	if state != AppStateNone && at.IsZero() {
+		return fmt.Errorf("store: app state %s needs the time it was set", state)
+	}
 	if err := sc.checkApp(ctx, app); err != nil {
 		return err
 	}
@@ -72,6 +75,58 @@ func (sc *Scoped) SetAppState(ctx context.Context, app, state string, at time.Ti
 		return fmt.Errorf("store: app %s: %w", app, ErrNotFound)
 	}
 	return nil
+}
+
+// Busy is the work in flight on an app, which a rename or a move waits
+// for: its deployments not yet finished, its runs queued or running, its
+// imports and on-demand backup requests not yet answered (made since the
+// time AppBusy is given: older ones expired, and no node takes them), and
+// whether a prefix rename of its containers is pending (a container's
+// next_name, or the app's rename_gen).
+type Busy struct {
+	Deployments, Runs, Imports, BackupRequests int
+	PrefixRename                               bool
+}
+
+// Any reports whether any work is in flight.
+func (b Busy) Any() bool {
+	return b.Deployments > 0 || b.Runs > 0 || b.Imports > 0 || b.BackupRequests > 0 || b.PrefixRename
+}
+
+// AppBusy is the work in flight on the handle's app app (see Busy):
+// imports and backup requests made before since are not counted.
+// ErrNotFound for an app that does not exist or is outside the handle's
+// apps.
+func (sc *Scoped) AppBusy(ctx context.Context, app string, since time.Time) (Busy, error) {
+	var b Busy
+	id, err := sc.AppIDByName(ctx, app)
+	if errors.Is(err, ErrNotFound) {
+		return b, fmt.Errorf("store: app %s: %w", app, ErrNotFound)
+	}
+	if err != nil {
+		return b, err
+	}
+	var objs, gen int64
+	err = sc.Q().QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM deployments
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND state='running'),
+		(SELECT COUNT(*) FROM runs
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND state IN ('queued','running')),
+		(SELECT COUNT(*) FROM imports
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND done_at=0 AND created_at>@since),
+		(SELECT COUNT(*) FROM backup_requests
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND done_at=0 AND created_at>@since),
+		(SELECT COUNT(*) FROM objects
+			WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND app_id=@id AND next_name<>''),
+		(SELECT rename_gen FROM apps
+			WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND id=@id)`,
+		sql.Named("app", app), sql.Named("id", id), sql.Named("since", since.UnixNano())).
+		Scan(&b.Deployments, &b.Runs, &b.Imports, &b.BackupRequests, &objs, &gen)
+	if err != nil {
+		return Busy{}, err
+	}
+	b.PrefixRename = objs > 0 || gen != 0
+	return b, nil
 }
 
 // AppsInState lists the names of the handle's apps whose state is not

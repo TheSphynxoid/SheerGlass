@@ -160,3 +160,84 @@ func TestAppByDataName(t *testing.T) {
 		t.Errorf("o2's AppByDataName(shop) = %q, %v; want shop", got, err)
 	}
 }
+
+// TestAppBusy: each kind of work in flight sets its own field of Busy, for
+// its app only; an app with none (or with only finished work, or a request
+// older than since) is not busy.
+func TestAppBusy(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if _, err := s.EnsureOrg(ctx, "o1"); err != nil {
+		t.Fatal(err)
+	}
+	o1 := scopeAll(s, "o1")
+	since := time.Unix(0, 1000)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%q: %v", q, err)
+		}
+	}
+	cases := []struct {
+		app  string
+		seed func(id string)
+		want Busy
+	}{
+		{"none", func(id string) {
+			// Finished work, and a request and an import that expired.
+			exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at) VALUES('o1','d-none','none',1,'{}','done','','x',1,1)`)
+			exec(`INSERT INTO runs(org_id,id,app,service,job,trigger,actor,node_id,image,command,timeout_ns,state,output,output_len,created_at)
+				VALUES('o1','r-none','none','s','','manual','x','n','i','["x"]',1,'succeeded','',0,1)`)
+			exec(`INSERT INTO imports(org_id,id,node_id,app,resource,spec,actor,created_at,done_at) VALUES('o1','i-none','n','none','r','{}','x',2000,3000)`)
+			exec(`INSERT INTO imports(org_id,id,node_id,app,resource,spec,actor,created_at) VALUES('o1','i-old','n','none','r','{}','x',500)`)
+			exec(`INSERT INTO backup_requests(org_id,id,node_id,app,resource,kind,actor,created_at) VALUES('o1','b-old','n','none','r','backup','x',500)`)
+			exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,next_name,created_at) VALUES('o1',?,'container','web','sg-none-web','',1)`, id)
+		}, Busy{}},
+		{"deploying", func(string) {
+			exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at) VALUES('o1','d-1','deploying',1,'{}','running','','x',1,0)`)
+		}, Busy{Deployments: 1}},
+		{"running", func(string) {
+			for i, st := range []string{"queued", "running"} {
+				exec(`INSERT INTO runs(org_id,id,app,service,job,trigger,actor,node_id,image,command,timeout_ns,state,output,output_len,created_at)
+					VALUES('o1',?,'running','s','','manual','x','n','i','["x"]',1,?,'',0,1)`, "r-"+string(rune('a'+i)), st)
+			}
+		}, Busy{Runs: 2}},
+		{"importing", func(string) {
+			exec(`INSERT INTO imports(org_id,id,node_id,app,resource,spec,actor,created_at) VALUES('o1','i-1','n','importing','r','{}','x',2000)`)
+		}, Busy{Imports: 1}},
+		{"requested", func(string) {
+			exec(`INSERT INTO backup_requests(org_id,id,node_id,app,resource,kind,actor,created_at) VALUES('o1','b-1','n','requested','r','backup','x',2000)`)
+		}, Busy{BackupRequests: 1}},
+		{"nextname", func(id string) {
+			exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,next_name,created_at) VALUES('o1',?,'container','web','web-1','sg-x-web',1)`, id)
+		}, Busy{PrefixRename: true}},
+		{"renamegen", func(id string) {
+			exec(`UPDATE apps SET rename_gen=-3 WHERE id=?`, id)
+		}, Busy{PrefixRename: true}},
+	}
+	for _, c := range cases {
+		a, err := o1.EnsureApp(ctx, c.app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.seed(a.ID)
+	}
+	for _, c := range cases {
+		b, err := o1.AppBusy(ctx, c.app, since)
+		if err != nil {
+			t.Fatalf("AppBusy(%s): %v", c.app, err)
+		}
+		if b != c.want {
+			t.Errorf("AppBusy(%s) = %+v, want %+v", c.app, b, c.want)
+		}
+		if b.Any() != (c.want != Busy{}) {
+			t.Errorf("AppBusy(%s).Any() = %v", c.app, b.Any())
+		}
+	}
+	if _, err := o1.AppBusy(ctx, "ghost", since); !errors.Is(err, ErrNotFound) {
+		t.Errorf("AppBusy(ghost) = %v, want ErrNotFound", err)
+	}
+	if err := o1.SetAppState(ctx, "none", AppMoving, time.Time{}); err == nil {
+		t.Error("SetAppState accepted a state with no time")
+	}
+}

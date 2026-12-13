@@ -93,7 +93,7 @@ var RiskRules = map[string]RiskRule{
 	"TelemetryOn": notRisky, "TokenChoices": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
 	"VerifyAudit": notRisky, "Zones": notRisky,
 	"AutoUpdate": notRisky, "JobTick": notRisky, "PublicHostnameReady": notRisky, "RecomposeStale": notRisky, "RecordSelfBackup": notRisky,
-	"RecordUpgrade": notRisky, "RenamePrefixes": notRisky, "ResealAll": notRisky, "SelfBackupTarget": notRisky, "SweepOAuth": notRisky,
+	"RecordUpgrade": notRisky, "RenamePrefixes": notRisky, "ResealAll": notRisky, "SettleApps": notRisky, "SelfBackupTarget": notRisky, "SweepOAuth": notRisky,
 	"Accounts": notRisky, "PendingInvites": notRisky, "PlatformAudit": notRisky, "PlatformOrgs": notRisky,
 	"PlatformNodes": notRisky, "PlatformHosts": notRisky, "PlatformPS": notRisky,
 

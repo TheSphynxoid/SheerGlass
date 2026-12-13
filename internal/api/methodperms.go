@@ -256,6 +256,8 @@ var MethodPerms = map[string]Check{
 	"JobTick":              operatorCheck(),
 	// The box's one-time prefix rename pass (sheerglassd's loop).
 	"RenamePrefixes": operatorCheck(),
+	// The settling of apps left renaming or moving (sheerglassd's loop).
+	"SettleApps": operatorCheck(),
 	// The hourly clean-up of agent access (the scheduler's).
 	"SweepOAuth": operatorCheck(),
 	// A join token (with replace, for a registered name) can take over a

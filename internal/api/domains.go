@@ -386,6 +386,13 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 	// put stores value at path ("" removes the override) and audits it.
 	put := func(value string, data map[string]any) error {
 		return s.st.Tx(ctx, func(tx *store.Store) error {
+			// An app being renamed or moved takes no domain change; the
+			// revert of one its redeploy refused is let through.
+			if data["reverted"] == nil {
+				if err := s.refuseChanging(ctx, sc.In(tx), app); err != nil {
+					return err
+				}
+			}
 			if value != "" && data["reverted"] == nil {
 				// Again in the write's transaction, so a host assigned (or
 				// taken by another organisation) since the plan is

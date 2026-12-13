@@ -191,6 +191,26 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			}
 			return []result{res(err, v)}
 		},
+		"AppBusy": func(sc *Scoped) []result {
+			// Counts carry no marker: each app's seeded work is two queued
+			// runs, two imports, two backup requests (one per node) and a
+			// next_name, so a count from another organisation or app shows
+			// as more. a2 is not found by a handle on a1.
+			want := Busy{Runs: 2, Imports: 2, BackupRequests: 2, PrefixRename: true}
+			var out []result
+			for _, app := range []string{"a1", "a2"} {
+				b, err := sc.AppBusy(ctx, app, time.Unix(0, 0))
+				switch {
+				case err == nil && app == "a2" && !sc.AppSet().All:
+					out = append(out, res(nil, leak(fmt.Sprintf("AppBusy(a2) = %+v for a handle on a1", b))))
+				case err == nil && b != want:
+					out = append(out, res(nil, leak(fmt.Sprintf("AppBusy(%s) = %+v, want %+v", app, b, want))))
+				default:
+					out = append(out, res(err, b))
+				}
+			}
+			return out
+		},
 		"AppData": func(sc *Scoped) []result {
 			a1, err1 := sc.AppData(ctx, "a1")
 			a2, err2 := sc.AppData(ctx, "a2")

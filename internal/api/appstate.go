@@ -1,0 +1,178 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// An app being renamed or moved (apps.state set) is held: the rename or
+// move sets the state in the transaction that changes its records, and
+// every piece of node work on the app (a deploy, a redeploy, a domain
+// change, a run, a scheduled job, an import, an on-demand backup or check,
+// a volume copy, the prefix rename) reads it inside its own transaction
+// and is refused with busyRefusal. The state is cleared once the app's
+// nodes and the ingress node are composed again (settleApp): by the method
+// that set it, or, when that compose failed or the server died first, by
+// SettleApps, which sheerglassd runs at start and every minute.
+
+// errAppChanging is busyRefusal's error: a *ServiceError (KindConflict)
+// that the scheduler tells apart from a run that cannot start, so a job
+// of an app being renamed or moved waits for its next tick rather than
+// being recorded as failed.
+type errAppChanging struct{ se *ServiceError }
+
+func (e *errAppChanging) Error() string { return e.se.Error() }
+func (e *errAppChanging) Unwrap() error { return e.se }
+
+// stateDoing is how a refusal says what is being done to an app in state.
+func stateDoing(state string) string {
+	if state == store.AppMoving {
+		return "being moved"
+	}
+	return "being renamed"
+}
+
+// busyRefusal is the refusal of node work on app while it is in state
+// (store.AppRenaming or store.AppMoving).
+func busyRefusal(app, state string) error {
+	return &errAppChanging{&ServiceError{Kind: KindConflict,
+		Message: fmt.Sprintf("app %q is %s; try again once it settles (sheerglass app %s)", app, stateDoing(state), app)}}
+}
+
+// inFlightRefusal is the refusal of a rename or move (verb "rename" or
+// "move") of app while b has work in flight on it; nil when it has none.
+// Work queued or running is named first; a pending prefix rename alone has
+// its own text.
+func inFlightRefusal(app, verb string, b store.Busy) error {
+	var what []string
+	for _, w := range []struct {
+		n    int
+		text string
+	}{{b.Deployments, "a deployment"}, {b.Runs, "a run"}, {b.Imports, "an import"}, {b.BackupRequests, "a backup request"}} {
+		if w.n > 0 {
+			what = append(what, w.text)
+		}
+	}
+	switch {
+	case len(what) > 0:
+		return serviceErr(KindConflict, "app %q has %s in progress; wait for it to finish, then %s it", app, strings.Join(what, ", "), verb)
+	case b.PrefixRename:
+		return serviceErr(KindConflict, "app %q has containers being renamed to the organisation's prefix; try again once sheerglass ps --app %s shows none pending", app, app)
+	}
+	return nil
+}
+
+// refuseChanging refuses (busyRefusal) node work on app while it is being
+// renamed or moved. tx is the caller's handle, bound to the transaction
+// that does the work, so a rename or move committed before it is seen and
+// one committed after it waits for the work (AppBusy). An app that does
+// not exist (yet) is not changing.
+func (s *Service) refuseChanging(ctx context.Context, tx *store.Scoped, app string) error {
+	state, _, err := tx.AppState(ctx, app)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case state != store.AppStateNone:
+		return busyRefusal(app, state)
+	}
+	return nil
+}
+
+// settleApp settles app of org, renamed or moved: the nodes holding its
+// fragments and the ingress node are composed again from the stored
+// fragments, and its state is cleared, in one transaction. The fragments
+// already carry the change (the rename or move stored them): composing
+// them changes only label values, which no container's hash covers. An
+// app not in a state is composed again all the same, which changes
+// nothing when nothing changed.
+func (s *Service) settleApp(ctx context.Context, org, app string) error {
+	all := s.systemScope(org)
+	frags, err := appFrags(ctx, all, app)
+	if err != nil {
+		return err
+	}
+	ids := slices.Sorted(maps.Keys(frags))
+	ingID, err := s.ingressNode(ctx)
+	if err != nil {
+		return err
+	}
+	if ingID != "" && !slices.Contains(ids, ingID) {
+		ids = append(ids, ingID)
+	}
+	in, nodeNames, err := s.renameInputs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	var woken []string
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		own := all.In(tx)
+		// The fragments as they are now: a node the app was placed on
+		// since they were read is composed too.
+		now, err := appFrags(ctx, own, app)
+		if err != nil {
+			return err
+		}
+		for id := range now {
+			if !slices.Contains(ids, id) {
+				return errSettleRetry
+			}
+		}
+		if _, woken, err = s.recomposeIn(ctx, tx, ids, nodeNames, in); err != nil {
+			return err
+		}
+		if err := own.SetAppState(ctx, app, store.AppStateNone, time.Time{}); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range woken {
+		s.wakeNode(id)
+	}
+	return nil
+}
+
+// errSettleRetry: the app's nodes changed while it was being settled; the
+// next pass settles it.
+var errSettleRetry = errors.New("the app's nodes changed while it was being settled; the next pass settles it")
+
+// SettleApps settles every app of every organisation that is left renaming
+// or moving (settleApp): one whose rename or move committed and whose
+// compose failed, or whose server died before it. sheerglassd runs it at
+// start, before it listens, and every minute. now is the pass's time. One
+// app's failure is returned with the others' (names only); the other apps
+// go on.
+func (s *Service) SettleApps(ctx context.Context, now time.Time) error {
+	orgs, err := s.st.Orgs(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, o := range orgs {
+		apps, err := s.systemScope(o.ID).AppsInState(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("settle: org %s: %w", o.ID, err))
+			continue
+		}
+		for _, app := range apps {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := s.settleApp(ctx, o.ID, app); err != nil {
+				errs = append(errs, fmt.Errorf("settle %s/%s: %w", o.ID, app, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}

@@ -233,6 +233,13 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, sc, app); err != nil {
 		return AppDetail{}, err
 	}
+	state, since, err := sc.AppState(ctx, app)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return AppDetail{}, err
+	}
+	if state != store.AppStateNone {
+		d.State, d.StateSince = state, timePtr(since)
+	}
 	return d, nil
 }
 

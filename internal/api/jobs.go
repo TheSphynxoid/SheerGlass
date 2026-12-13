@@ -146,6 +146,15 @@ func (s *Service) JobTick(ctx context.Context, now time.Time) error {
 			if sp == nil {
 				continue
 			}
+			// An app being renamed or moved fires nothing and keeps its
+			// jobs' state: they fire once it settles, within their
+			// starting_deadline.
+			if state, _, err := sc.AppState(ctx, app); err != nil && !errors.Is(err, store.ErrNotFound) {
+				fail(fmt.Errorf("jobs: %s/%s: %w", org, app, err))
+				continue
+			} else if state != store.AppStateNone {
+				continue
+			}
 			names := slices.Sorted(maps.Keys(sp.Jobs))
 			if err := sc.DeleteJobStates(ctx, app, names); err != nil {
 				fail(fmt.Errorf("jobs: %s/%s: %w", org, app, err))
@@ -336,6 +345,12 @@ func (s *Service) tickJob(ctx context.Context, sc *store.Scoped, app, name strin
 	}
 	sys := Actor{Org: org, Name: ActorSystem, Source: audit.SourceSystem}
 	_, err = s.startRun(ctx, sys, app, jobRequest(j), runOpts{job: name, trigger: store.TriggerSchedule, at: now, inTx: save})
+	var changing *errAppChanging
+	if errors.As(err, &changing) {
+		// Renamed or moved since the tick looked: nothing is saved, and
+		// the job fires at a later tick, within its deadline.
+		return nil
+	}
 	var se *ServiceError
 	if errors.As(err, &se) {
 		// The run cannot start (no live image, a missing secret, ...): it

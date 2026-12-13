@@ -131,6 +131,9 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	var busy string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
+		if err := s.refuseChanging(ctx, txs, app); err != nil {
+			return err
+		}
 		err := txs.Q().QueryRowContext(ctx, `SELECT id FROM imports
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 			AND app=@app AND resource=@resource AND done_at=0 AND created_at>@since`,

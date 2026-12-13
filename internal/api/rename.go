@@ -372,6 +372,14 @@ func (s *Service) renameApp(ctx context.Context, all *store.Scoped, prefix, ingI
 		return nil
 	}
 	org := all.Org()
+	// An app being renamed or moved is left alone: its names are final
+	// once it settles. The targets (step 1) and the send (step 2) check
+	// again in their transactions.
+	if state, _, err := all.AppState(ctx, app); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	} else if state != store.AppStateNone {
+		return nil
+	}
 	objs, err := all.Objects(ctx, app)
 	if err != nil {
 		return err
@@ -463,23 +471,36 @@ func (s *Service) renameApp(ctx context.Context, all *store.Scoped, prefix, ingI
 	pending := slices.ContainsFunc(objs, func(o store.Object) bool { return o.Kind == string(names.Container) && o.NextName != "" })
 	if !pending && len(ok) > 0 {
 		// Step 1: the targets. One taken (another object holds it) keeps
-		// its container's name; the others go on.
-		for _, ref := range ok {
-			err := all.SetNextNames(ctx, app, map[string]string{ref: names.Object(prefix, app, ref)})
-			if errors.Is(err, store.ErrNameTaken) {
-				if s.renames.once(key + "/taken/" + ref) {
-					log.Printf("sheerglassd: rename: %s/%s: the new name of container %s is taken; it keeps its name", org, app, ref)
-				}
-				continue
-			}
-			if err != nil {
+		// its container's name; the others go on. In one transaction that
+		// sees a rename or move of the app committed since the pass looked.
+		var taken []string
+		err := s.st.Tx(ctx, func(tx *store.Store) error {
+			own := all.In(tx)
+			if err := s.refuseChanging(ctx, own, app); err != nil {
 				return err
+			}
+			taken = nil
+			for _, ref := range ok {
+				err := own.SetNextNames(ctx, app, map[string]string{ref: names.Object(prefix, app, ref)})
+				if errors.Is(err, store.ErrNameTaken) {
+					taken = append(taken, ref)
+					continue
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return own.SetRenameGen(ctx, app, 0)
+		})
+		if err != nil {
+			return err
+		}
+		for _, ref := range taken {
+			if s.renames.once(key + "/taken/" + ref) {
+				log.Printf("sheerglassd: rename: %s/%s: the new name of container %s is taken; it keeps its name", org, app, ref)
 			}
 		}
 		if objs, err = all.Objects(ctx, app); err != nil {
-			return err
-		}
-		if err := all.SetRenameGen(ctx, app, 0); err != nil {
 			return err
 		}
 	}
@@ -723,6 +744,9 @@ func (s *Service) sendRenames(ctx context.Context, all *store.Scoped, app, ingID
 	var woken []string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		own := all.In(tx)
+		if err := s.refuseChanging(ctx, own, app); err != nil {
+			return err
+		}
 		objs, err := own.Objects(ctx, app)
 		if err != nil {
 			return err

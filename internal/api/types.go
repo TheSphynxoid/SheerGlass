@@ -584,6 +584,11 @@ type AppDetail struct {
 	Jobs []JobInfo `json:"jobs,omitempty"`
 	// Warnings are the app's own Status warnings (WarnOlderBuild).
 	Warnings []Warning `json:"warnings,omitempty"`
+	// State is what is being done to the app as a whole: "renaming" or
+	// "moving" until its nodes are composed again, then "" (left out).
+	// StateSince is when it was set; nil when State is "".
+	State      string     `json:"state,omitempty"`
+	StateSince *time.Time `json:"state_since,omitempty"`
 }
 
 // JobInfo is one scheduled job of the app's latest spec. Next is the next

@@ -412,6 +412,9 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		run.CreatedAt = time.Now()
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := s.refuseChanging(ctx, sc.In(tx), app); err != nil {
+			return err
+		}
 		if err := sc.In(tx).InsertRun(ctx, run); err != nil {
 			return err
 		}

@@ -320,6 +320,7 @@ func runServe(args []string) error {
 	go runJobScheduler(ctx, srv.Service(), 30*time.Second)
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
 	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
+	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
 	if ph != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
@@ -547,6 +548,12 @@ func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfB
 	}
 	for _, e := range effects {
 		fmt.Fprintf(logw, "sheerglassd: recomposed at start: %s\n", e.Text())
+	}
+	// An app left renaming or moving (the server died after the change's
+	// commit, before its compose) is settled before the server listens, so
+	// its node work is refused no longer than it must be.
+	if err := svc.SettleApps(ctx, time.Now()); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: settling apps at start failed (retried every minute): %v\n", err)
 	}
 	// Every keyed node's stored assignment is sealed to its key now, and
 	// every organisation's apps deployed before sealing are backfilled.

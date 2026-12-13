@@ -252,6 +252,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	// An app being renamed or moved is refused before anything is made
+	// for it (its tunnel, a password), and again in the transaction.
+	if err := s.refuseChanging(ctx, sc, app); err != nil {
+		return DeployResponse{}, err
+	}
 	depID, err := newDeploymentID()
 	if err != nil {
 		return DeployResponse{}, err
@@ -455,6 +460,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	var gens map[string]int64
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
+		if err := s.refuseChanging(ctx, txs, app); err != nil {
+			return err
+		}
 		// The settings as they are now: a save between the checks above
 		// and this transaction recomposed the nodes, and this deploy's
 		// compose must not undo it.
