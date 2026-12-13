@@ -149,6 +149,7 @@ var MethodPerms = map[string]Check{
 	"Status":             filterCheck(authz.AppRead),
 	"SecretApps":         filterCheck(authz.AppRead),
 	"ReportedContainers": filterCheck(authz.AppRead),
+	"PS":                 filterCheck(authz.AppRead),
 	"DataVolumes":        filterCheck(authz.AppRead),
 	"Backups":            filterCheck(authz.AppRead),
 	// Per-app maps and counts: only the apps the principal may read are
@@ -245,6 +246,8 @@ var MethodPerms = map[string]Check{
 	"PlatformHosts": operatorCheck(),
 	"AssignHost":    operatorCheck(),
 	"UnassignHost":  operatorCheck(),
+	// The box's containers of every organisation.
+	"PlatformPS": operatorCheck(),
 	// The box's own platform secrets: the tunnel token and the self-backup
 	// target's password.
 	"SetPlatformSecret": operatorCheck(),

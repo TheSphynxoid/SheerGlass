@@ -43,7 +43,7 @@ var serviceReads = []string{
 	// The operator's reads. PlatformOrgs, Accounts and PlatformAudit write audit
 	// entries (the operator's reads are recorded in the platform log), and a read
 	// which only writes audit entries counts as a read.
-	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites", "PlatformNodes", "PlatformHosts",
+	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites", "PlatformNodes", "PlatformHosts", "PlatformPS", "PS",
 	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "TokenChoices", "Tokens", "Grants", "ApprovalState", "Approvals", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 

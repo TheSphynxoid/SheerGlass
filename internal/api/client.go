@@ -1224,3 +1224,30 @@ func (c *Client) PlatformAudit(ctx context.Context, q AuditQuery) ([]AuditEntry,
 	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
 	return out.Entries, err
 }
+
+// PS lists the organisation's containers across its nodes (the apps the
+// token may read), narrowed by f.
+func (c *Client) PS(ctx context.Context, f PSFilter) ([]PSRow, error) {
+	return c.ps(ctx, "/v1/ps", f)
+}
+
+// PlatformPS lists the containers of every organisation (operators only).
+func (c *Client) PlatformPS(ctx context.Context, f PSFilter) ([]PSRow, error) {
+	return c.ps(ctx, "/v1/platform/ps", f)
+}
+
+func (c *Client) ps(ctx context.Context, path string, f PSFilter) ([]PSRow, error) {
+	q := url.Values{}
+	if f.App != "" {
+		q.Set("app", f.App)
+	}
+	if f.Node != "" {
+		q.Set("node", f.Node)
+	}
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out []PSRow
+	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
+	return out, err
+}

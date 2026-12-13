@@ -21,6 +21,7 @@ var reviewedPrivate = []string{
 	"PUT /v1/platform/secrets/{name}",
 	"GET /v1/platform/nodes", "PUT /v1/platform/nodes/{node}/grants/{org}", "DELETE /v1/platform/nodes/{node}/grants/{org}",
 	"GET /v1/platform/hosts", "PUT /v1/platform/hosts/{host}", "DELETE /v1/platform/hosts/{host}",
+	"GET /v1/platform/ps",
 }
 
 func TestEveryRouteHasAClass(t *testing.T) {

@@ -178,6 +178,13 @@ type NodeContainer struct {
 	NodeID string
 	App    string
 	ContainerState
+	// Service is the service or resource the assignment labels the
+	// container with ("" when it holds none); Platform says the container
+	// is the box's own (labelled resolve.PlatformApp); ReportedAt is when
+	// its node sent the report it is in.
+	Service    string
+	Platform   bool
+	ReportedAt time.Time
 }
 
 // appContainerNames maps each container name sc's apps' latest specs
@@ -311,7 +318,13 @@ func (s *Service) reportedContainers(ctx context.Context, sc *store.Scoped, onli
 		slices.SortFunc(cs, func(a, b ContainerState) int { return strings.Compare(a.Name, b.Name) })
 		for _, c := range cs {
 			if app, ok := own.reads(c.Name, labels[c.Name]); ok {
-				out = append(out, NodeContainer{NodeID: r.NodeID, App: app, ContainerState: c})
+				l := labels[c.Name]
+				svc := l[resolve.LabelService]
+				if svc == "" {
+					svc = l[resolve.LabelResource]
+				}
+				out = append(out, NodeContainer{NodeID: r.NodeID, App: app, ContainerState: c,
+					Service: svc, Platform: l[resolve.LabelApp] == resolve.PlatformApp, ReportedAt: r.At})
 			}
 		}
 	}

@@ -337,7 +337,7 @@ func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, er
 // when its action is in none of these families.
 var OrgActionFamilies = []string{
 	"account", "approval", "auth", "dns", "invite", "member", "node", "oauth", "operator",
-	"org", "platform", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
+	"org", "platform", "ps", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
 }
 
 // legacy lists, for a handle on some apps, the entries from before app

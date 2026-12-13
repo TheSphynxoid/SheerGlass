@@ -88,14 +88,14 @@ var RiskRules = map[string]RiskRule{
 	"BackupNights": notRisky, "Backups": notRisky, "Checklist": notRisky, "DataVolumes": notRisky, "Deployment": notRisky,
 	"Deployments": notRisky, "DNS": notRisky, "Env": notRisky, "Grants": notRisky, "IgnoredKeys": notRisky, "ImportStatus": notRisky,
 	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Roles": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,
-	"Nodes": notRisky, "PlanDomainChange": notRisky, "PlanRedeploy": notRisky, "ReportedContainers": notRisky, "RunInfo": notRisky,
+	"Nodes": notRisky, "PS": notRisky, "PlanDomainChange": notRisky, "PlanRedeploy": notRisky, "ReportedContainers": notRisky, "RunInfo": notRisky,
 	"RunOutput": notRisky, "Runs": notRisky, "SecretApps": notRisky, "Setting": notRisky, "Settings": notRisky, "Status": notRisky,
 	"TelemetryOn": notRisky, "TokenChoices": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
 	"VerifyAudit": notRisky, "Zones": notRisky,
 	"AutoUpdate": notRisky, "JobTick": notRisky, "PublicHostnameReady": notRisky, "RecomposeStale": notRisky, "RecordSelfBackup": notRisky,
 	"RecordUpgrade": notRisky, "RenamePrefixes": notRisky, "ResealAll": notRisky, "SelfBackupTarget": notRisky, "SweepOAuth": notRisky,
 	"Accounts": notRisky, "PendingInvites": notRisky, "PlatformAudit": notRisky, "PlatformOrgs": notRisky,
-	"PlatformNodes": notRisky, "PlatformHosts": notRisky,
+	"PlatformNodes": notRisky, "PlatformHosts": notRisky, "PlatformPS": notRisky,
 
 	// Writes an agent may do on its own: they are bounded (a run of a
 	// command the person has run, an env value, a backup now) or they only

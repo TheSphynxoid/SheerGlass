@@ -82,6 +82,7 @@ var systemScopeCallers = map[string]string{
 	"Service.PlatformNodes":        "the operator's list of every node counts the apps of each organisation it is granted to (an operator route)",
 	"Service.RevokeNodeGrant":      "an operator's revoke is refused while any app of the organisation holds anything on the node (an operator route)",
 	"Service.PlatformHosts":        "the operator's list of assigned hosts says whether any app of the holding organisation serves each (an operator route; it reads only hosts)",
+	"Service.PlatformPS":           "the operator's ps lists the containers of every organisation, each read with its own organisation's filter (an operator route)",
 	"Service.AssignHost":           "an operator's assignment is refused while any app of the default organisation serves the host (an operator route; it reads only hosts)",
 	"Service.UnassignHost":         "an operator's unassign is refused while any app of the holding organisation serves the host (an operator route; it reads only hosts)",
 	"Service.orgServes":            "whether any app of the holding organisation serves an assigned host, for the operator's view of it (it reads only hosts)",

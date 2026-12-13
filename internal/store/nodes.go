@@ -156,13 +156,14 @@ func (s *Store) AssignmentGeneration(ctx context.Context, nodeID string) (int64,
 type NodeReport struct {
 	NodeID string
 	Body   string
+	At     time.Time // when the node sent it
 }
 
 // NodeReports lists the latest stored report of each node granted to org,
 // ordered by node id. A report is the node's whole: it may describe
 // another organisation's containers on a shared node.
 func (s *Store) NodeReports(ctx context.Context, org string) ([]NodeReport, error) {
-	return scanNodeReports(s.q.QueryContext(ctx, `SELECT r.node_id, r.body FROM node_reports r
+	return scanNodeReports(s.q.QueryContext(ctx, `SELECT r.node_id, r.body, r.at FROM node_reports r
 		JOIN node_grants g ON g.node_id=r.node_id AND g.org_id=?
 		ORDER BY r.node_id`, org))
 }
@@ -170,7 +171,7 @@ func (s *Store) NodeReports(ctx context.Context, org string) ([]NodeReport, erro
 // RollingNodeReports is NodeReports of org's granted nodes whose agent said
 // it can roll a container (nodes.rolling), ordered by node id.
 func (s *Store) RollingNodeReports(ctx context.Context, org string) ([]NodeReport, error) {
-	return scanNodeReports(s.q.QueryContext(ctx, `SELECT r.node_id, r.body FROM node_reports r
+	return scanNodeReports(s.q.QueryContext(ctx, `SELECT r.node_id, r.body, r.at FROM node_reports r
 		JOIN node_grants g ON g.node_id=r.node_id AND g.org_id=?
 		JOIN nodes n ON n.id=r.node_id
 		WHERE n.rolling<>0 ORDER BY r.node_id`, org))
@@ -184,9 +185,11 @@ func scanNodeReports(rows *sql.Rows, err error) ([]NodeReport, error) {
 	var out []NodeReport
 	for rows.Next() {
 		var r NodeReport
-		if err := rows.Scan(&r.NodeID, &r.Body); err != nil {
+		var at int64
+		if err := rows.Scan(&r.NodeID, &r.Body, &at); err != nil {
 			return nil, err
 		}
+		r.At = fromTS(at)
 		out = append(out, r)
 	}
 	return out, rows.Err()

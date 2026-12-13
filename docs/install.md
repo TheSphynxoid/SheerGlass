@@ -2195,6 +2195,27 @@ node has picked up the deploy that made a container is refused, naming
 the container (`container <name> is not one of <app>'s`): try again once
 the deploy is applied.
 
+**Containers on a node.** `sheerglass ps [--app A] [--node N]` lists an
+organisation's containers across its nodes, from what each node last
+reported: app, service (or resource), container, node, state, how long it
+has been up and how old the node's report is. It shows only the
+organisation's own containers (an app-scoped member sees only their apps'),
+never another organisation's on a shared node, and a container no
+organisation records is shown to nobody. An operator adds `--all-orgs` to
+list every organisation's containers with its slug (`ORG`); it is refused to
+everyone else and recorded as `ps.all_orgs` in the platform log. On the box
+itself, `docker ps` shows every container; the label columns tell them
+apart:
+
+```sh
+docker ps --format 'table {{.Names}}\t{{.Label "sheerglass.org"}}\t{{.Label "sheerglass.app"}}\t{{.Status}}'
+```
+
+`sheerglass.org` is the organisation's id, not its slug (the default
+organisation's is `default`). An operator maps an id to a slug by finding a
+container of the organisation in `sheerglass ps --all-orgs` and reading its
+`sheerglass.org` label with `docker inspect`.
+
 **Node log cap.** App containers get Docker's `local` log driver with
 `max-size=10m` and `max-file=5`, about 50 MB per container. It is applied
 when the app is next deployed: redeploy an app to cap its logs. Upgrading

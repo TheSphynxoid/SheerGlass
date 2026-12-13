@@ -38,6 +38,9 @@ commands:
   apps [--json]
   app <app> [--json]
   status [--json]
+  ps [--app A] [--node N] [--json]
+  ps --all-orgs [--app A] [--node N] [--json]
+                                 (every organisation's containers; operators only)
   env <app> [--json]
   env set <app> <service>.<NAME>=<value>
   env reset <app> <service>.<NAME>
@@ -223,6 +226,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.apps(ctx, args)
 	case "app":
 		return c.app(ctx, args)
+	case "ps":
+		return c.ps(ctx, args)
 	case "status":
 		return c.status(ctx, args)
 	case "env":

@@ -222,6 +222,9 @@ These come before everything else in this guide.
 
 ```sh
 sheerglass status                 # nodes, apps, last deployments, backups, warnings
+sheerglass ps                     # containers across your nodes: app, service, container, node, state, uptime, report age
+sheerglass ps --app galerie --node box --json
+sheerglass ps --all-orgs          # operators only: every organisation's containers, with its slug (recorded in the platform log)
 sheerglass apps
 sheerglass app galerie            # one app: state, domains, resources, spec explained, live commit
 sheerglass env galerie            # every env value with its source; secrets masked
