@@ -44,25 +44,26 @@ func TestRunRoundTrip(t *testing.T) {
 
 func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 	s := openTest(t)
+	grantNodes(t, s, "default", "n1", "n2")
 	ctx := context.Background()
 	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
-	pend, err := s.ForNode("default", "n1").PendingRuns(ctx)
+	pend, err := s.ForNode("n1").PendingRuns(ctx)
 	if err != nil || len(pend) != 1 || pend[0].PendingEnv["A"] != "1" {
 		t.Fatalf("pending = %+v %v", pend, err)
 	}
-	if other, _ := s.ForNode("default", "n2").PendingRuns(ctx); len(other) != 0 {
+	if other, _ := s.ForNode("n2").PendingRuns(ctx); len(other) != 0 {
 		t.Fatalf("other node saw %d", len(other))
 	}
 	at := time.Now().UTC()
-	if ok, err := s.ForNode("default", "n1").ClaimRun(ctx, "r1", at); err != nil || !ok {
+	if ok, err := s.ForNode("n1").ClaimRun(ctx, "r1", at); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if ok, err := s.ForNode("default", "n1").ClaimRun(ctx, "r1", at); err != nil || ok {
+	if ok, err := s.ForNode("n1").ClaimRun(ctx, "r1", at); err != nil || ok {
 		t.Fatalf("second claim: %v %v", ok, err)
 	}
-	if ok, err := s.ForNode("default", "n1").ClaimRun(ctx, "nope", at); err != nil || ok {
+	if ok, err := s.ForNode("n1").ClaimRun(ctx, "nope", at); err != nil || ok {
 		t.Fatalf("unknown claim: %v %v", ok, err)
 	}
 	got, _ := scopeAll(s, "default").Run(ctx, "r1")
@@ -83,27 +84,27 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 		t.Fatalf("empty pending_env not NULL")
 	}
 	// A run never fetched cannot start.
-	if err := s.ForNode("default", "n1").StartRun(ctx, "r2", at); !errors.Is(err, ErrRunFinished) {
+	if err := s.ForNode("n1").StartRun(ctx, "r2", at); !errors.Is(err, ErrRunFinished) {
 		t.Fatalf("unfetched run started: %v", err)
 	}
-	if ok, err := s.ForNode("default", "n1").ClaimRun(ctx, "r2", at); err != nil || !ok {
+	if ok, err := s.ForNode("n1").ClaimRun(ctx, "r2", at); err != nil || !ok {
 		t.Fatalf("claim r2: %v %v", ok, err)
 	}
 	// Running with stop requested is pending; running without is not.
-	if err := s.ForNode("default", "n1").StartRun(ctx, "r1", at); err != nil {
+	if err := s.ForNode("n1").StartRun(ctx, "r1", at); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ForNode("default", "n1").StartRun(ctx, "r2", at); err != nil {
+	if err := s.ForNode("n1").StartRun(ctx, "r2", at); err != nil {
 		t.Fatal(err)
 	}
-	pend, _ = s.ForNode("default", "n1").PendingRuns(ctx)
+	pend, _ = s.ForNode("n1").PendingRuns(ctx)
 	if len(pend) != 0 {
 		t.Fatalf("running runs pending: %d", len(pend))
 	}
 	if err := scopeAll(s, "default").RequestStop(ctx, "r1"); err != nil {
 		t.Fatal(err)
 	}
-	pend, _ = s.ForNode("default", "n1").PendingRuns(ctx)
+	pend, _ = s.ForNode("n1").PendingRuns(ctx)
 	if len(pend) != 1 || pend[0].ID != "r1" || !pend[0].StopRequested {
 		t.Fatalf("pending = %+v", pend)
 	}
@@ -114,6 +115,7 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 
 func TestAppendRunOutputKeepsTailAndRejectsWrongOffset(t *testing.T) {
 	s := openTest(t)
+	grantNodes(t, s, "default", "n1", "n2")
 	ctx := context.Background()
 	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r1")); err != nil {
 		t.Fatal(err)
@@ -129,12 +131,12 @@ func TestAppendRunOutputKeepsTailAndRejectsWrongOffset(t *testing.T) {
 		if end > int64(total) {
 			end = int64(total)
 		}
-		n, err := s.ForNode("default", "n1").AppendRunOutput(ctx, "r1", off, all[off:end])
+		n, err := s.ForNode("n1").AppendRunOutput(ctx, "r1", off, all[off:end])
 		if err != nil || n != end {
 			t.Fatalf("append at %d = %d %v", off, n, err)
 		}
 		// duplicate is not written twice
-		if n, err := s.ForNode("default", "n1").AppendRunOutput(ctx, "r1", off, all[off:end]); err != nil || n != end {
+		if n, err := s.ForNode("n1").AppendRunOutput(ctx, "r1", off, all[off:end]); err != nil || n != end {
 			t.Fatalf("dup at %d = %d %v", off, n, err)
 		}
 		off = end
@@ -147,25 +149,26 @@ func TestAppendRunOutputKeepsTailAndRejectsWrongOffset(t *testing.T) {
 	if err != nil || tot != int64(total) || start != int64(total-MaxRunOutput) || !bytes.Equal(data, all[total-MaxRunOutput:]) {
 		t.Fatalf("start=%d total=%d len=%d err=%v", start, tot, len(data), err)
 	}
-	if n, err := s.ForNode("default", "n1").AppendRunOutput(ctx, "r1", 5, []byte("x")); err != nil || n != int64(total) {
+	if n, err := s.ForNode("n1").AppendRunOutput(ctx, "r1", 5, []byte("x")); err != nil || n != int64(total) {
 		t.Fatalf("wrong offset = %d %v", n, err)
 	}
-	if _, err := s.ForNode("default", "n1").AppendRunOutput(ctx, "nope", 0, []byte("x")); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ForNode("n1").AppendRunOutput(ctx, "nope", 0, []byte("x")); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestRunOutputFromOffset(t *testing.T) {
 	s := openTest(t)
+	grantNodes(t, s, "default", "n1", "n2")
 	ctx := context.Background()
 	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
 	big := bytes.Repeat([]byte("a"), MaxRunOutput)
-	if _, err := s.ForNode("default", "n1").AppendRunOutput(ctx, "r1", 0, big); err != nil {
+	if _, err := s.ForNode("n1").AppendRunOutput(ctx, "r1", 0, big); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ForNode("default", "n1").AppendRunOutput(ctx, "r1", int64(MaxRunOutput), []byte("0123456789")); err != nil {
+	if _, err := s.ForNode("n1").AppendRunOutput(ctx, "r1", int64(MaxRunOutput), []byte("0123456789")); err != nil {
 		t.Fatal(err)
 	}
 	data, start, total, err := scopeAll(s, "default").RunOutput(ctx, "r1", 0)
@@ -187,15 +190,16 @@ func TestRunOutputFromOffset(t *testing.T) {
 
 func TestFinishRunOnce(t *testing.T) {
 	s := openTest(t)
+	grantNodes(t, s, "default", "n1", "n2")
 	ctx := context.Background()
 	if err := scopeAll(s, "default").InsertRun(ctx, sampleRun("r1")); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC()
-	if _, err := s.ForNode("default", "n1").ClaimRun(ctx, "r1", at); err != nil {
+	if _, err := s.ForNode("n1").ClaimRun(ctx, "r1", at); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ForNode("default", "n1").StartRun(ctx, "r1", at); err != nil {
+	if err := s.ForNode("n1").StartRun(ctx, "r1", at); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := scopeAll(s, "default").Run(ctx, "r1")
@@ -203,21 +207,21 @@ func TestFinishRunOnce(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 	code := 3
-	if err := s.ForNode("default", "n1").FinishRun(ctx, "r1", RunFailed, &code, "boom", at); err != nil {
+	if err := s.ForNode("n1").FinishRun(ctx, "r1", RunFailed, &code, "boom", at); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = scopeAll(s, "default").Run(ctx, "r1")
 	if got.State != RunFailed || got.ExitCode == nil || *got.ExitCode != 3 || got.Error != "boom" || got.FinishedAt.IsZero() {
 		t.Fatalf("got %+v", got)
 	}
-	if err := s.ForNode("default", "n1").FinishRun(ctx, "r1", RunSucceeded, nil, "", at); err == nil {
+	if err := s.ForNode("n1").FinishRun(ctx, "r1", RunSucceeded, nil, "", at); err == nil {
 		t.Fatal("second finish accepted")
 	}
 	got, _ = scopeAll(s, "default").Run(ctx, "r1")
 	if got.State != RunFailed {
 		t.Fatalf("state changed to %s", got.State)
 	}
-	if err := s.ForNode("default", "n1").StartRun(ctx, "r1", at); err == nil {
+	if err := s.ForNode("n1").StartRun(ctx, "r1", at); err == nil {
 		t.Fatal("finished run started")
 	}
 	// A queued run can finish directly (skipped).
@@ -228,7 +232,7 @@ func TestFinishRunOnce(t *testing.T) {
 	if err := scopeAll(s, "default").FinishRun(ctx, "r2", RunSkipped, nil, "overlap", at); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ForNode("default", "n1").FinishRun(ctx, "nope", RunFailed, nil, "", at); !errors.Is(err, ErrNotFound) {
+	if err := s.ForNode("n1").FinishRun(ctx, "nope", RunFailed, nil, "", at); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -532,5 +536,19 @@ func TestRunsAndJobStatesStayInScope(t *testing.T) {
 	}
 	if _, ok, _ := every.JobState(ctx, "a", "nightly"); ok {
 		t.Error("o1 a's job state outlived DeleteJobStates")
+	}
+}
+
+// grantNodes makes the box's nodes and grants each to org.
+func grantNodes(t *testing.T, s *Store, org string, nodes ...string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, n := range nodes {
+		if err := s.UpsertNode(ctx, Node{ID: n, Name: n}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.GrantNode(ctx, n, org, "test", time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

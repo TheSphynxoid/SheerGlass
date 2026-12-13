@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -13,7 +14,10 @@ import (
 func TestNewNodeSortingFirstTakesNoRunningApp(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
-	if err := f.st.UpsertNode(ctx, org, store.Node{ID: "n-new", Name: "abox", Arch: "amd64", Location: "datacenter"}); err != nil {
+	if err := f.st.UpsertNode(ctx, store.Node{ID: "n-new", Name: "abox", Arch: "amd64", Location: "datacenter"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, "n-new", org, "test", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 

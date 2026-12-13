@@ -144,7 +144,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		if replace != "" && replace != req.Node.Name {
 			return errNameTaken{fmt.Sprintf("this join token may only re-register node %q, not %q", replace, req.Node.Name)}
 		}
-		id, err := tx.NodeIDByName(ctx, org, req.Node.Name)
+		// A node's name is the box's: free across every organisation,
+		// unless the token was minted to replace it.
+		id, err := tx.NodeIDByName(ctx, req.Node.Name)
 		switch {
 		case err == nil && replace != req.Node.Name:
 			return errNameTaken{fmt.Sprintf("node %q is already registered; to replace it, mint a token with "+
@@ -154,19 +156,24 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		case err != nil:
 			return err
 		}
-		if err := tx.SetJoinTokenNode(ctx, org, hashToken(bearer(r)), id); err != nil {
+		if err := tx.SetJoinTokenNode(ctx, hashToken(bearer(r)), id); err != nil {
 			return err
 		}
-		if err := tx.UpsertNode(ctx, org, toStoreNode(id, req.Node, time.Now())); err != nil {
+		if err := tx.UpsertNode(ctx, toStoreNode(id, req.Node, time.Now())); err != nil {
+			return err
+		}
+		// The node is granted to the token's organisation (a re-registered
+		// node keeps the grants it has).
+		if err := tx.GrantNode(ctx, id, org, "node:"+req.Node.Name, time.Now()); err != nil {
 			return err
 		}
 		// A registration is a new machine: it replaces any earlier key (and
 		// clears it when this one sent none).
-		if _, _, err := tx.SetNodeKey(ctx, org, id, req.PublicKey, keyID, time.Now()); err != nil {
+		if _, _, err := tx.SetNodeKey(ctx, id, req.PublicKey, keyID, time.Now()); err != nil {
 			return err
 		}
 		s.challenges.forget(nodeKey(org, id))
-		tok, err := putNodeToken(ctx, tx, org, id)
+		tok, err := putNodeToken(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -205,14 +212,14 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) touch(ctx context.Context, org, nodeID string) error {
-	return s.st.TouchNode(ctx, org, nodeID, time.Now())
+func (s *Server) touch(ctx context.Context, nodeID string) error {
+	return s.st.TouchNode(ctx, nodeID, time.Now())
 }
 
 // assignment returns the node's assignment with its stored generation, or
 // nil if it has none.
-func (s *Service) assignment(ctx context.Context, org, nodeID string) (*model.Assignment, error) {
-	body, g, err := s.st.Assignment(ctx, org, nodeID)
+func (s *Service) assignment(ctx context.Context, nodeID string) (*model.Assignment, error) {
+	body, g, err := s.st.Assignment(ctx, nodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
@@ -330,7 +337,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		internalError(w, err)
 		return
 	}
-	if err := s.touch(ctx, p.org, p.nodeID); err != nil {
+	if err := s.touch(ctx, p.nodeID); err != nil {
 		internalError(w, err)
 		return
 	}
@@ -350,7 +357,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	defer timeout.Stop()
 	for woken := false; ; woken = true {
 		changed := s.wake.wait(key)
-		a, err := s.assignment(ctx, p.org, p.nodeID)
+		a, err := s.assignment(ctx, p.nodeID)
 		if err != nil {
 			internalError(w, err)
 			return
@@ -445,7 +452,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		// step per report: a node token cannot push the counter to the
 		// int64 limit, where the next assignment would overflow. The
 		// clamped values are what is stored, audited and tracked.
-		stored, err := tx.AssignmentGeneration(ctx, p.org, p.nodeID)
+		stored, err := tx.AssignmentGeneration(ctx, p.nodeID)
 		if err != nil {
 			return err
 		}
@@ -457,19 +464,19 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			return err
 		}
 		now := time.Now()
-		if err := tx.TouchNode(ctx, p.org, p.nodeID, now); err != nil {
+		if err := tx.TouchNode(ctx, p.nodeID, now); err != nil {
 			return err
 		}
-		if err := tx.PutNodeReport(ctx, p.org, p.nodeID, string(body), now); err != nil {
+		if err := tx.PutNodeReport(ctx, p.nodeID, string(body), now); err != nil {
 			return err
 		}
-		if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), rep.Volumes, now); err != nil {
+		if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), p.org, rep.Volumes, now); err != nil {
 			return err
 		}
 		log := s.log.In(tx)
 		top := max(rep.Generation, rep.Seen)
 		if haveKey {
-			_, oldID, err := tx.NodeKey(ctx, p.org, p.nodeID)
+			_, oldID, err := tx.NodeKey(ctx, p.nodeID)
 			if err != nil {
 				return err
 			}
@@ -477,7 +484,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			if oldID != approvedOld {
 				return errKeyMoved
 			}
-			changed, rotated, err := tx.SetNodeKey(ctx, p.org, p.nodeID, seal.EncodePublic(newKey), seal.KeyID(newKey), now)
+			changed, rotated, err := tx.SetNodeKey(ctx, p.nodeID, seal.EncodePublic(newKey), seal.KeyID(newKey), now)
 			if err != nil {
 				return err
 			}
@@ -494,7 +501,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 				}
 			}
 		}
-		prev, raised, err := tx.RaiseGeneration(ctx, p.org, p.nodeID, top)
+		prev, raised, err := tx.RaiseGeneration(ctx, p.nodeID, top)
 		if err != nil {
 			return err
 		}

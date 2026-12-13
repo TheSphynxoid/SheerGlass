@@ -16,8 +16,9 @@ import (
 
 // The leak test: every exported method of the scoped handle and of the
 // node handle runs against a store of two organisations (o1, o2) with two
-// apps each (a1, a2, the same names in both) and two nodes each (n1, n2,
-// the same ids in both). Every row of an owned table carries a marker,
+// apps each (a1, a2, the same names in both) and the box's two nodes (n1,
+// granted to o1; n2, granted to o1 and o2), each organisation holding rows
+// on both. Every row of an owned table carries a marker,
 // canary-<org>-<app>[-<node>] (canary-<org>-org for an organisation's own
 // rows), in a text column; app ids are id-<org>-<app>. Each method
 // is called aimed at what its handle must not reach: the same name or id
@@ -35,11 +36,13 @@ import (
 //   - (o1, {a1}): sees no canary-o2- and no canary-o1-a2; leaves o2's rows
 //     and o1's rows of a2 as they were.
 //   - (o1, every app): sees no canary-o2-; leaves o2's rows as they were.
-//   - node n1 of o1, made every way a caller can (Store.ForNode, the
-//     all-apps handle's ForNode, through a method value and through a
-//     local interface): sees no canary-o2- and no o1 row of n2; leaves o2's
-//     rows and o1's rows of n2 as they were.
-//   - node n1 made from (o1, {a1}): refuses every call.
+//   - node n1 (Store.ForNode, directly, through a method value and through
+//     a local interface): sees no canary-o2- (o2 is not granted n1, though
+//     it holds rows there) and no row of n2; leaves o2's rows and every
+//     row of n2 as they were.
+//   - node n2: sees o1's and o2's rows of n2 and no row of n1; leaves every
+//     row of n1 as it was.
+//   - a handle with no node: refuses every call.
 
 // leakExempt: the handle methods no fixture calls, the handle's own
 // plumbing: they read no row (Org, AppSet, Node, CheckApp,
@@ -322,18 +325,32 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 	}
 }
 
-// nodeFixtures call each exported *NodeScoped method, aimed at n2's rows
-// of o1 and at n1's rows of o2.
+// nodeFixtures call each exported *NodeScoped method, aimed at the other
+// node's rows (n2's from n1, n1's from n2) and at an organisation the
+// handle's node is not granted to (o2 from n1, o9 from either).
 func nodeFixtures() map[string]func(*NodeScoped) []result {
 	ctx := context.Background()
 	at := time.Unix(0, 50)
+	other := func(nc *NodeScoped) string {
+		if nc.Node() == "n1" {
+			return "n2"
+		}
+		return "n1"
+	}
 	return map[string]func(*NodeScoped) []result{
 		"Rolling": func(nc *NodeScoped) []result {
 			on, err := nc.Rolling(ctx)
-			if on { // only o2's n1 rolls
-				return []result{res(err, leak("Rolling read o2's n1"))}
+			if on && nc.Node() != "n2" { // only n2 rolls
+				return []result{res(err, leak("Rolling read n2's flag"))}
 			}
 			return []result{res(err, on)}
+		},
+		"Orgs": func(nc *NodeScoped) []result {
+			v, err := nc.Orgs(ctx)
+			if nc.Node() == "n1" && slices.Contains(v, "o2") {
+				return []result{res(err, leak("n1 granted to o2"))}
+			}
+			return []result{res(err, v)}
 		},
 		"Assignment": func(nc *NodeScoped) []result {
 			b, gen, err := nc.Assignment(ctx)
@@ -352,24 +369,33 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 			return []result{res(err, v)}
 		},
 		"FinishBackupRequest": func(nc *NodeScoped) []result {
-			return []result{res(nc.FinishBackupRequest(ctx, "breq-a1-n2", at)), res(nc.FinishBackupRequest(ctx, "breq-a2-n1", at))}
+			return []result{res(nc.FinishBackupRequest(ctx, "breq-a1-"+other(nc), at)), res(nc.FinishBackupRequest(ctx, "breq-a2-"+other(nc), at))}
 		},
 		"PutBackupRun": func(nc *NodeScoped) []result {
-			return []result{res(nc.PutBackupRun(ctx, BackupRun{App: "a2", Resource: "r", Target: "t", Kind: "k", At: at}))}
+			r := BackupRun{App: "a2", Resource: "r", Target: "t", Kind: "k", At: at}
+			out := []result{res(nc.PutBackupRun(ctx, "o9", r))}
+			if nc.Node() == "n1" {
+				out = append(out, res(nc.PutBackupRun(ctx, "o2", r)))
+			}
+			return out
 		},
 		"PendingImports": func(nc *NodeScoped) []result {
 			v, err := nc.PendingImports(ctx, time.Unix(0, 0))
 			return []result{res(err, v)}
 		},
 		"FinishImport": func(nc *NodeScoped) []result {
-			return []result{res(nc.FinishImport(ctx, "imp-a1-n2", true, "", "{}", at)), res(nc.FinishImport(ctx, "imp-a2-n1", true, "", "{}", at))}
+			return []result{res(nc.FinishImport(ctx, "imp-a1-"+other(nc), true, "", "{}", at)), res(nc.FinishImport(ctx, "imp-a2-"+other(nc), true, "", "{}", at))}
 		},
 		"PutVolumeUsage": func(nc *NodeScoped) []result {
-			return []result{res(nc.PutVolumeUsage(ctx, []VolumeUsage{{Name: "new", UsedBytes: 1}}, at))}
+			out := []result{res(nc.PutVolumeUsage(ctx, "o9", []VolumeUsage{{Name: "new", UsedBytes: 1}}, at))}
+			if nc.Node() == "n1" {
+				out = append(out, res(nc.PutVolumeUsage(ctx, "o2", []VolumeUsage{{Name: "new", UsedBytes: 1}}, at)))
+			}
+			return out
 		},
 		"Run": func(nc *NodeScoped) []result {
 			var out []result
-			for _, id := range []string{"run-a1-n1", "run-a2-n1", "run-a1-n2"} {
+			for _, id := range []string{"run-a1-n1", "run-a2-n1", "run-a1-n2", "run-a2-n2"} {
 				r, err := nc.Run(ctx, id)
 				out = append(out, res(err, r))
 			}
@@ -377,24 +403,23 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 		},
 		"PendingRuns": func(nc *NodeScoped) []result { v, err := nc.PendingRuns(ctx); return []result{res(err, v)} },
 		"ClaimRun": func(nc *NodeScoped) []result {
-			ok2, err2 := nc.ClaimRun(ctx, "run-a1-n2", at)
-			ok1, err1 := nc.ClaimRun(ctx, "run-a2-n1", at)
-			if ok2 {
-				return []result{res(err2, leak("ClaimRun claimed n2's run")), res(err1, ok1)}
+			ok, err := nc.ClaimRun(ctx, "run-a1-"+other(nc), at)
+			if ok {
+				return []result{res(err, leak("ClaimRun claimed the other node's run"))}
 			}
-			return []result{res(err2, ok2), res(err1, ok1)}
+			return []result{res(err, ok)}
 		},
 		"AppendRunOutput": func(nc *NodeScoped) []result {
-			n2, err2 := nc.AppendRunOutput(ctx, "run-a1-n2", int64(len("canary-o1-a1-n2-out")), []byte("new"))
-			n1, err1 := nc.AppendRunOutput(ctx, "run-a1-n1", int64(len("canary-o1-a1-n1-out")), []byte("new"))
-			return []result{res(err2, n2), res(err1, n1)}
+			o := other(nc)
+			n, err := nc.AppendRunOutput(ctx, "run-a1-"+o, int64(len("canary-o1-a1-"+o+"-out")), []byte("new"))
+			return []result{res(err, n)}
 		},
 		"StartRun": func(nc *NodeScoped) []result {
-			return []result{res(nc.StartRun(ctx, "run-a1-n2", at)), res(nc.StartRun(ctx, "run-a2-n1", at))}
+			return []result{res(nc.StartRun(ctx, "run-a1-"+other(nc), at)), res(nc.StartRun(ctx, "run-a2-"+other(nc), at))}
 		},
 		"FinishRun": func(nc *NodeScoped) []result {
 			code := 0
-			return []result{res(nc.FinishRun(ctx, "run-a1-n2", "done", &code, "", at)), res(nc.FinishRun(ctx, "run-a1-n1", "done", &code, "", at))}
+			return []result{res(nc.FinishRun(ctx, "run-a1-"+other(nc), "done", &code, "", at)), res(nc.FinishRun(ctx, "run-a2-"+other(nc), "done", &code, "", at))}
 		},
 	}
 }
@@ -478,19 +503,29 @@ func seedLeakWorld(t *testing.T) *Store {
 		exec(`INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,summary,request_hash,state,created_at,expires_at,app_id)
 			VALUES(?,?,?,?,'M',?,'x','pending',1,?,?)`, "hold-"+o, o, "grant-"+o, o+"only", org+"-hold", leakFar, "id-"+o+"-a2")
 		for _, n := range leakNodes {
-			if err := s.UpsertNode(ctx, o, Node{ID: n, Name: n}); err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := s.SetNodeKey(ctx, o, n, mk(n+"-key"), mk(n+"-keyid"), time.Unix(0, 1)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.PutAssignment(ctx, o, n, []byte(mk(n+"-assignment"))); err != nil {
-				t.Fatal(err)
-			}
 			exec(`INSERT INTO volume_usage(org_id,node_id,name,used_bytes,cap_bytes,at) VALUES(?,?,?,1,0,1)`, o, n, mk("vol-"+n))
 		}
 	}
-	if _, err := s.SetNodeRolling(ctx, "o2", "n1", true); err != nil {
+	// The box's nodes: n1 granted to o1, n2 to o1 and o2. A node's own rows
+	// are marked as o1's (o1 holds both).
+	for _, n := range leakNodes {
+		mk := func(rest string) string { return "canary-o1-" + n + "-" + rest }
+		if err := s.UpsertNode(ctx, Node{ID: n, Name: n}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.SetNodeKey(ctx, n, mk("key"), mk("keyid"), time.Unix(0, 1)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutAssignment(ctx, n, []byte(mk("assignment"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, g := range []struct{ node, org string }{{"n1", "o1"}, {"n2", "o1"}, {"n2", "o2"}} {
+		if err := s.GrantNode(ctx, g.node, g.org, "test", time.Unix(0, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.SetNodeRolling(ctx, "n2", true); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -503,7 +538,7 @@ func leakTables() []string {
 	for name := range OwnedTables {
 		out = append(out, name)
 	}
-	out = append(out, "nodes", "assignments")
+	out = append(out, "nodes", "assignments", "node_grants")
 	sort.Strings(out)
 	return out
 }
@@ -568,8 +603,12 @@ func checkUnchanged(t *testing.T, handle string, before, after map[string][]stri
 	}
 }
 
-// whereOrg2 is every row of o2 (role_permissions through o2's roles).
+// whereOrg2 is every row of o2 (role_permissions through o2's roles), and
+// every row of the node ring's tables, which no scoped handle writes.
 func whereOrg2(table string) string {
+	if _, owned := OwnedTables[table]; !owned {
+		return `1`
+	}
 	if table == "role_permissions" {
 		return `role_id IN (SELECT id FROM roles WHERE org_id='o2')`
 	}
@@ -589,15 +628,30 @@ func whereApp2(table string) string {
 	}
 }
 
-// whereNode2 is every row of o2, and o1's rows of n2.
+// whereNode2 is what n1's handle may not reach: every row of o2, and
+// every row of n2.
 func whereNode2(table string) string {
 	switch table {
-	case "app_fragments", "backup_runs", "backup_requests", "imports", "runs", "volume_usage", "assignments":
-		return `org_id='o2' OR (org_id='o1' AND node_id='n2')`
+	case "app_fragments", "backup_runs", "backup_requests", "imports", "runs", "volume_usage":
+		return `org_id='o2' OR node_id='n2'`
+	case "assignments", "node_grants":
+		return `node_id='n2'`
 	case "nodes":
-		return `org_id='o2' OR (org_id='o1' AND id='n2')`
+		return `id='n2'`
 	}
 	return whereOrg2(table)
+}
+
+// whereNode1 is what n2's handle may not reach: every row of n1, and
+// every row of a table no node handle writes.
+func whereNode1(table string) string {
+	switch table {
+	case "app_fragments", "backup_runs", "backup_requests", "imports", "runs", "volume_usage", "assignments", "node_grants":
+		return `node_id='n1'`
+	case "nodes":
+		return `id='n1'`
+	}
+	return `1`
 }
 
 // checkLeaks fails on any forbidden marker in what fixture name returned,
@@ -701,32 +755,45 @@ func TestScopedHandleNeverLeaks(t *testing.T) {
 	type nodeMaker interface {
 		ForNode(nodeID string) *NodeScoped
 	}
+	notN1 := regexp.MustCompile(`canary-o[0-9]-[a-z0-9-]*n1[^"]*|leak[^"]*`)
 	nodes := []struct {
-		name string
-		make func(s *Store) *NodeScoped
+		name      string
+		make      func(s *Store) *NodeScoped
+		forbidden *regexp.Regexp
+		protected func(string) string
+		own       []string
 	}{
-		{"Store.ForNode", func(s *Store) *NodeScoped { return s.ForNode("o1", "n1") }},
-		{"all-apps ForNode", func(s *Store) *NodeScoped { return s.For(NewScope("o1", AppSet{All: true})).ForNode("n1") }},
-		{"all-apps ForNode, a method value", func(s *Store) *NodeScoped {
-			f := s.For(NewScope("o1", AppSet{All: true})).ForNode
+		{"Store.ForNode n1", func(s *Store) *NodeScoped { return s.ForNode("n1") }, notO2NorN2, whereNode2,
+			[]string{"canary-o1-a1-n1", "canary-o1-a2-n1", "canary-o1-n1-"}},
+		{"Store.ForNode n1, a method value", func(s *Store) *NodeScoped {
+			f := s.ForNode
 			return f("n1")
-		}},
-		{"all-apps ForNode, a local interface", func(s *Store) *NodeScoped {
-			var m nodeMaker = s.For(NewScope("o1", AppSet{All: true}))
+		}, notO2NorN2, whereNode2, []string{"canary-o1-a1-n1", "canary-o1-a2-n1", "canary-o1-n1-"}},
+		{"Store.ForNode n1, a local interface", func(s *Store) *NodeScoped {
+			var m nodeMaker = s
 			return m.ForNode("n1")
-		}},
+		}, notO2NorN2, whereNode2, []string{"canary-o1-a1-n1", "canary-o1-a2-n1", "canary-o1-n1-"}},
+		{"Store.ForNode n2", func(s *Store) *NodeScoped { return s.ForNode("n2") }, notN1, whereNode1,
+			[]string{"canary-o1-a1-n2", "canary-o1-a2-n2", "canary-o2-a1-n2", "canary-o2-a2-n2", "canary-o1-n2-"}},
 	}
 	for _, h := range nodes {
 		t.Run(h.name, func(t *testing.T) {
 			s := seedLeakWorld(t)
-			before := protectedRows(t, s, whereNode2)
+			before := protectedRows(t, s, h.protected)
 			nc := h.make(s)
 			var seen []string
 			for _, name := range fixtureNames(nf) {
-				seen = append(seen, checkLeaks(t, h.name, name, nf[name](nc), notO2NorN2))
+				seen = append(seen, checkLeaks(t, h.name, name, nf[name](nc), h.forbidden))
 			}
-			checkReached(t, h.name, seen, "canary-o1-a1-n1", "canary-o1-a2-n1", "canary-o1-n1-")
-			checkUnchanged(t, h.name, before, protectedRows(t, s, whereNode2))
+			checkReached(t, h.name, seen, h.own...)
+			checkUnchanged(t, h.name, before, protectedRows(t, s, h.protected))
+			var foreign int
+			if err := s.q.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM backup_runs WHERE org_id NOT IN ('o1','o2')`).Scan(&foreign); err != nil {
+				t.Fatal(err)
+			}
+			if foreign > 0 {
+				t.Errorf("%s stored a backup run for an organisation its node is not granted to", h.name)
+			}
 			var maxSeq int
 			if err := s.q.QueryRowContext(context.Background(), `SELECT MAX(seq) FROM backup_runs WHERE org_id='o1'`).Scan(&maxSeq); err != nil {
 				t.Fatal(err)
@@ -737,20 +804,15 @@ func TestScopedHandleNeverLeaks(t *testing.T) {
 		})
 	}
 
-	// From a handle on some apps, ForNode makes a handle that refuses
-	// everything, however it is reached.
-	t.Run("ForNode from (o1, {a1})", func(t *testing.T) {
+	// A handle with no node refuses everything.
+	t.Run("ForNode with no node", func(t *testing.T) {
 		s := seedLeakWorld(t)
 		before := protectedRows(t, s, func(string) string { return `1` })
-		one := s.For(NewScope("o1", AppSet{IDs: []string{"id-o1-a1"}}))
-		var m nodeMaker = one
-		f := one.ForNode
-		for i, nc := range []*NodeScoped{one.ForNode("n1"), m.ForNode("n1"), f("n1")} {
-			for _, name := range fixtureNames(nf) {
-				for j, r := range nf[name](nc) {
-					if !errors.Is(r.Err, ErrOutOfScope) {
-						t.Errorf("way %d: %s call %d = %v, %v; want ErrOutOfScope", i, name, j, r.V, r.Err)
-					}
+		nc := s.ForNode("")
+		for _, name := range fixtureNames(nf) {
+			for j, r := range nf[name](nc) {
+				if !errors.Is(r.Err, ErrOutOfScope) {
+					t.Errorf("%s call %d = %v, %v; want ErrOutOfScope", name, j, r.V, r.Err)
 				}
 			}
 		}

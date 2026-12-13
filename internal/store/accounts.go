@@ -660,10 +660,10 @@ func (sc *Scoped) AppCount(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// NodeCount is how many nodes an organisation has.
+// NodeCount is how many nodes are granted to an organisation.
 func (s *Store) NodeCount(ctx context.Context, org string) (int, error) {
 	var n int
-	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE org_id=?`, org).Scan(&n)
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_grants WHERE org_id=?`, org).Scan(&n)
 	return n, err
 }
 
@@ -683,9 +683,10 @@ func (sc *Scoped) RevokeIntegrationTokens(ctx context.Context, createdBy string)
 // DeleteOrg deletes an organisation with its settings, vault secrets and
 // data key, members, invites, API tokens, join tokens, UI sessions, agent
 // access records (grants, codes, refresh tokens, holds, known commands),
-// apps, custom roles with their permissions and role bindings, in one
-// transaction; ErrNotFound if there is none. Its audit log stays. The
-// caller checks it has no apps and no nodes.
+// apps, custom roles with their permissions and role bindings, its node
+// grants, assigned hosts and recorded objects, in one transaction;
+// ErrNotFound if there is none. Its audit log stays. The caller checks it
+// has no apps and no nodes.
 func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 	return s.Tx(ctx, func(tx *Store) error {
 		res, err := tx.q.ExecContext(ctx, `DELETE FROM orgs WHERE id=?`, id)
@@ -705,13 +706,14 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 			return err
 		}
 		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
-			"join_tokens", "sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands",
-			"apps", "roles", "role_bindings"} {
+			"sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands",
+			"apps", "roles", "role_bindings", "node_grants", "host_assignments", "objects"} {
 			if _, err := tx.q.ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, id); err != nil {
 				return err
 			}
 		}
-		return nil
+		_, err = tx.q.ExecContext(ctx, `DELETE FROM join_tokens WHERE grant_org=?`, id)
+		return err
 	})
 }
 

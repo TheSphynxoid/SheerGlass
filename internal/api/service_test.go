@@ -558,7 +558,7 @@ func TestStaleReportsAreNotShown(t *testing.T) {
 		t.Fatalf("nodes: %v, %v", nodes, err)
 	}
 	n := nodes[0]
-	if err := f.st.UpsertNode(ctx, org, store.Node{ID: n.ID, Name: n.Name, Arch: n.Arch, Location: n.Location,
+	if err := f.st.UpsertNode(ctx, store.Node{ID: n.ID, Name: n.Name, Arch: n.Arch, Location: n.Location,
 		Availability: n.Availability, CPUs: n.CPUs, MemoryMB: n.MemoryMB,
 		LastSeen: time.Now().Add(-NodeOnlineWithin - time.Minute)}); err != nil {
 		t.Fatal(err)

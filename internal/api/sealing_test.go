@@ -115,7 +115,7 @@ func (f *fixture) servedAssignment(t *testing.T) (*model.Assignment, string) {
 
 func (f *fixture) storedBody(t *testing.T) (string, int64) {
 	t.Helper()
-	b, g, err := f.st.Assignment(context.Background(), org, f.nodeID)
+	b, g, err := f.st.Assignment(context.Background(), f.nodeID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func TestNoSilentDowngrade(t *testing.T) {
 	}
 	// The key row changes underneath a stored assignment (no reseal ran).
 	k2, _ := seal.GenerateKey()
-	if _, _, err := f.st.SetNodeKey(ctx, org, f.nodeID, seal.EncodePublic(k2.Public), k2.KeyID(), time.Now()); err != nil {
+	if _, _, err := f.st.SetNodeKey(ctx, f.nodeID, seal.EncodePublic(k2.Public), k2.KeyID(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"/assignment?after=0", "/runs", "/registry-login?image=ghcr.io/example/x:1"} {
@@ -473,8 +473,8 @@ func TestNoSilentDowngrade(t *testing.T) {
 		}
 	}
 	// A key that cannot be sealed to is never answered with plaintext.
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
-		seal.EncodePublic(seal.PublicKey{1}), org, f.nodeID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE id=?`,
+		seal.EncodePublic(seal.PublicKey{1}), f.nodeID); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"/assignment?after=0", "/runs", "/registry-login?image=ghcr.io/example/x:1"} {
@@ -562,8 +562,8 @@ func TestSealingNeverLogsOrAuditsSecrets(t *testing.T) {
 	f := sealedGalerie(t)
 	ctx := context.Background()
 	f.keyNode(t)
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE org_id=? AND id=?`,
-		seal.EncodePublic(seal.PublicKey{1}), org, f.nodeID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET public_key=? WHERE id=?`,
+		seal.EncodePublic(seal.PublicKey{1}), f.nodeID); err != nil {
 		t.Fatal(err)
 	}
 	f.nodeCall(t, http.MethodGet, "/v1/nodes/"+f.nodeID+"/assignment?after=0", true)
@@ -577,7 +577,7 @@ func TestResealAllSealsKeyedNodesAtStart(t *testing.T) {
 	ctx := context.Background()
 	k, _ := seal.GenerateKey()
 	// A key row written without a reseal (a crash between the two).
-	if _, _, err := f.st.SetNodeKey(ctx, org, f.nodeID, seal.EncodePublic(k.Public), k.KeyID(), time.Now()); err != nil {
+	if _, _, err := f.st.SetNodeKey(ctx, f.nodeID, seal.EncodePublic(k.Public), k.KeyID(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if body, _ := f.storedBody(t); !strings.Contains(body, sessionSecret) {

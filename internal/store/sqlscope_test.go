@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOwnedTablesIn(t *testing.T) {
@@ -335,13 +336,39 @@ func TestScopedQBindsScope(t *testing.T) {
 		t.Errorf("all-apps handle: apps = %v", got)
 	}
 
-	// A node handle binds its organisation and node.
-	n := s.ForNode("o1", "n1")
-	if _, err := n.Q().ExecContext(ctx, `SELECT 1 FROM backup_requests WHERE org_id=@sg_org`); !errors.Is(err, ErrUnscopedSQL) {
-		t.Errorf("node statement without @sg_node: %v", err)
+	// A node handle binds its node and the organisations it is granted to.
+	if err := s.GrantNode(ctx, "n1", "o1", "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	n := s.ForNode("n1")
+	nodeOrgs := NodeOrgPredicate("org_id")
+	for name, q := range map[string]string{
+		"without @sg_node":         `SELECT 1 FROM backup_requests WHERE ` + nodeOrgs,
+		"with @sg_org":             `SELECT 1 FROM backup_requests WHERE org_id=@sg_org AND node_id=@sg_node`,
+		"with the org predicate":   `SELECT 1 FROM backup_requests WHERE ` + nodeOrgs + ` AND org_id=@sg_org AND node_id=@sg_node`,
+		"without the node orgs":    `SELECT 1 FROM backup_requests WHERE node_id=@sg_node`,
+		"node orgs under an OR":    `SELECT 1 FROM backup_requests WHERE ` + nodeOrgs + ` OR node_id=@sg_node`,
+		"insert with @sg_org":      `INSERT INTO volume_usage(org_id, node_id, name, used_bytes, cap_bytes, at) VALUES(@sg_org, @sg_node, 'v', 1, 0, 1)`,
+		"insert without org_id":    `INSERT INTO volume_usage(node_id, name, used_bytes, cap_bytes, at) VALUES(@sg_node, 'v', 1, 0, 1)`,
+		"a Scoped marker, @sg_all": `SELECT 1 FROM backup_requests WHERE ` + nodeOrgs + ` AND node_id=@sg_node AND @sg_all`,
+	} {
+		if _, err := n.Q().ExecContext(ctx, q); !errors.Is(err, ErrUnscopedSQL) {
+			t.Errorf("node statement %s: %v, want ErrUnscopedSQL", name, err)
+		}
 	}
 	var count int
-	if err := n.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_requests WHERE org_id=@sg_org AND node_id=@sg_node`).Scan(&count); err != nil {
+	if err := n.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_requests WHERE `+nodeOrgs+` AND node_id=@sg_node`).Scan(&count); err != nil {
 		t.Errorf("node statement: %v", err)
+	}
+	ins := `INSERT INTO volume_usage(org_id, node_id, name, used_bytes, cap_bytes, at) VALUES(@org, @sg_node, 'v', 1, 0, 1)`
+	if _, err := n.Q().ExecContext(ctx, ins, sql.Named("org", "o2")); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("node insert for an organisation not granted: %v, want ErrOutOfScope", err)
+	}
+	if _, err := n.Q().ExecContext(ctx, ins, sql.Named("org", "o1")); err != nil {
+		t.Errorf("node insert for its granted organisation: %v", err)
+	}
+	// A Scoped handle refuses the node's markers.
+	if _, err := scopeAll(s, "o1").Q().ExecContext(ctx, `SELECT 1 FROM backup_requests WHERE org_id=@sg_org AND node_id=@sg_node`); !errors.Is(err, ErrUnscopedSQL) {
+		t.Errorf("Scoped statement with @sg_node: %v, want ErrUnscopedSQL", err)
 	}
 }

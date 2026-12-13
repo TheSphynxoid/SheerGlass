@@ -950,7 +950,7 @@ func TestReportGenerationRaiseIsBounded(t *testing.T) {
 	if !ok || e.Data["old"] != float64(0) || e.Data["new"] != float64(maxGenerationRaise) {
 		t.Fatalf("node.generation_raised = %+v (found %v), want new %d", e, ok, maxGenerationRaise)
 	}
-	_, g, err := f.st.Assignment(ctx, org, f.nodeID)
+	_, g, err := f.st.Assignment(ctx, f.nodeID)
 	if err != nil || g != maxGenerationRaise {
 		t.Fatalf("stored generation %d, %v; want %d", g, err, maxGenerationRaise)
 	}
@@ -958,7 +958,7 @@ func TestReportGenerationRaiseIsBounded(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, Report{Generation: 1, Seen: math.MaxInt64, Containers: []ContainerState{}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, g, _ = f.st.Assignment(ctx, org, f.nodeID); g != 2*maxGenerationRaise {
+	if _, g, _ = f.st.Assignment(ctx, f.nodeID); g != 2*maxGenerationRaise {
 		t.Fatalf("stored generation %d after a second report, want %d", g, 2*maxGenerationRaise)
 	}
 	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {

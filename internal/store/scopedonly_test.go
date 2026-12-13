@@ -28,8 +28,7 @@ type allowed struct{ file, fn, reason string }
 type site struct{ file, fn string }
 
 // scopeAllowlist: the only callers of store.NewScope and store.Unscoped,
-// and of ForNode ((*Store).ForNode and (*Scoped).ForNode), which make a
-// node's handle.
+// and of (*Store).ForNode, which makes a node's handle.
 var scopeAllowlist = []allowed{
 	{"internal/api/access.go", "loadAccessIn", "loading a principal's access reads its own membership and bindings, with no apps, before any access exists"},
 	{"internal/api/authz/storescope.go", "StoreScope", "the check's own scope"},
@@ -41,10 +40,9 @@ var scopeAllowlist = []allowed{
 	{"internal/api/bootstrap.go", "ClaimOwner", "the box's first owner is written before anyone holds access, with no apps; its TOTP seed goes to the platform organisation's pseudo-app _accounts, which only an all-apps handle reaches"},
 	{"internal/api/scope.go", "Service.systemScope", "SheerGlass's own work on every app; each caller is listed in systemScopeCallers (TestSystemScopeCallersListed)"},
 	{"cmd/sheerglassd/main.go", "systemVault", "SheerGlass's own vault readers that name an organisation per call: the managed-Postgres driver (resource passwords, for a deploy that checked its caller) and the Cloudflare token reader (the _platform pseudo-app)"},
-	{"internal/api/scope.go", "Service.nodeScope", "the node ring: a node's own work, on the organisation and node id authenticate took from the node principal's token (any other principal gets a handle that refuses everything)"},
-	{"internal/api/fragments.go", "compose", "composition reads the node's rolling flag and stored assignment through the node handle of its all-apps handle (Scoped.ForNode refuses any other)"},
-	{"internal/api/fragments.go", "replaceFragments", "a deploy seals and stores each affected node's composed assignment through the node handle of composition's all-apps handle"},
-	{"internal/api/recompose.go", "Service.recomposeWith", "a recompose seals each node's composed assignment to its key through the node handle of composition's all-apps handle"},
+	{"internal/api/scope.go", "Service.nodeScope", "the node ring: a node's own work, on the node id authenticate took from the node principal's token, in the organisations it is granted to (any other principal gets a handle that refuses everything)"},
+	{"internal/api/fragments.go", "replaceFragments", "a deploy composes, seals and stores each affected node's assignment through that node's handle, bound to the deploy's transaction"},
+	{"internal/api/recompose.go", "Service.recomposeWith", "a recompose composes and seals each node's assignment to its key through that node's handle, bound to the recompose's transaction"},
 	{"cmd/sheerglassd/main.go", "systemSettings", "SheerGlass's own settings reads: the legacy import at start and the server's settings holder, which loads each organisation's snapshot outside any caller's access; settings secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
@@ -60,6 +58,7 @@ var rescopeAllowlist = []allowed{
 // storeExceptions: *Store methods (and the store's other functions) that
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
+	{"internal/store/store.go", "Store.logSkippedObjects", "box: once at start, after migration 0021, the operator's log names the object names in every organisation's stored fragments that the migration could not record (names only)"},
 	{"internal/store/accounts.go", "Store.allocPrefix", "box: a new organisation's prefix must differ from every organisation's prefix and every app's name, in every organisation; it reads only a count"},
 	{"internal/store/accounts.go", "Store.DeleteTokensOfKind", "box: the box's own credentials (the box token, the legacy owner tokens), deleted by kind in every organisation"},
 	{"internal/store/accounts.go", "Store.IntegrationTokensBy", "account-wide: counts the integration tokens an account made, in every organisation, for the account's own authenticator rotation"},
@@ -205,7 +204,7 @@ func (s *Store) For(sc Scope) *Scoped { return &Scoped{s} }
 func (sc *Scoped) Q() Querier { return sc.st.q }
 func (sc *Scoped) Rescope(s Scope) *Scoped { return sc }
 type NodeScoped struct{ st *Store }
-func (s *Store) ForNode(org, node string) *NodeScoped { return &NodeScoped{s} }
+func (s *Store) ForNode(node string) *NodeScoped { return &NodeScoped{s} }
 func (sc *Scoped) ForNode(node string) *NodeScoped { return &NodeScoped{sc.st} }
 func (sc *Scoped) Specs() { sc.Q().Exec("SELECT raw FROM specs WHERE org_id=@sg_org") }
 `)
@@ -221,7 +220,7 @@ type holder struct{ DB st.Querier }
 func (s *Service) Field(h holder) { h.DB.Exec("SELECT 1") }
 func (s *Service) Variable() { f := s.db.Q; f().Exec("SELECT 1") }
 func (s *Service) Widen(sc *st.Scoped) *st.Scoped { return sc.Rescope(st.Scope{}) }
-func (s *Service) Node() *st.NodeScoped { return s.db.ForNode("o", "n") }
+func (s *Service) Node() *st.NodeScoped { return s.db.ForNode("n") }
 func (s *Service) Derived(sc *st.Scoped) *st.NodeScoped { return sc.ForNode("n") }
 type noder interface{ ForNode(node string) *st.NodeScoped }
 func (s *Service) NodeIface(sc *st.Scoped) *st.NodeScoped { var x noder = sc; return x.ForNode("n") }
@@ -513,8 +512,11 @@ func scanFile(pf parsedFile, file string, inStore bool, storePath string) []viol
 			if !looksLikeSQL(q) {
 				return
 			}
-			if owned := ownedTablesIn(q); len(owned) > 0 && countParam(sqlTokens(q), markOrg) == 0 {
-				add("sql", "SQL names owned table "+owned[0]+" without "+markOrg)
+			// A node handle's INSERT writes org_id as @org (checked against
+			// the node's grants) and names @sg_node, not @sg_node_orgs.
+			if toks := sqlTokens(q); len(ownedTablesIn(q)) > 0 && countParam(toks, markOrg) == 0 &&
+				countParam(toks, markNodeOrgs) == 0 && countParam(toks, markNode) == 0 {
+				add("sql", "SQL names owned table "+ownedTablesIn(q)[0]+" without "+markOrg+", "+markNodeOrgs+" or "+markNode)
 			}
 		}
 		ast.Inspect(body, func(n ast.Node) bool {

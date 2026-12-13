@@ -69,8 +69,8 @@ func asPre011(t *testing.T, f *fixture) map[string][]string {
 		}
 	}
 	body, _ := f.storedBody(t)
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE assignments SET body=? WHERE org_id=? AND node_id=?`,
-		strip([]byte(body)), org, f.nodeID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE assignments SET body=? WHERE node_id=?`,
+		strip([]byte(body)), f.nodeID); err != nil {
 		t.Fatal(err)
 	}
 	return want

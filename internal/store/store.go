@@ -1,5 +1,6 @@
 // Package store keeps SheerGlass desired state in SQLite. Every record is
-// scoped by org_id.
+// scoped by org_id, but for the box's own (ExceptionTables): its nodes
+// among them, which are granted to organisations.
 package store
 
 import (
@@ -9,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,9 +50,16 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, q: db}
-	if err := s.migrate(context.Background()); err != nil {
+	applied, err := s.migrate(context.Background())
+	if err != nil {
 		db.Close()
 		return nil, err
+	}
+	if slices.Contains(applied, sharedNodesMigration) {
+		if err := s.logSkippedObjects(context.Background()); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	if err := s.FillOrgPrefixes(context.Background()); err != nil {
 		db.Close()
@@ -81,14 +91,16 @@ func openDB(path string) (*sql.DB, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate(ctx context.Context) error {
+// migrate applies the migrations not yet applied and returns their
+// versions.
+func (s *Store) migrate(ctx context.Context) ([]int, error) {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
-		return err
+		return nil, err
 	}
 	entries, err := migrationFS.ReadDir("migrations")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	type mig struct {
 		version int
@@ -103,16 +115,18 @@ func (s *Store) migrate(ctx context.Context) error {
 		num, _, ok := strings.Cut(name, "_")
 		v, err := strconv.Atoi(num)
 		if !ok || err != nil {
-			return fmt.Errorf("store: bad migration name %q", name)
+			return nil, fmt.Errorf("store: bad migration name %q", name)
 		}
 		migs = append(migs, mig{v, name})
 	}
 	sort.Slice(migs, func(i, j int) bool { return migs[i].version < migs[j].version })
+	var applied []int
 	for _, m := range migs {
 		body, err := migrationFS.ReadFile("migrations/" + m.name)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		ran := false
 		err = s.Tx(ctx, func(tx *Store) error {
 			var n int
 			if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&n); err != nil {
@@ -126,11 +140,63 @@ func (s *Store) migrate(ctx context.Context) error {
 			}
 			_, err := tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
 				m.version, m.name, time.Now().UnixNano())
+			ran = err == nil
 			return err
 		})
 		if err != nil {
-			return fmt.Errorf("store: migration %s: %w", m.name, err)
+			return nil, fmt.Errorf("store: migration %s: %w", m.name, err)
 		}
+		if ran {
+			applied = append(applied, m.version)
+		}
+	}
+	return applied, nil
+}
+
+// sharedNodesMigration is 0021_shared_nodes.sql, which records every
+// object stored fragments name (objects).
+const sharedNodesMigration = 21
+
+// logSkippedObjects logs, once migration 0021 has run, each object a
+// stored fragment names with its app's legacy prefix that the migration
+// could not record for that app: its name was another app's too (app a's
+// b-c and app a-b's c are both sg-a-b-c). Its app's next deploy records
+// it. The line names objects only, for the box's operator.
+func (s *Store) logSkippedObjects(ctx context.Context) error {
+	rows, err := s.q.QueryContext(ctx, `SELECT DISTINCT o.kind, o.name FROM (
+			SELECT f.org_id, f.app, 'container' AS kind, json_extract(e.value, '$.name') AS name
+				FROM app_fragments f, json_each(f.fragment, '$.containers') e WHERE json_valid(f.fragment)
+			UNION
+			SELECT f.org_id, f.app, 'volume', json_extract(e.value, '$.name')
+				FROM app_fragments f, json_each(f.fragment, '$.volumes') e WHERE json_valid(f.fragment)
+			UNION
+			SELECT f.org_id, f.app, 'network', json_extract(e.value, '$.name')
+				FROM app_fragments f, json_each(f.fragment, '$.networks') e WHERE json_valid(f.fragment)
+		) o
+		JOIN apps a ON a.org_id=o.org_id AND a.name=o.app
+		WHERE typeof(o.name)='text'
+			AND length(o.name) > length('sg-' || a.name || '-')
+			AND substr(o.name, 1, length('sg-' || a.name || '-'))='sg-' || a.name || '-'
+			AND NOT EXISTS (SELECT 1 FROM objects x WHERE x.org_id=a.org_id AND x.app_id=a.id AND x.kind=o.kind AND x.name=o.name)
+		ORDER BY o.kind, o.name`)
+	if err != nil {
+		return fmt.Errorf("store: migration 0021's skipped objects: %w", err)
+	}
+	defer rows.Close()
+	var skipped []string
+	for rows.Next() {
+		var kind, name string
+		if err := rows.Scan(&kind, &name); err != nil {
+			return err
+		}
+		skipped = append(skipped, kind+" "+name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(skipped) > 0 {
+		log.Printf("sheerglassd: store: migration 0021 left %d object name(s) unrecorded, each another app's too; "+
+			"each is recorded at its app's next deploy: %s", len(skipped), strings.Join(skipped, ", "))
 	}
 	return nil
 }
@@ -317,8 +383,9 @@ type Node struct {
 	PublicKey, KeyID string
 }
 
-// UpsertNode inserts or replaces a node.
-func (s *Store) UpsertNode(ctx context.Context, org string, n Node) error {
+// UpsertNode inserts or replaces a node of the box. It grants nothing
+// (GrantNode does).
+func (s *Store) UpsertNode(ctx context.Context, n Node) error {
 	disks, err := json.Marshal(n.Disks)
 	if err != nil {
 		return err
@@ -327,28 +394,28 @@ func (s *Store) UpsertNode(ctx context.Context, org string, n Node) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.q.ExecContext(ctx, `INSERT INTO nodes(org_id,id,name,arch,location,availability,cpus,memory_mb,disks,gpus,last_seen)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(org_id,id) DO UPDATE SET name=excluded.name, arch=excluded.arch, location=excluded.location,
+	_, err = s.q.ExecContext(ctx, `INSERT INTO nodes(id,name,arch,location,availability,cpus,memory_mb,disks,gpus,last_seen)
+		VALUES(?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, arch=excluded.arch, location=excluded.location,
 		availability=excluded.availability, cpus=excluded.cpus, memory_mb=excluded.memory_mb,
 		disks=excluded.disks, gpus=excluded.gpus, last_seen=excluded.last_seen`,
-		org, n.ID, n.Name, n.Arch, n.Location, n.Availability, n.CPUs, n.MemoryMB, string(disks), string(gpus), ts(n.LastSeen))
+		n.ID, n.Name, n.Arch, n.Location, n.Availability, n.CPUs, n.MemoryMB, string(disks), string(gpus), ts(n.LastSeen))
 	return err
 }
 
 // SetNodeKey stores a node's public key and its id, and reports whether that
 // changed what was stored and whether it replaced a different earlier key (a
 // rotation). An empty key clears it. The node must exist.
-func (s *Store) SetNodeKey(ctx context.Context, org, nodeID, publicKey, keyID string, at time.Time) (changed, rotated bool, err error) {
-	old, _, err := s.NodeKey(ctx, org, nodeID)
+func (s *Store) SetNodeKey(ctx context.Context, nodeID, publicKey, keyID string, at time.Time) (changed, rotated bool, err error) {
+	old, _, err := s.NodeKey(ctx, nodeID)
 	if err != nil {
 		return false, false, err
 	}
 	if old == publicKey {
 		return false, false, nil
 	}
-	if _, err := s.q.ExecContext(ctx, `UPDATE nodes SET public_key=?, key_id=?, key_at=? WHERE org_id=? AND id=?`,
-		publicKey, keyID, ts(at), org, nodeID); err != nil {
+	if _, err := s.q.ExecContext(ctx, `UPDATE nodes SET public_key=?, key_id=?, key_at=? WHERE id=?`,
+		publicKey, keyID, ts(at), nodeID); err != nil {
 		return false, false, err
 	}
 	return true, old != "" && publicKey != "", nil
@@ -356,8 +423,8 @@ func (s *Store) SetNodeKey(ctx context.Context, org, nodeID, publicKey, keyID st
 
 // NodeKey returns a node's public key and its id, both empty when it has
 // none. A node that does not exist is ErrNotFound.
-func (s *Store) NodeKey(ctx context.Context, org, nodeID string) (publicKey, keyID string, err error) {
-	err = s.q.QueryRowContext(ctx, `SELECT public_key, key_id FROM nodes WHERE org_id=? AND id=?`, org, nodeID).
+func (s *Store) NodeKey(ctx context.Context, nodeID string) (publicKey, keyID string, err error) {
+	err = s.q.QueryRowContext(ctx, `SELECT public_key, key_id FROM nodes WHERE id=?`, nodeID).
 		Scan(&publicKey, &keyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrNotFound
@@ -368,9 +435,48 @@ func (s *Store) NodeKey(ctx context.Context, org, nodeID string) (publicKey, key
 // SetNodeRolling stores whether a node's agent can roll a container (it
 // says so on its assignment poll), and reports whether that changed what was
 // stored. A node that does not exist is ErrNotFound.
-func (s *Store) SetNodeRolling(ctx context.Context, org, nodeID string, on bool) (changed bool, err error) {
+func (s *Store) SetNodeRolling(ctx context.Context, nodeID string, on bool) (changed bool, err error) {
+	return s.setNodeFlag(ctx, "rolling", nodeID, on)
+}
+
+// NodeRolling reports whether a node's agent said it can roll a container.
+// A node that does not exist is ErrNotFound.
+func (s *Store) NodeRolling(ctx context.Context, nodeID string) (bool, error) {
+	return s.nodeFlag(ctx, "rolling", nodeID)
+}
+
+// SetNodeRenames stores whether a node's agent can rename a running
+// container (it says so on its assignment poll, rename=1), and reports
+// whether that changed what was stored. A node that does not exist is
+// ErrNotFound.
+func (s *Store) SetNodeRenames(ctx context.Context, nodeID string, on bool) (changed bool, err error) {
+	return s.setNodeFlag(ctx, "renames", nodeID, on)
+}
+
+// NodeRenames reports whether a node's agent said it can rename a running
+// container. A node that does not exist is ErrNotFound.
+func (s *Store) NodeRenames(ctx context.Context, nodeID string) (bool, error) {
+	return s.nodeFlag(ctx, "renames", nodeID)
+}
+
+// nodeFlag reads a node's flag column col (rolling or renames).
+func (s *Store) nodeFlag(ctx context.Context, col, nodeID string) (bool, error) {
+	var v int
+	q := `SELECT rolling FROM nodes WHERE id=?`
+	if col == "renames" {
+		q = `SELECT renames FROM nodes WHERE id=?`
+	}
+	err := s.q.QueryRowContext(ctx, q, nodeID).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return v != 0, err
+}
+
+// setNodeFlag sets a node's flag column col (rolling or renames) to on.
+func (s *Store) setNodeFlag(ctx context.Context, col, nodeID string, on bool) (bool, error) {
 	// Read first, so a poll that changes nothing writes nothing.
-	cur, err := s.NodeRolling(ctx, org, nodeID)
+	cur, err := s.nodeFlag(ctx, col, nodeID)
 	if err != nil || cur == on {
 		return false, err
 	}
@@ -380,7 +486,11 @@ func (s *Store) SetNodeRolling(ctx context.Context, org, nodeID string, on bool)
 	}
 	// One conditional statement, so two polls at once cannot both see a
 	// change.
-	res, err := s.q.ExecContext(ctx, `UPDATE nodes SET rolling=? WHERE org_id=? AND id=? AND rolling<>?`, v, org, nodeID, v)
+	q := `UPDATE nodes SET rolling=? WHERE id=? AND rolling<>?`
+	if col == "renames" {
+		q = `UPDATE nodes SET renames=? WHERE id=? AND renames<>?`
+	}
+	res, err := s.q.ExecContext(ctx, q, v, nodeID, v)
 	if err != nil {
 		return false, err
 	}
@@ -391,21 +501,20 @@ func (s *Store) SetNodeRolling(ctx context.Context, org, nodeID string, on bool)
 	return n > 0, nil
 }
 
-// NodeRolling reports whether a node's agent said it can roll a container.
-// A node that does not exist is ErrNotFound.
-func (s *Store) NodeRolling(ctx context.Context, org, nodeID string) (bool, error) {
-	var v int
-	err := s.q.QueryRowContext(ctx, `SELECT rolling FROM nodes WHERE org_id=? AND id=?`, org, nodeID).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrNotFound
-	}
-	return v != 0, err
+const nodeCols = `n.id,n.name,n.arch,n.location,n.availability,n.cpus,n.memory_mb,n.disks,n.gpus,n.last_seen,n.public_key,n.key_id`
+
+// Nodes lists the nodes granted to org, ordered by name (then id).
+func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
+	return scanNodes(s.q.QueryContext(ctx, `SELECT `+nodeCols+` FROM nodes n
+		JOIN node_grants g ON g.node_id=n.id AND g.org_id=? ORDER BY n.name, n.id`, org))
 }
 
-// Nodes lists an organisation's nodes ordered by id.
-func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT id,name,arch,location,availability,cpus,memory_mb,disks,gpus,last_seen,public_key,key_id
-		FROM nodes WHERE org_id=? ORDER BY id`, org)
+// AllNodes lists every node of the box, ordered by name (then id).
+func (s *Store) AllNodes(ctx context.Context) ([]Node, error) {
+	return scanNodes(s.q.QueryContext(ctx, `SELECT `+nodeCols+` FROM nodes n ORDER BY n.name, n.id`))
+}
+
+func scanNodes(rows *sql.Rows, err error) ([]Node, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -432,11 +541,11 @@ func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
 
 // PutAssignment stores a node's assignment and returns its new generation,
 // which strictly increases per node.
-func (s *Store) PutAssignment(ctx context.Context, org, nodeID string, a []byte) (int64, error) {
+func (s *Store) PutAssignment(ctx context.Context, nodeID string, a []byte) (int64, error) {
 	var g int64
-	err := s.q.QueryRowContext(ctx, `INSERT INTO assignments(org_id,node_id,generation,body) VALUES(?,?,1,?)
-		ON CONFLICT(org_id,node_id) DO UPDATE SET generation=generation+1, body=excluded.body
-		RETURNING generation`, org, nodeID, a).Scan(&g)
+	err := s.q.QueryRowContext(ctx, `INSERT INTO assignments(node_id,generation,body) VALUES(?,1,?)
+		ON CONFLICT(node_id) DO UPDATE SET generation=generation+1, body=excluded.body
+		RETURNING generation`, nodeID, a).Scan(&g)
 	return g, err
 }
 
@@ -446,18 +555,18 @@ func (s *Store) PutAssignment(ctx context.Context, org, nodeID string, a []byte)
 // whether it raised it. It is for a control plane that lost state (restored
 // from an older backup) meeting an agent that applied a higher generation,
 // so the next PutAssignment hands out a generation the agent accepts.
-func (s *Store) RaiseGeneration(ctx context.Context, org, nodeID string, gen int64) (int64, bool, error) {
+func (s *Store) RaiseGeneration(ctx context.Context, nodeID string, gen int64) (int64, bool, error) {
 	var old int64
-	err := s.q.QueryRowContext(ctx, `SELECT generation FROM assignments WHERE org_id=? AND node_id=?`, org, nodeID).Scan(&old)
+	err := s.q.QueryRowContext(ctx, `SELECT generation FROM assignments WHERE node_id=?`, nodeID).Scan(&old)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, false, err
 	}
 	if gen <= old {
 		return old, false, nil
 	}
-	_, err = s.q.ExecContext(ctx, `INSERT INTO assignments(org_id,node_id,generation,body) VALUES(?,?,?,'{}')
-		ON CONFLICT(org_id,node_id) DO UPDATE SET generation=excluded.generation
-		WHERE assignments.generation < excluded.generation`, org, nodeID, gen)
+	_, err = s.q.ExecContext(ctx, `INSERT INTO assignments(node_id,generation,body) VALUES(?,?,'{}')
+		ON CONFLICT(node_id) DO UPDATE SET generation=excluded.generation
+		WHERE assignments.generation < excluded.generation`, nodeID, gen)
 	if err != nil {
 		return 0, false, err
 	}
@@ -465,10 +574,10 @@ func (s *Store) RaiseGeneration(ctx context.Context, org, nodeID string, gen int
 }
 
 // Assignment returns a node's current assignment and generation.
-func (s *Store) Assignment(ctx context.Context, org, nodeID string) ([]byte, int64, error) {
+func (s *Store) Assignment(ctx context.Context, nodeID string) ([]byte, int64, error) {
 	var b []byte
 	var g int64
-	err := s.q.QueryRowContext(ctx, `SELECT body,generation FROM assignments WHERE org_id=? AND node_id=?`, org, nodeID).Scan(&b, &g)
+	err := s.q.QueryRowContext(ctx, `SELECT body,generation FROM assignments WHERE node_id=?`, nodeID).Scan(&b, &g)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, ErrNotFound
 	}

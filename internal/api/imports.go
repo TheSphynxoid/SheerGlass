@@ -178,7 +178,7 @@ type importRow struct {
 // store.ErrNotFound, as an unknown one is.
 func nodeImportRow(ctx context.Context, nc *store.NodeScoped, id string) (*importRow, error) {
 	return scanImportRow(nc.Q().QueryRowContext(ctx, `SELECT id, node_id, app, resource, spec, created_at, done_at, ok, error, result
-		FROM imports WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`, sql.Named("id", id)), id)
+		FROM imports WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)), id)
 }
 
 // scopedImportRow is importRow through sc: an import of an app outside sc

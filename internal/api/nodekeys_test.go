@@ -37,7 +37,7 @@ func TestRegisterStoresKeyAndAudits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gp, gid, err := f.st.NodeKey(ctx, org, reg.NodeID)
+	gp, gid, err := f.st.NodeKey(ctx, reg.NodeID)
 	if err != nil || gp != pub || gid != id {
 		t.Fatalf("NodeKey = %q %q %v", gp, gid, err)
 	}
@@ -59,7 +59,7 @@ func TestRegisterWithoutKeyStillWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, k, _ := f.st.NodeKey(context.Background(), org, reg.NodeID); p != "" || k != "" {
+	if p, k, _ := f.st.NodeKey(context.Background(), reg.NodeID); p != "" || k != "" {
 		t.Errorf("key stored for an unkeyed node: %q %q", p, k)
 	}
 }
@@ -90,7 +90,7 @@ func TestReportSetsKeyOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, k, _ := f.st.NodeKey(ctx, org, f.nodeID); k != id {
+	if _, k, _ := f.st.NodeKey(ctx, f.nodeID); k != id {
 		t.Fatalf("key id %q, want %q", k, id)
 	}
 	n := 0
@@ -130,7 +130,7 @@ func TestReportKeyChangeAuditsRotate(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, Report{PublicKey: seal.EncodePublic(seal.PublicKey{})}); err != nil {
 		t.Fatal(err)
 	}
-	if _, k, _ := f.st.NodeKey(ctx, org, f.nodeID); k != id2 {
+	if _, k, _ := f.st.NodeKey(ctx, f.nodeID); k != id2 {
 		t.Errorf("key id %q after a bad key, want %q", k, id2)
 	}
 }
@@ -150,7 +150,7 @@ func TestReplaceRegistrationReplacesKey(t *testing.T) {
 	if _, err := NewClient(f.http.URL, "").Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, p2); err != nil {
 		t.Fatal(err)
 	}
-	if p, k, _ := f.st.NodeKey(ctx, org, f.nodeID); p != p2 || k != id2 {
+	if p, k, _ := f.st.NodeKey(ctx, f.nodeID); p != p2 || k != id2 {
 		t.Errorf("key after replace = %q %q, want the new one", p, k)
 	}
 }
@@ -208,7 +208,7 @@ func TestRegisterStoresCanonicalKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, k, _ := f.st.NodeKey(ctx, org, reg.NodeID); p != pub || k != id {
+	if p, k, _ := f.st.NodeKey(ctx, reg.NodeID); p != pub || k != id {
 		t.Fatalf("stored %q %q, want the canonical key", p, k)
 	}
 	edge := NewClient(f.http.URL, reg.NodeToken)

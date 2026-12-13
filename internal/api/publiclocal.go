@@ -251,7 +251,7 @@ func (s *Service) gatePublic(ctx context.Context, org, nodeID string, pub *ingre
 		}
 		return nil, nil, nil
 	}
-	a, err := s.assignment(ctx, org, nodeID)
+	a, err := s.assignment(ctx, nodeID)
 	if err != nil || a == nil {
 		return nil, nil, err
 	}

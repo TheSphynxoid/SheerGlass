@@ -244,7 +244,7 @@ func (sc *Scoped) Runs(ctx context.Context, app, job string, limit int) ([]Run, 
 // is another node's.
 func (nc *NodeScoped) Run(ctx context.Context, id string) (Run, error) {
 	r, err := scanRun(nc.Q().QueryRowContext(ctx, `SELECT `+runCols+` FROM runs
-		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`, sql.Named("id", id)))
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, ErrNotFound
 	}
@@ -255,7 +255,7 @@ func (nc *NodeScoped) Run(ctx context.Context, id string) (Run, error) {
 // and running ones with a stop requested.
 func (nc *NodeScoped) PendingRuns(ctx context.Context) ([]Run, error) {
 	return scanRuns(nc.Q().QueryContext(ctx, `SELECT `+runCols+` FROM runs
-		WHERE org_id=@sg_org AND node_id=@sg_node
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node
 		AND (state='queued' OR (state='running' AND stop_requested=1)) ORDER BY created_at, id`))
 }
 
@@ -287,7 +287,7 @@ func runChanged(res sql.Result, err error, exists func() *sql.Row) error {
 // runExists finds the node's run id, for runChanged.
 func (nc *NodeScoped) runExists(ctx context.Context, id string) func() *sql.Row {
 	return func() *sql.Row {
-		return nc.Q().QueryRowContext(ctx, `SELECT 1 FROM runs WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`,
+		return nc.Q().QueryRowContext(ctx, `SELECT 1 FROM runs WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`,
 			sql.Named("id", id))
 	}
 }
@@ -307,7 +307,7 @@ func (sc *Scoped) runExists(ctx context.Context, id string) func() *sql.Row {
 // so a run is delivered once.
 func (nc *NodeScoped) ClaimRun(ctx context.Context, id string, at time.Time) (bool, error) {
 	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET pending_env=NULL, fetched_at=@at
-		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id AND state='queued' AND fetched_at IS NULL`,
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id AND state='queued' AND fetched_at IS NULL`,
 		sql.Named("at", ts(at)), sql.Named("id", id))
 	if err != nil {
 		return false, err
@@ -325,7 +325,7 @@ func (nc *NodeScoped) AppendRunOutput(ctx context.Context, id string, offset int
 	err := nc.Tx(ctx, func(tx *NodeScoped) error {
 		var cur []byte
 		err := tx.Q().QueryRowContext(ctx, `SELECT output,output_len FROM runs
-			WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`, sql.Named("id", id)).Scan(&cur, &total)
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)).Scan(&cur, &total)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -341,7 +341,7 @@ func (nc *NodeScoped) AppendRunOutput(ctx context.Context, id string, offset int
 		}
 		total += int64(len(b))
 		_, err = tx.Q().ExecContext(ctx, `UPDATE runs SET output=@output, output_len=@len
-			WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`,
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`,
 			sql.Named("output", next), sql.Named("len", total), sql.Named("id", id))
 		return err
 	})
@@ -378,7 +378,7 @@ func (sc *Scoped) RunOutput(ctx context.Context, id string, from int64) (data []
 // run not queued). Another node's run is ErrNotFound.
 func (nc *NodeScoped) StartRun(ctx context.Context, id string, at time.Time) error {
 	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET state='running', started_at=@at
-		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id AND state='queued' AND fetched_at IS NOT NULL`,
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id AND state='queued' AND fetched_at IS NOT NULL`,
 		sql.Named("at", ts(at)), sql.Named("id", id))
 	return runChanged(res, err, nc.runExists(ctx, id))
 }
@@ -394,7 +394,7 @@ func exitArg(exitCode *int) any {
 // runs, once. Another node's run is ErrNotFound.
 func (nc *NodeScoped) FinishRun(ctx context.Context, id, state string, exitCode *int, errMsg string, at time.Time) error {
 	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET state=@state, exit_code=@exit, error=@error, finished_at=@at, pending_env=NULL
-		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id AND state IN ('queued','running')`,
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id AND state IN ('queued','running')`,
 		sql.Named("state", state), sql.Named("exit", exitArg(exitCode)), sql.Named("error", errMsg),
 		sql.Named("at", ts(at)), sql.Named("id", id))
 	return runChanged(res, err, nc.runExists(ctx, id))

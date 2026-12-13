@@ -22,10 +22,10 @@ import (
 // replaces its stored usage. A capped volume at its cap refuses new deploys
 // of its app; status shows every app volume with its level.
 
-// putVolumeUsage replaces the stored volume usage of nc's node with vols,
-// keeping only volumes in the node's current assignment. nc is bound to
-// the report's transaction.
-func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, vols []VolumeUsage, at time.Time) error {
+// putVolumeUsage replaces org's stored volume usage of nc's node with
+// vols, keeping only volumes in the node's current assignment. nc is bound
+// to the report's transaction.
+func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, org string, vols []VolumeUsage, at time.Time) error {
 	var keep []store.VolumeUsage
 	body, _, err := nc.Assignment(ctx)
 	switch {
@@ -48,7 +48,7 @@ func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, vols []VolumeUsag
 			}
 		}
 	}
-	return nc.PutVolumeUsage(ctx, keep, at)
+	return nc.PutVolumeUsage(ctx, org, keep, at)
 }
 
 // volumeUsed is the highest use any node of sc's organisation reported

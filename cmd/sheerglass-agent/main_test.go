@@ -239,7 +239,7 @@ func TestJoinGeneratesKeyAndSendsPublic(t *testing.T) {
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("nodes = %+v, %v", nodes, err)
 	}
-	enc, id, err := cp.st.NodeKey(context.Background(), "default", nodes[0].ID)
+	enc, id, err := cp.st.NodeKey(context.Background(), nodes[0].ID)
 	if err != nil || enc != seal.EncodePublic(k.Public) || id != k.KeyID() {
 		t.Errorf("the server saw key %q (%s), want the node's %q (%s): %v", enc, id, seal.EncodePublic(k.Public), k.KeyID(), err)
 	}
@@ -366,7 +366,7 @@ func newKeyPlane(t *testing.T) *keyPlane {
 
 func (kp *keyPlane) storedKeyID(t *testing.T) string {
 	t.Helper()
-	_, id, err := kp.st.NodeKey(context.Background(), "default", kp.nodeID)
+	_, id, err := kp.st.NodeKey(context.Background(), kp.nodeID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -70,7 +70,7 @@ func wantRefused(t *testing.T, err error, what string) {
 
 func (f *fixture) storedKeyID(t *testing.T) string {
 	t.Helper()
-	_, id, err := f.st.NodeKey(context.Background(), org, f.nodeID)
+	_, id, err := f.st.NodeKey(context.Background(), f.nodeID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestChallengeDiesWithTheKeyItWasSealedTo(t *testing.T) {
 	stale := f.proofFor(t, k1) // outstanding under k1
 	// The key changes by a path that does not forget challenges (the store
 	// directly): the k1 nonce must still be refused, by its key id.
-	if _, _, err := f.st.SetNodeKey(ctx, org, f.nodeID, seal.EncodePublic(k2.Public), k2.KeyID(), time.Now()); err != nil {
+	if _, _, err := f.st.SetNodeKey(ctx, f.nodeID, seal.EncodePublic(k2.Public), k2.KeyID(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	wantRefused(t, f.node.Report(ctx, f.nodeID, Report{PublicKey: seal.EncodePublic(k3.Public), KeyProof: stale}), "k1 nonce after k2")

@@ -344,7 +344,7 @@ func TestRollingPollSurvivesAFailedAudit(t *testing.T) {
 	if a.Generation <= g {
 		t.Errorf("generation %d, want above %d (recomposed)", a.Generation, g)
 	}
-	if on, err := f.st.NodeRolling(context.Background(), org, f.nodeID); err != nil || !on {
+	if on, err := f.st.NodeRolling(context.Background(), f.nodeID); err != nil || !on {
 		t.Errorf("rolling flag %v (%v), want set", on, err)
 	}
 }
@@ -355,7 +355,7 @@ func TestRollingPollSurvivesAFailedAudit(t *testing.T) {
 func TestRollingPollRecomposesAnAssignmentOfTheWrongForm(t *testing.T) {
 	f, k, g := rollingFixture(t)
 	ctx := context.Background()
-	if _, err := f.st.SetNodeRolling(ctx, org, f.nodeID, true); err != nil {
+	if _, err := f.st.SetNodeRolling(ctx, f.nodeID, true); err != nil {
 		t.Fatal(err)
 	}
 	code, a, body := f.poll(t, g, true)
@@ -371,7 +371,7 @@ func TestRollingPollRecomposesAnAssignmentOfTheWrongForm(t *testing.T) {
 		t.Fatalf("a poll of the right form recomposed: %d %s", code, body)
 	}
 
-	if _, err := f.st.SetNodeRolling(ctx, org, f.nodeID, false); err != nil {
+	if _, err := f.st.SetNodeRolling(ctx, f.nodeID, false); err != nil {
 		t.Fatal(err)
 	}
 	code, _, body = f.poll(t, g+1, false)

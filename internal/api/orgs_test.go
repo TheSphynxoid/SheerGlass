@@ -497,8 +497,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 		t.Fatal(err)
 	}
 	// And while it has nodes.
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO nodes(org_id, id, name, arch, location, availability, cpus, memory_mb, disks, gpus, last_seen)
-		VALUES(?, 'n1', 'edge', 'amd64', 'home', 'always-on', 1, 1, '[]', '[]', 0)`, o.ID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO node_grants(node_id, org_id, created_at, created_by) VALUES('n1', ?, 0, 'test')`, o.ID); err != nil {
 		t.Fatal(err)
 	}
 	err = svc.DeleteOrg(ctx, acme)
@@ -506,7 +505,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if !strings.Contains(err.Error(), "1 node") {
 		t.Errorf("message %q does not name the nodes", err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM nodes WHERE org_id=?`, o.ID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM node_grants WHERE org_id=?`, o.ID); err != nil {
 		t.Fatal(err)
 	}
 	admin := acme

@@ -57,10 +57,10 @@ func TestOrgIsolation(t *testing.T) {
 	if err := scopeAll(s, "default").PutOverride(ctx, "galerie", "env.X", "1", "me"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpsertNode(ctx, "default", Node{ID: "n1", Name: "n1"}); err != nil {
+	if err := s.UpsertNode(ctx, Node{ID: "n1", Name: "n1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutAssignment(ctx, "default", "n1", []byte("x")); err != nil {
+	if err := s.GrantNode(ctx, "n1", "default", "test", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := scopeAll(s, "default").PutDeployment(ctx, Deployment{ID: "d1", OrgID: "default", App: "galerie", State: "pending"}); err != nil {
@@ -75,8 +75,8 @@ func TestOrgIsolation(t *testing.T) {
 	if n, _ := s.Nodes(ctx, "other"); len(n) != 0 {
 		t.Fatal("node leaked")
 	}
-	if _, _, err := s.Assignment(ctx, "other", "n1"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("assignment leaked: %v", err)
+	if n, _ := s.Nodes(ctx, "default"); len(n) != 1 {
+		t.Fatal("granted node missing in default")
 	}
 	if d, _ := scopeAll(s, "other").Deployments(ctx, "galerie"); len(d) != 0 {
 		t.Fatal("deployment leaked")
@@ -89,18 +89,18 @@ func TestOrgIsolation(t *testing.T) {
 func TestAssignmentGenerationIncreases(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	g1, err := s.PutAssignment(ctx, "default", "n1", []byte("a"))
+	g1, err := s.PutAssignment(ctx, "n1", []byte("a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	g2, err := s.PutAssignment(ctx, "default", "n1", []byte("b"))
+	g2, err := s.PutAssignment(ctx, "n1", []byte("b"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if g2 <= g1 {
 		t.Fatalf("gen %d !> %d", g2, g1)
 	}
-	a, g, err := s.Assignment(ctx, "default", "n1")
+	a, g, err := s.Assignment(ctx, "n1")
 	if err != nil || string(a) != "b" || g != g2 {
 		t.Fatalf("got %q %d %v", a, g, err)
 	}
@@ -138,11 +138,14 @@ func TestNodeAndDeploymentRoundTrip(t *testing.T) {
 	seen := time.Unix(1700000000, 0).UTC()
 	n := Node{ID: "n1", Name: "box", Arch: "amd64", CPUs: 4, MemoryMB: 8192, LastSeen: seen,
 		Disks: []Disk{{Mount: "/", SizeBytes: 10, FreeBytes: 5}}, GPUs: []GPU{{Model: "x", MemoryMB: 8}}}
-	if err := s.UpsertNode(ctx, "default", n); err != nil {
+	if err := s.UpsertNode(ctx, n); err != nil {
 		t.Fatal(err)
 	}
 	n.CPUs = 8
-	if err := s.UpsertNode(ctx, "default", n); err != nil {
+	if err := s.UpsertNode(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GrantNode(ctx, "n1", "default", "test", seen); err != nil {
 		t.Fatal(err)
 	}
 	ns, err := s.Nodes(ctx, "default")
@@ -276,21 +279,21 @@ func TestRaiseGeneration(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	// No assignment yet: the counter is created at gen.
-	old, raised, err := s.RaiseGeneration(ctx, "default", "n1", 7)
+	old, raised, err := s.RaiseGeneration(ctx, "n1", 7)
 	if err != nil || !raised || old != 0 {
 		t.Fatalf("raise on empty = %d %v %v", old, raised, err)
 	}
-	if g, err := s.PutAssignment(ctx, "default", "n1", []byte("a")); err != nil || g != 8 {
+	if g, err := s.PutAssignment(ctx, "n1", []byte("a")); err != nil || g != 8 {
 		t.Fatalf("next generation = %d, %v; want 8", g, err)
 	}
 	// Raising keeps the body; a lower value is a no-op.
-	if old, raised, err := s.RaiseGeneration(ctx, "default", "n1", 20); err != nil || !raised || old != 8 {
+	if old, raised, err := s.RaiseGeneration(ctx, "n1", 20); err != nil || !raised || old != 8 {
 		t.Fatalf("raise = %d %v %v", old, raised, err)
 	}
-	if _, raised, err := s.RaiseGeneration(ctx, "default", "n1", 5); err != nil || raised {
+	if _, raised, err := s.RaiseGeneration(ctx, "n1", 5); err != nil || raised {
 		t.Fatalf("lower raise = %v %v", raised, err)
 	}
-	b, g, err := s.Assignment(ctx, "default", "n1")
+	b, g, err := s.Assignment(ctx, "n1")
 	if err != nil || string(b) != "a" || g != 20 {
 		t.Fatalf("assignment = %q %d %v", b, g, err)
 	}
@@ -342,29 +345,48 @@ func TestDeploymentCommitRoundTrip(t *testing.T) {
 func TestStoreNodeRolling(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if err := s.UpsertNode(ctx, "default", Node{ID: "n1", Name: "n1"}); err != nil {
+	if err := s.UpsertNode(ctx, Node{ID: "n1", Name: "n1"}); err != nil {
 		t.Fatal(err)
 	}
-	if on, err := s.NodeRolling(ctx, "default", "n1"); err != nil || on {
+	if on, err := s.NodeRolling(ctx, "n1"); err != nil || on {
 		t.Fatalf("default = %v %v, want false", on, err)
 	}
-	if ch, err := s.SetNodeRolling(ctx, "default", "n1", true); err != nil || !ch {
+	if ch, err := s.SetNodeRolling(ctx, "n1", true); err != nil || !ch {
 		t.Fatalf("set true = %v %v, want changed", ch, err)
 	}
-	if ch, err := s.SetNodeRolling(ctx, "default", "n1", true); err != nil || ch {
+	if ch, err := s.SetNodeRolling(ctx, "n1", true); err != nil || ch {
 		t.Fatalf("set true again = %v %v, want unchanged", ch, err)
 	}
-	if on, err := s.NodeRolling(ctx, "default", "n1"); err != nil || !on {
+	if on, err := s.NodeRolling(ctx, "n1"); err != nil || !on {
 		t.Fatalf("rolling = %v %v, want true", on, err)
 	}
-	if ch, err := s.SetNodeRolling(ctx, "default", "n1", false); err != nil || !ch {
+	if ch, err := s.SetNodeRolling(ctx, "n1", false); err != nil || !ch {
 		t.Fatalf("set false = %v %v, want changed", ch, err)
 	}
-	if _, err := s.NodeRolling(ctx, "default", "nope"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.NodeRolling(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown node: %v", err)
 	}
-	if _, err := s.SetNodeRolling(ctx, "other", "n1", true); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("other org's node: %v", err)
+	if _, err := s.SetNodeRolling(ctx, "nope", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("set on an unknown node: %v", err)
+	}
+	// Renames, the same way.
+	if on, err := s.NodeRenames(ctx, "n1"); err != nil || on {
+		t.Fatalf("renames default = %v %v, want false", on, err)
+	}
+	if ch, err := s.SetNodeRenames(ctx, "n1", true); err != nil || !ch {
+		t.Fatalf("renames set true = %v %v, want changed", ch, err)
+	}
+	if ch, err := s.SetNodeRenames(ctx, "n1", true); err != nil || ch {
+		t.Fatalf("renames set true again = %v %v, want unchanged", ch, err)
+	}
+	if on, err := s.NodeRenames(ctx, "n1"); err != nil || !on {
+		t.Fatalf("renames = %v %v, want true", on, err)
+	}
+	if on, err := s.NodeRolling(ctx, "n1"); err != nil || on {
+		t.Fatalf("rolling after renames = %v %v, want false", on, err)
+	}
+	if _, err := s.SetNodeRenames(ctx, "nope", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("renames on an unknown node: %v", err)
 	}
 }
 

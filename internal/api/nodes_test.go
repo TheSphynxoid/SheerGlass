@@ -73,3 +73,56 @@ func TestJoinTokenReplaceUnknown404(t *testing.T) {
 		t.Errorf("replace register = %+v, %v", reg, err)
 	}
 }
+
+// A node's name is the box's: a join token of another organisation cannot
+// register a name a node of the default organisation holds, and a token
+// minted to replace that name keeps the node's id and grants the node to
+// the token's organisation too.
+func TestRegisterNameFreeBoxWide(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	acme, err := f.st.CreateOrg(ctx, "acme", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(f.http.URL, "")
+	join, err := CreateJoinToken(ctx, f.st, f.log, acme.ID, "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Register(ctx, join, NodeInfo{Name: "box", Arch: "amd64"}, "")
+	wantStatus(t, err, http.StatusConflict)
+	if g, err := f.st.NodeGrants(ctx, f.nodeID); err != nil || len(g) != 1 || g[0] != org {
+		t.Errorf("grants after a refused registration = %v, %v; want the default organisation's alone", g, err)
+	}
+
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, acme.ID, "box", "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := c.Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg.NodeID != f.nodeID {
+		t.Errorf("replaced node id = %s, want %s", reg.NodeID, f.nodeID)
+	}
+	g, err := f.st.NodeGrants(ctx, f.nodeID)
+	if err != nil || len(g) != 2 || !strings.Contains(strings.Join(g, ","), acme.ID) || !strings.Contains(strings.Join(g, ","), org) {
+		t.Errorf("grants after the replace = %v, %v; want the default organisation's and acme's", g, err)
+	}
+
+	// A new name registers with the other organisation's token, granted to
+	// it alone.
+	join2, err := CreateJoinToken(ctx, f.st, f.log, acme.ID, "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg2, err := c.Register(ctx, join2, NodeInfo{Name: "acme-box", Arch: "amd64"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := f.st.NodeGrants(ctx, reg2.NodeID); err != nil || len(g) != 1 || g[0] != acme.ID {
+		t.Errorf("grants of acme's new node = %v, %v; want acme's alone", g, err)
+	}
+}

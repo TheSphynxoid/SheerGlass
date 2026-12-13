@@ -259,7 +259,8 @@ func (sc *Scoped) resolve(ctx context.Context) (*appNames, error) {
 //   - role_permissions is read only beside roles (which carries org_id),
 //     and written only by the store's named operations.
 //   - The box's tables (ExceptionTables: organisations, accounts,
-//     sessions, OAuth clients, codes and refresh tokens, the node ring's)
+//     sessions, OAuth clients, codes and refresh tokens, the node ring's
+//     and its grants)
 //     are refused, whatever the statement's markers: they belong to no
 //     organisation's handle, and the store's named operations reach them.
 //   - Arguments are named (sql.Named), each name once, never sg_*; a
@@ -360,46 +361,39 @@ func refusedRow(ctx context.Context, q Querier, err error) *sql.Row {
 	return q.QueryRowContext(ctx, `SELECT 1`, refusal{err})
 }
 
-// NodeScoped is the store bound to one node's work: it binds @sg_org and
-// @sg_node. A2b drops the organisation, when nodes become the box's.
+// NodeScoped is the store bound to one node's work: it binds @sg_node and
+// @sg_node_orgs, the organisations the node is granted to (node_grants),
+// read once per handle. Nodes are the box's: a node's work spans every
+// app of every organisation it is granted to.
 type NodeScoped struct {
-	st        *Store
-	org, node string
+	st   *Store
+	node string
+	orgs *nodeOrgs
 }
 
-// ForNode returns a handle on node nodeID's work in org. Allowlisted
-// callers only (TestStoreScopedOnly): the node principal's own handle.
-func (s *Store) ForNode(org, nodeID string) *NodeScoped {
-	return &NodeScoped{st: s, org: org, node: nodeID}
+// nodeOrgs is a node handle's granted organisations, resolved once.
+type nodeOrgs struct {
+	mu   sync.Mutex
+	done bool
+	ids  []string
+	json string
 }
 
-// ForNode returns a handle on node nodeID's work in sc's organisation,
-// bound where sc is (its transaction, inside Tx). A node's work spans
-// every app of the organisation, so only an all-apps handle makes one;
-// from any other the handle refuses everything. Allowlisted callers only
-// (TestStoreScopedOnly): composition.
-//
-// The handle cannot tell the system's all-apps handle (systemScope) from a
-// person's organisation-wide one (an owner's, say): both are All. What
-// keeps a person's handle from reaching a node's work is only the scan's
-// allowlist of ForNode's callers, which are SheerGlass's own composition.
-func (sc *Scoped) ForNode(nodeID string) *NodeScoped {
-	if !sc.scope.apps.All {
-		return &NodeScoped{st: sc.st}
-	}
-	return &NodeScoped{st: sc.st, org: sc.scope.org, node: nodeID}
+// ForNode returns a handle on node nodeID's work, in every organisation it
+// is granted to. Allowlisted callers only (TestStoreScopedOnly): the node
+// principal's own handle and composition.
+func (s *Store) ForNode(nodeID string) *NodeScoped {
+	return &NodeScoped{st: s, node: nodeID, orgs: &nodeOrgs{}}
 }
-
-// Org returns the handle's organisation.
-func (nc *NodeScoped) Org() string { return nc.org }
 
 // Node returns the handle's node.
 func (nc *NodeScoped) Node() string { return nc.node }
 
 // In returns a handle on the same node bound to tx, a Store a Tx callback
-// was given, so a write through the handle joins that transaction.
+// was given, so a write through the handle joins that transaction. It
+// reads the node's grants again, inside tx.
 func (nc *NodeScoped) In(tx *Store) *NodeScoped {
-	return &NodeScoped{st: tx, org: nc.org, node: nc.node}
+	return &NodeScoped{st: tx, node: nc.node, orgs: &nodeOrgs{}}
 }
 
 // Tx runs fn in a transaction, with a handle on the same node bound to
@@ -408,38 +402,91 @@ func (nc *NodeScoped) Tx(ctx context.Context, fn func(*NodeScoped) error) error 
 	return nc.st.Tx(ctx, func(tx *Store) error { return fn(nc.In(tx)) })
 }
 
-// check refuses a handle with no organisation or no node, before a named
-// operation of the node ring (which does not go through Q) reads a row.
+// check refuses a handle with no node, before a named operation of the
+// node ring (which does not go through Q) reads a row.
 func (nc *NodeScoped) check() error {
-	if nc.org == "" || nc.node == "" {
-		return fmt.Errorf("%w: a node handle needs an organisation and a node", ErrOutOfScope)
+	if nc.node == "" {
+		return fmt.Errorf("%w: a node handle needs a node", ErrOutOfScope)
 	}
 	return nil
 }
 
-// Q returns the handle's executor, under Scoped.Q's rules for the
-// organisation (each owned-table reference needs "[q.]org_id = @sg_org" at
-// the top level of its ON or WHERE; an INSERT writes org_id as @sg_org),
-// and with @sg_node somewhere in any statement on an owned table. A node's
-// work spans its organisation's apps, so there is no app predicate. Like
-// Scoped.Q, it proves the markers are present, not that a statement is
-// safe.
+// Orgs returns the organisations the handle's node is granted to, sorted,
+// read once per handle. A node with no grant has none.
+func (nc *NodeScoped) Orgs(ctx context.Context) ([]string, error) {
+	o, err := nc.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(o.ids), nil
+}
+
+func (nc *NodeScoped) resolve(ctx context.Context) (*nodeOrgs, error) {
+	if err := nc.check(); err != nil {
+		return nil, err
+	}
+	o := nc.orgs
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.done {
+		return o, nil
+	}
+	ids, err := nc.st.NodeGrants(ctx, nc.node)
+	if err != nil {
+		return nil, fmt.Errorf("store: resolve the node's grants: %w", err)
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	b, _ := json.Marshal(ids)
+	o.done, o.ids, o.json = true, ids, string(b)
+	return o, nil
+}
+
+// checkOrg refuses, with ErrOutOfScope, an organisation the handle's node
+// is not granted to.
+func (nc *NodeScoped) checkOrg(ctx context.Context, org string) error {
+	o, err := nc.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	if org == "" || !slices.Contains(o.ids, org) {
+		return fmt.Errorf("%w: the node is not granted to the organisation", ErrOutOfScope)
+	}
+	return nil
+}
+
+// Q returns the handle's executor, under Scoped.Q's rules with the node's
+// organisations in place of one: each owned-table reference needs
+// NodeOrgPredicate("[q.]org_id") at the top level of its ON or WHERE; an
+// INSERT writes org_id as @org, a named argument the handle checks against
+// Orgs (ErrOutOfScope outside them); and any statement on an owned table
+// uses @sg_node. A node's work spans its organisations' apps, so there is
+// no app predicate. Like Scoped.Q, it proves the markers are present, not
+// that a statement is safe.
 func (nc *NodeScoped) Q() ScopedQuerier { return nodeQuerier{nc} }
 
 type nodeQuerier struct{ nc *NodeScoped }
 
-func (q nodeQuerier) bind(query string, args []any) ([]any, error) {
-	if err := q.nc.check(); err != nil {
+func (q nodeQuerier) bind(ctx context.Context, query string, args []any) ([]any, error) {
+	o, err := q.nc.resolve(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := checkStatement(query, args, true); err != nil {
+	chk, err := checkStatement(query, args, true)
+	if err != nil {
 		return nil, err
 	}
-	return append(slices.Clip(args), sql.Named("sg_org", q.nc.org), sql.Named("sg_node", q.nc.node)), nil
+	for _, org := range chk.orgs {
+		if !slices.Contains(o.ids, org) {
+			return nil, fmt.Errorf("%w: a node's write for an organisation it is not granted to", ErrOutOfScope)
+		}
+	}
+	return append(slices.Clip(args), sql.Named("sg_node", q.nc.node), sql.Named("sg_node_orgs", o.json)), nil
 }
 
 func (q nodeQuerier) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	bound, err := q.bind(query, args)
+	bound, err := q.bind(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +494,7 @@ func (q nodeQuerier) ExecContext(ctx context.Context, query string, args ...any)
 }
 
 func (q nodeQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	bound, err := q.bind(query, args)
+	bound, err := q.bind(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +502,7 @@ func (q nodeQuerier) QueryContext(ctx context.Context, query string, args ...any
 }
 
 func (q nodeQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	bound, err := q.bind(query, args)
+	bound, err := q.bind(ctx, query, args)
 	if err != nil {
 		return refusedRow(ctx, q.nc.st.q, err)
 	}

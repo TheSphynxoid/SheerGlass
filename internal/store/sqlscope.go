@@ -16,9 +16,26 @@ const (
 	markApps   = "@sg_apps"
 	markAppIDs = "@sg_app_ids"
 	markNode   = "@sg_node"
+	// markNodeOrgs is a node handle's granted organisations, a JSON array.
+	markNodeOrgs = "@sg_node_orgs"
 )
 
-var markers = map[string]bool{markOrg: true, markAll: true, markApps: true, markAppIDs: true, markNode: true}
+var markers = map[string]bool{markOrg: true, markAll: true, markApps: true, markAppIDs: true, markNode: true, markNodeOrgs: true}
+
+// scopedMarkers are the markers a Scoped handle binds; nodeMarkers a
+// NodeScoped handle's. A statement through one handle may use only its own.
+var (
+	scopedMarkers = map[string]bool{markOrg: true, markAll: true, markApps: true, markAppIDs: true}
+	nodeMarkers   = map[string]bool{markNode: true, markNodeOrgs: true}
+)
+
+// NodeOrgPredicate is the organisation predicate a statement through a node
+// handle holds, in place of "org_id = @sg_org", for each reference to an
+// owned table: col (qualified, as "r.org_id", when the table is aliased) is
+// one of the node's granted organisations.
+func NodeOrgPredicate(col string) string {
+	return col + " IN (SELECT value FROM json_each(" + markNodeOrgs + "))"
+}
 
 // AppPredicate is the predicate a statement must hold for each reference to
 // an app-owned table read, updated or deleted through a scoped handle: col
@@ -309,6 +326,8 @@ func countParam(toks []sqlTok, p string) int {
 // statement's INSERTs write, and which app markers it uses.
 type statementCheck struct {
 	inserts []appWrite
+	// orgs are the org_id values a node handle's INSERTs write (@org).
+	orgs []string
 	// usesApps, usesAppIDs: the statement uses @sg_apps or @sg_app_ids.
 	usesApps, usesAppIDs bool
 }
@@ -342,7 +361,8 @@ func tclParam(q string) bool {
 var statementStarts = map[string]bool{"select": true, "insert": true, "update": true, "delete": true, "with": true, "values": true}
 
 // checkStatement checks q and args for a handle that binds the org and
-// app markers (node false) or the org and node markers (node true). It
+// app markers (node false) or the node and node-organisations markers
+// (node true). It
 // proves the markers are present in the narrow forms below, not that the
 // statement is safe (see Scoped.Q). Its errors name a table, never an
 // argument's value.
@@ -390,6 +410,9 @@ func checkStatement(q string, args []any, node bool) (statementCheck, error) {
 			}
 			if strings.HasPrefix(strings.ToLower(t.text[1:]), "sg_") && !markers[t.text] {
 				return sc, fmt.Errorf("%w: a parameter named sg_* must be one of the markers, as written in lower case with @", ErrUnscopedSQL)
+			}
+			if markers[t.text] && (node && !nodeMarkers[t.text] || !node && !scopedMarkers[t.text]) {
+				return sc, fmt.Errorf("%w: %s is not bound by this handle", ErrUnscopedSQL, t.text)
 			}
 		}
 	}
@@ -452,9 +475,12 @@ func checkStatement(q string, args []any, node bool) (statementCheck, error) {
 		}
 		switch r.kind {
 		case refInto:
-			w, err := checkInsert(toks, dep, r, appCol, named)
+			w, org, err := checkInsert(toks, dep, r, appCol, named, node)
 			if err != nil {
 				return sc, err
+			}
+			if node {
+				sc.orgs = append(sc.orgs, org)
 			}
 			if appCol != "" {
 				w.byID = o.ByID
@@ -466,7 +492,7 @@ func checkStatement(q string, args []any, node bool) (statementCheck, error) {
 				return sc, err
 			}
 		}
-		if err := checkConjuncts(toks, dep, r, appCol, o.ByID); err != nil {
+		if err := checkConjuncts(toks, dep, r, appCol, o.ByID, node); err != nil {
 			return sc, err
 		}
 	}
@@ -505,12 +531,18 @@ func refuseConflicts(toks []sqlTok, refs []tableRef) error {
 
 // checkInsert checks an INSERT into an owned table: a column list, then
 // VALUES tuples (no SELECT, no DEFAULT VALUES) in which the org_id slot is
-// exactly @sg_org and the app column's slot exactly @<appcol>, a named
-// argument holding a string; then nothing, or RETURNING.
-func checkInsert(toks []sqlTok, dep []int, r tableRef, appCol string, named map[string]any) (appWrite, error) {
-	w := appWrite{table: r.name}
-	bad := func(why string) (appWrite, error) {
-		return w, fmt.Errorf("%w: an INSERT into %s %s", ErrUnscopedSQL, r.name, why)
+// exactly @sg_org (through a node handle, node: exactly @org, a named
+// argument holding a string, returned as org) and the app column's slot
+// exactly @<appcol>, a named argument holding a string; then nothing, or
+// RETURNING.
+func checkInsert(toks []sqlTok, dep []int, r tableRef, appCol string, named map[string]any, node bool) (w appWrite, org string, err error) {
+	w = appWrite{table: r.name}
+	bad := func(why string) (appWrite, string, error) {
+		return w, "", fmt.Errorf("%w: an INSERT into %s %s", ErrUnscopedSQL, r.name, why)
+	}
+	orgParam := markOrg
+	if node {
+		orgParam = "@org"
 	}
 	i := r.pos + 1
 	if i >= len(toks) || !toks[i].punct("(") {
@@ -553,8 +585,8 @@ func checkInsert(toks []sqlTok, dep []int, r tableRef, appCol string, named map[
 		if len(exprs) != len(cols) {
 			return bad("has a VALUES tuple that does not match its columns")
 		}
-		if e := exprs[orgAt]; len(e) != 1 || !e[0].param(markOrg) {
-			return bad("must write org_id as " + markOrg)
+		if e := exprs[orgAt]; len(e) != 1 || !e[0].param(orgParam) {
+			return bad("must write org_id as " + orgParam)
 		}
 		if appAt >= 0 {
 			if e := exprs[appAt]; len(e) != 1 || !e[0].param("@"+appCol) {
@@ -574,15 +606,26 @@ func checkInsert(toks []sqlTok, dep []int, r tableRef, appCol string, named map[
 	if appCol != "" {
 		v, ok := named[appCol]
 		if !ok {
-			return w, fmt.Errorf("%w: a write to %s needs the named argument %s", ErrUnscopedSQL, r.name, appCol)
+			return w, "", fmt.Errorf("%w: a write to %s needs the named argument %s", ErrUnscopedSQL, r.name, appCol)
 		}
 		s, ok := v.(string)
 		if !ok {
-			return w, fmt.Errorf("%w: the argument %s of a write to %s must be a string", ErrUnscopedSQL, appCol, r.name)
+			return w, "", fmt.Errorf("%w: the argument %s of a write to %s must be a string", ErrUnscopedSQL, appCol, r.name)
 		}
 		w.value = s
 	}
-	return w, nil
+	if node {
+		v, ok := named["org"]
+		if !ok {
+			return w, "", fmt.Errorf("%w: a node handle's write to %s needs the named argument org", ErrUnscopedSQL, r.name)
+		}
+		s, ok := v.(string)
+		if !ok {
+			return w, "", fmt.Errorf("%w: the argument org of a write to %s must be a string", ErrUnscopedSQL, r.name)
+		}
+		org = s
+	}
+	return w, org, nil
 }
 
 // splitTop splits toks[from:to] at sep tokens at depth d.
@@ -657,11 +700,12 @@ func clauseStop(toks []sqlTok, dep []int, from, d int) int {
 }
 
 // checkConjuncts requires, for the reference r, a conjunct
-// "[q.]org_id = @sg_org" and (for an app table) the app predicate as a
-// whole conjunct, both at the top level of r's own ON clause or of the
-// WHERE of the statement r is in, joined by AND. An OR at that level is
-// refused. q, when given, is r's alias, or its name when it has none.
-func checkConjuncts(toks []sqlTok, dep []int, r tableRef, appCol string, byID bool) error {
+// "[q.]org_id = @sg_org" (through a node handle, node: the node predicate
+// NodeOrgPredicate("[q.]org_id")) and (for an app table) the app predicate
+// as a whole conjunct, both at the top level of r's own ON clause or of
+// the WHERE of the statement r is in, joined by AND. An OR at that level
+// is refused. q, when given, is r's alias, or its name when it has none.
+func checkConjuncts(toks []sqlTok, dep []int, r tableRef, appCol string, byID, node bool) error {
 	d := dep[r.pos]
 	qual := r.name
 	j := r.pos + 1
@@ -705,13 +749,16 @@ func checkConjuncts(toks []sqlTok, dep []int, r tableRef, appCol string, byID bo
 			}
 		}
 		for _, conj := range splitTop(toks, dep, c.from, c.to, d, "and") {
-			if isOrgConjunct(conj, qual) {
+			if !node && isOrgConjunct(conj, qual) || node && isNodeOrgConjunct(conj, qual) {
 				org = true
 			}
 			if appCol != "" && isAppConjunct(conj, qual, appCol, marker) {
 				app = true
 			}
 		}
+	}
+	if !org && node {
+		return fmt.Errorf("%w: %s needs %s in its WHERE or ON", ErrUnscopedSQL, r.name, NodeOrgPredicate("org_id"))
 	}
 	if !org {
 		return fmt.Errorf("%w: %s needs org_id = %s in its WHERE or ON", ErrUnscopedSQL, r.name, markOrg)
@@ -743,6 +790,34 @@ func column(toks []sqlTok, qual, col string) ([]sqlTok, bool) {
 func isOrgConjunct(conj []sqlTok, qual string) bool {
 	rest, ok := column(conj, qual, "org_id")
 	return ok && len(rest) == 2 && (rest[0].punct("=") || rest[0].punct("==")) && rest[1].param(markOrg)
+}
+
+// isNodeOrgConjunct reports whether conj is exactly
+// NodeOrgPredicate("[qual.]org_id").
+func isNodeOrgConjunct(conj []sqlTok, qual string) bool {
+	rest, ok := column(conj, qual, "org_id")
+	return ok && inJSONEach(rest, markNodeOrgs)
+}
+
+// inJSONEach reports whether toks are exactly
+// "IN (SELECT value FROM json_each(marker))".
+func inJSONEach(toks []sqlTok, marker string) bool {
+	want := []func(sqlTok) bool{
+		func(t sqlTok) bool { return t.is("in") }, func(t sqlTok) bool { return t.punct("(") },
+		func(t sqlTok) bool { return t.is("select") }, func(t sqlTok) bool { return t.is("value") },
+		func(t sqlTok) bool { return t.is("from") }, func(t sqlTok) bool { return t.is("json_each") },
+		func(t sqlTok) bool { return t.punct("(") }, func(t sqlTok) bool { return t.param(marker) },
+		func(t sqlTok) bool { return t.punct(")") }, func(t sqlTok) bool { return t.punct(")") },
+	}
+	if len(toks) != len(want) {
+		return false
+	}
+	for i, ok := range want {
+		if !ok(toks[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func isAppConjunct(conj []sqlTok, qual, col, marker string) bool {

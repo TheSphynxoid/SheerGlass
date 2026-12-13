@@ -241,10 +241,10 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	}
 
 	// compose: every app of the organisation, and only on such a handle.
-	if _, err := compose(ctx, dee, node, nil, nil); err == nil {
+	if _, err := compose(ctx, dee, st.ForNode(node), nil, nil); err == nil {
 		t.Error("compose on a handle on x alone: no error, want a refusal (it would drop y's containers)")
 	}
-	a, err := compose(ctx, all, node, nil, nil)
+	a, err := compose(ctx, all, st.ForNode(node), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,11 +387,11 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 
 	// olderBuildWarnings: the rolling node reports x's and y's web built
 	// by an older version; dee is warned of x alone.
-	if _, err := st.SetNodeRolling(ctx, org, node, true); err != nil {
+	if _, err := st.SetNodeRolling(ctx, node, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(context.Background(), `UPDATE node_reports SET body=? WHERE org_id=? AND node_id=?`,
-		`{"containers":[{"name":"sg-x-web","state":"running"},{"name":"sg-y-web","state":"running"}]}`, org, node); err != nil {
+	if _, err := db.ExecContext(context.Background(), `UPDATE node_reports SET body=? WHERE node_id=?`,
+		`{"containers":[{"name":"sg-x-web","state":"running"},{"name":"sg-y-web","state":"running"}]}`, node); err != nil {
 		t.Fatal(err)
 	}
 	keys := func(sc *store.Scoped) string {
@@ -412,19 +412,13 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		t.Errorf("olderBuildWarnings(all) = %q, want x and y", got)
 	}
 
-	// nodeStatuses: shop's report on the same node id says nothing of the
-	// default organisation's node.
-	if _, err := db.ExecContext(context.Background(), `INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,0)`,
-		shopOrg, node, `{"registry_hosts":["registry.example.net"]}`); err != nil {
-		t.Fatal(err)
+	// The node is the box's, granted to the default organisation alone:
+	// shop, holding rows on it, lists no node and no report of it.
+	if nodes, err := st.Nodes(ctx, shopOrg); err != nil || len(nodes) != 0 {
+		t.Errorf("shop's nodes = %+v, %v; want none (the node is not granted to shop)", nodes, err)
 	}
-	nodes, err := st.Nodes(ctx, org)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ns, err := svc.nodeStatuses(ctx, org, "registry.example.net/ns", nodes)
-	if err != nil || len(ns) != 1 || ns[0].RegistryLogin != nil {
-		t.Errorf("nodeStatuses = %+v, %v; want no registry login from shop's report", ns, err)
+	if reps, err := st.NodeReports(ctx, shopOrg); err != nil || len(reps) != 0 {
+		t.Errorf("shop's node reports = %+v, %v; want none", reps, err)
 	}
 
 	// legacyWarnings: an entry naming shop's deployment of x finds no

@@ -9,47 +9,49 @@ import (
 	"time"
 )
 
-// The node ring's own rows. nodes, node_tokens, join_tokens, node_reports
-// and assignments are exception tables (ExceptionTables): A2b makes nodes
-// the box's, so these are named *Store operations, not a scoped handle's.
-// Each names one organisation's rows. A node's work on the owned tables
-// (its runs, backup requests and runs, imports, volume usage) goes through
-// its NodeScoped handle, below.
+// The node ring's own rows. nodes, node_tokens, join_tokens, node_reports,
+// assignments and node_grants are exception tables (ExceptionTables):
+// nodes are the box's, so these are named *Store operations, not a scoped
+// handle's, keyed by node. node_grants says which organisations may use a
+// node. A node's work on the owned tables (its runs, backup requests and
+// runs, imports, volume usage) goes through its NodeScoped handle, below,
+// which reaches the rows of every organisation the node is granted to.
 
 // ErrJoinTokenExpired is an unused join token minted too long ago.
 var ErrJoinTokenExpired = errors.New("store: join token expired")
 
-// NodeTokenByHash returns the organisation, id and name of the node whose
-// token has hash h; ErrNotFound when no token has it or its node is gone.
-func (s *Store) NodeTokenByHash(ctx context.Context, h string) (org, nodeID, nodeName string, err error) {
-	err = s.q.QueryRowContext(ctx, `SELECT t.org_id, t.node_id, n.name FROM node_tokens t
-		JOIN nodes n ON n.org_id=t.org_id AND n.id=t.node_id
-		WHERE t.hash=? ORDER BY t.org_id, t.node_id LIMIT 1`, h).Scan(&org, &nodeID, &nodeName)
+// NodeTokenByHash returns the id and name of the node whose token has hash
+// h; ErrNotFound when no token has it or its node is gone.
+func (s *Store) NodeTokenByHash(ctx context.Context, h string) (nodeID, nodeName string, err error) {
+	err = s.q.QueryRowContext(ctx, `SELECT t.node_id, n.name FROM node_tokens t
+		JOIN nodes n ON n.id=t.node_id
+		WHERE t.hash=? ORDER BY t.node_id LIMIT 1`, h).Scan(&nodeID, &nodeName)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", "", ErrNotFound
+		return "", "", ErrNotFound
 	}
 	if err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
-	return org, nodeID, nodeName, nil
+	return nodeID, nodeName, nil
 }
 
-// PutJoinToken stores a join token's hash for org, minted at at. A
-// non-empty replace is the registered node name it may re-bind.
-func (s *Store) PutJoinToken(ctx context.Context, org, hash string, at time.Time, replace string) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO join_tokens(org_id, hash, created_at, replace_node) VALUES(?,?,?,?)`,
-		org, hash, ts(at), replace)
+// PutJoinToken stores a join token's hash, minted at at: a node registering
+// with it is granted to grantOrg. A non-empty replace is the registered
+// node name it may re-bind.
+func (s *Store) PutJoinToken(ctx context.Context, grantOrg, hash string, at time.Time, replace string) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO join_tokens(grant_org, hash, created_at, replace_node) VALUES(?,?,?,?)`,
+		grantOrg, hash, ts(at), replace)
 	return err
 }
 
 // ConsumeJoinToken marks the unused join token with hash h used at now
-// and returns its organisation and the node name it may re-bind ("" for
-// none). Every unused token's hash is compared in constant time. No such
-// unused token is ErrNotFound; one minted ttl or more before now is
-// ErrJoinTokenExpired and stays unused. Run it inside a transaction the
+// and returns the organisation it grants and the node name it may re-bind
+// ("" for none). Every unused token's hash is compared in constant time.
+// No such unused token is ErrNotFound; one minted ttl or more before now
+// is ErrJoinTokenExpired and stays unused. Run it inside a transaction the
 // caller rolls back on a refusal.
-func (s *Store) ConsumeJoinToken(ctx context.Context, h string, now time.Time, ttl time.Duration) (org, replace string, err error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT org_id, hash, replace_node, created_at FROM join_tokens WHERE used_at=0`)
+func (s *Store) ConsumeJoinToken(ctx context.Context, h string, now time.Time, ttl time.Duration) (grantOrg, replace string, err error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT grant_org, hash, replace_node, created_at FROM join_tokens WHERE used_at=0`)
 	if err != nil {
 		return "", "", err
 	}
@@ -63,7 +65,7 @@ func (s *Store) ConsumeJoinToken(ctx context.Context, h string, now time.Time, t
 			return "", "", err
 		}
 		if subtle.ConstantTimeCompare([]byte(h), []byte(stored)) == 1 {
-			org, match, replace, created = o, stored, r, c
+			grantOrg, match, replace, created = o, stored, r, c
 		}
 	}
 	rows.Close()
@@ -76,8 +78,7 @@ func (s *Store) ConsumeJoinToken(ctx context.Context, h string, now time.Time, t
 	if now.Sub(time.Unix(0, created)) >= ttl {
 		return "", "", ErrJoinTokenExpired
 	}
-	res, err := s.q.ExecContext(ctx, `UPDATE join_tokens SET used_at=? WHERE org_id=? AND hash=? AND used_at=0`,
-		now.UnixNano(), org, match)
+	res, err := s.q.ExecContext(ctx, `UPDATE join_tokens SET used_at=? WHERE hash=? AND used_at=0`, now.UnixNano(), match)
 	if err != nil {
 		return "", "", err
 	}
@@ -86,55 +87,53 @@ func (s *Store) ConsumeJoinToken(ctx context.Context, h string, now time.Time, t
 	} else if n != 1 {
 		return "", "", ErrNotFound
 	}
-	return org, replace, nil
+	return grantOrg, replace, nil
 }
 
-// SetJoinTokenNode records which node registered with org's join token
-// hash.
-func (s *Store) SetJoinTokenNode(ctx context.Context, org, hash, nodeID string) error {
-	_, err := s.q.ExecContext(ctx, `UPDATE join_tokens SET node_id=? WHERE org_id=? AND hash=?`, nodeID, org, hash)
+// SetJoinTokenNode records which node registered with the join token hash.
+func (s *Store) SetJoinTokenNode(ctx context.Context, hash, nodeID string) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE join_tokens SET node_id=? WHERE hash=?`, nodeID, hash)
 	return err
 }
 
 // PutNodeToken stores nodeID's token hash, minted at at, replacing any
 // previous one.
-func (s *Store) PutNodeToken(ctx context.Context, org, nodeID, hash string, at time.Time) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO node_tokens(org_id, node_id, hash, created_at) VALUES(?,?,?,?)
-		ON CONFLICT(org_id, node_id) DO UPDATE SET hash=excluded.hash, created_at=excluded.created_at`,
-		org, nodeID, hash, ts(at))
+func (s *Store) PutNodeToken(ctx context.Context, nodeID, hash string, at time.Time) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO node_tokens(node_id, hash, created_at) VALUES(?,?,?)
+		ON CONFLICT(node_id) DO UPDATE SET hash=excluded.hash, created_at=excluded.created_at`,
+		nodeID, hash, ts(at))
 	return err
 }
 
-// NodeIDByName returns the id of org's node named name (the lowest, should
-// two share it); ErrNotFound when none does.
-func (s *Store) NodeIDByName(ctx context.Context, org, name string) (string, error) {
+// NodeIDByName returns the id of the box's node named name (the lowest,
+// should two share it); ErrNotFound when none does.
+func (s *Store) NodeIDByName(ctx context.Context, name string) (string, error) {
 	var id string
-	err := s.q.QueryRowContext(ctx, `SELECT id FROM nodes WHERE org_id=? AND name=? ORDER BY id LIMIT 1`, org, name).Scan(&id)
+	err := s.q.QueryRowContext(ctx, `SELECT id FROM nodes WHERE name=? ORDER BY id LIMIT 1`, name).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	return id, err
 }
 
-// TouchNode sets org's node nodeID's last_seen to at.
-func (s *Store) TouchNode(ctx context.Context, org, nodeID string, at time.Time) error {
-	_, err := s.q.ExecContext(ctx, `UPDATE nodes SET last_seen=? WHERE org_id=? AND id=?`, ts(at), org, nodeID)
+// TouchNode sets node nodeID's last_seen to at.
+func (s *Store) TouchNode(ctx context.Context, nodeID string, at time.Time) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE nodes SET last_seen=? WHERE id=?`, ts(at), nodeID)
 	return err
 }
 
-// PutNodeReport stores body as org's node nodeID's latest report, made at
-// at.
-func (s *Store) PutNodeReport(ctx context.Context, org, nodeID, body string, at time.Time) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,?)
-		ON CONFLICT(org_id, node_id) DO UPDATE SET body=excluded.body, at=excluded.at`, org, nodeID, body, ts(at))
+// PutNodeReport stores body as node nodeID's latest report, made at at.
+func (s *Store) PutNodeReport(ctx context.Context, nodeID, body string, at time.Time) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO node_reports(node_id, body, at) VALUES(?,?,?)
+		ON CONFLICT(node_id) DO UPDATE SET body=excluded.body, at=excluded.at`, nodeID, body, ts(at))
 	return err
 }
 
-// AssignmentGeneration returns org's node nodeID's stored generation; 0
-// when it has no assignment.
-func (s *Store) AssignmentGeneration(ctx context.Context, org, nodeID string) (int64, error) {
+// AssignmentGeneration returns node nodeID's stored generation; 0 when it
+// has no assignment.
+func (s *Store) AssignmentGeneration(ctx context.Context, nodeID string) (int64, error) {
 	var g int64
-	err := s.q.QueryRowContext(ctx, `SELECT generation FROM assignments WHERE org_id=? AND node_id=?`, org, nodeID).Scan(&g)
+	err := s.q.QueryRowContext(ctx, `SELECT generation FROM assignments WHERE node_id=?`, nodeID).Scan(&g)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -147,31 +146,25 @@ type NodeReport struct {
 	Body   string
 }
 
-// NodeReports lists the latest stored report of each of org's nodes,
-// ordered by node id.
+// NodeReports lists the latest stored report of each node granted to org,
+// ordered by node id. A report is the node's whole: it may describe
+// another organisation's containers on a shared node.
 func (s *Store) NodeReports(ctx context.Context, org string) ([]NodeReport, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT node_id, body FROM node_reports WHERE org_id=? ORDER BY node_id`, org)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NodeReport
-	for rows.Next() {
-		var r NodeReport
-		if err := rows.Scan(&r.NodeID, &r.Body); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanNodeReports(s.q.QueryContext(ctx, `SELECT r.node_id, r.body FROM node_reports r
+		JOIN node_grants g ON g.node_id=r.node_id AND g.org_id=?
+		ORDER BY r.node_id`, org))
 }
 
-// RollingNodeReports is NodeReports of org's nodes whose agent said it can
-// roll a container (nodes.rolling), ordered by node id.
+// RollingNodeReports is NodeReports of org's granted nodes whose agent said
+// it can roll a container (nodes.rolling), ordered by node id.
 func (s *Store) RollingNodeReports(ctx context.Context, org string) ([]NodeReport, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT r.node_id, r.body FROM node_reports r
-		JOIN nodes n ON n.org_id=r.org_id AND n.id=r.node_id
-		WHERE r.org_id=? AND n.rolling<>0 ORDER BY r.node_id`, org)
+	return scanNodeReports(s.q.QueryContext(ctx, `SELECT r.node_id, r.body FROM node_reports r
+		JOIN node_grants g ON g.node_id=r.node_id AND g.org_id=?
+		JOIN nodes n ON n.id=r.node_id
+		WHERE n.rolling<>0 ORDER BY r.node_id`, org))
+}
+
+func scanNodeReports(rows *sql.Rows, err error) ([]NodeReport, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -188,8 +181,7 @@ func (s *Store) RollingNodeReports(ctx context.Context, org string) ([]NodeRepor
 }
 
 // The node's own rows of the node ring, through its handle: each reads or
-// writes only the handle's node of the handle's organisation, and refuses
-// a handle without both.
+// writes only the handle's node, and refuses a handle without one.
 
 // Rolling reports whether the node's agent said it can roll a container;
 // false for a node that does not exist.
@@ -197,7 +189,7 @@ func (nc *NodeScoped) Rolling(ctx context.Context) (bool, error) {
 	if err := nc.check(); err != nil {
 		return false, err
 	}
-	on, err := nc.st.NodeRolling(ctx, nc.org, nc.node)
+	on, err := nc.st.NodeRolling(ctx, nc.node)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -210,7 +202,7 @@ func (nc *NodeScoped) Assignment(ctx context.Context) ([]byte, int64, error) {
 	if err := nc.check(); err != nil {
 		return nil, 0, err
 	}
-	return nc.st.Assignment(ctx, nc.org, nc.node)
+	return nc.st.Assignment(ctx, nc.node)
 }
 
 // PutAssignment stores the node's assignment and returns its new
@@ -219,7 +211,7 @@ func (nc *NodeScoped) PutAssignment(ctx context.Context, a []byte) (int64, error
 	if err := nc.check(); err != nil {
 		return 0, err
 	}
-	return nc.st.PutAssignment(ctx, nc.org, nc.node, a)
+	return nc.st.PutAssignment(ctx, nc.node, a)
 }
 
 // NodeKey returns the node's public key and its id, both empty when it
@@ -228,7 +220,7 @@ func (nc *NodeScoped) NodeKey(ctx context.Context) (publicKey, keyID string, err
 	if err := nc.check(); err != nil {
 		return "", "", err
 	}
-	return nc.st.NodeKey(ctx, nc.org, nc.node)
+	return nc.st.NodeKey(ctx, nc.node)
 }
 
 // NodeRequest is an on-demand request queued for a node: a backup run or
@@ -241,7 +233,7 @@ type NodeRequest struct {
 // made after since, oldest first.
 func (nc *NodeScoped) PendingBackupRequests(ctx context.Context, since time.Time) ([]NodeRequest, error) {
 	rows, err := nc.Q().QueryContext(ctx, `SELECT id, app, resource, kind FROM backup_requests
-		WHERE org_id=@sg_org AND node_id=@sg_node AND done_at=0 AND created_at>@since ORDER BY created_at, rowid`,
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND done_at=0 AND created_at>@since ORDER BY created_at, rowid`,
 		sql.Named("since", since.UnixNano()))
 	if err != nil {
 		return nil, err
@@ -262,7 +254,7 @@ func (nc *NodeScoped) PendingBackupRequests(ctx context.Context, since time.Time
 // request already done, unknown or another node's is left as it is.
 func (nc *NodeScoped) FinishBackupRequest(ctx context.Context, id string, at time.Time) error {
 	_, err := nc.Q().ExecContext(ctx, `UPDATE backup_requests SET done_at=@at
-		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id AND done_at=0`,
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id AND done_at=0`,
 		sql.Named("at", at.UnixNano()), sql.Named("id", id))
 	return err
 }
@@ -276,13 +268,14 @@ type BackupRun struct {
 	At                          time.Time
 }
 
-// PutBackupRun stores a run the node reported, next in its organisation's
-// sequence.
-func (nc *NodeScoped) PutBackupRun(ctx context.Context, r BackupRun) error {
+// PutBackupRun stores a run the node reported for org, next in org's
+// sequence. org must be one the node is granted to (else ErrOutOfScope).
+func (nc *NodeScoped) PutBackupRun(ctx context.Context, org string, r BackupRun) error {
 	_, err := nc.Q().ExecContext(ctx, `INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
-		VALUES(@sg_org, (SELECT COALESCE(MAX(seq), 0) + 1 FROM backup_runs WHERE org_id=@sg_org), @sg_node,
+		VALUES(@org, (SELECT COALESCE(MAX(seq), 0) + 1 FROM backup_runs
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND org_id=@org), @sg_node,
 		@app, @resource, @target, @kind, @ok, @error, @size, @at)`,
-		sql.Named("app", r.App), sql.Named("resource", r.Resource), sql.Named("target", r.Target), sql.Named("kind", r.Kind),
+		sql.Named("org", org), sql.Named("app", r.App), sql.Named("resource", r.Resource), sql.Named("target", r.Target), sql.Named("kind", r.Kind),
 		sql.Named("ok", r.OK), sql.Named("error", r.Error), sql.Named("size", r.SizeBytes), sql.Named("at", r.At.UnixNano()))
 	return err
 }
@@ -307,7 +300,7 @@ func (sc *Scoped) PutBackupRun(ctx context.Context, r BackupRun) error {
 // after since, oldest first.
 func (nc *NodeScoped) PendingImports(ctx context.Context, since time.Time) ([]NodeRequest, error) {
 	rows, err := nc.Q().QueryContext(ctx, `SELECT id, app, resource, spec FROM imports
-		WHERE org_id=@sg_org AND node_id=@sg_node AND done_at=0 AND created_at>@since ORDER BY created_at, rowid`,
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND done_at=0 AND created_at>@since ORDER BY created_at, rowid`,
 		sql.Named("since", since.UnixNano()))
 	if err != nil {
 		return nil, err
@@ -329,7 +322,7 @@ func (nc *NodeScoped) PendingImports(ctx context.Context, since time.Time) ([]No
 // for an import that is unknown or another node's.
 func (nc *NodeScoped) FinishImport(ctx context.Context, id string, ok bool, errText, result string, at time.Time) error {
 	res, err := nc.Q().ExecContext(ctx, `UPDATE imports SET done_at=@at, ok=@ok, error=@error, result=@result
-		WHERE org_id=@sg_org AND node_id=@sg_node AND id=@id`,
+		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`,
 		sql.Named("at", at.UnixNano()), sql.Named("ok", ok), sql.Named("error", errText), sql.Named("result", result),
 		sql.Named("id", id))
 	if err != nil {
@@ -349,11 +342,17 @@ type VolumeUsage struct {
 	UsedBytes, CapBytes int64
 }
 
-// PutVolumeUsage replaces the node's stored volume usage with vols,
-// measured at at. Of two entries for one volume, the last is kept.
-func (nc *NodeScoped) PutVolumeUsage(ctx context.Context, vols []VolumeUsage, at time.Time) error {
+// PutVolumeUsage replaces the node's stored volume usage for org with
+// vols, measured at at. Of two entries for one volume, the last is kept.
+// org must be one the node is granted to (else ErrOutOfScope).
+func (nc *NodeScoped) PutVolumeUsage(ctx context.Context, org string, vols []VolumeUsage, at time.Time) error {
 	return nc.Tx(ctx, func(tx *NodeScoped) error {
-		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM volume_usage WHERE org_id=@sg_org AND node_id=@sg_node`); err != nil {
+		if err := tx.checkOrg(ctx, org); err != nil {
+			return err
+		}
+		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM volume_usage
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND org_id=@org AND node_id=@sg_node`,
+			sql.Named("org", org)); err != nil {
 			return err
 		}
 		last := map[string]int{}
@@ -365,8 +364,8 @@ func (nc *NodeScoped) PutVolumeUsage(ctx context.Context, vols []VolumeUsage, at
 				continue
 			}
 			if _, err := tx.Q().ExecContext(ctx, `INSERT INTO volume_usage(org_id, node_id, name, used_bytes, cap_bytes, at)
-				VALUES(@sg_org, @sg_node, @name, @used, @cap, @at)`,
-				sql.Named("name", v.Name), sql.Named("used", v.UsedBytes), sql.Named("cap", v.CapBytes),
+				VALUES(@org, @sg_node, @name, @used, @cap, @at)`,
+				sql.Named("org", org), sql.Named("name", v.Name), sql.Named("used", v.UsedBytes), sql.Named("cap", v.CapBytes),
 				sql.Named("at", at.UnixNano())); err != nil {
 				return err
 			}

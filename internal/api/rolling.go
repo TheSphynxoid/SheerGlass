@@ -96,7 +96,7 @@ func normaliseEmpty(c *model.Container) {
 // two failures, say), the node is recomposed all the same. A poll that
 // changes nothing only reads.
 func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on bool) error {
-	changed, err := s.st.SetNodeRolling(ctx, org, nodeID, on)
+	changed, err := s.st.SetNodeRolling(ctx, nodeID, on)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on 
 	}
 	if _, err := s.recompose(ctx, org, []string{nodeID}, false); err != nil {
 		// Put the flag back, so the next poll tries again (and audits).
-		if _, rerr := s.st.SetNodeRolling(ctx, org, nodeID, !on); rerr != nil {
+		if _, rerr := s.st.SetNodeRolling(ctx, nodeID, !on); rerr != nil {
 			log.Printf("sheerglassd: api: node %s: restoring its rolling flag: %v", nodeID, rerr)
 		}
 		return err
@@ -131,7 +131,7 @@ func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on 
 // which is stamped. A node with no stored assignment, or one with no
 // container, agrees with either.
 func formDisagrees(ctx context.Context, q *store.Store, org, nodeID string, on bool) (bool, error) {
-	body, _, err := q.Assignment(ctx, org, nodeID)
+	body, _, err := q.Assignment(ctx, nodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}

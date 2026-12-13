@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -57,14 +58,31 @@ func (s *Service) systemScope(org string) *store.Scoped {
 	return s.st.For(store.NewScope(org, store.AppSet{All: true}))
 }
 
-// nodeScope is the handle on the node principal p's own work: its
-// organisation and id, which authenticate took from its node token. Any
-// other principal gets a handle that refuses everything.
+// nodeScope is the handle on the node principal p's own work: its node,
+// which authenticate took from its node token, in every organisation the
+// node is granted to. Any other principal gets a handle that refuses
+// everything.
 func (s *Service) nodeScope(p principal) *store.NodeScoped {
-	if p.kind != kindNode || p.org == "" || p.nodeID == "" {
-		return s.st.ForNode("", "")
+	if p.kind != kindNode || p.nodeID == "" {
+		return s.st.ForNode("")
 	}
-	return s.st.ForNode(p.org, p.nodeID)
+	return s.st.ForNode(p.nodeID)
+}
+
+// nodeOrg is the one organisation node nodeID is granted to: what a node
+// handler acted for while a node had one organisation. A node with no
+// grant, or with several, is an error naming neither. Temporary: A2b Task
+// 5 makes each node handler act for every organisation it serves, and
+// deletes this.
+func (s *Service) nodeOrg(ctx context.Context, nodeID string) (string, error) {
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return "", fmt.Errorf("api: node %s grants: %w", nodeID, err)
+	}
+	if len(orgs) != 1 {
+		return "", fmt.Errorf("api: node %s is granted to %d organisations, not one", nodeID, len(orgs))
+	}
+	return orgs[0], nil
 }
 
 // systemScopeCallers are the functions that call systemScope, each with

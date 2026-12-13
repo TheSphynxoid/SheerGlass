@@ -437,8 +437,9 @@ func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 	// A node holding an app whose stored spec no longer parses: composing
 	// its backup jobs fails.
 	for _, q := range []string{
-		`INSERT INTO nodes(org_id, id, name, arch, location, availability, cpus, memory_mb, disks, gpus, last_seen)
-			VALUES('default', 'n-1', 'box', 'amd64', 'datacenter', 'always-on', 4, 8192, '[]', '[]', 0)`,
+		`INSERT INTO nodes(id, name, arch, location, availability, cpus, memory_mb, disks, gpus, last_seen)
+			VALUES('n-1', 'box', 'amd64', 'datacenter', 'always-on', 4, 8192, '[]', '[]', 0)`,
+		`INSERT INTO node_grants(node_id, org_id, created_at, created_by) VALUES('n-1', 'default', 0, 'test')`,
 		`INSERT INTO specs(org_id, app, version, raw, digest, created_at) VALUES('default', 'blog', 1, 'name: [broken', 'x', 0)`,
 		`INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation) VALUES('default', 'blog', 'n-1', '{}', 'd-1', 1)`,
 	} {

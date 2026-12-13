@@ -33,7 +33,7 @@ func overviewNode(t *testing.T, f *secretsFixture) (*api.Client, string) {
 		t.Fatalf("nodes: %v, %v", nodes, err)
 	}
 	n := nodes[0]
-	if err := f.st.UpsertNode(ctx, fixtureOrg, store.Node{ID: n.ID, Name: n.Name, Arch: n.Arch, Location: n.Location,
+	if err := f.st.UpsertNode(ctx, store.Node{ID: n.ID, Name: n.Name, Arch: n.Arch, Location: n.Location,
 		Availability: n.Availability, CPUs: n.CPUs, MemoryMB: n.MemoryMB, LastSeen: time.Now(),
 		Disks: []store.Disk{{Mount: "/srv", SizeBytes: 500e9, FreeBytes: 300e9}}}); err != nil {
 		t.Fatal(err)

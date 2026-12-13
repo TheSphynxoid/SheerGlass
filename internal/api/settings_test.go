@@ -59,7 +59,7 @@ func mustSaveSettings(t *testing.T, f *fixture, values map[string]any, dryRun bo
 // the store.
 func storedAssignment(t *testing.T, f *fixture) (*model.Assignment, int64) {
 	t.Helper()
-	b, g, err := f.st.Assignment(context.Background(), org, f.nodeID)
+	b, g, err := f.st.Assignment(context.Background(), f.nodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		return &model.Assignment{}, 0
 	}
@@ -589,7 +589,7 @@ func registerNode(t *testing.T, f *fixture, name string) string {
 
 func nodeHas(t *testing.T, f *fixture, nodeID, name string) bool {
 	t.Helper()
-	b, _, err := f.st.Assignment(context.Background(), org, nodeID)
+	b, _, err := f.st.Assignment(context.Background(), nodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false
 	}
@@ -979,7 +979,7 @@ func TestStartupRecomposesStaleNodes(t *testing.T) {
 	if _, g := storedAssignment(t, f); g != gen {
 		t.Fatalf("an unchanged start raised the generation %d -> %d", gen, g)
 	}
-	if _, _, err := f.st.Assignment(ctx, org, idle); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := f.st.Assignment(ctx, idle); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("an unchanged start gave the idle node an assignment: %v", err)
 	}
 	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)

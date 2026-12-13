@@ -87,7 +87,7 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 			backup.KindBackup, backup.KindCheck, backup.KindCheckFull))
 		return
 	}
-	a, err := s.assignment(ctx, p.org, p.nodeID)
+	a, err := s.assignment(ctx, p.nodeID)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -111,7 +111,7 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 	nc := s.nodeScope(p)
 	err = s.recordRun(ctx, p.org, p.actor(), res, func(tx *store.Store, run store.BackupRun, requestID string) error {
 		n := nc.In(tx)
-		if err := n.PutBackupRun(ctx, run); err != nil {
+		if err := n.PutBackupRun(ctx, p.org, run); err != nil {
 			return err
 		}
 		if requestID == "" {
@@ -195,7 +195,7 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 	now := time.Now()
 	out := []BackupStatus{}
 	for _, n := range nodes {
-		a, err := s.assignment(ctx, org, n.ID)
+		a, err := s.assignment(ctx, n.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -430,7 +430,7 @@ func (s *Service) findJob(ctx context.Context, org, app, resource string) (strin
 		return "", nil, err
 	}
 	for _, n := range nodes {
-		a, err := s.assignment(ctx, org, n.ID)
+		a, err := s.assignment(ctx, n.ID)
 		if err != nil {
 			return "", nil, err
 		}

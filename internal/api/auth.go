@@ -205,7 +205,7 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 	}
 	tok := joinToken(pin, secret)
 	err = st.Tx(ctx, func(tx *store.Store) error {
-		id, err := tx.NodeIDByName(ctx, org, node)
+		id, err := tx.NodeIDByName(ctx, node)
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: no node named %q is registered", errNoSuchNode, node)
 		}
@@ -278,7 +278,7 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 		return principal{}, err
 	}
 	p := principal{kind: kindNode}
-	p.org, p.nodeID, p.nodeName, err = s.st.NodeTokenByHash(ctx, h)
+	p.nodeID, p.nodeName, err = s.st.NodeTokenByHash(ctx, h)
 	if errors.Is(err, store.ErrNotFound) {
 		return principal{}, errNoToken
 	}
@@ -286,6 +286,11 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 		// A database failure is the server's (500, logged), not the
 		// caller's: the error names no token.
 		return principal{}, fmt.Errorf("api: node token lookup: %w", err)
+	}
+	// A node's organisation is its one grant, until the node handlers act
+	// for each organisation they serve (A2b Task 5 removes nodeOrg).
+	if p.org, err = s.nodeOrg(ctx, p.nodeID); err != nil {
+		return principal{}, err
 	}
 	return p, nil
 }
@@ -451,12 +456,12 @@ func consumeJoinToken(ctx context.Context, tx *store.Store, tok string) (org, re
 }
 
 // putNodeToken issues nodeID's token, replacing any previous one.
-func putNodeToken(ctx context.Context, tx *store.Store, org, nodeID string) (string, error) {
+func putNodeToken(ctx context.Context, tx *store.Store, nodeID string) (string, error) {
 	tok, err := newToken()
 	if err != nil {
 		return "", err
 	}
-	if err := tx.PutNodeToken(ctx, org, nodeID, hashToken(tok), time.Now()); err != nil {
+	if err := tx.PutNodeToken(ctx, nodeID, hashToken(tok), time.Now()); err != nil {
 		return "", err
 	}
 	return tok, nil

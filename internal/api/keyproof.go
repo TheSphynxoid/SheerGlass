@@ -137,7 +137,7 @@ func (s *Service) setChallenge(w http.ResponseWriter, r *http.Request, org, node
 // (key ids only), and ok is false.
 func (s *Server) acceptKey(w http.ResponseWriter, r *http.Request, p principal, newKey seal.PublicKey, proof string) (approvedOld string, ok bool) {
 	ctx := r.Context()
-	_, oldID, err := s.st.NodeKey(ctx, p.org, p.nodeID)
+	_, oldID, err := s.st.NodeKey(ctx, p.nodeID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		internalError(w, err)
 		return "", false

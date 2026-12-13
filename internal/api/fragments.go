@@ -29,8 +29,9 @@ import (
 // and it reaches no other app's. all is composition's: every app of the
 // organisation, since a node's assignment carries every app placed on it;
 // each node's rows of the node ring (its key, its assignment) are reached
-// through the node handle all gives (Scoped.ForNode).
-func replaceFragments(ctx context.Context, own, all *store.Scoped, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
+// through its node handle, bound to tx (the transaction own and all are
+// bound to).
+func replaceFragments(ctx context.Context, tx *store.Store, own, all *store.Scoped, app, deployment string, frags map[string]*model.Assignment, plat *platform, targets map[string]model.BackupTarget) (map[string]int64, error) {
 	org := all.Org()
 	if own.Org() != org {
 		return nil, fmt.Errorf("fragments of %s: the deploy's handle and composition's name different organisations", app)
@@ -41,11 +42,11 @@ func replaceFragments(ctx context.Context, own, all *store.Scoped, app, deployme
 	}
 	gens := map[string]int64{}
 	for _, nodeID := range affected {
-		a, err := compose(ctx, all, nodeID, plat, targets)
+		node := tx.ForNode(nodeID)
+		a, err := compose(ctx, all, node, plat, targets)
 		if err != nil {
 			return nil, err
 		}
-		node := all.ForNode(nodeID)
 		// Config hashes are set (of plaintext) by now; seal for the node's key.
 		if _, err := sealAssignment(ctx, node, a); err != nil {
 			return nil, err
@@ -112,16 +113,16 @@ func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment strin
 // container before them then logs to sg-otel). Generation is left 0; it is
 // set from the store when served. It ends with finishAssignment: the U1
 // fields stamped for a rolling node, stripped for any other. all is the
-// handle on every app of the organisation (the node ring's rows are read
-// through the node handle it gives): a handle on fewer apps is refused,
-// since the assignment it composed would drop the others' containers from
-// the node.
-func compose(ctx context.Context, all *store.Scoped, nodeID string, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
+// handle on every app of the organisation, node the node's handle (its
+// rows of the node ring), both bound to the same transaction: a handle on
+// fewer apps is refused, since the assignment it composed would drop the
+// others' containers from the node.
+func compose(ctx context.Context, all *store.Scoped, node *store.NodeScoped, plat *platform, targets map[string]model.BackupTarget) (*model.Assignment, error) {
 	org := all.Org()
+	nodeID := node.Node()
 	if !all.AppSet().All {
 		return nil, fmt.Errorf("assignment of %s: composition needs a handle on every app of the organisation", nodeID)
 	}
-	node := all.ForNode(nodeID)
 	rolling, err := node.Rolling(ctx)
 	if err != nil {
 		return nil, err

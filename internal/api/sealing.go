@@ -92,7 +92,7 @@ func sealBackups(pub seal.PublicKey, jobs []model.BackupJob) error {
 // none. A stored key that cannot be sealed to is an error (the caller must
 // not fall back to plaintext).
 func nodePublicKey(ctx context.Context, q *store.Store, org, nodeID string) (pub seal.PublicKey, ok bool, err error) {
-	enc, _, err := q.NodeKey(ctx, org, nodeID)
+	enc, _, err := q.NodeKey(ctx, nodeID)
 	return decodeNodeKey(nodeID, enc, err)
 }
 
@@ -164,7 +164,7 @@ func (s *Service) sealedAssignment(ctx context.Context, org, nodeID string, a *m
 		if err := s.resealNode(ctx, org, nodeID); err != nil {
 			return nil, err
 		}
-		if a, err = s.assignment(ctx, org, nodeID); err != nil {
+		if a, err = s.assignment(ctx, nodeID); err != nil {
 			return nil, err
 		}
 		if a != nil && a.SealedTo != want {
@@ -277,7 +277,7 @@ func sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *mode
 func (s *Service) resealNode(ctx context.Context, org, nodeID string) error {
 	// A node with nothing stored has nothing to seal; a recompose would
 	// make it the platform containers of its settings.
-	if _, _, err := s.st.Assignment(ctx, org, nodeID); errors.Is(err, store.ErrNotFound) {
+	if _, _, err := s.st.Assignment(ctx, nodeID); errors.Is(err, store.ErrNotFound) {
 		return nil
 	} else if err != nil {
 		return err
@@ -321,7 +321,7 @@ func (s *Service) ResealAll(ctx context.Context) error {
 			// fragments name secret sealed, is left alone (no recompose),
 			// unless an app on it was just backfilled.
 			if !slices.Contains(backfilled, n.ID) {
-				if a, err := s.assignment(ctx, o.ID, n.ID); err == nil && a != nil {
+				if a, err := s.assignment(ctx, n.ID); err == nil && a != nil {
 					want, werr := s.wantSealedTo(ctx, o.ID, n.ID)
 					behind, berr := sealedBehind(ctx, all, n.ID, a)
 					if werr == nil && berr == nil && a.SealedTo == want && !behind {
@@ -344,7 +344,7 @@ func (s *Service) ResealAll(ctx context.Context) error {
 // plaintext. It answers before anything is stored. ok is false when the
 // request was answered.
 func (s *Server) requireSealCapability(w http.ResponseWriter, r *http.Request, org, nodeID string) bool {
-	enc, _, err := s.st.NodeKey(r.Context(), org, nodeID)
+	enc, _, err := s.st.NodeKey(r.Context(), nodeID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		internalError(w, err)
 		return false

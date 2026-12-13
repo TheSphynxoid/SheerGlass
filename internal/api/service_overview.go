@@ -42,7 +42,7 @@ func (s *Service) backupJobSet(ctx context.Context, sc *store.Scoped) (map[strin
 	}
 	out := map[string]bool{}
 	for _, n := range nodes {
-		a, err := s.assignment(ctx, sc.Org(), n.ID)
+		a, err := s.assignment(ctx, n.ID)
 		if err != nil {
 			return nil, err
 		}

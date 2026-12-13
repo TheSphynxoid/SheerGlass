@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// RollingNodeReports names one organisation's rolling nodes' reports: two
-// organisations hold a node of the same id, rolling in one alone, and a
-// second node that is not rolling.
+// RollingNodeReports names the reports of an organisation's granted
+// rolling nodes: n1 (granted to default) rolls, n2 (granted to default and
+// shop) does not, n3 (granted to shop alone) rolls.
 func TestRollingNodeReportsStayInOrg(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
@@ -19,46 +19,62 @@ func TestRollingNodeReportsStayInOrg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, org := range []string{"default", shop.ID} {
-		for _, id := range []string{"n1", "n2"} {
-			if err := s.UpsertNode(ctx, org, Node{ID: id, Name: id, Arch: "amd64"}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.db.Exec(`INSERT INTO node_reports(org_id, node_id, body, at) VALUES(?,?,?,0)`,
-				org, id, org+"/"+id); err != nil {
+	grants := map[string][]string{"n1": {"default"}, "n2": {"default", shop.ID}, "n3": {shop.ID}}
+	for _, id := range []string{"n1", "n2", "n3"} {
+		if err := s.UpsertNode(ctx, Node{ID: id, Name: id, Arch: "amd64"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, org := range grants[id] {
+			if err := s.GrantNode(ctx, id, org, "test", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}
+		if err := s.PutNodeReport(ctx, id, "report/"+id, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := s.SetNodeRolling(ctx, "default", "n1", true); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"n1", "n3"} {
+		if _, err := s.SetNodeRolling(ctx, id, true); err != nil {
+			t.Fatal(err)
+		}
 	}
 	got, err := s.RollingNodeReports(ctx, "default")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].NodeID != "n1" || got[0].Body != "default/n1" {
-		t.Errorf("default's rolling reports = %+v, want default/n1 alone", got)
+	if len(got) != 1 || got[0].NodeID != "n1" || got[0].Body != "report/n1" {
+		t.Errorf("default's rolling reports = %+v, want n1's alone", got)
 	}
-	if got, err := s.RollingNodeReports(ctx, shop.ID); err != nil || len(got) != 0 {
-		t.Errorf("shop's rolling reports = %+v, %v; want none (its n1 is not rolling)", got, err)
+	if got, err := s.RollingNodeReports(ctx, shop.ID); err != nil || len(got) != 1 || got[0].NodeID != "n3" {
+		t.Errorf("shop's rolling reports = %+v, %v; want n3's alone", got, err)
+	}
+	if got, err := s.NodeReports(ctx, shop.ID); err != nil || len(got) != 2 || got[0].NodeID != "n2" || got[1].NodeID != "n3" {
+		t.Errorf("shop's reports = %+v, %v; want n2's and n3's", got, err)
 	}
 }
 
-// nodeWorld seeds orgs o1 and o2 (apps a and b each) with nodes n1 and n2
-// each, and, for every (org, node, app), a queued run, a backup request
-// and an import with the id "<node>-<app>": the same ids in both orgs.
-// It returns o1's app ids by name.
+// nodeWorld seeds orgs o1 and o2 (apps a and b each), the box's nodes n1
+// (granted to o1) and n2 (granted to o1 and o2), and, for every (org,
+// node, app), a queued run, a backup request and an import with the id
+// "<node>-<app>": the same ids in both orgs. o2's rows on n1 are of an
+// organisation n1 is not granted to. It returns o1's app ids by name.
 func nodeWorld(t *testing.T, s *Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 	ids := seedScoped(t, s)
 	now := time.Now().UnixNano()
+	for _, node := range []string{"n1", "n2"} {
+		if err := s.UpsertNode(ctx, Node{ID: node, Name: node, Arch: "amd64"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, g := range [][2]string{{"n1", "o1"}, {"n2", "o1"}, {"n2", "o2"}} {
+		if err := s.GrantNode(ctx, g[0], g[1], "test", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, org := range []string{"o1", "o2"} {
 		for _, node := range []string{"n1", "n2"} {
-			if err := s.UpsertNode(ctx, org, Node{ID: node, Name: node, Arch: "amd64"}); err != nil {
-				t.Fatal(err)
-			}
 			for _, app := range []string{"a", "b"} {
 				id := node + "-" + app
 				r := sampleRun(id)
@@ -90,14 +106,14 @@ func rowOf(t *testing.T, s *Store, q, org, id string) any {
 	return v
 }
 
-// Each NodeScoped method reaches only its own node's rows of its own
-// organisation: never another node's of the same organisation, nor the
-// same node id's in another organisation.
+// Each NodeScoped method reaches only its own node's rows of the
+// organisations it is granted to: never another node's, nor the rows on
+// its node of an organisation it is not granted to.
 func TestNodeScopedOnlyOwnNode(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	nodeWorld(t, s)
-	n1 := s.ForNode("o1", "n1")
+	n1 := s.ForNode("n1")
 	at := time.Now()
 	runState := func(org, id string) any {
 		return rowOf(t, s, `SELECT state || '/' || COALESCE(fetched_at,0) || '/' || output_len FROM runs WHERE org_id=? AND id=?`, org, id)
@@ -161,7 +177,7 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 	}
 	for _, id := range []string{"n1-a", "n1-b"} {
 		if got := runState("o2", id); got != "queued/0/0" {
-			t.Errorf("o2's %s (same node id, other org) is %v", id, got)
+			t.Errorf("o2's %s (on n1, not granted to o2) is %v", id, got)
 		}
 	}
 
@@ -194,8 +210,11 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := n1.PutBackupRun(ctx, BackupRun{App: "b", Resource: "db", Target: "local", Kind: "backup", OK: true, At: at}); err != nil {
+	if err := n1.PutBackupRun(ctx, "o1", BackupRun{App: "b", Resource: "db", Target: "local", Kind: "backup", OK: true, At: at}); err != nil {
 		t.Fatal(err)
+	}
+	if err := n1.PutBackupRun(ctx, "o2", BackupRun{App: "b", Resource: "db", Target: "local", Kind: "backup", OK: true, At: at}); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("PutBackupRun for o2, not granted n1: %v, want ErrOutOfScope", err)
 	}
 	var runOrg, runNode, runApp string
 	var seq int
@@ -241,8 +260,11 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := n1.PutVolumeUsage(ctx, []VolumeUsage{{Name: "v", UsedBytes: 1}, {Name: "v", UsedBytes: 3, CapBytes: 4}}, at); err != nil {
+	if err := n1.PutVolumeUsage(ctx, "o1", []VolumeUsage{{Name: "v", UsedBytes: 1}, {Name: "v", UsedBytes: 3, CapBytes: 4}}, at); err != nil {
 		t.Fatal(err)
+	}
+	if err := n1.PutVolumeUsage(ctx, "o2", nil, at); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("PutVolumeUsage for o2, not granted n1: %v, want ErrOutOfScope", err)
 	}
 	vols := map[string]string{}
 	rows, err := s.db.Query(`SELECT org_id||'/'||node_id||'/'||name, used_bytes||'/'||cap_bytes FROM volume_usage`)
@@ -261,33 +283,33 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 		t.Errorf("volume usage = %v, want %v", vols, want)
 	}
 
-	// The node ring's own rows.
-	if _, err := s.SetNodeRolling(ctx, "o2", "n1", true); err != nil {
+	// The node ring's own rows: the handle's node's, never another node's.
+	if _, err := s.SetNodeRolling(ctx, "n2", true); err != nil {
 		t.Fatal(err)
 	}
 	if on, err := n1.Rolling(ctx); err != nil || on {
-		t.Errorf("Rolling = %v %v, want false (o2's n1 rolls, not o1's)", on, err)
+		t.Errorf("Rolling = %v %v, want false (n2 rolls, not n1)", on, err)
 	}
-	if _, err := s.PutAssignment(ctx, "o2", "n1", []byte(`{"o2":1}`)); err != nil {
+	if _, err := s.PutAssignment(ctx, "n2", []byte(`{"n2":1}`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := n1.Assignment(ctx); !errors.Is(err, ErrNotFound) {
-		t.Errorf("Assignment before any of o1's: %v, want ErrNotFound", err)
+		t.Errorf("Assignment before any of n1's: %v, want ErrNotFound", err)
 	}
-	if g, err := n1.PutAssignment(ctx, []byte(`{"o1":1}`)); err != nil || g != 1 {
+	if g, err := n1.PutAssignment(ctx, []byte(`{"n1":1}`)); err != nil || g != 1 {
 		t.Errorf("PutAssignment = %d %v, want generation 1", g, err)
 	}
-	if b, _, err := n1.Assignment(ctx); err != nil || string(b) != `{"o1":1}` {
+	if b, _, err := n1.Assignment(ctx); err != nil || string(b) != `{"n1":1}` {
 		t.Errorf("Assignment = %s %v", b, err)
 	}
-	if b, g, err := s.Assignment(ctx, "o2", "n1"); err != nil || string(b) != `{"o2":1}` || g != 1 {
-		t.Errorf("o2's n1 assignment = %s %d %v, want unchanged", b, g, err)
+	if b, g, err := s.Assignment(ctx, "n2"); err != nil || string(b) != `{"n2":1}` || g != 1 {
+		t.Errorf("n2's assignment = %s %d %v, want unchanged", b, g, err)
 	}
-	if _, _, err := s.SetNodeKey(ctx, "o2", "n1", "pub-o2", "key-o2", at); err != nil {
+	if _, _, err := s.SetNodeKey(ctx, "n2", "pub-n2", "key-n2", at); err != nil {
 		t.Fatal(err)
 	}
 	if k, id, err := n1.NodeKey(ctx); err != nil || k != "" || id != "" {
-		t.Errorf("NodeKey = %q %q %v, want none (o2's n1 has the key)", k, id, err)
+		t.Errorf("NodeKey = %q %q %v, want none (n2 has the key)", k, id, err)
 	}
 }
 
@@ -298,17 +320,13 @@ func boolInt64(b bool) int64 {
 	return 0
 }
 
-// A node handle with no organisation or no node refuses every operation,
-// and only an all-apps handle gives one (Scoped.ForNode).
+// A node handle with no node refuses every operation.
 func TestNodeScopedRefusesWithoutNode(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	ids := nodeWorld(t, s)
-	appOnly := s.For(NewScope("o1", AppSet{IDs: []string{ids["a"]}}))
+	nodeWorld(t, s)
 	for name, nc := range map[string]*NodeScoped{
-		"no org":          s.ForNode("", "n1"),
-		"no node":         s.ForNode("o1", ""),
-		"from an app set": appOnly.ForNode("n1"),
+		"no node": s.ForNode(""),
 	} {
 		at := time.Now()
 		calls := map[string]error{}
@@ -320,10 +338,11 @@ func TestNodeScopedRefusesWithoutNode(t *testing.T) {
 		_, calls["AppendRunOutput"] = nc.AppendRunOutput(ctx, "n1-a", 0, []byte("x"))
 		_, calls["PendingBackupRequests"] = nc.PendingBackupRequests(ctx, time.Unix(0, 0))
 		calls["FinishBackupRequest"] = nc.FinishBackupRequest(ctx, "n1-a", at)
-		calls["PutBackupRun"] = nc.PutBackupRun(ctx, BackupRun{App: "a"})
+		calls["PutBackupRun"] = nc.PutBackupRun(ctx, "o1", BackupRun{App: "a"})
 		_, calls["PendingImports"] = nc.PendingImports(ctx, time.Unix(0, 0))
 		calls["FinishImport"] = nc.FinishImport(ctx, "n1-a", true, "", "", at)
-		calls["PutVolumeUsage"] = nc.PutVolumeUsage(ctx, nil, at)
+		calls["PutVolumeUsage"] = nc.PutVolumeUsage(ctx, "o1", nil, at)
+		_, calls["Orgs"] = nc.Orgs(ctx)
 		_, calls["Rolling"] = nc.Rolling(ctx)
 		_, _, calls["Assignment"] = nc.Assignment(ctx)
 		_, calls["PutAssignment"] = nc.PutAssignment(ctx, []byte("{}"))
@@ -333,9 +352,6 @@ func TestNodeScopedRefusesWithoutNode(t *testing.T) {
 				t.Errorf("%s: %s = %v, want ErrOutOfScope", name, m, err)
 			}
 		}
-	}
-	if got := scopeAll(s, "o1").ForNode("n1"); got.Org() != "o1" || got.Node() != "n1" {
-		t.Errorf("all-apps ForNode = %s/%s, want o1/n1", got.Org(), got.Node())
 	}
 }
 
@@ -348,11 +364,14 @@ func TestScopedRunOutputFinishAndBackupRunInScope(t *testing.T) {
 	at := time.Now()
 	appA := s.For(NewScope("o1", AppSet{IDs: []string{ids["a"]}}))
 	for _, org := range []string{"o1", "o2"} {
-		if _, err := s.ForNode(org, "n1").AppendRunOutput(ctx, "n1-b", 0, []byte(org)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.ForNode(org, "n1").AppendRunOutput(ctx, "n1-a", 0, []byte(org+"-a")); err != nil {
-			t.Fatal(err)
+		for _, id := range []string{"n1-b", "n1-a"} {
+			out := org
+			if id == "n1-a" {
+				out = org + "-a"
+			}
+			if _, err := s.db.Exec(`UPDATE runs SET output=?, output_len=? WHERE org_id=? AND id=?`, []byte(out), len(out), org, id); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if _, _, _, err := appA.RunOutput(ctx, "n1-b", 0); !errors.Is(err, ErrNotFound) {
@@ -396,84 +415,77 @@ func TestScopedRunOutputFinishAndBackupRunInScope(t *testing.T) {
 	}
 }
 
-// The node ring's named operations each name one organisation's rows: o1
-// and o2 both hold a node n1, both named box.
-func TestNodeRingOperationsStayInOrg(t *testing.T) {
+// The node ring's named operations are the box's, keyed by node.
+func TestNodeRingOperations(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	for _, org := range []string{"o1", "o2"} {
-		if err := s.UpsertNode(ctx, org, Node{ID: "n1", Name: "box", Arch: "amd64"}); err != nil {
+	for _, n := range []Node{{ID: "n1", Name: "box", Arch: "amd64"}, {ID: "n0", Name: "other", Arch: "amd64"}} {
+		if err := s.UpsertNode(ctx, n); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.UpsertNode(ctx, "o2", Node{ID: "n0", Name: "other", Arch: "amd64"}); err != nil {
+	if err := s.GrantNode(ctx, "n1", "o1", "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GrantNode(ctx, "n0", "o2", "test", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
 
 	// Node tokens.
-	for org, h := range map[string]string{"o1": "h1", "o2": "h2"} {
-		if err := s.PutNodeToken(ctx, org, "n1", h, now); err != nil {
+	for id, h := range map[string]string{"n1": "h1", "n0": "h2"} {
+		if err := s.PutNodeToken(ctx, id, h, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for h, want := range map[string]string{"h1": "o1/n1/box", "h2": "o2/n1/box"} {
-		org, id, name, err := s.NodeTokenByHash(ctx, h)
-		if err != nil || org+"/"+id+"/"+name != want {
-			t.Errorf("NodeTokenByHash(%s) = %s/%s/%s %v, want %s", h, org, id, name, err, want)
+	for h, want := range map[string]string{"h1": "n1/box", "h2": "n0/other"} {
+		id, name, err := s.NodeTokenByHash(ctx, h)
+		if err != nil || id+"/"+name != want {
+			t.Errorf("NodeTokenByHash(%s) = %s/%s %v, want %s", h, id, name, err, want)
 		}
 	}
-	if _, _, _, err := s.NodeTokenByHash(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := s.NodeTokenByHash(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown node token: %v", err)
 	}
-	if err := s.PutNodeToken(ctx, "o1", "ghost", "h3", now); err != nil {
+	if err := s.PutNodeToken(ctx, "ghost", "h3", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := s.NodeTokenByHash(ctx, "h3"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := s.NodeTokenByHash(ctx, "h3"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("token of a node that is gone: %v, want ErrNotFound", err)
 	}
-	if err := s.PutNodeToken(ctx, "o1", "n1", "h4", now); err != nil {
+	if err := s.PutNodeToken(ctx, "n1", "h4", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := s.NodeTokenByHash(ctx, "h1"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := s.NodeTokenByHash(ctx, "h1"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("replaced token still works: %v", err)
 	}
-	if org, _, _, err := s.NodeTokenByHash(ctx, "h2"); err != nil || org != "o2" {
-		t.Errorf("o2's token after o1's was replaced: %s %v", org, err)
+	if id, _, err := s.NodeTokenByHash(ctx, "h2"); err != nil || id != "n0" {
+		t.Errorf("n0's token after n1's was replaced: %s %v", id, err)
 	}
 
-	// Names.
-	if id, err := s.NodeIDByName(ctx, "o2", "other"); err != nil || id != "n0" {
-		t.Errorf("NodeIDByName(o2, other) = %s %v", id, err)
+	// Names are the box's.
+	if id, err := s.NodeIDByName(ctx, "other"); err != nil || id != "n0" {
+		t.Errorf("NodeIDByName(other) = %s %v", id, err)
 	}
-	if _, err := s.NodeIDByName(ctx, "o1", "other"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("NodeIDByName(o1, other): %v, want ErrNotFound (o2's name)", err)
+	if _, err := s.NodeIDByName(ctx, "nosuch"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("NodeIDByName(nosuch): %v, want ErrNotFound", err)
 	}
 
 	// Last seen, reports, generations.
-	if err := s.TouchNode(ctx, "o1", "n1", now); err != nil {
+	if err := s.TouchNode(ctx, "n1", now); err != nil {
 		t.Fatal(err)
 	}
-	seen := func(org string) time.Time {
-		ns, err := s.Nodes(ctx, org)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, n := range ns {
-			if n.ID == "n1" {
-				return n.LastSeen
-			}
-		}
-		t.Fatalf("%s has no n1", org)
-		return time.Time{}
+	all, err := s.AllNodes(ctx)
+	if err != nil || len(all) != 2 || all[0].ID != "n1" || all[1].ID != "n0" {
+		t.Fatalf("AllNodes = %+v %v, want box then other", all, err)
 	}
-	if !seen("o1").Equal(now.UTC()) || !seen("o2").IsZero() {
-		t.Errorf("last seen: o1 %v, o2 %v; want o1's alone", seen("o1"), seen("o2"))
+	if !all[0].LastSeen.Equal(now.UTC()) || !all[1].LastSeen.IsZero() {
+		t.Errorf("last seen: n1 %v, n0 %v; want n1's alone", all[0].LastSeen, all[1].LastSeen)
 	}
-	if err := s.PutNodeReport(ctx, "o1", "n1", "first", now); err != nil {
+	if err := s.PutNodeReport(ctx, "n1", "first", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutNodeReport(ctx, "o1", "n1", "second", now); err != nil {
+	if err := s.PutNodeReport(ctx, "n1", "second", now); err != nil {
 		t.Fatal(err)
 	}
 	if r, err := s.NodeReports(ctx, "o1"); err != nil || len(r) != 1 || r[0].Body != "second" {
@@ -483,15 +495,15 @@ func TestNodeRingOperationsStayInOrg(t *testing.T) {
 		t.Errorf("o2's reports = %+v %v, want none", r, err)
 	}
 	for range 2 {
-		if _, err := s.PutAssignment(ctx, "o2", "n1", []byte("{}")); err != nil {
+		if _, err := s.PutAssignment(ctx, "n0", []byte("{}")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if g, err := s.AssignmentGeneration(ctx, "o1", "n1"); err != nil || g != 0 {
-		t.Errorf("o1's generation = %d %v, want 0 (none)", g, err)
+	if g, err := s.AssignmentGeneration(ctx, "n1"); err != nil || g != 0 {
+		t.Errorf("n1's generation = %d %v, want 0 (none)", g, err)
 	}
-	if g, err := s.AssignmentGeneration(ctx, "o2", "n1"); err != nil || g != 2 {
-		t.Errorf("o2's generation = %d %v, want 2", g, err)
+	if g, err := s.AssignmentGeneration(ctx, "n0"); err != nil || g != 2 {
+		t.Errorf("n0's generation = %d %v, want 2", g, err)
 	}
 
 	// Join tokens.
@@ -516,14 +528,11 @@ func TestNodeRingOperationsStayInOrg(t *testing.T) {
 	if org, _, err := s.ConsumeJoinToken(ctx, "jold", now, 3*time.Hour); err != nil || org != "o1" {
 		t.Errorf("an expired token stays unused: %s %v", org, err)
 	}
-	if err := s.SetJoinTokenNode(ctx, "o1", "jb", "n1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetJoinTokenNode(ctx, "o1", "ja", "n1"); err != nil {
+	if err := s.SetJoinTokenNode(ctx, "ja", "n1"); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range [][3]string{{"o1", "ja", "n1"}, {"o2", "jb", ""}} {
-		if got := rowOf(t, s, `SELECT node_id FROM join_tokens WHERE org_id=? AND hash=?`, c[0], c[1]); got != c[2] {
+		if got := rowOf(t, s, `SELECT node_id FROM join_tokens WHERE grant_org=? AND hash=?`, c[0], c[1]); got != c[2] {
 			t.Errorf("join token %s/%s node = %v, want %q", c[0], c[1], got, c[2])
 		}
 	}

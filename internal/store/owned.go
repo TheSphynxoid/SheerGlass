@@ -35,8 +35,9 @@ var OwnedTables = map[string]Owned{
 	"approved_commands": {AppCol: "app"},
 
 	// App-owned, by the app's id.
-	"apps":  {AppCol: "id", ByID: true},
-	"audit": {AppCol: "app_id", ByID: true},
+	"apps":    {AppCol: "id", ByID: true},
+	"audit":   {AppCol: "app_id", ByID: true},
+	"objects": {AppCol: "app_id", ByID: true},
 
 	// Owned by the organisation only.
 	"secret_data_keys": {},
@@ -49,6 +50,7 @@ var OwnedTables = map[string]Owned{
 	"api_tokens":       {},
 	"agent_grants":     {},
 	"approval_holds":   {},
+	"host_assignments": {},
 	"role_permissions": {Through: "roles"},
 }
 
@@ -61,11 +63,12 @@ var ExceptionTables = map[string]string{
 	"oauth_clients":     "box: OAuth clients are box-wide",
 	"refresh_tokens":    "box: looked up by hash, tied to a grant",
 	"schema_migrations": "box: the migrations' own record",
-	"nodes":             "node ring: A2b makes nodes the box's",
-	"assignments":       "node ring: A2b makes nodes the box's",
-	"node_tokens":       "node ring: A2b makes nodes the box's",
-	"join_tokens":       "node ring: A2b makes nodes the box's",
-	"node_reports":      "node ring: A2b makes nodes the box's",
+	"nodes":             "box: nodes are the box's",
+	"assignments":       "box: nodes are the box's",
+	"node_tokens":       "box: nodes are the box's",
+	"join_tokens":       "box: nodes are the box's",
+	"node_reports":      "box: nodes are the box's",
+	"node_grants":       "box: which organisations may use a node",
 	"sessions":          "looked up by hash before a principal exists",
 	"oauth_codes":       "looked up by hash before a principal exists",
 }

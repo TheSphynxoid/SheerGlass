@@ -126,7 +126,7 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 				continue
 			}
 			old := &model.Assignment{}
-			body, _, err := tx.Assignment(ctx, org, id)
+			body, _, err := tx.Assignment(ctx, id)
 			stored := true
 			switch {
 			case errors.Is(err, store.ErrNotFound):
@@ -139,12 +139,13 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 				}
 			}
 			all := s.systemScope(org).In(tx)
-			a, err := compose(ctx, all, id, plat, targets)
+			node := tx.ForNode(id)
+			a, err := compose(ctx, all, node, plat, targets)
 			if err != nil {
 				return err
 			}
 			// Config hashes are set (of plaintext); now seal.
-			if _, err := sealAssignment(ctx, all.ForNode(id), a); err != nil {
+			if _, err := sealAssignment(ctx, node, a); err != nil {
 				return err
 			}
 			keepDeployments(old, a)
@@ -168,7 +169,7 @@ func (s *Service) recomposeWith(ctx context.Context, org string, snap *settings.
 			if err != nil {
 				return err
 			}
-			if _, err := tx.PutAssignment(ctx, org, id, b); err != nil {
+			if _, err := tx.PutAssignment(ctx, id, b); err != nil {
 				return err
 			}
 			woken = append(woken, id)
