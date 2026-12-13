@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
@@ -98,22 +99,47 @@ func recordedNames(ctx context.Context, sc *store.Scoped, app string) (rec []nam
 // appNames is app's names table, read through sc (see recordedNames); a
 // new object is named with the prefix of sc's organisation.
 func (s *Service) appNames(ctx context.Context, sc *store.Scoped, app string) (*names.Table, error) {
+	t, _, err := s.appNamesRead(ctx, sc, app)
+	return t, err
+}
+
+// appNamesRead is appNames and the recorded names it was built from
+// (recordedNames), for a deploy to compare in its transaction
+// (sameRecorded).
+func (s *Service) appNamesRead(ctx context.Context, sc *store.Scoped, app string) (*names.Table, []names.Recorded, error) {
 	rec, noRecords, err := recordedNames(ctx, sc, app)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	read := slices.Clone(rec)
 	if noRecords {
-		return names.NewLegacyTable(app, rec), nil
+		return names.NewLegacyTable(app, rec), read, nil
 	}
 	o, err := s.st.Org(ctx, sc.Org())
 	if err != nil {
-		return nil, fmt.Errorf("names of %s: %w", app, err)
+		return nil, nil, fmt.Errorf("names of %s: %w", app, err)
 	}
 	t, err := names.NewTable(o.Prefix, app, rec)
 	if err != nil {
-		return nil, fmt.Errorf("names of %s: %w", app, err)
+		return nil, nil, fmt.Errorf("names of %s: %w", app, err)
 	}
-	return t, nil
+	return t, read, nil
+}
+
+// sameRecorded reports whether a and b (recordedNames of one app) hold
+// the same names, in any order.
+func sameRecorded(a, b []names.Recorded) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	cmp := func(x, y names.Recorded) int {
+		return strings.Compare(string(x.Kind)+"\x00"+x.Ref+"\x00"+x.Name+"\x00"+x.NextName,
+			string(y.Kind)+"\x00"+y.Ref+"\x00"+y.Name+"\x00"+y.NextName)
+	}
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.SortFunc(a, cmp)
+	slices.SortFunc(b, cmp)
+	return slices.Equal(a, b)
 }
 
 // findRecorded is the name of app's object k called ref among rec, and

@@ -1226,6 +1226,65 @@ func TestDeployDuringRenameKeepsPriorName(t *testing.T) {
 	}
 }
 
+// Ruling F-2: a deploy reads the app's names before its transaction and
+// again in it. A rename sent between the two (sendRenames commits while
+// the deploy prepares) makes the deploy retry: it never stores fragments
+// naming the renamed containers by their old names. Deployed again, it
+// keeps the renames where they are.
+func TestDeployRetriesWhenARenameIsSentMeanwhile(t *testing.T) {
+	r := newRenameRig(t)
+	owner := OwnerActor(org, SourceCLI)
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	r.throughCaddy()
+	nWeb, nCaddy := r.newName("galerie", "web"), r.newName("galerie", "caddy")
+	if got := r.nextNames("galerie"); got["web"] != nWeb || got["caddy"] != nCaddy {
+		t.Fatalf("targets %v", got)
+	}
+	if p := r.priorNames(r.box); len(p) != 0 {
+		t.Fatalf("sent before the deploy: %v", p)
+	}
+	all := allApps(r.st, org)
+	hook := func() {
+		r.svc.beforeDeployTx.Store(nil)
+		refs := slices.Sorted(maps.Keys(r.nextNames("galerie")))
+		r.svc.renames.mu.Lock()
+		err := r.svc.sendRenames(r.ctx, all, "galerie", r.box, []string{r.box}, refs)
+		r.svc.renames.mu.Unlock()
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	r.svc.beforeDeployTx.Store(&hook)
+	_, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{})
+	r.svc.beforeDeployTx.Store(nil)
+	if kindOf(err) != KindConflict || !strings.Contains(err.Error(), "deploy again") {
+		t.Fatalf("deploy across a send: %v, want a retry", err)
+	}
+	for _, n := range []string{nWeb, nCaddy} {
+		if c := fragmentContainer(t, r.st, "galerie", r.box, n); c.PriorName == "" {
+			t.Errorf("%s lost its PriorName: the deploy wrote the old name back", n)
+		}
+	}
+	if p := r.priorNames(r.box); p[nWeb] != "sg-galerie-web" || p[nCaddy] != "sg-galerie-caddy" {
+		t.Errorf("the box's renames after the refused deploy: %v", p)
+	}
+	a, _ := r.stored(r.box)
+	for _, old := range []string{"sg-galerie-web", "sg-galerie-caddy"} {
+		if _, ok := container(a, old); ok {
+			t.Errorf("the box is sent %s again beside its rename", old)
+		}
+	}
+
+	// Deployed again: the renames stay sent.
+	if _, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.priorNames(r.box); p[nWeb] != "sg-galerie-web" || p[nCaddy] != "sg-galerie-caddy" {
+		t.Errorf("the box's renames after the deploy: %v", p)
+	}
+}
+
 // The report's path: a node's report through POST /v1/nodes/{id}/report
 // confirms its renames.
 func TestReportConfirmsRenames(t *testing.T) {

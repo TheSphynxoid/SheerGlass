@@ -290,8 +290,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return fail(err.Error())
 	}
 	// The app's names: recorded ones kept, new ones recorded below, in the
-	// deploy's transaction.
-	nm, err := s.appNames(ctx, sc, app)
+	// deploy's transaction, which reads them again (namesRead): a rename
+	// sent or confirmed meanwhile must not be undone by this deploy.
+	nm, namesRead, err := s.appNamesRead(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -550,6 +551,17 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			box.public, box.direct = nil, nil // not routed on a stale decision; recomposed after the commit
 		}
 		in := &nodeInputs{box: &box, orgs: in.orgs}
+		// The names as they are now: the rename pass may have sent (or a
+		// report confirmed) a rename of the app's containers since they
+		// were read, and fragments built from the old names would name a
+		// renamed container back, which the agent would create again.
+		namesNow, _, err := recordedNames(ctx, txs, app)
+		if err != nil {
+			return err
+		}
+		if !sameRecorded(namesRead, namesNow) {
+			return errDeployRetry{fmt.Sprintf("the names of app %s changed while it was deploying (its containers are being renamed); deploy again", app)}
+		}
 		version, err := txs.PutSpec(ctx, app, []byte(req.Spec), digest)
 		if err != nil {
 			return err
