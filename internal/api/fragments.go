@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -38,6 +39,9 @@ type nodeInputs struct {
 type orgInputs struct {
 	prefix  string
 	targets map[string]model.BackupTarget
+	// snap is the settings targets were read under: a deploy checks, in
+	// its transaction, that the backup settings are still these.
+	snap *settings.Snapshot
 }
 
 // errGrantsMoved is compose's refusal of a node whose organisations
@@ -89,7 +93,7 @@ func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map
 		if err != nil {
 			return nil, err
 		}
-		in.orgs[org] = orgInputs{prefix: prefix[org], targets: targets}
+		in.orgs[org] = orgInputs{prefix: prefix[org], targets: targets, snap: snap}
 	}
 	snap, err := snapOf(def)
 	if err != nil {
@@ -106,10 +110,20 @@ func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map
 // box, the default organisation's tunnel token and public entry.
 func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*platform, error) {
 	def := s.settings.DefaultOrg()
-	nodes, err := s.st.AllNodes(ctx)
+	// A node name was unique per organisation before 0021: among nodes of
+	// one name, the default organisation's is the box's ingress or
+	// telemetry node (ingressNodeID and telemetryNode take the first).
+	own, err := s.st.Nodes(ctx, def)
 	if err != nil {
 		return nil, err
 	}
+	all, err := s.st.AllNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes := slices.Concat(own, slices.DeleteFunc(all, func(n store.Node) bool {
+		return slices.ContainsFunc(own, func(o store.Node) bool { return o.ID == n.ID })
+	}))
 	token, err := s.tunnelToken(ctx, def)
 	if err != nil {
 		return nil, err
@@ -290,9 +304,10 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 	}
 	plat := in.box
 	if plat != nil && plat.nodeID == nodeID {
+		// An organisation with no fragment on the node has no route there.
 		var hosted []hostedRoute
-		for _, org := range nodeOrgs(s.settings.DefaultOrg(), granted) {
-			hs, err := nodeRoutesAs(ctx, s.systemScope(org).In(tx), nodeID, "", renames)
+		for _, p := range parts {
+			hs, err := nodeRoutesAs(ctx, p.all, nodeID, "", renames)
 			if err != nil {
 				return nil, err
 			}
@@ -310,5 +325,58 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 	if err := finishAssignment(ctx, node, rolling, renames, out); err != nil {
 		return nil, err
 	}
+	if plat != nil && plat.keepDeployment {
+		if err := keepPlatformDeployments(ctx, node, out); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
+}
+
+// keepPlatformDeployments gives each of a's platform containers and
+// networks the deployment label it has in node's stored assignment (none
+// when it has none there): another organisation's deploy is no deployment
+// of the box's platform. The label is left out of every hash.
+func keepPlatformDeployments(ctx context.Context, node *store.NodeScoped, a *model.Assignment) error {
+	var old model.Assignment
+	body, _, err := node.Assignment(ctx)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	default:
+		if err := json.Unmarshal(body, &old); err != nil {
+			return fmt.Errorf("assignment of %s: %w", node.Node(), err)
+		}
+	}
+	keep := func(labels, oldLabels map[string]string) {
+		if labels == nil || labels[resolve.LabelApp] != resolve.PlatformApp {
+			return
+		}
+		if d, ok := oldLabels[resolve.LabelDeployment]; ok {
+			labels[resolve.LabelDeployment] = d
+		} else {
+			delete(labels, resolve.LabelDeployment)
+		}
+	}
+	for i := range a.Containers {
+		c := &a.Containers[i]
+		var oldLabels map[string]string
+		if j := slices.IndexFunc(old.Containers, func(o model.Container) bool { return o.Name == c.Name }); j >= 0 {
+			oldLabels = old.Containers[j].Labels
+		}
+		keep(c.Labels, oldLabels)
+	}
+	for i := range a.Networks {
+		n := &a.Networks[i]
+		var oldLabels map[string]string
+		if j := slices.IndexFunc(old.Networks, func(o model.NetworkSpec) bool { return o.Name == n.Name }); j >= 0 {
+			oldLabels = old.Networks[j].Labels
+		}
+		if n.Labels != nil {
+			n.Labels = maps.Clone(n.Labels)
+		}
+		keep(n.Labels, oldLabels)
+	}
+	return nil
 }

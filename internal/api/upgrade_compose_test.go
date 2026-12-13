@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -262,36 +263,119 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 	}
 
 	// A deploy of each app, unchanged (Redeploy: the latest spec and
-	// images), keeps every container: none recreated, none renamed. The one
-	// exception is galerie's api, whose DATABASE_URL now names the postgres
+	// images), one at a time, keeps every container of every app: none
+	// recreated, none renamed. The one exception is galerie's api at
+	// galerie's own deploy: its DATABASE_URL now names the postgres
 	// resource by its alias (db), as every app's does from its next deploy
-	// on (Global constraint: a service is reached by its alias).
+	// on (Global constraint: a service is reached by its alias), and
+	// nothing else of it changes.
+	const api = "sg-galerie-api"
+	fragBefore := fragmentContainer(t, st, "galerie", box, api)
 	owner := OwnerActor(org, SourceCLI)
 	for _, app := range []string{"blog", "shop", "galerie"} {
 		if _, err := svc.Redeploy(ctx, owner, app, RedeployRequest{}); err != nil {
 			t.Fatalf("redeploy %s: %v", app, err)
 		}
-	}
-	redeployed, _ := storedNodes(t, st)
-	for _, id := range ids {
-		o, a := plainView(before[id]), plainView(redeployed[id])
-		sameContainers(t, "redeploy on "+id, &o, &a, map[string]bool{"sg-galerie-api": true})
-		for _, p := range []struct {
-			part     string
-			old, new any
-		}{{"networks", o.Networks, a.Networks}, {"volumes", o.Volumes, a.Volumes}} {
-			if same, err := sameJSON(stripDeployment(p.old), stripDeployment(p.new)); err != nil || !same {
-				t.Errorf("redeploy on %s: %s differ: %v", id, p.part, err)
+		except := map[string]bool{}
+		if app == "galerie" {
+			except[api] = true
+		}
+		redeployed, _ := storedNodes(t, st)
+		for _, id := range ids {
+			o, a := plainView(before[id]), plainView(redeployed[id])
+			what := "redeploy of " + app + " on " + id
+			sameContainers(t, what, &o, &a, except)
+			for _, p := range []struct {
+				part     string
+				old, new any
+			}{{"networks", o.Networks, a.Networks}, {"volumes", o.Volumes, a.Volumes}} {
+				if same, err := sameJSON(stripDeployment(p.old), stripDeployment(p.new)); err != nil || !same {
+					t.Errorf("%s: %s differ: %v", what, p.part, err)
+				}
 			}
 		}
-	}
-	api, _ := container(redeployed[box], "sg-galerie-api")
-	if api.Name != "sg-galerie-api" || api.PriorName != "" {
-		t.Errorf("galerie's api renamed: %q (prior %q)", api.Name, api.PriorName)
+		if app != "galerie" {
+			if got := fragmentContainer(t, st, "galerie", box, api); !maps.Equal(got.Env, fragBefore.Env) {
+				t.Errorf("redeploy of %s changed galerie's api env", app)
+			}
+			continue
+		}
+		// galerie's api: replaced in place, its env's DATABASE_URL alone
+		// changed, to name the alias db.
+		o, _ := container(before[box], api)
+		n, ok := container(redeployed[box], api)
+		if !ok || n.Name != api || n.PriorName != "" {
+			t.Fatalf("galerie's api renamed or gone: %q (prior %q)", n.Name, n.PriorName)
+		}
+		if n.ConfigHash == o.ConfigHash {
+			t.Error("galerie's api kept its hash: its DATABASE_URL did not change")
+		}
+		if b, a := withoutEnvAndHashes(o), withoutEnvAndHashes(n); b != a {
+			t.Errorf("galerie's api changed beyond its env:\nwas %s\nnow %s", b, a)
+		}
+		fragAfter := fragmentContainer(t, st, "galerie", box, api)
+		if !slices.Equal(slices.Sorted(maps.Keys(fragAfter.Env)), slices.Sorted(maps.Keys(fragBefore.Env))) {
+			t.Errorf("galerie's api env keys %v, were %v", slices.Sorted(maps.Keys(fragAfter.Env)), slices.Sorted(maps.Keys(fragBefore.Env)))
+		}
+		for k, v := range fragBefore.Env {
+			got := fragAfter.Env[k]
+			if k == "DATABASE_URL" {
+				if !strings.Contains(v, "@sg-galerie-db:5432/") || got != strings.Replace(v, "@sg-galerie-db:5432/", "@db:5432/", 1) {
+					t.Errorf("galerie's api DATABASE_URL does not move from the container name to the alias db")
+				}
+				continue
+			}
+			if got != v {
+				t.Errorf("galerie's api env %s changed", k)
+			}
+		}
 	}
 	if v, err := vault.Resolve(ctx, allApps(st, org), "galerie", "SESSION_SECRET"); err != nil || v != sessionSecret {
 		t.Errorf("the fixture's vault does not open with fixtureMaster: %v", err)
 	}
+}
+
+// fragmentContainer is container name of app's stored fragment on nodeID
+// (fragments are stored in the clear).
+func fragmentContainer(t *testing.T, st *store.Store, app, nodeID, name string) model.Container {
+	t.Helper()
+	fs, err := appFragments(context.Background(), allApps(st, org), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fs {
+		if f.node != nodeID {
+			continue
+		}
+		var a model.Assignment
+		if err := json.Unmarshal([]byte(f.fragment), &a); err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := container(&a, name); ok {
+			return c
+		}
+	}
+	t.Fatalf("no %s in %s's fragment on %s", name, app, nodeID)
+	return model.Container{}
+}
+
+// withoutEnvAndHashes is c as JSON with what an env change moves taken
+// out: env values (sealed in a stored assignment; its keys stay), sealed
+// names, the config hash and its label, the prior hash and the deployment
+// label. Everything else (name, image, mounts, networks, aliases, health,
+// other labels) is left.
+func withoutEnvAndHashes(c model.Container) string {
+	env := map[string]string{}
+	for k := range c.Env {
+		env[k] = ""
+	}
+	c.Env = env
+	c.Sealed, c.ConfigHash, c.PriorHash = nil, "", ""
+	c.Labels = maps.Clone(c.Labels)
+	delete(c.Labels, resolve.LabelConfigHash)
+	delete(c.Labels, resolve.LabelDeployment)
+	b, _ := json.Marshal(c)
+	return string(b)
 }
 
 // stripDeployment is v (networks or volumes) as JSON with each one's

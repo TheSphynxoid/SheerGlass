@@ -421,6 +421,23 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if !reflect.DeepEqual(cur.Backup.Targets, snap.Backup.Targets) {
 			return errDeployRetry{fmt.Sprintf("the backup targets changed while app %s was deploying; deploy again", app)}
 		}
+		// Likewise for every other organisation whose apps the composed
+		// nodes carry: its targets were read before the transaction too,
+		// and composing with them after its Backups save would undo the
+		// save's recompose. The refusal names no organisation.
+		for _, o := range slices.Sorted(maps.Keys(in.orgs)) {
+			if o == a.Org {
+				continue
+			}
+			now, err := s.snapshot(ctx, o)
+			if err != nil {
+				return err
+			}
+			was := in.orgs[o].snap
+			if !reflect.DeepEqual(now.Backup.Targets, was.Backup.Targets) || now.Backup.OffboxDefault != was.Backup.OffboxDefault {
+				return errDeployRetry{fmt.Sprintf("the backup settings of an organisation sharing a node changed while app %s was deploying; deploy again", app)}
+			}
+		}
 		// Each node the app is placed on is still granted to this
 		// organisation: a grant revoked since the placement is no node to
 		// compose the app onto.
@@ -472,6 +489,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		// snapshot), as decided before the transaction.
 		box := *in.box
 		box.conf, box.deployment, box.telemetry = cur.Ingress, depID, telemetryNode(cur, allNodes)
+		if a.Org != s.settings.DefaultOrg() {
+			// Another organisation's deploy is no deployment of the box's
+			// platform: it keeps the label it has.
+			box.deployment, box.keepDeployment = "", true
+		}
 		if s.edgeGW.epoch() != gwEpoch {
 			box.public, box.direct = nil, nil // not routed on a stale decision; recomposed after the commit
 		}

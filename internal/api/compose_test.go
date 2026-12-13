@@ -286,13 +286,13 @@ func TestComposeTwoOrgsOneNode(t *testing.T) {
 	if c, ok := container(after, aShop); !ok || c.ConfigHash != before[aShop] {
 		t.Errorf("acme's shop after the default organisation's deploy: %v (hash moved: %v)", ok, c.ConfigHash != before[aShop])
 	}
+	mid := configHashes(after)
 	deployAs(t, f, acme.ID, "shop", acmeShopSpec, map[string]string{"web": "nginx:1.28"})
 	after, _ = nodeAssignment(t, f, f.nodeID)
-	if _, ok := container(after, dShop); !ok {
-		t.Errorf("the default organisation's shop dropped by acme's deploy: %v", containerNames(after))
-	}
-	if _, ok := container(after, gal("api")); !ok {
-		t.Errorf("galerie dropped by acme's deploy: %v", containerNames(after))
+	for _, n := range []string{dShop, gal("api"), gal("web"), gal("caddy"), gal("db")} {
+		if c, ok := container(after, n); !ok || c.ConfigHash != mid[n] {
+			t.Errorf("the default organisation's %s after acme's deploy: present %v, hash moved %v", n, ok, c.ConfigHash != mid[n])
+		}
 	}
 }
 
@@ -498,6 +498,120 @@ func TestSharedNodeKeepsOldNamesWithoutRename(t *testing.T) {
 	for _, file := range caddy.Files {
 		if strings.Contains(string(file.Content), next) {
 			t.Errorf("sg-caddy dials %s on a node that cannot rename", next)
+		}
+	}
+}
+
+// The box's platform is the default organisation's: another
+// organisation's deploy onto its node (rolling, so a platform container
+// joins a new app network live, as for any new app) keeps every platform
+// container's deployment label and hash; the default organisation's own
+// deploy labels them with its deployment, as before A2b.
+func TestPlatformKeepsItsDeploymentOnOtherOrgsDeploy(t *testing.T) {
+	f, acme := twoOrgs(t, true)
+	dep := deployAs(t, f, org, "galerie", galerieSpec(t), galerieImages)
+	// The node's agent rolls (set directly: a node granted to two
+	// organisations cannot poll before A2b Task 5).
+	if _, err := f.st.SetNodeRolling(context.Background(), f.nodeID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.recompose(context.Background(), []string{f.nodeID}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	platform := func(a *model.Assignment) map[string][2]string {
+		out := map[string][2]string{}
+		for _, c := range a.Containers {
+			if c.Labels[resolve.LabelApp] == resolve.PlatformApp {
+				out[c.Name] = [2]string{c.Labels[resolve.LabelDeployment], c.ConfigHash}
+			}
+		}
+		for _, n := range a.Networks {
+			if n.Labels[resolve.LabelApp] == resolve.PlatformApp {
+				out["network "+n.Name] = [2]string{n.Labels[resolve.LabelDeployment], ""}
+			}
+		}
+		return out
+	}
+	a0, _ := nodeAssignment(t, f, f.nodeID)
+	before := platform(a0)
+	for _, n := range []string{ingress.CaddyName, ingress.CloudflaredName, telemetry.OtelName} {
+		if before[n][0] != dep.DeploymentID {
+			t.Fatalf("%s labelled %q after the default organisation's deploy, want %s", n, before[n][0], dep.DeploymentID)
+		}
+	}
+	acmeDep := deployAs(t, f, acme.ID, "shop", acmeShopSpec, nil)
+	a1, _ := nodeAssignment(t, f, f.nodeID)
+	after := platform(a1)
+	if len(after) != len(before) {
+		t.Errorf("platform parts %v, were %v", after, before)
+	}
+	for n, was := range before {
+		if after[n] != was {
+			t.Errorf("%s after acme's deploy: label, hash %v; were %v", n, after[n], was)
+		}
+	}
+	for _, c := range a1.Containers {
+		if c.Labels[resolve.LabelDeployment] == acmeDep.DeploymentID && c.Labels[resolve.LabelOrg] != acme.ID {
+			t.Errorf("%s carries acme's deployment", c.Name)
+		}
+	}
+	// A recompose keeps them as well.
+	if _, err := f.srv.recompose(context.Background(), []string{f.nodeID}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	a2, _ := nodeAssignment(t, f, f.nodeID)
+	for n, was := range before {
+		if got := platform(a2)[n]; got[0] != was[0] {
+			t.Errorf("%s after a recompose labelled %q, want %q", n, got[0], was[0])
+		}
+	}
+}
+
+// A deploy rechecks, inside its transaction, the backup settings of every
+// organisation whose apps the composed node carries: acme's Backups save
+// between the default organisation's input read and its transaction
+// refuses the deploy, and acme's recomposed jobs stand.
+func TestDeployRechecksOtherOrgsTargetsInTx(t *testing.T) {
+	f, acme := twoOrgs(t, true)
+	ctx := context.Background()
+	deployAs(t, f, acme.ID, "shop", acmeShopSpec, nil)
+	deployAs(t, f, org, "galerie", galerieSpec(t), galerieImages)
+	moved := config.TargetConf{Name: acmeNAS.Name, Repo: "sftp:acmenas:/moved", PasswordSecret: acmeNAS.PasswordSecret, Offbox: true}
+	hook := func() {
+		if _, err := f.srv.Service().SaveSettings(ctx, OwnerActor(acme.ID, SourceCLI), settingsRequest(t, map[string]any{
+			"backup.targets": []config.TargetConf{moved}}), false); err != nil {
+			t.Error(err)
+		}
+	}
+	f.srv.Service().beforeDeployTx.Store(&hook)
+	_, err := f.srv.Service().Deploy(ctx, OwnerActor(org, SourceCLI), "galerie", DeployRequest{Spec: galerieSpec(t), Images: galerieImages})
+	f.srv.Service().beforeDeployTx.Store(nil)
+	wantKind(t, "deploy after acme's Backups save", err, KindConflict)
+	const want = "the backup settings of an organisation sharing a node changed while app galerie was deploying; deploy again"
+	if err == nil || err.Error() != want {
+		t.Errorf("refusal %q, want %q", err, want)
+	}
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	var repos []string
+	for _, j := range a.Backups {
+		if j.Org != acme.ID {
+			continue
+		}
+		for _, tg := range j.Targets {
+			repos = append(repos, tg.Repo)
+		}
+	}
+	if !slices.Contains(repos, moved.Repo) || slices.Contains(repos, acmeNAS.Repo) {
+		t.Errorf("acme's job repos %v: want its saved target %s, not the old one", repos, moved.Repo)
+	}
+	// Deployed again, it goes through and keeps acme's save.
+	deployAs(t, f, org, "galerie", galerieSpec(t), galerieImages)
+	a, _ = nodeAssignment(t, f, f.nodeID)
+	for _, j := range a.Backups {
+		for _, tg := range j.Targets {
+			if j.Org == acme.ID && tg.Repo == acmeNAS.Repo {
+				t.Errorf("acme's job %s/%s back on its old target", j.App, j.Resource)
+			}
 		}
 	}
 }

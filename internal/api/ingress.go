@@ -33,7 +33,11 @@ type platform struct {
 	conf       config.IngressConf
 	nodeID     string // the ingress node; "" when there is none
 	deployment string
-	token      string // tunnel token; "" means no cloudflared yet
+	// keepDeployment: the platform containers and networks keep the
+	// deployment label they have in the node's stored assignment (a deploy
+	// of an organisation other than the default, deployment "").
+	keepDeployment bool
+	token          string // tunnel token; "" means no cloudflared yet
 	// telemetry places the telemetry containers; nil without telemetry.
 	telemetry *telemetryPlatform
 	// public is the public entry's route and pin in tunnel mode; nil while
