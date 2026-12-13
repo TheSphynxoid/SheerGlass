@@ -401,7 +401,12 @@ func stripDeployment(v any) any {
 // nodes report, the box's platform containers included, as v0.15.3 showed
 // an owner (every container of the organisation's online nodes' reports).
 // The report is the stored one where the fixture has it, plus every
-// container of the node's stored assignment running.
+// container of the node's stored assignment running. The fixture holds a
+// report for box alone (far never reported), so for far the assignment
+// stands in for what its agent would report: v0.15.3 showed an owner
+// every container a report named, and the agent runs exactly the
+// assignment's. The check is against dropping containers the default
+// organisation saw (its legacy apps' and the box's platform's).
 func TestUpgradeOverviewShowsTheSameContainers(t *testing.T) {
 	st, svc, _ := openV0153(t)
 	ctx := context.Background()

@@ -303,18 +303,9 @@ func (s *Service) reportedContainers(ctx context.Context, sc *store.Scoped, onli
 			unknown[r.NodeID] = true
 			continue
 		}
-		held, err := s.assignment(ctx, r.NodeID)
+		labels, err := s.assignmentLabels(ctx, r.NodeID)
 		if err != nil {
 			return nil, nil, err
-		}
-		labels := map[string]map[string]string{}
-		if held != nil {
-			for _, c := range held.Containers {
-				labels[c.Name] = c.Labels
-				if c.PriorName != "" {
-					labels[c.PriorName] = c.Labels
-				}
-			}
 		}
 		cs := slices.Clone(rep.Containers)
 		slices.SortFunc(cs, func(a, b ContainerState) int { return strings.Compare(a.Name, b.Name) })
@@ -325,6 +316,38 @@ func (s *Service) reportedContainers(ctx context.Context, sc *store.Scoped, onli
 		}
 	}
 	return out, unknown, nil
+}
+
+// assignmentLabels maps each container name of node nodeID's stored
+// assignment (and a pending rename's prior name) to its labels; empty for
+// a node with none. Only names and labels are decoded: the assignment's
+// sealed values and files are not.
+func (s *Service) assignmentLabels(ctx context.Context, nodeID string) (map[string]map[string]string, error) {
+	out := map[string]map[string]string{}
+	body, _, err := s.st.Assignment(ctx, nodeID)
+	if errors.Is(err, store.ErrNotFound) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var a struct {
+		Containers []struct {
+			Name      string            `json:"name"`
+			PriorName string            `json:"prior_name"`
+			Labels    map[string]string `json:"labels"`
+		} `json:"containers"`
+	}
+	if err := json.Unmarshal(body, &a); err != nil {
+		return nil, err
+	}
+	for _, c := range a.Containers {
+		out[c.Name] = c.Labels
+		if c.PriorName != "" {
+			out[c.PriorName] = c.Labels
+		}
+	}
+	return out, nil
 }
 
 // containerReader is what one handle may read of a node's reported
@@ -353,8 +376,8 @@ func (r containerReader) reads(name string, l map[string]string) (string, bool) 
 		o, a := l[resolve.LabelOrg], l[resolve.LabelApp]
 		return (o == "" || o == r.org) && (app == "" || a == "" || a == app)
 	}
-	if app := r.byName[name]; app != "" {
-		return app, agrees(app)
+	if app := r.byName[name]; app != "" && agrees(app) {
+		return app, true
 	}
 	if r.every && r.others[name] {
 		return "", agrees("")

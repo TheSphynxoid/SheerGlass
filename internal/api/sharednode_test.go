@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
@@ -308,5 +310,153 @@ func TestFollowNodeCapAcrossOrgs(t *testing.T) {
 	const want = "node box is already following 8 log streams; close one"
 	if kindOf(err) != KindConflict || err.Error() != want {
 		t.Fatalf("acme's follow: %v, want a conflict saying %q", err, want)
+	}
+}
+
+// backupResources are the resources of a's backup statuses, sorted.
+func backupResources(t *testing.T, f *fixture, a Actor) []string {
+	t.Helper()
+	bs, err := f.srv.Service().Backups(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, b := range bs {
+		out = append(out, b.Resource)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// tonightTotal is a's BackupNights total of tonight: how many backup jobs
+// it counts.
+func tonightTotal(t *testing.T, f *fixture, a Actor) int {
+	t.Helper()
+	ns, err := f.srv.Service().BackupNights(context.Background(), a, 1, time.Now())
+	if err != nil || len(ns) != 1 {
+		t.Fatalf("BackupNights: %+v %v", ns, err)
+	}
+	return ns[0].Total
+}
+
+// On the shared node acme has a backup job (files/data) the default
+// organisation has not: each organisation's backup strip and backups list
+// count and name its own jobs alone. An app-scoped member of acme's shop
+// reads its shop's containers, backups and logs, never acme's other app's
+// or the default organisation's shop of the same name.
+func TestSharedNodeBackupsAndAppScopedMember(t *testing.T) {
+	f, acme := sharedShops(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	deployAs(t, f, acme.ID, "files", strings.Replace(shopDataSpec, "name: shop", "name: files", 1), nil)
+	reportAll(t, f)
+	dOwner, aOwner := OwnerActor(org, SourceCLI), OwnerActor(acme.ID, SourceCLI)
+	aWeb := objName(t, f.st, acme.ID, "shop", "web")
+
+	if got := backupResources(t, f, dOwner); !slices.Equal(got, []string{"shop/data"}) {
+		t.Errorf("the default organisation's backups %v, want shop/data alone", got)
+	}
+	if got := backupResources(t, f, aOwner); !slices.Equal(got, []string{"files/data", "shop/data"}) {
+		t.Errorf("acme's backups %v, want files/data and shop/data", got)
+	}
+	if n := tonightTotal(t, f, dOwner); n != 1 {
+		t.Errorf("the default organisation's backup night counts %d jobs, want its 1", n)
+	}
+	if n := tonightTotal(t, f, aOwner); n != 2 {
+		t.Errorf("acme's backup night counts %d jobs, want its 2", n)
+	}
+
+	// dee: a deployer of acme's shop alone.
+	dee := memberActor(t, f.st, acme.ID, "dee", RoleDeployer)
+	dee.Access.Bindings = []authz.Binding{{Role: RoleDeployer,
+		Scope: authz.BindingScope{Kind: authz.ScopeApp, App: appIDOf(t, f.st, acme.ID, "shop")}}}
+	if got := reportedNames(t, f, dee); !slices.Equal(got, []string{aWeb}) {
+		t.Errorf("dee's containers %v, want %s alone", got, aWeb)
+	}
+	st, err := svc.AppContainerStates(ctx, dee)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st) != 1 || st["shop"].Running != 1 {
+		t.Errorf("dee's app states %+v, want shop's one container", st)
+	}
+	if got := backupResources(t, f, dee); !slices.Equal(got, []string{"shop/data"}) {
+		t.Errorf("dee's backups %v, want shop/data alone", got)
+	}
+	if n := tonightTotal(t, f, dee); n != 1 {
+		t.Errorf("dee's backup night counts %d jobs, want shop's 1", n)
+	}
+	if _, err := svc.App(ctx, dee, "files"); kindOf(err) != KindNotFound {
+		t.Errorf("dee's App(files): %v, want not found", err)
+	}
+	status, err := svc.Status(ctx, dee)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(status)
+	for _, s := range []string{"sg-shop-web", "files", ingress.CaddyName, telemetry.OtelName} {
+		if strings.Contains(string(b), s) {
+			t.Errorf("dee's status names %s", s)
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		rc, err := svc.Logs(ctx, dee, "shop", "", time.Hour, false)
+		if err == nil {
+			_, err = io.ReadAll(rc)
+			rc.Close()
+		}
+		done <- err
+	}()
+	r := nextLogs(t, f.node, f.nodeID)
+	if r.Org != acme.ID || len(r.Containers) != 1 || r.Containers[0].Name != aWeb {
+		t.Errorf("dee's log read %+v, want %s alone", r, aWeb)
+	}
+	if err := f.node.RefuseLogs(ctx, f.nodeID, r.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("dee's log read: %v", err)
+	}
+}
+
+// A recorded name the node's assignment labels with another organisation
+// or another app is not read under the record; an unlabelled one is; the
+// platform's are the default organisation's on every app alone.
+func TestContainerReaderLabelsVeto(t *testing.T) {
+	r := containerReader{org: "o1", byName: map[string]string{"sg-a-web": "a"}, others: map[string]bool{"sg-a-old": true}, every: true}
+	lab := func(o, app string) map[string]string {
+		return map[string]string{resolve.LabelOrg: o, resolve.LabelApp: app}
+	}
+	for _, c := range []struct {
+		what, name string
+		l          map[string]string
+		app        string
+		ok         bool
+	}{
+		{"own, labelled", "sg-a-web", lab("o1", "a"), "a", true},
+		{"own, not in the assignment", "sg-a-web", nil, "a", true},
+		{"own, unlabelled", "sg-a-web", map[string]string{}, "a", true},
+		{"labelled another organisation", "sg-a-web", lab("o2", "a"), "", false},
+		{"labelled another app", "sg-a-web", lab("o1", "b"), "", false},
+		{"other, own", "sg-a-old", lab("o1", "a"), "", true},
+		{"other, another organisation", "sg-a-old", lab("o2", "a"), "", false},
+		{"unrecorded", "sg-x", lab("o1", "a"), "", false},
+		{"platform, not the default's reader", "sg-caddy", lab("o1", resolve.PlatformApp), "", false},
+	} {
+		if app, ok := r.reads(c.name, c.l); ok != c.ok || app != c.app {
+			t.Errorf("%s: %q %v, want %q %v", c.what, app, ok, c.app, c.ok)
+		}
+	}
+	r.platform = true
+	if _, ok := r.reads("sg-caddy", lab("o1", resolve.PlatformApp)); !ok {
+		t.Error("the default organisation's reader does not read its platform container")
+	}
+	if _, ok := r.reads("sg-caddy", lab("o2", resolve.PlatformApp)); ok {
+		t.Error("a platform container labelled with another organisation is read")
+	}
+	r.every = false
+	if _, ok := r.reads("sg-a-old", nil); ok {
+		t.Error("a handle on some apps reads a container of no app")
 	}
 }
