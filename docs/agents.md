@@ -1384,7 +1384,10 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   confirmation). Anyone else gets 404. An operator invite needs a reason
   everywhere (`invite --platform --reason "..."`, the `reason` of
   `POST /v1/platform/invites`'s body), recorded in `invite.platform.create`.
-- API: `GET /v1/platform/orgs`, `GET /v1/platform/accounts`,
+- API: `GET /v1/platform/orgs` (`[{"slug","name","members":[{"account","role"}],"apps","usage"}]`;
+  from v0.16.0 a member's `role` is its access line, its bindings as one
+  string such as `"owner"` or `"deployer on shop, viewer on web"`, no
+  longer a single role name), `GET /v1/platform/accounts`,
   `PUT /v1/platform/accounts/{account}/operator` (body
   `{"on":true,"reason":"..."}`), `POST /v1/platform/accounts/{account}/unlock`
   and `POST /v1/platform/accounts/{account}/reset-totp` (body

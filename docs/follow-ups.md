@@ -765,6 +765,21 @@ listed.
   acts on it. Fix: clear it when per-organisation tunnels arrive, or show
   it as ignored.
 
+- **A2b final review leftovers (each small; fail closed or cosmetic).**
+  - `platformEnv` (and `applyRecompose`) match `telemetry.node` by name among all nodes, not the default organisation's granted ones: another organisation's node that later takes that name gets OTLP env pointing at no collector. Fix: pass the default organisation's granted nodes.
+  - `noteRenames` sets a node's rename flag back to true after a failed recompose (fail-safe: the poll answers 500 and retries). Fix: set it only once the recompose succeeds.
+  - A deploy's in-transaction backup re-check includes the default organisation even when no node is shared, so its backups save makes another organisation's deploy retry. Fix: check only organisations on the composed nodes.
+  - `recordedNames` fails on one unparsable fragment of a legacy app, which fails compose of its nodes and the Overview (fails closed). Fix: skip and log the bad fragment in `pin`.
+  - `Running` inspects every running container on each report (`startedAt`). Fine at today's scale; batch it if nodes grow.
+  - `zoneFor`, `assignedZoneDropped` and `AssignHost`'s apex loop compare a stored zone name without canonicalising it; a zone imported from a legacy config might not be canonical. Fix: canonicalise `z.Name` there.
+  - The name-taken refusal (`the Docker name of app X's ... is already another app's`) hints, inside one organisation, that some app holds a name. Fix: a neutral "is taken".
+  - One organisation's unreadable route state (a fragment or override that no longer parses) makes `tunnelHosts` fail and holds every tunnel update of the box. No API path stores such state. Fix: skip and log that organisation's routes.
+  - `registrar` falls back to `cfOverride`, a test seam (`Options.Cloudflare`), for every organisation. Fix: tests use `NewCloudflare`, or refuse both set.
+  - A non-default organisation's save of its (ignored) Cloudflare keys reports `effectReconnect`; `domain set` there says "Cloudflare is off" while its stored setting says on. Cosmetic.
+  - `TestVolumeUsageByRecordedName` does not test one organisation's names (volume use is already filtered by org and node); `TestDeployStatementsStayInScope` has assertions that can no longer fire. Fix: rename or tighten them.
+  - The `from` and `role` of `member.access` and `member.remove` now carry the access line, untested for an app-scoped member; the access line renders empty for a member whose only binding is on an app row that is gone (A2c deletes app rows). Fix: one assertion; handle it in A2c.
+  - `TestLogsHandlerCutsAClientThatReadsNothing` flaked three times under the branch's full `internal/api` load (the upload not cut within 15 s); it waits with `testwait` now but its cut still rests on a real socket write deadline, and the cause was not reproduced (0.3 s alone, 30 runs on one CPU). Fix: find the path that holds the upload, or drive the idle cut with the service's wait clock.
+
 ## Runs and jobs
 
 - **A run is delivered once.** If the agent takes a run and dies before it
