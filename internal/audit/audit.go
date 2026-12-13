@@ -336,7 +336,7 @@ func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, er
 // an app's: an entry from before app ids is matched to an app by name only
 // when its action is in none of these families.
 var OrgActionFamilies = []string{
-	"account", "approval", "auth", "dns", "invite", "member", "node", "oauth", "operator",
+	"account", "approval", "auth", "dns", "host", "invite", "member", "node", "oauth", "operator",
 	"org", "platform", "ps", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
 }
 
