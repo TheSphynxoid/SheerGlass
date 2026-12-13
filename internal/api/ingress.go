@@ -443,8 +443,14 @@ func hostsOutsideZones(zones []config.ZoneConf, ds []string) []string {
 }
 
 // unconfiguredWarning is the one warning of app's domains ds deployed with
-// Cloudflare off; it names every domain.
-func unconfiguredWarning(app string, ds []string) string {
+// Cloudflare off; it names every domain. Outside the default organisation
+// (def false), which cannot turn Cloudflare on (Service.cloudflare), it
+// does not ask for the Cloudflare settings.
+func unconfiguredWarning(app string, ds []string, def bool) string {
+	if !def {
+		return fmt.Sprintf("app %s exposes %s: tunnel routes and DNS were not set "+
+			"(only the box's organisation uses Cloudflare for now)", app, strings.Join(ds, ", "))
+	}
 	return fmt.Sprintf("app %s exposes %s but Cloudflare is off: tunnel routes and DNS were not set "+
 		"(set cloudflare.enabled, cloudflare.account_id, cloudflare.zones and cloudflare.api_token)",
 		app, strings.Join(ds, ", "))

@@ -601,7 +601,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	switch {
 	case len(newDomains) > 0 && cf == nil:
-		warnings = append(warnings, unconfiguredWarning(app, newDomains))
+		warnings = append(warnings, unconfiguredWarning(app, newDomains, a.Org == s.settings.DefaultOrg()))
 	case tun != nil:
 		warnings = append(warnings, tun.warnings...)
 		if tun.id != "" {

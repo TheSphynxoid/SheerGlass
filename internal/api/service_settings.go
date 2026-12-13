@@ -113,6 +113,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err != nil {
 		return SettingsResult{}, err
 	}
+	if err := s.checkCloudflareOn(a.Org, req.Values); err != nil {
+		return SettingsResult{}, err
+	}
 	proposed, _, err := s.ss.Propose(ctx, sc, req.Values)
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
@@ -286,6 +289,29 @@ func (s *Service) settingsBoundary(ctx context.Context, org string, values map[s
 		}
 		return serviceErr(KindConflict, "%s: node %s is not granted to the default organisation, whose grant carries the box's platform; "+
 			"an operator grants it first with sheerglass platform nodes grant %s %s", k.key, k.node, k.node, o.Slug)
+	}
+	return nil
+}
+
+// cloudflareOnOutsideDefault refuses turning Cloudflare on outside the
+// default organisation. It is the same for every such organisation and
+// names none of them, nor any zone.
+const cloudflareOnOutsideDefault = "cloudflare.enabled: only the box's organisation uses Cloudflare for now; " +
+	"an operator assigns this organisation a hostname in the box's zones (sheerglass platform hosts assign <host> --to <slug>)"
+
+// checkCloudflareOn refuses a save by org, outside the default
+// organisation, that sets cloudflare.enabled to true (KindInvalid): its
+// Cloudflare would publish to a tunnel no connector serves (cloudflare).
+// false, and every other Cloudflare key, save as before; a value that is
+// not a bool is left to Propose to refuse.
+func (s *Service) checkCloudflareOn(org string, values map[string]json.RawMessage) error {
+	raw, ok := values["cloudflare.enabled"]
+	if !ok || org == s.settings.DefaultOrg() {
+		return nil
+	}
+	var on bool
+	if json.Unmarshal(raw, &on) == nil && on {
+		return serviceErr(KindInvalid, "%s", cloudflareOnOutsideDefault)
 	}
 	return nil
 }
@@ -830,6 +856,10 @@ func (s *Service) registrar(org string, snap *settings.Snapshot) (ingress.Cloudf
 	}
 	if cf := s.cloudflare(org, snap); cf != nil {
 		return cf, nil
+	}
+	if s.cfOverride != nil {
+		// The test client stands in for every organisation's token.
+		return s.cfOverride, nil
 	}
 	if s.newCF == nil {
 		return nil, errors.New("cloudflare: this server has no Cloudflare client")

@@ -229,7 +229,8 @@ func (s *Service) clientsFor(org string, snap *settings.Snapshot) *orgClients {
 	if snap.Telemetry.Node != "" {
 		c.telq = telemetry.NewQuery(snap.Telemetry)
 	}
-	if s.newCF != nil && snap.Cloudflare.Enabled {
+	// Only the default organisation's Cloudflare publishes (cloudflare).
+	if s.newCF != nil && snap.Cloudflare.Enabled && org == s.settings.DefaultOrg() {
 		c.cf = s.newCF(snap.Cloudflare, org)
 	}
 	s.clients[org] = c
@@ -244,7 +245,19 @@ func (s *Service) telemetryQuery(org string, snap *settings.Snapshot) *telemetry
 
 // cloudflare returns the Cloudflare client of org's settings snap, nil when
 // Cloudflare is off. Options.Cloudflare, when set, overrides it.
+//
+// It is nil for every organisation but the default, whatever its stored
+// settings say: until organisations have tunnels of their own, the box's
+// one tunnel and connector are the default organisation's, so another
+// organisation's Cloudflare would publish records and routes to a tunnel
+// no connector serves. Turning it on there is refused (SaveSettings); a
+// stored "on" from before v0.16.0 is ignored (logged at start-up) and
+// nothing is withdrawn from that account. Reading and deleting its own
+// records (the DNS page, dns delete, the zone picker) go through registrar.
 func (s *Service) cloudflare(org string, snap *settings.Snapshot) ingress.Cloudflare {
+	if org != s.settings.DefaultOrg() {
+		return nil
+	}
 	if s.cfOverride != nil {
 		return s.cfOverride
 	}

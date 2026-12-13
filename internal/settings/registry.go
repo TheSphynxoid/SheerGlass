@@ -233,7 +233,9 @@ var registry = []Entry{
 		Key: "cloudflare.enabled", Title: "Use Cloudflare", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect, System: true,
 		Type: "bool", Default: false, Example: "true",
 		Explain: "Turns on Cloudflare: deploys then create tunnel routes and DNS records for exposed domains. " +
-			"When it is off, exposed domains still deploy, with a warning that routes and DNS were not set.",
+			"When it is off, exposed domains still deploy, with a warning that routes and DNS were not set. " +
+			"Only the default organisation turns it on, until organisations have tunnels of their own: " +
+			"another organisation is served hostnames an operator assigns it in the box's zones.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.Cloudflare.Enabled = v }),
 	def(Entry{
 		Key: "cloudflare.account_id", Title: "Account ID", Group: GroupCloudflare, Scope: ScopeOrg, Apply: ApplyReconnect, System: true,

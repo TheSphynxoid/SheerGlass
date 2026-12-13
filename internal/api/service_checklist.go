@@ -27,7 +27,8 @@ type ChecklistItem struct {
 //   - recovery-key: the recovery key confirmed;
 //   - cloudflare: cloudflare.enabled with the account, the zone and the
 //     token all set (the settings snapshot refuses "on" without them, so
-//     this is the snapshot's own rule);
+//     this is the snapshot's own rule); only in the default organisation,
+//     the one that may turn Cloudflare on;
 //   - offbox-backup: backup.self_target names an off-box target;
 //   - telemetry: telemetry.enabled;
 //   - registry-login: at least one node, and every node reports its Docker
@@ -116,6 +117,11 @@ func (s *Service) Checklist(ctx context.Context, a Actor) ([]ChecklistItem, erro
 	}
 	out := make([]ChecklistItem, 0, len(settings.ChecklistIDs))
 	for _, id := range settings.ChecklistIDs {
+		if id == settings.ChecklistCloudflare && org != s.settings.DefaultOrg() {
+			// Only the box's organisation turns Cloudflare on (cloudflare):
+			// elsewhere the step could never be done.
+			continue
+		}
 		it := items[id]
 		it.ID = id
 		it.Dismissable = settings.ChecklistDismissable(id)

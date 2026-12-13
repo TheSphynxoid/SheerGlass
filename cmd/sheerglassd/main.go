@@ -650,6 +650,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	if _, err := holder.For(ctx, cfg.OrgDefault); err != nil {
 		return nil, err
 	}
+	logIgnoredCloudflare(ctx, st, holder, cfg.OrgDefault, logw)
 	opts := api.Options{
 		Store: st, Audit: log, Vault: vault, Data: newDataDriver(system, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
@@ -674,6 +675,31 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		opts.EdgeGatewaysFile = filepath.Join(cfg.StateDir, api.EdgeGatewaysFile)
 	}
 	return &server{cfg: cfg, st: st, holder: holder, opts: opts, master: append([]byte(nil), master...)}, nil
+}
+
+// logIgnoredCloudflare logs one line for each organisation but def whose
+// stored settings have cloudflare.enabled on (a box upgraded with one):
+// only the default organisation's Cloudflare publishes until organisations
+// have tunnels of their own (api's Service.cloudflare), and nothing is
+// withdrawn from the others' accounts. The line names the organisation's
+// slug only, never its token or account. An organisation whose settings
+// cannot be read is skipped: its first use reports it.
+func logIgnoredCloudflare(ctx context.Context, st *store.Store, holder *settings.Holder, def string, logw io.Writer) {
+	orgs, err := st.Orgs(ctx)
+	if err != nil {
+		fmt.Fprintf(logw, "sheerglassd: list the organisations to check their Cloudflare settings: %v\n", err)
+		return
+	}
+	for _, o := range orgs {
+		if o.ID == def {
+			continue
+		}
+		snap, err := holder.For(ctx, o.ID)
+		if err != nil || !snap.Cloudflare.Enabled {
+			continue
+		}
+		fmt.Fprintf(logw, "sheerglassd: organisation %s has cloudflare.enabled on; it is ignored until per-organisation tunnels exist\n", o.Slug)
+	}
 }
 
 // systemVault is the vault for SheerGlass's own parts that name an

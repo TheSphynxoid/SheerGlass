@@ -347,6 +347,18 @@ listed.
   organisations listed before stays in both until the other one clears
   its list. Fix: the pre-release box check lists them; the other
   organisation saves an empty list.
+- **Only the default organisation turns Cloudflare on (v0.16.0).** Until
+  organisations have tunnels of their own, `cloudflare.enabled: true` is
+  refused outside the default organisation, and a stored "on" there (from
+  before v0.16.0) is ignored and logged at start-up; what that
+  organisation published before stays in its Cloudflare account, and
+  nothing removes it. Its deploys outside assigned hosts are refused
+  anyway (assigned hosts only), and a deploy of an assigned host warns
+  that its tunnel routes and DNS were not set until A2b Task 13 publishes
+  assigned hosts through the box's tunnel. Fix: per-organisation tunnels, with custom
+  domains or the first organisation that brings its own Cloudflare
+  account. The pre-release box check confirms only the default
+  organisation has Cloudflare on.
 - **The subnet refusal tells a deployer a node is shared.** `network <n>
   pins <subnet>, which overlaps a network of another organisation on node
   <node>` says that some other organisation has a network in that range

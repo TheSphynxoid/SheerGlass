@@ -1350,6 +1350,25 @@ takes effect only once a node of that name is granted to the default
 organisation (a node of that name registered under another organisation's
 join token never runs the box's platform).
 
+**Upgrading to v0.16.0 (Cloudflare is the default organisation's).** Until
+organisations have tunnels of their own, only the default organisation
+turns `cloudflare.enabled` on. Another organisation's save of it as `true`
+(a dry run too) is refused with `cloudflare.enabled: only the box's
+organisation uses Cloudflare for now; an operator assigns this organisation
+a hostname in the box's zones (sheerglass platform hosts assign <host> --to
+<slug>)`; `false` and its other Cloudflare keys save as before. Another
+organisation's own Cloudflare publishing stops: an organisation whose
+stored settings already have it on is treated as off, and `sheerglassd`
+logs `organisation <slug> has cloudflare.enabled on; it is ignored until
+per-organisation tunnels exist` at each start. Its deploys and `domain set`
+ensure no tunnel, put no route and write no record in its account, and
+store no tunnel token; a deploy with a domain warns `tunnel routes and DNS
+were not set (only the box's organisation uses Cloudflare for now)`.
+Nothing is withdrawn either: records, tunnels and routes it published
+before stay in its Cloudflare account until it deletes them. Its DNS page, `sheerglass dns delete` and the zone picker still read
+and delete in its own account with its token. Its first-run checklist has
+no Cloudflare step. The default organisation's Cloudflare works as before.
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
@@ -1849,7 +1868,7 @@ Example: `false`
 
 Use Cloudflare. Type: bool. Default: `false`. Scope: org. Applies: reconnect.
 
-Turns on Cloudflare: deploys then create tunnel routes and DNS records for exposed domains. When it is off, exposed domains still deploy, with a warning that routes and DNS were not set.
+Turns on Cloudflare: deploys then create tunnel routes and DNS records for exposed domains. When it is off, exposed domains still deploy, with a warning that routes and DNS were not set. Only the default organisation turns it on, until organisations have tunnels of their own: another organisation is served hostnames an operator assigns it in the box's zones.
 
 System setting in the default organisation: an operator saves it there.
 

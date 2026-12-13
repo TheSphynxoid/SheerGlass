@@ -19,8 +19,8 @@ import (
 )
 
 // acmeShopSpec is acme's shop: web exposed on shop.acme.test (a host
-// twoOrgs assigns to acme, in acme's own zone of the test Cloudflare, which
-// until A2b Task 11 serves every organisation), mounting the volume files.
+// twoOrgs assigns to acme; the test Cloudflare serves only the default
+// organisation since A2b Task 11), mounting the volume files.
 const acmeShopSpec = `name: shop
 services:
   web:
