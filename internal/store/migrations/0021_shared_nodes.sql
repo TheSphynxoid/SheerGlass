@@ -22,7 +22,7 @@ CREATE TABLE objects (
 -- The names stored fragments already use. A name not starting with
 -- sg-<app>- is left out. Two legacy names can be one name (app a's b-c and
 -- app a-b's c are both sg-a-b-c): the first is kept, the other skipped
--- (the store logs it at start) and recorded at its app's next deploy.
+-- (the store logs it at start): it keeps its legacy name, not recorded.
 INSERT OR IGNORE INTO objects (org_id, app_id, kind, ref, name, origin, created_at)
 SELECT DISTINCT a.org_id, a.id, o.kind, substr(o.name, length('sg-' || a.name || '-') + 1), o.name, 'migration',
     CAST(strftime('%s','now') AS INTEGER) * 1000000000
