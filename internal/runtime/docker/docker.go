@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,6 +167,20 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			managed[containerName(c)] = c
 		}
 	}
+	// The renames asked for (PriorName), each from the managed container
+	// that has the name now; it holds the wanted name's ports too.
+	byName := map[string]container.Summary{}
+	for _, c := range all {
+		byName[containerName(c)] = c
+	}
+	renames := map[string]container.Summary{} // wanted name -> its container now
+	holders := maps.Clone(managed)
+	for _, c := range cs {
+		if s, ok := renameSource(c, byName, d.Selector); ok {
+			renames[c.Name] = s
+			holders[c.Name] = s
+		}
+	}
 
 	plans, err := d.planNetworks(ctx, a.Networks, nets.Items)
 	if err != nil {
@@ -210,7 +225,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err := checkStaticIPs(cs, a.Networks); err != nil {
 		return err
 	}
-	if err := checkPorts(ctx, all, portsToCheck(cs, managed)); err != nil {
+	if err := checkPorts(ctx, all, portsToCheck(cs, holders)); err != nil {
 		return err
 	}
 	images := map[string]string{}
@@ -276,6 +291,21 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		return err
 	}
 
+	// A container whose name changes is renamed live, before anything is
+	// decided: it keeps running, its id and its state, and is then decided
+	// on as any kept container. One whose rename fails keeps its old name,
+	// keeps running, and is neither created nor removed in this apply.
+	held := d.renameAll(ctx, cs, renames, byName, managed, files, event)
+	if len(held) > 0 {
+		d.mu.Lock()
+		for name, prior := range held {
+			if chk, ok := checks[name]; ok {
+				d.checks[prior] = chk
+			}
+		}
+		d.mu.Unlock()
+	}
+
 	// The networks a kept container may leave: the managed ones, every
 	// one of which still exists (stale ones go only after the containers).
 	managedNets := maps.Clone(wantNet)
@@ -291,6 +321,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// What becomes of each container is decided before anything changes.
 	steps := make([]step, len(cs))
 	for i, c := range cs {
+		if _, ok := held[c.Name]; ok {
+			steps[i] = step{act: actKeep, held: true}
+			continue
+		}
 		var ex *container.Summary
 		if s, ok := managed[c.Name]; ok {
 			ex = &s
@@ -331,7 +365,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	for i, c := range cs {
 		fset, ok := files[c.Name]
 		st := steps[i]
-		if !ok || st.roll {
+		if !ok || st.roll || st.held {
 			continue
 		}
 		if st.act == actKeep || st.act == actStart {
@@ -351,6 +385,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	for i, c := range cs {
 		act, why, ex := steps[i].act, steps[i].why, steps[i].ex
+		if steps[i].held {
+			continue
+		}
 		if act == actKeep || act == actStart {
 			if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
 				return err
@@ -361,9 +398,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 		var deps []string
 		for _, dep := range c.DependsOn {
-			if inAssignment[dep] {
-				deps = append(deps, dep)
+			if prior, ok := held[dep]; ok {
+				dep = prior // it runs under its old name
+			} else if !inAssignment[dep] {
+				continue
 			}
+			deps = append(deps, dep)
 		}
 		if err := d.waitReady(ctx, c.Name, deps); err != nil {
 			return &containerErr{c.Name, err}
@@ -431,12 +471,68 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 
 // step is what apply does with one container: act (why), rolled
 // start-first when roll, else for actRecreate stop-first (mode). ex is the
-// managed container holding its name, nil for none.
+// managed container holding its name, nil for none. held is a container
+// whose rename failed: nothing is done with it in this apply.
 type step struct {
 	act       action
 	why, mode string
 	roll      bool
+	held      bool
 	ex        *container.Summary
+}
+
+// renameAll renames each container in renames (wanted name -> the
+// container that has its old name, as listed) to its wanted name, live,
+// with ContainerRename only: nothing is stopped, created or removed. A
+// renamed container takes its place in managed under the wanted name, and
+// its files directory, named after its old name, stays its own (files).
+//
+// A rename is not made, and the container keeps its old name and runs,
+// when renameBlocked says so or Docker refuses it; each such container is
+// returned (wanted name -> the name it keeps) for the apply to leave
+// alone, and reported in an event. A container gone since the listing (a
+// recreated network removed it) is not renamed: its wanted name is then
+// created as usual, unless the name is held by another container, when it
+// too is left alone.
+func (d *Driver) renameAll(ctx context.Context, cs []model.Container, renames map[string]container.Summary,
+	byName map[string]container.Summary, managed map[string]container.Summary, files map[string]fileSet,
+	event func(string, ...any)) map[string]string {
+	held := map[string]string{}
+	for _, c := range cs {
+		listed, ok := renames[c.Name]
+		if !ok {
+			continue
+		}
+		prior := containerName(listed)
+		why := renameBlocked(c, listed, byName, d.Selector)
+		s, still := managed[prior]
+		if !still || s.ID != listed.ID {
+			if why != "" {
+				event("container %s was not created: rename to it was not possible: %s", c.Name, why)
+				held[c.Name] = c.Name
+			}
+			continue
+		}
+		if why == "" {
+			if _, err := d.cli.ContainerRename(ctx, s.ID, client.ContainerRenameOptions{NewName: c.Name}); err != nil {
+				why = err.Error()
+			}
+		}
+		if why != "" {
+			event("container %s kept its name: rename to %s failed: %s", prior, c.Name, why)
+			held[c.Name] = prior
+			continue
+		}
+		delete(managed, prior)
+		s.Names = []string{"/" + c.Name}
+		managed[c.Name] = s
+		if fset, ok := files[c.Name]; ok {
+			fset.priorDir = filepath.Join(filepath.Dir(fset.dir), prior)
+			files[c.Name] = fset
+		}
+		event("renamed container %s to %s", prior, c.Name)
+	}
+	return held
 }
 
 // recoverLeftovers adopts or removes the unfinished roll containers among
@@ -1516,6 +1612,9 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 			Name: containerName(c), State: string(c.State),
 			ConfigHash: c.Labels[resolve.LabelConfigHash], Labels: maps.Clone(c.Labels),
 		}
+		if c.State == container.StateRunning {
+			o.StartedAt = d.startedAt(ctx, c.ID)
+		}
 		if c.Health != nil && c.Health.Status != container.NoHealthcheck {
 			o.Health = string(c.Health.Status)
 		} else if chk, ok := checks[o.Name]; ok && c.State == container.StateRunning {
@@ -1528,6 +1627,21 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+// startedAt is when running container id last started, from inspect; zero
+// when it cannot be told (gone since the listing, an engine error, or a
+// time Docker leaves unset). It never fails the listing.
+func (d *Driver) startedAt(ctx context.Context, id string) time.Time {
+	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil || r.Container.State == nil || !r.Container.State.Running {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, r.Container.State.StartedAt)
+	if err != nil || t.Year() <= 1 {
+		return time.Time{}
+	}
+	return t
 }
 
 // observe fills rep.Containers with what runs now and ties err to the

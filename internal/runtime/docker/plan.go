@@ -84,7 +84,9 @@ func order(cs []model.Container) ([]model.Container, error) {
 // wants that already exists without being managed: SheerGlass never takes
 // over, replaces or removes an object it does not own. A run container is
 // outside reconcile: it is no conflict under its own name and, under a
-// wanted name, is reported rather than replaced.
+// wanted name, is reported rather than replaced. A container whose wanted
+// name is the target of a rename (renameSource) is no conflict either:
+// that rename fails instead, and the container keeps its name and runs.
 func nameConflicts(a *model.Assignment, cs []container.Summary, ns []network.Summary, selector map[string]string) error {
 	byName := map[string]container.Summary{}
 	for _, c := range cs {
@@ -93,8 +95,10 @@ func nameConflicts(a *model.Assignment, cs []container.Summary, ns []network.Sum
 	var msgs []string
 	for _, c := range a.Containers {
 		ex, ok := byName[c.Name]
+		_, renamed := renameSource(c, byName, selector)
 		switch {
 		case !ok:
+		case renamed:
 		case !isManaged(ex.Labels, selector):
 			msgs = append(msgs, fmt.Sprintf("container %s exists and is not managed by SheerGlass", c.Name))
 		case isRun(ex.Labels):
@@ -112,6 +116,60 @@ func nameConflicts(a *model.Assignment, cs []container.Summary, ns []network.Sum
 		return errors.New(strings.Join(msgs, "; ") + "; rename or remove it by hand")
 	}
 	return nil
+}
+
+// renameSource is the container c is renamed from: the managed container,
+// not a run, named c.PriorName, of c's own app, service and resource, and
+// true. With no pending rename (PriorName unset or c.Name), no such
+// container, or a managed container already named c.Name, it is false:
+// c is then decided on as usual.
+func renameSource(c model.Container, byName map[string]container.Summary, selector map[string]string) (container.Summary, bool) {
+	if c.PriorName == "" || c.PriorName == c.Name {
+		return container.Summary{}, false
+	}
+	if ex, ok := byName[c.Name]; ok && isManaged(ex.Labels, selector) && !isRun(ex.Labels) {
+		return container.Summary{}, false
+	}
+	s, ok := byName[c.PriorName]
+	if !ok || !isManaged(s.Labels, selector) || isRun(s.Labels) {
+		return container.Summary{}, false
+	}
+	return s, true
+}
+
+// sameObject reports whether a container labelled have is the one c's
+// labels (want) describe: the same app, service and resource, and the
+// same organisation when both say. A managed container under c's
+// PriorName that is not is never renamed to c's name.
+func sameObject(have, want map[string]string) bool {
+	for _, k := range []string{resolve.LabelApp, resolve.LabelService, resolve.LabelResource} {
+		if have[k] != want[k] {
+			return false
+		}
+	}
+	if have[resolve.LabelApp] == "" {
+		return false
+	}
+	ho, wo := have[resolve.LabelOrg], want[resolve.LabelOrg]
+	return ho == "" || wo == "" || ho == wo
+}
+
+// renameBlocked is why the rename of the managed container s to c.Name
+// cannot be made, from the containers listed (byName), or "" when it can:
+// s is not c's (sameObject), or another container, which SheerGlass does
+// not manage or is a run, holds the name. Docker is then not asked: s
+// keeps its name and runs.
+func renameBlocked(c model.Container, s container.Summary, byName map[string]container.Summary, selector map[string]string) string {
+	if !sameObject(s.Labels, c.Labels) {
+		return "it is not the same service's container"
+	}
+	if ex, ok := byName[c.Name]; ok {
+		if isRun(ex.Labels) && isManaged(ex.Labels, selector) {
+			return "a run container holds that name"
+		}
+		return "a container SheerGlass does not manage holds that name"
+	}
+	return ""
 }
 
 type action int
@@ -215,11 +273,15 @@ func decide(c model.Container, ex *container.Summary, imageID string, force bool
 // stale lists the managed containers that the assignment does not want,
 // except those whose id is in skip (adopted under a wanted name, or
 // already removed, since cs was listed). Run containers are never stale:
-// only the Run methods remove them.
+// only the Run methods remove them. Nor is a container under a wanted
+// container's PriorName: a rename that failed leaves it running there.
 func stale(cs []container.Summary, want []model.Container, selector map[string]string, skip map[string]bool) []container.Summary {
 	wanted := map[string]bool{}
 	for _, c := range want {
 		wanted[c.Name] = true
+		if c.PriorName != "" {
+			wanted[c.PriorName] = true
+		}
 	}
 	var out []container.Summary
 	for _, c := range cs {

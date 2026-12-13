@@ -22,6 +22,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
@@ -160,8 +161,30 @@ func runCreateOptions(spec runtime.RunSpec, dataRoot string, selector map[string
 			nc.EndpointsConfig[n] = &network.EndpointSettings{}
 		}
 	}
-	name := "sg-" + app + "_run_" + strings.TrimPrefix(spec.ID, "rn-")
-	return client.ContainerCreateOptions{Name: name, Config: cfg, HostConfig: hc, NetworkingConfig: nc}, dirs, nil
+	return client.ContainerCreateOptions{Name: runName(c.Name, app, spec.ID), Config: cfg, HostConfig: hc, NetworkingConfig: nc}, dirs, nil
+}
+
+// runPrefix is an organisation prefix in a run container's name.
+var runPrefix = regexp.MustCompile(`^[a-z0-9]{6}$`)
+
+// runName is the name of run id's container of app: the server's (given,
+// RunSpec.Container.Name) when it is names.Run(prefix, app, id) for an
+// organisation prefix or the legacy form, else the legacy form. Nothing
+// finds a run container by this name: the Run methods find it by its
+// LabelRun label.
+func runName(given, app, id string) string {
+	legacy := names.Run("", app, id)
+	if given == legacy {
+		return given
+	}
+	// names.Run(p, app, id) is "sg-" + p + "-" + the legacy name's rest.
+	rest, _ := strings.CutPrefix(legacy, "sg-")
+	if p, ok := strings.CutSuffix(given, "-"+rest); ok {
+		if p, ok := strings.CutPrefix(p, "sg-"); ok && runPrefix.MatchString(p) && given == names.Run(p, app, id) {
+			return given
+		}
+	}
+	return legacy
 }
 
 // StartRun creates and starts spec's run container. Every check runs before

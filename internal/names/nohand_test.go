@@ -12,10 +12,7 @@ import (
 
 // nameByHandAllowed are the files still allowed to build a name from "sg-",
 // each with its reason.
-var nameByHandAllowed = map[string]string{
-	// Root code: the run container's name moves to RunSpec in Task 3 of A2b.
-	"internal/runtime/docker/run.go": "root code; its run name comes from the server in the next change",
-}
+var nameByHandAllowed = map[string]string{}
 
 // TestNoNameBuiltByHand: no code outside this package builds an object's
 // name by concatenating onto "sg-".

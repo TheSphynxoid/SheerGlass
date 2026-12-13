@@ -89,8 +89,11 @@ var ErrNoRunContainer = errors.New("no such run container")
 // RunSpec is one run to start: the service's container adjusted by the
 // control plane (Cmd set; ports, health, aliases and files cleared), the
 // networks and volumes it uses, and when it must end. The container's
-// sheerglass.app label names its app. Container.Env carries secret
-// values: it goes to the engine and nowhere else.
+// sheerglass.app label names its app; Container.Name is its name from the
+// server (names.Run), used when it is that form for the run's app and id.
+// The Run methods find a run's container by its sheerglass.run label,
+// never by its name. Container.Env carries secret values: it goes to the
+// engine and nowhere else.
 type RunSpec struct {
 	ID        string // "rn-<hex>"
 	Container model.Container
@@ -110,9 +113,12 @@ type RunContainer struct {
 
 // Observed is one managed container as the engine sees it. Error is built
 // from engine error messages only, never from env or secret values.
+// StartedAt is when the running container last started (zero when it is
+// not running): a live rename leaves it unchanged.
 type Observed struct {
 	Name, State, Health, ConfigHash, Error string
 	Labels                                 map[string]string
+	StartedAt                              time.Time
 }
 
 // Report is the outcome of an Apply.

@@ -858,3 +858,64 @@ func TestAppLeavesItsCurrentNodeWhenPlacementExcludesIt(t *testing.T) {
 		t.Fatalf("assignments on %v, want only %s", slices.Collect(maps.Keys(as)), dcNode.ID)
 	}
 }
+
+// TestPriorNameLeavesHashes: a pending rename changes no container, so
+// neither config hash moves with PriorName.
+func TestPriorNameLeavesHashes(t *testing.T) {
+	c := goldenContainer()
+	c.PriorName = "sg-old-name"
+	if err := SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	if c.ConfigHash != goldenConfigHash {
+		t.Errorf("legacy hash moved with PriorName: %s, want the golden %s", c.ConfigHash, goldenConfigHash)
+	}
+	with, without := goldenContainer(), goldenContainer()
+	with.PriorName = "sg-old-name"
+	if a, b := mustDeploy(t, with), mustDeploy(t, without); a != b {
+		t.Errorf("deploy hash moved with PriorName: %s, want %s", a, b)
+	}
+}
+
+// TestResolveSetsPriorName: a recorded container name with a pending
+// rename names the container by its target and carries its current name
+// as PriorName, a service's and a resource's alike; the others carry none.
+func TestResolveSetsPriorName(t *testing.T) {
+	in := input(t)
+	nm, err := names.NewTable("k3f9q2", "galerie", []names.Recorded{
+		{Kind: names.Container, Ref: "api", Name: "sg-galerie-api", NextName: "sg-k3f9q2-galerie-api"},
+		{Kind: names.Container, Ref: "db", Name: "sg-galerie-db", NextName: "sg-k3f9q2-galerie-db"},
+		{Kind: names.Container, Ref: "web", Name: "sg-galerie-web"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Names = nm
+	as, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := as["n1"]
+	if c := container(t, a, "sg-k3f9q2-galerie-api"); c.PriorName != "sg-galerie-api" {
+		t.Errorf("api prior name %q", c.PriorName)
+	}
+	if c := container(t, a, "sg-k3f9q2-galerie-db"); c.PriorName != "sg-galerie-db" {
+		t.Errorf("db prior name %q", c.PriorName)
+	}
+	if c := container(t, a, "sg-galerie-web"); c.PriorName != "" {
+		t.Errorf("web prior name %q, want none", c.PriorName)
+	}
+}
+
+// TestResolveNeedsNames: a nil names table is an error, never a silent
+// legacy form.
+func TestResolveNeedsNames(t *testing.T) {
+	in := input(t)
+	in.Names = nil
+	if _, _, err := Resolve(context.Background(), in); err == nil {
+		t.Error("resolved without a names table")
+	}
+	if _, err := ServiceContainer(context.Background(), in, "api"); err == nil {
+		t.Error("ServiceContainer without a names table")
+	}
+}

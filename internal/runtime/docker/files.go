@@ -34,10 +34,14 @@ import (
 // Once a roll is done, and at the end of each apply (sweepFiles), the
 // directories of a container that nothing mounts any more are removed.
 
-// fileSet is where a container's files are written and mounted.
+// fileSet is where a container's files are written and mounted. priorDir
+// is the plain directory of the name a container had before a live rename
+// in this apply: the renamed container still mounts it, and it is still
+// that container's own.
 type fileSet struct {
-	dir     string // host directory
-	mountAt string // container directory
+	dir      string // host directory
+	mountAt  string // container directory
+	priorDir string
 }
 
 // rollDir is the files directory of a roll's new container: fset.dir with
@@ -50,17 +54,26 @@ func (fset fileSet) rollDir(suffix string) fileSet {
 }
 
 // ownDir reports whether src is one of the files directories of the
-// container whose plain directory is dir: dir itself, or dir@<suffix>.
+// container whose plain directory is dir (or, renamed in this apply,
+// priorDir): that directory itself, or it with "@<suffix>".
 func (fset fileSet) ownDir(src string) bool {
 	if fset.dir == "" {
 		return false
 	}
 	src = filepath.Clean(src)
-	if src == fset.dir {
-		return true
+	for _, dir := range []string{fset.dir, fset.priorDir} {
+		if dir == "" {
+			continue
+		}
+		if src == dir {
+			return true
+		}
+		rest, ok := strings.CutPrefix(src, dir+"@")
+		if ok && rest != "" && !strings.ContainsAny(rest, `/\`) {
+			return true
+		}
 	}
-	rest, ok := strings.CutPrefix(src, fset.dir+"@")
-	return ok && rest != "" && !strings.ContainsAny(rest, `/\`)
+	return false
 }
 
 // mountedDir is fset with dir set to the files directory mounted at

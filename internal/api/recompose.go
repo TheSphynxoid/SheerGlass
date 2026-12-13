@@ -201,7 +201,13 @@ func keepDeployments(old, a *model.Assignment) {
 	}
 	for i := range a.Containers {
 		c := &a.Containers[i]
-		if j := slices.IndexFunc(old.Containers, func(o model.Container) bool { return o.Name == c.Name }); j >= 0 {
+		j := slices.IndexFunc(old.Containers, func(o model.Container) bool { return o.Name == c.Name })
+		if j < 0 && c.PriorName != "" {
+			// Being renamed: the container is the one stored under its
+			// prior name.
+			j = slices.IndexFunc(old.Containers, func(o model.Container) bool { return o.Name == c.PriorName })
+		}
+		if j >= 0 {
 			keep(c.Labels, old.Containers[j].Labels)
 		}
 	}
@@ -233,7 +239,8 @@ func confirmPlatformRemoval(old, a *model.Assignment) {
 
 // diffAssignments compares old and a, the composed assignment of node:
 // containers by name and config hash, and the backup jobs, networks and
-// volumes as wholes.
+// volumes as wholes. A container being renamed is compared with the one
+// stored under its PriorName: a rename alone is no change.
 func diffAssignments(node string, old, a *model.Assignment) (NodeEffect, error) {
 	e := NodeEffect{Node: node}
 	po, pa := plainView(old), plainView(a)
@@ -245,6 +252,11 @@ func diffAssignments(node string, old, a *model.Assignment) (NodeEffect, error) 
 	for _, c := range a.Containers {
 		seen[c.Name] = true
 		h, ok := oldHash[c.Name]
+		if !ok && c.PriorName != "" {
+			if h, ok = oldHash[c.PriorName]; ok {
+				seen[c.PriorName] = true
+			}
+		}
 		switch {
 		case !ok:
 			e.Started = append(e.Started, c.Name)

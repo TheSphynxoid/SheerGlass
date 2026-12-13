@@ -52,8 +52,10 @@ type Input struct {
 	Sizes   map[string]config.Size
 	// Names is the app's names table: every container, volume and
 	// network name comes from it (recorded names are kept; new ones are
-	// remembered as made, for the deploy to record). The server always
-	// sets it; nil (tests) names every object in the legacy form.
+	// remembered as made, for the deploy to record). It is required: a
+	// nil Names is an error, never a silent legacy form. A container whose
+	// recorded name has a pending rename is named by its target and
+	// carries its current name as PriorName (Table.Prior).
 	Names *names.Table
 	Vault SecretSource
 	Data  data.Driver
@@ -153,9 +155,7 @@ func Resolve(ctx context.Context, in Input) (map[string]*model.Assignment, map[s
 // newResolver checks in and returns its resolver.
 func newResolver(ctx context.Context, in Input) (*resolver, error) {
 	if in.Names == nil {
-		// Tests that name nothing they check (the agent's among them)
-		// leave Names out: the legacy form, recording nothing.
-		in.Names = names.NewLegacyTable(in.App.Name, nil)
+		return nil, fmt.Errorf("resolve %s: no names table", in.App.Name)
 	}
 	if in.Names.App() != in.App.Name {
 		return nil, fmt.Errorf("resolve %s: the names table is %s's", in.App.Name, in.Names.App())
@@ -307,7 +307,11 @@ func (r *resolver) prepareResource(rn string, a *model.Assignment, users []strin
 		}
 		r.outputs[rn] = outs
 		nets := r.resourceNetworks(users)
+		prior := r.in.Names.Prior(names.Container, rn)
 		for _, c := range cs {
+			if prior != "" && c.Name == r.in.Names.Name(names.Container, rn) {
+				c.PriorName = prior
+			}
 			c.Labels = r.labels(c.Labels, LabelResource, rn)
 			c.Update = model.UpdateStopFirst
 			if len(c.Networks) == 0 {
@@ -613,6 +617,7 @@ func (r *resolver) service(sn string) (model.Container, []EnvVar, error) {
 
 	c := model.Container{
 		Name:      r.in.Names.Name(names.Container, sn),
+		PriorName: r.in.Names.Prior(names.Container, sn),
 		Image:     image,
 		Env:       map[string]string{},
 		Networks:  []string{r.networkOf(sn)},
@@ -896,6 +901,8 @@ func SetConfigHash(c *model.Container) error {
 	delete(h.Labels, LabelBuildVersion)
 	// The U1 fields describe how a container is replaced, not what runs.
 	h.Update, h.StopGrace, h.BuildVersion, h.PriorHash, h.IPv4Alt, h.Unaddressed = "", 0, 0, "", nil, false
+	// A pending rename changes no container.
+	h.PriorName = ""
 	h.Files = slices.Clone(c.Files)
 	for i := range h.Files {
 		if h.Files[i].Reload {

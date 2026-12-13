@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -78,6 +79,17 @@ type fakeEngine struct {
 	// listEntered, if set, is closed by the first container list, which
 	// then waits for release to be closed.
 	listEntered, release chan struct{}
+	// live makes the fake keep state: a create adds a container, a start
+	// runs it, a stop and a delete stop and remove it, and a rename that
+	// takes a name another container holds is refused with Docker's 409.
+	// renameFail answers a rename to a name with its status. startedAt
+	// is each container's start time (by id), for inspect. calls records
+	// every call, reads included.
+	live       bool
+	renameFail map[string]int
+	startedAt  map[string]string
+	calls      []string
+	nextID     int
 }
 
 var versioned = regexp.MustCompile(`^/v[0-9.]+`)
@@ -98,6 +110,7 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.calls = append(f.calls, r.Method+" "+p)
 		w.Header().Set("Api-Version", "1.52")
 		w.Header().Set("Content-Type", "application/json")
 		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
@@ -105,9 +118,72 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`{"message":"no such object"}`))
 		}
+		find := func(ref string) int {
+			return slices.IndexFunc(f.containers, func(c container.Summary) bool { return c.ID == ref || containerName(c) == ref })
+		}
+		id := strings.Split(strings.TrimPrefix(p, "/containers/"), "/")[0]
 		switch {
 		case p == "/_ping":
 			w.Write([]byte("OK"))
+		case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/rename"):
+			f.changes = append(f.changes, r.Method+" "+p)
+			to := r.URL.Query().Get("name")
+			if st := f.renameFail[to]; st != 0 {
+				w.WriteHeader(st)
+				w.Write([]byte(`{"message":"rename refused by the engine"}`))
+				return
+			}
+			i := find(id)
+			if f.live && i < 0 {
+				notFound()
+				return
+			}
+			if f.live && find(to) >= 0 {
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"message":"Conflict. The container name \"/` + to + `\" is already in use"}`))
+				return
+			}
+			if i >= 0 {
+				f.containers[i].Names = []string{"/" + to}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && p != "/containers/json" && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/json"):
+			i := find(id)
+			if i < 0 {
+				notFound()
+				return
+			}
+			c := f.containers[i]
+			st := &container.State{Status: c.State, Running: c.State == container.StateRunning, StartedAt: f.startedAt[c.ID]}
+			if c.Health != nil {
+				st.Health = &container.Health{Status: c.Health.Status}
+			}
+			write(container.InspectResponse{ID: c.ID, Name: "/" + containerName(c), State: st,
+				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{}})
+		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):
+			w.WriteHeader(http.StatusCreated)
+			write(map[string]string{"Id": "exec-1"})
+		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/exec/"):
+			w.WriteHeader(http.StatusOK)
+		case f.live && r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
+			write(map[string]any{"ID": "exec-1", "Running": false, "ExitCode": 0})
+		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") &&
+			(strings.HasSuffix(p, "/start") || strings.HasSuffix(p, "/stop")) && f.startStatus == 0:
+			f.changes = append(f.changes, r.Method+" "+p)
+			if i := find(id); i >= 0 {
+				if strings.HasSuffix(p, "/start") {
+					f.containers[i].State = container.StateRunning
+				} else {
+					f.containers[i].State = container.StateExited
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case f.live && r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+			f.changes = append(f.changes, r.Method+" "+p)
+			if i := find(id); i >= 0 {
+				f.containers = slices.Delete(f.containers, i, i+1)
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && p == "/containers/json":
 			write(f.containers)
 		case r.Method == http.MethodGet && p == "/networks":
@@ -142,8 +218,19 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			f.created = append(f.created, client.ContainerCreateOptions{Name: r.URL.Query().Get("name"),
 				Config: &cfg, HostConfig: body.HostConfig, NetworkingConfig: body.NetworkingConfig})
 			f.changes = append(f.changes, r.Method+" "+p)
+			cid := "cid"
+			if f.live {
+				f.nextID++
+				cid = "new-" + strconv.Itoa(f.nextID)
+				s := container.Summary{ID: cid, Names: []string{"/" + r.URL.Query().Get("name")}, Labels: cfg.Labels,
+					State: container.StateCreated, ImageID: "sha256:abc"}
+				if hc := cfg.Healthcheck; hc != nil && len(hc.Test) > 0 && hc.Test[0] != "NONE" {
+					s.Health = &container.HealthSummary{Status: container.Healthy}
+				}
+				f.containers = append(f.containers, s)
+			}
 			w.WriteHeader(http.StatusCreated)
-			write(map[string]any{"Id": "cid", "Warnings": []string{}})
+			write(map[string]any{"Id": cid, "Warnings": []string{}})
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/start") && f.startStatus != 0:
 			f.changes = append(f.changes, r.Method+" "+p)
 			w.WriteHeader(f.startStatus)

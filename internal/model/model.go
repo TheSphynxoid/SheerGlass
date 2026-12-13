@@ -128,6 +128,10 @@ type Container struct {
 	PriorHash    string            `json:"prior_hash,omitempty"`
 	IPv4Alt      map[string]string `json:"ipv4_alt,omitempty"` // a second pinned slot per network
 	Unaddressed  bool              `json:"unaddressed,omitempty"`
+	// PriorName is the name the running container has until the runtime
+	// renames it, live, to Name; "" when no rename is pending. It is part
+	// of neither config hash: a rename changes no container.
+	PriorName string `json:"prior_name,omitempty"`
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

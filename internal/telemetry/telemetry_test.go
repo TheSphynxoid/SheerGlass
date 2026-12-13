@@ -23,6 +23,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -177,7 +178,7 @@ func TestPlatformEnvInEnvView(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := resolve.Input{
-		Org: "default", Deployment: "d-1", App: a,
+		Org: "default", Deployment: "d-1", App: a, Names: names.NewLegacyTable(a.Name, nil),
 		Nodes: []store.Node{{ID: "n1", Name: "box", Arch: "amd64", Location: "datacenter", CPUs: 4, MemoryMB: 8192}},
 		Sizes: map[string]config.Size{"small": {CPUs: 0.5, MemoryMB: 512}},
 		Overrides: []store.Override{

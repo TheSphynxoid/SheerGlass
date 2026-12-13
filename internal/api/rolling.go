@@ -28,8 +28,9 @@ const rollingCapability = "rolling"
 // finishAssignment ends a compose of node's assignment a, on plaintext
 // before sealing: for a rolling node it stamps every container
 // (resolve.StampBuild, the prior hash carried from the stored assignment's
-// container of the same name); for any other it strips the U1 fields. Each
-// container is given its own labels map first.
+// container of the same name, or, for a container being renamed, of its
+// PriorName); for any other it strips the U1 fields. Each container is
+// given its own labels map first.
 func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling bool, a *model.Assignment) error {
 	nodeID := node.Node()
 	for i := range a.Containers {
@@ -58,14 +59,66 @@ func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling bool,
 			old[prev.Containers[i].Name] = &prev.Containers[i]
 		}
 	}
+	priorOf := map[string]string{}
+	for _, c := range a.Containers {
+		if c.PriorName != "" {
+			priorOf[c.Name] = c.PriorName
+		}
+	}
 	for i := range a.Containers {
 		c := &a.Containers[i]
 		normaliseEmpty(c)
-		if err := resolve.StampBuild(c, old[c.Name]); err != nil {
+		o := previous(old, *c)
+		if o != nil && o.BuildVersion == 0 && o.Name != c.Name {
+			// A container stored before U1's stamping carries the legacy
+			// hash, taken over its names as they were: compared so, a
+			// rename alone keeps it.
+			h, err := legacyHashAsBefore(*c, priorOf)
+			if err != nil {
+				return fmt.Errorf("assignment of %s: %w", nodeID, err)
+			}
+			if h == o.ConfigHash {
+				c.ConfigHash = h
+			}
+		}
+		if err := resolve.StampBuild(c, o); err != nil {
 			return fmt.Errorf("assignment of %s: %w", nodeID, err)
 		}
 	}
 	return nil
+}
+
+// previous is the stored assignment's container (old, by name) that c
+// replaces: the one of c's name, else, while c is being renamed, the one of
+// its PriorName. nil for none.
+func previous(old map[string]*model.Container, c model.Container) *model.Container {
+	if o := old[c.Name]; o != nil {
+		return o
+	}
+	if c.PriorName != "" {
+		return old[c.PriorName]
+	}
+	return nil
+}
+
+// legacyHashAsBefore is c's legacy config hash (resolve.SetConfigHash)
+// under the names it had before the pending renames: its own PriorName,
+// and each dependency's (priorOf: name -> prior name).
+func legacyHashAsBefore(c model.Container, priorOf map[string]string) (string, error) {
+	h := c
+	h.Name = c.PriorName
+	h.DependsOn = slices.Clone(c.DependsOn) // nil stays nil: the hash is of JSON
+	for i, d := range h.DependsOn {
+		if p, ok := priorOf[d]; ok {
+			d = p
+		}
+		h.DependsOn[i] = d
+	}
+	h.Labels = maps.Clone(c.Labels)
+	if err := resolve.SetConfigHash(&h); err != nil {
+		return "", err
+	}
+	return h.ConfigHash, nil
 }
 
 // normaliseEmpty makes c's empty env, mounts, aliases and ports nil, so the

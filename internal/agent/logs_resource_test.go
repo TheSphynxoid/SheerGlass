@@ -9,6 +9,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -43,7 +44,7 @@ func TestAgentLogsReadsWhatTheServerNamesResourceIncluded(t *testing.T) {
 	}
 	node := store.Node{ID: "n1", Name: "box", Arch: "amd64", Location: "datacenter", CPUs: 4, MemoryMB: 8192}
 	as, _, err := resolve.Resolve(context.Background(), resolve.Input{
-		Org: "default", App: app, Deployment: "dep-1",
+		Org: "default", App: app, Deployment: "dep-1", Names: names.NewLegacyTable(app.Name, nil),
 		Images: map[string]string{
 			"api":   "ghcr.io/x/galerie-api@sha256:aaa",
 			"web":   "ghcr.io/x/galerie-web@sha256:bbb",

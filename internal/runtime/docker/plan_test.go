@@ -19,7 +19,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 )
 
-func names(cs []model.Container) []string {
+func containerNames(cs []model.Container) []string {
 	var out []string
 	for _, c := range cs {
 		out = append(out, c.Name)
@@ -37,8 +37,8 @@ func TestOrderPutsDependenciesFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"sg-a-db", "sg-a-api", "sg-a-web"}; !slices.Equal(names(got), want) {
-		t.Fatalf("order = %v, want %v", names(got), want)
+	if want := []string{"sg-a-db", "sg-a-api", "sg-a-web"}; !slices.Equal(containerNames(got), want) {
+		t.Fatalf("order = %v, want %v", containerNames(got), want)
 	}
 }
 
