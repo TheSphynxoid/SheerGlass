@@ -1380,3 +1380,12 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **Log test and test helpers.** The code flow and consent in the log test
   bypass the HTTP handlers; `_ = hdr`, a duplicate test and
   `setPlatformSecretRule`'s unused `from` remain.
+- **An app held while it is renamed or moved.** A rename or move waits for
+  on-demand backup requests and imports (`AppBusy`) only while they are
+  younger than 24 hours, when a node stops being offered them. A node that
+  takes one up just before that, or runs one past it, is not waited for.
+  Its data identity and backup tags do not change, so the run's result is
+  still the app's. An app whose settle fails at every pass (its node's
+  compose fails) stays held, and its node work is refused. Its only trace
+  is a log line every minute. Fix: a Status warning for an app whose state
+  is older than a few minutes.

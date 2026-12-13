@@ -22,10 +22,10 @@ import (
 // that set it, or, when that compose failed or the server died first, by
 // SettleApps, which sheerglassd runs at start and every minute.
 
-// errAppChanging is busyRefusal's error: a *ServiceError (KindConflict)
-// that the scheduler tells apart from a run that cannot start, so a job
-// of an app being renamed or moved waits for its next tick rather than
-// being recorded as failed.
+// errAppChanging is the error of node work held or overtaken by a rename
+// or move (busyRefusal, sameApp): a *ServiceError that the scheduler tells
+// apart from a run that cannot start, so a job of an app being renamed or
+// moved waits for its next tick rather than being recorded as failed.
 type errAppChanging struct{ se *ServiceError }
 
 func (e *errAppChanging) Error() string { return e.se.Error() }
@@ -69,12 +69,50 @@ func inFlightRefusal(app, verb string, b store.Busy) error {
 	return nil
 }
 
-// refuseChanging refuses (busyRefusal) node work on app while it is being
-// renamed or moved. tx is the caller's handle, bound to the transaction
-// that does the work, so a rename or move committed before it is seen and
-// one committed after it waits for the work (AppBusy). An app that does
-// not exist (yet) is not changing.
-func (s *Service) refuseChanging(ctx context.Context, tx *store.Scoped, app string) error {
+// readAppID is the id of sc's app app, "" when there is none (or it is
+// outside sc's apps). Node work reads it before its transaction and hands
+// it to refuseChanging (or sameApp) inside it.
+func readAppID(ctx context.Context, sc *store.Scoped, app string) (string, error) {
+	id, err := sc.AppIDByName(ctx, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	return id, err
+}
+
+// sameApp refuses work on app, in tx (the caller's handle bound to the
+// transaction that does it), unless app is still the app the work read
+// before its transaction: id, its id then ("" when there was none). A
+// rename or move committed in between leaves the name to no app (refused
+// as not found) or to another app made since (refused as changed): the
+// work must never be written under a freed name, nor make the app again.
+func (s *Service) sameApp(ctx context.Context, tx *store.Scoped, app, id string) error {
+	now, err := readAppID(ctx, tx, app)
+	switch {
+	case err != nil:
+		return err
+	case now == id:
+		return nil
+	case now == "":
+		return &errAppChanging{&ServiceError{Kind: KindNotFound, Message: fmt.Sprintf("app %q not found", app)}}
+	}
+	return &errAppChanging{&ServiceError{Kind: KindConflict,
+		Message: fmt.Sprintf("app %q changed while this was being done; try again", app)}}
+}
+
+// refuseChanging refuses node work on app in tx (the caller's handle,
+// bound to the transaction that does the work) unless app is still the app
+// the work read before its transaction (id; see sameApp) and is not being
+// renamed or moved (busyRefusal). A rename or move committed before the
+// transaction is seen either way, by its new name or state; one committed
+// after waits for the work (AppBusy).
+func (s *Service) refuseChanging(ctx context.Context, tx *store.Scoped, app, id string) error {
+	if err := s.sameApp(ctx, tx, app, id); err != nil {
+		return err
+	}
+	if id == "" {
+		return nil
+	}
 	state, _, err := tx.AppState(ctx, app)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -85,6 +123,13 @@ func (s *Service) refuseChanging(ctx context.Context, tx *store.Scoped, app stri
 		return busyRefusal(app, state)
 	}
 	return nil
+}
+
+// beforeHeld runs the beforeHeldTx test hook, if set, for app.
+func (s *Service) beforeHeld(app string) {
+	if h := s.beforeHeldTx.Load(); h != nil {
+		(*h)(app)
+	}
 }
 
 // settleApp settles app of org, renamed or moved: the nodes holding its
@@ -152,7 +197,7 @@ var errSettleRetry = errors.New("the app's nodes changed while it was being sett
 // compose failed, or whose server died before it. sheerglassd runs it at
 // start, before it listens, and every minute. now is the pass's time. One
 // app's failure is returned with the others' (names only); the other apps
-// go on.
+// go on. now is not used: each settle composes from what is stored.
 func (s *Service) SettleApps(ctx context.Context, now time.Time) error {
 	orgs, err := s.st.Orgs(ctx)
 	if err != nil {

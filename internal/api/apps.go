@@ -254,7 +254,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	// An app being renamed or moved is refused before anything is made
 	// for it (its tunnel, a password), and again in the transaction.
-	if err := s.refuseChanging(ctx, sc, app); err != nil {
+	if early, err := readAppID(ctx, sc, app); err != nil {
+		return DeployResponse{}, err
+	} else if err := s.refuseChanging(ctx, sc, app, early); err != nil {
 		return DeployResponse{}, err
 	}
 	depID, err := newDeploymentID()
@@ -351,6 +353,10 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// database and backup tags keep for good. A new app's is recorded now,
 	// with its apps row, since it may depend on the row's id.
 	dataID, err := deployData(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
+	}
+	appID, err := readAppID(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -454,13 +460,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if h := s.beforeDeployTx.Load(); h != nil {
 		(*h)()
 	}
+	s.beforeHeld(app)
 
 	sum := sha256.Sum256([]byte(req.Spec))
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	var gens map[string]int64
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
-		if err := s.refuseChanging(ctx, txs, app); err != nil {
+		if err := s.refuseChanging(ctx, txs, app, appID); err != nil {
 			return err
 		}
 		// The settings as they are now: a save between the checks above

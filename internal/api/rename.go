@@ -380,6 +380,10 @@ func (s *Service) renameApp(ctx context.Context, all *store.Scoped, prefix, ingI
 	} else if state != store.AppStateNone {
 		return nil
 	}
+	appID, err := readAppID(ctx, all, app)
+	if err != nil || appID == "" {
+		return err
+	}
 	objs, err := all.Objects(ctx, app)
 	if err != nil {
 		return err
@@ -476,7 +480,7 @@ func (s *Service) renameApp(ctx context.Context, all *store.Scoped, prefix, ingI
 		var taken []string
 		err := s.st.Tx(ctx, func(tx *store.Store) error {
 			own := all.In(tx)
-			if err := s.refuseChanging(ctx, own, app); err != nil {
+			if err := s.refuseChanging(ctx, own, app, appID); err != nil {
 				return err
 			}
 			taken = nil
@@ -741,10 +745,17 @@ func (s *Service) sendRenames(ctx context.Context, all *store.Scoped, app, ingID
 	if err != nil {
 		return err
 	}
+	appID, err := readAppID(ctx, all, app)
+	if err != nil {
+		return err
+	}
+	if appID == "" {
+		return nil
+	}
 	var woken []string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		own := all.In(tx)
-		if err := s.refuseChanging(ctx, own, app); err != nil {
+		if err := s.refuseChanging(ctx, own, app, appID); err != nil {
 			return err
 		}
 		objs, err := own.Objects(ctx, app)

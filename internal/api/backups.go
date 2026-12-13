@@ -462,9 +462,14 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 	if err != nil {
 		return BackupRunResponse{}, err
 	}
+	appID, err := readAppID(ctx, sc, req.App)
+	if err != nil {
+		return BackupRunResponse{}, err
+	}
+	s.beforeHeld(req.App)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
-		if err := s.refuseChanging(ctx, txs, req.App); err != nil {
+		if err := s.refuseChanging(ctx, txs, req.App, appID); err != nil {
 			return err
 		}
 		if _, err := txs.Q().ExecContext(ctx, `INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at)

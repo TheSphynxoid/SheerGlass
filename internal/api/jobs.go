@@ -281,7 +281,24 @@ func dueTime(sched cron.Schedule, loc *time.Location, last, now time.Time) (due,
 // tickJob fires or skips job name of app if it is due at now. sc is the
 // scheduler's handle on the app's organisation.
 func (s *Service) tickJob(ctx context.Context, sc *store.Scoped, app, name string, j spec.Job, now time.Time) error {
-	org := sc.Org()
+	key := jobScheduleKey(j)
+	appID, err := readAppID(ctx, sc, app)
+	if err != nil || appID == "" {
+		return err
+	}
+	// Every write of the tick checks, in its transaction, that the app is
+	// the one read here and is not being renamed or moved; one that is
+	// (errAppChanging) writes nothing, and the job is ticked again later.
+	err = s.tickJobWrites(ctx, sc, app, appID, name, j, key, now)
+	var changing *errAppChanging
+	if errors.As(err, &changing) {
+		return nil
+	}
+	return err
+}
+
+// tickJobWrites is tickJob's work once the app's id (appID) is read.
+func (s *Service) tickJobWrites(ctx context.Context, sc *store.Scoped, app, appID, name string, j spec.Job, key string, now time.Time) error {
 	sched, err := j.Cron()
 	if err != nil {
 		return err
@@ -290,20 +307,30 @@ func (s *Service) tickJob(ctx context.Context, sc *store.Scoped, app, name strin
 	if err != nil {
 		return err
 	}
-	key := jobScheduleKey(j)
+	org := sc.Org()
 	st, ok, err := sc.JobState(ctx, app, name)
 	if err != nil {
 		return err
 	}
 	if !ok || st.Schedule != key {
-		return sc.SetJobState(ctx, app, name, store.JobState{LastFire: now, Schedule: key})
+		return s.st.Tx(ctx, func(tx *store.Store) error {
+			if err := s.refuseChanging(ctx, sc.In(tx), app, appID); err != nil {
+				return err
+			}
+			return sc.In(tx).SetJobState(ctx, app, name, store.JobState{LastFire: now, Schedule: key})
+		})
 	}
 	due, latest := dueTime(sched, loc, st.LastFire, now)
 	if latest.IsZero() {
 		return nil
 	}
 	fired := store.JobState{LastFire: latest, Schedule: key}
-	save := func(tx *store.Store) error { return sc.In(tx).SetJobState(ctx, app, name, fired) }
+	save := func(tx *store.Store) error {
+		if err := s.refuseChanging(ctx, sc.In(tx), app, appID); err != nil {
+			return err
+		}
+		return sc.In(tx).SetJobState(ctx, app, name, fired)
+	}
 	if due.IsZero() {
 		return s.st.Tx(ctx, save) // a repeated clock time: already fired
 	}
@@ -349,7 +376,7 @@ func (s *Service) tickJob(ctx context.Context, sc *store.Scoped, app, name strin
 	if errors.As(err, &changing) {
 		// Renamed or moved since the tick looked: nothing is saved, and
 		// the job fires at a later tick, within its deadline.
-		return nil
+		return err
 	}
 	var se *ServiceError
 	if errors.As(err, &se) {

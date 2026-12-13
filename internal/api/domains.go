@@ -383,15 +383,27 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 	if err != nil {
 		return DomainChangeResponse{}, err
 	}
+	appID, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return DomainChangeResponse{}, err
+	}
+	if appID == "" {
+		return DomainChangeResponse{}, serviceErr(KindNotFound, "app %q not found", app)
+	}
 	// put stores value at path ("" removes the override) and audits it.
 	put := func(value string, data map[string]any) error {
+		s.beforeHeld(app)
 		return s.st.Tx(ctx, func(tx *store.Store) error {
-			// An app being renamed or moved takes no domain change; the
-			// revert of one its redeploy refused is let through.
-			if data["reverted"] == nil {
-				if err := s.refuseChanging(ctx, sc.In(tx), app); err != nil {
-					return err
-				}
+			// An app being renamed or moved takes no domain change. The
+			// revert of one its redeploy refused is let through, but only
+			// onto the app it was made for: never under a name a rename
+			// or move freed since (which would make the app again).
+			check := s.refuseChanging
+			if data["reverted"] != nil {
+				check = s.sameApp
+			}
+			if err := check(ctx, sc.In(tx), app, appID); err != nil {
+				return err
 			}
 			if value != "" && data["reverted"] == nil {
 				// Again in the write's transaction, so a host assigned (or

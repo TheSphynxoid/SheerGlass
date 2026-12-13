@@ -181,8 +181,13 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if err != nil {
 		return err
 	}
+	appID, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return err
+	}
+	s.beforeHeld(app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := s.refuseChanging(ctx, sc.In(tx), app); err != nil {
+		if err := s.refuseChanging(ctx, sc.In(tx), app, appID); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "volume.read",

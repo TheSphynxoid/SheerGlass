@@ -411,8 +411,13 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = time.Now()
 	}
+	appID, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return RunInfo{}, err
+	}
+	s.beforeHeld(app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := s.refuseChanging(ctx, sc.In(tx), app); err != nil {
+		if err := s.refuseChanging(ctx, sc.In(tx), app, appID); err != nil {
 			return err
 		}
 		if err := sc.In(tx).InsertRun(ctx, run); err != nil {

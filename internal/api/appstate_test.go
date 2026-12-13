@@ -406,3 +406,160 @@ func TestAppDetailShowsState(t *testing.T) {
 		}
 	}
 }
+
+// renameByHand commits, as a rename's transaction would, shop's apps row
+// under the name perline in state renaming (nothing else is moved).
+func renameByHand(t *testing.T, st *store.Store) {
+	t.Helper()
+	if _, err := store.Unscoped(st, "test: a rename commits between a method's reads and its transaction").ExecContext(context.Background(),
+		`UPDATE apps SET name='perline', state='renaming', state_at=1 WHERE org_id=? AND name='shop'`, org); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// onHeldTx runs fn at the n-th held transaction's hook (1-based), once.
+func onHeldTx(t *testing.T, f *fixture, n int, fn func()) {
+	t.Helper()
+	svc := f.srv.Service()
+	calls := 0
+	hook := func(string) {
+		calls++
+		if calls == n {
+			fn()
+		}
+	}
+	svc.beforeHeldTx.Store(&hook)
+	t.Cleanup(func() { svc.beforeHeldTx.Store(nil) })
+}
+
+// Review I-1: node work that read shop before its transaction, and whose
+// transaction runs after a rename of shop commits, is refused: never
+// written under the freed name (no run, import, backup request, copy or
+// audit entry), and the name is never made again. A new app that took the
+// name meanwhile is refused as a change, not served.
+func TestHeldWorkSeesARenameCommittedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	const gone = `app "shop" not found`
+	for name, call := range map[string]func(f *fixture) error{
+		"StartRun": func(f *fixture) error {
+			_, err := f.owner.StartRun(ctx, "shop", RunRequest{Service: "api", Command: []string{"rake", "db:migrate"}})
+			return err
+		},
+		"RunJob": func(f *fixture) error { _, err := f.owner.RunJob(ctx, "shop", "nightly"); return err },
+		"Import": func(f *fixture) error {
+			_, err := f.owner.Import(ctx, "shop", "db", ImportRequest{Kind: backup.ImportPostgres, FromContainer: "old-db", Database: "shop", User: "shop"})
+			return err
+		},
+		"RunBackup":   func(f *fixture) error { _, err := f.owner.RunBackup(ctx, "shop", "db"); return err },
+		"CheckBackup": func(f *fixture) error { _, err := f.owner.CheckBackup(ctx, "shop", "media", false); return err },
+		"CopyOut": func(f *fixture) error {
+			rc, _, err := f.owner.CopyOut(ctx, "shop", "media", "", 0)
+			if rc != nil {
+				rc.Close()
+			}
+			return err
+		},
+		"Redeploy": func(f *fixture) error { _, err := f.owner.Redeploy(ctx, "shop", RedeployRequest{}, false); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := deployedShop(t)
+			before := storedCounts(t, f, "shop")
+			onHeldTx(t, f, 1, func() { renameByHand(t, f.st) })
+			var e *Error
+			if err := call(f); !errors.As(err, &e) || e.Status != http.StatusNotFound || e.Message != gone {
+				t.Errorf("%s across a rename: %v, want 404 %q", name, err, gone)
+			}
+			if after := storedCounts(t, f, "shop"); !maps.Equal(after, before) {
+				t.Errorf("rows under the freed name %v, were %v", after, before)
+			}
+			if id, err := allApps(f.st, org).AppIDByName(ctx, "shop"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("an app shop exists again: %q %v", id, err)
+			}
+		})
+	}
+
+	t.Run("NameTakenMeanwhile", func(t *testing.T) {
+		f := deployedShop(t)
+		onHeldTx(t, f, 1, func() {
+			renameByHand(t, f.st)
+			if _, err := allApps(f.st, org).EnsureApp(ctx, "shop"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		const want = `app "shop" changed while this was being done; try again`
+		var e *Error
+		if _, err := f.owner.RunBackup(ctx, "shop", "db"); !errors.As(err, &e) || e.Status != http.StatusConflict || e.Message != want {
+			t.Errorf("RunBackup across a rename and a new shop: %v, want 409 %q", err, want)
+		}
+		if b, err := allApps(f.st, org).AppBusy(ctx, "shop", time.Unix(0, 0)); err != nil || b.Any() {
+			t.Errorf("the new shop holds work %+v, %v", b, err)
+		}
+	})
+
+	// SetDomain: the override is stored, then the redeploy's transaction
+	// runs after the rename (the second held transaction) and is refused;
+	// the revert finds no shop and makes none.
+	t.Run("SetDomainRevert", func(t *testing.T) {
+		f := deployedShop(t)
+		onHeldTx(t, f, 2, func() { renameByHand(t, f.st) })
+		_, err := f.owner.SetDomain(ctx, "shop", "caddy", "shop.example.com", false)
+		var e *Error
+		if !errors.As(err, &e) || e.Status != http.StatusNotFound || !strings.Contains(e.Message, gone) {
+			t.Errorf("SetDomain across a rename: %v, want 404 %q", err, gone)
+		}
+		if id, err := allApps(f.st, org).AppIDByName(ctx, "shop"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the revert made shop again: %q %v", id, err)
+		}
+		for _, e := range f.auditActions(t) {
+			if e.Action == "override.reset" || (e.Action == "override.set" && e.Data["reverted"] != nil) {
+				t.Errorf("a revert was written under the freed name: %+v", e)
+			}
+		}
+	})
+}
+
+// A scheduled job whose app is renamed between the tick's read of its id
+// and any of its writes writes nothing under the freed name: neither the
+// job state of its first sight, nor a run when it is due, nor a skip when
+// its deadline passed.
+func TestJobTickWritesNothingAcrossARename(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		first bool          // the job is seen for the first time
+		late  time.Duration // how long after its due time the tick runs
+	}{
+		"first sight":       {first: true},
+		"due":               {late: time.Minute},
+		"past its deadline": {late: 50 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := deployedShop(t)
+			sc := allApps(f.st, org)
+			now := baseTime()
+			if !c.first {
+				f.tick(t, now.Add(-time.Hour)) // records the job's schedule
+			}
+			sp, err := storedApp(ctx, sc, "shop")
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := sp.Jobs["nightly"]
+			id, err := readAppID(ctx, sc, "shop")
+			if err != nil || id == "" {
+				t.Fatalf("shop's id %q %v", id, err)
+			}
+			before := storedCounts(t, f, "shop")
+			renameByHand(t, f.st)
+			err = f.srv.Service().tickJobWrites(ctx, sc, "shop", id, "nightly", j, jobScheduleKey(j), now.Add(c.late))
+			// The tick fails one way or another (the app's change in a
+			// write's transaction, or its spec not found by a read before
+			// it); what matters is that it writes nothing.
+			if err == nil {
+				t.Error("tick across a rename: no error")
+			}
+			if after := storedCounts(t, f, "shop"); !maps.Equal(after, before) {
+				t.Errorf("rows under the freed name %v, were %v", after, before)
+			}
+		})
+	}
+}
