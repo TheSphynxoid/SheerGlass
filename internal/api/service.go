@@ -95,7 +95,10 @@ type Service struct {
 	// granted to it). Taken before any settings save lock or transaction,
 	// and held across the save's apply (a Cloudflare reconnect, a
 	// recompose of the nodes): a revoke waits for it.
-	boundaryMu   sync.Mutex
+	boundaryMu sync.Mutex
+	// tunnelMu orders the writes of the box tunnel's routes: each reads
+	// the whole list (tunnelHosts) and sends it, after its own commit.
+	tunnelMu     sync.Mutex
 	serverPin    func() string // Options.ServerPin
 	st           *store.Store
 	log          *audit.Log

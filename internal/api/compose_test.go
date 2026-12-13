@@ -48,6 +48,14 @@ const (
 	acmeNASPassword    = "acme-nas-password-canary"
 )
 
+// zoneIDAcme is the box's zone acme.test, whose names twoOrgs assigns to
+// acme.
+const zoneIDAcme = "66666666666666666666666666666666"
+
+// acmeLegacyZone is acme's own zone from before v0.16.0 (in its own
+// Cloudflare account), which twoOrgs seeds.
+var acmeLegacyZone = config.ZoneConf{ID: "55555555555555555555555555555555", Name: "acme-own.test"}
+
 // twoOrgs is the fixture's box (ingress with Cloudflare, telemetry, the
 // default organisation's nas target) with acme, an organisation with its
 // own domain, registry and acmenas target. grant says whether box is
@@ -57,6 +65,11 @@ func twoOrgs(t *testing.T, grant bool) (*fixture, store.Org) {
 	ctx := context.Background()
 	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
 		o.Cloudflare = newFakeCloudflare()
+		// The box's zones, acme.test among them: the zone of the hosts
+		// assigned to acme below, published with the box's Cloudflare.
+		o.Settings["cloudflare.zones"] = []config.ZoneConf{
+			{ID: zoneIDExample, Name: "example.com"}, {ID: zoneIDTest, Name: "example.test"}, {ID: zoneIDGalerie, Name: "example.net"},
+			{ID: zoneIDAcme, Name: "acme.test"}}
 		withTelemetry(telemetryConf)(o)
 		o.Settings["backup.targets"] = []config.TargetConf{defaultNAS}
 		o.Settings["backup.offbox_default"] = defaultNAS.Name
@@ -81,7 +94,7 @@ func twoOrgs(t *testing.T, grant bool) (*fixture, store.Org) {
 	}
 	// acme's own zone, as a box upgraded from before v0.16.0 may hold it
 	// (a save outside the default organisation lists no zone now).
-	zones, err := json.Marshal([]config.ZoneConf{{ID: "55555555555555555555555555555555", Name: "acme.test"}})
+	zones, err := json.Marshal([]config.ZoneConf{acmeLegacyZone})
 	if err != nil {
 		t.Fatal(err)
 	}

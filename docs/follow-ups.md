@@ -353,9 +353,8 @@ listed.
   before v0.16.0) is ignored and logged at start-up; what that
   organisation published before stays in its Cloudflare account, and
   nothing removes it. Its deploys outside assigned hosts are refused
-  anyway (assigned hosts only), and a deploy of an assigned host warns
-  that its tunnel routes and DNS were not set until A2b Task 13 publishes
-  assigned hosts through the box's tunnel. Fix: per-organisation tunnels, with custom
+  anyway (assigned hosts only); an assigned host is published with the
+  box's Cloudflare, never the organisation's. Fix: per-organisation tunnels, with custom
   domains or the first organisation that brings its own Cloudflare
   account. The pre-release box check confirms only the default
   organisation has Cloudflare on.
@@ -377,6 +376,22 @@ listed.
   organisation serves, not only the exact host: an organisation told
   `domain <h> is served by another organisation` for a host under its own
   subtree learns it is in use elsewhere.
+- **An assigned host's old record stays until it is unassigned.** When an
+  organisation moves an app off an assigned host (or to another name under
+  an assigned subtree), the old host's DNS record stays: the organisation
+  does not change the box's records (`domain set --delete-old` warns that
+  it is the box's), and the default organisation's `dns delete` of it is
+  refused while the assignment (or a subtree above it) stands. It points
+  at the box's tunnel, whose routes drop the host at the next deploy, so it
+  answers 404. Fix: let an operator delete an unused record of an assigned
+  host, or delete it when the organisation's last app leaves it.
+- **The default organisation's Cloudflare switch is not guarded for
+  assigned hosts.** A zones save dropping an assigned host's zone is
+  refused, but `cloudflare.enabled: false`, a new API token or a moved
+  ingress node in the default organisation are not: assigned hosts then
+  stop being published (their records and routes stay), as the default
+  organisation's own do. Fix, if it matters: warn in that save when hosts
+  are assigned.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no

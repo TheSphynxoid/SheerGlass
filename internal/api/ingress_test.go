@@ -42,6 +42,11 @@ type fakeCloudflare struct {
 	listErr   error
 	hostErr   error
 	hostCalls []string
+	// ensured is the host of each EnsureCNAME; reads counts the calls
+	// that read the account (ListZones, VerifyToken, ManagedRecords,
+	// HostRecords, TunnelRoutes).
+	ensured []string
+	reads   int
 }
 
 func newFakeCloudflare() *fakeCloudflare {
@@ -71,6 +76,7 @@ func (f *fakeCloudflare) PutTunnelIngress(_ context.Context, id string, hosts []
 func (f *fakeCloudflare) ListZones(context.Context) ([]ingress.Zone, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	if f.check != nil && slices.Contains(f.check.Missing, "Zone:Read") {
 		return nil, errors.New("cloudflare: GET /zones: HTTP 403: 9109 Unauthorized to access requested resource")
 	}
@@ -80,6 +86,7 @@ func (f *fakeCloudflare) ListZones(context.Context) ([]ingress.Zone, error) {
 func (f *fakeCloudflare) VerifyToken(context.Context) (ingress.TokenCheck, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	if f.check != nil {
 		return *f.check, nil
 	}
@@ -89,6 +96,7 @@ func (f *fakeCloudflare) VerifyToken(context.Context) (ingress.TokenCheck, error
 func (f *fakeCloudflare) ManagedRecords(_ context.Context, zoneID string) ([]ingress.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -98,6 +106,7 @@ func (f *fakeCloudflare) ManagedRecords(_ context.Context, zoneID string) ([]ing
 func (f *fakeCloudflare) HostRecords(_ context.Context, zoneID, host string) ([]ingress.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	f.hostCalls = append(f.hostCalls, zoneID+"/"+host)
 	if f.hostErr != nil {
 		return nil, f.hostErr
@@ -131,12 +140,14 @@ func (f *fakeCloudflare) DeleteRecord(_ context.Context, zoneID, id string) erro
 func (f *fakeCloudflare) TunnelRoutes(context.Context, string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	return slices.Clone(f.routes), nil
 }
 
 func (f *fakeCloudflare) EnsureCNAME(_ context.Context, zoneID, host, target string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.ensured = append(f.ensured, host)
 	if err := f.dns[host]; err != nil {
 		return err
 	}

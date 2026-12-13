@@ -120,7 +120,7 @@ func TestAssignHostChecks(t *testing.T) {
 			"default is the default organisation: it serves the box's zones without an assignment"},
 		{"served by the default organisation", "Galerie.Example.net.", "acme", false, KindConflict,
 			"galerie.example.net is served by the default organisation's app galerie; change its domain first"},
-		{"a subtree over a served host", "example.net", "acme", true, KindConflict,
+		{"a subtree over a served host", "galerie.example.net", "acme", true, KindConflict,
 			"galerie.example.net is served by the default organisation's app galerie; change its domain first"},
 	} {
 		err := assignOp(f, c.host, c.org, c.subtree)
@@ -198,13 +198,16 @@ func TestAssignHostChecks(t *testing.T) {
 	for _, c := range []struct {
 		host    string
 		subtree bool
+		kind    Kind
 		want    string
 	}{
-		{"sg.example.com", false, "sg.example.com is the public entry's hostname (public.hostname): the box serves it"},
-		{"example.com", true, "the subtree example.com holds the public entry's hostname sg.example.com (public.hostname): the box serves it"},
+		{"sg.example.com", false, KindConflict, "sg.example.com is the public entry's hostname (public.hostname): the box serves it"},
+		{"sg.example.com", true, KindConflict, "sg.example.com is the public entry's hostname (public.hostname): the box serves it"},
+		// A zone is never assigned (ruling T12-1), the public entry's or not.
+		{"example.com", true, KindInvalid, "example.com is a zone the box manages, not a host in it: assign a host under it (a subtree with --subtree)"},
 	} {
 		err := assignOp(p, c.host, "acme", c.subtree)
-		wantKind(t, "the public hostname "+c.host, err, KindConflict)
+		wantKind(t, "the public hostname "+c.host, err, c.kind)
 		if err.Error() != c.want {
 			t.Errorf("refusal %q, want %q", err, c.want)
 		}

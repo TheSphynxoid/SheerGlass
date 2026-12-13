@@ -147,6 +147,10 @@ func (s *Service) AssignHost(ctx context.Context, a Actor, host string, req Host
 		return PlatformHost{}, serviceErr(KindInvalid, "%q is not a hostname such as app.example.com (no wildcard, scheme, port or path; --subtree assigns the names under it)", typedName(host))
 	}
 	def := s.settings.DefaultOrg()
+	// The zones and the public hostname read below stay as they are until
+	// the assignment is written: their saves hold boundaryMu too.
+	s.boundaryMu.Lock()
+	defer s.boundaryMu.Unlock()
 	snap, err := s.snapshot(ctx, def)
 	if err != nil {
 		return PlatformHost{}, fmt.Errorf("api: assign host: %w", err)
@@ -156,6 +160,21 @@ func (s *Service) AssignHost(ctx context.Context, a Actor, host string, req Host
 	}
 	if _, ok := zoneFor(snap.Cloudflare.Zones, host); !ok {
 		return PlatformHost{}, serviceErr(KindInvalid, "%s is in no zone the box manages (the default organisation's cloudflare.zones)", host)
+	}
+	// A zone itself is never assigned: its apex, or a subtree holding a
+	// whole zone, would hand it over and freeze the default organisation
+	// out of its own zone.
+	for _, z := range snap.Cloudflare.Zones {
+		zn := hostname.Canonical(z.Name)
+		if zn == "" {
+			continue
+		}
+		if zn == host {
+			return PlatformHost{}, serviceErr(KindInvalid, "%s is a zone the box manages, not a host in it: assign a host under it (a subtree with --subtree)", host)
+		}
+		if req.Subtree && strings.HasSuffix(zn, "."+host) {
+			return PlatformHost{}, serviceErr(KindInvalid, "the subtree %s holds the zone %s the box manages: assign a host under the zone (a subtree with --subtree)", host, zn)
+		}
 	}
 	o, err := s.st.OrgBySlug(ctx, req.Org)
 	if errors.Is(err, store.ErrNotFound) {

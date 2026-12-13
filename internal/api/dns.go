@@ -48,7 +48,13 @@ type DNSRow struct {
 	InUse bool `json:"in_use"`
 	// UsedBy names what of SheerGlass's own uses the host when no app
 	// does: UsedByPublicEntry for the public entry's hostname.
-	UsedBy   string    `json:"used_by,omitempty"`
+	UsedBy string `json:"used_by,omitempty"`
+	// Assigned: the host is one an operator assigned to another
+	// organisation (shown in the default organisation, whose zone holds
+	// it). Its record is published for that organisation and cannot be
+	// changed or deleted here while the assignment stands; which
+	// organisation holds it is not shown.
+	Assigned bool      `json:"assigned,omitempty"`
 	Created  time.Time `json:"created,omitempty"`
 	Modified time.Time `json:"modified,omitempty"`
 	ID       string    `json:"id"`
@@ -61,6 +67,19 @@ type RouteRow struct {
 	App    string `json:"app,omitempty"`
 	UsedBy string `json:"used_by,omitempty"`
 	InUse  bool   `json:"in_use"`
+	// Assigned: as DNSRow.Assigned, a host an operator assigned to
+	// another organisation, routed for it.
+	Assigned bool `json:"assigned,omitempty"`
+}
+
+// AssignedHost is a host an operator assigned to the organisation: the
+// host, whether every name under it goes with it, and whether one of its
+// apps serves it (or a name under it). The box publishes it with its own
+// Cloudflare; the organisation sees no record of it.
+type AssignedHost struct {
+	Host    string `json:"host"`
+	Subtree bool   `json:"subtree,omitempty"`
+	InUse   bool   `json:"in_use"`
 }
 
 // UsedByPublicEntry marks the public entry's hostname (public.hostname):
@@ -82,9 +101,16 @@ func (s *Service) platformHosts(org string, snap *settings.Snapshot) map[string]
 // DNSView is the DNS and routes page. Warnings say what could not be
 // listed (a zone, the tunnel); the rest is still shown.
 type DNSView struct {
-	Records  []DNSRow   `json:"records"`
-	Routes   []RouteRow `json:"routes"`
-	Warnings []string   `json:"warnings,omitempty"`
+	Records []DNSRow   `json:"records"`
+	Routes  []RouteRow `json:"routes"`
+	// AssignedHosts are the hosts an operator assigned to the
+	// organisation, outside the default organisation (read from the
+	// store, without a Cloudflare call); BoxPublished says the
+	// organisation is not the default, so its hosts are published by the
+	// box, never through Cloudflare settings of its own.
+	AssignedHosts []AssignedHost `json:"assigned_hosts,omitempty"`
+	BoxPublished  bool           `json:"box_published,omitempty"`
+	Warnings      []string       `json:"warnings,omitempty"`
 }
 
 // hostApps maps each host one of sc's deployed apps is routed on (by its
@@ -230,6 +256,24 @@ func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 	if err != nil {
 		return v, err
 	}
+	def := org == s.settings.DefaultOrg()
+	var used map[string]string
+	if !def {
+		// The hosts an operator assigned to it, from the store: the box
+		// publishes them, and their records are not this organisation's
+		// to read.
+		v.BoxPublished = true
+		hs, err := sc.AssignedHosts(ctx)
+		if err != nil {
+			return v, err
+		}
+		if used, err = hostApps(ctx, sc); err != nil {
+			return v, err
+		}
+		for _, h := range hs {
+			v.AssignedHosts = append(v.AssignedHosts, AssignedHost{Host: h.Host, Subtree: h.Subtree, InUse: servingApp(h, used) != ""})
+		}
+	}
 	zones := snap.Cloudflare.Zones
 	if len(zones) == 0 {
 		return v, nil
@@ -238,9 +282,21 @@ func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 	if err != nil {
 		return v, err
 	}
-	used, err := hostApps(ctx, sc)
-	if err != nil {
-		return v, err
+	if used == nil {
+		if used, err = hostApps(ctx, sc); err != nil {
+			return v, err
+		}
+	}
+	// In the default organisation, the hosts its zones hold for other
+	// organisations (never which one).
+	var elsewhere []store.HostAssignment
+	if def {
+		if elsewhere, err = s.st.HostAssignments(ctx); err != nil {
+			return v, err
+		}
+	}
+	assignedHere := func(h string) bool {
+		return slices.ContainsFunc(elsewhere, func(a store.HostAssignment) bool { return a.Org != org && store.HostCovers(a, h) })
 	}
 	platform := s.platformHosts(org, snap)
 	for _, z := range zones {
@@ -270,6 +326,7 @@ func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 			if r.Managed && by != "" {
 				row.UsedBy = by
 			}
+			row.Assigned = assignedHere(h)
 			if r.Managed {
 				row.App, row.Deployment = s.lastWriter(ctx, org, r.Name)
 				if inUse {
@@ -304,7 +361,7 @@ func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 			if !named(app) {
 				app = ""
 			}
-			row := RouteRow{Host: h, App: app, InUse: ok}
+			row := RouteRow{Host: h, App: app, InUse: ok, Assigned: assignedHere(hostname.Canonical(h))}
 			if by := platform[hostname.Canonical(h)]; !ok && by != "" {
 				row.UsedBy, row.InUse = by, true
 			}
@@ -363,6 +420,15 @@ func (s *Service) DeleteDNS(ctx context.Context, a Actor, zoneID, id string) err
 		note(host, "refused", "not managed by SheerGlass")
 		return serviceErr(KindInvalid, "the %s record of %s is not managed by SheerGlass (it lacks the %q comment); delete it in the Cloudflare dashboard if you mean to",
 			rec.Type, host, ingress.ManagedComment)
+	}
+	// A host an operator assigned to another organisation: its record is
+	// published for that organisation while the assignment stands. The
+	// refusal names no organisation.
+	if held, ok, err := s.st.HostHolder(ctx, host); err != nil {
+		return err
+	} else if ok && held.Org != a.Org {
+		note(host, "refused", "assigned to another organisation")
+		return serviceErr(KindConflict, "the record of %s belongs to a host an operator assigned to another organisation; it cannot be changed here", host)
 	}
 	used, err := s.hostAppsStrict(ctx, a.Org)
 	if err != nil {

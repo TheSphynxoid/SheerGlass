@@ -112,6 +112,13 @@ func TestCloudflareOnOnlyInDefaultOrg(t *testing.T) {
 	if code, msg := putSettingsAs(t, f, doraTok, cfOnValues(t), false); code != http.StatusOK {
 		t.Fatalf("default organisation's operator turning Cloudflare on: %d %q", code, msg)
 	}
+	// The box's zone acme.test holds the hosts assigned to acme below.
+	boxZones := settingsRequest(t, map[string]any{"cloudflare.zones": []config.ZoneConf{
+		{ID: zoneIDExample, Name: "example.com"}, {ID: zoneIDTest, Name: "example.test"}, {ID: zoneIDGalerie, Name: "example.net"},
+		{ID: zoneIDAcme, Name: "acme.test"}}}).Values
+	if code, msg := putSettingsAs(t, f, doraTok, boxZones, false); code != http.StatusOK {
+		t.Fatalf("default organisation's operator listing acme.test: %d %q", code, msg)
+	}
 
 	acme, err := f.st.CreateOrg(ctx, "acme", "Acme")
 	if err != nil {
@@ -188,8 +195,12 @@ func TestCloudflareOnOnlyInDefaultOrg(t *testing.T) {
 
 	// acme as a box upgraded with its Cloudflare on holds it.
 	vals := cfOnValues(t)
-	vals["cloudflare.zones"] = json.RawMessage(`[{"id":"55555555555555555555555555555555","name":"acme.test"}]`)
+	vals["cloudflare.zones"] = json.RawMessage(`[{"id":"55555555555555555555555555555555","name":"acme-own.test"}]`)
 	vals["cloudflare.api_token"] = json.RawMessage(`"acme-cf-t0ken"`)
+	if _, _, err := f.settings.Commit(ctx, "owner", allApps(f.st, acme.ID),
+		map[string]json.RawMessage{"domain": json.RawMessage(`"acme-own.test"`)}); err != nil { // its own zone's
+		t.Fatal(err)
+	}
 	snap, _, err := f.settings.Commit(ctx, "owner", allApps(f.st, acme.ID), vals)
 	if err != nil {
 		t.Fatal(err)
@@ -205,10 +216,14 @@ func TestCloudflareOnOnlyInDefaultOrg(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("acme deploys an unassigned host: %v, want %q", err, want)
 	}
-	// An assigned host deploys, and reaches no Cloudflare of acme's.
+	// An assigned host deploys, and reaches no Cloudflare of acme's: the
+	// box's publishes it (A2b Task 13).
 	res := deployAs(t, f, acme.ID, "shop", acmeShopSpec, nil)
-	if want := "app shop exposes shop.acme.test: tunnel routes and DNS were not set (only the box's organisation uses Cloudflare for now)"; !slices.Equal(res.Warnings, []string{want}) {
-		t.Errorf("acme's deploy warns %q, want only %q", res.Warnings, want)
+	if len(res.Warnings) != 0 {
+		t.Errorf("acme's deploy warns %q, want none", res.Warnings)
+	}
+	if _, _, cnames := cfs.calls(org); cnames["shop.acme.test"] == "" {
+		t.Errorf("the box's Cloudflare wrote no record of acme's assigned host: %v", cnames)
 	}
 	if _, err := svc.SetDomain(ctx, OwnerActor(acme.ID, SourceCLI), "shop", "web", "store.acme.test", false); err != nil {
 		t.Fatalf("acme's domain set: %v", err)

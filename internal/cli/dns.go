@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -29,6 +30,8 @@ func dnsState(r api.DNSRow) string {
 	switch {
 	case !r.Managed:
 		return "not managed"
+	case r.Assigned:
+		return "assigned" // to another organisation, by an operator
 	case r.InUse:
 		return "in use"
 	}
@@ -65,6 +68,34 @@ func (c *CLI) dnsList(ctx context.Context, args []string) error {
 	if *jsonOut {
 		return printJSON(c.Stdout, v)
 	}
+	if v.BoxPublished {
+		// Outside the default organisation: the hosts an operator assigned
+		// to it, published by the box.
+		if len(v.AssignedHosts) == 0 {
+			fmt.Fprintln(c.Stdout, "no hostname is assigned to this organisation (an operator assigns one: sheerglass platform hosts assign <host> --to <org>)")
+		} else {
+			t := newTable(c.Stdout)
+			fmt.Fprintln(t, "ASSIGNED HOST\tSUBTREE\tSTATE")
+			for _, h := range v.AssignedHosts {
+				state := "unused"
+				if h.InUse {
+					state = "in use"
+				}
+				fmt.Fprintf(t, "%s\t%s\t%s\n", h.Host, yesNo(h.Subtree), state)
+			}
+			if err := t.Flush(); err != nil {
+				return err
+			}
+			fmt.Fprintln(c.Stdout, "the box publishes these hosts (tunnel route and DNS record) when an app is deployed on one")
+		}
+		if len(v.Records) == 0 && len(v.Routes) == 0 {
+			for _, w := range v.Warnings {
+				fmt.Fprintf(c.Stdout, "warning: %s\n", w)
+			}
+			return nil
+		}
+		fmt.Fprintln(c.Stdout)
+	}
 	if len(v.Records) == 0 {
 		fmt.Fprintln(c.Stdout, "no DNS records (no managed zone, or none holds a SheerGlass record)")
 	} else {
@@ -84,8 +115,11 @@ func (c *CLI) dnsList(ctx context.Context, args []string) error {
 		fmt.Fprintln(t, "ROUTES\tSTATE\tAPP")
 		for _, r := range v.Routes {
 			state := "unused"
-			if r.InUse {
+			switch {
+			case r.InUse:
 				state = "in use"
+			case r.Assigned:
+				state = "assigned"
 			}
 			fmt.Fprintf(t, "%s\t%s\t%s\n", r.Host, state, dnsUser(r.App, r.UsedBy))
 		}
@@ -136,6 +170,9 @@ func (c *CLI) dnsDelete(ctx context.Context, args []string) error {
 		return fmt.Errorf("the records of %s are not managed by SheerGlass: delete them in the Cloudflare dashboard if you mean to", host)
 	case len(tagged) == 0:
 		return fmt.Errorf("no record of %s that SheerGlass manages (see `sheerglass dns list`)", host)
+	case slices.ContainsFunc(tagged, func(r api.DNSRow) bool { return r.Assigned }):
+		// The server refuses it too; refused here before asking.
+		return fmt.Errorf("the record of %s belongs to a host an operator assigned to another organisation; it cannot be changed here", host)
 	case len(tagged) > 1:
 		var ids []string
 		for _, r := range tagged {

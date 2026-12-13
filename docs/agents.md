@@ -496,7 +496,13 @@ sheerglass dns delete old.example.com --yes
   on, is in use by SheerGlass itself and shown as "SheerGlass (public
   entry)"; to delete its record, turn the public entry off first. Other
   records for the same hosts are shown as "not managed", read-only. The
-  tunnel's routes follow, read-only.
+  tunnel's routes follow, read-only. In the default organisation, a
+  record or route of a host an operator assigned to another organisation
+  is shown as "assigned" (never which organisation) and cannot be deleted.
+  In any other organisation, `dns list` and the DNS page list the hosts
+  assigned to it (`ASSIGNED HOST`, `SUBTREE`, in use or unused), read from
+  SheerGlass without a Cloudflare call: the box publishes them, and their
+  records are the box's.
 - **Deleting needs the owner's yes** (rule 4), and only an unused, tagged
   record in a managed zone can go. A record in use is refused, naming the
   app: change the app's domain first. An untagged record is refused; leave
@@ -1279,7 +1285,9 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   <org>` gives one host, `--subtree` the host and every name under it
   (`apps.example.net` with `a.apps.example.net`, never `xapps.example.net`).
   A host is assigned only while the default organisation's Cloudflare is on
-  and only in one of its `cloudflare.zones`. Refused: an unknown
+  and only in one of its `cloudflare.zones`, never a zone itself: the zone's
+  own name (as a host or a subtree) and a subtree holding a zone are
+  refused; assign a host or subtree under it. Refused: an unknown
   organisation (`organisation "<org>" not found`, 404) or the default one;
   the public entry's hostname, or a subtree holding it; a host the default
   organisation's apps serve, or a subtree over one (`<host> is served by
@@ -1296,6 +1304,28 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   (host and subtree alone). Agents never assign or unassign, whatever
   their scopes. `platform hosts` shows `IN USE` when an app of the
   organisation serves the host (or when its apps' hosts cannot be told).
+- **An assigned host is published by the box.** An app of the organisation
+  deployed on an assigned host (or moved onto one with `domain set`) gets
+  its tunnel route and DNS record with the box's Cloudflare: the default
+  organisation's client, zones and tunnel, through the box's one `sg-caddy`
+  and `sg-cloudflared`. The organisation never sees the box's API token,
+  account id, zone ids or tunnel token: a failure at Cloudflare reaches it
+  as `dns <host>: could not be set; the box's operator sees why in the
+  server log`, and the detail is in the server log and the default
+  organisation's audit log. Each record is audited as `dns.change` in the
+  organisation's log (with its app and deployment) and in the default
+  organisation's (`assigned: true`, no app, no organisation). While the
+  default organisation's Cloudflare is off, the deploy warns that tunnel
+  routes and DNS were not set. While the assignment stands, the default
+  organisation cannot change the host's record (409, naming no
+  organisation): `dns delete` of it (`the record of <host> belongs to a
+  host an operator assigned to another organisation; it cannot be changed
+  here`), a deploy, `domain set` or `public.hostname` onto it (`domain
+  <host> is assigned to another organisation by an operator`), and a
+  `cloudflare.zones` save that drops the zone holding it (`zone <name>
+  holds hosts an operator assigned to other organisations; an operator
+  unassigns them first (sheerglass platform hosts unassign)`). Its own
+  deploys and public-entry saves keep the host in the tunnel's routes.
 - Each account change needs `--reason` (non-empty, at most 500
   characters); it is refused before anything is sent without one, and the
   reason is written with the change to the `_platform` log

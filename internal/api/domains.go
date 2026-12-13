@@ -200,8 +200,25 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 	if err != nil {
 		return ch, err
 	}
+	// What publishes: the organisation's Cloudflare in the default
+	// organisation; outside it, the box's (the default organisation's
+	// client and zones) for the hosts an operator assigned to it, whose
+	// zones, zone ids and errors this organisation is never shown.
+	cf, zones, assigned := s.cloudflare(org, snap), snap.Cloudflare.Zones, false
+	if org != s.settings.DefaultOrg() {
+		dsnap, bcf, err := s.boxCloudflare(ctx)
+		if err != nil {
+			return ch, err
+		}
+		if bcf != nil {
+			cf, zones, assigned = bcf, dsnap.Cloudflare.Zones, true
+		}
+	}
 	if to != "" {
-		if _, ok := zoneFor(snap.Cloudflare.Zones, to); !ok && s.cloudflare(org, snap) != nil {
+		if _, ok := zoneFor(zones, to); !ok && cf != nil {
+			if assigned {
+				return ch, serviceErr(KindInvalid, "%s is in no zone the box manages, so it cannot be published; an operator assigns hosts only in those", to)
+			}
 			return ch, serviceErr(KindInvalid, "%s is in no managed Cloudflare zone; SheerGlass writes DNS only in %s "+
 				"(add the zone to cloudflare.zones, or use a host under one of them)",
 				to, strings.Join(snap.Cloudflare.ZoneNames(), ", "))
@@ -246,15 +263,20 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 			"deploy it with `sheerglass deploy` first (a domain in sheerglass.yaml needs no override)", app)
 	}
 	zoneName := func(h string) string {
-		z, _ := zoneFor(snap.Cloudflare.Zones, h)
+		z, _ := zoneFor(zones, h)
 		return z.Name
 	}
 	ch.plan = DomainPlan{From: from, To: to, ZoneFrom: zoneName(from), ZoneTo: zoneName(to)}
 	// The records in Cloudflare, last: the checks above cost nothing.
-	if cf := s.cloudflare(org, snap); cf != nil {
-		if zt, ok := zoneFor(snap.Cloudflare.Zones, to); to != "" && ok {
+	if cf != nil {
+		if zt, ok := zoneFor(zones, to); to != "" && ok {
 			recs, err := hostRecords(ctx, cf, zt, to)
 			if err != nil {
+				if assigned {
+					// The box's error may name its account or zone id.
+					log.Printf("sheerglassd: api: check the DNS records of assigned host %s: %v", to, err)
+					return ch, serviceErr(KindUnavailable, "could not check the DNS records of %s, so the domain was not changed; the box's operator sees why in the server log", to)
+				}
 				return ch, serviceErr(KindUnavailable, "could not check the DNS records of %s in zone %s, so the domain was not changed: %v",
 					to, zt.Name, err)
 			}
@@ -263,12 +285,19 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 				if from != "" {
 					moving = " (the move would take the route off " + from + " while the new host still pointed elsewhere)"
 				}
+				if assigned {
+					return ch, serviceErr(KindConflict, "%s already has a %s record that is not managed by SheerGlass: "+
+						"SheerGlass cannot point it at the tunnel, so the domain was not changed%s. "+
+						"The box's operator removes that record first", to, recs[i].Type, moving)
+				}
 				return ch, serviceErr(KindConflict, "%s already has a %s record in zone %s that is not managed by SheerGlass: "+
 					"SheerGlass cannot point it at the tunnel, so the domain was not changed%s. "+
 					"Remove that record in the Cloudflare dashboard first, then change the domain", to, recs[i].Type, zt.Name, moving)
 			}
 		}
-		if zf, ok := zoneFor(snap.Cloudflare.Zones, from); from != "" && ok {
+		// The old host's record of an assigned host is the box's: this
+		// organisation does not delete it.
+		if zf, ok := zoneFor(zones, from); from != "" && ok && !assigned {
 			ch.plan.OldRecordKept = true
 			// Only to offer deleting it: not knowing is not fatal.
 			if recs, err := hostRecords(ctx, cf, zf, from); err == nil {
@@ -354,6 +383,16 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 	// put stores value at path ("" removes the override) and audits it.
 	put := func(value string, data map[string]any) error {
 		return s.st.Tx(ctx, func(tx *store.Store) error {
+			if value != "" && data["reverted"] == nil {
+				// Again in the write's transaction, so a host assigned (or
+				// taken by another organisation) since the plan is
+				// refused, ordered against AssignHost.
+				if msg, err := s.hostBoundary(ctx, tx, a.Org, []string{value}); err != nil {
+					return err
+				} else if msg != "" {
+					return serviceErr(KindConflict, "%s", msg)
+				}
+			}
 			action := "override.set"
 			if value == "" {
 				action = "override.reset"
@@ -416,6 +455,8 @@ func (s *Service) deleteOldRecord(ctx context.Context, a Actor, host string) (bo
 	cf := s.cloudflare(a.Org, snap)
 	z, ok := zoneFor(snap.Cloudflare.Zones, host)
 	switch {
+	case a.Org != s.settings.DefaultOrg():
+		return false, notDeleted("its record is in a zone the box manages, which this organisation does not change")
 	case cf == nil:
 		return false, notDeleted("Cloudflare is off")
 	case !ok:

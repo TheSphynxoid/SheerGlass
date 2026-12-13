@@ -1336,7 +1336,14 @@ anything is stored, with the same text whoever holds the host, Cloudflare
 on or off; an app that served its own domain before keeps running, but its
 next deploy is refused until the host is assigned. Its own domains come
 later, with custom domains. The default organisation keeps its hosts, but
-is refused a host another organisation's app serves. Every organisation is
+is refused a host another organisation's app serves, and, while it is
+assigned, a host an operator assigned to another organisation (a deploy,
+`domain set`, `public.hostname`, `dns delete` of its record, or a
+`cloudflare.zones` save dropping its zone). An assigned host is published
+with the box's Cloudflare (the default organisation's client, zones and
+tunnel), through the box's Caddy; the organisation it is assigned to never
+sees the box's credentials. `platform hosts assign` refuses a zone's own
+name, and a subtree holding a zone. Every organisation is
 refused a network subnet pinned over another organisation's network on a
 node they share, or over the box's edge network (`ingress.edge_subnet`) on
 the ingress node. Hosts are compared in one form: lowercase, without a
@@ -1362,8 +1369,11 @@ stored settings already have it on is treated as off, and `sheerglassd`
 logs `organisation <slug> has cloudflare.enabled on; it is ignored until
 per-organisation tunnels exist` at each start. Its deploys and `domain set`
 ensure no tunnel, put no route and write no record in its account, and
-store no tunnel token; a deploy with a domain warns `tunnel routes and DNS
-were not set (only the box's organisation uses Cloudflare for now)`.
+store no tunnel token. Its hosts are the ones an operator assigned to it,
+published with the box's Cloudflare instead; only while the default
+organisation's Cloudflare is off does a deploy with a domain warn `tunnel
+routes and DNS were not set (only the box's organisation uses Cloudflare
+for now)`.
 Nothing is withdrawn either: records, tunnels and routes it published
 before stay in its Cloudflare account until it deletes them. Its DNS page, `sheerglass dns delete` and the zone picker still read
 and delete in its own account with its token. Its first-run checklist has

@@ -364,9 +364,29 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return fail(msg)
 	}
 	newDomains := domains(sp)
+	had := hadDomains(prev, ovr) || rd.domainChange
 	cf := s.cloudflare(a.Org, snap)
+	// Outside the default organisation every host is one an operator
+	// assigned to it (checkBoundaries): it is published with the box's
+	// Cloudflare (the default organisation's client, zones and tunnel),
+	// which this organisation never reads.
+	pubOrg, pubSnap, assigned := a.Org, snap, false
+	if def := s.settings.DefaultOrg(); a.Org != def && (len(newDomains) > 0 || had) {
+		dsnap, bcf, err := s.boxCloudflare(ctx)
+		if err != nil {
+			return DeployResponse{}, err
+		}
+		if bcf != nil {
+			cf, pubOrg, pubSnap, assigned = bcf, def, dsnap, true
+		}
+	}
 	if cf != nil {
-		if out := hostsOutsideZones(snap.Cloudflare.Zones, newDomains); len(out) > 0 {
+		if out := hostsOutsideZones(pubSnap.Cloudflare.Zones, newDomains); len(out) > 0 {
+			if assigned {
+				// The box's zones are not this organisation's to list.
+				return fail(fmt.Sprintf("%s is in no zone the box manages, so it cannot be published; an operator assigns hosts only in those",
+					strings.Join(out, ", ")))
+			}
 			return fail(fmt.Sprintf("%s is in no managed Cloudflare zone; SheerGlass writes DNS only in %s "+
 				"(add the zone to cloudflare.zones, or use a host under one of them)",
 				strings.Join(out, ", "), strings.Join(snap.Cloudflare.ZoneNames(), ", ")))
@@ -374,11 +394,10 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	// The tunnel is ensured before the transaction, so cloudflared gets
 	// its token in this deploy's assignment.
-	had := hadDomains(prev, ovr) || rd.domainChange
 	var tun *tunnel
 	warnings := overrideWarnings
 	if ingID != "" {
-		tun, _, err = s.prepareTunnel(ctx, a.Org, snap, cf, len(newDomains) > 0 || had)
+		tun, _, err = s.prepareTunnel(ctx, pubOrg, pubSnap, cf, len(newDomains) > 0 || had)
 		if err != nil {
 			return DeployResponse{}, err
 		}
@@ -602,6 +621,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	switch {
 	case len(newDomains) > 0 && cf == nil:
 		warnings = append(warnings, unconfiguredWarning(app, newDomains, a.Org == s.settings.DefaultOrg()))
+	case assigned:
+		// The box's tunnel warnings (tun.warnings) are the default
+		// organisation's: publishAssigned says what failed without them.
+		if tun != nil {
+			warnings = append(warnings, s.publishAssigned(ctx, a.Org, app, depID, newDomains, tun)...)
+		}
 	case tun != nil:
 		warnings = append(warnings, tun.warnings...)
 		if tun.id != "" {

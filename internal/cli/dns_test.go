@@ -147,3 +147,42 @@ func TestDNSPublicEntry(t *testing.T) {
 		t.Errorf("stderr = %s", e)
 	}
 }
+
+// A record of a host an operator assigned to another organisation is
+// listed as assigned and never deleted; outside the default organisation
+// the list shows the organisation's assigned hosts.
+func TestDNSAssigned(t *testing.T) {
+	h := newHarness(t)
+	assigned := rowOld
+	assigned.Host, assigned.ID, assigned.App, assigned.Assigned = "perline.example.net", "r7", "", true
+	deleted := serveDNS(t, h, rowUsed, assigned)
+	if code := h.run("dns", "list"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "perline.example.net") || !strings.Contains(out, "assigned") {
+		t.Errorf("output:\n%s", out)
+	}
+	h.stderr.Reset()
+	if code := h.run("dns", "delete", "perline.example.net", "--yes"); code == 0 ||
+		!strings.Contains(h.stderr.String(), "assigned to another organisation") || len(*deleted) != 0 {
+		t.Errorf("delete of the assigned record: exit %d, stderr %q, deleted %v", code, h.stderr, *deleted)
+	}
+
+	b := newHarness(t)
+	b.mux.HandleFunc("GET /v1/dns", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.DNSView{Records: []api.DNSRow{}, Routes: []api.RouteRow{}, BoxPublished: true,
+			AssignedHosts: []api.AssignedHost{{Host: "perline.example.net", InUse: true}, {Host: "apps.example.net", Subtree: true}}})
+	})
+	if code := b.run("dns", "list"); code != 0 {
+		t.Fatalf("exit %d: %s", code, b.stderr)
+	}
+	out := b.stdout.String()
+	for _, w := range []string{"ASSIGNED HOST", "perline.example.net", "in use", "apps.example.net", "unused", "the box publishes"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "no DNS records") {
+		t.Errorf("output says no DNS records:\n%s", out)
+	}
+}

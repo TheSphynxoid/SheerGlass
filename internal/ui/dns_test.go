@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
@@ -203,5 +205,60 @@ func TestDNSPageStacksRecordDetails(t *testing.T) {
 	}
 	if !strings.Contains(records, `title="Created 1 Dec"`) {
 		t.Error("the created date is not on the updated cell's hover")
+	}
+}
+
+// A2b Task 13: in the default organisation, the record of a host an
+// operator assigned to another organisation is marked assigned and offers
+// no delete, naming no organisation; in that organisation, the page lists
+// its assigned hosts (from the store) and says the box publishes them.
+func TestDNSPageAssignedRow(t *testing.T) {
+	f, reg := dnsFixture(t, nil)
+	deployGalerie(t, f)
+	ctx := context.Background()
+	acme, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.PutHostAssignment(ctx, store.HostAssignment{Host: "old.example.net", Org: acme.ID, CreatedAt: time.Now(), CreatedBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	page := getPage(t, f, "/dns")
+	for _, s := range []string{"old.example.net", "Assigned", "Assigned by an operator", "galerie.example.net"} {
+		if !strings.Contains(page, s) {
+			t.Errorf("the page lacks %q", s)
+		}
+	}
+	if strings.Contains(page, `action="/dns/delete"`) || strings.Contains(page, `value="r-old"`) {
+		t.Error("the assigned record is offered for deletion")
+	}
+	// The page's own content (the top bar's new-organisation form has an
+	// "acme" placeholder).
+	_, body, _ := strings.Cut(page, "DNS and routes")
+	for _, s := range []string{"acme", "Acme", acme.ID} {
+		if strings.Contains(body, s) {
+			t.Errorf("the page names %q", s)
+		}
+	}
+	// A delete posted anyway is refused, and nothing is deleted.
+	res := f.post(t, "/dns/delete", url.Values{"zone": {pickZoneA}, "id": {"r-old"}, "confirm": {"yes"}})
+	if res.StatusCode != http.StatusConflict {
+		t.Errorf("delete of the assigned record: %d", res.StatusCode)
+	}
+	if len(reg.deleted) != 0 {
+		t.Errorf("deleted %v", reg.deleted)
+	}
+
+	// acme's page: its assigned host, no Cloudflare hint.
+	page = getPageAs(t, f, api.OwnerActor(acme.ID, api.SourceUI), "/dns")
+	for _, s := range []string{"Assigned hostnames", "old.example.net", "The box publishes them"} {
+		if !strings.Contains(page, s) {
+			t.Errorf("acme's page lacks %q", s)
+		}
+	}
+	for _, s := range []string{"Cloudflare is not connected", "Connect it in Settings", "galerie.example.net", "DNS records"} {
+		if strings.Contains(page, s) {
+			t.Errorf("acme's page shows %q", s)
+		}
 	}
 }

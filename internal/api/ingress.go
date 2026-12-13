@@ -361,11 +361,80 @@ func (s *Service) auditSystem(ctx context.Context, org, action, target string, d
 	return err
 }
 
-// publish routes the ingress node's hosts through the tunnel and points
-// each of domains at it, in the managed zone that holds the host. It runs after the deploy is stored, so it never
-// fails: what goes wrong (audited with outcome "refused" or "failed") is
-// returned as warnings, and internal errors are logged and reported as a
-// warning without their detail.
+// tunnelHosts is the route list of the box's tunnel: the hosts routed on
+// the ingress node ingID by the apps of every organisation granted it
+// whose host is the default organisation's own or assigned to that
+// organisation (an operator's assignment), plus publicHost when it is
+// not ""; sorted, each once. Every PutTunnelIngress of the box's tunnel
+// sends this whole list (it replaces the tunnel's routes), so a deploy or
+// a public-entry save of one organisation never drops another's assigned
+// host.
+func (s *Service) tunnelHosts(ctx context.Context, ingID, publicHost string) ([]string, error) {
+	def := s.settings.DefaultOrg()
+	grants, err := s.st.NodeGrants(ctx, ingID)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(grants, def) {
+		grants = append(grants, def)
+	}
+	var hosts []string
+	for _, o := range grants {
+		all := s.systemScope(o)
+		routes, err := nodeRoutes(ctx, all, ingID, "")
+		if err != nil {
+			return nil, err
+		}
+		var assigned []store.HostAssignment
+		if o != def && len(routes) > 0 {
+			if assigned, err = all.AssignedHosts(ctx); err != nil {
+				return nil, err
+			}
+		}
+		for _, r := range routes {
+			h := hostname.Canonical(r.route.Domain)
+			if r.org == def || slices.ContainsFunc(assigned, func(a store.HostAssignment) bool { return store.HostCovers(a, h) }) {
+				hosts = append(hosts, h)
+			}
+		}
+	}
+	if publicHost != "" {
+		hosts = append(hosts, hostname.Canonical(publicHost))
+	}
+	slices.Sort(hosts)
+	return slices.Compact(hosts), nil
+}
+
+// routeTunnel sets the routes of the box's tunnel t (on ingress node
+// ingID) to tunnelHosts, through cf, the default organisation's client.
+// The list is read and sent under tunnelMu, after the caller's commit, so
+// of two deploys the later sender's list holds both. A failure at
+// Cloudflare is audited in the default organisation's log (org) and
+// returned as failed; a failure to read the list is internal.
+func (s *Service) routeTunnel(ctx context.Context, cf ingress.Cloudflare, org, ingID string, t *tunnel) (failed, internal error) {
+	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
+	hosts, err := s.tunnelHosts(ctx, ingID, t.publicHost)
+	if err != nil {
+		return nil, err
+	}
+	if err := cf.PutTunnelIngress(ctx, t.id, hosts, ingress.CaddyService); err != nil {
+		if aerr := s.auditSystem(ctx, org, "tunnel.change", t.id, map[string]any{
+			"tunnel": t.id, "action": "ingress", "outcome": "failed", "error": err.Error()}); aerr != nil {
+			return err, aerr
+		}
+		return err, nil
+	}
+	return nil, nil
+}
+
+// publish routes the ingress node's hosts through the tunnel (every
+// organisation's hosts the box publishes: tunnelHosts) and points each of
+// domains at it, in the managed zone that holds the host. org is the
+// default organisation, whose Cloudflare cf is. It runs after the deploy
+// is stored, so it never fails: what goes wrong (audited with outcome
+// "refused" or "failed") is returned as warnings, and internal errors are
+// logged and reported as a warning without their detail.
 func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string, zones []config.ZoneConf, ingID string, t *tunnel, domains []string) []string {
 	var warnings []string
 	internal := func(what string, err error) {
@@ -377,22 +446,10 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 			internal("audit "+action+" "+target, err)
 		}
 	}
-	hosted, err := nodeRoutes(ctx, s.systemScope(org), ingID, "")
-	if err != nil {
+	if failed, err := s.routeTunnel(ctx, cf, org, ingID, t); err != nil {
 		internal("tunnel routes", err)
-	} else {
-		var hosts []string
-		for _, h := range hosted {
-			hosts = append(hosts, h.route.Domain)
-		}
-		if t.publicHost != "" {
-			hosts = append(hosts, t.publicHost)
-		}
-		if err := cf.PutTunnelIngress(ctx, t.id, hosts, ingress.CaddyService); err != nil {
-			warnings = append(warnings, fmt.Sprintf("tunnel routes: %v", err))
-			audit("tunnel.change", t.id, map[string]any{
-				"tunnel": t.id, "action": "ingress", "outcome": "failed", "error": err.Error()})
-		}
+	} else if failed != nil {
+		warnings = append(warnings, fmt.Sprintf("tunnel routes: %v", failed))
 	}
 	if t.publicHost != "" && !slices.Contains(domains, t.publicHost) {
 		domains = append(slices.Clone(domains), t.publicHost) // the public hostname's record is ensured too
@@ -418,6 +475,105 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 		}
 		warnings = append(warnings, msg)
 		audit("dns.change", d, map[string]any{"host": d, "action": "ensure", "outcome": outcome, "error": err.Error()})
+	}
+	return warnings
+}
+
+// boxCloudflare is the default organisation's snapshot and Cloudflare
+// client (nil when its Cloudflare is off): what publishes the hosts an
+// operator assigned to another organisation.
+func (s *Service) boxCloudflare(ctx context.Context) (*settings.Snapshot, ingress.Cloudflare, error) {
+	def := s.settings.DefaultOrg()
+	snap, err := s.snapshot(ctx, def)
+	if err != nil {
+		return nil, nil, err
+	}
+	return snap, s.cloudflare(def, snap), nil
+}
+
+// publishAssigned publishes hosts, the hosts app of org (an organisation
+// other than the default) exposes after deployment, all assigned to org
+// by an operator: with the default organisation's Cloudflare client,
+// zones and tunnel t (prepareTunnel of the default organisation, before
+// the deploy's transaction; when t is nil it is prepared here), the
+// tunnel's routes set to tunnelHosts and each host's CNAME pointed at the
+// tunnel. Each record is audited as dns.change in org's log (with app and
+// deployment) and in the default organisation's (host, action, outcome,
+// assigned: true: no app, no organisation). org never reads the box's
+// credentials: its warnings and its log entries carry no Cloudflare error
+// (which may name the account or a zone id); the default organisation's
+// log and the server log carry the detail. It never fails.
+func (s *Service) publishAssigned(ctx context.Context, org, app, deployment string, hosts []string, t *tunnel) []string {
+	def := s.settings.DefaultOrg()
+	var warnings []string
+	seeLog := func(what string, err error) {
+		log.Printf("sheerglassd: api: %s of an assigned host: %v", what, err)
+		warnings = append(warnings, what+": could not be set; the box's operator sees why in the server log")
+	}
+	snap, cf, err := s.boxCloudflare(ctx)
+	if err != nil {
+		seeLog("tunnel routes and DNS", err)
+		return warnings
+	}
+	if cf == nil {
+		return []string{unconfiguredWarning(app, hosts, false)}
+	}
+	_, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil {
+		seeLog("tunnel routes and DNS", err)
+		return warnings
+	}
+	if ingID == "" {
+		return []string{fmt.Sprintf("app %s exposes %s: the box has no ingress node, so tunnel routes and DNS were not set", app, strings.Join(hosts, ", "))}
+	}
+	if t == nil {
+		if t, _, err = s.prepareTunnel(ctx, def, snap, cf, true); err != nil {
+			seeLog("tunnel routes and DNS", err)
+			return warnings
+		}
+	}
+	if t.id == "" {
+		// Why is in the default organisation's log (tunnel.change).
+		return []string{fmt.Sprintf("app %s exposes %s: the box's tunnel could not be ensured, so tunnel routes and DNS were not set; "+
+			"the box's operator sees why in the server log", app, strings.Join(hosts, ", "))}
+	}
+	if failed, err := s.routeTunnel(ctx, cf, def, ingID, t); err != nil {
+		seeLog("tunnel routes", err)
+	} else if failed != nil {
+		seeLog("tunnel routes", failed)
+	}
+	note := func(host, outcome string, cause error) {
+		box := map[string]any{"host": host, "action": "ensure", "outcome": outcome, "assigned": true}
+		if cause != nil {
+			box["error"] = cause.Error()
+		}
+		if err := s.auditSystem(ctx, def, "dns.change", host, box); err != nil {
+			log.Printf("sheerglassd: api: audit dns.change %s: %v", host, err)
+		}
+		own := map[string]any{"host": host, "action": "ensure", "outcome": outcome, "app": app, "deployment": deployment}
+		if err := s.auditSystem(ctx, org, "dns.change", host, own); err != nil {
+			log.Printf("sheerglassd: api: audit dns.change %s: %v", host, err)
+		}
+	}
+	for _, h := range hosts {
+		z, ok := zoneFor(snap.Cloudflare.Zones, h)
+		if !ok {
+			// Only if the box's zones changed since the deploy was checked.
+			note(h, "refused", errors.New("no managed zone holds this host"))
+			warnings = append(warnings, fmt.Sprintf("dns %s: no zone the box manages holds this host; no record was written", h))
+			continue
+		}
+		err := cf.EnsureCNAME(ingress.WithoutAudit(ctx), z.ID, h, t.id+".cfargotunnel.com")
+		switch {
+		case err == nil:
+			note(h, "done", nil)
+		case errors.Is(err, ingress.ErrNotOurs):
+			note(h, "refused", err)
+			warnings = append(warnings, fmt.Sprintf("dns %s: a record exists that is not managed by SheerGlass; it was left unchanged", h))
+		default:
+			note(h, "failed", err)
+			seeLog("dns "+h, err)
+		}
 	}
 	return warnings
 }

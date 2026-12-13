@@ -202,7 +202,9 @@ func TestDefaultOrgHostServedElsewhereRefused(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	dOwner := OwnerActor(org, SourceCLI)
-	const want = "domain shop.acme.test is served by another organisation"
+	// shop.acme.test is assigned to acme (twoOrgs): refused as such (A2b
+	// Task 13), naming no organisation.
+	want := "domain shop.acme.test is assigned to another organisation by an operator"
 	_, err := svc.Deploy(ctx, dOwner, "blog", DeployRequest{Spec: exposedSpec("blog", "shop.acme.test")})
 	wantBoundary(t, "d's deploy onto acme's host", err, want, "organisation acme", "app shop", acme.ID)
 	wantNothingStored(t, f, org, "blog")
@@ -217,6 +219,17 @@ func TestDefaultOrgHostServedElsewhereRefused(t *testing.T) {
 		wantBoundary(t, "d's domain set onto "+h, err, want, "organisation acme", "app shop", acme.ID)
 	}
 	wantNothingStored(t, f, org, "blog")
+	// A host acme serves without an assignment (as before v0.16.0): served
+	// by another organisation.
+	if err := f.st.DeleteHostAssignment(ctx, "acme.test"); err != nil {
+		t.Fatal(err)
+	}
+	want = "domain shop.acme.test is served by another organisation"
+	_, err = svc.Deploy(ctx, dOwner, "blog", DeployRequest{Spec: exposedSpec("blog", "Shop.Acme.Test")})
+	wantBoundary(t, "d's deploy onto acme's served host", err, want, "organisation acme", "app shop", acme.ID)
+	_, err = svc.SetDomain(ctx, dOwner, "shop", "web", "shop.acme.test.", false)
+	wantBoundary(t, "d's domain set onto acme's served host", err, want, "organisation acme", "app shop", acme.ID)
+	wantNothingStored(t, f, org, "blog")
 	// d's own hosts are as before: its redeploy, and a host nobody serves.
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
 	deployAs(t, f, org, "blog", exposedSpec("blog", "blog.example.test"), nil)
@@ -230,7 +243,7 @@ func TestDefaultOrgHostServedElsewhereRefused(t *testing.T) {
 func TestZoneManagedByOneOrgOnly(t *testing.T) {
 	f, acme := twoOrgs(t, false)
 	op := operatorOf(acme.ID)
-	legacy := config.ZoneConf{ID: "55555555555555555555555555555555", Name: "acme.test"} // seeded by twoOrgs
+	legacy := acmeLegacyZone // seeded by twoOrgs
 	for _, zs := range [][]config.ZoneConf{
 		{{ID: zoneIDGalerie, Name: "example.net"}},                      // d's
 		{{ID: "33333333333333333333333333333333", Name: "nobody.test"}}, // nobody's
@@ -245,15 +258,17 @@ func TestZoneManagedByOneOrgOnly(t *testing.T) {
 		}
 	}
 	// The default organisation cannot take a zone acme still lists.
-	dZones := []config.ZoneConf{{ID: zoneIDGalerie, Name: "example.net"}, legacy}
+	// (acme.test stays listed: it holds the hosts assigned to acme.)
+	box := config.ZoneConf{ID: zoneIDAcme, Name: "acme.test"}
+	dZones := []config.ZoneConf{{ID: zoneIDGalerie, Name: "example.net"}, box, legacy}
 	err := saveAs(t, f, operatorOf(org), map[string]any{"cloudflare.zones": dZones}, false)
-	wantBoundary(t, "d lists acme's zone", err, "zone acme.test is managed by another organisation")
+	wantBoundary(t, "d lists acme's zone", err, "zone acme-own.test is managed by another organisation")
 	// acme clears its zones; then d may list the zone.
 	if err := saveAs(t, f, op, map[string]any{"cloudflare.zones": []config.ZoneConf{}}, false); err != nil {
 		t.Fatalf("acme clears its zones: %v", err)
 	}
-	if err := saveAs(t, f, operatorOf(org), map[string]any{"cloudflare.zones": []config.ZoneConf{{ID: zoneIDGalerie, Name: "example.net"}, legacy}}, false); err != nil {
-		t.Errorf("d lists acme.test once acme cleared it: %v", err)
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"cloudflare.zones": dZones}, false); err != nil {
+		t.Errorf("d lists acme-own.test once acme cleared it: %v", err)
 	}
 }
 
@@ -338,9 +353,17 @@ func TestHostRaceRefusedInTx(t *testing.T) {
 	if err := f.st.PutHostAssignment(ctx, store.HostAssignment{Host: "Race.Example.test.", Org: acme.ID, CreatedAt: time.Now(), CreatedBy: "test"}); err != nil {
 		t.Fatal(err)
 	}
+	// In acme's window the host is unassigned, d takes it, and it is
+	// assigned to acme again (d cannot take an assigned host).
 	hook := func() {
 		svc.beforeDeployTx.Store(nil)
+		if err := f.st.DeleteHostAssignment(ctx, "race.example.test"); err != nil {
+			t.Error(err)
+		}
 		if _, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "blog", DeployRequest{Spec: exposedSpec("blog", "race.example.test")}); err != nil {
+			t.Error(err)
+		}
+		if err := f.st.PutHostAssignment(ctx, store.HostAssignment{Host: "race.example.test", Org: acme.ID, CreatedAt: time.Now(), CreatedBy: "test"}); err != nil {
 			t.Error(err)
 		}
 	}

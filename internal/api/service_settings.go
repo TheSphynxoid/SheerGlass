@@ -20,6 +20,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -227,7 +228,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 
 // boundaryKeys are the settings whose save is checked against other
 // organisations' state (settingsBoundary).
-var boundaryKeys = []string{"cloudflare.zones", "ingress.node", "telemetry.node"}
+var boundaryKeys = []string{"cloudflare.zones", "ingress.node", "telemetry.node", "public.hostname"}
 
 // crossesBoundary reports whether values saves a boundary key.
 func crossesBoundary(values map[string]json.RawMessage) bool {
@@ -238,8 +239,11 @@ func crossesBoundary(values map[string]json.RawMessage) bool {
 // another organisation: outside the default organisation, any zone in
 // cloudflare.zones (KindInvalid; an empty list saves, to clear old ones);
 // in the default organisation, a zone another organisation lists
-// (zoneBoundary, KindConflict: operators and its admins see its zones);
-// and an ingress.node or telemetry.node naming a registered node none of
+// (zoneBoundary, KindConflict: operators and its admins see its zones),
+// or a zones save dropping a zone that holds a host an operator assigned
+// to another organisation (assignedZoneDropped), or a public.hostname
+// assigned to another organisation (KindConflict, naming none); and an
+// ingress.node or telemetry.node naming a registered node none of
 // whose name is granted to the default organisation (KindConflict: the
 // box's platform runs under its grant). cur is the snapshot the save
 // replaces, proposed the one it makes.
@@ -259,6 +263,27 @@ func (s *Service) settingsBoundary(ctx context.Context, org string, values map[s
 			}
 			if msg != "" {
 				return serviceErr(KindConflict, "%s", msg)
+			}
+			// A zone holding an assigned host stays while the assignment
+			// does (AssignHost holds boundaryMu too).
+			if msg, err = s.assignedZoneDropped(ctx, cur.Cloudflare.Zones, proposed.Cloudflare.Zones); err != nil {
+				return err
+			}
+			if msg != "" {
+				return serviceErr(KindConflict, "%s", msg)
+			}
+		}
+	}
+	if _, ok := values["public.hostname"]; ok && org == def {
+		// The public entry's record is the default organisation's to
+		// write: never onto a host assigned to another organisation.
+		if h := hostname.Canonical(proposed.Public.Hostname); h != "" {
+			held, ok, err := s.st.HostHolder(ctx, h)
+			if err != nil {
+				return err
+			}
+			if ok && held.Org != def {
+				return serviceErr(KindConflict, "public.hostname: %s", assignedElsewhere(h))
 			}
 		}
 	}

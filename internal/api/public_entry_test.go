@@ -189,7 +189,7 @@ func TestPublicTunnelAddsTheRouteAndTheRecord(t *testing.T) {
 	if _, err := f.owner.Deploy(context.Background(), "shop", shopSpec, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := cf.ingress["tun-sheerglass-box"]; !slices.Equal(got, []string{"shop.example.test", publicHost}) {
+	if got := cf.ingress["tun-sheerglass-box"]; !slices.Equal(got, []string{publicHost, "shop.example.test"}) { // sorted (tunnelHosts)
 		t.Errorf("tunnel hosts after a deploy = %v", got)
 	}
 	a, _ = storedAssignment(t, f)

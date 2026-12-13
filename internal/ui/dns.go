@@ -45,12 +45,24 @@ func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 	for _, w := range v.Warnings {
 		p.Warnings = append(p.Warnings, pages.WarnLine{Word: "Cloudflare", Message: w})
 	}
+	p.BoxPublished = v.BoxPublished
+	for _, h := range v.AssignedHosts {
+		row := pages.DNSAssignedRow{Host: h.Host, Subtree: h.Subtree, Kind: components.BadgeNeutral, State: "Unused"}
+		if h.InUse {
+			row.Kind, row.State = components.BadgeOK, "In use"
+		}
+		p.Assigned = append(p.Assigned, row)
+	}
 	for _, rec := range v.Records {
 		row := pages.DNSRecordRow{Zone: rec.Zone, Host: rec.Host, Type: rec.Type, Target: rec.Target,
-			App: rec.App, Deployment: rec.Deployment, UsedBy: rec.UsedBy, Created: when(rec.Created), Updated: when(rec.Modified), ZoneID: rec.ZoneID, ID: rec.ID}
+			App: rec.App, Deployment: rec.Deployment, UsedBy: rec.UsedBy, Created: when(rec.Created), Updated: when(rec.Modified), ZoneID: rec.ZoneID, ID: rec.ID,
+			Assigned: rec.Assigned}
 		switch {
 		case !rec.Managed:
 			row.Kind, row.State = components.BadgeNeutral, "Not managed"
+		case rec.Assigned:
+			// Published for another organisation: never offered for deletion.
+			row.Kind, row.State = components.BadgeNeutral, "Assigned"
 		case rec.InUse:
 			row.Kind, row.State = components.BadgeOK, "In use"
 		default:
@@ -59,9 +71,12 @@ func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 		p.Records = append(p.Records, row)
 	}
 	for _, rt := range v.Routes {
-		row := pages.DNSRouteRow{Host: rt.Host, App: rt.App, UsedBy: rt.UsedBy, Kind: components.BadgeWarn, State: "Unused"}
-		if rt.InUse {
+		row := pages.DNSRouteRow{Host: rt.Host, App: rt.App, UsedBy: rt.UsedBy, Kind: components.BadgeWarn, State: "Unused", Assigned: rt.Assigned}
+		switch {
+		case rt.InUse:
 			row.Kind, row.State = components.BadgeOK, "In use"
+		case rt.Assigned:
+			row.Kind, row.State = components.BadgeNeutral, "Assigned"
 		}
 		p.Routes = append(p.Routes, row)
 	}

@@ -171,6 +171,22 @@ func (s *Service) hostBoundary(ctx context.Context, tx *store.Store, org string,
 	}
 	hosts = slices.Compact(slices.Sorted(slices.Values(canon)))
 	def := s.settings.DefaultOrg()
+	if org == def {
+		// The default organisation's zones hold the hosts an operator
+		// assigned to other organisations: it cannot take one while the
+		// assignment stands (read here, in the deploy's or the domain
+		// change's transaction, so it is ordered against AssignHost). The
+		// refusal names no organisation.
+		for _, h := range hosts {
+			held, ok, err := tx.HostHolder(ctx, h)
+			if err != nil {
+				return "", err
+			}
+			if ok && held.Org != def {
+				return assignedElsewhere(h), nil
+			}
+		}
+	}
 	if org != def {
 		assigned, err := s.systemScope(org).In(tx).AssignedHosts(ctx)
 		if err != nil {
@@ -212,6 +228,34 @@ func (s *Service) hostBoundary(ctx context.Context, tx *store.Store, org string,
 			if slices.ContainsFunc(routes, func(r hostedRoute) bool { return hostname.Canonical(r.route.Domain) == h }) {
 				return fmt.Sprintf("domain %s is served by another organisation", h), nil
 			}
+		}
+	}
+	return "", nil
+}
+
+// assignedElsewhere refuses the default organisation a host an operator
+// assigned to another organisation; it names none.
+func assignedElsewhere(host string) string {
+	return fmt.Sprintf("domain %s is assigned to another organisation by an operator", host)
+}
+
+// assignedZoneDropped returns why the default organisation may not save
+// zones in place of cur, "" when it may: a zone of cur that holds a host
+// an operator assigned to another organisation, which no zone of zones
+// holds, would leave the assigned host unpublished. The refusal names the
+// zone and no organisation.
+func (s *Service) assignedZoneDropped(ctx context.Context, cur, zones []config.ZoneConf) (string, error) {
+	hs, err := s.st.HostAssignments(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, h := range hs {
+		was, ok := zoneFor(cur, h.Host)
+		if !ok {
+			continue
+		}
+		if _, still := zoneFor(zones, h.Host); !still {
+			return fmt.Sprintf("zone %s holds hosts an operator assigned to other organisations; an operator unassigns them first (sheerglass platform hosts unassign)", was.Name), nil
 		}
 	}
 	return "", nil
