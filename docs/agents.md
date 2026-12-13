@@ -1245,7 +1245,11 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   refused (409, naming what is in the way) while the organisation still
   has apps on the node, a run not finished there, or an import or backup
   request the node has yet to answer: move or delete the apps, let the
-  work finish (or stop the run), then revoke. A deploy that loses its
+  work finish (or stop the run), then revoke. The default organisation's
+  grant of the box's ingress node (`ingress.node`) or telemetry node
+  (`telemetry.node`) is never revoked: they carry the box's platform.
+  `orgs delete` of an organisation that still shares a node names the
+  revoke that takes it away. A deploy that loses its
   grant while it runs is refused ("deploy again") and stores nothing.
   Granting an existing grant changes nothing. Each grant and revoke is
   written to the `_platform` log (`node.grant`, `node.revoke`, naming

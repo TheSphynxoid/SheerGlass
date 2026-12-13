@@ -322,3 +322,80 @@ func TestComposeRefusesUngrantedFragments(t *testing.T) {
 		t.Errorf("box changed: generation %d -> %d", g0, g)
 	}
 }
+
+// Ruling: the default organisation's grant of the box's ingress node and
+// of its telemetry node is never revoked (they carry the box's platform);
+// another organisation's grant of the same node is, when unused.
+func TestRevokeRefusedOnPlatformNodes(t *testing.T) {
+	f, _ := twoOrgs(t, true)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	if err := f.st.UpsertNode(ctx, store.Node{ID: "n-far", Name: "far"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, "n-far", org, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"telemetry.node": "far"}, false); err != nil {
+		t.Fatal(err)
+	}
+	deployAs(t, f, org, "galerie", galerieSpec(t), galerieImages)
+	box0, bg0 := nodeAssignment(t, f, f.nodeID)
+	far0, fg0 := nodeAssignment(t, f, "n-far")
+	if !slices.Contains(containerNames(box0), "sg-caddy") || !slices.Contains(containerNames(far0), "sg-otel") {
+		t.Fatalf("the platform is not where the test needs it: box %v, far %v", containerNames(box0), containerNames(far0))
+	}
+	for _, c := range []struct{ node, nodeID, what string }{
+		{"box", f.nodeID, "ingress (ingress.node)"},
+		{"far", "n-far", "telemetry (telemetry.node)"},
+	} {
+		err := svc.RevokeNodeGrant(ctx, grantOp(), c.node, org)
+		wantKind(t, "revoke the default organisation's grant of "+c.node, err, KindConflict)
+		if want := "node " + c.node + " carries the box's platform (" + c.what + "); the default organisation keeps its grant there until the setting names another node"; err.Error() != want {
+			t.Errorf("refusal %q, want %q", err, want)
+		}
+		if !slices.Contains(grantsOf(t, f, c.nodeID), org) {
+			t.Errorf("the default organisation lost its grant of %s", c.node)
+		}
+	}
+	if len(platformEntries(t, f, "node.revoke")) != 0 {
+		t.Error("a refused revoke was audited")
+	}
+	box, bg := nodeAssignment(t, f, f.nodeID)
+	far, fg := nodeAssignment(t, f, "n-far")
+	if bg != bg0 || fg != fg0 || !slices.Equal(containerNames(box), containerNames(box0)) || !slices.Equal(containerNames(far), containerNames(far0)) {
+		t.Errorf("the platform changed: box %v -> %v, far %v -> %v", containerNames(box0), containerNames(box), containerNames(far0), containerNames(far))
+	}
+	// acme's grant of the ingress node: unused, so revoked.
+	if err := svc.RevokeNodeGrant(ctx, grantOp(), "box", "acme"); err != nil {
+		t.Errorf("revoke acme's unused grant of the ingress node: %v", err)
+	}
+}
+
+// DeleteOrg names the way out for a node the organisation shares (an
+// operator's revoke), never the other organisations; a node it holds alone
+// keeps the old text.
+func TestDeleteOrgNamesRevokeForASharedNode(t *testing.T) {
+	f, acme := twoOrgs(t, true)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	err := svc.DeleteOrg(ctx, OwnerActor(acme.ID, SourceCLI))
+	wantKind(t, "delete acme sharing box", err, KindConflict)
+	if want := "the organisation still uses node box, which it shares with other organisations; an operator takes it away with sheerglass platform nodes revoke box acme"; err.Error() != want {
+		t.Errorf("refusal %q, want %q", err, want)
+	}
+	if err := f.st.UpsertNode(ctx, store.Node{ID: "n-own", Name: "own"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, "n-own", acme.ID, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RevokeNodeGrant(ctx, grantOp(), "box", "acme"); err != nil {
+		t.Fatal(err)
+	}
+	err = svc.DeleteOrg(ctx, OwnerActor(acme.ID, SourceCLI))
+	wantKind(t, "delete acme holding own", err, KindConflict)
+	if want := "the organisation still has 1 node; their agents would lose their control plane"; err.Error() != want {
+		t.Errorf("refusal %q, want %q", err, want)
+	}
+}

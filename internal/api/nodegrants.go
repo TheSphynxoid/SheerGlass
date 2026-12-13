@@ -178,7 +178,9 @@ func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) erro
 // finished there, or an import or backup request the node has yet to
 // answer; KindNotFound when the node is not granted to it. Audited as
 // node.revoke in the platform log (node and organisation) and in the
-// organisation's log (the node only); the node is recomposed.
+// organisation's log (the node only); the node is recomposed. The default
+// organisation's grant of the box's ingress or telemetry node, which
+// carries the box's platform, is refused (KindConflict) whatever it holds.
 func (s *Service) RevokeNodeGrant(ctx context.Context, a Actor, node, org string) error {
 	ctx = a.with(ctx)
 	if err := refuseAgent(a, "RevokeNodeGrant"); err != nil {
@@ -191,6 +193,21 @@ func (s *Service) RevokeNodeGrant(ctx context.Context, a Actor, node, org string
 	if err != nil {
 		return err
 	}
+	// The box's platform runs on the default organisation's ingress and
+	// telemetry nodes: its grant there stays while they are.
+	var carries []string
+	if def := s.settings.DefaultOrg(); o.ID == def {
+		snap, err := s.snapshot(ctx, def)
+		if err != nil {
+			return err
+		}
+		if snap.Ingress.Node == node {
+			carries = append(carries, "ingress (ingress.node)")
+		}
+		if snap.Telemetry.Node == node {
+			carries = append(carries, "telemetry (telemetry.node)")
+		}
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		gs, err := tx.NodeGrants(ctx, nodeID)
 		if err != nil {
@@ -198,6 +215,10 @@ func (s *Service) RevokeNodeGrant(ctx context.Context, a Actor, node, org string
 		}
 		if !slices.Contains(gs, o.ID) {
 			return serviceErr(KindNotFound, "node %s is not granted to %s", node, o.Slug)
+		}
+		if len(carries) > 0 {
+			return serviceErr(KindConflict, "node %s carries the box's platform (%s); the default organisation keeps its grant there until the setting names another node",
+				node, strings.Join(carries, " and "))
 		}
 		use, err := s.systemScope(o.ID).In(tx).NodeUse(ctx, nodeID, time.Now().Add(-requestTTL))
 		if err != nil {

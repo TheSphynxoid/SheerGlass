@@ -330,11 +330,39 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 		if n > 0 {
 			return serviceErr(KindConflict, "the organisation still has %s; delete them first", plural(n, "app"))
 		}
-		if n, err = tx.NodeCount(ctx, a.Org); err != nil {
+		// A node held alone would lose its control plane; a node shared
+		// with other organisations (never named here) is taken away by an
+		// operator's revoke.
+		nodes, err := tx.Nodes(ctx, a.Org)
+		if err != nil {
 			return err
 		}
-		if n > 0 {
-			return serviceErr(KindConflict, "the organisation still has %s; their agents would lose their control plane", plural(n, "node"))
+		// Every grant counts (NodeCount), a grant whose node row is gone
+		// too: what is not shared is held alone.
+		total, err := tx.NodeCount(ctx, a.Org)
+		if err != nil {
+			return err
+		}
+		var shared []string
+		for _, nd := range nodes {
+			gs, err := tx.NodeGrants(ctx, nd.ID)
+			if err != nil {
+				return err
+			}
+			if len(gs) > 1 {
+				shared = append(shared, nd.Name)
+			}
+		}
+		alone := total - len(shared)
+		var why []string
+		if alone > 0 {
+			why = append(why, fmt.Sprintf("the organisation still has %s; their agents would lose their control plane", plural(alone, "node")))
+		}
+		for _, name := range shared {
+			why = append(why, fmt.Sprintf("the organisation still uses node %s, which it shares with other organisations; an operator takes it away with sheerglass platform nodes revoke %s %s", name, name, o.Slug))
+		}
+		if len(why) > 0 {
+			return serviceErr(KindConflict, "%s", strings.Join(why, "; "))
 		}
 		if err := tx.DeleteOrg(ctx, a.Org); err != nil {
 			return err
