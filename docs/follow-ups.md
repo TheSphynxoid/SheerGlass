@@ -554,9 +554,13 @@ listed.
   in the legacy form without recording it. On a node two organisations
   share such names would replace each other's containers and data, so
   `GrantNode` refuses a grant while one clashes (naming the granted
-  organisation's app) and compose refuses an assignment holding any name
-  twice (a deploy answers 409, a recompose fails closed). Fix: record such
-  names when the prefix rename gives the app its own.
+  organisation's app) and compose refuses a name two organisations' apps
+  hold, or one the node's stored assignment does not already hold as often
+  (a deploy answers 409, a recompose of that node fails closed; every other
+  node is still composed). A clash of one organisation's apps the node
+  already ran (one network two unpinned specs share) is composed as before,
+  logged, and warned of in Status (`shared-name`). Fix: record such names
+  when the prefix rename gives the app its own.
 - **An agent older than A2b on a node two organisations share matches an
   on-demand request by app and resource alone.** The server names each
   backup, check, import and restore request's organisation (`org`), and an
@@ -766,6 +770,7 @@ listed.
   it as ignored.
 
 - **A2b final review leftovers (each small; fail closed or cosmetic).**
+  - A sent rename whose container gains a mount (a deploy adds a volume) before the agent confirms it is held for good: the agent refuses a mounted container's rename, no pass takes the sent target back, and the deploy never applies on that container (the server resends until `stuck`). Fix: clear a sent target whose container is now kept (`keptName`) and write its fragment back to its PriorName, as the dropped path does for unsent ones.
   - `platformEnv` (and `applyRecompose`) match `telemetry.node` by name among all nodes, not the default organisation's granted ones: another organisation's node that later takes that name gets OTLP env pointing at no collector. Fix: pass the default organisation's granted nodes.
   - `noteRenames` sets a node's rename flag back to true after a failed recompose (fail-safe: the poll answers 500 and retries). Fix: set it only once the recompose succeeds.
   - A deploy's in-transaction backup re-check includes the default organisation even when no node is shared, so its backups save makes another organisation's deploy retry. Fix: check only organisations on the composed nodes.

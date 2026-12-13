@@ -2,7 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -176,5 +181,200 @@ func TestComposeRefusesADuplicateName(t *testing.T) {
 	}
 	if _, g2, _ := st.Assignment(ctx, box); g2 != g0 {
 		t.Errorf("box's generation moved %d -> %d", g0, g2)
+	}
+}
+
+// Ruling F-4: a legacy name clash inside one organisation that v0.15.3
+// already composed onto a node (app x's network y-z and app x-y's network
+// z are both sg-x-y-z, unpinned, so the agent ran one network for both) is
+// composed after the upgrade as before, with a Status warning naming only
+// that organisation's apps: the start's recompose succeeds and the box's
+// first poll with rename=1 is answered, not 500. A deploy that adds a
+// duplicate of its own (x's new service y-web is sg-x-y-web, x-y's web) is
+// still refused, and nothing of it is stored.
+func TestHeldSameOrgDuplicateStillComposes(t *testing.T) {
+	r := newRenameRig(t)
+	ctx, st := r.ctx, r.st
+	frag := func(app, service, network string) *model.Assignment {
+		labels := map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: org, resolve.LabelApp: app}
+		cl := maps.Clone(labels)
+		cl[resolve.LabelService] = service
+		nl := maps.Clone(labels)
+		nl[resolve.LabelNetwork] = network
+		return &model.Assignment{
+			Containers: []model.Container{{Name: "sg-" + app + "-" + service, Image: "nginx:1.27", Labels: cl, Networks: []string{"sg-x-y-z"}}},
+			Networks:   []model.NetworkSpec{{Name: "sg-x-y-z", Labels: nl}},
+		}
+	}
+	frags := map[string]*model.Assignment{"x": frag("x", "web", "y-z"), "x-y": frag("x-y", "web", "z")}
+	all := allApps(st, org)
+	before, _ := r.stored(r.box)
+	for _, app := range []string{"x", "x-y"} {
+		if _, err := all.EnsureApp(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		if err := all.SetAppNames(ctx, app, store.NamesLegacy); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Tx(ctx, func(tx *store.Store) error {
+			_, err := writeFragments(ctx, allApps(tx, org), app, "dep-"+app+"-legacy", map[string]*model.Assignment{r.box: frags[app]})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// As v0.15.3 composed it: each fragment appended, the network twice.
+		before.Containers = append(before.Containers, frags[app].Containers...)
+		before.Networks = append(before.Networks, frags[app].Networks...)
+	}
+	b, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Tx(ctx, func(tx *store.Store) error {
+		_, err := tx.ForNode(r.box).PutAssignment(ctx, b)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The start's recompose of every node.
+	if _, err := r.svc.RecomposeStale(ctx, org); err != nil {
+		t.Fatalf("recompose at start: %v", err)
+	}
+	a, _ := r.stored(r.box)
+	n := 0
+	for _, nw := range a.Networks {
+		if nw.Name == "sg-x-y-z" {
+			n++
+		}
+	}
+	if _, ok := container(a, "sg-x-web"); !ok || n != 2 {
+		t.Fatalf("box after the start: sg-x-web %v, sg-x-y-z %d times; want both apps as before", ok, n)
+	}
+	status, err := r.svc.Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := warningsOf(status.Warnings, WarnSharedName)
+	if len(ws) != 1 || ws[0].Key != "x" {
+		t.Fatalf("shared-name warnings %+v; want one, of x and x-y", ws)
+	}
+	for _, want := range []string{"apps x and x-y", "network name sg-x-y-z", "node box"} {
+		if !strings.Contains(ws[0].Message, want) {
+			t.Errorf("warning %q lacks %q", ws[0].Message, want)
+		}
+	}
+
+	// The box's agent, upgraded, polls with rename=1: answered.
+	const tok = "sgn_test-box-token"
+	if err := st.PutNodeToken(ctx, r.box, hashToken(tok), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(r.srv.Handler())
+	t.Cleanup(hs.Close)
+	req, err := http.NewRequest(http.MethodGet, hs.URL+"/v1/nodes/"+r.box+"/assignment?after=0&"+sealCapability+"=1&"+rollingCapability+"=1&"+renameCapability+"=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("poll with rename=1: %d %s", resp.StatusCode, body)
+	}
+	if on, err := st.NodeRenames(ctx, r.box); err != nil || !on {
+		t.Errorf("box's renames flag %v, %v; want on", on, err)
+	}
+	_, g1 := r.stored(r.box)
+
+	// A deploy of x adding a duplicate of its own is refused.
+	spec := "name: x\nservices:\n  web:\n    image: nginx:1.27\n    placement:\n      node: box\n  y-web:\n    image: nginx:1.27\n    placement:\n      node: box\n"
+	_, err = r.svc.Deploy(ctx, OwnerActor(org, SourceCLI), "x", DeployRequest{Spec: spec})
+	wantKind(t, "a deploy adding a duplicate name", err, KindConflict)
+	if !strings.Contains(err.Error(), "sg-x-y-web") {
+		t.Errorf("refusal %q does not name sg-x-y-web", err)
+	}
+	if _, g2 := r.stored(r.box); g2 != g1 {
+		t.Errorf("box's generation moved %d -> %d on a refused deploy", g1, g2)
+	}
+	if fs, err := appFragments(ctx, all, "x"); err != nil || len(fs) != 1 || strings.Contains(fs[0].fragment, "sg-x-y-web") {
+		t.Errorf("x's fragments %+v, %v; want its legacy one alone", fs, err)
+	}
+}
+
+// One node that cannot be composed keeps no other node from its
+// recompose: the start's recompose of every node fails naming that node,
+// and the others are composed all the same. A duplicate across
+// organisations is refused even when the node's stored assignment already
+// holds it twice.
+func TestRecomposeAllComposesEachNodeOnItsOwn(t *testing.T) {
+	st, svc, acme, box := clashedAcme(t)
+	ctx := context.Background()
+	// A cross-organisation duplicate on box, past the service's refusals.
+	if err := st.GrantNode(ctx, box, acme.ID, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Tx(ctx, func(tx *store.Store) error {
+		_, err := writeFragments(ctx, allApps(tx, acme.ID), "shop", "dep-acme-box", map[string]*model.Assignment{box: {
+			Containers: []model.Container{{Name: "sg-shop-web", Image: "nginx:1.27",
+				Labels: map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: acme.ID, resolve.LabelApp: "shop", resolve.LabelService: "web"}}},
+		}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// box's stored assignment holds both (as a store out of step might):
+	// two organisations' duplicate is refused all the same.
+	held, _, err := st.Assignment(ctx, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ha model.Assignment
+	if err := json.Unmarshal(held, &ha); err != nil {
+		t.Fatal(err)
+	}
+	ha.Containers = append(ha.Containers, model.Container{Name: "sg-shop-web", Image: "nginx:1.27"})
+	if held, err = json.Marshal(ha); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Tx(ctx, func(tx *store.Store) error {
+		_, err := tx.ForNode(box).PutAssignment(ctx, held)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// far's blog changes, so far has something to recompose.
+	far, err := st.NodeIDByName(ctx, "far")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetNodeRolling(ctx, far, true); err != nil {
+		t.Fatal(err)
+	}
+	_, gFar0, err := st.Assignment(ctx, far)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gBox0, err := st.Assignment(ctx, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := svc.RecomposeStale(ctx, org)
+	var dup errDuplicateName
+	if !errors.As(err, &dup) || !strings.Contains(err.Error(), "node box") {
+		t.Fatalf("recompose at start = %v; want box's duplicate", err)
+	}
+	if _, g, _ := st.Assignment(ctx, box); g != gBox0 {
+		t.Errorf("box's generation moved %d -> %d", gBox0, g)
+	}
+	if _, g, _ := st.Assignment(ctx, far); g == gFar0 {
+		t.Errorf("far was not recomposed past box's failure (effects %+v)", es)
+	}
+	if !slices.ContainsFunc(es, func(e NodeEffect) bool { return e.Node == "far" }) {
+		t.Errorf("effects %+v lack far", es)
 	}
 }

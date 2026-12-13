@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -58,10 +60,12 @@ var errUngrantedFragments = errors.New("the node holds apps of an organisation i
 
 // errDuplicateName is compose's refusal of a node whose apps' fragments
 // name one Docker object (a container, its PriorName included, a volume
-// or a network) twice: two apps (of one organisation or of two, after a
-// legacy name clash) would share or replace each other's container, data
-// or network. Nothing is composed or stored. Its text names the object
-// and node only, never the apps or organisations that hold it.
+// or a network) twice where that is not allowed (checkDuplicateNames):
+// apps of two organisations, after a legacy name clash, or a duplicate the
+// node's stored assignment does not already hold. Two apps would share or
+// replace each other's container, data or network. Nothing is composed or
+// stored. Its text names the object and node only, never the apps or
+// organisations that hold it.
 type errDuplicateName struct {
 	kind, name, node string
 }
@@ -70,42 +74,161 @@ func (e errDuplicateName) Error() string {
 	return fmt.Sprintf("the Docker %s name %s is used twice on node %s; it is not composed", e.kind, e.name, e.node)
 }
 
-// duplicateName is the first Docker object name a's containers (by name
-// or PriorName), volumes or networks use twice, on nodeID: an
-// errDuplicateName, or nil.
-func duplicateName(a *model.Assignment, nodeID string) error {
-	seen := map[string]bool{}
-	check := func(kind, name string) error {
-		if name == "" {
-			return nil
+// objectNames calls fn with each Docker object name a uses: its
+// containers' names (and PriorName where it differs), its volumes' and its
+// networks'. A name a uses twice is passed twice.
+func objectNames(a *model.Assignment, fn func(kind, name string)) {
+	use := func(kind, name string) {
+		if name != "" {
+			fn(kind, name)
 		}
-		if seen[kind+"/"+name] {
-			return errDuplicateName{kind: kind, name: name, node: nodeID}
-		}
-		seen[kind+"/"+name] = true
-		return nil
 	}
 	for _, c := range a.Containers {
-		if err := check("container", c.Name); err != nil {
-			return err
-		}
+		use("container", c.Name)
 		if c.PriorName != c.Name {
-			if err := check("container", c.PriorName); err != nil {
-				return err
-			}
+			use("container", c.PriorName)
 		}
 	}
 	for _, v := range a.Volumes {
-		if err := check("volume", v.Name); err != nil {
-			return err
-		}
+		use("volume", v.Name)
 	}
 	for _, n := range a.Networks {
-		if err := check("network", n.Name); err != nil {
-			return err
+		use("network", n.Name)
+	}
+}
+
+// nameUse is how often a node's fragments use one Docker object name, and
+// by which organisations' apps.
+type nameUse struct {
+	kind, name string
+	n          int
+	orgs       []string
+	apps       []string
+}
+
+// nameUses counts the Docker object names of a node's fragments, by kind
+// and name.
+type nameUses map[string]*nameUse
+
+// add counts the names of f, org's app's fragment.
+func (u nameUses) add(org, app string, f *model.Assignment) {
+	objectNames(f, func(kind, name string) {
+		k := kind + "/" + name
+		e := u[k]
+		if e == nil {
+			e = &nameUse{kind: kind, name: name}
+			u[k] = e
+		}
+		e.n++
+		if !slices.Contains(e.orgs, org) {
+			e.orgs = append(e.orgs, org)
+		}
+		if !slices.Contains(e.apps, app) {
+			e.apps = append(e.apps, app)
+		}
+	})
+}
+
+// checkDuplicateNames fails closed (errDuplicateName) on a Docker object
+// name that the fragments counted in uses give twice on node (Ruling
+// F-4):
+//   - held by apps of two organisations: one organisation's app would
+//     share or replace another's container, data or network;
+//   - used more often than in the node's stored assignment: a new
+//     duplicate (a deploy's, a grant's) never reaches a node.
+//
+// A duplicate of one organisation that the stored assignment already holds
+// as often (a legacy name clash v0.15.3 composed, such as one network two
+// identical unpinned specs share) is composed as before: refusing it would
+// freeze the node, its platform containers included. It is logged here,
+// and Status warns the organisation of it (sharedNameWarnings).
+func checkDuplicateNames(ctx context.Context, node *store.NodeScoped, uses nameUses) error {
+	var dups []*nameUse
+	for _, u := range uses {
+		if u.n > 1 {
+			dups = append(dups, u)
 		}
 	}
+	if len(dups) == 0 {
+		return nil
+	}
+	slices.SortFunc(dups, func(a, b *nameUse) int {
+		return strings.Compare(a.kind+"/"+a.name, b.kind+"/"+b.name)
+	})
+	for _, d := range dups {
+		if len(d.orgs) > 1 {
+			return errDuplicateName{kind: d.kind, name: d.name, node: node.Node()}
+		}
+	}
+	stored := map[string]int{}
+	body, _, err := node.Assignment(ctx)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	default:
+		var old model.Assignment
+		if err := json.Unmarshal(body, &old); err != nil {
+			return fmt.Errorf("assignment of %s: %w", node.Node(), err)
+		}
+		objectNames(&old, func(kind, name string) { stored[kind+"/"+name]++ })
+	}
+	for _, d := range dups {
+		if stored[d.kind+"/"+d.name] < d.n {
+			return errDuplicateName{kind: d.kind, name: d.name, node: node.Node()}
+		}
+	}
+	for _, d := range dups {
+		log.Printf("sheerglassd: node %s: the Docker %s name %s is used by more than one app of %s (%s), as the node already runs it; composed as before",
+			node.Node(), d.kind, d.name, d.orgs[0], strings.Join(d.apps, ", "))
+	}
 	return nil
+}
+
+// sharedNameWarnings are Status's WarnSharedName warnings of rows, sc's
+// apps' fragments: one for each Docker object name that two or more of
+// them use on one node (compose refuses a new one, and a clash across
+// organisations, so what is left is one the node already ran). Only rows'
+// apps are named. nodeName names a node by id ("" leaves the id).
+func sharedNameWarnings(rows []fragmentRow, nodeName func(string) string) []Warning {
+	byNode := map[string]nameUses{}
+	var nodes []string
+	for _, r := range rows {
+		var f model.Assignment
+		if json.Unmarshal([]byte(r.fragment), &f) != nil {
+			continue
+		}
+		if byNode[r.node] == nil {
+			byNode[r.node] = nameUses{}
+			nodes = append(nodes, r.node)
+		}
+		byNode[r.node].add("", r.app, &f)
+	}
+	slices.Sort(nodes)
+	var out []Warning
+	for _, id := range nodes {
+		var dups []*nameUse
+		for _, u := range byNode[id] {
+			if len(u.apps) > 1 {
+				dups = append(dups, u)
+			}
+		}
+		slices.SortFunc(dups, func(a, b *nameUse) int {
+			return strings.Compare(a.kind+"/"+a.name, b.kind+"/"+b.name)
+		})
+		nm := nodeName(id)
+		if nm == "" {
+			nm = id
+		}
+		for _, d := range dups {
+			apps := slices.Clone(d.apps)
+			slices.Sort(apps)
+			out = append(out, Warning{Kind: WarnSharedName, Key: apps[0], Message: fmt.Sprintf(
+				"apps %s use the Docker %s name %s on node %s; they run as before, but remove one of them (or deploy it under another name) to keep them apart",
+				joinAnd(apps), d.kind, d.name, nm)})
+		}
+	}
+	return out
 }
 
 // nodeInputs reads the inputs of composing nodeIDs: the box's platform from
@@ -353,6 +476,7 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 		frags map[string]*model.Assignment
 	}
 	var parts []orgPart
+	uses := nameUses{}
 	for _, org := range nodeOrgs(s.settings.DefaultOrg(), granted) {
 		all := s.systemScope(org).In(tx)
 		rows, err := nodeFragments(ctx, all, nodeID)
@@ -369,6 +493,7 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			out.Networks = append(out.Networks, f.Networks...)
 			out.Volumes = append(out.Volumes, f.Volumes...)
 			p.apps, p.frags[r.app] = append(p.apps, r.app), &f
+			uses.add(org, r.app, &f)
 		}
 		if len(p.apps) == 0 {
 			continue
@@ -378,9 +503,10 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 		}
 		parts = append(parts, p)
 	}
-	// Fail closed on a name two of the apps' objects share: the agent
-	// would give one the other's container, data or network.
-	if err := duplicateName(out, nodeID); err != nil {
+	// Fail closed on a name two of the apps' objects share where that is
+	// new or crosses organisations: the agent would give one the other's
+	// container, data or network.
+	if err := checkDuplicateNames(ctx, node, uses); err != nil {
 		return nil, err
 	}
 	for _, p := range parts {

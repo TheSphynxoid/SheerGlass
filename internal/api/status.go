@@ -41,7 +41,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, p principa
 // backed up off-box, each failed backup job, each settings group whose
 // latest apply failed, an update available, each job whose latest finished
 // run failed or timed out, each app with a container built by an older
-// SheerGlass (WarnOlderBuild) and, until ConfirmRecoveryKey, the recovery
+// SheerGlass (WarnOlderBuild), each Docker name two of the organisation's
+// apps share on a node (WarnSharedName) and, until ConfirmRecoveryKey, the recovery
 // key not confirmed.
 //
 // A principal that may read (app.read) only some apps sees only theirs:
@@ -143,7 +144,27 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, older...)
+	shared, err := s.sharedNames(ctx, sc, out.Nodes)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, shared...)
 	return out, nil
+}
+
+// sharedNames is Status's WarnSharedName warnings of sc's apps, naming
+// nodes as in nodes.
+func (s *Service) sharedNames(ctx context.Context, sc *store.Scoped, nodes []NodeStatus) ([]Warning, error) {
+	rows, err := fragments(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	return sharedNameWarnings(rows, func(id string) string {
+		if i := slices.IndexFunc(nodes, func(n NodeStatus) bool { return n.ID == id }); i >= 0 {
+			return nodes[i].Name
+		}
+		return ""
+	}), nil
 }
 
 // orgStatus is Status for a handle on every app: the organisation's.
@@ -214,6 +235,11 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, older...)
+	shared, err := s.sharedNames(ctx, sc, out.Nodes)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, shared...)
 	// A node's key is the box's: its node.key_rotate entries are in the
 	// platform log, and only those of the organisation's nodes are read.
 	rot, err := s.keyRotations(ctx, time.Now().Add(-keyChangeWindow))

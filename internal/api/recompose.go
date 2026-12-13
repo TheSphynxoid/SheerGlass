@@ -341,7 +341,9 @@ func emptyAssignment(a *model.Assignment) bool {
 // returns what changed on those nodes. sheerglassd runs it at start (for
 // the default organisation, org), so a recompose lost to a crash between a
 // settings save and its apply is made then, not lost; an unchanged start
-// changes nothing. A failure is returned and kept as org's setting-apply
+// changes nothing. Each node is recomposed on its own: a node that fails
+// leaves the others recomposed, and their changes are returned with the
+// failure. A failure is returned and kept as org's setting-apply
 // warning in Status (with no key: the group whose apply was lost is not
 // known) until a later RecomposeStale succeeds, at the next start. A
 // settings save does not clear it: it may recompose other nodes, or none.
@@ -349,27 +351,36 @@ func (s *Service) RecomposeStale(ctx context.Context, org string) ([]NodeEffect,
 	es, err := s.recomposeAll(ctx)
 	if err != nil {
 		s.setStartFailure(org, startFailure)
-		return nil, err
+	} else {
+		s.setStartFailure(org, "")
 	}
-	s.setStartFailure(org, "")
 	var changed []NodeEffect
 	for _, e := range es {
 		if e.raised {
 			changed = append(changed, e)
 		}
 	}
-	return changed, nil
+	return changed, err
 }
 
-// recomposeAll recomposes every node of the box.
+// recomposeAll recomposes every node of the box, each on its own: one
+// node that fails to compose keeps no other from its assignment. It
+// returns the effects of the nodes recomposed and every node's failure,
+// each naming its node.
 func (s *Service) recomposeAll(ctx context.Context) ([]NodeEffect, error) {
 	nodes, err := s.st.AllNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(nodes))
+	var effects []NodeEffect
+	var errs []error
 	for _, n := range nodes {
-		ids = append(ids, n.ID)
+		es, err := s.recompose(ctx, []string{n.ID}, nil, false)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
+			continue
+		}
+		effects = append(effects, es...)
 	}
-	return s.recompose(ctx, ids, nil, false)
+	return effects, errors.Join(errs...)
 }

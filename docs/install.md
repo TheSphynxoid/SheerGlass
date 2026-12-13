@@ -1325,7 +1325,13 @@ assigns hostnames in the box's zones to organisations. In short:
   clash at migration 0021 (two organisations' `shop`, or app `a`'s `b-c`
   and app `a-b`'s `c`: the clashing names alone, or every container of an
   app none of whose containers was recorded), and one that a value you
-  wrote by hand still names, until that value changes. A box whose new
+  wrote by hand still names, until that value changes. Two apps of one
+  organisation whose legacy names already met on a node (app `a`'s
+  network `b-c` and app `a-b`'s network `c`, one Docker network for both)
+  run as before, and Status warns of it (`shared-name`, naming the two
+  apps): remove one, or deploy it under another name. A deploy that would
+  add such a meeting is refused (409), as is any between two
+  organisations. A box whose new
   binaries were put in place without SheerGlass's upgrader (which
   `sheerglass upgrade`, the Updates page and automatic updates all run)
   has no `upgrade.completed` record of v0.16.0 and keeps every old name

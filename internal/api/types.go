@@ -346,6 +346,12 @@ const (
 	// below resolve.BuildVersion); the newer build applies at the app's next
 	// deploy.
 	WarnOlderBuild = "older-build"
+	// WarnSharedName: two or more of the organisation's apps use one
+	// Docker container, volume or network name on a node (a legacy name
+	// clash the node already ran; a new one is refused). It is composed as
+	// before. Message names the apps, the object and the node; never
+	// another organisation's.
+	WarnSharedName = "shared-name"
 )
 
 // Warning is one thing in Status that needs attention. Its message never
