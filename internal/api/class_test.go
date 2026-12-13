@@ -20,6 +20,7 @@ var reviewedPrivate = []string{
 	"POST /v1/platform/accounts/{account}/reset-totp", "GET /v1/platform/audit",
 	"PUT /v1/platform/secrets/{name}",
 	"GET /v1/platform/nodes", "PUT /v1/platform/nodes/{node}/grants/{org}", "DELETE /v1/platform/nodes/{node}/grants/{org}",
+	"GET /v1/platform/hosts", "PUT /v1/platform/hosts/{host}", "DELETE /v1/platform/hosts/{host}",
 }
 
 func TestEveryRouteHasAClass(t *testing.T) {

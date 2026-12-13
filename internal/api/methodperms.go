@@ -241,6 +241,10 @@ var MethodPerms = map[string]Check{
 	"PlatformNodes":   operatorCheck(),
 	"GrantNode":       operatorCheck(),
 	"RevokeNodeGrant": operatorCheck(),
+	// The box's hosts: which organisation each assigned host is for.
+	"PlatformHosts": operatorCheck(),
+	"AssignHost":    operatorCheck(),
+	"UnassignHost":  operatorCheck(),
 	// The box's own platform secrets: the tunnel token and the self-backup
 	// target's password.
 	"SetPlatformSecret": operatorCheck(),
@@ -308,6 +312,8 @@ var neverForAgents = map[string]bool{
 	"FillSecret":           true,
 	"GrantNode":            true,
 	"RevokeNodeGrant":      true,
+	"AssignHost":           true,
+	"UnassignHost":         true,
 }
 
 // neverForAgentsWhat is what each method does, for the refusal: "agents
@@ -332,6 +338,8 @@ var neverForAgentsWhat = map[string]string{
 	"FillSecret":           "type the value of a requested secret",
 	"GrantNode":            "grant nodes",
 	"RevokeNodeGrant":      "revoke node grants",
+	"AssignHost":           "assign hostnames",
+	"UnassignHost":         "unassign hostnames",
 }
 
 // refuseAgent is the KindForbidden refusal when a is an agent calling

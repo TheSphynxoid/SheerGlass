@@ -408,6 +408,12 @@ SheerGlass writes DNS only in example.com, example.org`. Add the zone to
 `cloudflare.zones`, or use another host. With Cloudflare off the deploy goes
 through with a warning that no DNS was set.
 
+The zones are the default organisation's (only it turns Cloudflare on).
+Another organisation lists no zone of its own: it serves the hosts an
+operator assigns to it in these zones (`sheerglass platform hosts assign
+<host> [--subtree] --to <org>`, see Operators: the platform), and a deploy
+naming any other host is refused without saying who holds it.
+
 ### An app's domain
 
 An exposed service's domain comes from `expose.domain` in
@@ -1217,6 +1223,10 @@ sheerglass platform orgs [--json]               # every organisation: names, mem
 sheerglass platform nodes [--json]              # every node: the organisations it is granted to, its apps, when its agent last polled
 sheerglass platform nodes grant box acme        # let organisation acme place its apps on node box
 sheerglass platform nodes revoke box acme       # take box away from acme: refused while acme still uses it
+sheerglass platform hosts [--json]              # the hosts in the box's zones assigned to organisations, and whether each is in use
+sheerglass platform hosts assign perline.example.net --to acme             # let acme serve one host
+sheerglass platform hosts assign apps.example.net --subtree --to acme      # the host and every name under it
+sheerglass platform hosts unassign perline.example.net                     # refused while an app of acme serves it
 sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, a lock in force, organisations
 sheerglass platform accounts operator dana on --reason "second operator"   # or off
 sheerglass platform accounts unlock dana --reason "ticket 42"
@@ -1238,7 +1248,8 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   the organisation's audit log. Each such refusal is written to the
   `_platform` log as `operator.refuse` with the organisation and the
   method. The operator's reads are written there too: `platform.orgs`,
-  `platform.nodes`, `platform.accounts` and `platform.audit.read`.
+  `platform.nodes`, `platform.hosts`, `platform.accounts` and
+  `platform.audit.read`.
 - **Nodes are the box's, granted to organisations.** An organisation's
   apps are placed only on the nodes granted to it; with none, its deploy
   is refused and names `platform nodes grant`. `platform nodes` lists
@@ -1262,6 +1273,29 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   the node and the organisation) and to the organisation's own log
   (naming the node alone), and the node is recomposed. Agents never
   grant or revoke, whatever their scopes.
+- **Hostnames are assigned by an operator.** The box's Cloudflare zones
+  are the default organisation's. Another organisation serves only the
+  hosts an operator assigns to it: `platform hosts assign <host> --to
+  <org>` gives one host, `--subtree` the host and every name under it
+  (`apps.example.net` with `a.apps.example.net`, never `xapps.example.net`).
+  A host is assigned only while the default organisation's Cloudflare is on
+  and only in one of its `cloudflare.zones`. Refused: an unknown
+  organisation (`organisation "<org>" not found`, 404) or the default one;
+  the public entry's hostname, or a subtree holding it; a host the default
+  organisation's apps serve, or a subtree over one (`<host> is served by
+  the default organisation's app <app>; change its domain first`: move the
+  app's domain first); and a host that overlaps another assignment, of any
+  organisation (the same host, a subtree above it, or a host under it):
+  unassign that one first. Assigning the same host to the same
+  organisation again only updates `--subtree`. `unassign` is refused
+  (409) while an app of the organisation serves the host or a name under
+  it, naming the app; change the app's domain first. Hosts are compared
+  without regard to case or a trailing dot. Each assignment and unassign
+  is written to the `_platform` log (`host.assign`, `host.unassign`,
+  naming host, subtree and organisation) and to the organisation's own log
+  (host and subtree alone). Agents never assign or unassign, whatever
+  their scopes. `platform hosts` shows `IN USE` when an app of the
+  organisation serves the host (or when its apps' hosts cannot be told).
 - Each account change needs `--reason` (non-empty, at most 500
   characters); it is refused before anything is sent without one, and the
   reason is written with the change to the `_platform` log
@@ -1292,7 +1326,10 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   `{"reason":"..."}`; 204), `GET /v1/platform/audit?action=&actor=&target=&order=desc&limit=`,
   `GET /v1/platform/nodes` (`[{"id","name","orgs":["acme"],"last_seen","apps"}]`),
   `PUT /v1/platform/nodes/{node}/grants/{org}` and
-  `DELETE /v1/platform/nodes/{node}/grants/{org}` (no body; 204).
+  `DELETE /v1/platform/nodes/{node}/grants/{org}` (no body; 204),
+  `GET /v1/platform/hosts` (`[{"host","subtree","org","in_use","created_at","created_by"}]`),
+  `PUT /v1/platform/hosts/{host}` (body `{"org":"acme","subtree":true}`;
+  200 with the assignment) and `DELETE /v1/platform/hosts/{host}` (204).
 
 ### Nodes and tokens
 

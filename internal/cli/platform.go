@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	platformUsage         = "platform orgs | platform nodes [grant|revoke <node> <org>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit"
+	platformUsage         = "platform orgs | platform nodes [grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit"
 	platformAccountsUsage = "platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] [--json] [--reason \"...\"]"
 )
 
@@ -29,6 +29,8 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 		return c.platformOrgs(ctx, args[1:])
 	case "nodes":
 		return c.platformNodes(ctx, args[1:])
+	case "hosts":
+		return c.platformHosts(ctx, args[1:])
 	case "accounts":
 		return c.platformAccounts(ctx, args[1:])
 	case "audit":

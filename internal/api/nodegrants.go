@@ -74,7 +74,12 @@ func (s *Service) PlatformNodes(ctx context.Context, a Actor) ([]PlatformNode, e
 
 // orgSlugs maps every organisation's id to its slug.
 func (s *Service) orgSlugs(ctx context.Context) (map[string]string, error) {
-	orgs, err := s.st.Orgs(ctx)
+	return orgSlugsIn(ctx, s.st)
+}
+
+// orgSlugsIn is orgSlugs read through st (the store, or a transaction).
+func orgSlugsIn(ctx context.Context, st *store.Store) (map[string]string, error) {
+	orgs, err := st.Orgs(ctx)
 	if err != nil {
 		return nil, err
 	}

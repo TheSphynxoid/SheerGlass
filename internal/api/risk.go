@@ -95,7 +95,7 @@ var RiskRules = map[string]RiskRule{
 	"AutoUpdate": notRisky, "JobTick": notRisky, "PublicHostnameReady": notRisky, "RecomposeStale": notRisky, "RecordSelfBackup": notRisky,
 	"RecordUpgrade": notRisky, "RenamePrefixes": notRisky, "ResealAll": notRisky, "SelfBackupTarget": notRisky, "SweepOAuth": notRisky,
 	"Accounts": notRisky, "PendingInvites": notRisky, "PlatformAudit": notRisky, "PlatformOrgs": notRisky,
-	"PlatformNodes": notRisky,
+	"PlatformNodes": notRisky, "PlatformHosts": notRisky,
 
 	// Writes an agent may do on its own: they are bounded (a run of a
 	// command the person has run, an env value, a backup now) or they only
@@ -150,6 +150,8 @@ var RiskRules = map[string]RiskRule{
 	"SetPlatformSecret":    setPlatformSecretRule,
 	"GrantNode":            always("let an organisation use a node"),
 	"RevokeNodeGrant":      always("take a node away from an organisation"),
+	"AssignHost":           always("assign a hostname to an organisation"),
+	"UnassignHost":         always("take a hostname from an organisation"),
 
 	// The sign-in and OAuth protocol: the caller has no principal yet, so
 	// an agent cannot be the caller.

@@ -90,6 +90,10 @@ commands:
                                  (let an organisation place its apps on a node; a second one needs an upgraded agent)
   platform nodes revoke <node> <org>
                                  (refused while the organisation has apps, runs, imports or backups there)
+  platform hosts [--json]        (operators: the hosts in the box's zones assigned to organisations)
+  platform hosts assign <host> [--subtree] --to <org>
+                                 (let an organisation serve a host, or with --subtree every name under it)
+  platform hosts unassign <host> (refused while an app of the organisation serves it)
   platform accounts [--json]     (operators: every account, its TOTP, lock and organisations)
   platform accounts operator <account> on|off --reason "..."
   platform accounts unlock <account> --reason "..."

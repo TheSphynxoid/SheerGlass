@@ -1143,6 +1143,29 @@ func (c *Client) GrantNode(ctx context.Context, node, org string) error {
 	return err
 }
 
+// PlatformHosts lists every assigned host with its organisation
+// (operators only).
+func (c *Client) PlatformHosts(ctx context.Context) ([]PlatformHost, error) {
+	var out []PlatformHost
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/hosts", c.Token, nil, &out)
+	return out, err
+}
+
+// AssignHost assigns host (with req.Subtree, every name under it) to
+// organisation req.Org (operators only).
+func (c *Client) AssignHost(ctx context.Context, host string, req HostAssignRequest) (PlatformHost, error) {
+	var out PlatformHost
+	_, err := c.do(ctx, http.MethodPut, "/v1/platform/hosts/"+seg(host), c.Token, req, &out)
+	return out, err
+}
+
+// UnassignHost ends host's assignment (operators only); refused while an
+// app of its organisation serves it.
+func (c *Client) UnassignHost(ctx context.Context, host string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/platform/hosts/"+seg(host), c.Token, nil, nil)
+	return err
+}
+
 // RevokeNodeGrant takes node away from organisation org (operators only);
 // refused while the organisation still uses it.
 func (c *Client) RevokeNodeGrant(ctx context.Context, node, org string) error {

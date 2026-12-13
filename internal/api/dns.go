@@ -108,7 +108,13 @@ func hostApps(ctx context.Context, sc *store.Scoped) (map[string]string, error) 
 // an override that no longer fits, a failed read) is an error naming it, so
 // a host it might use is never taken for unused.
 func (s *Service) hostAppsStrict(ctx context.Context, org string) (map[string]string, error) {
-	sc := s.systemScope(org)
+	return hostAppsStrictIn(ctx, s.systemScope(org))
+}
+
+// hostAppsStrictIn is hostAppsStrict over sc, a handle on every app of an
+// organisation (a transaction's, for a check that must hold with its
+// write).
+func hostAppsStrictIn(ctx context.Context, sc *store.Scoped) (map[string]string, error) {
 	apps, err := specApps(ctx, sc)
 	if err != nil {
 		return nil, err

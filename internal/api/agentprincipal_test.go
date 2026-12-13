@@ -288,6 +288,12 @@ func TestNeverForAgents(t *testing.T) {
 		// Node grants: an operator's alone (the agent here holds the flag).
 		"GrantNode":       func() error { return svc.GrantNode(ctx, a, "box", org) },
 		"RevokeNodeGrant": func() error { return svc.RevokeNodeGrant(ctx, a, "box", org) },
+		// Host assignments: an operator's alone.
+		"AssignHost": func() error {
+			_, err := svc.AssignHost(ctx, a, "perline.example.net", HostAssignRequest{Org: "acme"})
+			return err
+		},
+		"UnassignHost": func() error { return svc.UnassignHost(ctx, a, "perline.example.net") },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

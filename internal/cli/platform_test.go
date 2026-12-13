@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -186,5 +188,79 @@ func TestPlatformNodesCommand(t *testing.T) {
 	}
 	if code := h.run("platform", "nodes", "revoke", "box", "acme"); code == 0 || !strings.Contains(h.stderr.String(), "not granted") {
 		t.Errorf("revoke of no grant: exit %d, stderr %q", code, h.stderr)
+	}
+}
+
+// platform hosts sends an assignment's body to the platform route, lists
+// the assignments as a table and as JSON, and unassigns by host.
+func TestPlatformHostsCommand(t *testing.T) {
+	h := newHarness(t)
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	listed := []api.PlatformHost{{Host: "apps.example.net", Subtree: true, Org: "acme", InUse: true, CreatedAt: at, CreatedBy: "opal"}}
+	var bodies []string
+	h.mux.HandleFunc("PUT /v1/platform/hosts/{host}", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, r.PathValue("host")+" "+string(b))
+		var req api.HostAssignRequest
+		if err := json.Unmarshal(b, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, api.PlatformHost{Host: r.PathValue("host"), Subtree: req.Subtree, Org: req.Org, CreatedAt: at, CreatedBy: "opal"})
+	})
+	h.mux.HandleFunc("GET /v1/platform/hosts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, listed) })
+	h.mux.HandleFunc("DELETE /v1/platform/hosts/{host}", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	if code := h.run("platform", "hosts", "assign", "apps.example.net", "--subtree", "--to", "acme"); code != 0 {
+		t.Fatalf("platform hosts assign: exit %d: %s", code, h.stderr)
+	}
+	if len(bodies) != 1 || strings.TrimSpace(bodies[0]) != `apps.example.net {"org":"acme","subtree":true}` {
+		t.Errorf("assign sent %q", bodies)
+	}
+	if got := strings.TrimSpace(h.stdout.String()); got != "apps.example.net and every name under it assigned to acme" {
+		t.Errorf("assign printed %q", got)
+	}
+	h.stdout.Reset()
+
+	if code := h.run("platform", "hosts"); code != 0 {
+		t.Fatalf("platform hosts: exit %d: %s", code, h.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(h.stdout.String()), "\n")
+	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "HOST SUBTREE ORGANISATION IN USE ASSIGNED" ||
+		!strings.HasPrefix(strings.Join(strings.Fields(lines[1]), " "), "apps.example.net yes acme yes ") {
+		t.Errorf("platform hosts = %q", h.stdout)
+	}
+	h.stdout.Reset()
+	if code := h.run("platform", "hosts", "--json"); code != 0 {
+		t.Fatalf("platform hosts --json: exit %d: %s", code, h.stderr)
+	}
+	var hs []api.PlatformHost
+	if err := json.Unmarshal(h.stdout.Bytes(), &hs); err != nil || len(hs) != 1 || hs[0].Host != "apps.example.net" || !hs[0].InUse {
+		t.Errorf("platform hosts --json = %+v, %v", hs, err)
+	}
+	h.stdout.Reset()
+
+	if code := h.run("platform", "hosts", "unassign", "apps.example.net"); code != 0 {
+		t.Fatalf("platform hosts unassign: exit %d: %s", code, h.stderr)
+	}
+	if s := h.sent(); s[len(s)-1] != "DELETE /v1/platform/hosts/apps.example.net" {
+		t.Errorf("unassign sent %v", s)
+	}
+
+	// Without --to, or with a stray argument, nothing is sent.
+	n := len(h.sent())
+	for _, args := range [][]string{
+		{"platform", "hosts", "assign", "apps.example.net"},
+		{"platform", "hosts", "unassign", "apps.example.net", "--to", "acme"},
+		{"platform", "hosts", "assign", "a.example.net", "b.example.net", "--to", "acme"},
+	} {
+		if code := h.run(args...); code == 0 {
+			t.Errorf("%v accepted", args)
+		}
+	}
+	if len(h.sent()) != n {
+		t.Errorf("a refused command sent %v", h.sent()[n:])
 	}
 }

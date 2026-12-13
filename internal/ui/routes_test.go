@@ -43,7 +43,7 @@ var serviceReads = []string{
 	// The operator's reads. PlatformOrgs, Accounts and PlatformAudit write audit
 	// entries (the operator's reads are recorded in the platform log), and a read
 	// which only writes audit entries counts as a read.
-	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites", "PlatformNodes",
+	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites", "PlatformNodes", "PlatformHosts",
 	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "TokenChoices", "Tokens", "Grants", "ApprovalState", "Approvals", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
 }
 
@@ -61,6 +61,7 @@ var serviceWrites = []string{
 	"JoinOrg", // takes an invite and adds a membership
 	"SetOperator", "UnlockAccount", "ResetTOTP",
 	"GrantNode", "RevokeNodeGrant", // an operator's node grants: audited, and the node recomposed
+	"AssignHost", "UnassignHost", // an operator's host assignments: audited in two logs
 	"RotateTOTP", "ConfirmRotateTOTP", // the first returns the new seed, shown once
 	// The OAuth protocol: each stores or uses a client, code or token.
 	"RegisterClient", "StartDevice", "ExchangeCode", "PollDevice", "RefreshGrant", "RevokeOAuthToken", "SweepOAuth",
