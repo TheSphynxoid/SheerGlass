@@ -25,16 +25,32 @@ import (
 // rollingCapability is the poll query key (value "1") a U1 agent sends.
 const rollingCapability = "rolling"
 
+// Renaming (A2b). An agent that can rename a running container (an
+// assignment entry's PriorName) says so on its assignment poll (rename=1);
+// the node's flag is stored (nodes.renames). A node whose agent does not
+// say so (an older agent, which would create the new name and then remove
+// the running container as stale) is sent no rename: every entry keeps its
+// old name (keepOldNames), whatever the stored fragments say.
+
+// renameCapability is the poll query key (value "1") an A2b agent sends.
+const renameCapability = "rename"
+
 // finishAssignment ends a compose of node's assignment a, on plaintext
-// before sealing: for a rolling node it stamps every container
-// (resolve.StampBuild, the prior hash carried from the stored assignment's
-// container of the same name, or, for a container being renamed, of its
-// PriorName); for any other it strips the U1 fields. Each container is
-// given its own labels map first.
-func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling bool, a *model.Assignment) error {
+// before sealing: for a node that cannot rename (renames false) every
+// pending rename is undone first (keepOldNames); then for a rolling node
+// it stamps every container (resolve.StampBuild, the prior hash carried
+// from the stored assignment's container of the same name, or, for a
+// container being renamed, of its PriorName); for any other it strips the
+// U1 fields. Each container is given its own labels map first.
+func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling, renames bool, a *model.Assignment) error {
 	nodeID := node.Node()
 	for i := range a.Containers {
 		a.Containers[i].Labels = maps.Clone(a.Containers[i].Labels)
+	}
+	if !renames {
+		if err := keepOldNames(a); err != nil {
+			return fmt.Errorf("assignment of %s: %w", nodeID, err)
+		}
 	}
 	if !rolling {
 		for i := range a.Containers {
@@ -69,7 +85,7 @@ func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling bool,
 		c := &a.Containers[i]
 		normaliseEmpty(c)
 		o := previous(old, *c)
-		if o != nil && o.BuildVersion == 0 && o.Name != c.Name {
+		if o != nil && o.BuildVersion == 0 && o.Name != c.Name && c.PriorName != "" {
 			// A container stored before U1's stamping carries the legacy
 			// hash, taken over its names as they were: compared so, a
 			// rename alone keeps it.
@@ -88,9 +104,58 @@ func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling bool,
 	return nil
 }
 
+// keepOldNames undoes a's pending renames, for a node whose agent cannot
+// rename a running container: each entry with a PriorName takes that name
+// back and loses the PriorName, every DependsOn and backup job naming a
+// renamed container names its old name again, and each container so
+// changed gets its config hash over the names it has (resolve.SetConfigHash,
+// as legacyHashAsBefore does), so the running container is kept, not
+// recreated. NextName is the store's (objects), never an assignment's:
+// nothing of it reaches a node.
+func keepOldNames(a *model.Assignment) error {
+	priorOf := map[string]string{}
+	for _, c := range a.Containers {
+		if c.PriorName != "" && c.PriorName != c.Name {
+			priorOf[c.Name] = c.PriorName
+		}
+	}
+	for i := range a.Containers {
+		c := &a.Containers[i]
+		_, renamed := priorOf[c.Name]
+		depends := slices.ContainsFunc(c.DependsOn, func(d string) bool { _, ok := priorOf[d]; return ok })
+		if !renamed && !depends {
+			c.PriorName = "" // one equal to its own name renames nothing
+			continue
+		}
+		r := *c
+		if renamed {
+			r.Name = c.PriorName
+		}
+		r.PriorName = ""
+		r.DependsOn = slices.Clone(c.DependsOn)
+		for j, d := range r.DependsOn {
+			if p, ok := priorOf[d]; ok {
+				r.DependsOn[j] = p
+			}
+		}
+		r.Labels = maps.Clone(c.Labels)
+		if err := resolve.SetConfigHash(&r); err != nil {
+			return err
+		}
+		*c = r
+	}
+	for i := range a.Backups {
+		if p, ok := priorOf[a.Backups[i].Container]; ok {
+			a.Backups[i].Container = p
+		}
+	}
+	return nil
+}
+
 // previous is the stored assignment's container (old, by name) that c
 // replaces: the one of c's name, else, while c is being renamed, the one of
-// its PriorName. nil for none.
+// its PriorName, else one stored while being renamed from c's name (a
+// rename taken back: keepOldNames). nil for none.
 func previous(old map[string]*model.Container, c model.Container) *model.Container {
 	if o := old[c.Name]; o != nil {
 		return o
@@ -98,7 +163,23 @@ func previous(old map[string]*model.Container, c model.Container) *model.Contain
 	if c.PriorName != "" {
 		return old[c.PriorName]
 	}
-	return nil
+	return renamedFrom(old, c.Name)
+}
+
+// renamedFrom is the container of old stored while being renamed from
+// name (its PriorName), nil for none or more than one.
+func renamedFrom(old map[string]*model.Container, name string) *model.Container {
+	var found *model.Container
+	for _, o := range old {
+		if o.PriorName != name {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = o
+	}
+	return found
 }
 
 // legacyHashAsBefore is c's legacy config hash (resolve.SetConfigHash)
@@ -176,6 +257,66 @@ func (s *Server) noteRolling(ctx context.Context, org, nodeID, actor string, on 
 		log.Printf("sheerglassd: api: node %s: audit node.rolling (on=%v): %v", nodeID, on, err)
 	}
 	return nil
+}
+
+// noteRenames stores whether nodeID's agent said it can rename a running
+// container (on), as noteRolling does the rolling flag: a change audits
+// node.renames (as actor) and recomposes the node, so pending renames are
+// sent to it, or taken back from it, under a raised generation; the flag is
+// put back when that recompose fails. When the flag is off but the stored
+// assignment still carries a rename (a recompose lost to two failures,
+// say), the node is recomposed all the same. A poll that changes nothing
+// only reads.
+func (s *Server) noteRenames(ctx context.Context, org, nodeID, actor string, on bool) error {
+	changed, err := s.st.SetNodeRenames(ctx, nodeID, on)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		if on {
+			return nil
+		}
+		stale, err := carriesRename(ctx, s.st, nodeID)
+		if err != nil || !stale {
+			return err
+		}
+		_, err = s.recompose(ctx, org, []string{nodeID}, false)
+		return err
+	}
+	if _, err := s.recompose(ctx, org, []string{nodeID}, false); err != nil {
+		if _, rerr := s.st.SetNodeRenames(ctx, nodeID, !on); rerr != nil {
+			log.Printf("sheerglassd: api: node %s: restoring its renames flag: %v", nodeID, rerr)
+		}
+		return err
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "node.renames",
+		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
+		log.Printf("sheerglassd: api: node %s: audit node.renames (on=%v): %v", nodeID, on, err)
+	}
+	return nil
+}
+
+// carriesRename reports whether nodeID's stored assignment has a container
+// with a PriorName. A node with no stored assignment carries none.
+func carriesRename(ctx context.Context, q *store.Store, nodeID string) (bool, error) {
+	body, _, err := q.Assignment(ctx, nodeID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Only each container's prior name is read: none is sealed.
+	type prior struct {
+		PriorName string `json:"prior_name"`
+	}
+	var a struct {
+		Containers []prior `json:"containers"`
+	}
+	if err := json.Unmarshal(body, &a); err != nil {
+		return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
+	}
+	return slices.ContainsFunc(a.Containers, func(c prior) bool { return c.PriorName != "" }), nil
 }
 
 // formDisagrees reports whether nodeID's stored assignment is not in the

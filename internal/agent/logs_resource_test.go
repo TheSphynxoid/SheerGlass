@@ -81,7 +81,7 @@ func TestAgentLogsReadsWhatTheServerNamesResourceIncluded(t *testing.T) {
 	}
 	s := newLogServer(t)
 	a := logsAgent(t, s, rt)
-	runLogs(t, a, api.NodeLogs{ID: "r1", App: app.Name, Max: 1 << 20, Containers: cs})
+	runLogs(t, a, api.NodeLogs{ID: "r1", Org: "default", App: app.Name, Max: 1 << 20, Containers: cs})
 	got, ok := s.answer("r1")
 	if !ok || got.refusal != "" {
 		t.Fatalf("answer = %+v, %v", got, ok)

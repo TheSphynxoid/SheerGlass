@@ -350,6 +350,12 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		internalError(w, err)
 		return
 	}
+	// So does a change of its rename capability: a node that cannot rename
+	// is sent no rename (keepOldNames).
+	if err := s.noteRenames(ctx, p.org, p.nodeID, p.actor(), r.URL.Query().Get(renameCapability) == "1"); err != nil {
+		internalError(w, err)
+		return
+	}
 	if err := s.touch(ctx, p.nodeID); err != nil {
 		internalError(w, err)
 		return

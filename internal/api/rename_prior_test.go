@@ -71,7 +71,7 @@ func TestFinishAssignmentKeepsPriorHashAcrossRename(t *testing.T) {
 	if _, err := node.PutAssignment(ctx, body); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAssignment(ctx, node, true, &renamed); err != nil {
+	if err := finishAssignment(ctx, node, true, true, &renamed); err != nil {
 		t.Fatal(err)
 	}
 	web, db := renamed.Containers[0], renamed.Containers[1]
@@ -100,7 +100,7 @@ func TestFinishAssignmentKeepsPriorHashAcrossRename(t *testing.T) {
 	if err := resolve.SetConfigHash(&changed.Containers[1]); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAssignment(ctx, node, true, &changed); err != nil {
+	if err := finishAssignment(ctx, node, true, true, &changed); err != nil {
 		t.Fatal(err)
 	}
 	if h := changed.Containers[1].PriorHash; h != "" {

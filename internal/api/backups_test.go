@@ -257,6 +257,35 @@ func TestBackupResultRejectsWhatTheNodeDoesNotHold(t *testing.T) {
 		Kind: backup.KindBackup, OK: true}), http.StatusForbidden)
 }
 
+// A result naming its job's organisation is recorded; one naming another
+// organisation is refused with the text of a job the node does not hold,
+// so it names nothing of the other organisation.
+func TestBackupResultOrgMustMatchTheJob(t *testing.T) {
+	f := newBackupFixture(t, b2Conf)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	ok := BackupResult{Org: org, App: "galerie", Resource: "db", Target: "local", Kind: backup.KindBackup, OK: true, At: time.Now().UTC()}
+	if err := f.node.BackupResult(ctx, f.nodeID, ok); err != nil {
+		t.Fatalf("a result of the job's organisation: %v", err)
+	}
+	other := ok
+	other.Org = "o-elsewhere"
+	err := f.node.BackupResult(ctx, f.nodeID, other)
+	wantStatus(t, err, http.StatusBadRequest)
+	unknown := ok
+	unknown.Resource = "nope"
+	uerr := f.node.BackupResult(ctx, f.nodeID, unknown)
+	wantStatus(t, uerr, http.StatusBadRequest)
+	if got, want := err.Error(), strings.ReplaceAll(uerr.Error(), "galerie/nope", "galerie/db"); got != want {
+		t.Errorf("another organisation's result: %q, want the unknown job's text %q", got, want)
+	}
+	if strings.Contains(err.Error(), "o-elsewhere") {
+		t.Errorf("refusal names the organisation: %q", err)
+	}
+}
+
 func TestBackupRequests(t *testing.T) {
 	f := newBackupFixture(t, b2Conf)
 	ctx := context.Background()

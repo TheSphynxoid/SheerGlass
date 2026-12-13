@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -86,6 +87,13 @@ type Agent struct {
 	// back from U1) refused build_version: it is not sent again until the
 	// agent restarts.
 	buildRefused bool
+	// startedRefused is set once a server older than the field (a box
+	// rolled back from A2b) refused started_at: it is not sent again until
+	// the agent restarts.
+	startedRefused bool
+	// orgRefused is set once a server older than the field refused a backup
+	// result's org: it is not sent again until the agent restarts.
+	orgRefused atomic.Bool
 	// noChallenge: the last poll asked for a challenge and the server gave
 	// none (it holds no key for this node).
 	noChallenge bool
@@ -96,9 +104,13 @@ type Agent struct {
 	keyProof    string
 
 	current *model.Assignment // last applied (or attempted) assignment
-	applied int64             // its generation
-	seen    int64             // highest generation received, applied or rejected
-	pending []api.Event       // events not yet delivered
+	// held is current, for the goroutines that serve log reads and follows
+	// (heldAssignment): it decides which containers a read may reach. Set
+	// with current (hold), never changed in place.
+	held    atomic.Pointer[model.Assignment]
+	applied int64       // its generation
+	seen    int64       // highest generation received, applied or rejected
+	pending []api.Event // events not yet delivered
 
 	volumes     []api.VolumeUsage // last measured use of current's volumes
 	measuredAt  time.Time
@@ -173,6 +185,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.report(ctx, nil) // so the control plane hears of it at once
 		} else {
 			a.current, a.seen = prev, prev.Generation
+			a.hold(prev)
 			a.promoteFor(prev)
 			a.setBackupJobs(prev)
 		}
@@ -381,6 +394,7 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 		return false
 	}
 	a.current, a.applied, a.seen = next, next.Generation, max(a.seen, next.Generation)
+	a.hold(next)
 	// The persisted copy is sealed to the new key now: the old one is
 	// not needed to start again.
 	a.promoteFor(next)
@@ -389,6 +403,14 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 	a.dropRetiredKeyFor(next)
 	return true
 }
+
+// hold makes as the assignment log reads are checked against
+// (heldAssignment). It runs wherever current is set.
+func (a *Agent) hold(as *model.Assignment) { a.held.Store(as) }
+
+// heldAssignment is the assignment the node holds (current, as last set),
+// nil before one is; safe from any goroutine. It is never changed in place.
+func (a *Agent) heldAssignment() *model.Assignment { return a.held.Load() }
 
 // reject reports a refused assignment; the last applied one stays.
 func (a *Agent) reject(ctx context.Context, msg string) {
@@ -463,6 +485,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	if a.buildRefused {
 		clearBuild(r.Containers)
 	}
+	if a.startedRefused {
+		clearStarted(r.Containers)
+	}
 	if r.Events == nil {
 		r.Events = []api.Event{}
 	}
@@ -510,9 +535,21 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	// A server older than started_at (a box rolled back from A2b) refuses
+	// it the same way: this run stops sending it and the report goes on.
+	dropUnknownStarted := func() {
+		if err != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "started_at"`) {
+			a.startedRefused = true
+			a.logf("sheerglass-agent: the server is older than started_at and refused it; it is not sent again until the agent restarts")
+			clearStarted(r.Containers)
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknownKey()
 	dropUnknownGateway()
 	dropUnknownBuild()
+	dropUnknownStarted()
 	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message != api.ErrKeyProofRequired {
 		// The outcome must never block reports: send the same report
 		// without it at once, and offer the outcome again at the next poll,
@@ -536,6 +573,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	dropUnknownKey()
 	dropUnknownGateway()
 	dropUnknownBuild()
+	dropUnknownStarted()
 	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message == api.ErrKeyProofRequired {
 		// The server holds another key for this node and will take a new
 		// one only from a node that can prove it holds that key. The
@@ -611,9 +649,20 @@ func toStates(obs []runtime.Observed) []api.ContainerState {
 			}
 			bv = n
 		}
-		out = append(out, api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv})
+		st := api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv}
+		if o.State == runtime.StateRunning {
+			st.StartedAt = o.StartedAt // zero when the runtime could not read it
+		}
+		out = append(out, st)
 	}
 	return out
+}
+
+// clearStarted zeroes the start time of every state, so none is sent.
+func clearStarted(states []api.ContainerState) {
+	for i := range states {
+		states[i].StartedAt = time.Time{}
+	}
 }
 
 // clearBuild zeroes the build version of every state, so none is sent.

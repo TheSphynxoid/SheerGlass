@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
@@ -55,17 +57,34 @@ func (s *logServer) answer(id string) (logAnswer, bool) {
 	return a, ok
 }
 
+// appObserved is a running container of organisation o1's app.
 func appObserved(name, app, service string) runtime.Observed {
 	return runtime.Observed{Name: name, State: runtime.StateRunning, Labels: map[string]string{
-		resolve.LabelManaged: "true", resolve.LabelApp: app, resolve.LabelService: service,
+		resolve.LabelManaged: "true", resolve.LabelOrg: "o1", resolve.LabelApp: app, resolve.LabelService: service,
 	}}
 }
 
+// logsAgent is an agent holding an assignment of rt's running containers
+// as they are labelled (holdRunning).
 func logsAgent(t *testing.T, s *logServer, rt *fakeRuntime) *Agent {
 	t.Helper()
 	a := newTestAgent(t, s.srv.URL, t.TempDir(), rt)
 	a.Logf = func(string, ...any) {}
+	holdRunning(a, rt)
 	return a
+}
+
+// holdRunning makes a hold an assignment with one entry for each of rt's
+// containers now, named and labelled as it runs: the node's own deploy of
+// them. Called again after a test changes rt's containers.
+func holdRunning(a *Agent, rt *fakeRuntime) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	held := &model.Assignment{}
+	for _, o := range rt.running {
+		held.Containers = append(held.Containers, model.Container{Name: o.Name, Labels: maps.Clone(o.Labels)})
+	}
+	a.hold(held)
 }
 
 func runLogs(t *testing.T, a *Agent, rs ...api.NodeLogs) {
@@ -88,7 +107,7 @@ func TestAgentLogsRewritesAndMerges(t *testing.T) {
 	}
 	s := newLogServer(t)
 	a := logsAgent(t, s, rt)
-	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: "sg-g-web-1", Service: "web"}, {Name: "sg-g-db-1", Service: "db"}}})
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: "sg-g-web-1", Service: "web"}, {Name: "sg-g-db-1", Service: "db"}}})
 	got, ok := s.answer("r1")
 	if !ok || got.refusal != "" {
 		t.Fatalf("answer = %+v, %v", got, ok)
@@ -107,7 +126,7 @@ func TestAgentLogsKeepsNewestWithinMax(t *testing.T) {
 	rt := &fakeRuntime{running: []runtime.Observed{appObserved("c", "g", "web")}, logs: map[string][]string{"c": lines}}
 	s := newLogServer(t)
 	a := logsAgent(t, s, rt)
-	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 300, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 300, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
 	got, _ := s.answer("r1")
 	if !strings.HasPrefix(got.body, cutMarker+"\n") {
 		t.Fatalf("no cut marker first: %q", got.body)
@@ -140,7 +159,7 @@ func TestAgentLogsRefusesForeignContainer(t *testing.T) {
 			}
 			s := newLogServer(t)
 			a := logsAgent(t, s, rt)
-			runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: "sg-g-web-1", Service: "web"}, {Name: o.Name, Service: "web"}}})
+			runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: "sg-g-web-1", Service: "web"}, {Name: o.Name, Service: "web"}}})
 			got, ok := s.answer("r1")
 			if !ok || got.refusal != "container "+o.Name+" is not one of g's" || got.body != "" {
 				t.Fatalf("answer = %+v, %v", got, ok)
@@ -172,7 +191,7 @@ func TestAgentLogsRefusesForeignContainer(t *testing.T) {
 			rt := &fakeRuntime{running: []runtime.Observed{o}, logs: map[string][]string{o.Name: {ts(2) + " secret\n"}}}
 			s := newLogServer(t)
 			a := logsAgent(t, s, rt)
-			runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: o.Name}}})
+			runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: o.Name}}})
 			got, ok := s.answer("r1")
 			if !ok || got.refusal != "container "+o.Name+" is not one of g's" || got.body != "" || len(rt.readNames) != 0 {
 				t.Fatalf("answer = %+v, %v, read %v", got, ok, rt.readNames)
@@ -184,7 +203,7 @@ func TestAgentLogsRefusesForeignContainer(t *testing.T) {
 		rt := &fakeRuntime{running: []runtime.Observed{o}, logs: map[string][]string{o.Name: {ts(2) + " secret\n"}}}
 		s := newLogServer(t)
 		a := logsAgent(t, s, rt)
-		runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: o.Name, Service: "db"}}})
+		runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 1 << 20, Containers: []api.NodeLogsContainer{{Name: o.Name, Service: "db"}}})
 		if got, _ := s.answer("r1"); got.refusal == "" || len(rt.readNames) != 0 {
 			t.Fatalf("answer = %+v, read %v", got, rt.readNames)
 		}
@@ -193,18 +212,22 @@ func TestAgentLogsRefusesForeignContainer(t *testing.T) {
 		rt := &fakeRuntime{running: []runtime.Observed{appObserved("ing", resolve.PlatformApp, "web")}, logs: map[string][]string{"ing": {ts(1) + " x\n"}}}
 		s := newLogServer(t)
 		a := logsAgent(t, s, rt)
-		runLogs(t, a, api.NodeLogs{ID: "r1", App: resolve.PlatformApp, Max: 100, Containers: []api.NodeLogsContainer{{Name: "ing", Service: "web"}}})
+		runLogs(t, a, api.NodeLogs{ID: "r1", App: resolve.PlatformApp, Org: "o1", Max: 100, Containers: []api.NodeLogsContainer{{Name: "ing", Service: "web"}}})
 		if got, _ := s.answer("r1"); got.refusal == "" || len(rt.readNames) != 0 {
 			t.Fatalf("answer = %+v, read %v", got, rt.readNames)
 		}
 	})
 }
 
+// A container the node holds for the read but does not run (gone, or not
+// started yet) is skipped: the answer is empty, not refused.
 func TestNodeLogsNoContainersIsEmpty(t *testing.T) {
 	rt := &fakeRuntime{running: []runtime.Observed{appObserved("other", "g", "web")}}
 	s := newLogServer(t)
 	a := logsAgent(t, s, rt)
-	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: "gone", Service: "web"}}})
+	held := a.heldAssignment()
+	a.hold(&model.Assignment{Containers: append(held.Containers, model.Container{Name: "gone", Labels: appObserved("gone", "g", "web").Labels})})
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 100, Containers: []api.NodeLogsContainer{{Name: "gone", Service: "web"}}})
 	got, ok := s.answer("r1")
 	if !ok || got.refusal != "" || got.body != "" {
 		t.Fatalf("answer = %+v, %v", got, ok)
@@ -218,7 +241,7 @@ func TestAgentLogsOddLines(t *testing.T) {
 	}}}
 	s := newLogServer(t)
 	a := logsAgent(t, s, rt)
-	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 8 << 20, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 8 << 20, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
 	got, _ := s.answer("r1")
 	if got.refusal != "" || !strings.HasSuffix(got.body, "\n") {
 		t.Fatalf("answer = %.200q", got.body)
@@ -279,7 +302,7 @@ func TestAgentLogsClampsMax(t *testing.T) {
 	rt := &fakeRuntime{running: []runtime.Observed{appObserved("c", "g", "web")}, logs: map[string][]string{"c": lines}}
 	s := newLogServer(t)
 	a := logsAgent(t, s, rt)
-	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 1 << 40, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 1 << 40, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
 	got, _ := s.answer("r1")
 	if !strings.HasPrefix(got.body, cutMarker+"\n") || int64(len(got.body)) > api.MaxLogsRead+int64(len(cutMarker))+1 {
 		t.Fatalf("answer of %d bytes, marker %v", len(got.body), strings.HasPrefix(got.body, cutMarker))
@@ -293,7 +316,7 @@ func TestAgentLogsBusyRefused(t *testing.T) {
 	a := logsAgent(t, s, rt)
 	var rs []api.NodeLogs
 	for i := 1; i <= 5; i++ {
-		rs = append(rs, api.NodeLogs{ID: fmt.Sprintf("r%d", i), App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+		rs = append(rs, api.NodeLogs{ID: fmt.Sprintf("r%d", i), App: "g", Org: "o1", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
 	}
 	a.startLogReads(context.Background(), rs)
 	var got logAnswer
@@ -343,7 +366,7 @@ func TestAgentLogsReadTimesOut(t *testing.T) {
 	a.logReadTimeout = 50 * time.Millisecond
 	done := make(chan struct{})
 	go func() {
-		runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+		runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Org: "o1", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
 		close(done)
 	}()
 	select {
@@ -394,13 +417,13 @@ func TestLogSinkEmitsToOut(t *testing.T) {
 	}
 }
 
-// A past read naming its organisation refuses a container of another (or
-// of none, deployed before the label existed); one naming none, from an
-// older server, does not check it.
+// A past read refuses a container the held assignment gives another
+// organisation, or none (deployed before the label); a read naming no
+// organisation is refused whole.
 func TestAgentLogsChecksOrgWhenNamed(t *testing.T) {
 	mine := orgObserved("sg-g-web-1", "o1", "g", "web")
 	other := orgObserved("sg-g-web-2", "o2", "g", "web")
-	none := appObserved("sg-g-web-3", "g", "web")
+	none := noOrg(appObserved("sg-g-web-3", "g", "web"))
 	for _, o := range []runtime.Observed{other, none} {
 		rt := &fakeRuntime{running: []runtime.Observed{mine, o}, logs: map[string][]string{mine.Name: {ts(1) + " x\n"}, o.Name: {ts(2) + " y\n"}}}
 		s := newLogServer(t)
@@ -414,13 +437,126 @@ func TestAgentLogsChecksOrgWhenNamed(t *testing.T) {
 	s := newLogServer(t)
 	a := logsAgent(t, s, rt)
 	runLogs(t, a, api.NodeLogs{ID: "r1", App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: other.Name, Service: "web"}}})
-	if got, _ := s.answer("r1"); got.refusal != "" || got.body != ts(2)+" web y\n" {
-		t.Fatalf("answer = %+v", got)
+	if got, _ := s.answer("r1"); got.refusal != "the read names no organisation" || len(rt.readNames) != 0 {
+		t.Fatalf("answer = %+v, read %v", got, rt.readNames)
 	}
+}
+
+// noOrg is o without its organisation label.
+func noOrg(o runtime.Observed) runtime.Observed {
+	delete(o.Labels, resolve.LabelOrg)
+	return o
 }
 
 func orgObserved(name, org, app, service string) runtime.Observed {
 	o := appObserved(name, app, service)
 	o.Labels[resolve.LabelOrg] = org
 	return o
+}
+
+// heldEntryOf is a held assignment entry of org's app's service.
+func heldEntryOf(name, org, app, service string) model.Container {
+	return model.Container{Name: name, Labels: map[string]string{
+		resolve.LabelManaged: "true", resolve.LabelOrg: org, resolve.LabelApp: app, resolve.LabelService: service,
+	}}
+}
+
+// Who owns a container is the held assignment's to say, never the running
+// container's labels: on a node two organisations share, each with an app
+// shop, a read for (o2, shop) reaches o2's container alone. A name held
+// for the other organisation, a name the assignment does not hold (running
+// or not), and a container whose running labels claim o2 while the held
+// entry says o1 are each refused with the one text, before anything is
+// read. A container held under the name it is being renamed from is the
+// entry's.
+func TestLogReadOwnershipFromAssignment(t *testing.T) {
+	o1Web := orgObserved("sg-shop-web", "o1", "shop", "web")
+	o2Web := orgObserved("sg-k3f9q2-shop-web", "o2", "shop", "web")
+	liar := orgObserved("sg-shop-api", "o2", "shop", "web")       // held for o1
+	stray := orgObserved("sg-k3f9q2-shop-x", "o2", "shop", "web") // held by none
+	renaming := orgObserved("sg-shop-worker", "o2", "shop", "worker")
+	held := &model.Assignment{Containers: []model.Container{
+		heldEntryOf("sg-shop-web", "o1", "shop", "web"),
+		heldEntryOf("sg-k3f9q2-shop-web", "o2", "shop", "web"),
+		heldEntryOf("sg-shop-api", "o1", "shop", "web"),
+		heldEntryOf("sg-k3f9q2-shop-worker", "o2", "shop", "worker"),
+	}}
+	held.Containers[3].PriorName = "sg-shop-worker"
+	newAgent := func(t *testing.T, s *logServer) (*Agent, *fakeRuntime) {
+		rt := &fakeRuntime{
+			running: []runtime.Observed{o1Web, o2Web, liar, stray, renaming},
+			logs: map[string][]string{
+				o1Web.Name: {ts(1) + " o1 secret\n"}, o2Web.Name: {ts(2) + " o2 line\n"}, liar.Name: {ts(3) + " o1 api\n"},
+				stray.Name: {ts(4) + " stray\n"}, renaming.Name: {ts(5) + " work\n"},
+			},
+		}
+		a := newTestAgent(t, s.srv.URL, t.TempDir(), rt)
+		a.Logf = func(string, ...any) {}
+		a.hold(held)
+		return a, rt
+	}
+	read := func(names ...string) api.NodeLogs {
+		r := api.NodeLogs{ID: "r1", Org: "o2", App: "shop", Max: 1 << 20}
+		for _, n := range names {
+			svc := "web"
+			if strings.HasSuffix(n, "worker") {
+				svc = "worker"
+			}
+			r.Containers = append(r.Containers, api.NodeLogsContainer{Name: n, Service: svc})
+		}
+		return r
+	}
+
+	s := newLogServer(t)
+	a, rt := newAgent(t, s)
+	runLogs(t, a, read(o2Web.Name))
+	if got, _ := s.answer("r1"); got.refusal != "" || got.body != ts(2)+" web o2 line\n" {
+		t.Fatalf("o2's own read: answer = %+v", got)
+	}
+	if fmt.Sprint(rt.readNames) != "["+o2Web.Name+"]" {
+		t.Fatalf("read %v, want only o2's container", rt.readNames)
+	}
+
+	s = newLogServer(t)
+	a, _ = newAgent(t, s)
+	runLogs(t, a, read("sg-shop-worker"))
+	if got, _ := s.answer("r1"); got.refusal != "" || got.body != ts(5)+" worker work\n" {
+		t.Fatalf("a container under its prior name: answer = %+v", got)
+	}
+
+	for _, name := range []string{o1Web.Name, liar.Name, stray.Name, "sg-nothing-anywhere"} {
+		t.Run(name, func(t *testing.T) {
+			s := newLogServer(t)
+			a, rt := newAgent(t, s)
+			runLogs(t, a, read(o2Web.Name, name))
+			got, ok := s.answer("r1")
+			if !ok || got.refusal != "container "+name+" is not one of shop's" || got.body != "" {
+				t.Fatalf("answer = %+v, %v", got, ok)
+			}
+			if len(rt.readNames) != 0 {
+				t.Fatalf("read %v before refusing", rt.readNames)
+			}
+		})
+	}
+
+	// A follow is held to the same rule, and picks up no container the
+	// assignment gives another organisation.
+	fs := newFollowServer(t)
+	frt := &fakeRuntime{running: []runtime.Observed{o1Web, o2Web, liar}, logs: map[string][]string{o1Web.Name: {ts(1) + " o1\n"}, o2Web.Name: {ts(2) + " o2\n"}, liar.Name: {ts(3) + " api\n"}}}
+	fa := followAgent(t, fs, frt)
+	fa.hold(held)
+	f := api.NodeLogs{ID: "f1", Org: "o2", App: "shop", Follow: true, Containers: []api.NodeLogsContainer{{Name: o2Web.Name, Service: "web"}, {Name: liar.Name, Service: "web"}}}
+	startFollows(t, fa, f)
+	if got := fs.refusal(t, "f1"); got != "container "+liar.Name+" is not one of shop's" {
+		t.Fatalf("follow refusal = %q", got)
+	}
+	fa.logRelist = 5 * time.Millisecond
+	startFollows(t, fa, api.NodeLogs{ID: "f2", Org: "o2", App: "shop", Follow: true, Containers: []api.NodeLogsContainer{{Name: o2Web.Name, Service: "web"}}})
+	fs.expect(t, "f2", hello, ts(2)+" web o2")
+	waitRelists(t, frt, 3)
+	frt.mu.Lock()
+	defer frt.mu.Unlock()
+	if got := fmt.Sprint(frt.followNames); got != "["+o2Web.Name+"]" {
+		t.Fatalf("followed %s, want only o2's container", got)
+	}
 }

@@ -434,9 +434,11 @@ listed.
 - **Docker labels name the organisation, but nothing checks it yet.** App
   containers and networks carry `sheerglass.org` (set by `resolve`), so
   `docker ps --filter label=sheerglass.org=<org>` tells organisations apart.
-  The agent's log reads and follows check it; nothing else on the agent
-  does yet. Fix: check the org label on the agent everywhere, in milestone
-  A2 (nodes per organisation).
+  The agent's log reads and follows check the organisation, from the
+  assignment it holds (never the running container's label, since A2b);
+  nothing else on the agent does yet (exec, copy-outs and backups reach
+  what the server names). Fix: check the held assignment on the agent
+  everywhere a request names a container.
 - **Name enumeration and timing.** Accepting an invite answers 409 for a
   taken account name, so a holder of a code can learn which names exist;
   `/v1/account/totp` differs by a few milliseconds between its refusals.
@@ -506,10 +508,17 @@ listed.
   close.** The agent renames a container whose assignment entry carries
   `PriorName`; the server side (A2b Tasks 4 and 9) must close these:
   - An agent without the rename capability does not know `PriorName`: it
-    would create the new name and remove the old container as stale. A
-    node gets a `NextName` (so a new `Name`) only once its agent polls with
-    `rename=1`; stripping `PriorName` alone is not enough.
-  - Exec, log reads and backup jobs reach a container by name. Until the
+    would create the new name and remove the old container as stale. Since
+    Task 4 a node whose agent has not polled with `rename=1` is composed
+    with every pending rename undone (`keepOldNames`: the old name, its
+    dependants and backup jobs naming it, its legacy hash), and a change of
+    the capability recomposes the node. The rename pass (Task 9) should
+    still set a `NextName` only once every node holding the app says
+    `rename=1`, so the routes do not wait on a rename that is never sent.
+    An agent downgraded after renaming is sent the old name back, and
+    recreates the container under it.
+  - Exec, log reads and backup jobs reach a container by name (the agent
+    admits a log read of an entry's `PriorName` as the entry's). Until the
     agent reports the new name, they must use the current recorded name
     (`objects.name`), not `next_name`: a rename may fail and be held, and
     a pending one lasts until the agent's next apply.

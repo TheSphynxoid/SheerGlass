@@ -365,6 +365,13 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 			}
 			return []result{res(err, on)}
 		},
+		"Renames": func(nc *NodeScoped) []result {
+			on, err := nc.Renames(ctx)
+			if on && nc.Node() != "n2" { // only n2 renames
+				return []result{res(err, leak("Renames read n2's flag"))}
+			}
+			return []result{res(err, on)}
+		},
 		"Orgs": func(nc *NodeScoped) []result {
 			v, err := nc.Orgs(ctx)
 			if nc.Node() == "n1" && slices.Contains(v, "o2") {
@@ -558,6 +565,9 @@ func seedLeakWorld(t *testing.T) *Store {
 		}
 	}
 	if _, err := s.SetNodeRolling(ctx, "n2", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetNodeRenames(ctx, "n2", true); err != nil {
 		t.Fatal(err)
 	}
 	return s

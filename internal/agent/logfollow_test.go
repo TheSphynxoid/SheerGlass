@@ -173,6 +173,7 @@ func followAgent(t *testing.T, s *followServer, rt *fakeRuntime) *Agent {
 	a.Logf = func(string, ...any) {}
 	a.logKeepAlive = time.Hour
 	a.logRelist = time.Hour
+	holdRunning(a, rt)
 	ctx, cancel := context.WithCancel(context.Background())
 	followCtxs.Store(a, ctx)
 	t.Cleanup(func() {
@@ -280,7 +281,7 @@ func TestFollowRefusesOverEightFollows(t *testing.T) {
 	// Past reads have their own slots.
 	var rs []api.NodeLogs
 	for i := 1; i <= maxActiveLogReads; i++ {
-		rs = append(rs, api.NodeLogs{ID: fmt.Sprintf("r%d", i), App: "g", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
+		rs = append(rs, api.NodeLogs{ID: fmt.Sprintf("r%d", i), App: "g", Org: "o1", Max: 100, Containers: []api.NodeLogsContainer{{Name: "c", Service: "web"}}})
 	}
 	startFollows(t, a, rs...)
 	close(block)
@@ -297,8 +298,8 @@ func TestFollowRefusesOverEightFollows(t *testing.T) {
 
 func TestFollowRefusesOtherOrgContainer(t *testing.T) {
 	for _, o := range []runtime.Observed{
-		orgObserved("sg-g-web-2", "o2", "g", "web"), // another org's app of the same name
-		appObserved("sg-g-web-2", "g", "web"),       // deployed before the org label
+		orgObserved("sg-g-web-2", "o2", "g", "web"),  // another org's app of the same name
+		noOrg(appObserved("sg-g-web-2", "g", "web")), // deployed before the org label
 	} {
 		rt := &fakeRuntime{
 			running: []runtime.Observed{orgObserved("sg-g-web-1", "o1", "g", "web"), o},
@@ -347,6 +348,7 @@ func TestFollowPicksUpNewContainer(t *testing.T) {
 	rt.running = append(rt.running, orgObserved("sg-g-web-2", "o1", "g", "web"))
 	rt.logs["sg-g-web-2"] = []string{ts(5) + " new\n"}
 	rt.mu.Unlock()
+	holdRunning(a, rt) // the deploy that made it
 	s.expect(t, "f1", "# following sg-g-web-2", ts(5)+" web new")
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -393,6 +395,7 @@ func TestFollowSelectorService(t *testing.T) {
 	rt.running = append(rt.running, orgObserved("sg-g-web-2", "o1", "g", "web"))
 	rt.logs["sg-g-web-2"] = []string{ts(5) + " w2\n"}
 	rt.mu.Unlock()
+	holdRunning(a, rt) // the deploy that made it
 	s.expect(t, "f1", "# following sg-g-web-2", ts(5)+" web w2")
 	waitRelists(t, rt, 3)
 	rt.mu.Lock()
@@ -613,6 +616,7 @@ func TestFollowNotRunningContainerFollowedOnce(t *testing.T) {
 	rt.logs["sg-g-web-2"] = []string{ts(2) + " two\n"}
 	rt.followEnd["sg-g-web-2"] = done
 	rt.mu.Unlock()
+	holdRunning(a, rt) // the deploy that made it
 	s.expect(t, "f1", "# following sg-g-web-2", ts(2)+" web two", "# sg-g-web-2 stopped")
 	waitRelists(t, rt, 10) // many relists
 	if n := len(s.ch("f1")); n != 0 {

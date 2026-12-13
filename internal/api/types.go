@@ -393,6 +393,11 @@ type ContainerState struct {
 	// and such a node does not roll, so that is no false older-build
 	// warning.
 	BuildVersion int `json:"build_version,omitempty"`
+	// StartedAt is when the running container last started (the engine's
+	// State.StartedAt); zero, and left out, for one not running or whose
+	// start could not be read. A server older than the field refuses it;
+	// the agent then drops it and stops sending it (dropUnknownStarted).
+	StartedAt time.Time `json:"started_at,omitzero"`
 }
 
 // Event is something the agent wants the owner to know, e.g. a rejected

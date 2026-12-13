@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
@@ -45,14 +46,31 @@ func (a *Agent) reportImport(ctx context.Context, r backup.ImportResult) error {
 	return reportError(a.Client.ReportImport(ctx, a.NodeID, r))
 }
 
-// reportBackup sends one backup result within ReportTimeout.
+// reportBackup sends one backup result within ReportTimeout. The result
+// names its job's organisation (Org, set by the scheduler from the job), so
+// a node several organisations share reports each result to its own. A
+// server older than the field (a box rolled back from A2b) refuses it for
+// strict decoding: this run then stops sending it and the result goes on
+// without it.
 func (a *Agent) reportBackup(ctx context.Context, r backup.Result) error {
 	if a.ReportTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, a.ReportTimeout)
 		defer cancel()
 	}
-	return reportError(a.Client.BackupResult(ctx, a.NodeID, r))
+	if a.orgRefused.Load() {
+		r.Org = ""
+	}
+	err := a.Client.BackupResult(ctx, a.NodeID, r)
+	var ae *api.Error
+	if err != nil && r.Org != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+		strings.Contains(ae.Message, `unknown field "org"`) {
+		a.orgRefused.Store(true)
+		a.logf("sheerglass-agent: the server is older than a backup result's org and refused it; it is not sent again until the agent restarts")
+		r.Org = ""
+		err = a.Client.BackupResult(ctx, a.NodeID, r)
+	}
+	return reportError(err)
 }
 
 // fetchBackupRequests queues the control plane's pending on-demand runs

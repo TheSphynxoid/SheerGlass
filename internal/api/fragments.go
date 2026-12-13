@@ -111,8 +111,9 @@ func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment strin
 // jobs (passwords from targets), then, on the ingress node, the ingress
 // containers and, on the telemetry node, the telemetry containers (every
 // container before them then logs to sg-otel). Generation is left 0; it is
-// set from the store when served. It ends with finishAssignment: the U1
-// fields stamped for a rolling node, stripped for any other. all is the
+// set from the store when served. It ends with finishAssignment: pending
+// renames undone for a node that cannot rename, the U1 fields stamped for
+// a rolling node, stripped for any other. all is the
 // handle on every app of the organisation, node the node's handle (its
 // rows of the node ring), both bound to the same transaction: a handle on
 // fewer apps is refused, since the assignment it composed would drop the
@@ -124,6 +125,10 @@ func compose(ctx context.Context, all *store.Scoped, node *store.NodeScoped, pla
 		return nil, fmt.Errorf("assignment of %s: composition needs a handle on every app of the organisation", nodeID)
 	}
 	rolling, err := node.Rolling(ctx)
+	if err != nil {
+		return nil, err
+	}
+	renames, err := node.Renames(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +166,7 @@ func compose(ctx context.Context, all *store.Scoped, node *store.NodeScoped, pla
 			return nil, err
 		}
 	}
-	if err := finishAssignment(ctx, node, rolling, out); err != nil {
+	if err := finishAssignment(ctx, node, rolling, renames, out); err != nil {
 		return nil, err
 	}
 	return out, nil

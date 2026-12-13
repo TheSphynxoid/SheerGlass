@@ -344,7 +344,7 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 }
 
 func (s *Scheduler) result(j model.BackupJob, t model.BackupTarget, kind, reqID string, err error) Result {
-	r := Result{RequestID: reqID, App: j.App, Resource: j.Resource, Target: t.Name, Kind: kind, OK: err == nil, At: s.now().UTC()}
+	r := Result{RequestID: reqID, Org: j.Org, App: j.App, Resource: j.Resource, Target: t.Name, Kind: kind, OK: err == nil, At: s.now().UTC()}
 	if err != nil {
 		// Restic's errors are scrubbed already; scrub the job's other
 		// target passwords too, in case one reached another's message.

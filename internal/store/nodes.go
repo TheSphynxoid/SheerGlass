@@ -196,6 +196,19 @@ func (nc *NodeScoped) Rolling(ctx context.Context) (bool, error) {
 	return on, err
 }
 
+// Renames reports whether the node's agent said it can rename a running
+// container (rename=1 on its poll); false for a node that does not exist.
+func (nc *NodeScoped) Renames(ctx context.Context) (bool, error) {
+	if err := nc.check(); err != nil {
+		return false, err
+	}
+	on, err := nc.st.NodeRenames(ctx, nc.node)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return on, err
+}
+
 // Assignment returns the node's current assignment and generation;
 // ErrNotFound when it has none.
 func (nc *NodeScoped) Assignment(ctx context.Context) ([]byte, int64, error) {

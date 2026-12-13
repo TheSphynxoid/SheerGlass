@@ -2088,7 +2088,13 @@ older than v0.9.0 ignores log reads, so its node shows `# node <name> did
 not answer within 1m0s`; upgrade that node's agent. A node holding a
 container of the app deployed before v0.6.0 and never redeployed (it has
 no `sheerglass.org` label) refuses the app's past reads and follows,
-naming the container: redeploy the app.
+naming the container: redeploy the app. A node reads only the containers
+its current assignment gives the organisation's app (whatever the running
+containers' own labels say), so a node shared by several organisations
+never serves one the other's logs; a read that reaches a node before the
+node has picked up the deploy that made a container is refused, naming
+the container (`container <name> is not one of <app>'s`): try again once
+the deploy is applied.
 
 **Node log cap.** App containers get Docker's `local` log driver with
 `max-size=10m` and `max-file=5`, about 50 MB per container. It is applied

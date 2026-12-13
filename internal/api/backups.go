@@ -92,10 +92,15 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 		internalError(w, err)
 		return
 	}
+	// A result naming its organisation (Org, from an A2b agent) is of that
+	// organisation's job alone; one of another organisation than the
+	// node's, or naming no job of the node, is refused the same way. One
+	// naming none (an older agent) is matched as before.
 	var job *model.BackupJob
-	if a != nil {
+	if a != nil && (res.Org == "" || res.Org == p.org) {
 		for i := range a.Backups {
-			if a.Backups[i].App == res.App && a.Backups[i].Resource == res.Resource {
+			if a.Backups[i].App == res.App && a.Backups[i].Resource == res.Resource &&
+				(res.Org == "" || a.Backups[i].Org == res.Org) {
 				job = &a.Backups[i]
 			}
 		}

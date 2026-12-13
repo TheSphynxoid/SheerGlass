@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -1109,6 +1110,127 @@ func TestAnOlderServerRefusingBuildVersionStillGetsReports(t *testing.T) {
 	}
 	if !a.buildRefused {
 		t.Error("the field would be sent to this server again")
+	}
+	for _, b := range raw {
+		if !strings.Contains(b, "sg-a-web") {
+			t.Errorf("a report lacks the container: %s", b)
+		}
+	}
+}
+
+// Every assignment poll says the agent can rename a running container,
+// beside its other capabilities.
+func TestPollSendsRenameCapability(t *testing.T) {
+	fs := newFakeServer(t)
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), &fakeRuntime{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, func() bool { return fs.polls() >= 2 })
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for _, q := range fs.queries {
+		v, err := url.ParseQuery(q)
+		if err != nil {
+			t.Fatalf("poll query %q: %v", q, err)
+		}
+		for _, k := range []string{"rename", "rolling", "seal"} {
+			if v.Get(k) != "1" {
+				t.Errorf("poll query %q: want %s=1", q, k)
+			}
+		}
+	}
+}
+
+// startedRuntime reports a running container started at started, and a
+// stopped one (whose start the engine still knows, but which is not
+// running: reported as zero).
+type startedRuntime struct {
+	fakeRuntime
+	started time.Time
+}
+
+func (s *startedRuntime) Running(context.Context) ([]runtime.Observed, error) {
+	return []runtime.Observed{
+		{Name: "sg-a-web", State: runtime.StateRunning, StartedAt: s.started},
+		{Name: "sg-a-worker", State: "exited", StartedAt: s.started.Add(-time.Hour)},
+		{Name: "sg-a-cron", State: runtime.StateRunning}, // its start could not be read
+	}, nil
+}
+
+// A report gives each running container its start time, as the runtime
+// read it, and none for a stopped one or one whose start could not be
+// read: the report goes out either way.
+func TestReportCarriesStartedAt(t *testing.T) {
+	started := time.Date(2026, 12, 13, 9, 30, 15, 123456789, time.UTC)
+	fs := newFakeServer(t)
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), &startedRuntime{started: started})
+	a.report(context.Background(), nil)
+	if fs.reportCount() != 1 {
+		t.Fatalf("%d reports, want 1", fs.reportCount())
+	}
+	fs.mu.Lock()
+	rep, raw := fs.reports[0], fs.raw[0]
+	fs.mu.Unlock()
+	got := map[string]time.Time{}
+	for _, c := range rep.Containers {
+		got[c.Name] = c.StartedAt
+	}
+	if len(got) != 3 {
+		t.Fatalf("containers %+v", rep.Containers)
+	}
+	if !got["sg-a-web"].Equal(started) {
+		t.Errorf("sg-a-web started_at = %v, want %v", got["sg-a-web"], started)
+	}
+	if !got["sg-a-worker"].IsZero() {
+		t.Errorf("stopped sg-a-worker started_at = %v, want zero", got["sg-a-worker"])
+	}
+	if !got["sg-a-cron"].IsZero() {
+		t.Errorf("sg-a-cron started_at = %v, want zero", got["sg-a-cron"])
+	}
+	if n := strings.Count(raw, `"started_at"`); n != 1 {
+		t.Errorf("started_at sent %d times, want once (zero is left out): %s", n, raw)
+	}
+	// From a runtime's report (an apply), the same.
+	states := toStates([]runtime.Observed{{Name: "x", State: runtime.StateRunning, StartedAt: started}, {Name: "y", State: "created", StartedAt: started}})
+	if !states[0].StartedAt.Equal(started) || !states[1].StartedAt.IsZero() {
+		t.Errorf("toStates = %+v", states)
+	}
+}
+
+// A server older than started_at (a box rolled back from A2b) refuses it:
+// the report still arrives, without it, and it is not sent again.
+func TestAnOlderServerRefusingStartedAtStillGetsReports(t *testing.T) {
+	var mu sync.Mutex
+	var raw []string
+	refused := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/report") {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(string(b), `"started_at"`) {
+			refused++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(api.ErrorBody{Error: `bad request body: json: unknown field "started_at"`})
+			return
+		}
+		raw = append(raw, string(b))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestAgent(t, srv.URL, t.TempDir(), &startedRuntime{started: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)})
+	a.report(context.Background(), nil)
+	a.report(context.Background(), nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(raw) != 2 || refused != 1 || !a.startedRefused {
+		t.Fatalf("%d reports arrived, %d refused, startedRefused %v; want 2, 1, true", len(raw), refused, a.startedRefused)
 	}
 	for _, b := range raw {
 		if !strings.Contains(b, "sg-a-web") {

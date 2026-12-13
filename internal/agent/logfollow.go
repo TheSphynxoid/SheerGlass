@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
@@ -21,10 +22,11 @@ import (
 // each line of the followed containers as it is read, rewritten as a past
 // read's lines are ("<time> <service> <message>", cut at 64 KiB) and
 // written whole, one at a time, from whichever container has one. The
-// containers are those of the read, checked from the engine's own labels
+// containers are those of the read, checked against the held assignment
 // as a past read's are, the organisation included (a failing one refuses
 // the whole follow); every relist interval the agent lists its containers
-// again and follows any new one the read's selector admits ("# following
+// again and follows any new one the read's selector admits under the
+// assignment it holds then ("# following
 // <name>"). A container whose stream ends is "# <name> stopped"; once it
 // runs again under the same name it is followed from just after its last
 // line sent (one listed but not running is followed once, then left until
@@ -154,14 +156,18 @@ func (a *Agent) followFirst(ctx context.Context, r api.NodeLogs) ([]runtime.Obse
 	for _, o := range obs {
 		byName[o.Name] = o
 	}
+	held := a.heldAssignment()
 	var present []runtime.Observed
 	for _, c := range r.Containers {
+		if !heldOwns(held, c.Name, r.Org, r.App, c.Service) {
+			return nil, notOwned(c.Name, r.App)
+		}
 		o, ok := byName[c.Name]
 		if !ok {
-			continue // gone: picked up again if it comes back
+			continue // held but gone: picked up again if it comes back
 		}
-		if !ownedBy(o, r.Org, r.App, c.Service) || !followAdmits(r, o) {
-			return nil, fmt.Errorf("container %s is not one of %s's", c.Name, r.App)
+		if !ownedBy(o, held, r.Org, r.App, c.Service) || !followAdmits(r, held, o) {
+			return nil, notOwned(c.Name, r.App)
 		}
 		present = append(present, o)
 	}
@@ -186,18 +192,23 @@ func (a *Agent) listForLogs(ctx context.Context) ([]runtime.Observed, error) {
 	return obs, nil
 }
 
-// followAdmits reports whether follow r's selector admits o: a managed,
-// non-run container of r's organisation and app, and of r's service, or
-// resource, or when both are empty of any of the app's services and
-// resources.
-func followAdmits(r api.NodeLogs, o runtime.Observed) bool {
+// followAdmits reports whether follow r's selector admits o under the
+// held assignment: a managed, non-run container held for r's organisation
+// and app (ownedBy), and of r's service, or resource, or when both are
+// empty of any of the app's services and resources. The service and
+// resource are the held entry's, never o's own labels.
+func followAdmits(r api.NodeLogs, held *model.Assignment, o runtime.Observed) bool {
+	e := heldEntry(held, o.Name)
+	if e == nil {
+		return false
+	}
 	switch {
 	case r.Service != "":
-		return ownedBy(o, r.Org, r.App, r.Service)
+		return ownedBy(o, held, r.Org, r.App, r.Service)
 	case r.Resource != "":
-		return ownedBy(o, r.Org, r.App, "") && o.Labels[resolve.LabelResource] == r.Resource
+		return ownedBy(o, held, r.Org, r.App, "") && e.Labels[resolve.LabelResource] == r.Resource
 	default:
-		return ownedBy(o, r.Org, r.App, o.Labels[resolve.LabelService])
+		return ownedBy(o, held, r.Org, r.App, e.Labels[resolve.LabelService])
 	}
 }
 
@@ -305,7 +316,7 @@ func (f *logFollow) relist(ctx context.Context, wg *sync.WaitGroup) {
 		}
 		slices.SortFunc(obs, func(x, y runtime.Observed) int { return strings.Compare(x.Name, y.Name) })
 		for _, o := range obs {
-			if !followAdmits(f.r, o) {
+			if !followAdmits(f.r, f.a.heldAssignment(), o) {
 				continue
 			}
 			// The list holds containers that are not running too (exited,

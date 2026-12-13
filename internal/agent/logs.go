@@ -11,17 +11,23 @@ import (
 	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
 
 // Log reads. The control plane hands out reads with the node's runs (a
 // follow, Follow set, is served by logfollow.go). For each one the agent
-// checks that every named container is a managed, non-run container of the
-// read's organisation (when the read names one), app and service, or of one
-// of its resources when the read names no service (from the engine's own
-// labels, never from the read), reads each from Since (and before Until
-// when set), rewrites each line to
+// checks that every named container is one the assignment it holds gives
+// the read's organisation, app and service, or one of the app's resources
+// when the read names no service (from the held entry's labels, never from
+// the read nor from the running container's: on a node several
+// organisations share, the assignment says whose a container is), and that
+// the container running under that name is a managed, non-run one. A name
+// the held assignment does not give the read's organisation and app (one
+// it does not hold, another organisation's, another app's) is refused with
+// the one text, whether or not such a container runs. It then reads each
+// from Since (and before Until when set), rewrites each line to
 // "<time> <service> <message>" (a resource's container name in place of the
 // service), merges the containers by time and keeps the newest whole lines
 // within the read's max, clamped to api.MaxLogsRead. The answer is held in
@@ -90,19 +96,41 @@ func (a *Agent) startLogReads(ctx context.Context, rs []api.NodeLogs) {
 	}
 }
 
-// ownedBy reports whether o is a managed, non-run container of app's
-// service, or, when service is "", of one of app's resources (the resource
-// label set, no service label). When org is set, o must also carry it as
-// its organisation (a container deployed before the label is refused).
-func ownedBy(o runtime.Observed, org, app, service string) bool {
-	if app == "" || app == resolve.PlatformApp {
+// heldEntry is held's container that name is (its Name, or its PriorName
+// while a rename is pending or was held back), nil when held has none or
+// more than one entry claims the name (then no read may reach it).
+func heldEntry(held *model.Assignment, name string) *model.Container {
+	if held == nil || name == "" {
+		return nil
+	}
+	var found *model.Container
+	for i := range held.Containers {
+		c := &held.Containers[i]
+		if c.Name != name && c.PriorName != name {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = c
+	}
+	return found
+}
+
+// heldOwns reports whether held gives container name to org's app: a
+// managed, non-run entry labelled with org and app and with service, or,
+// when service is "", with a resource and no service. The platform's
+// containers, and a read naming no organisation or app, are owned by none.
+func heldOwns(held *model.Assignment, name, org, app, service string) bool {
+	if org == "" || app == "" || app == resolve.PlatformApp {
 		return false
 	}
-	l := o.Labels
-	if l[resolve.LabelManaged] != "true" || l[resolve.LabelApp] != app {
+	e := heldEntry(held, name)
+	if e == nil {
 		return false
 	}
-	if org != "" && l[resolve.LabelOrg] != org {
+	l := e.Labels
+	if l[resolve.LabelManaged] != "true" || l[resolve.LabelOrg] != org || l[resolve.LabelApp] != app {
 		return false
 	}
 	if _, isRun := l[resolve.LabelRun]; isRun {
@@ -115,12 +143,38 @@ func ownedBy(o runtime.Observed, org, app, service string) bool {
 	return l[resolve.LabelService] == service
 }
 
+// ownedBy reports whether running container o is org's app's service's
+// (or, when service is "", one of the app's resources'): held gives its
+// name to them (heldOwns), and o is a managed container, not a run. Its
+// own organisation, app and service labels are not read: the assignment
+// decides.
+func ownedBy(o runtime.Observed, held *model.Assignment, org, app, service string) bool {
+	if o.Labels[resolve.LabelManaged] != "true" {
+		return false
+	}
+	if _, isRun := o.Labels[resolve.LabelRun]; isRun {
+		return false
+	}
+	return heldOwns(held, o.Name, org, app, service)
+}
+
+// notOwned is the refusal of a read naming container name that is not
+// app's: the same whether the node holds no such container, holds it for
+// another organisation or app, or runs something else under the name.
+func notOwned(name, app string) error {
+	return fmt.Errorf("container %s is not one of %s's", name, app)
+}
+
 // answerLogs answers read r, or refuses it with refusal when that is set.
 func (a *Agent) answerLogs(ctx context.Context, r api.NodeLogs, refusal error) {
 	what := fmt.Sprintf("log read %s (%s)", r.ID, r.App)
 	refuse := func(why error) { a.refuseLogs(ctx, what, r.ID, why) }
 	if refusal != nil {
 		refuse(refusal)
+		return
+	}
+	if r.Org == "" {
+		refuse(errors.New("the read names no organisation"))
 		return
 	}
 	if r.Max <= 0 {
@@ -192,15 +246,21 @@ func (a *Agent) readLogs(ctx context.Context, r api.NodeLogs) (all []logLine, cu
 	for _, o := range obs {
 		byName[o.Name] = o
 	}
-	// Check every container before reading any.
+	// Check every container before reading any: first against the held
+	// assignment, so a name the node does not give the read is refused the
+	// same whether or not something runs under it.
+	held := a.heldAssignment()
 	var present []api.NodeLogsContainer
 	for _, c := range r.Containers {
+		if !heldOwns(held, c.Name, r.Org, r.App, c.Service) {
+			return nil, false, notOwned(c.Name, r.App)
+		}
 		o, ok := byName[c.Name]
 		if !ok {
-			continue // gone: skipped
+			continue // held but gone: skipped
 		}
-		if !ownedBy(o, r.Org, r.App, c.Service) {
-			return nil, false, fmt.Errorf("container %s is not one of %s's", c.Name, r.App)
+		if !ownedBy(o, held, r.Org, r.App, c.Service) {
+			return nil, false, notOwned(c.Name, r.App)
 		}
 		present = append(present, c)
 	}

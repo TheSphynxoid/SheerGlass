@@ -29,7 +29,12 @@ const CheckMaxAge = 8 * 24 * time.Hour
 // exit text only, never env or passwords. RequestID echoes an on-demand
 // request.
 type Result struct {
-	RequestID string    `json:"request_id,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	// Org is the organisation of the job the result is of (its
+	// model.BackupJob.Org), so a node several organisations share reports
+	// each result to its own; "" for the control plane's own backup and
+	// from an agent older than the field.
+	Org       string    `json:"org,omitempty"`
 	App       string    `json:"app"`
 	Resource  string    `json:"resource"`
 	Target    string    `json:"target"`

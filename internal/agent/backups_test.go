@@ -2,7 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,5 +134,60 @@ func TestRejectedBackupReportsArePermanent(t *testing.T) {
 	}
 	if reportError(nil) != nil {
 		t.Error("nil error changed")
+	}
+}
+
+// On a node two organisations share, a job's result names the job's
+// organisation: o2's job reports o2, beside o1's.
+func TestBackupResultCarriesOrg(t *testing.T) {
+	as := asg(1, "sg-a-web")
+	tg := []model.BackupTarget{{Name: backup.LocalTarget, Repo: backup.LocalRepo, Password: "pw-one-value"}}
+	as.Backups = []model.BackupJob{
+		{Org: "o1", App: "a", Resource: "files", Kind: model.BackupVolume, Path: "o1/a/files", Schedule: "0 3 * * *", Targets: tg},
+		{Org: "o2", App: "b", Resource: "files", Kind: model.BackupVolume, Path: "o2/b/files", Schedule: "0 3 * * *", Targets: tg},
+	}
+	fs := newFakeServer(t, as)
+	fs.backupReqs = []api.BackupRequest{{ID: "br-2", App: "b", Resource: "files", Kind: backup.KindBackup}}
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), &fakeRuntime{})
+	a.DataRoot = t.TempDir()
+	a.EnableBackups(&backup.Restic{Runner: &okRestic{}, DataRoot: a.DataRoot})
+	runFor(t, a, func() bool { return len(fs.backupResults()) > 0 })
+	res := fs.backupResults()
+	if len(res) != 1 || res[0].RequestID != "br-2" || res[0].App != "b" || res[0].Org != "o2" {
+		t.Fatalf("results = %+v, want br-2 of b with org o2", res)
+	}
+}
+
+// A server older than a result's org (a box rolled back from A2b) refuses
+// it: the result still arrives, without it, and it is not sent again.
+func TestAnOlderServerRefusingResultOrgStillGetsResults(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	refused := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(string(b), `"org"`) {
+			refused++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(api.ErrorBody{Error: `bad request body: json: unknown field "org"`})
+			return
+		}
+		got = append(got, string(b))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestAgent(t, srv.URL, t.TempDir(), &fakeRuntime{})
+	for range 2 {
+		if err := a.reportBackup(context.Background(), backup.Result{Org: "o1", App: "a", Resource: "files", Target: "local", Kind: backup.KindBackup, OK: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || refused != 1 || !a.orgRefused.Load() {
+		t.Fatalf("%d results arrived, %d refused, orgRefused %v; want 2, 1, true", len(got), refused, a.orgRefused.Load())
 	}
 }
