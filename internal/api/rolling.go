@@ -182,6 +182,23 @@ func renamedFrom(old map[string]*model.Container, name string) *model.Container 
 	return found
 }
 
+// renamedFromIndex is renamedFrom over a list: the index in old of the
+// container stored while being renamed from name, -1 for none or more
+// than one.
+func renamedFromIndex(old []model.Container, name string) int {
+	found := -1
+	for i := range old {
+		if old[i].PriorName != name {
+			continue
+		}
+		if found >= 0 {
+			return -1
+		}
+		found = i
+	}
+	return found
+}
+
 // legacyHashAsBefore is c's legacy config hash (resolve.SetConfigHash)
 // under the names it had before the pending renames: its own PriorName,
 // and each dependency's (priorOf: name -> prior name).

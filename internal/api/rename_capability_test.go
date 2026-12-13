@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -202,10 +205,75 @@ func TestKeepOldNamesUndoesRenames(t *testing.T) {
 	}
 	// Nothing to undo: nothing changes.
 	again := renamed
+	again.Containers = slices.Clone(renamed.Containers)
 	if err := keepOldNames(&again); err != nil {
 		t.Fatal(err)
 	}
-	if again.Containers[0].ConfigHash != renamed.Containers[0].ConfigHash {
-		t.Error("a second pass moved a hash")
+	for i := range again.Containers {
+		if again.Containers[i].Name != renamed.Containers[i].Name || again.Containers[i].ConfigHash != renamed.Containers[i].ConfigHash {
+			t.Errorf("a second pass changed %s", renamed.Containers[i].Name)
+		}
+	}
+}
+
+// A node that neither rolls nor renames (an agent before U1) is composed
+// with the old names and the legacy hashes it runs its containers with.
+func TestNoRenameNoRollKeepsLegacyHashes(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	stored, renamed := renameFixture(t)
+	if err := finishAssignment(ctx, f.st.ForNode(f.nodeID), false, false, &renamed); err != nil {
+		t.Fatal(err)
+	}
+	// web was stored stamped: its legacy hash is its prior hash; db's is
+	// its config hash.
+	want := []string{stored.Containers[0].PriorHash, stored.Containers[1].ConfigHash}
+	for i, c := range renamed.Containers {
+		if c.Name != stored.Containers[i].Name || c.PriorName != "" || c.BuildVersion != 0 || c.PriorHash != "" {
+			t.Errorf("container %d: name %q prior %q build %d prior hash %q", i, c.Name, c.PriorName, c.BuildVersion, c.PriorHash)
+		}
+		if c.ConfigHash != want[i] {
+			t.Errorf("%s: config hash %q, want the legacy %q: it would be recreated", c.Name, c.ConfigHash, want[i])
+		}
+	}
+}
+
+// On the ingress node, a node without rename=1 keeps an exposed service's
+// container under its old name, so its Caddy route dials the old name and
+// nothing in its assignment names the new one; once the agent says
+// rename=1 the route dials the new name.
+func TestNoRenameRouteDialsTheKeptName(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	f.keyNode(t)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	old := objName(t, f.st, org, "shop", "web")
+	const next = "sg-zz9zz9-shop-web"
+	renameInFragment(t, f, "shop", old, next)
+	if _, err := f.srv.recompose(ctx, org, []string{f.nodeID}, false); err != nil {
+		t.Fatal(err)
+	}
+	code, a, body := f.pollCaps(t, 0, false)
+	if code != http.StatusOK {
+		t.Fatalf("poll without rename=1: %d %s", code, body)
+	}
+	if strings.Contains(body, next) {
+		t.Fatalf("the assignment of a node without rename=1 names %s", next)
+	}
+	if _, conf := caddyJSON(t, a); !strings.Contains(conf, `"dial": "`+old+`:8080"`) {
+		t.Fatalf("caddy does not dial %s:8080: %s", old, conf)
+	}
+	if _, ok := container(a, old); !ok {
+		t.Fatalf("no %s in %v", old, containerNames(a))
+	}
+
+	code, a, body = f.pollCaps(t, a.Generation, true)
+	if code != http.StatusOK {
+		t.Fatalf("rename poll: %d %s", code, body)
+	}
+	if _, conf := caddyJSON(t, a); !strings.Contains(conf, `"dial": "`+next+`:8080"`) {
+		t.Fatalf("with rename=1 caddy does not dial %s:8080: %s", next, conf)
 	}
 }

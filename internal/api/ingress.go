@@ -104,8 +104,17 @@ type hostedRoute struct {
 // from each app's latest spec (sorted by app, then domain), skipping app
 // skip. all is a handle on every app of the organisation: the ingress
 // serves every app's routes, and a clash check must see them all, so a
-// handle on fewer apps is refused.
+// handle on fewer apps is refused. Each upstream dials the service's
+// container by its fragment's name: the new one while a rename is pending.
 func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
+	return nodeRoutesAs(ctx, all, nodeID, skip, true)
+}
+
+// nodeRoutesAs is nodeRoutes for a node whose agent can rename a running
+// container (renames) or not: for one that cannot, an upstream dials a
+// container being renamed by its PriorName, the name it keeps there
+// (keepOldNames), never the new one nothing runs under.
+func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, renames bool) ([]hostedRoute, error) {
 	if !all.AppSet().All {
 		return nil, fmt.Errorf("routes on %s: the ingress needs a handle on every app of the organisation", nodeID)
 	}
@@ -140,9 +149,13 @@ func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}
 		f := frags[app]
-		// The upstream is the service's container as the fragment holds it.
+		// The upstream is the service's container as the fragment holds it,
+		// under the name the node runs it by.
 		for _, e := range ingress.Exposures(a, func(sn string) string {
 			if i := labelled(&f, resolve.LabelService, sn); i >= 0 {
+				if c := f.Containers[i]; !renames && c.PriorName != "" {
+					return c.PriorName
+				}
 				return f.Containers[i].Name
 			}
 			return ""
@@ -160,9 +173,11 @@ func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]
 // add appends the platform containers and network to a, the composed
 // assignment of the ingress node. rolling is whether the node's agent can
 // roll a container: its connector then has two slots (ingress.Platform).
-func (p *platform) add(ctx context.Context, all *store.Scoped, rolling bool, a *model.Assignment) error {
+// renames is whether it can rename one: when not, every route dials the
+// name the node keeps (nodeRoutesAs), as keepOldNames composes it.
+func (p *platform) add(ctx context.Context, all *store.Scoped, rolling, renames bool, a *model.Assignment) error {
 	org := all.Org()
-	hosted, err := nodeRoutes(ctx, all, p.nodeID, "")
+	hosted, err := nodeRoutesAs(ctx, all, p.nodeID, "", renames)
 	if err != nil {
 		return err
 	}

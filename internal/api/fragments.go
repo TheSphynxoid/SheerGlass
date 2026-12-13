@@ -157,7 +157,7 @@ func compose(ctx context.Context, all *store.Scoped, node *store.NodeScoped, pla
 		out.Backups = append(out.Backups, jobs...)
 	}
 	if plat != nil && plat.nodeID == nodeID {
-		if err := plat.add(ctx, all, rolling, out); err != nil {
+		if err := plat.add(ctx, all, rolling, renames, out); err != nil {
 			return nil, err
 		}
 	}
