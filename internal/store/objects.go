@@ -45,6 +45,10 @@ const (
 	NamesLegacy = "legacy"
 	// NamesPrefixed: new objects are named sg-<prefix>-<app>-<rest>.
 	NamesPrefixed = "prefixed"
+	// NamesFinal: the app was renamed or moved. Its recorded objects keep
+	// their names for good; new ones are named sg-<prefix>-<app>-<rest>,
+	// and the prefix rename pass leaves the app alone.
+	NamesFinal = "final"
 )
 
 // Objects lists the recorded objects of the handle's app called app, by

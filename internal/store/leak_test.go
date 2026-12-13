@@ -170,6 +170,48 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			a2, err2 := sc.ConfirmNames(ctx, "a2", present)
 			return []result{res(err1, a1), res(err2, a2)}
 		},
+		"AppState": func(sc *Scoped) []result {
+			s1, at1, err1 := sc.AppState(ctx, "a1")
+			s2, at2, err2 := sc.AppState(ctx, "a2")
+			return []result{res(err1, s1, at1), res(err2, s2, at2)}
+		},
+		"SetAppState": func(sc *Scoped) []result {
+			return []result{res(sc.SetAppState(ctx, "a1", AppMoving, at)), res(sc.SetAppState(ctx, "a2", AppRenaming, at))}
+		},
+		"AppsInState": func(sc *Scoped) []result {
+			// Every seeded app is in a state: o2's a1 and a2 are never listed
+			// for o1, nor o1's a2 for a handle on a1.
+			v, err := sc.AppsInState(ctx)
+			want := []string{"a1"}
+			if sc.AppSet().All {
+				want = []string{"a1", "a2"}
+			}
+			if err == nil && !slices.Equal(v, want) {
+				return []result{res(nil, leak(fmt.Sprintf("AppsInState %v, want %v", v, want)))}
+			}
+			return []result{res(err, v)}
+		},
+		"AppData": func(sc *Scoped) []result {
+			a1, err1 := sc.AppData(ctx, "a1")
+			a2, err2 := sc.AppData(ctx, "a2")
+			return []result{res(err1, a1), res(err2, a2)}
+		},
+		"AppByDataName": func(sc *Scoped) []result {
+			// o2's data name, and o1's a2's: an app the handle does not
+			// reach is never found (its name is no marker, so it is checked).
+			out := []result{}
+			for _, d := range []string{"canary-o1-a1-data", "canary-o2-a1-data", "canary-o1-a2-data"} {
+				name, err := sc.AppByDataName(ctx, d)
+				switch {
+				case err == nil && d == "canary-o2-a1-data",
+					err == nil && d == "canary-o1-a2-data" && !sc.AppSet().All:
+					out = append(out, res(nil, leak("AppByDataName("+d+") = "+name)))
+				default:
+					out = append(out, res(err, name))
+				}
+			}
+			return out
+		},
 		"AppIDByName": func(sc *Scoped) []result {
 			a1, err1 := sc.AppIDByName(ctx, "a1")
 			a2, err2 := sc.AppIDByName(ctx, "a2")
@@ -562,7 +604,8 @@ func seedLeakWorld(t *testing.T) *Store {
 		seq := 1 + 100*oi // o2's backup runs start at 101: o1's next is never past 100
 		for _, a := range leakApps {
 			id := "id-" + o + "-" + a
-			exec(`INSERT INTO apps(id,org_id,name,created_at,names) VALUES(?,?,?,1,?)`, id, o, a, mk(a+"-names"))
+			exec(`INSERT INTO apps(id,org_id,name,created_at,names,state,state_at,data_org,data_name) VALUES(?,?,?,1,?,?,1,?,?)`,
+				id, o, a, mk(a+"-names"), mk(a+"-state"), o, mk(a+"-data"))
 			exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,next_name,created_at) VALUES(?,?,'container','web',?,?,1)`,
 				o, id, mk(a+"-object"), mk(a+"-object-next"))
 			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,1,?,?,1)`, o, a, []byte(mk(a+"-spec")), mk(a))

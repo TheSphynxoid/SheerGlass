@@ -43,7 +43,7 @@ func sharedShops(t *testing.T) (*fixture, store.Org) {
 	f, acme := twoOrgs(t, true)
 	db := store.Unscoped(f.st, "test")
 	for _, q := range []string{
-		`INSERT INTO apps(id, org_id, name, created_at, names) VALUES('id-d-shop', 'default', 'shop', 1, 'legacy')`,
+		`INSERT INTO apps(id, org_id, name, created_at, names, data_org, data_name) VALUES('id-d-shop', 'default', 'shop', 1, 'legacy', 'default', 'shop')`,
 		`INSERT INTO objects(org_id, app_id, kind, ref, name, origin, created_at) VALUES
 			('default', 'id-d-shop', 'container', 'web', 'sg-shop-web', 'migration', 1),
 			('default', 'id-d-shop', 'network', 'default', 'sg-shop-default', 'migration', 1),

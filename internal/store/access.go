@@ -12,10 +12,12 @@ import (
 )
 
 // App is an app's stable identity: ID is random and never reused, Name is
-// what specs, secrets and routes call it.
+// what specs, secrets and routes call it. DataOrg and DataName are the
+// organisation and name its data was made under (see DataIdentity).
 type App struct {
-	ID, OrgID, Name string
-	CreatedAt       time.Time
+	ID, OrgID, Name   string
+	DataOrg, DataName string
+	CreatedAt         time.Time
 }
 
 // RoleBinding gives a principal a role at a scope. PrincipalKind is
@@ -50,6 +52,12 @@ func IsBuiltinRole(id string) bool { return slices.Contains(builtinRoleIDs, id) 
 // written, in one transaction (a handle refuses upserts). A name outside
 // the handle's apps, or a vault pseudo-app (a name starting with _), is
 // never made: ErrOutOfScope.
+//
+// A new app's data identity is its organisation and its name, unless an
+// app holds that name as its data name in the organisation, or holds that
+// organisation and name as its data path (an app moved away since): then
+// its data name is <name>-<first 6 of its id>, so it never reaches the
+// other app's data.
 func (sc *Scoped) EnsureApp(ctx context.Context, name string) (App, error) {
 	if sc.Org() == "" || name == "" {
 		return App{}, errors.New("store: ensure app: an app needs an organisation and a name")
@@ -60,9 +68,9 @@ func (sc *Scoped) EnsureApp(ctx context.Context, name string) (App, error) {
 	a := App{OrgID: sc.Org(), Name: name}
 	err := sc.Tx(ctx, func(tx *Scoped) error {
 		var at int64
-		err := tx.Q().QueryRowContext(ctx, `SELECT id,created_at FROM apps
+		err := tx.Q().QueryRowContext(ctx, `SELECT id,data_org,data_name,created_at FROM apps
 			WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND name=@name`,
-			sql.Named("name", name)).Scan(&a.ID, &at)
+			sql.Named("name", name)).Scan(&a.ID, &a.DataOrg, &a.DataName, &at)
 		if err == nil {
 			a.CreatedAt = fromTS(at)
 			return nil
@@ -74,8 +82,18 @@ func (sc *Scoped) EnsureApp(ctx context.Context, name string) (App, error) {
 			return err
 		}
 		a.CreatedAt = time.Now().UTC()
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO apps(id,org_id,name,created_at) VALUES(@id,@sg_org,@name,@at)`,
-			sql.Named("id", a.ID), sql.Named("name", name), sql.Named("at", ts(a.CreatedAt)))
+		held, err := tx.st.dataNameHeld(ctx, tx.scope.org, name)
+		if err != nil {
+			return err
+		}
+		a.DataOrg, a.DataName = tx.scope.org, name
+		if held {
+			a.DataName = name + "-" + a.ID[:6]
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO apps(id,org_id,name,created_at,data_org,data_name)
+			VALUES(@id,@sg_org,@name,@at,@sg_org,@data_name)`,
+			sql.Named("id", a.ID), sql.Named("name", name), sql.Named("at", ts(a.CreatedAt)),
+			sql.Named("data_name", a.DataName))
 		return err
 	})
 	if err != nil {
@@ -86,7 +104,7 @@ func (sc *Scoped) EnsureApp(ctx context.Context, name string) (App, error) {
 
 // Apps lists the handle's apps, by name.
 func (sc *Scoped) Apps(ctx context.Context) ([]App, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT id,org_id,name,created_at FROM apps
+	rows, err := sc.Q().QueryContext(ctx, `SELECT id,org_id,name,data_org,data_name,created_at FROM apps
 		WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -96,7 +114,7 @@ func (sc *Scoped) Apps(ctx context.Context) ([]App, error) {
 	for rows.Next() {
 		var a App
 		var at int64
-		if err := rows.Scan(&a.ID, &a.OrgID, &a.Name, &at); err != nil {
+		if err := rows.Scan(&a.ID, &a.OrgID, &a.Name, &a.DataOrg, &a.DataName, &at); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = fromTS(at)

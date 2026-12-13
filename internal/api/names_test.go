@@ -192,7 +192,7 @@ func TestExistingNamesKept(t *testing.T) {
 	ctx := context.Background()
 	db := store.Unscoped(f.st, "test")
 	// Before v0.16.0 every name was sg-<app>-<rest>.
-	if _, err := db.ExecContext(ctx, `INSERT INTO apps(id, org_id, name, created_at, names) VALUES('id-galerie', ?, 'galerie', 1, 'legacy')`, org); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO apps(id, org_id, name, created_at, names, data_org, data_name) VALUES('id-galerie', ?, 'galerie', 1, 'legacy', ?, 'galerie')`, org, org); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
@@ -282,7 +282,8 @@ func TestLegacyAppWithoutRecordsKeepsLegacyNames(t *testing.T) {
 	db := store.Unscoped(f.st, "test")
 	frag := `{"containers":[{"name":"sg-shop-web"},{"name":"sg-shop-worker"}],"networks":[{"name":"sg-shop-default"}]}`
 	for _, q := range []string{
-		`INSERT INTO apps(id, org_id, name, created_at, names) VALUES('id-d-shop', 'default', 'shop', 1, 'legacy'), ('id-a-shop', 'acme', 'shop', 1, 'legacy')`,
+		`INSERT INTO apps(id, org_id, name, created_at, names, data_org, data_name) VALUES('id-d-shop', 'default', 'shop', 1, 'legacy', 'default', 'shop'),
+			('id-a-shop', 'acme', 'shop', 1, 'legacy', 'acme', 'shop')`,
 		`INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled) VALUES
 			('default', 'shop', 'n-d', '{"containers":[{"name":"sg-shop-web"}],"networks":[{"name":"sg-shop-default"}]}', 'dep', 1, 1),
 			('acme', 'shop', 'n-a', '` + frag + `', 'dep', 1, 1)`,
