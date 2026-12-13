@@ -80,6 +80,7 @@ var systemScopeCallers = map[string]string{
 	"Service.requireMember":        "reads whether the caller is a member, the check that admits them",
 	"Service.PlatformOrgs":         "the operator's list of every organisation and its members (an operator route)",
 	"Service.PlatformNodes":        "the operator's list of every node counts the apps of each organisation it is granted to (an operator route)",
+	"Service.nameClash":            "an operator's grant of a node is refused while the organisation's names clash with another organisation's on the node: both are read, neither is shown (an operator route)",
 	"Service.RevokeNodeGrant":      "an operator's revoke is refused while any app of the organisation holds anything on the node (an operator route)",
 	"Service.PlatformHosts":        "the operator's list of assigned hosts says whether any app of the holding organisation serves each (an operator route; it reads only hosts)",
 	"Service.PlatformPS":           "the operator's ps lists the containers of every organisation, each read with its own organisation's filter (an operator route)",

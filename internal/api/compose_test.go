@@ -593,6 +593,37 @@ func TestPlatformKeepsItsDeploymentOnOtherOrgsDeploy(t *testing.T) {
 	}
 }
 
+// M8: a node granted to another organisation (with its apps there) between
+// a deploy's input read and its transaction makes the deploy retry, with
+// a text that says nothing of another organisation sharing the node.
+func TestDeployRetryTextNamesNoSharing(t *testing.T) {
+	f, acme := twoOrgs(t, false)
+	ctx := context.Background()
+	hook := func() {
+		f.srv.Service().beforeDeployTx.Store(nil)
+		if err := f.st.GrantNode(ctx, f.nodeID, acme.ID, "test", time.Now()); err != nil {
+			t.Error(err)
+		}
+		if err := f.st.Tx(ctx, func(tx *store.Store) error {
+			_, err := writeFragments(ctx, allApps(tx, acme.ID), "shop", "dep-acme", map[string]*model.Assignment{f.nodeID: {
+				Containers: []model.Container{{Name: "sg-acmepx-shop-web", Image: "nginx:1.27",
+					Labels: map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: acme.ID, resolve.LabelApp: "shop", resolve.LabelService: "web"}}},
+			}})
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	f.srv.Service().beforeDeployTx.Store(&hook)
+	_, err := f.srv.Service().Deploy(ctx, OwnerActor(org, SourceCLI), "galerie", DeployRequest{Spec: galerieSpec(t), Images: galerieImages})
+	f.srv.Service().beforeDeployTx.Store(nil)
+	wantKind(t, "deploy across a grant", err, KindConflict)
+	const want = "the composition of a node of app galerie changed while it was deploying; deploy again"
+	if err.Error() != want {
+		t.Errorf("refusal %q, want %q", err, want)
+	}
+}
+
 // A deploy rechecks, inside its transaction, the backup settings of every
 // organisation whose apps the composed node carries: acme's Backups save
 // between the default organisation's input read and its transaction
@@ -613,7 +644,8 @@ func TestDeployRechecksOtherOrgsTargetsInTx(t *testing.T) {
 	_, err := f.srv.Service().Deploy(ctx, OwnerActor(org, SourceCLI), "galerie", DeployRequest{Spec: galerieSpec(t), Images: galerieImages})
 	f.srv.Service().beforeDeployTx.Store(nil)
 	wantKind(t, "deploy after acme's Backups save", err, KindConflict)
-	const want = "the backup settings of an organisation sharing a node changed while app galerie was deploying; deploy again"
+	// M8: one neutral text, which says nothing of another organisation.
+	const want = "the composition of a node of app galerie changed while it was deploying; deploy again"
 	if err == nil || err.Error() != want {
 		t.Errorf("refusal %q, want %q", err, want)
 	}

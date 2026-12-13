@@ -195,6 +195,13 @@ func (s *Service) AssignHost(ctx context.Context, a Actor, host string, req Host
 	}
 	var out PlatformHost
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		// Resolved again here: an organisation deleted since is not given
+		// a host (its row could not be unassigned by name).
+		if now, err := orgBySlugIn(ctx, tx, req.Org); err != nil {
+			return err
+		} else if now.ID != o.ID {
+			return serviceErr(KindConflict, "organisation %s changed while %s was being assigned; assign it again", o.Slug, host)
+		}
 		used, err := hostAppsStrictIn(ctx, s.systemScope(def).In(tx))
 		if err != nil {
 			return serviceErr(KindUnavailable, "cannot tell whether the default organisation's apps serve %s, so it was not assigned (%v); fix the app's spec or overrides first", host, err)
@@ -296,6 +303,17 @@ func (s *Service) UnassignHost(ctx context.Context, a Actor, host string) error 
 		}
 		h := all[i]
 		o, err := tx.Org(ctx, h.Org)
+		if errors.Is(err, store.ErrNotFound) {
+			// Its organisation is gone (deleted as it was assigned, before
+			// assignments were checked in their transaction): nothing
+			// serves the host; the row goes, recorded in the platform log.
+			if err := tx.DeleteHostAssignment(ctx, host); err != nil {
+				return err
+			}
+			_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "host.unassign", Target: h.Host,
+				Data: map[string]any{"host": h.Host, "subtree": h.Subtree, "org": h.Org}})
+			return err
+		}
 		if err != nil {
 			return err
 		}

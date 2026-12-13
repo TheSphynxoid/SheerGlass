@@ -56,6 +56,58 @@ var errGrantsMoved = errors.New("the organisations a node is granted to changed 
 // out of step; the refusal names no organisation.
 var errUngrantedFragments = errors.New("the node holds apps of an organisation it is not granted to; it is not composed until an operator grants it again")
 
+// errDuplicateName is compose's refusal of a node whose apps' fragments
+// name one Docker object (a container, its PriorName included, a volume
+// or a network) twice: two apps (of one organisation or of two, after a
+// legacy name clash) would share or replace each other's container, data
+// or network. Nothing is composed or stored. Its text names the object
+// and node only, never the apps or organisations that hold it.
+type errDuplicateName struct {
+	kind, name, node string
+}
+
+func (e errDuplicateName) Error() string {
+	return fmt.Sprintf("the Docker %s name %s is used twice on node %s; it is not composed", e.kind, e.name, e.node)
+}
+
+// duplicateName is the first Docker object name a's containers (by name
+// or PriorName), volumes or networks use twice, on nodeID: an
+// errDuplicateName, or nil.
+func duplicateName(a *model.Assignment, nodeID string) error {
+	seen := map[string]bool{}
+	check := func(kind, name string) error {
+		if name == "" {
+			return nil
+		}
+		if seen[kind+"/"+name] {
+			return errDuplicateName{kind: kind, name: name, node: nodeID}
+		}
+		seen[kind+"/"+name] = true
+		return nil
+	}
+	for _, c := range a.Containers {
+		if err := check("container", c.Name); err != nil {
+			return err
+		}
+		if c.PriorName != c.Name {
+			if err := check("container", c.PriorName); err != nil {
+				return err
+			}
+		}
+	}
+	for _, v := range a.Volumes {
+		if err := check("volume", v.Name); err != nil {
+			return err
+		}
+	}
+	for _, n := range a.Networks {
+		if err := check("network", n.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // nodeInputs reads the inputs of composing nodeIDs: the box's platform from
 // the default organisation's settings (its ingress and telemetry nodes
 // among every node of the box, its tunnel token, its public entry), and
@@ -325,6 +377,11 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			return nil, fmt.Errorf("assignment of %s: %w", nodeID, errGrantsMoved)
 		}
 		parts = append(parts, p)
+	}
+	// Fail closed on a name two of the apps' objects share: the agent
+	// would give one the other's container, data or network.
+	if err := duplicateName(out, nodeID); err != nil {
+		return nil, err
 	}
 	for _, p := range parts {
 		targets := in.orgs[p.all.Org()].targets

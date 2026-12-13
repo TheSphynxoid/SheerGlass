@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -108,14 +111,117 @@ func (s *Service) grantTarget(ctx context.Context, node, org string) (string, st
 	if err != nil {
 		return "", store.Org{}, err
 	}
-	o, err := s.st.OrgBySlug(ctx, org)
-	if errors.Is(err, store.ErrNotFound) {
-		return "", store.Org{}, serviceErr(KindNotFound, "no organisation %q", typedName(org))
-	}
+	o, err := orgBySlugIn(ctx, s.st, org)
 	if err != nil {
 		return "", store.Org{}, err
 	}
 	return nodeID, o, nil
+}
+
+// orgBySlugIn resolves an operator's organisation slug through st (the
+// store, or a transaction, so that an organisation deleted meanwhile is
+// not written to): KindNotFound when unknown.
+func orgBySlugIn(ctx context.Context, st *store.Store, org string) (store.Org, error) {
+	o, err := st.OrgBySlug(ctx, org)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Org{}, serviceErr(KindNotFound, "no organisation %q", typedName(org))
+	}
+	return o, err
+}
+
+// nameClash is an object name of org (gs: the organisations node nodeID
+// is granted to) that an app of another of gs already uses on the node,
+// read through tx: org's app, the object's kind and its name, or three
+// empty strings. org's names are the containers (and PriorNames),
+// volumes and networks its apps' fragments hold on any node, then every
+// app's recorded names and pending targets (recordedNames); the others' are
+// the containers (and PriorNames), volumes and networks of their
+// fragments on the node. Recorded names are unique box-wide: a clash is
+// a legacy name another organisation's app shares since before v0.16.0.
+func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org string, gs []string) (app, kind, name string, err error) {
+	used := map[string]bool{}
+	for _, o := range gs {
+		if o == org {
+			continue
+		}
+		rows, err := nodeFragments(ctx, s.systemScope(o).In(tx), nodeID)
+		if err != nil {
+			return "", "", "", err
+		}
+		for _, r := range rows {
+			var f model.Assignment
+			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+				return "", "", "", fmt.Errorf("fragment on %s: %w", nodeID, err)
+			}
+			for _, c := range f.Containers {
+				used[string(names.Container)+"/"+c.Name] = true
+				if c.PriorName != "" {
+					used[string(names.Container)+"/"+c.PriorName] = true
+				}
+			}
+			for _, v := range f.Volumes {
+				used[string(names.Volume)+"/"+v.Name] = true
+			}
+			for _, n := range f.Networks {
+				used[string(names.Network)+"/"+n.Name] = true
+			}
+		}
+	}
+	if len(used) == 0 {
+		return "", "", "", nil
+	}
+	own := s.systemScope(org).In(tx)
+	// What org's apps run now, on any node, by app.
+	rows, err := fragments(ctx, own)
+	if err != nil {
+		return "", "", "", err
+	}
+	for _, r := range rows {
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return "", "", "", fmt.Errorf("fragment %s on %s: %w", r.app, r.node, err)
+		}
+		for _, c := range f.Containers {
+			for _, n := range []string{c.Name, c.PriorName} {
+				if n != "" && used[string(names.Container)+"/"+n] {
+					return r.app, string(names.Container), n, nil
+				}
+			}
+		}
+		for _, v := range f.Volumes {
+			if used[string(names.Volume)+"/"+v.Name] {
+				return r.app, string(names.Volume), v.Name, nil
+			}
+		}
+		for _, n := range f.Networks {
+			if used[string(names.Network)+"/"+n.Name] {
+				return r.app, string(names.Network), n.Name, nil
+			}
+		}
+	}
+	// And every name its apps hold on record.
+	apps, err := own.Apps(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
+	slices.SortFunc(apps, func(a, b store.App) int { return strings.Compare(a.Name, b.Name) })
+	for _, a := range apps {
+		rec, _, err := recordedNames(ctx, own, a.Name)
+		if err != nil {
+			return "", "", "", err
+		}
+		slices.SortFunc(rec, func(x, y names.Recorded) int {
+			return strings.Compare(string(x.Kind)+"/"+x.Name, string(y.Kind)+"/"+y.Name)
+		})
+		for _, r := range rec {
+			for _, n := range []string{r.Name, r.NextName} {
+				if n != "" && used[string(r.Kind)+"/"+n] {
+					return a.Name, string(r.Kind), n, nil
+				}
+			}
+		}
+	}
+	return "", "", "", nil
 }
 
 // GrantNode lets organisation org (a slug) place its apps on node (a
@@ -123,9 +229,14 @@ func (s *Service) grantTarget(ctx context.Context, node, org string) (string, st
 // a second organisation is refused (KindConflict) until the node's agent
 // has said it can rename (rename=1 on its poll): an older agent ignores a
 // backup request's organisation and could run one organisation's backup
-// or import against another's job. A grant that exists is left as it is.
-// Audited as node.grant in the platform log (node and organisation) and in
-// the organisation's log (the node only); the node is recomposed.
+// or import against another's job. It is refused too (KindConflict) when
+// a container, volume or network name of org's apps is one an app of
+// another organisation already uses on the node (nameClash): the refusal
+// names org's app to rename, never the other organisation. The
+// organisation is resolved in the grant's transaction. A grant that
+// exists is left as it is. Audited as node.grant in the platform log
+// (node and organisation) and in the organisation's log (the node only);
+// the node is recomposed.
 func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) error {
 	ctx = a.with(ctx)
 	if err := refuseAgent(a, "GrantNode"); err != nil {
@@ -134,12 +245,19 @@ func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) erro
 	if err := needOperator(a); err != nil {
 		return err
 	}
-	nodeID, o, err := s.grantTarget(ctx, node, org)
+	nodeID, err := s.st.NodeIDByName(ctx, node)
+	if errors.Is(err, store.ErrNotFound) {
+		return serviceErr(KindNotFound, "no node %q", typedName(node))
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("api: grant node: %w", err)
 	}
 	granted := false
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		o, err := orgBySlugIn(ctx, tx, org)
+		if err != nil {
+			return err
+		}
 		gs, err := tx.NodeGrants(ctx, nodeID)
 		if err != nil {
 			return err
@@ -155,6 +273,15 @@ func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) erro
 			if !renames {
 				return serviceErr(KindConflict, "node %s already serves an organisation and its agent is older than this release: "+
 					"an older agent cannot keep two organisations' backups apart; upgrade the agent on %s first, then grant it again", node, node)
+			}
+			app, kind, name, err := s.nameClash(ctx, tx, nodeID, o.ID, gs)
+			if err != nil {
+				return err
+			}
+			if app != "" {
+				return serviceErr(KindConflict, "app %s of %s uses the Docker %s name %s, which an app already on node %s uses: "+
+					"two objects of one name on a node would replace each other; remove app %s from %s (or deploy it under another name) first, then grant it again",
+					app, o.Slug, kind, name, node, app, o.Slug)
 			}
 		}
 		if err := tx.GrantNode(ctx, nodeID, o.ID, a.Name, s.now()); err != nil {

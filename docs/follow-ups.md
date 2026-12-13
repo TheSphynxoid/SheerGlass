@@ -551,8 +551,12 @@ listed.
   `b-c` and app `a-b`'s `c`, or two organisations' `shop`) keep the first
   app's record; the other keeps running under its name, read from its
   stored fragments, and an app left with no record names every new object
-  in the legacy form without recording it. Fix: record such names when
-  the prefix rename gives the app its own.
+  in the legacy form without recording it. On a node two organisations
+  share such names would replace each other's containers and data, so
+  `GrantNode` refuses a grant while one clashes (naming the granted
+  organisation's app) and compose refuses an assignment holding any name
+  twice (a deploy answers 409, a recompose fails closed). Fix: record such
+  names when the prefix rename gives the app its own.
 - **An agent older than A2b on a node two organisations share matches an
   on-demand request by app and resource alone.** The server names each
   backup, check, import and restore request's organisation (`org`), and an

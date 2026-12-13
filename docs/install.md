@@ -1346,6 +1346,10 @@ assigns hostnames in the box's zones to organisations. In short:
   <org>`**, and only once the node's agent runs v0.16.0: a grant to a
   second organisation is refused until the agent has polled as this
   release (an older agent cannot keep two organisations' backups apart).
+  It is refused too while one of the organisation's Docker names is one
+  another organisation's app already uses on the node (two apps of one
+  name that ran before v0.16.0 share their legacy names); the refusal
+  names the organisation's app to remove or deploy under another name.
   An upgraded box shares nothing until an operator grants.
 - **Rolling back to v0.15.x needs the pre-upgrade snapshot.**
   `sheerglass rollback` restores the database the upgrade snapshotted

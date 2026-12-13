@@ -1292,7 +1292,14 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   node). `grant` lets one more organisation use a node; granting a node
   to a second organisation is refused (409) until the node's agent is
   upgraded to this release (it says `rename=1` when it polls), since an
-  older agent cannot keep two organisations' backups apart. `revoke` is
+  older agent cannot keep two organisations' backups apart. It is refused
+  too (409) while one of the organisation's container, volume or network
+  names is one an app of another organisation already uses on the node
+  (two apps of one name that both ran before v0.16.0 keep the same legacy
+  names): the refusal names the organisation's app to remove or deploy
+  under another name, never the other organisation. A node never runs
+  one name twice: a deploy that would put a name there twice is refused
+  (409) and stores nothing. `revoke` is
   refused (409, naming what is in the way) while the organisation still
   has apps on the node, a run not finished there, or an import or backup
   request the node has yet to answer: move or delete the apps, let the

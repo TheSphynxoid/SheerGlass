@@ -459,7 +459,8 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		// Likewise for every other organisation whose apps the composed
 		// nodes carry: its targets were read before the transaction too,
 		// and composing with them after its Backups save would undo the
-		// save's recompose. The refusal names no organisation.
+		// save's recompose. The refusal names no organisation, nor says
+		// that another shares the node: one text with errGrantsMoved's.
 		for _, o := range slices.Sorted(maps.Keys(in.orgs)) {
 			if o == a.Org {
 				continue
@@ -470,7 +471,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			}
 			was := in.orgs[o].snap
 			if !reflect.DeepEqual(now.Backup.Targets, was.Backup.Targets) || now.Backup.OffboxDefault != was.Backup.OffboxDefault {
-				return errDeployRetry{fmt.Sprintf("the backup settings of an organisation sharing a node changed while app %s was deploying; deploy again", app)}
+				return errDeployRetry{fmt.Sprintf("the composition of a node of app %s changed while it was deploying; deploy again", app)}
 			}
 		}
 		// Each node the app is placed on is still granted to this
@@ -572,8 +573,17 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err := s.supersede(ctx, tx, txs, a, app, depID); err != nil {
 			return err
 		}
+		var dup errDuplicateName
 		if gens, err = s.replaceFragments(ctx, txs, tx, app, depID, frags, in); errors.Is(err, errGrantsMoved) {
-			return errDeployRetry{fmt.Sprintf("the organisations sharing a node of app %s changed while it was deploying; deploy again", app)}
+			return errDeployRetry{fmt.Sprintf("the composition of a node of app %s changed while it was deploying; deploy again", app)}
+		} else if errors.As(err, &dup) {
+			// The name is this app's own; the other holder is never named.
+			node := nodeNames[dup.node]
+			if node == "" {
+				node = dup.node
+			}
+			return errDeployConflict{fmt.Sprintf("the Docker %s name %s of app %s is already used on node %s; nothing was deployed (rename the app, or ask an operator)",
+				dup.kind, dup.name, app, node)}
 		} else if err != nil {
 			return err
 		}

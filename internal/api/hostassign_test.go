@@ -311,3 +311,25 @@ func TestUnassignRefusedWhileUsed(t *testing.T) {
 		t.Error("the refusal does not name the host")
 	}
 }
+
+// M1: an assignment whose organisation is gone (deleted as it was
+// assigned, by an older server or a race) is unassigned by host: the row
+// goes, recorded in the platform log, rather than failing as an internal
+// error that only SQL could clear.
+func TestUnassignHostOfAGoneOrganisation(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(o *fixtureConf) { o.Cloudflare = newFakeCloudflare() })
+	ctx := context.Background()
+	if err := f.st.PutHostAssignment(ctx, store.HostAssignment{Host: "gone.example.com", Org: "o-gone",
+		CreatedAt: time.Now(), CreatedBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.Service().UnassignHost(ctx, grantOp(), "gone.example.com"); err != nil {
+		t.Fatalf("unassign of a gone organisation's host: %v", err)
+	}
+	if hs := hostsOf(t, f); len(hs) != 0 {
+		t.Errorf("assignments left %+v", hs)
+	}
+	if es := platformEntries(t, f, "host.unassign"); len(es) != 1 || es[0].Target != "gone.example.com" {
+		t.Errorf("platform host.unassign entries %+v", es)
+	}
+}
