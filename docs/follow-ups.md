@@ -550,10 +550,21 @@ listed.
   no `objects` rows. No app container has files today. Fix: key the files
   directory by service (root code, `internal/agent`), then drop the
   exclusion; record a clashed app's names when it is next deployed.
-- **The prefix rename's waiting audit repeats each pass.** A container
-  whose name an env value of its app holds is audited `app.names
-  waiting` at every pass (hourly, and on each wake) until the value
-  changes. Fix if it is noise: audit a wait only when its list changes.
+- **A rename that never confirms keeps its Caddy fallback.** Its route
+  dials the new name, then the old one, and its nodes are sent their
+  assignment again every 30 minutes, for as long as the node does not
+  report it (for example a target name held by a container SheerGlass
+  does not manage). After 6 hours it is audited once (`app.names`,
+  `stuck`) and later batches of the app wait for it. Fix if it happens:
+  a Status warning, and an operator command to drop a pending rename.
+- **The rename pass holds one lock for the whole box.** Node reports wait
+  on it in `noteRenameReport` while a pass composes; the report is already
+  stored, so a long pass only makes an agent's report time out and be
+  sent again. Fix if passes grow long: a lock per app.
+- **The rename's env check reads only what SheerGlass stores.** A name in
+  an image's own config or in a volume is not seen; renaming such a
+  container breaks its consumer. Before the upgrade, check that an app's
+  containers reach each other by service alias.
 - **A rename's retry is remembered in memory.** The pass sends a step
   again after 30 minutes without a confirmation, measured from when this
   server sent it; a restart sends it again at once (a raised generation,

@@ -1300,13 +1300,17 @@ networks keep their names. A container is renamed only when:
 
 - every node holding its app runs an agent of this release (it says
   `rename=1` when it polls);
-- no env value (nor command argument) of its app names it. A service whose
+- no env value, command argument, health check command or file of its
+  app (or of its organisation's other apps on the same nodes) names it,
+  checked again when the rename is sent. A service whose
   `DATABASE_URL` named the database container (`sg-<app>-db`) gets the
   alias `db` at the app's next deploy, so an app's database waits for one
   deploy on v0.16.0. A value you wrote by hand that names a container keeps
   it waiting: the audit log says `app.names` with `waiting` and the
-  container's name (never the value), each pass, until you change it;
-- it has no files (none of an app's do today).
+  container's name (never the value), written again only when the list
+  of waiting containers changes (an empty list once none waits);
+- it has no files (none of an app's do today); one that has is listed
+  once in `app.names` with `kept`.
 
 An exposed container's Caddy route first dials the new name, then the old
 one, and the rename is sent only after the ingress node reports that
@@ -1315,7 +1319,9 @@ reach. Backups and log reads use the name a container runs under until its
 node reports the rename. The server checks once at start, every hour, and
 soon after the completion record, a node's first `rename=1` poll, or the
 ingress node's report; a rename not reported within 30 minutes is sent
-again. When an app's renames are reported, the audit log says `app.names`
+again, and one still not reported 6 hours after it was sent is listed once
+in `app.names` with `stuck` (its route keeps dialling both names until it
+is reported). When an app's renames are reported, the audit log says `app.names`
 with `renamed` (old and new names), and, once every container of the app
 has the prefix, `names: prefixed`. Rolling back to v0.15.x afterwards
 (`sheerglass rollback` restores the database from before the upgrade) makes

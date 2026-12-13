@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
-	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -442,12 +441,175 @@ func TestRenameCandidatesReadOtherApps(t *testing.T) {
 	}
 	other := &model.Assignment{Containers: []model.Container{c("b", "sg-b-web", nil)}}
 	other.Containers[0].Cmd = []string{"--upstream", "http://sg-a-api:8080"}
-	ok, waiting := renameCandidates(frags, "a", objs, other)
-	if !slices.Equal(ok, []string{"web"}) || !slices.Equal(waiting, []string{"sg-a-api", "sg-a-db"}) {
-		t.Errorf("ok %v waiting %v; want [web], [sg-a-api sg-a-db]", ok, waiting)
+	ok, waiting, files := renameCandidates(frags, "a", objs, other)
+	if !slices.Equal(ok, []string{"web"}) || !slices.Equal(waiting, []string{"sg-a-api", "sg-a-db"}) || len(files) != 0 {
+		t.Errorf("ok %v waiting %v files %v; want [web], [sg-a-api sg-a-db], []", ok, waiting, files)
 	}
 	if got := renamable(frags, "a", objs); !slices.Equal(got, []string{"api", "web"}) {
 		t.Errorf("renamable %v without the other app", got)
+	}
+	// A health check command or a file's content naming one counts too; a
+	// container with files is kept, by name.
+	frags[0].Containers[1].Health = &model.Health{Cmd: []string{"curl", "http://sg-a-web/"}}
+	frags[0].Containers[3].Files = []model.File{{Path: "/etc/x.conf", Content: []byte("upstream sg-a-cachex;")}}
+	objs[3].NextName = ""
+	ok, waiting, files = renameCandidates(frags, "a", objs, other)
+	if len(ok) != 0 || !slices.Equal(waiting, []string{"sg-a-api", "sg-a-db", "sg-a-web"}) || !slices.Equal(files, []string{"sg-a-cache"}) {
+		t.Errorf("ok %v waiting %v files %v", ok, waiting, files)
+	}
+}
+
+// The waiting audit is written when the waiting set changes, not at every
+// pass: several passes with db waiting write one entry; once db no longer
+// waits, one entry with an empty set.
+func TestRenameWaitingAuditedOnChange(t *testing.T) {
+	r := newRenameRig(t)
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	for i := range 4 {
+		r.pass(later(time.Duration(i) * time.Minute))
+	}
+	waits := func() [][]string {
+		var out [][]string
+		for _, e := range r.entries("app.names") {
+			if v, ok := e.Data["waiting"]; ok && e.Target == "galerie" {
+				out = append(out, anyStrings(v))
+			}
+		}
+		return out
+	}
+	if got := waits(); len(got) != 1 || !slices.Equal(got[0], []string{"sg-galerie-db"}) {
+		t.Fatalf("waiting entries after four passes: %v, want one naming sg-galerie-db", got)
+	}
+	if _, err := r.svc.Redeploy(r.ctx, OwnerActor(org, SourceCLI), "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(later(10 * time.Minute))
+	r.pass(later(11 * time.Minute))
+	if got := waits(); len(got) != 2 || len(got[1]) != 0 {
+		t.Fatalf("waiting entries after the deploy: %v, want a second, empty one", got)
+	}
+}
+
+// A value naming a container, set between its target being chosen and its
+// rename being sent (an env set and a deploy in the Caddy step), keeps it
+// from being renamed: its target is cleared, it waits (audited), its route
+// loses its fallback; the others of the batch are renamed.
+func TestRenameRecheckedWhenSent(t *testing.T) {
+	r := newRenameRig(t)
+	owner := OwnerActor(org, SourceCLI)
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	nAPI, nCaddy, nWeb := r.newName("galerie", "api"), r.newName("galerie", "caddy"), r.newName("galerie", "web")
+	r.throughCaddy()
+	if got := r.nextNames("galerie"); got["caddy"] != nCaddy {
+		t.Fatalf("caddy's target not chosen: %v", got)
+	}
+	// caddy (the exposed one) is named by api now.
+	if err := r.svc.SetEnv(r.ctx, owner, "galerie", "api.UPSTREAM", "http://sg-galerie-caddy:80"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(later(0))
+	p := r.priorNames(r.box)
+	if _, ok := p[nCaddy]; ok {
+		t.Errorf("caddy was renamed though api names it: %v", p)
+	}
+	if p[nAPI] != "sg-galerie-api" || p[nWeb] != "sg-galerie-web" {
+		t.Errorf("the batch's others were not sent: %v", p)
+	}
+	if got := r.nextNames("galerie"); got["caddy"] != "" {
+		t.Errorf("caddy keeps its target %q", got["caddy"])
+	}
+	if got := r.upstreams(galerieHost); !slices.Equal(got, []string{"sg-galerie-caddy:80"}) {
+		t.Errorf("caddy's route %v, want its old name alone", got)
+	}
+	r.pass(later(time.Minute))
+	var waiting []string
+	for _, e := range r.entries("app.names") {
+		if v, ok := e.Data["waiting"]; ok && e.Target == "galerie" {
+			waiting = anyStrings(v)
+		}
+	}
+	if !slices.Contains(waiting, "sg-galerie-caddy") {
+		t.Errorf("caddy is not audited as waiting: %v", waiting)
+	}
+}
+
+// The check runs again inside the send's transaction: a value naming a
+// container that reaches the fragments after the pass read them keeps it
+// from being sent.
+func TestSendRenamesRechecksInItsTransaction(t *testing.T) {
+	r := newRenameRig(t)
+	owner := OwnerActor(org, SourceCLI)
+	if _, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	r.throughCaddy()
+	if err := r.svc.SetEnv(r.ctx, owner, "galerie", "api.PEER", "sg-galerie-web:8080"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	all := allApps(r.st, org)
+	refs := slices.Sorted(maps.Keys(r.nextNames("galerie")))
+	r.svc.renames.mu.Lock()
+	err := r.svc.sendRenames(r.ctx, all, "galerie", r.box, []string{r.box}, refs)
+	r.svc.renames.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.priorNames(r.box)
+	if _, ok := p[r.newName("galerie", "web")]; ok {
+		t.Errorf("web was sent though api names it: %v", p)
+	}
+	if p[r.newName("galerie", "db")] != "sg-galerie-db" {
+		t.Errorf("db was not sent: %v", p)
+	}
+	if got := r.nextNames("galerie"); got["web"] != "" {
+		t.Errorf("web keeps its target %q", got["web"])
+	}
+}
+
+// A rename never confirmed is audited as stuck once, past renameStuck; its
+// retries go on; the note is closed once it is confirmed.
+func TestRenameStuckAuditedOnce(t *testing.T) {
+	r := newRenameRig(t)
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	start := time.Now()
+	r.pass(start) // blog on far: nothing exposed, sent at once
+	site := r.newName("blog", "site")
+	if p := r.priorNames(r.far); p[site] == "" {
+		t.Fatalf("blog not sent: %v", p)
+	}
+	for i := range 4 {
+		r.pass(start.Add(renameStuck + time.Duration(i)*renameRetry))
+	}
+	stuck := func() [][]string {
+		var out [][]string
+		es, err := r.svc.log.List(r.ctx, allApps(r.st, org), audit.Filter{Action: "app.names", Target: "blog"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range es {
+			if v, ok := e.Data["stuck"]; ok {
+				out = append(out, anyStrings(v))
+			}
+		}
+		return out
+	}
+	if got := stuck(); len(got) != 1 || !slices.Equal(got[0], []string{"sg-blog-site"}) {
+		t.Fatalf("stuck entries %v, want one naming sg-blog-site", got)
+	}
+	r.applied(r.far, r.gen(r.far), []string{site})
+	if got := stuck(); len(got) != 2 || len(got[1]) != 0 {
+		t.Fatalf("stuck entries after the confirmation %v, want a closing empty one", got)
 	}
 }
 
@@ -833,6 +995,12 @@ func TestDeployDuringRenameKeepsPriorName(t *testing.T) {
 // confirms its renames.
 func TestReportConfirmsRenames(t *testing.T) {
 	r := newRenameRig(t)
+	first, _ := r.stored(r.far)
+	old, ok := container(first, "sg-blog-site")
+	if !ok || old.BuildVersion != 0 {
+		t.Fatalf("fixture: far's blog %+v, want BuildVersion 0", old)
+	}
+	legacy := runningHash(old)
 	r.complete(renameVersion)
 	r.renamesOn(r.box, r.far)
 	r.pass(time.Now())
@@ -870,5 +1038,85 @@ func TestReportConfirmsRenames(t *testing.T) {
 	if mode, _ := allApps(r.st, org).AppNames(r.ctx, "blog"); mode != store.NamesPrefixed {
 		t.Errorf("blog's names %q", mode)
 	}
-	_ = ingress.CaddyName
+	// Finished, the container built before U1 is still the one that runs:
+	// its new name, no PriorName, the hash it runs with.
+	final, _ := r.stored(r.far)
+	if c, ok := container(final, site); !ok || c.PriorName != "" || (c.ConfigHash != legacy && c.PriorHash != legacy) {
+		t.Errorf("blog's site after the finish: %+v, want kept (running hash %q)", c, legacy)
+	}
+}
+
+// rewriteFragments' UPDATE reaches only the handle's organisation and
+// apps: two organisations of two apps each on one node; rewriting the
+// default organisation's shop (through an all-apps handle, then through a
+// handle on shop alone) changes no row of the other organisation or of
+// the other app.
+func TestRewriteFragmentsStaysInItsScope(t *testing.T) {
+	f, acme := twoOrgsDeployed(t)
+	ctx := context.Background()
+	deployAs(t, f, acme.ID, "galerie", exposedSpec("galerie", "galerie.acme.test"), nil)
+	rows := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		rs, err := store.Unscoped(f.st, "test: every fragment row").QueryContext(ctx, `SELECT org_id, app, node_id, fragment FROM app_fragments`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var o, a, n, fr string
+			if err := rs.Scan(&o, &a, &n, &fr); err != nil {
+				t.Fatal(err)
+			}
+			out[o+"/"+a+"/"+n] = fr
+		}
+		return out
+	}
+	before := rows()
+	for _, k := range []string{org + "/galerie", org + "/shop", acme.ID + "/galerie", acme.ID + "/shop"} {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(before)), func(r string) bool { return strings.HasPrefix(r, k+"/") }) {
+			t.Fatalf("fixture: no fragment of %s in %v", k, slices.Collect(maps.Keys(before)))
+		}
+	}
+	mark := func(a *model.Assignment) (bool, error) {
+		for i := range a.Containers {
+			a.Containers[i].Labels = maps.Clone(a.Containers[i].Labels)
+			a.Containers[i].Labels["test.marked"] = "1"
+		}
+		return true, nil
+	}
+	shopID, err := allApps(f.st, org).AppIDByName(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*store.Scoped{
+		allApps(f.st, org),
+		f.st.For(store.NewScope(org, store.AppSet{IDs: []string{shopID}})),
+	} {
+		if err := rewriteFragments(ctx, h, "shop", mark); err != nil {
+			t.Fatal(err)
+		}
+		after := rows()
+		for k, v := range after {
+			changed := v != before[k]
+			if mine := strings.HasPrefix(k, org+"/shop/"); changed != mine {
+				t.Errorf("row %s changed %v, want %v", k, changed, mine)
+			}
+		}
+		if len(after) != len(before) {
+			t.Errorf("%d rows, were %d", len(after), len(before))
+		}
+	}
+	// A handle on galerie alone cannot rewrite shop.
+	galID, err := allApps(f.st, org).AppIDByName(ctx, "galerie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid := rows()
+	if err := rewriteFragments(ctx, f.st.For(store.NewScope(org, store.AppSet{IDs: []string{galID}})), "shop", mark); err != nil {
+		t.Fatal(err)
+	}
+	if after := rows(); !maps.Equal(after, mid) {
+		t.Error("a handle on galerie alone rewrote a fragment")
+	}
 }
