@@ -502,6 +502,23 @@ listed.
   stored fragments, and an app left with no record names every new object
   in the legacy form without recording it. Fix: record such names when
   the prefix rename gives the app its own.
+- **The live prefix rename (A2b) has three gaps the agent alone cannot
+  close.** The agent renames a container whose assignment entry carries
+  `PriorName`; the server side (A2b Tasks 4 and 9) must close these:
+  - An agent without the rename capability does not know `PriorName`: it
+    would create the new name and remove the old container as stale. A
+    node gets a `NextName` (so a new `Name`) only once its agent polls with
+    `rename=1`; stripping `PriorName` alone is not enough.
+  - Exec, log reads and backup jobs reach a container by name. Until the
+    agent reports the new name, they must use the current recorded name
+    (`objects.name`), not `next_name`: a rename may fail and be held, and
+    a pending one lasts until the agent's next apply.
+  - A renamed container's files directory keeps its old name. The agent
+    finds it during the rename's apply only; after that a Reload file
+    would be written where the container does not look. No app container
+    has files today (only Caddy and telemetry, never renamed). Fix before
+    one can: `mountedDir` takes the directory the container mounts at
+    `mountAt` (from inspect, kept inside `platform/`).
 - **A mixed-role member is offered only `read` on the Tokens page.** A
   viewer on the organisation and admin on x gets the organisation's
   scopes first (`TokenChoices`). Fix: offer the scopes of the apps

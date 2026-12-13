@@ -347,8 +347,9 @@ the laptop.
 
 The agent never stops or removes a run's container
 (`sg-<prefix>-<app>_run_<hex>`, or `sg-<app>_run_<hex>` for an app that
-keeps its legacy names) while reconciling. While a run is using an app's network, a deploy that
-changes that network's subnet fails and changes nothing. The error names
+keeps its legacy names) while reconciling. While a run is using an app's
+network, a deploy that changes that network's subnet fails and changes
+nothing. The error names
 the run and the command that stops it, `sheerglass runs stop <id>`. The
 agent applies the change again on its own once the run ends (within a
 poll, about 30 seconds); nothing else is changed meanwhile.

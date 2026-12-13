@@ -88,6 +88,7 @@ type fakeEngine struct {
 	live       bool
 	renameFail map[string]int
 	startedAt  map[string]string
+	stopT      map[string]string // container id -> the stop timeout asked for ("t")
 	calls      []string
 	nextID     int
 }
@@ -158,8 +159,12 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			if c.Health != nil {
 				st.Health = &container.Health{Status: c.Health.Status}
 			}
-			write(container.InspectResponse{ID: c.ID, Name: "/" + containerName(c), State: st,
-				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{}})
+			ir := container.InspectResponse{ID: c.ID, Name: "/" + containerName(c), State: st,
+				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{}}
+			if c.NetworkSettings != nil {
+				ir.NetworkSettings = &container.NetworkSettings{Networks: c.NetworkSettings.Networks}
+			}
+			write(ir)
 		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):
 			w.WriteHeader(http.StatusCreated)
 			write(map[string]string{"Id": "exec-1"})
@@ -170,6 +175,12 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") &&
 			(strings.HasSuffix(p, "/start") || strings.HasSuffix(p, "/stop")) && f.startStatus == 0:
 			f.changes = append(f.changes, r.Method+" "+p)
+			if strings.HasSuffix(p, "/stop") {
+				if f.stopT == nil {
+					f.stopT = map[string]string{}
+				}
+				f.stopT[id] = r.URL.Query().Get("t")
+			}
 			if i := find(id); i >= 0 {
 				if strings.HasSuffix(p, "/start") {
 					f.containers[i].State = container.StateRunning

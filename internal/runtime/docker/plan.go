@@ -293,16 +293,48 @@ func stale(cs []container.Summary, want []model.Container, selector map[string]s
 }
 
 // staleGrace is how long a stale container may take to stop: a roll's old
-// container (<name>-old-<suffix>, left by a crash) drains with its
+// container (<name>-old-<suffix>, left by a crash, under the container's
+// name or, while a rename is pending, its PriorName) drains with its
 // service's stop_grace; anything else gets 0, which leaves it to Docker.
 func staleGrace(s container.Summary, want []model.Container) time.Duration {
 	name := containerName(s)
 	for _, c := range want {
-		if strings.HasPrefix(name, c.Name+"-old-") {
+		if strings.HasPrefix(name, c.Name+"-old-") || (c.PriorName != "" && strings.HasPrefix(name, c.PriorName+"-old-")) {
 			return stopGrace(c)
 		}
 	}
 	return 0
+}
+
+// recoveryView is cs as crash recovery (recoverLeftovers) sees it: a
+// container with a pending rename is named by its PriorName when neither
+// its name nor the leftovers of a roll under it (<name>-next- or
+// <name>-old-) exist, so the leftovers of a roll that ran under the old
+// name are adopted or renamed back under that name, and the rename then
+// takes the recovered container. cs is not changed.
+func recoveryView(cs []model.Container, managed map[string]container.Summary) []model.Container {
+	out := slices.Clone(cs)
+	for i, c := range out {
+		if c.PriorName == "" || c.PriorName == c.Name {
+			continue
+		}
+		if _, ok := managed[c.Name]; ok || hasRollLeftover(managed, c.Name) {
+			continue
+		}
+		out[i].Name = c.PriorName
+	}
+	return out
+}
+
+// hasRollLeftover reports whether managed holds a roll's container of
+// name: <name>-next-<suffix> or <name>-old-<suffix>.
+func hasRollLeftover(managed map[string]container.Summary, name string) bool {
+	for n := range managed {
+		if strings.HasPrefix(n, name+"-next-") || strings.HasPrefix(n, name+"-old-") {
+			return true
+		}
+	}
+	return false
 }
 
 // leftovers splits the unfinished roll containers a crash left behind:

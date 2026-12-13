@@ -167,17 +167,16 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			managed[containerName(c)] = c
 		}
 	}
-	// The renames asked for (PriorName), each from the managed container
-	// that has the name now; it holds the wanted name's ports too.
+	// A container to be renamed (PriorName) holds its wanted name's ports
+	// under its old name. The renames themselves are worked out after crash
+	// recovery, from what exists then.
 	byName := map[string]container.Summary{}
 	for _, c := range all {
 		byName[containerName(c)] = c
 	}
-	renames := map[string]container.Summary{} // wanted name -> its container now
 	holders := maps.Clone(managed)
 	for _, c := range cs {
 		if s, ok := renameSource(c, byName, d.Selector); ok {
-			renames[c.Name] = s
 			holders[c.Name] = s
 		}
 	}
@@ -286,20 +285,43 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// service left with only its old container gets it back under its name.
 	// All are skipped by stale, which sees them under the names listed
 	// before.
-	skip, err := d.recoverLeftovers(ctx, cs, managed, event)
+	// A container with a pending rename is recovered under the name its
+	// unfinished roll ran under (recoveryView), its old one included.
+	skip, err := d.recoverLeftovers(ctx, recoveryView(cs, managed), managed, event)
 	if err != nil {
 		return err
+	}
+	// The renames, from what exists after recovery: each from the managed
+	// container that has the old name now.
+	after := map[string]container.Summary{}
+	for _, c := range all {
+		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
+			after[containerName(c)] = c
+		}
+	}
+	maps.Copy(after, managed)
+	renames := map[string]container.Summary{} // wanted name -> its container now
+	for _, c := range cs {
+		if s, ok := renameSource(c, after, d.Selector); ok {
+			renames[c.Name] = s
+		} else if c.PriorName != "" && c.PriorName != c.Name {
+			_, have := managed[c.Name]
+			if old, ok := managed[c.PriorName]; have && ok && !isRun(old.Labels) {
+				event("container %s is kept under its old name beside %s while the assignment names it as %s's old name",
+					c.PriorName, c.Name, c.Name)
+			}
+		}
 	}
 
 	// A container whose name changes is renamed live, before anything is
 	// decided: it keeps running, its id and its state, and is then decided
 	// on as any kept container. One whose rename fails keeps its old name,
 	// keeps running, and is neither created nor removed in this apply.
-	held := d.renameAll(ctx, cs, renames, byName, managed, files, event)
+	held := d.renameAll(ctx, cs, renames, after, managed, files, event)
 	if len(held) > 0 {
 		d.mu.Lock()
 		for name, prior := range held {
-			if chk, ok := checks[name]; ok {
+			if chk, ok := checks[name]; ok && prior != "" {
 				d.checks[prior] = chk
 			}
 		}
@@ -399,6 +421,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		var deps []string
 		for _, dep := range c.DependsOn {
 			if prior, ok := held[dep]; ok {
+				if prior == "" {
+					continue // there is none to wait for: it was not created
+				}
 				dep = prior // it runs under its old name
 			} else if !inAssignment[dep] {
 				continue
@@ -490,10 +515,10 @@ type step struct {
 // A rename is not made, and the container keeps its old name and runs,
 // when renameBlocked says so or Docker refuses it; each such container is
 // returned (wanted name -> the name it keeps) for the apply to leave
-// alone, and reported in an event. A container gone since the listing (a
-// recreated network removed it) is not renamed: its wanted name is then
+// alone, and reported in an event. A container gone since byName was taken
+// (a recreated network removed it) is not renamed: its wanted name is then
 // created as usual, unless the name is held by another container, when it
-// too is left alone.
+// too is left alone (returned with "": nothing runs for it).
 func (d *Driver) renameAll(ctx context.Context, cs []model.Container, renames map[string]container.Summary,
 	byName map[string]container.Summary, managed map[string]container.Summary, files map[string]fileSet,
 	event func(string, ...any)) map[string]string {
@@ -509,7 +534,7 @@ func (d *Driver) renameAll(ctx context.Context, cs []model.Container, renames ma
 		if !still || s.ID != listed.ID {
 			if why != "" {
 				event("container %s was not created: rename to it was not possible: %s", c.Name, why)
-				held[c.Name] = c.Name
+				held[c.Name] = ""
 			}
 			continue
 		}

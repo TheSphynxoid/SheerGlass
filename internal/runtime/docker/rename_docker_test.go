@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // TestRenameLiveDocker: a running container renamed through Apply keeps its
@@ -52,13 +53,7 @@ func TestRenameLiveDocker(t *testing.T) {
 
 	// It answers under its new name on its network.
 	probe := e.probe(e.name("probe"), net, "http://"+a.Containers[0].Name+"/")
-	deadline := time.Now().Add(30 * time.Second)
-	for !strings.Contains(e.logs(probe), "OK") {
-		if time.Now().After(deadline) {
-			t.Fatalf("no answer under the new name: %s", e.logs(probe))
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	testwait.For(t, "an answer under the new name", func() bool { return strings.Contains(e.logs(probe), "OK") })
 
 	rep, err = e.d.Apply(e.ctx, a)
 	if err != nil || len(rep.Events) != 0 {
