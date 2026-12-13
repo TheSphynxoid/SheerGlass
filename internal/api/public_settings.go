@@ -209,11 +209,22 @@ func (s *Service) publishPublic(ctx context.Context, cf ingress.Cloudflare, org 
 
 // removePublicRecord deletes the DNS record(s) SheerGlass tagged for host,
 // the public hostname that is no longer published. A record without the
-// tag is never touched, and neither is a host an app now uses.
+// tag is never touched, and neither is a host an app now uses, nor one
+// that is the public hostname again by the time it runs. It holds
+// tunnelMu, as a deploy's write of the public record does (routeTunnel),
+// so the two happen in order.
 func (s *Service) removePublicRecord(ctx context.Context, cf ingress.Cloudflare, org string, zones []config.ZoneConf, host string) []string {
+	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
 	z, ok := zoneFor(zones, host)
 	if !ok {
 		return []string{fmt.Sprintf("dns %s: no managed zone holds this host; its record was left unchanged", host)}
+	}
+	if now, err := s.snapshot(ctx, org); err != nil {
+		log.Printf("sheerglassd: api: public hostname record %s: %v", host, err)
+		return []string{fmt.Sprintf("dns %s: cannot tell whether it is the public hostname again, so its record was left unchanged", host)}
+	} else if pe := s.publicEntry(org, now); pe != nil && hostname.Canonical(pe.Hostname) == hostname.Canonical(host) {
+		return nil // published again since: its record stays
 	}
 	note := func(rec, outcome, msg string) {
 		data := map[string]any{"host": host, "zone": z.ID, "record": rec, "outcome": outcome, "setting": "public.mode"}

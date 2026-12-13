@@ -47,6 +47,9 @@ type fakeCloudflare struct {
 	// HostRecords, TunnelRoutes).
 	ensured []string
 	reads   int
+	// onEnsure and onHostRecords, when set, are called with the host of
+	// each EnsureCNAME and HostRecords, outside mu.
+	onEnsure, onHostRecords func(host string)
 }
 
 func newFakeCloudflare() *fakeCloudflare {
@@ -104,6 +107,9 @@ func (f *fakeCloudflare) ManagedRecords(_ context.Context, zoneID string) ([]ing
 }
 
 func (f *fakeCloudflare) HostRecords(_ context.Context, zoneID, host string) ([]ingress.Record, error) {
+	if f.onHostRecords != nil {
+		f.onHostRecords(host)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads++
@@ -145,6 +151,9 @@ func (f *fakeCloudflare) TunnelRoutes(context.Context, string) ([]string, error)
 }
 
 func (f *fakeCloudflare) EnsureCNAME(_ context.Context, zoneID, host, target string) error {
+	if f.onEnsure != nil {
+		f.onEnsure(host)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ensured = append(f.ensured, host)

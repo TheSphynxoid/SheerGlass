@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -370,6 +371,48 @@ func TestAssignHostRefusesZoneApex(t *testing.T) {
 	}{{"apps.example.net", true}, {"one.example.test", false}, {"apps.example.test", false}} {
 		if err := assignOp(f, ok.host, "acme", ok.subtree); err != nil {
 			t.Errorf("%s (subtree %v): %v", ok.host, ok.subtree, err)
+		}
+	}
+}
+
+// M3: the public hostname's record is written by a deploy, and removed by
+// a public-entry save that withdraws it, under tunnelMu, so the two
+// happen in order: a deploy that read the hostname before the save never
+// writes its record after the save removed it.
+func TestPublicRecordWrittenUnderTheTunnelLock(t *testing.T) {
+	f, cf, _ := assignedBox(t)
+	svc := f.srv.Service()
+	if _, err := enablePublic(t, f, "tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	held := map[string][]bool{} // what -> whether tunnelMu was held, per call
+	check := func(what string) func(string) {
+		return func(host string) {
+			if host != publicHost {
+				return
+			}
+			free := svc.tunnelMu.TryLock()
+			if free {
+				svc.tunnelMu.Unlock()
+			}
+			mu.Lock()
+			held[what] = append(held[what], !free)
+			mu.Unlock()
+		}
+	}
+	cf.mu.Lock()
+	cf.onEnsure, cf.onHostRecords = check("ensure"), check("remove")
+	cf.mu.Unlock()
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	if _, err := saveSettings(t, f, map[string]any{"public.mode": "off"}, false); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, what := range []string{"ensure", "remove"} {
+		if len(held[what]) == 0 || slices.Contains(held[what], false) {
+			t.Errorf("%s of the public hostname's record under tunnelMu: %v, want every call", what, held[what])
 		}
 	}
 }

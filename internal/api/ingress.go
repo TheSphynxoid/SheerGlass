@@ -417,12 +417,20 @@ func (s *Service) tunnelHosts(ctx context.Context, ingID, publicHost string) ([]
 // public-entry save committed since would be lost, or a withdrawn
 // hostname brought back). So of two writers the later one's list holds
 // both. It returns the public hostname it routed ("" when the entry is
-// not in tunnel mode). A failure at Cloudflare is audited in the default
-// organisation's log (org) and returned as failed; a failure to read the
-// list is internal.
-func (s *Service) routeTunnel(ctx context.Context, cf ingress.Cloudflare, org, ingID string, t *tunnel) (publicHost string, failed, internal error) {
+// not in tunnel mode). With ensurePublic set and a public hostname routed,
+// ensurePublic(hostname) runs before the lock is released (the routes
+// written or not), so its record is written in order with a public-entry
+// save's removal of it (removePublicRecord holds tunnelMu too). A failure
+// at Cloudflare is audited in the default organisation's log (org) and
+// returned as failed; a failure to read the list is internal.
+func (s *Service) routeTunnel(ctx context.Context, cf ingress.Cloudflare, org, ingID string, t *tunnel, ensurePublic func(host string)) (publicHost string, failed, internal error) {
 	s.tunnelMu.Lock()
 	defer s.tunnelMu.Unlock()
+	defer func() {
+		if internal == nil && publicHost != "" && ensurePublic != nil {
+			ensurePublic(publicHost)
+		}
+	}()
 	def := s.settings.DefaultOrg()
 	snap, err := s.snapshot(ctx, def)
 	if err != nil {
@@ -463,30 +471,18 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 			internal("audit "+action+" "+target, err)
 		}
 	}
-	// The public hostname's record is ensured too: the one routed now,
-	// read with the routes (never one withdrawn since t was prepared).
-	pub, failed, err := s.routeTunnel(ctx, cf, org, ingID, t)
-	if err != nil {
-		internal("tunnel routes", err)
-		pub = ""
-	} else if failed != nil {
-		warnings = append(warnings, fmt.Sprintf("tunnel routes: %v", failed))
-	}
-	if pub != "" && org == s.settings.DefaultOrg() && !slices.Contains(domains, pub) {
-		domains = append(slices.Clone(domains), pub)
-	}
-	for _, d := range domains {
+	ensure := func(d string) {
 		z, ok := zoneFor(zones, d)
 		if !ok {
 			// Only if the zones changed since the deploy was checked.
 			warnings = append(warnings, fmt.Sprintf("dns %s: no managed zone holds this host (cloudflare.zones); no record was written", d))
 			audit("dns.change", d, map[string]any{"host": d, "action": "ensure", "outcome": "refused",
 				"error": "no managed zone holds this host"})
-			continue
+			return
 		}
 		err := cf.EnsureCNAME(ctx, z.ID, d, t.id+".cfargotunnel.com")
 		if err == nil {
-			continue
+			return
 		}
 		outcome := "failed"
 		msg := fmt.Sprintf("dns %s: %v", d, err)
@@ -496,6 +492,27 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 		}
 		warnings = append(warnings, msg)
 		audit("dns.change", d, map[string]any{"host": d, "action": "ensure", "outcome": outcome, "error": err.Error()})
+	}
+	// The public hostname's record is ensured too: the one routed now,
+	// read with the routes (never one withdrawn since t was prepared), and
+	// written under the same lock, so a public-entry save that withdraws
+	// it meanwhile removes it after, never before (removePublicRecord).
+	var ensurePublic func(string)
+	if org == s.settings.DefaultOrg() {
+		ensurePublic = ensure
+	}
+	pub, failed, err := s.routeTunnel(ctx, cf, org, ingID, t, ensurePublic)
+	if err != nil {
+		internal("tunnel routes", err)
+		pub = ""
+	} else if failed != nil {
+		warnings = append(warnings, fmt.Sprintf("tunnel routes: %v", failed))
+	}
+	for _, d := range domains {
+		if d == pub && ensurePublic != nil {
+			continue // ensured under the lock
+		}
+		ensure(d)
 	}
 	return warnings
 }
@@ -558,7 +575,7 @@ func (s *Service) publishAssigned(ctx context.Context, org, app, deployment stri
 		return []string{fmt.Sprintf("app %s exposes %s: the box's tunnel could not be ensured, so tunnel routes and DNS were not set; "+
 			"the box's operator sees why in the server log", app, strings.Join(hosts, ", "))}
 	}
-	if _, failed, err := s.routeTunnel(ctx, cf, def, ingID, t); err != nil {
+	if _, failed, err := s.routeTunnel(ctx, cf, def, ingID, t, nil); err != nil {
 		seeLog("tunnel routes", err)
 	} else if failed != nil {
 		seeLog("tunnel routes", failed)
