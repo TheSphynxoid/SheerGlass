@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -94,7 +95,9 @@ func Exposures(a *spec.App, container func(service string) string) []Exposed {
 		if e == nil || e.Domain == "" {
 			continue
 		}
-		r := Route{Domain: e.Domain, LogPaths: e.LogPaths}
+		// Every route carries its host in one form (hostname.Canonical):
+		// the routes, Caddy's sites and the records compare equal.
+		r := Route{Domain: hostname.Canonical(e.Domain), LogPaths: e.LogPaths}
 		if container != nil {
 			r.Upstream = container(sn) + ":" + strconv.Itoa(e.Port)
 		}

@@ -322,7 +322,7 @@ func (s *Service) noteEdgeGateway(ctx context.Context, nodeID, gw string) {
 	if err != nil || snap.Public.Mode == settings.PublicOff || s.publicListen == "" {
 		return
 	}
-	nodes, err := s.st.AllNodes(ctx)
+	nodes, err := s.boxNodes(ctx)
 	if err != nil || ingressNodeID(snap, nodes) != nodeID {
 		return
 	}

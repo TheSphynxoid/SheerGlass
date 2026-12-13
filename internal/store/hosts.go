@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 )
 
 // A host assignment gives a hostname in a zone the box manages (or, with
@@ -23,13 +25,18 @@ type HostAssignment struct {
 // HostCovers reports whether h covers host: host is h.Host, or h is a
 // subtree and host is a name under it.
 func HostCovers(h HostAssignment, host string) bool {
-	return host == h.Host || (h.Subtree && strings.HasSuffix(host, "."+h.Host))
+	a, host := hostname.Canonical(h.Host), hostname.Canonical(host)
+	return host == a || (h.Subtree && strings.HasSuffix(host, "."+a))
 }
 
-// PutHostAssignment stores h, replacing an assignment of the same host. It
-// stays on the store: an operator assigns the box's hosts to an
-// organisation, outside any organisation's access.
+// PutHostAssignment stores h, its host in canonical form, replacing an
+// assignment of the same host: given to another organisation, the host
+// moves to h.Org. The caller decides whether that may happen (an
+// operator's AssignHost refuses a move). It stays on the store: an
+// operator assigns the box's hosts to an organisation, outside any
+// organisation's access.
 func (s *Store) PutHostAssignment(ctx context.Context, h HostAssignment) error {
+	h.Host = hostname.Canonical(h.Host)
 	_, err := s.q.ExecContext(ctx, `INSERT INTO host_assignments(host, subtree, org_id, created_at, created_by) VALUES(?,?,?,?,?)
 		ON CONFLICT(host) DO UPDATE SET subtree=excluded.subtree, org_id=excluded.org_id,
 			created_at=excluded.created_at, created_by=excluded.created_by`,

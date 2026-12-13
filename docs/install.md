@@ -1339,9 +1339,16 @@ later, with custom domains. The default organisation keeps its hosts, but
 is refused a host another organisation's app serves. Every organisation is
 refused a network subnet pinned over another organisation's network on a
 node they share, or over the box's edge network (`ingress.edge_subnet`) on
-the ingress node; and a `cloudflare.zones` entry another organisation
-already lists. `ingress.node` and `telemetry.node` must name a node the
-default organisation is granted (or one not registered yet).
+the ingress node. Hosts are compared in one form: lowercase, without a
+trailing dot (`Shop.Example.net.` is `shop.example.net`). Managed zones are
+the default organisation's: another organisation's `cloudflare.zones` save
+is refused unless it is empty (an empty save clears zones it listed
+before), and the default organisation is refused a zone another
+organisation still lists. `ingress.node` and `telemetry.node` must name a
+node the default organisation is granted; a name no node has yet saves, and
+takes effect only once a node of that name is granted to the default
+organisation (a node of that name registered under another organisation's
+join token never runs the box's platform).
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To

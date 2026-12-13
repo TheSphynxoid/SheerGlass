@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -73,7 +74,7 @@ const UsedByPublicEntry = "public entry"
 func (s *Service) platformHosts(org string, snap *settings.Snapshot) map[string]string {
 	out := map[string]string{}
 	if org == s.settings.DefaultOrg() && snap.Public.Mode != settings.PublicOff && snap.Public.Hostname != "" {
-		out[normHost(snap.Public.Hostname)] = UsedByPublicEntry
+		out[hostname.Canonical(snap.Public.Hostname)] = UsedByPublicEntry
 	}
 	return out
 }
@@ -96,7 +97,7 @@ func hostApps(ctx context.Context, sc *store.Scoped) (map[string]string, error) 
 	out := map[string]string{}
 	for app, hosts := range ds {
 		for _, h := range hosts {
-			out[normHost(h)] = app
+			out[hostname.Canonical(h)] = app
 		}
 	}
 	return out, nil
@@ -126,7 +127,7 @@ func (s *Service) hostAppsStrict(ctx context.Context, org string) (map[string]st
 			return nil, &appSpecError{app: app, err: err}
 		}
 		for _, h := range domains(a) {
-			out[normHost(h)] = app
+			out[hostname.Canonical(h)] = app
 		}
 	}
 	return out, nil
@@ -140,8 +141,6 @@ type appSpecError struct {
 
 func (e *appSpecError) Error() string { return "app " + e.app + ": " + e.err.Error() }
 func (e *appSpecError) Unwrap() error { return e.err }
-
-func normHost(h string) string { return strings.TrimSuffix(strings.ToLower(h), ".") }
 
 // dnsClient returns the Cloudflare client for org's DNS page: the live one
 // when Cloudflare is on, otherwise one built from the token (the page and
@@ -247,11 +246,11 @@ func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 		tagged := map[string]bool{}
 		for _, r := range recs {
 			if r.Managed {
-				tagged[normHost(r.Name)] = true
+				tagged[hostname.Canonical(r.Name)] = true
 			}
 		}
 		for _, r := range recs {
-			h := normHost(r.Name)
+			h := hostname.Canonical(r.Name)
 			app, inUse := used[h]
 			by := ""
 			if !inUse {
@@ -295,12 +294,12 @@ func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 			v.Warnings = append(v.Warnings, fmt.Sprintf("tunnel routes: could not be listed: %v", err))
 		}
 		for _, h := range hosts {
-			app, ok := used[normHost(h)]
+			app, ok := used[hostname.Canonical(h)]
 			if !named(app) {
 				app = ""
 			}
 			row := RouteRow{Host: h, App: app, InUse: ok}
-			if by := platform[normHost(h)]; !ok && by != "" {
+			if by := platform[hostname.Canonical(h)]; !ok && by != "" {
 				row.UsedBy, row.InUse = by, true
 			}
 			v.Routes = append(v.Routes, row)
@@ -353,7 +352,7 @@ func (s *Service) DeleteDNS(ctx context.Context, a Actor, zoneID, id string) err
 		return serviceErr(KindNotFound, "zone %s has no DNS record %s", zone.Name, id)
 	}
 	rec := recs[i]
-	host := normHost(rec.Name)
+	host := hostname.Canonical(rec.Name)
 	if !rec.Managed {
 		note(host, "refused", "not managed by SheerGlass")
 		return serviceErr(KindInvalid, "the %s record of %s is not managed by SheerGlass (it lacks the %q comment); delete it in the Cloudflare dashboard if you mean to",

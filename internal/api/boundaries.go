@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -47,11 +49,10 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 	for _, n := range nodes {
 		names[n.ID] = n.Name
 	}
-	box, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	box, ingID, err := s.boxIngress(ctx, tx)
 	if err != nil {
 		return "", err
 	}
-	ingID := ingressNodeID(box, nodes)
 	edge, edgeErr := netip.ParsePrefix(box.Ingress.EdgeSubnet)
 	for _, nodeID := range slices.Sorted(maps.Keys(pins)) {
 		own := pins[nodeID]
@@ -91,6 +92,22 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 		}
 	}
 	return "", nil
+}
+
+// boxIngress is the default organisation's settings and the box's ingress
+// node among the nodes granted to it, read through tx; "" when there is
+// none.
+func (s *Service) boxIngress(ctx context.Context, tx *store.Store) (*settings.Snapshot, string, error) {
+	def := s.settings.DefaultOrg()
+	box, err := s.snapshot(ctx, def)
+	if err != nil {
+		return nil, "", err
+	}
+	nodes, err := tx.Nodes(ctx, def)
+	if err != nil {
+		return nil, "", err
+	}
+	return box, ingressNodeID(box, nodes), nil
 }
 
 // pinnedSubnet is a subnet a network pins: the network's name in its
@@ -148,7 +165,11 @@ func (s *Service) hostBoundary(ctx context.Context, tx *store.Store, org string,
 	if len(hosts) == 0 {
 		return "", nil
 	}
-	hosts = slices.Sorted(slices.Values(hosts))
+	canon := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		canon = append(canon, hostname.Canonical(h))
+	}
+	hosts = slices.Compact(slices.Sorted(slices.Values(canon)))
 	def := s.settings.DefaultOrg()
 	if org != def {
 		assigned, err := s.systemScope(org).In(tx).AssignedHosts(ctx)
@@ -168,15 +189,10 @@ func (s *Service) hostBoundary(ctx context.Context, tx *store.Store, org string,
 	}
 	// The hosts other organisations' apps serve: the routes of their apps
 	// on the box's ingress node, the one node that serves any.
-	box, err := s.snapshot(ctx, def)
+	_, ingID, err := s.boxIngress(ctx, tx)
 	if err != nil {
 		return "", err
 	}
-	nodes, err := tx.AllNodes(ctx)
-	if err != nil {
-		return "", err
-	}
-	ingID := ingressNodeID(box, nodes)
 	if ingID == "" {
 		return "", nil
 	}
@@ -193,7 +209,7 @@ func (s *Service) hostBoundary(ctx context.Context, tx *store.Store, org string,
 			return "", err
 		}
 		for _, h := range hosts {
-			if slices.ContainsFunc(routes, func(r hostedRoute) bool { return r.route.Domain == h }) {
+			if slices.ContainsFunc(routes, func(r hostedRoute) bool { return hostname.Canonical(r.route.Domain) == h }) {
 				return fmt.Sprintf("domain %s is served by another organisation", h), nil
 			}
 		}
@@ -244,5 +260,5 @@ func (s *Service) zoneBoundary(ctx context.Context, org string, cur, zones []con
 // sameZone reports whether a and b name one zone: the same id, or the
 // same name.
 func sameZone(a, b config.ZoneConf) bool {
-	return (a.ID != "" && strings.EqualFold(a.ID, b.ID)) || (a.Name != "" && strings.EqualFold(strings.TrimSuffix(a.Name, "."), strings.TrimSuffix(b.Name, ".")))
+	return (a.ID != "" && strings.EqualFold(a.ID, b.ID)) || (a.Name != "" && hostname.Canonical(a.Name) == hostname.Canonical(b.Name))
 }

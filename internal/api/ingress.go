@@ -11,6 +11,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -238,10 +239,12 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, a *model.Assignment) 
 
 // checkExposed returns why a's domains cannot be routed under snap ("" if
 // they can): no ingress node, a service exposed on another node, or a
-// domain another app on the ingress node already has. It reads the other
+// domain another app on the ingress node already has. ingID is the box's
+// ingress node among nodes (the organisation's, by id; "" when it has
+// none of the default organisation's of that name). It reads the other
 // apps' routes through all, a handle on every app (bound to a deploy's
 // transaction, or not).
-func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node) (string, error) {
+func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node, ingID string) (string, error) {
 	exps := ingress.Exposures(a, nil)
 	if len(exps) == 0 {
 		return "", nil
@@ -251,11 +254,10 @@ func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapsho
 		return fmt.Sprintf("app %s exposes %s but no ingress node is set: sheerglass settings set ingress.node=<node>, or Settings › Ingress",
 			a.Name, exps[0].Route.Domain), nil
 	}
-	ingID := ingressNodeID(snap, nodes)
 	if ingID == "" {
 		return fmt.Sprintf("app %s exposes %s but the ingress node %s is not registered", a.Name, exps[0].Route.Domain, ing), nil
 	}
-	if h := snap.Public.Hostname; snap.Public.Mode != settings.PublicOff && h != "" {
+	if h := hostname.Canonical(snap.Public.Hostname); snap.Public.Mode != settings.PublicOff && h != "" {
 		for _, e := range exps {
 			if e.Route.Domain == h {
 				return fmt.Sprintf("domain %s is the public entry's hostname (public.hostname); choose another domain for app %s", h, a.Name), nil

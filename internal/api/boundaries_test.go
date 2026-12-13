@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
 // netSpec is app name: one service web (placed on node, when set) on the
@@ -172,8 +174,25 @@ func TestUnassignedHostRefusedAlike(t *testing.T) {
 	_, err = svc.Deploy(ctx, acmeOwner, "site", DeployRequest{Spec: exposedSpec("site", "y.other.test")})
 	wantBoundary(t, "deploy with Cloudflare off", err, strings.ReplaceAll(text, "<host>", "y.other.test"))
 
-	// An assigned host (here under acme.test's subtree) passes.
-	deployAs(t, f, acme.ID, "site", exposedSpec("site", "site.acme.test"), nil)
+	// An assigned host (here under acme.test's subtree) passes, in any
+	// spelling, and its route carries the host in one form.
+	deployAs(t, f, acme.ID, "site", exposedSpec("site", "Site.Acme.Test."), nil)
+	if _, err := f.srv.Service().PlanDomainChange(ctx, acme.ID, "shop", "web", "Other.acme.test."); err != nil {
+		t.Errorf("domain set --dry-run Other.acme.test.: %v", err)
+	}
+	err = f.st.Tx(ctx, func(tx *store.Store) error {
+		hs, err := nodeRoutes(ctx, f.srv.Service().systemScope(acme.ID).In(tx), f.nodeID, "shop")
+		if err != nil {
+			return err
+		}
+		if len(hs) != 1 || hs[0].route.Domain != "site.acme.test" {
+			t.Errorf("acme's site routes %+v, want one on site.acme.test", hs)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // P5: the default organisation keeps its hosts, but not one another
@@ -190,44 +209,51 @@ func TestDefaultOrgHostServedElsewhereRefused(t *testing.T) {
 	_, err = svc.SetDomain(ctx, dOwner, "shop", "web", "shop.acme.test", false)
 	wantBoundary(t, "d's domain set onto acme's host", err, want, "organisation acme", "app shop", acme.ID)
 
+	// Another spelling of the host is the same host.
+	for _, h := range []string{"Shop.Acme.Test", "shop.acme.test.", "SHOP.acme.test."} {
+		_, err = svc.Deploy(ctx, dOwner, "blog", DeployRequest{Spec: exposedSpec("blog", h)})
+		wantBoundary(t, "d's deploy onto "+h, err, want, "organisation acme", "app shop", acme.ID)
+		_, err = svc.SetDomain(ctx, dOwner, "shop", "web", h, false)
+		wantBoundary(t, "d's domain set onto "+h, err, want, "organisation acme", "app shop", acme.ID)
+	}
+	wantNothingStored(t, f, org, "blog")
 	// d's own hosts are as before: its redeploy, and a host nobody serves.
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
 	deployAs(t, f, org, "blog", exposedSpec("blog", "blog.example.test"), nil)
 }
 
-// One organisation per managed zone: acme cannot list a zone d manages,
-// by id or by name; another zone saves.
+// One organisation per managed zone. Outside the default organisation no
+// zone is listed (Cloudflare is the default organisation's): any non-empty
+// save is refused with one text that says nothing of who manages which
+// zone, and an empty one clears old zones. The default organisation is
+// refused a zone another organisation still lists.
 func TestZoneManagedByOneOrgOnly(t *testing.T) {
 	f, acme := twoOrgs(t, false)
 	op := operatorOf(acme.ID)
-	own := config.ZoneConf{ID: "55555555555555555555555555555555", Name: "acme.test"}
-	for _, z := range []config.ZoneConf{
-		{ID: zoneIDGalerie, Name: "other.test"},
-		{ID: "33333333333333333333333333333333", Name: "example.net"},
+	legacy := config.ZoneConf{ID: "55555555555555555555555555555555", Name: "acme.test"} // seeded by twoOrgs
+	for _, zs := range [][]config.ZoneConf{
+		{{ID: zoneIDGalerie, Name: "example.net"}},                      // d's
+		{{ID: "33333333333333333333333333333333", Name: "nobody.test"}}, // nobody's
+		{legacy}, // acme's own, as before
 	} {
 		for _, dry := range []bool{true, false} {
-			err := saveAs(t, f, op, map[string]any{"cloudflare.zones": []config.ZoneConf{own, z}}, dry)
-			wantBoundary(t, "acme lists d's zone "+z.ID+" "+z.Name, err, "zone "+z.Name+" is managed by another organisation", "default")
+			err := saveAs(t, f, op, map[string]any{"cloudflare.zones": zs}, dry)
+			wantKind(t, "acme lists "+zs[0].Name, err, KindInvalid)
+			if err.Error() != zonesOutsideDefault {
+				t.Errorf("acme lists %s: refusal %q, want %q", zs[0].Name, err, zonesOutsideDefault)
+			}
 		}
 	}
-	snap, err := f.srv.Service().snapshot(context.Background(), acme.ID)
-	if err != nil {
-		t.Fatal(err)
+	// The default organisation cannot take a zone acme still lists.
+	dZones := []config.ZoneConf{{ID: zoneIDGalerie, Name: "example.net"}, legacy}
+	err := saveAs(t, f, operatorOf(org), map[string]any{"cloudflare.zones": dZones}, false)
+	wantBoundary(t, "d lists acme's zone", err, "zone acme.test is managed by another organisation")
+	// acme clears its zones; then d may list the zone.
+	if err := saveAs(t, f, op, map[string]any{"cloudflare.zones": []config.ZoneConf{}}, false); err != nil {
+		t.Fatalf("acme clears its zones: %v", err)
 	}
-	if len(snap.Cloudflare.Zones) != 1 || snap.Cloudflare.Zones[0] != own {
-		t.Errorf("acme's zones %+v after refusals, want only its own", snap.Cloudflare.Zones)
-	}
-	other := config.ZoneConf{ID: "44444444444444444444444444444444", Name: "acme.example"}
-	if err := saveAs(t, f, op, map[string]any{"cloudflare.zones": []config.ZoneConf{own, other}}, false); err != nil {
-		t.Fatalf("another zone: %v", err)
-	}
-	// d cannot take acme's zone either.
-	dZones := []config.ZoneConf{{ID: zoneIDGalerie, Name: "example.net"}, other}
-	err = saveAs(t, f, operatorOf(org), map[string]any{"cloudflare.zones": dZones}, false)
-	wantBoundary(t, "d lists acme's zone", err, "zone acme.example is managed by another organisation", "acme ")
-	// d saving its own zones again is as before.
-	if err := saveAs(t, f, operatorOf(org), map[string]any{"cloudflare.zones": []config.ZoneConf{{ID: zoneIDGalerie, Name: "example.net"}}}, false); err != nil {
-		t.Errorf("d's own zone: %v", err)
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"cloudflare.zones": []config.ZoneConf{{ID: zoneIDGalerie, Name: "example.net"}, legacy}}, false); err != nil {
+		t.Errorf("d lists acme.test once acme cleared it: %v", err)
 	}
 }
 
@@ -241,10 +267,88 @@ func TestPlatformNodeSettingsNeedDefaultGrant(t *testing.T) {
 		wantBoundary(t, key+"=far", err, key+": node far is not granted to the default organisation, whose grant carries the box's platform; "+
 			"an operator grants it first with sheerglass platform nodes grant far default")
 	}
-	// A node not registered yet saves, as before.
-	if err := saveAs(t, f, operatorOf(org), map[string]any{"telemetry.node": "later"}, true); err != nil {
-		t.Errorf("telemetry.node=later: %v", err)
+}
+
+// A platform node name saved before any node has it takes effect only once
+// a node of that name is granted to the default organisation: a node of
+// that name registered under another organisation's join token gets none
+// of the box's platform, its tunnel token or its log collector.
+func TestPlatformNodeNameRegisteredElsewhere(t *testing.T) {
+	f, acme := twoOrgs(t, false)
+	ctx := context.Background()
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	tok, err := f.vault.Resolve(ctx, allApps(f.st, org), ingress.PlatformApp, ingress.TunnelTokenSecret)
+	if err != nil || tok == "" {
+		t.Fatalf("no tunnel token after d's deploy: %q, %v", tok, err)
 	}
+	for _, key := range []string{"telemetry.node", "ingress.node"} {
+		if err := saveAs(t, f, operatorOf(org), map[string]any{key: "later"}, false); err != nil {
+			t.Fatalf("%s=later: %v", key, err)
+		}
+	}
+	join, err := CreateJoinToken(ctx, f.st, f.log, acme.ID, "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{Name: "later", Arch: "amd64", Location: "home",
+		Availability: "always-on", CPUs: 2, MemoryMB: 4096}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// acme's app on later, and every node recomposed.
+	deployAs(t, f, acme.ID, "worker", "name: worker\nservices:\n  job:\n    image: busybox:1\n", nil)
+	if _, err := f.srv.Service().RecomposeStale(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	later, _ := nodeAssignment(t, f, reg.NodeID)
+	if _, ok := container(later, objName(t, f.st, acme.ID, "worker", "job")); !ok {
+		t.Fatalf("later's assignment %v lacks acme's worker", containerNames(later))
+	}
+	for _, n := range []string{ingress.CaddyName, ingress.CloudflaredName, telemetry.OtelName} {
+		if _, ok := container(later, n); ok {
+			t.Errorf("%s on later, a node of acme's", n)
+		}
+	}
+	b, err := json.Marshal(later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), tok) {
+		t.Error("later's assignment carries the box's tunnel token")
+	}
+}
+
+// Two organisations racing onto one host: the one that commits first
+// keeps it, the other is refused in its transaction.
+func TestHostRaceRefusedInTx(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	acme, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveSettings(ctx, OwnerActor(acme.ID, SourceCLI), settingsRequest(t, map[string]any{
+		"domain": "acme.test", "registry": "ghcr.io/acme"}), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, f.nodeID, acme.ID, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.PutHostAssignment(ctx, store.HostAssignment{Host: "Race.Example.test.", Org: acme.ID, CreatedAt: time.Now(), CreatedBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	hook := func() {
+		svc.beforeDeployTx.Store(nil)
+		if _, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "blog", DeployRequest{Spec: exposedSpec("blog", "race.example.test")}); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeDeployTx.Store(&hook)
+	_, err = svc.Deploy(ctx, OwnerActor(acme.ID, SourceCLI), "site", DeployRequest{Spec: exposedSpec("site", "RACE.example.test")})
+	svc.beforeDeployTx.Store(nil)
+	wantBoundary(t, "acme's deploy after d took the host", err, "domain race.example.test is served by another organisation", "blog", "default")
+	wantNothingStored(t, f, acme.ID, "site")
 }
 
 // The revoke of the default organisation's grant reads the platform nodes

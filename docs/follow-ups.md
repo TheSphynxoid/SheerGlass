@@ -340,10 +340,31 @@ listed.
   of an app off the ingress node after `ingress.node` moves, is not
   checked. Fix, if it matters: check `ingress.node` and
   `ingress.edge_subnet` saves against the stored fragments.
-- **A zone listed before v0.16.0 by two organisations stays listed.** A
-  `cloudflare.zones` save refuses only an entry the organisation adds;
-  one both organisations already listed is kept by each. Fix: the
-  pre-release box check lists them; an operator removes one.
+- **A zone listed before v0.16.0 outside the default organisation stays
+  listed.** From v0.16.0 an organisation other than the default may save
+  only an empty `cloudflare.zones`, and the default organisation is
+  refused a zone another organisation still lists; a zone two
+  organisations listed before stays in both until the other one clears
+  its list. Fix: the pre-release box check lists them; the other
+  organisation saves an empty list.
+- **The subnet refusal tells a deployer a node is shared.** `network <n>
+  pins <subnet>, which overlaps a network of another organisation on node
+  <node>` says that some other organisation has a network in that range
+  there (never which, nor its name). Accepted: Docker's own "pool
+  overlaps" failure would say as much. Fix, if it matters: one text for
+  every overlap, the deployer's own networks included.
+- **Another organisation's broken stored state fails a deploy.** A
+  fragment or spec of another organisation on a shared node that does not
+  parse makes a deploy that pins a subnet, or exposes a host, fail as an
+  internal error (nothing named). Fix, if it matters: skip and log such a
+  row, failing closed only for the node or host it concerns.
+- **Assigning a host (A2b Task 12).** `store.PutHostAssignment` replaces
+  an assignment of the same host, moving it to the new organisation:
+  `AssignHost` must refuse a host assigned to another organisation rather
+  than call it. It must also refuse a subtree that covers any host another
+  organisation serves, not only the exact host: an organisation told
+  `domain <h> is served by another organisation` for a host under its own
+  subtree learns it is in use elsewhere.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no

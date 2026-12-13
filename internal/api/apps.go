@@ -344,7 +344,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// Composition, and the routes a new domain must not clash with, span
 	// every app of the organisation.
 	all := s.systemScope(a.Org)
-	msg, err := checkExposed(ctx, all, snap, sp, frags, nodes)
+	plat, err := s.platformNodes(ctx, s.st, nodes)
+	if err != nil {
+		return DeployResponse{}, err
+	}
+	ingID := ingressNodeID(snap, plat)
+	msg, err := checkExposed(ctx, all, snap, sp, frags, nodes, ingID)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -372,7 +377,6 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	had := hadDomains(prev, ovr) || rd.domainChange
 	var tun *tunnel
 	warnings := overrideWarnings
-	ingID := ingressNodeID(snap, nodes)
 	if ingID != "" {
 		tun, _, err = s.prepareTunnel(ctx, a.Org, snap, cf, len(newDomains) > 0 || had)
 		if err != nil {
@@ -398,10 +402,6 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	own := in.orgs[a.Org]
 	own.targets = targets
 	in.orgs[a.Org] = own
-	allNodes, err := s.st.AllNodes(ctx)
-	if err != nil {
-		return DeployResponse{}, err
-	}
 	if h := s.beforeDeployTx.Load(); h != nil {
 		(*h)()
 	}
@@ -472,7 +472,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		} else if msg != "" {
 			return errDeployConflict{msg}
 		}
-		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes)
+		plat, err := s.platformNodes(ctx, tx, nodes)
+		if err != nil {
+			return err
+		}
+		if ingressNodeID(cur, plat) != ingID {
+			return errDeployRetry{fmt.Sprintf("the ingress node changed while app %s was deploying; deploy again", app)}
+		}
+		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes, ingID)
 		if err != nil {
 			return err
 		}
@@ -510,7 +517,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		// server-scoped groups are the default organisation's in every
 		// snapshot), as decided before the transaction.
 		box := *in.box
-		box.conf, box.deployment, box.telemetry = cur.Ingress, depID, telemetryNode(cur, allNodes)
+		defNodes, err := tx.Nodes(ctx, s.settings.DefaultOrg())
+		if err != nil {
+			return err
+		}
+		box.conf, box.deployment, box.telemetry = cur.Ingress, depID, telemetryNode(cur, defNodes)
 		if a.Org != s.settings.DefaultOrg() {
 			// Another organisation's deploy is no deployment of the box's
 			// platform: it keeps the label it has.

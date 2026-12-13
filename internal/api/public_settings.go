@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 )
@@ -88,7 +89,7 @@ func (s *Service) checkPublicSave(ctx context.Context, org string, keys []string
 	if err != nil {
 		return serviceErr(KindUnavailable, "public.hostname: cannot tell whether %s is an app's domain (%v); fix the app's spec or overrides first", proposed.Public.Hostname, err)
 	}
-	if app, ok := used[normHost(proposed.Public.Hostname)]; ok {
+	if app, ok := used[hostname.Canonical(proposed.Public.Hostname)]; ok {
 		return serviceErr(KindInvalid, "public.hostname: %s is already exposed by app %s; choose another host name", proposed.Public.Hostname, app)
 	}
 	return nil
@@ -228,7 +229,7 @@ func (s *Service) removePublicRecord(ctx context.Context, cf ingress.Cloudflare,
 		note("", "refused", "cannot tell whether the host is in use: "+err.Error())
 		return []string{fmt.Sprintf("dns %s: cannot tell whether an app uses it, so its record was left unchanged", host)}
 	}
-	if app, ok := used[normHost(host)]; ok {
+	if app, ok := used[hostname.Canonical(host)]; ok {
 		note("", "refused", "in use by app "+app)
 		return nil
 	}

@@ -44,7 +44,9 @@ func TestOverrideForAServiceWithoutExposeIsRefused(t *testing.T) {
 	if _, err := f.srv.Service().SetDomain(ctx, ownerActor(), "galerie", "nope", "x.example.net", false); kindOf(err) != KindInvalid {
 		t.Errorf("unknown service err = %v", err)
 	}
-	for _, bad := range []string{"Live.example.net", "live..example.net", "-x.example.net", "nodot", "x.example.net/a", ""} {
+	// "Live.example.net" is no longer bad: a host is taken in one form,
+	// lowercase without a trailing dot (hostname.Canonical).
+	for _, bad := range []string{"live..example.net", "-x.example.net", "nodot", "x.example.net/a", ""} {
 		if _, err := f.srv.Service().SetDomain(ctx, ownerActor(), "galerie", "caddy", bad, false); kindOf(err) != KindInvalid {
 			t.Errorf("host %q: err = %v", bad, err)
 		}

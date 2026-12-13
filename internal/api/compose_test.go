@@ -79,10 +79,17 @@ func twoOrgs(t *testing.T, grant bool) (*fixture, store.Org) {
 		"backup.targets": []config.TargetConf{acmeNAS}, "backup.offbox_default": acmeNAS.Name}), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveAs(t, f, operatorOf(acme.ID), map[string]any{
-		"cloudflare.zones": []config.ZoneConf{{ID: "55555555555555555555555555555555", Name: "acme.test"}}}, false); err != nil {
+	// acme's own zone, as a box upgraded from before v0.16.0 may hold it
+	// (a save outside the default organisation lists no zone now).
+	zones, err := json.Marshal([]config.ZoneConf{{ID: "55555555555555555555555555555555", Name: "acme.test"}})
+	if err != nil {
 		t.Fatal(err)
 	}
+	snap, _, err := f.settings.Commit(ctx, "owner", allApps(f.st, acme.ID), map[string]json.RawMessage{"cloudflare.zones": zones})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.holder.Set(acme.ID, snap)
 	// acme serves only hosts assigned to it (A2b Task 10): acme.test and
 	// every name under it.
 	if err := f.st.PutHostAssignment(ctx, store.HostAssignment{Host: "acme.test", Subtree: true, Org: acme.ID,

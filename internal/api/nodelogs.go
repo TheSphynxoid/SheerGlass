@@ -329,6 +329,9 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	}
 	others := holding
 	nodes, err := s.st.Nodes(ctx, org)
+	if err == nil {
+		nodes, err = s.platformNodes(ctx, s.st, nodes)
+	}
 	if err != nil {
 		store.Close()
 		return nil, err

@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -75,10 +76,11 @@ func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
 		if e == nil || e.Domain == "" {
 			continue
 		}
-		if other, ok := seen[e.Domain]; ok {
+		d := hostname.Canonical(e.Domain)
+		if other, ok := seen[d]; ok {
 			return nil, fmt.Errorf("services %q and %q are both exposed on domain %q (with the dashboard's domain overrides)", other, sn, e.Domain)
 		}
-		seen[e.Domain] = sn
+		seen[d] = sn
 	}
 	return &out, nil
 }
@@ -144,6 +146,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 	if !appNameRe.MatchString(service) {
 		return ch, serviceErr(KindInvalid, "service name %q must match %s", service, appNameRe)
 	}
+	host = hostname.Canonical(host)
 	if host != "" && (len(host) > 253 || !hostRe.MatchString(host)) {
 		return ch, serviceErr(KindInvalid, "%q is not a host name: use a lowercase name like app.example.com", host)
 	}
@@ -181,7 +184,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 		}
 		to = sv.Expose.Domain
 	}
-	if to == from {
+	if hostname.Canonical(to) == hostname.Canonical(from) {
 		return ch, serviceErr(KindInvalid, "service %q of app %q already answers on %s", service, app, to)
 	}
 	if to != "" {
@@ -211,12 +214,15 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 			if o, ok := domainOverrides(ovr)[sn]; ok {
 				d = o.Value
 			}
-			if d == to {
+			if hostname.Canonical(d) == hostname.Canonical(to) {
 				return ch, serviceErr(KindInvalid, "domain %s is already exposed by service %q of app %q", to, sn, app)
 			}
 		}
 		nodes, err := s.st.Nodes(ctx, org)
 		if err != nil {
+			return ch, err
+		}
+		if nodes, err = s.platformNodes(ctx, s.st, nodes); err != nil {
 			return ch, err
 		}
 		if ingID := ingressNodeID(snap, nodes); ingID != "" {
@@ -225,7 +231,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 				return ch, err
 			}
 			for _, o := range others {
-				if o.route.Domain == to {
+				if o.route.Domain == hostname.Canonical(to) {
 					return ch, serviceErr(KindInvalid, "domain %s is already exposed by app %s", to, o.app)
 				}
 			}
@@ -335,6 +341,7 @@ func (s *Service) ResetDomain(ctx context.Context, a Actor, app, service string,
 // changeDomain is SetDomain (host set) and ResetDomain (host "").
 func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host string, deleteOld bool) (DomainChangeResponse, error) {
 	ctx = a.with(ctx)
+	host = hostname.Canonical(host) // stored as planDomain checks it
 	ch, err := s.planDomain(ctx, a.Org, app, service, host)
 	if err != nil {
 		return DomainChangeResponse{}, err

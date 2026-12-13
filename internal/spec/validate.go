@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 )
 
 var refRe = regexp.MustCompile(`\$\{(resources|secrets|expose)\.([^.}]+)(?:\.([^}]*))?\}`)
@@ -176,10 +178,11 @@ func (a *App) Validate(sizes []string) error {
 				add("service %q: expose port %d out of range", sn, e.Port)
 			}
 			if e.Domain != "" {
-				if other, ok := domains[e.Domain]; ok {
+				// One host in two spellings (case, a trailing dot) is one host.
+				if other, ok := domains[hostname.Canonical(e.Domain)]; ok {
 					add("services %q and %q are both exposed on domain %q", other, sn, e.Domain)
 				} else {
-					domains[e.Domain] = sn
+					domains[hostname.Canonical(e.Domain)] = sn
 				}
 			}
 		}

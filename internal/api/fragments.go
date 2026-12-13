@@ -113,8 +113,10 @@ func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map
 }
 
 // boxPlatform is the box's platform under snap, the default organisation's
-// settings: its ingress node and telemetry node among every node of the
-// box, the default organisation's tunnel token and public entry.
+// settings: its ingress node and telemetry node among the nodes granted to
+// the default organisation (a name ingress.node or telemetry.node gives
+// takes effect only once that node is granted to it), the default
+// organisation's tunnel token and public entry.
 func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*platform, error) {
 	def := s.settings.DefaultOrg()
 	nodes, err := s.boxNodes(ctx)
@@ -138,22 +140,27 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct}, nil
 }
 
-// boxNodes is every node of the box, the default organisation's first: a
-// node name was unique per organisation before 0021, so among nodes of one
-// name the default organisation's is the box's ingress or telemetry node
-// (ingressNodeID and telemetryNode take the first).
+// boxNodes is the nodes granted to the default organisation: the only ones
+// the box's platform runs on. A node registered under another
+// organisation's join token is never the box's ingress or telemetry node,
+// whatever its name, so the tunnel token and the log collector never reach
+// it.
 func (s *Service) boxNodes(ctx context.Context) ([]store.Node, error) {
-	own, err := s.st.Nodes(ctx, s.settings.DefaultOrg())
+	return s.st.Nodes(ctx, s.settings.DefaultOrg())
+}
+
+// platformNodes is those of nodes that are granted to the default
+// organisation, read through st (the store or a transaction): where an
+// organisation's ingress.node or telemetry.node may resolve. An
+// organisation's own node of the same name is not the box's.
+func (s *Service) platformNodes(ctx context.Context, st *store.Store, nodes []store.Node) ([]store.Node, error) {
+	def, err := st.Nodes(ctx, s.settings.DefaultOrg())
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.st.AllNodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return slices.Concat(own, slices.DeleteFunc(all, func(n store.Node) bool {
-		return slices.ContainsFunc(own, func(o store.Node) bool { return o.ID == n.ID })
-	})), nil
+	return slices.DeleteFunc(slices.Clone(nodes), func(n store.Node) bool {
+		return !slices.ContainsFunc(def, func(d store.Node) bool { return d.ID == n.ID })
+	}), nil
 }
 
 // replaceFragments makes frags (node id -> fragment) app's only fragments,

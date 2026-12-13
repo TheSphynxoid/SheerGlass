@@ -92,7 +92,9 @@ type Service struct {
 	// organisation's state: a cloudflare.zones save (no zone in two
 	// organisations), an ingress.node or telemetry.node save, and a revoke
 	// of the default organisation's grant (the box's platform nodes stay
-	// granted to it). Taken before any settings save lock or transaction.
+	// granted to it). Taken before any settings save lock or transaction,
+	// and held across the save's apply (a Cloudflare reconnect, a
+	// recompose of the nodes): a revoke waits for it.
 	boundaryMu   sync.Mutex
 	serverPin    func() string // Options.ServerPin
 	st           *store.Store

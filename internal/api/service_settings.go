@@ -231,52 +231,69 @@ func crossesBoundary(values map[string]json.RawMessage) bool {
 	return slices.ContainsFunc(boundaryKeys, func(k string) bool { _, ok := values[k]; return ok })
 }
 
-// settingsBoundary refuses (KindConflict) a save of values by org that
-// would reach into another organisation: a cloudflare.zones entry another
-// organisation manages (zoneBoundary), or an ingress.node or
-// telemetry.node naming a registered node the default organisation is not
-// granted (the box's platform runs there under the default organisation's
-// grant; a node not registered yet is let through, as before). cur is the
-// snapshot the save replaces, proposed the one it makes.
+// settingsBoundary refuses a save of values by org that would reach into
+// another organisation: outside the default organisation, any zone in
+// cloudflare.zones (KindInvalid; an empty list saves, to clear old ones);
+// in the default organisation, a zone another organisation lists
+// (zoneBoundary, KindConflict: operators and its admins see its zones);
+// and an ingress.node or telemetry.node naming a registered node none of
+// whose name is granted to the default organisation (KindConflict: the
+// box's platform runs under its grant). cur is the snapshot the save
+// replaces, proposed the one it makes.
 func (s *Service) settingsBoundary(ctx context.Context, org string, values map[string]json.RawMessage, cur, proposed *settings.Snapshot) error {
+	def := s.settings.DefaultOrg()
 	if _, ok := values["cloudflare.zones"]; ok {
-		msg, err := s.zoneBoundary(ctx, org, cur.Cloudflare.Zones, proposed.Cloudflare.Zones)
-		if err != nil {
-			return err
-		}
-		if msg != "" {
-			return serviceErr(KindConflict, "%s", msg)
+		if org != def {
+			// Cloudflare is the default organisation's: another lists no
+			// zone, and its refusal says nothing of who manages which.
+			if len(proposed.Cloudflare.Zones) > 0 {
+				return serviceErr(KindInvalid, "%s", zonesOutsideDefault)
+			}
+		} else {
+			msg, err := s.zoneBoundary(ctx, org, cur.Cloudflare.Zones, proposed.Cloudflare.Zones)
+			if err != nil {
+				return err
+			}
+			if msg != "" {
+				return serviceErr(KindConflict, "%s", msg)
+			}
 		}
 	}
+	var all, granted []store.Node
 	for _, k := range []struct{ key, node string }{
 		{"ingress.node", proposed.Ingress.Node}, {"telemetry.node", proposed.Telemetry.Node}} {
 		if _, ok := values[k.key]; !ok || k.node == "" {
 			continue
 		}
-		nodes, err := s.st.AllNodes(ctx)
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(nodes, func(n store.Node) bool { return n.Name == k.node })
-		if i < 0 {
-			continue
-		}
-		def := s.settings.DefaultOrg()
-		gs, err := s.st.NodeGrants(ctx, nodes[i].ID)
-		if err != nil {
-			return err
-		}
-		if !slices.Contains(gs, def) {
-			o, err := s.st.Org(ctx, def)
-			if err != nil {
+		if all == nil {
+			var err error
+			if all, err = s.st.AllNodes(ctx); err != nil {
 				return err
 			}
-			return serviceErr(KindConflict, "%s: node %s is not granted to the default organisation, whose grant carries the box's platform; "+
-				"an operator grants it first with sheerglass platform nodes grant %s %s", k.key, k.node, k.node, o.Slug)
+			if granted, err = s.st.Nodes(ctx, def); err != nil {
+				return err
+			}
 		}
+		named := func(n store.Node) bool { return n.Name == k.node }
+		// A name no node has yet saves; it takes effect once a node of
+		// that name is granted to the default organisation (boxNodes).
+		if !slices.ContainsFunc(all, named) || slices.ContainsFunc(granted, named) {
+			continue
+		}
+		o, err := s.st.Org(ctx, def)
+		if err != nil {
+			return err
+		}
+		return serviceErr(KindConflict, "%s: node %s is not granted to the default organisation, whose grant carries the box's platform; "+
+			"an operator grants it first with sheerglass platform nodes grant %s %s", k.key, k.node, k.node, o.Slug)
 	}
 	return nil
 }
+
+// zonesOutsideDefault refuses a cloudflare.zones save with zones outside
+// the default organisation.
+const zonesOutsideDefault = "cloudflare.zones: managed zones are set in the default organisation; " +
+	"ask an operator to assign hosts (sheerglass platform hosts assign)"
 
 // checkSystemSave refuses a save that touches what the installation runs on
 // unless a holds the operator flag: a system setting (settings.Entry.IsSystem),
