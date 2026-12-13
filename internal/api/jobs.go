@@ -138,6 +138,16 @@ func (s *Service) JobTick(ctx context.Context, now time.Time) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			// The app's id before its spec: every write of a tick checks,
+			// in its transaction, that the app is still this one.
+			appID, err := readAppID(ctx, sc, app)
+			if err != nil {
+				fail(fmt.Errorf("jobs: %s/%s: %w", org, app, err))
+				continue
+			}
+			if appID == "" {
+				continue
+			}
 			sp, err := storedApp(ctx, sc, app)
 			if err != nil {
 				fail(fmt.Errorf("jobs: %s/%s: %w", org, app, err))
@@ -161,7 +171,7 @@ func (s *Service) JobTick(ctx context.Context, now time.Time) error {
 				continue
 			}
 			for _, name := range names {
-				if err := s.tickJob(ctx, sc, app, name, sp.Jobs[name], now); err != nil {
+				if err := s.tickJob(ctx, sc, app, appID, name, sp.Jobs[name], now); err != nil {
 					fail(fmt.Errorf("jobs: %s/%s job %s: %w", org, app, name, err))
 				}
 			}
@@ -279,17 +289,14 @@ func dueTime(sched cron.Schedule, loc *time.Location, last, now time.Time) (due,
 }
 
 // tickJob fires or skips job name of app if it is due at now. sc is the
-// scheduler's handle on the app's organisation.
-func (s *Service) tickJob(ctx context.Context, sc *store.Scoped, app, name string, j spec.Job, now time.Time) error {
+// scheduler's handle on the app's organisation; appID is the app's id, read
+// before its spec (j).
+func (s *Service) tickJob(ctx context.Context, sc *store.Scoped, app, appID, name string, j spec.Job, now time.Time) error {
 	key := jobScheduleKey(j)
-	appID, err := readAppID(ctx, sc, app)
-	if err != nil || appID == "" {
-		return err
-	}
 	// Every write of the tick checks, in its transaction, that the app is
-	// the one read here and is not being renamed or moved; one that is
+	// still appID and is not being renamed or moved; one that is not
 	// (errAppChanging) writes nothing, and the job is ticked again later.
-	err = s.tickJobWrites(ctx, sc, app, appID, name, j, key, now)
+	err := s.tickJobWrites(ctx, sc, app, appID, name, j, key, now)
 	var changing *errAppChanging
 	if errors.As(err, &changing) {
 		return nil

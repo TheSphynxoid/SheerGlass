@@ -374,6 +374,15 @@ func (s *Service) ResetDomain(ctx context.Context, a Actor, app, service string,
 func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host string, deleteOld bool) (DomainChangeResponse, error) {
 	ctx = a.with(ctx)
 	host = hostname.Canonical(host) // stored as planDomain checks it
+	// The app's id first (see refuseChanging), before planDomain reads
+	// the app. It is read as the permission check reads it, before the
+	// caller's handle (planDomain's refusals come first), and only
+	// compared: it never reaches the caller.
+	appID, err := s.st.AppIDByName(ctx, a.Org, app)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return DomainChangeResponse{}, err
+	}
+	s.heldHook(heldRead, app)
 	ch, err := s.planDomain(ctx, a.Org, app, service, host)
 	if err != nil {
 		return DomainChangeResponse{}, err
@@ -383,16 +392,12 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 	if err != nil {
 		return DomainChangeResponse{}, err
 	}
-	appID, err := readAppID(ctx, sc, app)
-	if err != nil {
-		return DomainChangeResponse{}, err
-	}
 	if appID == "" {
 		return DomainChangeResponse{}, serviceErr(KindNotFound, "app %q not found", app)
 	}
 	// put stores value at path ("" removes the override) and audits it.
 	put := func(value string, data map[string]any) error {
-		s.beforeHeld(app)
+		s.heldHook(heldTx, app)
 		return s.st.Tx(ctx, func(tx *store.Store) error {
 			// An app being renamed or moved takes no domain change. The
 			// revert of one its redeploy refused is let through, but only

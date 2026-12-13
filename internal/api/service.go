@@ -166,11 +166,11 @@ type Service struct {
 	// afterSettingsCommit runs in SaveSettings after the save commits and
 	// before the group is applied.
 	beforeDeployTx      atomic.Pointer[func()]
-	afterDeployCommit   atomic.Pointer[func()]       // Deploy, after its transaction commits and before it publishes
-	beforeGrantTx       atomic.Pointer[func()]       // CreateToken and putInvite, before their transaction
-	beforeHeldTx        atomic.Pointer[func(string)] // node work held while its app changes (refuseChanging), before its transaction, with the app
-	beforeTicketTx      atomic.Pointer[func()]       // useTicket, after its checks and before its transaction
-	beforeBackfillWrite atomic.Pointer[func() error] // backfillFragment, before its write; an error fails it
+	afterDeployCommit   atomic.Pointer[func()]                  // Deploy, after its transaction commits and before it publishes
+	beforeGrantTx       atomic.Pointer[func()]                  // CreateToken and putInvite, before their transaction
+	beforeHeldTx        atomic.Pointer[func(stage, app string)] // node work held while its app changes (heldHook): after its id read, and before its transaction
+	beforeTicketTx      atomic.Pointer[func()]                  // useTicket, after its checks and before its transaction
+	beforeBackfillWrite atomic.Pointer[func() error]            // backfillFragment, before its write; an error fails it
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
 	beforePipeRead      atomic.Pointer[func(app string)] // resolveRef, just before it reads the source secret from the vault

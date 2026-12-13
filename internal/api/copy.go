@@ -173,6 +173,12 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if err != nil {
 		return err
 	}
+	// The app's id first (see refuseChanging).
+	appID, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return err
+	}
+	s.heldHook(heldRead, app)
 	node, vs, err := s.copyVolume(ctx, sc, app, volume)
 	if err != nil {
 		return err
@@ -181,11 +187,7 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if err != nil {
 		return err
 	}
-	appID, err := readAppID(ctx, sc, app)
-	if err != nil {
-		return err
-	}
-	s.beforeHeld(app)
+	s.heldHook(heldTx, app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := s.refuseChanging(ctx, sc.In(tx), app, appID); err != nil {
 			return err

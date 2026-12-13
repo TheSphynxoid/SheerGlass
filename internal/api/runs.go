@@ -181,6 +181,10 @@ func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (
 		return nil, err
 	}
 	dataID, err := sc.AppData(ctx, app)
+	if errors.Is(err, store.ErrNotFound) {
+		// Gone since its spec was read: renamed or moved.
+		return nil, appGone(app)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +318,14 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 			return RunInfo{}, err
 		}
 	}
+	// The app's id first: the run is written only if the app is still
+	// this one in its transaction (refuseChanging), whatever is read
+	// between.
+	appID, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return RunInfo{}, err
+	}
+	s.heldHook(heldRead, app)
 	// 1. The app and the service.
 	ri, err := s.runInputs(ctx, sc, app)
 	if err != nil {
@@ -411,11 +423,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = time.Now()
 	}
-	appID, err := readAppID(ctx, sc, app)
-	if err != nil {
-		return RunInfo{}, err
-	}
-	s.beforeHeld(app)
+	s.heldHook(heldTx, app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := s.refuseChanging(ctx, sc.In(tx), app, appID); err != nil {
 			return err

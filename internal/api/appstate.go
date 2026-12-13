@@ -70,8 +70,9 @@ func inFlightRefusal(app, verb string, b store.Busy) error {
 }
 
 // readAppID is the id of sc's app app, "" when there is none (or it is
-// outside sc's apps). Node work reads it before its transaction and hands
-// it to refuseChanging (or sameApp) inside it.
+// outside sc's apps). Node work reads it first, before any other read of
+// the app, then runs heldHook(heldRead), and hands it to refuseChanging
+// (or sameApp) inside its transaction.
 func readAppID(ctx context.Context, sc *store.Scoped, app string) (string, error) {
 	id, err := sc.AppIDByName(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
@@ -80,13 +81,24 @@ func readAppID(ctx context.Context, sc *store.Scoped, app string) (string, error
 	return id, err
 }
 
+// appGone is the refusal of work on app that no longer exists under its
+// name (or never did).
+func appGone(app string) error {
+	return &errAppChanging{&ServiceError{Kind: KindNotFound, Message: fmt.Sprintf("app %q not found", app)}}
+}
+
 // sameApp refuses work on app, in tx (the caller's handle bound to the
 // transaction that does it), unless app is still the app the work read
-// before its transaction: id, its id then ("" when there was none). A
-// rename or move committed in between leaves the name to no app (refused
-// as not found) or to another app made since (refused as changed): the
-// work must never be written under a freed name, nor make the app again.
+// first: id, its id then. An empty id (the app did not exist when the work
+// began) is refused as not found: work on an app needs the app. A rename
+// or move committed since leaves the name to no app (refused as not
+// found) or to another app made since (refused as changed): the work must
+// never be written under a freed name, nor make the app again. A first
+// deploy, which makes its app, reads the id once the app is made.
 func (s *Service) sameApp(ctx context.Context, tx *store.Scoped, app, id string) error {
+	if id == "" {
+		return appGone(app)
+	}
 	now, err := readAppID(ctx, tx, app)
 	switch {
 	case err != nil:
@@ -94,7 +106,7 @@ func (s *Service) sameApp(ctx context.Context, tx *store.Scoped, app, id string)
 	case now == id:
 		return nil
 	case now == "":
-		return &errAppChanging{&ServiceError{Kind: KindNotFound, Message: fmt.Sprintf("app %q not found", app)}}
+		return appGone(app)
 	}
 	return &errAppChanging{&ServiceError{Kind: KindConflict,
 		Message: fmt.Sprintf("app %q changed while this was being done; try again", app)}}
@@ -102,33 +114,36 @@ func (s *Service) sameApp(ctx context.Context, tx *store.Scoped, app, id string)
 
 // refuseChanging refuses node work on app in tx (the caller's handle,
 // bound to the transaction that does the work) unless app is still the app
-// the work read before its transaction (id; see sameApp) and is not being
-// renamed or moved (busyRefusal). A rename or move committed before the
-// transaction is seen either way, by its new name or state; one committed
-// after waits for the work (AppBusy).
+// the work read first (id; see sameApp) and is not being renamed or moved
+// (busyRefusal). A rename or move committed before the transaction is seen
+// either way, by its new name or state; one committed after waits for the
+// work (AppBusy).
 func (s *Service) refuseChanging(ctx context.Context, tx *store.Scoped, app, id string) error {
 	if err := s.sameApp(ctx, tx, app, id); err != nil {
 		return err
 	}
-	if id == "" {
-		return nil
-	}
 	state, _, err := tx.AppState(ctx, app)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return nil
-	case err != nil:
+	if err != nil {
 		return err
-	case state != store.AppStateNone:
+	}
+	if state != store.AppStateNone {
 		return busyRefusal(app, state)
 	}
 	return nil
 }
 
-// beforeHeld runs the beforeHeldTx test hook, if set, for app.
-func (s *Service) beforeHeld(app string) {
+// The points at which node work held while its app changes runs the
+// beforeHeldTx test hook: heldRead once it has read the app's id, before
+// its other reads; heldTx once those are done, before its transaction.
+const (
+	heldRead = "read"
+	heldTx   = "tx"
+)
+
+// heldHook runs the beforeHeldTx test hook, if set, at stage for app.
+func (s *Service) heldHook(stage, app string) {
 	if h := s.beforeHeldTx.Load(); h != nil {
-		(*h)(app)
+		(*h)(stage, app)
 	}
 }
 

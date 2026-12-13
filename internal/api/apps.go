@@ -252,13 +252,20 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	// An app being renamed or moved is refused before anything is made
-	// for it (its tunnel, a password), and again in the transaction.
-	if early, err := readAppID(ctx, sc, app); err != nil {
-		return DeployResponse{}, err
-	} else if err := s.refuseChanging(ctx, sc, app, early); err != nil {
+	// The app's id first. An app being renamed or moved is refused before
+	// anything is made for it (its tunnel, a password), and again in the
+	// transaction. A new app (no id yet) is made below (deployData), and
+	// its id read then.
+	early, err := readAppID(ctx, sc, app)
+	if err != nil {
 		return DeployResponse{}, err
 	}
+	if early != "" {
+		if err := s.refuseChanging(ctx, sc, app, early); err != nil {
+			return DeployResponse{}, err
+		}
+	}
+	s.heldHook(heldRead, app)
 	depID, err := newDeploymentID()
 	if err != nil {
 		return DeployResponse{}, err
@@ -352,9 +359,23 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// The app's data identity, which its volume paths, postgres role and
 	// database and backup tags keep for good. A new app's is recorded now,
 	// with its apps row, since it may depend on the row's id.
-	dataID, err := deployData(ctx, sc, app)
+	// An app that existed when the deploy began is never made again here:
+	// gone since (renamed or moved), its name is not this deploy's to take.
+	var dataID store.DataIdentity
+	if early == "" {
+		dataID, err = deployData(ctx, sc, app)
+	} else if dataID, err = sc.AppData(ctx, app); errors.Is(err, store.ErrNotFound) {
+		err = appGone(app)
+	}
 	if err != nil {
 		return DeployResponse{}, err
+	}
+	// An app that existed when the deploy began must still be the same
+	// one: a rename or move since freed its name.
+	if early != "" {
+		if err := s.sameApp(ctx, sc, app, early); err != nil {
+			return DeployResponse{}, err
+		}
 	}
 	appID, err := readAppID(ctx, sc, app)
 	if err != nil {
@@ -460,7 +481,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if h := s.beforeDeployTx.Load(); h != nil {
 		(*h)()
 	}
-	s.beforeHeld(app)
+	s.heldHook(heldTx, app)
 
 	sum := sha256.Sum256([]byte(req.Spec))
 	digest := "sha256:" + hex.EncodeToString(sum[:])

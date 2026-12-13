@@ -448,6 +448,12 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 	if err != nil {
 		return BackupRunResponse{}, err
 	}
+	// The app's id first (see refuseChanging).
+	appID, err := readAppID(ctx, sc, req.App)
+	if err != nil {
+		return BackupRunResponse{}, err
+	}
+	s.heldHook(heldRead, req.App)
 	nodeID, job, err := s.findJob(ctx, sc, req.App, req.Resource)
 	if err != nil {
 		return BackupRunResponse{}, err
@@ -462,11 +468,7 @@ func (s *Service) queueBackup(ctx context.Context, a Actor, req BackupRunRequest
 	if err != nil {
 		return BackupRunResponse{}, err
 	}
-	appID, err := readAppID(ctx, sc, req.App)
-	if err != nil {
-		return BackupRunResponse{}, err
-	}
-	s.beforeHeld(req.App)
+	s.heldHook(heldTx, req.App)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
 		if err := s.refuseChanging(ctx, txs, req.App, appID); err != nil {

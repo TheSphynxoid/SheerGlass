@@ -100,6 +100,12 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if err != nil {
 		return ImportResponse{}, err
 	}
+	// The app's id first (see refuseChanging).
+	appID, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return ImportResponse{}, err
+	}
+	s.heldHook(heldRead, app)
 	nodeID, job, err := s.findJob(ctx, sc, app, resource)
 	if err != nil {
 		return ImportResponse{}, err
@@ -129,11 +135,7 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	}
 	now := time.Now()
 	var busy string
-	appID, err := readAppID(ctx, sc, app)
-	if err != nil {
-		return ImportResponse{}, err
-	}
-	s.beforeHeld(app)
+	s.heldHook(heldTx, app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
 		if err := s.refuseChanging(ctx, txs, app, appID); err != nil {
