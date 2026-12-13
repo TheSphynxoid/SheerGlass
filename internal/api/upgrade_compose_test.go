@@ -19,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
 // testdata/v0_15_3/sheerglass.db is a v0.15.3 database (main 4dda9f3),
@@ -393,4 +394,69 @@ func stripDeployment(v any) any {
 		}
 	}
 	return out
+}
+
+// TestUpgradeOverviewShowsTheSameContainers: on the v0.15.3 fixture, after
+// the upgrade, the default organisation's owner reads every container its
+// nodes report, the box's platform containers included, as v0.15.3 showed
+// an owner (every container of the organisation's online nodes' reports).
+// The report is the stored one where the fixture has it, plus every
+// container of the node's stored assignment running.
+func TestUpgradeOverviewShowsTheSameContainers(t *testing.T) {
+	st, svc, _ := openV0153(t)
+	ctx := context.Background()
+	as, gs := storedNodes(t, st)
+	stored := map[string]Report{}
+	reps, err := st.NodeReports(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range reps {
+		var rep Report
+		if err := json.Unmarshal([]byte(r.Body), &rep); err != nil {
+			t.Fatal(err)
+		}
+		stored[r.NodeID] = rep
+	}
+	var before []string
+	for id, a := range as {
+		rep := stored[id]
+		rep.Generation, rep.ContainersUnknown = gs[id], false
+		for _, c := range a.Containers {
+			if !slices.ContainsFunc(rep.Containers, func(s ContainerState) bool { return s.Name == c.Name }) {
+				rep.Containers = append(rep.Containers, ContainerState{Name: c.Name, State: StateRunning})
+			}
+		}
+		for _, c := range rep.Containers {
+			before = append(before, id+" "+c.Name)
+		}
+		b, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutNodeReport(ctx, id, string(b), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.TouchNode(ctx, id, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cs, err := svc.ReportedContainers(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after []string
+	for _, c := range cs {
+		after = append(after, c.NodeID+" "+c.Name)
+	}
+	slices.Sort(before)
+	slices.Sort(after)
+	if !slices.Equal(after, before) {
+		t.Errorf("the owner's containers after the upgrade %v, want every one shown before %v", after, before)
+	}
+	for _, n := range []string{ingress.CaddyName, ingress.CloudflaredName, telemetry.OtelName} {
+		if !slices.ContainsFunc(after, func(s string) bool { return strings.HasSuffix(s, " "+n) }) {
+			t.Errorf("the owner's containers %v lack the platform's %s", after, n)
+		}
+	}
 }

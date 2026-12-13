@@ -74,12 +74,13 @@ func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.
 // root). Each organisation has its own, with its own password, since a
 // node may be shared: the default organisation keeps backup.LocalRepo, the
 // repository every node has had since before organisations shared nodes;
-// any other has backup.LocalRepo/<org id>.
+// any other has backups/restic-orgs/<org id>, beside it: never inside the
+// default organisation's repository directory, which restic owns.
 func (s *Service) localRepo(org string) string {
 	if org == s.settings.DefaultOrg() {
 		return backup.LocalRepo
 	}
-	return backup.LocalRepo + "/" + org
+	return "backups/restic-orgs/" + org
 }
 
 // targetConf returns the target called name in snap's backup targets.

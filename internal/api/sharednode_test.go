@@ -231,7 +231,7 @@ func TestSameAppNameTwoOrgsOneNode(t *testing.T) {
 			}
 		}
 	}
-	if repos[org] != "backups/restic" || repos[acme.ID] != "backups/restic/"+acme.ID {
+	if repos[org] != "backups/restic" || repos[acme.ID] != "backups/restic-orgs/"+acme.ID {
 		t.Errorf("local repositories %v: want the default organisation's backups/restic, acme's under its id", repos)
 	}
 	if pws[org] == "" || pws[org] == pws[acme.ID] {

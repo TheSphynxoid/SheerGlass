@@ -425,7 +425,7 @@ each resource whose spec names no `backup.offbox` of its own is then backed
 up there too, besides its node's local repository. Each organisation has
 its own local repository on a node, with its own password: the default
 organisation's is `backups/restic` under the node's data root, as it always
-was, and any other organisation's is `backups/restic/<organisation id>`. An
+was, and any other organisation's is `backups/restic-orgs/<organisation id>`. An
 `sftp:` target runs ssh as the user doing the backup: `sheerglass` for the
 state (keys in `/var/lib/sheerglassd/.ssh`), root for volumes and databases
 (`/root/.ssh`). Accept the host key once by hand as each user.
