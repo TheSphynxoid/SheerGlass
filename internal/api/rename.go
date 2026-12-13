@@ -34,9 +34,18 @@ import (
 //     contains its name: in practice after the app's first deploy on
 //     v0.16.0, which moves postgres consumers to the alias db; a
 //     hand-written value naming it keeps it waiting (audited, names only);
-//   - it carries no files (its files directory is named after it);
+//   - it carries no files (its files directory is named after it) and
+//     mounts nothing (no volume, no host directory): v0.16.0 renames only
+//     containers that hold no data. A container that holds a volume keeps
+//     its legacy name (audited as kept): an assignment that names it back
+//     without PriorName (a rollback, an older agent, a raced deploy) would
+//     make an agent create its twin on the same volume before removing the
+//     renamed one, which for postgres is two servers on one data directory;
 //   - for an exposed one, the ingress node has applied a Caddy config that
 //     dials it under both names.
+//
+// The send (step 2) checks the values, the files, the mounts and the
+// nodes' rename flag again in its own transaction.
 //
 // The pass runs in steps, per app, each step a later pass:
 //
@@ -129,20 +138,28 @@ func (s *Service) renameGate(ctx context.Context) (bool, error) {
 
 // renamable is the refs of app's recorded containers (objs) that may be
 // renamed now: no rename pending, held by one of frags (the app's stored
-// fragments) under their recorded name, with no files, and whose name no
-// value of the app's containers contains (renameCandidates).
+// fragments) under their recorded name, with no files and no mounts, and
+// whose name no value of the app's containers contains
+// (renameCandidates).
 func renamable(frags []*model.Assignment, app string, objs []store.Object) []string {
 	ok, _, _ := renameCandidates(frags, app, objs)
 	return ok
+}
+
+// keptName reports whether c keeps its name for good in v0.16.0: it
+// carries files (its files directory is named after it) or mounts
+// anything (a volume or a host directory: it holds data, and a twin
+// created under its old name would share it; see the top of this file).
+func keptName(c model.Container) bool {
+	return len(c.Files) > 0 || len(c.Mounts) > 0
 }
 
 // renameCandidates is renamable's refs; the names of the containers that
 // would be renamable but for a value of the app's containers, or of any
 // container of others (the organisation's other fragments on the app's
 // nodes), naming them (nameTexts): they wait, re-checked at every pass;
-// and the names of those kept because they carry files (their files
-// directory is named after them).
-func renameCandidates(frags []*model.Assignment, app string, objs []store.Object, others ...*model.Assignment) (ok, waiting, files []string) {
+// and the names of those kept for good (keptName: files or mounts).
+func renameCandidates(frags []*model.Assignment, app string, objs []store.Object, others ...*model.Assignment) (ok, waiting, kept []string) {
 	held := map[string]model.Container{}
 	for _, f := range frags {
 		for _, c := range f.Containers {
@@ -160,8 +177,8 @@ func renameCandidates(frags []*model.Assignment, app string, objs []store.Object
 		if !found || c.PriorName != "" {
 			continue
 		}
-		if len(c.Files) > 0 {
-			files = append(files, o.Name)
+		if keptName(c) {
+			kept = append(kept, o.Name)
 			continue
 		}
 		if namedIn(texts, o.Name) {
@@ -172,8 +189,8 @@ func renameCandidates(frags []*model.Assignment, app string, objs []store.Object
 	}
 	slices.Sort(ok)
 	slices.Sort(waiting)
-	slices.Sort(files)
-	return ok, waiting, files
+	slices.Sort(kept)
+	return ok, waiting, kept
 }
 
 // nameTexts is every value that may name a container by its name: the Env
@@ -428,18 +445,19 @@ func (s *Service) renameApp(ctx context.Context, all *store.Scoped, prefix, ingI
 			return err
 		}
 	}
-	notPrefixed := func(n string) bool { return strings.HasPrefix(n, pfx) }
-	ok, waiting, withFiles := renameCandidates(fragList, app, objs, others...)
+	prefixed := func(n string) bool { return strings.HasPrefix(n, pfx) }
+	ok, waiting, kept := renameCandidates(fragList, app, objs, others...)
 	ok = slices.DeleteFunc(ok, func(ref string) bool {
 		i := slices.IndexFunc(objs, func(o store.Object) bool { return o.Kind == string(names.Container) && o.Ref == ref })
-		return strings.HasPrefix(objs[i].Name, pfx)
+		return prefixed(objs[i].Name)
 	})
 	// Names only: never the env key or value that names them. Each is
-	// audited when its set changes, not at every pass.
-	if err := s.auditNamesState(ctx, all, app, "waiting", slices.DeleteFunc(waiting, notPrefixed)); err != nil {
+	// audited when its set changes, not at every pass; a container that
+	// already has the prefix is neither.
+	if err := s.auditNamesState(ctx, all, app, "waiting", slices.DeleteFunc(waiting, prefixed)); err != nil {
 		return err
 	}
-	if err := s.auditNamesState(ctx, all, app, "kept", slices.DeleteFunc(withFiles, notPrefixed)); err != nil {
+	if err := s.auditNamesState(ctx, all, app, "kept", slices.DeleteFunc(kept, prefixed)); err != nil {
 		return err
 	}
 	pending := slices.ContainsFunc(objs, func(o store.Object) bool { return o.Kind == string(names.Container) && o.NextName != "" })
@@ -538,8 +556,16 @@ func (s *Service) renameApp(ctx context.Context, all *store.Scoped, prefix, ingI
 		return nil
 	}
 	// Step 3: sent and not confirmed. Past renameStuck since the send,
-	// the containers are audited as stuck (once); the retries go on.
-	if first := s.renames.since[key]; !first.IsZero() && now.Sub(first) >= renameStuck {
+	// the containers are audited as stuck (once); the retries go on. A
+	// send this server did not see (made before a restart) counts from
+	// the first pass that finds it.
+	if s.renames.since[key].IsZero() {
+		if s.renames.since == nil {
+			s.renames.since = map[string]time.Time{}
+		}
+		s.renames.since[key] = now
+	}
+	if first := s.renames.since[key]; now.Sub(first) >= renameStuck {
 		var stuck []string
 		for _, o := range objs {
 			if o.Kind == string(names.Container) && slices.Contains(sent, o.Ref) {
@@ -680,7 +706,11 @@ func (s *Service) renameInputs(ctx context.Context, nodeIDs []string) (*nodeInpu
 // sendRenames is step 2: in one transaction, app's fragments name each
 // container of refs by its pending rename's target, its current name as
 // its PriorName (DependsOn mapped, config hash taken again), and the app's
-// nodes and the ingress node are recomposed; then they are woken.
+// nodes and the ingress node are recomposed; then they are woken. What the
+// pass checked is checked again in the transaction, against the
+// fragments as they are now: a container a value names, or that carries
+// files or mounts, is not renamed (its target cleared), and nothing is
+// sent while a node holding the app has no agent that renames.
 func (s *Service) sendRenames(ctx context.Context, all *store.Scoped, app, ingID string, nodeIDs, refs []string) error {
 	ids := slices.Clone(nodeIDs)
 	if ingID != "" && !slices.Contains(ids, ingID) {
@@ -705,18 +735,38 @@ func (s *Service) sendRenames(ctx context.Context, all *store.Scoped, app, ingID
 		if err != nil {
 			return err
 		}
+		// A deploy since the pass read the app may have placed it on a
+		// node whose agent does not rename: nothing is sent, the targets
+		// stay, and a later pass decides again.
+		for _, n := range slices.Sorted(maps.Keys(frags)) {
+			on, err := tx.NodeRenames(ctx, n)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if !on {
+				return nil
+			}
+		}
 		others, err := otherFrags(ctx, own, app, slices.Sorted(maps.Keys(frags)))
 		if err != nil {
 			return err
 		}
 		texts := nameTexts(app, slices.Collect(maps.Values(frags)), others)
+		held := map[string]model.Container{}
+		for _, f := range frags {
+			for _, c := range f.Containers {
+				if c.Labels[resolve.LabelApp] == app && c.Labels[resolve.LabelRun] == "" {
+					held[c.Name] = c
+				}
+			}
+		}
 		targets := map[string]string{}
 		drop := map[string]string{}
 		for _, o := range objs {
 			if o.Kind != string(names.Container) || o.NextName == "" || !slices.Contains(refs, o.Ref) {
 				continue
 			}
-			if namedIn(texts, o.Name) {
+			if c, ok := held[o.Name]; (ok && keptName(c)) || namedIn(texts, o.Name) {
 				drop[o.Ref] = ""
 				continue
 			}
@@ -864,7 +914,9 @@ func (s *Service) finishRenames(ctx context.Context, all *store.Scoped, prefix, 
 	}
 	prefixed = prefixed && mode == store.NamesLegacy
 	if len(renamed) == 0 && !prefixed {
-		return nil
+		// Nothing to finish (no rename left, or none sent): a stuck note,
+		// if any, is closed all the same.
+		return s.closeStuck(ctx, all, app)
 	}
 	ids := slices.Sorted(maps.Keys(frags))
 	if ingID != "" && !slices.Contains(ids, ingID) {
@@ -915,7 +967,13 @@ func (s *Service) finishRenames(ctx context.Context, all *store.Scoped, prefix, 
 		s.wakeNode(id)
 	}
 	// None pending: a stuck note, if any, is closed.
-	delete(s.renames.since, org+"/"+app)
+	return s.closeStuck(ctx, all, app)
+}
+
+// closeStuck forgets when all's app's renames were sent and closes its
+// stuck note (an empty app.names stuck entry), if it has an open one.
+func (s *Service) closeStuck(ctx context.Context, all *store.Scoped, app string) error {
+	delete(s.renames.since, all.Org()+"/"+app)
 	return s.auditNamesState(ctx, all, app, "stuck", nil)
 }
 

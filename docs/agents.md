@@ -193,15 +193,15 @@ These come before everything else in this guide.
   `sg-<prefix>-<app>-<db>`, where `<prefix>` is the organisation's
   six-character prefix; volumes and networks the same way. An app
   deployed before v0.16.0 keeps the names its volumes and networks have
-  (`sg-<app>-<service>`); its containers are renamed live (Docker's
-  rename, nothing restarted) once every node holding it runs an agent of
-  this release and no env value of the app names the container: for a
-  database, after the app's first deploy on v0.16.0. A value written by
-  hand that names one keeps it waiting (audit `app.names`, `waiting`).
-  A container with files, and every container of an app whose legacy
-  names lost a name clash at the upgrade, keep their names (audit
-  `app.names`, `kept`, for the first). Backups and log reads use the old
-  name until the node reports the rename (audit `app.names`, `renamed`).
+  (`sg-<app>-<service>`); its containers that hold no data are renamed
+  live (Docker's rename, nothing restarted) once every node holding it
+  runs an agent of this release and no env value of the app names the
+  container. A value written by hand that names one keeps it waiting
+  (audit `app.names`, `waiting`). Containers with volumes or files (every
+  database, any service with `volumes`) keep their names in v0.16.0
+  (audit `app.names`, `kept`), as do containers whose legacy names lost a
+  name clash at the upgrade. Backups and log reads use the old name until
+  the node reports the rename (audit `app.names`, `renamed`).
   SheerGlass reads every object's name from its records and never builds
   one by hand; services reach each other by alias, never a container's
   name. Volumes live

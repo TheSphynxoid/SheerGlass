@@ -258,6 +258,52 @@ func TestRenameBlockedByUnmanagedName(t *testing.T) {
 	}
 }
 
+// A container that mounts a volume is never renamed, whatever the server
+// sends (ruling F-1): it keeps its old name and runs, nothing is created
+// under the new name (a twin on its data), nothing is removed, and the
+// report shows it under its old name, so the server records no rename.
+// The others of the batch are renamed.
+func TestRenameRefusedForAContainerWithVolumes(t *testing.T) {
+	d, f := renameEngine(t, galerieRunning())
+	a := renameAssignment()
+	a.Containers[2].Mounts = []model.Mount{{Volume: "sg-galerie-db-data", ContainerPath: "/var/lib/postgresql/data"}}
+	a.Volumes = []model.VolumeSpec{{Name: "sg-galerie-db-data", Path: "default/galerie/db"}}
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil {
+		t.Fatalf("apply: %v (events %q)", err, rep.Events)
+	}
+	want := []string{"POST /containers/id-sg-galerie-web/rename", "POST /containers/id-sg-galerie-worker/rename"}
+	if got := onlyRenames(t, f); !slices.Equal(got, want) {
+		t.Errorf("renames %v, want %v (db's never asked)", got, want)
+	}
+	if c := running(t, f, "sg-galerie-db"); c.ID != "id-sg-galerie-db" {
+		t.Errorf("db has id %s: not the container that ran", c.ID)
+	}
+	f.mu.Lock()
+	for _, c := range f.containers {
+		if containerName(c) == "sg-"+renamePrefix+"-galerie-db" {
+			t.Errorf("a container %s was created beside the one holding the volume", containerName(c))
+		}
+	}
+	f.mu.Unlock()
+	if !hasRenameEvent(rep.Events, "container sg-galerie-db kept its name: rename to sg-"+renamePrefix+"-galerie-db failed: it mounts a volume") {
+		t.Errorf("events %q lack db's refusal", rep.Events)
+	}
+	if !slices.ContainsFunc(rep.Containers, func(o runtime.Observed) bool { return o.Name == "sg-galerie-db" }) ||
+		slices.ContainsFunc(rep.Containers, func(o runtime.Observed) bool { return o.Name == "sg-"+renamePrefix+"-galerie-db" }) {
+		t.Errorf("report %+v: want db under its old name only", rep.Containers)
+	}
+
+	// Applied again, the same: nothing created, removed or renamed.
+	before := len(f.changed())
+	if _, err := d.Apply(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.changed(); len(c) != before {
+		t.Errorf("second apply changed %v", c[before:])
+	}
+}
+
 // A managed container under the PriorName that is another service's is
 // not renamed, and nothing is created in its place.
 func TestRenameRefusesAnotherServicesContainer(t *testing.T) {

@@ -729,6 +729,29 @@ listed.
   `sg-<app>-<service>` keeps it waiting (audited as `app.names`,
   `waiting`) until that value changes. Fix: point the value at the
   service's alias.
+- **Containers with volumes keep their legacy names (ruling F-1).**
+  v0.16.0 renames only containers that mount nothing and have no files;
+  every postgres database and any service with `volumes` keeps
+  `sg-<app>-<service>`, and its app's names never become `prefixed`. The
+  server never sends such a rename and an A2b agent refuses one. The
+  reason: Docker's apply creates a wanted container before it removes a
+  stale one, so any assignment naming a renamed container by its old name
+  without PriorName (a rollback to v0.15.x, an older agent, a raced
+  deploy) would start a twin on the same volume while the renamed one
+  still runs: for postgres, two servers on one data directory. Fix: in a
+  later release, rename them behind an agent guard that, before creating
+  a container, stops and removes a stale managed container holding the
+  same organisation, app, service and resource labels (its twin), and
+  test it under `-tags docker` with a postgres-like container named back
+  without PriorName.
+- **AssignHost checks a subtree only against the default organisation's
+  served hosts.** An organisation other than the default that still
+  serves a host under the subtree from before v0.16.0 is not seen, so the
+  assignment is accepted and the new holder's deploy there is then
+  refused as `served by another organisation`, which tells it some other
+  organisation exists there. Pre-release box check (b) confirms no such
+  host on the box today. Fix: check every organisation's served hosts in
+  the assignment's transaction.
 - **No UI for node grants and assigned hosts.** `platform nodes grant`,
   `revoke` and `platform hosts assign`, `unassign` are CLI and API only;
   the Platform pages do not show them. Fix: the Platform pages above.

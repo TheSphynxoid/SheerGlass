@@ -172,6 +172,23 @@ func renameBlocked(c model.Container, s container.Summary, byName map[string]con
 	return ""
 }
 
+// mountsRefusal is why the running container c names by its PriorName
+// is not renamed when c mounts anything (a volume or a host directory),
+// whatever the server sends; "" when c mounts nothing. v0.16.0's server
+// never asks for such a rename. Were one made, any later assignment
+// naming the container by its old name without PriorName (a rollback to
+// an older release, an older agent) would make apply create its twin
+// under the old name on the same data while the renamed one still runs,
+// and remove the renamed one only afterwards: for postgres, two servers
+// on one data directory. Kept under its old name, the container is held
+// as any refused rename is: it runs, and nothing is created for it.
+func mountsRefusal(c model.Container) string {
+	if len(c.Mounts) > 0 {
+		return "it mounts a volume or a host directory, and such a container keeps its name"
+	}
+	return ""
+}
+
 type action int
 
 const (
@@ -318,7 +335,7 @@ func recoveryView(cs []model.Container, managed map[string]container.Summary) []
 		if c.PriorName == "" || c.PriorName == c.Name {
 			continue
 		}
-		if _, ok := managed[c.Name]; ok || hasRollLeftover(managed, c.Name) {
+		if _, ok := managed[c.Name]; ok || hasRollLeftover(managed, c) {
 			continue
 		}
 		out[i].Name = c.PriorName
@@ -326,11 +343,17 @@ func recoveryView(cs []model.Container, managed map[string]container.Summary) []
 	return out
 }
 
-// hasRollLeftover reports whether managed holds a roll's container of
-// name: <name>-next-<suffix> or <name>-old-<suffix>.
-func hasRollLeftover(managed map[string]container.Summary, name string) bool {
-	for n := range managed {
-		if strings.HasPrefix(n, name+"-next-") || strings.HasPrefix(n, name+"-old-") {
+// hasRollLeftover reports whether managed holds a roll's container of c
+// under c's name: <name>-next-<suffix> labelled LabelNextOf=<name> (as
+// leftovers adopts only those), or <name>-old-<suffix> of c's own app,
+// service and resource. A container of another service whose name only
+// starts like those is none.
+func hasRollLeftover(managed map[string]container.Summary, c model.Container) bool {
+	for n, s := range managed {
+		if strings.HasPrefix(n, c.Name+"-next-") && s.Labels[resolve.LabelNextOf] == c.Name {
+			return true
+		}
+		if strings.HasPrefix(n, c.Name+"-old-") && sameObject(s.Labels, c.Labels) {
 			return true
 		}
 	}

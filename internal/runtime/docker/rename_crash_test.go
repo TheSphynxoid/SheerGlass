@@ -216,3 +216,34 @@ func TestRecoveryUnderNewNameWhileRenamePending(t *testing.T) {
 		t.Errorf("old container stopped with t=%q, want 45", got)
 	}
 }
+
+// Crash recovery sees a pending rename under its old name unless the new
+// name has a roll's leftover of its own: a container of another service
+// whose name only starts like <new>-next- or <new>-old- is none, so the
+// rename's container is still recovered (and renamed) under its old name.
+func TestRecoveryViewIgnoresLookalikes(t *testing.T) {
+	want := crashWant(false).Containers
+	managed := map[string]container.Summary{
+		crashOld: crashContainer(crashOld, "h1", container.StateRunning, false, ""),
+	}
+	other := galerieLabels("web-next-x", false) // a service web-next-x: no LabelNextOf
+	managed[crashNew+"-next-x"] = summary(crashNew+"-next-x", other, container.StateRunning)
+	old := galerieLabels("web-old-y", false)
+	managed[crashNew+"-old-y"] = summary(crashNew+"-old-y", old, container.StateRunning)
+	if got := recoveryView(want, managed); got[0].Name != crashOld {
+		t.Errorf("recovery sees %s, want %s (the lookalikes are no leftovers of it)", got[0].Name, crashOld)
+	}
+
+	// A real leftover of the new name keeps the new name.
+	next := crashContainer(crashNew+"-next-"+crashSfx, "h2", container.StateRunning, false, "")
+	next.Labels[resolve.LabelNextOf] = crashNew
+	managed[crashNew+"-next-"+crashSfx] = next
+	if got := recoveryView(want, managed); got[0].Name != crashNew {
+		t.Errorf("recovery sees %s, want %s (its roll's -next- container)", got[0].Name, crashNew)
+	}
+	delete(managed, crashNew+"-next-"+crashSfx)
+	managed[crashNew+"-old-"+crashSfx] = crashContainer(crashNew+"-old-"+crashSfx, "h1", container.StateRunning, false, "")
+	if got := recoveryView(want, managed); got[0].Name != crashNew {
+		t.Errorf("recovery sees %s, want %s (its roll's -old- container)", got[0].Name, crashNew)
+	}
+}

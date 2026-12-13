@@ -513,7 +513,8 @@ type step struct {
 // its files directory, named after its old name, stays its own (files).
 //
 // A rename is not made, and the container keeps its old name and runs,
-// when renameBlocked says so or Docker refuses it; each such container is
+// when renameBlocked says so, the container mounts anything
+// (mountsRefusal), or Docker refuses it; each such container is
 // returned (wanted name -> the name it keeps) for the apply to leave
 // alone, and reported in an event. A container gone since byName was taken
 // (a recreated network removed it) is not renamed: its wanted name is then
@@ -537,6 +538,11 @@ func (d *Driver) renameAll(ctx context.Context, cs []model.Container, renames ma
 				held[c.Name] = ""
 			}
 			continue
+		}
+		if why == "" {
+			// After the check above: a container gone since it was listed
+			// has no twin to fear, and is created as usual.
+			why = mountsRefusal(c)
 		}
 		if why == "" {
 			if _, err := d.cli.ContainerRename(ctx, s.ID, client.ContainerRenameOptions{NewName: c.Name}); err != nil {

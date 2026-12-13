@@ -1309,22 +1309,28 @@ assigns hostnames in the box's zones to organisations. In short:
   them gets the new value at its app's next deploy, like any env change:
   that deploy replaces the consumer's container, rolled start-first where
   it has a health check. Nothing changes until you deploy.
-- **Containers are renamed live to the organisation's prefix**
-  (`sg-<app>-<service>` becomes `sg-<prefix>-<app>-<service>`) by Docker's
-  rename of the running container, once the upgrade is recorded as
-  complete and nothing the app stores names the old name. For an app with
-  a postgres database that is after its first deploy on v0.16.0 (above);
-  an app whose env names no container is renamed without one. Details
-  below ("organisation prefixes").
-- **Some keep their old names.** A container with files (none of an
-  app's has any today), and every container of an app whose legacy names
-  lost a name clash at migration 0021 (two organisations' `shop`, or app
-  `a`'s `b-c` and app `a-b`'s `c`), keep their names; so does a container
-  that a value you wrote by hand still names, until that value changes. A
-  box upgraded by hand rather than with `sheerglass upgrade` has no
-  `upgrade.completed` record of v0.16.0 and keeps every old name until it
-  is upgraded that way. Until then `docker ps` on a node shows both forms
-  (see "Containers on a node" in the Notes).
+- **Containers that hold no data are renamed live to the organisation's
+  prefix** (`sg-<app>-<service>` becomes `sg-<prefix>-<app>-<service>`) by
+  Docker's rename of the running container, once the upgrade is recorded
+  as complete and nothing the app stores names the old name. A service
+  whose env named another container by its name (a postgres consumer's
+  `DATABASE_URL`) stops naming it at its app's first deploy on v0.16.0
+  (above). Details below ("organisation prefixes").
+- **Containers with volumes or files keep their names in v0.16.0.** A
+  container that mounts a volume (a postgres database, a service with
+  `volumes`) or has files is never renamed: it keeps `sg-<app>-<service>`
+  for good in this release, so `docker ps` shows both forms side by side.
+  Its name is recorded, unique, and reached by its alias as before. Some
+  others keep their names too: a container whose legacy name lost a name
+  clash at migration 0021 (two organisations' `shop`, or app `a`'s `b-c`
+  and app `a-b`'s `c`: the clashing names alone, or every container of an
+  app none of whose containers was recorded), and one that a value you
+  wrote by hand still names, until that value changes. A box whose new
+  binaries were put in place without SheerGlass's upgrader (which
+  `sheerglass upgrade`, the Updates page and automatic updates all run)
+  has no `upgrade.completed` record of v0.16.0 and keeps every old name
+  until it is upgraded through it. See "Containers on a node" in the
+  Notes.
 - **Node events move to the platform log.** A node's registration, key
   changes, raised generations, self-upgrades, rolls and renames
   (`node.*`) are written to `sheerglass platform audit` (operators), no
@@ -1344,12 +1350,14 @@ assigns hostnames in the box's zones to organisations. In short:
 - **Rolling back to v0.15.x needs the pre-upgrade snapshot.**
   `sheerglass rollback` restores the database the upgrade snapshotted
   (anything done since is lost: grants, assigned hosts, recorded names).
-  The older agent then recreates each renamed container under its old
-  name: one restart each, its volumes kept. Restoring that snapshot is
-  the only supported way back: never run v0.15.x on the v0.16.0 database
-  (a rollback by hand that keeps `state.db`). From v0.16.0 `members.role`
-  is written empty, so a release older than v0.15.0, which reads only
-  that column, gives such a database's members no access.
+  The older agent then recreates only the renamed containers under their
+  old names, one restart each; none of them holds a volume, since
+  containers with volumes or files keep their names in v0.16.0. Restoring
+  that snapshot is the only supported way back: never run v0.15.x on the
+  v0.16.0 database (a rollback by hand that keeps `state.db`). From
+  v0.16.0 `members.role` is written empty, so on such a database a
+  release older than v0.15.0, which reads only that column, gives no
+  access to a member added or changed since the upgrade.
 
 `sheerglass platform orgs` and the Platform's Organisations page show each
 member's roles as their bindings (`owner`, `deployer on shop`), and the
@@ -1370,13 +1378,18 @@ networks keep their names. A container is renamed only when:
   app (or of its organisation's other apps on the same nodes) names it,
   checked again when the rename is sent. A service whose
   `DATABASE_URL` named the database container (`sg-<app>-db`) gets the
-  alias `db` at the app's next deploy, so an app's database waits for one
-  deploy on v0.16.0. A value you wrote by hand that names a container keeps
-  it waiting: the audit log says `app.names` with `waiting` and the
-  container's name (never the value), written again only when the list
-  of waiting containers changes (an empty list once none waits);
-- it has no files (none of an app's do today); one that has is listed
-  once in `app.names` with `kept`.
+  alias `db` at the app's next deploy. A value you wrote by hand that
+  names a container keeps it waiting: the audit log says `app.names` with
+  `waiting` and the container's name (never the value), written again
+  only when the list of waiting containers changes (an empty list once
+  none waits);
+- it mounts nothing (no volume, no host directory) and has no files,
+  checked again when the rename is sent: containers with volumes or
+  files keep their names in v0.16.0. Such a container (every postgres
+  database, any service with `volumes`) is listed in `app.names` with
+  `kept`, written again only when that list changes. An agent of this
+  release refuses such a rename too, whatever it is sent: the container
+  keeps its name and runs.
 
 An exposed container's Caddy route first dials the new name, then the old
 one, and the rename is sent only after the ingress node reports that
@@ -1389,10 +1402,12 @@ again, and one still not reported 6 hours after it was sent is listed once
 in `app.names` with `stuck` (its route keeps dialling both names until it
 is reported). When an app's renames are reported, the audit log says `app.names`
 with `renamed` (old and new names), and, once every container of the app
-has the prefix, `names: prefixed`. Rolling back to v0.15.x afterwards
-(`sheerglass rollback` restores the database from before the upgrade) makes
-the older agent recreate the renamed containers under their old names: a
-restart of each, its volumes kept.
+has the prefix, `names: prefixed` (never, in v0.16.0, for an app with a
+volume). Rolling back to v0.15.x afterwards (`sheerglass rollback`
+restores the database from before the upgrade) makes the older agent
+recreate only the renamed containers under their old names, one restart
+each; none of them holds a volume, since containers with volumes or files
+keep their names in v0.16.0.
 
 **Upgrading to v0.16.0 (hosts and subnets between organisations).** From
 v0.16.0 an organisation other than the default serves only hostnames an

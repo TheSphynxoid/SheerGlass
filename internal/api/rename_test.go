@@ -22,7 +22,9 @@ import (
 // The prefix rename's tests run on the v0.15.3 fixture (upgrade_compose_test.go):
 // galerie on box (api, caddy exposed on galerie.example.net, postgres db,
 // web; api's DATABASE_URL names sg-galerie-db), shop on box, blog on far.
-// box is the ingress node.
+// box is the ingress node. galerie's api (volume media) and db (its data)
+// mount volumes: they keep their legacy names (ruling F-1); its caddy and
+// web, shop's web and blog's site are renamed.
 
 // renameVersion is the running version of the rename rig's server.
 const renameVersion = "v0.16.0"
@@ -297,7 +299,7 @@ func TestRenameWaitsForCompletionRecord(t *testing.T) {
 		t.Error("the completion record did not wake the rename pass")
 	}
 	r.pass(time.Now())
-	want := map[string]string{"api": r.newName("galerie", "api"), "caddy": r.newName("galerie", "caddy"), "web": r.newName("galerie", "web")}
+	want := map[string]string{"caddy": r.newName("galerie", "caddy"), "web": r.newName("galerie", "web")}
 	if got := r.nextNames("galerie"); !maps.Equal(got, want) {
 		t.Errorf("galerie's next names %v, want %v", got, want)
 	}
@@ -358,52 +360,73 @@ func TestRenameSkipsAppWithoutRecords(t *testing.T) {
 	}
 }
 
-// A container whose name an Env value of its app names (api's
-// DATABASE_URL names sg-galerie-db) waits; the others are renamed. Once
-// the app is deployed again (the alias db), the next pass renames it. The
-// wait is audited by container name: no env key or value reaches an audit
-// entry or a log line.
+// A container whose name an Env value of its app names (api's PEER names
+// sg-galerie-web) waits; the others are renamed, but for those that mount
+// a volume (api, db), which are kept for good whatever names them. Once
+// the value is gone and the app deployed again, the next pass renames the
+// one that waited. The wait is audited by container name: no env key or
+// value reaches an audit entry or a log line.
 func TestRenameWaitsForEnvWithoutOldName(t *testing.T) {
 	r := newRenameRig(t)
 	var logs bytes.Buffer
 	prev := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(prev) })
+	owner := OwnerActor(org, SourceCLI)
 	api := fragmentContainer(t, r.st, "galerie", r.box, "sg-galerie-api")
 	dbURL := api.Env["DATABASE_URL"]
 	if !strings.Contains(dbURL, "sg-galerie-db") {
 		t.Fatal("fixture: galerie's api does not name sg-galerie-db")
 	}
+	const peer = "http://sg-galerie-web:8080/peer-v4lue"
+	if err := r.svc.SetEnv(r.ctx, owner, "galerie", "api.PEER", peer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
 	r.complete(renameVersion)
 	r.renamesOn(r.box, r.far)
 	r.throughCaddy()
-	if _, ok := r.nextNames("galerie")["db"]; ok {
-		t.Fatal("db has a next name while api's env names it")
+	for _, ref := range []string{"web", "api", "db"} {
+		if _, ok := r.nextNames("galerie")[ref]; ok {
+			t.Fatalf("%s has a next name: %v", ref, r.nextNames("galerie"))
+		}
 	}
-	waits := r.entries("app.names")
-	if len(waits) != 1 || waits[0].Target != "galerie" || !slices.Equal(anyStrings(waits[0].Data["waiting"]), []string{"sg-galerie-db"}) {
-		t.Fatalf("app.names entries %+v, want one waiting for sg-galerie-db", waits)
+	got := map[string][]string{}
+	for _, e := range r.entries("app.names") {
+		for _, k := range []string{"waiting", "kept"} {
+			if v, ok := e.Data[k]; ok && e.Target == "galerie" {
+				got[k] = anyStrings(v)
+			}
+		}
 	}
-	// The batch goes through without db.
+	if !slices.Equal(got["waiting"], []string{"sg-galerie-web"}) || !slices.Equal(got["kept"], []string{"sg-galerie-api", "sg-galerie-db"}) {
+		t.Fatalf("app.names entries %v, want web waiting, api and db kept", got)
+	}
+	// The batch goes through without web.
 	r.pass(later(0))
-	r.applied(r.box, r.gen(r.box), []string{r.newName("galerie", "api"), r.newName("galerie", "caddy"), r.newName("galerie", "web")})
+	r.applied(r.box, r.gen(r.box), []string{r.newName("galerie", "caddy")})
 	if got := r.nextNames("galerie"); len(got) != 0 {
 		t.Fatalf("pending after the report %v", got)
 	}
-	if o := r.objects("galerie")["db"]; o.Name != "sg-galerie-db" || o.NextName != "" {
-		t.Fatalf("db %+v", o)
+	if o := r.objects("galerie")["web"]; o.Name != "sg-galerie-web" || o.NextName != "" {
+		t.Fatalf("web %+v", o)
 	}
 	if mode, _ := allApps(r.st, org).AppNames(r.ctx, "galerie"); mode != store.NamesLegacy {
-		t.Errorf("galerie's names %q while db keeps its legacy name", mode)
+		t.Errorf("galerie's names %q while web keeps its legacy name", mode)
 	}
 
-	// Deployed again: api's DATABASE_URL names the alias; db goes.
-	if _, err := r.svc.Redeploy(r.ctx, OwnerActor(org, SourceCLI), "galerie", RedeployRequest{}); err != nil {
+	// The value gone and the app deployed again: web goes, api and db stay.
+	if err := r.svc.ResetEnv(r.ctx, owner, "galerie", "api.PEER"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	r.pass(later(time.Minute))
-	if got := r.nextNames("galerie"); got["db"] != r.newName("galerie", "db") {
-		t.Fatalf("db's next name after the deploy: %v", got)
+	if got := r.nextNames("galerie"); got["web"] != r.newName("galerie", "web") || got["api"] != "" || got["db"] != "" {
+		t.Fatalf("next names after the deploy: %v", got)
 	}
 
 	secret := api.Env["POSTGRES_PASSWORD"]
@@ -412,7 +435,7 @@ func TestRenameWaitsForEnvWithoutOldName(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(es)
-	for _, s := range []string{dbURL, "DATABASE_URL", "db-p4ssw0rd-value", secret} {
+	for _, s := range []string{dbURL, "DATABASE_URL", "db-p4ssw0rd-value", secret, peer} {
 		if s == "" {
 			continue
 		}
@@ -459,35 +482,52 @@ func TestRenameCandidatesReadOtherApps(t *testing.T) {
 	}
 }
 
-// The waiting audit is written when the waiting set changes, not at every
-// pass: several passes with db waiting write one entry; once db no longer
-// waits, one entry with an empty set.
+// The waiting and kept audits are written when their set changes, not at
+// every pass: several passes with web waiting (api's PEER names it) and
+// api and db kept write one entry each; once web no longer waits, one
+// entry with an empty set.
 func TestRenameWaitingAuditedOnChange(t *testing.T) {
 	r := newRenameRig(t)
+	owner := OwnerActor(org, SourceCLI)
+	if err := r.svc.SetEnv(r.ctx, owner, "galerie", "api.PEER", "sg-galerie-web:8080"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
 	r.complete(renameVersion)
 	r.renamesOn(r.box, r.far)
 	for i := range 4 {
 		r.pass(later(time.Duration(i) * time.Minute))
 	}
-	waits := func() [][]string {
+	entries := func(state string) [][]string {
 		var out [][]string
 		for _, e := range r.entries("app.names") {
-			if v, ok := e.Data["waiting"]; ok && e.Target == "galerie" {
+			if v, ok := e.Data[state]; ok && e.Target == "galerie" {
 				out = append(out, anyStrings(v))
 			}
 		}
 		return out
 	}
-	if got := waits(); len(got) != 1 || !slices.Equal(got[0], []string{"sg-galerie-db"}) {
-		t.Fatalf("waiting entries after four passes: %v, want one naming sg-galerie-db", got)
+	if got := entries("waiting"); len(got) != 1 || !slices.Equal(got[0], []string{"sg-galerie-web"}) {
+		t.Fatalf("waiting entries after four passes: %v, want one naming sg-galerie-web", got)
 	}
-	if _, err := r.svc.Redeploy(r.ctx, OwnerActor(org, SourceCLI), "galerie", RedeployRequest{}); err != nil {
+	if got := entries("kept"); len(got) != 1 || !slices.Equal(got[0], []string{"sg-galerie-api", "sg-galerie-db"}) {
+		t.Fatalf("kept entries after four passes: %v, want one naming api and db", got)
+	}
+	if err := r.svc.ResetEnv(r.ctx, owner, "galerie", "api.PEER"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Redeploy(r.ctx, owner, "galerie", RedeployRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	r.pass(later(10 * time.Minute))
 	r.pass(later(11 * time.Minute))
-	if got := waits(); len(got) != 2 || len(got[1]) != 0 {
+	if got := entries("waiting"); len(got) != 2 || len(got[1]) != 0 {
 		t.Fatalf("waiting entries after the deploy: %v, want a second, empty one", got)
+	}
+	if got := entries("kept"); len(got) != 1 {
+		t.Fatalf("kept entries after the deploy: %v, want still the one", got)
 	}
 }
 
@@ -500,7 +540,7 @@ func TestRenameRecheckedWhenSent(t *testing.T) {
 	owner := OwnerActor(org, SourceCLI)
 	r.complete(renameVersion)
 	r.renamesOn(r.box, r.far)
-	nAPI, nCaddy, nWeb := r.newName("galerie", "api"), r.newName("galerie", "caddy"), r.newName("galerie", "web")
+	nCaddy, nWeb := r.newName("galerie", "caddy"), r.newName("galerie", "web")
 	r.throughCaddy()
 	if got := r.nextNames("galerie"); got["caddy"] != nCaddy {
 		t.Fatalf("caddy's target not chosen: %v", got)
@@ -517,8 +557,8 @@ func TestRenameRecheckedWhenSent(t *testing.T) {
 	if _, ok := p[nCaddy]; ok {
 		t.Errorf("caddy was renamed though api names it: %v", p)
 	}
-	if p[nAPI] != "sg-galerie-api" || p[nWeb] != "sg-galerie-web" {
-		t.Errorf("the batch's others were not sent: %v", p)
+	if p[nWeb] != "sg-galerie-web" {
+		t.Errorf("the batch's other was not sent: %v", p)
 	}
 	if got := r.nextNames("galerie"); got["caddy"] != "" {
 		t.Errorf("caddy keeps its target %q", got["caddy"])
@@ -568,8 +608,142 @@ func TestSendRenamesRechecksInItsTransaction(t *testing.T) {
 	if _, ok := p[r.newName("galerie", "web")]; ok {
 		t.Errorf("web was sent though api names it: %v", p)
 	}
-	if p[r.newName("galerie", "db")] != "sg-galerie-db" {
-		t.Errorf("db was not sent: %v", p)
+	if p[r.newName("galerie", "caddy")] != "sg-galerie-caddy" {
+		t.Errorf("caddy was not sent: %v", p)
+	}
+	if got := r.nextNames("galerie"); got["web"] != "" {
+		t.Errorf("web keeps its target %q", got["web"])
+	}
+}
+
+// Ruling F-1: v0.16.0 never renames a container that mounts a volume. On
+// the v0.15.3 fixture, after upgrade.completed and a galerie deploy (which
+// frees db's name from api's env), every pass, report and retry leaves
+// galerie's db (postgres, its data) and api (media) under their legacy
+// names: never a target, never a PriorName, never another name in the
+// box's assignment. Its caddy and web, which mount nothing, are renamed.
+func TestRenameNeverSendsAContainerWithVolumes(t *testing.T) {
+	r := newRenameRig(t)
+	if _, err := r.svc.Redeploy(r.ctx, OwnerActor(org, SourceCLI), "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if db := fragmentContainer(t, r.st, "galerie", r.box, "sg-galerie-db"); len(db.Mounts) == 0 {
+		t.Fatal("fixture: galerie's db mounts nothing")
+	}
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	check := func(when string) {
+		t.Helper()
+		for _, ref := range []string{"db", "api"} {
+			if o := r.objects("galerie")[ref]; o.Name != "sg-galerie-"+ref || o.NextName != "" {
+				t.Errorf("%s: %s recorded %q next %q", when, ref, o.Name, o.NextName)
+			}
+		}
+		a, _ := r.stored(r.box)
+		for _, c := range a.Containers {
+			if c.PriorName == "sg-galerie-db" || c.PriorName == "sg-galerie-api" {
+				t.Errorf("%s: the box is sent %s as %s's rename", when, c.Name, c.PriorName)
+			}
+		}
+		for _, n := range []string{"sg-galerie-db", "sg-galerie-api"} {
+			if _, ok := container(a, n); !ok {
+				t.Errorf("%s: the box's assignment lacks %s", when, n)
+			}
+		}
+	}
+	r.throughCaddy()
+	check("the Caddy step")
+	start := later(0)
+	r.pass(start)
+	check("the send")
+	nCaddy, nWeb := r.newName("galerie", "caddy"), r.newName("galerie", "web")
+	if p := r.priorNames(r.box); p[nCaddy] != "sg-galerie-caddy" || p[nWeb] != "sg-galerie-web" {
+		t.Fatalf("caddy and web not sent: %v", p)
+	}
+	r.pass(start.Add(renameRetry + time.Minute))
+	check("the retry")
+	r.applied(r.box, r.gen(r.box), []string{nCaddy, nWeb, r.newName("shop", "web")})
+	check("the confirmation")
+	for i := range 3 {
+		r.pass(start.Add(time.Duration(i+2) * renameRetry))
+		check("a later pass")
+	}
+	if o := r.objects("galerie"); o["caddy"].Name != nCaddy || o["web"].Name != nWeb {
+		t.Errorf("caddy and web not renamed: %+v", o)
+	}
+	var kept []string
+	for _, e := range r.entries("app.names") {
+		if v, ok := e.Data["kept"]; ok && e.Target == "galerie" {
+			kept = anyStrings(v)
+		}
+	}
+	if !slices.Equal(kept, []string{"sg-galerie-api", "sg-galerie-db"}) {
+		t.Errorf("kept %v, want api and db", kept)
+	}
+}
+
+// The send checks again, in its transaction, what the pass checked: a
+// container that mounts something since its target was chosen is not
+// sent (its target cleared), and nothing is sent while a node holding the
+// app has no agent that renames (its targets kept).
+func TestSendRenamesRechecksMountsAndNodes(t *testing.T) {
+	r := newRenameRig(t)
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	r.throughCaddy()
+	all := allApps(r.st, org)
+	send := func() {
+		t.Helper()
+		refs := slices.Sorted(maps.Keys(r.nextNames("galerie")))
+		r.svc.renames.mu.Lock()
+		err := r.svc.sendRenames(r.ctx, all, "galerie", r.box, []string{r.box}, refs)
+		r.svc.renames.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := r.nextNames("galerie"); got["web"] == "" || got["caddy"] == "" {
+		t.Fatalf("targets %v", got)
+	}
+
+	// The box's agent no longer says rename=1: nothing sent, targets kept.
+	if _, err := r.st.SetNodeRenames(r.ctx, r.box, false); err != nil {
+		t.Fatal(err)
+	}
+	_, g := r.stored(r.box)
+	send()
+	if p := r.priorNames(r.box); len(p) != 0 {
+		t.Errorf("sent to a node that does not rename: %v", p)
+	}
+	if _, g2 := r.stored(r.box); g2 != g {
+		t.Errorf("the box's generation moved %d -> %d", g, g2)
+	}
+	if got := r.nextNames("galerie"); got["web"] == "" || got["caddy"] == "" {
+		t.Errorf("targets dropped %v", got)
+	}
+
+	// web mounts a volume now (as a deploy since would store it).
+	if _, err := r.st.SetNodeRenames(r.ctx, r.box, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := rewriteFragments(r.ctx, all, "galerie", func(f *model.Assignment) (bool, error) {
+		for i := range f.Containers {
+			if f.Containers[i].Name == "sg-galerie-web" {
+				f.Containers[i].Mounts = []model.Mount{{Volume: "sg-galerie-media", ContainerPath: "/media"}}
+				return true, nil
+			}
+		}
+		return false, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	send()
+	p := r.priorNames(r.box)
+	if _, ok := p[r.newName("galerie", "web")]; ok {
+		t.Errorf("web was sent though it mounts a volume: %v", p)
+	}
+	if p[r.newName("galerie", "caddy")] != "sg-galerie-caddy" {
+		t.Errorf("caddy was not sent: %v", p)
 	}
 	if got := r.nextNames("galerie"); got["web"] != "" {
 		t.Errorf("web keeps its target %q", got["web"])
@@ -611,6 +785,76 @@ func TestRenameStuckAuditedOnce(t *testing.T) {
 	if got := stuck(); len(got) != 2 || len(got[1]) != 0 {
 		t.Fatalf("stuck entries after the confirmation %v, want a closing empty one", got)
 	}
+}
+
+// The stuck note survives a restart (the send time is lost with the
+// process: step 3 counts from the first pass that finds the rename
+// pending), and is closed when the pending rename goes without a
+// confirmation (its container no longer in any fragment), through
+// finishRenames' early return.
+func TestRenameStuckAfterRestartAndClosedWhenDropped(t *testing.T) {
+	r := newRenameRig(t)
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	start := time.Now()
+	r.pass(start)
+	site := r.newName("blog", "site")
+	if p := r.priorNames(r.far); p[site] == "" {
+		t.Fatalf("blog not sent: %v", p)
+	}
+	// A restart: what the server remembered of its sends is gone.
+	r.svc.renames.mu.Lock()
+	r.svc.renames.sent, r.svc.renames.since = nil, nil
+	r.svc.renames.mu.Unlock()
+	after := start.Add(time.Hour)
+	r.pass(after)
+	if got := r.stuckEntries("blog"); len(got) != 0 {
+		t.Fatalf("stuck entries at the first pass after a restart %v, want none yet", got)
+	}
+	for i := range 3 {
+		r.pass(after.Add(renameStuck + time.Duration(i)*renameRetry))
+	}
+	stuck := func() [][]string { return r.stuckEntries("blog") }
+	if got := stuck(); len(got) != 1 || !slices.Equal(got[0], []string{"sg-blog-site"}) {
+		t.Fatalf("stuck entries after a restart %v, want one naming sg-blog-site", got)
+	}
+	// The container leaves blog's fragment unconfirmed (another, under a
+	// legacy name, in its place: nothing to finish): the pending rename is
+	// dropped, and the note closed.
+	if err := rewriteFragments(r.ctx, allApps(r.st, org), "blog", func(f *model.Assignment) (bool, error) {
+		for i := range f.Containers {
+			if f.Containers[i].Name == site {
+				f.Containers[i].Name, f.Containers[i].PriorName = "sg-blog-other", ""
+			}
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(after.Add(renameStuck + 4*renameRetry))
+	if got := r.nextNames("blog"); len(got) != 0 {
+		t.Fatalf("blog's pending renames %v", got)
+	}
+	if got := stuck(); len(got) != 2 || len(got[1]) != 0 {
+		t.Fatalf("stuck entries once the rename is dropped %v, want a closing empty one", got)
+	}
+}
+
+// stuckEntries is the sets app's app.names stuck entries named, oldest
+// first.
+func (r *renameRig) stuckEntries(app string) [][]string {
+	r.t.Helper()
+	var out [][]string
+	es, err := r.svc.log.List(r.ctx, allApps(r.st, org), audit.Filter{Action: "app.names", Target: app})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, e := range es {
+		if v, ok := e.Data["stuck"]; ok {
+			out = append(out, anyStrings(v))
+		}
+	}
+	return out
 }
 
 func anyStrings(v any) []string {
@@ -680,9 +924,7 @@ func TestRenameWaitsForCaddyBothNames(t *testing.T) {
 		t.Fatalf("renames sent before renameSettle: %v", p)
 	}
 	r.pass(later(0))
-	want := map[string]string{
-		r.newName("galerie", "api"): "sg-galerie-api", newCaddy: oldCaddy, r.newName("galerie", "web"): "sg-galerie-web",
-	}
+	want := map[string]string{newCaddy: oldCaddy, r.newName("galerie", "web"): "sg-galerie-web"}
 	if p := r.priorNames(r.box); !maps.Equal(p, want) {
 		t.Fatalf("renames sent %v, want %v", p, want)
 	}
@@ -710,8 +952,8 @@ func TestRenameWaitsForCaddyBothNames(t *testing.T) {
 	if len(renamed) != 1 || renamed[0].Target != "galerie" {
 		t.Fatalf("app.names renamed entries %+v", renamed)
 	}
-	if got := len(renamed[0].Data["renamed"].([]any)); got != 3 {
-		t.Errorf("the entry names %d renames, want 3", got)
+	if got := len(renamed[0].Data["renamed"].([]any)); got != 2 {
+		t.Errorf("the entry names %d renames, want 2", got)
 	}
 }
 
@@ -765,7 +1007,8 @@ func TestRenameChangesOnlyNames(t *testing.T) {
 		for _, old := range b.Containers {
 			app := old.Labels["sheerglass.app"]
 			ref, legacy := names.LegacyRef(app, old.Name)
-			if app == "" || strings.HasPrefix(app, "_") || !legacy {
+			// A container that mounts anything keeps its name (F-1).
+			if app == "" || strings.HasPrefix(app, "_") || !legacy || len(old.Mounts) > 0 {
 				c, ok := container(&a, old.Name)
 				if !ok || !kept(old, c) {
 					t.Errorf("%s: %s would be recreated: %+v", node, old.Name, c)
@@ -802,14 +1045,15 @@ func plainPtr(a *model.Assignment, _ int64) *model.Assignment {
 	return &p
 }
 
-// A rename that fails half-way (Review Focus 3): the box reports web,
-// caddy and db under their new names and api still under its old one.
-// Only the three are recorded; api keeps its target and its PriorName,
-// Caddy both upstreams, its backup job and log reads the names that run;
-// the next pass past renameRetry sends the box its assignment again
-// (generation raised, body unchanged); once api is reported renamed, the
-// app's names are prefixed, the PriorNames and the fallback go, and
-// app.names is audited.
+// A rename that fails half-way (Review Focus 3): the box reports caddy
+// and shop's web under their new names and galerie's web still under its
+// old one. Only the two are recorded; web keeps its target and its
+// PriorName, Caddy both upstreams, its log reads the name that runs; the
+// next pass past renameRetry sends the box its assignment again
+// (generation raised, body unchanged); once web is reported renamed, the
+// PriorNames and the fallback go, and app.names is audited. galerie's api
+// and db, which mount volumes, keep their names throughout (so do db's
+// backup job and their log reads), and galerie's names stay legacy.
 func TestRenamePartialRecordsOnlyConfirmed(t *testing.T) {
 	r := newRenameRig(t)
 	if _, err := r.svc.Redeploy(r.ctx, OwnerActor(org, SourceCLI), "galerie", RedeployRequest{}); err != nil {
@@ -820,45 +1064,36 @@ func TestRenamePartialRecordsOnlyConfirmed(t *testing.T) {
 	r.throughCaddy()
 	sentAt := later(0)
 	r.pass(sentAt)
-	nAPI, nCaddy, nDB, nWeb := r.newName("galerie", "api"), r.newName("galerie", "caddy"), r.newName("galerie", "db"), r.newName("galerie", "web")
-	if p := r.priorNames(r.box); len(p) != 5 || p[r.newName("shop", "web")] == "" {
-		t.Fatalf("renames sent %v, want galerie's four and shop's web", p)
+	nCaddy, nWeb, nShop := r.newName("galerie", "caddy"), r.newName("galerie", "web"), r.newName("shop", "web")
+	if p := r.priorNames(r.box); len(p) != 3 || p[nCaddy] == "" || p[nWeb] == "" || p[nShop] == "" {
+		t.Fatalf("renames sent %v, want galerie's caddy and web and shop's web", p)
 	}
-	// Sent, not confirmed: the backup job and log reads keep db's and
-	// api's running names.
-	if c := r.backupContainer("galerie", "db"); c != "sg-galerie-db" {
-		t.Errorf("db's backup job reaches %q before its rename is confirmed", c)
-	}
-	if got := r.logNames("galerie", "api"); !slices.Equal(got, []string{"sg-galerie-api"}) {
-		t.Errorf("api's logs read %v before its rename is confirmed", got)
+	if got := r.logNames("galerie", "web"); !slices.Equal(got, []string{"sg-galerie-web"}) {
+		t.Errorf("web's logs read %v before its rename is confirmed", got)
 	}
 
-	nShop := r.newName("shop", "web")
-	r.applied(r.box, r.gen(r.box), []string{nCaddy, nDB, nWeb, nShop})
+	r.applied(r.box, r.gen(r.box), []string{nCaddy, nShop})
 	objs := r.objects("galerie")
 	for ref, want := range map[string]store.Object{
-		"caddy": {Name: nCaddy}, "db": {Name: nDB}, "web": {Name: nWeb},
-		"api": {Name: "sg-galerie-api", NextName: nAPI},
+		"caddy": {Name: nCaddy}, "web": {Name: "sg-galerie-web", NextName: nWeb},
+		"api": {Name: "sg-galerie-api"}, "db": {Name: "sg-galerie-db"},
 	} {
 		if o := objs[ref]; o.Name != want.Name || o.NextName != want.NextName {
 			t.Errorf("%s recorded %q next %q, want %q next %q", ref, o.Name, o.NextName, want.Name, want.NextName)
 		}
 	}
-	if mode, _ := allApps(r.st, org).AppNames(r.ctx, "galerie"); mode != store.NamesLegacy {
-		t.Errorf("galerie's names %q with api not renamed", mode)
-	}
 	if got := r.upstreams(galerieHost); !slices.Equal(got, []string{nCaddy + ":80", "sg-galerie-caddy:80"}) {
-		t.Errorf("upstreams %v while api's rename is pending", got)
+		t.Errorf("upstreams %v while web's rename is pending", got)
 	}
 	// The batch's PriorNames stay until none of it is pending (a confirmed
 	// one is harmless: the agent finds the container under its name).
-	if p := r.priorNames(r.box); p[nAPI] != "sg-galerie-api" || len(p) != 4 {
-		t.Errorf("PriorNames %v with only api's rename pending, want galerie's four", p)
+	if p := r.priorNames(r.box); p[nWeb] != "sg-galerie-web" || len(p) != 2 {
+		t.Errorf("PriorNames %v with only web's rename pending, want galerie's two", p)
 	}
-	if c := r.backupContainer("galerie", "db"); c != nDB {
-		t.Errorf("db's backup job reaches %q once its rename is confirmed", c)
+	if c := r.backupContainer("galerie", "db"); c != "sg-galerie-db" {
+		t.Errorf("db's backup job reaches %q", c)
 	}
-	if got := r.logNames("galerie", ""); !slices.Equal(got, []string{"sg-galerie-api", nCaddy, nDB, nWeb}) {
+	if got := r.logNames("galerie", ""); !slices.Equal(got, []string{"sg-galerie-api", "sg-galerie-db", "sg-galerie-web", nCaddy}) {
 		t.Errorf("galerie's logs read %v", got)
 	}
 	if es := r.entries("app.names"); slices.ContainsFunc(es, func(e audit.Entry) bool { return e.Target == "galerie" && e.Data["renamed"] != nil }) {
@@ -878,9 +1113,9 @@ func TestRenamePartialRecordsOnlyConfirmed(t *testing.T) {
 		t.Fatalf("the retry: generation %d -> %d, body changed %v; want raised once, unchanged", g, g2, !bytes.Equal(body2, body))
 	}
 
-	r.applied(r.box, g2, []string{nAPI, nCaddy, nDB, nWeb, nShop})
-	if mode, _ := allApps(r.st, org).AppNames(r.ctx, "galerie"); mode != store.NamesPrefixed {
-		t.Errorf("galerie's names %q once every container is renamed", mode)
+	r.applied(r.box, g2, []string{nCaddy, nWeb, nShop})
+	if mode, _ := allApps(r.st, org).AppNames(r.ctx, "galerie"); mode != store.NamesLegacy {
+		t.Errorf("galerie's names %q while api and db keep theirs", mode)
 	}
 	if p := r.priorNames(r.box); len(p) != 0 {
 		t.Errorf("PriorNames %v once every rename is confirmed", p)
@@ -894,14 +1129,14 @@ func TestRenamePartialRecordsOnlyConfirmed(t *testing.T) {
 			renamed = append(renamed, e)
 		}
 	}
-	if len(renamed) != 1 || renamed[0].Data["names"] != store.NamesPrefixed || len(renamed[0].Data["renamed"].([]any)) != 4 {
-		t.Errorf("app.names entries %+v, want one naming four renames and the prefixed names", renamed)
+	if len(renamed) != 1 || renamed[0].Data["names"] != nil || len(renamed[0].Data["renamed"].([]any)) != 2 {
+		t.Errorf("app.names entries %+v, want one naming two renames and no prefixed names", renamed)
 	}
-	// Prefixed: the next pass leaves it alone.
+	// Done: the next pass leaves it alone.
 	_, g3 := r.storedBody(r.box)
 	r.pass(sentAt.Add(3 * renameRetry))
 	if _, g4 := r.storedBody(r.box); g4 != g3 {
-		t.Errorf("a pass after the app was prefixed moved the box's generation %d -> %d", g3, g4)
+		t.Errorf("a pass after the renames were done moved the box's generation %d -> %d", g3, g4)
 	}
 }
 
