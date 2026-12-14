@@ -260,6 +260,15 @@ listed.
   key (not possible today) would leave the old derived key on the state
   repository. Fix: remove it with `restic key remove` when rotation lands.
 
+## Agent data path (performance pass, v0.16.0)
+
+- **A volume's use is still a walk of its files.** The agent walks each
+  volume in its own goroutine (a deploy no longer waits for it), but a
+  walk of a large media volume on a spinning disk can take minutes and
+  competes with the apps for the disk. Fix: an XFS or ext4 project quota
+  per volume directory, read with one `quotactl` call (it would also
+  enforce the cap), with the walk as the fallback.
+
 ## API, service and telemetry
 
 - **Redeploy plan conflicts are detected by message text.** Fix: a sentinel
