@@ -281,8 +281,10 @@ func (s *Service) readNodeLogs(ctx context.Context, sc *store.Scoped, app, servi
 	go func() {
 		defer cancel()
 		err := mergeLogs(srcs, idleWriter{pw: merged, idle: idle})
-		merged.CloseWithError(err) // nil: the reader gets EOF
+		// The reads leave the table before the reader can see the end, so
+		// a caller that has read to EOF finds none of them pending.
 		s.logReads.drop(pls...)
+		merged.CloseWithError(err) // nil: the reader gets EOF
 		for _, pl := range pls {
 			pl.stop(errLogsReaderGone) // an upload still going fails now
 		}
