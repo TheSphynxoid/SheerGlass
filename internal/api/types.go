@@ -115,6 +115,16 @@ type Info struct {
 	Registry string `json:"registry"`
 	Domain   string `json:"domain"`
 	Version  string `json:"version"`
+	// API is the API's major version (APIVersion); 0 from a server
+	// older than it, which also sends no capabilities or routes.
+	API int `json:"api"`
+	// Capabilities names what this server supports beyond its routes
+	// (Capabilities), sorted.
+	Capabilities []string `json:"capabilities"`
+	// Routes is every route the listener that answered serves, as
+	// "METHOD /pattern": a client checks it before using a route newer
+	// than the server.
+	Routes []string `json:"routes"`
 }
 
 // DeploymentStatus answers GET /v1/deployments/{id}. State is "running",

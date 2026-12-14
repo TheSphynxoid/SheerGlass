@@ -1,6 +1,30 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"slices"
+)
+
+// APIVersion is the API's major version, in GET /v1/info. It changes only
+// with a change an existing client cannot read (docs/api.md); additions
+// (a route, a field, a code, a capability) keep it.
+const APIVersion = 1
+
+// Capabilities are the features a server names in GET /v1/info beyond its
+// routes: a client that needs one checks for it, and treats a server that
+// names none as older than every one. A capability, once released, keeps
+// its meaning.
+var Capabilities = []string{
+	// error_codes: every error answer carries a code (ErrorBody, Codes).
+	"error_codes",
+}
+
+// capabilities is Capabilities, sorted, in a copy the caller may keep.
+func capabilities() []string {
+	out := slices.Clone(Capabilities)
+	slices.Sort(out)
+	return out
+}
 
 // Error codes: the stable "code" of every error answer (ErrorBody). A code
 // names what happened, so a caller branches on it rather than on the

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -158,6 +159,39 @@ func TestClientReadsTheCode(t *testing.T) {
 		var ae *Error
 		if !errors.As(err, &ae) || ae.held == nil || ae.held.ID != id {
 			t.Errorf("%s: %v, want held %s", path, err, id)
+		}
+	}
+}
+
+// /v1/info names the API version, the capabilities, and the routes the
+// listener that answered serves.
+func TestInfoNamesCapabilitiesAndRoutes(t *testing.T) {
+	f := newFixture(t, 0)
+	ctx := context.Background()
+	info, err := f.owner.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.API != APIVersion || !slices.Contains(info.Capabilities, "error_codes") || !slices.IsSorted(info.Capabilities) {
+		t.Errorf("info = api %d capabilities %v", info.API, info.Capabilities)
+	}
+	if !slices.Equal(info.Routes, Routes()) {
+		t.Errorf("private routes = %d, want all %d", len(info.Routes), len(Routes()))
+	}
+	for _, nodes := range []bool{false, true} {
+		pub := testClient(t, "", f.owner.Token)
+		hs := httptest.NewServer(withClient(NewServer(f.srv.Service(), PublicSurface(func() bool { return nodes })).Handler()))
+		pub.BaseURL = hs.URL
+		info, err := pub.Info(ctx)
+		hs.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rt := range routeTable {
+			want := rt.class == ClassPublic || (nodes && rt.class == ClassNode)
+			if got := slices.Contains(info.Routes, rt.pattern); got != want {
+				t.Errorf("public (nodes %v): %s listed %v, want %v", nodes, rt.pattern, got, want)
+			}
 		}
 	}
 }
