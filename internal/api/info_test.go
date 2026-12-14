@@ -17,7 +17,7 @@ func TestInfoReturnsRegistryDomainVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *info != (Info{Registry: "ghcr.io/example", Domain: "example.test", Version: "1.2.3"}) {
+	if info.Registry != "ghcr.io/example" || info.Domain != "example.test" || info.Version != "1.2.3" {
 		t.Errorf("info = %+v", info)
 	}
 	_, err = f.node.Info(ctx)

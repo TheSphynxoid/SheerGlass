@@ -207,7 +207,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		return
 	}
 	if errors.Is(err, errJoinTokenExpired) {
-		writeError(w, http.StatusUnauthorized, joinTokenExpiredMessage)
+		writeErrorCode(w, http.StatusUnauthorized, CodeJoinTokenExpired, joinTokenExpiredMessage)
 		return
 	}
 	var taken errNameTaken
@@ -648,7 +648,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		return s.track(ctx, tx, p.nodeID, p.actor(), rep)
 	})
 	if errors.Is(err, errKeyMoved) {
-		writeError(w, http.StatusConflict, "the node's key changed while this report was handled; send it again")
+		writeErrorCode(w, http.StatusConflict, CodeRetry, "the node's key changed while this report was handled; send it again")
 		return
 	}
 	if err != nil {

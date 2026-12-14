@@ -334,7 +334,7 @@ func TestRedeployRefusedWhenSpecMoved(t *testing.T) {
 	f.srv.Service().beforeDeployTx.Store(&hook)
 	_, err := f.owner.Redeploy(ctx, "galerie", RedeployRequest{DeploymentID: oldID}, false)
 	wantStatus(t, err, http.StatusConflict)
-	if err == nil || !strings.Contains(err.Error(), "changed since the redeploy was planned") {
-		t.Errorf("err = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "changed since the redeploy was planned") || CodeOf(err) != CodePlanChanged {
+		t.Errorf("err = %v (code %q)", err, CodeOf(err))
 	}
 }

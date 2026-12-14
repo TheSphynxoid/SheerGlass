@@ -1,7 +1,8 @@
 // Package api is the control plane HTTP JSON API served by sheerglassd on a
 // private address its owner chooses (such as a Tailscale IP), and the Client
 // used by the CLI (owner) and agents (nodes).
-// Field names are snake_case on the wire; errors are {"error": "..."}.
+// Field names are snake_case on the wire; errors are
+// {"error": "...", "code": "..."} (ErrorBody, docs/api.md).
 package api
 
 import (
@@ -28,9 +29,13 @@ type ServiceMetrics = telemetry.ServiceMetrics
 // time on one shared time axis, gaps null.
 type Series = telemetry.Series
 
-// ErrorBody is every error response.
+// ErrorBody is every error response. Error is for people and may be
+// reworded between releases; Code is the stable part a caller branches on
+// (one of the Code* constants, docs/api.md). A server before error codes
+// sends no code: a caller then has only the status and the text.
 type ErrorBody struct {
 	Error string `json:"error"`
+	Code  string `json:"code"`
 }
 
 // DeployRequest is the body of POST /v1/apps/{app}/deploy.
@@ -110,6 +115,16 @@ type Info struct {
 	Registry string `json:"registry"`
 	Domain   string `json:"domain"`
 	Version  string `json:"version"`
+	// API is the API's major version (APIVersion); 0 from a server
+	// older than it, which also sends no capabilities or routes.
+	API int `json:"api"`
+	// Capabilities names what this server supports beyond its routes
+	// (Capabilities), sorted.
+	Capabilities []string `json:"capabilities"`
+	// Routes is every route the listener that answered serves, as
+	// "METHOD /pattern": a client checks it before using a route newer
+	// than the server.
+	Routes []string `json:"routes"`
 }
 
 // DeploymentStatus answers GET /v1/deployments/{id}. State is "running",

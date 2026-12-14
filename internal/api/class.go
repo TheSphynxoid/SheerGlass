@@ -104,7 +104,7 @@ func guardNodes(s Surface, h http.HandlerFunc) http.HandlerFunc {
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.NodesOn() {
-			writeError(w, http.StatusNotFound, "not found")
+			unknownRoute(w)
 			return
 		}
 		h(w, r)

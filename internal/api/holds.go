@@ -200,7 +200,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string
 	if hostname != "" {
 		url = "https://" + hostname + url
 	}
-	writeJSON(w, http.StatusForbidden, map[string]string{"error": "approval_required", "approval_id": id, "approval_url": url})
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "approval_required", "code": CodeApprovalRequired, "approval_id": id, "approval_url": url})
 	return nil, false
 }
 
@@ -294,7 +294,7 @@ func holdAllowed(ctx context.Context, p authz.Principal, org, method, appID stri
 func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p principal, a Actor, id, method, hash string, gen int64, appID string,
 	now time.Time) bool {
 	refuse := func() bool {
-		writeError(w, http.StatusForbidden, holdRefused)
+		writeErrorCode(w, http.StatusForbidden, CodeApprovalRefused, holdRefused)
 		return false
 	}
 	h, err := s.st.Hold(ctx, id)

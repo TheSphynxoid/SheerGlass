@@ -154,6 +154,6 @@ func (s *Server) acceptKey(w http.ResponseWriter, r *http.Request, p principal, 
 		internalError(w, err)
 		return "", false
 	}
-	writeError(w, http.StatusBadRequest, ErrKeyProofRequired)
+	writeErrorCode(w, http.StatusBadRequest, CodeKeyProofRequired, ErrKeyProofRequired)
 	return "", false
 }

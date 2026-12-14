@@ -293,8 +293,18 @@ type service = Service
 // whose fields and helpers it reaches through embedding.
 type Server struct {
 	*service
-	mux    *http.ServeMux
-	public bool // a public surface: refuses a request without a client address
+	mux     *http.ServeMux
+	public  bool // a public surface: refuses a request without a client address
+	surface Surface
+	// served is the routes registered on mux, in routeTable's order.
+	served []servedRoute
+}
+
+// servedRoute is one route a Server registered; node marks a node route,
+// which a public surface answers only while its nodes are on.
+type servedRoute struct {
+	pattern string
+	node    bool
 }
 
 // New returns a Server over a new Service over opts.
@@ -316,7 +326,7 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 	if !surface.Valid() {
 		panic("api: NewServer: the zero Surface; use PrivateSurface or PublicSurface")
 	}
-	s := &Server{service: svc, public: surface.IsPublic()}
+	s := &Server{service: svc, public: surface.IsPublic(), surface: surface}
 	m := http.NewServeMux()
 	for _, rt := range routeTable {
 		checkClass(rt.pattern, rt.class)
@@ -328,10 +338,9 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 			h = guardNodes(surface, h)
 		}
 		m.HandleFunc(rt.pattern, h)
+		s.served = append(s.served, servedRoute{rt.pattern, rt.class == ClassNode})
 	}
-	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not found")
-	})
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { unknownRoute(w) })
 	s.mux = m
 	return s
 }
@@ -501,14 +510,29 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 	return Serve(ctx, addr, s.Handler())
 }
 
-// handleInfo serves the registry, domain and version (Service.Info).
+// handleInfo serves the registry, domain, version and capabilities
+// (Service.Info), and the routes this listener serves.
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request, p principal) {
 	info, err := s.Info(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
+	info.Routes = s.routes()
 	writeJSON(w, http.StatusOK, info)
+}
+
+// routes lists the routes s serves now, as "METHOD /pattern": its
+// surface's, the node routes on a public one only while they are on.
+func (s *Server) routes() []string {
+	var out []string
+	for _, rt := range s.served {
+		if rt.node && !s.surface.NodesOn() {
+			continue
+		}
+		out = append(out, rt.pattern)
+	}
+	return out
 }
 
 // Info returns a's organisation's registry, read from its current
@@ -524,7 +548,7 @@ func (s *Service) Info(ctx context.Context, a Actor) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	info := Info{Registry: snap.Registry, Version: s.version}
+	info := Info{Registry: snap.Registry, Version: s.version, API: APIVersion, Capabilities: capabilities()}
 	if a.Holds(authz.OrgRead) {
 		info.Domain = snap.Domain
 	}
@@ -697,21 +721,32 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeError sends {"error": msg}. Callers never put secret values in msg.
-func writeError(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, ErrorBody{Error: msg})
+// writeError sends {"error": msg, "code": ...} with status's general code.
+// Callers never put secret values in msg.
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeErrorCode(w, status, statusCode(status), msg)
+}
+
+// writeErrorCode is writeError with a specific code (Code*).
+func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, ErrorBody{Error: msg, Code: code})
 }
 
 // serviceError answers a service method's error (ErrorStatus).
 func serviceError(w http.ResponseWriter, err error) {
-	code, msg := ErrorStatus(err)
-	writeError(w, code, msg)
+	status, body := errorAnswer(err)
+	writeJSON(w, status, body)
 }
 
 // internalError hides store and other internal details from the client.
 func internalError(w http.ResponseWriter, err error) {
 	log.Printf("sheerglassd: api: %v", err)
 	writeError(w, http.StatusInternalServerError, "internal error")
+}
+
+// unknownRoute answers a path this listener serves no route for.
+func unknownRoute(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusNotFound, CodeUnknownRoute, "not found")
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {

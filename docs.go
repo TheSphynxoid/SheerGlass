@@ -8,7 +8,7 @@ import "embed"
 // Docs is the shipped documentation, at its paths in the repository.
 //
 //go:embed llms.txt README.md AGENTS.md LICENSE NOTICE
-//go:embed docs/agents.md docs/install.md docs/releasing.md docs/follow-ups.md
+//go:embed docs/agents.md docs/api.md docs/install.md docs/releasing.md docs/follow-ups.md
 //go:embed docs/runbooks/*.md
 //go:embed internal/spec/testdata/galerie.yaml
 var Docs embed.FS

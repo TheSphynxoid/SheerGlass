@@ -283,6 +283,9 @@ func wantStatus(t *testing.T, err error, code int) {
 	if ae.Message == "" {
 		t.Errorf("HTTP %d with empty error message", code)
 	}
+	if s := codeStatus(ae.Code); s != code {
+		t.Errorf("HTTP %d with code %q (of status %d)", code, ae.Code, s)
+	}
 }
 
 func TestDeployCreatesAssignmentAndAudit(t *testing.T) {

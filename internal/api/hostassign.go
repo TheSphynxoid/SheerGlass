@@ -200,7 +200,7 @@ func (s *Service) AssignHost(ctx context.Context, a Actor, host string, req Host
 		if now, err := orgBySlugIn(ctx, tx, req.Org); err != nil {
 			return err
 		} else if now.ID != o.ID {
-			return serviceErr(KindConflict, "organisation %s changed while %s was being assigned; assign it again", o.Slug, host)
+			return serviceErrCode(KindConflict, CodeRetry, "organisation %s changed while %s was being assigned; assign it again", o.Slug, host)
 		}
 		used, err := hostAppsStrictIn(ctx, s.systemScope(def).In(tx))
 		if err != nil {
