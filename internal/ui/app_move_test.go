@@ -281,6 +281,15 @@ func TestAppPageMovePlan(t *testing.T) {
 	if !appExists(t, f.secretsFixture, fixtureOrg, "shop") || len(f.auditOf(t, "app.move")) != before {
 		t.Fatal("an unticked confirmation moved the app")
 	}
+	// Unticked, on a digest of another plan: refused as changed (the box
+	// is judged on the plan shown), nothing moved.
+	stale := url.Values{"to": {"acme"}, "name": {"perline"}, "plan": {"sha256:" + strings.Repeat("0", 64)}}
+	if res, sb := f.hxPost(t, "/apps/shop/move", stale); res.StatusCode != http.StatusConflict || !strings.Contains(sb, "changed since it was planned") {
+		t.Errorf("unticked, another digest = %d %s", res.StatusCode, sb)
+	}
+	if !appExists(t, f.secretsFixture, fixtureOrg, "shop") || len(f.auditOf(t, "app.move")) != before {
+		t.Fatal("an unticked confirmation of another plan moved the app")
+	}
 	// A digest of another plan: refused by the service, nothing moved.
 	bad := url.Values{"to": {"acme"}, "name": {"perline"}, "plan": {"sha256:" + strings.Repeat("0", 64)}, "understand": {"yes"}}
 	if res, bb := f.hxPost(t, "/apps/shop/move", bad); res.StatusCode != http.StatusConflict || !strings.Contains(bb, "changed since it was planned") {

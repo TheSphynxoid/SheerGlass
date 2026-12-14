@@ -393,6 +393,10 @@ func hostChangeWord(action, to string) string {
 // whose "I understand" box is not ticked.
 const moveUnderstand = "the plan has warnings: tick \"I understand\" to confirm it; nothing was moved"
 
+// moveChanged is the refusal of an unticked confirmation whose plan is no
+// longer the one shown: the box is then judged on the plan the person saw.
+const moveChanged = "what this move does changed since it was planned; plan it again to see the new plan; nothing was moved"
+
 // moveApp carries out the plan the person confirmed (form: to, name, plan,
 // and understand when the plan warns). The app is then in the target, so
 // the answer is the result alone, with the way to the target: the app is
@@ -406,6 +410,12 @@ func (u *UI) moveApp(w http.ResponseWriter, r *http.Request, q *request) {
 		plan, err := u.svc.PlanMove(ctx, q.actor, app, api.MoveRequest{To: req.To, Name: req.Name})
 		if err != nil {
 			u.appRefused(w, r, q, app, "#app-move-notice", err)
+			return
+		}
+		// Only the plan the person saw may go without the box: a plan
+		// that changed since may warn where the shown one did not.
+		if plan.Digest != req.Plan {
+			u.appRefused(w, r, q, app, "#app-move-notice", &api.ServiceError{Kind: api.KindConflict, Message: moveChanged})
 			return
 		}
 		if len(plan.Warnings) > 0 {
