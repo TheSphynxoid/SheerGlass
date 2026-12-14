@@ -327,15 +327,28 @@ func TestSetSecretAndOthersRisk(t *testing.T) {
 	f := deployedGalerie(t)
 	acc := putMember(t, f.st, org, "vera", RoleAdmin, false)
 	a := agentOf(acc.ID)
-	set := func(app string) Risk {
+	setNamed := func(app, name string) Risk {
 		return assess(t, f, a, "SetSecret", held(t, "PUT", "PUT /v1/apps/{app}/secrets/{name}",
-			map[string]string{"app": app, "name": "X"}, nil, ValueRequest{Value: "s3cret"}))
+			map[string]string{"app": app, "name": name}, nil, ValueRequest{Value: "s3cret"}))
 	}
+	set := func(app string) Risk { return setNamed(app, "X") }
 	if r := set("galerie"); r.Risky || !slices.Equal(r.SecretFields, []string{"value"}) {
-		t.Errorf("a secret of an app: %+v", r)
+		t.Errorf("a first value of a secret nothing names: %+v", r)
 	}
 	if r := set("_platform"); !r.Risky {
 		t.Error("a platform secret is not risky")
+	}
+	// A new value of a secret the app's spec names, or one it already
+	// holds, is held: the secret may be where the app sends the others.
+	if r := setNamed("galerie", "SESSION_SECRET"); !r.Risky || !strings.Contains(r.Summary, "SESSION_SECRET") ||
+		!slices.Equal(r.SecretFields, []string{"value"}) {
+		t.Errorf("a secret the spec names: %+v", r)
+	}
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), "galerie", "HELD", "old", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if r := setNamed("galerie", "HELD"); !r.Risky {
+		t.Errorf("a secret the app holds: %+v", r)
 	}
 	for _, m := range []string{"RevealSecret", "CopyOut", "SetBackupSecret", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember",
 		"LeaveOrg", "SetDomain", "ResetDomain", "DeleteDNS", "CreateOrg"} {

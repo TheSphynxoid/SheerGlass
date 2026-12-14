@@ -988,7 +988,9 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `expired`, or `set` (a fill-in request that was answered).
 - **What is held.** An agent's request waits for approval when it:
   reveals a secret; sets a secret of the platform or a backup target, or
-  copies one secret into another; copies files out of a volume (`cp`);
+  copies one secret into another; sets a new value for a secret the app
+  already holds or its spec names (a first value of a secret nothing names
+  yet is not held); copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
@@ -1013,7 +1015,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   or its spec names one; for an app with no secrets they run without
   approval. An organisation that wants every env change held adds `SetEnv`
   and `ResetEnv` to its `agents.extra_risky` setting (see
-  `docs/install.md`).
+  `docs/install.md`). A secret can be such a host too, so an agent's new
+  value for a secret the app already uses is held the same way.
 - **What the agent does.** When the CLI is signed in as an agent
   (`login --agent`) it waits for you: it prints `approval needed: <url>` on
   stderr, asks every 3 seconds, and sends the same request again with the
