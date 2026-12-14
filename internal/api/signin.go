@@ -52,9 +52,13 @@ const (
 	totpConfirmed = 2
 )
 
+// actorAnonymous is the audit actor of an entry no account made (a refused
+// sign-in, an OAuth step before a sign-in).
+const actorAnonymous = "anonymous"
+
 // reservedNames are account names refused: they are, or look like, the
-// audit's own actors.
-var reservedNames = []string{"owner", "sheerglass", "system", "operator", "root"}
+// audit's own actors (TestFixedActorsReserved keeps every one listed).
+var reservedNames = []string{ActorOwner, ActorSystem, actorBox, actorAnonymous, "sheerglass", "operator", "root"}
 
 // dummyHash is an argon2id hash (of nothing anyone knows, with the pinned
 // parameters) checked against when the account named does not exist, so an
@@ -470,7 +474,7 @@ func (s *Service) auditSignInRefusal(ctx context.Context, name, addr, action, re
 	if identity.ValidSlug(name) {
 		target = name
 	}
-	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: "anonymous", Action: action, Target: target,
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actorAnonymous, Action: action, Target: target,
 		Data: map[string]any{"addr": addr, "reason": reason}})
 	return err
 }
