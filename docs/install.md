@@ -1611,13 +1611,15 @@ organisation, or moved into another organisation on the same nodes, by
 changing records only: see "Rename or move an app" in
 [docs/agents.md](agents.md). In short:
 
-- **The upgrade restarts nothing.** Migration 0022 records each app's
+- **The upgrade restarts no app container.** Migration 0022 records each app's
   data identity: the organisation and name its data was made under, set
   to what they are today (its organisation and name). Volume paths, the
   postgres role and database, backup tags and dump names, and the names
   of Docker objects an app makes later are read from it from now on,
-  never from the app's name, so they stay what they were. No container is
-  recreated, renamed or pulled by the upgrade, and no data moves.
+  never from the app's name, so they stay what they were. No app container
+  is recreated, renamed or pulled by the upgrade, and no data moves. With
+  telemetry on, `sg-otel` alone is recreated once, for a few seconds
+  (see **Telemetry** in "11. Settings"); with telemetry off nothing is.
 - **Renaming and moving.** `sheerglass apps rename` (`app.manage` on the
   organisation) and `sheerglass apps move` (the owner role in both
   organisations and the operator flag; never an agent), or the app page's
