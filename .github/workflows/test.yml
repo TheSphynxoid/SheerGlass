@@ -62,3 +62,23 @@ jobs:
       - run: go test -race -timeout 25m ./...
         env:
           CGO_ENABLED: "1"
+
+  # The tests tagged docker (internal/runtime/docker, internal/ingress)
+  # drive a real Docker daemon: the root code every node runs. The runner
+  # has Docker; the tests pull nginx:alpine and busybox, and remove only
+  # what they labelled.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet -tags docker ./internal/runtime/docker/ ./internal/ingress/
+      - run: go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/
