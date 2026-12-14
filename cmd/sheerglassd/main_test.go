@@ -555,6 +555,26 @@ func TestAPIUnderSameListener(t *testing.T) {
 	if res := get(assets.Path("app.css"), ""); res.StatusCode != http.StatusOK || res.Header.Get("Content-Security-Policy") == "" {
 		t.Errorf("GET app.css: %d", res.StatusCode)
 	}
+	// A browser that reached the API by a name other than the listen
+	// address (a rebound name) is refused; the same request by IP is not.
+	req, err := http.NewRequest(http.MethodGet, hs.URL+"/v1/info", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "rebind.example:8443"
+	req.Header.Set("Authorization", "Bearer "+box)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != http.StatusMisdirectedRequest {
+		t.Errorf("a browser's GET /v1/info by another name: %v %v", res, err)
+	} else {
+		res.Body.Close()
+	}
+	req.Host = ""
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != http.StatusOK {
+		t.Errorf("a browser's GET /v1/info by address: %v %v", res, err)
+	} else {
+		res.Body.Close()
+	}
 }
 
 // An M1 config that left values empty or zero (M1's "use the default") and
