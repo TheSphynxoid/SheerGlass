@@ -77,3 +77,28 @@ func TestSetNameParses(t *testing.T) {
 		t.Fatalf("old name left: %q", out)
 	}
 }
+
+// A rename keeps the spec's version: key as it was, before or after the
+// name, and a spec without one still reads as version 1.
+func TestSetNameKeepsTheVersion(t *testing.T) {
+	for _, in := range []string{
+		"version: 1\nname: galerie\nservices:\n  web:\n    image: example.net/web:1\n",
+		"name: galerie # the app\nversion: 1\nservices:\n  web:\n    image: example.net/web:1\n",
+		"name: galerie\nservices:\n  web:\n    image: example.net/web:1\n",
+	} {
+		out, err := SetName([]byte(in), "perline")
+		if err != nil {
+			t.Fatalf("%q: %v", in, err)
+		}
+		if want := strings.Replace(in, "galerie", "perline", 1); string(out) != want {
+			t.Errorf("SetName(%q) = %q, want %q", in, out, want)
+		}
+		a, err := Parse(out)
+		if err != nil {
+			t.Fatalf("%q: %v", out, err)
+		}
+		if wantV := strings.Contains(in, "version: 1"); (a.Version == 1) != wantV || (!wantV && a.Version != 0) {
+			t.Errorf("%q: version %d", out, a.Version)
+		}
+	}
+}
