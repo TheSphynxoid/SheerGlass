@@ -53,6 +53,12 @@ func (u *UI) platformShell(r *http.Request, q *request, title, active string) co
 
 // platformOverview is /platform.
 func (u *UI) platformOverview(w http.ResponseWriter, r *http.Request, q *request) {
+	u.platformOverviewWith(w, r, q, http.StatusOK, nil)
+}
+
+// platformOverviewWith renders the overview with a note or a refusal (of
+// setting a box secret).
+func (u *UI) platformOverviewWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice) {
 	ctx := r.Context()
 	orgs, err := u.svc.PlatformOrgs(ctx, q.actor)
 	if err != nil {
@@ -73,6 +79,7 @@ func (u *UI) platformOverview(w http.ResponseWriter, r *http.Request, q *request
 	p := pages.PlatformProps{
 		Layout: u.platformShell(r, q, "Platform", "platform"),
 		Orgs:   len(orgs), Accounts: len(accounts), Pending: pending, Missing: missing,
+		CSRF: q.csrf(), Notice: n,
 	}
 	// The release notice is read as the shell reads it: an orgReader (an
 	// operator of no organisation, or one reading the session's).
@@ -82,7 +89,7 @@ func (u *UI) platformOverview(w http.ResponseWriter, r *http.Request, q *request
 	if !p.Layout.PlatformOnly {
 		p.UpdateHref = "/settings/updates"
 	}
-	render(w, r, http.StatusOK, pages.PlatformOverview(p))
+	render(w, r, code, pages.PlatformOverview(p))
 }
 
 // stateCounts is the apps' states counted, "running 2, failed 1", in the

@@ -1,0 +1,251 @@
+package pages
+
+import (
+	"net/url"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// PlatformNodeRow is one node of the box: the organisations it is granted
+// to (by slug), the apps it holds (of every organisation), when its agent
+// last polled, and the organisations it could be granted to.
+type PlatformNodeRow struct {
+	Name      string
+	Orgs      []string
+	Apps      int
+	LastSeen  string
+	Grantable []OrgOption
+}
+
+// PlatformNodesProps is /platform/nodes and the answers of its actions.
+type PlatformNodesProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	Rows   []PlatformNodeRow
+	Notice *Notice
+}
+
+func platformNodePath(node, action string) string {
+	return "/platform/nodes/" + url.PathEscape(node) + "/" + action
+}
+
+// PlatformNodes lists every node with the organisations it is granted to;
+// each row's Actions grant it to another organisation or revoke one.
+templ PlatformNodes(p PlatformNodesProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Nodes", itoa(len(p.Rows)))
+		@SectionNotice(p.Notice, "platform")
+		<section class="panel" aria-labelledby="platform-nodes-h">
+			<h2 id="platform-nodes-h" class="section-title">Nodes and their organisations</h2>
+			<p class="panel-note">An organisation places its apps only on the nodes granted to it. A second organisation on a node needs an upgraded agent; a revoke is refused while the organisation still has apps, runs, imports or backups there.</p>
+			if len(p.Rows) == 0 {
+				<p class="panel-note">No node has joined.</p>
+			} else {
+				<div class="table-wrap">
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Node</th>
+							<th scope="col">Organisations</th>
+							<th scope="col">Apps</th>
+							<th scope="col">Last seen</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						for i, n := range p.Rows {
+							<tr>
+								<td><b>{ n.Name }</b></td>
+								<td>
+									if len(n.Orgs) == 0 {
+										<span class="cell-muted">none</span>
+									} else {
+										{ strings.Join(n.Orgs, ", ") }
+									}
+								</td>
+								<td>{ itoa(n.Apps) }</td>
+								<td class="cell-muted">{ n.LastSeen }</td>
+								<td class="cell-end">
+									if len(n.Grantable) > 0 || len(n.Orgs) > 0 {
+										@components.RowActions(rowDialog("node", i, "menu"), "Actions for "+n.Name) {
+											if len(n.Grantable) > 0 {
+												@components.ActionItem(rowDialog("node", i, "grant"), "Grant to an organisation…")
+											}
+											if len(n.Orgs) > 0 {
+												@components.ActionItem(rowDialog("node", i, "revoke"), "Revoke from an organisation…")
+											}
+										}
+									}
+									if len(n.Grantable) > 0 {
+										@components.Dialog(rowDialog("node", i, "grant"), "Grant "+n.Name) {
+											<form class="dialog-form" method="post" action={ templ.SafeURL(platformNodePath(n.Name, "grant")) }>
+												<input type="hidden" name="csrf" value={ p.CSRF }/>
+												<p class="modal-note">The organisation may place its apps on this node; its next deploy can use it. The platform log records the grant, and the organisation's own log names the node only.</p>
+												<label class="field">
+													<span class="label">Organisation</span>
+													<select class="input" name="org" required>
+														for _, o := range n.Grantable {
+															<option value={ o.Slug }>{ o.Name + " (" + o.Slug + ")" }</option>
+														}
+													</select>
+												</label>
+												@components.DialogButtons(rowDialog("node", i, "grant")) {
+													<button type="submit" class="btn btn-primary">Grant</button>
+												}
+											</form>
+										}
+									}
+									if len(n.Orgs) > 0 {
+										@components.Dialog(rowDialog("node", i, "revoke"), "Revoke "+n.Name) {
+											<form class="dialog-form" method="post" action={ templ.SafeURL(platformNodePath(n.Name, "revoke")) }>
+												<input type="hidden" name="csrf" value={ p.CSRF }/>
+												<p class="modal-note">The organisation can no longer place apps on this node. Refused while it still has apps, runs, imports or backups there, and for the default organisation's ingress or telemetry node.</p>
+												<label class="field">
+													<span class="label">Organisation</span>
+													<select class="input" name="org" required>
+														for _, o := range n.Orgs {
+															<option value={ o }>{ o }</option>
+														}
+													</select>
+												</label>
+												<label class="check">
+													<input type="checkbox" name="confirm" value="yes" required/>
+													<span>{ "Revoke " + n.Name + " from the organisation" }</span>
+												</label>
+												@components.DialogButtons(rowDialog("node", i, "revoke")) {
+													<button type="submit" class="btn btn-danger">Revoke</button>
+												}
+											</form>
+										}
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+				</div>
+			}
+		</section>
+	}
+}
+
+// PlatformHostRow is one assigned host: the organisation (a slug) holding
+// it, whether every name under it goes with it, and whether an app of that
+// organisation serves it.
+type PlatformHostRow struct {
+	Host               string
+	Subtree, InUse     bool
+	Org                string
+	Created, CreatedBy string
+}
+
+// PlatformHostsProps is /platform/hosts and the answers of its actions.
+type PlatformHostsProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	Rows   []PlatformHostRow
+	Orgs   []OrgOption
+	Notice *Notice
+}
+
+// PlatformHosts lists the hosts of the box's zones assigned to another
+// organisation, assigns one, and unassigns one.
+templ PlatformHosts(p PlatformHostsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Hosts", itoa(len(p.Rows)))
+		@SectionNotice(p.Notice, "platform")
+		<section class="panel" aria-labelledby="platform-hosts-h">
+			<div class="panel-head">
+				<h2 id="platform-hosts-h" class="section-title">Assigned hosts</h2>
+				<div class="panel-head-actions">
+					@components.RowActions("hosts-menu", "Actions for the assigned hosts") {
+						@components.ActionItem("host-assign", "Assign a host…")
+					}
+				</div>
+			</div>
+			<p class="panel-note">The box's zones are the default organisation's. Another organisation serves only the hosts assigned to it here; an unassign is refused while one of its apps serves the host.</p>
+			if len(p.Rows) == 0 {
+				<p class="panel-note">No host is assigned.</p>
+			} else {
+				<div class="table-wrap">
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Host</th>
+							<th scope="col">Organisation</th>
+							<th scope="col">In use</th>
+							<th scope="col">Assigned</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						for i, h := range p.Rows {
+							<tr>
+								<td>
+									<b>{ h.Host }</b>
+									if h.Subtree {
+										<div class="cell-sub">and every name under it</div>
+									}
+								</td>
+								<td>{ h.Org }</td>
+								<td>
+									if h.InUse {
+										@components.Badge(components.BadgeOK, "Served")
+									} else {
+										<span class="cell-muted">no</span>
+									}
+								</td>
+								<td class="cell-muted">{ h.Created + " by " + h.CreatedBy }</td>
+								<td class="cell-end">
+									@components.RowActions(rowDialog("host", i, "menu"), "Actions for "+h.Host) {
+										@components.ActionItem(rowDialog("host", i, "unassign"), "Unassign…")
+									}
+									@components.Dialog(rowDialog("host", i, "unassign"), "Unassign "+h.Host) {
+										<form class="dialog-form" method="post" action={ templ.SafeURL("/platform/hosts/" + url.PathEscape(h.Host) + "/unassign") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<p class="modal-note">{ h.Org + " can no longer serve this host. Refused while one of its apps serves it: change that app's domain first." }</p>
+											<label class="check">
+												<input type="checkbox" name="confirm" value="yes" required/>
+												<span>{ "Unassign " + h.Host }</span>
+											</label>
+											@components.DialogButtons(rowDialog("host", i, "unassign")) {
+												<button type="submit" class="btn btn-danger">Unassign</button>
+											}
+										</form>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+				</div>
+			}
+		</section>
+		@components.Dialog("host-assign", "Assign a host") {
+			<form class="dialog-form" method="post" action="/platform/hosts">
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<p class="modal-note">The host must lie in a zone the default organisation manages, and no app of the default organisation may serve it. Nothing is published until the organisation deploys an app on it.</p>
+				<label class="field">
+					<span class="label">Host</span>
+					<input class="input" type="text" name="host" required autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="shop.example.com"/>
+				</label>
+				<label class="check">
+					<input type="checkbox" name="subtree" value="yes"/>
+					<span>And every name under it</span>
+				</label>
+				<label class="field">
+					<span class="label">Organisation</span>
+					<select class="input" name="org" required>
+						for _, o := range p.Orgs {
+							<option value={ o.Slug }>{ o.Name + " (" + o.Slug + ")" }</option>
+						}
+					</select>
+				</label>
+				@components.DialogButtons("host-assign") {
+					<button type="submit" class="btn btn-primary">Assign</button>
+				}
+			</form>
+		}
+	}
+}

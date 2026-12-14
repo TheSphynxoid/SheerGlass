@@ -17,7 +17,8 @@ const platformLog = "_platform"
 
 // platformPages are the operator's GET pages (the org page names the
 // fixture's organisation).
-var platformPages = []string{"/platform", "/platform/orgs", "/platform/orgs/" + fixtureOrg, "/platform/accounts", "/platform/audit"}
+var platformPages = []string{"/platform", "/platform/orgs", "/platform/orgs/" + fixtureOrg, "/platform/accounts", "/platform/audit",
+	"/platform/nodes", "/platform/hosts"}
 
 // platformEntries are the platform log's entries with action.
 func (f *uiFixture) platformEntries(t *testing.T, action string) []audit.Entry {
@@ -76,7 +77,8 @@ func TestPlatformHiddenFromNonOperators(t *testing.T) {
 			t.Errorf("GET %s as a non-operator: status %d, want 404", p, res.StatusCode)
 		}
 	}
-	for _, p := range []string{"/platform/invites", "/platform/accounts/dana/operator", "/platform/accounts/dana/unlock", "/platform/accounts/dana/reset-totp"} {
+	for _, p := range []string{"/platform/invites", "/platform/accounts/dana/operator", "/platform/accounts/dana/unlock", "/platform/accounts/dana/reset-totp",
+		"/platform/nodes/box/grant", "/platform/nodes/box/revoke", "/platform/hosts", "/platform/hosts/x.example.com/unassign", "/platform/secrets"} {
 		res := f.post(t, p, url.Values{"reason": {"curious"}, "confirm": {"yes"}, "on": {"false"}})
 		if res.StatusCode != http.StatusNotFound {
 			t.Errorf("POST %s as a non-operator: status %d, want 404", p, res.StatusCode)

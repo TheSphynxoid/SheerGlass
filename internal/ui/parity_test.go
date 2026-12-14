@@ -106,6 +106,16 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/platform/accounts/{account}/unlock", APIHandler: "handleUnlockAccount", CLI: "platform accounts unlock"},
 	{UIRoute: "POST /platform/accounts/{account}/reset-totp", UIHandler: "platformResetTOTP", ServiceMethod: "ResetTOTP",
 		APIRoute: "POST /v1/platform/accounts/{account}/reset-totp", APIHandler: "handleResetTOTP", CLI: "platform accounts reset-totp"},
+	{UIRoute: "POST /platform/nodes/{node}/grant", UIHandler: "platformGrantNode", ServiceMethod: "GrantNode",
+		APIRoute: "PUT /v1/platform/nodes/{node}/grants/{org}", APIHandler: "handleGrantNode", CLI: "platform nodes grant"},
+	{UIRoute: "POST /platform/nodes/{node}/revoke", UIHandler: "platformRevokeNode", ServiceMethod: "RevokeNodeGrant",
+		APIRoute: "DELETE /v1/platform/nodes/{node}/grants/{org}", APIHandler: "handleRevokeNodeGrant", CLI: "platform nodes revoke"},
+	{UIRoute: "POST /platform/hosts", UIHandler: "platformAssignHost", ServiceMethod: "AssignHost",
+		APIRoute: "PUT /v1/platform/hosts/{host}", APIHandler: "handleAssignHost", CLI: "platform hosts assign"},
+	{UIRoute: "POST /platform/hosts/{host}/unassign", UIHandler: "platformUnassignHost", ServiceMethod: "UnassignHost",
+		APIRoute: "DELETE /v1/platform/hosts/{host}", APIHandler: "handleUnassignHost", CLI: "platform hosts unassign"},
+	{UIRoute: "POST /platform/secrets", UIHandler: "platformSetSecret", ServiceMethod: "SetPlatformSecret",
+		APIRoute: "PUT /v1/platform/secrets/{name}", APIHandler: "handleSetPlatformSecret", CLI: "platform secret set"},
 	{UIRoute: "POST /account/totp/rotate", UIHandler: "rotateTOTP", ServiceMethod: "RotateTOTP",
 		APIRoute: "POST /v1/account/totp/rotate", APIHandler: "handleRotateTOTP", CLI: "account rotate-totp"},
 	{UIRoute: "POST /account/totp/rotate/confirm", UIHandler: "confirmRotateTOTP", ServiceMethod: "ConfirmRotateTOTP",
@@ -200,6 +210,15 @@ var parityForm = map[string]url.Values{
 	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/unlock":     {"reason": {"locked out"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/reset-totp": {"reason": {"lost phone"}, "confirm": {"yes"}},
+	// The fixture's node and host: the grant exists already; the revoke is
+	// refused while the organisation uses the node; the host lies in no
+	// managed zone. Each answer is the page with its note or refusal.
+	"POST /platform/nodes/{node}/grant":    {"org": {"default"}},
+	"POST /platform/nodes/{node}/revoke":   {"org": {"default"}, "confirm": {"yes"}},
+	"POST /platform/hosts":                 {"host": {"shop.example.com"}, "org": {"default"}},
+	"POST /platform/hosts/{host}/unassign": {"confirm": {"yes"}},
+	// Not a box secret: refused, and the value is not echoed.
+	"POST /platform/secrets": {"name": {"NOT_A_BOX_SECRET"}, "value": {"platform-v4lue-0001"}},
 }
 
 // samplePath fills a route pattern's wildcards with sample values.

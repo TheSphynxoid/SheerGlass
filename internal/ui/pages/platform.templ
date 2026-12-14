@@ -23,12 +23,16 @@ type PlatformProps struct {
 	// seen; UpdateHref links to the Updates page (empty for an operator of
 	// no organisation, which has no such page).
 	Update, UpdateHref string
+	CSRF               string
+	// Notice is the answer to setting a box secret.
+	Notice *Notice
 }
 
 // PlatformOverview is /platform.
 templ PlatformOverview(p PlatformProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Platform", "")
+		@SectionNotice(p.Notice, "platform")
 		@components.Stats() {
 			@components.Stat("Organisations", itoa(p.Orgs), "")
 			@components.Stat("Accounts", itoa(p.Accounts), "")
@@ -69,5 +73,46 @@ templ PlatformOverview(p PlatformProps) {
 				<p class="panel-note">No newer release has been seen.</p>
 			}
 		</section>
+		@boxSecretsPanel(p.CSRF)
 	}
+}
+
+// boxSecretsPanel sets one of the box's own secrets: the tunnel token, or
+// the password of the backup target backup.self_target names. The value
+// is write-only: it is never shown, and the form is never filled back in.
+templ boxSecretsPanel(csrf string) {
+	<section class="panel" aria-labelledby="platform-secrets-h">
+		<div class="panel-head">
+			<h2 id="platform-secrets-h" class="section-title">Box secrets</h2>
+			<div class="panel-head-actions">
+				@components.RowActions("box-secrets-menu", "Actions for the box secrets") {
+					@components.ActionItem("box-secret-set", "Set a box secret…")
+				}
+			</div>
+		</div>
+		<p class="panel-note">
+			The box's own secrets live in the default organisation: the Cloudflare tunnel token (<code>TUNNEL_TOKEN</code>) and the password of the backup target <code>backup.self_target</code> names.
+			An organisation's own backup passwords are set on its Backups page. Values are never shown.
+		</p>
+		@components.Dialog("box-secret-set", "Set a box secret") {
+			<form class="dialog-form" method="post" action="/platform/secrets">
+				<input type="hidden" name="csrf" value={ csrf }/>
+				<p class="modal-note">Stores or replaces the value. It is not shown again, here or anywhere; the platform log records who set it, never the value.</p>
+				<label class="field">
+					<span class="label">Name</span>
+					<input class="input" type="text" name="name" required list="box-secret-names" autocapitalize="none" spellcheck="false" autocomplete="off"/>
+					<datalist id="box-secret-names">
+						<option value="TUNNEL_TOKEN"></option>
+					</datalist>
+				</label>
+				<label class="field">
+					<span class="label">Value</span>
+					<input class="input" type="password" name="value" required autocomplete="new-password" spellcheck="false"/>
+				</label>
+				@components.DialogButtons("box-secret-set") {
+					<button type="submit" class="btn btn-primary">Set</button>
+				}
+			</form>
+		}
+	</section>
 }

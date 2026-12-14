@@ -78,6 +78,8 @@ var readRoutes = map[string]string{
 	"GET /platform/orgs/{slug}":    "/platform/orgs/" + fixtureOrg,
 	"GET /platform/accounts":       "/platform/accounts",
 	"GET /platform/audit":          "/platform/audit",
+	"GET /platform/nodes":          "/platform/nodes",
+	"GET /platform/hosts":          "/platform/hosts",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep
@@ -495,6 +497,15 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /platform/accounts/{account}/operator":   {form: url.Values{"reason": {app}, "on": {"true"}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/unlock":     {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/reset-totp": {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
+		// Unknown nodes, organisations and hosts; a secret typed where a
+		// slip could put one (the organisation). A host is not a secret (a
+		// refusal quotes it): one that is no hostname.
+		"POST /platform/nodes/{node}/grant":    {path: "/platform/nodes/no-such-node/grant", form: url.Values{"org": {app}}},
+		"POST /platform/nodes/{node}/revoke":   {path: "/platform/nodes/no-such-node/revoke", form: url.Values{"org": {app}, "confirm": {"yes"}}},
+		"POST /platform/hosts":                 {form: url.Values{"host": {"Not A Host!"}, "org": {app}}},
+		"POST /platform/hosts/{host}/unassign": {path: "/platform/hosts/no-such.example.com/unassign", form: url.Values{"confirm": {"yes"}}},
+		// A bad name: the value typed is not echoed.
+		"POST /platform/secrets": {form: url.Values{"name": {"bad name!"}, "value": {app}}},
 	}
 }
 
