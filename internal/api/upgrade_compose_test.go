@@ -135,6 +135,36 @@ func kept(old, c model.Container) bool {
 // order, each kept as it runs (kept), with the same config-hash label,
 // prior hash and build version; except is a set of names allowed to
 // change their config.
+// otelMoved checks that sg-otel of a, if any, joins the networks it joined in
+// before and receives OTLP on each of its app networks, then copies a's
+// config file and hashes onto before's sg-otel, so that what else of it
+// moved still shows when the two are compared.
+func otelMoved(t *testing.T, what string, before, a *model.Assignment) {
+	t.Helper()
+	i := slices.IndexFunc(before.Containers, func(c model.Container) bool { return c.Name == telemetry.OtelName })
+	n, ok := container(a, telemetry.OtelName)
+	if i < 0 || !ok {
+		return
+	}
+	o := &before.Containers[i]
+	if !slices.Equal(o.Networks, n.Networks) {
+		t.Errorf("%s: sg-otel joins %v, joined %v", what, n.Networks, o.Networks)
+	}
+	var conf string
+	for _, f := range n.Files {
+		conf += string(f.Content)
+	}
+	for _, nw := range n.Networks {
+		if nw != telemetry.Network && !strings.Contains(conf, "sg-otel."+nw+":4318") {
+			t.Errorf("%s: sg-otel receives no OTLP on %s:\n%s", what, nw, conf)
+		}
+	}
+	o.Files = slices.Clone(n.Files)
+	o.ConfigHash, o.PriorHash = n.ConfigHash, n.PriorHash
+	o.Labels = maps.Clone(o.Labels)
+	o.Labels[resolve.LabelConfigHash] = n.Labels[resolve.LabelConfigHash]
+}
+
 func sameContainers(t *testing.T, what string, before, a *model.Assignment, except map[string]bool) {
 	t.Helper()
 	bn, an := containerNames(before), containerNames(a)
@@ -161,11 +191,13 @@ func sameContainers(t *testing.T, what string, before, a *model.Assignment, exce
 	}
 }
 
-// The upgrade to A2b touches nothing running: migration 0021 over a
-// v0.15.3 database, then the first composition of every node, gives every
-// node the assignment it had (the same containers, hashes, networks,
-// volumes and Caddy config) and raises no generation; and a deploy of an
-// unchanged app afterwards recreates and renames nothing.
+// The upgrade to A2b touches nothing running but sg-otel: migration 0021
+// over a v0.15.3 database, then the first composition of every node, gives
+// every node the assignment it had (the same containers, hashes, networks,
+// volumes and Caddy config) but sg-otel's config file and hashes (it now
+// receives each app network's OTLP on that network), and raises no
+// generation but the telemetry node's, once; and a deploy of an unchanged
+// app afterwards recreates and renames nothing.
 func TestUpgradeRecreatesNothing(t *testing.T) {
 	st, svc, vault := openV0153(t)
 	ctx := context.Background()
@@ -229,7 +261,12 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 	for _, id := range ids {
 		what := "compose of " + id
 		old, a := plainView(before[id]), plainView(fresh[id])
-		sameContainers(t, what, &old, &a, nil)
+		// sg-otel is the exception: since v0.16.1 its config receives
+		// each app network's OTLP on that network and stamps it with the
+		// network's app, so its config file (and with it its hash) moves
+		// once. Only those may move; the rest of it is checked as stored.
+		otelMoved(t, what, &old, &a)
+		sameContainers(t, what, &old, &a, map[string]bool{telemetry.OtelName: true})
 		for _, p := range []struct {
 			part     string
 			old, new any
@@ -255,20 +292,30 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 		}
 	}
 
-	// What sheerglassd runs at start raises no generation.
+	// What sheerglassd runs at start raises no generation but the box's
+	// (the telemetry node), whose sg-otel it recreates for its new config;
+	// nothing else.
 	es, err := svc.RecomposeStale(ctx, org)
-	if err != nil || len(es) != 0 {
-		t.Errorf("RecomposeStale after the upgrade: %+v, %v; want no change", es, err)
+	if err != nil || len(es) != 1 || es[0].Node != "box" || !slices.Equal(es[0].Recreated, []string{telemetry.OtelName}) ||
+		len(es[0].Started)+len(es[0].Removed)+len(es[0].Updated) != 0 {
+		t.Errorf("RecomposeStale after the upgrade: %+v, %v; want sg-otel recreated on box and nothing else", es, err)
 	}
 	if err := svc.ResealAll(ctx); err != nil {
 		t.Errorf("ResealAll after the upgrade: %v", err)
 	}
 	after, gensAfter := storedNodes(t, st)
-	if !maps.Equal(gens, gensAfter) {
-		t.Errorf("generations %v -> %v at the first start", gens, gensAfter)
+	for id, g := range gens {
+		want := g
+		if id == box {
+			want++
+		}
+		if gensAfter[id] != want {
+			t.Errorf("generations %v -> %v at the first start; want only box's raised, once", gens, gensAfter)
+		}
 	}
 	for _, id := range ids {
 		o, a := plainView(before[id]), plainView(after[id])
+		otelMoved(t, "first start of "+id, &o, &a)
 		if same, err := sameAssignment(&o, &a); err != nil || !same {
 			t.Errorf("stored assignment of %s changed at the first start", id)
 		}
@@ -296,6 +343,10 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 		for _, id := range ids {
 			o, a := plainView(before[id]), plainView(redeployed[id])
 			what := "redeploy of " + app + " on " + id
+			// sg-otel as the first start left it: a redeploy moves it no
+			// further.
+			started := plainView(after[id])
+			otelMoved(t, what, &o, &started)
 			sameContainers(t, what, &o, &a, except)
 			for _, p := range []struct {
 				part     string

@@ -572,8 +572,29 @@ func TestPlatformKeepsItsDeploymentOnOtherOrgsDeploy(t *testing.T) {
 		t.Errorf("platform parts %v, were %v", after, before)
 	}
 	for n, was := range before {
+		// sg-otel's config names every app network it receives OTLP on,
+		// so acme's new network moves its hash; it keeps its deployment.
+		if n == telemetry.OtelName && after[n][0] == was[0] {
+			continue
+		}
 		if after[n] != was {
 			t.Errorf("%s after acme's deploy: label, hash %v; were %v", n, after[n], was)
+		}
+	}
+	otel, _ := container(a1, telemetry.OtelName)
+	var conf string
+	for _, f := range otel.Files {
+		conf += string(f.Content)
+	}
+	for _, n := range a1.Networks {
+		if n.Labels[resolve.LabelOrg] != acme.ID {
+			continue
+		}
+		if !slices.Contains(otel.Networks, n.Name) {
+			t.Errorf("sg-otel joins %v, not acme's %s", otel.Networks, n.Name)
+		}
+		if !strings.Contains(conf, "sg-otel."+n.Name+":4318") || !strings.Contains(conf, "value: "+acme.ID+"\n") {
+			t.Errorf("sg-otel's config does not receive and stamp acme's %s:\n%s", n.Name, conf)
 		}
 	}
 	for _, c := range a1.Containers {
