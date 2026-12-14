@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -114,7 +115,14 @@ type Self struct {
 	Record func(ctx context.Context, r Result) error
 	Now    func() time.Time
 	Logf   func(format string, args ...any)
+
+	pruneMu   sync.Mutex
+	lastPrune map[string]time.Time // by repoKey; since this process started
 }
+
+// SelfPruneEvery is how often the control plane prunes its target's
+// repository after a backup (the first backup after a start prunes too).
+const SelfPruneEvery = 7 * 24 * time.Hour
 
 func (s *Self) now() time.Time {
 	if s.Now != nil {
@@ -185,12 +193,33 @@ func (s *Self) backup(ctx context.Context, t model.BackupTarget) (int64, error) 
 	if err := s.Restic.Retain(ctx, t, tags); err != nil {
 		return 0, err
 	}
+	s.prune(ctx, t)
 	// A backup the recovery key cannot open is no use once the box is
 	// lost: the run fails until the repository has the recovery key.
 	if err := s.ensureRecoveryKey(ctx, t, dir); err != nil {
 		return 0, err
 	}
 	return s.Restic.Size(ctx, t, tags)
+}
+
+// prune prunes t's repository when it was not pruned within
+// SelfPruneEvery. A failure is logged, not the backup's: the snapshot is
+// stored, and the next backup tries again.
+func (s *Self) prune(ctx context.Context, t model.BackupTarget) {
+	rk := s.Restic.keyOf(t)
+	s.pruneMu.Lock()
+	defer s.pruneMu.Unlock()
+	if last, ok := s.lastPrune[rk]; ok && s.now().Sub(last) < SelfPruneEvery && !s.now().Before(last) {
+		return
+	}
+	if err := s.Restic.Prune(ctx, t); err != nil {
+		s.logf("sheerglassd: prune of target %s failed: %s", t.Name, scrub(err, t.Password))
+		return
+	}
+	if s.lastPrune == nil {
+		s.lastPrune = map[string]time.Time{}
+	}
+	s.lastPrune[rk] = s.now()
 }
 
 // Run backs the state up on schedule (a standard cron expression, local

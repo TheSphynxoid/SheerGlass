@@ -2,9 +2,12 @@ package backup
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -30,10 +33,11 @@ func volumeDir(dataRoot string, j model.BackupJob) (string, error) {
 	return volume.Dir(dataRoot, model.VolumeSpec{Name: j.App + "/" + j.Resource, Path: j.Path})
 }
 
-// backupTo backs j up to t, then applies retention and measures the
-// resource's snapshots. It returns the size.
+// backupTo backs j up to t, then applies retention (without a prune; see
+// Restic.Retain) and returns the resource's size on t (see size).
 func (s *Scheduler) backupTo(ctx context.Context, j model.BackupJob, t model.BackupTarget) (int64, error) {
 	tags := jobTags(j)
+	var added int64
 	switch j.Kind {
 	case model.BackupPostgres:
 		if err := s.Restic.Ensure(ctx, t); err != nil {
@@ -44,7 +48,9 @@ func (s *Scheduler) backupTo(ctx context.Context, j model.BackupJob, t model.Bac
 				return s.Exec.Exec(ctx, j.Container, []string{"pg_dump", "-Fc", "-U", j.User, j.Database}, w)
 			},
 			func(ctx context.Context, r io.Reader) error {
-				return s.Restic.Run(ctx, t, []string{"backup", "--stdin", "--stdin-filename", dumpName(j), "--tag", tags}, r, nil)
+				var err error
+				added, err = s.Restic.Backup(ctx, t, []string{"--stdin", "--stdin-filename", dumpName(j), "--tag", tags}, r)
+				return err
 			})
 		if err != nil {
 			return 0, err
@@ -54,7 +60,7 @@ func (s *Scheduler) backupTo(ctx context.Context, j model.BackupJob, t model.Bac
 		if err != nil {
 			return 0, err
 		}
-		if err := s.Restic.Run(ctx, t, []string{"backup", dir, "--tag", tags}, nil, nil); err != nil {
+		if added, err = s.Restic.Backup(ctx, t, []string{dir, "--tag", tags}, nil); err != nil {
 			return 0, err
 		}
 	default:
@@ -63,7 +69,62 @@ func (s *Scheduler) backupTo(ctx context.Context, j model.BackupJob, t model.Bac
 	if err := s.Restic.Retain(ctx, t, tags); err != nil {
 		return 0, err
 	}
-	return s.Restic.Size(ctx, t, tags)
+	return s.size(ctx, j, t, added)
+}
+
+// SizeEvery is how often a resource's size on a target is measured again
+// with restic stats, which walks every retained snapshot of the resource.
+// Between measurements each backup adds what restic says it added (an
+// overestimate until the weekly prune, as the repository itself is).
+const SizeEvery = 7 * 24 * time.Hour
+
+// size is j's size on t after a backup that added added bytes: measured
+// (restic stats) on the first backup and every SizeEvery, else the last
+// measurement plus what each backup added since.
+func (s *Scheduler) size(ctx context.Context, j model.BackupJob, t model.BackupTarget, added int64) (int64, error) {
+	st := s.stateOf(key(j))
+	rk := s.Restic.keyOf(t)
+	ss := st.Sizes[rk]
+	if ss != nil && s.now().Sub(ss.At) < SizeEvery && !s.now().Before(ss.At) {
+		ss.Added += added
+		return ss.Measured + ss.Added, nil
+	}
+	n, err := s.Restic.Size(ctx, t, jobTags(j))
+	if err != nil {
+		return 0, err
+	}
+	if st.Sizes == nil {
+		st.Sizes = map[string]*sizeState{}
+	}
+	st.Sizes[rk] = &sizeState{Measured: n, At: s.now()}
+	return n, nil
+}
+
+// sizeState is a job's size on one repository: the last measurement, when
+// it was taken, and what backups added since.
+type sizeState struct {
+	Measured int64     `json:"measured"`
+	Added    int64     `json:"added"`
+	At       time.Time `json:"at"`
+}
+
+// repoKey names a repository in the state file and in the scheduler's
+// maps: a hash of it, never the repository itself, which may carry
+// credentials (user:password@host).
+func repoKey(repo string) string {
+	sum := sha256.Sum256([]byte(repo))
+	return "repo:" + hex.EncodeToString(sum[:8])
+}
+
+// keyOf is repoKey of t's repository. A repository Repo refuses (a
+// relative path leaving the data root) gets a key of its own target's
+// name; every command on it fails anyway.
+func (r *Restic) keyOf(t model.BackupTarget) string {
+	repo, err := r.Repo(t)
+	if err != nil {
+		return repoKey("invalid:" + t.Name)
+	}
+	return repoKey(repo)
 }
 
 // errConsumerDone ends a producer still writing after its consumer failed.

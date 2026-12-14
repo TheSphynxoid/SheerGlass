@@ -20,8 +20,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
@@ -42,6 +44,16 @@ const DefaultResticPath = "restic"
 
 // Retention is applied after each successful backup.
 var Retention = []string{"--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6"}
+
+// DefaultRetryLock is how long a restic command waits for a lock another
+// process holds on its repository (restic --retry-lock) before it fails.
+// Several nodes and the control plane may share one repository: a backup
+// waits out another's forget, prune or check, and those wait out backups.
+const DefaultRetryLock = time.Hour
+
+// MinRetryLockVersion is the first restic that has --retry-lock. Older
+// ones run without it, failing at once on a lock another holds.
+var MinRetryLockVersion = [2]int{0, 16}
 
 // Tags is the restic tag list naming one resource's snapshots.
 func Tags(org, app, resource string) string {
@@ -140,9 +152,94 @@ type Restic struct {
 	Runner Runner
 	// DataRoot is where relative repository paths lie.
 	DataRoot string
+	// RetryLock is how long a command waits for a lock another holds
+	// (DefaultRetryLock when 0; negative never waits). It is passed only
+	// to a restic that has the flag (see Version).
+	RetryLock time.Duration
 
 	mu    sync.Mutex
 	ready map[string]bool // repositories known to exist
+
+	versionOnce sync.Once
+	version     [2]int // major, minor; zero when unknown
+}
+
+// Version is the restic binary's major and minor version, read once with
+// `restic version`; ok is false when it cannot be run or read.
+func (r *Restic) Version(ctx context.Context) (v [2]int, ok bool) {
+	r.versionOnce.Do(func() {
+		var out bytes.Buffer
+		if err := r.Runner.Run(ctx, Cmd{Args: []string{"version"}, Stdout: &out}); err != nil {
+			return
+		}
+		r.version, _ = parseVersion(out.String())
+	})
+	return r.version, r.version != [2]int{}
+}
+
+// VersionWarning is what to log when restic is too old for repositories
+// several nodes share (or its version cannot be read); "" when it is not.
+func (r *Restic) VersionWarning(ctx context.Context) string {
+	v, ok := r.Version(ctx)
+	switch {
+	case !ok:
+		return "restic's version could not be read, so its commands run without --retry-lock: " +
+			"a backup to a repository another node is pruning or checking fails at once"
+	case !versionAtLeast(v, MinRetryLockVersion):
+		return fmt.Sprintf("restic %d.%d has no --retry-lock: a backup to a repository another node is "+
+			"pruning or checking fails at once; install restic %d.%d or later",
+			v[0], v[1], MinRetryLockVersion[0], MinRetryLockVersion[1])
+	}
+	return ""
+}
+
+// parseVersion reads "restic 0.16.4 compiled with ..." (or a bare
+// "0.16.4").
+func parseVersion(s string) ([2]int, bool) {
+	f := strings.Fields(s)
+	if len(f) > 0 && f[0] == "restic" {
+		f = f[1:]
+	}
+	if len(f) == 0 {
+		return [2]int{}, false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(f[0], "v"), ".", 3)
+	if len(parts) < 2 {
+		return [2]int{}, false
+	}
+	var v [2]int
+	for i := range v {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return [2]int{}, false
+		}
+		v[i] = n
+	}
+	if v == [2]int{} {
+		return [2]int{}, false
+	}
+	return v, true
+}
+
+// versionAtLeast reports whether v is min or later.
+func versionAtLeast(v, min [2]int) bool {
+	return v[0] > min[0] || v[0] == min[0] && v[1] >= min[1]
+}
+
+// lockArgs are the flags every command but `version` gets: --retry-lock
+// when restic has it.
+func (r *Restic) lockArgs(ctx context.Context) []string {
+	wait := r.RetryLock
+	if wait == 0 {
+		wait = DefaultRetryLock
+	}
+	if wait < 0 {
+		return nil
+	}
+	if v, ok := r.Version(ctx); !ok || !versionAtLeast(v, MinRetryLockVersion) {
+		return nil
+	}
+	return []string{"--retry-lock", wait.String()}
 }
 
 // Repo is t's repository: its URL, or its path (relative paths under
@@ -186,6 +283,9 @@ func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, s
 	if err != nil {
 		return err
 	}
+	if extra := r.lockArgs(ctx); len(extra) > 0 {
+		args = append(append([]string(nil), args...), extra...)
+	}
 	err = r.Runner.Run(ctx, Cmd{Args: args, Env: map[string]string{"RESTIC_REPOSITORY": repo, "RESTIC_PASSWORD": t.Password},
 		Stdin: stdin, Stdout: stdout})
 	if err == nil {
@@ -220,10 +320,94 @@ func (r *Restic) Ensure(ctx context.Context, t model.BackupTarget) error {
 	return nil
 }
 
-// Retain forgets the resource's snapshots outside Retention and prunes.
+// Retain forgets the resource's snapshots outside Retention. It does not
+// prune: a prune works over the whole repository (every snapshot of every
+// resource, on every node sharing it) under an exclusive lock, so it runs
+// once a week per repository (Prune), not after every backup.
 func (r *Restic) Retain(ctx context.Context, t model.BackupTarget, tags string) error {
 	args := append([]string{"forget", "--tag", tags}, Retention...)
-	return r.Run(ctx, t, append(args, "--prune"), nil, nil)
+	return r.Run(ctx, t, args, nil, nil)
+}
+
+// Prune removes the data no snapshot of t's repository uses any more.
+func (r *Restic) Prune(ctx context.Context, t model.BackupTarget) error {
+	return r.Run(ctx, t, []string{"prune"}, nil, nil)
+}
+
+// Backup runs `restic backup` with args (the paths, or --stdin and its
+// file name, and the tags) and returns the bytes it added to the
+// repository, read from restic's JSON summary (0 when restic printed none).
+func (r *Restic) Backup(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader) (int64, error) {
+	var sum summaryWriter
+	full := append([]string{"backup", "--json", "--quiet"}, args...)
+	if err := r.Run(ctx, t, full, stdin, &sum); err != nil {
+		return 0, err
+	}
+	return sum.added(), nil
+}
+
+// maxJSONLine bounds the line summaryWriter holds while it waits for its
+// end; a longer line is skipped.
+const maxJSONLine = 64 << 10
+
+// summaryWriter reads `restic backup --json` output line by line and keeps
+// the summary's added bytes, holding at most one line.
+type summaryWriter struct {
+	line                  []byte
+	skipping              bool
+	dataAdded, dataPacked int64
+}
+
+func (w *summaryWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		chunk := p
+		if i >= 0 {
+			chunk = p[:i]
+		}
+		if !w.skipping {
+			if len(w.line)+len(chunk) > maxJSONLine {
+				w.skipping, w.line = true, w.line[:0]
+			} else {
+				w.line = append(w.line, chunk...)
+			}
+		}
+		if i < 0 {
+			break
+		}
+		if !w.skipping {
+			w.parse(w.line)
+		}
+		w.line, w.skipping = w.line[:0], false
+		p = p[i+1:]
+	}
+	return n, nil
+}
+
+func (w *summaryWriter) parse(line []byte) {
+	var m struct {
+		Type            string `json:"message_type"`
+		DataAdded       int64  `json:"data_added"`
+		DataAddedPacked int64  `json:"data_added_packed"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(line), &m) != nil || m.Type != "summary" {
+		return
+	}
+	w.dataAdded, w.dataPacked = m.DataAdded, m.DataAddedPacked
+}
+
+// added is what the summary says the backup added: the packed size where
+// restic reports it (0.17 and later), else the uncompressed one.
+func (w *summaryWriter) added() int64 {
+	if len(w.line) > 0 && !w.skipping { // a last line without its newline
+		w.parse(w.line)
+		w.line = w.line[:0]
+	}
+	if w.dataPacked > 0 {
+		return w.dataPacked
+	}
+	return w.dataAdded
 }
 
 // Size is the repository space the resource's snapshots take.

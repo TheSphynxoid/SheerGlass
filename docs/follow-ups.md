@@ -256,6 +256,18 @@ listed.
   spec names no `backup.offbox` is copied off the box whenever the default
   is set; only `backup.off` stops it, which also stops the local backup.
   Fix: a spec value such as `backup.offbox: none`.
+- **Every node prunes a shared repository.** Each node (and the control
+  plane) prunes each repository it backs up to once a week, so two nodes
+  on one target prune it twice; the second prune has little to remove but
+  still reads every snapshot's tree. Fix: the control plane names one node
+  (or itself) as the pruner of each target in the assignment.
+- **A failed prune is only logged.** The snapshots are stored, and the next
+  week's prune tries again, but nothing shows on the Backups page while a
+  repository's unused data grows. Fix: report prunes as results of the
+  repository and show the last one per target.
+- **The restic version is only logged.** An agent with a restic older than
+  0.16 warns at start; the control plane does not know. Fix: report it with
+  the node's facts and warn in `sheerglass status`.
 - **The recovery key's restic key is never removed.** Rotating the master
   key (not possible today) would leave the old derived key on the state
   repository. Fix: remove it with `restic key remove` when rotation lands.
