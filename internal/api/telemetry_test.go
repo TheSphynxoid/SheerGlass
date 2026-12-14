@@ -275,7 +275,7 @@ func TestMetricsNeedTelemetry(t *testing.T) {
 // A metrics store that does not answer is a bad gateway.
 func TestMetricsStoreFailureIsBadGateway(t *testing.T) {
 	conf := telemetryConf
-	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
+	conf.VMPort, conf.VLPort = closedPorts(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
 	deployGalerie(t, f) // an app with no containers recorded asks nothing
 	if _, err := f.owner.Metrics(context.Background(), "galerie"); !isStatus(err, http.StatusBadGateway) {
@@ -287,7 +287,7 @@ func TestMetricsStoreFailureIsBadGateway(t *testing.T) {
 // telemetry node instead, saying so.
 func TestFollowStoreDownReadsTheNode(t *testing.T) {
 	conf := telemetryConf
-	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
+	conf.VMPort, conf.VLPort = closedPorts(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
 	// An app with no containers recorded asks nothing.
 	deployGalerie(t, f)
@@ -305,15 +305,22 @@ func TestFollowStoreDownReadsTheNode(t *testing.T) {
 	}
 }
 
-func closedPort(t *testing.T) int {
+// closedPorts are two ports nothing listens on, never the same one: both
+// listeners stay open until both ports are picked, so the system cannot
+// hand the first one out again (two picks closed in turn sometimes got
+// the same port, which the settings refuse).
+func closedPorts(t *testing.T) (int, int) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var ports [2]int
+	for i := range ports {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		ports[i] = ln.Addr().(*net.TCPAddr).Port
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
-	return port
+	return ports[0], ports[1]
 }
 
 func isStatus(err error, code int) bool {

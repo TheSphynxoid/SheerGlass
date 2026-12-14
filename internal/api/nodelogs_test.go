@@ -638,7 +638,7 @@ func TestLogsTelemetryOnMixesStoreAndOtherNodes(t *testing.T) {
 
 func TestLogsStoreDownFallsBackToNode(t *testing.T) {
 	conf := telemetryConf
-	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
+	conf.VMPort, conf.VLPort = closedPorts(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
 	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
 		t.Fatal(err)
