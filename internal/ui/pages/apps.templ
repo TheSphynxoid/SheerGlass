@@ -18,12 +18,33 @@ type AppsRow struct {
 type AppsProps struct {
 	Layout components.LayoutProps
 	Rows   []AppsRow
+	CSRF   string
+	// CanDeploy offers Deploy a spec; Deploy, when set, is its dialog
+	// shown open (a preview or a refusal).
+	CanDeploy bool
+	Deploy    *DeployDialogView
 }
 
 // Apps lists the org's apps, one row each.
 templ Apps(p AppsProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("Apps", "")
+		<div class="page-head-row">
+			@components.PageHeader("Apps", "")
+			if p.CanDeploy {
+				<div class="page-head-actions">
+					@components.RowActions("apps-actions-menu", "Actions for the apps") {
+						@components.ActionItem(DeployDialogID, "Deploy a spec…")
+					}
+				</div>
+			}
+		</div>
+		if p.CanDeploy {
+			if p.Deploy != nil {
+				@DeployDialog(*p.Deploy)
+			} else {
+				@DeployDialog(DeployDialogView{CSRF: p.CSRF, Action: NewDeployPath})
+			}
+		}
 		if len(p.Rows) == 0 {
 			@components.Empty("box", "No apps yet", "Deploy one with sheerglass deploy; it shows up here.")
 		} else {

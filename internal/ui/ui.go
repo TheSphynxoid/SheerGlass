@@ -291,6 +291,16 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/backups/check", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).backupCheck},
 	{Route{http.MethodPost, "/apps/{app}/redeploy/preview", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).redeployPreview},
 	{Route{http.MethodPost, "/apps/{app}/redeploy", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).redeploy},
+	// A new spec: previewed, then deployed once its preview is confirmed.
+	// From the Apps page the spec names the app (an organisation act: the
+	// app may be new).
+	{Route{http.MethodPost, "/apps/{app}/deploy", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deployApp},
+	{Route{http.MethodPost, "/deploy", api.ClassPublic}, action, needsOrg(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deployNew},
+	// A one-off command in a service; an import into a resource; files
+	// copied out of a volume (secrets.read: a volume may hold keys).
+	{Route{http.MethodPost, "/apps/{app}/runs", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).startRun},
+	{Route{http.MethodPost, "/apps/{app}/resources/{resource}/import", api.ClassPublic}, action, needsApp(authz.DataImport, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).importResource},
+	{Route{http.MethodPost, "/apps/{app}/volumes/{volume}/copy", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).copyOut},
 	{Route{http.MethodPost, "/apps/{app}/domains/preview", api.ClassPublic}, action, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).domainPreview},
 	{Route{http.MethodPost, "/apps/{app}/domains", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setDomain},
 	{Route{http.MethodPost, "/apps/{app}/domains/reset", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetDomain},

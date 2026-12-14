@@ -72,6 +72,16 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/apps/{app}/redeploy", APIHandler: "handleRedeploy", CLI: "redeploy"},
 	{UIRoute: "POST /backups/secrets", UIHandler: "backupsSetSecret", ServiceMethod: "SetBackupSecret",
 		APIRoute: "PUT /v1/backups/secrets/{name}", APIHandler: "handleSetBackupSecret", CLI: "backup secret set"},
+	{UIRoute: "POST /apps/{app}/deploy", UIHandler: "deployApp", ServiceMethod: "Deploy",
+		APIRoute: "POST /v1/apps/{app}/deploy", APIHandler: "handleDeploy", CLI: "deploy"},
+	{UIRoute: "POST /deploy", UIHandler: "deployNew", ServiceMethod: "Deploy",
+		APIRoute: "POST /v1/apps/{app}/deploy", APIHandler: "handleDeploy", CLI: "deploy"},
+	{UIRoute: "POST /apps/{app}/runs", UIHandler: "startRun", ServiceMethod: "StartRun",
+		APIRoute: "POST /v1/apps/{app}/runs", APIHandler: "handleStartRun", CLI: "run"},
+	{UIRoute: "POST /apps/{app}/resources/{resource}/import", UIHandler: "importResource", ServiceMethod: "Import",
+		APIRoute: "POST /v1/apps/{app}/resources/{resource}/import", APIHandler: "handleImport", CLI: "resource import"},
+	{UIRoute: "POST /apps/{app}/volumes/{volume}/copy", UIHandler: "copyOut", ServiceMethod: "CopyOut",
+		APIRoute: "GET /v1/apps/{app}/volumes/{volume}/files", APIHandler: "handleCopyOut", CLI: "cp"},
 	{UIRoute: "POST /dns/delete", UIHandler: "dnsDelete", ServiceMethod: "DeleteDNS",
 		APIRoute: "DELETE /v1/dns/{zone}/{id}", APIHandler: "handleDeleteDNS", CLI: "dns delete"},
 	{UIRoute: "POST /apps/{app}/domains/preview", UIHandler: "domainPreview", ServiceMethod: "PlanDomainChange",
@@ -181,7 +191,15 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/domains/reset":   {"service": {"caddy"}, "confirm": {"yes"}},
 	"POST /apps/{app}/jobs/{job}/run":  {"confirm": {"yes"}},
 	"POST /apps/{app}/runs/{id}/stop":  {"confirm": {"yes"}},
-	"POST /apps/{app}/rename":          {"name": {"perline"}},
+	// Previews: nothing is deployed without the preview's digest.
+	"POST /apps/{app}/deploy": {"spec": {"name: galerie\nservices:\n  web:\n    image: nginx:1.27\n"}},
+	"POST /deploy":            {"spec": {"name: shop\nservices:\n  site:\n    image: nginx:1.27\n"}},
+	"POST /apps/{app}/runs":   {"service": {"web"}, "command": {"echo\nhello"}},
+	// The sample path names no resource or volume of galerie: refused
+	// before any node is asked.
+	"POST /apps/{app}/resources/{resource}/import": {"source": {"backup"}, "from_backup": {"local"}, "confirm": {"yes"}},
+	"POST /apps/{app}/volumes/{volume}/copy":       {"path": {"x"}},
+	"POST /apps/{app}/rename":                      {"name": {"perline"}},
 	// The fixture has no second organisation: the move is refused, and its
 	// answer still must not carry a secret.
 	"POST /apps/{app}/move": {"to": {"acme"}, "name": {"perline"}, "plan": {"sha256:x"}, "understand": {"yes"}},

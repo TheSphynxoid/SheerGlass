@@ -13,6 +13,10 @@ type ResourceRow struct {
 	Fields []SpecRow
 	Kind   components.BadgeKind
 	Word   string
+	// Type is the resource's kind, postgres or volume ("" when the spec
+	// says neither); Targets the backup targets it is backed up to.
+	Type    string
+	Targets []string
 }
 
 // MetricsPanel is the app's CPU and memory chart.
@@ -79,10 +83,12 @@ templ SpecPanel(p AppProps) {
 }
 
 // ResourcesPanel is the app's resources: what the spec asks for and
-// whether each is backed up.
+// whether each is backed up, each row's Actions importing into it and
+// copying files out of a volume.
 templ ResourcesPanel(p AppProps) {
 	<section id="resources-panel" class="panel" aria-labelledby="resources-h">
 		<h2 id="resources-h" class="sr-only">Resources</h2>
+		@SectionNotice(p.Notice, "resources")
 		if len(p.Resources) == 0 {
 			<p class="panel-note">This app's spec has no resources (databases or volumes).</p>
 		} else {
@@ -92,10 +98,11 @@ templ ResourcesPanel(p AppProps) {
 						<th scope="col">Resource</th>
 						<th scope="col">Spec</th>
 						<th scope="col">Backup</th>
+						<th scope="col"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
 				<tbody>
-					for _, res := range p.Resources {
+					for i, res := range p.Resources {
 						<tr>
 							<td><b>{ res.Name }</b></td>
 							<td>
@@ -110,14 +117,14 @@ templ ResourcesPanel(p AppProps) {
 									<span class="cell-muted">—</span>
 								}
 							</td>
+							<td class="cell-end">
+								@resourceActions(p, i, res)
+							</td>
 						</tr>
 					}
 				</tbody>
 			</table>
 		}
-		<p class="panel-note">
-			Import data with <code>sheerglass resource import</code>.
-		</p>
 	</section>
 }
 
@@ -163,6 +170,16 @@ type AppActions struct {
 	CanRename bool
 	Targets   []OrgOption
 	Move      *MoveDialogView
+	// CanDeploy offers Deploy a new spec and Run a command (deploy on the
+	// app); Deploy, when set, is the Deploy dialog shown open (a preview
+	// or a refusal).
+	CanDeploy bool
+	Deploy    *DeployDialogView
+	// CanImport offers each resource's Import (data.import on the app),
+	// from a backup; NodeSources adds a node's container or path (the box
+	// owner's or an operator's). CanCopy offers each volume's Copy files
+	// out (secrets.read on the app).
+	CanImport, NodeSources, CanCopy bool
 }
 
 // MoveDialogView is the Move dialog: the targets, the form's last input
@@ -203,7 +220,7 @@ type MoveDoneView struct {
 }
 
 // has reports whether the app's Actions menu has an item.
-func (a AppActions) has() bool { return a.CanRename || len(a.Targets) > 0 }
+func (a AppActions) has() bool { return a.CanRename || len(a.Targets) > 0 || a.CanDeploy }
 
 // AppHeader is the app page's title, and its Actions menu with the
 // Rename and Move dialogs for whoever may use them.
@@ -213,6 +230,10 @@ templ AppHeader(p AppProps, sub string) {
 		if p.Actions.has() {
 			<div class="page-head-actions">
 				@components.RowActions("app-actions-menu", "Actions for "+p.Name) {
+					if p.Actions.CanDeploy {
+						@components.ActionItem(DeployDialogID, "Deploy a new spec…")
+						@components.ActionItem("app-run", "Run a command…")
+					}
 					if p.Actions.CanRename {
 						@components.ActionItem("app-rename", "Rename…")
 					}
@@ -224,6 +245,14 @@ templ AppHeader(p AppProps, sub string) {
 		}
 	</div>
 	@SectionNotice(p.Notice, "app")
+	if p.Actions.CanDeploy {
+		if p.Actions.Deploy != nil {
+			@DeployDialog(*p.Actions.Deploy)
+		} else {
+			@DeployDialog(DeployDialogView{App: p.Name, CSRF: p.CSRF, Action: AppDeployPath(p.Name)})
+		}
+		@RunDialog(p)
+	}
 	if p.Actions.CanRename {
 		@RenameDialog(p.Name, p.CSRF)
 	}

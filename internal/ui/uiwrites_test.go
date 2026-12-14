@@ -46,13 +46,6 @@ var uiExempt = map[string]string{
 	"RequestSecretFill": exemptAgentOnly, // an agent asks; the person types the value at POST /approvals/{id}/fill
 }
 
-// uiNotYet are the service writes whose UI is still being built: a
-// temporary list, empty when the work is done.
-var uiNotYet = map[string]bool{
-	"CopyOut": true, "Deploy": true, "Import": true,
-	"StartRun": true,
-}
-
 // Every service write (serviceWrites) is reached by a UI route, through
 // the same reach analysis the route checks use, or is in uiExempt with one
 // of the reasons. An exempt write the UI reaches fails, and so does an
@@ -79,9 +72,7 @@ func TestEveryWriteHasAUIRoute(t *testing.T) {
 		switch {
 		case hit && exempt:
 			t.Errorf("(*api.Service).%s: in uiExempt, but %s reaches it", m, strings.Join(reached[m], " → "))
-		case hit && uiNotYet[m]:
-			t.Errorf("(*api.Service).%s: in uiNotYet, but %s reaches it: take it off the list", m, strings.Join(reached[m], " → "))
-		case !hit && !exempt && !uiNotYet[m]:
+		case !hit && !exempt:
 			t.Errorf("(*api.Service).%s: no UI route reaches it and it is not in uiExempt", m)
 		}
 	}
@@ -92,11 +83,6 @@ func TestEveryWriteHasAUIRoute(t *testing.T) {
 		}
 		if !slices.Contains(reasons, reason) {
 			t.Errorf("uiExempt %s: reason %q is not one of the exemption reasons", m, reason)
-		}
-	}
-	for m := range uiNotYet {
-		if !slices.Contains(serviceWrites, m) {
-			t.Errorf("uiNotYet %s: not a service write", m)
 		}
 	}
 }

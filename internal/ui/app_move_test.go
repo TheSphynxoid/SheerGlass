@@ -181,19 +181,22 @@ func TestAppPageRenameAction(t *testing.T) {
 		t.Errorf("plain refusal = %d", res.StatusCode)
 	}
 
-	// A deployer of the organisation: no menu, and refused.
+	// A deployer of the organisation: its menu deploys and runs, it does
+	// not rename; a rename is refused.
 	dan := f.account(t, "dan", api.RoleDeployer)
 	f.signInAs(t, dan)
-	if b := getPage(t, f.secretsFixture, "/apps/shop"); strings.Contains(b, "app-actions-menu") || strings.Contains(b, `id="app-rename"`) {
-		t.Error("a deployer is offered Rename")
+	if b := getPage(t, f.secretsFixture, "/apps/shop"); strings.Contains(b, `id="app-rename"`) || !strings.Contains(b, `id="app-run"`) {
+		t.Error("a deployer is offered Rename, or not Run a command")
 	}
 	if res := f.post(t, "/apps/shop/rename", url.Values{"name": {"perline"}}); res.StatusCode != http.StatusForbidden {
 		t.Errorf("the deployer's rename = %d, want 403", res.StatusCode)
 	}
-	// dee, bound on shop alone: no menu, and refused.
+	// dee, bound deployer on shop alone: deploys and runs there, is
+	// offered no rename or move, and is refused one.
 	f.signInAs(t, f.dee)
-	if b := getPage(t, f.secretsFixture, "/apps/shop"); strings.Contains(b, "app-actions-menu") {
-		t.Error("an app-scoped member is offered the app's actions")
+	if b := getPage(t, f.secretsFixture, "/apps/shop"); strings.Contains(b, `id="app-rename"`) || strings.Contains(b, `id="app-move"`) ||
+		!strings.Contains(b, `id="deploy-spec"`) {
+		t.Error("an app-scoped deployer is offered the organisation's app actions, or not its own")
 	}
 	if res := f.post(t, "/apps/shop/rename", url.Values{"name": {"perline"}}); res.StatusCode != http.StatusForbidden {
 		t.Errorf("the app-scoped member's rename = %d, want 403", res.StatusCode)

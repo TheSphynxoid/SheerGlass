@@ -108,8 +108,15 @@ func TestRunsSectionListsRunsAndJobs(t *testing.T) {
 			t.Errorf("the page lacks %q", s)
 		}
 	}
-	if strings.Contains(page, `name="command"`) {
-		t.Error("the page has a free-form command box")
+	// The one free-form command box is the Run a command dialog's, which
+	// runs through StartRun (deploy on the app); a viewer has none.
+	if strings.Count(page, `name="command"`) != 1 || !strings.Contains(page, `action="/apps/galerie/runs"`) {
+		t.Error("the page's command box is not the Run a command dialog's")
+	}
+	vera := f.account(t, "vera", api.RoleViewer)
+	f.signInAs(t, vera)
+	if strings.Contains(getPage(t, f, "/apps/galerie/runs"), `name="command"`) {
+		t.Error("a viewer is offered a command box")
 	}
 	if res := f.get(t, newClient(t), "/apps/galerie/runs", nil); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("signed out: %d", res.StatusCode)

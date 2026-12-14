@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
@@ -49,6 +50,12 @@ func when(t time.Time) string {
 
 // appsPage lists the org's apps.
 func (u *UI) appsPage(w http.ResponseWriter, r *http.Request, q *request) {
+	u.appsPageWith(w, r, q, http.StatusOK, nil)
+}
+
+// appsPageWith renders the Apps page; with d, its Deploy dialog open (a
+// preview, or a refusal).
+func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, d *pages.DeployDialogView) {
 	ctx := r.Context()
 	apps, err := u.svc.Apps(ctx, q.actor)
 	if err != nil {
@@ -78,7 +85,11 @@ func (u *UI) appsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		}
 		rows = append(rows, row)
 	}
-	render(w, r, http.StatusOK, pages.Apps(pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows}))
+	// Deploying a spec from here names its app in the spec: offered to
+	// whoever deploys on the organisation.
+	p := pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows, CSRF: q.csrf(),
+		CanDeploy: q.actor.HoldsAll(authz.SetOf(authz.Deploy)), Deploy: d}
+	render(w, r, code, pages.Apps(p))
 }
 
 // serviceRefusal answers a service refusal (a missing app, telemetry off) with the
@@ -162,7 +173,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	p := pages.AppProps{Layout: u.shell(r, q, title, "apps"), Section: sec, Name: app, CSRF: q.csrf(), SpecVersion: d.SpecVersion,
 		Domain: strings.Join(d.Domains, ", "), Node: d.Node, Telemetry: telemetry}
 	p.Layout.Context = pages.AppNav(app, sec)
-	p.Actions = u.appActions(ctx, q)
+	p.Actions = u.appActions(r, q, app)
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
 	if p.Domain == "" {
 		p.Domain = "—"
@@ -294,9 +305,22 @@ func resourceRows(d api.AppDetail, backups []pages.BackupRow) []pages.ResourceRo
 				row.Fields = append(row.Fields, pages.SpecRow{Path: rest, Value: f.Value, Explain: f.Explain})
 			}
 		}
+		for _, f := range row.Fields {
+			switch {
+			case f.Path == "postgres":
+				row.Type = "postgres"
+			case f.Path == "volume" || strings.HasPrefix(f.Path, "volume."):
+				row.Type = "volume"
+			}
+		}
 		for _, b := range backups {
 			if b.Name == name {
 				row.Kind, row.Word = b.Kind, b.Word
+				for _, t := range strings.Split(b.Targets, ", ") {
+					if t != "" && t != "—" {
+						row.Targets = append(row.Targets, t)
+					}
+				}
 			}
 		}
 		out = append(out, row)

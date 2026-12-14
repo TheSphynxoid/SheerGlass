@@ -467,6 +467,16 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/domains/reset":   {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
 		"POST /apps/{app}/jobs/{job}/run":  {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
 		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
+		// A confirmed deploy the service refuses (a spec of another app; a
+		// name that is no app name).
+		"POST /apps/{app}/deploy": {form: deployConfirmed("name: other\nservices:\n  web:\n    image: nginx:1.27\n", "")},
+		"POST /deploy":            {form: deployConfirmed("name: Not A Name!\nservices:\n  web:\n    image: nginx:1.27\n", "")},
+		// A secret typed as an environment value: an unknown service is
+		// refused, and the value is not echoed.
+		"POST /apps/{app}/runs": {form: url.Values{"service": {"nosuch"}, "command": {"true"}, "env": {"TOKEN=" + app}}},
+		"POST /apps/{app}/resources/{resource}/import": {path: "/apps/galerie/resources/nosuch/import",
+			form: url.Values{"source": {"backup"}, "from_backup": {"local"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/volumes/{volume}/copy": {path: "/apps/galerie/volumes/media/copy", form: url.Values{"path": {"../etc"}}},
 		// An app's name is not a secret (a refusal may quote it), so none is
 		// typed in: a name that is no app name, an unknown organisation.
 		"POST /apps/{app}/rename":               {form: url.Values{"name": {"Not A Name!"}}},
@@ -552,4 +562,9 @@ func (f *secretsFixture) learnShownOnce(t *testing.T, route, what string, s serv
 		s.body = strings.ReplaceAll(s.body, m[1], "")
 	}
 	return s
+}
+
+// deployConfirmed is a deploy form with its preview's confirmation.
+func deployConfirmed(spec, images string) url.Values {
+	return url.Values{"spec": {spec}, "images": {images}, "confirm": {deployDigest(spec, images)}}
 }

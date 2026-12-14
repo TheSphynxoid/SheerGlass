@@ -1,0 +1,313 @@
+package pages
+
+import (
+	"net/url"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// SecDeploy is the notice place inside the Deploy dialog.
+const SecDeploy = "deploy"
+
+// DeployDialogID is the Deploy dialog's id, on the Apps page and the
+// app's pages alike.
+const DeployDialogID = "deploy-spec"
+
+// NewDeployPath is the Apps page's deploy: the app is the spec's name.
+const NewDeployPath = "/deploy"
+
+// AppDeployPath is the app page's deploy of a new spec of app.
+func AppDeployPath(app string) string { return appPath(app, "/deploy") }
+
+// DeployDialogView is the Deploy dialog: where it posts (Action), the
+// form's last input, and once asked for, the preview (or why there is
+// none) with the digest its confirmation sends.
+type DeployDialogView struct {
+	App, CSRF, Action string
+	Spec, Images      string
+	Preview           *DeployPreview
+	Notice            *Notice
+	Open              bool
+}
+
+// DeployPreview is what deploying the spec would change, as the redeploy
+// preview shows it: each service's image now and after. Problems are what
+// stands in its way (no confirmation while there are any); Digest is what
+// the confirmation sends.
+type DeployPreview struct {
+	App      string
+	Changes  []ImageChangeRow
+	Problems []string
+	Digest   string
+}
+
+// deployNameNote says what the spec's name is, on the Apps page or an
+// app's.
+func deployNameNote(v DeployDialogView) string {
+	if v.Action == NewDeployPath {
+		return "Its name is the app's: a new app, or a new spec of one you deploy."
+	}
+	return "Its name must be " + v.App + "."
+}
+
+// DeployDialog deploys a pasted sheerglass.yaml: Preview shows what it
+// changes; Deploy, offered once a preview has no problems, deploys what
+// the preview showed.
+templ DeployDialog(v DeployDialogView) {
+	<dialog id={ DeployDialogID } class="modal" data-auto-open?={ v.Open } open?={ v.Open } aria-labelledby={ DeployDialogID + "-h" }>
+		<div class="modal-body">
+			<h3 id={ DeployDialogID + "-h" } class="modal-title">
+				if v.App != "" && v.Action != NewDeployPath {
+					{ "Deploy a new spec of " + v.App }
+				} else {
+					Deploy a spec
+				}
+			</h3>
+			<form class="dialog-form" method="post" action={ templ.SafeURL(v.Action) }>
+				<input type="hidden" name="csrf" value={ v.CSRF }/>
+				<p class="modal-note">
+					Paste a sheerglass.yaml. { deployNameNote(v) } Services with an <code>image:</code> line resolve it when deployed; a service that builds its image needs the image it runs, by digest,
+					or <code>sheerglass deploy</code>, which builds and pushes it. The current environment overrides and secrets apply.
+				</p>
+				<label class="field">
+					<span class="label">sheerglass.yaml</span>
+					<textarea class="input" name="spec" rows="12" required spellcheck="false" autocomplete="off">{ v.Spec }</textarea>
+				</label>
+				<label class="field">
+					<span class="label">Images of built services (one service=image per line)</span>
+					<textarea class="input" name="images" rows="2" spellcheck="false" autocomplete="off" placeholder="web=registry.example.com/shop/web@sha256:…">{ v.Images }</textarea>
+				</label>
+				@SectionNotice(v.Notice, SecDeploy)
+				if v.Preview != nil {
+					@deployPreview(*v.Preview)
+				}
+				<div class="modal-actions">
+					<button type="button" id={ DeployDialogID + "-cancel" } class="btn" data-close-dialog>Cancel</button>
+					<button type="submit" id={ DeployDialogID + "-preview" } class="btn">Preview</button>
+					if v.Preview != nil && v.Preview.Digest != "" {
+						<button type="submit" id={ DeployDialogID + "-confirm" } class="btn btn-primary" name="confirm" value={ v.Preview.Digest }>
+							@components.Icon("check")
+							<span>{ "Deploy " + v.Preview.App }</span>
+						</button>
+					}
+				</div>
+			</form>
+		</div>
+	</dialog>
+}
+
+// deployPreview is the preview's table of image changes and its problems.
+templ deployPreview(pv DeployPreview) {
+	<div class="deploy-preview" data-deploy-preview>
+		if len(pv.Changes) > 0 {
+			<table class="tbl" data-deploy-changes>
+				<thead>
+					<tr>
+						<th scope="col">Service</th>
+						<th scope="col">Now</th>
+						<th scope="col">After</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, c := range pv.Changes {
+						<tr>
+							<td><b>{ c.Service }</b></td>
+							<td><code>{ c.From }</code></td>
+							<td><code>{ c.To }</code></td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+		if len(pv.Problems) > 0 {
+			<p class="cell-muted">Fix these, then preview again:</p>
+			<ul class="changes">
+				for _, s := range pv.Problems {
+					<li>{ s }</li>
+				}
+			</ul>
+		} else {
+			<p class="cell-muted">Nothing is deployed until you confirm. Editing the spec or images afterwards asks for a new preview.</p>
+		}
+	</div>
+}
+
+// RunDialog runs a one-off command in one of the app's services: its own
+// container, beside the service, with the service's environment.
+templ RunDialog(p AppProps) {
+	@components.Dialog("app-run", "Run a command in "+p.Name) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/runs")) }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">
+				Runs once, in a new container of the service's image (or the image given), with the service's environment.
+				Its output is kept with the run; the next page follows it.
+			</p>
+			<label class="field">
+				<span class="label">Service</span>
+				<select class="input" name="service" required>
+					for _, s := range p.Services {
+						<option value={ s }>{ s }</option>
+					}
+				</select>
+			</label>
+			<label class="field">
+				<span class="label">Command, one argument per line</span>
+				<textarea class="input" name="command" rows="3" required spellcheck="false" autocomplete="off" placeholder={ "sh\n-c\necho hello" }></textarea>
+			</label>
+			<label class="field">
+				<span class="label">Extra environment, one NAME=value per line (not for secrets)</span>
+				<textarea class="input" name="env" rows="2" spellcheck="false" autocomplete="off"></textarea>
+			</label>
+			if len(p.Secrets) > 0 {
+				<fieldset class="field">
+					<legend class="label">Secrets it gets</legend>
+					for _, s := range p.Secrets {
+						<label class="check">
+							<input type="checkbox" name="secret" value={ s.Name }/>
+							<span>{ s.Name }</span>
+						</label>
+					}
+				</fieldset>
+			}
+			<label class="field">
+				<span class="label">Timeout (empty: 1h, at most 24h)</span>
+				<input class="input" type="text" name="timeout" autocomplete="off" spellcheck="false" placeholder="1h"/>
+			</label>
+			<label class="field">
+				<span class="label">Image (empty: the service's own)</span>
+				<input class="input" type="text" name="image" autocomplete="off" spellcheck="false"/>
+			</label>
+			<div id="app-run-notice" aria-live="polite"></div>
+			@components.DialogButtons("app-run") {
+				<button type="submit" id="app-run-submit" class="btn btn-primary">Run</button>
+			}
+		</form>
+	}
+}
+
+// resourceDialog is the id of resource row i's dialog for action.
+func resourceDialog(i int, action string) string { return rowDialog("resource", i, action) }
+
+// resourcePath is the path of an action on resource res of app.
+func resourcePath(app, kind, res, action string) string {
+	return appPath(app, "/"+kind+"/"+url.PathEscape(res)+"/"+action)
+}
+
+// resourceActions is a resource row's Actions: Import (from a backup, or
+// from the node for the box's owner and operators) and, for a volume, Copy
+// files out.
+templ resourceActions(p AppProps, i int, res ResourceRow) {
+	if p.Actions.CanImport || p.Actions.CanCopy && res.Type == "volume" {
+		@components.RowActions(resourceDialog(i, "menu"), "Actions for "+res.Name) {
+			if p.Actions.CanImport {
+				@components.ActionItem(resourceDialog(i, "import"), "Import…")
+			}
+			if p.Actions.CanCopy && res.Type == "volume" {
+				@components.ActionItem(resourceDialog(i, "copy"), "Copy files out…")
+			}
+		}
+		if p.Actions.CanImport {
+			@importDialog(p, i, res)
+		}
+		if p.Actions.CanCopy && res.Type == "volume" {
+			@copyDialog(p, i, res)
+		}
+	}
+}
+
+// importDialog imports into resource res: from one of its backups, or
+// (for the box's owner and operators) from a container or a path of its
+// node. It replaces nothing unless asked to.
+templ importDialog(p AppProps, i int, res ResourceRow) {
+	@components.Dialog(resourceDialog(i, "import"), "Import into "+res.Name) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(resourcePath(p.Name, "resources", res.Name, "import")) }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">
+				The node holding { res.Name } runs the import with its next backup request and checks the result; the audit log records how it ended.
+				Without Replace, an import into a resource that already holds data is refused.
+			</p>
+			<label class="field">
+				<span class="label">From</span>
+				<select class="input" name="source" required>
+					<option value="backup">One of its backups</option>
+					if p.Actions.NodeSources && res.Type == "postgres" {
+						<option value="container">A Postgres container on the node</option>
+					}
+					if p.Actions.NodeSources && res.Type == "volume" {
+						<option value="path">A directory on the node</option>
+					}
+				</select>
+			</label>
+			<fieldset class="field">
+				<legend class="label">A backup</legend>
+				<label class="field">
+					<span class="label">Target</span>
+					<input class="input" type="text" name="from_backup" list={ resourceDialog(i, "targets") } autocomplete="off" spellcheck="false"/>
+					<datalist id={ resourceDialog(i, "targets") }>
+						for _, t := range res.Targets {
+							<option value={ t }></option>
+						}
+					</datalist>
+				</label>
+				<label class="field">
+					<span class="label">Snapshot (empty: the newest)</span>
+					<input class="input" type="text" name="snapshot" autocomplete="off" spellcheck="false"/>
+				</label>
+			</fieldset>
+			if p.Actions.NodeSources && res.Type == "postgres" {
+				<fieldset class="field">
+					<legend class="label">A container (not one SheerGlass runs)</legend>
+					<label class="field">
+						<span class="label">Container</span>
+						<input class="input" type="text" name="from_container" autocomplete="off" spellcheck="false"/>
+					</label>
+					<label class="field">
+						<span class="label">Database</span>
+						<input class="input" type="text" name="database" autocomplete="off" spellcheck="false"/>
+					</label>
+					<label class="field">
+						<span class="label">User</span>
+						<input class="input" type="text" name="user" autocomplete="off" spellcheck="false"/>
+					</label>
+				</fieldset>
+			}
+			if p.Actions.NodeSources && res.Type == "volume" {
+				<label class="field">
+					<span class="label">Directory on the node</span>
+					<input class="input" type="text" name="from_path" autocomplete="off" spellcheck="false" placeholder="/srv/old/uploads"/>
+				</label>
+			}
+			<label class="check">
+				<input type="checkbox" name="replace" value="yes"/>
+				<span>Replace what { res.Name } holds now</span>
+			</label>
+			<label class="check">
+				<input type="checkbox" name="confirm" value="yes" required/>
+				<span>{ "Import into " + res.Name }</span>
+			</label>
+			@components.DialogButtons(resourceDialog(i, "import")) {
+				<button type="submit" class="btn btn-primary">Import</button>
+			}
+		</form>
+	}
+}
+
+// copyDialog downloads a file, or a directory as a tar, out of volume res.
+templ copyDialog(p AppProps, i int, res ResourceRow) {
+	@components.Dialog(resourceDialog(i, "copy"), "Copy files out of "+res.Name) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(resourcePath(p.Name, "volumes", res.Name, "copy")) }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">
+				Downloads a file as it is, or a directory as a tar (at most 2 GiB). A volume may hold keys and credentials:
+				the audit log records the copy. The node holding the volume has a minute to answer.
+			</p>
+			<label class="field">
+				<span class="label">Path in the volume (empty: all of it)</span>
+				<input class="input" type="text" name="path" autocomplete="off" spellcheck="false" placeholder="uploads/2026"/>
+			</label>
+			@components.DialogButtons(resourceDialog(i, "copy")) {
+				<button type="submit" class="btn btn-primary">Download</button>
+			}
+		</form>
+	}
+}

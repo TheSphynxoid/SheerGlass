@@ -134,6 +134,8 @@ func section(p pages.AppProps, sec string) templ.Component {
 		return pages.BackupsPanel(p)
 	case secRuns:
 		return pages.RunsPanel(p)
+	case secResources:
+		return pages.ResourcesPanel(p)
 	}
 	return pages.DeploymentsPanel(p)
 }
@@ -233,9 +235,12 @@ func (u *UI) redeploy(w http.ResponseWriter, r *http.Request, q *request) {
 // secApp is the notice place under the app page's title.
 const secApp = "app"
 
-// appActions are what the app page's Actions menu offers q's actor.
-func (u *UI) appActions(ctx context.Context, q *request) pages.AppActions {
-	return pages.AppActions{CanRename: q.actor.HoldsAll(authz.SetOf(authz.AppManage)), Targets: u.moveTargets(ctx, q)}
+// appActions are what the app page's Actions menu (and its resources'
+// rows) offer q's actor on app.
+func (u *UI) appActions(r *http.Request, q *request, app string) pages.AppActions {
+	return pages.AppActions{CanRename: q.actor.HoldsAll(authz.SetOf(authz.AppManage)), Targets: u.moveTargets(r.Context(), q),
+		CanDeploy: u.admits(r, q, authz.Deploy, app), CanImport: u.admits(r, q, authz.DataImport, app),
+		NodeSources: u.nodeSources(q), CanCopy: u.admits(r, q, authz.SecretsRead, app)}
 }
 
 // moveTargets are the organisations q's actor may move an app into: for an
