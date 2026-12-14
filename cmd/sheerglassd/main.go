@@ -469,7 +469,7 @@ func (s *server) handler(srv *api.Server) (http.Handler, error) {
 		Shutdown: s.shutdown,
 	})
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", srv.Handler())
+	mux.Handle("/v1/", api.RequirePrivateHost(s.cfg.Listen, srv.Handler()))
 	// Agent access is the public entry's: here, a 404 that says so.
 	mux.Handle("/oauth/", api.OAuthPrivateHandler())
 	mux.Handle("/.well-known/", api.OAuthPrivateHandler())

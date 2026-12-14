@@ -522,7 +522,9 @@ origin, and pages carry a strict Content-Security-Policy. Open the UI by
 exactly the address in `listen` (your private address and port, such as the
 Tailscale IP), not a MagicDNS name or any other host name: sign-in and every
 other change made through another host name are refused, which guards
-against DNS rebinding. On the public listener it is the other way round: open
+against DNS rebinding. The API (`/v1/`) refuses a browser (421) that reaches
+it by any name but that address or an IP address; the CLI and the nodes
+send no browser headers and may use a name. On the public listener it is the other way round: open
 it by the public hostname (`public.hostname`) only, over https.
 
 The private listener also answers TLS on the same port, with a certificate and key
