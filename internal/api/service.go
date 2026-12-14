@@ -84,6 +84,13 @@ type Options struct {
 	// something to do now (rename.go): sheerglassd's rename loop runs a
 	// pass. nil: no wake is sent.
 	RenameWake chan struct{}
+	// MoveFault, when set (tests), is called by MoveApp after each step of
+	// its transaction (grant, drops, rows, secrets, hosts, boundaries,
+	// spec, fragments, state, audit): an error fails the move there, and
+	// the transaction rolls back. It is called once more, as settle, after
+	// the commit and before the settle: an error then skips the settle,
+	// as a server that died there would. nil outside tests.
+	MoveFault func(step string) error
 }
 
 // Service is the control plane's operations over its dependencies.
@@ -174,6 +181,10 @@ type Service struct {
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
 	beforePipeRead      atomic.Pointer[func(app string)] // resolveRef, just before it reads the source secret from the vault
+
+	// moveFault is Options.MoveFault (tests): MoveApp calls it after each
+	// step.
+	moveFault func(step string) error
 }
 
 // NewService returns a Service over opts.
@@ -182,7 +193,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
-		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, moveFault: opts.MoveFault, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {

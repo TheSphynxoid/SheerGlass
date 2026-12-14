@@ -55,7 +55,7 @@ var serviceWrites = []string{
 	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RenamePrefixes", "ResealAll", "RecordUpgrade",
 	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
 	"SetSecret", "SetBackupSecret", "SetPlatformSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick", "SettleApps",
-	"CreateOrg", "RenameOrg", "RenameApp", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
+	"CreateOrg", "RenameOrg", "RenameApp", "MoveApp", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
 	"CreateToken", "RevokeToken", "RevokeGrant", "LeaveOrg",
 	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
 	"JoinOrg", // takes an invite and adds a membership

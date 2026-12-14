@@ -221,6 +221,7 @@ var MethodPerms = map[string]Check{
 	// A move's plan reads both organisations' state for the app (the
 	// method also needs the operator flag and app.move in the target).
 	"PlanMove": orgCheck(authz.AppMove),
+	"MoveApp":  orgCheck(authz.AppMove),
 	// An invite is at most the inviter's own access.
 	"CreateInvite": orgCheck(authz.MembersInvite),
 	// Settings can repoint backup targets, which would send the org's data
@@ -325,6 +326,7 @@ var neverForAgents = map[string]bool{
 	"AssignHost":           true,
 	"UnassignHost":         true,
 	"PlanMove":             true,
+	"MoveApp":              true,
 }
 
 // neverForAgentsWhat is what each method does, for the refusal: "agents
@@ -352,6 +354,7 @@ var neverForAgentsWhat = map[string]string{
 	"AssignHost":           "assign hostnames",
 	"UnassignHost":         "unassign hostnames",
 	"PlanMove":             "move apps between organisations",
+	"MoveApp":              "move apps between organisations",
 }
 
 // refuseAgent is the KindForbidden refusal when a is an agent calling

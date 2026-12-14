@@ -259,55 +259,43 @@ func priorNamesOf(a *model.Assignment) map[string]string {
 	return out
 }
 
-// relabel sets the sheerglass.org and sheerglass.app labels of every
-// container and network of app's stored fragments to orgID and
-// name, as a move's transaction does, with nothing composed.
-func relabel(t *testing.T, st *store.Store, app, orgID, name string) {
-	t.Helper()
-	ctx := context.Background()
-	err := st.Tx(ctx, func(tx *store.Store) error {
-		return rewriteFragments(ctx, allApps(st, org).In(tx), app, func(f *model.Assignment) (bool, error) {
-			set := func(l map[string]string) {
-				if l[resolve.LabelApp] == app {
-					l[resolve.LabelOrg], l[resolve.LabelApp] = orgID, name
-				}
-			}
-			for i := range f.Containers {
-				set(f.Containers[i].Labels)
-			}
-			for i := range f.Networks {
-				set(f.Networks[i].Labels)
-			}
-			return true, nil
-		})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Review Focus 4: the server dies after a move's commit (the app's state
-// set and its fragments relabelled) and before its compose. SettleApps
-// composes the node from the stored fragments: its assignment carries the
-// new labels, its generation is raised once, and every container is kept
-// as it runs (same names, hashes and build versions, no PriorName); the
-// state is cleared and a deploy is taken again. A second pass changes
-// nothing.
+// Review Focus 4: the server dies after a move's commit (galerie moved
+// into acme as perline: its rows, its state moving and its fragments
+// relabelled) and before its compose. Until it is settled its node work is
+// refused with the busy text. SettleApps composes the node from the stored
+// fragments: its assignment carries the new labels, its generation is
+// raised once, and every container is kept as it runs (same names, hashes
+// and build versions, no PriorName); the state is cleared and a deploy is
+// taken again. A second pass changes nothing.
 func TestSettleAfterCrash(t *testing.T) {
-	f := deployedShop(t)
+	r := newMoveRig(t, nil)
 	ctx := context.Background()
-	before, g := storedAssignment(t, f)
-	setState(t, f.st, "shop", store.AppMoving)
-	relabel(t, f.st, "shop", "o-acme", "perline")
-	if _, g1 := storedAssignment(t, f); g1 != g {
-		t.Fatalf("fixture: the relabel raised the generation %d -> %d", g, g1)
+	before, g := storedAssignment(t, r.fixture)
+	r.svc.moveFault = func(step string) error {
+		if step == "settle" {
+			return errors.New("the server died")
+		}
+		return nil
+	}
+	if res := r.move(t, "perline"); res.State != store.AppMoving {
+		t.Fatalf("the move's state %q, want moving: the settle ran", res.State)
+	}
+	r.svc.moveFault = nil
+	if _, g1 := storedAssignment(t, r.fixture); g1 != g {
+		t.Fatalf("the move composed the node before its settle: generation %d -> %d", g, g1)
+	}
+	acme := OwnerActor(r.acme.ID, SourceCLI)
+	perline := strings.Replace(galerieOffboxSpec(t), "name: galerie", "name: perline", 1)
+	_, err := r.svc.Deploy(ctx, acme, "perline", DeployRequest{Spec: perline, Images: moveImages})
+	var se *ServiceError
+	if !errors.As(err, &se) || se.Message != `app "perline" is being moved; try again once it settles (sheerglass app perline)` {
+		t.Errorf("a deploy while moving: %v", err)
 	}
 
-	svc := f.srv.Service()
-	if err := svc.SettleApps(ctx, time.Now()); err != nil {
+	if err := r.svc.SettleApps(ctx, time.Now()); err != nil {
 		t.Fatalf("SettleApps: %v", err)
 	}
-	after, g2 := storedAssignment(t, f)
+	after, g2 := storedAssignment(t, r.fixture)
 	if g2 != g+1 {
 		t.Errorf("generation %d -> %d, want raised once", g, g2)
 	}
@@ -315,10 +303,10 @@ func TestSettleAfterCrash(t *testing.T) {
 	relabelled := 0
 	for _, c := range after.Containers {
 		switch c.Labels[resolve.LabelApp] {
-		case "shop":
-			t.Errorf("%s still labelled shop", c.Name)
+		case "galerie":
+			t.Errorf("%s still labelled galerie", c.Name)
 		case "perline":
-			if c.Labels[resolve.LabelOrg] != "o-acme" {
+			if c.Labels[resolve.LabelOrg] != r.acme.ID {
 				t.Errorf("%s: org label %q", c.Name, c.Labels[resolve.LabelOrg])
 			}
 			relabelled++
@@ -335,16 +323,16 @@ func TestSettleAfterCrash(t *testing.T) {
 			t.Errorf("%s differ: %v -> %v", p.part, p.old, p.new)
 		}
 	}
-	if st, since, err := allApps(f.st, org).AppState(ctx, "shop"); err != nil || st != store.AppStateNone || !since.IsZero() {
+	if st, since, err := allApps(r.st, r.acme.ID).AppState(ctx, "perline"); err != nil || st != store.AppStateNone || !since.IsZero() {
 		t.Errorf("state after settling %q %v %v", st, since, err)
 	}
-	if err := svc.SettleApps(ctx, time.Now()); err != nil {
+	if err := r.svc.SettleApps(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, g3 := storedAssignment(t, f); g3 != g2 {
+	if _, g3 := storedAssignment(t, r.fixture); g3 != g2 {
 		t.Errorf("a second pass raised the generation %d -> %d", g2, g3)
 	}
-	if _, err := f.owner.Deploy(ctx, "shop", shopAppSpec(t), galerieImages); err != nil {
+	if _, err := r.svc.Deploy(ctx, acme, "perline", DeployRequest{Spec: perline, Images: moveImages}); err != nil {
 		t.Errorf("deploy after settling: %v", err)
 	}
 }

@@ -156,6 +156,7 @@ var RiskRules = map[string]RiskRule{
 	// A move's plan writes nothing (its transaction is rolled back), and
 	// neverForAgents refuses it to agents before any rule.
 	"PlanMove": notRisky,
+	"MoveApp":  always("move an app to another organisation"),
 
 	// The sign-in and OAuth protocol: the caller has no principal yet, so
 	// an agent cannot be the caller.

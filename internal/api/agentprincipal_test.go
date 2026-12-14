@@ -299,6 +299,10 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.PlanMove(ctx, a, "galerie", MoveRequest{To: "acme"})
 			return err
 		},
+		"MoveApp": func() error {
+			_, err := svc.MoveApp(ctx, a, "galerie", MoveRequest{To: "acme", Plan: "sha256:x"})
+			return err
+		},
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

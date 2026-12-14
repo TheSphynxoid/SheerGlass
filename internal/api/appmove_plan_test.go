@@ -32,6 +32,10 @@ type moveRigConf struct {
 	acmeNoToken    bool // acme without a registry pull login
 	acmeNoB2       bool // acme without the b2 target
 	dOffboxDefault bool // the default organisation backs up to b2 by default
+	rolling        bool // the node rolls (Task 10)
+	// fixture changes the fixture's options (Task 10: the postgres
+	// driver, MoveFault).
+	fixture func(*fixtureConf)
 }
 
 // moveRig is the default organisation (Cloudflare on, zone example.net,
@@ -45,7 +49,8 @@ type moveRig struct {
 	svc  *Service
 	acme store.Org
 	olga store.Account
-	op   Actor // olga in the default organisation
+	cf   *fakeCloudflare // the default organisation's Cloudflare (nil when off)
+	op   Actor           // olga in the default organisation
 }
 
 const (
@@ -84,13 +89,18 @@ func newMoveRig(t *testing.T, opt func(*moveRigConf)) *moveRig {
 		opt(&c)
 	}
 	ctx := context.Background()
+	var cf *fakeCloudflare
 	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
 		if !c.noCloudflare {
-			o.Cloudflare = newFakeCloudflare()
+			cf = newFakeCloudflare()
+			o.Cloudflare = cf
 		}
 		o.Settings["backup.targets"] = b2Conf.Targets
 		if c.dOffboxDefault {
 			o.Settings["backup.offbox_default"] = "b2"
+		}
+		if c.fixture != nil {
+			c.fixture(o)
 		}
 	})
 	svc := f.srv.Service()
@@ -127,6 +137,11 @@ func newMoveRig(t *testing.T, opt func(*moveRigConf)) *moveRig {
 			t.Fatal(err)
 		}
 	}
+	if c.rolling {
+		if _, err := f.st.SetNodeRolling(ctx, f.nodeID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	olga := putMember(t, f.st, org, "olga", RoleOwner, true)
 	if err := allApps(f.st, acme.ID).SetMember(ctx, olga.ID, string(RoleOwner), ""); err != nil {
 		t.Fatal(err)
@@ -135,7 +150,7 @@ func newMoveRig(t *testing.T, opt func(*moveRigConf)) *moveRig {
 		t.Fatal(err)
 	}
 	markDone(t, f, "galerie")
-	r := &moveRig{fixture: f, svc: svc, acme: acme, olga: olga}
+	r := &moveRig{fixture: f, svc: svc, acme: acme, olga: olga, cf: cf}
 	r.op = r.actor(t, org, olga.ID, "olga", true)
 	return r
 }

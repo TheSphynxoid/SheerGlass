@@ -142,6 +142,20 @@ type MovePlan struct {
 	Digest           string       `json:"digest"`
 }
 
+// MoveResult answers a move: the app's name before (App), the target's
+// slug (To) and the app's name there (Name), the plan the move carried out
+// (its digest the one confirmed), how many secrets followed the app, and
+// its state: "" once its nodes are composed again, else "moving" (the
+// settling pass finishes it).
+type MoveResult struct {
+	App     string   `json:"app"`
+	To      string   `json:"to"`
+	Name    string   `json:"name"`
+	Plan    MovePlan `json:"plan"`
+	Secrets int      `json:"secrets"`
+	State   string   `json:"state,omitempty"`
+}
+
 // ImageChange is one service's image moving from one reference to another.
 type ImageChange struct {
 	Service string `json:"service"`

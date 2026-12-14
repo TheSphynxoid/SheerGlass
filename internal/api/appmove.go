@@ -277,7 +277,9 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 		return RenameResult{}, fmt.Errorf("api: rename %s: %w", app, err)
 	}
 	s.unchecked.rename(org, app, to)
-	if err := s.settleApp(ctx, org, to); err != nil {
+	// The rename stands whatever the caller does now: its settle does not
+	// end with the request.
+	if err := s.settleApp(context.WithoutCancel(ctx), org, to); err != nil {
 		// The rename stands; the settling pass composes the nodes and
 		// clears the state. The cause names apps and nodes only.
 		log.Printf("rename %s to %s: settle: %v (the settling pass retries)", app, to, err)
@@ -304,7 +306,11 @@ const (
 	moveRefusalTargetOwner = "forbidden: moving an app needs the owner role (app.move) in organisation %s too"
 	movePlanChanged        = "what this move does changed since it was planned; run it again to see the new plan"
 	movePreMoveWarning     = "backups taken before the move stay in %s's repositories; restoring one is a manual operator step (docs/install.md)"
+	moveNeedsPlan          = "a move needs the digest of its plan (plan): plan the move first, then confirm that plan"
 )
+
+// appMoveAction is the audit action of a move.
+const appMoveAction = "app.move"
 
 // errMovePlanned rolls back the transaction of a plan: nothing of it
 // outlives PlanMove.
@@ -333,7 +339,66 @@ func (s *Server) handlePlanMove(w http.ResponseWriter, r *http.Request, p princi
 // It needs the operator flag and app.move at organisation scope in both
 // organisations; never an agent's.
 func (s *Service) PlanMove(ctx context.Context, a Actor, app string, req MoveRequest) (MovePlan, error) {
-	return s.moveTx(ctx, a, app, req, true)
+	p, _, err := s.moveTx(ctx, a, app, req, true)
+	return p, err
+}
+
+// handleMoveApp answers POST /v1/apps/{app}/move (MoveApp).
+func (s *Server) handleMoveApp(w http.ResponseWriter, r *http.Request, p principal) {
+	app, ok := appName(w, r)
+	if !ok {
+		return
+	}
+	var req MoveRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	res, err := s.MoveApp(r.Context(), p.as(r.Context()), app, req)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// MoveApp moves a's organisation's app app into organisation req.To (a
+// slug), as req.Name ("" keeps its name), in one transaction that stops,
+// creates, recreates and renames no Docker object (see moveTx for its
+// steps and refusals). It needs what PlanMove needs, and req.Plan: the
+// digest of the plan the caller confirmed. The move computes its plan
+// again in its own transaction and is refused (KindConflict), with
+// nothing changed, unless that plan has the digest. Audited app.move in
+// both organisations and the platform log. After the commit the app's
+// nodes and the ingress node are composed again (settleApp); the result's
+// State is "" once they are, else moving: SettleApps finishes it.
+func (s *Service) MoveApp(ctx context.Context, a Actor, app string, req MoveRequest) (MoveResult, error) {
+	p, m, err := s.moveTx(ctx, a, app, req, false)
+	if err != nil {
+		return MoveResult{}, err
+	}
+	res := MoveResult{App: app, To: p.To, Name: p.Name, Plan: p, Secrets: len(p.Secrets), State: store.AppMoving}
+	s.unchecked.move(m.src, app, m.dst, p.Name)
+	if s.moveFault != nil {
+		if err := s.moveFault("settle"); err != nil {
+			return res, nil
+		}
+	}
+	// The move stands whatever the caller does now: its settle does not
+	// end with the request.
+	if err := s.settleApp(context.WithoutCancel(ctx), m.dst, p.Name); err != nil {
+		// The settling pass composes the nodes and clears the state. The
+		// cause names apps and nodes only.
+		log.Printf("move %s to %s as %s: settle: %v (the settling pass retries)", app, p.To, p.Name, err)
+		return res, nil
+	}
+	res.State = store.AppStateNone
+	return res, nil
+}
+
+// moveIDs is what a committed move hands MoveApp: the app's id and the
+// source's and target's ids.
+type moveIDs struct {
+	id, src, dst string
 }
 
 // moveTx runs the move of a's organisation's app app into req.To as
@@ -370,30 +435,44 @@ func (s *Service) PlanMove(ctx context.Context, a Actor, app string, req MoveReq
 //  11. the stored specs take the new name, the fragments the new labels,
 //     the pre-v0.15 legacy sealing entries are carried, and the app is
 //     marked moving.
-func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveRequest, plan bool) (MovePlan, error) {
+//
+// A move (plan unset) then, once the digest matches, makes the target's
+// local backup password if it has none (the plan's warning), and writes
+// the app.move entries: in the source, the target and the platform log.
+// Options.MoveFault is called after each step of a move.
+func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveRequest, plan bool) (MovePlan, moveIDs, error) {
 	ctx = a.with(ctx)
 	method := "PlanMove"
 	if !plan {
 		method = "MoveApp"
 	}
 	if err := refuseAgent(a, method); err != nil {
-		return MovePlan{}, err
+		return MovePlan{}, moveIDs{}, err
 	}
 	if err := needPerm(a, authz.AppMove); err != nil {
-		return MovePlan{}, err
+		return MovePlan{}, moveIDs{}, err
 	}
 	if !a.Operator {
-		return MovePlan{}, serviceErr(KindForbidden, moveRefusalOperator)
+		return MovePlan{}, moveIDs{}, serviceErr(KindForbidden, moveRefusalOperator)
 	}
 	if err := checkApp(app); err != nil {
-		return MovePlan{}, err
+		return MovePlan{}, moveIDs{}, err
 	}
 	name := req.Name
 	if name == "" {
 		name = app
 	}
 	if err := checkApp(name); err != nil {
-		return MovePlan{}, err
+		return MovePlan{}, moveIDs{}, err
+	}
+	if !plan && req.Plan == "" {
+		return MovePlan{}, moveIDs{}, serviceErr(KindInvalid, moveNeedsPlan)
+	}
+	fault := func(step string) error {
+		if plan || s.moveFault == nil {
+			return nil
+		}
+		return s.moveFault(step)
 	}
 	src, def := a.Org, s.settings.DefaultOrg()
 	// boundaryMu before the settings are read, as AssignHost takes it: the
@@ -406,23 +485,24 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 	// transaction resolves it again.
 	early, err := s.moveTarget(ctx, s.st, a, req.To)
 	if err != nil {
-		return MovePlan{}, err
+		return MovePlan{}, moveIDs{}, err
 	}
 	defSnap, err := s.snapshot(ctx, def)
 	if err != nil {
-		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
+		return MovePlan{}, moveIDs{}, fmt.Errorf("api: move %s: %w", app, err)
 	}
 	srcSnap, err := s.snapshot(ctx, src)
 	if err != nil {
-		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
+		return MovePlan{}, moveIDs{}, fmt.Errorf("api: move %s: %w", app, err)
 	}
 	dstSnap, err := s.snapshot(ctx, early.ID)
 	if err != nil {
-		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
+		return MovePlan{}, moveIDs{}, fmt.Errorf("api: move %s: %w", app, err)
 	}
 	now := s.now()
 	staleBefore := now.Add(-requestTTL)
 	var out MovePlan
+	var done moveIDs
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		// 1. Who.
 		p, err := freshAccess(ctx, tx, a)
@@ -509,6 +589,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if out.GrantNodes, err = s.moveGrants(ctx, tx, a, frags, nodeNames, dstOrg, now); err != nil {
 			return err
 		}
+		if err := fault("grant"); err != nil {
+			return err
+		}
 
 		// What the source keeps of the app's history, read before it moves.
 		legacy, err := s.legacySealEntries(ctx, from, id)
@@ -521,6 +604,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 
 		// 5. The source's access to the app.
 		if out.Dropped, err = s.moveDrops(ctx, tx, from, a, app, id, srcOrg, now); err != nil {
+			return err
+		}
+		if err := fault("drops"); err != nil {
 			return err
 		}
 
@@ -540,6 +626,12 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return fmt.Errorf("move %s: the app moved was not the one read", app)
 		}
 		out.Secrets = moved.Secrets
+		if err := fault("rows"); err != nil {
+			return err
+		}
+		if err := fault("secrets"); err != nil {
+			return err
+		}
 
 		// 7. Hosts.
 		raw, _, err := to.LatestSpec(ctx, name)
@@ -553,6 +645,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if out.Hosts, err = s.moveHosts(ctx, tx, a, from, domains(sp), srcOrg, dstOrg, def, defSnap, now); err != nil {
 			return err
 		}
+		if err := fault("hosts"); err != nil {
+			return err
+		}
 
 		// 8. The target's boundaries.
 		frags, err = appFrags(ctx, to, name)
@@ -563,6 +658,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return err
 		} else if msg != "" {
 			return serviceErr(KindConflict, "%s", msg)
+		}
+		if err := fault("boundaries"); err != nil {
+			return err
 		}
 
 		// 9. The registry.
@@ -582,13 +680,22 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 				return serviceErr(KindConflict, "app %q has a stored spec whose name: cannot be rewritten in place, so it cannot be moved as %s", app, name)
 			}
 		}
+		if err := fault("spec"); err != nil {
+			return err
+		}
 		if err := relabelFragments(ctx, to, name, dst, name); err != nil {
 			return err
 		}
 		if err := s.carryLegacySealEntries(ctx, to, name, legacy); err != nil {
 			return err
 		}
+		if err := fault("fragments"); err != nil {
+			return err
+		}
 		if err := to.SetAppState(ctx, name, store.AppMoving, now); err != nil {
+			return err
+		}
+		if err := fault("state"); err != nil {
 			return err
 		}
 
@@ -602,19 +709,55 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if req.Plan != out.Digest {
 			return serviceErr(KindConflict, movePlanChanged)
 		}
+
+		// 12. The move commits: the target's local backup password (the
+		// plan warned of it), so the settle composes the app's local
+		// backups there, and the app.move entries.
+		if _, err := s.backupTargetsIn(ctx, to, dstSnap, true); err != nil {
+			return err
+		}
+		if err := s.auditMove(ctx, tx, to, a, &out, id, srcOrg, dstOrg); err != nil {
+			return err
+		}
+		if err := fault("audit"); err != nil {
+			return err
+		}
+		done = moveIDs{id: id, src: src, dst: dst}
 		return nil
 	})
 	if plan && errors.Is(err, errMovePlanned) {
-		return out, nil
+		return out, moveIDs{}, nil
 	}
 	if err != nil {
 		var se *ServiceError
 		if errors.As(err, &se) {
-			return MovePlan{}, err
+			return MovePlan{}, moveIDs{}, err
 		}
-		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
+		return MovePlan{}, moveIDs{}, fmt.Errorf("api: move %s: %w", app, err)
 	}
-	return out, nil
+	return out, done, nil
+}
+
+// auditMove writes a move's app.move entries through tx: in the source
+// (the app's old name, no app id: the app is no longer the source's; where
+// it went, as what, the access dropped and the warnings), in the target
+// through to (its new name and id; where it came from and the warnings)
+// and in the platform log (the app's id and both organisations). Names and
+// ids only: the secrets that followed the app are named in the plan, and
+// no value is.
+func (s *Service) auditMove(ctx context.Context, tx *store.Store, to *store.Scoped, a Actor, p *MovePlan, id string, src, dst store.Org) error {
+	l := s.log.In(tx)
+	if _, err := l.Append(ctx, audit.Entry{OrgID: src.ID, Actor: a.Name, Action: appMoveAction, Target: p.App,
+		Data: map[string]any{"to": dst.Slug, "name": p.Name, "dropped": nonNil(p.Dropped), "warnings": nonNil(p.Warnings)}}); err != nil {
+		return err
+	}
+	if _, err := s.log.With(to).Append(ctx, audit.Entry{OrgID: dst.ID, Actor: a.Name, Action: appMoveAction, Target: p.Name, App: p.Name,
+		Data: map[string]any{"from": src.Slug, "from_name": p.App, "warnings": nonNil(p.Warnings)}}); err != nil {
+		return err
+	}
+	_, err := l.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: appMoveAction, Target: p.Name,
+		Data: map[string]any{"app_id": id, "from": src.Slug, "to": dst.Slug}})
+	return err
 }
 
 // moveTarget is the organisation slug a's move goes to, read through st:

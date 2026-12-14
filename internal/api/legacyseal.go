@@ -589,6 +589,27 @@ func (u *uncheckedFrags) rename(org, from, to string) {
 	}
 }
 
+// move records app of organisation src, moved into dst as name, wherever
+// it is unchecked: the warning and the sealing follow the app, and a new
+// app given the freed name in src inherits none of it.
+func (u *uncheckedFrags) move(src, app, dst, name string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for n, as := range u.m[src] {
+		i := slices.Index(as, app)
+		if i < 0 {
+			continue
+		}
+		u.m[src][n] = slices.Delete(slices.Clone(as), i, i+1)
+		if u.m[dst] == nil {
+			u.m[dst] = map[string][]string{}
+		}
+		if !slices.Contains(u.m[dst][n], name) {
+			u.m[dst][n] = append(u.m[dst][n], name)
+		}
+	}
+}
+
 // apps returns the apps unchecked on node, or on every node of org when
 // node is "".
 func (u *uncheckedFrags) apps(org, node string) []string {

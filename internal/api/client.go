@@ -976,6 +976,17 @@ func (c *Client) PlanMove(ctx context.Context, app, to, name string) (*MovePlan,
 	return &out, nil
 }
 
+// MoveApp moves app into organisation to (a slug), as name ("" keeps its
+// name), provided the move still does what the plan of digest plan (from
+// PlanMove) says (operators only).
+func (c *Client) MoveApp(ctx context.Context, app, to, name, plan string) (*MoveResult, error) {
+	var out MoveResult
+	if _, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/move", c.Token, MoveRequest{To: to, Name: name, Plan: plan}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // RenameOrg changes the token's organisation's slug and name ("" keeps
 // one).
 func (c *Client) RenameOrg(ctx context.Context, slug, name string) error {
