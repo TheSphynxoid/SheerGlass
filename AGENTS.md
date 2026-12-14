@@ -30,6 +30,12 @@ timers, not on the network). CI runs
 a nightly stress pass (`.github/workflows/stress.yml`): the race detector,
 each test several times, on one CPU and on two.
 
+Tests that drive a real Docker daemon (`internal/runtime/docker`,
+`internal/ingress`) carry the build tag `docker`: CI and the release run
+them with `go test -tags docker ./internal/runtime/docker/ ./internal/ingress/`.
+Run them too after changing the Docker driver or the ingress, on a machine
+with Docker (they touch only what they labelled).
+
 Run all three before saying a change is done. Some tests guard more than
 code:
 
