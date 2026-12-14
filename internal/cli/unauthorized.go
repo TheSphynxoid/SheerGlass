@@ -13,9 +13,15 @@ import (
 var errTokenRevoked = errors.New("your saved token no longer works (it may have been revoked); sign in again with `sheerglass login` " +
 	"(after an authenticator reset, `sheerglass login --confirm`; if you belong to several organisations, `sheerglass org use <slug>` afterwards)")
 
-// explain rewrites a 401 from the server into errTokenRevoked. Every other
-// error, and every other status, passes through unchanged. The sign-in
-// commands map their own 401 with signInErr before an error reaches here.
+// errUnknownRoute is what an unknown route means: the server is older than
+// this CLI and lacks the command.
+var errUnknownRoute = errors.New("the server does not support this command; it is likely older than this CLI " +
+	"(upgrade sheerglassd, or use the CLI of the server's version)")
+
+// explain rewrites a 401 from the server into errTokenRevoked, and an
+// unknown route into errUnknownRoute. Every other error, and every other
+// status, passes through unchanged. The sign-in commands map their own 401
+// with signInErr before an error reaches here.
 func explain(err error) error {
 	var nt *tokenlessErr
 	if errors.As(err, &nt) {
@@ -25,7 +31,23 @@ func explain(err error) error {
 	if errors.As(err, &ae) && ae.Status == http.StatusUnauthorized {
 		return errTokenRevoked
 	}
+	if errors.As(err, &ae) && unknownRoute(ae) {
+		return errUnknownRoute
+	}
 	return err
+}
+
+// unknownRoute reports whether ae is the server serving no such route: by
+// its code, or, from a server older than error codes, by the catch-all's
+// bare "not found" (every other 404 names what it did not find).
+func unknownRoute(ae *api.Error) bool {
+	if ae.Status != http.StatusNotFound {
+		return false
+	}
+	if ae.Code != "" {
+		return ae.Code == api.CodeUnknownRoute
+	}
+	return ae.Message == "not found"
 }
 
 // tokenlessErr marks an error from a request that sent no saved token (an

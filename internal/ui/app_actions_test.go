@@ -321,7 +321,7 @@ func TestRedeployFromUI(t *testing.T) {
 // A conflict (the app changed since the preview) is the error banner
 // that asks to retry.
 func TestRedeployConflictAsksToRetry(t *testing.T) {
-	plan := &api.ServiceError{Kind: api.KindConflict, Message: "the app changed since the redeploy was planned; try again"}
+	plan := &api.ServiceError{Kind: api.KindConflict, Code: api.CodePlanChanged, Message: "the app changed since the redeploy was planned; try again"}
 	n := appNotice(secDeployments, plan)
 	if !n.Error || n.Word != "Refused" || !strings.Contains(n.Message, "Preview again") || strings.Contains(n.Message, "try again") {
 		t.Errorf("plan conflict notice = %+v", n)

@@ -48,10 +48,6 @@ listed.
   stuck node can be asked again at once; the agent's own back-off still
   stops it fetching.
 
-- **A new CLI against an M1 server gives misleading answers.** Unknown routes
-  come back as a plain 404. Fix: give the catch-all 404 a distinct code (or
-  compare the `/v1/info` version) and say "this server does not support
-  <command>; upgrade sheerglassd".
 - **A new agent against an M1 server is refused.** `registry_hosts` is sent as
   `null`, and the old server's strict decoding answers 400. The documented
   rule is to upgrade the server first. Fix if needed: `*[]string` with
@@ -294,8 +290,11 @@ listed.
 
 ## API, service and telemetry
 
-- **Redeploy plan conflicts are detected by message text.** Fix: a sentinel
-  error or a `Code` on `ServiceError`.
+- **Most errors carry only their status's general code.** Specific codes
+  exist where a caller acts on the difference today (docs/api.md). Add one
+  when a caller would otherwise read the text. The agent still reads an
+  older server's strict-decoding refusals (`unknown field "…"`) by their
+  text; those servers send no code.
 - **Metrics can drop points.** When the range isn't a multiple of the step,
   `MetricsSeries` can drop points. Fix: round the range down to a multiple
   of the step.
@@ -1078,8 +1077,6 @@ listed.
   a vault value it is sealed and recorded as `app.legacy_sealed` though it
   was deployed under 0.11. Over-sealing is harmless; the audit entry
   misleads. Fix: a marker in fragments written by 0.11.1 and later.
-- **The refusal of a key without proof is matched on its message text.** A
-  stable error code would survive rewording across versions.
 - **The agent refuses `https://` without a pin.** That is right for the
   private listener, but a node that reaches a public hostname (a tenant's own
   node) needs system roots; add it with bring-your-own-node.
