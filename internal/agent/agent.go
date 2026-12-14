@@ -49,8 +49,8 @@ type Agent struct {
 	ReconcileEvery time.Duration // re-apply period while the server is unreachable
 	PollTimeout    time.Duration // upper bound on one long-poll request
 	ReportTimeout  time.Duration // upper bound on one report request
-	VolumeInterval time.Duration // least time between volume measurements
-	VolumeTimeout  time.Duration // upper bound on one volume measurement
+	VolumeInterval time.Duration // time between volume measurements (5 minutes when 0)
+	VolumeTimeout  time.Duration // upper bound on one volume's measurement (none when 0)
 	Logf           func(format string, args ...any)
 	// RsyncPath is the host rsync volume imports run (DefaultRsyncPath
 	// when empty); Rsync, when set, replaces it (tests).
@@ -112,9 +112,13 @@ type Agent struct {
 	seen    int64       // highest generation received, applied or rejected
 	pending []api.Event // events not yet delivered
 
-	volumes     []api.VolumeUsage // last measured use of current's volumes
-	measuredAt  time.Time
-	measuredGen int64 // generation whose volumes were measured
+	// volumeMeter measures the volumes in its own goroutine (volumes.go),
+	// made on first use; volumeClock is its clock (clock.Real when nil)
+	// and measureHook replaces volume.Usage (tests).
+	meterOnce   sync.Once
+	volumeMeter *volumeMeter
+	volumeClock clock.Clock
+	measureHook func(ctx context.Context, dir string) (int64, error)
 
 	backups *backup.Scheduler // nil unless EnableBackups
 
@@ -149,7 +153,7 @@ func New(c *api.Client, nodeID, stateDir string, rt runtime.Runtime) *Agent {
 		Client: c, NodeID: nodeID, StateDir: stateDir, Runtime: rt,
 		Backoff: time.Second, MaxBackoff: 30 * time.Second, ReconcileEvery: 30 * time.Second,
 		PollTimeout: 2 * time.Minute, ReportTimeout: 15 * time.Second, VolumeInterval: 5 * time.Minute,
-		VolumeTimeout: 30 * time.Second, Logf: log.Printf, persist: persist,
+		VolumeTimeout: 10 * time.Minute, Logf: log.Printf, persist: persist,
 	}
 }
 
@@ -202,6 +206,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	defer a.runBackups(ctx)()
+	defer a.runVolumes(ctx)()
 	a.runs = newRunWorker(a)
 	defer a.runs.wait()
 	defer a.copyWG.Wait()
