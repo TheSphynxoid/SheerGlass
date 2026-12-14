@@ -357,6 +357,48 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			}
 			return append(out, res(err2, n2), res(err1, n1))
 		},
+		"AppAccess": func(sc *Scoped) []result {
+			// o2's apps are not o1's: not found (or, through a handle on a1,
+			// out of scope). o1's a2 is read only
+			// through a handle on every app (its bindings, its hold).
+			var out []result
+			for _, id := range []string{"id-o2-a1", "id-o2-a2"} {
+				d, err := sc.AppAccess(ctx, id)
+				if !errors.Is(err, ErrNotFound) && (sc.AppSet().All || !errors.Is(err, ErrOutOfScope)) {
+					out = append(out, res(nil, leak(fmt.Sprintf("AppAccess(%s) = %+v, %v", id, d, err))))
+				}
+				out = append(out, res(err, d))
+			}
+			d, err := sc.AppAccess(ctx, "id-o1-a2")
+			if !sc.AppSet().All && !errors.Is(err, ErrOutOfScope) {
+				out = append(out, res(nil, leak(fmt.Sprintf("AppAccess(o1's a2) = %+v, %v for a handle on a1", d, err))))
+			}
+			if sc.AppSet().All && (err != nil || d.Holds != 1 || len(d.Bindings) != 2) {
+				out = append(out, res(nil, leak(fmt.Sprintf("AppAccess(o1's a2) = %+v, %v, want its 2 bindings and 1 hold", d, err))))
+			}
+			return append(out, res(err, d))
+		},
+		"DropAppAccess": func(sc *Scoped) []result {
+			// o2's apps: not found (or out of scope), nothing dropped. o1's a1 (its agent
+			// token's limit; o1's a2 hold stays for ExpireAppHolds): dropped
+			// only through a handle on every app.
+			var out []result
+			for _, id := range []string{"id-o2-a1", "id-o2-a2"} {
+				d, err := sc.DropAppAccess(ctx, id, at)
+				if !errors.Is(err, ErrNotFound) && (sc.AppSet().All || !errors.Is(err, ErrOutOfScope)) {
+					out = append(out, res(nil, leak(fmt.Sprintf("DropAppAccess(%s) = %+v, %v", id, d, err))))
+				}
+				out = append(out, res(err, d))
+			}
+			d, err := sc.DropAppAccess(ctx, "id-o1-a1", at)
+			if !sc.AppSet().All && !errors.Is(err, ErrOutOfScope) {
+				out = append(out, res(nil, leak(fmt.Sprintf("DropAppAccess(o1's a1) = %+v, %v for a handle on a1", d, err))))
+			}
+			if sc.AppSet().All && (err != nil || len(d.Tokens) != 1 || d.Tokens["tok-ag-o1"] == "") {
+				out = append(out, res(nil, leak(fmt.Sprintf("DropAppAccess(o1's a1) = %+v, %v, want its agent token", d, err))))
+			}
+			return append(out, res(err, d))
+		},
 		"RecordCommand": func(sc *Scoped) []result {
 			return []result{res(sc.RecordCommand(ctx, "shared", "a2", "new-cmd"))}
 		},
