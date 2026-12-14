@@ -186,7 +186,8 @@ func (c *CLI) secretReveal(ctx context.Context, args []string) error {
 // secretList prints an app's secret names and when each was last set;
 // values are never listed.
 func (c *CLI) secretList(ctx context.Context, args []string) error {
-	f := c.newFlags("secret list", "secret list <app>")
+	f := c.newFlags("secret list", "secret list <app> [--json]")
+	jsonOut := f.Bool("json", false, "print JSON (names and times; never values)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -201,6 +202,12 @@ func (c *CLI) secretList(ctx context.Context, args []string) error {
 	ss, err := cl.Secrets(ctx, pos[0])
 	if err != nil {
 		return err
+	}
+	if *jsonOut {
+		if ss == nil {
+			ss = []api.SecretInfo{}
+		}
+		return printJSON(c.Stdout, ss)
 	}
 	if len(ss) == 0 {
 		fmt.Fprintln(c.Stdout, "no secrets")

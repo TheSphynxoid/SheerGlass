@@ -305,6 +305,17 @@ listed.
   field the server needs, and an answer field that may be `null` (a nil
   slice, a nil pointer), are not marked. Field descriptions are the Go
   comments, written for developers.
+- **Not every read command prints JSON.** `logs` and `runs logs` stay a
+  text stream (a line of output is not a record), and `backup list`,
+  `dns list`, `zones`, `members`, `roles`, `tokens`, `grants` and the
+  remaining read commands keep their tables. Fix: `--json` on each, as
+  `secret list` and `runs` have it, and `--json` on `logs` as one object
+  a line.
+- **A `run` that cannot start shares its exit codes with its command.**
+  `run` exits with the command's own code, so a command that exits 3 reads
+  like "not found". A script that needs to tell them apart reads stderr
+  with `--json`: the error object is there only when the run never
+  started.
 - **Metrics can drop points.** When the range isn't a multiple of the step,
   `MetricsSeries` can drop points. Fix: round the range down to a multiple
   of the step.

@@ -727,8 +727,9 @@ sheerglass runs stop rn-1 --yes
   belong to it, and nothing reaches a shell. `--env NAME=value` needs the
   `=`; `--secret NAME` names one of the app's vault secrets.
 - `run` follows the output and exits with the command's exit code: 124 when
-  the run timed out, 130 when it was stopped, 1 when it could not start (the
-  reason is on stderr). `--detach` does not follow.
+  the run timed out, 130 when it was stopped, and one of the codes in
+  "Exit codes and errors as JSON" when it could not start (the reason is on
+  stderr). `--detach` does not follow.
 - Ctrl-C does not stop the run by itself. On a terminal it asks `stop the
   run? [y/N]`: `y` prints `stopping run <id>`; anything else, or no
   terminal, detaches and prints `the run goes on: sheerglass runs logs <id>
@@ -1796,6 +1797,38 @@ Flags:
 Run `upgrade --ssh` in the foreground with a terminal, or with stdin closed
 (`< /dev/null`). A copy that is suspended because it lost its terminal
 stalls before the upgrade starts, and the box keeps its old release.
+
+## Exit codes and errors as JSON
+
+Every `sheerglass` command exits 0 when it succeeds. A failure exits with a
+code that says why, so a script can branch without reading the message:
+
+| Exit | Why |
+|---|---|
+| 1 | Anything else (the message says what) |
+| 2 | The command line is wrong: a missing or extra argument, an unknown flag |
+| 3 | What it names does not exist, or is outside your reach (API code `not_found`) |
+| 4 | No valid token, or the token may not do this (`unauthenticated`, `forbidden`, `approval_refused`) |
+| 5 | The current state refuses it, often worth retrying after a look (`conflict`, `retry`, `plan_changed`, `agent_too_old`) |
+| 6 | An agent's request waits for a person's approval (`approval_required`) |
+
+`run` is the exception: it exits with its command's own code (see Runs
+(CLI)), and with one of these only when the run never started.
+
+With `--json` on the command line (before any `--`), a failure prints one
+JSON object on stderr instead of the `sheerglass:` line, and nothing on
+stdout:
+
+```json
+{"error": "app \"nosuch\" not found", "code": "not_found", "status": 404, "exit": 3}
+```
+
+`code` and `status` are the API's (docs/api.md); a wrong command line has
+`code` `usage` and no `status`. A server error carries `error_id`, the
+word to look for in `journalctl -u sheerglassd` on the box. Read commands
+that print JSON on success include `apps`, `app`, `ps`, `settings list|get`,
+`secret list`, `metrics`, `audit` (with `--verify`, `verified` and
+`first_bad` too; a broken chain still exits 1), `runs` and `runs show`.
 
 ## Where to look when something is wrong
 

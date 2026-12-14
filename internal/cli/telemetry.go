@@ -46,7 +46,8 @@ func (c *CLI) logs(ctx context.Context, args []string) error {
 // metrics prints each service's latest CPU and memory and its restarts
 // over the last hour.
 func (c *CLI) metrics(ctx context.Context, args []string) error {
-	f := c.newFlags("metrics", "metrics <app>")
+	f := c.newFlags("metrics", "metrics <app> [--json]")
+	jsonOut := f.Bool("json", false, "print JSON")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -61,6 +62,9 @@ func (c *CLI) metrics(ctx context.Context, args []string) error {
 	m, err := cl.Metrics(ctx, pos[0])
 	if err != nil {
 		return err
+	}
+	if *jsonOut {
+		return printJSON(c.Stdout, m)
 	}
 	t := newTable(c.Stdout)
 	fmt.Fprintln(t, "SERVICE\tCPU\tMEMORY\tRESTARTS (1H)")

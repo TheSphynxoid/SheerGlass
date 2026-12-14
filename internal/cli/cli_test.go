@@ -475,8 +475,8 @@ func TestEnvSet(t *testing.T) {
 		t.Errorf("value = %q", got.Value)
 	}
 	for _, bad := range []string{"LOG_LEVEL=x", "api.LOG_LEVEL"} {
-		if code := h.run("env", "set", "shop", bad); code != 1 {
-			t.Errorf("%q: exit %d, want 1", bad, code)
+		if code := h.run("env", "set", "shop", bad); code != exitUsage {
+			t.Errorf("%q: exit %d, want %d", bad, code, exitUsage)
 		}
 	}
 }
@@ -779,8 +779,8 @@ func TestRecoveryKeyConfirmCommand(t *testing.T) {
 		t.Errorf("stdout = %q, want a one-line reminder", out)
 	}
 	for _, args := range [][]string{{"recovery-key"}, {"recovery-key", "bogus"}, {"recovery-key", "confirm", "extra"}} {
-		if code := h.run(args...); code != 1 {
-			t.Errorf("%v: exit %d, want 1", args, code)
+		if code := h.run(args...); code != exitUsage && code != exitOther {
+			t.Errorf("%v: exit %d, want a refusal", args, code)
 		}
 	}
 	h.stdout.Reset()

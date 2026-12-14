@@ -20,8 +20,8 @@ import (
 const (
 	runUsage     = "run <app> <service> [--image ref | --build] [--env NAME=value]... [--secret NAME]... [--timeout 1h] [--detach] -- <command> [args...]"
 	runJobUsage  = "run <app> --job <name> [--detach]"
-	runsUsage    = "runs <app> [--job name]"
-	runsShowUse  = "runs show <id>"
+	runsUsage    = "runs <app> [--job name] [--json]"
+	runsShowUse  = "runs show <id> [--json]"
 	runsLogsUse  = "runs logs <id> [-f]"
 	runsStopUse  = "runs stop <id> [--yes]"
 	defaultRunRT = 2 * time.Minute // how long a lost connection is retried
@@ -152,7 +152,7 @@ func (f *flags) parseRun(args []string) (pos, command []string, dashed bool, err
 				f.PrintDefaults()
 				return nil, nil, false, errHelpShown
 			}
-			return nil, nil, false, err
+			return nil, nil, false, errFlag{err}
 		}
 		rest := f.Args()
 		n := len(args) - len(rest)
@@ -469,6 +469,7 @@ func (c *CLI) runs(ctx context.Context, args []string) error {
 func (c *CLI) runsList(ctx context.Context, args []string) error {
 	f := c.newFlags("runs", runsUsage)
 	job := f.String("job", "", "only this job's runs")
+	jsonOut := f.Bool("json", false, "print JSON")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -483,6 +484,12 @@ func (c *CLI) runsList(ctx context.Context, args []string) error {
 	runs, err := cl.Runs(ctx, pos[0], *job)
 	if err != nil {
 		return err
+	}
+	if *jsonOut {
+		if runs == nil {
+			runs = []api.RunInfo{}
+		}
+		return printJSON(c.Stdout, runs)
 	}
 	if len(runs) == 0 {
 		fmt.Fprintln(c.Stdout, "no runs")
@@ -510,6 +517,7 @@ func (c *CLI) runsList(ctx context.Context, args []string) error {
 
 func (c *CLI) runsShow(ctx context.Context, args []string) error {
 	f := c.newFlags("runs show", runsShowUse)
+	jsonOut := f.Bool("json", false, "print JSON")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -524,6 +532,9 @@ func (c *CLI) runsShow(ctx context.Context, args []string) error {
 	r, err := cl.Run(ctx, pos[0])
 	if err != nil {
 		return err
+	}
+	if *jsonOut {
+		return printJSON(c.Stdout, r)
 	}
 	w := c.Stdout
 	fmt.Fprintf(w, "run:      %s\napp:      %s\nservice:  %s\n", r.ID, r.App, r.Service)
