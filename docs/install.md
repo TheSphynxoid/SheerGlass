@@ -2256,6 +2256,16 @@ read takes the telemetry node's containers from the logs store and reads
 the other nodes directly, merged by time; if the store does not answer,
 that node is read directly too, with a notice.
 
+An app's logs and metrics are selected by what belongs to the app itself:
+the names recorded for its containers, and its runs. They never go by the
+app's name. Running containers keep the `sheerglass.org` and
+`sheerglass.app` labels they were created with, so after a rename or a move
+those labels still name the old organisation and name. Selecting by
+container name means the renamed or moved app still shows its lines and
+metrics from before and after, and a new app given the freed name shows
+none of them. Lines an app sends itself over OTLP carry no container name,
+so they are not shown.
+
 Following (`-f`, and the live tail of the UI's log panels) works with or
 without telemetry. The follow shows the past lines up to the moment it
 opened, then follows every node holding the app, the telemetry node too

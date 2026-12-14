@@ -435,7 +435,9 @@ func TestTelemetryTurnsOnWithoutRestart(t *testing.T) {
 		t.Errorf("no sg-otel after turning telemetry on: %v", containerNames(a))
 	}
 	// The query client follows the snapshot: the store (nothing listens on
-	// the default port here) is asked, not refused as off.
+	// the default port here) is asked, not refused as off. (An app with
+	// no containers recorded asks nothing.)
+	deployGalerie(t, f)
 	_, err := f.srv.Service().Metrics(ctx, OwnerActor(org, SourceCLI), "galerie")
 	var se *ServiceError
 	if !errors.As(err, &se) || se.Kind == KindConflict {

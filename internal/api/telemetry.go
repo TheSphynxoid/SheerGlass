@@ -2,17 +2,20 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -332,7 +335,11 @@ func (s *Service) Metrics(ctx context.Context, a Actor, app string) (MetricsSumm
 	if err != nil {
 		return MetricsSummary{}, err
 	}
-	sum, err := q.Metrics(ctx, org, app)
+	ref, err := s.metricsRef(ctx, a, app)
+	if err != nil {
+		return MetricsSummary{}, err
+	}
+	sum, err := q.Metrics(ctx, app, ref)
 	if err != nil {
 		return MetricsSummary{}, storeError(err)
 	}
@@ -365,10 +372,91 @@ func (s *Service) MetricsSeries(ctx context.Context, a Actor, app string, rng ti
 	if err != nil {
 		return Series{}, err
 	}
+	ref, err := s.metricsRef(ctx, a, app)
+	if err != nil {
+		return Series{}, err
+	}
 	step := max(rng/60, minSeriesStep).Truncate(time.Second)
-	ser, err := q.Series(ctx, org, app, rng, step)
+	ser, err := q.Series(ctx, app, ref, rng, step)
 	if err != nil {
 		return Series{}, storeError(err)
 	}
 	return ser, nil
+}
+
+// maxRefRuns is how many runs, the newest, a logs read selects by id.
+const maxRefRuns = 200
+
+// appTelemetryRef is what selects app's telemetry, read through sc (the
+// reader's handle): its recorded container names (objects of kind
+// container, with a pending rename's target, and the names and prior
+// names in its stored fragments, runs left out), and, when runs is set,
+// the ids of its runs (at most maxRefRuns, the newest) that were live
+// between from and until. All of it belongs to the app's id, whatever it
+// is called now: a renamed or moved app keeps its own lines, and a new
+// app given a freed name has other container names and runs, so it reads
+// none of them. An app outside sc's apps selects nothing.
+func appTelemetryRef(ctx context.Context, sc *store.Scoped, app string, runs bool, from, until time.Time) (telemetry.AppRef, error) {
+	var ref telemetry.AppRef
+	objs, err := sc.Objects(ctx, app)
+	if err != nil {
+		return ref, err
+	}
+	add := func(name string) {
+		if name != "" {
+			ref.Containers = append(ref.Containers, name)
+		}
+	}
+	for _, o := range objs {
+		if o.Kind == string(names.Container) {
+			add(o.Name)
+			add(o.NextName)
+		}
+	}
+	rows, err := appFragments(ctx, sc, app)
+	if err != nil {
+		return ref, err
+	}
+	for _, r := range rows {
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return ref, fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
+		}
+		for _, c := range f.Containers {
+			if c.Labels[resolve.LabelRun] != "" {
+				continue
+			}
+			add(c.Name)
+			add(c.PriorName)
+		}
+	}
+	slices.Sort(ref.Containers)
+	ref.Containers = slices.Compact(ref.Containers)
+	if !runs {
+		return ref, nil
+	}
+	rs, err := sc.Runs(ctx, app, "", 0)
+	if err != nil {
+		return ref, err
+	}
+	for _, r := range rs { // newest first
+		if len(ref.Runs) == maxRefRuns {
+			break
+		}
+		if r.CreatedAt.Before(until) && (r.FinishedAt.IsZero() || !r.FinishedAt.Before(from)) {
+			ref.Runs = append(ref.Runs, r.ID)
+		}
+	}
+	slices.Sort(ref.Runs)
+	return ref, nil
+}
+
+// metricsRef is app's telemetry selector for a metrics read by a (its
+// containers: runs have no series in the summary).
+func (s *Service) metricsRef(ctx context.Context, a Actor, app string) (telemetry.AppRef, error) {
+	sc, err := s.scope(ctx, a, authz.AppRead)
+	if err != nil {
+		return telemetry.AppRef{}, err
+	}
+	return appTelemetryRef(ctx, sc, app, false, time.Time{}, time.Time{})
 }

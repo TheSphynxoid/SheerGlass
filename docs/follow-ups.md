@@ -312,6 +312,23 @@ listed.
     "joined".
   - The past part's store window is bounded by the control plane's clock
     (T0); a skewed node or store clock shifts the meeting point.
+- **Telemetry by the app's id (v0.17.0) leaves out:**
+  - Lines and metrics an app sends itself over OTLP. They carry the
+    `sheerglass.org` and `sheerglass.app` it was created with (its
+    `OTEL_RESOURCE_ATTRIBUTES`) and no container name, so after a rename or
+    a move they cannot be told from a new app's on the freed name. They are
+    no longer shown. Fix: put the container's own name in its resource
+    attributes (a hashed env change, so a roll), or admit them by labels
+    only for an app whose name has never been another app's.
+  - Runs' lines. A run container logs to Docker's json-file driver, not to
+    the store, and the log driver does not send `sheerglass.run`, so the
+    store read's run-id filter matches nothing today.
+  - An app deleted and made again under the same name in the same
+    organisation gets the same container names, so it reads the old app's
+    lines and samples (as it did by label before).
+  - The metrics read relies on docker_stats' default `container.name`
+    resource attribute, with Docker's leading `/` trimmed (a leading `/` is
+    matched too). It is not checked against a live collector.
 - **The registry-hosts report is unbounded.** It has no size cap (agent or
   server), and the report body is read in full per node.
 - **Join tokens can't be listed or revoked.** They now expire after 24h.

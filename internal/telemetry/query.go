@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,9 +61,81 @@ type ServiceMetrics struct {
 // "sheerglass.app" into "sheerglass_app").
 func promLabel(attr string) string { return strings.ReplaceAll(attr, ".", "_") }
 
-// Metrics returns app's summary from VictoriaMetrics' query API.
-func (q *Query) Metrics(ctx context.Context, org, app string) (Summary, error) {
-	sel := fmt.Sprintf(`{%s=%s,%s=%s}`, promLabel(resolve.LabelOrg), strconv.Quote(org), promLabel(resolve.LabelApp), strconv.Quote(app))
+// AppRef is what selects an app's telemetry: what belongs to its id, never
+// its name. Containers are its recorded container names (each recorded
+// for one app on the box, and kept when the app is renamed or moved), Runs
+// the ids of its runs in the window read. Running containers keep the sheerglass.org and
+// sheerglass.app labels they were created with, so after a rename or a
+// move those labels name the app's old organisation and name, which a new
+// app may hold: they select nothing.
+type AppRef struct {
+	Containers []string
+	Runs       []string
+}
+
+// empty reports whether ref selects nothing.
+func (ref AppRef) empty() bool { return len(ref.Containers) == 0 && len(ref.Runs) == 0 }
+
+// containerNameAttr is the container name a log line and a docker_stats
+// metric carry (container_name in both stores).
+const containerNameAttr = "container_name"
+
+// LogsSelector is the LogsQL filter of ref's lines that lf keeps: lines of
+// ref's containers (named with or without Docker's leading "/") or of its
+// runs, and of lf's service or containers when set. Every value is a
+// quoted LogsQL string. An empty ref selects nothing (Query.Logs then
+// asks nothing).
+func LogsSelector(ref AppRef, lf LogsFilter) string {
+	q := strconv.Quote
+	names := func(cs []string) string {
+		var out []string
+		for _, c := range cs {
+			out = append(out, q("/"+c), q(c))
+		}
+		return q(containerNameAttr) + ":in(" + strings.Join(out, ",") + ")"
+	}
+	var alts []string
+	if len(ref.Containers) > 0 || len(ref.Runs) == 0 {
+		alts = append(alts, names(ref.Containers))
+	}
+	if len(ref.Runs) > 0 {
+		var runs []string
+		for _, r := range ref.Runs {
+			runs = append(runs, q(r))
+		}
+		alts = append(alts, q(resolve.LabelRun)+":in("+strings.Join(runs, ",")+")")
+	}
+	parts := []string{"(" + strings.Join(alts, " or ") + ")"}
+	if lf.Service != "" {
+		parts = append(parts, q(resolve.LabelService)+":="+q(lf.Service))
+	}
+	if len(lf.Containers) > 0 {
+		parts = append(parts, names(lf.Containers))
+	}
+	return strings.Join(parts, " ")
+}
+
+// MetricsSelector is the PromQL selector of ref's containers' series:
+// container_name (docker_stats' container.name) matching one of their
+// names, each escaped as a regular expression inside a quoted PromQL
+// string, with an optional leading "/". Runs have no series of their own
+// in the summary. An empty ref selects nothing (Query.Metrics and
+// Query.Series then ask nothing).
+func MetricsSelector(ref AppRef) string {
+	alts := make([]string, len(ref.Containers))
+	for i, c := range ref.Containers {
+		alts[i] = regexp.QuoteMeta(c)
+	}
+	return "{" + containerNameAttr + "=~" + strconv.Quote("^/?(?:"+strings.Join(alts, "|")+")$") + "}"
+}
+
+// Metrics returns app's summary (the containers of ref) from
+// VictoriaMetrics' query API.
+func (q *Query) Metrics(ctx context.Context, app string, ref AppRef) (Summary, error) {
+	if len(ref.Containers) == 0 {
+		return Summary{App: app, Services: []ServiceMetrics{}}, nil
+	}
+	sel := MetricsSelector(ref)
 	by := fmt.Sprintf("sum by (%s, %s) ", promLabel(resolve.LabelService), promLabel(resolve.LabelResource))
 	byKey := map[[2]string]*ServiceMetrics{}
 	for i, expr := range []string{
@@ -153,7 +226,7 @@ type Series struct {
 
 // Series returns app's CPU and memory over the last rng, step apart, from
 // VictoriaMetrics' query_range, with the selectors of Metrics.
-func (q *Query) Series(ctx context.Context, org, app string, rng, step time.Duration) (Series, error) {
+func (q *Query) Series(ctx context.Context, app string, ref AppRef, rng, step time.Duration) (Series, error) {
 	if rng <= 0 || step < time.Second {
 		return Series{}, errors.New("telemetry: series: range and step must be positive")
 	}
@@ -164,7 +237,10 @@ func (q *Query) Series(ctx context.Context, org, app string, rng, step time.Dura
 	for t := start; t <= end; t += stepS {
 		out.Times = append(out.Times, t)
 	}
-	sel := fmt.Sprintf(`{%s=%s,%s=%s}`, promLabel(resolve.LabelOrg), strconv.Quote(org), promLabel(resolve.LabelApp), strconv.Quote(app))
+	if len(ref.Containers) == 0 {
+		return out, nil
+	}
+	sel := MetricsSelector(ref)
 	by := fmt.Sprintf("sum by (%s, %s) ", promLabel(resolve.LabelService), promLabel(resolve.LabelResource))
 	for i, expr := range []string{by + "(container_cpu_utilization" + sel + ")", by + "(container_memory_usage_total" + sel + ")"} {
 		res, err := q.rangeQuery(ctx, expr, start, end, stepS)
@@ -319,23 +395,6 @@ func (q *Query) get(ctx context.Context, u, store string) (*http.Response, error
 	return resp, nil
 }
 
-// logsQuery is the LogsQL filter for an app (and one service, if set).
-func logsQuery(org, app string, lf LogsFilter) string {
-	f := func(attr, v string) string { return strconv.Quote(attr) + ":=" + strconv.Quote(v) }
-	parts := []string{f(resolve.LabelOrg, org), f(resolve.LabelApp, app)}
-	if lf.Service != "" {
-		parts = append(parts, f(resolve.LabelService, lf.Service))
-	}
-	if len(lf.Containers) > 0 {
-		var names []string
-		for _, c := range lf.Containers {
-			names = append(names, strconv.Quote("/"+c), strconv.Quote(c))
-		}
-		parts = append(parts, strconv.Quote("container_name")+":in("+strings.Join(names, ",")+")")
-	}
-	return strings.Join(parts, " ")
-}
-
 // LogsFilter narrows a logs read of an app: Service keeps one service's
 // lines, Containers the lines of those containers (a resource's, which
 // carry no service label). The zero filter keeps all of them.
@@ -344,14 +403,17 @@ type LogsFilter struct {
 	Containers []string
 }
 
-// Logs streams app's logs (those f keeps) from
+// Logs streams the logs of the app ref selects (those f keeps) from
 // VictoriaLogs as text lines "<time> <service> <message>", oldest first,
 // from since before until (a zero until is now); the read stops at until,
 // which is excluded. (A follow's live lines come from the nodes, not the
 // store.)
-func (q *Query) Logs(ctx context.Context, org, app string, f LogsFilter, since time.Duration, until time.Time) (io.ReadCloser, error) {
+func (q *Query) Logs(ctx context.Context, ref AppRef, f LogsFilter, since time.Duration, until time.Time) (io.ReadCloser, error) {
 	if since <= 0 {
 		return nil, errors.New("telemetry: logs: since must be positive")
+	}
+	if ref.empty() {
+		return io.NopCloser(strings.NewReader("")), nil
 	}
 	if until.IsZero() {
 		until = time.Now()
@@ -359,7 +421,7 @@ func (q *Query) Logs(ctx context.Context, org, app string, f LogsFilter, since t
 	until = until.UTC()
 	window := "_time:[" + until.Add(-since).Format(time.RFC3339Nano) + ", " + until.Format(time.RFC3339Nano) + ")"
 	u := strings.TrimRight(q.LogsURL, "/") + "/select/logsql/query?" + url.Values{
-		"query": {logsQuery(org, app, f) + " " + window + " | sort by (_time)"},
+		"query": {LogsSelector(ref, f) + " " + window + " | sort by (_time)"},
 	}.Encode()
 	resp, err := q.get(ctx, u, "logs")
 	if err != nil {

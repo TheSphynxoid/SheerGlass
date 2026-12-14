@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,6 +217,7 @@ func TestLogsAndMetricsEndpoints(t *testing.T) {
 	conf, queries := fakeStores(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
 	ctx := context.Background()
+	deployGalerie(t, f) // the store is read by its containers' names
 
 	rc, err := f.owner.Logs(ctx, "galerie", "api", 2*time.Hour, false)
 	if err != nil {
@@ -275,6 +277,7 @@ func TestMetricsStoreFailureIsBadGateway(t *testing.T) {
 	conf := telemetryConf
 	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	deployGalerie(t, f) // an app with no containers recorded asks nothing
 	if _, err := f.owner.Metrics(context.Background(), "galerie"); !isStatus(err, http.StatusBadGateway) {
 		t.Errorf("metrics err = %v", err)
 	}
@@ -286,6 +289,7 @@ func TestFollowStoreDownReadsTheNode(t *testing.T) {
 	conf := telemetryConf
 	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	deployGalerie(t, f) // an app with no containers recorded asks nothing
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	rc, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true)
@@ -359,33 +363,38 @@ func TestLogsFollowStreams(t *testing.T) {
 	}
 }
 
-// A follow of an app no node holds yet streams the store's past lines,
-// then stays open: once a node holds the app, it joins and its live line
-// comes.
+// A follow of an app no node holds yet stays open: once a node holds the
+// app, it joins and its live line comes. (The app has no containers
+// recorded yet, so the store, read by their names, is not asked.)
 func TestLogsFollowStaysOpenWithNoNodeHoldingTheApp(t *testing.T) {
+	var asked atomic.Int32
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/select/logsql/query" {
-			http.NotFound(w, r)
-			return
-		}
-		io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"first","sheerglass.service":"web"}`+"\n")
+		asked.Add(1)
+		http.NotFound(w, r)
 	}))
 	t.Cleanup(hs.Close)
 	conf := telemetryConf
 	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
-	f.srv.Service().followEvery = 10 * time.Millisecond
+	svc := f.srv.Service()
+	svc.followEvery = 10 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
-	rc, err := f.owner.Logs(ctx, "galerie", "", time.Minute, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rc.Close()
-	br := bufio.NewReader(rc)
-	if l, err := br.ReadString('\n'); err != nil || l != "2026-12-02T10:00:00Z web first\n" {
-		t.Fatalf("first line %q, %v", l, err)
-	}
+	// The response's head comes with its first line: open it alongside.
+	opened := make(chan io.ReadCloser, 1)
+	go func() {
+		rc, err := f.owner.Logs(ctx, "galerie", "", time.Minute, true)
+		if err != nil {
+			t.Error(err)
+			rc = io.NopCloser(strings.NewReader(""))
+		}
+		opened <- rc
+	}()
+	testwait.For(t, "the follow open", func() bool {
+		svc.followMu.Lock()
+		defer svc.followMu.Unlock()
+		return svc.followsOpen[org] > 0
+	})
 	if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), galerieImages); err != nil {
 		t.Fatal(err)
 	}
@@ -395,10 +404,16 @@ func TestLogsFollowStaysOpenWithNoNodeHoldingTheApp(t *testing.T) {
 	}
 	live := lineAt(r.Since.Add(time.Second), "live") + "\n"
 	answerLiveTo(t, fakeFollower{f.node, f.nodeID, "box"}, r, LogFollowHello+live)
+	rc := <-opened
+	defer rc.Close()
+	br := bufio.NewReader(rc)
 	for _, want := range []string{"# node box joined\n", live} {
 		if l, err := br.ReadString('\n'); err != nil || l != want {
 			t.Fatalf("line %q, %v; want %q (the follow ended with its past part?)", l, err, want)
 		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("the store was asked %d times for an app with no containers recorded", n)
 	}
 }
 
@@ -415,6 +430,7 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
 	f.srv.Service().logsRecheck = 20 * time.Millisecond
+	deployGalerie(t, f) // the store is read by its containers' names
 	vic := memberActor(t, f.st, org, "vic", RoleViewer)
 	for _, tc := range []struct {
 		name string
@@ -553,6 +569,7 @@ func TestMetricsRangeBounds(t *testing.T) {
 func TestMetricsRangeSeries(t *testing.T) {
 	conf, queries := fakeStores(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	deployGalerie(t, f) // an app with no containers recorded asks nothing
 	s, err := f.owner.MetricsRange(context.Background(), "galerie", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -572,6 +589,7 @@ func TestMetricsRangeSeries(t *testing.T) {
 func TestMetricsWithoutRangeUnchanged(t *testing.T) {
 	conf, _ := fakeStores(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	deployGalerie(t, f) // an app with no containers recorded asks nothing
 	req, _ := http.NewRequest(http.MethodGet, f.http.URL+"/v1/apps/galerie/metrics", nil)
 	req.Header.Set("Authorization", "Bearer "+f.owner.Token)
 	resp, err := http.DefaultClient.Do(req)

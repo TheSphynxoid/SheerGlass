@@ -318,7 +318,14 @@ func (s *Service) pastLogs(ctx context.Context, snap *settings.Snapshot, q *tele
 	if q == nil {
 		return s.readNodeLogs(ctx, sc, app, service, since, until, holding)
 	}
-	store, err := q.Logs(ctx, org, app, lf, since, until)
+	// The store is read by what belongs to the app's id (its containers
+	// and runs), never by the org and app labels its running containers
+	// were created with.
+	ref, err := appTelemetryRef(ctx, sc, app, true, until.Add(-since), until)
+	if err != nil {
+		return nil, err
+	}
+	store, err := q.Logs(ctx, ref, lf, since, until)
 	if err != nil {
 		storeError(err) // logged; the output carries no detail
 		rc, err := s.readNodeLogs(ctx, sc, app, service, since, until, holding)
