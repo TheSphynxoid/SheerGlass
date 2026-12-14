@@ -1018,6 +1018,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   goes (`registry`, `registry.*`), the box's telemetry images
   (`telemetry.images`) or `agents.*`. A summary names what changes, never
   values.
+- **Each query parameter once.** An agent's request that gives a query
+  parameter more than once is refused (400) before it is judged or held.
 - **Env changes are held for an app that holds secrets.** An env value
   can point an app's own hosts (a database, SMTP or storage endpoint)
   somewhere else, so that the app sends its credentials there. So `env set`

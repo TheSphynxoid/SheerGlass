@@ -89,6 +89,16 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string
 		internalError(w, fmt.Errorf("holds: route %q names no service method", pattern))
 		return nil, false
 	}
+	// A handler reads a query key's first value, but an approval shows
+	// (and binds) the request's values without their order: a key given
+	// twice could run with the value the person did not mean. No agent
+	// route needs one, so it is refused before anything is judged.
+	for k, vs := range r.URL.Query() {
+		if len(vs) > 1 {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("the query gives %q more than once: give each parameter once", k))
+			return nil, false
+		}
+	}
 	var body []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		b, err := io.ReadAll(io.LimitReader(r.Body, maxHeldBody+1))
