@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/volumeread"
 )
 
 // SampleFiles is how many files a volume check restores.
@@ -139,6 +140,14 @@ func (s *Scheduler) verifyVolume(ctx context.Context, j model.BackupJob, t model
 			return fmt.Errorf("snapshot path %s is outside the volume %s", f.Path, live)
 		}
 	}
+	// The live files are read through the volume's root: the app owns
+	// what is in it, so a link or a FIFO there must never be followed or
+	// opened by the agent.
+	liveRoot, err := os.OpenRoot(live)
+	if err != nil {
+		return fmt.Errorf("open the volume %s: %w", live, err)
+	}
+	defer liveRoot.Close()
 	args := []string{"restore", "latest", "--tag", jobTags(j)}
 	if !full {
 		rand.Shuffle(len(files), func(a, b int) { files[a], files[b] = files[b], files[a] })
@@ -170,7 +179,11 @@ func (s *Scheduler) verifyVolume(ctx context.Context, j model.BackupJob, t model
 		if fi.Size() != f.Size {
 			return fmt.Errorf("restored %s has %d bytes, the snapshot recorded %d", f.Path, fi.Size(), f.Size)
 		}
-		if err := compare(restored, filepath.FromSlash(f.Path), f.Size, f.Mtime); err != nil {
+		rel, err := filepath.Rel(live, filepath.FromSlash(f.Path))
+		if err != nil {
+			return fmt.Errorf("snapshot path %s is outside the volume %s", f.Path, live)
+		}
+		if err := compare(restored, liveRoot, rel, f.Size, f.Mtime); err != nil {
 			return err
 		}
 	}
@@ -203,37 +216,47 @@ func escapePattern(p string) string {
 	return b.String()
 }
 
-// compare checks a restored file against the live one when the live file
-// is unchanged since the snapshot (same size and mtime); a changed or
-// removed live file is skipped.
-func compare(restored, live string, size int64, mtime time.Time) error {
-	fi, err := os.Stat(live)
-	if err != nil || fi.Size() != size || !fi.ModTime().Equal(mtime) {
+// compare checks a restored file against the live one, rel inside the
+// volume's root, when the live file is unchanged since the snapshot (same
+// size and mtime); a changed or removed live file is skipped, and so is
+// anything but a regular file there (a link, a FIFO, a device): it is
+// never opened.
+func compare(restored string, live *os.Root, rel string, size int64, mtime time.Time) error {
+	lf, fi, err := volumeread.OpenRegular(live, rel)
+	if err != nil {
+		return nil // removed, not a regular file, or unreadable: not comparable
+	}
+	defer lf.Close()
+	if fi.Size() != size || !fi.ModTime().Equal(mtime) {
 		return nil
 	}
 	a, err := hashFile(restored)
 	if err != nil {
-		return fmt.Errorf("read restored %s: %w", live, err)
+		return fmt.Errorf("read restored %s: %w", rel, err)
 	}
-	b, err := hashFile(live)
+	b, err := hashReader(lf)
 	if err != nil {
-		return nil // removed or unreadable since: not comparable
+		return nil // unreadable since: not comparable
 	}
 	if a != b {
-		return fmt.Errorf("restored %s differs from the live file", live)
+		return fmt.Errorf("restored %s differs from the live file", filepath.Join(live.Name(), rel))
 	}
 	return nil
 }
 
 func hashFile(path string) ([sha256.Size]byte, error) {
-	var sum [sha256.Size]byte
 	f, err := os.Open(path)
 	if err != nil {
-		return sum, err
+		return [sha256.Size]byte{}, err
 	}
 	defer f.Close()
+	return hashReader(f)
+}
+
+func hashReader(r io.Reader) ([sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, r); err != nil {
 		return sum, err
 	}
 	copy(sum[:], h.Sum(nil))
