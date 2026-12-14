@@ -210,11 +210,13 @@ func TestAppsRenameCommand(t *testing.T) {
 	serveMove(t, h, &posted, &renamed)
 	defer func(f func(io.Reader) bool) { stdinIsTerminal = f }(stdinIsTerminal)
 	stdinIsTerminal = func(io.Reader) bool { return false }
-	if code := h.run("apps", "rename", "galerie", "perline"); code != 0 || len(renamed) != 0 {
+	// Without a terminal and --yes nothing is sent, and the command fails:
+	// a script that left out --yes must not read success.
+	if code := h.run("apps", "rename", "galerie", "perline"); code != exitOther || len(renamed) != 0 {
 		t.Fatalf("no terminal, no --yes: exit %d, sent %v (%s)", code, renamed, h.stderr)
 	}
-	if !strings.Contains(h.stdout.String(), "pass --yes") || !strings.Contains(h.stdout.String(), "name:") {
-		t.Errorf("output %q", h.stdout)
+	if !strings.Contains(h.stderr.String(), "pass --yes") || !strings.Contains(h.stdout.String(), "name:") {
+		t.Errorf("stdout %q, stderr %q", h.stdout, h.stderr)
 	}
 	h.stdout.Reset()
 	if code := h.run("apps", "rename", "galerie", "perline", "--yes"); code != 0 {
@@ -279,19 +281,83 @@ func TestAppsMoveAbortedSendsNothing(t *testing.T) {
 	serveMove(t, h, &posted, &renamed)
 	defer func(f func(io.Reader) bool) { stdinIsTerminal = f }(stdinIsTerminal)
 	stdinIsTerminal = func(io.Reader) bool { return false }
-	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline"); code != 0 || len(posted) != 0 {
+	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline"); code != exitOther || len(posted) != 0 {
 		t.Fatalf("no terminal: exit %d, posted %v", code, posted)
+	}
+	if !strings.Contains(h.stderr.String(), "pass --yes") {
+		t.Errorf("stderr %q", h.stderr)
 	}
 	if !strings.Contains(h.stdout.String(), "grant node box") {
 		t.Errorf("plan not shown: %q", h.stdout)
 	}
 	stdinIsTerminal = func(io.Reader) bool { return true }
 	h.cli.Stdin = strings.NewReader("n\n")
-	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline"); code == 0 || len(posted) != 0 {
+	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline"); code != exitOther || len(posted) != 0 {
 		t.Errorf("answered no: exit %d, posted %v", code, posted)
 	}
 	h.cli.Stdin = strings.NewReader("y\n")
 	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline"); code != 0 || len(posted) != 1 || posted[0].Plan != "sha256:abc" {
 		t.Errorf("answered yes: exit %d, posted %v: %s", code, posted, h.stderr)
+	}
+}
+
+// TestAppsMoveRefusedExitCodes: a refused plan or move exits with the
+// code of its refusal (#24), and with --json prints one error object on
+// stderr and nothing on stdout.
+func TestAppsMoveRefusedExitCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		planCode string // the plan's refusal; "" serves the plan
+		moveCode string // the move's refusal
+		status   int
+		want     int
+	}{
+		{"not an operator", api.CodeForbidden, "", http.StatusForbidden, exitDenied},
+		{"unknown organisation", api.CodeNotFound, "", http.StatusNotFound, exitNotFound},
+		{"app busy", api.CodeConflict, "", http.StatusConflict, exitConflict},
+		{"plan changed", "", api.CodePlanChanged, http.StatusConflict, exitConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, jsonOut := range []bool{false, true} {
+				h := newHarness(t)
+				refuse := func(w http.ResponseWriter, code string) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_ = json.NewEncoder(w).Encode(api.ErrorBody{Error: "refused: " + code, Code: code})
+				}
+				posted := 0
+				h.mux.HandleFunc("GET /v1/apps/galerie/move", func(w http.ResponseWriter, r *http.Request) {
+					if tc.planCode != "" {
+						refuse(w, tc.planCode)
+						return
+					}
+					writeJSON(w, api.MovePlan{App: "galerie", To: "acme", Name: "galerie", Digest: "sha256:abc"})
+				})
+				h.mux.HandleFunc("POST /v1/apps/galerie/move", func(w http.ResponseWriter, r *http.Request) {
+					posted++
+					refuse(w, tc.moveCode)
+				})
+				args := []string{"apps", "move", "galerie", "--to", "acme", "--yes"}
+				if jsonOut {
+					args = append(args, "--json")
+				}
+				if code := h.run(args...); code != tc.want {
+					t.Fatalf("json %v: exit %d, want %d (%s)", jsonOut, code, tc.want, h.stderr)
+				}
+				if tc.planCode != "" && posted != 0 {
+					t.Errorf("a refused plan still posted the move")
+				}
+				if !jsonOut {
+					continue
+				}
+				if h.stdout.Len() != 0 {
+					t.Errorf("stdout on failure: %q", h.stdout)
+				}
+				var e errorJSON
+				if err := json.Unmarshal(h.stderr.Bytes(), &e); err != nil || e.Exit != tc.want || e.Status != tc.status {
+					t.Errorf("stderr %q is not one error object of exit %d: %v", h.stderr, tc.want, err)
+				}
+			}
+		})
 	}
 }

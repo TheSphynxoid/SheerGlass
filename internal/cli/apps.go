@@ -131,20 +131,20 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 	return t.Flush()
 }
 
-// confirm asks question on the terminal and reports whether the answer was
-// yes. Without a terminal it says so and reports false: the caller changes
-// nothing.
-func (c *CLI) confirm(out io.Writer, question string) (bool, error) {
+// confirm asks question on the terminal and returns nil when the answer
+// is yes. Without a terminal, or with any other answer, it returns the
+// error that ends the command (exit 1) and the caller changes nothing: a
+// script that left out --yes must not read success.
+func (c *CLI) confirm(out io.Writer, question string) error {
 	if !stdinIsTerminal(c.Stdin) {
-		fmt.Fprintln(out, "nothing changed: pass --yes to go ahead")
-		return false, nil
+		return errors.New("nothing changed: pass --yes to go ahead")
 	}
 	fmt.Fprint(out, question+" [y/N] ")
 	line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
 	if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
-		return false, errors.New("cancelled: nothing changed")
+		return errors.New("cancelled: nothing changed")
 	}
-	return true, nil
+	return nil
 }
 
 // waitSettled polls the app until it shows no state (renaming, moving).
@@ -190,8 +190,7 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	fmt.Fprintf(c.Stdout, "  the name %s is free for another app at once\n", app)
 	fmt.Fprintf(c.Stdout, "  update the spec's `name:` to %s before the next deploy, or it makes a new app\n", name)
 	if !*yes {
-		ok, err := c.confirm(c.Stdout, fmt.Sprintf("rename %s to %s?", app, name))
-		if err != nil || !ok {
+		if err := c.confirm(c.Stdout, fmt.Sprintf("rename %s to %s?", app, name)); err != nil {
 			return err
 		}
 	}
@@ -262,14 +261,18 @@ func (c *CLI) appsMove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// With --json, stdout stays the result alone and stderr the one error
+	// object a failure prints: the plan (which the result carries) is
+	// shown only to a person asked on a terminal.
 	out := c.Stdout
 	if *jsonOut {
-		out = c.Stderr // stdout stays the result alone
+		out = c.Stderr
 	}
-	printMovePlan(out, plan)
+	if !*jsonOut || (!*yes && stdinIsTerminal(c.Stdin)) {
+		printMovePlan(out, plan)
+	}
 	if !*yes {
-		ok, err := c.confirm(out, fmt.Sprintf("move %s to %s as %s?", plan.App, plan.To, plan.Name))
-		if err != nil || !ok {
+		if err := c.confirm(out, fmt.Sprintf("move %s to %s as %s?", plan.App, plan.To, plan.Name)); err != nil {
 			return err
 		}
 	}

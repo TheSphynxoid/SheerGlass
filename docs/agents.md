@@ -1368,8 +1368,16 @@ organisation's repositories (only those in an off-box target can be
 restored, by an operator by hand). `--yes`
 skips the question, not the plan: the command still sends the digest of the
 plan it just fetched, and the server refuses (`what this move does changed
-since it was planned`) if the plan changed in between; run it again to see
-the new plan.
+since it was planned`, code `plan_changed`, exit 5) if the plan changed in
+between; run it again to see the new plan. With `--json` the plan is
+printed (on stderr) only when the command asks on a terminal; the result
+carries it as `plan`.
+
+Both commands exit with the codes of "Exit codes and errors as JSON": a
+refused rename or move exits 3, 4 or 5 by its reason (a move without the
+operator flag or the owner role in both organisations exits 4). Without
+`--yes` and without a terminal to ask on, or when the answer is not yes,
+nothing changes and the command exits 1.
 
 While the change settles the app shows a state (`renaming` or `moving`; see
 `sheerglass app <name>`) and refuses other work with "try again once it
