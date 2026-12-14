@@ -61,10 +61,22 @@ type Driver struct {
 	// registry authenticates its pull, read at pull time. Unset, missing or
 	// without an entry: the pull is anonymous.
 	AuthFile string
-	// PullLogin, when set, is asked for a login before each pull (the
-	// control plane's registry pull login). Nil, an error, or a pull it
-	// cannot authorise fall back to AuthFile.
-	PullLogin func(ctx context.Context, ref string) (*model.RegistryAuth, error)
+	// PullLogin, when set, is asked for org's login before each pull (the
+	// control plane's registry pull login; org "" for a container with no
+	// organisation, the box's own). own says whether the node's own login
+	// (AuthFile) and the images already on the node may serve org's pull:
+	// only the box owner's. For any other organisation the driver uses
+	// neither: it pulls with the served login or none, and checks that
+	// login's access to an image the node already has before using it.
+	// Nil, or an error for a pull of the box's own, fall back to AuthFile.
+	PullLogin func(ctx context.Context, ref, org string) (l *model.RegistryAuth, own bool, err error)
+
+	// accessMu guards ownOrgs (organisations the control plane said own
+	// the node's login) and checked (org and image pairs whose access was
+	// shown, by a pull or a registry check with that organisation's login).
+	accessMu sync.Mutex
+	ownOrgs  map[string]bool
+	checked  map[string]bool
 
 	probe *http.Client
 
@@ -227,15 +239,20 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err := checkPorts(ctx, all, portsToCheck(cs, holders)); err != nil {
 		return err
 	}
+	// Each organisation's use of an image is checked on its own: one
+	// organisation's access never stands for another's.
 	images := map[string]string{}
+	ensured := map[string]bool{}
 	for _, c := range cs {
-		if _, ok := images[c.Image]; ok {
+		org := c.Labels[resolve.LabelOrg]
+		if ensured[org+"\x00"+c.Image] {
 			continue
 		}
-		id, err := d.ensureImage(ctx, c.Image)
+		id, err := d.ensureImage(ctx, c.Image, org)
 		if err != nil {
 			return &containerErr{c.Name, err}
 		}
+		ensured[org+"\x00"+c.Image] = true
 		images[c.Image] = id
 	}
 
@@ -906,44 +923,113 @@ func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err
 	return created, nil
 }
 
-// ensureImage returns the local id of ref, pulling it when it is missing.
-// Present images are not pulled again; a new digest arrives as a new ref.
-func (d *Driver) ensureImage(ctx context.Context, ref string) (string, error) {
-	if r, err := d.cli.ImageInspect(ctx, ref); err == nil {
-		return r.ID, nil
-	} else if !cerrdefs.IsNotFound(err) {
+// ensureImage returns the local id of ref for a container of org ("" for
+// the box's own), pulling it when it is missing. Present images are not
+// pulled again; a new digest arrives as a new ref. An organisation that
+// does not own the node (PullLogin) gets neither the node's own login nor
+// an image already on the node unless its own login (or none, for a public
+// image) shows access to it.
+func (d *Driver) ensureImage(ctx context.Context, ref, org string) (string, error) {
+	r, err := d.cli.ImageInspect(ctx, ref)
+	if err != nil && !cerrdefs.IsNotFound(err) {
 		return "", fmt.Errorf("inspect image %s: %w", ref, err)
 	}
+	present := err == nil
+	own := true
 	var served string
-	if d.PullLogin != nil {
-		if l, lerr := d.PullLogin(ctx, ref); lerr == nil {
+	var lerr error
+	// An image already on the node needs no question when the answer is
+	// known: org owns the node's login, or its access was shown.
+	if d.PullLogin != nil && (!present || (org != "" && !d.knownOwn(org) && !d.wasChecked(org, ref))) {
+		l, o, err := d.PullLogin(ctx, ref, org)
+		lerr = err
+		switch {
+		case err == nil:
 			served, _ = assignedAuth(l, ref)
+			own = org == "" || o
+			d.noteOwn(org, own)
+		case org != "":
+			own = d.knownOwn(org)
 		}
 	}
-	var err error
-	if served != "" {
+	if present {
+		if own || d.wasChecked(org, ref) {
+			return r.ID, nil
+		}
+		if lerr != nil {
+			return "", fmt.Errorf("image %s: cannot check this organisation's access to it: %w", ref, lerr)
+		}
+		if _, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served}); err != nil {
+			return "", fmt.Errorf("image %s is on this node, but this organisation's registry login gives no access to it", ref)
+		}
+		d.markChecked(org, ref)
+		return r.ID, nil
+	}
+	switch {
+	case served != "":
 		// The node's own login is read only if the control plane's fails,
-		// so a broken auth file does not stop a pull that needs none.
-		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil {
+		// so a broken auth file does not stop a pull that needs none; and
+		// only for the box's own pulls.
+		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil && own {
 			if fileAuth, ferr := registryAuth(d.AuthFile, ref); ferr == nil && fileAuth != served && d.pull(ctx, ref, fileAuth) == nil {
 				err = nil
 			}
 		}
-	} else {
+	case own:
 		fileAuth, ferr := registryAuth(d.AuthFile, ref)
 		if ferr != nil {
 			return "", fmt.Errorf("pull image %s: %w", ref, ferr)
 		}
 		err = d.pull(ctx, ref, fileAuth)
+	default:
+		err = d.pull(ctx, ref, "")
 	}
 	if err != nil {
 		return "", fmt.Errorf("pull image %s: %w", ref, err)
 	}
-	r, err := d.cli.ImageInspect(ctx, ref)
+	if !own {
+		d.markChecked(org, ref)
+	}
+	r, err = d.cli.ImageInspect(ctx, ref)
 	if err != nil {
 		return "", fmt.Errorf("inspect image %s: %w", ref, err)
 	}
 	return r.ID, nil
+}
+
+// noteOwn records the control plane's answer on whether org owns the
+// node's login, for a pull while it cannot answer.
+func (d *Driver) noteOwn(org string, own bool) {
+	if org == "" {
+		return
+	}
+	d.accessMu.Lock()
+	defer d.accessMu.Unlock()
+	if d.ownOrgs == nil {
+		d.ownOrgs = map[string]bool{}
+	}
+	d.ownOrgs[org] = own
+}
+
+func (d *Driver) knownOwn(org string) bool {
+	d.accessMu.Lock()
+	defer d.accessMu.Unlock()
+	return d.ownOrgs[org]
+}
+
+func (d *Driver) markChecked(org, ref string) {
+	d.accessMu.Lock()
+	defer d.accessMu.Unlock()
+	if d.checked == nil {
+		d.checked = map[string]bool{}
+	}
+	d.checked[org+"\x00"+ref] = true
+}
+
+func (d *Driver) wasChecked(org, ref string) bool {
+	d.accessMu.Lock()
+	defer d.accessMu.Unlock()
+	return d.checked[org+"\x00"+ref]
 }
 
 // pull pulls ref with the X-Registry-Auth value auth ("" is anonymous).

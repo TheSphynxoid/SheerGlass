@@ -261,7 +261,7 @@ func TestRequestsCarrySealCapability(t *testing.T) {
 	c.Assignment(ctx, "n-1", 0)
 	c.Poll(ctx, "n-1", 0, "v1")
 	c.PollKey(ctx, "n-1", 0, "v1", true)
-	c.RegistryLogin(ctx, "n-1", "ghcr.io/x/y:1")
+	c.RegistryLogin(ctx, "n-1", "ghcr.io/x/y:1", "o-1")
 	c.NodeRuns(ctx, "n-1", 2)
 	for _, p := range []string{"assignment", "registry-login", "runs"} {
 		if got[p] != "1" {

@@ -493,15 +493,25 @@ func (c *Client) PollKey(ctx context.Context, nodeID string, after int64, versio
 	return a, nil
 }
 
-// RegistryLogin asks for the node's pull login for image; nil, nil when
-// there is none.
-func (c *Client) RegistryLogin(ctx context.Context, nodeID, image string) (*model.RegistryAuth, error) {
+// RegistryLogin asks for the node's pull login for image on behalf of the
+// organisation org ("" for the box's platform containers); nil when there
+// is none. own says whether the node's own login and the images already on
+// it may serve the pull (NodeLoginHeader).
+func (c *Client) RegistryLogin(ctx context.Context, nodeID, image, org string) (l *model.RegistryAuth, own bool, err error) {
 	var out model.RegistryAuth
-	ok, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/registry-login?image="+url.QueryEscape(image)+"&"+sealCapability+"=1", c.Token, nil, &out)
-	if err != nil || !ok {
-		return nil, err
+	q := "image=" + url.QueryEscape(image) + "&" + sealCapability + "=1"
+	if org != "" {
+		q += "&org=" + url.QueryEscape(org)
 	}
-	return &out, nil
+	ok, hdr, err := c.doHeader(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/registry-login?"+q, c.Token, nil, &out)
+	if err != nil {
+		return nil, false, err
+	}
+	own = hdr.Get(NodeLoginHeader) == "own"
+	if !ok {
+		return nil, own, nil
+	}
+	return &out, own, nil
 }
 
 // Report sends the node's actual state and events.

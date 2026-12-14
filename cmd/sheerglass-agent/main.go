@@ -194,10 +194,10 @@ func runRun(args []string) error {
 	}
 	ag := agent.New(c, id, cfg.StateDir, rt)
 	// The login comes sealed; the agent opens it with the node's key.
-	rt.PullLogin = func(ctx context.Context, ref string) (*model.RegistryAuth, error) {
+	rt.PullLogin = func(ctx context.Context, ref, org string) (*model.RegistryAuth, bool, error) {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		return ag.RegistryLogin(ctx, ref)
+		return ag.RegistryLogin(ctx, ref, org)
 	}
 	ag.DataRoot = cfg.DataRoot
 	ag.RsyncPath = cfg.RsyncPath

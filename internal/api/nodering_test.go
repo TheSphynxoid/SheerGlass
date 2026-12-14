@@ -48,8 +48,9 @@ func TestRegistryLoginOfTheImagesOrg(t *testing.T) {
 	deployAs(t, f, org, "site", spec("site", defaultImg), nil)
 	deployAs(t, f, acme.ID, "shop", spec("shop", acmeImg), nil)
 
-	for img, want := range map[string]string{defaultImg: defaultToken, acmeImg: acmeToken} {
-		l, err := f.node.RegistryLogin(ctx, f.nodeID, img)
+	for img, o := range map[string]string{defaultImg: org, acmeImg: acme.ID} {
+		want := map[string]string{org: defaultToken, acme.ID: acmeToken}[o]
+		l, err := loginFor(ctx, f.node, f.nodeID, img, o)
 		if err != nil || l == nil || l.Host != "ghcr.io" || l.Password != want {
 			t.Errorf("%s: login %+v %v, want the token %s", img, l, err, want)
 		}
@@ -57,8 +58,10 @@ func TestRegistryLoginOfTheImagesOrg(t *testing.T) {
 	// An image on the registry host that neither organisation runs on the
 	// node: no login (it was the node's one organisation's before A2b).
 	for _, img := range []string{"ghcr.io/example/other:1", "ghcr.io/acme/site:2", "ghcr.io/third/x:1"} {
-		if l, err := f.node.RegistryLogin(ctx, f.nodeID, img); err != nil || l != nil {
-			t.Errorf("%s: login %+v %v, want none", img, l, err)
+		for _, o := range []string{org, acme.ID, ""} {
+			if l, err := loginFor(ctx, f.node, f.nodeID, img, o); err != nil || l != nil {
+				t.Errorf("%s for %q: login %+v %v, want none", img, o, l, err)
+			}
 		}
 	}
 	// The box's platform containers are the default organisation's: a
@@ -67,13 +70,13 @@ func TestRegistryLoginOfTheImagesOrg(t *testing.T) {
 	if err := saveAs(t, f, operatorOf(org), map[string]any{"ingress.caddy_image": caddyImg}, false); err != nil {
 		t.Fatal(err)
 	}
-	if l, err := f.node.RegistryLogin(ctx, f.nodeID, caddyImg); err != nil || l == nil || l.Password != defaultToken {
+	if l, err := loginFor(ctx, f.node, f.nodeID, caddyImg, ""); err != nil || l == nil || l.Password != defaultToken {
 		t.Errorf("the box's Caddy image: login %+v %v, want the default organisation's", l, err)
 	}
 	// A node acme is not granted to is never handed acme's login, even
 	// for acme's image.
 	far, farID := registerNodeNamed(t, f, "far")
-	if l, err := far.RegistryLogin(ctx, farID, acmeImg); err != nil || l != nil {
+	if l, err := loginFor(ctx, far, farID, acmeImg, acme.ID); err != nil || l != nil {
 		t.Errorf("a node of the default organisation alone: login %+v %v, want none", l, err)
 	}
 	for _, o := range []string{org, acme.ID, platformOrg} {
@@ -269,4 +272,10 @@ func TestNoNodeOrgHelper(t *testing.T) {
 			}
 		}
 	}
+}
+
+// loginFor is a node's registry login for image on behalf of org.
+func loginFor(ctx context.Context, c *Client, nodeID, image, org string) (*model.RegistryAuth, error) {
+	l, _, err := c.RegistryLogin(ctx, nodeID, image, org)
+	return l, err
 }
