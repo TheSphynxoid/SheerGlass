@@ -1086,6 +1086,21 @@
     align-items: center;
     gap: 8px;
   }
+  /* The new-organisation form in its top-bar menu. */
+  .menu-list.org-new {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 300px;
+    padding: 16px;
+  }
+  .org-new .panel-note {
+    margin: 0;
+    padding: 0;
+  }
+  .org-new .btn {
+    align-self: flex-start;
+  }
   .plain-list {
     margin: 0 16px 16px;
     padding-left: 18px;

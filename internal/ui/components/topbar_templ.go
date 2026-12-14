@@ -172,7 +172,7 @@ func Topbar(p LayoutProps) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "\"> <label class=\"field\"><span class=\"label\">Slug</span> <input class=\"input\" type=\"text\" name=\"slug\" required pattern=\"[a-z0-9][a-z0-9-]*\" autocapitalize=\"none\" spellcheck=\"false\" placeholder=\"acme\"></label> <label class=\"field\"><span class=\"label\">Name</span> <input class=\"input\" type=\"text\" name=\"name\" placeholder=\"Acme (the slug when empty)\"></label><p class=\"panel-note\">You become its owner and move to it.</p><button type=\"submit\" class=\"btn btn-primary\">Create</button></form></details> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "\"> <label class=\"field\"><span class=\"label\">Slug</span> <input class=\"input\" type=\"text\" name=\"slug\" required pattern=\"[a-z0-9][a-z0-9-]*\" autocapitalize=\"none\" spellcheck=\"false\" placeholder=\"acme\"></label> <label class=\"field\"><span class=\"label\">Name</span> <input class=\"input\" type=\"text\" name=\"name\" placeholder=\"Acme (the slug when empty)\"></label><p class=\"panel-note\">You become its owner and this browser switches to it. Your other organisations stay as they are: switch between them with the organisation menu at the top.</p><button type=\"submit\" class=\"btn btn-primary\">Create</button></form></details> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
