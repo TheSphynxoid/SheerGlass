@@ -226,6 +226,11 @@ listed.
 
 ## Backups
 
+- **Database dumps rely on restic's compression.** Dumps are taken with
+  `pg_dump -Fc -Z0` so restic deduplicates between nights; a repository
+  created by restic older than 0.14 (format 1) stores them uncompressed.
+  Fix: check `restic cat config` for `version: 2` and warn, pointing at
+  `restic migrate upgrade_repo_v2`.
 - **A target password changed during a deploy can compose the old
   password.** The deploy's retry compares target settings, not resolved
   passwords. It heals at the next deploy.
