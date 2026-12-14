@@ -946,7 +946,9 @@ many there are (`pre_move_snapshots`) and when the last was taken
 (`pre_move_last_ok`). SheerGlass does not record each run's snapshot id
 yet, so you find the snapshot with restic by its tags.
 
-An operator restores one by hand, as root on the node that holds the
+An operator restores one held in an off-box target by hand (one only in
+the node's local repository cannot be restored in this release, see the
+password below), as root on the node that holds the
 resource (`sheerglass ps --app <app>` names it). You need:
 
 - **The source organisation's id** (`<source id>`). An app moves at most
@@ -965,7 +967,9 @@ resource (`sheerglass ps --app <app>` names it). You need:
   needs to reach it (for `s3:` the access keys, for `sftp:` root's ssh
   key), and its password: SheerGlass never shows a backup password
   again, so take it from where it was kept when it was set (`sheerglass
-  backup secret set`). The node's local repository
+  backup secret set`, or `sheerglass platform secret set` for the target
+  `backup.self_target` names in the default organisation, the box's own).
+  The node's local repository
   (`/srv/sheerglass/backups/restic` for the default organisation,
   `/srv/sheerglass/backups/restic-orgs/<source id>` for another) has a
   password SheerGlass made and never shows, so a snapshot only there
@@ -1593,6 +1597,15 @@ changing records only: see "Rename or move an app" in
   volume or network: the containers keep the names they have for good, and
   the app's data stays where it is. In this release an app moves at most
   once, and a move back into its first organisation is refused.
+- **The first deploy after a rename or a move can replace containers.**
+  On a node whose agent does not roll, or for a container built before
+  v0.14.0, it recreates the app's containers, because their hash then
+  covers the labels the change rewrote. With telemetry on, it replaces
+  the app's services, whose env names the app: those with a health check
+  roll, the database is kept, and a service without a health check is
+  replaced stop-first. Check both before you deploy a renamed or moved
+  app that must stay up (see "Rename or move an app" in
+  [docs/agents.md](agents.md)).
 - **History follows the app, not its name.** An app's logs and metrics
   are selected by the names recorded for its containers and by its runs,
   and its audit entries (`audit --app`, the app's Audit page) by its id.
@@ -1604,8 +1617,13 @@ changing records only: see "Rename or move an app" in
   log either way).
 - **Backups before a move stay where they are.** A move takes the app's
   backup history with it, but the snapshots taken before it stay in the
-  source organisation's repositories, and an operator restores one by
-  hand (see "Restoring a backup from before a move").
+  source organisation's repositories. An operator can restore one held in
+  an off-box target by hand (see "Restoring a backup from before a
+  move"). One held only in the node's local repository cannot be
+  restored in this release: its password is never shown. Before a move,
+  make sure each resource whose old backups you may need is backed up
+  off the box, and take a backup in the target right after it
+  (`sheerglass backup run <app>/<resource>`).
 - **Rolling back to v0.16.x needs the pre-upgrade database snapshot
   restored**, not only the old binaries over the v0.17.0 database. The
   upgrade copies the database aside before it migrates it, to

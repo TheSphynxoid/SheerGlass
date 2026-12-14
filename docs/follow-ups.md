@@ -1477,14 +1477,33 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   Its data identity and backup tags do not change, so the run's result is
   still the app's. An app whose settle fails at every pass (its node's
   compose fails) stays held, and its node work is refused. Its only trace
-  is a log line every minute. Fix: a Status warning for an app whose state
-  is older than a few minutes.
+  is a log line every minute: no Status warning, and no command clears
+  the state. Fix: a Status warning for an app whose state is older than a
+  few minutes, and an operator command to settle or clear it.
 - **The first deploy after a rename or a move rolls the app's services.** With
   telemetry on, a service's env names its app (`OTEL_SERVICE_NAME`,
   `OTEL_RESOURCE_ATTRIBUTES`), so that deploy replaces every service:
   those with a health check roll, postgres is kept, and a service without
   a health check is replaced stop-first until the no-predictable-downtime
   release.
+- **An open log follow in the source keeps the moved app's lines for up to
+  10 s.** A follow opened in the source before the move ends only at the
+  follow tracker's next check (`defaultFollowEvery`), even for a member
+  the move removed. Fix: end the source's follows of the app when the move
+  commits, with a test.
+- **A scheduled backup that finishes around a move is not listed.** Its
+  result names the source organisation and the app's data name, which the
+  source no longer has after the commit, so it is dropped (logged), and
+  its snapshot stays in the source's repository with no run row. The
+  backup taken in the target right after the move covers it. Fix: file a
+  late result under the organisation the app is in now, as a pre-move run.
+- **A moved app's expired approval holds stay in the source.** They name
+  an app id the source no longer has; inert, listed only as history. Fix:
+  delete them with the move, or with the general holds sweep above.
+- **The source's backup run numbers may be reused.** A move takes the
+  app's runs out of the source, and its next run takes `MAX(seq)+1`, so a
+  number the moved runs had can come back. Nothing refers to a run by its
+  number today. Fix: a per-organisation counter that never goes back.
 - **A refused first deploy leaves the new app's row.** A new app's row
   (its id and data name) is made before its spec is resolved, since its
   names and data paths depend on it; a deploy refused after that (a bad

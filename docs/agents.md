@@ -1289,7 +1289,10 @@ backup runs), its secrets (re-encrypted into the target; only their names
 are listed), and its logs and metrics, which are found by its recorded
 container names and its runs, not its name. Its audit entries follow its
 id; on a move, those from before it stay in the source organisation's log
-(see `audit --app` above). Nothing restarts: no container, volume or
+(see `audit --app` above). The commands a person has run in the app,
+which let their agent run the same command again without asking, follow
+a rename but not a move: in the target organisation the agent asks again.
+Nothing restarts: no container, volume or
 network is stopped, created or renamed, and running containers keep the
 `sheerglass.org` and `sheerglass.app` labels they were made with. What
 keeps its original name: the app's data identity (its data paths, the
@@ -1312,15 +1315,21 @@ source organisation's repositories; `backup list --json` shows how many
 (`pre_move_snapshots`) and when the last one was taken
 (`pre_move_last_ok`). A `backup restore` that would need one is refused,
 pointing to "Restoring a backup from before a move" in
-[install.md](install.md#restoring-a-backup-from-before-a-move): an
-operator restores one by hand.
+[install.md](install.md#restoring-a-backup-from-before-a-move). An
+operator can restore one held in an off-box target by hand, by that
+procedure. One held only in the node's local repository cannot be
+restored in this release: SheerGlass made its password and never shows
+it. So before moving an app whose old backups you may need, make sure
+each of its resources is backed up off the box, and take a backup in the
+target right after the move (`sheerglass backup run <app>/<resource>`).
 
 The plan (`apps move` fetches it, prints it and asks before anything
 changes) lists every node granted to the target, every host assigned, the
 access dropped in the source (bindings, members removed, tokens, agent
 grants, invites, approvals: revoked, never narrowed), the secret names that
 follow, and how many backups taken before the move stay in the source
-organisation's repository (an operator restores them by hand). `--yes`
+organisation's repositories (only those in an off-box target can be
+restored, by an operator by hand). `--yes`
 skips the question, not the plan: the command still sends the digest of the
 plan it just fetched, and the server refuses (`what this move does changed
 since it was planned`) if the plan changed in between; run it again to see
