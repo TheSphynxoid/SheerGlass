@@ -962,6 +962,20 @@ func (c *Client) RenameApp(ctx context.Context, app, name string) (*RenameResult
 	return &out, nil
 }
 
+// PlanMove says what moving app into organisation to (a slug), as name
+// ("" keeps its name), would do, changing nothing (operators only).
+func (c *Client) PlanMove(ctx context.Context, app, to, name string) (*MovePlan, error) {
+	q := url.Values{"to": {to}}
+	if name != "" {
+		q.Set("name", name)
+	}
+	var out MovePlan
+	if _, err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/move?"+q.Encode(), c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // RenameOrg changes the token's organisation's slug and name ("" keeps
 // one).
 func (c *Client) RenameOrg(ctx context.Context, slug, name string) error {

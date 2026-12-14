@@ -240,7 +240,7 @@ func (s *Service) AssignHost(ctx context.Context, a Actor, host string, req Host
 			return err
 		}
 		out = platformHost(want, o.Slug, inUse)
-		return s.auditHost(ctx, tx, a, "host.assign", want, o)
+		return s.auditHost(ctx, tx, a, "host.assign", want, o, nil)
 	})
 	if err != nil {
 		var se *ServiceError
@@ -328,7 +328,7 @@ func (s *Service) UnassignHost(ctx context.Context, a Actor, host string) error 
 		if err := tx.DeleteHostAssignment(ctx, host); err != nil {
 			return err
 		}
-		return s.auditHost(ctx, tx, a, "host.unassign", h, o)
+		return s.auditHost(ctx, tx, a, "host.unassign", h, o, nil)
 	})
 	if err != nil {
 		var se *ServiceError
@@ -342,15 +342,17 @@ func (s *Service) UnassignHost(ctx context.Context, a Actor, host string) error 
 
 // auditHost records action (host.assign, host.unassign) of h for o, by a,
 // in the platform log (host, subtree and organisation) and in o's log (the
-// host and subtree: an organisation's log names no organisation).
-func (s *Service) auditHost(ctx context.Context, tx *store.Store, a Actor, action string, h store.HostAssignment, o store.Org) error {
+// host and subtree: an organisation's log names no organisation). extra
+// (nil for none: a move's {"move": true}) is added to both entries' data;
+// it must name no organisation.
+func (s *Service) auditHost(ctx context.Context, tx *store.Store, a Actor, action string, h store.HostAssignment, o store.Org, extra map[string]any) error {
 	l := s.log.In(tx)
 	if _, err := l.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: action, Target: h.Host,
-		Data: map[string]any{"host": h.Host, "subtree": h.Subtree, "org": o.Slug}}); err != nil {
+		Data: withData(map[string]any{"host": h.Host, "subtree": h.Subtree, "org": o.Slug}, extra)}); err != nil {
 		return err
 	}
 	_, err := l.Append(ctx, audit.Entry{OrgID: o.ID, Actor: a.Name, Action: action, Target: h.Host,
-		Data: map[string]any{"host": h.Host, "subtree": h.Subtree}})
+		Data: withData(map[string]any{"host": h.Host, "subtree": h.Subtree}, extra)})
 	return err
 }
 

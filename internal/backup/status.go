@@ -65,6 +65,13 @@ type Status struct {
 	EstMonthlyCost string    `json:"est_monthly_cost,omitempty"`
 	// Targets are the names of the job's backup targets.
 	Targets []string `json:"targets,omitempty"`
+	// PreMoveSnapshots is how many successful backups of an app moved
+	// here from another organisation were taken before the move: they
+	// stay in that organisation's repositories, are left out of the state
+	// above, and are restored only by an operator, by hand. PreMoveLastOK
+	// is the latest of them.
+	PreMoveSnapshots int       `json:"pre_move_snapshots,omitempty"`
+	PreMoveLastOK    time.Time `json:"pre_move_last_ok,omitzero"`
 }
 
 // Compute derives a resource's status from its runs on its current

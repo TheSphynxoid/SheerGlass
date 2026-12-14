@@ -294,6 +294,11 @@ func TestNeverForAgents(t *testing.T) {
 			return err
 		},
 		"UnassignHost": func() error { return svc.UnassignHost(ctx, a, "perline.example.net") },
+		// A move: an operator's who owns both organisations, never an agent's.
+		"PlanMove": func() error {
+			_, err := svc.PlanMove(ctx, a, "galerie", MoveRequest{To: "acme"})
+			return err
+		},
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

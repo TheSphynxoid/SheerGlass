@@ -214,12 +214,19 @@ func (s *Service) SelfBackupTarget(ctx context.Context, org string) (*model.Back
 	return &model.BackupTarget{Name: t.Name, Repo: t.Repo, Password: pw, Offbox: t.Offbox}, nil
 }
 
-// runs returns app/resource's runs, oldest first; none when app is not
-// one of sc's.
+// ownRepo is the condition on backup_runs "the run's snapshot is in its
+// organisation's own repository": a run from before the app was moved
+// here records the source organisation as its repo_org.
+const ownRepo = `(repo_org='' OR repo_org=org_id)`
+
+// runs returns app/resource's runs whose snapshots are in the
+// organisation's own repositories, oldest first; none when app is not one
+// of sc's. The runs of a moved app from before its move are not among
+// them (preMoveRuns).
 func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup.Result, error) {
 	rows, err := sc.Q().QueryContext(ctx, `SELECT target, kind, ok, error, size_bytes, at FROM backup_runs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
-		AND app=@app AND resource=@resource ORDER BY at, seq`, sql.Named("app", app), sql.Named("resource", resource))
+		AND app=@app AND resource=@resource AND `+ownRepo+` ORDER BY at, seq`, sql.Named("app", app), sql.Named("resource", resource))
 	if err != nil {
 		return nil, err
 	}
@@ -235,6 +242,22 @@ func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// preMoveRuns counts app/resource's successful backups whose snapshots are
+// in another organisation's repository (taken before the app was moved
+// here), and the latest one's time; none when app is not one of sc's.
+func preMoveRuns(ctx context.Context, sc *store.Scoped, app, resource string) (int, time.Time, error) {
+	var n int
+	var last int64
+	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(at), 0) FROM backup_runs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND app=@app AND resource=@resource AND kind=@kind AND ok=1 AND NOT `+ownRepo,
+		sql.Named("app", app), sql.Named("resource", resource), sql.Named("kind", backup.KindBackup)).Scan(&n, &last)
+	if err != nil || n == 0 {
+		return 0, time.Time{}, err
+	}
+	return n, time.Unix(0, last).UTC(), nil
 }
 
 // backupStatuses computes the status of every backup job of sc's apps in
@@ -284,6 +307,9 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 				return nil, err
 			}
 			st := backup.Compute(j.App+"/"+j.Resource, j.Off, targets, runs, now)
+			if st.PreMoveSnapshots, st.PreMoveLastOK, err = preMoveRuns(ctx, sc, j.App, j.Resource); err != nil {
+				return nil, err
+			}
 			for _, t := range targets {
 				st.Targets = append(st.Targets, t.Name)
 			}

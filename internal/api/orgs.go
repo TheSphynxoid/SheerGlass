@@ -894,8 +894,9 @@ func (s *Service) RemoveMemberAccess(ctx context.Context, a Actor, account, app 
 
 // removeMember removes acc from a's org unless it is the last owner,
 // revoking its tokens, sessions and the integration tokens it created, and
-// audits action. sc is a's handle, bound to tx.
-func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, a Actor, account, action string) (MemberChange, error) {
+// audits action, with extra (nil for none: a move's) added to the entry's
+// data. sc is a's handle, bound to tx.
+func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, a Actor, account, action string, extra map[string]any) (MemberChange, error) {
 	acc, _, bs, err := s.target(ctx, tx, sc, account)
 	if err != nil {
 		return MemberChange{}, err
@@ -917,7 +918,7 @@ func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.S
 		return MemberChange{}, err
 	}
 	_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: account,
-		Data: map[string]any{"role": accessLine(bs, names), "tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}})
+		Data: withData(map[string]any{"role": accessLine(bs, names), "tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}, extra)})
 	return ch, err
 }
 
@@ -937,7 +938,7 @@ func (s *Service) RemoveMember(ctx context.Context, a Actor, account string) (Me
 	var ch MemberChange
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		var err error
-		ch, err = s.removeMember(ctx, tx, sc.In(tx), a, account, "member.remove")
+		ch, err = s.removeMember(ctx, tx, sc.In(tx), a, account, "member.remove", nil)
 		return err
 	})
 	return ch, memberErr("remove member", err)
@@ -964,7 +965,7 @@ func (s *Service) LeaveOrg(ctx context.Context, a Actor) (MemberChange, error) {
 		if err != nil {
 			return err
 		}
-		ch, err = s.removeMember(ctx, tx, sc.In(tx), a, acc.Name, "member.leave")
+		ch, err = s.removeMember(ctx, tx, sc.In(tx), a, acc.Name, "member.leave", nil)
 		return err
 	})
 	return ch, memberErr("leave organisation", err)

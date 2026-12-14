@@ -244,6 +244,11 @@ func TestMoveNeverWidensALimit(t *testing.T) {
 	if want := []string{"d-grant-both", "d-grant-galerie"}; !reflect.DeepEqual(d.Grants, want) {
 		t.Errorf("dropped grants %v, want %v", d.Grants, want)
 	}
+	// The grants' agent tokens carry no limit of their own: listed with
+	// their grants, so a plan over Dropped names every token that goes.
+	if want := []string{"d-grant-both-agent", "d-grant-galerie-agent"}; !reflect.DeepEqual(d.GrantTokens, want) {
+		t.Errorf("dropped grant tokens %v, want %v", d.GrantTokens, want)
+	}
 	if want := []string{inviteRef("i-d-both"), inviteRef("i-d-galerie")}; !sameSet(d.Invites, want) || !slices.IsSorted(d.Invites) {
 		t.Errorf("dropped invites %v, want %v sorted", d.Invites, want)
 	}

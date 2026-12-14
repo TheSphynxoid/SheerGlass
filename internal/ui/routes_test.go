@@ -36,7 +36,7 @@ var readRouteExempt = map[string]string{
 var serviceReads = []string{
 	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "Authenticate", "BackupNights", "Backups",
 	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
-	"ListSecrets", "Logs", "Members", "Roles", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
+	"ListSecrets", "Logs", "Members", "Roles", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "PlanMove", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
 	"Admit",                                      // answers whether the session passes a route's check
 	"AccountOrgs", "HasAccounts", "SessionActor", // a session's account: what it may switch to, whether any exists, what it acts as
 	"PendingAuthorize", // checks an authorization request and shows who asks: stores nothing

@@ -96,6 +96,52 @@ type RenameResult struct {
 	State   string `json:"state,omitempty"`
 }
 
+// MoveRequest asks to move an app into the organisation To (a slug), as
+// Name ("" keeps its name). Plan is the digest of the plan the move must
+// still match (MovePlan.Digest); PlanMove ignores it.
+type MoveRequest struct {
+	To   string `json:"to"`
+	Name string `json:"name,omitempty"`
+	Plan string `json:"plan,omitempty"`
+}
+
+// HostChange is what a move does to the assignment of one of the app's
+// hosts: "assign" (to the target), "reassign" (from the source to the
+// target) or "unassign" (back to the default organisation).
+type HostChange struct {
+	Host   string `json:"host"`
+	Action string `json:"action"`
+}
+
+// The actions of a HostChange.
+const (
+	HostAssign   = "assign"
+	HostReassign = "reassign"
+	HostUnassign = "unassign"
+)
+
+// MovePlan is what moving App into To as Name does, as PlanMove computes
+// it in the move's own transaction (rolled back): the nodes granted to To,
+// the host assignments changed, the access in the source dropped (sorted
+// lines: a binding, a member removed, a token, an agent grant and its
+// tokens, an invite, the approvals expired), the names of the secrets
+// that follow the app (never a value), how many of its backups taken
+// before the move stay in the source's repositories, and warnings.
+// Digest is "sha256:" over the canonical JSON of every other field;
+// MoveApp refuses a move whose own plan has another digest.
+type MovePlan struct {
+	App              string       `json:"app"`
+	To               string       `json:"to"`
+	Name             string       `json:"name"`
+	GrantNodes       []string     `json:"grant_nodes"`
+	Hosts            []HostChange `json:"hosts"`
+	Dropped          []string     `json:"dropped"`
+	Secrets          []string     `json:"secrets"`
+	PreMoveSnapshots int          `json:"pre_move_snapshots"`
+	Warnings         []string     `json:"warnings"`
+	Digest           string       `json:"digest"`
+}
+
 // ImageChange is one service's image moving from one reference to another.
 type ImageChange struct {
 	Service string `json:"service"`

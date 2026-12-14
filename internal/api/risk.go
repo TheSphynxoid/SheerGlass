@@ -153,6 +153,9 @@ var RiskRules = map[string]RiskRule{
 	"RevokeNodeGrant":      always("take a node away from an organisation"),
 	"AssignHost":           always("assign a hostname to an organisation"),
 	"UnassignHost":         always("take a hostname from an organisation"),
+	// A move's plan writes nothing (its transaction is rolled back), and
+	// neverForAgents refuses it to agents before any rule.
+	"PlanMove": notRisky,
 
 	// The sign-in and OAuth protocol: the caller has no principal yet, so
 	// an agent cannot be the caller.

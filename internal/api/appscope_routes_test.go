@@ -179,6 +179,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		// A rename frees and takes names in the whole organisation: refused
 		// at organisation scope even on dee's own x.
 		"POST /v1/apps/{app}/rename":                {kind: scopeOrg, vars: map[string]string{"app": "x"}, body: func(string) string { return `{"name":"z"}` }},
+		"GET /v1/apps/{app}/move":                   {kind: scopeOrg, vars: map[string]string{"app": "x"}, query: "to=acme"}, // a move too (app.move)
 		"GET /v1/deployments/{id}":                  {kind: scopeRecord, ids: []string{r.yDep, "dep-shop-x"}},
 		"GET /v1/apps":                              {kind: scopeList},
 		"GET /v1/ps":                                {kind: scopeList},

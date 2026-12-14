@@ -2,6 +2,10 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -13,8 +17,12 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	sgregistry "github.com/TheSphynxoid/sheerglass/internal/registry"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -277,4 +285,775 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 	}
 	res.State = store.AppStateNone
 	return res, nil
+}
+
+// Moving an app into another organisation. moveTx runs every step in one
+// transaction, under boundaryMu (the host and node checks read other
+// organisations' state, as AssignHost and the settings saves do): with
+// plan set it computes the plan (PlanMove) and rolls everything back. It
+// is refused, before anything changes, to anyone but an operator who holds
+// app.move at organisation scope in the source and in the target (the
+// account's own bindings there, narrowed by the token's limits), and to
+// every agent.
+
+// moveRefusalOperator and moveRefusalTargetOwner are the refusals of a
+// move to a caller without the operator flag, and to one without app.move
+// in the target.
+const (
+	moveRefusalOperator    = "forbidden: moving an app between organisations needs an operator"
+	moveRefusalTargetOwner = "forbidden: moving an app needs the owner role (app.move) in organisation %s too"
+	movePlanChanged        = "what this move does changed since it was planned; run it again to see the new plan"
+	movePreMoveWarning     = "backups taken before the move stay in %s's repositories; restoring one is a manual operator step (docs/install.md)"
+)
+
+// errMovePlanned rolls back the transaction of a plan: nothing of it
+// outlives PlanMove.
+var errMovePlanned = errors.New("api: move: planned, rolled back")
+
+// handlePlanMove answers GET /v1/apps/{app}/move?to=&name= (PlanMove).
+func (s *Server) handlePlanMove(w http.ResponseWriter, r *http.Request, p principal) {
+	app, ok := appName(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	plan, err := s.PlanMove(r.Context(), p.as(r.Context()), app, MoveRequest{To: q.Get("to"), Name: q.Get("name")})
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
+}
+
+// PlanMove says what moving a's organisation's app app into organisation
+// req.To (a slug), as req.Name, would do (MovePlan), and its digest. It
+// runs every step of the move in the move's own transaction and rolls it
+// back: nothing is written, and no password is made (the target's local
+// backup password is listed as a warning). Its refusals are the move's.
+// It needs the operator flag and app.move at organisation scope in both
+// organisations; never an agent's.
+func (s *Service) PlanMove(ctx context.Context, a Actor, app string, req MoveRequest) (MovePlan, error) {
+	return s.moveTx(ctx, a, app, req, true)
+}
+
+// moveTx runs the move of a's organisation's app app into req.To as
+// req.Name, every step in one transaction (see the top of this file),
+// and returns its plan. With plan set it rolls back. Without it, it
+// refuses (KindConflict) unless the plan has req.Plan's digest, and
+// commits.
+//
+// The steps, in order:
+//  1. who: the operator flag; app.move at organisation scope in the source
+//     (re-read in the transaction) and in the target, which must be one of
+//     the account's organisations (else not found) and not the source;
+//  2. the name: valid and free in the target;
+//  3. the app: not being renamed or moved, nothing in flight, no prefix
+//     rename pending, never moved before (its data_org is the source's),
+//     every object name recorded, no legacy fragment left unchecked, and
+//     no object name shared with another app of the source on any of its
+//     nodes (F3);
+//  4. nodes: each node of the app not granted to the target is granted,
+//     with GrantNode's own checks (an agent that renames, no name clash),
+//     audited node.grant with move: true;
+//  5. the source's access to the app is dropped (DropAppAccess, before
+//     the rows move), and each member left with no binding is removed
+//     (removeMember, member.remove with move: true);
+//  6. the rows and the secrets follow the app (store.RehomeApp);
+//  7. hosts: each of the app's hosts is assigned to the target as the
+//     move needs (moveHosts), audited host.assign or host.unassign with
+//     move: true;
+//  8. the boundaries of the target (checkBoundaries);
+//  9. the registry: the target can pull every image the source pulls with
+//     its own login;
+//  10. backups: every off-box target the spec names has a target and a
+//     password in the target;
+//  11. the stored specs take the new name, the fragments the new labels,
+//     the pre-v0.15 legacy sealing entries are carried, and the app is
+//     marked moving.
+func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveRequest, plan bool) (MovePlan, error) {
+	ctx = a.with(ctx)
+	method := "PlanMove"
+	if !plan {
+		method = "MoveApp"
+	}
+	if err := refuseAgent(a, method); err != nil {
+		return MovePlan{}, err
+	}
+	if err := needPerm(a, authz.AppMove); err != nil {
+		return MovePlan{}, err
+	}
+	if !a.Operator {
+		return MovePlan{}, serviceErr(KindForbidden, moveRefusalOperator)
+	}
+	if err := checkApp(app); err != nil {
+		return MovePlan{}, err
+	}
+	name := req.Name
+	if name == "" {
+		name = app
+	}
+	if err := checkApp(name); err != nil {
+		return MovePlan{}, err
+	}
+	src, def := a.Org, s.settings.DefaultOrg()
+	// The target first, outside the transaction, for its settings; the
+	// transaction resolves it again.
+	early, err := s.moveTarget(ctx, s.st, a, req.To)
+	if err != nil {
+		return MovePlan{}, err
+	}
+	defSnap, err := s.snapshot(ctx, def)
+	if err != nil {
+		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
+	}
+	srcSnap, err := s.snapshot(ctx, src)
+	if err != nil {
+		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
+	}
+	dstSnap, err := s.snapshot(ctx, early.ID)
+	if err != nil {
+		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
+	}
+	s.boundaryMu.Lock()
+	defer s.boundaryMu.Unlock()
+	now := s.now()
+	staleBefore := now.Add(-requestTTL)
+	var out MovePlan
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		// 1. Who.
+		p, err := freshAccess(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		if !allows(p, src, authz.AppMove) {
+			return serviceErr(KindForbidden, "forbidden: this needs the %s permission", authz.AppMove)
+		}
+		dstOrg, err := s.moveTarget(ctx, tx, a, req.To)
+		if err != nil {
+			return err
+		}
+		if dstOrg.ID != early.ID {
+			return serviceErr(KindConflict, "organisation %s changed while the move was being prepared; run it again", dstOrg.Slug)
+		}
+		dst := dstOrg.ID
+		if dst == src {
+			return serviceErr(KindInvalid, "app %q is already in organisation %s", app, dstOrg.Slug)
+		}
+		srcOrg, err := tx.Org(ctx, src)
+		if err != nil {
+			return err
+		}
+		from, to := s.systemScope(src).In(tx), s.systemScope(dst).In(tx)
+
+		// 2. The name.
+		if taken, err := readAppID(ctx, to, name); err != nil {
+			return err
+		} else if taken != "" {
+			return serviceErr(KindConflict, "app %q already exists in organisation %s", name, dstOrg.Slug)
+		}
+
+		// 3. The app.
+		id, err := readAppID(ctx, from, app)
+		if err != nil {
+			return err
+		}
+		if id == "" {
+			return appNotFound(app)
+		}
+		if err := s.refuseChanging(ctx, from, app, id); err != nil {
+			return err
+		}
+		if b, err := from.AppBusy(ctx, app, staleBefore); err != nil {
+			return err
+		} else if err := inFlightRefusal(app, "move", b); err != nil {
+			return err
+		}
+		data, err := from.AppData(ctx, app)
+		if err != nil {
+			return err
+		}
+		if data.Org != src {
+			return serviceErr(KindConflict, "app %q was moved into this organisation already; an app moves at most once in this release", app)
+		}
+		if unrecorded, err := unrecordedNames(ctx, from, app); err != nil {
+			return err
+		} else if len(unrecorded) > 0 {
+			return unrecordedRefusal(app, "moved", unrecorded)
+		}
+		if u, err := s.appNotChecked(ctx, from, store.App{ID: id, OrgID: src, Name: app}); err != nil {
+			return err
+		} else if u {
+			return uncheckedRefusal(app, "move")
+		}
+		nodes, err := tx.AllNodes(ctx)
+		if err != nil {
+			return err
+		}
+		nodeNames := map[string]string{}
+		for _, n := range nodes {
+			nodeNames[n.ID] = n.Name
+		}
+		frags, err := appFrags(ctx, from, app)
+		if err != nil {
+			return err
+		}
+		if err := sharedOnNode(ctx, from, app, frags, nodeNames); err != nil {
+			return err
+		}
+
+		// 4. Nodes.
+		if out.GrantNodes, err = s.moveGrants(ctx, tx, a, frags, nodeNames, dstOrg, now); err != nil {
+			return err
+		}
+
+		// What the source keeps of the app's history, read before it moves.
+		legacy, err := s.legacySealEntries(ctx, from, id)
+		if err != nil {
+			return err
+		}
+		if out.PreMoveSnapshots, err = preMoveSnapshots(ctx, from, app); err != nil {
+			return err
+		}
+
+		// 5. The source's access to the app.
+		if out.Dropped, err = s.moveDrops(ctx, tx, from, a, app, id, srcOrg, now); err != nil {
+			return err
+		}
+
+		// 6. The rows and the secrets.
+		moved, err := store.RehomeApp(ctx, from, to, app, name, staleBefore, s.vault)
+		switch {
+		case errors.Is(err, store.ErrAppExists):
+			return serviceErr(KindConflict, "app %q already exists in organisation %s", name, dstOrg.Slug)
+		case errors.Is(err, store.ErrDataNameTaken):
+			return serviceErr(KindConflict, "organisation %s already has an app whose data is named %q, so this app cannot be moved there", dstOrg.Slug, data.Name)
+		case errors.Is(err, store.ErrRequestInFlight):
+			return inFlightRefusal(app, "move", store.Busy{BackupRequests: 1})
+		case err != nil:
+			return err
+		}
+		if moved.AppID != id {
+			return fmt.Errorf("move %s: the app moved was not the one read", app)
+		}
+		out.Secrets = moved.Secrets
+
+		// 7. Hosts.
+		raw, _, err := to.LatestSpec(ctx, name)
+		if err != nil {
+			return err
+		}
+		sp, err := effectiveSpec(ctx, to, name, raw)
+		if err != nil {
+			return serviceErr(KindConflict, "app %q has a spec or override that no longer applies, so it cannot be moved; deploy it first", app)
+		}
+		if out.Hosts, err = s.moveHosts(ctx, tx, a, from, domains(sp), srcOrg, dstOrg, def, defSnap, now); err != nil {
+			return err
+		}
+
+		// 8. The target's boundaries.
+		frags, err = appFrags(ctx, to, name)
+		if err != nil {
+			return err
+		}
+		if msg, err := s.checkBoundaries(ctx, tx, dst, sp, frags); err != nil {
+			return err
+		} else if msg != "" {
+			return serviceErr(KindConflict, "%s", msg)
+		}
+
+		// 9. The registry.
+		if err := moveRegistry(srcSnap, dstSnap, frags, dstOrg.Slug); err != nil {
+			return err
+		}
+
+		// 10. Backups.
+		if out.Warnings, err = s.moveBackups(ctx, to, sp, srcSnap, dstSnap, srcOrg.Slug, dstOrg.Slug); err != nil {
+			return err
+		}
+
+		// 11. Its specs, fragments, legacy entries and state.
+		if name != app {
+			if err := to.RewriteSpecs(ctx, name, func(raw []byte) ([]byte, error) { return spec.SetName(raw, name) }); err != nil {
+				// SetName's cause may quote the spec: it is left out.
+				return serviceErr(KindConflict, "app %q has a stored spec whose name: cannot be rewritten in place, so it cannot be moved as %s", app, name)
+			}
+		}
+		if err := relabelFragments(ctx, to, name, dst, name); err != nil {
+			return err
+		}
+		if err := s.carryLegacySealEntries(ctx, to, name, legacy); err != nil {
+			return err
+		}
+		if err := to.SetAppState(ctx, name, store.AppMoving, now); err != nil {
+			return err
+		}
+
+		out.App, out.To, out.Name = app, dstOrg.Slug, name
+		if out.Digest, err = planDigest(&out); err != nil {
+			return err
+		}
+		if plan {
+			return errMovePlanned
+		}
+		if req.Plan != out.Digest {
+			return serviceErr(KindConflict, movePlanChanged)
+		}
+		return nil
+	})
+	if plan && errors.Is(err, errMovePlanned) {
+		return out, nil
+	}
+	if err != nil {
+		var se *ServiceError
+		if errors.As(err, &se) {
+			return MovePlan{}, err
+		}
+		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
+	}
+	return out, nil
+}
+
+// moveTarget is the organisation slug a's move goes to, read through st:
+// one of a's account's organisations (else, whether or not it exists,
+// `organisation "<slug>" not found`), where the account's bindings,
+// narrowed by a's limits, hold app.move at organisation scope (else 403).
+// An actor of no account (the legacy owner, an integration token) belongs
+// to no other organisation.
+func (s *Service) moveTarget(ctx context.Context, st *store.Store, a Actor, slug string) (store.Org, error) {
+	notFound := serviceErr(KindNotFound, "organisation %q not found", typedName(slug))
+	if a.Account == "" || slug == "" {
+		return store.Org{}, notFound
+	}
+	o, err := st.OrgBySlug(ctx, slug)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Org{}, notFound
+	}
+	if err != nil {
+		return store.Org{}, err
+	}
+	ms, err := st.Memberships(ctx, a.Account)
+	if err != nil {
+		return store.Org{}, err
+	}
+	if !slices.ContainsFunc(ms, func(m store.Member) bool { return m.OrgID == o.ID }) {
+		return store.Org{}, notFound
+	}
+	p, err := loadAccessIn(ctx, st, o.ID, a.Account, a.Access.Limits...)
+	if errors.Is(err, errNotMember) {
+		return store.Org{}, notFound
+	}
+	if err != nil {
+		return store.Org{}, err
+	}
+	p.Agent, p.Integration = a.Access.Agent, a.Access.Integration
+	if !allows(p, o.ID, authz.AppMove) {
+		return store.Org{}, serviceErr(KindForbidden, moveRefusalTargetOwner, o.Slug)
+	}
+	return o, nil
+}
+
+// sharedOnNode refuses (F3) to move app (read through from, its
+// organisation's handle; frags its fragments by node) while an object name
+// of its fragments is one another app of the organisation's fragment on
+// the same node uses: within one organisation compose lets a duplicate it
+// already holds stand (Ruling F-4), but across two it refuses the node,
+// which would then never compose again.
+func sharedOnNode(ctx context.Context, from *store.Scoped, app string, frags map[string]*model.Assignment, nodeNames map[string]string) error {
+	for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
+		rows, err := nodeFragments(ctx, from, nodeID)
+		if err != nil {
+			return err
+		}
+		used := map[string]bool{}
+		for _, r := range rows {
+			if r.app == app {
+				continue
+			}
+			var f model.Assignment
+			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+				return fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+			}
+			objectNames(&f, func(kind, name string) { used[kind+" "+name] = true })
+		}
+		var shared []string
+		objectNames(frags[nodeID], func(kind, name string) {
+			if used[kind+" "+name] {
+				shared = append(shared, kind+" "+name)
+			}
+		})
+		if len(shared) > 0 {
+			slices.Sort(shared)
+			kind, name, _ := strings.Cut(shared[0], " ")
+			return serviceErr(KindConflict, "app %q shares the Docker %s name %s with another app of this organisation on node %s; it cannot be moved until one of them is deployed under another name",
+				app, kind, name, nodeNames[nodeID])
+		}
+	}
+	return nil
+}
+
+// moveGrants grants dst every node of frags (an app's fragments, by node)
+// not granted to it yet, with GrantNode's checks and texts, read and
+// written through tx, and audits each node.grant with move: true. It
+// returns the nodes granted, by name.
+func (s *Service) moveGrants(ctx context.Context, tx *store.Store, a Actor, frags map[string]*model.Assignment, nodeNames map[string]string, dst store.Org, now time.Time) ([]string, error) {
+	ids := slices.SortedFunc(maps.Keys(frags), func(x, y string) int { return strings.Compare(nodeNames[x], nodeNames[y]) })
+	var granted []string
+	for _, nodeID := range ids {
+		node := nodeNames[nodeID]
+		gs, err := tx.NodeGrants(ctx, nodeID)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(gs, dst.ID) {
+			continue
+		}
+		if len(gs) > 0 {
+			renames, err := tx.NodeRenames(ctx, nodeID)
+			if err != nil {
+				return nil, err
+			}
+			if !renames {
+				return nil, serviceErr(KindConflict, "node %s already serves an organisation and its agent is older than this release: "+
+					"an older agent cannot keep two organisations' backups apart; upgrade the agent on %s first, then grant it again", node, node)
+			}
+			app, kind, name, err := s.nameClash(ctx, tx, nodeID, dst.ID, gs)
+			if err != nil {
+				return nil, err
+			}
+			if app != "" {
+				return nil, serviceErr(KindConflict, "app %s of %s uses the Docker %s name %s, which an app already on node %s uses: "+
+					"two objects of one name on a node would replace each other; remove app %s from %s (or deploy it under another name) first, then grant it again",
+					app, dst.Slug, kind, name, node, app, dst.Slug)
+			}
+		}
+		if err := tx.GrantNode(ctx, nodeID, dst.ID, a.Name, now); err != nil {
+			return nil, err
+		}
+		if err := s.auditGrant(ctx, tx, a, "node.grant", node, dst, map[string]any{"move": true}); err != nil {
+			return nil, err
+		}
+		granted = append(granted, node)
+	}
+	return granted, nil
+}
+
+// preMoveSnapshots counts app's successful backups (read through from) in
+// its organisation's own repositories: the snapshots a move leaves there.
+func preMoveSnapshots(ctx context.Context, from *store.Scoped, app string) (int, error) {
+	var n int
+	err := from.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_runs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND app=@app AND kind=@kind AND ok=1 AND (repo_org='' OR repo_org=org_id)`,
+		sql.Named("app", app), sql.Named("kind", backup.KindBackup)).Scan(&n)
+	return n, err
+}
+
+// moveDrops drops the access src (from, bound to tx) holds on app (id),
+// before its rows move: the bindings on it, every token, agent grant,
+// invite and code limited to it, its holds (DropAppAccess); then removes
+// each member left with no binding through removeMember (member.remove,
+// with move: true). It returns what went, as the plan's sorted lines.
+func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Scoped, a Actor, app, id string, src store.Org, now time.Time) ([]string, error) {
+	grants, err := from.Grants(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	clientOf := map[string]string{}
+	for _, g := range grants {
+		clientOf[g.ID] = g.ClientID
+	}
+	d, err := from.DropAppAccess(ctx, id, now)
+	if err != nil {
+		return nil, err
+	}
+	accountName := func(id string) (string, error) {
+		acc, err := tx.Account(ctx, id)
+		if err != nil {
+			return "", fmt.Errorf("account %s: %w", id, err)
+		}
+		return acc.Name, nil
+	}
+	lines := []string{}
+	for _, b := range d.Bindings {
+		n, err := accountName(b.Account)
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s on %s", n, b.Role, app))
+	}
+	for _, o := range d.Orphans {
+		n, err := accountName(o)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.removeMember(ctx, tx, from, a, n, "member.remove", map[string]any{"move": true, "app": app}); err != nil {
+			return nil, err
+		}
+		lines = append(lines, fmt.Sprintf("%s: removed from %s", n, src.Slug))
+	}
+	for tid, tname := range d.Tokens {
+		if tname == "" {
+			tname = tid
+		}
+		lines = append(lines, "token "+tname)
+	}
+	for _, t := range d.GrantTokens {
+		lines = append(lines, "agent token "+t)
+	}
+	for _, g := range d.Grants {
+		client := clientOf[g]
+		c, err := tx.OAuthClient(ctx, client)
+		switch {
+		case err == nil && c.Name != "":
+			client = c.Name
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			return nil, err
+		}
+		lines = append(lines, "agent grant "+client)
+	}
+	for _, i := range d.Invites {
+		lines = append(lines, "invite "+i)
+	}
+	if d.Holds > 0 {
+		lines = append(lines, fmt.Sprintf("%d approvals expired", d.Holds))
+	}
+	slices.Sort(lines)
+	return lines, nil
+}
+
+// hostServers maps each host the apps of sc (a handle on every app of an
+// organisation) serve, by their effective specs, to those apps, sorted. An
+// app whose effective spec cannot be computed is an error (fail closed).
+func hostServers(ctx context.Context, sc *store.Scoped) (map[string][]string, error) {
+	apps, err := specApps(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, app := range apps {
+		raw, _, err := sc.LatestSpec(ctx, app)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		a, err := effectiveSpec(ctx, sc, app, raw)
+		if err != nil {
+			return nil, &appSpecError{app: app, err: err}
+		}
+		for _, h := range domains(a) {
+			h = hostname.Canonical(h)
+			if !slices.Contains(out[h], app) {
+				out[h] = append(out[h], app)
+			}
+		}
+	}
+	for h := range out {
+		slices.Sort(out[h])
+	}
+	return out, nil
+}
+
+// moveHosts makes the host assignments the app's hosts need to be served
+// by dst, read and written through tx, and returns them by host. from is
+// the source's handle (the app no longer among its apps): a host another
+// app of the source serves is refused. With held the assignment covering
+// a host (HostHolder):
+//   - held by dst: nothing;
+//   - held by the source, a subtree: refused (the move would split it);
+//   - held by the source exactly: reassigned to dst, or unassigned when
+//     dst is the default organisation (whose zones must hold the host);
+//   - held by a third organisation: refused;
+//   - held by none, out of the default organisation: assigned to dst, with
+//     AssignHost's checks (Cloudflare on in the default organisation, a
+//     managed zone holds the host, the host is not a zone, nor the public
+//     entry's hostname).
+//
+// Each write is audited host.assign or host.unassign, with move: true.
+func (s *Service) moveHosts(ctx context.Context, tx *store.Store, a Actor, from *store.Scoped, hosts []string, src, dst store.Org, def string,
+	defSnap *settings.Snapshot, now time.Time) ([]HostChange, error) {
+	canon := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		canon = append(canon, hostname.Canonical(h))
+	}
+	hosts = slices.Compact(slices.Sorted(slices.Values(canon)))
+	if len(hosts) == 0 {
+		return []HostChange{}, nil
+	}
+	served, err := hostServers(ctx, from)
+	if err != nil {
+		return nil, serviceErr(KindUnavailable, "cannot tell whether another app of this organisation serves the app's domains (%v); fix that app's spec or overrides first", err)
+	}
+	move := map[string]any{"move": true}
+	changes := []HostChange{}
+	for _, h := range hosts {
+		if others := served[h]; len(others) > 0 {
+			return nil, serviceErr(KindConflict, "domain %s is also served by app %s of this organisation; change its domain first", h, others[0])
+		}
+		held, ok, err := tx.HostHolder(ctx, h)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case ok && held.Org == dst.ID:
+			continue
+		case ok && held.Org == src.ID && held.Subtree:
+			return nil, serviceErr(KindConflict, "domain %s is under %s assigned to %s as a whole; an operator changes that assignment first (sheerglass platform hosts)",
+				h, held.Host, src.Slug)
+		case ok && held.Org == src.ID:
+			if dst.ID == def {
+				if _, inZone := zoneFor(defSnap.Cloudflare.Zones, h); !inZone {
+					return nil, serviceErr(KindConflict, "domain %s is in no zone the default organisation manages, so the app cannot move there with it", h)
+				}
+			}
+			if err := tx.DeleteHostAssignment(ctx, h); err != nil {
+				return nil, err
+			}
+			if err := s.auditHost(ctx, tx, a, "host.unassign", held, src, move); err != nil {
+				return nil, err
+			}
+			if dst.ID == def {
+				changes = append(changes, HostChange{Host: h, Action: HostUnassign})
+				continue
+			}
+			if err := s.moveAssign(ctx, tx, a, h, dst, now, move); err != nil {
+				return nil, err
+			}
+			changes = append(changes, HostChange{Host: h, Action: HostReassign})
+		case ok:
+			return nil, serviceErr(KindConflict, "domain %s is assigned to another organisation", h)
+		case src.ID == def:
+			if msg := assignable(s.cloudflare(def, defSnap) != nil, defSnap, h); msg != "" {
+				return nil, serviceErr(KindConflict, "%s", msg)
+			}
+			if err := s.moveAssign(ctx, tx, a, h, dst, now, move); err != nil {
+				return nil, err
+			}
+			changes = append(changes, HostChange{Host: h, Action: HostAssign})
+		}
+		// Held by none, out of an organisation other than the default:
+		// the target's boundaries (checkBoundaries) decide.
+	}
+	return changes, nil
+}
+
+// assignable is why host h cannot be assigned out of the default
+// organisation (cfOn: its Cloudflare is on; snap its settings), as
+// AssignHost refuses it; "" when it can.
+func assignable(cfOn bool, snap *settings.Snapshot, h string) string {
+	switch {
+	case !cfOn:
+		return fmt.Sprintf("domain %s cannot be assigned: Cloudflare is off on this box (the default organisation's cloudflare.enabled), and a host is assigned only in a zone the box manages", h)
+	case !inSomeZone(snap, h):
+		return fmt.Sprintf("domain %s is in no zone the box manages (the default organisation's cloudflare.zones), so it cannot be assigned", h)
+	}
+	for _, z := range snap.Cloudflare.Zones {
+		if hostname.Canonical(z.Name) == h {
+			return fmt.Sprintf("domain %s is a zone the box manages, not a host in it, so it cannot be assigned", h)
+		}
+	}
+	if pub := hostname.Canonical(snap.Public.Hostname); pub != "" && pub == h {
+		return fmt.Sprintf("domain %s is the public entry's hostname (public.hostname): the box serves it", h)
+	}
+	return ""
+}
+
+// inSomeZone reports whether a zone of snap's Cloudflare settings holds h.
+func inSomeZone(snap *settings.Snapshot, h string) bool {
+	_, ok := zoneFor(snap.Cloudflare.Zones, h)
+	return ok
+}
+
+// moveAssign assigns host h (exactly) to o, through tx, and audits it with
+// extra.
+func (s *Service) moveAssign(ctx context.Context, tx *store.Store, a Actor, h string, o store.Org, now time.Time, extra map[string]any) error {
+	want := store.HostAssignment{Host: h, Org: o.ID, CreatedAt: now, CreatedBy: a.Name}
+	if err := tx.PutHostAssignment(ctx, want); err != nil {
+		if errors.Is(err, store.ErrHostHeld) {
+			return serviceErr(KindConflict, "domain %s is assigned to another organisation", h)
+		}
+		return err
+	}
+	return s.auditHost(ctx, tx, a, "host.assign", want, o, extra)
+}
+
+// moveRegistry refuses a move whose app's images (in frags) come from the
+// registry host the source pulls from with its own login, when the target
+// has no login for that host.
+func moveRegistry(srcSnap, dstSnap *settings.Snapshot, frags map[string]*model.Assignment, slug string) error {
+	if !srcSnap.RegistryTokenSet || srcSnap.Registry == "" {
+		return nil
+	}
+	host, err := sgregistry.Host(srcSnap.Registry)
+	if err != nil {
+		return nil
+	}
+	uses := false
+	for _, f := range frags {
+		for _, c := range f.Containers {
+			if h, err := sgregistry.Host(c.Image); err == nil && h == host {
+				uses = true
+			}
+		}
+	}
+	if !uses {
+		return nil
+	}
+	if dstSnap.RegistryTokenSet && dstSnap.Registry != "" {
+		if h, err := sgregistry.Host(dstSnap.Registry); err == nil && h == host {
+			return nil
+		}
+	}
+	return serviceErr(KindConflict, "the app's images come from %s, and %s has no pull login for it: set registry, registry.username and registry.pull_token there first", host, slug)
+}
+
+// moveBackups refuses a move whose spec (sp) names an off-box target the
+// target organisation (to, its handle; dstSnap its settings) has no target
+// or password for, and returns the move's warnings about backups.
+func (s *Service) moveBackups(ctx context.Context, to *store.Scoped, sp *spec.App, srcSnap, dstSnap *settings.Snapshot, srcSlug, dstSlug string) ([]string, error) {
+	targets, err := s.backupTargetsIn(ctx, to, dstSnap, false)
+	if err != nil {
+		return nil, err
+	}
+	var warnings []string
+	for _, rn := range slices.Sorted(maps.Keys(sp.Resources)) {
+		b := sp.Resources[rn].Backup
+		if b == nil || b.Off || b.Offbox == "" {
+			continue
+		}
+		t, ok := targetConf(dstSnap, b.Offbox)
+		if _, hasPassword := targets[b.Offbox]; !ok || !t.Offbox || !hasPassword {
+			return nil, serviceErr(KindConflict, "resource %s is backed up to %s, which %s has no target or password for: set backup.targets and its password there first (sheerglass backup secret set)",
+				rn, b.Offbox, dstSlug)
+		}
+	}
+	if _, ok := targets[backup.LocalTarget]; !ok {
+		warnings = append(warnings, fmt.Sprintf("a local backup password will be made in %s", dstSlug))
+	}
+	if _, ok := targets[defaultOffbox]; srcSnap.Backup.OffboxDefault != "" && !ok {
+		for _, rn := range slices.Sorted(maps.Keys(sp.Resources)) {
+			if b := sp.Resources[rn].Backup; b == nil || !b.Off && b.Offbox == "" {
+				warnings = append(warnings, fmt.Sprintf("resource %s will be backed up only to %s's local repository until backup.offbox_default is set there", rn, dstSlug))
+			}
+		}
+	}
+	return append(warnings, fmt.Sprintf(movePreMoveWarning, srcSlug)), nil
+}
+
+// planDigest is "sha256:" over the canonical JSON of p's fields but its
+// digest, its lists never null.
+func planDigest(p *MovePlan) (string, error) {
+	p.GrantNodes, p.Dropped, p.Secrets, p.Warnings = nonNil(p.GrantNodes), nonNil(p.Dropped), nonNil(p.Secrets), nonNil(p.Warnings)
+	if p.Hosts == nil {
+		p.Hosts = []HostChange{}
+	}
+	c := *p
+	c.Digest = ""
+	b, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }

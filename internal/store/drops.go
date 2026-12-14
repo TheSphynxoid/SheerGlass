@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,6 +33,10 @@ type Dropped struct {
 	// Grants are the agent grants whose app limit holds the app, by id;
 	// deleted with their agent tokens, refresh tokens, codes and holds.
 	Grants []string
+	// GrantTokens are the agent tokens of Grants that Tokens does not
+	// already list (their own limit does not hold the app), by id: deleted
+	// with their grant.
+	GrantTokens []string
 	// Invites are the invites whose app limit holds the app, by inviteRef;
 	// deleted.
 	Invites []string
@@ -173,6 +178,22 @@ func (sc *Scoped) appAccess(ctx context.Context, appID string) (Dropped, error) 
 	}
 	if d.Grants, err = sc.appStrings(ctx, `SELECT id FROM agent_grants WHERE org_id=@sg_org AND `+holdsApp("agent_grants"), appID); err != nil {
 		return Dropped{}, err
+	}
+	if len(d.Grants) > 0 {
+		grants, err := json.Marshal(d.Grants)
+		if err != nil {
+			return Dropped{}, err
+		}
+		ids, err := sc.appStrings(ctx, `SELECT id FROM api_tokens WHERE org_id=@sg_org AND grant_id<>''
+			AND grant_id IN (SELECT value FROM json_each(@grants))`, appID, sql.Named("grants", string(grants)))
+		if err != nil {
+			return Dropped{}, err
+		}
+		for _, id := range ids {
+			if _, listed := d.Tokens[id]; !listed {
+				d.GrantTokens = append(d.GrantTokens, id)
+			}
+		}
 	}
 	hashes, err := sc.appStrings(ctx, `SELECT hash FROM invites WHERE org_id=@sg_org AND `+holdsApp("invites"), appID)
 	if err != nil {

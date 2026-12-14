@@ -40,13 +40,21 @@ const localPasswordBytes = 32
 // it, a local target without a password is left out (no deploy has made
 // one, so no job uses it).
 func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.Snapshot, generate bool) (map[string]model.BackupTarget, error) {
+	return s.backupTargetsIn(ctx, s.systemScope(org), snap, generate)
+}
+
+// backupTargetsIn is backupTargets through all, a handle on every app of
+// the organisation (a transaction's, for a check that must hold with its
+// writes: a move's).
+func (s *Service) backupTargetsIn(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, generate bool) (map[string]model.BackupTarget, error) {
+	org := all.Org()
 	out := map[string]model.BackupTarget{}
 	var pw string
 	var err error
 	if generate {
-		pw, err = s.vault.Generate(ctx, s.systemScope(org), backup.PlatformApp, backup.LocalPasswordSecret, localPasswordBytes)
+		pw, err = s.vault.Generate(ctx, all, backup.PlatformApp, backup.LocalPasswordSecret, localPasswordBytes)
 	} else {
-		pw, err = s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, backup.LocalPasswordSecret)
+		pw, err = s.vault.Resolve(ctx, all, backup.PlatformApp, backup.LocalPasswordSecret)
 	}
 	switch {
 	case err == nil:
@@ -55,7 +63,7 @@ func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.
 		return nil, err
 	}
 	for _, t := range snap.Backup.Targets {
-		pw, err := s.vault.Resolve(ctx, s.systemScope(org), backup.PlatformApp, t.PasswordSecret)
+		pw, err := s.vault.Resolve(ctx, all, backup.PlatformApp, t.PasswordSecret)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}

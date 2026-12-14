@@ -125,6 +125,11 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	case job.Kind != req.Kind:
 		return ImportResponse{}, serviceErr(KindInvalid, "%s/%s is a %s resource, not %s", app, resource, job.Kind, req.Kind)
 	}
+	if req.FromBackup != "" {
+		if err := refusePreMoveRestore(ctx, sc, app, resource, req.FromBackup); err != nil {
+			return ImportResponse{}, err
+		}
+	}
 	spec, err := json.Marshal(req)
 	if err != nil {
 		return ImportResponse{}, err
@@ -173,6 +178,35 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	}
 	s.wake.notify(nodeKey(nodeID)) // the node fetches it now, not at its next poll
 	return ImportResponse{RequestID: id}, nil
+}
+
+// refusePreMoveRestore refuses a restore of app/resource from target while
+// every successful backup of it there was taken before the app was moved
+// here (Ruling T4-1, R-3): those snapshots are in the source
+// organisation's repository, which this organisation's restore never
+// reads, so the restore could only fail or find nothing. Restoring one is
+// a manual operator step. The refusal names no other organisation. A
+// restore of an app never moved, or one backed up there since its move,
+// goes on (a snapshot named from before the move is then not found in
+// this organisation's repository, which the node reports).
+func refusePreMoveRestore(ctx context.Context, sc *store.Scoped, app, resource, target string) error {
+	var pre, own int
+	err := sc.Q().QueryRowContext(ctx, `SELECT
+			COALESCE(SUM(CASE WHEN NOT `+ownRepo+` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN `+ownRepo+` THEN 1 ELSE 0 END), 0)
+		FROM backup_runs
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+		AND app=@app AND resource=@resource AND target=@target AND kind=@kind AND ok=1`,
+		sql.Named("app", app), sql.Named("resource", resource), sql.Named("target", target), sql.Named("kind", backup.KindBackup)).Scan(&pre, &own)
+	if err != nil {
+		return err
+	}
+	if pre > 0 && own == 0 {
+		return serviceErr(KindConflict, "%s/%s was moved here from another organisation, and every backup of it on %s was taken before the move: "+
+			"those snapshots stay in that organisation's repository, and restoring one is a manual operator step "+
+			"(see \"Restoring a backup from before a move\" in docs/install.md)", app, resource, target)
+	}
+	return nil
 }
 
 // importRow is one stored import.

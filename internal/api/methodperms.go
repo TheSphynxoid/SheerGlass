@@ -218,6 +218,9 @@ var MethodPerms = map[string]Check{
 	"RenameOrg": orgCheck(authz.OrgWrite),
 	// A rename frees one name and takes another in the whole organisation.
 	"RenameApp": orgCheck(authz.AppManage),
+	// A move's plan reads both organisations' state for the app (the
+	// method also needs the operator flag and app.move in the target).
+	"PlanMove": orgCheck(authz.AppMove),
 	// An invite is at most the inviter's own access.
 	"CreateInvite": orgCheck(authz.MembersInvite),
 	// Settings can repoint backup targets, which would send the org's data
@@ -321,6 +324,7 @@ var neverForAgents = map[string]bool{
 	"RevokeNodeGrant":      true,
 	"AssignHost":           true,
 	"UnassignHost":         true,
+	"PlanMove":             true,
 }
 
 // neverForAgentsWhat is what each method does, for the refusal: "agents
@@ -347,6 +351,7 @@ var neverForAgentsWhat = map[string]string{
 	"RevokeNodeGrant":      "revoke node grants",
 	"AssignHost":           "assign hostnames",
 	"UnassignHost":         "unassign hostnames",
+	"PlanMove":             "move apps between organisations",
 }
 
 // refuseAgent is the KindForbidden refusal when a is an agent calling

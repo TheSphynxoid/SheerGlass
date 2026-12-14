@@ -288,7 +288,7 @@ func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) erro
 			return err
 		}
 		granted = true
-		return s.auditGrant(ctx, tx, a, "node.grant", node, o)
+		return s.auditGrant(ctx, tx, a, "node.grant", node, o, nil)
 	})
 	if err != nil {
 		var se *ServiceError
@@ -371,7 +371,7 @@ func (s *Service) RevokeNodeGrant(ctx context.Context, a Actor, node, org string
 		if err := tx.RevokeNodeGrant(ctx, nodeID, o.ID); err != nil {
 			return err
 		}
-		return s.auditGrant(ctx, tx, a, "node.revoke", node, o)
+		return s.auditGrant(ctx, tx, a, "node.revoke", node, o, nil)
 	})
 	if err != nil {
 		var se *ServiceError
@@ -420,16 +420,26 @@ func inTheWay(node, slug string, use store.NodeUse) string {
 // auditGrant records action (node.grant, node.revoke) on node for o, by a,
 // in the platform log (naming node and organisation) and in o's log
 // (naming the node only: an organisation's log never names the others
-// sharing its node).
-func (s *Service) auditGrant(ctx context.Context, tx *store.Store, a Actor, action, node string, o store.Org) error {
+// sharing its node). extra (nil for none: a move's {"move": true}) is
+// added to both entries' data; it must name no organisation.
+func (s *Service) auditGrant(ctx context.Context, tx *store.Store, a Actor, action, node string, o store.Org, extra map[string]any) error {
 	l := s.log.In(tx)
 	if _, err := l.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: action, Target: node,
-		Data: map[string]any{"node": node, "org": o.Slug}}); err != nil {
+		Data: withData(map[string]any{"node": node, "org": o.Slug}, extra)}); err != nil {
 		return err
 	}
 	_, err := l.Append(ctx, audit.Entry{OrgID: o.ID, Actor: a.Name, Action: action, Target: node,
-		Data: map[string]any{"node": node}})
+		Data: withData(map[string]any{"node": node}, extra)})
 	return err
+}
+
+// withData is data with extra's keys added (extra's own win); data itself
+// when extra is empty.
+func withData(data, extra map[string]any) map[string]any {
+	for k, v := range extra {
+		data[k] = v
+	}
+	return data
 }
 
 // recomposeGranted recomposes nodeID after a grant or revoke committed.
