@@ -16,8 +16,11 @@ import (
 
 // Every Docker object an app has is known by a recorded name (the objects
 // table): an object that exists is named from its record, never rebuilt;
-// a new one is named sg-<prefix>-<app>-<rest> and recorded by the deploy
-// that makes it.
+// a new one is named sg-<prefix>-<data>-<rest>, after the app's data name
+// (its name, for an app never renamed or moved, unless another app of the
+// organisation held that name's data), and recorded by the deploy that
+// makes it. A renamed app's new objects keep its data name, so a new app
+// given its old name never takes them.
 
 // recordedNames are app's names as sc reads them: its recorded objects
 // (a pending rename's target only once the rename is sent) and, for an
@@ -97,7 +100,8 @@ func recordedNames(ctx context.Context, sc *store.Scoped, app string) (rec []nam
 }
 
 // appNames is app's names table, read through sc (see recordedNames); a
-// new object is named with the prefix of sc's organisation.
+// new object is named with the prefix of sc's organisation and the app's
+// data name (its name while it has no apps row).
 func (s *Service) appNames(ctx context.Context, sc *store.Scoped, app string) (*names.Table, error) {
 	t, _, err := s.appNamesRead(ctx, sc, app)
 	return t, err
@@ -119,7 +123,14 @@ func (s *Service) appNamesRead(ctx context.Context, sc *store.Scoped, app string
 	if err != nil {
 		return nil, nil, fmt.Errorf("names of %s: %w", app, err)
 	}
-	t, err := names.NewTable(o.Prefix, app, rec)
+	stem := app
+	switch d, err := sc.AppData(ctx, app); {
+	case err == nil && d.Name != "":
+		stem = d.Name
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		return nil, nil, fmt.Errorf("names of %s: %w", app, err)
+	}
+	t, err := names.NewDataTable(o.Prefix, app, stem, rec)
 	if err != nil {
 		return nil, nil, fmt.Errorf("names of %s: %w", app, err)
 	}

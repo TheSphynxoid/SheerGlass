@@ -78,3 +78,40 @@ func TestLegacyTableNeverPrefixes(t *testing.T) {
 		t.Errorf("Made = %v, want none", m)
 	}
 }
+
+// TestDataTableNamesAfterDataName: a new object of a data table is named
+// after the app's data name; a recorded one keeps its record; the app's
+// name, and its runs', stay the app's. A data name equal to the app's
+// name names as NewTable does.
+func TestDataTableNamesAfterDataName(t *testing.T) {
+	rec := []Recorded{{Kind: Container, Ref: "db", Name: "sg-galerie-db"}}
+	tb, err := NewDataTable("k3f9q2", "perline", "galerie", rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tb.Name(Container, "db"); got != "sg-galerie-db" {
+		t.Errorf("recorded db = %q", got)
+	}
+	if got := tb.Name(Container, "cache"); got != "sg-k3f9q2-galerie-cache" {
+		t.Errorf("new cache = %q", got)
+	}
+	if tb.App() != "perline" || tb.Run("rn-ab12") != "sg-k3f9q2-perline_run_ab12" {
+		t.Errorf("app %q run %q", tb.App(), tb.Run("rn-ab12"))
+	}
+	same, err := NewDataTable("k3f9q2", "galerie", "galerie", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := NewTable("k3f9q2", "galerie", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"web", "db"} {
+		if a, b := same.Name(Volume, ref), plain.Name(Volume, ref); a != b {
+			t.Errorf("%s: data table %q, table %q", ref, a, b)
+		}
+	}
+	if _, err := NewDataTable("k3f9q2", "galerie", "", nil); err == nil {
+		t.Error("an empty data name is accepted")
+	}
+}

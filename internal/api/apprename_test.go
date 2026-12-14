@@ -703,10 +703,11 @@ resources:
 // data identity, galerie-<first 6 of its id>, and holds nothing of
 // perline's: no secret, no run, no backup run, no hold, no audit entry.
 //
-// Its deploy is refused, as is any deploy of a new app named as the
-// renamed one was in the same organisation: the new objects' names
-// (sg-<prefix>-galerie-<rest>) are perline's recorded names. Nothing of
-// perline's changes. (Logs and metrics follow the app's id in Task 11.)
+// Its deploy succeeds: its objects are named after its own data name
+// (sg-<prefix>-galerie-<id6>-<rest>), so none clashes with perline's,
+// which keep the names they were recorded under (sg-<prefix>-galerie-*);
+// nothing of perline's changes. (Logs and metrics follow the app's id in
+// Task 11.)
 func TestNewAppOnFreedNameStartsClean(t *testing.T) {
 	f := galerieToRename(t, true, nil)
 	ctx := context.Background()
@@ -736,23 +737,49 @@ func TestNewAppOnFreedNameStartsClean(t *testing.T) {
 	if _, err := f.owner.RenameApp(ctx, "galerie", "perline"); err != nil {
 		t.Fatal(err)
 	}
-	before, g := storedAssignment(t, f)
-
-	_, err = f.owner.Deploy(ctx, "galerie", freshGalerieSpec, nil)
-	var e *Error
-	if !errors.As(err, &e) || e.Status != http.StatusBadRequest ||
-		e.Message != `the Docker name of app galerie's container "db" is already another app's: rename "db" in the spec` {
-		t.Errorf("the new galerie's deploy: %v", err)
+	before, _ := storedAssignment(t, f)
+	perlineObjs, err := all.Objects(ctx, "perline")
+	if err != nil {
+		t.Fatal(err)
 	}
-	after, g2 := storedAssignment(t, f)
-	if g2 != g {
-		t.Errorf("the refused deploy raised the generation %d -> %d", g, g2)
-	}
-	sameContainers(t, "after the new galerie's deploy", before, after, nil)
 
+	depID, err := f.owner.Deploy(ctx, "galerie", freshGalerieSpec, nil)
+	if err != nil {
+		t.Fatalf("the new galerie's deploy: %v", err)
+	}
 	newID := appIDOf(t, f.st, org, "galerie")
 	if newID == oldID {
 		t.Fatal("the new galerie has perline's id")
+	}
+	prefix := orgPrefix(t, f)
+	data := "galerie-" + newID[:6]
+	after, _ := storedAssignment(t, f)
+	// perline's containers run as they did; the new galerie's are its own.
+	kept := &model.Assignment{}
+	var added []string
+	for _, c := range after.Containers {
+		if _, ok := container(before, c.Name); ok {
+			kept.Containers = append(kept.Containers, c)
+		} else {
+			added = append(added, c.Name)
+		}
+	}
+	sameContainers(t, "perline after the new galerie's deploy", before, kept, nil)
+	slices.Sort(added)
+	if want := []string{names.Object(prefix, data, "db"), names.Object(prefix, data, "site")}; !slices.Equal(added, want) {
+		t.Errorf("the new galerie's containers %v, want %v", added, want)
+	}
+	if now, err := all.Objects(ctx, "perline"); err != nil || !slices.Equal(now, perlineObjs) {
+		t.Errorf("perline's recorded names %+v, %v; were %+v", now, err, perlineObjs)
+	}
+	gobjs, err := all.Objects(ctx, "galerie")
+	if err != nil || len(gobjs) == 0 {
+		t.Fatalf("the new galerie's recorded names %+v, %v", gobjs, err)
+	}
+	for _, o := range gobjs {
+		if !strings.HasPrefix(o.Name, names.Object(prefix, data, "")) {
+			t.Errorf("the new galerie's %s %s is named %s, not after its data name %s", o.Kind, o.Ref, o.Name, data)
+		}
 	}
 	if d, err := all.AppData(ctx, "galerie"); err != nil || d != (store.DataIdentity{Org: org, Name: "galerie-" + newID[:6]}) {
 		t.Errorf("the new galerie's data identity %+v, %v", d, err)
@@ -778,7 +805,10 @@ func TestNewAppOnFreedNameStartsClean(t *testing.T) {
 			t.Errorf("%s's backup runs: %d, want %d", app, n, want)
 		}
 	}
-	if bs, err := svc.Backups(ctx, owner); err != nil || slices.ContainsFunc(bs, func(b BackupStatus) bool { return strings.HasPrefix(b.Resource, "galerie/") }) {
+	// The new galerie's db is its own: no backup has run for it.
+	if bs, err := svc.Backups(ctx, owner); err != nil || slices.ContainsFunc(bs, func(b BackupStatus) bool {
+		return strings.HasPrefix(b.Resource, "galerie/") && (!b.LastOK.IsZero() || b.SizeBytes != 0)
+	}) {
 		t.Errorf("backup statuses of galerie %+v, %v", bs, err)
 	}
 	hs, err := all.Holds(ctx, "")
@@ -799,9 +829,26 @@ func TestNewAppOnFreedNameStartsClean(t *testing.T) {
 			t.Errorf("the new galerie's history holds %s of app %q", e.Action, e.AppID)
 		}
 	}
+	// Its history is its own spec and deploy, nothing of perline's.
 	code, _, body := f.call(t, f.owner.Token, http.MethodGet, "/v1/audit?app=galerie", "", nil)
-	if code != http.StatusOK || strings.Contains(body, "deploy.start") || strings.Contains(body, appRenameAction) {
-		t.Errorf("GET /v1/audit?app=galerie = %d, holds perline's entries: %s", code, body)
+	var got struct {
+		Entries []struct {
+			Action string `json:"action"`
+			Data   struct {
+				Deployment string `json:"deployment"`
+			} `json:"data"`
+		} `json:"entries"`
+	}
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/audit?app=galerie = %d: %s", code, body)
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range got.Entries {
+		if (e.Action != "spec.put" && e.Action != "deploy.start") || (e.Action == "deploy.start" && e.Data.Deployment != depID) {
+			t.Errorf("GET /v1/audit?app=galerie holds %s %q, not the new galerie's own: %s", e.Action, e.Data.Deployment, body)
+		}
 	}
 }
 
@@ -811,7 +858,8 @@ func TestNewAppOnFreedNameStartsClean(t *testing.T) {
 // their legacy names), on nodes that roll. It is renamed to perline: no
 // container is recreated or renamed; its names are final, so the prefix
 // rename passes leave it alone, a recorded name is read from its record
-// (names.go) and a new object is named sg-<prefix>-perline-<rest>; and a
+// (names.go) and a new object is named after its data name,
+// sg-<prefix>-galerie-<rest>; and a
 // redeploy of its rewritten spec keeps its data's containers (db) as
 // they run, at the same volumes.
 //
@@ -865,7 +913,7 @@ func TestRenameAfterPrefixRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	for ref, want := range map[string]string{"db": "sg-galerie-db", "api": "sg-galerie-api", "web": nWeb, "caddy": nCaddy,
-		"cache": names.Object(r.prefix, "perline", "cache")} {
+		"cache": names.Object(r.prefix, "galerie", "cache")} {
 		if got := nm.Name(names.Container, ref); got != want {
 			t.Errorf("perline's container %s is named %s, want %s", ref, got, want)
 		}

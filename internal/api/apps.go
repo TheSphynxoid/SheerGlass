@@ -320,20 +320,6 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
 	}
-	// The app's names: recorded ones kept, new ones recorded below, in the
-	// deploy's transaction, which reads them again (namesRead): a rename
-	// sent or confirmed meanwhile must not be undone by this deploy.
-	nm, namesRead, err := s.appNamesRead(ctx, sc, app)
-	if err != nil {
-		return DeployResponse{}, err
-	}
-	full, err := s.fullVolumes(ctx, sc, sp, nm)
-	if err != nil {
-		return DeployResponse{}, err
-	}
-	if full != "" {
-		return fail(full)
-	}
 	// The app is placed on the nodes granted to its organisation.
 	nodes, err := s.st.Nodes(ctx, a.Org)
 	if err != nil {
@@ -380,6 +366,22 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	appID, err := readAppID(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
+	}
+	// The app's names: recorded ones kept, new ones recorded below, in the
+	// deploy's transaction, which reads them again (namesRead): a rename
+	// sent or confirmed meanwhile must not be undone by this deploy. Read
+	// once the app has its row: a new object is named after its data
+	// name, which a new app has only then.
+	nm, namesRead, err := s.appNamesRead(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
+	}
+	full, err := s.fullVolumes(ctx, sc, sp, nm)
+	if err != nil {
+		return DeployResponse{}, err
+	}
+	if full != "" {
+		return fail(full)
 	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,

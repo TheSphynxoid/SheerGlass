@@ -1,5 +1,7 @@
 // Package names names the Docker objects SheerGlass makes. A new object is
-// named sg-<prefix>-<app>-<rest>, where prefix is its organisation's; an
+// named sg-<prefix>-<data>-<rest>, where prefix is its organisation's and
+// data the app's data name (its name, for an app never renamed or moved,
+// unless another app of the organisation held that name's data); an
 // object that exists keeps the name it was recorded under, read through a
 // Table, and is never named again by rebuilding it. Nothing else in
 // SheerGlass builds an object's name.
@@ -70,9 +72,12 @@ type key struct {
 // record. A Table is not safe for concurrent use.
 type Table struct {
 	prefix, app string
-	legacy      bool
-	recorded    map[key]Recorded
-	made        map[key]string
+	// stem is what a new object's name is built on: the app's data name
+	// (NewDataTable), else its name.
+	stem     string
+	legacy   bool
+	recorded map[key]Recorded
+	made     map[key]string
 }
 
 // NewTable returns the table of app, of the organisation whose prefix is
@@ -85,6 +90,26 @@ func NewTable(prefix, app string, recorded []Recorded) (*Table, error) {
 	return newTable(prefix, app, false, recorded), nil
 }
 
+// NewDataTable returns the table of app whose data name is dataName, of
+// the organisation whose prefix is prefix, over its recorded names: a new
+// object is named sg-<prefix>-<dataName>-<rest>. The data name is unique
+// in the organisation and never changes, so a renamed or moved app's new
+// objects never take the names a new app given its old name makes, nor
+// the other way round. For an app never renamed or moved whose data name
+// is its name, it names as NewTable does. A run's container is still
+// named after the app (Run). An empty prefix or data name is an error.
+func NewDataTable(prefix, app, dataName string, recorded []Recorded) (*Table, error) {
+	if dataName == "" {
+		return nil, errors.New("names: a data name is needed to name new objects")
+	}
+	t, err := NewTable(prefix, app, recorded)
+	if err != nil {
+		return nil, err
+	}
+	t.stem = dataName
+	return t, nil
+}
+
 // NewLegacyTable returns the table of an app that keeps the legacy form:
 // one whose names lost a clash with another app's when they were first
 // recorded, so it has no records of its own. Its unrecorded objects are
@@ -95,7 +120,7 @@ func NewLegacyTable(app string, recorded []Recorded) *Table {
 }
 
 func newTable(prefix, app string, legacy bool, recorded []Recorded) *Table {
-	t := &Table{prefix: prefix, app: app, legacy: legacy, recorded: map[key]Recorded{}, made: map[key]string{}}
+	t := &Table{prefix: prefix, app: app, stem: app, legacy: legacy, recorded: map[key]Recorded{}, made: map[key]string{}}
 	for _, r := range recorded {
 		t.recorded[key{r.Kind, r.Ref}] = r
 	}
@@ -114,7 +139,7 @@ func (t *Table) Name(k Kind, ref string) string {
 		}
 		return r.Name
 	}
-	n := Object(t.prefix, t.app, ref)
+	n := Object(t.prefix, t.stem, ref)
 	if !t.legacy {
 		t.made[key{k, ref}] = n
 	}

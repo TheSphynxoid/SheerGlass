@@ -1389,3 +1389,14 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   compose fails) stays held, and its node work is refused. Its only trace
   is a log line every minute. Fix: a Status warning for an app whose state
   is older than a few minutes.
+- **The first deploy after a rename rolls the app's services.** With
+  telemetry on, a service's env names its app (`OTEL_SERVICE_NAME`,
+  `OTEL_RESOURCE_ATTRIBUTES`), so that deploy replaces every service:
+  those with a health check roll, postgres is kept, and a service without
+  a health check is replaced stop-first until the no-predictable-downtime
+  release.
+- **A refused first deploy leaves the new app's row.** A new app's row
+  (its id and data name) is made before its spec is resolved, since its
+  names and data paths depend on it; a deploy refused after that (a bad
+  resolve, a clash, a full or exposed check) leaves an apps row with no
+  spec. It holds no objects and no data; its next deploy reuses it.
