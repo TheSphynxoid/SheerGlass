@@ -25,6 +25,10 @@ Every error answer is JSON:
 
 `error` is for people: it may be reworded in any release, so never match on
 it. `code` is the stable part: branch on it. Each code has one HTTP status.
+A 500 also carries `error_id`, a random id that the server logs with the
+error (`sheerglassd: api: error 3f9a1c2b7e40: ...` in its journal), so a
+report of the failure can name the line; the CLI prints it after the
+message.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
@@ -36,7 +40,7 @@ it. `code` is the stable part: branch on it. Each code has one HTTP status.
 | `gone` | 410 | The other side of a transfer stopped reading. |
 | `too_large` | 413 | The body is over its limit. |
 | `rate_limited` | 429 | Too many requests are waiting. |
-| `internal` | 500 | The server failed; the details are in its journal, never in the answer. |
+| `internal` | 500 | The server failed; the details are in its journal, never in the answer. The body's `error_id` names the journal line. |
 | `unavailable` | 502 | A service the request needs (Cloudflare, a node) failed. |
 | `unknown_route` | 404 | This listener serves no such route. The server may be older than the client, or the route is not on this listener. |
 | `approval_required` | 403 | An agent's request is held for a person's approval. The body also carries `approval_id` and `approval_url`; see [Approvals](agents.md#approvals-secret-pipes-and-fill-in-requests). |

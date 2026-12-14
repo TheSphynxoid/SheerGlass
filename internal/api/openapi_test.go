@@ -296,10 +296,24 @@ func buildOpenAPI() ([]byte, error) {
 		"type":        "object",
 		"description": "Every error answer. See docs/api.md for what each code means.",
 		"properties": map[string]any{
-			"error": map[string]any{"type": "string", "description": "A message for a person. It may change between releases: never match it."},
-			"code":  map[string]any{"type": "string", "enum": codes, "description": "A stable code: branch on this."},
+			"error":    map[string]any{"type": "string", "description": "A message for a person. It may change between releases: never match it."},
+			"code":     map[string]any{"type": "string", "enum": codes, "description": "A stable code: branch on this."},
+			"error_id": map[string]any{"type": "string", "description": "On a 500: the id of the server's log line for this error, to quote when reporting it."},
 		},
 		"required": []string{"error", "code"},
+	}
+	// The schema above is written by hand for its enum and its words; it
+	// names every field of ErrorBody.
+	props := g.comps["ErrorBody"].(map[string]any)["properties"].(map[string]any)
+	et := reflect.TypeFor[ErrorBody]()
+	if len(props) != et.NumField() {
+		return nil, fmt.Errorf("the ErrorBody schema has %d properties, the type %d fields", len(props), et.NumField())
+	}
+	for i := range et.NumField() {
+		name, _, _ := strings.Cut(et.Field(i).Tag.Get("json"), ",")
+		if _, ok := props[name]; !ok {
+			return nil, fmt.Errorf("the ErrorBody schema has no %q", name)
+		}
 	}
 	paths := map[string]map[string]any{}
 	opIDs := map[string]string{}

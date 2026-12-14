@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -554,8 +553,7 @@ func serviceError(w http.ResponseWriter, err error) {
 
 // internalError hides store and other internal details from the client.
 func internalError(w http.ResponseWriter, err error) {
-	log.Printf("sheerglassd: api: %v", err)
-	writeError(w, http.StatusInternalServerError, "internal error")
+	writeJSON(w, http.StatusInternalServerError, ErrorBody{Error: "internal error", Code: CodeInternal, ErrorID: LogInternal("api", err)})
 }
 
 // unknownRoute answers a path this listener serves no route for.

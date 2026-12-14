@@ -36,6 +36,8 @@ type Series = telemetry.Series
 type ErrorBody struct {
 	Error string `json:"error"`
 	Code  string `json:"code"`
+	// ErrorID names, on a 500, the server's log line of the error.
+	ErrorID string `json:"error_id,omitempty"`
 }
 
 // DeployRequest is the body of POST /v1/apps/{app}/deploy.

@@ -958,8 +958,7 @@ func oauthPublicOnly(w http.ResponseWriter) {
 func oauthError(w http.ResponseWriter, err error) {
 	var oe *OAuthError
 	if !errors.As(err, &oe) {
-		log.Printf("sheerglassd: oauth: %v", err)
-		oe = oauthErr(http.StatusInternalServerError, "server_error", "internal error")
+		oe = oauthErr(http.StatusInternalServerError, "server_error", "internal error (error "+LogInternal("oauth", err)+" in the server's log)")
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")

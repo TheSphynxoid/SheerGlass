@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"slices"
 	"sync"
@@ -407,8 +406,7 @@ func errorAnswer(err error) (int, ErrorBody) {
 			return code, ErrorBody{Error: se.Message, Code: se.code()}
 		}
 	}
-	log.Printf("sheerglassd: api: %v", err)
-	return http.StatusInternalServerError, ErrorBody{Error: "internal error", Code: CodeInternal}
+	return http.StatusInternalServerError, ErrorBody{Error: "internal error", Code: CodeInternal, ErrorID: LogInternal("api", err)}
 }
 
 // IsUnauthenticated reports whether err is Authenticate refusing the token

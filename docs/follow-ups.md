@@ -295,6 +295,11 @@ listed.
   when a caller would otherwise read the text. The agent still reads an
   older server's strict-decoding refusals (`unknown field "…"`) by their
   text; those servers send no code.
+- **The server's own logs are plain lines.** A 500 now names its journal
+  line (`error_id`), but logging is `log.Printf` throughout, with no
+  levels or fields, and `sheerglassd` and the agents expose no metrics of
+  their own (poll age, apply time, backup outcomes). Fix: `log/slog` with
+  the error id as a field, and a metrics endpoint on the private listener.
 - **The API reference marks nothing required or nullable.** The schemas in
   `docs/openapi.json` list each field's type and comment, but a request
   field the server needs, and an answer field that may be `null` (a nil
