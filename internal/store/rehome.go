@@ -18,6 +18,18 @@ var ErrAppExists = errors.New("store: an app of that name already exists in the 
 // deleted (backup_requests counts those that followed the app).
 const RowsStaleRequests = "backup_requests:stale"
 
+// RowsDroppedCommands is Rehomed.Rows' key for the app's known commands
+// (approved_commands) a move deleted (approved_commands counts those that
+// followed a rename).
+const RowsDroppedCommands = "approved_commands:dropped"
+
+// knownCommands is the table of the commands a person ran on an app
+// (approved_commands), which let that person's agent run them again
+// without a hold. They follow a rename, inside one organisation; a move
+// deletes them, so the source organisation's history never decides a
+// hold in the target.
+const knownCommands = "approved_commands"
+
 // ErrRequestInFlight refuses a rename or a move while a backup request of
 // the app may still be answered (unanswered, and younger than the cut-off
 // the caller gives): its result would be filed under the old name.
@@ -50,18 +62,19 @@ type SecretsRehomer interface {
 // rehomeByName are the app-owned tables, by the app's name, whose rows
 // follow the app to its new organisation and name as they are. The backup
 // runs follow it too, renumbered on a move (rehomeRuns), and so do its
-// secrets, re-encrypted by the SecretsRehomer RehomeApp is given. The audit
-// log (by the app's id) and access (bindings, tokens, grants: revoked by
-// the caller) are not among them.
+// secrets, re-encrypted by the SecretsRehomer RehomeApp is given, and its
+// known commands on a rename (knownCommands). The audit log (by the app's
+// id) and access (bindings, tokens, grants: revoked by the caller) are not
+// among them.
 var rehomeByName = []string{
-	"specs", "overrides", "deployments", "app_fragments", "imports", "runs", "job_state", "approved_commands",
+	"specs", "overrides", "deployments", "app_fragments", "imports", "runs", "job_state",
 	"backup_requests",
 }
 
 // rehomeNameHeld are the tables whose rows under a name, with no app of
-// that name, keep the name from being free: the rehomed ones, and the
-// vault's secrets, which RehomeApp's SecretsRehomer moves.
-var rehomeNameHeld = append(slices.Clone(rehomeByName), "backup_runs", "secrets")
+// that name, keep the name from being free: the rehomed ones, the known
+// commands, and the vault's secrets, which RehomeApp's SecretsRehomer moves.
+var rehomeNameHeld = append(slices.Clone(rehomeByName), knownCommands, "backup_runs", "secrets")
 
 // RehomeApp moves the app called app from from's organisation to to's,
 // as newName. to may be on from's organisation: that is a rename. It runs
@@ -72,7 +85,10 @@ var rehomeNameHeld = append(slices.Clone(rehomeByName), "backup_runs", "secrets"
 //
 // The apps row takes the new organisation and name, and names=final; its
 // id and its data identity (data_org, data_name) are kept. The app's rows
-// in rehomeByName take the new organisation and name. objects keep every
+// in rehomeByName take the new organisation and name. Its known commands
+// (knownCommands) take the new name on a rename and are deleted on a move:
+// a person's commands known in the source never let their agent skip a
+// hold in the target. objects keep every
 // column but org_id (name, ref, app_id are kept), and volume_usage moves
 // the measured use of the app's recorded volumes.
 //
@@ -190,15 +206,17 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string, stale
 	}
 	out, err := rehomeWrites(ctx, from, to, q, src, dst, id, app, newName, staleBefore, nSecrets, secrets)
 	if err != nil {
-		if _, rerr := q.ExecContext(ctx, `ROLLBACK TO sg_rehome_app`); rerr != nil {
+		// Not cancelled with ctx: a cancelled ctx must not leave half a
+		// rehome for a caller that commits after the error.
+		if _, rerr := q.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO sg_rehome_app`); rerr != nil {
 			return Rehomed{}, errors.Join(err, fmt.Errorf("store: rehome app: roll back: %w", rerr))
 		}
-		if _, rerr := q.ExecContext(ctx, `RELEASE sg_rehome_app`); rerr != nil {
+		if _, rerr := q.ExecContext(context.WithoutCancel(ctx), `RELEASE sg_rehome_app`); rerr != nil {
 			return Rehomed{}, errors.Join(err, fmt.Errorf("store: rehome app: release: %w", rerr))
 		}
 		return Rehomed{}, err
 	}
-	if _, err := q.ExecContext(ctx, `RELEASE sg_rehome_app`); err != nil {
+	if _, err := q.ExecContext(context.WithoutCancel(ctx), `RELEASE sg_rehome_app`); err != nil {
 		return Rehomed{}, fmt.Errorf("store: rehome app: release: %w", err)
 	}
 	return out, nil
@@ -236,6 +254,14 @@ func rehomeWrites(ctx context.Context, from, to *Scoped, q Querier, src, dst, id
 		if err := exec(table, `UPDATE `+table+` SET org_id=?, app=? WHERE org_id=? AND app=?`, dst, newName, src, app); err != nil {
 			return Rehomed{}, err
 		}
+	}
+	out.Rows[knownCommands], out.Rows[RowsDroppedCommands] = 0, 0
+	if dst == src {
+		if err := exec(knownCommands, `UPDATE `+knownCommands+` SET app=? WHERE org_id=? AND app=?`, newName, src, app); err != nil {
+			return Rehomed{}, err
+		}
+	} else if err := exec(RowsDroppedCommands, `DELETE FROM `+knownCommands+` WHERE org_id=? AND app=?`, src, app); err != nil {
+		return Rehomed{}, err
 	}
 	moved, err := rehomeRuns(ctx, q, src, dst, app, newName)
 	if err != nil {

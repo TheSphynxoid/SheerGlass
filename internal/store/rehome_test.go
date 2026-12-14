@@ -130,10 +130,11 @@ func (rawSecrets) Rehome(ctx context.Context, from, to *Scoped, app, newName str
 
 // rehomeRows is what a move of one app of the world changes: every row,
 // but of its two backup requests one follows it (answered) and one is
-// deleted (stale).
+// deleted (stale), and its known command is deleted.
 var rehomeRows = func() map[string]int {
 	m := maps.Clone(rehomeSeeded)
 	m["backup_requests"], m[RowsStaleRequests] = 1, 1
+	m[knownCommands], m[RowsDroppedCommands] = 0, 1
 	return m
 }()
 
@@ -181,7 +182,7 @@ func appWhere(table, org, name, id, volume string) string {
 		return fmt.Sprintf("app_id='%s'", id)
 	case table == "volume_usage":
 		return fmt.Sprintf("name='%s'", volume)
-	case slices.Contains(rehomeByName, table) || table == "backup_runs" || table == "secrets":
+	case slices.Contains(rehomeByName, table) || table == knownCommands || table == "backup_runs" || table == "secrets":
 		return fmt.Sprintf("org_id='%s' AND app='%s'", org, name)
 	}
 	return ""
@@ -219,8 +220,9 @@ func rehomeIn(t *testing.T, s *Store, from, to, app, newName string) (Rehomed, e
 // newName): each of its rows is as before but for its organisation and
 // name; its apps row keeps id, created_at, state and data identity and is
 // names=final; nothing is left under the old organisation and name. Its
-// stale backup request is gone; its backup runs record, on a move, the
-// source as their repository (their seq is checked apart).
+// stale backup request is gone; its known commands follow a rename and
+// are gone after a move; its backup runs record, on a move, the source as
+// their repository (their seq is checked apart).
 func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, org, name, newOrg, newName, id, volume string) {
 	t.Helper()
 	noSeq := func(rows []map[string]any) []map[string]any {
@@ -239,6 +241,9 @@ func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, or
 			if table == "backup_requests" && r["done_at"] == int64(0) {
 				continue // stale: deleted
 			}
+			if table == knownCommands && newOrg != org {
+				continue // a move deletes them
+			}
 			if _, ok := r["org_id"]; ok {
 				r["org_id"] = newOrg
 			}
@@ -250,7 +255,7 @@ func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, or
 				if newOrg != org && r["repo_org"] == "" {
 					r["repo_org"] = org
 				}
-			case slices.Contains(rehomeByName, table) || table == "secrets":
+			case slices.Contains(rehomeByName, table) || table == knownCommands || table == "secrets":
 				r["app"] = newName
 			}
 			want = append(want, r)
@@ -264,7 +269,7 @@ func checkRehomed(t *testing.T, s *Store, before map[string][]map[string]any, or
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("%s after the rehome:\n got %v\nwant %v", table, got, want)
 		}
-		if (slices.Contains(rehomeByName, table) || table == "backup_runs" || table == "secrets") && (org != newOrg || name != newName) {
+		if (slices.Contains(rehomeByName, table) || table == knownCommands || table == "backup_runs" || table == "secrets") && (org != newOrg || name != newName) {
 			if left := rowsWhere(t, s, table, appWhere(table, org, name, id, volume)); len(left) != 0 {
 				t.Errorf("%s still holds %d rows under %s/%s", table, len(left), org, name)
 			}
@@ -344,6 +349,7 @@ func TestRehomeRenameInPlace(t *testing.T) {
 	}
 	want := maps.Clone(rehomeRows)
 	want["objects"], want["volume_usage"] = 0, 0
+	want[knownCommands], want[RowsDroppedCommands] = 1, 0 // a rename keeps them
 	if got.AppID != id || !maps.Equal(got.Rows, want) {
 		t.Errorf("Rehomed = %+v, want %s %v", got, id, want)
 	}

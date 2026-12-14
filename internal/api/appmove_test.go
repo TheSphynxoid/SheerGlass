@@ -473,6 +473,45 @@ func TestMoveRecordsFollow(t *testing.T) {
 	}
 }
 
+// TestMoveDropsKnownCommands: a command olga ran in galerie lets her agent
+// run it again there without a hold; after the move, the same command in
+// perline is held again: the source's history never decides a hold in the
+// target, and acme keeps no known command of perline. (A rename keeps
+// them: TestRehomeRenameInPlace.)
+func TestMoveDropsKnownCommands(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	req := RunRequest{Service: "api", Command: []string{"rake", "db:migrate"}}
+	if err := allApps(r.st, org).RecordCommand(ctx, r.olga.ID, "galerie", reqKey(req)); err != nil {
+		t.Fatal(err)
+	}
+	agent := func(orgID string) Actor {
+		a := r.actor(t, orgID, r.olga.ID, "olga", false)
+		a.Source, a.GrantID, a.ClientID, a.ClientName = "oauth", "g1", "c1", "Claude Code"
+		return a
+	}
+	run := func(orgID, app string) Risk {
+		return assess(t, r.fixture, agent(orgID), "StartRun", held(t, "POST", "POST /v1/apps/{app}/runs", map[string]string{"app": app}, nil, req))
+	}
+	if rk := run(org, "galerie"); rk.Risky {
+		t.Fatalf("fixture: olga's known command in galerie is held (%s)", rk.Summary)
+	}
+
+	r.move(t, "perline")
+
+	if rk := run(r.acme.ID, "perline"); !rk.Risky {
+		t.Errorf("olga's command known in the source is not held in the target after the move (%s)", rk.Summary)
+	}
+	if ok, err := allApps(r.st, r.acme.ID).KnownCommand(ctx, r.olga.ID, "perline", reqKey(req)); err != nil || ok {
+		t.Errorf("acme knows olga's command in perline: %v, %v", ok, err)
+	}
+	var left int
+	if err := store.Unscoped(r.st, "test: known commands left in the source").QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM approved_commands WHERE org_id=? AND app='galerie'`, org).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the default organisation keeps %d known commands of galerie (%v)", left, err)
+	}
+}
+
 // TestMoveNeverLogsSecrets: no secret value (galerie's, its database's),
 // ciphertext, password (both organisations' b2, acme's new local one),
 // pull token or tunnel token reaches the answers of a move (refused, then
