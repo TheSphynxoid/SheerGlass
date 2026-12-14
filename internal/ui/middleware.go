@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"errors"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -162,10 +161,10 @@ func cookieValue(r *http.Request) string {
 }
 
 // internalError logs err (which never carries a cookie or token) and
-// answers 500.
+// answers 500, naming the log line's error id.
 func internalError(w http.ResponseWriter, err error) {
-	log.Printf("sheerglassd: ui: %v", err)
-	http.Error(w, "internal error", http.StatusInternalServerError)
+	id := api.LogInternal("ui", err)
+	http.Error(w, "internal error (error "+id+" in the server's log)", http.StatusInternalServerError)
 }
 
 // wrap applies g's checks, then the access check, before h, the handler of

@@ -23,11 +23,18 @@ type Error struct {
 	// Code is the answer's error code (Code*); "" from a server older
 	// than error codes.
 	Code string
+	// ErrorID names, on a 500, the server's log line of the error.
+	ErrorID string
 	// held is the approval a 403 approval_required names.
 	held *heldAnswer
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("sheerglassd: %d: %s", e.Status, e.Message) }
+func (e *Error) Error() string {
+	if e.ErrorID != "" {
+		return fmt.Sprintf("sheerglassd: %d: %s (error %s in the server's log)", e.Status, e.Message, e.ErrorID)
+	}
+	return fmt.Sprintf("sheerglassd: %d: %s", e.Status, e.Message)
+}
 
 // Client calls the control plane API with one token (owner or node).
 type Client struct {
@@ -215,7 +222,7 @@ func responseError(resp *http.Response) *Error {
 	if json.Unmarshal(raw, &eb) != nil || eb.Error == "" {
 		eb.Error = http.StatusText(resp.StatusCode)
 	}
-	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code}
+	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code, ErrorID: eb.ErrorID}
 	// A server before error codes says approval_required in the error
 	// text alone.
 	held := eb.Code == CodeApprovalRequired || (eb.Code == "" && eb.Error == "approval_required")

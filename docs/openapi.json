@@ -761,6 +761,10 @@
           "error": {
             "description": "A message for a person. It may change between releases: never match it.",
             "type": "string"
+          },
+          "error_id": {
+            "description": "On a 500: the id of the server's log line for this error, to quote when reporting it.",
+            "type": "string"
           }
         },
         "required": [
