@@ -258,37 +258,8 @@ func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) erro
 		if err != nil {
 			return err
 		}
-		gs, err := tx.NodeGrants(ctx, nodeID)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(gs, o.ID) {
-			return nil
-		}
-		if len(gs) > 0 {
-			renames, err := tx.NodeRenames(ctx, nodeID)
-			if err != nil {
-				return err
-			}
-			if !renames {
-				return serviceErr(KindConflict, "node %s already serves an organisation and its agent is older than this release: "+
-					"an older agent cannot keep two organisations' backups apart; upgrade the agent on %s first, then grant it again", node, node)
-			}
-			app, kind, name, err := s.nameClash(ctx, tx, nodeID, o.ID, gs)
-			if err != nil {
-				return err
-			}
-			if app != "" {
-				return serviceErr(KindConflict, "app %s of %s uses the Docker %s name %s, which an app already on node %s uses: "+
-					"two objects of one name on a node would replace each other; remove app %s from %s (or deploy it under another name) first, then grant it again",
-					app, o.Slug, kind, name, node, app, o.Slug)
-			}
-		}
-		if err := tx.GrantNode(ctx, nodeID, o.ID, a.Name, s.now()); err != nil {
-			return err
-		}
-		granted = true
-		return s.auditGrant(ctx, tx, a, "node.grant", node, o, nil)
+		granted, err = s.grantNodeIn(ctx, tx, a, nodeID, node, o, s.now(), nil)
+		return err
 	})
 	if err != nil {
 		var se *ServiceError
@@ -476,4 +447,43 @@ func (s *Server) handleRevokeNodeGrant(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// grantNodeIn grants node (nodeID) to o in tx, as a: nothing when o holds
+// it already; refused when the node serves another organisation and its
+// agent cannot rename, or when an app of o uses a Docker name an app on
+// the node uses. It audits node.grant (with extra) and reports whether it
+// granted. GrantNode and a move both grant through it, so a check added
+// here holds for both.
+func (s *Service) grantNodeIn(ctx context.Context, tx *store.Store, a Actor, nodeID, node string, o store.Org, now time.Time, extra map[string]any) (bool, error) {
+	gs, err := tx.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(gs, o.ID) {
+		return false, nil
+	}
+	if len(gs) > 0 {
+		renames, err := tx.NodeRenames(ctx, nodeID)
+		if err != nil {
+			return false, err
+		}
+		if !renames {
+			return false, serviceErr(KindConflict, "node %s already serves an organisation and its agent is older than this release: "+
+				"an older agent cannot keep two organisations' backups apart; upgrade the agent on %s first, then grant it again", node, node)
+		}
+		app, kind, name, err := s.nameClash(ctx, tx, nodeID, o.ID, gs)
+		if err != nil {
+			return false, err
+		}
+		if app != "" {
+			return false, serviceErr(KindConflict, "app %s of %s uses the Docker %s name %s, which an app already on node %s uses: "+
+				"two objects of one name on a node would replace each other; remove app %s from %s (or deploy it under another name) first, then grant it again",
+				app, o.Slug, kind, name, node, app, o.Slug)
+		}
+	}
+	if err := tx.GrantNode(ctx, nodeID, o.ID, a.Name, now); err != nil {
+		return false, err
+	}
+	return true, s.auditGrant(ctx, tx, a, "node.grant", node, o, extra)
 }

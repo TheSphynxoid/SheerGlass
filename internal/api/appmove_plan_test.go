@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -420,7 +421,7 @@ func TestMoveNeedsOwnerOfBoth(t *testing.T) {
 		{"an unknown organisation", r.op, "nope", KindNotFound, `organisation "nope" not found`},
 		{"not an operator", r.actor(t, org, otto.ID, "otto", false), "acme", KindForbidden,
 			"forbidden: moving an app between organisations needs an operator"},
-		{"an owner of the app alone", r.actor(t, org, apo.ID, "apo", true), "acme", KindForbidden, ""},
+		{"an owner of the app alone", r.actor(t, org, apo.ID, "apo", true), "acme", KindForbidden, "forbidden: this needs the app.move permission at organisation scope"},
 		{"the legacy owner (no account)", OwnerActor(org, SourceCLI), "acme", KindNotFound, `organisation "acme" not found`},
 		{"its own organisation", r.op, r.slugOfOrg(t, org), KindInvalid, fmt.Sprintf("app %q is already in organisation %s", "galerie", r.slugOfOrg(t, org))},
 	} {
@@ -450,20 +451,35 @@ func TestMoveRefusedWhenTheNameIsTaken(t *testing.T) {
 	for name, c := range map[string]struct {
 		row, as, want string
 	}{
-		"the name": {`('id-acme-galerie', ?, 'galerie', 1, 'final', ?, 'galerie')`, "",
+		"the name": {`('id-acme-galerie', @org, 'galerie', 1, 'prefixed', @acme, 'galerie')`, "",
 			`app "galerie" already exists in organisation acme`},
-		"the data name": {`('id-acme-other', ?, 'other', 1, 'final', ?, 'galerie')`, "perline",
+		"the data name": {`('id-acme-other', @org, 'other', 1, 'prefixed', @acme, 'galerie')`, "perline",
+			`organisation acme already has an app whose data is named "galerie", so this app cannot be moved there`},
+		// Review I-1: an app made in acme as galerie and moved to beta
+		// since; its snapshots in acme's repositories carry acme's tags
+		// for galerie, so galerie of the default organisation may not
+		// take that data name in acme.
+		"the data name of an app moved away": {`('id-beta-old', @beta, 'old', 1, 'prefixed', @acme, 'galerie')`, "perline",
 			`organisation acme already has an app whose data is named "galerie", so this app cannot be moved there`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newMoveRig(t, nil)
 			ctx := context.Background()
-			if _, err := store.Unscoped(r.st, "test: an app of acme").ExecContext(ctx,
-				`INSERT INTO apps(id, org_id, name, created_at, names, data_org, data_name) VALUES`+c.row, r.acme.ID, r.acme.ID); err != nil {
+			beta, err := r.st.CreateOrg(ctx, "beta", "Beta")
+			if err != nil {
+				t.Fatal(err)
+			}
+			holder := r.acme.ID
+			if name != "the name" && name != "the data name" {
+				holder = beta.ID
+			}
+			if _, err := store.Unscoped(r.st, "test: an app holding galerie's data name").ExecContext(ctx,
+				`INSERT INTO apps(id, org_id, name, created_at, names, data_org, data_name) VALUES`+c.row,
+				sql.Named("org", holder), sql.Named("acme", r.acme.ID), sql.Named("beta", beta.ID)); err != nil {
 				t.Fatal(err)
 			}
 			before := dumpDB(t, r.st)
-			_, err := r.svc.PlanMove(ctx, r.op, "galerie", MoveRequest{To: "acme", Name: c.as})
+			_, err = r.svc.PlanMove(ctx, r.op, "galerie", MoveRequest{To: "acme", Name: c.as})
 			var se *ServiceError
 			if !errors.As(err, &se) || se.Kind != KindConflict || se.Message != c.want {
 				t.Errorf("= %v\nwant %q", err, c.want)
@@ -848,5 +864,102 @@ func TestBackupListShowsPreMoveRuns(t *testing.T) {
 	}
 	if got := st[i]; got.PreMoveSnapshots != 2 || !got.PreMoveLastOK.Equal(pre) || !got.LastOK.IsZero() {
 		t.Errorf("galerie/db = %+v, want 2 pre-move snapshots, the latest at %v, and no LastOK", got, pre)
+	}
+}
+
+// TestPreMoveRestoreNotFoundAnswered (Ruling T9-1): a restore of a moved
+// app's resource that the node did not find (a snapshot from before the
+// move, named by id) shows the manual-restore pointer, never the node's
+// error; a restore of a resource with no pre-move backups that fails the
+// same way shows the node's error.
+func TestPreMoveRestoreNotFoundAnswered(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	owner := OwnerActor(org, SourceCLI)
+	preMoveRun(t, r, "b2", "o-source", time.Now().Add(-time.Hour))
+	preMoveRun(t, r, "b2", "", time.Now())
+	fail := func(resource, kind, target string) ImportStatus {
+		t.Helper()
+		id, err := r.svc.Import(ctx, owner, "galerie", resource, ImportRequest{FromBackup: target, Snapshot: "1a2b3c4d"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodeErr := "no snapshot 1a2b3c4d of org=o-source,app=galerie,resource=" + resource + " on " + target
+		if err := r.node.ReportImport(ctx, r.nodeID, ImportResult{RequestID: id.RequestID, App: "galerie", Resource: resource, Kind: kind,
+			Error: nodeErr, At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := r.svc.ImportStatus(ctx, owner, id.RequestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.State != ImportFailed {
+			t.Fatalf("state %s", st.State)
+		}
+		return st
+	}
+	st := fail("db", backup.ImportPostgres, "b2")
+	want := `galerie/db was moved here from another organisation, and the snapshot asked for is not in this organisation's repository on b2: ` +
+		`backups taken before the move stay in that organisation's repository, and restoring one is a manual operator step ` +
+		`(see "Restoring a backup from before a move" in docs/install.md)`
+	if st.Error != want || st.Result == nil || st.Result.Error != want {
+		t.Errorf("status error %q (result %+v)\nwant %q", st.Error, st.Result, want)
+	}
+	if strings.Contains(st.Error, "o-source") {
+		t.Error("the answer names the source organisation")
+	}
+	if st := fail("media", backup.ImportVolume, backup.LocalTarget); !strings.HasPrefix(st.Error, "no snapshot 1a2b3c4d") {
+		t.Errorf("media (no pre-move backups): %q, want the node's error", st.Error)
+	}
+}
+
+// TestPreMoveQueriesStayInScope: the pre-move counts (restore refusal,
+// backup list, plan) read through a handle count only its organisation's
+// rows of its apps: two organisations of two apps each, every one with
+// pre-move runs, a different number for each.
+func TestPreMoveQueriesStayInScope(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	raw := store.Unscoped(r.st, "test: apps and pre-move runs in two organisations")
+	for _, a := range []struct{ id, org, name string }{
+		{"id-d-blog", org, "blog"}, {"id-acme-galerie", r.acme.ID, "galerie"}, {"id-acme-blog", r.acme.ID, "blog"},
+	} {
+		if _, err := raw.ExecContext(ctx, `INSERT INTO apps(id, org_id, name, created_at, names, data_org, data_name) VALUES(?,?,?,1,'prefixed',?,?)`,
+			a.id, a.org, a.name, a.org, a.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seq := 1000
+	for _, c := range []struct {
+		org, app string
+		n        int
+	}{{org, "galerie", 1}, {org, "blog", 2}, {r.acme.ID, "galerie", 4}, {r.acme.ID, "blog", 8}} {
+		for range c.n {
+			seq++
+			if _, err := raw.ExecContext(ctx, `INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at,repo_org)
+				VALUES(?,?,?,?,'db','b2',?,1,'',0,?,'o-source')`, c.org, seq, r.nodeID, c.app, backup.KindBackup, time.Now().UnixNano()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	galerieOnly := r.st.For(store.NewScope(org, store.AppSet{IDs: []string{appIDOf(t, r.st, org, "galerie")}}))
+	for what, sc := range map[string]*store.Scoped{"every app": allApps(r.st, org), "galerie only": galerieOnly} {
+		pre, own, err := preMoveRestoreCounts(ctx, sc, "galerie", "db", "b2")
+		if err != nil || pre != 1 || own != 0 {
+			t.Errorf("%s: restore counts %d %d %v, want 1 0", what, pre, own, err)
+		}
+		if n, _, err := preMoveRuns(ctx, sc, "galerie", "db"); err != nil || n != 1 {
+			t.Errorf("%s: pre-move runs %d %v, want 1", what, n, err)
+		}
+		if n, err := preMoveSnapshots(ctx, sc, "galerie"); err != nil || n != 0 {
+			t.Errorf("%s: own-repository runs %d %v, want 0", what, n, err)
+		}
+	}
+	// The other app, through the handle on galerie alone: none.
+	if pre, _, err := preMoveRestoreCounts(ctx, galerieOnly, "blog", "db", "b2"); err != nil || pre != 0 {
+		t.Errorf("blog through galerie's handle: %d %v, want 0", pre, err)
+	}
+	if n, _, err := preMoveRuns(ctx, galerieOnly, "blog", "db"); err != nil || n != 0 {
+		t.Errorf("blog's runs through galerie's handle: %d %v, want 0", n, err)
 	}
 }

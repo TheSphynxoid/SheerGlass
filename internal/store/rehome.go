@@ -158,8 +158,12 @@ func RehomeApp(ctx context.Context, from, to *Scoped, app, newName string, stale
 			return Rehomed{}, ErrAppExists
 		}
 	}
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM apps WHERE org_id=? AND data_name=? AND id<>?`,
-		dst, dataName, id).Scan(&n); err != nil {
+	// The data name is held in dst by an app there, and by an app made in
+	// dst and moved away since (its snapshots in dst's repositories carry
+	// the tags org=dst,app=<data name>): dataNameHeld's rule, the moving
+	// app aside. Two apps of one data name in dst would share backup tags.
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM apps WHERE data_name=? AND (org_id=? OR data_org=?) AND id<>?`,
+		dataName, dst, dst, id).Scan(&n); err != nil {
 		return Rehomed{}, fmt.Errorf("store: rehome app: %w", err)
 	}
 	if n > 0 {

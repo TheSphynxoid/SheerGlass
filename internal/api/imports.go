@@ -190,23 +190,49 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 // goes on (a snapshot named from before the move is then not found in
 // this organisation's repository, which the node reports).
 func refusePreMoveRestore(ctx context.Context, sc *store.Scoped, app, resource, target string) error {
-	var pre, own int
-	err := sc.Q().QueryRowContext(ctx, `SELECT
+	pre, own, err := preMoveRestoreCounts(ctx, sc, app, resource, target)
+	if err != nil {
+		return err
+	}
+	if pre > 0 && own == 0 {
+		return serviceErr(KindConflict, "%s", preMoveRestoreText(app, resource, target, false))
+	}
+	return nil
+}
+
+// preMoveRestoreText is the answer to a restore of app/resource from
+// target reaching for a snapshot from before the app's move: every backup
+// there is from before it (refused before it is queued), or (some)
+// a snapshot the node did not find in this organisation's repository.
+// It names no other organisation.
+func preMoveRestoreText(app, resource, target string, some bool) string {
+	const manual = "restoring one is a manual operator step (see \"Restoring a backup from before a move\" in docs/install.md)"
+	if some {
+		return fmt.Sprintf("%s/%s was moved here from another organisation, and the snapshot asked for is not in this organisation's repository on %s: "+
+			"backups taken before the move stay in that organisation's repository, and "+manual, app, resource, target)
+	}
+	return fmt.Sprintf("%s/%s was moved here from another organisation, and every backup of it on %s was taken before the move: "+
+		"those snapshots stay in that organisation's repository, and "+manual, app, resource, target)
+}
+
+// preMoveRestoreCounts counts app/resource's successful backups on target
+// (read through sc) taken before the app was moved here (pre: their
+// repo_org is another organisation's) and since (own).
+func preMoveRestoreCounts(ctx context.Context, sc *store.Scoped, app, resource, target string) (pre, own int, err error) {
+	err = sc.Q().QueryRowContext(ctx, `SELECT
 			COALESCE(SUM(CASE WHEN NOT `+ownRepo+` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN `+ownRepo+` THEN 1 ELSE 0 END), 0)
 		FROM backup_runs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 		AND app=@app AND resource=@resource AND target=@target AND kind=@kind AND ok=1`,
 		sql.Named("app", app), sql.Named("resource", resource), sql.Named("target", target), sql.Named("kind", backup.KindBackup)).Scan(&pre, &own)
-	if err != nil {
-		return err
-	}
-	if pre > 0 && own == 0 {
-		return serviceErr(KindConflict, "%s/%s was moved here from another organisation, and every backup of it on %s was taken before the move: "+
-			"those snapshots stay in that organisation's repository, and restoring one is a manual operator step "+
-			"(see \"Restoring a backup from before a move\" in docs/install.md)", app, resource, target)
-	}
-	return nil
+	return pre, own, err
+}
+
+// preMoveNotFound reports whether a failed restore's node error says the
+// snapshot was not found in the target's repository.
+func preMoveNotFound(nodeErr string) bool {
+	return strings.Contains(nodeErr, "no snapshot ") || strings.Contains(nodeErr, "not found")
 }
 
 // importRow is one stored import.
@@ -294,6 +320,23 @@ func (s *Service) ImportStatus(ctx context.Context, a Actor, id string) (ImportS
 	case time.Since(time.Unix(0, ir.created)) > requestTTL:
 		st.State = ImportFailed
 		st.Error = fmt.Sprintf("node %s did not pick the import up within %s", ir.node, requestTTL)
+	}
+	// Ruling T9-1: a restore of a moved app that the node failed to find
+	// answers with the manual-restore pointer, never the node's bare
+	// error (which quotes the repository's tags). Translated here, where
+	// the result is shown; the stored result and the audit keep the
+	// node's report.
+	if ir.done != 0 && !ir.ok && ir.spec.FromBackup != "" && preMoveNotFound(ir.errText) {
+		pre, own, err := preMoveRestoreCounts(ctx, sc, ir.app, ir.resource, ir.spec.FromBackup)
+		if err != nil {
+			return ImportStatus{}, err
+		}
+		if pre > 0 {
+			st.Error = preMoveRestoreText(ir.app, ir.resource, ir.spec.FromBackup, own > 0)
+			if st.Result != nil {
+				st.Result.Error = st.Error
+			}
+		}
 	}
 	return st, nil
 }

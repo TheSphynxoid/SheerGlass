@@ -369,19 +369,21 @@ func TestRehomeRefusals(t *testing.T) {
 		from, to, app, new string
 		left               string // a table holding rows under new in to, with no app
 		fresh              bool   // an unanswered backup request of app, after the cut
+		movedAway          bool   // an app of o3 whose data was made in to under app's data name
 		want               error
 	}{
-		{"name taken in place", "o1", "o1", "shop", "blog", "", false, ErrAppExists},
-		{"own name", "o1", "o1", "shop", "shop", "", false, ErrAppExists},
-		{"name taken in target", "o1", "o2", "shop", "wiki", "", false, ErrAppExists},
-		{"same name in target", "o1", "o2", "shop", "shop", "", false, ErrAppExists},
-		{"rows left under the name", "o1", "o2", "shop", "ghost", "job_state", false, ErrAppExists},
-		{"backup runs left under the name", "o1", "o2", "shop", "ghost", "backup_runs", false, ErrAppExists},
-		{"secrets left under the name", "o1", "o1", "shop", "ghost", "secrets", false, ErrAppExists},
-		{"backup request in flight", "o1", "o1", "shop", "store", "", true, ErrRequestInFlight},
-		{"data name taken", "o1", "o2", "blog", "journal", "", false, ErrDataNameTaken},
-		{"unknown app", "o1", "o2", "nope", "journal", "", false, ErrNotFound},
-		{"other organisation's app", "o1", "o1", "wiki", "journal", "", false, ErrNotFound},
+		{"name taken in place", "o1", "o1", "shop", "blog", "", false, false, ErrAppExists},
+		{"own name", "o1", "o1", "shop", "shop", "", false, false, ErrAppExists},
+		{"name taken in target", "o1", "o2", "shop", "wiki", "", false, false, ErrAppExists},
+		{"same name in target", "o1", "o2", "shop", "shop", "", false, false, ErrAppExists},
+		{"rows left under the name", "o1", "o2", "shop", "ghost", "job_state", false, false, ErrAppExists},
+		{"backup runs left under the name", "o1", "o2", "shop", "ghost", "backup_runs", false, false, ErrAppExists},
+		{"secrets left under the name", "o1", "o1", "shop", "ghost", "secrets", false, false, ErrAppExists},
+		{"backup request in flight", "o1", "o1", "shop", "store", "", true, false, ErrRequestInFlight},
+		{"data name taken", "o1", "o2", "blog", "journal", "", false, false, ErrDataNameTaken},
+		{"data name held by an app moved away from the target", "o1", "o2", "shop", "journal", "", false, true, ErrDataNameTaken},
+		{"unknown app", "o1", "o2", "nope", "journal", "", false, false, ErrNotFound},
+		{"other organisation's app", "o1", "o1", "wiki", "journal", "", false, false, ErrNotFound},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := seedRehome(t)
@@ -392,6 +394,16 @@ func TestRehomeRefusals(t *testing.T) {
 			}
 			if c.left != "" {
 				if _, err := s.q.ExecContext(context.Background(), seed[c.left], c.to, c.new); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.movedAway {
+				// Made in o2 as shop (data o2/shop), moved to o3 since.
+				if _, err := s.EnsureOrg(context.Background(), "o3"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.q.ExecContext(context.Background(), `INSERT INTO apps(id,org_id,name,created_at,names,data_org,data_name)
+					VALUES('id-gone','o3','gone',7,'prefixed','o2','shop')`); err != nil {
 					t.Fatal(err)
 				}
 			}

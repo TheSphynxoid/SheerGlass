@@ -396,6 +396,12 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		return MovePlan{}, err
 	}
 	src, def := a.Org, s.settings.DefaultOrg()
+	// boundaryMu before the settings are read, as AssignHost takes it: the
+	// default organisation's zones, public.hostname and ingress.node are
+	// saved under it, so they stay as read until the move's writes are
+	// in (or rolled back).
+	s.boundaryMu.Lock()
+	defer s.boundaryMu.Unlock()
 	// The target first, outside the transaction, for its settings; the
 	// transaction resolves it again.
 	early, err := s.moveTarget(ctx, s.st, a, req.To)
@@ -414,8 +420,6 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 	if err != nil {
 		return MovePlan{}, fmt.Errorf("api: move %s: %w", app, err)
 	}
-	s.boundaryMu.Lock()
-	defer s.boundaryMu.Unlock()
 	now := s.now()
 	staleBefore := now.Add(-requestTTL)
 	var out MovePlan
@@ -589,7 +593,7 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		}
 
 		out.App, out.To, out.Name = app, dstOrg.Slug, name
-		if out.Digest, err = planDigest(&out); err != nil {
+		if out.Digest, err = planDigest(&out, id, src, dst); err != nil {
 			return err
 		}
 		if plan {
@@ -700,39 +704,13 @@ func (s *Service) moveGrants(ctx context.Context, tx *store.Store, a Actor, frag
 	var granted []string
 	for _, nodeID := range ids {
 		node := nodeNames[nodeID]
-		gs, err := tx.NodeGrants(ctx, nodeID)
+		ok, err := s.grantNodeIn(ctx, tx, a, nodeID, node, dst, now, map[string]any{"move": true})
 		if err != nil {
 			return nil, err
 		}
-		if slices.Contains(gs, dst.ID) {
-			continue
+		if ok {
+			granted = append(granted, node)
 		}
-		if len(gs) > 0 {
-			renames, err := tx.NodeRenames(ctx, nodeID)
-			if err != nil {
-				return nil, err
-			}
-			if !renames {
-				return nil, serviceErr(KindConflict, "node %s already serves an organisation and its agent is older than this release: "+
-					"an older agent cannot keep two organisations' backups apart; upgrade the agent on %s first, then grant it again", node, node)
-			}
-			app, kind, name, err := s.nameClash(ctx, tx, nodeID, dst.ID, gs)
-			if err != nil {
-				return nil, err
-			}
-			if app != "" {
-				return nil, serviceErr(KindConflict, "app %s of %s uses the Docker %s name %s, which an app already on node %s uses: "+
-					"two objects of one name on a node would replace each other; remove app %s from %s (or deploy it under another name) first, then grant it again",
-					app, dst.Slug, kind, name, node, app, dst.Slug)
-			}
-		}
-		if err := tx.GrantNode(ctx, nodeID, dst.ID, a.Name, now); err != nil {
-			return nil, err
-		}
-		if err := s.auditGrant(ctx, tx, a, "node.grant", node, dst, map[string]any{"move": true}); err != nil {
-			return nil, err
-		}
-		granted = append(granted, node)
 	}
 	return granted, nil
 }
@@ -1042,15 +1020,20 @@ func (s *Service) moveBackups(ctx context.Context, to *store.Scoped, sp *spec.Ap
 }
 
 // planDigest is "sha256:" over the canonical JSON of p's fields but its
-// digest, its lists never null.
-func planDigest(p *MovePlan) (string, error) {
+// digest, its lists never null, and the ids of the app (appID) and of the
+// source and target organisations: an app or organisation made again
+// under the same name is another plan. Ids, never a secret.
+func planDigest(p *MovePlan, appID, srcID, dstID string) (string, error) {
 	p.GrantNodes, p.Dropped, p.Secrets, p.Warnings = nonNil(p.GrantNodes), nonNil(p.Dropped), nonNil(p.Secrets), nonNil(p.Warnings)
 	if p.Hosts == nil {
 		p.Hosts = []HostChange{}
 	}
 	c := *p
 	c.Digest = ""
-	b, err := json.Marshal(c)
+	b, err := json.Marshal(struct {
+		Plan              MovePlan `json:"plan"`
+		App, Source, Dest string
+	}{c, appID, srcID, dstID})
 	if err != nil {
 		return "", err
 	}
