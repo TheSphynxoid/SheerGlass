@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -215,10 +216,11 @@ func jobOf(jobs []model.BackupJob, r Request) int {
 	return i
 }
 
-// Tick delivers undelivered results, runs queued requests, then every
-// backup and weekly check that is due, one at a time. At the first tick,
-// backup and weekly check that is due, one at a time. At the first tick,
-// what jobs missed while the agent was down runs at once (see missed).
+// Tick delivers undelivered results and runs, one at a time: queued
+// backups and quick checks, every backup that is due (database dumps
+// before volumes), every weekly check that is due, queued imports and full
+// checks, then the weekly prunes. At the first tick, what jobs missed
+// while the agent was down runs at once (see missed).
 func (s *Scheduler) Tick(ctx context.Context) {
 	s.load()
 	s.repoChecked = nil
@@ -232,41 +234,79 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	s.started = true
 	missed := s.missed(jobs, startup)
 
+	// Requested backups and quick checks run first; imports and full
+	// checks, which can take hours, run after the scheduled work due now.
+	var long []Request
 	for _, r := range reqs {
-		if ctx.Err() != nil {
-			return
+		if r.Kind == KindImport || r.Kind == KindCheckFull {
+			long = append(long, r)
+			continue
 		}
-		i := jobOf(jobs, r)
-		switch {
-		case r.Kind == KindImport: // whatever the resource's backups
-			s.runImport(ctx, jobs, r)
-		case i < 0:
-			s.logf("sheerglass-agent: backup request %s: no backup job for %s/%s on this node", r.ID, r.App, r.Resource)
-		case jobs[i].Off:
-			s.logf("sheerglass-agent: backup request %s: backups of %s/%s are off", r.ID, r.App, r.Resource)
-		case r.Kind == KindBackup:
-			s.backup(ctx, jobs[i], r.ID)
-		case r.Kind == KindCheck || r.Kind == KindCheckFull:
-			s.check(ctx, jobs[i], r.Kind == KindCheckFull, r.ID)
-		default:
-			s.logf("sheerglass-agent: backup request %s: unknown kind %q", r.ID, r.Kind)
-		}
+		s.request(ctx, jobs, r)
 	}
 
-	for _, j := range jobs {
+	// Small first: every due database dump before any volume, so a large
+	// media volume never holds the night's dumps back, then the checks.
+	order := slices.Clone(jobs)
+	slices.SortStableFunc(order, func(a, b model.BackupJob) int {
+		return cmpBool(a.Kind != model.BackupPostgres, b.Kind != model.BackupPostgres)
+	})
+	for _, j := range order {
 		if j.Off || ctx.Err() != nil {
 			continue
 		}
 		k := key(j)
-		m := missed[k]
-		if due := s.isDue(k+"|backup", j.Schedule, s.now()); due || m.backup {
+		if due := s.isDue(k+"|backup", j.Schedule, s.now()); due || missed[k].backup {
 			s.backup(ctx, j, "")
 		}
-		if due := s.isDue(k+"|check", WeeklyCheck, s.now()); (due || m.check) && !s.stateOf(k).LastOK.IsZero() {
+	}
+	for _, j := range order {
+		if j.Off || ctx.Err() != nil {
+			continue
+		}
+		k := key(j)
+		if due := s.isDue(k+"|check", WeeklyCheck, s.now()); (due || missed[k].check) && !s.stateOf(k).LastOK.IsZero() {
 			s.check(ctx, j, false, "")
 		}
 	}
+
+	for _, r := range long {
+		s.request(ctx, jobs, r)
+	}
 	s.prune(ctx, jobs, startup)
+}
+
+// request runs one queued request.
+func (s *Scheduler) request(ctx context.Context, jobs []model.BackupJob, r Request) {
+	if ctx.Err() != nil {
+		return
+	}
+	i := jobOf(jobs, r)
+	switch {
+	case r.Kind == KindImport: // whatever the resource's backups
+		s.runImport(ctx, jobs, r)
+	case i < 0:
+		s.logf("sheerglass-agent: backup request %s: no backup job for %s/%s on this node", r.ID, r.App, r.Resource)
+	case jobs[i].Off:
+		s.logf("sheerglass-agent: backup request %s: backups of %s/%s are off", r.ID, r.App, r.Resource)
+	case r.Kind == KindBackup:
+		s.backup(ctx, jobs[i], r.ID)
+	case r.Kind == KindCheck || r.Kind == KindCheckFull:
+		s.check(ctx, jobs[i], r.Kind == KindCheckFull, r.ID)
+	default:
+		s.logf("sheerglass-agent: backup request %s: unknown kind %q", r.ID, r.Kind)
+	}
+}
+
+// cmpBool orders false before true.
+func cmpBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	}
+	return 1
 }
 
 // prune prunes each repository the node's jobs have backed up to, once a
