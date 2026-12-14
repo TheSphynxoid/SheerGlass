@@ -340,7 +340,9 @@ func TestPlanMoveListsEverything(t *testing.T) {
 		Secrets:          secretNames,
 		PreMoveSnapshots: 1,
 		Warnings: []string{"a local backup password will be made in acme",
-			"backups taken before the move stay in " + d + "'s repositories; restoring one is a manual operator step (docs/install.md)"},
+			"backups taken before the move stay in " + d + "'s repositories: an operator can restore one held in an off-box target by hand " +
+				"(see \"Restoring a backup from before a move\" in docs/install.md), but not one held only in the node's local repository, " +
+				"whose password SheerGlass never shows; take a backup in the target right after the move"},
 	}
 	got := p
 	got.Digest = ""
@@ -846,7 +848,7 @@ func TestPreMoveSnapshotRestoreRefused(t *testing.T) {
 	preMoveRun(t, r, "b2", "o-source", time.Now().Add(-time.Hour))
 	_, err := r.svc.Import(ctx, OwnerActor(org, SourceCLI), "galerie", "db", ImportRequest{FromBackup: "b2"})
 	want := `galerie/db was moved here from another organisation, and every backup of it on b2 was taken before the move: ` +
-		`those snapshots stay in that organisation's repository, and restoring one is a manual operator step ` +
+		`those snapshots stay in that organisation's repository, and an operator restores one by hand ` +
 		`(see "Restoring a backup from before a move" in docs/install.md)`
 	var se *ServiceError
 	if !errors.As(err, &se) || se.Kind != KindConflict || se.Message != want {
@@ -858,6 +860,18 @@ func TestPreMoveSnapshotRestoreRefused(t *testing.T) {
 	preMoveRun(t, r, "b2", org, time.Now())
 	if _, err := r.svc.Import(ctx, OwnerActor(org, SourceCLI), "galerie", "db", ImportRequest{FromBackup: "b2"}); err != nil {
 		t.Errorf("restore once a backup was taken since: %v", err)
+	}
+
+	// Only in the local repository: its password is never shown, so the
+	// refusal promises no restore by hand.
+	preMoveRun(t, r, "local", "o-source", time.Now().Add(-time.Hour))
+	_, err = r.svc.Import(ctx, OwnerActor(org, SourceCLI), "galerie", "db", ImportRequest{FromBackup: "local"})
+	want = `galerie/db was moved here from another organisation, and every backup of it on local was taken before the move: ` +
+		`those snapshots stay in that organisation's repository, and they cannot be restored in this release: ` +
+		`the node's local repository has a password SheerGlass never shows ` +
+		`(see "Restoring a backup from before a move" in docs/install.md)`
+	if !errors.As(err, &se) || se.Kind != KindConflict || se.Message != want {
+		t.Fatalf("restore of a local pre-move snapshot: %v\nwant %q", err, want)
 	}
 }
 
@@ -915,7 +929,7 @@ func TestPreMoveRestoreNotFoundAnswered(t *testing.T) {
 	}
 	st := fail("db", backup.ImportPostgres, "b2")
 	want := `galerie/db was moved here from another organisation, and the snapshot asked for is not in this organisation's repository on b2: ` +
-		`backups taken before the move stay in that organisation's repository, and restoring one is a manual operator step ` +
+		`backups taken before the move stay in that organisation's repository, and an operator restores one by hand ` +
 		`(see "Restoring a backup from before a move" in docs/install.md)`
 	if st.Error != want || st.Result == nil || st.Result.Error != want {
 		t.Errorf("status error %q (result %+v)\nwant %q", st.Error, st.Result, want)

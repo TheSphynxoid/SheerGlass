@@ -229,7 +229,9 @@ func printMovePlan(w io.Writer, p *api.MovePlan) {
 	section("hosts", hosts)
 	section("access dropped in the source organisation (revoked, never narrowed)", p.Dropped)
 	section("secrets that follow the app (names only)", p.Secrets)
-	fmt.Fprintf(w, "backups taken before the move: %d stay in the source organisation's repository; restoring them is manual (see \"Restoring a backup from before a move\" in docs/install.md)\n", p.PreMoveSnapshots)
+	fmt.Fprintf(w, "backups taken before the move: %d stay in the source organisation's repositories; an operator can restore one held in an off-box target by hand "+
+		"(see \"Restoring a backup from before a move\" in docs/install.md), but not one held only in the node's local repository; "+
+		"take a backup in the target right after the move\n", p.PreMoveSnapshots)
 	for _, x := range p.Warnings {
 		fmt.Fprintf(w, "warning: %s\n", x)
 	}

@@ -345,8 +345,10 @@ templ MovePlan(v MovePlanView) {
 							{ strconv.Itoa(v.PreMoveSnapshots) } stay in this organisation's repositories
 						}
 						<div class="cell-sub cell-muted">
-							Restoring one is a manual operator step: see
+							An operator can restore one held in an off-box target by hand: see
 							<a class="link" href="/docs/install.md">"Restoring a backup from before a move"</a> in docs/install.md.
+							One held only in the node's local repository cannot be restored in this release.
+							Take a backup in the target right after the move.
 						</div>
 					</td>
 				</tr>

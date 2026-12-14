@@ -305,7 +305,9 @@ const (
 	moveRefusalOperator    = "forbidden: moving an app between organisations needs an operator"
 	moveRefusalTargetOwner = "forbidden: moving an app needs the owner role (app.move) in organisation %s too"
 	movePlanChanged        = "what this move does changed since it was planned; run it again to see the new plan"
-	movePreMoveWarning     = "backups taken before the move stay in %s's repositories; restoring one is a manual operator step (docs/install.md)"
+	movePreMoveWarning     = "backups taken before the move stay in %s's repositories: an operator can restore one held in an off-box target by hand " +
+		"(see \"Restoring a backup from before a move\" in docs/install.md), but not one held only in the node's local repository, " +
+		"whose password SheerGlass never shows; take a backup in the target right after the move"
 	moveNeedsPlan          = "a move needs the digest of its plan (plan): plan the move first, then confirm that plan"
 )
 

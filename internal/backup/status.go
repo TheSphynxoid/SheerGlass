@@ -68,7 +68,9 @@ type Status struct {
 	// PreMoveSnapshots is how many successful backups of an app moved
 	// here from another organisation were taken before the move: they
 	// stay in that organisation's repositories, are left out of the state
-	// above, and are restored only by an operator, by hand. PreMoveLastOK
+	// above, and are restored only by an operator, by hand, and only from
+	// an off-box target (the local repository's password is never shown).
+	// PreMoveLastOK
 	// is the latest of them.
 	PreMoveSnapshots int       `json:"pre_move_snapshots,omitempty"`
 	PreMoveLastOK    time.Time `json:"pre_move_last_ok,omitzero"`

@@ -184,8 +184,9 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 // every successful backup of it there was taken before the app was moved
 // here (Ruling T4-1, R-3): those snapshots are in the source
 // organisation's repository, which this organisation's restore never
-// reads, so the restore could only fail or find nothing. Restoring one is
-// a manual operator step. The refusal names no other organisation. A
+// reads, so the restore could only fail or find nothing. An operator
+// restores one from an off-box target by hand; one in the local
+// repository cannot be restored in this release. The refusal names no other organisation. A
 // restore of an app never moved, or one backed up there since its move,
 // goes on (a snapshot named from before the move is then not found in
 // this organisation's repository, which the node reports).
@@ -204,9 +205,16 @@ func refusePreMoveRestore(ctx context.Context, sc *store.Scoped, app, resource, 
 // target reaching for a snapshot from before the app's move: every backup
 // there is from before it (refused before it is queued), or (some)
 // a snapshot the node did not find in this organisation's repository.
-// It names no other organisation.
+// It names no other organisation. Only a snapshot in an off-box target can
+// be restored by hand: the local repository's password is never shown.
 func preMoveRestoreText(app, resource, target string, some bool) string {
-	const manual = "restoring one is a manual operator step (see \"Restoring a backup from before a move\" in docs/install.md)"
+	manual := "an operator restores one by hand (see \"Restoring a backup from before a move\" in docs/install.md)"
+	if target == backup.LocalTarget {
+		// The local repository's password is made by SheerGlass and never
+		// shown, so no one can restore its pre-move snapshots by hand.
+		manual = "they cannot be restored in this release: the node's local repository has a password SheerGlass never shows " +
+			"(see \"Restoring a backup from before a move\" in docs/install.md)"
+	}
 	if some {
 		return fmt.Sprintf("%s/%s was moved here from another organisation, and the snapshot asked for is not in this organisation's repository on %s: "+
 			"backups taken before the move stay in that organisation's repository, and "+manual, app, resource, target)
