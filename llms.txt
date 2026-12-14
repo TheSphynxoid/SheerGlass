@@ -32,6 +32,7 @@ See [Agent access](docs/agents.md#agent-access).
 - [Agent access](docs/agents.md#agent-access): `sheerglass login --agent`, grants, revoking
 - [Runs, jobs and copying files out](docs/agents.md#runs-jobs-and-copying-files-out): one-off commands, scheduled jobs and `sheerglass cp`
 - [DNS and domains](docs/agents.md#cloudflare-zones): managed Cloudflare zones, and changing an app's domain with `sheerglass domain set` (see [An app's domain](docs/agents.md#an-apps-domain)), and listing or deleting the DNS records SheerGlass created with `sheerglass dns list` and `sheerglass dns delete` (see [DNS records and tunnel routes](docs/agents.md#dns-records-and-tunnel-routes))
+- [The API contract](docs/api.md): error codes, `/v1/info` capabilities and routes, what stays stable across releases
 - [Installing, upgrading, rolling back, settings reference](docs/install.md)
 - [Runbooks](docs/runbooks/): step-by-step operations, such as taking over an existing app
 
