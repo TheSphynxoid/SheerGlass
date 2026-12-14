@@ -431,7 +431,3 @@ func isWrite(kind CheckKind, perms authz.Set) bool {
 func (a Actor) HoldsAll(set authz.Set) bool {
 	return a.Org != "" && holdsAll(a.Access, a.Org, set)
 }
-
-// ScopeNeeds is what giving a token or grant scope sc asks of its creator
-// (an admin's permissions for admin).
-func ScopeNeeds(sc Scope) authz.Set { return scopeNeeds(sc) }

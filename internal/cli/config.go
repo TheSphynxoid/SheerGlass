@@ -55,14 +55,6 @@ func loadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
-// readToken reads the owner token from path; errors name the file, never
-// its content.
-// A JSON file (an agent's, see readTokenFile) yields its access token.
-func readToken(path string) (string, error) {
-	t, err := readTokenFile(path)
-	return t.Access, err
-}
-
 // writeToken replaces the token file's content with token, mode 0600,
 // through a temporary file in the same directory (made 0700 if missing).
 // Errors name the file, never the token.
