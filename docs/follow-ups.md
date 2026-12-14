@@ -1377,7 +1377,7 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     and the ticket); `target_gen INTEGER` holds a truncated hash. Fix: make
     it TEXT and drop `genNumber` (0018 is unreleased until the release).
   - `checkExtraRisky` accepts names that no route reaches; restrict it to
-    `routeMethod` values. The `effectiveApp` error is dropped in `planDeploy`
+    the methods the route table names. The `effectiveApp` error is dropped in `planDeploy`
     (safe: `Deploy` refuses the same error). Comment the reflection on func
     pointers.
   - A relative `approval_url` is shown without `public.hostname`.

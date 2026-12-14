@@ -86,9 +86,9 @@ func TestAgentRoutesAllRuled(t *testing.T) {
 			continue
 		}
 		n++
-		m, ok := routeMethod[rt.pattern]
-		if !ok {
-			t.Errorf("%s: a perm route with no routeMethod", rt.pattern)
+		m := rt.method
+		if m == "" {
+			t.Errorf("%s: a perm route that names no method", rt.pattern)
 			continue
 		}
 		if RiskRules[m] == nil {

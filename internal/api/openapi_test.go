@@ -33,7 +33,7 @@ const (
 	apiPkgPath  = modulePath + "/internal/api"
 )
 
-// docs/openapi.json is generated from routeTable, routeDocs and the wire
+// docs/openapi.json is generated from routeTable (each route's doc) and the wire
 // types: run go test ./internal/api/ -run TestOpenAPIDoc -update after
 // changing any of them, and commit the file.
 func TestOpenAPIDoc(t *testing.T) {
@@ -66,16 +66,10 @@ func TestOpenAPIDoc(t *testing.T) {
 	}
 }
 
-// Every route has a doc, and every doc a route.
+// Every route has a doc.
 func TestEveryRouteDocumented(t *testing.T) {
-	served := map[string]bool{}
 	for _, rt := range routeTable {
-		served[rt.pattern] = true
-		d, ok := routeDocs[rt.pattern]
-		if !ok {
-			t.Errorf("%s has no entry in routeDocs", rt.pattern)
-			continue
-		}
+		d := rt.doc
 		if d.Summary == "" {
 			t.Errorf("%s: no summary", rt.pattern)
 		}
@@ -92,11 +86,6 @@ func TestEveryRouteDocumented(t *testing.T) {
 			if !slices.Contains([]string{"string", "integer", "boolean"}, p.Type) || p.Doc == "" {
 				t.Errorf("%s: query %q needs a type (string, integer, boolean) and a doc", rt.pattern, p.Name)
 			}
-		}
-	}
-	for p := range routeDocs {
-		if !served[p] {
-			t.Errorf("routeDocs %q: no such route", p)
 		}
 	}
 }
@@ -131,7 +120,7 @@ func TestRouteDocsMatchHandlers(t *testing.T) {
 	statusName := map[int]string{200: "http.StatusOK", 201: "http.StatusCreated", 202: "http.StatusAccepted", 204: "http.StatusNoContent"}
 	unchecked := 0
 	for _, rt := range routeTable {
-		d := routeDocs[rt.pattern]
+		d := rt.doc
 		hf := facts[routeHandlerName(rt.h)]
 		if hf == nil {
 			t.Errorf("%s: no handler source found", rt.pattern)
@@ -199,7 +188,7 @@ func TestRouteDocsMatchHandlers(t *testing.T) {
 func TestOpenAPISchemasMatchJSON(t *testing.T) {
 	g := newSchemaGen(nil)
 	for _, rt := range routeTable {
-		d := routeDocs[rt.pattern]
+		d := rt.doc
 		for _, v := range append(slices.Clone(d.Out), d.In) {
 			if v != nil {
 				g.schema(reflect.TypeOf(v))
@@ -295,7 +284,7 @@ func typeAliases(files []*ast.File) map[string]string {
 }
 
 // buildOpenAPI is docs/openapi.json: an OpenAPI 3.1 description of every
-// route of routeTable, as routeDocs documents it.
+// route of routeTable, as its doc says.
 func buildOpenAPI() ([]byte, error) {
 	docs := newTypeDocs()
 	g := newSchemaGen(docs)
@@ -315,7 +304,7 @@ func buildOpenAPI() ([]byte, error) {
 	paths := map[string]map[string]any{}
 	opIDs := map[string]string{}
 	for _, rt := range routeTable {
-		d := routeDocs[rt.pattern]
+		d := rt.doc
 		method, path, _ := strings.Cut(rt.pattern, " ")
 		op := map[string]any{
 			"summary":            d.Summary,
@@ -418,11 +407,11 @@ func buildOpenAPI() ([]byte, error) {
 
 var pathParam = regexp.MustCompile(`\{(\w+)\}`)
 
-// operationID is the route's service method (routeMethod), or its
+// operationID is the route's service method (route.method), or its
 // handler's name for a route that has none (the node protocol, sign-in).
 func operationID(rt route) string {
-	if m, ok := routeMethod[rt.pattern]; ok {
-		return m
+	if rt.method != "" {
+		return rt.method
 	}
 	return strings.TrimPrefix(routeHandlerName(rt.h), "handle")
 }

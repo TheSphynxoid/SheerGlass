@@ -37,10 +37,12 @@ code:
   After changing a setting, run
   `go test ./internal/settings/ -run TestInstallDoc -update` and commit the
   doc.
-- `internal/api` generates the API reference, `docs/openapi.json`, from
-  `routeTable`, `routeDocs` (`internal/api/openapi.go`) and the wire types.
-  A new route needs a `routeDocs` entry (`TestEveryRouteDocumented`), and
-  `TestRouteDocsMatchHandlers` checks each entry against its handler's
+- A route is declared once, in `routeTable` (`internal/api/routes.go`):
+  its pattern, who may call it, its listeners, its service method (for a
+  perm route) and its handler and doc. `internal/api` generates the API
+  reference, `docs/openapi.json`, from those docs and the wire types. A new
+  route needs a doc with a summary (`TestEveryRouteDocumented`), and
+  `TestRouteDocsMatchHandlers` checks each doc against its handler's
   source (the request type, query parameters, answer types and statuses).
   After changing a route or a wire type, run
   `go test ./internal/api/ -run TestOpenAPIDoc -update` and commit the file.
@@ -105,7 +107,7 @@ code:
   organisation) listed with its reason.
 - `internal/api` guards agent access. A new exported `*Service` method needs
   a risk rule in `RiskRules` (`TestEveryMethodHasARiskRule`), and a new perm
-  route a `routeMethod` entry (`TestAgentRoutesAllRuled`). `TestNeverForAgents`
+  route names its method in its `routeTable` entry (`TestAgentRoutesAllRuled`). `TestNeverForAgents`
   keeps minting tokens, invites, authenticator rotation, consent and
   approving holds out of an agent's hands whatever it asks.
   `TestTicketRefusesChangedRequest` and `TestTicketRechecksRoleAndGrant`

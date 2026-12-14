@@ -72,22 +72,20 @@ func TestEveryMethodHasARiskRule(t *testing.T) {
 func TestRouteMethodMatchesReach(t *testing.T) {
 	ix := apiIndex(t)
 	names := slices.Sorted(maps.Keys(RiskRules))
-	seen := map[string]bool{}
 	for _, rt := range routeTable {
 		if rt.access.kind != byPerm {
-			if m, ok := routeMethod[rt.pattern]; ok {
-				t.Errorf("%s: not a perm route, yet routeMethod names %s", rt.pattern, m)
+			if rt.method != "" {
+				t.Errorf("%s: not a perm route, yet names method %s", rt.pattern, rt.method)
 			}
 			continue
 		}
-		seen[rt.pattern] = true
-		m, ok := routeMethod[rt.pattern]
-		if !ok {
-			t.Errorf("%s: no entry in routeMethod", rt.pattern)
+		m := rt.method
+		if m == "" {
+			t.Errorf("%s: names no method", rt.pattern)
 			continue
 		}
 		if RiskRules[m] == nil {
-			t.Errorf("%s: routeMethod names %s, which has no risk rule", rt.pattern, m)
+			t.Errorf("%s: names method %s, which has no risk rule", rt.pattern, m)
 		}
 		reached := ix.ReachesAll("Server."+routeHandlerName(rt.h), names)
 		if _, ok := reached[m]; !ok {
@@ -100,11 +98,6 @@ func TestRouteMethodMatchesReach(t *testing.T) {
 						rt.pattern, m, r, strings.Join(reached[r], " → "))
 				}
 			}
-		}
-	}
-	for p := range routeMethod {
-		if !seen[p] {
-			t.Errorf("routeMethod names %s, which is not a perm route", p)
 		}
 	}
 }
