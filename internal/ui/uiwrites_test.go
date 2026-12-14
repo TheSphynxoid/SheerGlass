@@ -49,8 +49,8 @@ var uiExempt = map[string]string{
 // uiNotYet are the service writes whose UI is still being built: a
 // temporary list, empty when the work is done.
 var uiNotYet = map[string]bool{
-	"AssignHost": true, "CopyOut": true, "DeleteOrg": true, "Deploy": true, "GrantNode": true, "Import": true,
-	"RenameOrg": true, "RevokeNodeGrant": true, "SetBackupSecret": true, "SetPlatformSecret": true,
+	"AssignHost": true, "CopyOut": true, "Deploy": true, "GrantNode": true, "Import": true,
+	"RevokeNodeGrant": true, "SetBackupSecret": true, "SetPlatformSecret": true,
 	"StartRun": true, "UnassignHost": true,
 }
 

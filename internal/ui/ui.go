@@ -210,6 +210,11 @@ var routes = []struct {
 	// A new organisation, of which the session's account becomes owner;
 	// the session moves to it.
 	{Route{http.MethodPost, "/orgs", api.ClassPublic}, action, needsMember(authz.OrgWrite, authz.OrgRead), (*UI).createOrg},
+	// The session's organisation: renamed by whoever holds org.write,
+	// deleted by whoever holds org.delete. A refusal answers with the
+	// Account page.
+	{Route{http.MethodPost, "/org/rename", api.ClassPublic}, action, needsMember(authz.OrgWrite, authz.OrgRead), (*UI).renameOrg},
+	{Route{http.MethodPost, "/org/delete", api.ClassPublic}, action, needsMember(authz.OrgDelete, authz.OrgRead), (*UI).deleteOrg},
 	{Route{http.MethodGet, "/account", api.ClassPublic}, page, needMember, (*UI).accountPage},
 	{Route{http.MethodPost, "/account/totp/rotate", api.ClassPublic}, action, needMember, (*UI).rotateTOTP},
 	{Route{http.MethodPost, "/account/totp/rotate/confirm", api.ClassPublic}, action, needMember, (*UI).confirmRotateTOTP},

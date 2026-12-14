@@ -276,6 +276,12 @@ func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request,
 	l := u.shell(r, q, "Account", "account")
 	p := pages.AccountProps{Layout: l, CSRF: q.csrf(), Account: q.actor.Name, Orgs: l.Orgs, Notice: n, Seed: seed,
 		Operator: q.actor.Operator}
+	p.CanRenameOrg, p.CanDeleteOrg = u.orgActions(q)
+	for _, o := range l.Orgs {
+		if o.Current {
+			p.OrgSlug, p.OrgName = o.Slug, o.Name
+		}
+	}
 	var roles []string
 	for _, m := range ms {
 		if m.Account == q.actor.Name {

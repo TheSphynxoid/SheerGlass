@@ -100,6 +100,10 @@ func (o orgReader) boxUpdateNotice() string {
 	return o.u.svc.UpdateAvailable("")
 }
 
+// isDefault reports whether o's organisation is the box's default one,
+// which is never deleted.
+func (o orgReader) isDefault() bool { return o.u.svc.UpdatesOrg(o.org()) }
+
 // setting is the setting key as the actor reads it.
 func (o orgReader) setting(ctx context.Context, key string) (api.SettingView, error) {
 	return o.u.svc.Setting(ctx, o.a, key)

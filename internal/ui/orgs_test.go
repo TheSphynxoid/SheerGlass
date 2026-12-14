@@ -107,3 +107,73 @@ func TestUIJoinOrg(t *testing.T) {
 		t.Errorf("second join: %d", res.StatusCode)
 	}
 }
+
+// The Account page renames and deletes the session's organisation: Rename
+// changes its slug and name; Delete needs its slug typed, is refused for
+// the default organisation (not offered there), and moves the session to
+// the account's next organisation. A viewer is offered neither and is
+// refused both.
+func TestUIRenameAndDeleteOrg(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	f.signIn(t)
+	b := f.pageText(t, f.client, "/account")
+	if !strings.Contains(b, `action="/org/rename"`) {
+		t.Error("the owner is not offered Rename")
+	}
+	if strings.Contains(b, `action="/org/delete"`) {
+		t.Error("the default organisation is offered Delete")
+	}
+	if res := f.post(t, "/org/delete", url.Values{"confirm": {"default"}}); res.StatusCode != http.StatusConflict {
+		t.Errorf("deleting the default organisation: %d, want 409", res.StatusCode)
+	}
+
+	res := f.post(t, "/orgs", url.Values{"slug": {"acme"}, "name": {"Acme"}})
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("create: %d", res.StatusCode)
+	}
+	if b := f.pageText(t, f.client, "/account"); !strings.Contains(b, `action="/org/delete"`) {
+		t.Error("the owner of acme is not offered Delete")
+	}
+	res = f.post(t, "/org/rename", url.Values{"slug": {"acme-studio"}, "name": {"Acme Studio"}})
+	if b := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(b, "Renamed the organisation.") {
+		t.Fatalf("rename: %d", res.StatusCode)
+	}
+	orgs, err := f.svc.AccountOrgs(ctx, f.dana.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(orgs, func(o api.OrgView) bool { return o.Slug == "acme-studio" && o.Name == "Acme Studio" }) {
+		t.Fatalf("after the rename: %+v", orgs)
+	}
+	// The old slug no longer confirms.
+	res = f.post(t, "/org/delete", url.Values{"confirm": {"acme"}})
+	if b := body(t, res); res.StatusCode != http.StatusBadRequest || !strings.Contains(b, "Type the organisation") {
+		t.Errorf("delete with the old slug: %d", res.StatusCode)
+	}
+	res = f.post(t, "/org/delete", url.Values{"confirm": {"acme-studio"}})
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {
+		t.Fatalf("delete: %d to %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	orgs, err = f.svc.AccountOrgs(ctx, f.dana.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(orgs, func(o api.OrgView) bool { return o.Slug == "acme-studio" }) {
+		t.Errorf("acme-studio is still there: %+v", orgs)
+	}
+	if b := f.pageText(t, f.client, "/account"); !strings.Contains(b, "<code>default</code>") {
+		t.Error("the session did not move to the default organisation")
+	}
+
+	vera := f.account(t, "vera", api.RoleViewer)
+	f.signInAs(t, vera)
+	if b := f.pageText(t, f.client, "/account"); strings.Contains(b, `action="/org/rename"`) || strings.Contains(b, `action="/org/delete"`) {
+		t.Error("a viewer is offered the organisation's actions")
+	}
+	for _, p := range []string{"/org/rename", "/org/delete"} {
+		if res := f.post(t, p, url.Values{"name": {"Mine"}, "confirm": {"default"}}); res.StatusCode != http.StatusForbidden {
+			t.Errorf("viewer %s: %d, want 403", p, res.StatusCode)
+		}
+	}
+}

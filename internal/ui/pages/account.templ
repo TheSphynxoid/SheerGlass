@@ -12,6 +12,10 @@ type AccountProps struct {
 	Operator bool
 	Orgs     []components.OrgChoice
 	Notice   *Notice
+	// OrgSlug and OrgName are the session's organisation's; CanRenameOrg
+	// and CanDeleteOrg offer its Rename and Delete dialogs.
+	OrgSlug, OrgName           string
+	CanRenameOrg, CanDeleteOrg bool
 	// Seed is a new authenticator just made by "Replace authenticator": its
 	// QR code (trusted SVG), setup key and URI, shown in the one response
 	// that creates it and on no other page.
@@ -101,6 +105,9 @@ templ Account(p AccountProps) {
 				</form>
 			}
 		</section>
+		if p.OrgSlug != "" {
+			@orgPanel(p)
+		}
 		<section class="panel" aria-labelledby="leave-h">
 			<h2 id="leave-h" class="section-title">Leave this organisation</h2>
 			<p class="panel-note">You lose your access here, and your tokens and sessions in it end. The last owner cannot leave.</p>
@@ -114,4 +121,72 @@ templ Account(p AccountProps) {
 			</form>
 		</section>
 	}
+}
+
+// orgPanel is the session's organisation: its slug and name, and an
+// Actions menu with Rename and Delete for whoever may use them.
+templ orgPanel(p AccountProps) {
+	<section class="panel" aria-labelledby="org-h">
+		<div class="panel-head">
+			<h2 id="org-h" class="section-title">This organisation</h2>
+			if p.CanRenameOrg || p.CanDeleteOrg {
+				<div class="panel-head-actions">
+					@components.RowActions("org-actions-menu", "Actions for "+p.OrgName) {
+						if p.CanRenameOrg {
+							@components.ActionItem("org-rename", "Rename…")
+						}
+						if p.CanDeleteOrg {
+							@components.ActionItem("org-delete", "Delete…")
+						}
+					}
+				</div>
+			}
+		</div>
+		<dl class="kv">
+			<dt>Slug</dt>
+			<dd><code>{ p.OrgSlug }</code></dd>
+			<dt>Name</dt>
+			<dd>{ p.OrgName }</dd>
+		</dl>
+		if p.CanRenameOrg {
+			@components.Dialog("org-rename", "Rename "+p.OrgName) {
+				<form class="dialog-form" method="post" action="/org/rename">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<p class="modal-note">
+						The slug names the organisation in the CLI (<code>--org</code>, <code>sheerglass org use</code>) and the platform pages; the name is what the pages show.
+						An empty field stays as it is. Apps, members, tokens and sessions are unchanged.
+					</p>
+					<label class="field">
+						<span class="label">Slug</span>
+						<input class="input" type="text" name="slug" value={ p.OrgSlug } pattern="[a-z0-9][a-z0-9-]*" autocapitalize="none" spellcheck="false" autocomplete="off"/>
+					</label>
+					<label class="field">
+						<span class="label">Name</span>
+						<input class="input" type="text" name="name" value={ p.OrgName } autocomplete="off"/>
+					</label>
+					@components.DialogButtons("org-rename") {
+						<button type="submit" class="btn btn-primary">Rename</button>
+					}
+				</form>
+			}
+		}
+		if p.CanDeleteOrg {
+			@components.Dialog("org-delete", "Delete "+p.OrgName) {
+				<form class="dialog-form" method="post" action="/org/delete">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<p class="modal-note">
+						Deletes the organisation with its settings, secrets, members, invites, tokens and sessions. This cannot be undone.
+						It is refused while the organisation still has apps or nodes: delete or move them first. Its audit log stays.
+					</p>
+					<label class="field">
+						<span class="label">{ "Type " + p.OrgSlug + " to confirm" }</span>
+						<input class="input" type="text" name="confirm" required autocapitalize="none" spellcheck="false" autocomplete="off"/>
+					</label>
+					@components.DialogButtons("org-delete") {
+						<button type="submit" class="btn btn-danger">Delete the organisation</button>
+					}
+				</form>
+			}
+		}
+	</section>
 }

@@ -116,6 +116,10 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/account/join", APIHandler: "handleJoinOrg", CLI: "accept-invite"},
 	{UIRoute: "POST /orgs", UIHandler: "createOrg", ServiceMethod: "CreateOrg",
 		APIRoute: "POST /v1/orgs", APIHandler: "handleCreateOrg", CLI: "orgs create"},
+	{UIRoute: "POST /org/rename", UIHandler: "renameOrg", ServiceMethod: "RenameOrg",
+		APIRoute: "PATCH /v1/org", APIHandler: "handleRenameOrg", CLI: "orgs rename"},
+	{UIRoute: "POST /org/delete", UIHandler: "deleteOrg", ServiceMethod: "DeleteOrg",
+		APIRoute: "DELETE /v1/org", APIHandler: "handleDeleteOrg", CLI: "orgs delete"},
 	// Last: a valid rename or move in the no-secrets sweep takes galerie
 	// away from the rows after it.
 	{UIRoute: "POST /apps/{app}/rename", UIHandler: "renameApp", ServiceMethod: "RenameApp",
@@ -187,6 +191,10 @@ var parityForm = map[string]url.Values{
 	// the Account page and its refusal.
 	"POST /invite/join": {"code": {"no-such-invite"}},
 	"POST /orgs":        {"slug": {"default"}, "name": {"Taken"}},
+	// The name alone: the slug stays. The default organisation cannot be
+	// deleted: the answer is the Account page with the refusal.
+	"POST /org/rename": {"name": {"Default"}},
+	"POST /org/delete": {"confirm": {"default"}},
 	// An unknown account: the answer is the page with its refusal.
 	"POST /platform/invites":                       {"reason": {"a second operator for the rota"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},
