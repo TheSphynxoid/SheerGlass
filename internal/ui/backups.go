@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
@@ -85,7 +87,68 @@ func (u *UI) backupsProps(r *http.Request, q *request) (pages.BackupsProps, erro
 	}
 	p.Self, p.Rows = backupsRows(st, schedule)
 	p.HideSelf = !ok
+	// A target's password is the organisation's secret: offered to whoever
+	// holds secrets.write on the organisation, with the targets' password
+	// names to pick from.
+	if q.actor.HoldsAll(authz.SetOf(authz.SecretsWrite)) {
+		p.CanSetSecret = true
+		if ok {
+			p.SecretNames = o.backupPasswordNames(r)
+		}
+	}
 	return p, nil
+}
+
+// backupPasswordNames are the password secret names the backup targets
+// name, sorted, none repeated; none when the setting cannot be read.
+func (o orgReader) backupPasswordNames(r *http.Request) []string {
+	v, err := o.setting(r.Context(), "backup.targets")
+	if err != nil {
+		return nil
+	}
+	raw := v.Value
+	if len(raw) == 0 || string(raw) == "null" {
+		raw = v.Default
+	}
+	var ts []struct {
+		PasswordSecret string `json:"password_secret"`
+	}
+	if json.Unmarshal(raw, &ts) != nil {
+		return nil
+	}
+	var out []string
+	for _, t := range ts {
+		if t.PasswordSecret != "" && !slices.Contains(out, t.PasswordSecret) {
+			out = append(out, t.PasswordSecret)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// backupsSetSecret stores or rotates one of the organisation's own backup
+// passwords (form: name, value). The value is write-only: no answer, log or
+// audit entry carries it, and the form is never filled back in. The answer
+// is the page with its note or refusal.
+func (u *UI) backupsSetSecret(w http.ResponseWriter, r *http.Request, q *request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+	name := formValue(r, "name")
+	err := u.svc.SetBackupSecret(r.Context(), u.actor(q), name, r.PostFormValue("value"))
+	n := pages.Notice{Section: secBackups, Message: "Set the backup password " + name + "."}
+	code := http.StatusOK
+	if err != nil {
+		n = appNotice(secBackups, err)
+		if code, _ = api.ErrorStatus(err); code == http.StatusInternalServerError {
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
+		}
+	}
+	p, perr := u.backupsProps(r, q)
+	if perr != nil {
+		internalError(w, perr)
+		return
+	}
+	p.Notice = &n
+	render(w, r, code, pages.Backups(p))
 }
 
 // backupsPage lists the self backup and every job.

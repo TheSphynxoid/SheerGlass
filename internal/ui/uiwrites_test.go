@@ -50,8 +50,7 @@ var uiExempt = map[string]string{
 // temporary list, empty when the work is done.
 var uiNotYet = map[string]bool{
 	"CopyOut": true, "Deploy": true, "Import": true,
-	"SetBackupSecret": true,
-	"StartRun":        true,
+	"StartRun": true,
 }
 
 // Every service write (serviceWrites) is reached by a UI route, through

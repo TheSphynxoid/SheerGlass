@@ -22,13 +22,61 @@ type BackupsProps struct {
 	HideSelf bool
 	Rows     []BackupRow
 	Notice   *Notice
+	// CanSetSecret offers the dialog that sets a backup target's password;
+	// SecretNames are the names the targets give, to pick from.
+	CanSetSecret bool
+	SecretNames  []string
 }
 
 // Backups lists the control plane's own backup, then every backup job.
 templ Backups(p BackupsProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("Backups", "")
+		<div class="page-head-row">
+			@components.PageHeader("Backups", "")
+			if p.CanSetSecret {
+				<div class="page-head-actions">
+					@components.RowActions("backups-actions-menu", "Actions for the backups") {
+						@components.ActionItem("backup-secret-set", "Set a target's password…")
+					}
+				</div>
+			}
+		</div>
 		@BackupsTable(p)
+		if p.CanSetSecret {
+			@backupSecretDialog(p)
+		}
+	}
+}
+
+// backupSecretDialog stores or replaces one of the organisation's backup
+// passwords. The value is write-only: it is never shown, and the form is
+// never filled back in.
+templ backupSecretDialog(p BackupsProps) {
+	@components.Dialog("backup-secret-set", "Set a backup target's password") {
+		<form class="dialog-form" method="post" action="/backups/secrets">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">
+				The password a backup target's repository is encrypted with, by the name the target's <code>password_secret</code> gives.
+				It is not shown again, here or anywhere. Keep a copy off the box: without it the backups cannot be read.
+				The local repository's password, once made, cannot be replaced.
+			</p>
+			<label class="field">
+				<span class="label">Name</span>
+				<input class="input" type="text" name="name" required list="backup-secret-names" autocapitalize="none" spellcheck="false" autocomplete="off"/>
+				<datalist id="backup-secret-names">
+					for _, n := range p.SecretNames {
+						<option value={ n }></option>
+					}
+				</datalist>
+			</label>
+			<label class="field">
+				<span class="label">Password</span>
+				<input class="input" type="password" name="value" required autocomplete="new-password" spellcheck="false"/>
+			</label>
+			@components.DialogButtons("backup-secret-set") {
+				<button type="submit" class="btn btn-primary">Set</button>
+			}
+		</form>
 	}
 }
 

@@ -311,6 +311,8 @@ var routes = []struct {
 	{Route{http.MethodGet, "/backups", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).backupsPage},
 	{Route{http.MethodPost, "/backups/run", api.ClassPublic}, action, needsAny(authz.Deploy, authz.AppRead), (*UI).backupsRun},
 	{Route{http.MethodPost, "/backups/check", api.ClassPublic}, action, needsAny(authz.Deploy, authz.AppRead), (*UI).backupsCheck},
+	// A backup target's password: the organisation's own secret.
+	{Route{http.MethodPost, "/backups/secrets", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead), (*UI).backupsSetSecret},
 	{Route{http.MethodGet, "/dns", api.ClassPrivate}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).dnsPage},
 	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needsOrg(authz.DNSWrite, authz.AppRead, authz.OrgRead), (*UI).dnsDelete},
 	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).secretsPage},
