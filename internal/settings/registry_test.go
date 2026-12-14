@@ -587,6 +587,8 @@ func TestPerKeyValidation(t *testing.T) {
 		{"backup.targets", target(func(t *config.TargetConf) { t.Name = "Offsite" })},
 		{"backup.targets", target(func(t *config.TargetConf) { t.Name = config.LocalBackupTarget })},
 		{"backup.targets", target(func(t *config.TargetConf) { t.Repo = "" })},
+		{"backup.targets", target(func(t *config.TargetConf) { t.Repo = "../elsewhere" })},
+		{"backup.targets", target(func(t *config.TargetConf) { t.Repo = "a/../../elsewhere" })},
 		{"backup.targets", target(func(t *config.TargetConf) { t.PasswordSecret = "lower" })},
 		{"backup.targets", target(func(t *config.TargetConf) { t.PricePerGBMonth = -1 })},
 		{"backup.targets", append(target(func(*config.TargetConf) {}), target(func(*config.TargetConf) {})...)},
