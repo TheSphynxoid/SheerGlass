@@ -82,9 +82,9 @@ func (s *Service) mayBeRisky(ctx context.Context, org, method string) (bool, err
 // holdGate is the agent's gate at the choke point. It reads the request,
 // judges it, and either lets it run (returning the request with its body
 // restored) or answers it itself.
-func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string, p principal) (*http.Request, bool) {
+func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p principal) (*http.Request, bool) {
 	ctx := r.Context()
-	method := routeMethod[pattern]
+	pattern, method := rt.pattern, rt.method
 	if method == "" {
 		internalError(w, fmt.Errorf("holds: route %q names no service method", pattern))
 		return nil, false

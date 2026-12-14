@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
@@ -29,51 +31,13 @@ var readRouteExempt = map[string]string{
 	"GET /approvals/{id}":  "needs a hold; approvals_test.go checks the page shows only the masked request",
 }
 
-// serviceReads are the *api.Service methods that change nothing: no row,
-// no audit entry, no vault write. A GET handler may call only these. One
-// exception, like ImportStatus's lazy expiry but stored: Runs, RunInfo and
-// RunOutput mark lost runs failed (no audit entry) before they read.
-var serviceReads = []string{
-	"App", "AppContainerStates", "AppDomains", "Apps", "Audit", "Authenticate", "BackupNights", "Backups",
-	"Checklist", "DataVolumes", "Deployment", "Deployments", "DNS", "Env", "IgnoredKeys", "ImportStatus", "Info",
-	"ListSecrets", "Logs", "Members", "Roles", "Metrics", "MetricsSeries", "Nodes", "PlanDomainChange", "ReportedContainers", "RunInfo", "RunOutput", "Runs", "SecretApps",
-	"Admit",                                      // answers whether the session passes a route's check
-	"AccountOrgs", "HasAccounts", "SessionActor", // a session's account: what it may switch to, whether any exists, what it acts as
-	"PendingAuthorize", // checks an authorization request and shows who asks: stores nothing
-	// The operator's reads. PlatformOrgs, Accounts and PlatformAudit write audit
-	// entries (the operator's reads are recorded in the platform log), and a read
-	// which only writes audit entries counts as a read.
-	"PlatformOrgs", "Accounts", "PlatformAudit", "PendingInvites", "PlatformNodes", "PlatformHosts", "PlatformPS", "PS",
-	"PublicHostnameReady", "SelfBackupTarget", "Setting", "Settings", "Status", "TelemetryOn", "TokenChoices", "Tokens", "Grants", "ApprovalState", "Approvals", "UpdateAvailable", "UpdateInfo", "UpdatesOrg", "VerifyAudit", "Zones",
-}
-
-// serviceWrites are the *api.Service methods that change state or write an
-// audit entry (RevealSecret audits the reveal; PlanRedeploy audits a
-// refused plan; CopyOut audits volume.read; JobTick queues and records
-// scheduled runs). A GET handler must never reach one.
-var serviceWrites = []string{
-	"AuditRefusal", "CheckBackup", "ConfirmRecoveryKey", "Deploy", "DeleteDNS", "Import", "MintJoinToken", "PlanRedeploy", "RecomposeStale", "RenamePrefixes", "ResealAll", "RecordUpgrade",
-	"RecordSelfBackup", "RequestUpdate", "AutoUpdate", "Redeploy", "ResetDomain", "ResetEnv", "RevealSecret", "RunBackup", "SaveSettings", "SetDomain", "SetEnv",
-	"SetSecret", "SetBackupSecret", "SetPlatformSecret", "StartRun", "StopRun", "CopyOut", "RunJob", "JobTick",
-	"CreateOrg", "RenameOrg", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember", "CreateInvite", "CreatePlatformInvite",
-	"CreateToken", "RevokeToken", "RevokeGrant", "LeaveOrg",
-	"AcceptInvite", "ConfirmSignIn", "SignIn", // they audit, count failures and record TOTP steps
-	"JoinOrg", // takes an invite and adds a membership
-	"SetOperator", "UnlockAccount", "ResetTOTP",
-	"GrantNode", "RevokeNodeGrant", // an operator's node grants: audited, and the node recomposed
-	"AssignHost", "UnassignHost", // an operator's host assignments: audited in two logs
-	"RotateTOTP", "ConfirmRotateTOTP", // the first returns the new seed, shown once
-	// The OAuth protocol: each stores or uses a client, code or token.
-	"RegisterClient", "StartDevice", "ExchangeCode", "PollDevice", "RefreshGrant", "RevokeOAuthToken", "SweepOAuth",
-	// Consent: PendingCode counts wrong codes; the others approve or deny
-	// a code and audit it.
-	"PendingCode", "ConsentDevice", "ConsentCode",
-	// Approvals: re-authentication counts failures and records the session's time; deciding changes a hold.
-	"Reauthenticate", "ApproveHold", "DenyHold",
-	// Fill-in requests: the person types the value, which goes to the vault;
-	// the request route holds an agent's call.
-	"FillSecret", "RequestSecretFill",
-}
+// serviceReads are the *api.Service methods that change nothing
+// (api.MethodReads, declared with each method); serviceWrites are the
+// others. A GET handler may call only reads.
+var (
+	serviceReads  = slices.Sorted(maps.Keys(api.MethodReads))
+	serviceWrites = slices.DeleteFunc(slices.Sorted(maps.Keys(api.MethodPerms)), func(m string) bool { return api.MethodReads[m] })
+)
 
 // publicRoutes are the routes a visitor without a session uses: signing in,
 // accepting an invite, setting up an authenticator. A GET one is public, a
@@ -164,12 +128,11 @@ func uiIndex(t *testing.T) *astcheck.Index {
 // GET handlers never reach a state-changing service method.
 func TestGetHandlersOnlyRead(t *testing.T) {
 	apiFiles := parsePackage(t, filepath.Join("..", "api"))
-	// Every exported *api.Service method is classified, so a new one must
-	// be put on a side.
+	// Every exported *api.Service method is declared, so a new one is put
+	// on a side.
 	for _, m := range astcheck.ExportedMethods(apiFiles, "Service") {
-		r, w := slices.Contains(serviceReads, m), slices.Contains(serviceWrites, m)
-		if r == w {
-			t.Errorf("(*api.Service).%s must be in exactly one of serviceReads and serviceWrites", m)
+		if _, ok := api.MethodPerms[m]; !ok {
+			t.Errorf("(*api.Service).%s is not declared in the api package's methodTable", m)
 		}
 	}
 	ix := uiIndex(t)
