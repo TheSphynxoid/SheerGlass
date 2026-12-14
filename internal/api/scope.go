@@ -113,12 +113,13 @@ var systemScopeCallers = map[string]string{
 	"Service.hostBoundary":     "a host must not be served by any app of another organisation on the ingress node, and outside the default organisation must be assigned to the deploying one (it reads only hosts)",
 
 	// The scheduler and the node ring act for the spec's author.
-	"Service.JobTick":      "the scheduler fires every app's jobs",
-	"Service.startRun":     "a scheduled run acts for the spec's author (TriggerSchedule); a person's run uses their scope",
-	"Service.nodeRuns":     "a node's fetch first finishes every app's lost runs (the sweep is SheerGlass's, not the node's)",
-	"Service.prepareRun":   "a node's run is prepared from its app's spec, whoever queued it",
-	"Server.track":         "a node's report settles the deployments of every app placed on it, in every organisation the node is granted to",
-	"Service.keyRotations": "a node's key is the box's: its rotations are in the platform log, read for the organisation's own nodes' warning",
+	"Service.JobTick":             "the scheduler fires every app's jobs",
+	"Service.startRun":            "a scheduled run acts for the spec's author (TriggerSchedule); a person's run uses their scope",
+	"Service.serviceHoldsSecrets": "reads one app's spec and overrides, by name only, to guard a run's output; its caller already holds logs.read on that app",
+	"Service.nodeRuns":            "a node's fetch first finishes every app's lost runs (the sweep is SheerGlass's, not the node's)",
+	"Service.prepareRun":          "a node's run is prepared from its app's spec, whoever queued it",
+	"Server.track":                "a node's report settles the deployments of every app placed on it, in every organisation the node is granted to",
+	"Service.keyRotations":        "a node's key is the box's: its rotations are in the platform log, read for the organisation's own nodes' warning",
 
 	// The legacy backfill seals fragments of every app.
 	"Service.ResealAll":     "at start, SheerGlass backfills every app's legacy fragments and reseals each node's assignment against every fragment on it",

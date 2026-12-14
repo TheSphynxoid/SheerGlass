@@ -97,22 +97,54 @@ func runRecordErr(err error) error {
 }
 
 // canReadRunOutput admits who may read run r's output (which may print the
-// run's env): logs.read on its app, and secrets.read too when r was given
-// secrets. Membership of the org is checked on top of it (memberOnly).
+// run's env): logs.read on its app, and secrets.read too when r's env held
+// a secret: secrets the run was given, or its service's own (its
+// secrets, and env from a secret or a resource's secret output), which
+// every run of the service carries. Membership of the org is checked on
+// top of it (memberOnly).
 func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) error {
 	if err := s.can(ctx, a, authz.LogsRead, r.App); err != nil {
 		return runRecordErr(err)
 	}
-	if len(r.SecretNames) > 0 {
+	if len(r.SecretNames) > 0 || s.serviceHoldsSecrets(ctx, a.Org, r.App, r.Service) {
 		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
 			var se *ServiceError
 			if errors.As(err, &se) && se.Kind == KindForbidden {
-				return serviceErr(KindForbidden, "this run was given secrets: reading its output needs the %s permission", authz.SecretsRead)
+				return serviceErr(KindForbidden, "this run's env held secrets: reading its output needs the %s permission", authz.SecretsRead)
 			}
 			return runRecordErr(err)
 		}
 	}
 	return nil
+}
+
+// plainOutputs are the resource outputs that hold no secret (a postgres
+// resource's url, which embeds its password, is not among them). Any other
+// output counts as secret, so a new one is guarded until listed here.
+var plainOutputs = map[string]bool{"host": true, "port": true, "user": true, "database": true}
+
+// serviceHoldsSecrets reports whether service's container in app's
+// effective spec carries a secret in its env, told from names alone
+// (resolve.SecretEnvNames): its secrets, and env from a secret or a
+// resource output that is not plain. A spec that cannot be read, or a
+// service no longer in it, counts as holding secrets.
+func (s *Service) serviceHoldsSecrets(ctx context.Context, org, app, service string) bool {
+	sc := s.systemScope(org) // reads the spec only; the caller is checked on the app already
+	sp, err := storedApp(ctx, sc, app)
+	if err != nil || sp == nil {
+		return true
+	}
+	ovr, err := sc.Overrides(ctx, app)
+	if err != nil {
+		return true
+	}
+	if sp, err = effectiveApp(sp, ovr); err != nil {
+		return true
+	}
+	names, err := resolve.SecretEnvNames(sp, ovr, service, func(_, out string) (bool, error) {
+		return !plainOutputs[out], nil
+	})
+	return err != nil || len(names) > 0
 }
 
 // runOpts are what a queued run carries beyond the request: who or what
@@ -382,6 +414,20 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	setup, err := ri.serviceSetup(ctx, req.Service, image)
 	if err != nil {
 		return RunInfo{}, &ServiceError{Kind: KindConflict, Message: err.Error()}
+	}
+	// A run starts with its service's env, secrets included, and a command
+	// (and image) its caller chose: so a run of a service that holds
+	// secrets needs secrets.read, as asking for secrets does. A job's
+	// command and image are its spec's.
+	if o.trigger == store.TriggerManual && len(setup.Container.SecretEnv) > 0 {
+		if err := s.canRunWithSecrets(ctx, a, app); err != nil {
+			var se *ServiceError
+			if errors.As(err, &se) && se.Kind == KindForbidden {
+				return RunInfo{}, serviceErr(KindForbidden, "%s/%s holds secrets (%s), which a run's env carries: running a command in it needs the %s permission",
+					app, req.Service, strings.Join(setup.Container.SecretEnv, ", "), authz.SecretsRead)
+			}
+			return RunInfo{}, err
+		}
 	}
 	held, err := s.appNodeIDs(ctx, sc, app)
 	if err != nil {
