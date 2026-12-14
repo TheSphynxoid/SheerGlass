@@ -329,6 +329,11 @@ func TestSelfBackupLoopRestart(t *testing.T) {
 	start := time.Date(2026, 12, 11, 10, 0, 0, 0, time.Local)
 	fk := clock.NewFake(start)
 	l.clk = fk
+	// The constructor's own Restart leaves a change pending. Left there,
+	// the loop's first wait could end in the first step's Advance with
+	// both its timer and that change ready, and a pick of the change would
+	// skip New Year's run. Taken here, the loop starts on its one wait.
+	<-l.changed
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go l.Run(ctx)
