@@ -34,6 +34,7 @@ See [Agent access](docs/agents.md#agent-access).
 - [DNS and domains](docs/agents.md#cloudflare-zones): managed Cloudflare zones, and changing an app's domain with `sheerglass domain set` (see [An app's domain](docs/agents.md#an-apps-domain)), and listing or deleting the DNS records SheerGlass created with `sheerglass dns list` and `sheerglass dns delete` (see [DNS records and tunnel routes](docs/agents.md#dns-records-and-tunnel-routes))
 - [The API contract](docs/api.md): error codes, `/v1/info` capabilities and routes, what stays stable across releases
 - [The API reference](docs/openapi.json): every route with its parameters, request and answer types, and the permission it needs (OpenAPI 3.1)
+- [The sheerglass.yaml schema](docs/sheerglass.schema.json): a JSON Schema of the app spec, with each key's explanation
 - [Installing, upgrading, rolling back, settings reference](docs/install.md)
 - [Runbooks](docs/runbooks/): step-by-step operations, such as taking over an existing app
 

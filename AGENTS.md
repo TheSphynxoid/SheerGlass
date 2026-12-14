@@ -37,6 +37,13 @@ code:
   After changing a setting, run
   `go test ./internal/settings/ -run TestInstallDoc -update` and commit the
   doc.
+- `internal/spec` generates the JSON Schema of `sheerglass.yaml`,
+  `docs/sheerglass.schema.json`, from the spec types, `FieldDocs` and
+  `schemaExtras`. After changing a spec type or a rule `Validate` enforces
+  on a key's form, run `go test ./internal/spec/ -run TestSchemaDoc -update`
+  and commit the file. A release that adds a key raises `spec.Version`
+  (an older server refuses every key it does not know; with the version
+  it names that instead).
 - A route is declared once, in `routeTable` (`internal/api/routes.go`):
   its pattern, who may call it, its listeners, its service method (for a
   perm route) and its handler and doc. `internal/api` generates the API
