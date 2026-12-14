@@ -613,6 +613,10 @@ sheerglass resource import volume galerie/media --from-path /data/galerie
   owner's yes.
 - Volume imports read only paths under `import_roots` in the node's
   `agent.yaml`. Changing that is a box change: edit it and restart the agent.
+- A container and a host path belong to the node, not to an organisation,
+  so only the default organisation (the box's owner) or an operator imports
+  from one. Another organisation restores from its own backups, or asks an
+  operator.
 - From Git Bash on Windows, set `MSYS_NO_PATHCONV=1`, or a box path such as
   `/data/x` is rewritten into a Windows path and refused.
 
