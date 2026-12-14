@@ -196,6 +196,12 @@ func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, r
 			if i < 0 || len(f.Containers[i].Networks) == 0 {
 				continue // not on this node (refused at deploy)
 			}
+			if !hostname.Valid(e.Route.Domain) {
+				// Not a plain host (a spec stored before deploys refused
+				// one): never routed, and it does not stop the box's other
+				// routes from composing.
+				continue
+			}
 			if fb := fallback[e.Service]; fb != "" {
 				e.Route.Fallback = fb + e.Route.Upstream[strings.LastIndex(e.Route.Upstream, ":"):]
 			}
