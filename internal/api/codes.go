@@ -52,7 +52,7 @@ const (
 	CodeApprovalRequired = "approval_required"  // 403: an agent's request is held for a person's approval (approval_id, approval_url)
 	CodeApprovalRefused  = "approval_refused"   // 403: the approval sent does not cover this request
 	CodeRetry            = "retry"              // 409: the state moved while the request ran; send it again
-	CodePlanChanged      = "plan_changed"       // 409: the app changed since a redeploy was planned; plan again
+	CodePlanChanged      = "plan_changed"       // 409: the app changed since a redeploy or a move was planned; plan again
 	CodeKeyProofRequired = "key_proof_required" // 400: a new node key needs a proof of possession of the current one
 	CodeAgentTooOld      = "agent_too_old"      // 409: the node's agent lacks a capability this needs; upgrade the agent
 	CodeJoinTokenExpired = "join_token_expired" // 401: the join token is past its lifetime

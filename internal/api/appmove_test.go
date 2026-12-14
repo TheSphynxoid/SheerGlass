@@ -590,7 +590,7 @@ func TestMoveRefusesChangedPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := dumpDB(t, r.st)
-	if se := r.moveErr(t, p.Digest); se.Kind != KindConflict || se.Message != movePlanChanged {
+	if se := r.moveErr(t, p.Digest); se.Kind != KindConflict || se.Message != movePlanChanged || se.Code != CodePlanChanged {
 		t.Errorf("a changed plan: %v (%v)", se, se.Kind)
 	}
 	if se := r.moveErr(t, ""); se.Kind != KindInvalid || se.Message != moveNeedsPlan {

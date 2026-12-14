@@ -46,7 +46,7 @@ message.
 | `approval_required` | 403 | An agent's request is held for a person's approval. The body also carries `approval_id` and `approval_url`; see [Approvals](agents.md#approvals-secret-pipes-and-fill-in-requests). |
 | `approval_refused` | 403 | The approval sent does not cover this request (unapproved, used, expired, or the request changed). |
 | `retry` | 409 | The state moved while the request ran. Send the same request again. |
-| `plan_changed` | 409 | The app changed since a redeploy was planned. Plan again before sending it. |
+| `plan_changed` | 409 | The app changed since a redeploy or a move was planned. Plan again before sending it. |
 | `key_proof_required` | 400 | A new node key needs a proof of possession of the current key. |
 | `agent_too_old` | 409 | The node's agent lacks a capability this needs. Upgrade the agent. |
 | `join_token_expired` | 401 | The join token is past its lifetime. |

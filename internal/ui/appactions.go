@@ -409,7 +409,7 @@ func (u *UI) moveApp(w http.ResponseWriter, r *http.Request, q *request) {
 		// Only the plan the person saw may go without the box: a plan
 		// that changed since may warn where the shown one did not.
 		if plan.Digest != req.Plan {
-			u.appRefused(w, r, q, app, "#app-move-notice", &api.ServiceError{Kind: api.KindConflict, Message: moveChanged})
+			u.appRefused(w, r, q, app, "#app-move-notice", &api.ServiceError{Kind: api.KindConflict, Code: api.CodePlanChanged, Message: moveChanged})
 			return
 		}
 		if len(plan.Warnings) > 0 {

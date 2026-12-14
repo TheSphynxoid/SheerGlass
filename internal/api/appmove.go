@@ -519,7 +519,7 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return err
 		}
 		if dstOrg.ID != early.ID {
-			return serviceErr(KindConflict, "organisation %s changed while the move was being prepared; run it again", dstOrg.Slug)
+			return serviceErrCode(KindConflict, CodeRetry, "organisation %s changed while the move was being prepared; run it again", dstOrg.Slug)
 		}
 		dst := dstOrg.ID
 		if dst == src {
@@ -709,7 +709,7 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return errMovePlanned
 		}
 		if req.Plan != out.Digest {
-			return serviceErr(KindConflict, movePlanChanged)
+			return serviceErrCode(KindConflict, CodePlanChanged, "%s", movePlanChanged)
 		}
 
 		// 12. The move commits: the target's local backup password (the
