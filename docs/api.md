@@ -3,8 +3,9 @@
 The control plane serves a JSON API under `/v1/` on its private listener,
 and its public routes on the public entry. The CLI, the agents and the web
 UI's own calls all use it. This page is its contract: what a client may rely
-on across releases. [docs/agents.md](agents.md) says what each command and
-route does.
+on across releases. [docs/openapi.json](openapi.json) describes every
+route (OpenAPI 3.1), and [docs/agents.md](agents.md) says what each command
+does.
 
 ## Requests and answers
 
@@ -75,6 +76,29 @@ v0.16.x or older sends no `code`; a client then has only the status.
   talks to, a client checks it is listed. A listener answers a route it does
   not serve with `404` and code `unknown_route`; the CLI then says the
   server is likely older than it.
+
+## The reference
+
+[docs/openapi.json](openapi.json) lists every route the server has, with its
+path and query parameters, its request and answer types (with their fields'
+meaning), its success status, and who it admits:
+
+- `x-sheerglass-class` is the listener that serves it: `public` (both),
+  `private` (the private listener only) or `node` (the agents' protocol,
+  served where `node` routes are).
+- `x-sheerglass-check` is what the token is checked for: `org`
+  (`x-sheerglass-permissions` at organisation scope), `app` (on the app
+  the path names), `filter` (somewhere in the organisation; the answer
+  holds only what the token may see), `member`, `operator`, `account`
+  (the account's own sign-in token), `node` (the node the path names) or
+  `none` (the route checks its own credential).
+- Every route may also answer an error (`ErrorBody`, above), and a
+  request an agent makes may be held for a person's approval.
+
+It is generated from the server's route table and wire types, and a test
+checks it against each handler's source, so it changes with the code. It
+ships in the binaries (`sheerglass docs openapi`, or `/docs/openapi.json`
+on the box).
 
 ## Stability
 

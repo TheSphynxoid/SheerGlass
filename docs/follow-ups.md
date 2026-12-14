@@ -295,6 +295,11 @@ listed.
   when a caller would otherwise read the text. The agent still reads an
   older server's strict-decoding refusals (`unknown field "…"`) by their
   text; those servers send no code.
+- **The API reference marks nothing required or nullable.** The schemas in
+  `docs/openapi.json` list each field's type and comment, but a request
+  field the server needs, and an answer field that may be `null` (a nil
+  slice, a nil pointer), are not marked. Field descriptions are the Go
+  comments, written for developers.
 - **Metrics can drop points.** When the range isn't a multiple of the step,
   `MetricsSeries` can drop points. Fix: round the range down to a multiple
   of the step.
