@@ -124,6 +124,7 @@ var topics = []Doc{
 	{"readme", "README.md", "overview and repository layout"},
 	{"developing", "AGENTS.md", "build, test and repository rules for agents that change the code"},
 	{"example-spec", "internal/spec/testdata/galerie.yaml", "an example sheerglass.yaml"},
+	{"spec-schema", "docs/sheerglass.schema.json", "a JSON Schema of sheerglass.yaml, with each key's explanation"},
 }
 
 // Topics lists every named document, the runbooks last (each by its file

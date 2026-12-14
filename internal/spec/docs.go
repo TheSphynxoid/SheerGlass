@@ -13,7 +13,8 @@ import (
 // on each call.
 func FieldDocs() map[string]string {
 	return map[string]string{
-		"name": "The app's name; it is part of the names of its containers.",
+		"version": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so.",
+		"name":    "The app's name; it is part of the names of its containers.",
 		"source": "Where the spec comes from: \"file\" means it comes from the sheerglass.yaml in the app's repo, " +
 			"\"dashboard-only\" means it is managed here, with no file in a repo.",
 

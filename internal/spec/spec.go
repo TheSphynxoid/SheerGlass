@@ -19,9 +19,15 @@ const (
 	DefaultBackupCron   = "0 3 * * *"
 	// MaxStopGrace is the longest stop_grace a service may ask for.
 	MaxStopGrace = 10 * time.Minute
+	// Version is the newest spec version this SheerGlass reads. A spec
+	// without version: is version 1. Raise it when a release adds a key an
+	// older server would refuse, so that older server names the version
+	// instead of the key.
+	Version = 1
 )
 
 type App struct {
+	Version   int                 `yaml:"version"` // 0 (left out) reads as 1
 	Name      string              `yaml:"name"`
 	Services  map[string]Service  `yaml:"services"`
 	Resources map[string]Resource `yaml:"resources"`
@@ -110,6 +116,9 @@ type BackupPolicy struct {
 // Parse decodes a sheerglass.yaml strictly (unknown fields are errors) and
 // applies defaults. It does not validate; call Validate.
 func Parse(b []byte) (*App, error) {
+	if err := checkVersion(b); err != nil {
+		return nil, err
+	}
 	if err := checkJobDurations(b); err != nil {
 		return nil, err
 	}
@@ -151,4 +160,23 @@ func Parse(b []byte) (*App, error) {
 		a.Resources[n] = r
 	}
 	return &a, nil
+}
+
+// checkVersion refuses a spec whose version: this SheerGlass does not
+// read, before the strict decode would refuse its newer keys one by one.
+func checkVersion(b []byte) error {
+	var head struct {
+		Version yaml.Node `yaml:"version"`
+	}
+	if err := yaml.Unmarshal(b, &head); err != nil || head.Version.Kind == 0 {
+		return nil // the strict decode reports a malformed file
+	}
+	var v int
+	if head.Version.Kind != yaml.ScalarNode || head.Version.ShortTag() != "!!int" || head.Version.Decode(&v) != nil || v < 1 {
+		return fmt.Errorf("spec: line %d: version must be a whole number, 1 or more", head.Version.Line)
+	}
+	if v > Version {
+		return fmt.Errorf("spec: this spec is version %d, and this SheerGlass reads up to version %d: upgrade the server, or write the spec for version %d", v, Version, Version)
+	}
+	return nil
 }

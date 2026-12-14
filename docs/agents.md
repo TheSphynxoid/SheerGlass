@@ -143,6 +143,16 @@ These come before everything else in this guide.
 
   `sheerglass app <app>` explains every field of a deployed app's spec. An
   example is [`internal/spec/testdata/galerie.yaml`](../internal/spec/testdata/galerie.yaml).
+  [`docs/sheerglass.schema.json`](sheerglass.schema.json) (`sheerglass docs
+  spec-schema`) is a JSON Schema of the file, with each key's explanation:
+  point an editor at it to check a spec before deploying. It checks the
+  shape (keys, types, names, the values a key accepts); a deploy still
+  checks the rest (references, sizes, one of image or build).
+  `version: 1` names the spec format the file is written for, and 1 is
+  what a file without it reads as. A server that reads only an older
+  version refuses the file and names the version, not the newer keys. v0.16.0
+  and older refuse `version:` itself as an unknown key, so leave it out
+  while any box you deploy to runs one of them.
 - **`jobs:` in `sheerglass.yaml`** declare commands that run on a schedule,
   each in a fresh container made from one of the app's services (same image,
   volumes, networks, env and secrets):

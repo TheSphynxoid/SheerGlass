@@ -1,0 +1,514 @@
+{
+  "$id": "urn:sheerglass:spec:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An app's spec for SheerGlass, version 1.",
+  "properties": {
+    "jobs": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One scheduled job.",
+        "properties": {
+          "command": {
+            "description": "The command and its arguments as a list; it is run as is, not through a shell.",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            },
+            "type": "array"
+          },
+          "concurrency": {
+            "description": "What happens when a run is due while the last is still going: forbid skips the new one (the default), replace stops the old one, allow runs both.",
+            "enum": [
+              "forbid",
+              "replace",
+              "allow"
+            ],
+            "type": "string"
+          },
+          "env": {
+            "additionalProperties": {
+              "description": "One extra environment variable of the job and its value.",
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            },
+            "description": "Extra environment variables for the job, besides the service's own. Values are used as written, never interpolated: a value with ${ is refused (use secrets: or the service's env), and so is a name that is also one of the job's or the service's secrets.",
+            "propertyNames": {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+            },
+            "type": "object"
+          },
+          "schedule": {
+            "description": "When the job runs, as a five-field cron expression like 0 4 * * *, in the job's timezone.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "secrets": {
+            "description": "The names of extra secrets the job receives as environment variables, besides the service's own; their values are never shown.",
+            "items": {
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "service": {
+            "description": "The service whose image, volumes, networks and settings the job runs with.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "starting_deadline": {
+            "description": "How late a run missed during downtime may still start, like 1h; a run missed by longer is dropped.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "timeout": {
+            "description": "How long one run may take before it is stopped, like 30m; 1h unless you choose another, 24h at most.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "timezone": {
+            "description": "The timezone the schedule is read in, like Europe/Paris; UTC unless you name another.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "description": "Commands that run on a schedule, each in a fresh container made from one of the app's services.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "type": "object"
+    },
+    "name": {
+      "description": "The app's name; it is part of the names of its containers.",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$",
+      "type": "string"
+    },
+    "networks": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One private network.",
+        "properties": {
+          "ipv4_subnet": {
+            "description": "The range of IPv4 addresses the network hands out, like 172.28.0.0/24.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "ipv6_subnet": {
+            "description": "The range of IPv6 addresses the network hands out.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "description": "Private networks that services use to talk to each other.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "type": "object"
+    },
+    "resources": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One database or volume of the app.",
+        "properties": {
+          "backup": {
+            "additionalProperties": false,
+            "description": "How this resource is backed up.",
+            "properties": {
+              "off": {
+                "description": "Turns the backups of this resource off.",
+                "type": "boolean"
+              },
+              "offbox": {
+                "description": "The name of a backup target away from this machine that the backups are also copied to.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "schedule": {
+                "description": "When the backup runs, as a cron expression in the box's local time; the default 0 3 * * * is every night at 3 AM.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "postgres": {
+            "description": "Makes this resource a PostgreSQL database of the given version, like 17.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "volume": {
+            "additionalProperties": false,
+            "description": "Makes this resource a folder of files that survives restarts and new deploys.",
+            "properties": {
+              "owner": {
+                "description": "The user and group, as uid:gid, that own the files in the volume.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "size": {
+                "description": "The most the volume may hold, like 20GB; it grows as needed when left empty.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "description": "The data the app keeps: databases and volumes, which are backed up for you.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "type": "object"
+    },
+    "services": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One service of the app.",
+        "properties": {
+          "build": {
+            "additionalProperties": false,
+            "description": "Builds this service's image from your repo instead of using a ready-made one.",
+            "properties": {
+              "context": {
+                "description": "The folder of your repo that the build can see, relative to the repo's root.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "dockerfile": {
+                "description": "The Dockerfile used to build the image; it is Dockerfile in the context folder unless you name another.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "dockerfile_inline": {
+                "description": "A Dockerfile written right in the spec, for builds that need no Dockerfile file in the repo.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "platforms": {
+                "description": "The processor types the image is built for; both linux/amd64 and linux/arm64 unless you narrow it.",
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "depends_on": {
+            "description": "The services that are started before this one.",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            },
+            "type": "array"
+          },
+          "env": {
+            "additionalProperties": {
+              "description": "One environment variable of the service and its value.",
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            },
+            "description": "Settings handed to the service as environment variables; values may point at a resource, like ${resources.db.url}.",
+            "propertyNames": {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+            },
+            "type": "object"
+          },
+          "expose": {
+            "additionalProperties": false,
+            "description": "Makes the service reachable from the internet on a domain.",
+            "properties": {
+              "domain": {
+                "description": "The public address of the service; one domain can serve only one service.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "log_paths": {
+                "description": "Whether the addresses visitors request are kept in the access log; they are left out unless you turn this on.",
+                "type": "boolean"
+              },
+              "port": {
+                "description": "The port the service listens on inside its container; traffic from the domain is sent there.",
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "health": {
+            "additionalProperties": false,
+            "description": "How to tell whether the service is working; until its check passes the service is not counted as healthy.",
+            "properties": {
+              "cmd": {
+                "description": "A command run inside the container to check it; the service is healthy when the command succeeds. Use this or a path, not both.",
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": "array"
+              },
+              "interval": {
+                "description": "How long to wait between checks, like 30s.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "path": {
+                "description": "A web page path, like /healthz, that is requested to check the service; it is healthy when the page answers successfully. Use this or a command, not both.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "port": {
+                "description": "The port the path is requested on; the exposed port when you leave it out.",
+                "type": "integer"
+              },
+              "retries": {
+                "description": "How many checks in a row must fail before the service is called unhealthy.",
+                "type": "integer"
+              },
+              "timeout": {
+                "description": "How long one check may take before it counts as failed, like 5s.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "image": {
+            "description": "The ready-made container image this service runs, for example nginx:1.27; a service has either an image or a build.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "kind": {
+            "description": "What sort of service this is; only \"service\" (a program that keeps running) exists today.",
+            "enum": [
+              "service"
+            ],
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": false,
+            "description": "Replaces the processor or memory limit of the chosen size for this one service; set at least one of the two.",
+            "properties": {
+              "cpus": {
+                "description": "The most processor power the service may use, in cores; 1.5 means a core and a half.",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "memory_mb": {
+                "description": "The most memory the service may use, in megabytes; if it needs more, the container is stopped (out of memory) and restarted.",
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "mounts": {
+            "additionalProperties": {
+              "description": "The volume resource that is mounted at this folder.",
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            },
+            "description": "Where the app's volumes appear inside the service, by folder path.",
+            "type": "object"
+          },
+          "network": {
+            "description": "The private network the service joins; the app's default network unless you name another.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "placement": {
+            "additionalProperties": false,
+            "description": "Which machine the service runs on; by default any machine will do.",
+            "properties": {
+              "arch": {
+                "description": "Runs the service on a machine with this processor type, amd64 or arm64.",
+                "enum": [
+                  "",
+                  "amd64",
+                  "arm64"
+                ],
+                "type": "string"
+              },
+              "location": {
+                "description": "Runs the service on a machine in this place, datacenter or home.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "needs": {
+                "description": "Hardware the machine must have, for example gpu.",
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": "array"
+              },
+              "node": {
+                "description": "Runs the service on the machine with this name.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "secrets": {
+            "description": "The names of the secrets the service receives as environment variables; their values are kept encrypted and are never shown here.",
+            "items": {
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "size": {
+            "description": "How much processor and memory the service may use, by a size name from the Sizes settings (small unless you choose another).",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "stop_grace": {
+            "description": "How long a stopping container may finish what it is doing before it is killed, like 30s (the default); at most 10m.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "update": {
+            "description": "How a new version replaces the running one: start-first starts the new container and waits for its health check before the old one stops (the default for a service with a health check); stop-first stops the old one first, for a program that must never run twice at once.",
+            "enum": [
+              "",
+              "start-first",
+              "stop-first"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "description": "The programs that make up the app, each run as its own container.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "type": "object"
+    },
+    "source": {
+      "description": "Where the spec comes from: \"file\" means it comes from the sheerglass.yaml in the app's repo, \"dashboard-only\" means it is managed here, with no file in a repo.",
+      "enum": [
+        "file",
+        "dashboard-only"
+      ],
+      "type": "string"
+    },
+    "version": {
+      "description": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so.",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "sheerglass.yaml",
+  "type": "object"
+}
