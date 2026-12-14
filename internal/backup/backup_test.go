@@ -49,6 +49,9 @@ type fakeRunner struct {
 	// restore, if set, runs for "restore" with the --target directory.
 	restore func(target string, includes []string)
 	inited  map[string]bool
+	// versions counts `restic version` runs (not in calls); out["version"]
+	// is what they print.
+	versions int
 	// keys, when set, models restic's keys: the passwords that open each
 	// repository. init adds its password, key add the one in its
 	// --new-password-file, and every other command needs one of them.
@@ -82,8 +85,17 @@ func (f *fakeRunner) Run(ctx context.Context, c Cmd) error {
 		}
 	}
 	f.mu.Lock()
-	f.calls = append(f.calls, cl)
 	sub := c.Args[0]
+	if sub == "version" { // read once per Restic, kept apart from the calls
+		f.versions++
+		out := f.out["version"]
+		f.mu.Unlock()
+		if c.Stdout != nil && out != "" {
+			_, _ = io.WriteString(c.Stdout, out)
+		}
+		return nil
+	}
+	f.calls = append(f.calls, cl)
 	msg, failing := f.fail[sub]
 	if sub == "cat" && !f.inited[cl.repo] {
 		msg, failing = "Fatal: repository does not exist", true
@@ -292,7 +304,7 @@ func TestPgDumpPipedToRestic(t *testing.T) {
 		t.Fatalf("exec calls = %+v", ex)
 	}
 	bs := h.r.sub("backup")
-	want := []string{"backup", "--stdin", "--stdin-filename", "galerie-db.dump", "--tag", "org=default,app=galerie,resource=db"}
+	want := []string{"backup", "--json", "--quiet", "--stdin", "--stdin-filename", "galerie-db.dump", "--tag", "org=default,app=galerie,resource=db"}
 	if len(bs) != 1 || !slices.Equal(bs[0].args, want) {
 		t.Fatalf("restic backup calls = %+v, want args %q", bs, want)
 	}
@@ -320,7 +332,7 @@ func TestVolumeBackupArgs(t *testing.T) {
 	}
 	dir := filepath.Join(h.root, "volumes", "default", "galerie", "media")
 	bs := h.r.sub("backup")
-	want := []string{"backup", dir, "--tag", "org=default,app=galerie,resource=media"}
+	want := []string{"backup", "--json", "--quiet", dir, "--tag", "org=default,app=galerie,resource=media"}
 	if len(bs) != 2 || !slices.Equal(bs[0].args, want) || !slices.Equal(bs[1].args, want) {
 		t.Fatalf("restic backup calls = %+v, want args %q", bs, want)
 	}
@@ -348,9 +360,13 @@ func TestRetentionFlags(t *testing.T) {
 	h.s.Backup(context.Background(), pgJob())
 	fs := h.r.sub("forget")
 	want := []string{"forget", "--tag", "org=default,app=galerie,resource=db",
-		"--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6", "--prune"}
+		"--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6"}
 	if len(fs) != 1 || !slices.Equal(fs[0].args, want) {
 		t.Fatalf("forget calls = %+v, want args %q", fs, want)
+	}
+	// A backup never prunes: a prune is repository-wide and weekly.
+	if n := len(h.r.sub("prune")); n != 0 {
+		t.Errorf("a backup ran prune %d times", n)
 	}
 
 	// No forget after a failed backup.
@@ -500,7 +516,8 @@ func TestPostgresCheckListsDump(t *testing.T) {
 	if len(rs) != 1 || !rs[0].OK || rs[0].Kind != KindCheck {
 		t.Fatalf("results = %+v", rs)
 	}
-	if cs := h.r.sub("check"); len(cs) != 1 || !slices.Equal(cs[0].args, []string{"check", "--read-data-subset", "5%"}) {
+	if cs := h.r.sub("check"); len(cs) != 1 || len(cs[0].args) != 3 || cs[0].args[1] != "--read-data-subset" ||
+		!strings.HasSuffix(cs[0].args[2], "/12") {
 		t.Errorf("check calls = %+v", cs)
 	}
 	ds := h.r.sub("dump")

@@ -22,18 +22,27 @@ import (
 // SampleFiles is how many files a volume check restores.
 const SampleFiles = 20
 
-// checkSubset is the share of the repository's data a check reads.
-const checkSubset = "5%"
+// RepoCheckSlices: a repository's data is read in this many slices, one
+// per weekly check (restic check --read-data-subset n/RepoCheckSlices), so
+// all of it is read every RepoCheckSlices weeks, whatever the number of
+// resources backed up to it.
+const RepoCheckSlices = 12
+
+// RepoCheckEvery: a scheduled check reads a slice of its repository only
+// when none was read for this long; the checks of every resource backed up
+// to the repository share that read.
+const RepoCheckEvery = 6 * 24 * time.Hour
 
 // dropTimeout bounds dropping the scratch database of a full check.
 const dropTimeout = time.Minute
 
-// checkOn checks j's backups on t: restic reads a subset of the
-// repository's data, then the latest snapshot is restored: a sample of a
+// checkOn checks j's backups on t: restic checks the repository and reads
+// a slice of its data (repoCheck; forced reads one even when another check
+// did this week), then the latest snapshot is restored: a sample of a
 // volume's files (all of them when full), or a postgres dump listed by
 // pg_restore (when full, restored into a scratch database).
-func (s *Scheduler) checkOn(ctx context.Context, j model.BackupJob, t model.BackupTarget, full bool) error {
-	if err := s.Restic.Run(ctx, t, []string{"check", "--read-data-subset", checkSubset}, nil, nil); err != nil {
+func (s *Scheduler) checkOn(ctx context.Context, j model.BackupJob, t model.BackupTarget, full, forced bool) error {
+	if err := s.repoCheck(ctx, t, forced); err != nil {
 		return err
 	}
 	switch j.Kind {
@@ -46,6 +55,34 @@ func (s *Scheduler) checkOn(ctx context.Context, j model.BackupJob, t model.Back
 		return s.verifyVolume(ctx, j, t, full)
 	}
 	return fmt.Errorf("unknown backup kind %q", j.Kind)
+}
+
+// repoCheck checks t's repository and reads the next slice of its data,
+// unless one was read within RepoCheckEvery (and not forced). Within one
+// round of work a repository is checked once and every resource's check
+// on it shares the outcome.
+func (s *Scheduler) repoCheck(ctx context.Context, t model.BackupTarget, forced bool) error {
+	rk := s.Restic.keyOf(t)
+	if err, done := s.repoChecked[rk]; done {
+		return err
+	}
+	st := s.stateOf(rk)
+	if !forced && !st.LastCheck.IsZero() && s.now().Sub(st.LastCheck) < RepoCheckEvery && !s.now().Before(st.LastCheck) {
+		return nil
+	}
+	n := st.Slice
+	if n < 1 || n > RepoCheckSlices {
+		n = 1 + rand.IntN(RepoCheckSlices) // nodes sharing a repository start apart
+	}
+	err := s.Restic.Run(ctx, t, []string{"check", "--read-data-subset", fmt.Sprintf("%d/%d", n, RepoCheckSlices)}, nil, nil)
+	if err == nil {
+		st.LastCheck, st.Slice = s.now(), n%RepoCheckSlices+1
+	}
+	if s.repoChecked == nil {
+		s.repoChecked = map[string]error{}
+	}
+	s.repoChecked[rk] = err
+	return err
 }
 
 // dumpInto streams the latest dump of j from t into cmd run in j's
