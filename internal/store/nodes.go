@@ -224,6 +224,25 @@ func (nc *NodeScoped) Renames(ctx context.Context) (bool, error) {
 	return on, err
 }
 
+// Settling reports whether a deployment still waits on the node: an app of
+// one of its organisations has a fragment on it that no report has settled
+// yet, written by a deployment that is still running. Only a report settles
+// a fragment, so the server asks for one while this holds.
+func (nc *NodeScoped) Settling(ctx context.Context) (bool, error) {
+	if err := nc.check(); err != nil {
+		return false, err
+	}
+	var one int
+	err := nc.Q().QueryRowContext(ctx, `SELECT 1 FROM app_fragments f
+		JOIN deployments d ON d.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND d.org_id=f.org_id AND d.app=f.app AND d.id=f.deployment
+		WHERE f.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND f.node_id=@sg_node AND f.settled=0 AND d.state='running'
+		LIMIT 1`).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Assignment returns the node's current assignment and generation;
 // ErrNotFound when it has none.
 func (nc *NodeScoped) Assignment(ctx context.Context) ([]byte, int64, error) {

@@ -914,6 +914,72 @@ func TestHealthCheckedContainerNeedsHealthy(t *testing.T) {
 	}
 }
 
+// A deployment whose health check passes only after the agent applied it
+// (a new postgres resource starts as "starting") waits on a report the
+// agent does not send by itself: every poll answer asks for one until a
+// report settles it.
+func TestPollAsksForAReportWhileADeploymentWaits(t *testing.T) {
+	f := newFixture(t, 50*time.Millisecond)
+	ctx := context.Background()
+	reportGateway(t, f, "10.254.254.1") // heard from: no ask for its gateway
+	poll := func(step string, want bool) {
+		t.Helper()
+		ans, err := f.node.Poll(ctx, f.nodeID, 1<<40, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ans.ReportRequested != want {
+			t.Errorf("%s: report requested = %v, want %v", step, ans.ReportRequested, want)
+		}
+	}
+	poll("nothing deployed", false)
+	withHealth := blogSpec + "    health: {cmd: [curl, -f, http://localhost/]}\n"
+	if _, err := f.owner.Deploy(ctx, "blog", withHealth, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := objName(t, f.st, org, "blog", "site")
+	report := func(health string) {
+		t.Helper()
+		if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation,
+			Containers: []ContainerState{{Name: site, State: StateRunning, Health: health}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll("deployed, not yet reported", true)
+	report("starting")
+	poll("reported starting", true)
+	poll("still starting", true)
+	report(HealthOK)
+	if d := latest(t, f, "blog"); d.State != DeployDone {
+		t.Fatalf("state = %q, want done", d.State)
+	}
+	poll("after deploy.done", false)
+
+	// A deployment that ends without a report (superseded, failed) asks
+	// nothing more once the next one settles.
+	if _, err := f.owner.Deploy(ctx, "blog", strings.Replace(withHealth, "1.27", "1.28", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	poll("second deployment waits", true)
+	if a, err = f.node.Assignment(ctx, f.nodeID, 0); err != nil {
+		t.Fatal(err)
+	}
+	report("unhealthy")
+	poll("second deployment unhealthy", true)
+	if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation,
+		Containers: []ContainerState{{Name: site, State: StateRunning, Error: "exited 1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if d := latest(t, f, "blog"); d.State != DeployFailed {
+		t.Fatalf("state = %q, want failed", d.State)
+	}
+	poll("after deploy.failed", false)
+}
+
 func TestReportRaisesGenerationAfterReset(t *testing.T) {
 	// A fresh control plane (e.g. restored from an old backup) meets an
 	// agent that already applied generation 7.

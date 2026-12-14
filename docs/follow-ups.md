@@ -297,6 +297,18 @@ listed.
   competes with the apps for the disk. Fix: an XFS or ext4 project quota
   per volume directory, read with one `quotactl` call (it would also
   enforce the cap), with the walk as the fallback.
+- **A deploy waiting on a health check is settled by a poll's report.**
+  The agent reports by itself only after it applies an assignment, so a
+  container whose check passes later (a new postgres resource) is seen
+  healthy only because the server asks for a report on every poll answer
+  while a running deployment has an unsettled fragment on the node: the
+  deploy ends up to one poll (30 s) after the check passes. An agent
+  before v0.16.0 ignores the ask, and its deploy waits for its next report
+  of any kind (a restart of the agent sends one). A container that never
+  gets healthy keeps its deployment running, and the node reporting every
+  poll, until the next deploy supersedes it. Fix: the agent re-observes a
+  container that is "starting" and reports when its health changes, and a
+  deployment fails after a deadline without a healthy report.
 
 ## API, service and telemetry
 
