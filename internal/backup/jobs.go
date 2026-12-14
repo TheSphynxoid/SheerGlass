@@ -39,9 +39,12 @@ func (s *Scheduler) backupTo(ctx context.Context, j model.BackupJob, t model.Bac
 		if err := s.Restic.Ensure(ctx, t); err != nil {
 			return 0, err
 		}
+		// -Z0: an uncompressed dump changes only where the data changed,
+		// so restic stores each night's changes rather than most of the
+		// dump again, and compresses what it stores itself.
 		err := pipe(ctx,
 			func(ctx context.Context, w io.Writer) error {
-				return s.Exec.Exec(ctx, j.Container, []string{"pg_dump", "-Fc", "-U", j.User, j.Database}, w)
+				return s.Exec.Exec(ctx, j.Container, []string{"pg_dump", "-Fc", "-Z0", "-U", j.User, j.Database}, w)
 			},
 			func(ctx context.Context, r io.Reader) error {
 				return s.Restic.Run(ctx, t, []string{"backup", "--stdin", "--stdin-filename", dumpName(j), "--tag", tags}, r, nil)
