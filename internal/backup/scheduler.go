@@ -105,8 +105,12 @@ type Scheduler struct {
 	// ImportRoots are the host directories volume imports may read
 	// (agent.yaml import_roots); none refuses volume imports.
 	ImportRoots []string
+	// DiskFree tells the free space on a directory's filesystem; the
+	// filesystem's own count (statfs on Linux) when nil.
+	DiskFree func(dir string) (free int64, ok bool)
 
 	report func(ctx context.Context, r Result) error
+	batch  batchLimits // a full check's; zero for the defaults
 
 	mu      sync.Mutex
 	jobs    []model.BackupJob

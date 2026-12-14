@@ -569,7 +569,11 @@ sheerglass backup check --full galerie/db   # restores into a scratch database (
 Runs and checks are queued on the node, and `backup list` shows their
 outcome. `backup run` and `backup check` need `deploy` on the app, so a
 member with a role on an app alone runs them on that app; `backup list`
-shows the apps you reach. The state `on-box-only` means it was verified but there is no
+shows the apps you reach. A full check of a volume restores its files in
+batches of about 1 GiB into the node's state dir, checking and deleting
+each before the next, so it needs only a little free space there; it
+fails, before or between batches, when a batch (or one file larger than
+a batch) would leave less than 2 GiB free. The state `on-box-only` means it was verified but there is no
 off-box target yet (`backup.targets`, `backup.self_target`, and for apps
 `backup.offbox_default` or the spec's `backup.offbox`).
 
