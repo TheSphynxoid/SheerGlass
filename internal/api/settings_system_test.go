@@ -181,23 +181,31 @@ func TestSelfTargetEntryNeedsOperator(t *testing.T) {
 	if !reflect.DeepEqual(was, stored()) {
 		t.Errorf("a refused save changed the targets: %+v", stored())
 	}
-	// Adding or changing another entry is fine; so is leaving offsite as it is.
+	// Changing another entry's fields but its repository is fine, and so is
+	// leaving offsite as it is. A new repository needs an operator
+	// (TestTargetRepositoryNeedsOperator).
 	other2 := other
-	other2.Repo = "sftp:backup@example.com:/srv/other2"
-	extra := config.TargetConf{Name: "extra", Repo: "sftp:backup@example.com:/srv/extra", PasswordSecret: "OTHER_RESTIC_PASSWORD"}
-	if err := saveAs(t, f, adminOf(org), map[string]any{"backup.targets": []config.TargetConf{offsite, other2, extra}}, false); err != nil {
+	other2.PricePerGBMonth = 0.02
+	if err := saveAs(t, f, adminOf(org), map[string]any{"backup.targets": []config.TargetConf{offsite, other2}}, false); err != nil {
 		t.Errorf("another entry: %v", err)
 	}
+	extra := config.TargetConf{Name: "extra", Repo: "sftp:backup@example.com:/srv/extra", PasswordSecret: "OTHER_RESTIC_PASSWORD"}
+	notForbidden(t, "operator adds a target", saveAs(t, f, operatorOf(org), map[string]any{
+		"backup.targets": []config.TargetConf{offsite, other2, extra}}, false))
 	// A save that names offsite as the self target in the same request is guarded too.
 	wantForbidden(t, "same-request self target", saveAs(t, f, adminOf(org), map[string]any{
 		"backup.targets": []config.TargetConf{offsite, other2, extra}, "backup.self_target": "extra"}, false), "system setting")
 	// An operator gets past the check.
 	notForbidden(t, "operator", saveAs(t, f, operatorOf(org), map[string]any{
 		"backup.targets": []config.TargetConf{changed, other2, extra}}, false))
-	// In another organisation its own targets are its own.
-	if err := saveAs(t, f, adminOf("acme"), map[string]any{"backup.targets": []config.TargetConf{other2, extra}, "backup.self_target": "extra"}, false); err != nil {
+	// In another organisation the control plane's target is not guarded:
+	// its admin keeps or drops its targets, an operator adds them.
+	acmeOther := other
+	acmeOther.PricePerGBMonth = 0.03
+	if err := saveAs(t, f, adminOf("acme"), map[string]any{"backup.targets": []config.TargetConf{acmeOther}, "backup.self_target": "other"}, false); err != nil {
 		t.Errorf("acme targets: %v", err)
 	}
+	notForbidden(t, "operator, acme targets", saveAs(t, f, operatorOf("acme"), map[string]any{"backup.targets": []config.TargetConf{acmeOther, extra}}, false))
 }
 
 // targetsFixture is a fixture whose default organisation has the targets
@@ -243,11 +251,11 @@ func TestSelfTargetMaskedRepoResave(t *testing.T) {
 		t.Fatal("the repository has no password to mask")
 	}
 	other2 := other
-	other2.Repo = "sftp:backup@example.com:/srv/other2"
+	other2.PricePerGBMonth = 0.02
 	if err := saveAs(t, f, adminOf(org), map[string]any{"backup.targets": []config.TargetConf{masked, other2}}, false); err != nil {
 		t.Errorf("re-saving the masked self target: %v", err)
 	}
-	if got := storedTargets(t, f); len(got) != 2 || got[0].Repo != offsite.Repo || got[1].Repo != other2.Repo {
+	if got := storedTargets(t, f); len(got) != 2 || got[0].Repo != offsite.Repo || got[1].Repo != other2.Repo || got[1].PricePerGBMonth != 0.02 {
 		t.Error("the stored targets are not offsite unchanged and other2") // no repo printed: it carries a password
 	}
 	changed := masked
@@ -286,5 +294,42 @@ func TestSelfTargetCheckUnderSaveLock(t *testing.T) {
 		t.Fatal("no audit entries")
 	} else if _, ok := findEntry(es, "settings.refused"); !ok {
 		t.Error("the refusal under the lock is not audited")
+	}
+}
+
+// A target's repository is what every node's backup agent (root) runs
+// restic against, with the node's own credentials and paths: in any
+// organisation, only an operator adds a target or changes its repository.
+// An admin keeps a target's repository (as stored or sent back masked),
+// changes its other fields, or removes it. A refused save is audited and
+// changes nothing.
+func TestTargetRepositoryNeedsOperator(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	for _, o := range []string{org, "acme"} {
+		for _, repo := range []string{"local:/srv/sheerglass/default/shop/data", "/var/lib/sheerglass", "../../etc",
+			"sftp:-oProxyCommand=x:/r", "rclone:remote:path", "s3:s3.amazonaws.com/bucket", "rest:https://backup.example.com/r"} {
+			ts := []config.TargetConf{{Name: "x", Repo: repo, PasswordSecret: "X_RESTIC_PASSWORD"}}
+			for _, dry := range []bool{true, false} {
+				wantForbidden(t, o+" admin adds "+repo, saveAs(t, f, adminOf(o), map[string]any{"backup.targets": ts}, dry), "operator")
+			}
+		}
+		snap, err := f.holder.For(ctx, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Backup.Targets) != 0 {
+			t.Errorf("%s: a refused save stored targets", o)
+		}
+		keep := config.TargetConf{Name: "offsite", Repo: "rest:https://backup:r3po-pw@backup.example.com/restic", PasswordSecret: "X_RESTIC_PASSWORD"}
+		notForbidden(t, o+" operator adds", saveAs(t, f, operatorOf(o), map[string]any{"backup.targets": []config.TargetConf{keep}}, false))
+		masked := keep
+		masked.Repo = settings.MaskRepo(keep.Repo)
+		masked.Offbox = true
+		notForbidden(t, o+" admin keeps the masked repository", saveAs(t, f, adminOf(o), map[string]any{"backup.targets": []config.TargetConf{masked}}, false))
+		moved := keep
+		moved.Repo = "rest:https://elsewhere.example.com/restic"
+		wantForbidden(t, o+" admin moves the repository", saveAs(t, f, adminOf(o), map[string]any{"backup.targets": []config.TargetConf{moved}}, false), "operator")
+		notForbidden(t, o+" admin removes it", saveAs(t, f, adminOf(o), map[string]any{"backup.targets": []config.TargetConf{}}, false))
 	}
 }

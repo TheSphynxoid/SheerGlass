@@ -146,12 +146,16 @@ type Restic struct {
 }
 
 // Repo is t's repository: its URL, or its path (relative paths under
-// DataRoot).
-func (r *Restic) Repo(t model.BackupTarget) string {
+// DataRoot). A relative path that leaves DataRoot ("../x") is refused,
+// here on the node whatever the control plane checked.
+func (r *Restic) Repo(t model.BackupTarget) (string, error) {
 	if isURL(t.Repo) || filepath.IsAbs(t.Repo) || strings.HasPrefix(t.Repo, "/") {
-		return t.Repo
+		return t.Repo, nil
 	}
-	return filepath.Join(r.DataRoot, filepath.FromSlash(t.Repo))
+	if !filepath.IsLocal(filepath.FromSlash(t.Repo)) {
+		return "", fmt.Errorf("target %s: a relative repository path must stay under the data root", t.Name)
+	}
+	return filepath.Join(r.DataRoot, filepath.FromSlash(t.Repo)), nil
 }
 
 // isURL reports whether repo names a restic backend ("s3:...", "sftp:...",
@@ -178,8 +182,11 @@ func (r *Restic) Run(ctx context.Context, t model.BackupTarget, args []string, s
 }
 
 func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
-	repo := r.Repo(t)
-	err := r.Runner.Run(ctx, Cmd{Args: args, Env: map[string]string{"RESTIC_REPOSITORY": repo, "RESTIC_PASSWORD": t.Password},
+	repo, err := r.Repo(t)
+	if err != nil {
+		return err
+	}
+	err = r.Runner.Run(ctx, Cmd{Args: args, Env: map[string]string{"RESTIC_REPOSITORY": repo, "RESTIC_PASSWORD": t.Password},
 		Stdin: stdin, Stdout: stdout})
 	if err == nil {
 		return nil
@@ -189,7 +196,10 @@ func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, s
 
 // Ensure creates t's repository unless `restic cat config` finds it.
 func (r *Restic) Ensure(ctx context.Context, t model.BackupTarget) error {
-	repo := r.Repo(t)
+	repo, err := r.Repo(t)
+	if err != nil {
+		return err
+	}
 	r.mu.Lock()
 	ready := r.ready[repo]
 	r.mu.Unlock()

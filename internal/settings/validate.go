@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -247,6 +248,8 @@ func validTargets(ts []config.TargetConf) error {
 			return fmt.Errorf("target %q is configured twice", t.Name)
 		case t.Repo == "":
 			return fmt.Errorf("target %q: repo is required", t.Name)
+		case !repoURL(t.Repo) && !strings.HasPrefix(t.Repo, "/") && !filepath.IsLocal(filepath.FromSlash(t.Repo)):
+			return fmt.Errorf("target %q: a relative repo path must stay under the data root", t.Name)
 		case !secretNameRe.MatchString(t.PasswordSecret):
 			return fmt.Errorf("target %q: password_secret %q must be a secret name matching %s", t.Name, t.PasswordSecret, secretNameRe)
 		case t.PricePerGBMonth < 0:
@@ -356,4 +359,19 @@ func validExtraRisky(names []string) error {
 		seen[n] = true
 	}
 	return nil
+}
+
+// repoURL reports whether repo names a restic backend ("s3:...",
+// "sftp:..."), as backup.Restic tells it, rather than a path.
+func repoURL(repo string) bool {
+	scheme, _, ok := strings.Cut(repo, ":")
+	if !ok || len(scheme) < 2 {
+		return false
+	}
+	for _, c := range scheme {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
 }
