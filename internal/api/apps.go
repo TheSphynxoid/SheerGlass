@@ -85,7 +85,10 @@ func unsetSetting(key string) string {
 // errDeployRetry refuses a deploy whose settings moved the ingress or
 // telemetry node, or changed the backup targets, between its checks and
 // its transaction.
-type errDeployRetry struct{ msg string }
+type errDeployRetry struct {
+	msg  string
+	code string // CodeRetry when ""
+}
 
 func (e errDeployRetry) Error() string { return e.msg }
 
@@ -239,13 +242,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	failKind := func(kind Kind, msg string) (DeployResponse, error) {
+	failCode := func(kind Kind, code, msg string) (DeployResponse, error) {
 		err := s.auditDeployFailed(ctx, a, app, depID, msg)
 		if err != nil {
 			return DeployResponse{}, err
 		}
-		return DeployResponse{}, &ServiceError{Kind: kind, Message: msg}
+		return DeployResponse{}, &ServiceError{Kind: kind, Code: code, Message: msg}
 	}
+	failKind := func(kind Kind, msg string) (DeployResponse, error) { return failCode(kind, "", msg) }
 	fail := func(msg string) (DeployResponse, error) { return failKind(KindInvalid, msg) }
 	if !validCommit(req.Commit) {
 		return fail("commit must be 40 or 64 lowercase hex characters, optionally followed by -dirty")
@@ -439,14 +443,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return err
 		}
 		if cur.Ingress.Node != snap.Ingress.Node {
-			return errDeployRetry{fmt.Sprintf("the ingress node changed from %q to %q while app %s was deploying; deploy again",
+			return errDeployRetry{msg: fmt.Sprintf("the ingress node changed from %q to %q while app %s was deploying; deploy again",
 				snap.Ingress.Node, cur.Ingress.Node, app)}
 		}
 		if cur.Public.Mode != snap.Public.Mode || cur.Public.Hostname != snap.Public.Hostname || cur.Public.DNS01 != snap.Public.DNS01 {
-			return errDeployRetry{fmt.Sprintf("the public entry changed while app %s was deploying; deploy again", app)}
+			return errDeployRetry{msg: fmt.Sprintf("the public entry changed while app %s was deploying; deploy again", app)}
 		}
 		if cur.Telemetry.Node != snap.Telemetry.Node {
-			return errDeployRetry{fmt.Sprintf("the telemetry node changed from %q to %q while app %s was deploying; deploy again",
+			return errDeployRetry{msg: fmt.Sprintf("the telemetry node changed from %q to %q while app %s was deploying; deploy again",
 				snap.Telemetry.Node, cur.Telemetry.Node, app)}
 		}
 		// targets were resolved from snap before the transaction (vault
@@ -454,7 +458,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		// save would undo the save's recompose on every node this deploy
 		// touches.
 		if !reflect.DeepEqual(cur.Backup.Targets, snap.Backup.Targets) {
-			return errDeployRetry{fmt.Sprintf("the backup targets changed while app %s was deploying; deploy again", app)}
+			return errDeployRetry{msg: fmt.Sprintf("the backup targets changed while app %s was deploying; deploy again", app)}
 		}
 		// Likewise for every other organisation whose apps the composed
 		// nodes carry: its targets were read before the transaction too,
@@ -471,7 +475,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			}
 			was := in.orgs[o].snap
 			if !reflect.DeepEqual(now.Backup.Targets, was.Backup.Targets) || now.Backup.OffboxDefault != was.Backup.OffboxDefault {
-				return errDeployRetry{fmt.Sprintf("the composition of a node of app %s changed while it was deploying; deploy again", app)}
+				return errDeployRetry{msg: fmt.Sprintf("the composition of a node of app %s changed while it was deploying; deploy again", app)}
 			}
 		}
 		// Each node the app is placed on is still granted to this
@@ -483,7 +487,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return err
 			}
 			if !slices.Contains(gs, a.Org) {
-				return errDeployRetry{fmt.Sprintf("node %s is no longer granted to this organisation; deploy again", nodeNames[nodeID])}
+				return errDeployRetry{msg: fmt.Sprintf("node %s is no longer granted to this organisation; deploy again", nodeNames[nodeID])}
 			}
 		}
 		// Another organisation's deploy committed since the check above may
@@ -498,7 +502,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return err
 		}
 		if ingressNodeID(cur, plat) != ingID {
-			return errDeployRetry{fmt.Sprintf("the ingress node changed while app %s was deploying; deploy again", app)}
+			return errDeployRetry{msg: fmt.Sprintf("the ingress node changed while app %s was deploying; deploy again", app)}
 		}
 		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes, ingID)
 		if err != nil {
@@ -531,7 +535,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return err
 			}
 			if latest != rd.specVersion {
-				return errDeployRetry{"the app changed since the redeploy was planned; try again"}
+				return errDeployRetry{msg: "the app changed since the redeploy was planned; try again", code: CodePlanChanged}
 			}
 		}
 		// The box's platform under the settings as they are now (the
@@ -561,7 +565,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return err
 		}
 		if !sameRecorded(namesRead, namesNow) {
-			return errDeployRetry{fmt.Sprintf("the names of app %s changed while it was deploying (its containers are being renamed); deploy again", app)}
+			return errDeployRetry{msg: fmt.Sprintf("the names of app %s changed while it was deploying (its containers are being renamed); deploy again", app)}
 		}
 		version, err := txs.PutSpec(ctx, app, []byte(req.Spec), digest)
 		if err != nil {
@@ -575,7 +579,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 		var dup errDuplicateName
 		if gens, err = s.replaceFragments(ctx, txs, tx, app, depID, frags, in); errors.Is(err, errGrantsMoved) {
-			return errDeployRetry{fmt.Sprintf("the composition of a node of app %s changed while it was deploying; deploy again", app)}
+			return errDeployRetry{msg: fmt.Sprintf("the composition of a node of app %s changed while it was deploying; deploy again", app)}
 		} else if errors.As(err, &dup) {
 			// The name is this app's own; the other holder is never named.
 			node := nodeNames[dup.node]
@@ -619,7 +623,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	var forbidden errDeployForbidden
 	switch {
 	case errors.As(err, &retry):
-		return failKind(KindConflict, retry.msg)
+		code := retry.code
+		if code == "" {
+			code = CodeRetry
+		}
+		return failCode(KindConflict, code, retry.msg)
 	case errors.As(err, &conflict):
 		return failKind(KindConflict, conflict.msg)
 	case errors.As(err, &forbidden):

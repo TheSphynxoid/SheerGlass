@@ -20,6 +20,9 @@ import (
 type Error struct {
 	Status  int
 	Message string
+	// Code is the answer's error code (Code*); "" from a server older
+	// than error codes.
+	Code string
 	// held is the approval a 403 approval_required names.
 	held *heldAnswer
 }
@@ -185,7 +188,23 @@ func (c *Client) finish(resp *http.Response, method, path string, out any) (bool
 
 func seg(s string) string { return url.PathEscape(s) }
 
-// responseError reads a non-2xx answer's {"error": ...} body.
+// CodeOf is err's error code: a server answer's (*Error), or a service
+// method's (*ServiceError, its kind's general code when it names none);
+// "" for any other error, and for an answer from a server older than error
+// codes.
+func CodeOf(err error) string {
+	var ae *Error
+	if errors.As(err, &ae) {
+		return ae.Code
+	}
+	var se *ServiceError
+	if errors.As(err, &se) {
+		return se.code()
+	}
+	return ""
+}
+
+// responseError reads a non-2xx answer's {"error": ..., "code": ...} body.
 func responseError(resp *http.Response) *Error {
 	var eb struct {
 		ErrorBody
@@ -196,8 +215,11 @@ func responseError(resp *http.Response) *Error {
 	if json.Unmarshal(raw, &eb) != nil || eb.Error == "" {
 		eb.Error = http.StatusText(resp.StatusCode)
 	}
-	e := &Error{Status: resp.StatusCode, Message: eb.Error}
-	if resp.StatusCode == http.StatusForbidden && eb.Error == "approval_required" && eb.ApprovalID != "" {
+	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code}
+	// A server before error codes says approval_required in the error
+	// text alone.
+	held := eb.Code == CodeApprovalRequired || (eb.Code == "" && eb.Error == "approval_required")
+	if resp.StatusCode == http.StatusForbidden && held && eb.ApprovalID != "" {
 		e.held = &heldAnswer{ID: eb.ApprovalID, URL: eb.ApprovalURL}
 	}
 	return e

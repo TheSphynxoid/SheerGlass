@@ -329,9 +329,7 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 		}
 		m.HandleFunc(rt.pattern, h)
 	}
-	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not found")
-	})
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { unknownRoute(w) })
 	s.mux = m
 	return s
 }
@@ -697,21 +695,32 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeError sends {"error": msg}. Callers never put secret values in msg.
-func writeError(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, ErrorBody{Error: msg})
+// writeError sends {"error": msg, "code": ...} with status's general code.
+// Callers never put secret values in msg.
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeErrorCode(w, status, statusCode(status), msg)
+}
+
+// writeErrorCode is writeError with a specific code (Code*).
+func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, ErrorBody{Error: msg, Code: code})
 }
 
 // serviceError answers a service method's error (ErrorStatus).
 func serviceError(w http.ResponseWriter, err error) {
-	code, msg := ErrorStatus(err)
-	writeError(w, code, msg)
+	status, body := errorAnswer(err)
+	writeJSON(w, status, body)
 }
 
 // internalError hides store and other internal details from the client.
 func internalError(w http.ResponseWriter, err error) {
 	log.Printf("sheerglassd: api: %v", err)
 	writeError(w, http.StatusInternalServerError, "internal error")
+}
+
+// unknownRoute answers a path this listener serves no route for.
+func unknownRoute(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusNotFound, CodeUnknownRoute, "not found")
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {

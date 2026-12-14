@@ -992,8 +992,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
 ```
 
 - **A held request** answers `403` with
-  `{"error":"approval_required","approval_id":"…","approval_url":"…"}` (no
-  `WWW-Authenticate`). A hold waits 15 minutes; one grant has at most 20
+  `{"error":"approval_required","code":"approval_required","approval_id":"…","approval_url":"…"}`
+  (no `WWW-Authenticate`). A hold waits 15 minutes; one grant has at most 20
   waiting. The person opens `approval_url` (the Approvals page), enters a
   code from their authenticator (one code covers 5 minutes), and approves or
   denies. Only the grant's own person decides; an agent never does.

@@ -363,9 +363,26 @@ func (k Kind) status() int {
 type ServiceError struct {
 	Kind    Kind
 	Message string
+	// Code is the error's specific code (Code*), when a caller acts on
+	// the difference from its kind's general one; "" for the general one.
+	Code string
 }
 
 func (e *ServiceError) Error() string { return e.Message }
+
+// code is what e's answer carries: its specific code, or its kind's
+// general one.
+func (e *ServiceError) code() string {
+	if e.Code != "" {
+		return e.Code
+	}
+	return statusCode(e.Kind.status())
+}
+
+// serviceErrCode is serviceErr with a specific code.
+func serviceErrCode(k Kind, code, format string, args ...any) error {
+	return &ServiceError{Kind: k, Code: code, Message: fmt.Sprintf(format, args...)}
+}
 
 func serviceErr(k Kind, format string, args ...any) error {
 	return &ServiceError{Kind: k, Message: fmt.Sprintf(format, args...)}
@@ -377,14 +394,21 @@ func serviceErr(k Kind, format string, args ...any) error {
 // logged and gives 500 "internal error", so internal details never reach
 // the client.
 func ErrorStatus(err error) (status int, message string) {
+	status, body := errorAnswer(err)
+	return status, body.Error
+}
+
+// errorAnswer is ErrorStatus with the answer's whole body, its code
+// included.
+func errorAnswer(err error) (int, ErrorBody) {
 	var se *ServiceError
 	if errors.As(err, &se) {
 		if code := se.Kind.status(); code != http.StatusInternalServerError {
-			return code, se.Message
+			return code, ErrorBody{Error: se.Message, Code: se.code()}
 		}
 	}
 	log.Printf("sheerglassd: api: %v", err)
-	return http.StatusInternalServerError, "internal error"
+	return http.StatusInternalServerError, ErrorBody{Error: "internal error", Code: CodeInternal}
 }
 
 // IsUnauthenticated reports whether err is Authenticate refusing the token
