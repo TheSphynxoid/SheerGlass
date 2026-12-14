@@ -124,8 +124,11 @@ These come before everything else in this guide.
   Each API route needs a permission (see Permissions and roles below), on
   the app it names or at organisation scope, or the operator flag for
   `POST /v1/update`, `POST /v1/upgrades`, `POST /v1/join-tokens` and
-  `POST /v1/platform/invites`; the output of a run given secrets needs
-  `secrets.read` too. A token has the permissions of its scopes within its
+  `POST /v1/platform/invites`; a run whose env holds secrets (given with
+  `--secret`, or its service's own: its `secrets:` and env from a secret or
+  a database url) needs `secrets.read` too, to start by hand and to read
+  its output. A job started from its spec needs it only for the job's own
+  `secrets:`. A token has the permissions of its scopes within its
   creator's access (see Token scopes below), and the legacy owner token of
   an older box holds them all. A token without one gets 403 naming the
   permission, and a refused change (anything beyond reading) is audited as

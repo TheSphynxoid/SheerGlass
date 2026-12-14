@@ -1055,13 +1055,13 @@ func TestRunStartedIsIdempotentAndLate(t *testing.T) {
 	wantStatus(t, f.node.RunStarted(ctx, f.nodeID, info.ID), http.StatusConflict)
 }
 
-// A run given secrets needs secrets.read to read its output; one without
-// needs only logs.read.
+// A run given secrets needs secrets.read to read its output; one of a
+// service that holds none, given none, needs only logs.read.
 func TestRunOutputWithSecretsNeedsSecrets(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
 	withSecrets := fetchAndStart(t, f)
-	plain, err := f.owner.StartRun(ctx, "galerie", RunRequest{Service: "api", Command: []string{"true"}})
+	plain, err := f.owner.StartRun(ctx, "galerie", RunRequest{Service: "web", Command: []string{"true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
