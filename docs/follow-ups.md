@@ -437,6 +437,13 @@ listed.
   stop being published (their records and routes stay), as the default
   organisation's own do. Fix, if it matters: warn in that save when hosts
   are assigned.
+- **The audit chain is not anchored.** Each entry's hash covers the one
+  before it with plain SHA-256 and no key, and nothing records the head
+  outside the database. `audit --verify` finds an entry changed or removed
+  through SheerGlass, but someone who can write the database can rewrite
+  entries and recompute every hash after them unseen. Fix: send the head
+  hash off the box (the state backup target, or a signed note) at each
+  backup, and have `--verify` compare against the newest one.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no

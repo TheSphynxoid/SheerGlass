@@ -36,6 +36,9 @@ refused regardless. `sheerglass upgrade` without `--ssh` (the box upgrades
 itself) has no such flag: it only installs a release newer than the
 running one, and going back is `sheerglass rollback`.
 
+A release adds its row to the table below and names itself in the README's
+**Status** line, in the same commit (`internal/docs` checks the two agree).
+
 Released so far:
 
 | Version | What |
