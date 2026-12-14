@@ -157,6 +157,8 @@ type AppProps struct {
 	Jobs []JobRow
 	Runs []RunRow
 	Run  *RunView
+	// Actions: the app's own menu (Rename, Move) for whoever may use it.
+	Actions AppActions
 }
 
 // The app's sections, each at /apps/{app}/<key> (the overview at
@@ -252,9 +254,9 @@ func appPath(app, rest string) string { return "/apps/" + url.PathEscape(app) + 
 templ App(p AppProps) {
 	@components.Layout(p.Layout) {
 		if p.Section == SecOverview || p.Section == "" {
-			@components.PageHeader(p.Name, "spec v"+strconv.Itoa(p.SpecVersion))
+			@AppHeader(p, "spec v"+strconv.Itoa(p.SpecVersion))
 		} else {
-			@components.PageHeader(p.Name, SectionLabel(p.Section))
+			@AppHeader(p, SectionLabel(p.Section))
 		}
 		switch p.Section {
 			case SecDeployments:

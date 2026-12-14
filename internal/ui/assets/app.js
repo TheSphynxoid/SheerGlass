@@ -217,6 +217,14 @@
     if (slot && slot.firstChild) slot.replaceChildren();
   });
 
+  // A form marked data-clears="id" (the Move dialog's) empties that
+  // element when edited: a plan shown is always the plan of the fields.
+  document.addEventListener("input", function (e) {
+    var form = e.target.closest && e.target.closest("form[data-clears]");
+    var slot = form && document.getElementById(form.getAttribute("data-clears"));
+    if (slot && slot.firstChild) slot.replaceChildren();
+  });
+
   // Copy box: a button with data-copy="text" copies the text and says
   // Copied for a moment. The Clipboard API needs a secure context, which
   // plain HTTP on the tailnet is not, so fall back to a hidden textarea.

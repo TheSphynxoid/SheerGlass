@@ -149,3 +149,285 @@ templ PeoplePanel(p AppProps) {
 		<p class="panel-note">Roles are given and removed on the <a href="/members">Members</a> page.</p>
 	</section>
 }
+
+// OrgOption is an organisation an app may be moved into: its slug and
+// name.
+type OrgOption struct{ Slug, Name string }
+
+// AppActions are what the app page's own Actions menu offers: Rename to
+// a person with app.manage at organisation scope, Move to an operator
+// with app.move at organisation scope here and in at least one other
+// organisation (Targets). Move, when set, is the Move dialog shown open
+// (a page without scripts asked for a plan).
+type AppActions struct {
+	CanRename bool
+	Targets   []OrgOption
+	Move      *MoveDialogView
+}
+
+// MoveDialogView is the Move dialog: the targets, the form's last input
+// and, once asked for, the plan (or why there is none).
+type MoveDialogView struct {
+	App, CSRF string
+	Targets   []OrgOption
+	To, Name  string
+	Plan      *MovePlanView
+	Notice    *Notice
+	Open      bool
+}
+
+// MovePlanView is PlanMove's answer as the dialog shows it, every line
+// of it: the nodes granted, the host assignments, the access dropped in
+// the source (bindings, members removed, tokens, grants, invites,
+// approvals), the names of the secrets that follow (never a value), the
+// backups taken before the move and the warnings. Digest is what the
+// confirmation sends.
+type MovePlanView struct {
+	App, CSRF          string
+	To, ToName, Name   string
+	GrantNodes, Hosts  []string
+	Dropped, Secrets   []string
+	PreMoveSnapshots   int
+	Warnings           []string
+	Digest             string
+}
+
+// MoveDoneView is a committed move: the app's name before, the target
+// and the app's name there, how many secrets followed and whether its
+// nodes are still being composed.
+type MoveDoneView struct {
+	App, To, ToName, Name string
+	Secrets               int
+	Settling              bool
+	CSRF                  string
+}
+
+// has reports whether the app's Actions menu has an item.
+func (a AppActions) has() bool { return a.CanRename || len(a.Targets) > 0 }
+
+// AppHeader is the app page's title, and its Actions menu with the
+// Rename and Move dialogs for whoever may use them.
+templ AppHeader(p AppProps, sub string) {
+	<div class="page-head-row">
+		@components.PageHeader(p.Name, sub)
+		if p.Actions.has() {
+			<div class="page-head-actions">
+				@components.RowActions("app-actions-menu", "Actions for "+p.Name) {
+					if p.Actions.CanRename {
+						@components.ActionItem("app-rename", "Rename…")
+					}
+					if len(p.Actions.Targets) > 0 {
+						@components.ActionItem("app-move", "Move to another organisation…")
+					}
+				}
+			</div>
+		}
+	</div>
+	@SectionNotice(p.Notice, "app")
+	if p.Actions.CanRename {
+		@RenameDialog(p.Name, p.CSRF)
+	}
+	if len(p.Actions.Targets) > 0 {
+		if p.Actions.Move != nil {
+			@MoveDialog(*p.Actions.Move)
+		} else {
+			@MoveDialog(MoveDialogView{App: p.Name, CSRF: p.CSRF, Targets: p.Actions.Targets})
+		}
+	}
+}
+
+// RenameDialog renames the app in its organisation.
+templ RenameDialog(app, csrf string) {
+	@components.Dialog("app-rename", "Rename "+app) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(app, "/rename")) } hx-post={ appPath(app, "/rename") } hx-target="#app-rename-notice" hx-swap="innerHTML" hx-disabled-elt="find button">
+			<input type="hidden" name="csrf" value={ csrf }/>
+			<p class="modal-note">
+				The app takes the new name in this organisation, and its old name is free at once. Only records change:
+				no container is stopped, recreated or renamed, and its data, backups, logs and history stay with it.
+				Approvals waiting for it expire.
+			</p>
+			<label class="field">
+				<span class="label">New name</span>
+				<input class="input" type="text" name="name" required autocomplete="off" spellcheck="false" pattern="[a-z0-9][a-z0-9\-]*" placeholder={ app }/>
+			</label>
+			<div id="app-rename-notice" aria-live="polite"></div>
+			@components.DialogButtons("app-rename") {
+				<button type="submit" id="app-rename-submit" class="btn btn-primary">Rename</button>
+			}
+		</form>
+	}
+}
+
+// MoveDialog moves the app into another organisation: pick the target
+// (and a name), see the whole plan, then confirm that plan.
+templ MoveDialog(m MoveDialogView) {
+	<dialog id="app-move" class="modal" data-auto-open?={ m.Open } open?={ m.Open } aria-labelledby="app-move-h">
+		<div id="app-move-body" class="modal-body">
+			<h3 id="app-move-h" class="modal-title">Move { m.App } to another organisation</h3>
+			<p class="modal-note">
+				The app, its secrets, hosts and history move into the organisation you pick, on the same nodes. Only records
+				change: no container is stopped, recreated or renamed, and its data stays where it is. Nothing moves until
+				you confirm the plan.
+			</p>
+			<form class="dialog-form" method="get" action={ templ.SafeURL(appPath(m.App, "/move")) } hx-get={ appPath(m.App, "/move") } hx-target="#app-move-plan" hx-swap="innerHTML" hx-disabled-elt="find button" data-clears="app-move-plan">
+				<label class="field">
+					<span class="label">Organisation</span>
+					<select class="input" name="to" required>
+						for _, o := range m.Targets {
+							<option value={ o.Slug } selected?={ o.Slug == m.To }>{ o.Name } ({ o.Slug })</option>
+						}
+					</select>
+				</label>
+				<label class="field">
+					<span class="label">Name there (empty keeps { m.App })</span>
+					<input class="input" type="text" name="name" value={ m.Name } autocomplete="off" spellcheck="false" placeholder={ m.App }/>
+				</label>
+				<div class="modal-actions">
+					<button type="button" id="app-move-cancel" class="btn" data-close-dialog>Cancel</button>
+					<button type="submit" id="app-move-plan-show" class="btn">Show the plan</button>
+				</div>
+			</form>
+			<div id="app-move-plan" aria-live="polite">
+				@MovePlanSlot(m)
+			</div>
+		</div>
+	</dialog>
+}
+
+// MovePlanSlot is what the Move dialog shows under its form: the plan,
+// or why there is none.
+templ MovePlanSlot(m MoveDialogView) {
+	if m.Notice != nil {
+		@NoticeLine(*m.Notice)
+	}
+	if m.Plan != nil {
+		@MovePlan(*m.Plan)
+	}
+}
+
+// movePlanEmpty is a plan line with nothing in it.
+const movePlanEmpty = "none"
+
+// MovePlan is the whole plan of a move, then its confirmation: the
+// checkbox (required when the plan warns) and the button that sends the
+// plan's digest. Nothing is confirmed for the person.
+templ MovePlan(v MovePlanView) {
+	<div class="move-plan" data-move-plan data-autofocus tabindex="-1">
+		<h4 class="sub-title">What moving { v.App } into { v.ToName } does</h4>
+		<table class="tbl move-plan-tbl">
+			<tbody>
+				<tr>
+					<th scope="row">Name in { v.To }</th>
+					<td><code>{ v.Name }</code></td>
+				</tr>
+				<tr>
+					<th scope="row">Nodes granted to { v.To }</th>
+					<td>@planLines(v.GrantNodes)</td>
+				</tr>
+				<tr>
+					<th scope="row">Hosts</th>
+					<td>@planLines(v.Hosts)</td>
+				</tr>
+				<tr>
+					<th scope="row">Access dropped here</th>
+					<td>@planLines(v.Dropped)</td>
+				</tr>
+				<tr>
+					<th scope="row">Secrets that follow (names)</th>
+					<td>@planLines(v.Secrets)</td>
+				</tr>
+				<tr>
+					<th scope="row">Backups from before the move</th>
+					<td>
+						if v.PreMoveSnapshots == 0 {
+							<span class="cell-muted">none recorded</span>
+						} else {
+							{ strconv.Itoa(v.PreMoveSnapshots) } stay in this organisation's repositories
+						}
+						<div class="cell-sub cell-muted">
+							Restoring one is a manual operator step: see
+							<a class="link" href="/docs/install.md">"Restoring a backup from before a move"</a> in docs/install.md.
+						</div>
+					</td>
+				</tr>
+			</tbody>
+		</table>
+		if len(v.Warnings) > 0 {
+			@components.Banner(components.BannerWarn, "Warnings", nil) {
+				<ul class="changes">
+					for _, w := range v.Warnings {
+						<li>{ w }</li>
+					}
+				</ul>
+			}
+		}
+		<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(v.App, "/move")) } hx-post={ appPath(v.App, "/move") } hx-target="#app-move-body" hx-swap="innerHTML" hx-disabled-elt="find button">
+			<input type="hidden" name="csrf" value={ v.CSRF }/>
+			<input type="hidden" name="to" value={ v.To }/>
+			<input type="hidden" name="name" value={ v.Name }/>
+			<input type="hidden" name="plan" value={ v.Digest }/>
+			if len(v.Warnings) > 0 {
+				<label class="check">
+					<input type="checkbox" name="understand" value="yes" required/>
+					<span>I understand the warnings above</span>
+				</label>
+			}
+			<div id="app-move-notice" aria-live="polite"></div>
+			<div class="modal-actions">
+				<button type="button" class="btn" data-close-dialog>Cancel</button>
+				<button type="submit" id="app-move-confirm" class="btn btn-primary">
+					if v.Name != v.App {
+						Move { v.App } to { v.To } as { v.Name }
+					} else {
+						Move { v.App } to { v.To }
+					}
+				</button>
+			</div>
+		</form>
+	</div>
+}
+
+// planLines is one line of the plan per entry, or "none".
+templ planLines(xs []string) {
+	if len(xs) == 0 {
+		<span class="cell-muted">{ movePlanEmpty }</span>
+	} else {
+		for _, x := range xs {
+			<div><code>{ x }</code></div>
+		}
+	}
+}
+
+// MoveDone is a committed move: the app is no longer in this
+// organisation, so nothing of it is read here again; the way on is the
+// target organisation.
+templ MoveDone(v MoveDoneView) {
+	<h3 class="modal-title" data-autofocus tabindex="-1">{ v.App } moved to { v.ToName }</h3>
+	<div role="status">
+		<p class="panel-note">
+			{ v.App } is now <b>{ v.Name }</b> in { v.ToName } ({ v.To }). { strconv.Itoa(v.Secrets) } secrets followed it.
+		</p>
+		if v.Settling {
+			<p class="panel-note">Its nodes are still being composed with the new records; it settles on its own shortly.</p>
+		}
+		<p class="panel-note">It is no longer in this organisation: switch to { v.ToName } to see it.</p>
+	</div>
+	<div class="modal-actions">
+		<a class="btn" href="/apps">Back to the apps here</a>
+		<form class="contents" method="post" action="/org/switch">
+			<input type="hidden" name="csrf" value={ v.CSRF }/>
+			<input type="hidden" name="org" value={ v.To }/>
+			<button type="submit" id="app-move-switch" class="btn btn-primary">Switch to { v.ToName }</button>
+		</form>
+	</div>
+}
+
+// MoveDonePage is a committed move answered without scripts.
+templ MoveDonePage(l components.LayoutProps, v MoveDoneView) {
+	@components.Layout(l) {
+		@components.PageHeader(v.App+" moved", v.ToName)
+		<section class="panel">
+			@MoveDone(v)
+		</section>
+	}
+}

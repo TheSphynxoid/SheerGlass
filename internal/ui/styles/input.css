@@ -355,6 +355,38 @@
     font-size: 12px;
     color: var(--color-muted);
   }
+  /* An app's page: its title, and its own Actions menu at the right. */
+  .page-head-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  /* A move's plan: one row per kind of change, its label on the left. */
+  .move-plan {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .move-plan:focus {
+    outline: none;
+  }
+  .move-plan-tbl th {
+    width: 34%;
+    padding: 8px 12px 8px 0;
+    text-align: left;
+    vertical-align: top;
+    font-weight: 500;
+    font-size: 13px;
+    color: var(--color-muted);
+  }
+  .move-plan-tbl td code {
+    overflow-wrap: break-word;
+  }
+  .move-plan .modal-actions {
+    flex-wrap: wrap;
+  }
 
   /* ---------- menus ---------- */
 

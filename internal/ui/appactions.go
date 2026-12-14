@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -227,4 +229,207 @@ func (u *UI) redeploy(w http.ResponseWriter, r *http.Request, q *request) {
 	res, err := u.svc.Redeploy(r.Context(), u.actor(q), app, api.RedeployRequest{DeploymentID: formValue(r, "deployment_id")})
 	u.appAnswer(w, r, q, app, answered{section: secDeployments, errTo: "#redeploy-notice",
 		note: fmt.Sprintf("Redeploying as %s.", res.DeploymentID)}, err)
+}
+
+// Renaming and moving an app (its page's own Actions menu). Rename is
+// offered to a person holding app.manage at organisation scope; Move to an
+// operator holding app.move at organisation scope here and in another
+// organisation. The service refuses anyone else whatever the page offers.
+
+// secApp is the notice place under the app page's title.
+const secApp = "app"
+
+// appActions are what the app page's Actions menu offers q's actor.
+func (u *UI) appActions(ctx context.Context, q *request) pages.AppActions {
+	return pages.AppActions{CanRename: q.actor.HoldsAll(authz.SetOf(authz.AppManage)), Targets: u.moveTargets(ctx, q)}
+}
+
+// moveTargets are the organisations q's actor may move an app into: for an
+// operator holding app.move here, each other organisation of the account
+// where it holds app.move at organisation scope too (the owner's role);
+// none for anyone else.
+func (u *UI) moveTargets(ctx context.Context, q *request) []pages.OrgOption {
+	a := q.actor
+	need := authz.SetOf(authz.AppMove)
+	if !a.Operator || !a.HoldsAll(need) {
+		return nil
+	}
+	orgs, err := u.svc.AccountOrgs(ctx, q.sess.AccountID)
+	if err != nil {
+		log.Printf("sheerglassd: ui: organisations to move into: %v", err)
+		return nil
+	}
+	var out []pages.OrgOption
+	for _, o := range orgs {
+		if o.ID == a.Org {
+			continue
+		}
+		there, err := u.svc.SessionActor(ctx, q.sess.AccountID, o.ID)
+		if err != nil || !there.HoldsAll(need) {
+			continue
+		}
+		out = append(out, pages.OrgOption{Slug: o.Slug, Name: o.Name})
+	}
+	return out
+}
+
+// appRefused answers a refused rename or move: htmx gets the refusal in
+// the dialog (at to), a plain post the app page with it under the title.
+func (u *UI) appRefused(w http.ResponseWriter, r *http.Request, q *request, app, to string, err error) {
+	code, _ := api.ErrorStatus(err)
+	if code == http.StatusInternalServerError {
+		log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
+	}
+	n := appNotice(secApp, err)
+	if isHTMX(r) {
+		w.Header().Set("HX-Retarget", to)
+		w.Header().Set("HX-Reswap", "innerHTML")
+		render(w, r, code, pages.NoticeLine(n))
+		return
+	}
+	p, perr := u.appProps(r, q, app, pages.SecOverview)
+	if perr != nil {
+		appFailed(w, perr)
+		return
+	}
+	p.Notice = &n
+	render(w, r, code, pages.App(p))
+}
+
+// renameApp renames the app (form: name) and goes to its page under the
+// new name.
+func (u *UI) renameApp(w http.ResponseWriter, r *http.Request, q *request) {
+	app := r.PathValue("app")
+	res, err := u.svc.RenameApp(r.Context(), u.actor(q), app, api.RenameRequest{Name: formValue(r, "name")})
+	if err != nil {
+		u.appRefused(w, r, q, app, "#app-rename-notice", err)
+		return
+	}
+	redirect(w, r, pages.SectionPath(res.To, pages.SecOverview))
+}
+
+// movePage is the Move dialog: with to set (?to=&name=), the plan of
+// moving the app there (PlanMove), every line of it, with the confirmation
+// carrying its digest. htmx gets the plan (or the refusal) alone; a page
+// without scripts the app page with the dialog open. Nothing is written.
+func (u *UI) movePage(w http.ResponseWriter, r *http.Request, q *request) {
+	ctx := r.Context()
+	app, to, name := r.PathValue("app"), strings.TrimSpace(r.URL.Query().Get("to")), strings.TrimSpace(r.URL.Query().Get("name"))
+	m := pages.MoveDialogView{App: app, CSRF: q.csrf(), Targets: u.moveTargets(ctx, q), To: to, Name: name, Open: true}
+	code := http.StatusOK
+	switch {
+	case to != "":
+		plan, err := u.svc.PlanMove(ctx, q.actor, app, api.MoveRequest{To: to, Name: name})
+		if err != nil {
+			code, _ = api.ErrorStatus(err)
+			if code == http.StatusInternalServerError {
+				log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
+			}
+			n := appNotice(secApp, err)
+			m.Notice = &n
+			break
+		}
+		m.Plan = movePlanView(plan, m.Targets, q.csrf())
+	case len(m.Targets) == 0:
+		m.Notice = &pages.Notice{Section: secApp, Message: "There is no organisation to move this app into: a move needs the operator flag and the owner role (app.move) here and in the other organisation."}
+	}
+	if isHTMX(r) {
+		if code >= 400 {
+			w.Header().Set("HX-Retarget", "#app-move-plan")
+			w.Header().Set("HX-Reswap", "innerHTML")
+		}
+		render(w, r, code, pages.MovePlanSlot(m))
+		return
+	}
+	p, err := u.appProps(r, q, app, pages.SecOverview)
+	if err != nil {
+		appFailed(w, err)
+		return
+	}
+	if len(m.Targets) == 0 {
+		// The dialog needs a target to offer; the reason goes under the title.
+		p.Notice = m.Notice
+		if p.Notice == nil {
+			p.Notice = &pages.Notice{}
+		}
+		p.Notice.Section = secApp
+		render(w, r, code, pages.App(p))
+		return
+	}
+	p.Actions.Move = &m
+	render(w, r, code, pages.App(p))
+}
+
+// movePlanView is plan as the Move dialog shows it.
+func movePlanView(plan api.MovePlan, targets []pages.OrgOption, csrf string) *pages.MovePlanView {
+	v := &pages.MovePlanView{App: plan.App, CSRF: csrf, To: plan.To, ToName: plan.To, Name: plan.Name,
+		GrantNodes: plan.GrantNodes, Dropped: plan.Dropped, Secrets: plan.Secrets,
+		PreMoveSnapshots: plan.PreMoveSnapshots, Warnings: plan.Warnings, Digest: plan.Digest}
+	for _, t := range targets {
+		if t.Slug == plan.To {
+			v.ToName = t.Name
+		}
+	}
+	for _, h := range plan.Hosts {
+		v.Hosts = append(v.Hosts, h.Host+": "+hostChangeWord(h.Action, plan.To))
+	}
+	return v
+}
+
+// hostChangeWord says what a move does to a host's assignment.
+func hostChangeWord(action, to string) string {
+	switch action {
+	case api.HostAssign:
+		return "assigned to " + to
+	case api.HostReassign:
+		return "reassigned to " + to
+	case api.HostUnassign:
+		return "unassigned (back to the default organisation)"
+	}
+	return action
+}
+
+// moveUnderstand is the refusal of a confirmation whose plan warns and
+// whose "I understand" box is not ticked.
+const moveUnderstand = "the plan has warnings: tick \"I understand\" to confirm it; nothing was moved"
+
+// moveApp carries out the plan the person confirmed (form: to, name, plan,
+// and understand when the plan warns). The app is then in the target, so
+// the answer is the result alone, with the way to the target: the app is
+// never read again through this organisation.
+func (u *UI) moveApp(w http.ResponseWriter, r *http.Request, q *request) {
+	ctx := r.Context()
+	app := r.PathValue("app")
+	req := api.MoveRequest{To: formValue(r, "to"), Name: formValue(r, "name"), Plan: formValue(r, "plan")}
+	if formValue(r, "understand") != "yes" {
+		// The box is required only when the plan warns: read whether it does.
+		plan, err := u.svc.PlanMove(ctx, q.actor, app, api.MoveRequest{To: req.To, Name: req.Name})
+		if err != nil {
+			u.appRefused(w, r, q, app, "#app-move-notice", err)
+			return
+		}
+		if len(plan.Warnings) > 0 {
+			u.appRefused(w, r, q, app, "#app-move-notice", &api.ServiceError{Kind: api.KindInvalid, Message: moveUnderstand})
+			return
+		}
+	}
+	res, err := u.svc.MoveApp(ctx, u.actor(q), app, req)
+	if err != nil {
+		u.appRefused(w, r, q, app, "#app-move-notice", err)
+		return
+	}
+	v := pages.MoveDoneView{App: res.App, To: res.To, ToName: res.To, Name: res.Name, Secrets: res.Secrets,
+		Settling: res.State != "", CSRF: q.csrf()}
+	if orgs, err := u.svc.AccountOrgs(ctx, q.sess.AccountID); err == nil {
+		for _, o := range orgs {
+			if o.Slug == res.To {
+				v.ToName = o.Name
+			}
+		}
+	}
+	if isHTMX(r) {
+		render(w, r, http.StatusOK, pages.MoveDone(v))
+		return
+	}
+	render(w, r, http.StatusOK, pages.MoveDonePage(u.shell(r, q, res.App+" moved", "apps"), v))
 }

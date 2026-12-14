@@ -20,7 +20,7 @@ import (
 // route with an app: in its path ({app}), its query (?app=) or its form
 // (app=). noApp names why a route takes no app at all.
 type uiAppCase struct {
-	in    string // "path", "query" or "form"
+	in    string // "path", "query", "form" or "orgpath"
 	noApp string
 }
 
@@ -64,6 +64,10 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 	client := f.signInAs(t, dee)
 
 	path, query, form := uiAppCase{in: "path"}, uiAppCase{in: "query"}, uiAppCase{in: "form"}
+	// An organisation act on the app its path names (rename, move): the
+	// member is refused at organisation scope before the app is looked
+	// at, with one answer for x, y and an unknown app.
+	orgPath := uiAppCase{in: "orgpath"}
 	public := uiAppCase{noApp: "before sign-in: no session, no app"}
 	session := uiAppCase{noApp: "the session or account itself"}
 	member := uiAppCase{noApp: "a member's own credentials, agents or approvals: no app in the request"}
@@ -101,6 +105,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /apps/{app}/redeploy/preview": path, "POST /apps/{app}/redeploy": path,
 		"POST /apps/{app}/domains/preview": path, "POST /apps/{app}/domains": path, "POST /apps/{app}/domains/reset": path,
 		"POST /apps/{app}/jobs/{job}/run": path, "POST /apps/{app}/runs/{id}/stop": path,
+		"POST /apps/{app}/rename": orgPath, "GET /apps/{app}/move": orgPath, "POST /apps/{app}/move": orgPath,
 		"POST /checklist/{item}/dismiss": org, "POST /checklist/{item}/restore": org, "POST /recovery-key/confirm": org,
 		"GET /nodes": org, "POST /nodes/join-token": org,
 		"POST /backups/run": form, "POST /backups/check": form,
@@ -182,6 +187,21 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		}
 		ucode, ubody := call(pattern, cs, unknownApp)
 		ycode, ybody := call(pattern, cs, "y")
+		if cs.in == "orgpath" {
+			xcode, xbody := call(pattern, cs, "x")
+			if ucode != http.StatusForbidden || !strings.Contains(ubody, "at organisation scope") {
+				t.Errorf("%s on an unknown app = %d %q, want 403 at organisation scope", pattern, ucode, ubody)
+			}
+			for app, got := range map[string]struct {
+				code int
+				body string
+			}{"x": {xcode, xbody}, "y": {ycode, ybody}} {
+				if want := strings.ReplaceAll(ubody, unknownApp, app); got.code != ucode || got.body != want {
+					t.Errorf("%s on %s = %d %q, want %d %q as for an unknown app", pattern, app, got.code, got.body, ucode, want)
+				}
+			}
+			continue
+		}
 		if want := strings.ReplaceAll(ubody, unknownApp, "y"); ycode != ucode || ybody != want {
 			t.Errorf("%s on y = %d %q, want %d %q as for an unknown app", pattern, ycode, ybody, ucode, want)
 		}

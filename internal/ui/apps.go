@@ -162,6 +162,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	p := pages.AppProps{Layout: u.shell(r, q, title, "apps"), Section: sec, Name: app, CSRF: q.csrf(), SpecVersion: d.SpecVersion,
 		Domain: strings.Join(d.Domains, ", "), Node: d.Node, Telemetry: telemetry}
 	p.Layout.Context = pages.AppNav(app, sec)
+	p.Actions = u.appActions(ctx, q)
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
 	if p.Domain == "" {
 		p.Domain = "—"

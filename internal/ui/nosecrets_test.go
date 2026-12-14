@@ -52,6 +52,7 @@ var readRoutes = map[string]string{
 	"GET /apps/{app}/events":       "/apps/galerie/events",
 	"GET /apps/{app}/logs/stream":  "/apps/galerie/logs/stream?service=api&since=1h",
 	"GET /apps/{app}/metrics.json": "/apps/galerie/metrics.json?range=1h",
+	"GET /apps/{app}/move":         "/apps/galerie/move",
 	"GET /audit":                   "/audit",
 	"GET /logs":                    "/logs",
 	"GET /logs/stream":             "/logs/stream?app=galerie&since=1h",
@@ -82,6 +83,7 @@ var readRoutes = map[string]string{
 // moreReadPaths are further samples of routes in readRoutes that the sweep
 // also reads: every settings group, since each shows different values.
 var moreReadPaths = map[string][]string{
+	"GET /apps/{app}/move":  {"/apps/galerie/move?to=nosuch&name=perline"},
 	"GET /settings/{group}": {"/settings/general", "/settings/ingress", "/settings/backups", "/settings/telemetry", "/settings/sizes"},
 }
 
@@ -457,11 +459,15 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/redeploy":         {form: url.Values{"deployment_id": {"no-such-deployment"}}},
 		"POST /dns/delete":                  {form: url.Values{"zone": {"no-such-zone"}, "id": {cf}, "confirm": {"yes"}}},
 		// A host is not a secret, so none is typed in: an unknown service.
-		"POST /apps/{app}/domains/preview":      {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
-		"POST /apps/{app}/domains":              {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/domains/reset":        {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/jobs/{job}/run":       {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
-		"POST /apps/{app}/runs/{id}/stop":       {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/domains/preview": {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
+		"POST /apps/{app}/domains":         {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/domains/reset":   {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/jobs/{job}/run":  {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
+		// An app's name is not a secret (a refusal may quote it), so none is
+		// typed in: a name that is no app name, an unknown organisation.
+		"POST /apps/{app}/rename":               {form: url.Values{"name": {"Not A Name!"}}},
+		"POST /apps/{app}/move":                 {form: url.Values{"to": {"nosuch"}, "plan": {"sha256:x"}, "understand": {"yes"}}},
 		"POST /recovery-key/confirm":            {none: "it takes no input, and confirming again succeeds"},
 		"POST /members/{account}/access":        {form: url.Values{"role": {"emperor"}}},
 		"POST /members/{account}/access/remove": {form: url.Values{"confirm": {"yes"}, "app": {"nosuch"}}},

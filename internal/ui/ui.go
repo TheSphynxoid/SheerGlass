@@ -284,6 +284,13 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/domains/reset", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetDomain},
 	{Route{http.MethodPost, "/apps/{app}/jobs/{job}/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).runJob},
 	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead), (*UI).stopRun},
+	// Renaming and moving an app: organisation acts (a rename frees and
+	// takes a name in the whole organisation; a move needs app.move here,
+	// and the service checks the operator flag and the target). A refusal
+	// without scripts answers with the app page.
+	{Route{http.MethodPost, "/apps/{app}/rename", api.ClassPublic}, action, needsOrg(authz.AppManage, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).renameApp},
+	{Route{http.MethodGet, "/apps/{app}/move", api.ClassPublic}, page, needsOrg(authz.AppMove, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).movePage},
+	{Route{http.MethodPost, "/apps/{app}/move", api.ClassPublic}, action, needsOrg(authz.AppMove, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).moveApp},
 	{Route{http.MethodPost, "/checklist/{item}/dismiss", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead), (*UI).dismissChecklist},
 	{Route{http.MethodPost, "/checklist/{item}/restore", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead), (*UI).restoreChecklist},
 	{Route{http.MethodPost, "/recovery-key/confirm", api.ClassPrivate}, action, needsOrg(authz.OrgWrite, authz.AppRead, authz.OrgRead), (*UI).confirmRecoveryKey},

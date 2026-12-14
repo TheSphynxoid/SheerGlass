@@ -1293,6 +1293,14 @@ target before you confirm.
 After either, change the spec's `name:` to the new name before the next
 deploy; a deploy under the old name makes a new app.
 
+In the web UI both are in the app page's Actions menu, shown only to whoever
+may use them: Rename to a person with `app.manage` on the organisation,
+Move to an operator who owns this organisation and another. The Move dialog
+shows the whole plan before its confirmation, which sends that plan's
+digest; when the plan warns, the "I understand" box must be ticked. After a
+move the dialog offers to switch to the target organisation, where the app
+now is.
+
 ### Operators: the platform
 
 ```sh

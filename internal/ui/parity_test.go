@@ -116,6 +116,12 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/account/join", APIHandler: "handleJoinOrg", CLI: "accept-invite"},
 	{UIRoute: "POST /orgs", UIHandler: "createOrg", ServiceMethod: "CreateOrg",
 		APIRoute: "POST /v1/orgs", APIHandler: "handleCreateOrg", CLI: "orgs create"},
+	// Last: a valid rename or move in the no-secrets sweep takes galerie
+	// away from the rows after it.
+	{UIRoute: "POST /apps/{app}/rename", UIHandler: "renameApp", ServiceMethod: "RenameApp",
+		APIRoute: "POST /v1/apps/{app}/rename", APIHandler: "handleRenameApp", CLI: "apps rename"},
+	{UIRoute: "POST /apps/{app}/move", UIHandler: "moveApp", ServiceMethod: "MoveApp",
+		APIRoute: "POST /v1/apps/{app}/move", APIHandler: "handleMoveApp", CLI: "apps move"},
 }
 
 // parityExempt are the state-changing UI routes that are not service
@@ -156,6 +162,10 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/domains/reset":   {"service": {"caddy"}, "confirm": {"yes"}},
 	"POST /apps/{app}/jobs/{job}/run":  {"confirm": {"yes"}},
 	"POST /apps/{app}/runs/{id}/stop":  {"confirm": {"yes"}},
+	"POST /apps/{app}/rename":          {"name": {"perline"}},
+	// The fixture has no second organisation: the move is refused, and its
+	// answer still must not carry a secret.
+	"POST /apps/{app}/move": {"to": {"acme"}, "name": {"perline"}, "plan": {"sha256:x"}, "understand": {"yes"}},
 	// An unknown member: the page answers with its refusal, and no member
 	// changes.
 	"POST /members/{account}/access":        {"role": {"viewer"}},
