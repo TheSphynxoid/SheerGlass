@@ -273,6 +273,12 @@ listed.
 - **The restic version is only logged.** An agent with a restic older than
   0.16 warns at start; the control plane does not know. Fix: report it with
   the node's facts and warn in `sheerglass status`.
+- **A node does its backup work one job at a time.** A tick runs database
+  dumps before volumes and queued imports and full checks after the
+  scheduled work, but an import, full check or first off-box upload that
+  is already running holds back every dump due while it runs, until it
+  ends. Fix: two lanes (database jobs, volume jobs and imports), with the
+  scheduler's state behind a lock and one lock per repository for prune.
 - **The recovery key's restic key is never removed.** Rotating the master
   key (not possible today) would leave the old derived key on the state
   repository. Fix: remove it with `restic key remove` when rotation lands.
