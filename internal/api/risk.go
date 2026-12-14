@@ -698,11 +698,61 @@ func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 }
 
 // setSecretRule holds the secrets of the platform itself (the tunnel token,
-// backup passwords) and any copy of another secret ({"from":...}: pipes.go).
+// backup passwords), any copy of another secret ({"from":...}: pipes.go),
+// and a new value for a secret the app already holds or its spec names: a
+// secret can be a destination (a database URL, a mail host, a webhook), so
+// a new value could send the app's other secrets elsewhere, as an env value
+// could (envRule). A first value of a secret nothing names yet stays free.
 // The value is a secret field.
-func setSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	return secretWriteRule(req, req.Path["app"], req.Path["app"] == backup.PlatformApp,
-		"set the secret "+req.Path["name"]+" of the platform itself"), nil
+func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+	app, name := req.Path["app"], req.Path["name"]
+	r := secretWriteRule(req, app, app == backup.PlatformApp,
+		"set the secret "+name+" of the platform itself")
+	if r.Risky || app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
+		return r, nil
+	}
+	sc, err := s.ruleScope(ctx, a, authz.SecretsWrite)
+	if sc == nil || err != nil {
+		return r, err
+	}
+	used, err := s.secretInUse(ctx, sc, app, name)
+	if err != nil || !used {
+		return r, err
+	}
+	r.Risky, r.Summary = true, fmt.Sprintf("replace the secret %s of %s, which the app already uses", name, app)
+	return r, nil
+}
+
+// secretInUse tells whether app already holds a value for the secret name
+// or its stored spec names it (a service's or a job's secrets).
+func (s *Service) secretInUse(ctx context.Context, sc *store.Scoped, app, name string) (bool, error) {
+	ms, err := s.vault.List(ctx, sc, app)
+	if errors.Is(err, store.ErrOutOfScope) {
+		return false, nil // the method refuses an app outside sc
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, m := range ms {
+		if m.Name == name {
+			return true, nil
+		}
+	}
+	prev, err := storedApp(ctx, sc, app)
+	if err != nil || prev == nil {
+		return false, err
+	}
+	for _, svc := range prev.Services {
+		if slices.Contains(svc.Secrets, name) {
+			return true, nil
+		}
+	}
+	for _, j := range prev.Jobs {
+		if slices.Contains(j.Secrets, name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // setBackupSecretRule holds every write of a backup target's password, a
