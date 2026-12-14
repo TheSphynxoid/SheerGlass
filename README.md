@@ -3,13 +3,13 @@
 A self-hosted platform for running my own projects on my own machines. It
 deploys apps from a spec, manages their data, routes traffic to them, keeps
 their environment variables and secrets in one visible place, collects their
-logs and metrics, and records every change in a tamper-evident audit log.
+logs and metrics, and records every change in a hash-chained audit log.
 
 It is built rather than bought on purpose: every layer can be read,
 overridden and eventually replaced. Coolify, Dokploy, Kamal or Dokku would
 cover the features and miss the point.
 
-**Status:** v0.14.0, pre-1.0, in daily use on one box. See
+**Status:** v0.16.0, pre-1.0, in daily use on one box. See
 [releases](docs/releasing.md).
 
 ## How it fits together
@@ -59,7 +59,9 @@ cover the features and miss the point.
   SheerGlass created and removes what nothing uses.
 - **Backups.** restic for volumes and Postgres dumps, verified by
   `backup check` (a full check restores into a scratch database), plus
-  backups of SheerGlass's own state.
+  backups of SheerGlass's own state. `sheerglass backup restore` puts a
+  volume or a database back from its backups, and `sheerglassd restore`
+  rebuilds a lost box's state from its off-box backup with the recovery key.
 - **Logs and metrics** per app, in the CLI and the UI. `sheerglass logs -f`
   and the UI's live tail follow an app across every node that holds it.
 - **Accounts, organisations and roles.** People sign in with a password and
@@ -74,12 +76,15 @@ cover the features and miss the point.
   tunnel or directly on the box, for people who are not on the tailnet.
   Platform pages, settings, upgrades and node registration are never on it.
 - **Agent access.** An AI agent signs in as you through OAuth
-  (`sheerglass login --agent`, or an MCP client on the public entry) after you
+  (`sheerglass login --agent`, or another OAuth client on the public entry,
+  which then calls the API; there is no MCP endpoint yet) after you
   consent with a fresh authenticator code, and acts with your permissions.
   Risky requests wait for your approval, and some things (tokens, invites,
   approving its own holds) are never open to it.
 - **Audit log.** Every change, deploy, reveal and upgrade, hash-chained;
-  `sheerglass audit --verify` checks it.
+  `sheerglass audit --verify` finds an entry changed or removed through
+  SheerGlass. The chain is not anchored off the box, so someone who can
+  write the database can rewrite it unseen.
 - **Web UI.** Server-rendered, over the same API as the CLI, with each app's
   sections (overview, deployments, domains, env, resources, backups, logs,
   settings, audit, runs) under a sidebar.

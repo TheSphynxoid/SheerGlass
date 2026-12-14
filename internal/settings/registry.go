@@ -343,7 +343,8 @@ var registry = []Entry{
 		Type: "list", Default: []config.TargetConf{},
 		Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`,
 		Explain: "Restic repositories backups can go to, besides each node's own \"local\" target. " +
-			"Each names the _platform secret holding its password; mark the ones off the box with offbox.",
+			"Each names the _platform secret holding its password; mark the ones off the box with offbox. " +
+			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it.",
 	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
 	def(Entry{
 		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,

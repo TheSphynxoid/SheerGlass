@@ -1,0 +1,102 @@
+package spec
+
+import (
+	"fmt"
+	"reflect"
+	"strings"
+)
+
+// SchemaID names the JSON Schema of sheerglass.yaml (docs/sheerglass.schema.json).
+const SchemaID = "urn:sheerglass:spec:v1"
+
+// Schema is a JSON Schema (draft 2020-12) of sheerglass.yaml as this
+// release reads it: every key, its type, the names and values Validate
+// accepts where a pattern or a list says it, and FieldDocs as each key's
+// description. It checks the shape of a file; Validate still checks what a
+// schema cannot (references, cycles, sizes, one of image or build).
+func Schema() map[string]any {
+	docs := FieldDocs()
+	s := typeSchema(reflect.TypeOf(App{}), "", docs)
+	s["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+	s["$id"] = SchemaID
+	s["title"] = "sheerglass.yaml"
+	s["description"] = fmt.Sprintf("An app's spec for SheerGlass, version %d.", Version)
+	s["required"] = []string{"name"}
+	return s
+}
+
+// schemaExtras are the rules Validate enforces that a schema can state,
+// keyed as FieldDocs is. A map's "propertyNames" is the rule for its keys.
+var schemaExtras = map[string]map[string]any{
+	"version":                     {"minimum": 1, "maximum": Version},
+	"name":                        {"pattern": nameRe.String()},
+	"source":                      {"enum": []string{SourceFile, SourceDashboardOnly}},
+	"services":                    {"propertyNames": map[string]any{"pattern": nameRe.String()}},
+	"services.*.kind":             {"enum": []string{KindService}},
+	"services.*.env":              {"propertyNames": map[string]any{"pattern": EnvNameRe.String()}},
+	"services.*.secrets.*":        {"pattern": secretNameRe.String()},
+	"services.*.update":           {"enum": []string{"", "start-first", "stop-first"}},
+	"services.*.placement.arch":   {"enum": []string{"", "amd64", "arm64"}},
+	"resources":                   {"propertyNames": map[string]any{"pattern": nameRe.String()}},
+	"networks":                    {"propertyNames": map[string]any{"pattern": nameRe.String()}},
+	"jobs":                        {"propertyNames": map[string]any{"pattern": nameRe.String()}},
+	"jobs.*.concurrency":          {"enum": []string{ConcurrencyForbid, ConcurrencyReplace, ConcurrencyAllow}},
+	"jobs.*.secrets.*":            {"pattern": secretNameRe.String()},
+	"jobs.*.env":                  {"propertyNames": map[string]any{"pattern": EnvNameRe.String()}},
+	"services.*.limits.cpus":      {"exclusiveMinimum": 0},
+	"services.*.limits.memory_mb": {"exclusiveMinimum": 0},
+}
+
+var durationType = reflect.TypeOf(Duration(0))
+
+func typeSchema(t reflect.Type, key string, docs map[string]string) map[string]any {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	s := map[string]any{}
+	if d := docs[key]; d != "" {
+		s["description"] = d
+	}
+	switch {
+	case t == durationType:
+		s["type"] = "string"
+	case t.Kind() == reflect.Struct:
+		props := map[string]any{}
+		for i := 0; i < t.NumField(); i++ {
+			tag := strings.Split(t.Field(i).Tag.Get("yaml"), ",")[0]
+			if tag == "" || tag == "-" {
+				continue
+			}
+			props[tag] = typeSchema(t.Field(i).Type, joinPath(key, tag), docs)
+		}
+		s["type"] = "object"
+		s["properties"] = props
+		s["additionalProperties"] = false
+	case t.Kind() == reflect.Map:
+		s["type"] = "object"
+		s["additionalProperties"] = typeSchema(t.Elem(), joinPath(key, "*"), docs)
+	case t.Kind() == reflect.Slice:
+		s["type"] = "array"
+		s["items"] = typeSchema(t.Elem(), joinPath(key, "*"), docs)
+	case t.Kind() == reflect.String:
+		s["type"] = "string"
+	case t.Kind() == reflect.Bool:
+		s["type"] = "boolean"
+	case t.Kind() >= reflect.Int && t.Kind() <= reflect.Uint64:
+		s["type"] = "integer"
+	case t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64:
+		s["type"] = "number"
+	default:
+		panic(fmt.Sprintf("spec schema: no JSON type for %s (%s)", key, t))
+	}
+	for k, v := range schemaExtras[key] {
+		s[k] = v
+	}
+	// YAML reads 17, 8080 or true as a number or a boolean, and the spec
+	// takes them as text where it wants text (postgres: 17, an env value
+	// PORT: 8080). A field with a list or a pattern of its own stays text.
+	if s["type"] == "string" && s["enum"] == nil && s["pattern"] == nil {
+		s["type"] = []string{"string", "number", "boolean"}
+	}
+	return s
+}

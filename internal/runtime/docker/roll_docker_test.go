@@ -49,7 +49,7 @@ var wgetHealth = []string{"wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"}
 // url every 100 ms and prints FAIL for each failure, OK for each success.
 func (e *env) probe(name, net, url string) string {
 	e.t.Helper()
-	if _, err := e.d.ensureImage(e.ctx, plainImage); err != nil {
+	if _, err := e.d.ensureImage(e.ctx, plainImage, ""); err != nil {
 		e.t.Fatal(err)
 	}
 	script := "while true; do if wget -q -T 2 -O /dev/null " + url + " 2>/tmp/err; then echo OK; else echo FAIL $(date +%s) $(cat /tmp/err); fi; sleep 0.1; done"

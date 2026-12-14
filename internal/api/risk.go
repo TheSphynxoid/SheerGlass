@@ -78,102 +78,6 @@ func ruleIsNotRisky(r RiskRule) bool {
 	return reflect.ValueOf(r).Pointer() == reflect.ValueOf(RiskRule(notRisky)).Pointer()
 }
 
-// RiskRules is the risk rule of each exported *Service method
-// (TestEveryMethodHasARiskRule). An organisation adds methods to the risky
-// ones with agents.extra_risky (assessRisk); it cannot take one away.
-var RiskRules = map[string]RiskRule{
-	// Reads, and what only the box's own scheduler and upgrade reach.
-	"Authenticate": notRisky, "AuditRefusal": notRisky, "Admit": notRisky, "AccountOrgs": notRisky, "HasAccounts": notRisky, "SessionActor": notRisky,
-	"ApprovalState": notRisky, "App": notRisky, "AppContainerStates": notRisky, "AppDomains": notRisky, "Apps": notRisky, "Audit": notRisky,
-	"BackupNights": notRisky, "Backups": notRisky, "Checklist": notRisky, "DataVolumes": notRisky, "Deployment": notRisky,
-	"Deployments": notRisky, "DNS": notRisky, "Env": notRisky, "Grants": notRisky, "IgnoredKeys": notRisky, "ImportStatus": notRisky,
-	"Info": notRisky, "ListSecrets": notRisky, "Logs": notRisky, "Members": notRisky, "Roles": notRisky, "Metrics": notRisky, "MetricsSeries": notRisky,
-	"Nodes": notRisky, "PS": notRisky, "PlanDomainChange": notRisky, "PlanRedeploy": notRisky, "ReportedContainers": notRisky, "RunInfo": notRisky,
-	"RunOutput": notRisky, "Runs": notRisky, "SecretApps": notRisky, "Setting": notRisky, "Settings": notRisky, "Status": notRisky,
-	"TelemetryOn": notRisky, "TokenChoices": notRisky, "Tokens": notRisky, "UpdateAvailable": notRisky, "UpdateInfo": notRisky, "UpdatesOrg": notRisky,
-	"VerifyAudit": notRisky, "Zones": notRisky,
-	"AutoUpdate": notRisky, "JobTick": notRisky, "PublicHostnameReady": notRisky, "RecomposeStale": notRisky, "RecordSelfBackup": notRisky,
-	"RecordUpgrade": notRisky, "RenamePrefixes": notRisky, "ResealAll": notRisky, "SettleApps": notRisky, "SelfBackupTarget": notRisky, "SweepOAuth": notRisky,
-	"Accounts": notRisky, "PendingInvites": notRisky, "PlatformAudit": notRisky, "PlatformOrgs": notRisky,
-	"PlatformNodes": notRisky, "PlatformHosts": notRisky, "PlatformPS": notRisky,
-
-	// Writes an agent may do on its own: they are bounded (a run of a
-	// command the person has run, an env value, a backup now) or they only
-	// start what the spec already says.
-	"CheckBackup": notRisky, "ConfirmRecoveryKey": notRisky, "RenameOrg": notRisky,
-	"RunBackup": notRisky, "RunJob": notRisky, "StopRun": notRisky,
-
-	// Held for an app that holds secrets: an env value could repoint the
-	// app's outbound URL so that it sends them elsewhere.
-	"SetEnv":   envRule("set"),
-	"ResetEnv": envRule("reset"),
-
-	// Always held.
-	"RevealSecret":       always("reveal a secret's value"),
-	"CopyOut":            always("copy files out of an app's volume"),
-	"SetBackupSecret":    setBackupSecretRule,
-	"CreateOrg":          always("create an organisation"),
-	"DeleteOrg":          always("delete the organisation and everything in it"),
-	"SetMemberAccess":    always("change a member's access"),
-	"RemoveMemberAccess": always("remove a member's access to an app"),
-	"RemoveMember":       always("remove a member from the organisation"),
-	"LeaveOrg":           always("leave the organisation"),
-	"SetDomain":          always("change the domain an app is served on"),
-	"ResetDomain":        always("reset the domain an app is served on to the one in its spec"),
-	"DeleteDNS":          always("delete a DNS record"),
-	"RenameApp":          always("rename an app"),
-
-	// Refused to agents whatever they ask (neverForAgents); held too, so a
-	// loosened refusal would not let them through. And the operator's own
-	// account and box controls, which an agent's grant never carries.
-	"CreateToken":          always("create an access token"),
-	"CreateInvite":         always("invite someone to the organisation"),
-	"CreatePlatformInvite": always("invite someone to the box"),
-	"RotateTOTP":           always("replace the account's authenticator"),
-	"ConfirmRotateTOTP":    always("replace the account's authenticator"),
-	"AcceptInvite":         always("accept an invitation"),
-	"JoinOrg":              always("accept an invitation"),
-	"PendingCode":          always("look up a consent request"),
-	"PendingAuthorize":     always("look up a consent request"),
-	"ConsentDevice":        always("grant an agent access"),
-	"ConsentCode":          always("grant an agent access"),
-	"RevokeGrant":          always("revoke an agent's access"),
-	"Approvals":            always("list the requests waiting for approval"),
-	"Reauthenticate":       always("confirm a person with their authenticator"),
-	"FillSecret":           always("type the value of a requested secret"),
-	"ApproveHold":          always("approve a held request"),
-	"DenyHold":             always("deny a held request"),
-	"SetOperator":          always("change who operates the box"),
-	"ResetTOTP":            always("reset an account's authenticator"),
-	"UnlockAccount":        always("unlock an account"),
-	"MintJoinToken":        always("let a machine join the box"),
-	"RequestUpdate":        always("update the box"),
-	"SetPlatformSecret":    setPlatformSecretRule,
-	"GrantNode":            always("let an organisation use a node"),
-	"RevokeNodeGrant":      always("take a node away from an organisation"),
-	"AssignHost":           always("assign a hostname to an organisation"),
-	"UnassignHost":         always("take a hostname from an organisation"),
-	// A move's plan writes nothing (its transaction is rolled back), and
-	// neverForAgents refuses it to agents before any rule.
-	"PlanMove": notRisky,
-	"MoveApp":  always("move an app to another organisation"),
-
-	// The sign-in and OAuth protocol: the caller has no principal yet, so
-	// an agent cannot be the caller.
-	"SignIn": notRisky, "ConfirmSignIn": notRisky, "RegisterClient": notRisky, "StartDevice": notRisky, "ExchangeCode": notRisky,
-	"PollDevice": notRisky, "RefreshGrant": notRisky, "RevokeOAuthToken": notRisky,
-
-	// Held when the request makes them so.
-	"Deploy":            deployRule,
-	"Redeploy":          redeployRule,
-	"StartRun":          startRunRule,
-	"Import":            importRule,
-	"SaveSettings":      saveSettingsRule,
-	"SetSecret":         setSecretRule,
-	"RequestSecretFill": fillRule,
-	"RevokeToken":       revokeTokenRule,
-}
-
 // assessRisk judges req, a request to method made by a. The method's rule
 // speaks first; an organisation's agents.extra_risky then makes the method
 // risky when the rule did not. An unknown method is an error: nothing may
@@ -624,7 +528,8 @@ func (s *Service) appHoldsSecrets(ctx context.Context, sc *store.Scoped, app str
 }
 
 // envRule holds setting or resetting an env override of an app that holds
-// secrets. The summary names the variable, never its value.
+// secrets: an env value could repoint the app's outbound URL so that it
+// sends them elsewhere. The summary names the variable, never its value.
 func envRule(verb string) RiskRule {
 	return func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 		app, name := req.Path["app"], req.Path["name"]
@@ -703,11 +608,61 @@ func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 }
 
 // setSecretRule holds the secrets of the platform itself (the tunnel token,
-// backup passwords) and any copy of another secret ({"from":...}: pipes.go).
+// backup passwords), any copy of another secret ({"from":...}: pipes.go),
+// and a new value for a secret the app already holds or its spec names: a
+// secret can be a destination (a database URL, a mail host, a webhook), so
+// a new value could send the app's other secrets elsewhere, as an env value
+// could (envRule). A first value of a secret nothing names yet stays free.
 // The value is a secret field.
-func setSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	return secretWriteRule(req, req.Path["app"], req.Path["app"] == backup.PlatformApp,
-		"set the secret "+req.Path["name"]+" of the platform itself"), nil
+func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+	app, name := req.Path["app"], req.Path["name"]
+	r := secretWriteRule(req, app, app == backup.PlatformApp,
+		"set the secret "+name+" of the platform itself")
+	if r.Risky || app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
+		return r, nil
+	}
+	sc, err := s.ruleScope(ctx, a, authz.SecretsWrite)
+	if sc == nil || err != nil {
+		return r, err
+	}
+	used, err := s.secretInUse(ctx, sc, app, name)
+	if err != nil || !used {
+		return r, err
+	}
+	r.Risky, r.Summary = true, fmt.Sprintf("replace the secret %s of %s, which the app already uses", name, app)
+	return r, nil
+}
+
+// secretInUse tells whether app already holds a value for the secret name
+// or its stored spec names it (a service's or a job's secrets).
+func (s *Service) secretInUse(ctx context.Context, sc *store.Scoped, app, name string) (bool, error) {
+	ms, err := s.vault.List(ctx, sc, app)
+	if errors.Is(err, store.ErrOutOfScope) {
+		return false, nil // the method refuses an app outside sc
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, m := range ms {
+		if m.Name == name {
+			return true, nil
+		}
+	}
+	prev, err := storedApp(ctx, sc, app)
+	if err != nil || prev == nil {
+		return false, err
+	}
+	for _, svc := range prev.Services {
+		if slices.Contains(svc.Secrets, name) {
+			return true, nil
+		}
+	}
+	for _, j := range prev.Jobs {
+		if slices.Contains(j.Secrets, name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // setBackupSecretRule holds every write of a backup target's password, a

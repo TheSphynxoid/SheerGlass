@@ -282,7 +282,7 @@ func TestRefusalIsTheExportedMessage(t *testing.T) {
 	k2, _ := seal.GenerateKey()
 	err := f.node.Report(context.Background(), f.nodeID, Report{PublicKey: seal.EncodePublic(k2.Public)})
 	var ae *Error
-	if !errors.As(err, &ae) || ae.Message != ErrKeyProofRequired {
-		t.Errorf("err = %v, want message %q", err, ErrKeyProofRequired)
+	if !errors.As(err, &ae) || ae.Message != ErrKeyProofRequired || ae.Code != CodeKeyProofRequired {
+		t.Errorf("err = %v (code %q), want message %q", err, ae.Code, ErrKeyProofRequired)
 	}
 }

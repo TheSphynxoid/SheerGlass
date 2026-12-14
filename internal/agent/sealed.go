@@ -393,13 +393,15 @@ func (a *Agent) refreshStaged() {
 	a.logf("sheerglass-agent: a new node key %s is staged; asking the control plane to take it", k.KeyID())
 }
 
-// RegistryLogin asks the control plane for the registry login for image and
-// returns it opened; nil, nil when there is none. The docker runtime's
+// RegistryLogin asks the control plane for org's registry login for image
+// and returns it opened; nil when there is none. own says whether the
+// node's own login and images may serve the pull. The docker runtime's
 // PullLogin is this.
-func (a *Agent) RegistryLogin(ctx context.Context, image string) (*model.RegistryAuth, error) {
-	r, err := a.Client.RegistryLogin(ctx, a.NodeID, image)
+func (a *Agent) RegistryLogin(ctx context.Context, image, org string) (*model.RegistryAuth, bool, error) {
+	r, own, err := a.Client.RegistryLogin(ctx, a.NodeID, image, org)
 	if err != nil || r == nil {
-		return r, err
+		return r, own, err
 	}
-	return a.openRegistryAuth(r)
+	l, err := a.openRegistryAuth(r)
+	return l, own, err
 }

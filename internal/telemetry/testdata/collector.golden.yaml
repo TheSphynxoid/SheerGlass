@@ -30,6 +30,34 @@ processors:
       - action: upsert
         key: host.name
         value: box
+  resource/sg-f16y37-shop-default:
+    attributes:
+      - action: upsert
+        key: sheerglass.org
+        value: acme
+      - action: upsert
+        key: sheerglass.app
+        value: shop
+      - action: delete
+        key: sheerglass.deployment
+      - action: delete
+        key: sheerglass.managed
+      - action: delete
+        key: sheerglass.resource
+  resource/sg-shop-default:
+    attributes:
+      - action: upsert
+        key: sheerglass.org
+        value: default
+      - action: upsert
+        key: sheerglass.app
+        value: shop
+      - action: delete
+        key: sheerglass.deployment
+      - action: delete
+        key: sheerglass.managed
+      - action: delete
+        key: sheerglass.resource
 receivers:
   docker_stats:
     api_version: "1.44"
@@ -47,22 +75,20 @@ receivers:
         enabled: true
   fluentforward:
     endpoint: 0.0.0.0:24224
-  otlp:
+  otlp/sg-f16y37-shop-default:
     protocols:
       grpc:
-        endpoint: 0.0.0.0:4317
+        endpoint: sg-otel.sg-f16y37-shop-default:4317
       http:
-        endpoint: 0.0.0.0:4318
+        endpoint: sg-otel.sg-f16y37-shop-default:4318
+  otlp/sg-shop-default:
+    protocols:
+      grpc:
+        endpoint: sg-otel.sg-shop-default:4317
+      http:
+        endpoint: sg-otel.sg-shop-default:4318
 service:
   pipelines:
-    logs/apps:
-      exporters:
-        - otlphttp/victorialogs
-      processors:
-        - resource/node
-        - batch
-      receivers:
-        - otlp
     logs/containers:
       exporters:
         - otlphttp/victorialogs
@@ -73,14 +99,24 @@ service:
         - batch
       receivers:
         - fluentforward
-    metrics/apps:
+    logs/sg-f16y37-shop-default:
       exporters:
-        - prometheusremotewrite
+        - otlphttp/victorialogs
       processors:
+        - resource/sg-f16y37-shop-default
         - resource/node
         - batch
       receivers:
-        - otlp
+        - otlp/sg-f16y37-shop-default
+    logs/sg-shop-default:
+      exporters:
+        - otlphttp/victorialogs
+      processors:
+        - resource/sg-shop-default
+        - resource/node
+        - batch
+      receivers:
+        - otlp/sg-shop-default
     metrics/containers:
       exporters:
         - prometheusremotewrite
@@ -90,9 +126,33 @@ service:
         - batch
       receivers:
         - docker_stats
-    traces/apps:
+    metrics/sg-f16y37-shop-default:
+      exporters:
+        - prometheusremotewrite
+      processors:
+        - resource/sg-f16y37-shop-default
+        - resource/node
+        - batch
+      receivers:
+        - otlp/sg-f16y37-shop-default
+    metrics/sg-shop-default:
+      exporters:
+        - prometheusremotewrite
+      processors:
+        - resource/sg-shop-default
+        - resource/node
+        - batch
+      receivers:
+        - otlp/sg-shop-default
+    traces/sg-f16y37-shop-default:
       exporters:
         - nop
       processors: []
       receivers:
-        - otlp
+        - otlp/sg-f16y37-shop-default
+    traces/sg-shop-default:
+      exporters:
+        - nop
+      processors: []
+      receivers:
+        - otlp/sg-shop-default

@@ -425,7 +425,7 @@ func TestRegistryLoginSealedForKeyedNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Unkeyed: plaintext, as before.
-	l, err := f.node.RegistryLogin(ctx, f.nodeID, img)
+	l, err := loginFor(ctx, f.node, f.nodeID, img, org)
 	if err != nil || l == nil || l.Password != registryPullToken || l.Sealed {
 		t.Fatalf("unkeyed login %+v %v", l, err)
 	}

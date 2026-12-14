@@ -36,6 +36,8 @@ func contentType(name string) string {
 		return "text/markdown; charset=utf-8"
 	case ".yaml":
 		return "text/yaml; charset=utf-8"
+	case ".json":
+		return "application/json"
 	}
 	return "text/plain; charset=utf-8"
 }
@@ -114,12 +116,15 @@ type Doc struct {
 var topics = []Doc{
 	{"llms", "llms.txt", "the index for agents: what SheerGlass is and where each doc is"},
 	{"agents", "docs/agents.md", "operating guide for agents: rules, workflows and commands"},
+	{"api", "docs/api.md", "the API contract: errors and their codes, /v1/info, stability"},
+	{"openapi", "docs/openapi.json", "every API route, its parameters and its JSON types (OpenAPI 3.1)"},
 	{"install", "docs/install.md", "installing, upgrading, rolling back, and every setting"},
 	{"releasing", "docs/releasing.md", "versions, tags and what each release brought"},
 	{"follow-ups", "docs/follow-ups.md", "known gaps"},
 	{"readme", "README.md", "overview and repository layout"},
 	{"developing", "AGENTS.md", "build, test and repository rules for agents that change the code"},
 	{"example-spec", "internal/spec/testdata/galerie.yaml", "an example sheerglass.yaml"},
+	{"spec-schema", "docs/sheerglass.schema.json", "a JSON Schema of sheerglass.yaml, with each key's explanation"},
 }
 
 // Topics lists every named document, the runbooks last (each by its file

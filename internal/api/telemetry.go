@@ -68,12 +68,30 @@ func platformEnv(snap *settings.Snapshot, org, app string) func(string, store.No
 
 // add makes every container of a, the composed assignment of the telemetry
 // node, ship its logs to sg-otel, then appends the telemetry containers,
-// network and volumes; sg-otel joins every app network of a.
+// network and volumes; sg-otel joins every app network of a and receives
+// that app's OTLP there (an app network is one labelled with its
+// organisation and app; any other is not joined). A network name that two
+// apps share (a name clash kept from before v0.16.0) says nothing of which
+// app sent what, so sg-otel does not join it and its apps' OTLP is not
+// received until the clash is resolved.
 func (t *telemetryPlatform) add(org, deployment string, a *model.Assignment) error {
-	var nets []string
+	byName := map[string]telemetry.AppNet{}
+	shared := map[string]bool{}
 	for _, n := range a.Networks {
-		if n.Labels[resolve.LabelApp] != resolve.PlatformApp {
-			nets = append(nets, n.Name)
+		org, app := n.Labels[resolve.LabelOrg], n.Labels[resolve.LabelApp]
+		if app == resolve.PlatformApp || org == "" || app == "" {
+			continue
+		}
+		an := telemetry.AppNet{Name: n.Name, Org: org, App: app}
+		if was, ok := byName[n.Name]; ok && was != an {
+			shared[n.Name] = true
+		}
+		byName[n.Name] = an
+	}
+	var nets []telemetry.AppNet
+	for name, an := range byName {
+		if !shared[name] {
+			nets = append(nets, an)
 		}
 	}
 	for i := range a.Containers {

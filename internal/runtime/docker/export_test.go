@@ -31,7 +31,7 @@ const (
 // hand-run database such as galerie-postgres-1.
 func (e *env) source() string {
 	e.t.Helper()
-	if _, err := e.d.ensureImage(e.ctx, pgImage); err != nil {
+	if _, err := e.d.ensureImage(e.ctx, pgImage, ""); err != nil {
 		e.t.Fatal(err)
 	}
 	name := "sgtest-src-" + e.id

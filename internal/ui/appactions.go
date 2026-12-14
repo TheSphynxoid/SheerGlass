@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -39,10 +38,6 @@ func sectionOf(sec string) string {
 	return sec
 }
 
-// planConflict is what the service's redeploy-plan conflict says (the spec
-// moved after the plan); only that conflict gets the preview wording.
-const planConflict = "changed since the redeploy was planned"
-
 // answered is how an action ends: the panel it belongs to, the note a
 // success shows (with details and a link), and (for htmx) where a refusal
 // goes. stay answers a plain post's success with the section and its note
@@ -66,8 +61,7 @@ func appNotice(sec string, err error) pages.Notice {
 	if code == http.StatusInternalServerError {
 		word = "Failed"
 	}
-	var se *api.ServiceError
-	if errors.As(err, &se) && se.Kind == api.KindConflict && sec == secDeployments && strings.Contains(se.Message, planConflict) {
+	if sec == secDeployments && api.CodeOf(err) == api.CodePlanChanged {
 		msg = "The app changed since the preview, so nothing was redeployed. Preview again to retry."
 	}
 	return pages.Notice{Section: sec, Error: true, Word: word, Message: msg}

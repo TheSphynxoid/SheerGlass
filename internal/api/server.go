@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -25,15 +24,6 @@ const DefaultPollTimeout = 30 * time.Second
 
 // maxBody caps request bodies (specs are small).
 const maxBody = 4 << 20
-
-// route is one API route: its "METHOD /pattern", who may call it and its
-// handler.
-type route struct {
-	pattern string
-	access  access
-	class   Class
-	h       func(*Server, http.ResponseWriter, *http.Request, principal)
-}
 
 // access is who a route admits: an API token of an organisation passing
 // check for perms (byPerm), an operator's token, of an organisation or of
@@ -107,191 +97,6 @@ func (a access) permNames() []string { return a.perms.Names() }
 // of it is audited.
 func (a access) isWrite() bool { return isWrite(a.check, a.perms) }
 
-// routeTable is every API route. NewServer registers it and Routes lists it,
-// so the two cannot drift apart.
-var routeTable = []route{
-	{"GET /v1/info", needsAny(authz.AppRead), ClassPublic, (*Server).handleInfo},
-	{"POST /v1/apps/{app}/deploy", needsApp(authz.Deploy), ClassPublic, (*Server).handleDeploy},
-	{"POST /v1/apps/{app}/redeploy", needsApp(authz.Deploy), ClassPublic, (*Server).handleRedeploy},
-	{"POST /v1/apps/{app}/rename", needsOrg(authz.AppManage), ClassPublic, (*Server).handleRenameApp},
-	{"GET /v1/apps/{app}/move", needsOrg(authz.AppMove), ClassPublic, (*Server).handlePlanMove},
-	{"POST /v1/apps/{app}/move", needsOrg(authz.AppMove), ClassPublic, (*Server).handleMoveApp},
-	{"GET /v1/deployments/{id}", needsAny(authz.AppRead), ClassPublic, (*Server).handleDeployment},
-	{"GET /v1/apps", needsAny(authz.AppRead), ClassPublic, (*Server).handleApps},
-	{"GET /v1/ps", needsAny(authz.AppRead), ClassPublic, (*Server).handlePS},
-	{"GET /v1/apps/{app}", needsApp(authz.AppRead), ClassPublic, (*Server).handleApp},
-	{"GET /v1/apps/{app}/deployments", needsApp(authz.AppRead), ClassPublic, (*Server).handleDeployments},
-	{"GET /v1/apps/{app}/secrets", needsApp(authz.AppRead), ClassPublic, (*Server).handleSecrets},
-	{"GET /v1/apps/{app}/env", needsApp(authz.EnvRead), ClassPublic, (*Server).handleEnv},
-	{"PUT /v1/apps/{app}/env/{name}", needsApp(authz.EnvWrite), ClassPublic, (*Server).handleSetEnv},
-	{"DELETE /v1/apps/{app}/env/{name}", needsApp(authz.EnvWrite), ClassPublic, (*Server).handleResetEnv},
-	{"PUT /v1/apps/{app}/domains/{service}", needsApp(authz.DomainWrite, authz.AppRead), ClassPublic, (*Server).handleDomain},
-	{"DELETE /v1/apps/{app}/domains/{service}", needsApp(authz.DomainWrite, authz.AppRead), ClassPublic, (*Server).handleDomain},
-	{"PUT /v1/apps/{app}/secrets/{name}", needsApp(authz.SecretsWrite), ClassPublic, (*Server).handleSetSecret},
-	{"POST /v1/apps/{app}/secrets/{name}/reveal", needsApp(authz.SecretsRead), ClassPublic, (*Server).handleReveal},
-	{"POST /v1/apps/{app}/secrets/{name}/fill", needsApp(authz.SecretsWrite), ClassPublic, (*Server).handleSecretFill},
-	{"GET /v1/apps/{app}/logs", needsApp(authz.LogsRead), ClassPublic, (*Server).handleLogs},
-	{"GET /v1/apps/{app}/metrics", needsApp(authz.AppRead), ClassPublic, (*Server).handleMetrics},
-	{"GET /v1/status", needsAny(authz.AppRead), ClassPublic, (*Server).handleStatus},
-	{"GET /v1/audit", needsAny(authz.AuditRead), ClassPublic, (*Server).handleAudit},
-	{"GET /v1/audit/verify", needsOrg(authz.AuditRead), ClassPublic, (*Server).handleAuditVerify},
-	{"POST /v1/recovery-key/confirm", needsOrg(authz.OrgWrite), ClassPrivate, (*Server).handleConfirmRecoveryKey},
-	{"POST /v1/upgrades", orgOperator, ClassPrivate, (*Server).handleRecordUpgrade},
-	{"GET /v1/update", needsOrg(authz.OrgRead), ClassPrivate, (*Server).handleUpdateInfo},
-	{"POST /v1/update", orgOperator, ClassPrivate, (*Server).handleRequestUpdate},
-	{"POST /v1/join-tokens", orgOperator, ClassPrivate, (*Server).handleJoinToken},
-	{"POST /v1/nodes/register", anyone, ClassPrivate, (*Server).handleRegister},
-	{"GET /v1/nodes/{id}/assignment", nodeOnly, ClassNode, (*Server).handleAssignment},
-	{"GET /v1/nodes/{id}/registry-login", nodeOnly, ClassNode, (*Server).handleRegistryLogin},
-	{"POST /v1/nodes/{id}/report", nodeOnly, ClassNode, (*Server).handleReport},
-	{"GET /v1/backups", needsAny(authz.AppRead), ClassPublic, (*Server).handleBackups},
-	{"POST /v1/backups/run", needsAny(authz.Deploy), ClassPublic, (*Server).handleBackupRun},
-	{"POST /v1/backups/check", needsAny(authz.Deploy), ClassPublic, (*Server).handleBackupCheck},
-	{"GET /v1/nodes/{id}/backup-requests", nodeOnly, ClassNode, (*Server).handleBackupRequests},
-	{"POST /v1/nodes/{id}/backups", nodeOnly, ClassNode, (*Server).handleBackupResult},
-	{"POST /v1/apps/{app}/resources/{resource}/import", needsApp(authz.DataImport), ClassPublic, (*Server).handleImport},
-	{"GET /v1/imports/{id}", needsAny(authz.AppRead), ClassPublic, (*Server).handleImportStatus},
-	{"POST /v1/nodes/{id}/imports", nodeOnly, ClassNode, (*Server).handleImportResult},
-	{"POST /v1/apps/{app}/runs", needsApp(authz.Deploy), ClassPublic, (*Server).handleStartRun},
-	{"POST /v1/apps/{app}/jobs/{job}/run", needsApp(authz.Deploy), ClassPublic, (*Server).handleRunJob},
-	{"GET /v1/apps/{app}/runs", needsApp(authz.AppRead), ClassPublic, (*Server).handleRuns},
-	{"GET /v1/runs/{id}", needsAny(authz.AppRead), ClassPublic, (*Server).handleRunInfo},
-	{"GET /v1/runs/{id}/output", needsAny(authz.LogsRead), ClassPublic, (*Server).handleRunOutput},
-	{"POST /v1/runs/{id}/stop", needsAny(authz.Deploy), ClassPublic, (*Server).handleStopRun},
-	{"GET /v1/nodes/{id}/runs", nodeOnly, ClassNode, (*Server).handleNodeRuns},
-	{"POST /v1/nodes/{id}/runs/{run}/started", nodeOnly, ClassNode, (*Server).handleRunStarted},
-	{"POST /v1/nodes/{id}/runs/{run}/output", nodeOnly, ClassNode, (*Server).handleRunOutputChunk},
-	{"POST /v1/nodes/{id}/runs/{run}/finish", nodeOnly, ClassNode, (*Server).handleRunFinish},
-	{"GET /v1/apps/{app}/volumes/{volume}/files", needsApp(authz.SecretsRead), ClassPublic, (*Server).handleCopyOut},
-	{"POST /v1/nodes/{id}/copies/{copy}", nodeOnly, ClassNode, (*Server).handleCopyAnswer},
-	{"POST /v1/nodes/{id}/logs/{req}", nodeOnly, ClassNode, (*Server).handleLogsAnswer},
-	{"GET /v1/settings", needsOrg(authz.SettingsRead), ClassPrivate, (*Server).handleSettings},
-	{"GET /v1/settings/{key}", needsOrg(authz.SettingsRead), ClassPrivate, (*Server).handleSetting},
-	{"PUT /v1/settings", needsOrg(authz.SettingsWrite), ClassPrivate, (*Server).handlePutSettings},
-	{"GET /v1/zones", needsOrg(authz.OrgRead), ClassPrivate, (*Server).handleZones},
-	{"GET /v1/dns", needsOrg(authz.OrgRead), ClassPrivate, (*Server).handleDNS},
-	{"DELETE /v1/dns/{zone}/{id}", needsOrg(authz.DNSWrite), ClassPrivate, (*Server).handleDeleteDNS},
-	{"POST /v1/orgs", needsOrg(authz.OrgWrite), ClassPublic, (*Server).handleCreateOrg},
-	{"PATCH /v1/org", needsOrg(authz.OrgWrite), ClassPublic, (*Server).handleRenameOrg},
-	{"DELETE /v1/org", needsOrg(authz.OrgDelete), ClassPublic, (*Server).handleDeleteOrg},
-	{"GET /v1/org/members", member, ClassPublic, (*Server).handleMembers},
-	{"PUT /v1/org/members/{account}", needsOrg(authz.MembersManage), ClassPublic, (*Server).handleSetMember},
-	{"DELETE /v1/org/members/{account}", needsOrg(authz.MembersManage), ClassPublic, (*Server).handleRemoveMember},
-	{"DELETE /v1/org/members/{account}/access", needsOrg(authz.MembersManage), ClassPublic, (*Server).handleRemoveAccess},
-	{"GET /v1/roles", member, ClassPublic, (*Server).handleRoles},
-	{"POST /v1/org/leave", member, ClassPublic, (*Server).handleLeave},
-	{"POST /v1/org/invites", needsOrg(authz.MembersInvite), ClassPublic, (*Server).handleInvite},
-	{"POST /v1/platform/invites", operatorOnly, ClassPrivate, (*Server).handlePlatformInvite},
-	{"GET /v1/platform/orgs", operatorOnly, ClassPrivate, (*Server).handlePlatformOrgs},
-	{"GET /v1/platform/accounts", operatorOnly, ClassPrivate, (*Server).handlePlatformAccounts},
-	{"PUT /v1/platform/accounts/{account}/operator", operatorOnly, ClassPrivate, (*Server).handleSetOperator},
-	{"POST /v1/platform/accounts/{account}/unlock", operatorOnly, ClassPrivate, (*Server).handleUnlockAccount},
-	{"POST /v1/platform/accounts/{account}/reset-totp", operatorOnly, ClassPrivate, (*Server).handleResetTOTP},
-	{"GET /v1/platform/audit", operatorOnly, ClassPrivate, (*Server).handlePlatformAudit},
-	{"PUT /v1/platform/secrets/{name}", operatorOnly, ClassPrivate, (*Server).handleSetPlatformSecret},
-	{"GET /v1/platform/nodes", operatorOnly, ClassPrivate, (*Server).handlePlatformNodes},
-	{"PUT /v1/platform/nodes/{node}/grants/{org}", operatorOnly, ClassPrivate, (*Server).handleGrantNode},
-	{"DELETE /v1/platform/nodes/{node}/grants/{org}", operatorOnly, ClassPrivate, (*Server).handleRevokeNodeGrant},
-	{"GET /v1/platform/hosts", operatorOnly, ClassPrivate, (*Server).handlePlatformHosts},
-	{"GET /v1/platform/ps", operatorOnly, ClassPrivate, (*Server).handlePlatformPS},
-	{"PUT /v1/platform/hosts/{host}", operatorOnly, ClassPrivate, (*Server).handleAssignHost},
-	{"DELETE /v1/platform/hosts/{host}", operatorOnly, ClassPrivate, (*Server).handleUnassignHost},
-	{"PUT /v1/backups/secrets/{name}", needsOrg(authz.SecretsWrite), ClassPublic, (*Server).handleSetBackupSecret},
-	{"GET /v1/tokens", member, ClassPublic, (*Server).handleTokens},
-	{"POST /v1/tokens", member, ClassPublic, (*Server).handleCreateToken},
-	{"DELETE /v1/tokens/{id}", member, ClassPublic, (*Server).handleRevokeToken},
-	{"GET /v1/approvals/{id}", member, ClassPublic, (*Server).handleApprovalState},
-	{"GET /v1/grants", member, ClassPublic, (*Server).handleGrants},
-	{"DELETE /v1/grants/{id}", member, ClassPublic, (*Server).handleRevokeGrant},
-	{"POST /v1/signin", anyone, ClassPublic, (*Server).handleSignIn},
-	{"POST /v1/invites/accept", anyone, ClassPublic, (*Server).handleAcceptInvite},
-	{"POST /v1/account/totp", anyone, ClassPublic, (*Server).handleConfirmTOTP},
-	{"POST /v1/account/totp/rotate", signedIn, ClassPublic, (*Server).handleRotateTOTP},
-	{"POST /v1/account/join", signedIn, ClassPublic, (*Server).handleJoinOrg},
-	{"POST /v1/account/totp/rotate/confirm", signedIn, ClassPublic, (*Server).handleConfirmRotateTOTP},
-}
-
-// routeMethod is, for each perm route, the *Service method its risk rule is
-// read from (RiskRules). The handler reaches it (TestRouteMethodMatchesReach);
-// a route that names a method with no risk reaches only such methods. PUT and
-// DELETE on a domain name SetDomain and ResetDomain.
-var routeMethod = map[string]string{
-	"GET /v1/info":                                    "Info",
-	"POST /v1/apps/{app}/deploy":                      "Deploy",
-	"POST /v1/apps/{app}/redeploy":                    "Redeploy",
-	"POST /v1/apps/{app}/rename":                      "RenameApp",
-	"GET /v1/apps/{app}/move":                         "PlanMove",
-	"POST /v1/apps/{app}/move":                        "MoveApp",
-	"GET /v1/deployments/{id}":                        "Deployment",
-	"GET /v1/apps":                                    "Apps",
-	"GET /v1/ps":                                      "PS",
-	"GET /v1/apps/{app}":                              "App",
-	"GET /v1/apps/{app}/deployments":                  "Deployments",
-	"GET /v1/apps/{app}/secrets":                      "ListSecrets",
-	"GET /v1/apps/{app}/env":                          "Env",
-	"PUT /v1/apps/{app}/env/{name}":                   "SetEnv",
-	"DELETE /v1/apps/{app}/env/{name}":                "ResetEnv",
-	"PUT /v1/apps/{app}/domains/{service}":            "SetDomain",
-	"DELETE /v1/apps/{app}/domains/{service}":         "ResetDomain",
-	"PUT /v1/apps/{app}/secrets/{name}":               "SetSecret",
-	"POST /v1/apps/{app}/secrets/{name}/reveal":       "RevealSecret",
-	"POST /v1/apps/{app}/secrets/{name}/fill":         "RequestSecretFill",
-	"GET /v1/apps/{app}/logs":                         "Logs",
-	"GET /v1/apps/{app}/metrics":                      "Metrics",
-	"GET /v1/status":                                  "Status",
-	"GET /v1/audit":                                   "Audit",
-	"GET /v1/audit/verify":                            "VerifyAudit",
-	"POST /v1/recovery-key/confirm":                   "ConfirmRecoveryKey",
-	"POST /v1/upgrades":                               "RecordUpgrade",
-	"GET /v1/update":                                  "UpdateInfo",
-	"POST /v1/update":                                 "RequestUpdate",
-	"POST /v1/join-tokens":                            "MintJoinToken",
-	"GET /v1/backups":                                 "Backups",
-	"POST /v1/backups/run":                            "RunBackup",
-	"POST /v1/backups/check":                          "CheckBackup",
-	"POST /v1/apps/{app}/resources/{resource}/import": "Import",
-	"GET /v1/imports/{id}":                            "ImportStatus",
-	"POST /v1/apps/{app}/runs":                        "StartRun",
-	"POST /v1/apps/{app}/jobs/{job}/run":              "RunJob",
-	"GET /v1/apps/{app}/runs":                         "Runs",
-	"GET /v1/runs/{id}":                               "RunInfo",
-	"GET /v1/runs/{id}/output":                        "RunOutput",
-	"POST /v1/runs/{id}/stop":                         "StopRun",
-	"GET /v1/apps/{app}/volumes/{volume}/files":       "CopyOut",
-	"GET /v1/settings":                                "Settings",
-	"GET /v1/settings/{key}":                          "Setting",
-	"PUT /v1/settings":                                "SaveSettings",
-	"GET /v1/zones":                                   "Zones",
-	"GET /v1/dns":                                     "DNS",
-	"DELETE /v1/dns/{zone}/{id}":                      "DeleteDNS",
-	"POST /v1/orgs":                                   "CreateOrg",
-	"PATCH /v1/org":                                   "RenameOrg",
-	"DELETE /v1/org":                                  "DeleteOrg",
-	"GET /v1/org/members":                             "Members",
-	"PUT /v1/org/members/{account}":                   "SetMemberAccess",
-	"DELETE /v1/org/members/{account}":                "RemoveMember",
-	"DELETE /v1/org/members/{account}/access":         "RemoveMemberAccess",
-	"GET /v1/roles":                                   "Roles",
-	"POST /v1/org/leave":                              "LeaveOrg",
-	"POST /v1/org/invites":                            "CreateInvite",
-	"PUT /v1/backups/secrets/{name}":                  "SetBackupSecret",
-	"GET /v1/tokens":                                  "Tokens",
-	"POST /v1/tokens":                                 "CreateToken",
-	"DELETE /v1/tokens/{id}":                          "RevokeToken",
-	"GET /v1/grants":                                  "Grants",
-	"GET /v1/approvals/{id}":                          "ApprovalState",
-	"DELETE /v1/grants/{id}":                          "RevokeGrant",
-}
-
-// Routes lists every API route as "METHOD /pattern".
-func Routes() []string {
-	out := make([]string, len(routeTable))
-	for i, rt := range routeTable {
-		out[i] = rt.pattern
-	}
-	return out
-}
-
 // service names Service for embedding: Server's own Service method returns it.
 type service = Service
 
@@ -299,8 +104,18 @@ type service = Service
 // whose fields and helpers it reaches through embedding.
 type Server struct {
 	*service
-	mux    *http.ServeMux
-	public bool // a public surface: refuses a request without a client address
+	mux     *http.ServeMux
+	public  bool // a public surface: refuses a request without a client address
+	surface Surface
+	// served is the routes registered on mux, in routeTable's order.
+	served []servedRoute
+}
+
+// servedRoute is one route a Server registered; node marks a node route,
+// which a public surface answers only while its nodes are on.
+type servedRoute struct {
+	pattern string
+	node    bool
 }
 
 // New returns a Server over a new Service over opts.
@@ -322,22 +137,21 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 	if !surface.Valid() {
 		panic("api: NewServer: the zero Surface; use PrivateSurface or PublicSurface")
 	}
-	s := &Server{service: svc, public: surface.IsPublic()}
+	s := &Server{service: svc, public: surface.IsPublic(), surface: surface}
 	m := http.NewServeMux()
 	for _, rt := range routeTable {
 		checkClass(rt.pattern, rt.class)
 		if !surface.Admits(rt.class) {
 			continue
 		}
-		h := s.guard(rt.pattern, rt.access, func(w http.ResponseWriter, r *http.Request, p principal) { rt.h(s, w, r, p) })
+		h := s.guard(rt, func(w http.ResponseWriter, r *http.Request, p principal) { rt.h(s, w, r, p) })
 		if rt.class == ClassNode {
 			h = guardNodes(surface, h)
 		}
 		m.HandleFunc(rt.pattern, h)
+		s.served = append(s.served, servedRoute{rt.pattern, rt.class == ClassNode})
 	}
-	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not found")
-	})
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { unknownRoute(w) })
 	s.mux = m
 	return s
 }
@@ -345,13 +159,14 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 // guard wraps h, the handler of route pattern, in the authentication its
 // access asks for. An unknown kind, or a perm route that needs no perm,
 // panics: a route must never be served unauthenticated by mistake.
-func (s *Server) guard(pattern string, a access, h handler) http.HandlerFunc {
+func (s *Server) guard(rt route, h handler) http.HandlerFunc {
+	pattern, a := rt.pattern, rt.access
 	switch {
 	case a.kind == byPerm && (a.check == CheckOrg || a.check == CheckApp || a.check == CheckFilter) && a.perms != 0,
 		a.kind == byPerm && (a.check == CheckMember || a.check == CheckOperator) && a.perms == 0:
-		return s.perm(pattern, a, false, h)
+		return s.perm(rt, false, h)
 	case a.kind == byOperator && a.check == CheckOperator && a.perms == 0:
-		return s.perm(pattern, a, true, h)
+		return s.perm(rt, true, h)
 	case a.kind == byNode:
 		return s.node(h)
 	case a.kind == byAccount:
@@ -507,14 +322,29 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 	return Serve(ctx, addr, s.Handler())
 }
 
-// handleInfo serves the registry, domain and version (Service.Info).
+// handleInfo serves the registry, domain, version and capabilities
+// (Service.Info), and the routes this listener serves.
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request, p principal) {
 	info, err := s.Info(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
+	info.Routes = s.routes()
 	writeJSON(w, http.StatusOK, info)
+}
+
+// routes lists the routes s serves now, as "METHOD /pattern": its
+// surface's, the node routes on a public one only while they are on.
+func (s *Server) routes() []string {
+	var out []string
+	for _, rt := range s.served {
+		if rt.node && !s.surface.NodesOn() {
+			continue
+		}
+		out = append(out, rt.pattern)
+	}
+	return out
 }
 
 // Info returns a's organisation's registry, read from its current
@@ -530,7 +360,7 @@ func (s *Service) Info(ctx context.Context, a Actor) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	info := Info{Registry: snap.Registry, Version: s.version}
+	info := Info{Registry: snap.Registry, Version: s.version, API: APIVersion, Capabilities: capabilities()}
 	if a.Holds(authz.OrgRead) {
 		info.Domain = snap.Domain
 	}
@@ -546,7 +376,8 @@ type handler func(w http.ResponseWriter, r *http.Request, p principal)
 // route needing more than reading) is audited as auth.refuse, naming the
 // route, the actor, the permission and the app, in the token's org (the
 // platform log for a platform token); a refused read is not.
-func (s *Server) perm(pattern string, a access, platform bool, h handler) http.HandlerFunc {
+func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
+	pattern, a := rt.pattern, rt.access
 	first := "operator"
 	if names := a.permNames(); len(names) > 0 {
 		first = names[0]
@@ -609,7 +440,7 @@ func (s *Server) perm(pattern string, a access, platform bool, h handler) http.H
 		if p.kind == kindAgent {
 			// An agent's risky request waits for a person (holds.go).
 			var ok bool
-			if r, ok = s.holdGate(w, r, pattern, p); !ok {
+			if r, ok = s.holdGate(w, r, rt, p); !ok {
 				return
 			}
 		}
@@ -703,21 +534,31 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeError sends {"error": msg}. Callers never put secret values in msg.
-func writeError(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, ErrorBody{Error: msg})
+// writeError sends {"error": msg, "code": ...} with status's general code.
+// Callers never put secret values in msg.
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeErrorCode(w, status, statusCode(status), msg)
+}
+
+// writeErrorCode is writeError with a specific code (Code*).
+func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, ErrorBody{Error: msg, Code: code})
 }
 
 // serviceError answers a service method's error (ErrorStatus).
 func serviceError(w http.ResponseWriter, err error) {
-	code, msg := ErrorStatus(err)
-	writeError(w, code, msg)
+	status, body := errorAnswer(err)
+	writeJSON(w, status, body)
 }
 
 // internalError hides store and other internal details from the client.
 func internalError(w http.ResponseWriter, err error) {
-	log.Printf("sheerglassd: api: %v", err)
-	writeError(w, http.StatusInternalServerError, "internal error")
+	writeJSON(w, http.StatusInternalServerError, ErrorBody{Error: "internal error", Code: CodeInternal, ErrorID: LogInternal("api", err)})
+}
+
+// unknownRoute answers a path this listener serves no route for.
+func unknownRoute(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusNotFound, CodeUnknownRoute, "not found")
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {

@@ -76,7 +76,8 @@ These come before everything else in this guide.
   docs/install.md, "Choosing tunnel or direct") serves public routes, node
   routes only while `public.nodes` is on, and answers 404 to the rest. An
   operator does platform work on the private listener; the public hostname
-  never offers it. The public entry needs `public_listen` (sg-edge's real
+  never offers it: a request there never acts as an operator, whatever
+  token or session it carries, so a box secret cannot be set through it. The public entry needs `public_listen` (sg-edge's real
   gateway, from `docker network inspect sg-edge -f
   '{{(index .IPAM.Config 0).Gateway}}'`, port 7701: `.1` of the edge subnet
   on a new box, `.128` on an sg-edge made before 0.11.1; the public entry is
@@ -124,8 +125,11 @@ These come before everything else in this guide.
   Each API route needs a permission (see Permissions and roles below), on
   the app it names or at organisation scope, or the operator flag for
   `POST /v1/update`, `POST /v1/upgrades`, `POST /v1/join-tokens` and
-  `POST /v1/platform/invites`; the output of a run given secrets needs
-  `secrets.read` too. A token has the permissions of its scopes within its
+  `POST /v1/platform/invites`; a run whose env holds secrets (given with
+  `--secret`, or its service's own: its `secrets:` and env from a secret or
+  a database url) needs `secrets.read` too, to start by hand and to read
+  its output. A job started from its spec needs it only for the job's own
+  `secrets:`. A token has the permissions of its scopes within its
   creator's access (see Token scopes below), and the legacy owner token of
   an older box holds them all. A token without one gets 403 naming the
   permission, and a refused change (anything beyond reading) is audited as
@@ -139,6 +143,16 @@ These come before everything else in this guide.
 
   `sheerglass app <app>` explains every field of a deployed app's spec. An
   example is [`internal/spec/testdata/galerie.yaml`](../internal/spec/testdata/galerie.yaml).
+  [`docs/sheerglass.schema.json`](sheerglass.schema.json) (`sheerglass docs
+  spec-schema`) is a JSON Schema of the file, with each key's explanation:
+  point an editor at it to check a spec before deploying. It checks the
+  shape (keys, types, names, the values a key accepts); a deploy still
+  checks the rest (references, sizes, one of image or build).
+  `version: 1` names the spec format the file is written for, and 1 is
+  what a file without it reads as. A server that reads only an older
+  version refuses the file and names the version, not the newer keys. v0.16.0
+  and older refuse `version:` itself as an unknown key, so leave it out
+  while any box you deploy to runs one of them.
 - **`jobs:` in `sheerglass.yaml`** declare commands that run on a schedule,
   each in a fresh container made from one of the app's services (same image,
   volumes, networks, env and secrets):
@@ -348,6 +362,12 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
 Nodes pull the images using the `registry.pull_token` setting (and
 `registry.username`, needed on any registry but ghcr.io). If neither is set,
 they use a `docker login` on the node.
+On a node shared by several organisations, each organisation's images are
+pulled with its own login only. The node's `docker login` and the images
+already on the node serve the default organisation (the box's owner); for
+any other organisation, an image already on the node is used only once that
+organisation's own login (or none, for a public image) reaches it in the
+registry, and an image built on the node and never pushed can't be used.
 
 **How a service is replaced.** A deploy changes only the containers whose
 config changed; a change in how SheerGlass builds containers, made by a
@@ -470,7 +490,9 @@ An exposed service's domain comes from `expose.domain` in
 `sheerglass.yaml`. The owner can change it without a commit in the app's
 repo: the new domain is stored as a dashboard override (at
 `<service>.expose.domain`) and the app is redeployed with its current images.
-Changing a domain needs the owner's explicit yes (rule 4).
+Changing a domain needs the owner's explicit yes (rule 4). A domain is one
+plain host name, such as `live.example.com`: a deploy or override naming a
+wildcard (`*.example.com`) or a `{placeholder}` is refused.
 
 ```sh
 sheerglass domain set galerie caddy live.example.com     # shows the plan; asks, or changes nothing without a terminal
@@ -579,7 +601,11 @@ sheerglass backup check --full galerie/db   # restores into a scratch database (
 Runs and checks are queued on the node, and `backup list` shows their
 outcome. `backup run` and `backup check` need `deploy` on the app, so a
 member with a role on an app alone runs them on that app; `backup list`
-shows the apps you reach. The state `on-box-only` means it was verified but there is no
+shows the apps you reach. A full check of a volume restores its files in
+batches of about 1 GiB into the node's state dir, checking and deleting
+each before the next, so it needs only a little free space there; it
+fails, before or between batches, when a batch (or one file larger than
+a batch) would leave less than 2 GiB free. The state `on-box-only` means it was verified but there is no
 off-box target yet (`backup.targets`, `backup.self_target`, and for apps
 `backup.offbox_default` or the spec's `backup.offbox`).
 
@@ -635,6 +661,10 @@ sheerglass resource import volume galerie/media --from-path /data/galerie
   owner's yes.
 - Volume imports read only paths under `import_roots` in the node's
   `agent.yaml`. Changing that is a box change: edit it and restart the agent.
+- A container and a host path belong to the node, not to an organisation,
+  so only the default organisation (the box's owner) or an operator imports
+  from one. Another organisation restores from its own backups, or asks an
+  operator.
 - From Git Bash on Windows, set `MSYS_NO_PATHCONV=1`, or a box path such as
   `/data/x` is rewritten into a Windows path and refused.
 
@@ -729,8 +759,9 @@ sheerglass runs stop rn-1 --yes
   belong to it, and nothing reaches a shell. `--env NAME=value` needs the
   `=`; `--secret NAME` names one of the app's vault secrets.
 - `run` follows the output and exits with the command's exit code: 124 when
-  the run timed out, 130 when it was stopped, 1 when it could not start (the
-  reason is on stderr). `--detach` does not follow.
+  the run timed out, 130 when it was stopped, and one of the codes in
+  "Exit codes and errors as JSON" when it could not start (the reason is on
+  stderr). `--detach` does not follow.
 - Ctrl-C does not stop the run by itself. On a terminal it asks `stop the
   run? [y/N]`: `y` prints `stopping run <id>`; anything else, or no
   terminal, detaches and prints `the run goes on: sheerglass runs logs <id>
@@ -808,7 +839,7 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   command line or in a file.
 - `accept-invite` asks for an account name (a lowercase letter, then
   lowercase letters, digits and dashes; `owner`, `sheerglass`, `system`,
-  `operator` and `root` are reserved) and a password of at least 12
+  `box`, `anonymous`, `operator` and `root` are reserved) and a password of at least 12
   characters, twice. It prints the `otpauth://` URI for an authenticator
   app once, then asks for a code from it (up to three times), which
   confirms it and signs in. Until a code is confirmed the account cannot
@@ -994,8 +1025,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
 ```
 
 - **A held request** answers `403` with
-  `{"error":"approval_required","approval_id":"…","approval_url":"…"}` (no
-  `WWW-Authenticate`). A hold waits 15 minutes; one grant has at most 20
+  `{"error":"approval_required","code":"approval_required","approval_id":"…","approval_url":"…"}`
+  (no `WWW-Authenticate`; [error codes](api.md#errors)). A hold waits 15 minutes; one grant has at most 20
   waiting. The person opens `approval_url` (the Approvals page), enters a
   code from their authenticator (one code covers 5 minutes), and approves or
   denies. Only the grant's own person decides; an agent never does.
@@ -1004,7 +1035,9 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `expired`, or `set` (a fill-in request that was answered).
 - **What is held.** An agent's request waits for approval when it:
   reveals a secret; sets a secret of the platform or a backup target, or
-  copies one secret into another; copies files out of a volume (`cp`);
+  copies one secret into another; sets a new value for a secret the app
+  already holds or its spec names (a first value of a secret nothing names
+  yet is not held); copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
@@ -1022,6 +1055,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   goes (`registry`, `registry.*`), the box's telemetry images
   (`telemetry.images`) or `agents.*`. A summary names what changes, never
   values.
+- **Each query parameter once.** An agent's request that gives a query
+  parameter more than once is refused (400) before it is judged or held.
 - **Env changes are held for an app that holds secrets.** An env value
   can point an app's own hosts (a database, SMTP or storage endpoint)
   somewhere else, so that the app sends its credentials there. So `env set`
@@ -1029,7 +1064,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   or its spec names one; for an app with no secrets they run without
   approval. An organisation that wants every env change held adds `SetEnv`
   and `ResetEnv` to its `agents.extra_risky` setting (see
-  `docs/install.md`).
+  `docs/install.md`). A secret can be such a host too, so an agent's new
+  value for a secret the app already uses is held the same way.
 - **What the agent does.** When the CLI is signed in as an agent
   (`login --agent`) it waits for you: it prints `approval needed: <url>` on
   stderr, asks every 3 seconds, and sends the same request again with the
@@ -1876,6 +1912,38 @@ Run `upgrade --ssh` in the foreground with a terminal, or with stdin closed
 (`< /dev/null`). A copy that is suspended because it lost its terminal
 stalls before the upgrade starts, and the box keeps its old release.
 
+## Exit codes and errors as JSON
+
+Every `sheerglass` command exits 0 when it succeeds. A failure exits with a
+code that says why, so a script can branch without reading the message:
+
+| Exit | Why |
+|---|---|
+| 1 | Anything else (the message says what) |
+| 2 | The command line is wrong: a missing or extra argument, an unknown flag |
+| 3 | What it names does not exist, or is outside your reach (API code `not_found`) |
+| 4 | No valid token, or the token may not do this (`unauthenticated`, `forbidden`, `approval_refused`) |
+| 5 | The current state refuses it, often worth retrying after a look (`conflict`, `retry`, `plan_changed`, `agent_too_old`) |
+| 6 | An agent's request waits for a person's approval (`approval_required`) |
+
+`run` is the exception: it exits with its command's own code (see Runs
+(CLI)), and with one of these only when the run never started.
+
+With `--json` on the command line (before any `--`), a failure prints one
+JSON object on stderr instead of the `sheerglass:` line, and nothing on
+stdout:
+
+```json
+{"error": "app \"nosuch\" not found", "code": "not_found", "status": 404, "exit": 3}
+```
+
+`code` and `status` are the API's (docs/api.md); a wrong command line has
+`code` `usage` and no `status`. A server error carries `error_id`, the
+word to look for in `journalctl -u sheerglassd` on the box. Read commands
+that print JSON on success include `apps`, `app`, `ps`, `settings list|get`,
+`secret list`, `metrics`, `audit` (with `--verify`, `verified` and
+`first_bad` too; a broken chain still exits 1), `runs` and `runs show`.
+
 ## Where to look when something is wrong
 
 The CLI printing "your saved token no longer works" means the server refused the saved token (revoked, for example when the authenticator was reset or the token rotated): run `sheerglass login` (or `sheerglass login --confirm` after an authenticator reset).
@@ -1904,6 +1972,8 @@ The CLI printing "your saved token no longer works" means the server refused the
 
 ## More
 
+- [api.md](api.md): the API contract: error codes, what `/v1/info` names,
+  and what stays stable across releases.
 - [install.md](install.md): installing a box, upgrading, rolling back, and
   every setting.
 - [runbooks/](runbooks/): step-by-step operations, such as taking over an

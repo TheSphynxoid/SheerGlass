@@ -207,7 +207,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		return
 	}
 	if errors.Is(err, errJoinTokenExpired) {
-		writeError(w, http.StatusUnauthorized, joinTokenExpiredMessage)
+		writeErrorCode(w, http.StatusUnauthorized, CodeJoinTokenExpired, joinTokenExpiredMessage)
 		return
 	}
 	var taken errNameTaken
@@ -251,49 +251,69 @@ func (s *Service) assignment(ctx context.Context, nodeID string) (*model.Assignm
 }
 
 // registryLogin returns the registry pull login for nc's node pulling
-// image: the login (registry, registry.username, registry.pull_token) of
-// the first organisation granted the node (the default first, then by id)
-// that uses exactly image there, in a fragment on the node or a run queued
-// for it (the box's platform containers, such as a Caddy image of its own,
-// are the default organisation's), and has a login for it. nil when none
-// does: no organisation of the node uses the image, or none that does has
-// a token set for its registry. Another organisation's login is never
-// handed for an image it does not use.
-func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image string) (*model.RegistryAuth, error) {
+// image for the organisation org: org's own login (registry,
+// registry.username, registry.pull_token), and only when org is granted
+// the node and uses exactly image there, in a fragment on the node or a run
+// queued for it. The box's platform containers, such as a Caddy image of
+// its own, are the default organisation's, and the agent asks for them
+// with no org (""): that is the default organisation's login, served only
+// when no other organisation of the node uses the image. nil when none
+// applies. One organisation's login is never handed for another's pull.
+//
+// own says whether the node's own registry login and the images already on
+// it may serve the pull: only the default organisation's (it owns the box
+// and the node's own login). Any other organisation's pull must show its
+// own access to an image before the node uses a copy it already has.
+func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image, org string) (l *model.RegistryAuth, own bool, err error) {
 	nodeID := nc.Node()
 	granted, err := nc.Orgs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	def := s.settings.DefaultOrg()
+	if org != "" && !slices.Contains(granted, org) {
+		return nil, false, nil
 	}
 	runs, err := nc.PendingRuns(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	a, err := s.assignment(ctx, nodeID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	def := s.settings.DefaultOrg()
 	platform := a != nil && slices.ContainsFunc(a.Containers, func(c model.Container) bool {
 		return c.Labels[resolve.LabelApp] == resolve.PlatformApp && c.Image == image
 	})
-	for _, org := range nodeOrgs(def, granted) {
-		all := s.systemScope(org)
-		uses := (org == def && platform) || slices.ContainsFunc(runs, func(r store.Run) bool { return r.Org == org && r.Image == image })
-		if !uses {
-			if uses, err = fragmentsUse(ctx, all, nodeID, image); err != nil {
-				return nil, err
+	uses := func(o string) (bool, error) {
+		if (o == def && platform) || slices.ContainsFunc(runs, func(r store.Run) bool { return r.Org == o && r.Image == image }) {
+			return true, nil
+		}
+		return fragmentsUse(ctx, s.systemScope(o), nodeID, image)
+	}
+	if org == "" {
+		// A platform pull: the default organisation's, unless another
+		// organisation of the node uses the same image.
+		for _, o := range granted {
+			if o == def {
+				continue
+			}
+			if u, err := uses(o); err != nil || u {
+				return nil, false, err
 			}
 		}
-		if !uses {
-			continue
-		}
-		l, err := s.pullLogin(ctx, all, image)
-		if err != nil || l != nil {
-			return l, err
-		}
+		org = def
 	}
-	return nil, nil
+	own = org == def
+	if !slices.Contains(nodeOrgs(def, granted), org) {
+		return nil, own, nil
+	}
+	u, err := uses(org)
+	if err != nil || !u {
+		return nil, own, err
+	}
+	l, err = s.pullLogin(ctx, s.systemScope(org), image)
+	return l, own, err
 }
 
 // fragmentsUse reports whether a fragment of all's apps on nodeID has a
@@ -352,8 +372,15 @@ func (s *Service) pullLogin(ctx context.Context, all *store.Scoped, image string
 // registry.username is empty.
 const DefaultRegistryUser = "sheerglass"
 
-// handleRegistryLogin answers a node's pull login for ?image (204: none).
-// The agent asks for it at each pull and falls back to its own docker login.
+// NodeLoginHeader, set to "own" on a registry-login answer, tells the agent
+// that the node's own docker login and the images already on it may serve
+// the pull (the default organisation's). Without it the agent uses neither
+// before the organisation shows its own access to the image.
+const NodeLoginHeader = "Sheerglass-Node-Login"
+
+// handleRegistryLogin answers a node's pull login for ?image on behalf of
+// ?org (204: none). The agent asks for it at each pull; it falls back to its
+// own docker login only when the answer says the pull is the node's own.
 func (s *Server) handleRegistryLogin(w http.ResponseWriter, r *http.Request, p principal) {
 	image := r.URL.Query().Get("image")
 	if image == "" || len(image) > 512 {
@@ -363,10 +390,18 @@ func (s *Server) handleRegistryLogin(w http.ResponseWriter, r *http.Request, p p
 	if !s.requireSealCapability(w, r, p.nodeID) {
 		return
 	}
-	l, err := s.registryLogin(r.Context(), s.nodeScope(p), image)
+	org := r.URL.Query().Get("org")
+	if len(org) > 128 {
+		writeError(w, http.StatusBadRequest, "org is too long")
+		return
+	}
+	l, own, err := s.registryLogin(r.Context(), s.nodeScope(p), image, org)
 	if err != nil {
 		internalError(w, err)
 		return
+	}
+	if own {
+		w.Header().Set(NodeLoginHeader, "own")
 	}
 	if l != nil {
 		pub, keyed, err := nodePublicKey(r.Context(), s.st, p.nodeID)
@@ -613,7 +648,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		return s.track(ctx, tx, p.nodeID, p.actor(), rep)
 	})
 	if errors.Is(err, errKeyMoved) {
-		writeError(w, http.StatusConflict, "the node's key changed while this report was handled; send it again")
+		writeErrorCode(w, http.StatusConflict, CodeRetry, "the node's key changed while this report was handled; send it again")
 		return
 	}
 	if err != nil {

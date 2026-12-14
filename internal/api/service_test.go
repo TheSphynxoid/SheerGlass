@@ -363,7 +363,7 @@ func TestUnknownAccessPanics(t *testing.T) {
 					t.Errorf("access %+v: no panic", a)
 				}
 			}()
-			f.srv.guard("GET /x", a, func(http.ResponseWriter, *http.Request, principal) {})
+			f.srv.guard(route{pattern: "GET /x", access: a}, func(http.ResponseWriter, *http.Request, principal) {})
 		}()
 	}
 }

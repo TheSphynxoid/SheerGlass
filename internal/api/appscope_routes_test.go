@@ -365,8 +365,8 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		case scopeApp:
 			ucode, ubody := call(pattern, c, unknownApp)
 			ycode, ybody := call(pattern, c, "y")
-			want := jsonBody(ErrorBody{Error: `app "y" not found`}) + "\n"
-			if uwant := jsonBody(ErrorBody{Error: `app "` + unknownApp + `" not found`}) + "\n"; ucode != http.StatusNotFound || ubody != uwant {
+			want := jsonBody(ErrorBody{Error: `app "y" not found`, Code: CodeNotFound}) + "\n"
+			if uwant := jsonBody(ErrorBody{Error: `app "` + unknownApp + `" not found`, Code: CodeNotFound}) + "\n"; ucode != http.StatusNotFound || ubody != uwant {
 				t.Errorf("%s on an unknown app = %d %s, want 404 %s", pattern, ucode, ubody, uwant)
 			}
 			if ycode != ucode || ybody != want {

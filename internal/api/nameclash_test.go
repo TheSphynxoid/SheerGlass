@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
 // Ruling F-3: two organisations that each ran an app shop before v0.16.0,
@@ -250,6 +251,19 @@ func TestHeldSameOrgDuplicateStillComposes(t *testing.T) {
 	}
 	if _, ok := container(a, "sg-x-web"); !ok || n != 2 {
 		t.Fatalf("box after the start: sg-x-web %v, sg-x-y-z %d times; want both apps as before", ok, n)
+	}
+	// Two apps' network says nothing of which app sent what: sg-otel
+	// neither joins it nor receives OTLP there.
+	if otel, ok := container(a, telemetry.OtelName); ok {
+		var conf string
+		for _, f := range otel.Files {
+			conf += string(f.Content)
+		}
+		if slices.Contains(otel.Networks, "sg-x-y-z") || strings.Contains(conf, "sg-x-y-z") {
+			t.Errorf("sg-otel joins or receives on the shared sg-x-y-z: %v\n%s", otel.Networks, conf)
+		}
+	} else {
+		t.Error("no sg-otel on the box")
 	}
 	status, err := r.svc.Status(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {

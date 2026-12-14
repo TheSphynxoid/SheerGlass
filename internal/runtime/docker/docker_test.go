@@ -166,7 +166,7 @@ func (e *env) web(hash string, ports ...model.PortBinding) model.Container {
 // cleanup finds it); it is not managed.
 func (e *env) unlabeled(name string, ports ...string) string {
 	e.t.Helper()
-	if _, err := e.d.ensureImage(e.ctx, plainImage); err != nil {
+	if _, err := e.d.ensureImage(e.ctx, plainImage, ""); err != nil {
 		e.t.Fatal(err)
 	}
 	hc := &container.HostConfig{PortBindings: network.PortMap{}}

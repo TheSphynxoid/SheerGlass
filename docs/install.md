@@ -52,9 +52,14 @@ runs on an unmounted data root.
 
 ## 2. restic, rsync and registry login
 
-Install restic from the distribution (for example `apt install restic`) or
-from its release binaries, and check it runs: `restic version`. SheerGlass
-runs it from `PATH` (`restic_path` in both configs) and never installs it.
+Install restic 0.16 or later from the distribution (for example
+`apt install restic`) or from its release binaries, and check it runs:
+`restic version`. SheerGlass runs it from `PATH` (`restic_path` in both
+configs) and never installs it. Ubuntu 22.04 ships 0.12 and Debian 12
+ships 0.14: there, take the release binary. An older restic still backs
+up, but without `--retry-lock`, so where nodes (or a node and the control
+plane) share one off-box repository, a backup fails at once while another
+prunes or checks it; the agent logs a warning at start.
 
 Install rsync the same way (`apt install rsync`) and check `rsync --version`.
 The agent runs it for `sheerglass resource import volume`, which copies a
@@ -432,6 +437,17 @@ was, and any other organisation's is `backups/restic-orgs/<organisation id>`. An
 state (keys in `/var/lib/sheerglassd/.ssh`), root for volumes and databases
 (`/root/.ssh`). Accept the host key once by hand as each user.
 
+One repository is shared by every resource backed up to its target, and by
+every node (and the control plane) using that target. After each backup a
+resource's old snapshots are forgotten (7 daily, 4 weekly, 6 monthly kept);
+the data they leave unused is pruned once a week per repository, on Sunday
+at 04:00 after the weekly checks (the control plane prunes its target once
+a week too). The weekly check reads a twelfth of the repository's data, a
+different twelfth each week, once per repository whatever the number of
+resources. A command that finds the repository locked by another waits up
+to an hour for it. A resource's size is measured once a week; between
+measurements it grows by what each backup added.
+
 ## 10. Open the UI
 
 The web UI is served by `sheerglassd` on the same address and port as the
@@ -522,7 +538,9 @@ origin, and pages carry a strict Content-Security-Policy. Open the UI by
 exactly the address in `listen` (your private address and port, such as the
 Tailscale IP), not a MagicDNS name or any other host name: sign-in and every
 other change made through another host name are refused, which guards
-against DNS rebinding. On the public listener it is the other way round: open
+against DNS rebinding. The API (`/v1/`) refuses a browser (421) that reaches
+it by any name but that address or an IP address; the CLI and the nodes
+send no browser headers and may use a name. On the public listener it is the other way round: open
 it by the public hostname (`public.hostname`) only, over https.
 
 The private listener also answers TLS on the same port, with a certificate and key
@@ -618,9 +636,17 @@ target to copy the apps' volumes and databases off the box too.
 shows the shape). `telemetry.node` must be the node sheerglassd runs on (this
 box), because sheerglassd reads the metrics and logs stores on `127.0.0.1`;
 left empty it follows `ingress.node`.
-The collector (`sg-otel`) joins every app network the same way: deploying or
-removing an app does not restart it (with an agent older than v0.14.0 on
-its node, it is still recreated then).
+The collector (`sg-otel`) joins every app network on its node and receives
+each app's OTLP on that app's network only, labelling it with the app and
+organisation of the network it came in on.
+Its configuration lists those networks, so adding or removing an app on
+the telemetry node recreates `sg-otel`: telemetry pauses for the few
+seconds that takes, while container logs wait in the log driver's buffer.
+A redeploy of an existing app does not touch it; the first start after
+upgrading to v0.16.1 recreates it once. A Docker network name that two apps
+share (a name clash kept from before v0.16.0, shown as a warning in
+`sheerglass status`) is not joined, so those apps' OTLP is not received
+until the clash is resolved; their container logs still are.
 
 ```sh
 sheerglass settings set --dry-run telemetry.enabled=true \
@@ -2303,7 +2329,7 @@ Example: `30 2 * * *`
 
 Backup targets. Type: list. Default: `[]`. Scope: org. Applies: reschedule.
 
-Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox.
+Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it.
 
 Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`
 

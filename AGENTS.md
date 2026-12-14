@@ -30,6 +30,12 @@ timers, not on the network). CI runs
 a nightly stress pass (`.github/workflows/stress.yml`): the race detector,
 each test several times, on one CPU and on two.
 
+Tests that drive a real Docker daemon (`internal/runtime/docker`,
+`internal/ingress`) carry the build tag `docker`: CI and the release run
+them with `go test -tags docker ./internal/runtime/docker/ ./internal/ingress/`.
+Run them too after changing the Docker driver or the ingress, on a machine
+with Docker (they touch only what they labelled).
+
 Run all three before saying a change is done. Some tests guard more than
 code:
 
@@ -37,9 +43,28 @@ code:
   After changing a setting, run
   `go test ./internal/settings/ -run TestInstallDoc -update` and commit the
   doc.
-- `internal/ui`'s `TestGetHandlersOnlyRead` needs every exported
-  `*api.Service` method listed as a read or a write. A method that returns a
-  credential should not be exported to the UI at all.
+- `internal/spec` generates the JSON Schema of `sheerglass.yaml`,
+  `docs/sheerglass.schema.json`, from the spec types, `FieldDocs` and
+  `schemaExtras`. After changing a spec type or a rule `Validate` enforces
+  on a key's form, run `go test ./internal/spec/ -run TestSchemaDoc -update`
+  and commit the file. A release that adds a key raises `spec.Version`
+  (an older server refuses every key it does not know; with the version
+  it names that instead).
+- A route is declared once, in `routeTable` (`internal/api/routes.go`):
+  its pattern, who may call it, its listeners, its service method (for a
+  perm route) and its handler and doc. `internal/api` generates the API
+  reference, `docs/openapi.json`, from those docs and the wire types. A new
+  route needs a doc with a summary (`TestEveryRouteDocumented`), and
+  `TestRouteDocsMatchHandlers` checks each doc against its handler's
+  source (the request type, query parameters, answer types and statuses).
+  After changing a route or a wire type, run
+  `go test ./internal/api/ -run TestOpenAPIDoc -update` and commit the file.
+- An exported `*api.Service` method is declared once, in `methodTable`
+  (`internal/api/methods.go`): its check, its risk rule, whether it only
+  reads, whether it needs membership, and whether agents are refused it.
+  `internal/ui`'s `TestGetHandlersOnlyRead` keeps a GET handler to the
+  methods declared as reads. A method that returns a credential should not
+  be exported to the UI at all.
 - `internal/ui`'s `TestRoutePermCoversReachedMethods` checks the kind fit
   too: a route admitted at app scope (or on any app) reaches no
   organisation read. A page an app-scoped member may open reads the
@@ -63,7 +88,7 @@ code:
 - `internal/api` guards who may do what. `TestRoutePermCoversReachedMethods`
   (in `internal/api`, and its counterpart in `internal/ui`) keeps every
   route's permission at least what the service methods it reaches need
-  (`MethodPerms`); a new method needs an entry there. An entry holds a
+  (each method's `check` in `methodTable`). A check holds a
   permission and the kind of check: at organisation scope, on the app the
   call names, a filter over the apps the actor reaches, a record checked
   against its own app, membership, or the operator flag; a route's kind
@@ -100,8 +125,9 @@ code:
   keeps every caller of `systemScope` (a handle on every app of an
   organisation) listed with its reason.
 - `internal/api` guards agent access. A new exported `*Service` method needs
-  a risk rule in `RiskRules` (`TestEveryMethodHasARiskRule`), and a new perm
-  route a `routeMethod` entry (`TestAgentRoutesAllRuled`). `TestNeverForAgents`
+  a risk rule in its `methodTable` entry (`TestEveryMethodHasARiskRule`),
+  and a new perm route names its method in its `routeTable` entry
+  (`TestAgentRoutesAllRuled`). `TestNeverForAgents`
   keeps minting tokens, invites, authenticator rotation, consent and
   approving holds out of an agent's hands whatever it asks.
   `TestTicketRefusesChangedRequest` and `TestTicketRechecksRoleAndGrant`

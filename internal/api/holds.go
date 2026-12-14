@@ -82,12 +82,22 @@ func (s *Service) mayBeRisky(ctx context.Context, org, method string) (bool, err
 // holdGate is the agent's gate at the choke point. It reads the request,
 // judges it, and either lets it run (returning the request with its body
 // restored) or answers it itself.
-func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string, p principal) (*http.Request, bool) {
+func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p principal) (*http.Request, bool) {
 	ctx := r.Context()
-	method := routeMethod[pattern]
+	pattern, method := rt.pattern, rt.method
 	if method == "" {
 		internalError(w, fmt.Errorf("holds: route %q names no service method", pattern))
 		return nil, false
+	}
+	// A handler reads a query key's first value, but an approval shows
+	// (and binds) the request's values without their order: a key given
+	// twice could run with the value the person did not mean. No agent
+	// route needs one, so it is refused before anything is judged.
+	for k, vs := range r.URL.Query() {
+		if len(vs) > 1 {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("the query gives %q more than once: give each parameter once", k))
+			return nil, false
+		}
 	}
 	var body []byte
 	if r.Body != nil && r.Body != http.NoBody {
@@ -190,7 +200,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, pattern string
 	if hostname != "" {
 		url = "https://" + hostname + url
 	}
-	writeJSON(w, http.StatusForbidden, map[string]string{"error": "approval_required", "approval_id": id, "approval_url": url})
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "approval_required", "code": CodeApprovalRequired, "approval_id": id, "approval_url": url})
 	return nil, false
 }
 
@@ -284,7 +294,7 @@ func holdAllowed(ctx context.Context, p authz.Principal, org, method, appID stri
 func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p principal, a Actor, id, method, hash string, gen int64, appID string,
 	now time.Time) bool {
 	refuse := func() bool {
-		writeError(w, http.StatusForbidden, holdRefused)
+		writeErrorCode(w, http.StatusForbidden, CodeApprovalRefused, holdRefused)
 		return false
 	}
 	h, err := s.st.Hold(ctx, id)

@@ -2,6 +2,8 @@ module github.com/TheSphynxoid/sheerglass
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/a-h/templ v0.3.1118
 	github.com/containerd/errdefs v1.0.0

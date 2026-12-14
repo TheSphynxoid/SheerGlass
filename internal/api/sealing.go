@@ -386,7 +386,7 @@ func (s *Server) requireSealCapability(w http.ResponseWriter, r *http.Request, n
 		return false
 	}
 	if enc != "" && r.URL.Query().Get(sealCapability) != "1" {
-		writeError(w, http.StatusConflict, errAgentTooOld)
+		writeErrorCode(w, http.StatusConflict, CodeAgentTooOld, errAgentTooOld)
 		return false
 	}
 	return true

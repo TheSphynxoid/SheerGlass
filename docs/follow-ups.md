@@ -48,10 +48,6 @@ listed.
   stuck node can be asked again at once; the agent's own back-off still
   stops it fetching.
 
-- **A new CLI against an M1 server gives misleading answers.** Unknown routes
-  come back as a plain 404. Fix: give the catch-all 404 a distinct code (or
-  compare the `/v1/info` version) and say "this server does not support
-  <command>; upgrade sheerglassd".
 - **A new agent against an M1 server is refused.** `registry_hosts` is sent as
   `null`, and the old server's strict decoding answers 400. The documented
   rule is to upgrade the server first. Fix if needed: `*[]string` with
@@ -226,6 +222,11 @@ listed.
 
 ## Backups
 
+- **Database dumps rely on restic's compression.** Dumps are taken with
+  `pg_dump -Fc -Z0` so restic deduplicates between nights; a repository
+  created by restic older than 0.14 (format 1) stores them uncompressed.
+  Fix: check `restic cat config` for `version: 2` and warn, pointing at
+  `restic migrate upgrade_repo_v2`.
 - **A target password changed during a deploy can compose the old
   password.** The deploy's retry compares target settings, not resolved
   passwords. It heals at the next deploy.
@@ -256,14 +257,65 @@ listed.
   spec names no `backup.offbox` is copied off the box whenever the default
   is set; only `backup.off` stops it, which also stops the local backup.
   Fix: a spec value such as `backup.offbox: none`.
+- **Every node prunes a shared repository.** Each node (and the control
+  plane) prunes each repository it backs up to once a week, so two nodes
+  on one target prune it twice; the second prune has little to remove but
+  still reads every snapshot's tree. Fix: the control plane names one node
+  (or itself) as the pruner of each target in the assignment.
+- **A failed prune is only logged.** The snapshots are stored, and the next
+  week's prune tries again, but nothing shows on the Backups page while a
+  repository's unused data grows. Fix: report prunes as results of the
+  repository and show the last one per target.
+- **The restic version is only logged.** An agent with a restic older than
+  0.16 warns at start; the control plane does not know. Fix: report it with
+  the node's facts and warn in `sheerglass status`.
+- **A node does its backup work one job at a time.** A tick runs database
+  dumps before volumes and queued imports and full checks after the
+  scheduled work, but an import, full check or first off-box upload that
+  is already running holds back every dump due while it runs, until it
+  ends. Fix: two lanes (database jobs, volume jobs and imports), with the
+  scheduler's state behind a lock and one lock per repository for prune.
 - **The recovery key's restic key is never removed.** Rotating the master
   key (not possible today) would leave the old derived key on the state
   repository. Fix: remove it with `restic key remove` when rotation lands.
 
+## Agent data path (performance pass, v0.16.0)
+
+- **A volume's use is still a walk of its files.** The agent walks each
+  volume in its own goroutine (a deploy no longer waits for it), but a
+  walk of a large media volume on a spinning disk can take minutes and
+  competes with the apps for the disk. Fix: an XFS or ext4 project quota
+  per volume directory, read with one `quotactl` call (it would also
+  enforce the cap), with the walk as the fallback.
+
 ## API, service and telemetry
 
-- **Redeploy plan conflicts are detected by message text.** Fix: a sentinel
-  error or a `Code` on `ServiceError`.
+- **Most errors carry only their status's general code.** Specific codes
+  exist where a caller acts on the difference today (docs/api.md). Add one
+  when a caller would otherwise read the text. The agent still reads an
+  older server's strict-decoding refusals (`unknown field "…"`) by their
+  text; those servers send no code.
+- **The server's own logs are plain lines.** A 500 now names its journal
+  line (`error_id`), but logging is `log.Printf` throughout, with no
+  levels or fields, and `sheerglassd` and the agents expose no metrics of
+  their own (poll age, apply time, backup outcomes). Fix: `log/slog` with
+  the error id as a field, and a metrics endpoint on the private listener.
+- **The API reference marks nothing required or nullable.** The schemas in
+  `docs/openapi.json` list each field's type and comment, but a request
+  field the server needs, and an answer field that may be `null` (a nil
+  slice, a nil pointer), are not marked. Field descriptions are the Go
+  comments, written for developers.
+- **Not every read command prints JSON.** `logs` and `runs logs` stay a
+  text stream (a line of output is not a record), and `backup list`,
+  `dns list`, `zones`, `members`, `roles`, `tokens`, `grants` and the
+  remaining read commands keep their tables. Fix: `--json` on each, as
+  `secret list` and `runs` have it, and `--json` on `logs` as one object
+  a line.
+- **A `run` that cannot start shares its exit codes with its command.**
+  `run` exits with the command's own code, so a command that exits 3 reads
+  like "not found". A script that needs to tell them apart reads stderr
+  with `--json`: the error object is there only when the run never
+  started.
 - **Metrics can drop points.** When the range isn't a multiple of the step,
   `MetricsSeries` can drop points. Fix: round the range down to a multiple
   of the step.
@@ -419,6 +471,13 @@ listed.
   stop being published (their records and routes stay), as the default
   organisation's own do. Fix, if it matters: warn in that save when hosts
   are assigned.
+- **The audit chain is not anchored.** Each entry's hash covers the one
+  before it with plain SHA-256 and no key, and nothing records the head
+  outside the database. `audit --verify` finds an entry changed or removed
+  through SheerGlass, but someone who can write the database can rewrite
+  entries and recompute every hash after them unseen. Fix: send the head
+  hash off the box (the state backup target, or a signed note) at each
+  backup, and have `--verify` compare against the newest one.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no
@@ -1082,8 +1141,6 @@ listed.
   a vault value it is sealed and recorded as `app.legacy_sealed` though it
   was deployed under 0.11. Over-sealing is harmless; the audit entry
   misleads. Fix: a marker in fragments written by 0.11.1 and later.
-- **The refusal of a key without proof is matched on its message text.** A
-  stable error code would survive rewording across versions.
 - **The agent refuses `https://` without a pin.** That is right for the
   private listener, but a node that reaches a public hostname (a tenant's own
   node) needs system roots; add it with bring-your-own-node.
@@ -1379,7 +1436,7 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     and the ticket); `target_gen INTEGER` holds a truncated hash. Fix: make
     it TEXT and drop `genNumber` (0018 is unreleased until the release).
   - `checkExtraRisky` accepts names that no route reaches; restrict it to
-    `routeMethod` values. The `effectiveApp` error is dropped in `planDeploy`
+    the methods the route table names. The `effectiveApp` error is dropped in `planDeploy`
     (safe: `Deploy` refuses the same error). Comment the reflection on func
     pointers.
   - A relative `approval_url` is shown without `public.hostname`.

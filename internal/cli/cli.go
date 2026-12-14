@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -60,7 +61,7 @@ commands:
   secret set <app> <NAME> --from <app>/<NAME>
                                  (copy another secret of the organisation: the value never leaves SheerGlass)
   secret fill <app> <NAME>      (an agent asks the person to type the value in the web UI)
-  secret list <app>
+  secret list <app> [--json]
   secret reveal <app> <NAME>
   settings list [--json]
   settings get <key> [--json]
@@ -68,8 +69,8 @@ commands:
   settings reset <key>...
   settings explain <key>
   logs <app> [service|resource] [-f] [--since 1h]
-  metrics <app>
-  audit [--verify]
+  metrics <app> [--json]
+  audit [--verify] [--json]
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
@@ -124,8 +125,8 @@ commands:
   run <app> <service> [--image ref | --build] [--env NAME=value]... [--secret NAME]... [--timeout 1h] [--detach] -- <command> [args...]
                                  (a command in a throwaway container of the service; exits with its exit code)
   run <app> --job <name> [--detach]
-  runs <app> [--job name]
-  runs show <id>
+  runs <app> [--job name] [--json]
+  runs show <id> [--json]
   runs logs <id> [-f]
   runs stop <id> [--yes]
   cp <app>:<volume>/<path> <local path> [--max 2GiB]
@@ -165,6 +166,9 @@ type CLI struct {
 	// Sleep waits between agent sign-in polls (nil: a timer).
 	Sleep func(context.Context, time.Duration) error
 
+	// jsonErrors prints a failure as JSON (the command line has --json).
+	jsonErrors bool
+
 	// clk is the clock of the agent token refresh and its lock (nil:
 	// clock.Real); a fake in tests.
 	clk clock.Clock
@@ -186,12 +190,14 @@ func New() *CLI {
 var errHelpShown = errors.New("help shown")
 
 // Run runs the command in args and returns the process exit code: errors
-// are printed to stderr as "sheerglass: <message>" with exit code 1.
+// are printed to stderr as "sheerglass: <message>" (or, with --json, as a
+// JSON object), with the exit code exitFor gives.
 func (c *CLI) Run(ctx context.Context, args []string) int {
 	if len(args) == 0 {
 		fmt.Fprint(c.Stderr, usage)
-		return 1
+		return exitUsage
 	}
+	c.jsonErrors = wantsJSON(args[1:])
 	return c.exitCode(c.dispatch(ctx, args[0], args[1:]))
 }
 
@@ -211,10 +217,24 @@ func (c *CLI) exitCode(err error) int {
 		return 0
 	case errors.As(err, &ee):
 		return ee.Code
-	default:
-		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", explain(err))
-		return 1
 	}
+	code := exitFor(err)
+	msg := explain(err)
+	if !c.jsonErrors {
+		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+		return code
+	}
+	out := errorJSON{Error: msg.Error(), Exit: code}
+	var ae *api.Error
+	if errors.As(err, &ae) {
+		out.Code, out.Status, out.ErrorID = ae.Code, ae.Status, ae.ErrorID
+	} else if code == exitUsage {
+		out.Code = "usage"
+	}
+	if err := json.NewEncoder(c.Stderr).Encode(out); err != nil {
+		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+	}
+	return code
 }
 
 func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
@@ -340,7 +360,7 @@ func (f *flags) parse(args []string) ([]string, error) {
 				f.PrintDefaults()
 				return nil, errHelpShown
 			}
-			return nil, err
+			return nil, errFlag{err}
 		}
 		rest := f.Args()
 		if len(rest) == 0 {
@@ -354,7 +374,7 @@ func (f *flags) parse(args []string) ([]string, error) {
 }
 
 // usageError is the error of a command given the wrong arguments.
-func (f *flags) usageError() error { return fmt.Errorf("usage: sheerglass %s", f.usage) }
+func (f *flags) usageError() error { return usageErr{"usage: sheerglass " + f.usage} }
 
 // config is the config file with the flags' overrides; it must name a
 // server and a token file.

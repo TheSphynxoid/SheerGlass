@@ -127,6 +127,16 @@ services:
 `, "d.example.com")
 }
 
+// An exposed domain is one plain host: a wildcard or a placeholder would
+// match other hosts in Caddy and Cloudflare.
+func TestRejectsANonHostDomain(t *testing.T) {
+	for _, d := range []string{`"*.example.com"`, `"*"`, `"a.*.example.com"`, `"{http.request.host}"`, `"x.{y}.example.com"`, "localhost", "a_b.example.com"} {
+		wantErr(t, "name: x\nservices:\n  a:\n    image: a\n    expose: {port: 80, domain: "+d+"}\n", "not a host name")
+	}
+	// Case and a trailing dot are one host's spellings, as before.
+	mustParse(t, "name: x\nservices:\n  a:\n    image: a\n    expose: {port: 80, domain: D.Example.com.}\n")
+}
+
 func TestRejectsImageAndBuildTogether(t *testing.T) {
 	wantErr(t, strings.Replace(base, "%s", "    build: {context: .}", 1), "api")
 }

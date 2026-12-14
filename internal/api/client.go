@@ -20,11 +20,21 @@ import (
 type Error struct {
 	Status  int
 	Message string
+	// Code is the answer's error code (Code*); "" from a server older
+	// than error codes.
+	Code string
+	// ErrorID names, on a 500, the server's log line of the error.
+	ErrorID string
 	// held is the approval a 403 approval_required names.
 	held *heldAnswer
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("sheerglassd: %d: %s", e.Status, e.Message) }
+func (e *Error) Error() string {
+	if e.ErrorID != "" {
+		return fmt.Sprintf("sheerglassd: %d: %s (error %s in the server's log)", e.Status, e.Message, e.ErrorID)
+	}
+	return fmt.Sprintf("sheerglassd: %d: %s", e.Status, e.Message)
+}
 
 // Client calls the control plane API with one token (owner or node).
 type Client struct {
@@ -185,7 +195,23 @@ func (c *Client) finish(resp *http.Response, method, path string, out any) (bool
 
 func seg(s string) string { return url.PathEscape(s) }
 
-// responseError reads a non-2xx answer's {"error": ...} body.
+// CodeOf is err's error code: a server answer's (*Error), or a service
+// method's (*ServiceError, its kind's general code when it names none);
+// "" for any other error, and for an answer from a server older than error
+// codes.
+func CodeOf(err error) string {
+	var ae *Error
+	if errors.As(err, &ae) {
+		return ae.Code
+	}
+	var se *ServiceError
+	if errors.As(err, &se) {
+		return se.code()
+	}
+	return ""
+}
+
+// responseError reads a non-2xx answer's {"error": ..., "code": ...} body.
 func responseError(resp *http.Response) *Error {
 	var eb struct {
 		ErrorBody
@@ -196,8 +222,11 @@ func responseError(resp *http.Response) *Error {
 	if json.Unmarshal(raw, &eb) != nil || eb.Error == "" {
 		eb.Error = http.StatusText(resp.StatusCode)
 	}
-	e := &Error{Status: resp.StatusCode, Message: eb.Error}
-	if resp.StatusCode == http.StatusForbidden && eb.Error == "approval_required" && eb.ApprovalID != "" {
+	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code, ErrorID: eb.ErrorID}
+	// A server before error codes says approval_required in the error
+	// text alone.
+	held := eb.Code == CodeApprovalRequired || (eb.Code == "" && eb.Error == "approval_required")
+	if resp.StatusCode == http.StatusForbidden && held && eb.ApprovalID != "" {
 		e.held = &heldAnswer{ID: eb.ApprovalID, URL: eb.ApprovalURL}
 	}
 	return e
@@ -493,15 +522,25 @@ func (c *Client) PollKey(ctx context.Context, nodeID string, after int64, versio
 	return a, nil
 }
 
-// RegistryLogin asks for the node's pull login for image; nil, nil when
-// there is none.
-func (c *Client) RegistryLogin(ctx context.Context, nodeID, image string) (*model.RegistryAuth, error) {
+// RegistryLogin asks for the node's pull login for image on behalf of the
+// organisation org ("" for the box's platform containers); nil when there
+// is none. own says whether the node's own login and the images already on
+// it may serve the pull (NodeLoginHeader).
+func (c *Client) RegistryLogin(ctx context.Context, nodeID, image, org string) (l *model.RegistryAuth, own bool, err error) {
 	var out model.RegistryAuth
-	ok, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/registry-login?image="+url.QueryEscape(image)+"&"+sealCapability+"=1", c.Token, nil, &out)
-	if err != nil || !ok {
-		return nil, err
+	q := "image=" + url.QueryEscape(image) + "&" + sealCapability + "=1"
+	if org != "" {
+		q += "&org=" + url.QueryEscape(org)
 	}
-	return &out, nil
+	ok, hdr, err := c.doHeader(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/registry-login?"+q, c.Token, nil, &out)
+	if err != nil {
+		return nil, false, err
+	}
+	own = hdr.Get(NodeLoginHeader) == "own"
+	if !ok {
+		return nil, own, nil
+	}
+	return &out, own, nil
 }
 
 // Report sends the node's actual state and events.

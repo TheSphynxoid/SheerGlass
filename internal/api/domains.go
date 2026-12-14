@@ -7,7 +7,6 @@ import (
 	"log"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -27,9 +26,6 @@ import (
 // spec file by every deploy and redeploy (effectiveApp), so a later deploy
 // from the repo keeps it. Changing it is storing the override and
 // redeploying the app's current images.
-
-// hostRe is a lowercase DNS host name with at least two labels.
-var hostRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // domainPath is the override path of service's domain.
 func domainPath(service string) string { return service + resolve.DomainOverrideSuffix }
@@ -147,7 +143,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 		return ch, serviceErr(KindInvalid, "service name %q must match %s", service, appNameRe)
 	}
 	host = hostname.Canonical(host)
-	if host != "" && (len(host) > 253 || !hostRe.MatchString(host)) {
+	if host != "" && !hostname.Valid(host) {
 		return ch, serviceErr(KindInvalid, "%q is not a host name: use a lowercase name like app.example.com", host)
 	}
 	sc := s.systemScope(org)

@@ -36,6 +36,9 @@ refused regardless. `sheerglass upgrade` without `--ssh` (the box upgrades
 itself) has no such flag: it only installs a release newer than the
 running one, and going back is `sheerglass rollback`.
 
+A release adds its row to the table below and names itself in the README's
+**Status** line, in the same commit (`internal/docs` checks the two agree).
+
 Released so far:
 
 | Version | What |
@@ -65,7 +68,8 @@ Released so far:
 ## How a release is built
 
 Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. It vets and
-tests the code, then in a build job (no secrets, read-only) runs
+tests the code (the plain run, the race detector, and the tests tagged
+`docker` against the runner's Docker), then in a build job (no secrets, read-only) runs
 `sh scripts/release.sh build <tag>`: every binary, `release.json` and an
 unsigned `SHA256SUMS`. A second job, the only one that sees the signing key,
 signs `SHA256SUMS`, checks the whole signature chain against the built-in root

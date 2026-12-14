@@ -81,3 +81,30 @@ func TestInviteRefusalIsNotATokenMessage(t *testing.T) {
 		t.Errorf("stderr = %q", got)
 	}
 }
+
+// A route the server does not serve says the server is older than the
+// CLI: by its code, or, from a server older than codes, by the catch-all's
+// bare "not found". Any other 404 keeps its own text.
+func TestUnknownRouteSaysUpgradeTheServer(t *testing.T) {
+	for _, c := range []struct {
+		body    string
+		unknown bool
+	}{
+		{`{"error":"not found","code":"unknown_route"}`, true},
+		{`{"error":"not found"}`, true},
+		{`{"error":"not found","code":"not_found"}`, false},
+		{`{"error":"app \"x\" not found"}`, false},
+	} {
+		h := newHarness(t)
+		h.mux.HandleFunc("/v1/apps", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, c.body, http.StatusNotFound)
+		})
+		if code := h.run("apps"); code == 0 {
+			t.Fatalf("%s: apps succeeded", c.body)
+		}
+		got := strings.Contains(h.stderr.String(), errUnknownRoute.Error())
+		if got != c.unknown {
+			t.Errorf("%s: stderr = %q", c.body, h.stderr)
+		}
+	}
+}

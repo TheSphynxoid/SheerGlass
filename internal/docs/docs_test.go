@@ -210,3 +210,27 @@ func TestCitedSectionsExist(t *testing.T) {
 		t.Fatal("no cited section found: the pattern no longer matches the code")
 	}
 }
+
+// The README's status line names the newest release in docs/releasing.md,
+// so the version it gives cannot fall behind.
+func TestReadmeStatusIsNewestRelease(t *testing.T) {
+	readme, err := fs.ReadFile(FS(), "README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasing, err := fs.ReadFile(FS(), "docs/releasing.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := regexp.MustCompile(`\*\*Status:\*\* (v\d+\.\d+\.\d+)`).FindSubmatch(readme)
+	if status == nil {
+		t.Fatal("README.md has no **Status:** vX.Y.Z line")
+	}
+	rows := regexp.MustCompile(`(?m)^\| (v\d+\.\d+\.\d+) +\|`).FindAllSubmatch(releasing, -1)
+	if len(rows) == 0 {
+		t.Fatal("docs/releasing.md lists no release")
+	}
+	if newest := rows[len(rows)-1][1]; string(status[1]) != string(newest) {
+		t.Errorf("README.md says %s; the newest release in docs/releasing.md is %s", status[1], newest)
+	}
+}

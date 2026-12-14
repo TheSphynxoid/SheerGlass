@@ -11,25 +11,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/client"
 )
-
-// CheckPorts fails, naming each port and what holds it (a container by name,
-// or "a host process"), when any wanted host port cannot be bound. It asks
-// the Docker daemon from the environment (DOCKER_HOST) which containers
-// publish ports.
-func CheckPorts(ctx context.Context, wanted []model.PortBinding) error {
-	cli, err := client.New(client.FromEnv)
-	if err != nil {
-		return fmt.Errorf("docker client: %w", err)
-	}
-	defer cli.Close()
-	cs, err := cli.ContainerList(ctx, client.ContainerListOptions{})
-	if err != nil {
-		return fmt.Errorf("list containers: %w", err)
-	}
-	return checkPorts(ctx, cs.Items, wanted)
-}
 
 // portsToCheck collects the host ports the assignment's containers need that
 // are not already published by the managed container of the same name

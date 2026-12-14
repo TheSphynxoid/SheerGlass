@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -46,8 +48,14 @@ const (
 	vlURL = "http://sg-victorialogs:9428"
 )
 
+// testNets are two apps of two organisations on one telemetry node.
+var testNets = []AppNet{
+	{Name: "sg-shop-default", Org: "default", App: "shop"},
+	{Name: "sg-f16y37-shop-default", Org: "acme", App: "shop"},
+}
+
 func TestCollectorGolden(t *testing.T) {
-	got, err := CollectorConfig("box", vmURL, vlURL)
+	got, err := CollectorConfig("box", vmURL, vlURL, testNets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +90,7 @@ type collector struct {
 
 func parseCollector(t *testing.T) collector {
 	t.Helper()
-	b, err := CollectorConfig("box", vmURL, vlURL)
+	b, err := CollectorConfig("box", vmURL, vlURL, testNets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,8 +145,10 @@ func TestCollectorFiltersManagedOnly(t *testing.T) {
 		t.Errorf("filter/managed = %v", f)
 	}
 	// Traces have no store yet: accepted and dropped, never refused.
-	if p := c.Service.Pipelines["traces/apps"]; !slices.Equal(p.Receivers, []string{"otlp"}) || !slices.Equal(p.Exporters, []string{"nop"}) {
-		t.Errorf("traces pipeline = %+v, want otlp -> nop", p)
+	for _, n := range testNets {
+		if p := c.Service.Pipelines["traces/"+n.Name]; !slices.Equal(p.Receivers, []string{"otlp/" + n.Name}) || !slices.Equal(p.Exporters, []string{"nop"}) {
+			t.Errorf("traces pipeline of %s = %+v, want otlp -> nop", n.Name, p)
+		}
 	}
 	// Every stored pipeline stamps the node name.
 	for name, p := range c.Service.Pipelines {
@@ -156,9 +166,104 @@ func TestCollectorFiltersManagedOnly(t *testing.T) {
 
 func TestCollectorRejectsBadInput(t *testing.T) {
 	for _, in := range [][3]string{{"", vmURL, vlURL}, {"box", "", vlURL}, {"box", vmURL, "sg-victorialogs:9428"}} {
-		if _, err := CollectorConfig(in[0], in[1], in[2]); err == nil {
+		if _, err := CollectorConfig(in[0], in[1], in[2], testNets); err == nil {
 			t.Errorf("CollectorConfig%q accepted", in)
 		}
+	}
+	for _, nets := range [][]AppNet{
+		{{Name: "sg-shop-default", Org: "", App: "shop"}},
+		{{Name: "sg-shop-default", Org: "default", App: ""}},
+		{{Name: "sg-shop.default", Org: "default", App: "shop"}},
+		{{Name: "0.0.0.0", Org: "default", App: "shop"}},
+		{{Name: "sg-shop-default:1", Org: "default", App: "shop"}},
+		{{Name: "", Org: "default", App: "shop"}},
+		{{Name: "sg-shop-default", Org: "default", App: "shop"}, {Name: "sg-shop-default", Org: "acme", App: "shop"}},
+	} {
+		if _, err := CollectorConfig("box", vmURL, vlURL, nets); err == nil {
+			t.Errorf("CollectorConfig accepted app networks %+v", nets)
+		}
+	}
+}
+
+// TestCollectorStampsAppFromNetwork: apps' OTLP is received on each app
+// network separately, only at sg-otel's address on that network, and what
+// arrives is labelled with that network's organisation and app whatever
+// the sender set. No receiver of apps' OTLP listens on every address, and
+// no pipeline mixes two networks' receivers.
+func TestCollectorStampsAppFromNetwork(t *testing.T) {
+	c := parseCollector(t)
+	for name, r := range c.Receivers {
+		if !strings.HasPrefix(name, "otlp") {
+			continue
+		}
+		var net *AppNet
+		for i := range testNets {
+			if name == "otlp/"+testNets[i].Name {
+				net = &testNets[i]
+			}
+		}
+		if net == nil {
+			t.Errorf("OTLP receiver %s belongs to no app network", name)
+			continue
+		}
+		protos, _ := r["protocols"].(map[string]any)
+		if len(protos) != 2 {
+			t.Errorf("%s protocols = %v", name, protos)
+		}
+		for proto, port := range map[string]int{"grpc": OTLPGRPCPort, "http": OTLPHTTPPort} {
+			p, _ := protos[proto].(map[string]any)
+			if want := OtelName + "." + net.Name + ":" + strconv.Itoa(port); p["endpoint"] != want {
+				t.Errorf("%s %s endpoint = %v, want %s", name, proto, p["endpoint"], want)
+			}
+		}
+	}
+	for _, n := range testNets {
+		recv := "otlp/" + n.Name
+		if _, ok := c.Receivers[recv]; !ok {
+			t.Errorf("no OTLP receiver for %s", n.Name)
+		}
+		stamp := c.Processors["resource/"+n.Name]
+		attrs, _ := stamp["attributes"].([]any)
+		got := map[string]string{}
+		for _, a := range attrs {
+			m, _ := a.(map[string]any)
+			v, _ := m["value"].(string)
+			got[fmt.Sprint(m["key"])] = fmt.Sprint(m["action"]) + " " + v
+		}
+		want := map[string]string{
+			resolve.LabelOrg: "upsert " + n.Org, resolve.LabelApp: "upsert " + n.App,
+			resolve.LabelDeployment: "delete ", resolve.LabelManaged: "delete ", resolve.LabelResource: "delete ",
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("resource/%s = %v, want %v", n.Name, got, want)
+		}
+		var stored int
+		for name, p := range c.Service.Pipelines {
+			if !slices.Contains(p.Receivers, recv) {
+				continue
+			}
+			if len(p.Receivers) != 1 {
+				t.Errorf("pipeline %s mixes %v", name, p.Receivers)
+			}
+			if slices.Equal(p.Exporters, []string{"nop"}) {
+				continue
+			}
+			stored++
+			if len(p.Processors) == 0 || p.Processors[0] != "resource/"+n.Name {
+				t.Errorf("pipeline %s processors = %v, want resource/%s first", name, p.Processors, n.Name)
+			}
+		}
+		if stored != 2 {
+			t.Errorf("%d stored pipelines read %s, want 2 (metrics and logs)", stored, recv)
+		}
+	}
+	// With no app network, no OTLP is received at all.
+	b, err := CollectorConfig("box", vmURL, vlURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("otlp/")) || bytes.Contains(b, []byte("4318")) {
+		t.Errorf("config with no app network receives OTLP:\n%s", b)
 	}
 }
 
@@ -238,7 +343,9 @@ func byName(cs []model.Container, name string) model.Container {
 }
 
 func TestPlatform(t *testing.T) {
-	cs, nets, vols, err := Platform(telConf, "default", "d-1", "box", []string{"sg-shop-default", "sg-galerie-default", "sg-shop-default"})
+	shop := AppNet{Name: "sg-shop-default", Org: "default", App: "shop"}
+	galerie := AppNet{Name: "sg-galerie-default", Org: "default", App: "galerie"}
+	cs, nets, vols, err := Platform(telConf, "default", "d-1", "box", []AppNet{shop, galerie, shop})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +411,7 @@ func TestPlatform(t *testing.T) {
 	if !slices.Equal(otel.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 24224, ContainerPort: 24224}}) {
 		t.Errorf("sg-otel ports = %+v", otel.Ports)
 	}
-	want, _ := CollectorConfig("box", vmURL, vlURL)
+	want, _ := CollectorConfig("box", vmURL, vlURL, []AppNet{galerie, shop})
 	if len(otel.Files) != 1 || otel.Files[0].Path != ConfigPath || otel.Files[0].Reload || !bytes.Equal(otel.Files[0].Content, want) {
 		t.Errorf("sg-otel files = %+v", otel.Files)
 	}
@@ -317,7 +424,7 @@ func TestPlatform(t *testing.T) {
 	}
 
 	// Another deployment changes no config hash.
-	cs2, _, _, err := Platform(telConf, "default", "d-2", "box", []string{"sg-galerie-default", "sg-shop-default"})
+	cs2, _, _, err := Platform(telConf, "default", "d-2", "box", []AppNet{galerie, shop})
 	if err != nil {
 		t.Fatal(err)
 	}

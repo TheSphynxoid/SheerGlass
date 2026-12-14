@@ -335,7 +335,7 @@ func (s *Service) RegisterClient(ctx context.Context, addr string, req ClientReg
 		if err := tx.PutOAuthClient(ctx, c); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(audit.WithSource(ctx, SourceOAuth), audit.Entry{OrgID: platformOrg, Actor: "anonymous",
+		_, err := s.log.In(tx).Append(audit.WithSource(ctx, SourceOAuth), audit.Entry{OrgID: platformOrg, Actor: actorAnonymous,
 			Action: "oauth.client.register", Target: id,
 			Data: map[string]any{"client_name": req.ClientName, "addr": addr, "redirect_uris": req.RedirectURIs}})
 		return err
@@ -490,7 +490,7 @@ func (s *Service) codeReused(ctx context.Context, c store.OAuthCode) error {
 	if org == "" {
 		org = platformOrg
 	}
-	_, err := s.log.Append(audit.WithSource(ctx, SourceOAuth), audit.Entry{OrgID: org, Actor: "anonymous", Action: "oauth.code_reuse",
+	_, err := s.log.Append(audit.WithSource(ctx, SourceOAuth), audit.Entry{OrgID: org, Actor: actorAnonymous, Action: "oauth.code_reuse",
 		Target: c.ClientID, Data: map[string]any{"kind": c.Kind, "client_id": c.ClientID}})
 	return err
 }
@@ -958,8 +958,7 @@ func oauthPublicOnly(w http.ResponseWriter) {
 func oauthError(w http.ResponseWriter, err error) {
 	var oe *OAuthError
 	if !errors.As(err, &oe) {
-		log.Printf("sheerglassd: oauth: %v", err)
-		oe = oauthErr(http.StatusInternalServerError, "server_error", "internal error")
+		oe = oauthErr(http.StatusInternalServerError, "server_error", "internal error (error "+LogInternal("oauth", err)+" in the server's log)")
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")

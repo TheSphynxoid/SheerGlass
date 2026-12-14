@@ -97,8 +97,8 @@ func TestSettingsSetBadValuesAndUnknownType(t *testing.T) {
 		h := newHarness(t)
 		var bodies []string
 		serveSettings(t, h, nil, &bodies)
-		if code := h.run(args...); code != 1 {
-			t.Errorf("%q: exit %d", args, code)
+		if code := h.run(args...); code != exitUsage && code != exitOther {
+			t.Errorf("%q: exit %d, want a refusal", args, code)
 		}
 		if len(bodies) != 0 {
 			t.Errorf("%q: sent a PUT", args)

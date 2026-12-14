@@ -90,8 +90,8 @@ func TestDomainSetPlansThenRedeploys(t *testing.T) {
 		t.Fatalf("--yes: exit %d, sets %v: %s", code, *sets, h.stderr)
 	}
 	for _, bad := range [][]string{{"domain"}, {"domain", "set", "galerie", "caddy"}, {"domain", "reset", "galerie"}, {"domain", "move"}} {
-		if code := h.run(bad...); code != 1 {
-			t.Errorf("%v: exit %d, want 1", bad, code)
+		if code := h.run(bad...); code != exitUsage && code != exitOther {
+			t.Errorf("%v: exit %d, want a refusal", bad, code)
 		}
 	}
 }

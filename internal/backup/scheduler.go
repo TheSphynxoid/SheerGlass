@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -51,13 +52,27 @@ type Request struct {
 	Import *ImportSpec `json:"import,omitempty"`
 }
 
-// jobState is what the scheduler remembers of one job across restarts.
+// jobState is what the scheduler remembers of one job (keyed by key) or
+// one repository (keyed by repoKey) across restarts.
 type jobState struct {
 	FirstSeen   time.Time `json:"first_seen"`
 	LastAttempt time.Time `json:"last_attempt"`
 	LastOK      time.Time `json:"last_ok"`
-	LastCheck   time.Time `json:"last_check"`
+	// LastCheck is, of a job, its last successful check; of a
+	// repository, the last slice of its data read without error.
+	LastCheck time.Time `json:"last_check"`
+	// Sizes, of a job, is its size on each repository it backs up to.
+	Sizes map[string]*sizeState `json:"sizes,omitempty"`
+	// Of a repository: its last successful prune, and the slice of its
+	// data the next check reads (1 to RepoCheckSlices; 0 before the
+	// first).
+	LastPrune time.Time `json:"last_prune,omitzero"`
+	Slice     int       `json:"slice,omitempty"`
 }
+
+// WeeklyPrune is when each repository the node backs up to is pruned
+// (node local time), once a week, after the weekly checks.
+const WeeklyPrune = WeeklyCheck
 
 // due is the next time one kind of work of a job is due, and the schedule
 // it was computed from.
@@ -91,8 +106,12 @@ type Scheduler struct {
 	// ImportRoots are the host directories volume imports may read
 	// (agent.yaml import_roots); none refuses volume imports.
 	ImportRoots []string
+	// DiskFree tells the free space on a directory's filesystem; the
+	// filesystem's own count (statfs on Linux) when nil.
+	DiskFree func(dir string) (free int64, ok bool)
 
 	report func(ctx context.Context, r Result) error
+	batch  batchLimits // a full check's; zero for the defaults
 
 	mu      sync.Mutex
 	jobs    []model.BackupJob
@@ -107,6 +126,9 @@ type Scheduler struct {
 	started        bool
 	pending        []Result
 	pendingImports []ImportResult
+	// repoChecked is each repository's data check done in this round of
+	// work (a Tick or a Check), shared by the checks of its resources.
+	repoChecked map[string]error
 }
 
 // NewScheduler returns a Scheduler that reports results through report.
@@ -162,6 +184,9 @@ func (s *Scheduler) Request(r Request) {
 // Run does due work every TickEvery and at once on a request, until ctx
 // ends.
 func (s *Scheduler) Run(ctx context.Context) error {
+	if w := s.Restic.VersionWarning(ctx); w != "" {
+		s.logf("sheerglass-agent: %s", w)
+	}
 	t := time.NewTicker(TickEvery)
 	defer t.Stop()
 	for {
@@ -191,12 +216,14 @@ func jobOf(jobs []model.BackupJob, r Request) int {
 	return i
 }
 
-// Tick delivers undelivered results, runs queued requests, then every
-// backup and weekly check that is due, one at a time. At the first tick,
-// backup and weekly check that is due, one at a time. At the first tick,
-// what jobs missed while the agent was down runs at once (see missed).
+// Tick delivers undelivered results and runs, one at a time: queued
+// backups and quick checks, every backup that is due (database dumps
+// before volumes), every weekly check that is due, queued imports and full
+// checks, then the weekly prunes. At the first tick, what jobs missed
+// while the agent was down runs at once (see missed).
 func (s *Scheduler) Tick(ctx context.Context) {
 	s.load()
+	s.repoChecked = nil
 	s.flush(ctx)
 	s.mu.Lock()
 	jobs, reqs := s.jobs, s.reqs
@@ -207,38 +234,111 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	s.started = true
 	missed := s.missed(jobs, startup)
 
+	// Requested backups and quick checks run first; imports and full
+	// checks, which can take hours, run after the scheduled work due now.
+	var long []Request
 	for _, r := range reqs {
-		if ctx.Err() != nil {
-			return
+		if r.Kind == KindImport || r.Kind == KindCheckFull {
+			long = append(long, r)
+			continue
 		}
-		i := jobOf(jobs, r)
-		switch {
-		case r.Kind == KindImport: // whatever the resource's backups
-			s.runImport(ctx, jobs, r)
-		case i < 0:
-			s.logf("sheerglass-agent: backup request %s: no backup job for %s/%s on this node", r.ID, r.App, r.Resource)
-		case jobs[i].Off:
-			s.logf("sheerglass-agent: backup request %s: backups of %s/%s are off", r.ID, r.App, r.Resource)
-		case r.Kind == KindBackup:
-			s.backup(ctx, jobs[i], r.ID)
-		case r.Kind == KindCheck || r.Kind == KindCheckFull:
-			s.check(ctx, jobs[i], r.Kind == KindCheckFull, r.ID)
-		default:
-			s.logf("sheerglass-agent: backup request %s: unknown kind %q", r.ID, r.Kind)
-		}
+		s.request(ctx, jobs, r)
 	}
 
-	for _, j := range jobs {
+	// Small first: every due database dump before any volume, so a large
+	// media volume never holds the night's dumps back, then the checks.
+	order := slices.Clone(jobs)
+	slices.SortStableFunc(order, func(a, b model.BackupJob) int {
+		return cmpBool(a.Kind != model.BackupPostgres, b.Kind != model.BackupPostgres)
+	})
+	for _, j := range order {
 		if j.Off || ctx.Err() != nil {
 			continue
 		}
 		k := key(j)
-		m := missed[k]
-		if due := s.isDue(k+"|backup", j.Schedule, s.now()); due || m.backup {
+		if due := s.isDue(k+"|backup", j.Schedule, s.now()); due || missed[k].backup {
 			s.backup(ctx, j, "")
 		}
-		if due := s.isDue(k+"|check", WeeklyCheck, s.now()); (due || m.check) && !s.stateOf(k).LastOK.IsZero() {
+	}
+	for _, j := range order {
+		if j.Off || ctx.Err() != nil {
+			continue
+		}
+		k := key(j)
+		if due := s.isDue(k+"|check", WeeklyCheck, s.now()); (due || missed[k].check) && !s.stateOf(k).LastOK.IsZero() {
 			s.check(ctx, j, false, "")
+		}
+	}
+
+	for _, r := range long {
+		s.request(ctx, jobs, r)
+	}
+	s.prune(ctx, jobs, startup)
+}
+
+// request runs one queued request.
+func (s *Scheduler) request(ctx context.Context, jobs []model.BackupJob, r Request) {
+	if ctx.Err() != nil {
+		return
+	}
+	i := jobOf(jobs, r)
+	switch {
+	case r.Kind == KindImport: // whatever the resource's backups
+		s.runImport(ctx, jobs, r)
+	case i < 0:
+		s.logf("sheerglass-agent: backup request %s: no backup job for %s/%s on this node", r.ID, r.App, r.Resource)
+	case jobs[i].Off:
+		s.logf("sheerglass-agent: backup request %s: backups of %s/%s are off", r.ID, r.App, r.Resource)
+	case r.Kind == KindBackup:
+		s.backup(ctx, jobs[i], r.ID)
+	case r.Kind == KindCheck || r.Kind == KindCheckFull:
+		s.check(ctx, jobs[i], r.Kind == KindCheckFull, r.ID)
+	default:
+		s.logf("sheerglass-agent: backup request %s: unknown kind %q", r.ID, r.Kind)
+	}
+}
+
+// cmpBool orders false before true.
+func cmpBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	}
+	return 1
+}
+
+// prune prunes each repository the node's jobs have backed up to, once a
+// week (WeeklyPrune), and at startup one whose last prune is older than
+// CheckMaxAge. A repository is pruned once whatever the number of its
+// jobs; a failure is logged and the next week's prune tries again.
+func (s *Scheduler) prune(ctx context.Context, jobs []model.BackupJob, startup bool) {
+	seen := map[string]bool{}
+	for _, j := range jobs {
+		if j.Off || s.stateOf(key(j)).LastOK.IsZero() {
+			continue
+		}
+		for _, t := range j.Targets {
+			rk := s.Restic.keyOf(t)
+			if seen[rk] || ctx.Err() != nil {
+				continue
+			}
+			seen[rk] = true
+			st := s.stateOf(rk)
+			due := s.isDue(rk+"|prune", WeeklyPrune, s.now())
+			missed := startup && !st.LastPrune.IsZero() && s.now().Sub(st.LastPrune) > CheckMaxAge
+			if !due && !missed {
+				continue
+			}
+			if err := s.Restic.Prune(ctx, t); err != nil {
+				s.logf("sheerglass-agent: prune of target %s failed: %s", t.Name, scrubTargets(err, j))
+				continue
+			}
+			st.LastPrune = s.now()
+			if err := s.save(); err != nil {
+				s.logf("sheerglass-agent: save backup state: %v", err)
+			}
 		}
 	}
 }
@@ -315,6 +415,7 @@ func (s *Scheduler) Backup(ctx context.Context, j model.BackupJob) []Result {
 // reports the results and returns them.
 func (s *Scheduler) Check(ctx context.Context, j model.BackupJob, full bool) []Result {
 	s.load()
+	s.repoChecked = nil
 	return s.check(ctx, j, full, "")
 }
 
@@ -345,7 +446,7 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 	all := true
 	var out []Result
 	for _, t := range j.Targets {
-		r := s.result(j, t, kind, reqID, s.checkOn(ctx, j, t, full))
+		r := s.result(j, t, kind, reqID, s.checkOn(ctx, j, t, full, reqID != ""))
 		all = all && r.OK
 		out = append(out, r)
 	}
@@ -359,15 +460,20 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 func (s *Scheduler) result(j model.BackupJob, t model.BackupTarget, kind, reqID string, err error) Result {
 	r := Result{RequestID: reqID, Org: j.Org, App: j.App, Resource: j.Resource, Target: t.Name, Kind: kind, OK: err == nil, At: s.now().UTC()}
 	if err != nil {
-		// Restic's errors are scrubbed already; scrub the job's other
-		// target passwords too, in case one reached another's message.
-		for _, o := range j.Targets {
-			err = scrub(err, o.Password)
-		}
-		r.Error = err.Error()
+		r.Error = scrubTargets(err, j)
 		s.logf("sheerglass-agent: %s of %s/%s on %s failed: %s", kind, j.App, j.Resource, t.Name, r.Error)
 	}
 	return r
+}
+
+// scrubTargets is err's text with every password of j's targets taken out.
+// Restic's errors are scrubbed already; this catches one target's password
+// in another's message.
+func scrubTargets(err error, j model.BackupJob) string {
+	for _, o := range j.Targets {
+		err = scrub(err, o.Password)
+	}
+	return err.Error()
 }
 
 // finish persists the state and reports out.

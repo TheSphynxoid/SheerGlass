@@ -164,7 +164,7 @@ func TestPullSendsRegistryAuth(t *testing.T) {
 	d := newDriver(cli, t.TempDir())
 	d.AuthFile = authFile(t)
 	ref := "ghcr.io/owner/galerie@sha256:" + strings.Repeat("c", 64)
-	id, err := d.ensureImage(context.Background(), ref)
+	id, err := d.ensureImage(context.Background(), ref, "")
 	if err != nil || id != "sha256:abc" {
 		t.Fatalf("ensureImage = %q, %v", id, err)
 	}
@@ -180,7 +180,7 @@ func TestPullWithoutEntryIsAnonymousAndFailureHidesCredentials(t *testing.T) {
 	cli, pulled := fakeDaemon(t, http.StatusOK)
 	d := newDriver(cli, t.TempDir())
 	d.AuthFile = authFile(t)
-	if _, err := d.ensureImage(context.Background(), "quay.io/x/y:1"); err != nil {
+	if _, err := d.ensureImage(context.Background(), "quay.io/x/y:1", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(*pulled) != 1 || (*pulled)[0] != "" {
@@ -190,7 +190,7 @@ func TestPullWithoutEntryIsAnonymousAndFailureHidesCredentials(t *testing.T) {
 	cli, _ = fakeDaemon(t, http.StatusUnauthorized)
 	d = newDriver(cli, t.TempDir())
 	d.AuthFile = authFile(t)
-	_, err := d.ensureImage(context.Background(), "ghcr.io/owner/galerie:v1")
+	_, err := d.ensureImage(context.Background(), "ghcr.io/owner/galerie:v1", "")
 	if err == nil {
 		t.Fatal("denied pull succeeded")
 	}
@@ -271,11 +271,11 @@ func TestPullUsesTheServedLoginFirst(t *testing.T) {
 	cli, pulled := fakeDaemonDenying(t, "nobody")
 	d := newDriver(cli, t.TempDir())
 	d.AuthFile = authFile(t)
-	d.PullLogin = func(context.Context, string) (*model.RegistryAuth, error) {
-		return &model.RegistryAuth{Host: "ghcr.io", Username: "served", Password: "served-pass"}, nil
+	d.PullLogin = func(context.Context, string, string) (*model.RegistryAuth, bool, error) {
+		return &model.RegistryAuth{Host: "ghcr.io", Username: "served", Password: "served-pass"}, true, nil
 	}
 	ref := "ghcr.io/owner/galerie@sha256:" + strings.Repeat("c", 64)
-	if _, err := d.ensureImage(context.Background(), ref); err != nil {
+	if _, err := d.ensureImage(context.Background(), ref, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(*pulled) != 1 || decodeAuth(t, (*pulled)[0])["username"] != "served" {
@@ -288,11 +288,11 @@ func TestPullFallsBackToTheNodesLogin(t *testing.T) {
 	cli, pulled := fakeDaemonDenying(t, "served")
 	d := newDriver(cli, t.TempDir())
 	d.AuthFile = authFile(t)
-	d.PullLogin = func(context.Context, string) (*model.RegistryAuth, error) {
-		return &model.RegistryAuth{Host: "ghcr.io", Username: "served", Password: "stale"}, nil
+	d.PullLogin = func(context.Context, string, string) (*model.RegistryAuth, bool, error) {
+		return &model.RegistryAuth{Host: "ghcr.io", Username: "served", Password: "stale"}, true, nil
 	}
 	ref := "ghcr.io/owner/galerie@sha256:" + strings.Repeat("c", 64)
-	if _, err := d.ensureImage(context.Background(), ref); err != nil {
+	if _, err := d.ensureImage(context.Background(), ref, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(*pulled) != 2 || decodeAuth(t, (*pulled)[1])["username"] != "ghuser" {
@@ -305,9 +305,11 @@ func TestPullWithoutAServedLoginUsesTheFile(t *testing.T) {
 	cli, pulled := fakeDaemonDenying(t, "nobody")
 	d := newDriver(cli, t.TempDir())
 	d.AuthFile = authFile(t)
-	d.PullLogin = func(context.Context, string) (*model.RegistryAuth, error) { return nil, errors.New("500") }
+	d.PullLogin = func(context.Context, string, string) (*model.RegistryAuth, bool, error) {
+		return nil, false, errors.New("500")
+	}
 	ref := "ghcr.io/owner/galerie@sha256:" + strings.Repeat("c", 64)
-	if _, err := d.ensureImage(context.Background(), ref); err != nil {
+	if _, err := d.ensureImage(context.Background(), ref, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(*pulled) != 1 || decodeAuth(t, (*pulled)[0])["username"] != "ghuser" {
@@ -323,10 +325,10 @@ func TestBrokenAuthFileDoesNotBlockTheServedLogin(t *testing.T) {
 	if err := os.WriteFile(d.AuthFile, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d.PullLogin = func(context.Context, string) (*model.RegistryAuth, error) {
-		return &model.RegistryAuth{Host: "ghcr.io", Username: "served", Password: "p"}, nil
+	d.PullLogin = func(context.Context, string, string) (*model.RegistryAuth, bool, error) {
+		return &model.RegistryAuth{Host: "ghcr.io", Username: "served", Password: "p"}, true, nil
 	}
-	if _, err := d.ensureImage(context.Background(), "ghcr.io/owner/x:1"); err != nil {
+	if _, err := d.ensureImage(context.Background(), "ghcr.io/owner/x:1", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(*pulled) != 1 {

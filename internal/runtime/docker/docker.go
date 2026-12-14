@@ -61,10 +61,22 @@ type Driver struct {
 	// registry authenticates its pull, read at pull time. Unset, missing or
 	// without an entry: the pull is anonymous.
 	AuthFile string
-	// PullLogin, when set, is asked for a login before each pull (the
-	// control plane's registry pull login). Nil, an error, or a pull it
-	// cannot authorise fall back to AuthFile.
-	PullLogin func(ctx context.Context, ref string) (*model.RegistryAuth, error)
+	// PullLogin, when set, is asked for org's login before each pull (the
+	// control plane's registry pull login; org "" for a container with no
+	// organisation, the box's own). own says whether the node's own login
+	// (AuthFile) and the images already on the node may serve org's pull:
+	// only the box owner's. For any other organisation the driver uses
+	// neither: it pulls with the served login or none, and checks that
+	// login's access to an image the node already has before using it.
+	// Nil, or an error for a pull of the box's own, fall back to AuthFile.
+	PullLogin func(ctx context.Context, ref, org string) (l *model.RegistryAuth, own bool, err error)
+
+	// accessMu guards ownOrgs (organisations the control plane said own
+	// the node's login) and checked (org and image pairs whose access was
+	// shown, by a pull or a registry check with that organisation's login).
+	accessMu sync.Mutex
+	ownOrgs  map[string]bool
+	checked  map[string]bool
 
 	probe *http.Client
 
@@ -227,16 +239,11 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err := checkPorts(ctx, all, portsToCheck(cs, holders)); err != nil {
 		return err
 	}
-	images := map[string]string{}
-	for _, c := range cs {
-		if _, ok := images[c.Image]; ok {
-			continue
-		}
-		id, err := d.ensureImage(ctx, c.Image)
-		if err != nil {
-			return &containerErr{c.Name, err}
-		}
-		images[c.Image] = id
+	// Each organisation's use of an image is checked on its own: one
+	// organisation's access never stands for another's.
+	images, err := d.ensureImages(ctx, cs)
+	if err != nil {
+		return err
 	}
 
 	// Changes start here.
@@ -906,44 +913,183 @@ func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err
 	return created, nil
 }
 
-// ensureImage returns the local id of ref, pulling it when it is missing.
-// Present images are not pulled again; a new digest arrives as a new ref.
-func (d *Driver) ensureImage(ctx context.Context, ref string) (string, error) {
-	if r, err := d.cli.ImageInspect(ctx, ref); err == nil {
-		return r.ID, nil
-	} else if !cerrdefs.IsNotFound(err) {
-		return "", fmt.Errorf("inspect image %s: %w", ref, err)
+// PullParallel is how many images an apply pulls at once.
+const PullParallel = 3
+
+// ensureImages returns the local id of every image cs runs, pulling the
+// missing ones, PullParallel images at a time. The organisations that run
+// one image are taken in turn, in cs's order, as one after another, so an
+// image's checks for each organisation see what the one before did. A
+// failure names the first container (in cs's order) whose organisation
+// could not have its image.
+func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (map[string]string, error) {
+	type use struct{ ref, org string }
+	var refs []string
+	orgs := map[string][]string{}
+	seen := map[use]bool{}
+	for _, c := range cs {
+		u := use{c.Image, c.Labels[resolve.LabelOrg]}
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		if orgs[u.ref] == nil {
+			refs = append(refs, u.ref)
+		}
+		orgs[u.ref] = append(orgs[u.ref], u.org)
 	}
-	var served string
-	if d.PullLogin != nil {
-		if l, lerr := d.PullLogin(ctx, ref); lerr == nil {
-			served, _ = assignedAuth(l, ref)
+	ids := make([]string, len(refs))
+	var mu sync.Mutex
+	failed := map[use]error{}
+	each(len(refs), PullParallel, func(i int) {
+		for _, org := range orgs[refs[i]] {
+			id, err := d.ensureImage(ctx, refs[i], org)
+			if err != nil {
+				mu.Lock()
+				failed[use{refs[i], org}] = err
+				mu.Unlock()
+				return
+			}
+			ids[i] = id
+		}
+	})
+	for _, c := range cs {
+		if err := failed[use{c.Image, c.Labels[resolve.LabelOrg]}]; err != nil {
+			return nil, &containerErr{c.Name, err}
 		}
 	}
-	var err error
-	if served != "" {
+	images := map[string]string{}
+	for i, ref := range refs {
+		images[ref] = ids[i]
+	}
+	return images, nil
+}
+
+// each calls fn(0..n-1), at most limit at a time, and returns when all
+// have returned.
+func each(n, limit int, fn func(i int)) {
+	if n == 0 {
+		return
+	}
+	sem := make(chan struct{}, max(limit, 1))
+	var wg sync.WaitGroup
+	for i := range n {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			fn(i)
+		})
+	}
+	wg.Wait()
+}
+
+// ensureImage returns the local id of ref for a container of org ("" for
+// the box's own), pulling it when it is missing. Present images are not
+// pulled again; a new digest arrives as a new ref. An organisation that
+// does not own the node (PullLogin) gets neither the node's own login nor
+// an image already on the node unless its own login (or none, for a public
+// image) shows access to it.
+func (d *Driver) ensureImage(ctx context.Context, ref, org string) (string, error) {
+	r, err := d.cli.ImageInspect(ctx, ref)
+	if err != nil && !cerrdefs.IsNotFound(err) {
+		return "", fmt.Errorf("inspect image %s: %w", ref, err)
+	}
+	present := err == nil
+	own := true
+	var served string
+	var lerr error
+	// An image already on the node needs no question when the answer is
+	// known: org owns the node's login, or its access was shown.
+	if d.PullLogin != nil && (!present || (org != "" && !d.knownOwn(org) && !d.wasChecked(org, ref))) {
+		l, o, err := d.PullLogin(ctx, ref, org)
+		lerr = err
+		switch {
+		case err == nil:
+			served, _ = assignedAuth(l, ref)
+			own = org == "" || o
+			d.noteOwn(org, own)
+		case org != "":
+			own = d.knownOwn(org)
+		}
+	}
+	if present {
+		if own || d.wasChecked(org, ref) {
+			return r.ID, nil
+		}
+		if lerr != nil {
+			return "", fmt.Errorf("image %s: cannot check this organisation's access to it: %w", ref, lerr)
+		}
+		if _, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served}); err != nil {
+			return "", fmt.Errorf("image %s is on this node, but this organisation's registry login gives no access to it", ref)
+		}
+		d.markChecked(org, ref)
+		return r.ID, nil
+	}
+	switch {
+	case served != "":
 		// The node's own login is read only if the control plane's fails,
-		// so a broken auth file does not stop a pull that needs none.
-		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil {
+		// so a broken auth file does not stop a pull that needs none; and
+		// only for the box's own pulls.
+		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil && own {
 			if fileAuth, ferr := registryAuth(d.AuthFile, ref); ferr == nil && fileAuth != served && d.pull(ctx, ref, fileAuth) == nil {
 				err = nil
 			}
 		}
-	} else {
+	case own:
 		fileAuth, ferr := registryAuth(d.AuthFile, ref)
 		if ferr != nil {
 			return "", fmt.Errorf("pull image %s: %w", ref, ferr)
 		}
 		err = d.pull(ctx, ref, fileAuth)
+	default:
+		err = d.pull(ctx, ref, "")
 	}
 	if err != nil {
 		return "", fmt.Errorf("pull image %s: %w", ref, err)
 	}
-	r, err := d.cli.ImageInspect(ctx, ref)
+	if !own {
+		d.markChecked(org, ref)
+	}
+	r, err = d.cli.ImageInspect(ctx, ref)
 	if err != nil {
 		return "", fmt.Errorf("inspect image %s: %w", ref, err)
 	}
 	return r.ID, nil
+}
+
+// noteOwn records the control plane's answer on whether org owns the
+// node's login, for a pull while it cannot answer.
+func (d *Driver) noteOwn(org string, own bool) {
+	if org == "" {
+		return
+	}
+	d.accessMu.Lock()
+	defer d.accessMu.Unlock()
+	if d.ownOrgs == nil {
+		d.ownOrgs = map[string]bool{}
+	}
+	d.ownOrgs[org] = own
+}
+
+func (d *Driver) knownOwn(org string) bool {
+	d.accessMu.Lock()
+	defer d.accessMu.Unlock()
+	return d.ownOrgs[org]
+}
+
+func (d *Driver) markChecked(org, ref string) {
+	d.accessMu.Lock()
+	defer d.accessMu.Unlock()
+	if d.checked == nil {
+		d.checked = map[string]bool{}
+	}
+	d.checked[org+"\x00"+ref] = true
+}
+
+func (d *Driver) wasChecked(org, ref string) bool {
+	d.accessMu.Lock()
+	defer d.accessMu.Unlock()
+	return d.checked[org+"\x00"+ref]
 }
 
 // pull pulls ref with the X-Registry-Auth value auth ("" is anonymous).
@@ -1634,31 +1780,42 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	d.mu.Lock()
 	checks := maps.Clone(d.checks)
 	d.mu.Unlock()
-	var out []runtime.Observed
+	var (
+		out  []runtime.Observed
+		work []func() // inspects and probes, run ObserveParallel at a time
+	)
 	for _, c := range list.Items {
 		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
 			continue
 		}
-		o := runtime.Observed{
+		out = append(out, runtime.Observed{
 			Name: containerName(c), State: string(c.State),
 			ConfigHash: c.Labels[resolve.LabelConfigHash], Labels: maps.Clone(c.Labels),
-		}
+		})
+		i := len(out) - 1
 		if c.State == container.StateRunning {
-			o.StartedAt = d.startedAt(ctx, c.ID)
+			id := c.ID
+			work = append(work, func() { out[i].StartedAt = d.startedAt(ctx, id) })
 		}
 		if c.Health != nil && c.Health.Status != container.NoHealthcheck {
-			o.Health = string(c.Health.Status)
-		} else if chk, ok := checks[o.Name]; ok && c.State == container.StateRunning {
+			out[i].Health = string(c.Health.Status)
+		} else if chk, ok := checks[out[i].Name]; ok && c.State == container.StateRunning {
 			var ip netip.Addr
 			if ns := c.NetworkSettings; ns != nil && ns.Networks[chk.network] != nil {
 				ip = ns.Networks[chk.network].IPAddress
 			}
-			o.Health = d.probeContainer(ctx, chk, ip)
+			work = append(work, func() { out[i].Health = d.probeContainer(ctx, chk, ip) })
 		}
-		out = append(out, o)
 	}
+	// One hung service or a slow engine no longer holds up every other
+	// container's inspect and probe.
+	each(len(work), ObserveParallel, func(i int) { work[i]() })
 	return out, nil
 }
+
+// ObserveParallel is how many inspects and health probes Running makes at
+// once.
+const ObserveParallel = 8
 
 // startedAt is when running container id last started, from inspect; zero
 // when it cannot be told (gone since the listing, an engine error, or a

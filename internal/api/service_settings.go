@@ -371,7 +371,7 @@ func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[strin
 		}
 	}
 	rawTargets, ok := values["backup.targets"]
-	if !ok || a.Org != def {
+	if !ok {
 		return nil
 	}
 	var saved []config.TargetConf
@@ -380,6 +380,31 @@ func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[strin
 			return nil
 		}
 	}
+	if a.Org == def {
+		if err := s.checkSelfTargetSave(saved, values, cur, refuse); err != nil {
+			return err
+		}
+	}
+	// A target's repository is what every node's backup agent (root)
+	// connects to and writes, with the node's own credentials: in any
+	// organisation, a new repository needs an operator. A target kept with
+	// the repository it has (sent back masked, or as stored) may change
+	// otherwise, and any target may be removed.
+	for _, t := range saved {
+		i := slices.IndexFunc(cur.Backup.Targets, func(o config.TargetConf) bool { return o.Name == t.Name })
+		if i < 0 || (t.Repo != cur.Backup.Targets[i].Repo && t.Repo != settings.MaskRepo(cur.Backup.Targets[i].Repo)) {
+			return refuse("backup.targets",
+				"backup.targets: target %s: a target's repository decides what every node's backup agent connects to: adding or changing one needs an operator", t.Name)
+		}
+	}
+	return nil
+}
+
+// checkSelfTargetSave refuses, in the default organisation, a save of
+// backup.targets (saved) that changes the entry holding the control
+// plane's own backup: the one backup.self_target names now (cur) or in
+// this save (values).
+func (s *Service) checkSelfTargetSave(saved []config.TargetConf, values map[string]json.RawMessage, cur *settings.Snapshot, refuse func(key, format string, args ...any) error) error {
 	var names []string
 	if cur.Backup.SelfTarget != "" {
 		names = append(names, cur.Backup.SelfTarget)

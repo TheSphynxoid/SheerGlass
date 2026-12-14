@@ -899,38 +899,6 @@ func TestReportsVolumeUsage(t *testing.T) {
 	}
 }
 
-// A measurement that runs out of time keeps the last values and says so once.
-func TestVolumeUsageTimeoutKeepsLastValues(t *testing.T) {
-	root := t.TempDir()
-	writeSized(t, filepath.Join(root, "volumes", "m", "x"), 300)
-	writeSized(t, filepath.Join(root, "volumes", "n", "x"), 300)
-	var logs []string
-	a := &Agent{DataRoot: root, VolumeTimeout: time.Hour,
-		Logf: func(f string, args ...any) { logs = append(logs, fmt.Sprintf(f, args...)) }}
-	a.current = &model.Assignment{Generation: 1, Volumes: []model.VolumeSpec{
-		{Name: "sg-a-m", Path: "m"}, {Name: "sg-a-n", Path: "n"}}}
-	first := a.volumeUsage(context.Background())
-	if len(first) != 2 || first[0].UsedBytes == 0 {
-		t.Fatalf("first = %+v", first)
-	}
-	writeSized(t, filepath.Join(root, "volumes", "m", "x"), 300_000)
-	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	got := a.volumeUsage(expired)
-	if len(got) != 2 || got[0] != first[0] || got[1] != first[1] {
-		t.Errorf("after timeout = %+v, want %+v", got, first)
-	}
-	n := 0
-	for _, l := range logs {
-		if strings.Contains(l, "took over") {
-			n++
-		}
-	}
-	if n != 1 || len(logs) != 1 {
-		t.Errorf("logs = %q, want one timeout line", logs)
-	}
-}
-
 func TestReportCarriesRegistryHosts(t *testing.T) {
 	dir := t.TempDir()
 	auth := filepath.Join(dir, "config.json")
