@@ -786,7 +786,7 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   command line or in a file.
 - `accept-invite` asks for an account name (a lowercase letter, then
   lowercase letters, digits and dashes; `owner`, `sheerglass`, `system`,
-  `operator` and `root` are reserved) and a password of at least 12
+  `box`, `anonymous`, `operator` and `root` are reserved) and a password of at least 12
   characters, twice. It prints the `otpauth://` URI for an authenticator
   app once, then asks for a code from it (up to three times), which
   confirms it and signs in. Until a code is confirmed the account cannot
