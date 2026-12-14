@@ -66,6 +66,10 @@ func platformEnv(snap *settings.Snapshot, org, app string) func(string, store.No
 	}
 }
 
+// appNetKey is an app network as a composed assignment labels it: the
+// organisation and app (its current name) of the labels, and its name.
+type appNetKey struct{ org, app, net string }
+
 // add makes every container of a, the composed assignment of the telemetry
 // node, ship its logs to sg-otel, then appends the telemetry containers,
 // network and volumes; sg-otel joins every app network of a and receives
@@ -74,7 +78,13 @@ func platformEnv(snap *settings.Snapshot, org, app string) func(string, store.No
 // apps share (a name clash kept from before v0.16.0) says nothing of which
 // app sent what, so sg-otel does not join it and its apps' OTLP is not
 // received until the clash is resolved.
-func (t *telemetryPlatform) add(org, deployment string, a *model.Assignment) error {
+//
+// What arrives on an app network is stamped with the app's data identity
+// (idents, by the network's labels and name), which a rename or a move
+// never changes: sg-otel's configuration, and so sg-otel, stays as it was
+// through one, and no two apps' identities are alike. A network with no
+// identity in idents is stamped with its labels.
+func (t *telemetryPlatform) add(org, deployment string, a *model.Assignment, idents map[appNetKey]store.DataIdentity) error {
 	byName := map[string]telemetry.AppNet{}
 	shared := map[string]bool{}
 	for _, n := range a.Networks {
@@ -83,6 +93,9 @@ func (t *telemetryPlatform) add(org, deployment string, a *model.Assignment) err
 			continue
 		}
 		an := telemetry.AppNet{Name: n.Name, Org: org, App: app}
+		if d, ok := idents[appNetKey{org: org, app: app, net: n.Name}]; ok {
+			an.Org, an.App = d.Org, d.Name
+		}
 		if was, ok := byName[n.Name]; ok && was != an {
 			shared[n.Name] = true
 		}

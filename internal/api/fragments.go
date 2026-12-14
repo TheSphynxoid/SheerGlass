@@ -535,7 +535,23 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 		}
 	}
 	if plat != nil && plat.telemetry != nil && plat.telemetry.nodeID == nodeID {
-		if err := plat.telemetry.add(plat.org, plat.deployment, out); err != nil {
+		// Each app network's data identity, for the label sg-otel stamps
+		// on what arrives there (telemetryPlatform.add).
+		idents := map[appNetKey]store.DataIdentity{}
+		for _, p := range parts {
+			for _, app := range p.apps {
+				d, err := p.all.AppData(ctx, app)
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return nil, err
+				}
+				for _, n := range p.frags[app].Networks {
+					if d.Org != "" && d.Name != "" {
+						idents[appNetKey{org: p.all.Org(), app: app, net: n.Name}] = d
+					}
+				}
+			}
+		}
+		if err := plat.telemetry.add(plat.org, plat.deployment, out, idents); err != nil {
 			return nil, err
 		}
 	}

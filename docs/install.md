@@ -638,7 +638,9 @@ box), because sheerglassd reads the metrics and logs stores on `127.0.0.1`;
 left empty it follows `ingress.node`.
 The collector (`sg-otel`) joins every app network on its node and receives
 each app's OTLP on that app's network only, labelling it with the app and
-organisation of the network it came in on.
+organisation of the network it came in on: the app's data identity, the
+organisation and name it was made under, which a rename or a move never
+changes (so neither touches `sg-otel`).
 Its configuration lists those networks, so adding or removing an app on
 the telemetry node recreates `sg-otel`: telemetry pauses for the few
 seconds that takes, while container logs wait in the log driver's buffer.
