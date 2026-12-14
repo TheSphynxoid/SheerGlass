@@ -180,11 +180,10 @@ func TestRollStartsNewBeforeStoppingOld(t *testing.T) {
 	if nextIP == "" || nextIP != newIP {
 		t.Errorf("new container's address before rejoining %q, after %q", nextIP, newIP)
 	}
-	// The fully qualified name (a trailing dot): with the host's DNS search
-	// domain passed into the container (as on GitHub's runners), busybox
-	// nslookup would otherwise query only NAME.<search domain>.
-	fqdn := name + "."
-	code, out := e.rawExec(probe, []string{"sh", "-c", "getent hosts " + fqdn + " 2>/dev/null || nslookup " + fqdn})
+	// The trailing dot keeps the host's search domains (a CI runner's
+	// cloud domain) out of the lookup: busybox's nslookup fails when a
+	// name with a search domain appended is not found.
+	code, out := e.rawExec(probe, []string{"sh", "-c", "getent hosts " + name + ". 2>/dev/null || nslookup " + name + "."})
 	if code != 0 {
 		t.Fatalf("resolve %s: exit %d: %s", name, code, out)
 	}
