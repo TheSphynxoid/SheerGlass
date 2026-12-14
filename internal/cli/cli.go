@@ -36,6 +36,10 @@ commands:
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]
+  apps rename <app> <new> [--yes]
+                                 (rename an app in this organisation; nothing restarts; its data keeps its name)
+  apps move <app> --to <org> [--name N] [--yes] [--json]
+                                 (operators who own both: move an app and its records to another organisation; nothing restarts)
   app <app> [--json]
   status [--json]
   ps [--app A] [--node N] [--json]

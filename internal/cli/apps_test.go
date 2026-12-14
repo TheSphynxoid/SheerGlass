@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -158,5 +159,120 @@ func TestEnvReset(t *testing.T) {
 		if code := h.run(bad...); code != 1 {
 			t.Errorf("%v: exit %d, want 1", bad, code)
 		}
+	}
+}
+
+func serveMove(t *testing.T, h *harness, posted *[]api.MoveRequest, renamed *[]string) {
+	plan := api.MovePlan{App: "galerie", To: "acme", Name: "perline", GrantNodes: []string{"box"},
+		Hosts:   []api.HostChange{{Host: "galerie.example.net", Action: api.HostAssign}},
+		Dropped: []string{"token ci (limited to galerie)", "member dee removed"}, Secrets: []string{"SESSION_SECRET"},
+		PreMoveSnapshots: 3, Warnings: []string{"a local backup password will be made in acme"}, Digest: "sha256:abc"}
+	h.mux.HandleFunc("GET /v1/apps/galerie/move", func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("to") != "acme" || q.Get("name") != "perline" {
+			t.Errorf("plan query %v", q)
+		}
+		writeJSON(w, plan)
+	})
+	h.mux.HandleFunc("POST /v1/apps/galerie/move", func(w http.ResponseWriter, r *http.Request) {
+		var req api.MoveRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		*posted = append(*posted, req)
+		writeJSON(w, api.MoveResult{App: "galerie", To: "acme", Name: "perline", Plan: plan, Secrets: 1})
+	})
+	h.mux.HandleFunc("POST /v1/apps/galerie/rename", func(w http.ResponseWriter, r *http.Request) {
+		var req api.RenameRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		*renamed = append(*renamed, req.Name)
+		writeJSON(w, api.RenameResult{From: "galerie", To: req.Name, Secrets: 1, State: "renaming"})
+	})
+	polls := 0
+	h.mux.HandleFunc("GET /v1/apps/perline", func(w http.ResponseWriter, r *http.Request) {
+		polls++
+		d := api.AppDetail{AppSummary: api.AppSummary{Name: "perline"}}
+		if polls == 1 {
+			d.State = "moving"
+		}
+		writeJSON(w, d)
+	})
+}
+
+func TestAppsRenameCommand(t *testing.T) {
+	h := newHarness(t)
+	var posted []api.MoveRequest
+	var renamed []string
+	serveMove(t, h, &posted, &renamed)
+	defer func(f func(io.Reader) bool) { stdinIsTerminal = f }(stdinIsTerminal)
+	stdinIsTerminal = func(io.Reader) bool { return false }
+	if code := h.run("apps", "rename", "galerie", "perline"); code != 0 || len(renamed) != 0 {
+		t.Fatalf("no terminal, no --yes: exit %d, sent %v (%s)", code, renamed, h.stderr)
+	}
+	if !strings.Contains(h.stdout.String(), "pass --yes") || !strings.Contains(h.stdout.String(), "name:") {
+		t.Errorf("output %q", h.stdout)
+	}
+	h.stdout.Reset()
+	if code := h.run("apps", "rename", "galerie", "perline", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if len(renamed) != 1 || renamed[0] != "perline" || !strings.Contains(h.stdout.String(), "renamed galerie to perline") {
+		t.Errorf("sent %v, output %q", renamed, h.stdout)
+	}
+}
+
+func TestAppsMoveCommand(t *testing.T) {
+	h := newHarness(t)
+	var posted []api.MoveRequest
+	var renamed []string
+	serveMove(t, h, &posted, &renamed)
+	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if len(posted) != 1 || posted[0] != (api.MoveRequest{To: "acme", Name: "perline", Plan: "sha256:abc"}) {
+		t.Errorf("posted %+v", posted)
+	}
+	out := h.stdout.String()
+	for _, w := range []string{"grant node box", "assign host galerie.example.net", "token ci (limited to galerie)", "member dee removed",
+		"SESSION_SECRET", "3 stay in the source", "warning: a local backup password", "moved galerie to acme as perline"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q in %q", w, out)
+		}
+	}
+	h.stdout.Reset()
+	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline", "--yes", "--json"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	var res api.MoveResult
+	if err := json.Unmarshal(h.stdout.Bytes(), &res); err != nil || res.Name != "perline" || res.Plan.Digest != "sha256:abc" {
+		t.Errorf("--json = %q, %v", h.stdout, err)
+	}
+	if len(posted) != 2 || posted[1].Plan != "sha256:abc" {
+		t.Errorf("second post %+v", posted)
+	}
+}
+
+func TestAppsMoveAbortedSendsNothing(t *testing.T) {
+	h := newHarness(t)
+	var posted []api.MoveRequest
+	var renamed []string
+	serveMove(t, h, &posted, &renamed)
+	defer func(f func(io.Reader) bool) { stdinIsTerminal = f }(stdinIsTerminal)
+	stdinIsTerminal = func(io.Reader) bool { return false }
+	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline"); code != 0 || len(posted) != 0 {
+		t.Fatalf("no terminal: exit %d, posted %v", code, posted)
+	}
+	if !strings.Contains(h.stdout.String(), "grant node box") {
+		t.Errorf("plan not shown: %q", h.stdout)
+	}
+	stdinIsTerminal = func(io.Reader) bool { return true }
+	h.cli.Stdin = strings.NewReader("n\n")
+	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline"); code == 0 || len(posted) != 0 {
+		t.Errorf("answered no: exit %d, posted %v", code, posted)
+	}
+	h.cli.Stdin = strings.NewReader("y\n")
+	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline"); code != 0 || len(posted) != 1 || posted[0].Plan != "sha256:abc" {
+		t.Errorf("answered yes: exit %d, posted %v: %s", code, posted, h.stderr)
 	}
 }

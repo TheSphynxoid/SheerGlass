@@ -1,13 +1,27 @@
 package cli
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
 // apps lists the apps with their status, node and domains.
 func (c *CLI) apps(ctx context.Context, args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "rename":
+			return c.appsRename(ctx, args[1:])
+		case "move":
+			return c.appsMove(ctx, args[1:])
+		}
+	}
 	f := c.newFlags("apps", "apps [--json]")
 	jsonOut := f.Bool("json", false, "print JSON")
 	pos, err := f.parse(args)
@@ -115,4 +129,158 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 			when(dep.StartedAt), orDash(dep.Actor), orDash(shortCommit(dep.Commit)), orDash(dep.Error))
 	}
 	return t.Flush()
+}
+
+// confirm asks question on the terminal and reports whether the answer was
+// yes. Without a terminal it says so and reports false: the caller changes
+// nothing.
+func (c *CLI) confirm(out io.Writer, question string) (bool, error) {
+	if !stdinIsTerminal(c.Stdin) {
+		fmt.Fprintln(out, "nothing changed: pass --yes to go ahead")
+		return false, nil
+	}
+	fmt.Fprint(out, question+" [y/N] ")
+	line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
+	if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+		return false, errors.New("cancelled: nothing changed")
+	}
+	return true, nil
+}
+
+// waitSettled polls the app until it shows no state (renaming, moving).
+func (c *CLI) waitSettled(ctx context.Context, cl *api.Client, app string) error {
+	clk := c.clock()
+	deadline := clk.Now().Add(2 * time.Minute)
+	for {
+		d, err := cl.App(ctx, app)
+		if err != nil {
+			return err
+		}
+		if d.State == "" {
+			return nil
+		}
+		if !clk.Now().Before(deadline) {
+			return fmt.Errorf("app %s is still %s; it settles on its own (see sheerglass app %s)", app, d.State, app)
+		}
+		if err := clk.Sleep(ctx, time.Second); err != nil {
+			return err
+		}
+	}
+}
+
+// appsRename renames an app inside the organisation. Nothing restarts.
+func (c *CLI) appsRename(ctx context.Context, args []string) error {
+	f := c.newFlags("apps rename", "apps rename <app> <new> [--yes]")
+	yes := f.Bool("yes", false, "rename without asking")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 || pos[0] == "" || pos[1] == "" {
+		return f.usageError()
+	}
+	app, name := pos[0], pos[1]
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "rename %s to %s in this organisation:\n", app, name)
+	fmt.Fprintln(c.Stdout, "  nothing restarts; the app's containers, volumes and data keep their names")
+	fmt.Fprintln(c.Stdout, "  its logs, metrics and history stay with the app")
+	fmt.Fprintf(c.Stdout, "  the name %s is free for another app at once\n", app)
+	fmt.Fprintf(c.Stdout, "  update the spec's `name:` to %s before the next deploy, or it makes a new app\n", name)
+	if !*yes {
+		ok, err := c.confirm(c.Stdout, fmt.Sprintf("rename %s to %s?", app, name))
+		if err != nil || !ok {
+			return err
+		}
+	}
+	res, err := cl.RenameApp(ctx, app, name)
+	if err != nil {
+		return err
+	}
+	if err := c.waitSettled(ctx, cl, res.To); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "renamed %s to %s (%d secrets followed)\n", res.From, res.To, res.Secrets)
+	return nil
+}
+
+// printMovePlan prints everything the move will do, plainly.
+func printMovePlan(w io.Writer, p *api.MovePlan) {
+	fmt.Fprintf(w, "move %s to organisation %s as %s\n", p.App, p.To, p.Name)
+	section := func(title string, lines []string) {
+		fmt.Fprintf(w, "%s:\n", title)
+		if len(lines) == 0 {
+			fmt.Fprintln(w, "  none")
+		}
+		for _, l := range lines {
+			fmt.Fprintf(w, "  %s\n", l)
+		}
+	}
+	var nodes, hosts []string
+	for _, n := range p.GrantNodes {
+		nodes = append(nodes, "grant node "+n)
+	}
+	for _, h := range p.Hosts {
+		hosts = append(hosts, h.Action+" host "+h.Host)
+	}
+	section("nodes", nodes)
+	section("hosts", hosts)
+	section("access dropped in the source organisation (revoked, never narrowed)", p.Dropped)
+	section("secrets that follow the app (names only)", p.Secrets)
+	fmt.Fprintf(w, "backups taken before the move: %d stay in the source organisation's repository; restoring them is manual (see Rename or move an app in docs/agents.md)\n", p.PreMoveSnapshots)
+	for _, x := range p.Warnings {
+		fmt.Fprintf(w, "warning: %s\n", x)
+	}
+	fmt.Fprintln(w, "nothing restarts; the app's data keeps its original organisation and name")
+}
+
+// appsMove moves an app into another organisation: it fetches the plan,
+// shows it, asks, and sends the digest of that plan.
+func (c *CLI) appsMove(ctx context.Context, args []string) error {
+	f := c.newFlags("apps move", "apps move <app> --to <org> [--name N] [--yes] [--json]")
+	to := f.String("to", "", "the organisation (slug) to move the app into")
+	name := f.String("name", "", "the app's name there (default: unchanged)")
+	yes := f.Bool("yes", false, "move without asking")
+	jsonOut := f.Bool("json", false, "print the result as JSON")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] == "" || *to == "" {
+		return f.usageError()
+	}
+	app := pos[0]
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	plan, err := cl.PlanMove(ctx, app, *to, *name)
+	if err != nil {
+		return err
+	}
+	out := c.Stdout
+	if *jsonOut {
+		out = c.Stderr // stdout stays the result alone
+	}
+	printMovePlan(out, plan)
+	if !*yes {
+		ok, err := c.confirm(out, fmt.Sprintf("move %s to %s as %s?", plan.App, plan.To, plan.Name))
+		if err != nil || !ok {
+			return err
+		}
+	}
+	res, err := cl.MoveApp(ctx, app, *to, *name, plan.Digest)
+	if err != nil {
+		return err
+	}
+	if err := c.waitSettled(ctx, cl, res.Name); err != nil {
+		return err
+	}
+	if *jsonOut {
+		return printJSON(c.Stdout, res)
+	}
+	fmt.Fprintf(c.Stdout, "moved %s to %s as %s (%d secrets followed)\n", res.App, res.To, res.Name, res.Secrets)
+	return nil
 }

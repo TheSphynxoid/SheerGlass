@@ -1250,6 +1250,47 @@ each request acts on.
   empty; a listing's `apps` is null for every app), `DELETE /v1/tokens/{id}`. Answers carrying an invite
   code or a token are `Cache-Control: no-store`.
 
+### Rename or move an app
+
+```sh
+sheerglass apps rename galerie perline          # inside this organisation; asks, or --yes
+sheerglass apps move galerie --to acme [--name perline]   # shows the plan, asks, or --yes; --json prints the result
+```
+
+Who may: `apps rename` needs `app.manage` on the organisation. `apps move`
+needs the owner role in the source and in the target organisation, and the
+operator flag, because it assigns hosts and grants nodes. An agent never
+moves an app, and its rename is held for the person's approval.
+
+What follows the app: its records (deploys, runs, jobs, imports, domains),
+its secrets (re-encrypted into the target; only their names are listed),
+and its logs, metrics and audit entries, which are found by the app's id,
+not its name. Nothing restarts: no container, volume or network is
+stopped, created or renamed. What keeps its original name: the app's data
+paths, the postgres role and database, and the backup tags, so a deploy
+after the change finds the same data. The old name is free at once, and a
+new app given it starts clean.
+
+The plan (`apps move` fetches it, prints it and asks before anything
+changes) lists every node granted to the target, every host assigned, the
+access dropped in the source (bindings, members removed, tokens, agent
+grants, invites, approvals: revoked, never narrowed), the secret names that
+follow, and how many backups taken before the move stay in the source
+organisation's repository (an operator restores them by hand). `--yes`
+skips the question, not the plan: the command still sends the digest of the
+plan it just fetched, and the server refuses (`what this move does changed
+since it was planned`) if the plan changed in between; run it again to see
+the new plan.
+
+While the change settles the app shows a state (`renaming` or `moving`; see
+`sheerglass app <name>`) and refuses other work with "try again once it
+settles". The command waits for it. In this release an app moves at most
+once: a move back into its original organisation is refused, so check the
+target before you confirm.
+
+After either, change the spec's `name:` to the new name before the next
+deploy; a deploy under the old name makes a new app.
+
 ### Operators: the platform
 
 ```sh
