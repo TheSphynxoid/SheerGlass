@@ -9,7 +9,7 @@ It is built rather than bought on purpose: every layer can be read,
 overridden and eventually replaced. Coolify, Dokploy, Kamal or Dokku would
 cover the features and miss the point.
 
-**Status:** v0.16.0, pre-1.0, in daily use on one box. See
+**Status:** v0.17.0, pre-1.0, in daily use on one box. See
 [releases](docs/releasing.md).
 
 ## How it fits together
@@ -95,6 +95,10 @@ cover the features and miss the point.
 - **Copy out of a volume.** `sheerglass cp app:volume/path ./` copies a file
   or directory out of an app's volume, read only and audited.
 - **Imports.** It takes over existing apps' Postgres databases and volumes.
+- **Renaming and moving apps.** `sheerglass apps rename` renames an app in
+  its organisation, and `sheerglass apps move` moves it into another one
+  after showing its plan; neither restarts a container, and the app's data
+  keeps the name it was made under.
 - **Signed, box-side upgrades.** `sheerglass upgrade` (or the UI) asks the
   box to install a release built and signed by GitHub Actions; the box
   downloads it, verifies it and upgrades in place (`--ssh` copies a build
