@@ -191,7 +191,11 @@ These come before everything else in this guide.
   <id>`. Removing a job from the spec stops it.
 - **Containers are named `sg-<prefix>-<app>-<service>`**, a database
   `sg-<prefix>-<app>-<db>`, where `<prefix>` is the organisation's
-  six-character prefix; volumes and networks the same way. An app
+  six-character prefix; volumes and networks the same way. `<app>` is
+  the app's data name: its name when it was made (with `-<first six
+  characters of its id>` added when another app of the organisation, or
+  one moved out of it, already holds that data name), kept when it is
+  renamed or moved (see "Rename or move an app"). An app
   deployed before v0.16.0 keeps the names its volumes and networks have
   (`sg-<app>-<service>`); its containers that hold no data are renamed
   live (Docker's rename, nothing restarted) once every node holding it
@@ -204,13 +208,18 @@ These come before everything else in this guide.
   the node reports the rename (audit `app.names`, `renamed`).
   SheerGlass reads every object's name from its records and never builds
   one by hand; services reach each other by alias, never a container's
-  name. Volumes live
-  under `/srv/sheerglass/volumes/default/<app>/<volume>`.
+  name. Volumes live under
+  `/srv/sheerglass/volumes/<data org>/<data name>/<volume>` (a postgres
+  resource's under `<data org>/<data name>/<db>-pgdata`): the organisation
+  id and the data name the app had when it was made
+  (`default/galerie/media` for the default organisation's galerie). A
+  rename or a move never changes them.
 - **A service reaches a postgres resource by the resource's name.** Its
   outputs: `host` is the resource's name (`db` for `resources.db`), its
   alias on the app's network; `url` is
   `postgres://<user>:<password>@<db>:5432/<database>?sslmode=disable` (a
-  secret); `port` is 5432; `user` and `database` are the app's name.
+  secret); `port` is 5432; `user` and `database` are the app's data
+  name, which a rename or a move never changes.
   Before v0.16.0 `host` and `url` named the database's container; an app
   gets the new values at its next deploy, like any env change.
 - **The settings** (domain, image registry, Cloudflare, ingress, backups,
@@ -257,6 +266,7 @@ sheerglass secret list galerie
 sheerglass logs galerie api --since 1h     # add -f to follow
 sheerglass metrics galerie
 sheerglass audit                  # the audit log
+sheerglass audit --app galerie    # the entries about one app
 sheerglass audit --verify         # also checks the hash chain
 sheerglass settings list
 sheerglass settings get registry
@@ -270,6 +280,18 @@ A member whose roles are on apps alone sees only those apps here: `apps`,
 `status` and `audit` list theirs (the audit entries about their apps),
 and any other app answers `app "<name>" not found`. `audit --verify` checks
 the whole chain and needs `audit.read` on the organisation.
+
+`audit --app <name>` (and the app's Audit page) follows the app's id, not
+its name: a renamed app lists its entries from before the rename and after
+it, and a new app given a freed name lists only its own. Each organisation
+keeps its own log, so a moved app's entries from before the move stay in
+the source organisation's log, under its old name (`sheerglass audit`
+there shows them), and the target's log starts with the move (`app.move`,
+naming the source and the old name). Entries written before v0.15.0 carry
+no app id and are matched by name, only to an app that was never renamed
+or moved and was made before them: an app renamed or moved does not list
+its entries from before v0.15.0. They stay in the log, where `sheerglass
+audit` shows them and `--verify` checks them.
 
 `sheerglass logs` works with telemetry off: it reads past logs from the nodes
 (`--since` default 1h, at most 24h, larger is refused; at most 10 MiB per
@@ -1262,14 +1284,36 @@ needs the owner role in the source and in the target organisation, and the
 operator flag, because it assigns hosts and grants nodes. An agent never
 moves an app, and its rename is held for the person's approval.
 
-What follows the app: its records (deploys, runs, jobs, imports, domains),
-its secrets (re-encrypted into the target; only their names are listed),
-and its logs, metrics and audit entries, which are found by the app's id,
-not its name. Nothing restarts: no container, volume or network is
-stopped, created or renamed. What keeps its original name: the app's data
-paths, the postgres role and database, and the backup tags, so a deploy
-after the change finds the same data. The old name is free at once, and a
-new app given it starts clean.
+What follows the app: its records (deploys, runs, jobs, imports, domains,
+backup runs), its secrets (re-encrypted into the target; only their names
+are listed), and its logs and metrics, which are found by its recorded
+container names and its runs, not its name. Its audit entries follow its
+id; on a move, those from before it stay in the source organisation's log
+(see `audit --app` above). Nothing restarts: no container, volume or
+network is stopped, created or renamed, and running containers keep the
+`sheerglass.org` and `sheerglass.app` labels they were made with. What
+keeps its original name: the app's data identity (its data paths, the
+postgres role and database, the backup tags and dump names, and the names
+of Docker objects it makes later), so a deploy after the change finds the
+same data. The old name is free at once, and a new app given it starts
+clean, with a data identity of its own.
+
+The first deploy after a rename or a move replaces only what changed for
+another reason, with two exceptions. With telemetry on, a service's
+`OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` name the app, so its
+services are replaced (start-first where they have a health check,
+stop-first where they have none; the database is kept). On a node whose agent does not roll, or for a container
+built before v0.14.0, the deploy recreates the app's containers, because
+their hash then covers the labels (docs/follow-ups.md).
+
+Backups after a move go to the target organisation's repositories, still
+tagged with the app's data name. The backups taken before it stay in the
+source organisation's repositories; `backup list --json` shows how many
+(`pre_move_snapshots`) and when the last one was taken
+(`pre_move_last_ok`). A `backup restore` that would need one is refused,
+pointing to "Restoring a backup from before a move" in
+[install.md](install.md#restoring-a-backup-from-before-a-move): an
+operator restores one by hand.
 
 The plan (`apps move` fetches it, prints it and asks before anything
 changes) lists every node granted to the target, every host assigned, the
@@ -1286,9 +1330,9 @@ While the change settles the app shows a state (`renaming` or `moving`; see
 `sheerglass app <name>`) and refuses other work with "try again once it
 settles". A rename waits for it. A move does not: the app is then in the
 target organisation, so run `sheerglass org use <target>`, then `apps` or
-`ps` to watch it if the command says it is still settling. In this release an app moves at most
-once: a move back into its original organisation is refused, so check the
-target before you confirm.
+`ps` to watch it if the command says it is still settling. In this release
+an app moves at most once: a move back into its original organisation is
+refused, so check the target before you confirm.
 
 After either, change the spec's `name:` to the new name before the next
 deploy; a deploy under the old name makes a new app.

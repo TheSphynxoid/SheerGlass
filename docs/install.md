@@ -932,6 +932,109 @@ kept it.
 snapshot on a box that was not lost, from any of its targets, `local`
 included.
 
+## Restoring a backup from before a move
+
+When an app moves to another organisation (`sheerglass apps move`), its
+backup runs move with it, but their snapshots stay where they were taken:
+in the source organisation's repositories, tagged with the source
+organisation's id. After the move SheerGlass backs the app up to the
+target organisation's repositories and reads only those, so `sheerglass
+backup restore` cannot reach a snapshot from before the move: a restore
+that would need one is refused, or fails as not found, with a pointer
+here. `sheerglass backup list --json` shows how
+many there are (`pre_move_snapshots`) and when the last was taken
+(`pre_move_last_ok`). SheerGlass does not record each run's snapshot id
+yet, so you find the snapshot with restic by its tags.
+
+An operator restores one by hand, as root on the node that holds the
+resource (`sheerglass ps --app <app>` names it). You need:
+
+- **The source organisation's id** (`<source id>`). An app moves at most
+  once in this release, so it is the organisation of the app's data
+  identity: the first directory of its volumes' paths. `docker inspect
+  --format '{{json .Mounts}}' <container>` on any of the app's containers
+  with a volume shows `/srv/sheerglass/volumes/<source id>/<data
+  name>/...` (`/srv/sheerglass` is the node's `data_root`; the default
+  organisation's id is `default`).
+- **The app's data name** (`<data name>`): the second directory of the
+  same paths. It is the app's name before its first rename or move, and
+  snapshots are tagged with it (`app=<data name>`).
+- **The repository and its password.** For an off-box target, the
+  `repo` of its entry in the source organisation's `backup.targets`
+  (`sheerglass settings get backup.targets` there), with what restic
+  needs to reach it (for `s3:` the access keys, for `sftp:` root's ssh
+  key), and its password: SheerGlass never shows a backup password
+  again, so take it from where it was kept when it was set (`sheerglass
+  backup secret set`). The node's local repository
+  (`/srv/sheerglass/backups/restic` for the default organisation,
+  `/srv/sheerglass/backups/restic-orgs/<source id>` for another) has a
+  password SheerGlass made and never shows, so a snapshot only there
+  cannot be restored by hand in this release (docs/follow-ups.md). Before
+  moving an app whose old backups you may need, make sure each of its
+  resources is backed up off the box, and take a backup in the target
+  right after the move (`sheerglass backup run <app>/<resource>`).
+
+Put the password in a file only root reads, never on a command line or
+in your shell history, and point restic at it:
+
+```sh
+umask 077
+export RESTIC_REPOSITORY='s3:https://s3.example.net/backups'   # the target's repo
+export RESTIC_PASSWORD_FILE=/root/source-backup.pass             # its password, one line
+# and for s3: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+restic snapshots --tag org=<source id>,app=<data name>,resource=<resource>
+```
+
+Pick a snapshot id from the list (the newest is last). Work in a scratch
+directory on the data volume, which has room for the snapshot:
+
+```sh
+d=$(mktemp -d /srv/sheerglass/manual-restore-XXXXXX)
+```
+
+**A postgres resource.** Its snapshot holds one file,
+`<data name>-<resource>.dump`. Download it, check that `pg_restore` can
+read it, then restore it into the running database, as `sheerglass
+backup restore --replace` does (`<db container>` is the resource's
+container in `sheerglass ps --app <app>`; its role and database are the
+data name):
+
+```sh
+restic dump <snapshot id> <data name>-<resource>.dump > "$d/dump"
+docker exec -i <db container> pg_restore --list < "$d/dump" | head
+docker exec -i <db container> pg_restore --no-owner --no-acl --role=<data name> \
+  -d <data name> -U <data name> --clean --if-exists < "$d/dump"
+```
+
+**A volume.** Its snapshot holds the volume's directory under its full
+path. Restore it into the scratch directory, then copy it over the
+volume, as a restore with `--replace` does (`--delete` removes, in the
+volume only, files the snapshot does not have), and give it back to the
+volume's owner if its spec names one (`chown -R <uid>:<gid> "$v"`):
+
+```sh
+restic restore <snapshot id> --target "$d"
+v=/srv/sheerglass/volumes/<source id>/<data name>/<resource>
+rsync -aHAX --numeric-ids --delete "$d$v/" "$v/"
+```
+
+Either way, stop the app's other services first if they write to the
+resource, as for any restore, and remove the scratch directory and the
+password file afterwards (`rm -rf "$d" /root/source-backup.pass`): both
+hold the app's data or the key to it.
+
+**When the target uses the same repository.** If the target
+organisation's off-box target has the same `repo` as the source's, the
+snapshots from before the move are in the repository the app now backs up
+to, still tagged `org=<source id>`. The move's plan treats it as any other
+target, and nothing changes above: SheerGlass reads, restores and prunes
+only the snapshots tagged with the app's current organisation, so it
+never restores one of them, and its retention never removes them; forget
+them by hand (`restic forget --tag org=<source id>,app=<data
+name>,resource=<resource> ...`) once you no longer need them. Both
+organisations then also share that repository's password, and with it
+each other's snapshots.
+
 ## Upgrading
 
 Releases are numbered `vMAJOR.MINOR.PATCH` (docs/releasing.md), built and
@@ -1469,6 +1572,53 @@ Nothing is withdrawn either: records, tunnels and routes it published
 before stay in its Cloudflare account until it deletes them. Its DNS page, `sheerglass dns delete` and the zone picker still read
 and delete in its own account with its token. Its first-run checklist has
 no Cloudflare step. The default organisation's Cloudflare works as before.
+
+**Upgrading to v0.17.0 (renaming and moving apps).** v0.17.0 is a minor
+release with a migration (0022). An app can be renamed inside its
+organisation, or moved into another organisation on the same nodes, by
+changing records only: see "Rename or move an app" in
+[docs/agents.md](agents.md). In short:
+
+- **The upgrade restarts nothing.** Migration 0022 records each app's
+  data identity: the organisation and name its data was made under, set
+  to what they are today (its organisation and name). Volume paths, the
+  postgres role and database, backup tags and dump names, and the names
+  of Docker objects an app makes later are read from it from now on,
+  never from the app's name, so they stay what they were. No container is
+  recreated, renamed or pulled by the upgrade, and no data moves.
+- **Renaming and moving.** `sheerglass apps rename` (`app.manage` on the
+  organisation) and `sheerglass apps move` (the owner role in both
+  organisations and the operator flag; never an agent), or the app page's
+  Actions menu. Neither stops, creates, recreates or renames a container,
+  volume or network: the containers keep the names they have for good, and
+  the app's data stays where it is. In this release an app moves at most
+  once, and a move back into its first organisation is refused.
+- **History follows the app, not its name.** An app's logs and metrics
+  are selected by the names recorded for its containers and by its runs,
+  and its audit entries (`audit --app`, the app's Audit page) by its id.
+  So a renamed app keeps its history, and a new app given a freed name
+  starts with none. With telemetry on, lines an app sends itself over OTLP
+  carry no container name and are no longer shown with its logs. An
+  app's audit entries from before v0.15.0 carry no id: they are matched
+  by name only while the app was never renamed or moved (they stay in the
+  log either way).
+- **Backups before a move stay where they are.** A move takes the app's
+  backup history with it, but the snapshots taken before it stay in the
+  source organisation's repositories, and an operator restores one by
+  hand (see "Restoring a backup from before a move").
+- **Rolling back to v0.16.x needs the pre-upgrade snapshot.**
+  `sheerglass rollback` restores the database the upgrade snapshotted:
+  every rename and move made since is forgotten, with anything else done
+  since. The containers a rename or a move left running still carry the
+  labels they were made with, so they match the restored database again
+  and are kept; a container a deploy replaced since is replaced once more,
+  as the restored database describes it. Backups taken since in a move's
+  target stay in its repositories, unlisted. Restoring that snapshot is
+  the only supported way back: never run v0.16.x on the v0.17.0 database
+  (a rollback by hand that keeps `state.db`). v0.16.x reads an app's data
+  paths, postgres role and database and backup tags from its current
+  organisation and name, so the next deploy of a renamed or moved app
+  would start it on an empty database and empty volumes.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To

@@ -57,6 +57,9 @@ code:
   `sheerglass docs`). `internal/docs` checks that every relative link in
   them names a shipped file. A new doc that `llms.txt` or a shipped doc
   links to must be added to the `//go:embed` list in `docs.go`.
+  `TestCitedSectionsExist` keeps every section the code cites by title
+  (`see "<title>" in docs/install.md`) a heading or a bold paragraph
+  title of that doc: renaming one fails it.
 - `internal/api` guards who may do what. `TestRoutePermCoversReachedMethods`
   (in `internal/api`, and its counterpart in `internal/ui`) keeps every
   route's permission at least what the service methods it reaches need
@@ -188,6 +191,29 @@ code:
   `TestOverlappingSubnetAcrossOrgsRefused` refuses a pinned subnet over
   another organisation's network or `sg-edge`, naming neither;
   `TestPSJSONHasOnlyTableFields` keeps `ps --json` to the table's fields.
+- `internal/api`, `internal/store` and `internal/runtime/docker` guard
+  renaming and moving an app. `TestAppRenameRecreatesNothing`,
+  `TestMoveStopsNoContainer` and `TestRelabelledAssignmentKeepsContainers`
+  keep a rename or a move to records: no container, volume or network is
+  created, stopped, removed, recreated or renamed, and the stored
+  fragments change only in their `sheerglass.org` and `sheerglass.app`
+  labels. `TestRenameThenDeployKeepsData` and `TestMoveThenDeployKeepsData`
+  keep the next deploy on the app's data: its volume paths, postgres role
+  and database, and backup tags come from its data identity
+  (`data_org`, `data_name`), never its name. `TestNewAppOnFreedNameStartsClean`
+  gives a new app on a freed name its own data identity and none of the
+  old app's logs, metrics, audit or backups. `TestSettleAfterCrash`
+  settles an app whose server died between the commit and its recompose,
+  recreating nothing. `TestMoveNeedsOwnerOfBoth` needs the owner role in
+  both organisations and the operator flag. `TestMoveNeverInNeitherOrBoth`
+  fails a move at every step and finds every row of both organisations as
+  it was. `TestMoveNeverWidensALimit` revokes a token, agent grant or
+  invite limited to the moved app, never leaving it an empty list (every
+  app); `TestMoveDropsSourceAppBindings` drops the source's roles on the
+  app. `TestMoveNeverLogsSecrets` and `TestRenameNeverLogsSecrets` keep
+  secret values, ciphertexts, passwords and tokens out of answers, plans,
+  logs and audit entries. `TestMoveEndToEndFromV0153` takes the v0.15.3
+  fixture through the upgrade, a move, a deploy and a rename.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in
@@ -220,6 +246,12 @@ code:
   `sheerglass.managed=true`. A Docker object's name is read from
   `objects`, built only by `internal/names`; a service is reached by its
   alias, never its container's name.
+- **A rename or a move changes records only.** It touches no Docker
+  object, and computes no hash.
+- **An app's data is found by its recorded identity, never its current
+  name.** Volume paths, the postgres role and database, backup tags and
+  dump names read `data_org` and `data_name`; logs, metrics and audit
+  follow the app's id and its recorded container names.
 - **Don't run the CLI or the server against a real box or the owner's
   config from tests or scripts.** Use a temporary server and `--server`.
 - **Releases are signed; keep the guards.** The request path

@@ -5,7 +5,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -158,5 +160,52 @@ func TestInstallDocMentionsBothModes(t *testing.T) {
 		if !strings.Contains(doc, row) {
 			t.Errorf("the tunnel-or-direct table lost its row %q", row)
 		}
+	}
+}
+
+// citeRe finds a section a message or page cites by its title:
+// "<title>" in docs/<file>.md, its quotes escaped or not.
+var citeRe = regexp.MustCompile(`\\?"([A-Z][^"\\]{3,80})\\?" in (docs/[a-z-]+\.md)`)
+
+// TestCitedSectionsExist: every section the code points a reader at by
+// its title ("Restoring a backup from before a move" in docs/install.md,
+// in a refusal, the CLI or a page) is a heading or a bold paragraph title
+// of the shipped doc it names.
+func TestCitedSectionsExist(t *testing.T) {
+	root := filepath.Join("..", "..")
+	found := 0
+	for _, dir := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			if !strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, ".templ") {
+				return nil
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			for _, m := range citeRe.FindAllStringSubmatch(string(b), -1) {
+				title, file := m[1], m[2]
+				doc, err := fs.ReadFile(FS(), file)
+				if err != nil {
+					t.Errorf("%s cites %s, which is not shipped", p, file)
+					continue
+				}
+				found++
+				heading := regexp.MustCompile(`(?m)^#+ ` + regexp.QuoteMeta(title) + `$`)
+				if !heading.Match(doc) && !strings.Contains(string(doc), "**"+title+".**") {
+					t.Errorf("%s cites %q in %s, which has no such section", p, title, file)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found == 0 {
+		t.Fatal("no cited section found: the pattern no longer matches the code")
 	}
 }

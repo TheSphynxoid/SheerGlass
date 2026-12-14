@@ -570,9 +570,12 @@ listed.
   written since carry the app's id. Until A2c an app deleted and made
   again under the same name is the same app: its `apps` row is never
   deleted and `EnsureApp` reuses the name's id, so its bindings, limits
-  and audit entries carry over. Fix (A2c): app delete and rename delete
-  or move the `apps` row and its bindings and limits; then stop the name
-  match at the deletion.
+  and audit entries carry over. Since v0.17.0 a rename or a move keeps
+  the `apps` row (its id) and drops the source's bindings and limits of a
+  moved app, and the name match applies only to an app never renamed or
+  moved, made before the entry. Fix: app delete deletes the `apps` row and
+  its bindings and limits (keeping its data identity held); then stop the
+  name match at the deletion.
 - **Actions written before v0.6.0 cannot be classified.** The name match
   leaves out the organisation's own actions (`audit.OrgActionFamilies`),
   checked against every release from v0.6.0 on. Builds before v0.6.0 are
@@ -760,11 +763,10 @@ listed.
 - **Apps of one organisation do not reach each other by name.** A service
   reaches only its own app's services, by alias. Fix:
   `<service>.<app>.internal` between an organisation's apps.
-- **The `sheerglass.org` label goes stale after a move.** A container's
-  `sheerglass.org` label is set when it is created; once A2c moves an app
-  to another organisation, its running containers keep the old
-  organisation's id until they are recreated. Fix: A2c relabels by
-  recreating at the move, or readers stop trusting the label.
+- **Closed in v0.17.0: the `sheerglass.org` label goes stale after a
+  move.** Readers no longer trust it: a node reads an app's containers
+  from its assignment, and logs and metrics select an app by its recorded
+  container names (see "Renaming and moving apps (v0.17.0)").
 - **A container its app's hand-written env names keeps its legacy name.**
   The prefix rename waits while any env value (or command argument) of
   the app names the container, so a value written by hand that names
@@ -1414,6 +1416,60 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **Log test and test helpers.** The code flow and consent in the log test
   bypass the HTTP handlers; `_ = hdr`, a duplicate test and
   `setPlatformSecretRule`'s unused `from` remain.
+
+## Renaming and moving apps (v0.17.0)
+
+- **An app moves at most once, and never back.** A move is refused when
+  the app's data organisation is not its current one, so a moved app
+  cannot move again, back into its first organisation included: its
+  backup tags would otherwise reach an app made in the middle organisation
+  under the same data name. Fix: record every organisation an app's tags
+  live in, then lift the rule.
+- **Restoring a snapshot from before a move is a manual operator step.**
+  Its snapshots stay in the source organisation's repositories, and a run
+  does not record its snapshot id, so SheerGlass cannot tell which
+  snapshot a run made: a restore is refused when every backup on that
+  target predates the move, and an older snapshot named by id fails as
+  not found (answered with the same pointer). docs/install.md, "Restoring
+  a backup from before a move", gives the steps. Fix: record each run's
+  snapshot id, and restore a pre-move run from the repository that holds
+  it.
+- **The local repository's password has no operator read path.**
+  SheerGlass makes it and never shows it, so a pre-move snapshot that is
+  only in a node's local repository cannot be restored by hand. Fix: an
+  operator-only, audited read of it, or the restore above.
+- **Pre-move snapshots in a shared repository are never pruned.** When the
+  target's off-box target has the source's `repo`, the snapshots from
+  before the move stay there tagged with the source organisation; neither
+  organisation's retention removes them. Fix: apply the app's retention
+  to its pre-move tags too while it backs up to the same repository.
+- **`backup list` shows pre-move backups in `--json` only**
+  (`pre_move_snapshots`, `pre_move_last_ok`); the table and the UI's
+  Backups page do not. Fix: a column, and a note on the page.
+- **The first deploy after a rename or a move can recreate the app's
+  containers.** The move relabels the stored fragments; a rolling node's
+  hash leaves the `sheerglass.*` labels out, but a node whose agent does
+  not roll, and a container built before v0.14.0 (no
+  `sheerglass.build-version` label), still use the legacy hash, which
+  covers them, so that deploy recreates them. Fix: compute
+  the legacy hash without those labels when the stored labels changed by
+  a rename or a move alone, or roll every node first.
+- **A renamed or moved app keeps its container names and labels until a
+  container is recreated.** `apps.names = 'final'`: its containers keep
+  the names and the `sheerglass.org` and `sheerglass.app` labels they run
+  with, and its new objects are named from its data name. The later
+  re-prefix of containers with volumes (ruling F-1, above) must skip such
+  an app, and anything reading those labels must read records instead.
+- **A roll's crash leftover is not adopted across a rename or a move.**
+  The agent adopts a roll's half-finished new container only when its
+  `sheerglass.app` and `sheerglass.service` labels are the wanted ones
+  (`sameService`); a leftover made before the relabel is not, so the roll
+  starts over and the leftover goes as stale. Fix: compare the
+  organisation's records, or the app's id, instead of labels.
+- **Telemetry by the app's id leaves some lines out.** Lines an app sends
+  over OTLP, runs' lines, and an unrecorded legacy container's history;
+  the metrics read is unchecked against a live collector. See "Telemetry
+  by the app's id (v0.17.0) leaves out" above.
 - **An app held while it is renamed or moved.** A rename or move waits for
   on-demand backup requests and imports (`AppBusy`) only while they are
   younger than 24 hours, when a node stops being offered them. A node that
@@ -1423,7 +1479,7 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   compose fails) stays held, and its node work is refused. Its only trace
   is a log line every minute. Fix: a Status warning for an app whose state
   is older than a few minutes.
-- **The first deploy after a rename rolls the app's services.** With
+- **The first deploy after a rename or a move rolls the app's services.** With
   telemetry on, a service's env names its app (`OTEL_SERVICE_NAME`,
   `OTEL_RESOURCE_ATTRIBUTES`), so that deploy replaces every service:
   those with a health check roll, postgres is kept, and a service without
