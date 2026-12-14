@@ -1263,26 +1263,26 @@ func TestRegistryLoginIsServedForTheRegistryOnly(t *testing.T) {
 	ctx := context.Background()
 	const img = "ghcr.io/example/galerie-api@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 	deployImage(t, f.owner, "api", img)
-	if l, err := f.node.RegistryLogin(ctx, f.nodeID, img); err != nil || l != nil {
+	if l, err := loginFor(ctx, f.node, f.nodeID, img, org); err != nil || l != nil {
 		t.Fatalf("without a token: %+v %v", l, err)
 	}
 	const token = "pull-token-value-xyz"
 	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"registry.pull_token": token}), false); err != nil {
 		t.Fatal(err)
 	}
-	l, err := f.node.RegistryLogin(ctx, f.nodeID, img)
+	l, err := loginFor(ctx, f.node, f.nodeID, img, org)
 	if err != nil || l == nil || *l != (model.RegistryAuth{Host: "ghcr.io", Username: DefaultRegistryUser, Password: token}) {
 		t.Fatalf("login = %+v %v", l, err)
 	}
 	for _, other := range []string{"caddy:2", "docker.io/library/postgres:17", "ghcr.io.evil.example/x:1", "evil.example/ghcr.io/x:1"} {
-		if l, err := f.node.RegistryLogin(ctx, f.nodeID, other); err != nil || l != nil {
+		if l, err := loginFor(ctx, f.node, f.nodeID, other, org); err != nil || l != nil {
 			t.Errorf("%s: %+v %v", other, l, err)
 		}
 	}
 	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"registry.username": "bot"}), false); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ = f.node.RegistryLogin(ctx, f.nodeID, img); l == nil || l.Username != "bot" {
+	if l, _ = loginFor(ctx, f.node, f.nodeID, img, org); l == nil || l.Username != "bot" {
 		t.Fatalf("login = %+v", l)
 	}
 	// Another registry without a user: nothing is served.
@@ -1290,11 +1290,11 @@ func TestRegistryLoginIsServedForTheRegistryOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployImage(t, f.owner, "team", "registry.example/team/x:1")
-	if l, err := f.node.RegistryLogin(ctx, f.nodeID, "registry.example/team/x:1"); err != nil || l != nil {
+	if l, err := loginFor(ctx, f.node, f.nodeID, "registry.example/team/x:1", org); err != nil || l != nil {
 		t.Fatalf("no user on registry.example: %+v %v", l, err)
 	}
 	// Only nodes may ask.
-	if _, err := f.owner.RegistryLogin(ctx, f.nodeID, img); err == nil {
+	if _, err := loginFor(ctx, f.owner, f.nodeID, img, org); err == nil {
 		t.Error("the owner token was served a node login")
 	}
 	for _, e := range f.auditActions(t) {

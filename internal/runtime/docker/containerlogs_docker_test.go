@@ -74,7 +74,7 @@ func TestContainerLogsSince(t *testing.T) {
 // labels (plus the test label, so cleanup finds it) and log config.
 func (e *env) rawContainer(name string, labels map[string]string, lc *container.LogConfig, script string) {
 	e.t.Helper()
-	if _, err := e.d.ensureImage(e.ctx, plainImage); err != nil {
+	if _, err := e.d.ensureImage(e.ctx, plainImage, ""); err != nil {
 		e.t.Fatal(err)
 	}
 	labels[testLabel] = e.id

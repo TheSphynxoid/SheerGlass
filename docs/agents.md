@@ -326,6 +326,12 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
 Nodes pull the images using the `registry.pull_token` setting (and
 `registry.username`, needed on any registry but ghcr.io). If neither is set,
 they use a `docker login` on the node.
+On a node shared by several organisations, each organisation's images are
+pulled with its own login only. The node's `docker login` and the images
+already on the node serve the default organisation (the box's owner); for
+any other organisation, an image already on the node is used only once that
+organisation's own login (or none, for a public image) reaches it in the
+registry, and an image built on the node and never pushed can't be used.
 
 **How a service is replaced.** A deploy changes only the containers whose
 config changed; a change in how SheerGlass builds containers, made by a
