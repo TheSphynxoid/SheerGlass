@@ -729,6 +729,46 @@ func (s *Store) ExpireTickets(ctx context.Context, now time.Time) (int, error) {
 	return s.execCount(ctx, `UPDATE approval_holds SET state='expired' WHERE state='approved' AND ticket_until<=?`, now.UnixNano())
 }
 
+// ExpireAppHolds expires the handle's organisation's pending and approved
+// holds of the app appID (its permanent id), as a rename or a move of it
+// does: an approval given for the app under its old name or organisation
+// never runs, and a pending one can no longer be approved. A hold that
+// was decided keeps its decision time; one still pending takes at as its
+// decision time. It returns how many it expired. An app that is not one
+// of the handle's apps is ErrNotFound, and nothing changes.
+func (sc *Scoped) ExpireAppHolds(ctx context.Context, appID string, at time.Time) (int, error) {
+	if appID == "" {
+		return 0, ErrNotFound
+	}
+	var n int
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		var found int
+		if err := tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM apps
+			WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND id=@id`,
+			sql.Named("id", appID)).Scan(&found); err != nil {
+			return err
+		}
+		if found == 0 {
+			return ErrNotFound
+		}
+		res, err := tx.Q().ExecContext(ctx, `UPDATE approval_holds
+			SET state='expired', decided_at=CASE WHEN decided_at=0 THEN @at ELSE decided_at END
+			WHERE org_id=@sg_org AND app_id=@id AND state IN ('pending','approved')
+			AND app_id IN (SELECT id FROM apps WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))))`,
+			sql.Named("id", appID), sql.Named("at", ts(at)))
+		if err != nil {
+			return err
+		}
+		c, err := res.RowsAffected()
+		n = int(c)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // ---- known commands ----
 
 // RecordCommand remembers that an account has run a command (by the hash

@@ -73,6 +73,8 @@ func scopePath(pattern string, c routeScopeCase, arg string) string {
 		j := strings.Index(path[i:], "}") + i
 		name, v := path[i+1:j], ""
 		switch {
+		case name == "app" && arg == "" && c.vars["app"] != "":
+			v = c.vars["app"] // an organisation route naming an app
 		case name == "app" || name == "id" && c.kind == scopeRecord:
 			v = arg
 		case c.vars[name] != "":
@@ -173,7 +175,10 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/info": {kind: scopeList},
 		"POST /v1/apps/{app}/deploy": {kind: scopeApp, held: true,
 			body: appBody(func(app string) any { return DeployRequest{Spec: strings.Replace(xJobs, "name: x", "name: "+app, 1)} })},
-		"POST /v1/apps/{app}/redeploy":              {kind: scopeApp, held: true, body: func(string) string { return `{}` }},
+		"POST /v1/apps/{app}/redeploy": {kind: scopeApp, held: true, body: func(string) string { return `{}` }},
+		// A rename frees and takes names in the whole organisation: refused
+		// at organisation scope even on dee's own x.
+		"POST /v1/apps/{app}/rename":                {kind: scopeOrg, vars: map[string]string{"app": "x"}, body: func(string) string { return `{"name":"z"}` }},
 		"GET /v1/deployments/{id}":                  {kind: scopeRecord, ids: []string{r.yDep, "dep-shop-x"}},
 		"GET /v1/apps":                              {kind: scopeList},
 		"GET /v1/ps":                                {kind: scopeList},

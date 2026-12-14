@@ -240,6 +240,85 @@ func TestHoldsListCountExpire(t *testing.T) {
 	}
 }
 
+// ExpireAppHolds expires the app's pending and approved holds, keeps a
+// decided hold's decision time and gives a pending one at, and leaves
+// every other hold (another app's, a used or denied one, another
+// organisation's) as it was. An app outside the handle, or of another
+// organisation, is not found and changes nothing.
+func TestExpireAppHolds(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	ids := map[string]string{}
+	for _, o := range []string{"o1", "o2"} {
+		if _, err := s.EnsureOrg(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"galerie", "shop"} {
+			a, err := everyApp(s, o).EnsureApp(ctx, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids[o+"/"+name] = a.ID
+		}
+	}
+	decided := now.Add(-time.Minute)
+	put := func(id, org, app, state string) {
+		t.Helper()
+		h := ApprovalHold{ID: id, OrgID: org, GrantID: "g", AccountID: "a", Method: "M", RequestHash: "x", State: state,
+			CreatedAt: now, ExpiresAt: now.Add(time.Hour), AppID: ids[org+"/"+app]}
+		if state != "pending" {
+			h.DecidedAt, h.TicketUntil = decided, now.Add(time.Hour)
+		}
+		if err := putHold(s, ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("pending", "o1", "galerie", "pending")
+	put("approved", "o1", "galerie", "approved")
+	put("used", "o1", "galerie", "used")
+	put("denied", "o1", "galerie", "denied")
+	put("shop", "o1", "shop", "pending")
+	put("other-org", "o2", "galerie", "pending")
+	at := now.Add(time.Second)
+
+	shopOnly := s.For(NewScope("o1", AppSet{IDs: []string{ids["o1/shop"]}}))
+	for what, call := range map[string]func() (int, error){
+		"another organisation's app": func() (int, error) { return everyApp(s, "o1").ExpireAppHolds(ctx, ids["o2/galerie"], at) },
+		"an app outside the handle":  func() (int, error) { return shopOnly.ExpireAppHolds(ctx, ids["o1/galerie"], at) },
+		"no app":                     func() (int, error) { return everyApp(s, "o1").ExpireAppHolds(ctx, "", at) },
+	} {
+		if n, err := call(); !errors.Is(err, ErrNotFound) || n != 0 {
+			t.Errorf("%s: %d, %v; want not found", what, n, err)
+		}
+	}
+	if n, err := everyApp(s, "o1").ExpireAppHolds(ctx, ids["o1/galerie"], at); err != nil || n != 2 {
+		t.Fatalf("expire galerie's: %d, %v; want 2", n, err)
+	}
+	want := map[string]struct {
+		state   string
+		decided time.Time
+	}{
+		"pending": {"expired", at}, "approved": {"expired", decided}, "used": {"used", decided}, "denied": {"denied", decided},
+		"shop": {"pending", time.Time{}}, "other-org": {"pending", time.Time{}},
+	}
+	for id, w := range want {
+		h, err := s.Hold(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.State != w.state || !h.DecidedAt.Equal(w.decided) {
+			t.Errorf("%s: %s decided %v, want %s decided %v", id, h.State, h.DecidedAt, w.state, w.decided)
+		}
+	}
+	if _, err := s.UseTicket(ctx, "approved", "x", now); !errors.Is(err, ErrTicketRefused) {
+		t.Errorf("the expired approval's ticket: %v, want refused", err)
+	}
+	if n, err := everyApp(s, "o1").ExpireAppHolds(ctx, ids["o1/galerie"], at); err != nil || n != 0 {
+		t.Errorf("a second expiry: %d, %v; want none", n, err)
+	}
+}
+
 func TestKnownCommand(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()

@@ -216,6 +216,8 @@ var MethodPerms = map[string]Check{
 	// A new organisation; its creator becomes owner.
 	"CreateOrg": orgCheck(authz.OrgWrite),
 	"RenameOrg": orgCheck(authz.OrgWrite),
+	// A rename frees one name and takes another in the whole organisation.
+	"RenameApp": orgCheck(authz.AppManage),
 	// An invite is at most the inviter's own access.
 	"CreateInvite": orgCheck(authz.MembersInvite),
 	// Settings can repoint backup targets, which would send the org's data

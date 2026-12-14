@@ -866,6 +866,35 @@ func rewriteFragments(ctx context.Context, all *store.Scoped, app string, change
 	return nil
 }
 
+// relabelFragments sets, in each of app's stored fragments (through all,
+// bound to the caller's transaction), the sheerglass.org and
+// sheerglass.app label values of every container and network that carries
+// an app label to org and name: what a rename or a move of the app
+// changes in them. Nothing else of a fragment changes: no name, env,
+// mount, network, file or hash (the deploy hash a later compose takes
+// leaves sheerglass.* labels out; a non-rolling node is sent the stored
+// config hash as it is), so the agent keeps every container.
+func relabelFragments(ctx context.Context, all *store.Scoped, app, org, name string) error {
+	return rewriteFragments(ctx, all, app, func(f *model.Assignment) (bool, error) {
+		changed := false
+		set := func(l map[string]string) map[string]string {
+			if _, ok := l[resolve.LabelApp]; !ok || (l[resolve.LabelOrg] == org && l[resolve.LabelApp] == name) {
+				return l
+			}
+			l = maps.Clone(l)
+			l[resolve.LabelOrg], l[resolve.LabelApp], changed = org, name, true
+			return l
+		}
+		for i := range f.Containers {
+			f.Containers[i].Labels = set(f.Containers[i].Labels)
+		}
+		for i := range f.Networks {
+			f.Networks[i].Labels = set(f.Networks[i].Labels)
+		}
+		return changed, nil
+	})
+}
+
 // renameContainers names each container of f whose name targets maps by
 // its target, with its old name as PriorName, maps every DependsOn
 // through targets, and takes again the config hash of each container so

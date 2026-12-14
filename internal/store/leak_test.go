@@ -339,6 +339,24 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(sc.DecideHold(ctx, "hold-o2", "approved", time.Unix(0, leakFar)))}
 		},
 		"FinishHold": func(sc *Scoped) []result { return []result{res(sc.FinishHold(ctx, "hold-o2"))} },
+		"ExpireAppHolds": func(sc *Scoped) []result {
+			// o2's a2 holds hold-o2: not an app of o1, so not found and
+			// nothing expired. o1's a2 holds hold-o1: a handle on a1 does
+			// not reach it; one on every app expires it.
+			n2, err2 := sc.ExpireAppHolds(ctx, "id-o2-a2", at)
+			n1, err1 := sc.ExpireAppHolds(ctx, "id-o1-a2", at)
+			var out []result
+			if n2 != 0 || err2 == nil {
+				out = append(out, res(nil, leak(fmt.Sprintf("ExpireAppHolds(o2's a2) = %d, %v", n2, err2))))
+			}
+			if !sc.AppSet().All && (n1 != 0 || err1 == nil) {
+				out = append(out, res(nil, leak(fmt.Sprintf("ExpireAppHolds(o1's a2) = %d, %v for a handle on a1", n1, err1))))
+			}
+			if sc.AppSet().All && (n1 != 1 || err1 != nil) {
+				out = append(out, res(nil, leak(fmt.Sprintf("ExpireAppHolds(o1's a2) = %d, %v, want 1", n1, err1))))
+			}
+			return append(out, res(err2, n2), res(err1, n1))
+		},
 		"RecordCommand": func(sc *Scoped) []result {
 			return []result{res(sc.RecordCommand(ctx, "shared", "a2", "new-cmd"))}
 		},

@@ -80,6 +80,22 @@ type RedeployRequest struct {
 	DeploymentID string `json:"deployment_id,omitempty"` // "" = the latest
 }
 
+// RenameRequest is the body of POST /v1/apps/{app}/rename: the app's new
+// name in its organisation.
+type RenameRequest struct {
+	Name string `json:"name"`
+}
+
+// RenameResult answers a rename: the names from and to, how many secrets
+// followed the app, and its state: "" once its nodes are composed again,
+// else "renaming" (the settling pass finishes it).
+type RenameResult struct {
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Secrets int    `json:"secrets"`
+	State   string `json:"state,omitempty"`
+}
+
 // ImageChange is one service's image moving from one reference to another.
 type ImageChange struct {
 	Service string `json:"service"`

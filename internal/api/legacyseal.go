@@ -430,29 +430,12 @@ func (s *Service) legacyWarnings(ctx context.Context, sc *store.Scoped) ([]Warni
 				break
 			}
 		}
-		es, err = s.log.List(ctx, sc, audit.Filter{Action: legacyUncheckedAction, AppID: a.ID})
+		u, err := s.uncheckedByAudit(ctx, sc, a)
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range es {
-			dep, _ := e.Data["deployment"].(string)
-			node, _ := e.Data["node"].(string)
-			var raw string
-			err := sc.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments
-				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
-				AND app=@app AND node_id=@node AND deployment=@deployment`,
-				sql.Named("app", a.Name), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&raw)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			var f model.Assignment
-			if json.Unmarshal([]byte(raw), &f) != nil || legacyFragment(&f) {
-				unchecked = append(unchecked, a.Name)
-				break
-			}
+		if u {
+			unchecked = append(unchecked, a.Name)
 		}
 	}
 	for _, a := range s.unchecked.apps(org, "") {
@@ -481,6 +464,70 @@ func (s *Service) legacyWarnings(ctx context.Context, sc *store.Scoped) ([]Warni
 	return out, nil
 }
 
+// uncheckedByAudit reports whether a (one of sc's apps) has a fragment the
+// backfill recorded it could not handle (legacyUncheckedAction, found by
+// the app's id) that is still stored, from that deployment, and still
+// names no secret env (or cannot be read).
+func (s *Service) uncheckedByAudit(ctx context.Context, sc *store.Scoped, a store.App) (bool, error) {
+	es, err := s.log.List(ctx, sc, audit.Filter{Action: legacyUncheckedAction, AppID: a.ID})
+	if err != nil {
+		return false, err
+	}
+	for _, e := range es {
+		dep, _ := e.Data["deployment"].(string)
+		node, _ := e.Data["node"].(string)
+		var raw string
+		err := sc.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+			AND app=@app AND node_id=@node AND deployment=@deployment`,
+			sql.Named("app", a.Name), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if stillLegacy(raw) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// stillLegacy reports whether a stored fragment raw cannot be read or
+// still names no secret env (legacyFragment).
+func stillLegacy(raw string) bool {
+	var f model.Assignment
+	return json.Unmarshal([]byte(raw), &f) != nil || legacyFragment(&f)
+}
+
+// appNotChecked reports whether a (one of sc's apps, sc bound to the
+// caller's transaction) has a deployment from before sealing that the
+// backfill has not checked: a fragment it recorded it could not handle
+// (uncheckedByAudit), or one this process could not handle, that is still
+// stored and still legacy. A rename or a move of such an app is refused:
+// its fragments would be relabelled while their env may still be stored
+// unsealed, and the in-memory record of them follows names.
+func (s *Service) appNotChecked(ctx context.Context, sc *store.Scoped, a store.App) (bool, error) {
+	if u, err := s.uncheckedByAudit(ctx, sc, a); err != nil || u {
+		return u, err
+	}
+	nodes := s.unchecked.nodesOf(sc.Org(), a.Name)
+	if len(nodes) == 0 {
+		return false, nil
+	}
+	rows, err := appFragments(ctx, sc, a.Name)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if slices.Contains(nodes, r.node) && stillLegacy(r.fragment) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // uncheckedFrags are the fragments the backfill of this process could not
 // handle (by org, node and app). On a keyed node their app's containers
 // are served with every env value sealed (sealUnchecked), and Status warns
@@ -507,6 +554,38 @@ func (u *uncheckedFrags) add(org, node, app string) {
 	}
 	if !slices.Contains(u.m[org][node], app) {
 		u.m[org][node] = append(u.m[org][node], app)
+	}
+}
+
+// nodesOf returns the nodes of org on which app is unchecked.
+func (u *uncheckedFrags) nodesOf(org, app string) []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var out []string
+	for n, as := range u.m[org] {
+		if slices.Contains(as, app) {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// rename records org's app from as to wherever it is unchecked: a rename
+// of the app keeps its containers sealed (sealUnchecked matches their
+// labels, which the rename changes) and its warning under its new name,
+// and a new app given the freed name inherits none of it.
+func (u *uncheckedFrags) rename(org, from, to string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for n, as := range u.m[org] {
+		if i := slices.Index(as, from); i >= 0 {
+			as = slices.Delete(slices.Clone(as), i, i+1)
+			if !slices.Contains(as, to) {
+				as = append(as, to)
+			}
+			u.m[org][n] = as
+		}
 	}
 }
 

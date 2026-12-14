@@ -121,6 +121,7 @@ var RiskRules = map[string]RiskRule{
 	"SetDomain":          always("change the domain an app is served on"),
 	"ResetDomain":        always("reset the domain an app is served on to the one in its spec"),
 	"DeleteDNS":          always("delete a DNS record"),
+	"RenameApp":          always("rename an app"),
 
 	// Refused to agents whatever they ask (neverForAgents); held too, so a
 	// loosened refusal would not let them through. And the operator's own

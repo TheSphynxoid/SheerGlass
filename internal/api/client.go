@@ -953,6 +953,15 @@ func (c *Client) CreateOrg(ctx context.Context, slug, name string) (OrgView, err
 	return out, err
 }
 
+// RenameApp renames app to name in the token's organisation.
+func (c *Client) RenameApp(ctx context.Context, app, name string) (*RenameResult, error) {
+	var out RenameResult
+	if _, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/rename", c.Token, RenameRequest{Name: name}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // RenameOrg changes the token's organisation's slug and name ("" keeps
 // one).
 func (c *Client) RenameOrg(ctx context.Context, slug, name string) error {
