@@ -1157,6 +1157,18 @@ its Actions menu, each confirmed in a dialog. An app's Settings section lists
 organisation) to an organisation reader. The Approvals page names the app
 each request acts on.
 
+From v0.17.1 the web UI does everything the API does, except what only
+machinery, an agent or a credential reveal calls. The Apps page's
+Actions menu deploys a pasted `sheerglass.yaml` (a new app too); an app's
+deploys a new spec of it and runs a one-off command (the run's page
+follows its output). Both preview each service's image now and after,
+and deploy only what the preview showed. In the Resources section each
+row imports into the resource (from a backup; from a node's container or
+directory for the box's owner and operators) and each volume's row
+downloads a file, or a directory as a tar. The Account page renames the
+organisation and deletes it (not the box's own; type its slug). The
+Backups page sets a target's repository password, write-only.
+
 - Permissions and roles. A member holds a role **at a scope**: on the
   organisation, or on one app. A member may hold several (viewer on the
   organisation and deployer on `shop`); their access is the union. The
@@ -1527,7 +1539,9 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   sidebar of an operator's session; an operator of no organisation lands
   there after signing in): overview, organisations, one organisation,
   accounts and the platform log, plus the three account actions and the
-  operator invite. Each action asks for a reason and shows what it will do
+  operator invite. From v0.17.1 it also grants and revokes nodes
+  (`/platform/nodes`), assigns and unassigns hosts (`/platform/hosts`), and
+  sets a box secret from the overview (write-only, never shown). Each action asks for a reason and shows what it will do
   before it acts (the invite's link is shown once, in the answer to the
   confirmation). Anyone else gets 404. An operator invite needs a reason
   everywhere (`invite --platform --reason "..."`, the `reason` of

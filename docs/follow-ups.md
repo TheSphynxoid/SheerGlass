@@ -1576,3 +1576,17 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   names and data paths depend on it; a deploy refused after that (a bad
   resolve, a clash, a full or exposed check) leaves an apps row with no
   spec. It holds no objects and no data; its next deploy reuses it.
+- **The web UI does not show an import's progress.** An import from the
+  Resources section answers with its request id and points at the audit
+  log, where `import.request` and its result land; `sheerglass resource
+  import` follows its own (`GET /v1/imports/{id}`), and nothing else shows
+  a pending one. Fix: a pending-imports list in the Resources section.
+- **The web UI's Deploy takes the images of built services by hand.** A
+  service that builds its image needs `service=image` lines; the UI does
+  not build or push. Fix: once builds run on the box (B1), offer its
+  builds' images.
+- **An app-scoped member of the box's organisation is not offered a
+  node's container or path as an import source.** The service admits it
+  (the box owner's organisation), the UI offers it only to an organisation
+  reader or an operator, so such a member uses `sheerglass resource
+  import`. Fix: ask the service whether the actor may import from a node.
