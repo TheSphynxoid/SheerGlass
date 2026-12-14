@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -30,11 +31,12 @@ const (
 // Platform returns the telemetry node's containers (sg-victoriametrics,
 // sg-victorialogs, sg-otel), the sg-telemetry network and the stores' data
 // volumes (under <DataRoot>/volumes/<org>/_platform/). sg-otel joins appNets,
-// the app networks on node, as "sg-otel". The stores publish their HTTP
+// the app networks on node, as "sg-otel", and receives each app's OTLP on
+// its own network only (CollectorConfig). The stores publish their HTTP
 // ports on 127.0.0.1 only (cfg.VMPort, cfg.VLPort), sg-otel its fluentd
 // port likewise. Retention comes from cfg; images from cfg.Images. None of
 // them uses the fluentd log driver: sg-otel would log to itself.
-func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []string) ([]model.Container, []model.NetworkSpec, []model.VolumeSpec, error) {
+func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []AppNet) ([]model.Container, []model.NetworkSpec, []model.VolumeSpec, error) {
 	for _, k := range config.TelemetryImageKeys {
 		if cfg.Images[k] == "" {
 			return nil, nil, nil, fmt.Errorf("telemetry: no image for %s (telemetry.images.%s)", k, k)
@@ -42,7 +44,10 @@ func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []
 	}
 	vmURL := "http://" + VMName + ":" + strconv.Itoa(VMHTTPPort)
 	vlURL := "http://" + VLName + ":" + strconv.Itoa(VLHTTPPort)
-	otelConf, err := CollectorConfig(node, vmURL, vlURL)
+	appNets = slices.Clone(appNets)
+	slices.SortFunc(appNets, func(a, b AppNet) int { return strings.Compare(a.Name, b.Name) })
+	appNets = slices.CompactFunc(appNets, func(a, b AppNet) bool { return a == b })
+	otelConf, err := CollectorConfig(node, vmURL, vlURL, appNets)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -68,9 +73,10 @@ func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []
 			Ports:    loopback(hostPort, port),
 		}
 	}
-	nets := slices.Clone(appNets)
-	slices.Sort(nets)
-	nets = slices.Compact(nets)
+	var nets []string
+	for _, n := range appNets {
+		nets = append(nets, n.Name)
+	}
 	cs := []model.Container{
 		store(VMName, "victoriametrics", cfg.Images["victoriametrics"], "/storage", cfg.MetricsRetention, cfg.VMPort, VMHTTPPort),
 		store(VLName, "victorialogs", cfg.Images["victorialogs"], "/vlogs", cfg.LogsRetention, cfg.VLPort, VLHTTPPort),

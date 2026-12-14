@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,16 +41,32 @@ const DockerAPIVersion = "1.44"
 // line; managed is only needed by the metrics filter.
 var resourceLabels = []string{resolve.LabelOrg, resolve.LabelApp, resolve.LabelService, resolve.LabelDeployment}
 
+// AppNet is an app network sg-otel joins on the telemetry node, with the
+// organisation and app it belongs to (its network labels).
+type AppNet struct {
+	Name, Org, App string
+}
+
+// netNameRe is what an app network's name must be to serve as a DNS label
+// in sg-otel's per-network listen address (OtelName.<network>).
+var netNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
 // CollectorConfig is sg-otel's configuration (OpenTelemetry Collector
 // contrib) for node: docker_stats metrics of managed containers, logs from
-// the fluentd log driver (fluentforward on FluentPort), and OTLP from apps
-// (gRPC OTLPGRPCPort, HTTP OTLPHTTPPort, on every network sg-otel joins).
+// the fluentd log driver (fluentforward on FluentPort), and OTLP from apps.
 // Everything is tagged host.name=node; container metrics and logs carry
-// the sheerglass.* labels as resource attributes (apps set theirs through
-// OTEL_RESOURCE_ATTRIBUTES). Metrics go to VictoriaMetrics at vmURL by
-// remote write, logs to VictoriaLogs at vlURL over OTLP/HTTP; OTLP traces
-// are dropped (no trace store yet).
-func CollectorConfig(node string, vmURL, vlURL string) ([]byte, error) {
+// the sheerglass.* labels as resource attributes.
+//
+// Apps' OTLP is received once per app network in nets (gRPC OTLPGRPCPort,
+// HTTP OTLPHTTPPort), each receiver listening only on sg-otel's address on
+// that network (OtelName.<network>, which Docker's DNS answers inside
+// sg-otel with its address there). The organisation and app of what
+// arrives are stamped from the network it came in on, over whatever the
+// sender set.
+// Metrics go to VictoriaMetrics at vmURL by remote write, logs to
+// VictoriaLogs at vlURL over OTLP/HTTP; OTLP traces are dropped (no trace
+// store yet).
+func CollectorConfig(node string, vmURL, vlURL string, nets []AppNet) ([]byte, error) {
 	if node == "" {
 		return nil, errors.New("telemetry: collector: no node name")
 	}
@@ -62,7 +80,19 @@ func CollectorConfig(node string, vmURL, vlURL string) ([]byte, error) {
 	for _, l := range resourceLabels {
 		metricLabels[l] = l
 	}
-	endpoint := func(port int) map[string]any { return map[string]any{"endpoint": "0.0.0.0:" + strconv.Itoa(port)} }
+	nets = slices.Clone(nets)
+	slices.SortFunc(nets, func(a, b AppNet) int { return strings.Compare(a.Name, b.Name) })
+	for i, n := range nets {
+		if !netNameRe.MatchString(n.Name) || n.Org == "" || n.App == "" {
+			return nil, fmt.Errorf("telemetry: collector: app network %q (org %q, app %q) cannot be listened on", n.Name, n.Org, n.App)
+		}
+		if i > 0 && nets[i-1].Name == n.Name {
+			return nil, fmt.Errorf("telemetry: collector: app network %q given twice", n.Name)
+		}
+	}
+	endpoint := func(host string, port int) map[string]any {
+		return map[string]any{"endpoint": host + ":" + strconv.Itoa(port)}
+	}
 	node1 := []string{"resource/node", "batch"}
 	cfg := map[string]any{
 		"receivers": map[string]any{
@@ -75,11 +105,7 @@ func CollectorConfig(node string, vmURL, vlURL string) ([]byte, error) {
 					"container.restarts": map[string]any{"enabled": true},
 				},
 			},
-			"fluentforward": endpoint(FluentPort),
-			"otlp": map[string]any{"protocols": map[string]any{
-				"grpc": endpoint(OTLPGRPCPort),
-				"http": endpoint(OTLPHTTPPort),
-			}},
+			"fluentforward": endpoint("0.0.0.0", FluentPort),
 		},
 		"processors": map[string]any{
 			// docker_stats reports every container on the machine.
@@ -121,13 +147,26 @@ func CollectorConfig(node string, vmURL, vlURL string) ([]byte, error) {
 		"service": map[string]any{
 			"pipelines": map[string]any{
 				"metrics/containers": pipeline([]string{"docker_stats"}, append([]string{"filter/managed"}, node1...), "prometheusremotewrite"),
-				"metrics/apps":       pipeline([]string{"otlp"}, node1, "prometheusremotewrite"),
 				"logs/containers": pipeline([]string{"fluentforward"},
 					append([]string{"groupbyattrs/labels", "filter/managed_logs"}, node1...), "otlphttp/victorialogs"),
-				"logs/apps":   pipeline([]string{"otlp"}, node1, "otlphttp/victorialogs"),
-				"traces/apps": pipeline([]string{"otlp"}, nil, "nop"),
 			},
 		},
+	}
+	receivers := cfg["receivers"].(map[string]any)
+	processors := cfg["processors"].(map[string]any)
+	pipelines := cfg["service"].(map[string]any)["pipelines"].(map[string]any)
+	for _, n := range nets {
+		host := OtelName + "." + n.Name
+		recv, stamp := "otlp/"+n.Name, "resource/"+n.Name
+		receivers[recv] = map[string]any{"protocols": map[string]any{
+			"grpc": endpoint(host, OTLPGRPCPort),
+			"http": endpoint(host, OTLPHTTPPort),
+		}}
+		processors[stamp] = map[string]any{"attributes": stampAttributes(n)}
+		procs := append([]string{stamp}, node1...)
+		pipelines["metrics/"+n.Name] = pipeline([]string{recv}, procs, "prometheusremotewrite")
+		pipelines["logs/"+n.Name] = pipeline([]string{recv}, procs, "otlphttp/victorialogs")
+		pipelines["traces/"+n.Name] = pipeline([]string{recv}, nil, "nop")
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -143,4 +182,18 @@ func CollectorConfig(node string, vmURL, vlURL string) ([]byte, error) {
 
 func pipeline(receivers, processors []string, exporter string) map[string]any {
 	return map[string]any{"receivers": receivers, "processors": processors, "exporters": []string{exporter}}
+}
+
+// stampAttributes are the resource attributes set on OTLP that arrives on
+// n: its organisation and app, over what the sender set; the other
+// sheerglass.* labels SheerGlass sets on containers (not the service, an
+// app's own choice) are dropped, as an app does not send them.
+func stampAttributes(n AppNet) []map[string]any {
+	return []map[string]any{
+		{"key": resolve.LabelOrg, "value": n.Org, "action": "upsert"},
+		{"key": resolve.LabelApp, "value": n.App, "action": "upsert"},
+		{"key": resolve.LabelDeployment, "action": "delete"},
+		{"key": resolve.LabelManaged, "action": "delete"},
+		{"key": resolve.LabelResource, "action": "delete"},
+	}
 }

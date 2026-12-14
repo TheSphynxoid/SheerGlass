@@ -620,9 +620,17 @@ target to copy the apps' volumes and databases off the box too.
 shows the shape). `telemetry.node` must be the node sheerglassd runs on (this
 box), because sheerglassd reads the metrics and logs stores on `127.0.0.1`;
 left empty it follows `ingress.node`.
-The collector (`sg-otel`) joins every app network the same way: deploying or
-removing an app does not restart it (with an agent older than v0.14.0 on
-its node, it is still recreated then).
+The collector (`sg-otel`) joins every app network on its node and receives
+each app's OTLP on that app's network only, labelling it with the app and
+organisation of the network it came in on.
+Its configuration lists those networks, so adding or removing an app on
+the telemetry node recreates `sg-otel`: telemetry pauses for the few
+seconds that takes, while container logs wait in the log driver's buffer.
+A redeploy of an existing app does not touch it; the first start after
+upgrading to v0.16.1 recreates it once. A Docker network name that two apps
+share (a name clash kept from before v0.16.0, shown as a warning in
+`sheerglass status`) is not joined, so those apps' OTLP is not received
+until the clash is resolved; their container logs still are.
 
 ```sh
 sheerglass settings set --dry-run telemetry.enabled=true \
