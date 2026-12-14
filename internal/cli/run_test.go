@@ -519,8 +519,8 @@ func TestRunArgsAfterDashDash(t *testing.T) {
 func TestRunNeedsDashDash(t *testing.T) {
 	h := newHarness(t)
 	h.serveRuns(t, &fakeRun{})
-	if code := h.run("run", "shop", "api", "ls"); code != 1 {
-		t.Fatalf("exit %d, want 1", code)
+	if code := h.run("run", "shop", "api", "ls"); code != exitUsage {
+		t.Fatalf("exit %d, want %d", code, exitUsage)
 	}
 	if !strings.Contains(h.stderr.String(), "usage: sheerglass run") {
 		t.Errorf("stderr %q", h.stderr.String())
@@ -660,7 +660,7 @@ func TestRunRefusesStrayWordsBeforeDashDash(t *testing.T) {
 	h := newHarness(t)
 	fr := &fakeRun{}
 	h.serveRuns(t, fr)
-	if code := h.run("run", "shop", "api", "stray", "--", "x"); code != 1 || len(fr.started) != 0 {
+	if code := h.run("run", "shop", "api", "stray", "--", "x"); code != exitUsage || len(fr.started) != 0 {
 		t.Fatalf("exit %d, started %d", code, len(fr.started))
 	}
 }
@@ -670,7 +670,7 @@ func TestRunDashDashAsFlagValueIsNotTheSeparator(t *testing.T) {
 	fr := &fakeRun{done: true, info: finished("succeeded", intp(0))}
 	h.serveRuns(t, fr)
 	// "--" is --env's value (refused, not echoed); it must not start the command.
-	if code := h.run("run", "shop", "api", "--env", "--", "x"); code != 1 || len(fr.started) != 0 {
+	if code := h.run("run", "shop", "api", "--env", "--", "x"); code != exitUsage || len(fr.started) != 0 {
 		t.Fatalf("exit %d, started %d", code, len(fr.started))
 	}
 }

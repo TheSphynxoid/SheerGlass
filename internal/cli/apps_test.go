@@ -155,8 +155,8 @@ func TestEnvReset(t *testing.T) {
 		t.Errorf("out = %q", h.stdout)
 	}
 	for _, bad := range [][]string{{"env", "reset", "shop", "api."}, {"env", "reset", "shop", "LOG_LEVEL"}, {"env", "reset", "shop"}} {
-		if code := h.run(bad...); code != 1 {
-			t.Errorf("%v: exit %d, want 1", bad, code)
+		if code := h.run(bad...); code != exitUsage {
+			t.Errorf("%v: exit %d, want %d", bad, code, exitUsage)
 		}
 	}
 }
