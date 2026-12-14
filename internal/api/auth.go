@@ -93,9 +93,11 @@ func (p principal) actor() string {
 }
 
 // as is p as a service Actor, with the audit source its transport put on
-// ctx.
+// ctx. A request on the public listener never carries the operator flag:
+// operator powers stay on the private listener, whatever credential
+// reached the public one.
 func (p principal) as(ctx context.Context) Actor {
-	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Access: p.access, Operator: p.operator, Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash,
+	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Access: p.access, Operator: p.operator && !IsPublic(ctx), Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash,
 		GrantID: p.grantID, ClientID: p.clientID, ClientName: p.clientName}
 }
 

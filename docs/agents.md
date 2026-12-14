@@ -76,7 +76,8 @@ These come before everything else in this guide.
   docs/install.md, "Choosing tunnel or direct") serves public routes, node
   routes only while `public.nodes` is on, and answers 404 to the rest. An
   operator does platform work on the private listener; the public hostname
-  never offers it. The public entry needs `public_listen` (sg-edge's real
+  never offers it: a request there never acts as an operator, whatever
+  token or session it carries, so a box secret cannot be set through it. The public entry needs `public_listen` (sg-edge's real
   gateway, from `docker network inspect sg-edge -f
   '{{(index .IPAM.Config 0).Gateway}}'`, port 7701: `.1` of the edge subnet
   on a new box, `.128` on an sg-edge made before 0.11.1; the public entry is
