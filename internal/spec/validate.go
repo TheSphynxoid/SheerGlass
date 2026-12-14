@@ -178,6 +178,11 @@ func (a *App) Validate(sizes []string) error {
 				add("service %q: expose port %d out of range", sn, e.Port)
 			}
 			if e.Domain != "" {
+				// A domain is one plain host: a wildcard or a placeholder
+				// would match other hosts in Caddy and Cloudflare.
+				if !hostname.Valid(hostname.Canonical(e.Domain)) {
+					add("service %q: expose domain %q is not a host name: use a name like app.example.com, without * or { }", sn, e.Domain)
+				}
 				// One host in two spellings (case, a trailing dot) is one host.
 				if other, ok := domains[hostname.Canonical(e.Domain)]; ok {
 					add("services %q and %q are both exposed on domain %q", other, sn, e.Domain)

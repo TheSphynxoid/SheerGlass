@@ -184,7 +184,9 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 		if caddyIP, _, err = ProxyAddresses(cfg.EdgeSubnet); err != nil {
 			return nil, nil, err
 		}
-		routes = append(slices.Clone(routes), PublicRoute(public.Hostname, public.Listen))
+		// The public entry's route comes first: Caddy's first matching
+		// route wins, so no app route can stand before the sign-in host.
+		routes = append([]Route{PublicRoute(hostname.Canonical(public.Hostname), public.Listen)}, routes...)
 	}
 	var cfdAlt netip.Addr
 	twoSlots := false

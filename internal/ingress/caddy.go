@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 )
 
 // Names inside the Caddy config.
@@ -82,6 +84,12 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 	for _, r := range routes {
 		if r.Domain == "" {
 			return nil, fmt.Errorf("ingress: route to %s has no domain", r.Upstream)
+		}
+		// Caddy routes are terminal and the first match wins, so a route
+		// whose host matches more than its own name (a wildcard, a
+		// placeholder) could take another route's traffic.
+		if !hostname.Valid(r.Domain) {
+			return nil, fmt.Errorf("ingress: route to %s: %q is not a plain host name", r.Upstream, r.Domain)
 		}
 		if seen[r.Domain] {
 			return nil, fmt.Errorf("ingress: domain %s is routed twice", r.Domain)

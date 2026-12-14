@@ -448,7 +448,9 @@ An exposed service's domain comes from `expose.domain` in
 `sheerglass.yaml`. The owner can change it without a commit in the app's
 repo: the new domain is stored as a dashboard override (at
 `<service>.expose.domain`) and the app is redeployed with its current images.
-Changing a domain needs the owner's explicit yes (rule 4).
+Changing a domain needs the owner's explicit yes (rule 4). A domain is one
+plain host name, such as `live.example.com`: a deploy or override naming a
+wildcard (`*.example.com`) or a `{placeholder}` is refused.
 
 ```sh
 sheerglass domain set galerie caddy live.example.com     # shows the plan; asks, or changes nothing without a terminal
