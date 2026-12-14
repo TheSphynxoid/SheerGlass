@@ -645,7 +645,7 @@ Its configuration lists those networks, so adding or removing an app on
 the telemetry node recreates `sg-otel`: telemetry pauses for the few
 seconds that takes, while container logs wait in the log driver's buffer.
 A redeploy of an existing app does not touch it; the first start after
-upgrading to v0.16.1 recreates it once. A Docker network name that two apps
+upgrading to v0.17.0 recreates it once. A Docker network name that two apps
 share (a name clash kept from before v0.16.0, shown as a warning in
 `sheerglass status`) is not joined, so those apps' OTLP is not received
 until the clash is resolved; their container logs still are.
