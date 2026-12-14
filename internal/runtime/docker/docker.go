@@ -241,19 +241,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	// Each organisation's use of an image is checked on its own: one
 	// organisation's access never stands for another's.
-	images := map[string]string{}
-	ensured := map[string]bool{}
-	for _, c := range cs {
-		org := c.Labels[resolve.LabelOrg]
-		if ensured[org+"\x00"+c.Image] {
-			continue
-		}
-		id, err := d.ensureImage(ctx, c.Image, org)
-		if err != nil {
-			return &containerErr{c.Name, err}
-		}
-		ensured[org+"\x00"+c.Image] = true
-		images[c.Image] = id
+	images, err := d.ensureImages(ctx, cs)
+	if err != nil {
+		return err
 	}
 
 	// Changes start here.
@@ -921,6 +911,76 @@ func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err
 		}
 	}
 	return created, nil
+}
+
+// PullParallel is how many images an apply pulls at once.
+const PullParallel = 3
+
+// ensureImages returns the local id of every image cs runs, pulling the
+// missing ones, PullParallel images at a time. The organisations that run
+// one image are taken in turn, in cs's order, as one after another, so an
+// image's checks for each organisation see what the one before did. A
+// failure names the first container (in cs's order) whose organisation
+// could not have its image.
+func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (map[string]string, error) {
+	type use struct{ ref, org string }
+	var refs []string
+	orgs := map[string][]string{}
+	seen := map[use]bool{}
+	for _, c := range cs {
+		u := use{c.Image, c.Labels[resolve.LabelOrg]}
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		if orgs[u.ref] == nil {
+			refs = append(refs, u.ref)
+		}
+		orgs[u.ref] = append(orgs[u.ref], u.org)
+	}
+	ids := make([]string, len(refs))
+	var mu sync.Mutex
+	failed := map[use]error{}
+	each(len(refs), PullParallel, func(i int) {
+		for _, org := range orgs[refs[i]] {
+			id, err := d.ensureImage(ctx, refs[i], org)
+			if err != nil {
+				mu.Lock()
+				failed[use{refs[i], org}] = err
+				mu.Unlock()
+				return
+			}
+			ids[i] = id
+		}
+	})
+	for _, c := range cs {
+		if err := failed[use{c.Image, c.Labels[resolve.LabelOrg]}]; err != nil {
+			return nil, &containerErr{c.Name, err}
+		}
+	}
+	images := map[string]string{}
+	for i, ref := range refs {
+		images[ref] = ids[i]
+	}
+	return images, nil
+}
+
+// each calls fn(0..n-1), at most limit at a time, and returns when all
+// have returned.
+func each(n, limit int, fn func(i int)) {
+	if n == 0 {
+		return
+	}
+	sem := make(chan struct{}, max(limit, 1))
+	var wg sync.WaitGroup
+	for i := range n {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			fn(i)
+		})
+	}
+	wg.Wait()
 }
 
 // ensureImage returns the local id of ref for a container of org ("" for
@@ -1720,31 +1780,42 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	d.mu.Lock()
 	checks := maps.Clone(d.checks)
 	d.mu.Unlock()
-	var out []runtime.Observed
+	var (
+		out  []runtime.Observed
+		work []func() // inspects and probes, run ObserveParallel at a time
+	)
 	for _, c := range list.Items {
 		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
 			continue
 		}
-		o := runtime.Observed{
+		out = append(out, runtime.Observed{
 			Name: containerName(c), State: string(c.State),
 			ConfigHash: c.Labels[resolve.LabelConfigHash], Labels: maps.Clone(c.Labels),
-		}
+		})
+		i := len(out) - 1
 		if c.State == container.StateRunning {
-			o.StartedAt = d.startedAt(ctx, c.ID)
+			id := c.ID
+			work = append(work, func() { out[i].StartedAt = d.startedAt(ctx, id) })
 		}
 		if c.Health != nil && c.Health.Status != container.NoHealthcheck {
-			o.Health = string(c.Health.Status)
-		} else if chk, ok := checks[o.Name]; ok && c.State == container.StateRunning {
+			out[i].Health = string(c.Health.Status)
+		} else if chk, ok := checks[out[i].Name]; ok && c.State == container.StateRunning {
 			var ip netip.Addr
 			if ns := c.NetworkSettings; ns != nil && ns.Networks[chk.network] != nil {
 				ip = ns.Networks[chk.network].IPAddress
 			}
-			o.Health = d.probeContainer(ctx, chk, ip)
+			work = append(work, func() { out[i].Health = d.probeContainer(ctx, chk, ip) })
 		}
-		out = append(out, o)
 	}
+	// One hung service or a slow engine no longer holds up every other
+	// container's inspect and probe.
+	each(len(work), ObserveParallel, func(i int) { work[i]() })
 	return out, nil
 }
+
+// ObserveParallel is how many inspects and health probes Running makes at
+// once.
+const ObserveParallel = 8
 
 // startedAt is when running container id last started, from inspect; zero
 // when it cannot be told (gone since the listing, an engine error, or a
