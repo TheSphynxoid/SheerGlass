@@ -1606,19 +1606,33 @@ changing records only: see "Rename or move an app" in
   backup history with it, but the snapshots taken before it stay in the
   source organisation's repositories, and an operator restores one by
   hand (see "Restoring a backup from before a move").
-- **Rolling back to v0.16.x needs the pre-upgrade snapshot.**
-  `sheerglass rollback` restores the database the upgrade snapshotted:
-  every rename and move made since is forgotten, with anything else done
-  since. The containers a rename or a move left running still carry the
-  labels they were made with, so they match the restored database again
-  and are kept; a container a deploy replaced since is replaced once more,
-  as the restored database describes it. Backups taken since in a move's
-  target stay in its repositories, unlisted. Restoring that snapshot is
-  the only supported way back: never run v0.16.x on the v0.17.0 database
-  (a rollback by hand that keeps `state.db`). v0.16.x reads an app's data
-  paths, postgres role and database and backup tags from its current
-  organisation and name, so the next deploy of a renamed or moved app
-  would start it on an empty database and empty volumes.
+- **Rolling back to v0.16.x needs the pre-upgrade database snapshot
+  restored**, not only the old binaries over the v0.17.0 database. The
+  upgrade copies the database aside before it migrates it, to
+  `/root/sheerglass-backups/<UTC time>/state.db`, and `sheerglass
+  rollback` restores it with the binaries: every rename and move made
+  since is forgotten, with anything else done since. The containers a
+  rename or a move left running still carry the labels they were made
+  with, so they match the restored database again and are kept; a
+  container a deploy replaced since is replaced once more, as the
+  restored database describes it. Backups taken since in a move's target
+  stay in its repositories, unlisted. Restoring that snapshot is the only
+  supported way back. v0.16.x run on the v0.17.0 database (a rollback by
+  hand that keeps `state.db`) starts and migrates nothing, but:
+  - **Making an app fails.** v0.16.x records a new app without a data
+    identity, and migration 0022 keeps data identities unique: the first
+    app it makes takes the empty one, and every app made after it is
+    refused.
+  - **A renamed or moved app starts on an empty database.** v0.16.x reads
+    an app's volume paths, postgres role and database and backup tags from
+    its current organisation and name, so its next deploy points it at
+    new, empty volumes and a fresh database, and its backups at new tags.
+  - **A new app on a freed name takes the moved app's data.** An app made
+    on v0.17.0 under a name a rename or a move freed (galerie again) has
+    its own data name (`galerie-<id>`), which v0.16.x ignores: its next
+    deploy there points it at `<org>/galerie/...`, the data the renamed or
+    moved app still runs on (a second postgres on the same data
+    directory), and its backups and restores at that app's snapshots.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To

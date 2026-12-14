@@ -164,8 +164,9 @@ func TestInstallDocMentionsBothModes(t *testing.T) {
 }
 
 // citeRe finds a section a message or page cites by its title:
-// "<title>" in docs/<file>.md, its quotes escaped or not.
-var citeRe = regexp.MustCompile(`\\?"([A-Z][^"\\]{3,80})\\?" in (docs/[a-z-]+\.md)`)
+// "<title>" in docs/<file>.md, its quotes escaped or not, and in a page
+// the title may be a link (`"<title>"</a> in docs/<file>.md`).
+var citeRe = regexp.MustCompile(`\\?"([A-Z][^"\\]{3,80})\\?"(?:</a>)? in (docs/[a-z-]+\.md)`)
 
 // TestCitedSectionsExist: every section the code points a reader at by
 // its title ("Restoring a backup from before a move" in docs/install.md,
