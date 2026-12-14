@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -505,4 +506,60 @@ func TestRenamedAppNodeLogs(t *testing.T) {
 			t.Errorf("%s's logs %q, %v", tc.app, r.out, r.err)
 		}
 	}
+}
+
+// TestUnrecordedNameSelectsNothing: two organisations each run an app
+// galerie. The default organisation's recorded its container names; acme's
+// galerie holds one of them in its fragment, never recorded for it (a
+// legacy name the other app recorded first), and one name recorded for
+// it. Each reads only its own lines and samples: acme's never the other's
+// under the shared name.
+func TestUnrecordedNameSelectsNothing(t *testing.T) {
+	stores, conf := newIDStores(t)
+	f := newFixtureWith(t, time.Second, withTelemetry(conf))
+	ctx := context.Background()
+	deployGalerie(t, f)
+	dNames := appContainers(t, f, "galerie")
+	if len(dNames) == 0 {
+		t.Fatal("galerie has no containers")
+	}
+	acme, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, f.nodeID, acme.ID, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clash, own := dNames[0], "sg-acme-legacy-site"
+	db := store.Unscoped(f.st, "test: an app whose legacy name another app recorded first")
+	for _, q := range []string{
+		`INSERT INTO apps(id, org_id, name, created_at, names, data_org, data_name) VALUES('id-acme-galerie', ?, 'galerie', 1, 'legacy', ?, 'galerie')`,
+		`INSERT INTO objects(org_id, app_id, kind, ref, name, origin, created_at) VALUES(?, 'id-acme-galerie', 'container', 'site', 'sg-acme-legacy-site', 'migration', 1)`,
+	} {
+		args := []any{acme.ID}
+		if strings.Count(q, "?") == 2 {
+			args = append(args, acme.ID)
+		}
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	labels := func(service string) map[string]string {
+		return map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: acme.ID, resolve.LabelApp: "galerie", resolve.LabelService: service}
+	}
+	putFragment(t, f.st, acme.ID, "galerie", f.nodeID, model.Assignment{Containers: []model.Container{
+		{Name: clash, Image: "nginx:1.27", Labels: labels("web")},
+		{Name: own, Image: "nginx:1.27", Labels: labels("site")},
+	}})
+
+	var dWant []string
+	for _, n := range dNames {
+		stores.add(org, "galerie", n, "", "d:"+n)
+		dWant = append(dWant, "d:"+n)
+	}
+	stores.add(acme.ID, "galerie", own, "", "acme:"+own)
+
+	wantTelemetry(t, f.srv.Service(), OwnerActor(org, SourceCLI), "galerie", dWant, nil)
+	wantTelemetry(t, f.srv.Service(), OwnerActor(acme.ID, SourceCLI), "galerie", []string{"acme:" + own}, nil)
+	noNameLabels(t, stores)
 }

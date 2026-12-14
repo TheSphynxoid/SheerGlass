@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -385,49 +384,34 @@ func (s *Service) MetricsSeries(ctx context.Context, a Actor, app string, rng ti
 }
 
 // maxRefRuns is how many runs, the newest, a logs read selects by id.
+// Older runs live in the window are not selected (docs/follow-ups.md).
 const maxRefRuns = 200
 
 // appTelemetryRef is what selects app's telemetry, read through sc (the
 // reader's handle): its recorded container names (objects of kind
-// container, with a pending rename's target, and the names and prior
-// names in its stored fragments, runs left out), and, when runs is set,
-// the ids of its runs (at most maxRefRuns, the newest) that were live
-// between from and until. All of it belongs to the app's id, whatever it
-// is called now: a renamed or moved app keeps its own lines, and a new
-// app given a freed name has other container names and runs, so it reads
-// none of them. An app outside sc's apps selects nothing.
+// container, with a pending rename's target), and, when runs is set, the
+// ids of its runs live between from and until among its newest
+// maxRefRuns. All of it belongs to the app's id, whatever it is called
+// now: a renamed or moved app keeps its own lines, and a new app given a
+// freed name has other container names and runs, so it reads none of
+// them. A container name in the app's fragments that was never recorded
+// for it (a legacy name another app, perhaps of another organisation,
+// recorded first) is left out: by name alone it would select the other
+// app's lines. An app outside sc's apps selects nothing.
 func appTelemetryRef(ctx context.Context, sc *store.Scoped, app string, runs bool, from, until time.Time) (telemetry.AppRef, error) {
 	var ref telemetry.AppRef
 	objs, err := sc.Objects(ctx, app)
 	if err != nil {
 		return ref, err
 	}
-	add := func(name string) {
-		if name != "" {
-			ref.Containers = append(ref.Containers, name)
-		}
-	}
 	for _, o := range objs {
-		if o.Kind == string(names.Container) {
-			add(o.Name)
-			add(o.NextName)
+		if o.Kind != string(names.Container) {
+			continue
 		}
-	}
-	rows, err := appFragments(ctx, sc, app)
-	if err != nil {
-		return ref, err
-	}
-	for _, r := range rows {
-		var f model.Assignment
-		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
-			return ref, fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
-		}
-		for _, c := range f.Containers {
-			if c.Labels[resolve.LabelRun] != "" {
-				continue
+		for _, n := range []string{o.Name, o.NextName} {
+			if n != "" {
+				ref.Containers = append(ref.Containers, n)
 			}
-			add(c.Name)
-			add(c.PriorName)
 		}
 	}
 	slices.Sort(ref.Containers)
@@ -435,14 +419,11 @@ func appTelemetryRef(ctx context.Context, sc *store.Scoped, app string, runs boo
 	if !runs {
 		return ref, nil
 	}
-	rs, err := sc.Runs(ctx, app, "", 0)
+	rs, err := sc.Runs(ctx, app, "", maxRefRuns) // newest first, bounded
 	if err != nil {
 		return ref, err
 	}
-	for _, r := range rs { // newest first
-		if len(ref.Runs) == maxRefRuns {
-			break
-		}
+	for _, r := range rs {
 		if r.CreatedAt.Before(until) && (r.FinishedAt.IsZero() || !r.FinishedAt.Before(from)) {
 			ref.Runs = append(ref.Runs, r.ID)
 		}

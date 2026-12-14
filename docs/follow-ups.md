@@ -322,10 +322,27 @@ listed.
     only for an app whose name has never been another app's.
   - Runs' lines. A run container logs to Docker's json-file driver, not to
     the store, and the log driver does not send `sheerglass.run`, so the
-    store read's run-id filter matches nothing today.
+    store read's run-id filter matches nothing today. Once run lines reach
+    the store, note that a read selects runs only among the app's newest
+    200: older runs live in the window are left out without a notice. Fix:
+    a `# ` notice when the cap is hit, or select runs by time in the store.
+  - A container name in an app's fragment that was never recorded for it
+    (a legacy name another app, perhaps of another organisation, recorded
+    first at migration 0021) is not selected, so that container's lines
+    and samples are not shown in the store's read. Selecting it by name
+    would show the other app's. Fix: admit it only together with the app's
+    current `sheerglass.org` and `sheerglass.app` labels (such an app cannot
+    be renamed or moved, so its labels are right).
+  - Lines under a container's legacy name from before its v0.16.0 prefix
+    rename are no longer shown once the rename finishes: the old name is
+    then recorded nowhere. History only; nothing of another app shows.
   - An app deleted and made again under the same name in the same
     organisation gets the same container names, so it reads the old app's
-    lines and samples (as it did by label before).
+    lines and samples (as it did by label before). The same holds for a
+    moved app, whose names keep the source organisation's prefix and its
+    data name: deleting it would free them for a new app in the source.
+    The design of app deletion must keep the names recorded, or bound each
+    name's history by when it was recorded.
   - The metrics read relies on docker_stats' default `container.name`
     resource attribute, with Docker's leading `/` trimmed (a leading `/` is
     matched too). It is not checked against a live collector.

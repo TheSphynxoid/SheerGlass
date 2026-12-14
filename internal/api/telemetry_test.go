@@ -289,7 +289,9 @@ func TestFollowStoreDownReadsTheNode(t *testing.T) {
 	conf := telemetryConf
 	conf.VMPort, conf.VLPort = closedPort(t), closedPort(t)
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
-	deployGalerie(t, f) // an app with no containers recorded asks nothing
+	// An app with no containers recorded asks nothing.
+	deployGalerie(t, f)
+
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 	defer cancel()
 	rc, err := f.owner.Logs(ctx, "galerie", "", time.Hour, true)
