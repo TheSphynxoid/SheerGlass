@@ -5627,6 +5627,14 @@
             }
           },
           {
+            "description": "The organisation whose app pulls the image; its own registry login is used.",
+            "in": "query",
+            "name": "org",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "1: the agent opens answers sealed to its key.",
             "in": "query",
             "name": "seal",

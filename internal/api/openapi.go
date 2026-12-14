@@ -115,7 +115,7 @@ var routeDocs = map[string]routeDoc{
 			qCapRoll, qCapRename, qCapSeal, q("version", "string", "The agent's version.")},
 		Note: "204: nothing newer before the poll timed out. A Sheerglass-Report-Request header asks the node to report now."},
 	"GET /v1/nodes/{id}/registry-login": {Summary: "The node's pull login for an image.", Out: []any{model.RegistryAuth{}}, Also: []int{http.StatusNoContent},
-		Query: []queryParam{q("image", "string", "The image to pull."), qCapSeal}, Note: "204: the image needs no login."},
+		Query: []queryParam{q("image", "string", "The image to pull."), q("org", "string", "The organisation whose app pulls the image; its own registry login is used."), qCapSeal}, Note: "204: the image needs no login."},
 	"POST /v1/nodes/{id}/report":             {Summary: "Report the node's actual state and volume usage.", In: Report{}},
 	"GET /v1/nodes/{id}/backup-requests":     {Summary: "The node's pending on-demand backup runs.", Out: []any{BackupRequestsResponse{}}},
 	"POST /v1/nodes/{id}/backups":            {Summary: "Report a backup run's outcome.", In: BackupResult{}},
