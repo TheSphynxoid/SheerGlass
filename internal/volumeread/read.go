@@ -280,3 +280,11 @@ func writeFile(tw *tar.Writer, root *os.Root, name, rel string) error {
 	}
 	return nil
 }
+
+// OpenRegular opens name inside root for reading and refuses anything but
+// a regular file: a symlink (at the end or leaving root), a FIFO, a device
+// or a socket is never opened, so nothing in a live volume can make the
+// caller block or read outside it. The FileInfo is the open file's own.
+func OpenRegular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
+	return openRegular(root, name)
+}
