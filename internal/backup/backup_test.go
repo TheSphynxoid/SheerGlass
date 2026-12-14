@@ -697,8 +697,8 @@ func TestVolumeFullCheck(t *testing.T) {
 	if len(rs) != 1 || !rs[0].OK || rs[0].Kind != KindCheckFull {
 		t.Fatalf("results = %+v", rs)
 	}
-	if rr := h.r.sub("restore"); len(rr) != 1 || slices.Contains(rr[0].args, "--include") {
-		t.Errorf("restore calls = %+v, want one whole restore", rr)
+	if rr := h.r.sub("restore"); len(rr) != 1 || strings.Count(strings.Join(rr[0].args, " "), "--include") != 25 {
+		t.Errorf("restore calls = %+v, want one batch of all 25 files", rr)
 	}
 	h.r.restore = copyRestore(t, dir, "f07.bin")
 	if rs := h.s.Check(context.Background(), volJob(), true); rs[0].OK {

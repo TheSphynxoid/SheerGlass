@@ -58,3 +58,31 @@ func TestBackupAndRestoreRoundTrip(t *testing.T) {
 	}
 	t.Logf("wrong password: %s", rs[0].Error)
 }
+
+// A full check in batches against real restic: every batch restores only
+// its own files (names with pattern characters included) from the listed
+// snapshot.
+func TestFullCheckInBatches(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	root := t.TempDir()
+	dir := liveVolume(t, root, 20)
+	for _, name := range []string{"a*b.bin", "c[d].bin", "e?f.bin"} {
+		if err := os.WriteFile(filepath.Join(dir, "sub", name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := ExecRunner{Path: os.Getenv("RESTIC")}
+	s := NewScheduler(&Restic{Runner: runner, DataRoot: root}, newFakeExec(), root, filepath.Join(root, "state"),
+		func(context.Context, Result) error { return nil })
+	s.Logf = t.Logf
+	target := model.BackupTarget{Name: LocalTarget, Repo: LocalRepo, Password: localPassword}
+	job := volJob(target)
+	if rs := s.Backup(ctx, job); !rs[0].OK {
+		t.Fatalf("backup = %+v", rs)
+	}
+	s.batch = batchLimits{Bytes: 1 << 30, Files: 4, Args: 1 << 20}
+	if rs := s.Check(ctx, job, true); !rs[0].OK {
+		t.Fatalf("full check in batches = %+v", rs)
+	}
+}
