@@ -162,7 +162,11 @@ func TestEnvReset(t *testing.T) {
 	}
 }
 
-func serveMove(t *testing.T, h *harness, posted *[]api.MoveRequest, renamed *[]string) {
+func serveMove(t *testing.T, h *harness, posted *[]api.MoveRequest, renamed *[]string, state ...string) {
+	st := ""
+	if len(state) > 0 {
+		st = state[0]
+	}
 	plan := api.MovePlan{App: "galerie", To: "acme", Name: "perline", GrantNodes: []string{"box"},
 		Hosts:   []api.HostChange{{Host: "galerie.example.net", Action: api.HostAssign}},
 		Dropped: []string{"token ci (limited to galerie)", "member dee removed"}, Secrets: []string{"SESSION_SECRET"},
@@ -179,7 +183,7 @@ func serveMove(t *testing.T, h *harness, posted *[]api.MoveRequest, renamed *[]s
 			t.Error(err)
 		}
 		*posted = append(*posted, req)
-		writeJSON(w, api.MoveResult{App: "galerie", To: "acme", Name: "perline", Plan: plan, Secrets: 1})
+		writeJSON(w, api.MoveResult{App: "galerie", To: "acme", Name: "perline", Plan: plan, Secrets: 1, State: st})
 	})
 	h.mux.HandleFunc("POST /v1/apps/galerie/rename", func(w http.ResponseWriter, r *http.Request) {
 		var req api.RenameRequest
@@ -189,14 +193,13 @@ func serveMove(t *testing.T, h *harness, posted *[]api.MoveRequest, renamed *[]s
 		*renamed = append(*renamed, req.Name)
 		writeJSON(w, api.RenameResult{From: "galerie", To: req.Name, Secrets: 1, State: "renaming"})
 	})
-	polls := 0
+	// A renamed app is in this organisation; a moved one is not.
 	h.mux.HandleFunc("GET /v1/apps/perline", func(w http.ResponseWriter, r *http.Request) {
-		polls++
-		d := api.AppDetail{AppSummary: api.AppSummary{Name: "perline"}}
-		if polls == 1 {
-			d.State = "moving"
+		if len(*renamed) > 0 {
+			writeJSON(w, api.AppDetail{AppSummary: api.AppSummary{Name: "perline"}})
+			return
 		}
-		writeJSON(w, d)
+		http.Error(w, `{"error":"app \"perline\" not found"}`, http.StatusNotFound)
 	})
 }
 
@@ -240,6 +243,9 @@ func TestAppsMoveCommand(t *testing.T) {
 			t.Errorf("missing %q in %q", w, out)
 		}
 	}
+	if strings.Contains(out, "still") {
+		t.Errorf("settled move says it is still settling: %q", out)
+	}
 	h.stdout.Reset()
 	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline", "--yes", "--json"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
@@ -250,6 +256,19 @@ func TestAppsMoveCommand(t *testing.T) {
 	}
 	if len(posted) != 2 || posted[1].Plan != "sha256:abc" {
 		t.Errorf("second post %+v", posted)
+	}
+}
+
+func TestAppsMoveStillSettling(t *testing.T) {
+	h := newHarness(t)
+	var posted []api.MoveRequest
+	var renamed []string
+	serveMove(t, h, &posted, &renamed, "moving")
+	if code := h.run("apps", "move", "galerie", "--to", "acme", "--name", "perline", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "moved galerie to acme") || !strings.Contains(out, "org use acme") {
+		t.Errorf("output %q", out)
 	}
 }
 

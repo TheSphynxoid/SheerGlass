@@ -229,7 +229,7 @@ func printMovePlan(w io.Writer, p *api.MovePlan) {
 	section("hosts", hosts)
 	section("access dropped in the source organisation (revoked, never narrowed)", p.Dropped)
 	section("secrets that follow the app (names only)", p.Secrets)
-	fmt.Fprintf(w, "backups taken before the move: %d stay in the source organisation's repository; restoring them is manual (see Rename or move an app in docs/agents.md)\n", p.PreMoveSnapshots)
+	fmt.Fprintf(w, "backups taken before the move: %d stay in the source organisation's repository; restoring them is manual (see \"Restoring a backup from before a move\" in docs/install.md)\n", p.PreMoveSnapshots)
 	for _, x := range p.Warnings {
 		fmt.Fprintf(w, "warning: %s\n", x)
 	}
@@ -275,12 +275,17 @@ func (c *CLI) appsMove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.waitSettled(ctx, cl, res.Name); err != nil {
-		return err
-	}
+	// The app is no longer in this session's organisation: it is not read
+	// again here.
 	if *jsonOut {
+		if res.State != "" {
+			fmt.Fprintf(c.Stderr, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
+		}
 		return printJSON(c.Stdout, res)
 	}
 	fmt.Fprintf(c.Stdout, "moved %s to %s as %s (%d secrets followed)\n", res.App, res.To, res.Name, res.Secrets)
+	if res.State != "" {
+		fmt.Fprintf(c.Stdout, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
+	}
 	return nil
 }

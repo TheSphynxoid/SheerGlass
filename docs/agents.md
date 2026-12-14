@@ -1284,7 +1284,9 @@ the new plan.
 
 While the change settles the app shows a state (`renaming` or `moving`; see
 `sheerglass app <name>`) and refuses other work with "try again once it
-settles". The command waits for it. In this release an app moves at most
+settles". A rename waits for it. A move does not: the app is then in the
+target organisation, so run `sheerglass org use <target>`, then `apps` or
+`ps` to watch it if the command says it is still settling. In this release an app moves at most
 once: a move back into its original organisation is refused, so check the
 target before you confirm.
 
