@@ -562,6 +562,13 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 			}
 			return []result{res(err, on)}
 		},
+		"Settling": func(nc *NodeScoped) []result {
+			on, err := nc.Settling(ctx) // every seeded deployment is done
+			if on {
+				return []result{res(err, leak("Settling saw a deployment that is not running"))}
+			}
+			return []result{res(err, on)}
+		},
 		"Renames": func(nc *NodeScoped) []result {
 			on, err := nc.Renames(ctx)
 			if on && nc.Node() != "n2" { // only n2 renames

@@ -426,6 +426,24 @@ func (s *Server) handleRegistryLogin(w http.ResponseWriter, r *http.Request, p p
 	writeJSON(w, http.StatusOK, l)
 }
 
+// settling reports whether node principal p should be asked to report
+// because a running deployment waits on it (store.NodeScoped.Settling).
+// Only a report settles a fragment, and an agent reports by itself only
+// after it applies an assignment: a container whose health check passes
+// later (a new postgres resource starts as "starting") would leave its
+// deployment running until some unrelated report. A failed read asks
+// nothing; the next poll reads again.
+func (s *Server) settling(ctx context.Context, p principal) bool {
+	on, err := s.nodeScope(p).Settling(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("sheerglassd: node %s: reading its running deployments: %v", p.nodeID, err)
+		}
+		return false
+	}
+	return on
+}
+
 // handleAssignment long-polls: it answers at once if the stored generation is
 // above ?after, else waits for a change up to the poll timeout and answers
 // 204 No Content. A wake without a newer generation (a backup, check or
@@ -471,7 +489,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		// A node not heard from since this server started is asked to
 		// report, so its sg-edge gateway (publiclocal.go) is known without
 		// waiting for its next event.
-		if s.edgeGW.askReport(p.nodeID, s.now()) {
+		if s.edgeGW.askReport(p.nodeID, s.now()) || s.settling(ctx, p) {
 			w.Header().Set(ReportRequestHeader, "1")
 		}
 	}

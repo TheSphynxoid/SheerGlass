@@ -320,6 +320,63 @@ func boolInt64(b bool) int64 {
 	return 0
 }
 
+// Settling sees only an unsettled fragment on its own node, of an
+// organisation the node is granted to, whose deployment of the same app is
+// still running.
+func TestSettlingOnlyOwnNodeAndGrantedOrgs(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	nodeWorld(t, s)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dep := func(org, app, id, state string) {
+		t.Helper()
+		exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)
+			VALUES(?,?,?,1,'{}',?,'','x',1,0)`, org, id, app, state)
+	}
+	frag := func(org, app, node, deployment string, settled int) {
+		t.Helper()
+		exec(`INSERT OR REPLACE INTO app_fragments(org_id,app,node_id,fragment,deployment,generation,settled)
+			VALUES(?,?,?,'{}',?,1,?)`, org, app, node, deployment, settled)
+	}
+	want := func(step string, n1, n2 bool) {
+		t.Helper()
+		for node, w := range map[string]bool{"n1": n1, "n2": n2} {
+			got, err := s.ForNode(node).Settling(ctx)
+			if err != nil || got != w {
+				t.Errorf("%s: %s Settling = %v, %v; want %v", step, node, got, err, w)
+			}
+		}
+	}
+	want("nothing deployed", false, false)
+
+	// o2 is not granted to n1: its running deployment there is not n1's.
+	dep("o2", "a", "d-o2-a", "running")
+	frag("o2", "a", "n1", "d-o2-a", 0)
+	want("o2's fragment on n1", false, false)
+
+	// A fragment on the other node is that node's.
+	dep("o1", "a", "d-o1-a", "running")
+	frag("o1", "a", "n2", "d-o1-a", 0)
+	want("o1's fragment on n2", false, true)
+	frag("o1", "a", "n2", "d-o1-a", 1)
+	want("settled on n2", false, false)
+
+	// A finished deployment, or one of another app with the same id, waits
+	// on nothing.
+	dep("o1", "b", "d-o1-b", "done")
+	frag("o1", "b", "n1", "d-o1-b", 0)
+	frag("o1", "a", "n1", "d-o1-b", 0)
+	want("done deployment on n1", false, false)
+
+	frag("o1", "a", "n1", "d-o1-a", 0)
+	want("running deployment on n1", true, false)
+}
+
 // A node handle with no node refuses every operation.
 func TestNodeScopedRefusesWithoutNode(t *testing.T) {
 	s := openTest(t)
@@ -344,6 +401,7 @@ func TestNodeScopedRefusesWithoutNode(t *testing.T) {
 		calls["PutVolumeUsage"] = nc.PutVolumeUsage(ctx, "o1", nil, at)
 		_, calls["Orgs"] = nc.Orgs(ctx)
 		_, calls["Rolling"] = nc.Rolling(ctx)
+		_, calls["Settling"] = nc.Settling(ctx)
 		_, _, calls["Assignment"] = nc.Assignment(ctx)
 		_, calls["PutAssignment"] = nc.PutAssignment(ctx, []byte("{}"))
 		_, _, calls["NodeKey"] = nc.NodeKey(ctx)
