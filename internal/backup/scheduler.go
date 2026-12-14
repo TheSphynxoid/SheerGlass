@@ -96,12 +96,14 @@ type Scheduler struct {
 	Logf      func(format string, args ...any)
 	// Export reads import sources (runtime.Runtime); nil refuses postgres
 	// imports. Rsync runs the host rsync for volume imports; nil refuses
-	// them. Chown gives an imported file to the volume's owner (Lchown on
-	// Linux, nothing elsewhere when nil). ReportImport delivers import
-	// results; nil drops them (logged).
+	// them. OwnTree gives an imported volume directory and everything
+	// under it to the volume's owner; ownTree when nil, which never
+	// follows a symlink a container swaps in during the walk (a no-op
+	// off Linux). ReportImport delivers import results; nil drops them
+	// (logged).
 	Export       Exporter
 	Rsync        Runner
-	Chown        func(path string, uid, gid int) error
+	OwnTree      func(dir string, uid, gid int) error
 	ReportImport func(ctx context.Context, r ImportResult) error
 	// ImportRoots are the host directories volume imports may read
 	// (agent.yaml import_roots); none refuses volume imports.

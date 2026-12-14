@@ -523,22 +523,14 @@ func within(dir, p string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-// chownTree gives dir and everything under it to uid:gid, not following
-// symlinks.
+// chownTree gives dir and everything under it to uid:gid (OwnTree, or
+// ownTree, which never follows a symlink a container swaps in).
 func (s *Scheduler) chownTree(dir string, uid, gid int) error {
-	chown := s.Chown
-	if chown == nil {
-		chown = lchown
+	own := s.OwnTree
+	if own == nil {
+		own = ownTree
 	}
-	return filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := chown(p, uid, gid); err != nil {
-			return fmt.Errorf("chown %s: %w", p, err)
-		}
-		return nil
-	})
+	return own(dir, uid, gid)
 }
 
 // tree counts the entries under dir that are not directories and sums the

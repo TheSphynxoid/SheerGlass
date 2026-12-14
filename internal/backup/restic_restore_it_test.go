@@ -98,7 +98,7 @@ func TestRealResticVolumeRestoreFromBackup(t *testing.T) {
 	s := NewScheduler(&Restic{Runner: runner, DataRoot: root}, newFakeExec(), root, filepath.Join(root, "state"),
 		func(context.Context, Result) error { return nil })
 	s.Logf, s.Rsync = t.Logf, &fakeRsync{}
-	s.Chown = func(string, int, int) error { return nil }
+	s.OwnTree = func(string, int, int) error { return nil }
 	s.ReportImport = func(_ context.Context, r ImportResult) error { imports = append(imports, r); return nil }
 	target := model.BackupTarget{Name: LocalTarget, Repo: LocalRepo, Password: localPassword}
 	job := volJob(target)
