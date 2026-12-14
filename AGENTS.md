@@ -37,6 +37,13 @@ code:
   After changing a setting, run
   `go test ./internal/settings/ -run TestInstallDoc -update` and commit the
   doc.
+- `internal/api` generates the API reference, `docs/openapi.json`, from
+  `routeTable`, `routeDocs` (`internal/api/openapi.go`) and the wire types.
+  A new route needs a `routeDocs` entry (`TestEveryRouteDocumented`), and
+  `TestRouteDocsMatchHandlers` checks each entry against its handler's
+  source (the request type, query parameters, answer types and statuses).
+  After changing a route or a wire type, run
+  `go test ./internal/api/ -run TestOpenAPIDoc -update` and commit the file.
 - `internal/ui`'s `TestGetHandlersOnlyRead` needs every exported
   `*api.Service` method listed as a read or a write. A method that returns a
   credential should not be exported to the UI at all.
