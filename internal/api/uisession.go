@@ -37,8 +37,12 @@ func (s *Service) SessionActor(ctx context.Context, accountID, org string) (Acto
 	if err != nil {
 		return Actor{}, fmt.Errorf("api: session actor: %w", err)
 	}
+	// A session on the public listener never acts as an operator: operator
+	// powers stay on the private listener. An operator's session of no
+	// organisation is not valid there at all.
+	public := IsPublic(ctx)
 	if org == PlatformSessionOrg {
-		if !acc.Operator {
+		if !acc.Operator || public {
 			return Actor{}, errNoToken
 		}
 		return Actor{Name: acc.Name, Account: acc.ID, Source: SourceUI, Operator: true}, nil
@@ -50,7 +54,7 @@ func (s *Service) SessionActor(ctx context.Context, accountID, org string) (Acto
 	if err != nil {
 		return Actor{}, fmt.Errorf("api: session actor: %w", err)
 	}
-	return Actor{Org: org, Name: acc.Name, Account: acc.ID, Source: SourceUI, Access: access, Operator: acc.Operator}, nil
+	return Actor{Org: org, Name: acc.Name, Account: acc.ID, Source: SourceUI, Access: access, Operator: acc.Operator && !public}, nil
 }
 
 // AccountOrgs lists the organisations account is a member of, by name: what

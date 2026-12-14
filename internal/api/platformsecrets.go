@@ -96,8 +96,8 @@ func (s *Server) handleSetPlatformSecret(w http.ResponseWriter, r *http.Request,
 // once it exists. The vault audits secret.set; the value is never audited.
 func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value string) error {
 	ctx = a.with(ctx)
-	if !a.Operator {
-		return serviceErr(KindForbidden, "forbidden: setting a box secret needs an operator")
+	if !a.Operator || IsPublic(ctx) {
+		return serviceErr(KindForbidden, "forbidden: setting a box secret needs an operator on the private listener")
 	}
 	if err := checkSecretName(name); err != nil {
 		return err
