@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
@@ -83,8 +84,18 @@ func (u *UI) platformOverviewWith(w http.ResponseWriter, r *http.Request, q *req
 	}
 	// The release notice is read as the shell reads it: an orgReader (an
 	// operator of no organisation, or one reading the session's).
+	// The box's secrets to suggest: the tunnel token, and the password
+	// of the target backup.self_target names (the names SetPlatformSecret
+	// takes), read from the box's organisation's settings only when the
+	// session is in it.
+	p.BoxSecretNames = []string{ingress.TunnelTokenSecret}
 	if o, ok := u.orgReads(q.actor); ok {
 		p.Update = o.boxUpdateNotice()
+		if o.isDefault() {
+			if name := o.selfTargetPassword(r); name != "" && name != ingress.TunnelTokenSecret {
+				p.BoxSecretNames = append(p.BoxSecretNames, name)
+			}
+		}
 	}
 	if !p.Layout.PlatformOnly {
 		p.UpdateHref = "/settings/updates"

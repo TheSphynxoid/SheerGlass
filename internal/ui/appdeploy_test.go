@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
@@ -31,6 +33,7 @@ func TestDeployNewSpecFromAppPage(t *testing.T) {
 	if b := getPage(t, f, "/apps/galerie"); !strings.Contains(b, `id="deploy-spec"`) || !strings.Contains(b, `action="/apps/galerie/deploy"`) {
 		t.Fatal("the owner is not offered Deploy a new spec")
 	}
+	markDeployed(t, f, "galerie")
 	before, err := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "galerie", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -42,8 +45,8 @@ func TestDeployNewSpecFromAppPage(t *testing.T) {
 		!strings.Contains(b, "ghcr.io/x/galerie-web@sha256:bbb") || !strings.Contains(b, "ghcr.io/x/galerie-web@sha256:ddd") {
 		t.Fatalf("preview: %d", res.StatusCode)
 	}
-	digest := deployDigest(string(spec), images)
-	if !strings.Contains(b, `value="`+digest+`"`) {
+	digest := previewConfirm(b)
+	if digest == "" {
 		t.Fatal("the preview offers no confirmation")
 	}
 	if ds, _ := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "galerie", 10); len(ds) != len(before) {
@@ -86,6 +89,76 @@ func TestDeployNewSpecFromAppPage(t *testing.T) {
 	}
 }
 
+// markDeployed marks app's latest deployment finished, as a node's report
+// does: what it deployed is what runs.
+func markDeployed(t *testing.T, f *secretsFixture, app string) {
+	t.Helper()
+	ctx := context.Background()
+	deps, err := allApps(f.st, fixtureOrg).Deployments(ctx, app)
+	if err != nil || len(deps) == 0 {
+		t.Fatalf("deployments of %s: %v %v", app, deps, err)
+	}
+	d := deps[0]
+	d.State, d.FinishedAt = api.DeployDone, time.Now()
+	if err := allApps(f.st, fixtureOrg).PutDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// previewConfirm is the confirmation a preview page offers ("" for none).
+func previewConfirm(page string) string {
+	if m := deployConfirmRe.FindStringSubmatch(page); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// The preview's "Now" is what runs: a service's image line as deployed,
+// not only built images. A major Postgres bump shows both versions, a
+// dropped service shows as removed with the domain it stops serving, and
+// a deploy since the preview (what runs changed) voids its confirmation.
+func TestDeployPreviewShowsLiveImagesAndRemovals(t *testing.T) {
+	f, _ := domainsCFFixture(t)
+	ctx := context.Background()
+	owner := api.OwnerActor(fixtureOrg, api.SourceUI)
+	const before = "name: shop\nservices:\n  db:\n    image: postgres:16\n  site:\n    image: nginx:1.27\n    expose:\n      port: 80\n      domain: shop.example.net\n"
+	if _, err := f.svc.Deploy(ctx, owner, "shop", api.DeployRequest{Spec: before}); err != nil {
+		t.Fatal(err)
+	}
+	markDeployed(t, f, "shop")
+	const after = "name: shop\nservices:\n  db:\n    image: postgres:17\n"
+	res := f.post(t, "/apps/shop/deploy", url.Values{"spec": {after}})
+	b := body(t, res)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("preview: %d", res.StatusCode)
+	}
+	db := regexp.MustCompile(`(?s)<tr data-change="changed"><td><b>db</b></td><td><code>postgres:16</code></td><td><code>postgres:17</code>`)
+	if !db.MatchString(b) {
+		t.Error("the preview does not show db going from postgres:16 to postgres:17")
+	}
+	site := regexp.MustCompile(`(?s)<tr data-change="removed"><td><b>site</b></td><td><code>nginx:1.27</code></td><td>.*?shop.example.net`)
+	if !site.MatchString(b) {
+		t.Error("the preview does not show site removed with its domain")
+	}
+	digest := previewConfirm(b)
+	if digest == "" {
+		t.Fatal("no confirmation")
+	}
+	// What runs changes after the preview: its confirmation deploys nothing.
+	if _, err := f.svc.Deploy(ctx, owner, "shop", api.DeployRequest{Spec: strings.Replace(before, "postgres:16", "postgres:16.4", 1)}); err != nil {
+		t.Fatal(err)
+	}
+	markDeployed(t, f, "shop")
+	n, _ := f.svc.Deployments(ctx, owner, "shop", 10)
+	res = f.post(t, "/apps/shop/deploy", url.Values{"spec": {after}, "confirm": {digest}})
+	if b := body(t, res); !strings.Contains(b, "changed since the preview") || !strings.Contains(b, "postgres:16.4") {
+		t.Error("a preview made before another deploy was confirmed")
+	}
+	if ds, _ := f.svc.Deployments(ctx, owner, "shop", 10); len(ds) != len(n) {
+		t.Error("a stale confirmation deployed")
+	}
+}
+
 // The Apps page deploys a new app from its spec: previewed, then created
 // and deployed, landing on its Deployments section.
 func TestDeployNewAppFromAppsPage(t *testing.T) {
@@ -104,7 +177,7 @@ func TestDeployNewAppFromAppsPage(t *testing.T) {
 	if b := body(t, res); !strings.Contains(b, "the spec has no name") || strings.Contains(b, `id="deploy-spec-confirm"`) {
 		t.Error("a spec without a name is offered for deploying")
 	}
-	res = f.post(t, "/deploy", url.Values{"spec": {spec}, "confirm": {deployDigest(spec, "")}})
+	res = f.post(t, "/deploy", url.Values{"spec": {spec}, "confirm": {previewConfirm(b)}})
 	if b := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(b, "Deploying as ") {
 		t.Fatalf("deploy: %d", res.StatusCode)
 	}

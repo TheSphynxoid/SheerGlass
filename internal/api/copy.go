@@ -128,6 +128,17 @@ type flushWriter struct {
 	idle time.Duration
 }
 
+// FlushWriter is the copy's writer for w, as handleCopyOut streams it:
+// each chunk flushed as it arrives, each write failed after idle without
+// the reader taking it (0: the default, 2 minutes). The web UI's download
+// streams through it too.
+func FlushWriter(w http.ResponseWriter, idle time.Duration) io.Writer {
+	if idle <= 0 {
+		idle = defaultCopyIdle
+	}
+	return flushWriter{w: w, rc: http.NewResponseController(w), idle: idle}
+}
+
 func (f flushWriter) Write(p []byte) (int, error) {
 	_ = f.rc.SetWriteDeadline(time.Now().Add(f.idle))
 	n, err := f.w.Write(p)

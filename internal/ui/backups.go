@@ -10,6 +10,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
@@ -126,12 +127,36 @@ func (o orgReader) backupPasswordNames(r *http.Request) []string {
 	return out
 }
 
+// selfTargetPassword is the password secret of the backup target
+// backup.self_target names, as backup.SelfTargetConf reads it (an off-box
+// target); "" when none does or the settings cannot be read.
+func (o orgReader) selfTargetPassword(r *http.Request) string {
+	var conf config.BackupConf
+	for key, into := range map[string]any{"backup.self_target": &conf.SelfTarget, "backup.targets": &conf.Targets} {
+		v, err := o.setting(r.Context(), key)
+		if err != nil {
+			return ""
+		}
+		raw := v.Value
+		if len(raw) == 0 || string(raw) == "null" {
+			raw = v.Default
+		}
+		if len(raw) > 0 && string(raw) != "null" && json.Unmarshal(raw, into) != nil {
+			return ""
+		}
+	}
+	t, ok := backup.SelfTargetConf(conf)
+	if !ok {
+		return ""
+	}
+	return t.PasswordSecret
+}
+
 // backupsSetSecret stores or rotates one of the organisation's own backup
 // passwords (form: name, value). The value is write-only: no answer, log or
 // audit entry carries it, and the form is never filled back in. The answer
 // is the page with its note or refusal.
 func (u *UI) backupsSetSecret(w http.ResponseWriter, r *http.Request, q *request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
 	name := formValue(r, "name")
 	err := u.svc.SetBackupSecret(r.Context(), u.actor(q), name, r.PostFormValue("value"))
 	n := pages.Notice{Section: secBackups, Message: "Set the backup password " + name + "."}

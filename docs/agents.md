@@ -1159,10 +1159,13 @@ each request acts on.
 
 From v0.17.1 the web UI does everything the API does, except what only
 machinery, an agent or a credential reveal calls. The Apps page's
-Actions menu deploys a pasted `sheerglass.yaml` (a new app too); an app's
-deploys a new spec of it and runs a one-off command (the run's page
-follows its output). Both preview each service's image now and after,
-and deploy only what the preview showed. In the Resources section each
+Actions menu deploys a pasted `sheerglass.yaml` (a new app too), and an
+app's deploys a new spec of it. A deploy first previews each service's
+image as it runs now and after (changed, added, the same, or removed with
+the domains it stops serving), and deploys only what the preview showed:
+a change to the spec, the images or what runs since then asks for a new
+preview. An app's Actions menu also runs a one-off command (the run's
+page follows its output). In the Resources section each
 row imports into the resource (from a backup; from a node's container or
 directory for the box's owner and operators) and each volume's row
 downloads a file, or a directory as a tar. The Account page renames the
@@ -1539,11 +1542,14 @@ printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box sec
   sidebar of an operator's session; an operator of no organisation lands
   there after signing in): overview, organisations, one organisation,
   accounts and the platform log, plus the three account actions and the
-  operator invite. From v0.17.1 it also grants and revokes nodes
-  (`/platform/nodes`), assigns and unassigns hosts (`/platform/hosts`), and
-  sets a box secret from the overview (write-only, never shown). Each action asks for a reason and shows what it will do
-  before it acts (the invite's link is shown once, in the answer to the
-  confirmation). Anyone else gets 404. An operator invite needs a reason
+  operator invite. Each account action and the invite asks for a reason
+  and shows what it will do before it acts (the invite's link is shown
+  once, in the answer to the confirmation). From v0.17.1 it also grants
+  and revokes nodes (`/platform/nodes`), assigns and unassigns hosts
+  (`/platform/hosts`), and sets a box secret from the overview
+  (write-only, never shown); these ask no reason, as their commands do
+  not, and a revoke or unassign is confirmed with a tick. Anyone else
+  gets 404. An operator invite needs a reason
   everywhere (`invite --platform --reason "..."`, the `reason` of
   `POST /v1/platform/invites`'s body), recorded in `invite.platform.create`.
 - API: `GET /v1/platform/orgs` (`[{"slug","name","members":[{"account","role"}],"apps","usage"}]`;

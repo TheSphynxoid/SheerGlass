@@ -3,8 +3,10 @@ package ui
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -46,11 +48,18 @@ func (u *UI) nodeSources(q *request) bool {
 }
 
 // deployDigest is what a deploy's confirmation carries: the digest of the
-// spec and images the preview showed, so an edit after it is previewed
-// again rather than deployed unseen.
-func deployDigest(specText, images string) string {
-	h := sha256.Sum256([]byte(specText + "\x00" + images))
-	return "sha256:" + hex.EncodeToString(h[:])
+// spec and images posted and of every row of the preview made from them
+// (what runs now included), so an edit after the preview, or a deploy
+// that changed what runs, is previewed again rather than deployed unseen.
+func deployDigest(specText, images string, rows []pages.DeployChangeRow) string {
+	h := sha256.New()
+	for _, part := range []string{specText, images} {
+		fmt.Fprintf(h, "%d:%s", len(part), part)
+	}
+	for _, c := range rows {
+		fmt.Fprintf(h, "|%q %q %q %q %q", c.Service, c.From, c.To, c.Change, strings.Join(c.Domains, ","))
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
 // parseImages reads the images field: one "service=image" per line, blank
@@ -87,11 +96,71 @@ func readDeployForm(r *http.Request) deployForm {
 	return f
 }
 
-// deployPreview is what deploying f would change for app: each service's
-// image now and after, and what stands in its way that can be told here
-// (the service validates the rest when it deploys). now is the app's
-// latest deployment's images (nil for a new app).
-func deployPreview(app string, f deployForm, now map[string]string) *pages.DeployPreview {
+// liveApp is what runs of an app now, as the service's own preview reads
+// it (liveImages): per service, the image of its latest finished
+// deployment, a built one or else its spec's image line; and the domains
+// each exposed service answers on. unknown names the services whose image
+// cannot be told here (their image line is in a spec older than the
+// latest, which the UI does not read). A new app has none of these.
+type liveApp struct {
+	images  map[string]string
+	unknown map[string]bool
+	domains map[string][]string
+}
+
+// liveOf reads app's liveApp; a new app (not found) is the empty one.
+func (u *UI) liveOf(r *http.Request, q *request, app string) (liveApp, error) {
+	l := liveApp{images: map[string]string{}, unknown: map[string]bool{}, domains: map[string][]string{}}
+	d, err := u.svc.App(r.Context(), q.actor, app)
+	if err != nil {
+		var se *api.ServiceError
+		if errors.As(err, &se) && (se.Kind == api.KindNotFound || se.Kind == api.KindInvalid) {
+			return l, nil // a new app (or a name the deploy refuses)
+		}
+		return l, err
+	}
+	for _, x := range d.Exposed {
+		if x.Domain != "" {
+			l.domains[x.Service] = append(l.domains[x.Service], x.Domain)
+		}
+	}
+	i := slices.IndexFunc(d.Deployments, func(dep api.Deployment) bool { return dep.State == api.DeployDone })
+	if i < 0 {
+		return l, nil
+	}
+	done := d.Deployments[i]
+	maps.Copy(l.images, done.Images)
+	// The spec's image lines: those of the latest spec, when it is the
+	// one the finished deployment deployed.
+	lines := map[string]string{}
+	for _, f := range d.Spec {
+		rest, ok := strings.CutPrefix(f.Path, "services.")
+		if !ok {
+			continue
+		}
+		if sn, ok := strings.CutSuffix(rest, ".image"); ok && !strings.Contains(sn, ".") {
+			lines[sn] = f.Value
+		}
+	}
+	for sn, img := range lines {
+		if l.images[sn] != "" {
+			continue
+		}
+		if done.SpecVersion == d.SpecVersion {
+			l.images[sn] = img
+		} else {
+			l.unknown[sn] = true
+		}
+	}
+	return l, nil
+}
+
+// deployPreview is what deploying f would change for app, by the
+// service's rule (deployImages): per service, its image now and after,
+// "changed", "added", "same" or "removed" (the spec drops it, with the
+// domains it stops serving); and what stands in its way that can be told
+// here (the service validates the rest when it deploys).
+func deployPreview(app string, f deployForm, now liveApp) *pages.DeployPreview {
 	pv := &pages.DeployPreview{App: app}
 	sp, err := spec.Parse([]byte(f.spec))
 	if err != nil {
@@ -105,26 +174,41 @@ func deployPreview(app string, f deployForm, now map[string]string) *pages.Deplo
 	if err != nil {
 		pv.Problems = append(pv.Problems, err.Error())
 	}
-	for _, name := range slices.Sorted(func(yield func(string) bool) {
-		for n := range sp.Services {
-			if !yield(n) {
-				return
+	names := map[string]bool{}
+	for sn := range now.images {
+		names[sn] = true
+	}
+	for sn := range now.unknown {
+		names[sn] = true
+	}
+	for sn := range sp.Services {
+		names[sn] = true
+	}
+	for _, sn := range slices.Sorted(maps.Keys(names)) {
+		c := pages.DeployChangeRow{Service: sn, From: now.images[sn]}
+		if now.unknown[sn] {
+			c.From = "not known"
+		}
+		svc, in := sp.Services[sn]
+		if in {
+			if c.To = images[sn]; c.To == "" {
+				c.To = svc.Image
 			}
 		}
-	}) {
-		s := sp.Services[name]
-		row := pages.ImageChangeRow{Service: name, From: now[name], To: images[name]}
-		if row.To == "" {
-			row.To = s.Image
+		switch {
+		case !in:
+			c.Change, c.Domains = "removed", now.domains[sn]
+		case c.To == "":
+			c.Change = "unset"
+			pv.Problems = append(pv.Problems, fmt.Sprintf("%s builds its image: give the image it runs (service=image, by digest), or deploy it with `sheerglass deploy`, which builds and pushes it", sn))
+		case c.From == "":
+			c.Change = "added"
+		case c.To == c.From:
+			c.Change = "same"
+		default:
+			c.Change = "changed"
 		}
-		if row.From == "" {
-			row.From = "—"
-		}
-		if row.To == "" {
-			row.To = "—"
-			pv.Problems = append(pv.Problems, fmt.Sprintf("%s builds its image: give the image it runs (service=image, by digest), or deploy it with `sheerglass deploy`, which builds and pushes it", name))
-		}
-		pv.Changes = append(pv.Changes, row)
+		pv.Changes = append(pv.Changes, c)
 	}
 	for svc := range images {
 		if _, ok := sp.Services[svc]; !ok {
@@ -135,27 +219,41 @@ func deployPreview(app string, f deployForm, now map[string]string) *pages.Deplo
 	return pv
 }
 
-// latestImages are the images of app's latest deployment, nil when it has
-// none (or cannot be read: the preview then shows none).
-func (u *UI) latestImages(r *http.Request, q *request, app string) map[string]string {
-	ds, err := u.svc.Deployments(r.Context(), q.actor, app, 1)
-	if err != nil || len(ds) == 0 {
-		return nil
-	}
-	return ds[0].Images
-}
-
 // deployView is the Deploy dialog for f posted to action, with its preview
 // (or why there is none) and open.
 func (u *UI) deployView(r *http.Request, q *request, action, app string, f deployForm, n *pages.Notice) *pages.DeployDialogView {
 	v := &pages.DeployDialogView{App: app, CSRF: q.csrf(), Action: action, Spec: f.spec, Images: f.images, Notice: n, Open: true}
 	if app != "" {
-		v.Preview = deployPreview(app, f, u.latestImages(r, q, app))
+		now, err := u.liveOf(r, q, app)
+		if err != nil {
+			// What runs cannot be told: no preview to confirm.
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
+			v.Preview = &pages.DeployPreview{App: app, Problems: []string{"what runs now could not be read, so there is no preview to confirm; try again"}}
+			return v
+		}
+		v.Preview = deployPreview(app, f, now)
 		if len(v.Preview.Problems) == 0 {
-			v.Preview.Digest = deployDigest(f.spec, f.images)
+			v.Preview.Digest = deployDigest(f.spec, f.images, v.Preview.Changes)
 		}
 	}
 	return v
+}
+
+// previewDigest is the digest deployView would offer for f: "" when its
+// preview has problems or cannot be made.
+func (u *UI) previewDigest(r *http.Request, q *request, app string, f deployForm) string {
+	if app == "" {
+		return ""
+	}
+	now, err := u.liveOf(r, q, app)
+	if err != nil {
+		return ""
+	}
+	pv := deployPreview(app, f, now)
+	if len(pv.Problems) > 0 {
+		return ""
+	}
+	return deployDigest(f.spec, f.images, pv.Changes)
 }
 
 // deployApp deploys a new spec of the app (form: spec, images). A post
@@ -167,10 +265,10 @@ func (u *UI) deployApp(w http.ResponseWriter, r *http.Request, q *request) {
 	f := readDeployForm(r) // the form is bounded (maxForm)
 	action := pages.AppDeployPath(app)
 	confirm := formValue(r, "confirm")
-	if confirm == "" || confirm != deployDigest(f.spec, f.images) {
+	if confirm == "" || confirm != u.previewDigest(r, q, app, f) {
 		var n *pages.Notice
 		if confirm != "" {
-			n = &pages.Notice{Section: pages.SecDeploy, Error: true, Word: "Changed", Message: "The spec or images changed since the preview, so nothing was deployed. Check the new preview."}
+			n = &pages.Notice{Section: pages.SecDeploy, Error: true, Word: "Changed", Message: "The spec, the images or what runs changed since the preview, so nothing was deployed. Check the new preview."}
 		}
 		p, err := u.appProps(r, q, app, pages.SecDeployments)
 		if err != nil {
@@ -221,10 +319,10 @@ func (u *UI) deployNew(w http.ResponseWriter, r *http.Request, q *request) {
 		}
 		u.appsPageWith(w, r, q, code, v)
 	}
-	if f.app == "" || confirm == "" || confirm != deployDigest(f.spec, f.images) {
+	if f.app == "" || confirm == "" || confirm != u.previewDigest(r, q, f.app, f) {
 		var n *pages.Notice
 		if confirm != "" && f.app != "" {
-			n = &pages.Notice{Section: pages.SecDeploy, Error: true, Word: "Changed", Message: "The spec or images changed since the preview, so nothing was deployed. Check the new preview."}
+			n = &pages.Notice{Section: pages.SecDeploy, Error: true, Word: "Changed", Message: "The spec, the images or what runs changed since the preview, so nothing was deployed. Check the new preview."}
 		}
 		again(http.StatusOK, n)
 		return
@@ -327,22 +425,6 @@ func (u *UI) importResource(w http.ResponseWriter, r *http.Request, q *request) 
 // the write fails (and the node's upload with it).
 const copyIdle = 2 * time.Minute
 
-// copyWriter flushes each chunk to the browser as it arrives, with a write
-// deadline of copyIdle from each write.
-type copyWriter struct {
-	w  http.ResponseWriter
-	rc *http.ResponseController
-}
-
-func (c copyWriter) Write(p []byte) (int, error) {
-	_ = c.rc.SetWriteDeadline(time.Now().Add(copyIdle))
-	n, err := c.w.Write(p)
-	if err == nil {
-		err = c.rc.Flush()
-	}
-	return n, err
-}
-
 // copyName is the download's file name: the path's last element for a
 // file, the volume (and path) with .tar for a directory, kept to safe
 // characters.
@@ -390,7 +472,7 @@ func (u *UI) copyOut(w http.ResponseWriter, r *http.Request, q *request) {
 		_ = rc.Flush()
 		started = true
 	}
-	err := u.svc.CopyOut(r.Context(), u.actor(q), app, volume, p, 0, copyWriter{w: w, rc: rc}, setKind)
+	err := u.svc.CopyOut(r.Context(), u.actor(q), app, volume, p, 0, api.FlushWriter(w, copyIdle), setKind)
 	switch {
 	case err == nil:
 	case started:

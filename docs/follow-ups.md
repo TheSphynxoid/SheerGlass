@@ -1590,3 +1590,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   (the box owner's organisation), the UI offers it only to an organisation
   reader or an operator, so such a member uses `sheerglass resource
   import`. Fix: ask the service whether the actor may import from a node.
+- **The web UI's deploy preview lists services, not resources.** It shows
+  each service's image now and after (and a dropped service with its
+  domains), read as the service's own preview reads them; a resource's
+  change (a `postgres:` version, a volume dropped) is not listed, and a
+  service whose image line is in a spec older than the latest shows "not
+  known". Fix: a read-only service method returning the deploy's own plan
+  (`deployImages` and resource changes), shared by the UI, the hold and
+  the CLI.

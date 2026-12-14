@@ -144,7 +144,6 @@ func (u *UI) platformUnassignHost(w http.ResponseWriter, r *http.Request, q *req
 // name, value). The value is write-only: no answer, log or audit entry
 // carries it, and the form is never filled back in.
 func (u *UI) platformSetSecret(w http.ResponseWriter, r *http.Request, q *request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
 	name := formValue(r, "name")
 	err := u.svc.SetPlatformSecret(r.Context(), q.actor, name, r.PostFormValue("value"))
 	u.platformAnswer(w, r, q, err, "Set the box secret "+name+".", func(code int, n *pages.Notice) { u.platformOverviewWith(w, r, q, code, n) })

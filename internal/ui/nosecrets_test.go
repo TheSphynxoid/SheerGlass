@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -469,8 +470,9 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
 		// A confirmed deploy the service refuses (a spec of another app; a
 		// name that is no app name).
-		"POST /apps/{app}/deploy": {form: deployConfirmed("name: other\nservices:\n  web:\n    image: nginx:1.27\n", "")},
-		"POST /deploy":            {form: deployConfirmed("name: Not A Name!\nservices:\n  web:\n    image: nginx:1.27\n", "")},
+		"POST /apps/{app}/deploy": {form: deployConfirmed(f, "/apps/galerie/deploy",
+			"name: galerie\nservices:\n  web:\n    image: nginx:1.27\n    size: enormous\n", "")}, // no such size
+		"POST /deploy": {form: deployConfirmed(f, "/deploy", "name: Not A Name!\nservices:\n  web:\n    image: nginx:1.27\n", "")},
 		// A secret typed as an environment value: an unknown service is
 		// refused, and the value is not echoed.
 		"POST /apps/{app}/runs": {form: url.Values{"service": {"nosuch"}, "command": {"true"}, "env": {"TOKEN=" + app}}},
@@ -564,7 +566,28 @@ func (f *secretsFixture) learnShownOnce(t *testing.T, route, what string, s serv
 	return s
 }
 
-// deployConfirmed is a deploy form with its preview's confirmation.
-func deployConfirmed(spec, images string) url.Values {
-	return url.Values{"spec": {spec}, "images": {images}, "confirm": {deployDigest(spec, images)}}
+// deployConfirmed is a deploy form with the confirmation its preview
+// (posted to path) offers; without one when the preview offers none.
+func deployConfirmed(f *secretsFixture, path, spec, images string) url.Values {
+	form := url.Values{"spec": {spec}, "images": {images}}
+	sent := url.Values{"csrf": {f.csrf()}, "spec": {spec}, "images": {images}}
+	req, err := http.NewRequest(http.MethodPost, f.hs.URL+path, strings.NewReader(sent.Encode()))
+	if err != nil {
+		return form
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", f.origin())
+	res, err := f.client.Do(req)
+	if err != nil {
+		return form
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	if m := deployConfirmRe.FindStringSubmatch(string(b)); m != nil {
+		form.Set("confirm", m[1])
+	}
+	return form
 }
+
+// deployConfirmRe finds the Deploy button's confirmation in a preview.
+var deployConfirmRe = regexp.MustCompile(`name="confirm" value="(sha256:[0-9a-f]+)"`)

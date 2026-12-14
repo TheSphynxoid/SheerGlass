@@ -185,8 +185,9 @@ func TestAppPageRenameAction(t *testing.T) {
 	// not rename; a rename is refused.
 	dan := f.account(t, "dan", api.RoleDeployer)
 	f.signInAs(t, dan)
-	if b := getPage(t, f.secretsFixture, "/apps/shop"); strings.Contains(b, `id="app-rename"`) || !strings.Contains(b, `id="app-run"`) {
-		t.Error("a deployer is offered Rename, or not Run a command")
+	if b := getPage(t, f.secretsFixture, "/apps/shop"); strings.Contains(b, `id="app-rename"`) || strings.Contains(b, `id="app-move"`) ||
+		!strings.Contains(b, `id="app-run"`) {
+		t.Error("a deployer is offered Rename or Move, or not Run a command")
 	}
 	if res := f.post(t, "/apps/shop/rename", url.Values{"name": {"perline"}}); res.StatusCode != http.StatusForbidden {
 		t.Errorf("the deployer's rename = %d, want 403", res.StatusCode)

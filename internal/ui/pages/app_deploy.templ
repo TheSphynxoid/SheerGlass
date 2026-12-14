@@ -2,6 +2,7 @@ package pages
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 )
@@ -36,7 +37,7 @@ type DeployDialogView struct {
 // the confirmation sends.
 type DeployPreview struct {
 	App      string
-	Changes  []ImageChangeRow
+	Changes  []DeployChangeRow
 	Problems []string
 	Digest   string
 }
@@ -48,6 +49,30 @@ func deployNameNote(v DeployDialogView) string {
 		return "Its name is the app's: a new app, or a new spec of one you deploy."
 	}
 	return "Its name must be " + v.App + "."
+}
+
+// DeployChangeRow is one service in a deploy's preview: its image now and
+// after, and Change: "changed", "added", "same", "removed" (the spec drops
+// it; Domains are the domains it stops serving) or "unset" (it builds its
+// image and none was given).
+type DeployChangeRow struct {
+	Service, From, To, Change string
+	Domains                   []string
+}
+
+// deployChangeBadge is a preview row's change as a badge.
+func deployChangeBadge(change string) (components.BadgeKind, string) {
+	switch change {
+	case "changed":
+		return components.BadgeAccent, "Changed"
+	case "added":
+		return components.BadgeOK, "Added"
+	case "removed":
+		return components.BadgeWarn, "Removed"
+	case "unset":
+		return components.BadgeErr, "No image"
+	}
+	return components.BadgeNeutral, "Same"
 }
 
 // DeployDialog deploys a pasted sheerglass.yaml: Preview shows what it
@@ -106,14 +131,27 @@ templ deployPreview(pv DeployPreview) {
 						<th scope="col">Service</th>
 						<th scope="col">Now</th>
 						<th scope="col">After</th>
+						<th scope="col">Change</th>
 					</tr>
 				</thead>
 				<tbody>
 					for _, c := range pv.Changes {
-						<tr>
+						<tr data-change={ c.Change }>
 							<td><b>{ c.Service }</b></td>
-							<td><code>{ c.From }</code></td>
-							<td><code>{ c.To }</code></td>
+							<td><code>{ orDash(c.From) }</code></td>
+							<td>
+								if c.Change == "removed" {
+									<span>Removed with its containers</span>
+									if len(c.Domains) > 0 {
+										<span class="cell-muted">{ "; stops serving " + strings.Join(c.Domains, ", ") }</span>
+									}
+								} else {
+									<code>{ orDash(c.To) }</code>
+								}
+							</td>
+							<td>
+								@components.Badge(deployChangeBadge(c.Change))
+							</td>
 						</tr>
 					}
 				</tbody>

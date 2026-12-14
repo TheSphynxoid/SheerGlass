@@ -96,8 +96,18 @@ func TestPlatformHostsAssignRefused(t *testing.T) {
 func TestPlatformSetBoxSecret(t *testing.T) {
 	f := newSecretsFixtureUI(t, nil)
 	const value = "tunnel-t0ken-v4lue-0001"
-	if page := body(t, f.get(t, f.client, "/platform", nil)); !strings.Contains(page, `action="/platform/secrets"`) {
-		t.Fatal("the Platform page offers no box secret")
+	if page := body(t, f.get(t, f.client, "/platform", nil)); !strings.Contains(page, `action="/platform/secrets"`) ||
+		!strings.Contains(page, `<option value="TUNNEL_TOKEN">`) || strings.Contains(page, `<option value="B2_RESTIC_PASSWORD">`) {
+		t.Fatal("the Platform page offers no box secret, or a target's password no backup.self_target names")
+	}
+	// The target backup.self_target names: its password is a box secret,
+	// suggested by the name SetPlatformSecret takes.
+	saveSettings(t, f, map[string]any{"backup.self_target": "b2"})
+	if page := body(t, f.get(t, f.client, "/platform", nil)); !strings.Contains(page, `<option value="B2_RESTIC_PASSWORD">`) {
+		t.Error("the self target's password is not suggested")
+	}
+	if res := f.post(t, "/platform/secrets", url.Values{"name": {"B2_RESTIC_PASSWORD"}, "value": {value}}); res.StatusCode != http.StatusOK {
+		t.Errorf("set the self target's password: %d", res.StatusCode)
 	}
 	res := f.post(t, "/platform/secrets", url.Values{"name": {"TUNNEL_TOKEN"}, "value": {value}})
 	b := body(t, res)
