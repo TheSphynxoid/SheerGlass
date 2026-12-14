@@ -75,6 +75,11 @@ code:
   `TestServiceOnlyInUISvc` keeps `*api.Service` in `UI.svc` alone, which the
   route checks rely on. `TestUINoUnsafe` keeps `unsafe` out of
   `internal/ui`: with it a gate could be written through a pointer.
+- `internal/ui` keeps the UI and the API level. `TestParity` keeps every
+  UI change one the API and the CLI can make; `TestEveryWriteHasAUIRoute`
+  keeps every service write reached by a UI route, or in `uiExempt` as
+  machinery, a credential or an agent-only flow. A new write fails it
+  until the UI does it.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
 - The docs ship inside the binaries (`docs.go` at the root embeds them;
