@@ -52,9 +52,14 @@ runs on an unmounted data root.
 
 ## 2. restic, rsync and registry login
 
-Install restic from the distribution (for example `apt install restic`) or
-from its release binaries, and check it runs: `restic version`. SheerGlass
-runs it from `PATH` (`restic_path` in both configs) and never installs it.
+Install restic 0.16 or later from the distribution (for example
+`apt install restic`) or from its release binaries, and check it runs:
+`restic version`. SheerGlass runs it from `PATH` (`restic_path` in both
+configs) and never installs it. Ubuntu 22.04 ships 0.12 and Debian 12
+ships 0.14: there, take the release binary. An older restic still backs
+up, but without `--retry-lock`, so where nodes (or a node and the control
+plane) share one off-box repository, a backup fails at once while another
+prunes or checks it; the agent logs a warning at start.
 
 Install rsync the same way (`apt install rsync`) and check `rsync --version`.
 The agent runs it for `sheerglass resource import volume`, which copies a
@@ -431,6 +436,17 @@ was, and any other organisation's is `backups/restic-orgs/<organisation id>`. An
 `sftp:` target runs ssh as the user doing the backup: `sheerglass` for the
 state (keys in `/var/lib/sheerglassd/.ssh`), root for volumes and databases
 (`/root/.ssh`). Accept the host key once by hand as each user.
+
+One repository is shared by every resource backed up to its target, and by
+every node (and the control plane) using that target. After each backup a
+resource's old snapshots are forgotten (7 daily, 4 weekly, 6 monthly kept);
+the data they leave unused is pruned once a week per repository, on Sunday
+at 04:00 after the weekly checks (the control plane prunes its target once
+a week too). The weekly check reads a twelfth of the repository's data, a
+different twelfth each week, once per repository whatever the number of
+resources. A command that finds the repository locked by another waits up
+to an hour for it. A resource's size is measured once a week; between
+measurements it grows by what each backup added.
 
 ## 10. Open the UI
 
