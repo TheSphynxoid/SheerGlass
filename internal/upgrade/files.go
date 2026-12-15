@@ -1,10 +1,16 @@
 package upgrade
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"golang.org/x/mod/semver"
+
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 func fileExists(p string) bool {
@@ -183,6 +189,53 @@ func chownLike(ref string, paths ...string) error {
 		}
 		if err := owner.apply(p); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// agentAccessSince is the first release with agent_access.
+const agentAccessSince = "v0.21.0"
+
+// crossesAgentAccess reports whether a rollback that leaves release left
+// for release target must end every agent's access: a release before
+// agentAccessSince reads agent_grants, which the newer releases emptied
+// and no longer keep in step. It holds unless both are known to be on the
+// same side; a version that is not valid semver ("dev", "") counts as on
+// the far side, so an unknown rollback fails closed. A pre-release of
+// agentAccessSince counts as newer when left and as older when the target.
+func crossesAgentAccess(left, target string) bool {
+	if semver.IsValid(target) && semver.Compare(target, agentAccessSince) >= 0 {
+		return false // the target keeps agent_access itself
+	}
+	if semver.IsValid(left) {
+		core := semver.Canonical(left)
+		if pre := semver.Prerelease(core); pre != "" {
+			core = strings.TrimSuffix(core, pre)
+		}
+		if semver.Compare(core, agentAccessSince) < 0 {
+			return false // both before agent access: both read agent_grants
+		}
+	}
+	return true
+}
+
+// failCloseAgents empties agent_grants, refresh_tokens and api_tokens of
+// kind 'agent' in the SQLite file db, in one transaction, and gives any
+// -wal or -shm file it leaves db's owner. It never logs row contents.
+func failCloseAgents(db string) error {
+	if err := store.FailCloseAgents(context.Background(), db); err != nil {
+		return err
+	}
+	owner, err := ownerOf(db)
+	if err != nil {
+		return err
+	}
+	for _, p := range []string{db + "-wal", db + "-shm"} {
+		if fileExists(p) {
+			if err := owner.apply(p); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

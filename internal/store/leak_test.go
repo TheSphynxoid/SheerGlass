@@ -304,7 +304,9 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(err1, s), res(err2, a)}
 		},
 		"DeleteGrant": func(sc *Scoped) []result { return []result{res(sc.DeleteGrant(ctx, "grant-o2"))} },
-		"SetGrantMode": func(sc *Scoped) []result { return []result{res(sc.SetGrantMode(ctx, "grant-o2", ModeAuto, []string{"restart"}))} },
+		"SetGrantMode": func(sc *Scoped) []result {
+			return []result{res(sc.SetGrantMode(ctx, "grant-o2", ModeAuto, []string{"restart"}))}
+		},
 		"RevokeGrants": func(sc *Scoped) []result {
 			n, err := sc.RevokeGrants(ctx, "o2only")
 			return []result{res(err, n)}
