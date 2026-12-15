@@ -7784,6 +7784,250 @@
         "x-sheerglass-class": "private"
       }
     },
+    "/v1/platform/notify/channels": {
+      "get": {
+        "operationId": "BoxChannels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChannelView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The box's notification channels, the operators': service and host, never a URL or secret.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      },
+      "post": {
+        "description": "A webhook's answer carries its signing secret, shown once.",
+        "operationId": "CreateBoxChannel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelCreated"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Add a box notification channel: a Shoutrrr service URL or a signed webhook.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/notify/channels/{name}": {
+      "delete": {
+        "operationId": "DeleteBoxChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove a box channel.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      },
+      "patch": {
+        "operationId": "UpdateBoxChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Rename a box channel, replace its URL, or turn it on or off.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/notify/channels/{name}/secret": {
+      "post": {
+        "operationId": "RotateBoxWebhookSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSecretResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Replace a box webhook channel's signing secret; the new one is shown once.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/notify/channels/{name}/test": {
+      "post": {
+        "operationId": "TestBoxChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelTestResult"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Send a test message through a box channel; the answer is the provider's, redacted.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
     "/v1/platform/orgs": {
       "get": {
         "operationId": "PlatformOrgs",

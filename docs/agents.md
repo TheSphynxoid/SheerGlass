@@ -1478,7 +1478,26 @@ sheerglass platform accounts unlock dana --reason "ticket 42"
 sheerglass platform accounts reset-totp dana --reason "lost phone"
 sheerglass platform audit [--action account.unlock]   # the _platform audit log
 printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box secret; value on stdin
+sheerglass platform notify channels [--json]    # the box's channels: NAME SERVICE SENDS TO STATE, never a URL
+sheerglass platform notify channels add pager --service ntfy < url.txt    # the URL is read from stdin
+sheerglass platform notify channels add hook --service webhook < url.txt  # prints the signing secret once
+sheerglass platform notify channels set pager [--rename ops] [--enable|--disable] [--url < url.txt]
+sheerglass platform notify channels remove pager [--yes]
+sheerglass platform notify channels test pager  # sends a test message, prints the provider's answer
+sheerglass platform notify channels rotate-secret hook   # a webhook's new signing secret, shown once
 ```
+
+- **The box's channels** are where the box's own events go: a node down, a
+  disk filling, a control plane backup failed, a certificate expiring, a
+  release out. Every box event goes to every enabled box channel (no rule
+  applies), and to every operator's inbox. They take the same services,
+  URLs and webhook signature as an organisation's channels (see
+  "Notifications" above), and are apart from them: the default
+  organisation's `notify channels` never lists them, and its members
+  without the operator flag never reach them. Changes are written to the
+  `_platform` log as `platform.notify_channel_add`, `_change`, `_remove`,
+  `_secret` and `_test`. In the web UI they are on the platform's
+  Notifications page.
 
 - All need the operator permission: an operator account's token scoped
   `admin` (a sign-in token of an operator always is; the role still bounds

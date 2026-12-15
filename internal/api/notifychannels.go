@@ -80,14 +80,50 @@ func channelKind(service string) string {
 	return notify.KindShoutrrr
 }
 
-// channelByName is the organisation's channel called name (not a box
-// channel); KindNotFound when there is none.
-func channelByName(ctx context.Context, sc *store.Scoped, name string) (store.NotifyChannel, error) {
-	c, err := sc.NotifyChannelByName(ctx, false, name)
+// channelByName is the channel called name of sc's organisation: of its
+// own channels, or of the box's (box); KindNotFound when there is none.
+// The two sets are apart: a box channel is never found among the
+// organisation's, nor one of the organisation's among the box's.
+func channelByName(ctx context.Context, sc *store.Scoped, box bool, name string) (store.NotifyChannel, error) {
+	c, err := sc.NotifyChannelByName(ctx, box, name)
 	if errors.Is(err, store.ErrNotFound) {
 		return c, serviceErr(KindNotFound, "no channel named %q", name)
 	}
 	return c, err
+}
+
+// channelSet is the channels a write acts on: an organisation's own, or
+// (box) the box's, which are the operators' and kept in the default
+// organisation. sc is a handle on every app of org: the caller's (an
+// organisation's channel) or systemScope's, the caller listed in
+// systemScopeCallers.
+type channelSet struct {
+	sc  *store.Scoped
+	org string
+	box bool
+}
+
+// channelTx runs fn in one transaction on cs's organisation. record
+// appends fn's audit entry in that transaction: an organisation's channel
+// is audited in its log as notify.<action>, a box channel in the platform
+// log as platform.notify_<action> (an organisation's log never shows the
+// operators' channels).
+func (s *Service) channelTx(ctx context.Context, cs channelSet, a Actor,
+	fn func(tx *store.Scoped, record func(action, target string, data map[string]any) error) error) error {
+	if !cs.box {
+		return cs.sc.Tx(ctx, func(tx *store.Scoped) error {
+			return fn(tx, func(action, target string, data map[string]any) error {
+				return s.auditNotify(ctx, tx, a, "", "notify."+action, target, data)
+			})
+		})
+	}
+	return s.st.Tx(ctx, func(st *store.Store) error {
+		return fn(cs.sc.In(st), func(action, target string, data map[string]any) error {
+			_, err := s.log.In(st).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.notify_" + action,
+				Target: target, Data: data})
+			return err
+		})
+	})
 }
 
 // validateChannelURL checks a channel's URL for service, as it is saved,
@@ -120,7 +156,8 @@ func (s *Service) auditNotify(ctx context.Context, tx *store.Scoped, a Actor, ap
 }
 
 // NotifyChannels lists the organisation's channels, by name: their
-// service and redacted host, never a URL or secret.
+// service and redacted host, never a URL or secret. The box's channels
+// are not among them, in the default organisation either.
 func (s *Service) NotifyChannels(ctx context.Context, a Actor) ([]ChannelView, error) {
 	sc, err := s.scope(ctx, a, authz.NotifyRead)
 	if err != nil {
@@ -154,6 +191,11 @@ func (s *Service) CreateChannel(ctx context.Context, a Actor, req ChannelRequest
 	if err := needPerm(a, authz.NotifyManage); err != nil {
 		return ChannelCreated{}, err
 	}
+	return s.createChannel(ctx, a, channelSet{sc: s.systemScope(a.Org), org: a.Org}, req)
+}
+
+// createChannel adds a channel to cs.
+func (s *Service) createChannel(ctx context.Context, a Actor, cs channelSet, req ChannelRequest) (ChannelCreated, error) {
 	if err := checkNotifyName("channel", req.Name); err != nil {
 		return ChannelCreated{}, err
 	}
@@ -164,7 +206,7 @@ func (s *Service) CreateChannel(ctx context.Context, a Actor, req ChannelRequest
 	if webhook && a.IsAgent() {
 		return ChannelCreated{}, errWebhookByAgent
 	}
-	display, err := s.validateChannelURL(ctx, a.Org, req.Service, req.URL)
+	display, err := s.validateChannelURL(ctx, cs.org, req.Service, req.URL)
 	if err != nil {
 		return ChannelCreated{}, err
 	}
@@ -178,9 +220,9 @@ func (s *Service) CreateChannel(ctx context.Context, a Actor, req ChannelRequest
 			return ChannelCreated{}, err
 		}
 	}
-	c := store.NotifyChannel{ID: id, Name: req.Name, Kind: channelKind(req.Service), Service: req.Service, Display: display,
+	c := store.NotifyChannel{ID: id, Name: req.Name, Box: cs.box, Kind: channelKind(req.Service), Service: req.Service, Display: display,
 		Enabled: true, CreatedBy: a.Name, CreatedAt: s.now()}
-	err = s.systemScope(a.Org).Tx(ctx, func(tx *store.Scoped) error {
+	err = s.channelTx(ctx, cs, a, func(tx *store.Scoped, record func(string, string, map[string]any) error) error {
 		if err := tx.PutNotifyChannel(ctx, c); err != nil {
 			return err
 		}
@@ -192,7 +234,7 @@ func (s *Service) CreateChannel(ctx context.Context, a Actor, req ChannelRequest
 				return err
 			}
 		}
-		return s.auditNotify(ctx, tx, a, "", "notify.channel_add", c.Name, map[string]any{"name": c.Name, "service": c.Service})
+		return record("channel_add", c.Name, map[string]any{"name": c.Name, "service": c.Service})
 	})
 	if errors.Is(err, store.ErrExists) {
 		return ChannelCreated{}, serviceErr(KindConflict, "a channel named %q exists", req.Name)
@@ -211,6 +253,11 @@ func (s *Service) UpdateChannel(ctx context.Context, a Actor, name string, req C
 	if err := needPerm(a, authz.NotifyManage); err != nil {
 		return err
 	}
+	return s.updateChannel(ctx, a, channelSet{sc: s.systemScope(a.Org), org: a.Org}, name, req)
+}
+
+// updateChannel changes cs's channel called name.
+func (s *Service) updateChannel(ctx context.Context, a Actor, cs channelSet, name string, req ChannelUpdate) error {
 	if req.Name == nil && req.URL == nil && req.Enabled == nil {
 		return serviceErr(KindInvalid, "nothing to change: give a new name, a URL, or enabled")
 	}
@@ -219,20 +266,19 @@ func (s *Service) UpdateChannel(ctx context.Context, a Actor, name string, req C
 			return err
 		}
 	}
-	sys := s.systemScope(a.Org)
-	cur, err := channelByName(ctx, sys, name)
+	cur, err := channelByName(ctx, cs.sc, cs.box, name)
 	if err != nil {
 		return err
 	}
 	display := ""
 	if req.URL != nil {
-		if display, err = s.validateChannelURL(ctx, a.Org, cur.Service, *req.URL); err != nil {
+		if display, err = s.validateChannelURL(ctx, cs.org, cur.Service, *req.URL); err != nil {
 			return err
 		}
 	}
 	data := map[string]any{"name": cur.Name, "service": cur.Service}
-	err = sys.Tx(ctx, func(tx *store.Scoped) error {
-		c, err := channelByName(ctx, tx, name)
+	err = s.channelTx(ctx, cs, a, func(tx *store.Scoped, record func(string, string, map[string]any) error) error {
+		c, err := channelByName(ctx, tx, cs.box, name)
 		if err != nil {
 			return err
 		}
@@ -257,7 +303,7 @@ func (s *Service) UpdateChannel(ctx context.Context, a Actor, name string, req C
 		if err := tx.PutNotifyChannel(ctx, c); err != nil {
 			return err
 		}
-		return s.auditNotify(ctx, tx, a, "", "notify.channel_change", cur.Name, data)
+		return record("channel_change", cur.Name, data)
 	})
 	if errors.Is(err, store.ErrExists) {
 		return serviceErr(KindConflict, "a channel named %q exists", *req.Name)
@@ -276,23 +322,32 @@ func (s *Service) DeleteChannel(ctx context.Context, a Actor, name string) error
 	if err != nil {
 		return err
 	}
-	return sc.Tx(ctx, func(tx *store.Scoped) error {
-		c, err := channelByName(ctx, tx, name)
+	return s.deleteChannel(ctx, a, channelSet{sc: sc, org: a.Org}, name)
+}
+
+// deleteChannel removes cs's channel called name and its secrets. No rule
+// sends to a box channel (every box event goes to every box channel), so
+// only an organisation's channel is checked against the rules.
+func (s *Service) deleteChannel(ctx context.Context, a Actor, cs channelSet, name string) error {
+	return s.channelTx(ctx, cs, a, func(tx *store.Scoped, record func(string, string, map[string]any) error) error {
+		c, err := channelByName(ctx, tx, cs.box, name)
 		if err != nil {
 			return err
 		}
-		rules, err := tx.NotifyRules(ctx)
-		if err != nil {
-			return err
-		}
-		var users []string
-		for _, r := range rules {
-			if slices.Contains(r.Channels, c.ID) {
-				users = append(users, r.Name)
+		if !cs.box {
+			rules, err := tx.NotifyRules(ctx)
+			if err != nil {
+				return err
 			}
-		}
-		if len(users) > 0 {
-			return serviceErr(KindConflict, "channel %q is used by the rules %s: take it out of them first", c.Name, strings.Join(users, ", "))
+			var users []string
+			for _, r := range rules {
+				if slices.Contains(r.Channels, c.ID) {
+					users = append(users, r.Name)
+				}
+			}
+			if len(users) > 0 {
+				return serviceErr(KindConflict, "channel %q is used by the rules %s: take it out of them first", c.Name, strings.Join(users, ", "))
+			}
 		}
 		if err := tx.DeleteNotifyChannel(ctx, c.ID); err != nil {
 			return err
@@ -302,7 +357,7 @@ func (s *Service) DeleteChannel(ctx context.Context, a Actor, name string) error
 				return err
 			}
 		}
-		return s.auditNotify(ctx, tx, a, "", "notify.channel_remove", c.Name, map[string]any{"name": c.Name, "service": c.Service})
+		return record("channel_remove", c.Name, map[string]any{"name": c.Name, "service": c.Service})
 	})
 }
 
@@ -316,12 +371,18 @@ func (s *Service) RotateWebhookSecret(ctx context.Context, a Actor, name string)
 	if err := needPerm(a, authz.NotifyManage); err != nil {
 		return "", err
 	}
+	return s.rotateWebhookSecret(ctx, a, channelSet{sc: s.systemScope(a.Org), org: a.Org}, name)
+}
+
+// rotateWebhookSecret replaces the signing secret of cs's webhook called
+// name.
+func (s *Service) rotateWebhookSecret(ctx context.Context, a Actor, cs channelSet, name string) (string, error) {
 	secret, err := newWebhookSecret()
 	if err != nil {
 		return "", err
 	}
-	err = s.systemScope(a.Org).Tx(ctx, func(tx *store.Scoped) error {
-		c, err := channelByName(ctx, tx, name)
+	err = s.channelTx(ctx, cs, a, func(tx *store.Scoped, record func(string, string, map[string]any) error) error {
+		c, err := channelByName(ctx, tx, cs.box, name)
 		if err != nil {
 			return err
 		}
@@ -331,7 +392,7 @@ func (s *Service) RotateWebhookSecret(ctx context.Context, a Actor, name string)
 		if err := s.vault.Set(ctx, tx, notifyVaultApp, channelSigningName(c.ID), secret, a.Name); err != nil {
 			return err
 		}
-		return s.auditNotify(ctx, tx, a, "", "notify.channel_secret", c.Name, map[string]any{"name": c.Name, "service": c.Service})
+		return record("channel_secret", c.Name, map[string]any{"name": c.Name, "service": c.Service})
 	})
 	if err != nil {
 		return "", err
@@ -349,35 +410,48 @@ func (s *Service) TestChannel(ctx context.Context, a Actor, name string) (Channe
 	if err := needPerm(a, authz.NotifyManage); err != nil {
 		return ChannelTestResult{}, err
 	}
-	sys := s.systemScope(a.Org)
-	c, err := channelByName(ctx, sys, name)
+	return s.testChannel(ctx, a, channelSet{sc: s.systemScope(a.Org), org: a.Org}, name)
+}
+
+// testChannel sends a test message through cs's channel called name.
+func (s *Service) testChannel(ctx context.Context, a Actor, cs channelSet, name string) (ChannelTestResult, error) {
+	c, err := channelByName(ctx, cs.sc, cs.box, name)
 	if err != nil {
 		return ChannelTestResult{}, err
 	}
-	t := notify.Target{Kind: c.Kind, Service: c.Service, Org: a.Org}
-	if t.URL, err = s.vault.Resolve(ctx, sys, notifyVaultApp, channelURLName(c.ID)); err != nil {
+	t := notify.Target{Kind: c.Kind, Service: c.Service, Org: cs.org}
+	if t.URL, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelURLName(c.ID)); err != nil {
 		return ChannelTestResult{}, err
 	}
 	if c.Kind == notify.KindWebhook {
-		if t.Secret, err = s.vault.Resolve(ctx, sys, notifyVaultApp, channelSigningName(c.ID)); err != nil {
+		if t.Secret, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelSigningName(c.ID)); err != nil {
 			return ChannelTestResult{}, err
 		}
 	}
-	snap, err := s.snapshot(ctx, a.Org)
+	snap, err := s.snapshot(ctx, cs.org)
 	if err != nil {
 		return ChannelTestResult{}, err
 	}
-	orgName := a.Org
-	if o, err := s.st.Org(ctx, a.Org); err == nil && o.Name != "" {
-		orgName = o.Name
+	e := notify.Event{Kind: "notify.test", Severity: notify.Info, Subject: c.Name, Title: testChannelTitle, At: s.now()}
+	// A box channel's message is the box's (no organisation's name), as
+	// its events will be.
+	orgName, action, logOrg := "", "platform.notify_channel_test", platformOrg
+	if cs.box {
+		e.Box = true
+		e.Body = "The channel " + c.Name + " works: SheerGlass sends the box's notifications to operators through it."
+	} else {
+		e.Org = cs.org
+		e.Body = "The channel " + c.Name + " works: SheerGlass sends this organisation's notifications through it."
+		orgName, action, logOrg = cs.org, "notify.channel_test", cs.org
+		if o, err := s.st.Org(ctx, cs.org); err == nil && o.Name != "" {
+			orgName = o.Name
+		}
 	}
-	e := notify.Event{Kind: "notify.test", Severity: notify.Info, Org: a.Org, Subject: c.Name, Title: testChannelTitle,
-		Body: "The channel " + c.Name + " works: SheerGlass sends this organisation's notifications through it.", At: s.now()}
 	o := s.notifySenders(snap).Send(ctx, t, e, notify.Render(e, orgName))
 	res := ChannelTestResult{OK: o.OK, Status: o.Status, Answer: o.Detail}
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "notify.channel_test", Target: c.Name,
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: logOrg, Actor: a.Name, Action: action, Target: c.Name,
 		Data: map[string]any{"name": c.Name, "service": c.Service, "ok": o.OK, "status": o.Status}}); err != nil {
-		log.Printf("sheerglassd: api: audit notify.channel_test %s: %v", c.Name, err)
+		log.Printf("sheerglassd: api: audit %s %s: %v", action, c.Name, err)
 	}
 	return res, nil
 }

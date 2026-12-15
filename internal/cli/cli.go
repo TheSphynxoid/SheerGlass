@@ -122,6 +122,14 @@ commands:
                                  (a lost device: ends its sessions and tokens; it sets TOTP up again)
   platform secret set <NAME>     (operators: one of the box's own secrets; the value is read from stdin)
   platform audit [--action A]    (operators: the platform audit log)
+  platform notify channels [--json]
+                                 (operators: the box's channels; every box event goes to each)
+  platform notify channels add <name> --service S
+                                 (as notify channels add, for the box)
+  platform notify channels set <name> [--rename N] [--enable|--disable] [--url]
+  platform notify channels remove <name> [--yes]
+  platform notify channels test <name>
+  platform notify channels rotate-secret <name>
   backup list [--json]
   backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
   backup run <app>/<resource>

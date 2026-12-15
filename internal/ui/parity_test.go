@@ -128,6 +128,19 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/platform/hosts/{host}", APIHandler: "handleUnassignHost", CLI: "platform hosts unassign"},
 	{UIRoute: "POST /platform/secrets", UIHandler: "platformSetSecret", ServiceMethod: "SetPlatformSecret",
 		APIRoute: "PUT /v1/platform/secrets/{name}", APIHandler: "handleSetPlatformSecret", CLI: "platform secret set"},
+	// The box's channels. In this order for the no-secrets sweep, whose
+	// sample path names the seeded box webhook ops: it is changed, tested
+	// and given a new secret, then removed.
+	{UIRoute: "POST /platform/notify/channels", UIHandler: "platformCreateChannel", ServiceMethod: "CreateBoxChannel",
+		APIRoute: "POST /v1/platform/notify/channels", APIHandler: "handleCreateBoxChannel", CLI: "platform notify channels add"},
+	{UIRoute: "POST /platform/notify/channels/{name}", UIHandler: "platformUpdateChannel", ServiceMethod: "UpdateBoxChannel",
+		APIRoute: "PATCH /v1/platform/notify/channels/{name}", APIHandler: "handleUpdateBoxChannel", CLI: "platform notify channels set"},
+	{UIRoute: "POST /platform/notify/channels/{name}/test", UIHandler: "platformTestChannel", ServiceMethod: "TestBoxChannel",
+		APIRoute: "POST /v1/platform/notify/channels/{name}/test", APIHandler: "handleTestBoxChannel", CLI: "platform notify channels test"},
+	{UIRoute: "POST /platform/notify/channels/{name}/secret", UIHandler: "platformRotateWebhookSecret", ServiceMethod: "RotateBoxWebhookSecret",
+		APIRoute: "POST /v1/platform/notify/channels/{name}/secret", APIHandler: "handleRotateBoxWebhookSecret", CLI: "platform notify channels rotate-secret"},
+	{UIRoute: "POST /platform/notify/channels/{name}/delete", UIHandler: "platformDeleteChannel", ServiceMethod: "DeleteBoxChannel",
+		APIRoute: "DELETE /v1/platform/notify/channels/{name}", APIHandler: "handleDeleteBoxChannel", CLI: "platform notify channels remove"},
 	{UIRoute: "POST /account/totp/rotate", UIHandler: "rotateTOTP", ServiceMethod: "RotateTOTP",
 		APIRoute: "POST /v1/account/totp/rotate", APIHandler: "handleRotateTOTP", CLI: "account rotate-totp"},
 	{UIRoute: "POST /account/totp/rotate/confirm", UIHandler: "confirmRotateTOTP", ServiceMethod: "ConfirmRotateTOTP",
@@ -261,6 +274,13 @@ var parityForm = map[string]url.Values{
 	"POST /platform/hosts/{host}/unassign": {"confirm": {"yes"}},
 	// Not a box secret: refused, and the value is not echoed.
 	"POST /platform/secrets": {"name": {"NOT_A_BOX_SECRET"}, "value": {"platform-v4lue-0001"}},
+	// A new box channel whose URL carries a token the sweep knows (the
+	// htmx post is refused: the name is taken); the seeded box webhook ops
+	// turned on, tested, given a new secret (shown once), then removed.
+	"POST /platform/notify/channels":               {"service": {"generic"}, "name": {"pager"}, "url": {"generic://hooks.example.net/typed-b0x-t0ken-0008"}},
+	"POST /platform/notify/channels/{name}":        {"enabled": {"on"}},
+	"POST /platform/notify/channels/{name}/secret": {"confirm": {"yes"}},
+	"POST /platform/notify/channels/{name}/delete": {"confirm": {"yes"}},
 	// A new channel whose URL carries a token the sweep knows (the htmx
 	// post is refused: the name is taken); the seeded webhook ops
 	// turned on, tested, given a new secret (shown once), then removed

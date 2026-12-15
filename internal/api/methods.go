@@ -266,6 +266,16 @@ var methodTable = map[string]methodDecl{
 	"UnassignHost":  {check: operatorCheck(), risk: always("take a hostname from an organisation"), notForAgents: "unassign hostnames"},
 	// The box's containers of every organisation.
 	"PlatformPS": {check: operatorCheck(), risk: notRisky, reads: true},
+	// The box's notification channels, the operators' (the default
+	// organisation's box channels). A channel write's body may carry its
+	// URL, masked in any hold as an organisation's is; a webhook secret is
+	// never minted for an agent.
+	"BoxChannels":            {check: operatorCheck(), risk: notRisky, reads: true},
+	"CreateBoxChannel":       {check: operatorCheck(), risk: channelRule("add a box notification channel")},
+	"UpdateBoxChannel":       {check: operatorCheck(), risk: channelRule("change a box notification channel")},
+	"DeleteBoxChannel":       {check: operatorCheck(), risk: always("remove a box notification channel")},
+	"RotateBoxWebhookSecret": {check: operatorCheck(), risk: always("replace a box webhook secret"), notForAgents: "mint a webhook secret"},
+	"TestBoxChannel":         {check: operatorCheck(), risk: notRisky},
 	// The box's own platform secrets: the tunnel token and the self-backup
 	// target's password.
 	"SetPlatformSecret": {check: operatorCheck(), risk: setPlatformSecretRule},

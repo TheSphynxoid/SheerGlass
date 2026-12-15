@@ -67,18 +67,7 @@ func (u *UI) notifyPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 	}
 	p.CanRules = p.CanChannels || len(p.Apps) > 0
-	for _, c := range cs {
-		state := "On"
-		if !c.Enabled {
-			state = "Off"
-			if c.DisabledReason != "" {
-				state = "Off: " + c.DisabledReason
-			}
-		}
-		p.Channels = append(p.Channels, pages.ChannelRow{Name: c.Name, Service: c.Service, Display: c.Display, State: state,
-			Enabled: c.Enabled, Webhook: c.Service == notify.KindWebhook, CreatedBy: c.CreatedBy, Created: stamp(c.CreatedAt, "")})
-		p.ChannelNames = append(p.ChannelNames, c.Name)
-	}
+	p.Channels, p.ChannelNames = channelRows(cs)
 	for _, rl := range rs {
 		change := p.CanChannels || len(rl.Apps) > 0
 		for _, a := range rl.Apps {
@@ -88,6 +77,74 @@ func (u *UI) notifyPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 			Roles: rl.Roles, Channels: rl.Channels, Email: rl.Email, Enabled: rl.Enabled, CanChange: change})
 	}
 	render(w, r, code, pages.Notify(p))
+}
+
+// channelRows are the channels' rows and names, for a channels panel.
+func channelRows(cs []api.ChannelView) ([]pages.ChannelRow, []string) {
+	var rows []pages.ChannelRow
+	var names []string
+	for _, c := range cs {
+		state := "On"
+		if !c.Enabled {
+			state = "Off"
+			if c.DisabledReason != "" {
+				state = "Off: " + c.DisabledReason
+			}
+		}
+		rows = append(rows, pages.ChannelRow{Name: c.Name, Service: c.Service, Display: c.Display, State: state,
+			Enabled: c.Enabled, Webhook: c.Service == notify.KindWebhook, CreatedBy: c.CreatedBy, Created: stamp(c.CreatedAt, "")})
+		names = append(names, c.Name)
+	}
+	return rows, names
+}
+
+// channelRequestForm is a new channel's form (service, name, url).
+func channelRequestForm(r *http.Request) api.ChannelRequest {
+	return api.ChannelRequest{Name: formValue(r, "name"), Service: formValue(r, "service"), URL: strings.TrimSpace(r.PostFormValue("url"))}
+}
+
+// channelUpdateForm is a channel's change form for the channel called
+// name: a new name, a URL (when one is typed), enabled (on or off).
+func channelUpdateForm(r *http.Request, name string) api.ChannelUpdate {
+	var req api.ChannelUpdate
+	if n := formValue(r, "rename"); n != "" && n != name {
+		req.Name = &n
+	}
+	if v := strings.TrimSpace(r.PostFormValue("url")); v != "" {
+		req.URL = &v
+	}
+	switch formValue(r, "enabled") {
+	case "on":
+		on := true
+		req.Enabled = &on
+	case "off":
+		off := false
+		req.Enabled = &off
+	}
+	return req
+}
+
+// channelCreatedAnswer is the answer to a new channel: its note, and a
+// webhook's secret, once (the answer is then uncached).
+func channelCreatedAnswer(w http.ResponseWriter, out api.ChannelCreated) notifyAnswer {
+	ans := notifyAnswer{notice: notifyNote("Added the channel " + out.Channel.Name + " (" + out.Channel.Display + ").")}
+	if out.WebhookSecret != "" {
+		ans.secret = &pages.NewWebhookSecret{Name: out.Channel.Name, Secret: out.WebhookSecret}
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	return ans
+}
+
+// rotatedAnswer is the answer to a replaced webhook secret, shown once.
+func rotatedAnswer(w http.ResponseWriter, name, secret string) notifyAnswer {
+	w.Header().Set("Cache-Control", "no-store")
+	return notifyAnswer{notice: notifyNote("Replaced the signing secret of " + name + "."),
+		secret: &pages.NewWebhookSecret{Name: name, Secret: secret}}
+}
+
+// testAnswer is the answer to a test message: the provider's answer.
+func testAnswer(name string, res api.ChannelTestResult) notifyAnswer {
+	return notifyAnswer{test: &pages.ChannelTestRow{Name: name, OK: res.OK, Status: res.Status, Answer: res.Answer}}
 }
 
 // notifyRefused answers a refused post: the page with its refusal.
@@ -108,40 +165,19 @@ func confirmed(r *http.Request, what string) error {
 // createChannel adds a channel from the form (service, name, url). The URL
 // is never put back in the form; a webhook's secret is shown once.
 func (u *UI) createChannel(w http.ResponseWriter, r *http.Request, q *request) {
-	req := api.ChannelRequest{Name: formValue(r, "name"), Service: formValue(r, "service"), URL: strings.TrimSpace(r.PostFormValue("url"))}
-	out, err := u.svc.CreateChannel(r.Context(), u.actor(q), req)
+	out, err := u.svc.CreateChannel(r.Context(), u.actor(q), channelRequestForm(r))
 	if err != nil {
 		u.notifyRefused(w, r, q, err)
 		return
 	}
-	ans := notifyAnswer{notice: notifyNote("Added the channel " + out.Channel.Name + " (" + out.Channel.Display + ").")}
-	if out.WebhookSecret != "" {
-		ans.secret = &pages.NewWebhookSecret{Name: out.Channel.Name, Secret: out.WebhookSecret}
-		w.Header().Set("Cache-Control", "no-store")
-	}
-	u.notifyPageWith(w, r, q, http.StatusOK, ans)
+	u.notifyPageWith(w, r, q, http.StatusOK, channelCreatedAnswer(w, out))
 }
 
 // updateChannel renames a channel, replaces its URL (when one is typed),
 // or turns it on or off (enabled: on or off).
 func (u *UI) updateChannel(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("name")
-	var req api.ChannelUpdate
-	if n := formValue(r, "rename"); n != "" && n != name {
-		req.Name = &n
-	}
-	if v := strings.TrimSpace(r.PostFormValue("url")); v != "" {
-		req.URL = &v
-	}
-	switch formValue(r, "enabled") {
-	case "on":
-		on := true
-		req.Enabled = &on
-	case "off":
-		off := false
-		req.Enabled = &off
-	}
-	if err := u.svc.UpdateChannel(r.Context(), u.actor(q), name, req); err != nil {
+	if err := u.svc.UpdateChannel(r.Context(), u.actor(q), name, channelUpdateForm(r, name)); err != nil {
 		u.notifyRefused(w, r, q, err)
 		return
 	}
@@ -169,7 +205,7 @@ func (u *UI) testChannel(w http.ResponseWriter, r *http.Request, q *request) {
 		u.notifyRefused(w, r, q, err)
 		return
 	}
-	u.notifyPageWith(w, r, q, http.StatusOK, notifyAnswer{test: &pages.ChannelTestRow{Name: name, OK: res.OK, Status: res.Status, Answer: res.Answer}})
+	u.notifyPageWith(w, r, q, http.StatusOK, testAnswer(name, res))
 }
 
 // rotateWebhookSecret replaces a webhook's secret, after the box was
@@ -185,9 +221,7 @@ func (u *UI) rotateWebhookSecret(w http.ResponseWriter, r *http.Request, q *requ
 		u.notifyRefused(w, r, q, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	u.notifyPageWith(w, r, q, http.StatusOK, notifyAnswer{notice: notifyNote("Replaced the signing secret of " + name + "."),
-		secret: &pages.NewWebhookSecret{Name: name, Secret: secret}})
+	u.notifyPageWith(w, r, q, http.StatusOK, rotatedAnswer(w, name, secret))
 }
 
 // ruleRequest is a rule form: one checkbox per kind, severity, app, role

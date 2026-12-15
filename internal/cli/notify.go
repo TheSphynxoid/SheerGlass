@@ -18,29 +18,51 @@ func (c *CLI) notify(ctx context.Context, args []string) error {
 	}
 	switch args[0] {
 	case "channels":
-		return c.notifyChannels(ctx, args[1:])
+		return c.notifyChannels(ctx, orgChannelCmds, args[1:])
 	case "rules":
 		return c.notifyRules(ctx, args[1:])
 	}
 	return errors.New("usage: sheerglass " + notifyUsage)
 }
 
-func (c *CLI) notifyChannels(ctx context.Context, args []string) error {
+// channelCmds is the set of channels the channel commands act on: the
+// organisation's (notify channels) or the box's (platform notify
+// channels), each through its own routes.
+type channelCmds struct {
+	cmd    string // the command's path: "notify channels"
+	list   func(*api.Client, context.Context) ([]api.ChannelView, error)
+	create func(*api.Client, context.Context, api.ChannelRequest) (api.ChannelCreated, error)
+	update func(*api.Client, context.Context, string, api.ChannelUpdate) error
+	remove func(*api.Client, context.Context, string) error
+	test   func(*api.Client, context.Context, string) (api.ChannelTestResult, error)
+	rotate func(*api.Client, context.Context, string) (string, error)
+}
+
+var (
+	orgChannelCmds = channelCmds{cmd: "notify channels", list: (*api.Client).NotifyChannels, create: (*api.Client).CreateChannel,
+		update: (*api.Client).UpdateChannel, remove: (*api.Client).DeleteChannel, test: (*api.Client).TestChannel,
+		rotate: (*api.Client).RotateWebhookSecret}
+	boxChannelCmds = channelCmds{cmd: "platform notify channels", list: (*api.Client).BoxChannels, create: (*api.Client).CreateBoxChannel,
+		update: (*api.Client).UpdateBoxChannel, remove: (*api.Client).DeleteBoxChannel, test: (*api.Client).TestBoxChannel,
+		rotate: (*api.Client).RotateBoxWebhookSecret}
+)
+
+func (c *CLI) notifyChannels(ctx context.Context, k channelCmds, args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "add":
-			return c.notifyChannelAdd(ctx, args[1:])
+			return c.notifyChannelAdd(ctx, k, args[1:])
 		case "set":
-			return c.notifyChannelSet(ctx, args[1:])
+			return c.notifyChannelSet(ctx, k, args[1:])
 		case "remove":
-			return c.notifyChannelRemove(ctx, args[1:])
+			return c.notifyChannelRemove(ctx, k, args[1:])
 		case "test":
-			return c.notifyChannelTest(ctx, args[1:])
+			return c.notifyChannelTest(ctx, k, args[1:])
 		case "rotate-secret":
-			return c.notifyChannelRotate(ctx, args[1:])
+			return c.notifyChannelRotate(ctx, k, args[1:])
 		}
 	}
-	f := c.newFlags("notify channels", "notify channels [--json]")
+	f := c.newFlags(k.cmd, k.cmd+" [--json]")
 	jsonOut := f.Bool("json", false, "print JSON")
 	pos, err := f.parse(args)
 	if err != nil {
@@ -53,7 +75,7 @@ func (c *CLI) notifyChannels(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	cs, err := cl.NotifyChannels(ctx)
+	cs, err := k.list(cl, ctx)
 	if err != nil {
 		return err
 	}
@@ -77,8 +99,8 @@ func (c *CLI) notifyChannels(ctx context.Context, args []string) error {
 
 // notifyChannelAdd adds a channel; its URL is read from stdin, never from
 // the arguments. A webhook's secret is printed once.
-func (c *CLI) notifyChannelAdd(ctx context.Context, args []string) error {
-	f := c.newFlags("notify channels add", "notify channels add <name> --service S (the URL is read from stdin)")
+func (c *CLI) notifyChannelAdd(ctx context.Context, k channelCmds, args []string) error {
+	f := c.newFlags(k.cmd+" add", k.cmd+" add <name> --service S (the URL is read from stdin)")
 	service := f.String("service", "", "webhook, or a Shoutrrr service (slack, discord, ntfy, generic...)")
 	pos, err := f.parse(args)
 	if err != nil {
@@ -95,7 +117,7 @@ func (c *CLI) notifyChannelAdd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := cl.CreateChannel(ctx, api.ChannelRequest{Name: pos[0], Service: *service, URL: u})
+	out, err := k.create(cl, ctx, api.ChannelRequest{Name: pos[0], Service: *service, URL: u})
 	if err != nil {
 		return err
 	}
@@ -109,8 +131,8 @@ func (c *CLI) notifyChannelAdd(ctx context.Context, args []string) error {
 
 // notifyChannelSet renames a channel, replaces its URL (from stdin), or
 // turns it on or off.
-func (c *CLI) notifyChannelSet(ctx context.Context, args []string) error {
-	f := c.newFlags("notify channels set", "notify channels set <name> [--rename N] [--enable|--disable] [--url]")
+func (c *CLI) notifyChannelSet(ctx context.Context, k channelCmds, args []string) error {
+	f := c.newFlags(k.cmd+" set", k.cmd+" set <name> [--rename N] [--enable|--disable] [--url]")
 	rename := f.String("rename", "", "the channel's new name")
 	enable := f.Bool("enable", false, "turn the channel on (and clear its failures)")
 	disable := f.Bool("disable", false, "turn the channel off")
@@ -141,15 +163,15 @@ func (c *CLI) notifyChannelSet(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := cl.UpdateChannel(ctx, pos[0], req); err != nil {
+	if err := k.update(cl, ctx, pos[0], req); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Stdout, "changed channel %s\n", pos[0])
 	return nil
 }
 
-func (c *CLI) notifyChannelRemove(ctx context.Context, args []string) error {
-	f := c.newFlags("notify channels remove", "notify channels remove <name> [--yes]")
+func (c *CLI) notifyChannelRemove(ctx context.Context, k channelCmds, args []string) error {
+	f := c.newFlags(k.cmd+" remove", k.cmd+" remove <name> [--yes]")
 	yes := f.Bool("yes", false, "remove without asking")
 	pos, err := f.parse(args)
 	if err != nil {
@@ -167,7 +189,7 @@ func (c *CLI) notifyChannelRemove(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	if err := cl.DeleteChannel(ctx, pos[0]); err != nil {
+	if err := k.remove(cl, ctx, pos[0]); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Stdout, "removed channel %s\n", pos[0])
@@ -175,8 +197,8 @@ func (c *CLI) notifyChannelRemove(ctx context.Context, args []string) error {
 }
 
 // notifyChannelTest sends a test message and prints the provider's answer.
-func (c *CLI) notifyChannelTest(ctx context.Context, args []string) error {
-	f := c.newFlags("notify channels test", "notify channels test <name>")
+func (c *CLI) notifyChannelTest(ctx context.Context, k channelCmds, args []string) error {
+	f := c.newFlags(k.cmd+" test", k.cmd+" test <name>")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -188,7 +210,7 @@ func (c *CLI) notifyChannelTest(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := cl.TestChannel(ctx, pos[0])
+	res, err := k.test(cl, ctx, pos[0])
 	if err != nil {
 		return err
 	}
@@ -207,8 +229,8 @@ func (c *CLI) notifyChannelTest(ctx context.Context, args []string) error {
 	return ExitError{Code: 1}
 }
 
-func (c *CLI) notifyChannelRotate(ctx context.Context, args []string) error {
-	f := c.newFlags("notify channels rotate-secret", "notify channels rotate-secret <name>")
+func (c *CLI) notifyChannelRotate(ctx context.Context, k channelCmds, args []string) error {
+	f := c.newFlags(k.cmd+" rotate-secret", k.cmd+" rotate-secret <name>")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -220,7 +242,7 @@ func (c *CLI) notifyChannelRotate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	secret, err := cl.RotateWebhookSecret(ctx, pos[0])
+	secret, err := k.rotate(cl, ctx, pos[0])
 	if err != nil {
 		return err
 	}

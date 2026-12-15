@@ -57,6 +57,26 @@ type NotifyProps struct {
 	NewSecret                                      *NewWebhookSecret
 	Test                                           *ChannelTestRow
 	Notice                                         *Notice
+	// ChannelBase is the channels' path ("/notify/channels" when empty;
+	// the box's are under /platform/notify/channels), ChannelNote the
+	// panel's text in place of the organisation's.
+	ChannelBase, ChannelNote string
+}
+
+// channelBase is p's channels' path, without a trailing slash.
+func channelBase(p NotifyProps) string {
+	if p.ChannelBase != "" {
+		return p.ChannelBase
+	}
+	return "/notify/channels"
+}
+
+// channelNote is the channel panel's text.
+func channelNote(p NotifyProps) string {
+	if p.ChannelNote != "" {
+		return p.ChannelNote
+	}
+	return "Where notifications go besides the inbox and email: a Shoutrrr service (Slack, Discord, ntfy...) or a signed webhook. A channel's URL is kept secret: it is never shown again."
 }
 
 // anyOf is a rule's list as the table shows it: "any" when empty.
@@ -102,6 +122,15 @@ func onOff(on bool) string {
 templ Notify(p NotifyProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Notifications", p.Layout.Org)
+		@notifyAnswers(p)
+		@notifyChannels(p)
+		@notifyRules(p)
+	}
+}
+
+// notifyAnswers is what a post's answer shows above the channels: its
+// notice, a webhook's new secret (once), a test's outcome.
+templ notifyAnswers(p NotifyProps) {
 		@SectionNotice(p.Notice, "notify")
 		if p.NewSecret != nil {
 			<div class="token-result" aria-live="polite">
@@ -126,9 +155,6 @@ templ Notify(p NotifyProps) {
 				}
 			</section>
 		}
-		@notifyChannels(p)
-		@notifyRules(p)
-	}
 }
 
 templ notifyChannels(p NotifyProps) {
@@ -144,7 +170,7 @@ templ notifyChannels(p NotifyProps) {
 				</div>
 			}
 		</div>
-		<p class="panel-note">Where notifications go besides the inbox and email: a Shoutrrr service (Slack, Discord, ntfy...) or a signed webhook. A channel's URL is kept secret: it is never shown again.</p>
+		<p class="panel-note">{ channelNote(p) }</p>
 		if len(p.Channels) == 0 {
 			<p class="panel-note">No channel yet.</p>
 		} else {
@@ -198,7 +224,7 @@ templ channelActions(p NotifyProps, i int, c ChannelRow) {
 		@components.ActionItem(rowDialog("channel", i, "delete"), "Remove…")
 	}
 	@components.Dialog(rowDialog("channel", i, "test"), "Send a test through "+c.Name) {
-		<form class="dialog-form" method="post" action={ notifyPath("/notify/channels/", c.Name, "/test") }>
+		<form class="dialog-form" method="post" action={ notifyPath(channelBase(p)+"/", c.Name, "/test") }>
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
 			<p class="modal-note">SheerGlass sends a test message now, even while the channel is off, and shows the answer.</p>
 			@components.DialogButtons(rowDialog("channel", i, "test")) {
@@ -207,7 +233,7 @@ templ channelActions(p NotifyProps, i int, c ChannelRow) {
 		</form>
 	}
 	@components.Dialog(rowDialog("channel", i, "edit"), "Change "+c.Name) {
-		<form class="dialog-form" method="post" action={ notifyPath("/notify/channels/", c.Name, "") }>
+		<form class="dialog-form" method="post" action={ notifyPath(channelBase(p)+"/", c.Name, "") }>
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
 			<label class="field">
 				<span class="label">Name</span>
@@ -236,7 +262,7 @@ templ channelActions(p NotifyProps, i int, c ChannelRow) {
 	}
 	if c.Webhook {
 		@components.Dialog(rowDialog("channel", i, "secret"), "Replace the secret of "+c.Name) {
-			<form class="dialog-form" method="post" action={ notifyPath("/notify/channels/", c.Name, "/secret") }>
+			<form class="dialog-form" method="post" action={ notifyPath(channelBase(p)+"/", c.Name, "/secret") }>
 				<input type="hidden" name="csrf" value={ p.CSRF }/>
 				<p class="modal-note">The old secret stops signing at once: the receiver must check the new one, shown once on the next page.</p>
 				<label class="check">
@@ -250,9 +276,13 @@ templ channelActions(p NotifyProps, i int, c ChannelRow) {
 		}
 	}
 	@components.Dialog(rowDialog("channel", i, "delete"), "Remove "+c.Name) {
-		<form class="dialog-form" method="post" action={ notifyPath("/notify/channels/", c.Name, "/delete") }>
+		<form class="dialog-form" method="post" action={ notifyPath(channelBase(p)+"/", c.Name, "/delete") }>
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
-			<p class="modal-note">A channel a rule sends to is not removed: take it out of the rules first.</p>
+			if p.ChannelBase == "" {
+				<p class="modal-note">A channel a rule sends to is not removed: take it out of the rules first.</p>
+			} else {
+				<p class="modal-note">The box's events stop going to it at once; its URL and secret are deleted.</p>
+			}
 			<label class="check">
 				<input type="checkbox" name="confirm" value="yes" required/>
 				<span>{ "Remove " + c.Name }</span>
@@ -266,7 +296,7 @@ templ channelActions(p NotifyProps, i int, c ChannelRow) {
 
 templ newChannelDialog(p NotifyProps) {
 	@components.Dialog("new-channel", "New channel") {
-		<form class="dialog-form" method="post" action="/notify/channels">
+		<form class="dialog-form" method="post" action={ templ.SafeURL(channelBase(p)) }>
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
 			<label class="field">
 				<span class="label">Service</span>

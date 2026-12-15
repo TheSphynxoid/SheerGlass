@@ -1325,46 +1325,110 @@ func (c *Client) ps(ctx context.Context, path string, f PSFilter) ([]PSRow, erro
 	return out, err
 }
 
+// The channel paths: an organisation's, and the box's (operators').
+const (
+	orgChannelsPath = "/v1/notify/channels"
+	boxChannelsPath = "/v1/platform/notify/channels"
+)
+
 // NotifyChannels lists the organisation's notification channels (never a
 // URL or secret).
 func (c *Client) NotifyChannels(ctx context.Context) ([]ChannelView, error) {
-	var out []ChannelView
-	_, err := c.do(ctx, http.MethodGet, "/v1/notify/channels", c.Token, nil, &out)
-	return out, err
+	return c.channels(ctx, orgChannelsPath)
 }
 
 // CreateChannel adds a channel; a webhook's answer carries its signing
 // secret, shown only here.
 func (c *Client) CreateChannel(ctx context.Context, req ChannelRequest) (ChannelCreated, error) {
-	var out ChannelCreated
-	_, err := c.do(ctx, http.MethodPost, "/v1/notify/channels", c.Token, req, &out)
-	return out, err
+	return c.createChannel(ctx, orgChannelsPath, req)
 }
 
 // UpdateChannel renames a channel, replaces its URL, or turns it on or off.
 func (c *Client) UpdateChannel(ctx context.Context, name string, req ChannelUpdate) error {
-	_, err := c.do(ctx, http.MethodPatch, "/v1/notify/channels/"+seg(name), c.Token, req, nil)
-	return err
+	return c.updateChannel(ctx, orgChannelsPath, name, req)
 }
 
 // DeleteChannel removes a channel no rule sends to.
 func (c *Client) DeleteChannel(ctx context.Context, name string) error {
-	_, err := c.do(ctx, http.MethodDelete, "/v1/notify/channels/"+seg(name), c.Token, nil, nil)
-	return err
+	return c.deleteChannel(ctx, orgChannelsPath, name)
 }
 
 // TestChannel sends a test message through a channel.
 func (c *Client) TestChannel(ctx context.Context, name string) (ChannelTestResult, error) {
-	var out ChannelTestResult
-	_, err := c.do(ctx, http.MethodPost, "/v1/notify/channels/"+seg(name)+"/test", c.Token, nil, &out)
-	return out, err
+	return c.testChannel(ctx, orgChannelsPath, name)
 }
 
 // RotateWebhookSecret replaces a webhook channel's signing secret and
 // returns the new one, shown only here.
 func (c *Client) RotateWebhookSecret(ctx context.Context, name string) (string, error) {
+	return c.rotateWebhookSecret(ctx, orgChannelsPath, name)
+}
+
+// BoxChannels lists the box's notification channels (never a URL or
+// secret). Operator only.
+func (c *Client) BoxChannels(ctx context.Context) ([]ChannelView, error) {
+	return c.channels(ctx, boxChannelsPath)
+}
+
+// CreateBoxChannel adds a box channel; a webhook's answer carries its
+// signing secret, shown only here.
+func (c *Client) CreateBoxChannel(ctx context.Context, req ChannelRequest) (ChannelCreated, error) {
+	return c.createChannel(ctx, boxChannelsPath, req)
+}
+
+// UpdateBoxChannel renames a box channel, replaces its URL, or turns it on
+// or off.
+func (c *Client) UpdateBoxChannel(ctx context.Context, name string, req ChannelUpdate) error {
+	return c.updateChannel(ctx, boxChannelsPath, name, req)
+}
+
+// DeleteBoxChannel removes a box channel.
+func (c *Client) DeleteBoxChannel(ctx context.Context, name string) error {
+	return c.deleteChannel(ctx, boxChannelsPath, name)
+}
+
+// TestBoxChannel sends a test message through a box channel.
+func (c *Client) TestBoxChannel(ctx context.Context, name string) (ChannelTestResult, error) {
+	return c.testChannel(ctx, boxChannelsPath, name)
+}
+
+// RotateBoxWebhookSecret replaces a box webhook's signing secret and
+// returns the new one, shown only here.
+func (c *Client) RotateBoxWebhookSecret(ctx context.Context, name string) (string, error) {
+	return c.rotateWebhookSecret(ctx, boxChannelsPath, name)
+}
+
+func (c *Client) channels(ctx context.Context, base string) ([]ChannelView, error) {
+	var out []ChannelView
+	_, err := c.do(ctx, http.MethodGet, base, c.Token, nil, &out)
+	return out, err
+}
+
+func (c *Client) createChannel(ctx context.Context, base string, req ChannelRequest) (ChannelCreated, error) {
+	var out ChannelCreated
+	_, err := c.do(ctx, http.MethodPost, base, c.Token, req, &out)
+	return out, err
+}
+
+func (c *Client) updateChannel(ctx context.Context, base, name string, req ChannelUpdate) error {
+	_, err := c.do(ctx, http.MethodPatch, base+"/"+seg(name), c.Token, req, nil)
+	return err
+}
+
+func (c *Client) deleteChannel(ctx context.Context, base, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, base+"/"+seg(name), c.Token, nil, nil)
+	return err
+}
+
+func (c *Client) testChannel(ctx context.Context, base, name string) (ChannelTestResult, error) {
+	var out ChannelTestResult
+	_, err := c.do(ctx, http.MethodPost, base+"/"+seg(name)+"/test", c.Token, nil, &out)
+	return out, err
+}
+
+func (c *Client) rotateWebhookSecret(ctx context.Context, base, name string) (string, error) {
 	var out WebhookSecretResponse
-	if _, err := c.do(ctx, http.MethodPost, "/v1/notify/channels/"+seg(name)+"/secret", c.Token, nil, &out); err != nil {
+	if _, err := c.do(ctx, http.MethodPost, base+"/"+seg(name)+"/secret", c.Token, nil, &out); err != nil {
 		return "", err
 	}
 	return out.WebhookSecret, nil

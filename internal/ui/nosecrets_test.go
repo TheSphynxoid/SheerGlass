@@ -83,6 +83,7 @@ var readRoutes = map[string]string{
 	"GET /platform/audit":          "/platform/audit",
 	"GET /platform/nodes":          "/platform/nodes",
 	"GET /platform/hosts":          "/platform/hosts",
+	"GET /platform/notify":         "/platform/notify",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep
@@ -223,6 +224,14 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 		t.Fatalf("add the webhook channel: %v", err)
 	}
 	s.secretValues["webhook secret"] = ch.WebhookSecret
+	// The box's webhook of the same name, its URL with its own token.
+	s.secretValues["box channel url token"] = "b0x-ch4nnel-t0ken-0007"
+	s.secretValues["typed box channel url token"] = "typed-b0x-t0ken-0008"
+	box, err := f.svc.CreateBoxChannel(ctx, op, api.ChannelRequest{Name: "ops", Service: "webhook", URL: hook.URL + "/box/" + s.secretValues["box channel url token"]})
+	if err != nil {
+		t.Fatalf("add the box webhook channel: %v", err)
+	}
+	s.secretValues["box webhook secret"] = box.WebhookSecret
 	// A finished run whose record names a secret, for the sweeps of the run page.
 	now := time.Now()
 	if err := allApps(f.st, fixtureOrg).InsertRun(ctx, store.Run{Org: fixtureOrg, ID: sweepRunID, App: "galerie", Service: "api", Trigger: store.TriggerManual,
@@ -550,6 +559,13 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /notify/rules":                  {form: url.Values{"name": {"bad name!"}, "role": {"owner"}}},
 		"POST /notify/rules/{name}":           {form: url.Values{"role": {"emperor"}}},
 		"POST /notify/rules/{name}/delete":    {path: "/notify/rules/nosuch/delete", form: url.Values{"confirm": {"yes"}}},
+		// The same for the box's channels.
+		"POST /platform/notify/channels": {form: url.Values{"service": {"generic"}, "name": {"lan"},
+			"url": {"generic://10.0.0.7/" + f.secretValues["typed box channel url token"]}}},
+		"POST /platform/notify/channels/{name}":        {form: url.Values{"url": {"https://10.0.0.7/in/" + f.secretValues["typed box channel url token"]}}},
+		"POST /platform/notify/channels/{name}/test":   {path: "/platform/notify/channels/nosuch/test"},
+		"POST /platform/notify/channels/{name}/secret": {path: "/platform/notify/channels/nosuch/secret", form: url.Values{"confirm": {"yes"}}},
+		"POST /platform/notify/channels/{name}/delete": {path: "/platform/notify/channels/nosuch/delete", form: url.Values{"confirm": {"yes"}}},
 	}
 }
 
@@ -558,12 +574,13 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 // invite link. The sweep takes the secret out of that response and learns
 // it, so any later response that carries it fails.
 var shownOnce = map[string]string{
-	mintRoute:                             "minted join token",
-	"POST /tokens":                        "created API token",
-	"POST /members/invite":                "invite link and code",
-	"POST /platform/invites":              "operator invite link and code",
-	"POST /account/totp/rotate":           "new authenticator: setup key and URI",
-	"POST /notify/channels/{name}/secret": "new webhook signing secret",
+	mintRoute:                                      "minted join token",
+	"POST /tokens":                                 "created API token",
+	"POST /members/invite":                         "invite link and code",
+	"POST /platform/invites":                       "operator invite link and code",
+	"POST /account/totp/rotate":                    "new authenticator: setup key and URI",
+	"POST /notify/channels/{name}/secret":          "new webhook signing secret",
+	"POST /platform/notify/channels/{name}/secret": "new box webhook signing secret",
 }
 
 // parityDynamic builds the valid form of a route whose input is good once:

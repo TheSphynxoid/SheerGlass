@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	platformUsage         = "platform orgs | platform nodes [grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit"
+	platformUsage         = "platform orgs | platform nodes [grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit | platform notify channels [add|set|remove|test|rotate-secret] ..."
 	platformAccountsUsage = "platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] [--json] [--reason \"...\"]"
 )
 
@@ -35,6 +35,10 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 		return c.platformAccounts(ctx, args[1:])
 	case "audit":
 		return c.platformAudit(ctx, args[1:])
+	case "notify":
+		if len(args) > 1 && args[1] == "channels" {
+			return c.notifyChannels(ctx, boxChannelCmds, args[2:])
+		}
 	case "secret":
 		return c.secretScoped(ctx, "platform secret", args[1:], (*api.Client).SetPlatformSecret)
 	}

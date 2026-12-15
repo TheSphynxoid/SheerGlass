@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // fakeResolver answers the test's hosts: never real DNS.
@@ -96,5 +97,79 @@ func TestNotifyCLI(t *testing.T) {
 	// The URL is never taken from the arguments.
 	if code := h.run("notify", "channels", "add", "x", "--service", "generic", url); code == 0 {
 		t.Error("a URL in the arguments was accepted")
+	}
+}
+
+// Against a temporary server: an operator's box channels, apart from the
+// organisation's; the URL is read from stdin and shown nowhere, and a
+// webhook's secret is printed once.
+func TestPlatformNotifyCLI(t *testing.T) {
+	h, st := realServerWith(t, func(o *api.Options) {
+		o.NotifyResolver = fakeResolver{"hooks.example.net": "203.0.113.10"}
+	})
+	// olive is a default-organisation owner: refused until an operator.
+	h.cli.Stdin = strings.NewReader("generic://hooks.example.net/x\n")
+	if code := h.run("platform", "notify", "channels", "add", "x", "--service", "generic"); code == 0 {
+		t.Fatal("a non-operator added a box channel")
+	}
+	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE accounts SET operator=1, totp=2 WHERE name='olive'`); err != nil {
+		t.Fatal(err)
+	}
+	const url = "generic://hooks.example.net/b0x-s3cret-t0ken"
+	h.cli.Stdin = strings.NewReader(url + "\n")
+	if code := h.run("platform", "notify", "channels", "add", "ops", "--service", "generic"); code != 0 {
+		t.Fatalf("channels add: exit %d: %s", code, h.stderr)
+	}
+	h.cli.Stdin = strings.NewReader("https://hooks.example.net/hook\n")
+	h.stdout.Reset()
+	if code := h.run("platform", "notify", "channels", "add", "hook", "--service", "webhook"); code != 0 {
+		t.Fatalf("webhook add: exit %d: %s", code, h.stderr)
+	}
+	if !strings.Contains(h.stdout.String(), "It will not be shown again.") {
+		t.Errorf("webhook add = %s", h.stdout)
+	}
+	if code := h.run("platform", "notify", "channels", "set", "ops", "--disable"); code != 0 {
+		t.Fatalf("channels set: exit %d: %s", code, h.stderr)
+	}
+	h.stdout.Reset()
+	if code := h.run("platform", "notify", "channels", "--json"); code != 0 {
+		t.Fatalf("channels --json: exit %d: %s", code, h.stderr)
+	}
+	var cs []api.ChannelView
+	if err := json.Unmarshal(h.stdout.Bytes(), &cs); err != nil || len(cs) != 2 || cs[1].Name != "ops" || cs[1].Enabled {
+		t.Fatalf("channels --json = %s: %v", h.stdout, err)
+	}
+	// The organisation's channels are not the box's.
+	h.stdout.Reset()
+	if code := h.run("notify", "channels", "--json"); code != 0 || strings.Contains(h.stdout.String(), "ops") {
+		t.Errorf("notify channels: exit %d: %s", code, h.stdout)
+	}
+	if code := h.run("notify", "channels", "remove", "ops", "--yes"); code == 0 {
+		t.Error("the organisation's remove found the box's channel")
+	}
+	h.stdout.Reset()
+	if code := h.run("platform", "notify", "channels", "rotate-secret", "hook"); code != 0 ||
+		!strings.Contains(h.stdout.String(), "It will not be shown again.") {
+		t.Errorf("rotate-secret: exit %d: %s %s", code, h.stdout, h.stderr)
+	}
+	if code := h.run("platform", "notify", "channels", "remove", "ops", "--yes"); code != 0 {
+		t.Errorf("channels remove: exit %d: %s", code, h.stderr)
+	}
+	var platform []audit.Entry
+	for _, o := range []string{"_platform", api.DefaultOrg} {
+		es, err := audit.New(st).List(context.Background(), allApps(st, o), audit.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		platform = append(platform, es...)
+	}
+	raw, _ := json.Marshal(platform)
+	for what, s := range map[string]string{"output": h.stdout.String() + h.stderr.String(), "audit": string(raw)} {
+		if strings.Contains(s, "b0x-s3cret-t0ken") {
+			t.Errorf("%s carries the URL: %s", what, s)
+		}
+	}
+	if !strings.Contains(string(raw), "platform.notify_channel_remove") {
+		t.Errorf("no platform.notify_channel_remove entry: %s", raw)
 	}
 }
