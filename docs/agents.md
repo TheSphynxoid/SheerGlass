@@ -1998,8 +1998,9 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   runs every 6 hours: it records the latest published release in
   `/var/lib/sheerglass-update/latest.json`, and the signed list of security
   fixes in `security.json` beside it (`problem` there says why the last check
-  could not bring it up to date). When `latest.json` is missing, older than 10 minutes or names a newer minor than the running one,
-  `sheerglassd` (unprivileged) reads the list of published releases itself
+  could not bring it up to date). When `latest.json` is missing, older than
+  10 minutes or names a newer minor than the running one, `sheerglassd`
+  (unprivileged) reads the list of published releases itself
   and caches the answer 10 minutes. It offers the newest release and, when
   that is of a newer minor, also the newest patch of the running minor; which
   release GitHub marks as latest does not matter. It skips this when
