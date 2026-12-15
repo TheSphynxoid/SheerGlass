@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -104,6 +105,177 @@ func TestApprovedPipeCannotSwapItsSource(t *testing.T) {
 		}
 		if hs, err := allApps(h.st, org).Holds(context.Background(), ""); err != nil || len(hs) != 0 {
 			t.Errorf("%s: %d requests held, %v, want none", body, len(hs), err)
+		}
+	}
+}
+
+// envFields returns the type of every field a JSON object decoded into typ
+// fills from its key "env", in any case, as encoding/json finds them:
+// embedded structs included, and a map's values, which any key may fill.
+// One that another field hides is returned too.
+func envFields(typ reflect.Type) []reflect.Type {
+	var out []reflect.Type
+	seen := map[reflect.Type]bool{}
+	var walk func(reflect.Type)
+	walk = func(typ reflect.Type) {
+		for typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		if typ.Kind() == reflect.Map {
+			out = append(out, typ.Elem())
+			return
+		}
+		if typ.Kind() != reflect.Struct || seen[typ] {
+			return
+		}
+		seen[typ] = true
+		for i := range typ.NumField() {
+			f := typ.Field(i)
+			tag := f.Tag.Get("json")
+			if tag == "-" {
+				continue
+			}
+			name, _, _ := strings.Cut(tag, ",")
+			if f.Anonymous && name == "" {
+				in := f.Type
+				if in.Kind() == reflect.Pointer {
+					in = in.Elem()
+				}
+				if in.Kind() == reflect.Struct {
+					walk(in) // an unexported one's fields are filled too
+					continue
+				}
+			}
+			if !f.IsExported() {
+				continue
+			}
+			if name == "" {
+				name = f.Name
+			}
+			if foldKey(name) == foldKey("env") {
+				out = append(out, f.Type)
+			}
+		}
+	}
+	walk(typ)
+	return out
+}
+
+// decodedAs is, for each request type with its own UnmarshalJSON, the type
+// that method decodes the body into: the one to check.
+var decodedAs = map[reflect.Type]reflect.Type{
+	reflect.TypeFor[TokenRequest](): reflect.TypeFor[tokenRequestWire](),
+}
+
+// badEnv says why typ may not be a route's request type: repeatedKey takes
+// the keys directly inside a body's own "env" for variables, which differ
+// by case, so that object must be exactly a map[string]string. In a struct
+// "From" and "from" are one field, and an approval could be spent on a
+// request other than the one shown. "" when typ is fine.
+func badEnv(typ reflect.Type) string {
+	if wire, ok := decodedAs[typ]; ok {
+		typ = wire
+	}
+	if u := reflect.TypeFor[json.Unmarshaler](); typ.Implements(u) || reflect.PointerTo(typ).Implements(u) {
+		return typ.String() + " decodes itself: name the type it decodes into in decodedAs"
+	}
+	for _, f := range envFields(typ) {
+		if f != reflect.TypeFor[map[string]string]() {
+			return typ.String() + " decodes \"env\" into " + f.String() + ", not map[string]string: repeatedKey (holds.go) " +
+				"takes its keys for variables, so one that repeats in another case would pass"
+		}
+	}
+	return ""
+}
+
+// The guard on repeatedKey's one exception. TestRouteDocsMatchHandlers
+// keeps each route's doc.In the type its handler decodes.
+func TestRequestEnvIsAMapOfVariables(t *testing.T) {
+	n := 0
+	for _, rt := range routeTable {
+		if rt.doc.In == nil {
+			continue
+		}
+		typ := reflect.TypeOf(rt.doc.In)
+		if why := badEnv(typ); why != "" {
+			t.Errorf("%s: %s", rt.pattern, why)
+		}
+		n += len(envFields(typ))
+	}
+	if n == 0 {
+		t.Error("no route's request has an env: the guard looks at nothing")
+	}
+}
+
+type (
+	envStruct   struct{ From string }
+	envNamed    map[string]string
+	envEmbedded struct {
+		Env envStruct `json:"env"`
+	}
+	envDecoder struct{}
+)
+
+func (*envDecoder) UnmarshalJSON([]byte) error { return nil }
+
+func TestBadEnvFindsEveryForm(t *testing.T) {
+	for _, v := range []any{
+		struct {
+			Env envStruct `json:"env"`
+		}{},
+		struct {
+			Env *envStruct `json:"env,omitempty"`
+		}{},
+		struct{ Env envStruct }{},
+		struct{ ENV envStruct }{},
+		struct {
+			Vars envStruct `json:"eNv"`
+		}{},
+		struct {
+			Env envStruct `json:",omitempty"`
+		}{},
+		struct {
+			Env envNamed `json:"env"`
+		}{},
+		struct {
+			Env any `json:"env"`
+		}{},
+		struct {
+			Env json.RawMessage `json:"env"`
+		}{},
+		struct {
+			Env map[string]envStruct `json:"env"`
+		}{},
+		struct {
+			Env []envStruct `json:"env"`
+		}{},
+		struct{ envEmbedded }{},
+		struct{ *envEmbedded }{},
+		&envEmbedded{},
+		map[string]envStruct{},
+		envDecoder{},
+		struct{ envDecoder }{},
+	} {
+		if badEnv(reflect.TypeOf(v)) == "" {
+			t.Errorf("%T passes", v)
+		}
+	}
+	for _, v := range []any{
+		struct {
+			Env map[string]string `json:"env,omitempty"`
+		}{},
+		struct {
+			Env envStruct `json:"-"`
+		}{},
+		struct {
+			Env envStruct `json:"environment"`
+		}{},
+		struct {
+			In struct{ Env envStruct } // not the body's own
+		}{},
+	} {
+		if why := badEnv(reflect.TypeOf(v)); why != "" {
+			t.Errorf("%T: %s", v, why)
 		}
 	}
 }
