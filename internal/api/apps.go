@@ -233,8 +233,9 @@ type redeploy struct {
 	// routes are rewritten whatever the domains before and after.
 	domainChange bool
 	// ci is the queued CI deploy this deploy starts (ciqueue.go): in the
-	// deploy's transaction it must still be queued (errCIStale otherwise),
-	// and it is marked started with the deployment's id; deploy.start
+	// deploy's transaction it must still be queued (errCIStale otherwise)
+	// and the app have no running deployment (errCIWait otherwise), and it
+	// is marked started with the deployment's id; deploy.start
 	// carries the run's provenance.
 	ci *ciStart
 }
@@ -664,6 +665,15 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			}
 			if err != nil {
 				return err
+			}
+			// A person's deploy begun since the queue saw the app idle
+			// is not this one's to supersede: the row waits its turn.
+			latest, err := txs.DeploymentsLimit(ctx, app, 1)
+			if err != nil {
+				return err
+			}
+			if len(latest) > 0 && latest[0].State == DeployRunning {
+				return errCIWait
 			}
 			row.State, row.DeploymentID, row.UpdatedAt = store.CIStarted, depID, s.now()
 			if err := txs.PutCIDeploy(ctx, row); err != nil {

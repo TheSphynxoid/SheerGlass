@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -487,5 +488,131 @@ func TestCISupersededWhileStarting(t *testing.T) {
 	row := c.wantState(t, newer.ID, store.CIStarted)
 	if ds := c.deployments(t); ds[0].ID != row.DeploymentID || ds[0].Images["web"] != ciShopImage("v3") {
 		t.Fatalf("latest deployment = %+v, want the newer deploy's", ds[0])
+	}
+}
+
+// A person's deploy begun after the queue saw the app idle, before the CI
+// deploy's transaction, is not superseded by it: the CI deploy finds the
+// person's deployment running in its transaction, deploys nothing and
+// stays queued, and starts once the person's deployment is done.
+func TestCIWaitsForADeployBegunWhileStarting(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	markDone(t, c.f, "shop")
+	c.rule(t, "deploy-shop", nil)
+	got := c.post(t, c.mintCI(t, nil), shopReq("v2")).accepted(t)
+	var person string
+	hook := func() {
+		c.svc.beforeDeployTx.Store(nil)
+		var err error
+		if person, err = c.f.owner.Deploy(ctx, "shop", ciShopSpec, map[string]string{"web": ciShopImage("v5")}); err != nil {
+			t.Error(err)
+		}
+	}
+	c.svc.beforeDeployTx.Store(&hook)
+	defer c.svc.beforeDeployTx.Store(nil)
+	c.tick(t)
+	if d := c.wantState(t, got.ID, store.CIQueued); d.DeploymentID != "" {
+		t.Fatalf("the waiting CI deploy = %+v, want no deployment", d)
+	}
+	ds := c.deployments(t)
+	if ds[0].ID != person || ds[0].State != DeployRunning || ds[0].Images["web"] != ciShopImage("v5") {
+		t.Fatalf("latest deployment = %+v, want the person's %s running", ds[0], person)
+	}
+	if es := c.entries(t, org, "deploy.failed"); len(es) != 0 {
+		t.Fatalf("deploy.failed = %+v, want none: the CI deploy waits", es)
+	}
+	c.tick(t) // the person's deployment still runs
+	c.wantState(t, got.ID, store.CIQueued)
+
+	markDone(t, c.f, "shop")
+	c.tick(t)
+	row := c.wantState(t, got.ID, store.CIStarted)
+	if ds := c.deployments(t); ds[0].ID != row.DeploymentID || ds[0].Images["web"] != ciShopImage("v2") {
+		t.Fatalf("latest deployment = %+v, want the CI deploy's", ds[0])
+	}
+	if d, err := c.sc.Deployment(ctx, person); err != nil || d.State != DeployDone {
+		t.Fatalf("the person's deployment = %+v %v, want done", d, err)
+	}
+}
+
+// A deploy refused for a change mid-way (the retry code) leaves the CI
+// deploy queued for the next pass, which starts it.
+func TestCIRetryStaysQueued(t *testing.T) {
+	c := newCIFixture(t, nil)
+	markDone(t, c.f, "shop")
+	c.rule(t, "deploy-shop", nil)
+	snap, err := c.svc.snapshot(context.Background(), org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := snap.Ingress.Node
+	got := c.post(t, c.mintCI(t, nil), shopReq("v2")).accepted(t)
+	hook := func() {
+		c.svc.beforeDeployTx.Store(nil)
+		mustSaveSettings(t, c.f, map[string]any{"ingress.node": "edge"}, false)
+	}
+	c.svc.beforeDeployTx.Store(&hook)
+	defer c.svc.beforeDeployTx.Store(nil)
+	n := len(c.deployments(t))
+	c.tick(t)
+	if d := c.wantState(t, got.ID, store.CIQueued); d.Error != "" {
+		t.Fatalf("the retried CI deploy = %+v, want queued with no error", d)
+	}
+	if len(c.deployments(t)) != n {
+		t.Fatal("a retried CI deploy made a deployment")
+	}
+	if es := c.entries(t, org, "ci.deploy.failed"); len(es) != 0 {
+		t.Fatalf("ci.deploy.failed = %+v, want none", es)
+	}
+	mustSaveSettings(t, c.f, map[string]any{"ingress.node": was}, false)
+	c.tick(t)
+	c.wantState(t, got.ID, store.CIStarted)
+}
+
+// A row whose stored request cannot be read fails, as an internal error
+// logged with its id, rather than failing every pass.
+func TestCIUnreadableRowFails(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	markDone(t, c.f, "shop")
+	c.rule(t, "deploy-shop", nil)
+	got := c.post(t, c.mintCI(t, nil), shopReq("v2")).accepted(t)
+	row := c.row(t, got.ID)
+	row.Request = []byte("[]")
+	if err := c.sc.PutCIDeploy(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	n := len(c.deployments(t))
+	c.tick(t) // no error: the row is failed, not tried again
+	d := c.wantState(t, got.ID, store.CIFailed)
+	if !regexp.MustCompile(`^internal error \([^)]+\)$`).MatchString(d.Error) {
+		t.Fatalf("error = %q, want internal error (<id>)", d.Error)
+	}
+	if len(c.deployments(t)) != n {
+		t.Fatal("an unreadable CI deploy made a deployment")
+	}
+	if es := c.entries(t, org, "ci.deploy.failed"); len(es) != 1 || es[0].Data["error"] != d.Error {
+		t.Fatalf("ci.deploy.failed = %+v, want one with %q", es, d.Error)
+	}
+}
+
+// A row's ci.deploy.* entry names the rule and the app as they are now,
+// as deploy.start does, after both were renamed since the acceptance.
+func TestCIFinishAuditsCurrentNames(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	markDone(t, c.f, "shop")
+	c.rule(t, "deploy-shop", nil)
+	got := c.post(t, c.mintCI(t, nil), shopReq("v2")).accepted(t)
+	if _, err := c.f.owner.RenameApp(ctx, "shop", "store"); err != nil {
+		t.Fatal(err)
+	}
+	c.rule(t, "deploy-shop", func(r *store.CIRule) { r.Name, r.Enabled = "deploy-store", false })
+	c.tick(t)
+	c.wantState(t, got.ID, store.CIFailed)
+	es := c.entries(t, org, "ci.deploy.failed")
+	if len(es) != 1 || es[0].Actor != "ci:deploy-store" || es[0].Target != "store" || es[0].AppID != c.shopID {
+		t.Fatalf("ci.deploy.failed = %+v, want one as ci:deploy-store about store", es)
 	}
 }

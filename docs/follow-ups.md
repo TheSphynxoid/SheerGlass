@@ -1669,3 +1669,8 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   not applied by a CI deploy whose images and spec equal the live ones;
   it is `unchanged`. Fix, if it surprises: compare the app's env and
   overrides' versions too.
+- **One lock serialises the CI queue across every organisation.** A pass
+  starts each organisation's queued deploys in turn under one mutex
+  (`ciQueueMu`), so a slow start in one organisation (a Cloudflare
+  publish, say) delays the queued deploys of the others until it ends.
+  Fix, if it shows: a lock per organisation, or per app.

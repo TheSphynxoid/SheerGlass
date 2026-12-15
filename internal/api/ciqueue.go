@@ -40,6 +40,12 @@ const ciRuleChangedText = "the trust rule changed before this deploy started"
 // deployed, and the row keeps the state it has.
 var errCIStale = errors.New("api: the CI deploy is no longer queued")
 
+// errCIWait is deploy's refusal of a CI deploy whose app has a running
+// deployment when its transaction runs (a person's deploy began after the
+// queue saw the app idle): nothing is deployed, and the row stays queued
+// for a later pass.
+var errCIWait = errors.New("api: the app has a running deployment")
+
 // ciStart is what a deploy the queue starts carries (redeploy.ci): its row,
 // and the run's provenance, which deploy.start records.
 type ciStart struct {
@@ -58,10 +64,11 @@ type ciStart struct {
 // deployment. Equal to the app's latest deployment, done, it becomes
 // unchanged and makes no deployment; otherwise deploy runs it as the rule's
 // CI actor, with the token's commit, and marks it started (failed, with
-// the error's text, if deploy refuses it). Every change of a row is
-// audited ci.deploy.<state> as ci:<rule>, source ci. Passes do not
-// overlap; an error in one organisation is returned with the others',
-// after every organisation had its pass.
+// the error's text, if deploy refuses it; still queued if deploy asks for
+// a retry, or finds a deployment of the app begun meanwhile). Every
+// change of a row is audited ci.deploy.<state> as ci:<rule>, source ci.
+// Passes do not overlap; an error in one organisation is returned with
+// the others', after every organisation had its pass.
 func (s *Service) CIQueueTick(ctx context.Context) error {
 	s.ciQueueMu.Lock()
 	defer s.ciQueueMu.Unlock()
@@ -99,7 +106,11 @@ func (s *Service) ciQueueOrg(ctx context.Context, org string) error {
 	var errs []error
 	for _, row := range rows {
 		if !now.Before(row.CreatedAt.Add(ciQueueTTL)) {
-			errs = append(errs, s.ciFinish(ctx, sc, row, store.CIExpired, "", nil))
+			app := names[row.AppID]
+			if app == "" {
+				app = row.App
+			}
+			errs = append(errs, s.ciFinish(ctx, sc, row, app, store.CIExpired, "", nil))
 			continue
 		}
 		if taken[row.AppID] {
@@ -108,7 +119,7 @@ func (s *Service) ciQueueOrg(ctx context.Context, org string) error {
 		taken[row.AppID] = true
 		app, ok := names[row.AppID]
 		if !ok {
-			errs = append(errs, s.ciFinish(ctx, sc, row, store.CIFailed, fmt.Sprintf("app %s no longer exists", row.App), nil))
+			errs = append(errs, s.ciFinish(ctx, sc, row, row.App, store.CIFailed, fmt.Sprintf("app %s no longer exists", row.App), nil))
 			continue
 		}
 		latest, err := sc.DeploymentsLimit(ctx, app, 1)
@@ -125,39 +136,43 @@ func (s *Service) ciQueueOrg(ctx context.Context, org string) error {
 }
 
 // startCI starts the queued CI deploy row of app (its current name), as
-// CIQueueTick says. Only an error of the store is returned: a refusal is
-// the row's failure.
+// CIQueueTick says. Only a transient error (of the store) is returned, for
+// a later pass to try again: a refusal, and an error that would come back
+// at every pass (a stored request, provenance or spec that cannot be
+// read), is the row's failure, the latter as an internal error logged with
+// its id. A deploy refused for a change mid-way (CodeRetry), or whose
+// app's deployment began meanwhile, stays queued.
 func (s *Service) startCI(ctx context.Context, sc *store.Scoped, row store.CIDeploy, app string) error {
 	var req ciRequest
 	var prov ciauth.Provenance
 	if err := json.Unmarshal(row.Request, &req); err != nil {
-		return fmt.Errorf("CI deploy %s: its request: %w", row.ID, err)
+		return s.ciFinish(ctx, sc, row, app, store.CIFailed, ciErrorText(fmt.Errorf("CI deploy %s: its request: %w", row.ID, err)), nil)
 	}
 	if err := json.Unmarshal(row.Provenance, &prov); err != nil {
-		return fmt.Errorf("CI deploy %s: its provenance: %w", row.ID, err)
+		return s.ciFinish(ctx, sc, row, app, store.CIFailed, ciErrorText(fmt.Errorf("CI deploy %s: its provenance: %w", row.ID, err)), nil)
 	}
 	rule, err := sc.CIRule(ctx, row.RuleID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return s.ciFinish(ctx, sc, row, store.CIFailed, ciRuleChangedText, nil)
+		return s.ciFinish(ctx, sc, row, app, store.CIFailed, ciRuleChangedText, nil)
 	case err != nil:
 		return err
 	}
 	if !rule.Enabled || !rule.ExpiresAt.IsZero() && !s.now().Before(rule.ExpiresAt) ||
 		!rule.AllApps && !slices.Contains(rule.AppIDs, row.AppID) {
-		return s.ciFinish(ctx, sc, row, store.CIFailed, ciRuleChangedText, nil)
+		return s.ciFinish(ctx, sc, row, app, store.CIFailed, ciRuleChangedText, nil)
 	}
 
 	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return s.ciFinish(ctx, sc, row, store.CIFailed, fmt.Sprintf("app %s has no spec", app), nil)
+		return s.ciFinish(ctx, sc, row, app, store.CIFailed, fmt.Sprintf("app %s has no spec", app), nil)
 	}
 	if err != nil {
 		return err
 	}
 	prev, err := spec.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("CI deploy %s: the stored spec: %w", row.ID, err)
+		return s.ciFinish(ctx, sc, row, app, store.CIFailed, ciErrorText(fmt.Errorf("CI deploy %s: the stored spec of app %s: %w", row.ID, app, err)), nil)
 	}
 	// What the rule allows now: it may have changed since the acceptance.
 	snap, err := s.snapshot(ctx, sc.Org())
@@ -166,13 +181,13 @@ func (s *Service) startCI(ctx context.Context, sc *store.Scoped, row store.CIDep
 	}
 	if req, err = ciCheckRequest(snap.Registry, sizeNames(snap), prev, rule,
 		CIDeployRequest{Org: sc.Org(), App: app, Images: req.Images, Spec: req.Spec}); err != nil {
-		return s.ciFinish(ctx, sc, row, store.CIFailed, ciErrorText(err), nil)
+		return s.ciFinish(ctx, sc, row, app, store.CIFailed, ciErrorText(err), nil)
 	}
 	target, specRaw := prev, raw
 	if req.Spec != "" {
 		specRaw = []byte(req.Spec)
 		if target, err = spec.Parse(specRaw); err != nil {
-			return s.ciFinish(ctx, sc, row, store.CIFailed, err.Error(), nil)
+			return s.ciFinish(ctx, sc, row, app, store.CIFailed, err.Error(), nil)
 		}
 	}
 	deps, err := sc.Deployments(ctx, app)
@@ -203,17 +218,20 @@ func (s *Service) startCI(ctx context.Context, sc *store.Scoped, row store.CIDep
 			return err
 		}
 		if same {
-			return s.ciFinish(ctx, sc, row, store.CIUnchanged, "", map[string]any{"deployment": deps[0].ID})
+			return s.ciFinish(ctx, sc, row, app, store.CIUnchanged, "", map[string]any{"deployment": deps[0].ID})
 		}
 	}
 
 	_, err = s.deploy(ctx, ciActor(sc.Org(), rule), app, DeployRequest{Spec: string(specRaw), Images: images, Commit: prov.SHA},
 		redeploy{ci: &ciStart{row: row, prov: prov}})
+	var se *ServiceError
 	switch {
-	case errors.Is(err, errCIStale):
+	case errors.Is(err, errCIStale), errors.Is(err, errCIWait):
 		return nil
+	case errors.As(err, &se) && se.Code == CodeRetry:
+		return nil // something changed mid-way: the next pass deploys again, until the row expires
 	case err != nil:
-		return s.ciFinish(ctx, sc, row, store.CIFailed, ciErrorText(err), nil)
+		return s.ciFinish(ctx, sc, row, app, store.CIFailed, ciErrorText(err), nil)
 	}
 	return nil
 }
@@ -249,11 +267,13 @@ func ciErrorText(err error) string {
 	return body.Error
 }
 
-// ciFinish moves the queued CI deploy row to state (expired, unchanged or
-// failed, with msg), audited ci.deploy.<state> with its id, the error and
-// extra. A row no longer queued (an acceptance superseded it meanwhile)
-// is left as it is.
-func (s *Service) ciFinish(ctx context.Context, sc *store.Scoped, row store.CIDeploy, state, msg string, extra map[string]any) error {
+// ciFinish moves the queued CI deploy row of app (its current name, or
+// the row's when the app is gone) to state (expired, unchanged or failed,
+// with msg), audited ci.deploy.<state> with its id, the error and extra,
+// as ci:<the rule's current name> (the row's when the rule is gone), so
+// that the entry names what deploy.start would. A row no longer queued
+// (an acceptance superseded it meanwhile) is left as it is.
+func (s *Service) ciFinish(ctx context.Context, sc *store.Scoped, row store.CIDeploy, app, state, msg string, extra map[string]any) error {
 	return s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
 		cur, err := txs.CIDeploy(ctx, row.ID)
@@ -262,6 +282,13 @@ func (s *Service) ciFinish(ctx context.Context, sc *store.Scoped, row store.CIDe
 		}
 		if cur.State != store.CIQueued {
 			return nil
+		}
+		ruleName := row.RuleName
+		switch rule, err := txs.CIRule(ctx, row.RuleID); {
+		case err == nil:
+			ruleName = rule.Name
+		case !errors.Is(err, store.ErrNotFound):
+			return err
 		}
 		cur.State, cur.Error, cur.UpdatedAt = state, msg, s.now()
 		if err := txs.PutCIDeploy(ctx, cur); err != nil {
@@ -272,8 +299,8 @@ func (s *Service) ciFinish(ctx context.Context, sc *store.Scoped, row store.CIDe
 			data["error"] = msg
 		}
 		maps.Copy(data, extra)
-		_, err = s.log.In(tx).With(txs).Append(ctx, audit.Entry{OrgID: sc.Org(), Actor: "ci:" + row.RuleName,
-			Action: "ci.deploy." + state, Target: row.App, App: row.App, Data: data})
+		_, err = s.log.In(tx).With(txs).Append(ctx, audit.Entry{OrgID: sc.Org(), Actor: "ci:" + ruleName,
+			Action: "ci.deploy." + state, Target: app, App: app, Data: data})
 		return err
 	})
 }
