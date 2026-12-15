@@ -4,6 +4,9 @@ package docker
 
 import (
 	"context"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
@@ -77,12 +80,31 @@ func TestWatchRealDaemon(t *testing.T) {
 		t.Errorf("Watch = %v, want context.Canceled", err)
 	}
 
-	disks, err := e.d.Disks(e.ctx)
+	// The engine's root is measured where the agent runs, beside the
+	// engine. A test daemon in another VM (Docker Desktop) has a root this
+	// machine cannot see: then only the data root is measured, and the
+	// error names the docker filesystem.
+	info, err := e.d.cli.Info(e.ctx, client.InfoOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(disks) != 2 || disks[0].Name != "docker" || disks[1].Name != "data" {
-		t.Fatalf("disks %+v, want docker and data", disks)
+	want := []string{"docker", "data"}
+	if _, serr := os.Stat(info.Info.DockerRootDir); serr != nil {
+		want = []string{"data"}
+	}
+	disks, err := e.d.Disks(e.ctx)
+	if len(want) == 2 && err != nil {
+		t.Fatal(err)
+	}
+	if len(want) == 1 && (err == nil || !strings.Contains(err.Error(), "docker filesystem")) {
+		t.Errorf("Disks error %v, want one naming the docker filesystem", err)
+	}
+	var got []string
+	for _, d := range disks {
+		got = append(got, d.Name)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("disks %+v, want %v", disks, want)
 	}
 	for _, d := range disks {
 		if d.TotalBytes <= 0 || d.UsedBytes < 0 || d.UsedBytes > d.TotalBytes {
