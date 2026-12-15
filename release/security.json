@@ -9,8 +9,9 @@
       "title": "Agent approvals could show a different value from the one that ran",
       "allows": "An agent could word a request so that the approved action ran with a different value from the one shown.",
       "do": "Upgrade if agents use your organisation.",
-      "affected": [{"from": "v0.13.1", "to": "v0.17.3"}],
-      "fixed": ["v0.17.4"]
+      "affected": [{"from": "v0.13.0", "to": "v0.17.3"}],
+      "fixed": ["v0.17.4"],
+      "fixed_from": "v0.17.4"
     }
   ]
 }
