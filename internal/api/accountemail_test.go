@@ -179,12 +179,24 @@ func TestSetEmailRefusals(t *testing.T) {
 	if ok, err := noSMTP.svc.useCode(ctx, acc, code, noSMTP.clock.Now().Add(-30*time.Second)); err != nil || !ok {
 		t.Errorf("the code was spent by a refused change: %v %v", ok, err)
 	}
-	// A mail that cannot be sent leaves no check behind.
+	// A mail that cannot be sent changes nothing: the old address stays,
+	// verified, and no check is left behind.
+	code, _ = w.set(t, "dana@example.net")
+	if err := w.svc.VerifyAccountEmail(ctx, w.dana, EmailVerifyRequest{Code: code}); err != nil {
+		t.Fatal(err)
+	}
+	before := len(auditEntries(t, w.f, platformOrg, "account.email_set"))
 	w.failAs = &notify.Outcome{Class: notify.FailTransient, Detail: "the mail server is down"}
-	err = w.svc.SetAccountEmail(ctx, w.dana, EmailRequest{Email: "dana@example.net", Code: w.code()})
+	err = w.svc.SetAccountEmail(ctx, w.dana, EmailRequest{Email: "dana.new@example.net", Code: w.code()})
 	wantKind(t, "unsent", err, KindUnavailable)
-	if v := w.view(t); v.Pending || v.Verified {
+	if v := w.view(t); v != (EmailView{Email: "dana@example.net", Verified: true}) {
 		t.Errorf("after an unsent mail: %+v", v)
+	}
+	if _, err := w.f.st.EmailVerificationOf(ctx, w.id); err == nil {
+		t.Error("an unsent mail left its check")
+	}
+	if n := len(auditEntries(t, w.f, platformOrg, "account.email_set")); n != before {
+		t.Errorf("an unsent mail was audited as a change: %d entries, were %d", n, before)
 	}
 }
 
@@ -375,8 +387,8 @@ func TestEmailNeverLogged(t *testing.T) {
 			t.Errorf("a log line, error or audit entry carries %q:\n%s", s, got)
 		}
 	}
-	if n := len(auditEntries(t, w.f, platformOrg, "account.email_set")); n != 2 {
-		t.Errorf("%d account.email_set entries, want 2 (the unsent one and the sent one)", n)
+	if n := len(auditEntries(t, w.f, platformOrg, "account.email_set")); n != 1 {
+		t.Errorf("%d account.email_set entries, want 1 (the unsent one changed nothing)", n)
 	}
 }
 
@@ -391,6 +403,39 @@ func TestAgentCannotSetEmail(t *testing.T) {
 	wantKind(t, "verify", w.svc.VerifyAccountEmail(ctx, agent, EmailVerifyRequest{Code: code}), KindForbidden)
 	if v := w.view(t); v.Verified || v.Email != "dana@example.net" {
 		t.Errorf("after the agent's calls = %+v", v)
+	}
+
+	// A real OAuth agent token of dana's: its kind is agent, never
+	// personal, so it carries no sign-in credential, and every email
+	// method refuses it, reads included.
+	cred := putAgent(t, w.f.st, org, w.id, []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
+	tokActor, err := w.svc.Authenticate(ctx, cred.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tokActor.IsAgent() || tokActor.TokenHash != "" {
+		t.Fatalf("the agent token's actor: agent %v, personal credential %v", tokActor.IsAgent(), tokActor.TokenHash != "")
+	}
+	if _, err := w.svc.AccountEmail(ctx, tokActor); err == nil {
+		t.Error("AccountEmail answered an agent token")
+	} else {
+		wantKind(t, "AccountEmail", err, KindForbidden)
+	}
+	wantKind(t, "DismissEmailPrompt", w.svc.DismissEmailPrompt(ctx, tokActor), KindForbidden)
+	if a, _ := w.f.st.Account(ctx, w.id); a.EmailPromptDismissed {
+		t.Error("an agent dismissed the prompt")
+	}
+	// Built by hand with a personal credential too, the actor is refused.
+	if _, err := w.svc.AccountEmail(ctx, agent); err == nil {
+		t.Error("AccountEmail answered an agent actor carrying a token hash")
+	}
+	for _, rt := range []struct{ method, path, body string }{{"GET", "/v1/account/email", ""},
+		{"PUT", "/v1/account/email", `{"email":"x@example.net","code":"123456"}`}, {"POST", "/v1/account/email/verify", `{"code":"123456"}`}} {
+		if c, _, out := w.f.call(t, cred.Token, rt.method, rt.path, rt.body, nil); c != http.StatusForbidden && c != http.StatusUnauthorized {
+			t.Errorf("%s %s as an agent = %d %s", rt.method, rt.path, c, out)
+		} else if strings.Contains(out, "dana@") {
+			t.Errorf("%s %s as an agent carries the address: %s", rt.method, rt.path, out)
+		}
 	}
 }
 

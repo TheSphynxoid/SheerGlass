@@ -82,6 +82,9 @@ type EmailVerifyRequest struct {
 // emailAccount is the account an email call acts on: the actor's own,
 // reached by its own sign-in (a personal token or a UI session).
 func (s *Service) emailAccount(ctx context.Context, a Actor) (store.Account, error) {
+	if a.IsAgent() {
+		return store.Account{}, serviceErr(KindForbidden, "forbidden: agents never read or change a person's email; ask the person")
+	}
 	if a.Account == "" || a.credential() == "" {
 		return store.Account{}, serviceErr(KindForbidden, "only your own sign-in (sheerglass login, or the web UI) reads or changes your email")
 	}
@@ -120,9 +123,11 @@ func (s *Service) AccountEmail(ctx context.Context, a Actor) (EmailView, error) 
 // SetAccountEmail sets the caller's own address, unverified, after a
 // current authenticator code (checked as RotateTOTP checks one: the
 // attempt counts toward the account's sign-in lock, and a code is good
-// once). It then mails a 6-digit code, and with the public entry on a
-// link, through the box's SMTP server; both are stored hashed, for 24
-// hours, replacing any earlier check. An empty address removes it and
+// once). It stores a check (a 6-digit code, and with the public entry on a
+// link's token, both hashed, for 24 hours, replacing any earlier check),
+// mails them through the box's SMTP server, and only once the server took
+// the mail stores the address, unverified: a refused send leaves the old
+// address and its verified state as they were. An empty address removes it and
 // mails nothing. Without a box SMTP server it is refused before the code
 // is used. Audited as account.email_set in the platform log, never with
 // the address.
@@ -193,35 +198,43 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 	if addr != "" && snap.Public.Mode != settings.PublicOff && snap.Public.Hostname != "" {
 		link = "https://" + snap.Public.Hostname + EmailVerifyPath + "?token=" + url.QueryEscape(token)
 	}
-	err = s.st.Tx(ctx, func(tx *store.Store) error {
+	// setAddr stores the address (unverified) and audits the change.
+	setAddr := func(tx *store.Store) error {
 		if err := tx.SetAccountEmail(ctx, acc.ID, addr); err != nil {
-			return err
-		}
-		if addr == "" {
-			if err := tx.DeleteEmailVerification(ctx, acc.ID); err != nil {
-				return err
-			}
-		} else if err := tx.PutEmailVerification(ctx, chk); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.email_set",
 			Target: acc.Name, Data: map[string]any{"removed": addr == "", "link": link != ""}})
 		return err
-	})
-	if err != nil {
-		return fmt.Errorf("api: account email: %w", err)
 	}
 	if addr == "" {
+		err = s.st.Tx(ctx, func(tx *store.Store) error {
+			if err := tx.DeleteEmailVerification(ctx, acc.ID); err != nil {
+				return err
+			}
+			return setAddr(tx)
+		})
+		if err != nil {
+			return fmt.Errorf("api: account email: %w", err)
+		}
 		return nil
+	}
+	// The check is stored before the mail goes, so its code works on
+	// arrival; the address changes only once the mail server took the
+	// mail. A refused send leaves the old address, verified or not, as it
+	// was, and drops only this check.
+	if err := s.st.PutEmailVerification(ctx, chk); err != nil {
+		return fmt.Errorf("api: account email: %w", err)
 	}
 	o := s.sendEmailCheck(ctx, snap, smtp, addr, emailCheckMessage(code, link))
 	if !o.OK {
-		// The code never reached the person: the check is void. The
-		// address stays, unverified, until it is set again.
-		if err := s.st.DeleteEmailVerification(ctx, acc.ID); err != nil {
+		if err := s.st.DropEmailVerification(ctx, acc.ID, chk.CodeHash); err != nil {
 			log.Printf("sheerglassd: account email: removing an unsent check: %v", err)
 		}
-		return serviceErr(KindUnavailable, "the verification mail could not be sent (%s); set the email again", o.Detail)
+		return serviceErr(KindUnavailable, "the verification mail could not be sent (%s); your address was not changed", o.Detail)
+	}
+	if err := s.st.Tx(ctx, setAddr); err != nil {
+		return fmt.Errorf("api: account email: %w", err)
 	}
 	return nil
 }
@@ -263,7 +276,7 @@ func (s *Service) VerifyAccountEmail(ctx context.Context, a Actor, req EmailVeri
 	}
 	now := s.now()
 	if !now.Before(chk.ExpiresAt) || chk.Email != acc.Email || chk.Attempts >= emailMaxWrong {
-		if err := s.st.DeleteEmailVerification(ctx, acc.ID); err != nil {
+		if err := s.st.DropEmailVerification(ctx, acc.ID, chk.CodeHash); err != nil {
 			return fmt.Errorf("api: verify email: %w", err)
 		}
 		if chk.Attempts >= emailMaxWrong {
@@ -286,7 +299,7 @@ func (s *Service) VerifyAccountEmail(ctx context.Context, a Actor, req EmailVeri
 			return fmt.Errorf("api: verify email: %w", err)
 		}
 		if n >= emailMaxWrong {
-			if err := s.st.DeleteEmailVerification(ctx, acc.ID); err != nil {
+			if err := s.st.DropEmailVerification(ctx, acc.ID, chk.CodeHash); err != nil {
 				return fmt.Errorf("api: verify email: %w", err)
 			}
 			return errEmailTooMany

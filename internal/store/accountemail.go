@@ -78,6 +78,14 @@ func (s *Store) BumpEmailAttempts(ctx context.Context, accountID string) (int, e
 	return n, err
 }
 
+// DropEmailVerification removes accountID's pending check only if it is
+// still the one whose code hash is codeHash: a newer check, made by a
+// change meanwhile, stays.
+func (s *Store) DropEmailVerification(ctx context.Context, accountID, codeHash string) error {
+	_, err := s.q.ExecContext(ctx, `DELETE FROM email_verifications WHERE account_id=? AND code_hash=?`, accountID, codeHash)
+	return err
+}
+
 // DeleteEmailVerification removes accountID's pending check, if any.
 func (s *Store) DeleteEmailVerification(ctx context.Context, accountID string) error {
 	_, err := s.q.ExecContext(ctx, `DELETE FROM email_verifications WHERE account_id=?`, accountID)

@@ -933,7 +933,9 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   which opens a page with one "Verify" button (opening the link verifies
   nothing, so mail scanners cannot). The code and the link are good for
   24 hours, once; five wrong codes void them (`too many wrong codes; set
-  the email again`), and setting the address again sends new ones. An
+  the email again`), and setting the address again sends new ones. The
+  address changes only once the mail server took the mail: if it cannot
+  be sent (502), your old address, verified or not, stays as it was. An
   empty address (`set ""`) removes it. The mail goes through the box's
   SMTP server (the default organisation's `smtp.*` settings); without one
   the change is refused (409, `the box has no SMTP server yet; an operator

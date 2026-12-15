@@ -78,6 +78,22 @@ func TestEmailVerification(t *testing.T) {
 	if err != nil || got != v2 {
 		t.Fatalf("after replacing = %+v, %v; want %+v", got, err, v2)
 	}
+	// Dropping by an older check's code hash leaves the newer one.
+	if err := st.DropEmailVerification(ctx, a.ID, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.EmailVerificationOf(ctx, a.ID); err != nil || got != v2 {
+		t.Fatalf("after dropping the old check = %+v, %v", got, err)
+	}
+	if err := st.DropEmailVerification(ctx, a.ID, "c2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EmailVerificationOf(ctx, a.ID); err != ErrNotFound {
+		t.Fatalf("after dropping its own check: %v", err)
+	}
+	if err := st.PutEmailVerification(ctx, v2); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.DeleteEmailVerification(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -1623,3 +1623,9 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   box's notifications through the API or `sheerglass notifications`; the
   UI's Inbox page can. Fix: an access kind admitting a signed-in account
   or a member, or a `/v1/platform/notifications` pair.
+- **An account holder can send verification mail to any address, about
+  twice a minute.** `account email set` mails a code to the address typed,
+  once per fresh authenticator code (one per 30-second step), so a person
+  with a working sign-in and authenticator can send a few mails a minute
+  to an address that is not theirs, from the box's mail server. Fix: a
+  per-account daily cap on verification mails, or a cool-down per address.
