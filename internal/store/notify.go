@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -687,4 +689,27 @@ func (sc *Scoped) SweepNotify(ctx context.Context, events, deliveries time.Time)
 			sql.Named("before", ts(deliveries)))
 		return err
 	})
+}
+
+// Transient reports whether err is the database's passing trouble rather
+// than anything about the rows read or written: a busy or locked
+// database, a connection gone or closed, or a cancelled or timed-out
+// context. A caller may try again later without counting it against what
+// it was doing.
+func Transient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) {
+		return true
+	}
+	msg := err.Error()
+	for _, s := range []string{"SQLITE_BUSY", "SQLITE_LOCKED", "database is locked", "database table is locked",
+		"sql: database is closed", "unable to open database"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
 }

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -490,6 +492,21 @@ func TestNotifyBoxLane(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("box=%v: %v, want %v", box, got, want)
+		}
+	}
+}
+
+// Transient knows the database's passing trouble from a row's.
+func TestTransient(t *testing.T) {
+	for _, err := range []error{errors.New("database is locked (5) (SQLITE_BUSY)"), context.Canceled,
+		fmt.Errorf("x: %w", context.DeadlineExceeded), sql.ErrConnDone, errors.New("sql: database is closed")} {
+		if !Transient(err) {
+			t.Errorf("Transient(%v) = false", err)
+		}
+	}
+	for _, err := range []error{nil, ErrNotFound, errors.New("UNIQUE constraint failed: x"), errors.New("store: a stored list does not parse")} {
+		if Transient(err) {
+			t.Errorf("Transient(%v) = true", err)
 		}
 	}
 }

@@ -152,12 +152,13 @@ var systemScopeCallers = map[string]string{
 	"Service.boxChannels":         "the box's channels are the operators', kept in the default organisation; it refuses an actor without the operator flag before making the handle",
 
 	// The notification worker: the box itself raises, routes and delivers.
-	"Service.raise":       "notifications are routed across the organisation's apps by the box itself: an event is written to its organisation's outbox, whichever app it is about",
-	"Service.routeAll":    "notifications are routed across the organisation's apps by the box itself",
-	"Service.routeSafely": "notifications are routed across the organisation's apps by the box itself",
-	"Service.deliverAll":  "notifications are routed across the organisation's apps by the box itself: a delivery is sent whichever app its event is about",
-	"Service.sweepNotify": "notifications are routed across the organisation's apps by the box itself: old events, inbox rows and deliveries go, of every app",
-	"Service.mailServer":  "the mail server's password is the organisation's _platform secret (SMTP_PASSWORD), read for the box's own notification mail",
+	"Service.raise":        "notifications are routed across the organisation's apps by the box itself: an event is written to its organisation's outbox, whichever app it is about",
+	"Service.routeAll":     "notifications are routed across the organisation's apps by the box itself",
+	"Service.pruneRetries": "notifications are routed across the organisation's apps by the box itself: the worker reads whether an event it waits to route again is still pending, whichever app it is about",
+	"Service.routeSafely":  "notifications are routed across the organisation's apps by the box itself",
+	"Service.deliverAll":   "notifications are routed across the organisation's apps by the box itself: a delivery is sent whichever app its event is about",
+	"Service.sweepNotify":  "notifications are routed across the organisation's apps by the box itself: old events, inbox rows and deliveries go, of every app",
+	"Service.mailServer":   "the mail server's password is the organisation's _platform secret (SMTP_PASSWORD), read for the box's own notification mail",
 
 	// The organisation's own audit entries, which carry no app id.
 	"Service.lastWriter":      "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",

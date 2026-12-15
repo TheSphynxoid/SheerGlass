@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,10 +67,11 @@ func TestDeliveryFairAcrossOrgs(t *testing.T) {
 func TestRoutePanicMarkedFailed(t *testing.T) {
 	r := newRouteFixture(t, nil)
 	ctx := context.Background()
-	r.svc.deliver.beforeRoute = func(e store.NotifyEvent) {
+	r.svc.deliver.beforeRoute = func(e store.NotifyEvent) error {
 		if e.Subject == "poison" {
 			panic("boom")
 		}
+		return nil
 	}
 	r.svc.raise(ctx, nil, r.event(notify.JobFailed, "o1/a1", "poison"))
 	r.svc.raise(ctx, nil, r.event(notify.JobFailed, "o1/a1", "fine"))
@@ -207,5 +211,71 @@ func TestPendingMailRecheckedForAccess(t *testing.T) {
 	}
 	if got := r.pending(t, r.o1); len(got) != 1 || got[0] != "email:o1-owner" {
 		t.Errorf("pending after the pass = %v, want the owner's retry alone", got)
+	}
+}
+
+// Only an event's own failures count towards its routing tries: ten
+// passes on a busy database, or a cancelled one, leave it pending and
+// uncounted, and it is routed once the database answers.
+func TestRouteTransientNotCounted(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	r.svc.raise(ctx, nil, r.event(notify.JobFailed, "o1/a1", "x"))
+	transient := []error{
+		errors.New("database is locked (5) (SQLITE_BUSY)"),
+		fmt.Errorf("store: notify state: %w", context.Canceled),
+		sql.ErrConnDone,
+	}
+	i := 0
+	r.svc.deliver.beforeRoute = func(store.NotifyEvent) error {
+		i++
+		return transient[i%len(transient)]
+	}
+	for pass := range 10 {
+		if err := r.svc.NotifyDeliver(ctx, r.t0.Add(time.Duration(pass)*time.Hour)); err == nil {
+			t.Fatalf("pass %d: no error from a busy database", pass)
+		}
+	}
+	if i != 10 {
+		t.Errorf("the event was tried %d times in 10 passes, want every pass", i)
+	}
+	if n := r.svc.deliver.waiting(); n != 0 {
+		t.Errorf("%d events counted as failing", n)
+	}
+	evs, err := allApps(r.st, r.o1).PendingNotifyEvents(ctx, false, 10)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("pending after 10 busy passes = %v, %v", evs, err)
+	}
+	r.svc.deliver.beforeRoute = nil
+	r.deliver(t, r.t0.Add(11*time.Hour))
+	if e, err := allApps(r.st, r.o1).NotifyEvent(ctx, evs[0].ID); err != nil || e.State != store.EventRouted {
+		t.Errorf("the event = %s, %v; want routed", e.State, err)
+	}
+}
+
+// An event waiting to be routed again that leaves the pending set some
+// other way is forgotten, so the count of waiting events stays true.
+func TestRetryForgetsEventsNoLongerPending(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	r.svc.raise(ctx, nil, r.event(notify.JobFailed, "o1/a1", "x"))
+	r.svc.deliver.beforeRoute = func(store.NotifyEvent) error { return errors.New("a stored rule does not parse") }
+	if err := r.svc.NotifyDeliver(ctx, r.t0); err == nil {
+		t.Fatal("no error")
+	}
+	if n := r.svc.deliver.waiting(); n != 1 {
+		t.Fatalf("waiting = %d, want 1", n)
+	}
+	sc := allApps(r.st, r.o1)
+	evs, err := sc.PendingNotifyEvents(ctx, false, 10)
+	if err != nil || len(evs) != 1 {
+		t.Fatal(evs, err)
+	}
+	if err := sc.SetNotifyEventState(ctx, evs[0].ID, store.EventSuppressed); err != nil {
+		t.Fatal(err)
+	}
+	r.deliver(t, r.t0.Add(time.Second))
+	if n := r.svc.deliver.waiting(); n != 0 {
+		t.Errorf("waiting = %d after the event left the pending set, want 0", n)
 	}
 }

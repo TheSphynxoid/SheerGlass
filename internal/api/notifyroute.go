@@ -65,6 +65,7 @@ func (s *Service) routeAll(ctx context.Context, lanes []notifyLane, now, deadlin
 	clk := s.waitClock()
 	queues := make([][]store.NotifyEvent, len(lanes))
 	var errs []error
+	s.pruneRetries(ctx)
 	for i, l := range lanes {
 		evs, err := s.systemScope(l.org).PendingNotifyEvents(ctx, l.box, routeBatch+s.deliver.waiting())
 		if err != nil {
@@ -99,6 +100,19 @@ func (s *Service) routeAll(ctx context.Context, lanes []notifyLane, now, deadlin
 	return errors.Join(errs...)
 }
 
+// pruneRetries forgets the events waiting to be routed again that are no
+// longer pending (routed elsewhere, swept, or their organisation gone), so
+// waiting() counts only the ones a lane's read must step over. An event
+// that cannot be read now is kept.
+func (s *Service) pruneRetries(ctx context.Context) {
+	for id, org := range s.deliver.waitingEvents() {
+		e, err := s.systemScope(org).NotifyEvent(ctx, id)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && e.State != store.EventPending) {
+			s.deliver.routed(id)
+		}
+	}
+}
+
 // routeSafely routes one event with its panic recovered. An event that
 // fails is tried again after a wait, and after routeMaxTries failures is
 // marked failed, so it never holds up the events behind it.
@@ -113,8 +127,14 @@ func (s *Service) routeSafely(ctx context.Context, org string, se store.NotifyEv
 			s.deliver.routed(se.ID)
 			return
 		}
+		transient := ctx.Err() != nil || store.Transient(err)
 		err = fmt.Errorf("route %s event %s: %w", se.Kind, se.ID, err)
-		if s.deliver.routeFailed(se.ID, now) >= routeMaxTries {
+		if transient {
+			// The database's trouble or the server's shutdown, not the
+			// event's: it is tried again next pass, and not counted.
+			return
+		}
+		if s.deliver.routeFailed(org, se.ID, now) >= routeMaxTries {
 			s.deliver.routed(se.ID)
 			if serr := sc.SetNotifyEventState(context.WithoutCancel(ctx), se.ID, store.EventFailed); serr != nil {
 				err = errors.Join(err, serr)
@@ -123,7 +143,9 @@ func (s *Service) routeSafely(ctx context.Context, org string, se store.NotifyEv
 		}
 	}()
 	if h := s.deliver.beforeRoute; h != nil {
-		h(se)
+		if err := h(se); err != nil {
+			return err
+		}
 	}
 	return s.routeEvent(ctx, sc, org, se, now)
 }

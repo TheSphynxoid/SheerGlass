@@ -81,14 +81,16 @@ type deliverState struct {
 	// beforeSend, when set (tests), runs inside each send's recovery,
 	// just before the send; beforeRoute inside each event's routing.
 	beforeSend  func()
-	beforeRoute func(store.NotifyEvent)
+	beforeRoute func(store.NotifyEvent) error
 	// passHook, when set (tests), runs in the pass after its lanes are
 	// read.
 	passHook func()
 }
 
-// routeRetry is an event's failures to route, and when it is tried again.
+// routeRetry is an event's failures to route, and when it is tried
+// again; org is the event's organisation.
 type routeRetry struct {
+	org   string
 	tries int
 	next  time.Time
 }
@@ -111,17 +113,30 @@ func (d *deliverState) due(id string, now time.Time) bool {
 
 // routeFailed counts a failure of event id at now and returns its
 // failures so far.
-func (d *deliverState) routeFailed(id string, now time.Time) int {
+func (d *deliverState) routeFailed(org, id string, now time.Time) int {
 	d.rmu.Lock()
 	defer d.rmu.Unlock()
 	if d.retry == nil {
 		d.retry = map[string]routeRetry{}
 	}
 	r := d.retry[id]
+	r.org = org
 	r.tries++
 	r.next = now.Add(retryDelay(r.tries))
 	d.retry[id] = r
 	return r.tries
+}
+
+// waitingEvents is the events waiting to be routed again, by id, with
+// their organisation.
+func (d *deliverState) waitingEvents() map[string]string {
+	d.rmu.Lock()
+	defer d.rmu.Unlock()
+	out := make(map[string]string, len(d.retry))
+	for id, r := range d.retry {
+		out[id] = r.org
+	}
+	return out
 }
 
 // routed forgets event id's failures.
@@ -145,7 +160,9 @@ func (s *Service) lanes(ctx context.Context) ([]notifyLane, error) {
 	lanes = append(lanes, notifyLane{org: s.settings.DefaultOrg(), box: true})
 	k := s.deliver.offset % len(lanes)
 	s.deliver.offset++
-	return append(lanes[k:], lanes[:k]...), nil
+	out := make([]notifyLane, 0, len(lanes))
+	out = append(out, lanes[k:]...)
+	return append(out, lanes[:k]...), nil
 }
 
 // NotifyDeliver is one pass of the notification worker: it routes the
