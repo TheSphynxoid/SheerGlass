@@ -325,10 +325,10 @@ func TestRewrapLeavesTheBody(t *testing.T) {
 	}
 }
 
-// TestRewrapFlushes checks the order new file, rename, folder, and that a
+// TestRewrapIsOnDisk checks the order new file, rename, folder, and that a
 // failure of either flush is returned: nil tells the caller that the file no
 // longer needs the old key, also after a power loss.
-func TestRewrapFlushes(t *testing.T) {
+func TestRewrapIsOnDisk(t *testing.T) {
 	old, next := testSecret(), otherMaster()
 	path := filepath.Join(t.TempDir(), "state.db.enc")
 	enc := encryptFile(t, []byte("text"), old, testLabel)

@@ -45,7 +45,7 @@ func TestHashKeepsPurposesApart(t *testing.T) {
 	}
 }
 
-func TestHashMatchesPlainAndKeyed(t *testing.T) {
+func TestMatchesOldOrKeyed(t *testing.T) {
 	k := testKey(t)
 	other, _, err := RandomKey()
 	if err != nil {
@@ -80,8 +80,14 @@ func TestHashMatchesPlainAndKeyed(t *testing.T) {
 }
 
 // Whoever reads a stored hash must not be able to send it back and match.
-func TestStoredHashIsNoAnswer(t *testing.T) {
+func TestHashMatchesOnlyKeyed(t *testing.T) {
 	k := testKey(t)
+	if !k.HashMatches("email-code", k.Hash("email-code", "123456"), "123456") {
+		t.Error("the hash of the text doesn't match")
+	}
+	if k.HashMatches("email-code", "123456", "123456") {
+		t.Error("a stored plain text matches")
+	}
 	h := k.Hash("email-code", "123456")
 	for _, purpose := range []string{"email-code", "request"} {
 		if k.HashMatches(purpose, h, h) {
