@@ -9,62 +9,130 @@ import (
 	"strings"
 	"testing"
 
+	sheerglass "github.com/TheSphynxoid/sheerglass"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
 )
 
-func TestVerifyDir(t *testing.T) {
+// signedDist writes a small release of version into a new directory, signed
+// with keys made for it, and returns the root key to check it with. change,
+// if not nil, runs before the files are hashed.
+func signedDist(t *testing.T, version string, change func(dir string)) (string, []ed25519.PublicKey, func()) {
+	t.Helper()
 	root, rootPriv, _ := ed25519.GenerateKey(nil)
 	sk, skPriv, _ := ed25519.GenerateKey(nil)
 	dir := t.TempDir()
+	write := func(n string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, n), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("sheerglassd-linux-amd64", []byte("bin"))
+	write("security-notice.json", sheerglass.SecurityNotice)
+	bundle := []byte(release.EncodePublicKey(sk) + "\n")
+	write("signing-keys.pub", bundle)
+	write("signing-keys.pub.sig", release.Sign(rootPriv, bundle))
+	if change != nil {
+		change(dir)
+	}
+	if _, _, err := runTool(t, nil, "dist", "--version", version, "--commit", strings.Repeat("a", 40), "--schema", "3", "--dir", dir); err != nil {
+		t.Fatal(err)
+	}
+	resign := func() {
+		t.Helper()
+		sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("SHA256SUMS.sig", release.Sign(skPriv, sums))
+	}
+	resign()
+	return dir, []ed25519.PublicKey{root}, resign
+}
+
+func TestVerifyDir(t *testing.T) {
+	dir, roots, _ := signedDist(t, "v0.5.0", nil)
 	put := func(n, c string) {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte(c), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	put("sheerglassd-linux-amd64", "bin")
-	bundle := release.EncodePublicKey(sk) + "\n"
-	put("signing-keys.pub", bundle)
-	if err := os.WriteFile(filepath.Join(dir, "signing-keys.pub.sig"), release.Sign(rootPriv, []byte(bundle)), 0o644); err != nil {
-		t.Fatal(err)
+	verify := func(roots []ed25519.PublicKey, version, commit string) error {
+		return verifyDir(dir, roots, version, commit, false)
 	}
-	if _, _, err := runTool(t, nil, "dist", "--version", "v0.5.0", "--commit", strings.Repeat("a", 40), "--schema", "3", "--dir", dir); err != nil {
-		t.Fatal(err)
-	}
-	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
-	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS.sig"), release.Sign(skPriv, sums), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	roots := []ed25519.PublicKey{root}
-	if err := verifyDir(dir, roots, "v0.5.0", ""); err != nil {
+	if err := verify(roots, "v0.5.0", ""); err != nil {
 		t.Fatalf("good dist: %v", err)
 	}
 	other, _, _ := ed25519.GenerateKey(nil)
-	if err := verifyDir(dir, []ed25519.PublicKey{other}, "v0.5.0", ""); err == nil {
+	if err := verify([]ed25519.PublicKey{other}, "v0.5.0", ""); err == nil {
 		t.Fatal("wrong root accepted")
 	}
 	put("sheerglassd-linux-amd64", "tampered")
-	if err := verifyDir(dir, roots, "v0.5.0", ""); err == nil {
+	if err := verify(roots, "v0.5.0", ""); err == nil {
 		t.Fatal("tampered binary accepted")
 	}
 	put("sheerglassd-linux-amd64", "bin")
 	put("extra", "x")
-	if err := verifyDir(dir, roots, "v0.5.0", ""); err == nil {
+	if err := verify(roots, "v0.5.0", ""); err == nil {
 		t.Fatal("unlisted file accepted")
 	}
 	os.Remove(filepath.Join(dir, "extra"))
-	if err := verifyDir(dir, roots, "v0.5.1", ""); err == nil {
+	if err := verify(roots, "v0.5.1", ""); err == nil {
 		t.Fatal("wrong version accepted")
 	}
-	if err := verifyDir(dir, roots, "v0.5.0", strings.Repeat("b", 40)); err == nil {
+	if err := verify(roots, "v0.5.0", strings.Repeat("b", 40)); err == nil {
 		t.Fatal("wrong commit accepted")
 	}
-	if err := verifyDir(dir, roots, "v0.5.0", strings.Repeat("a", 40)); err != nil {
+	if err := verify(roots, "v0.5.0", strings.Repeat("a", 40)); err != nil {
 		t.Fatalf("right commit: %v", err)
 	}
 	os.Remove(filepath.Join(dir, "sheerglassd-linux-amd64"))
-	if err := verifyDir(dir, roots, "v0.5.0", ""); err == nil {
+	if err := verify(roots, "v0.5.0", ""); err == nil {
 		t.Fatal("a listed file missing from the directory was accepted")
 	}
+}
+
+// A release without a readable, signed notice is not published. Only one
+// from before there was a notice may be checked without.
+func TestVerifyWantsTheNotice(t *testing.T) {
+	const name = "security-notice.json"
+	refused := func(what, want string, dir string, roots []ed25519.PublicKey, old bool) {
+		t.Helper()
+		if err := verifyDir(dir, roots, "v0.19.0", "", old); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", what, err, want)
+		}
+	}
+	dir, roots, _ := signedDist(t, "v0.19.0", func(dir string) { os.Remove(filepath.Join(dir, name)) })
+	refused("missing", name, dir, roots, false)
+	if err := verifyDir(dir, roots, "v0.19.0", "", true); err != nil {
+		t.Errorf("a release from before the notice: %v", err)
+	}
+
+	dir, roots, resign := signedDist(t, "v0.19.0", nil)
+	if err := verifyDir(dir, roots, "v0.19.0", "", false); err != nil {
+		t.Errorf("good: %v", err)
+	}
+	p := filepath.Join(dir, "SHA256SUMS")
+	var keep []string
+	for _, l := range strings.SplitAfter(readFile(t, p), "\n") {
+		if !strings.Contains(l, name) {
+			keep = append(keep, l)
+		}
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(keep, "")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resign()
+	refused("unlisted", name+" is not listed", dir, roots, false)
+	refused("unlisted, old", name+" is not listed", dir, roots, true)
+
+	dir, roots, _ = signedDist(t, "v0.19.0", func(dir string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(`{"format":1}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	refused("malformed", "security notice", dir, roots, false)
+	refused("malformed, old", "security notice", dir, roots, true)
 }
 
 func runTool(t *testing.T, env map[string]string, args ...string) (string, string, error) {
