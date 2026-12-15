@@ -1030,7 +1030,8 @@ sheerglass agent status [--json]                             # the agent runs th
   credential gets "forbidden: only an agent has agent access; this
   credential is a person's or an integration's". `grants` shows each
   access's label, mode and auto entries; an access the upgrade made
-  careful is marked "set by the upgrade" until its person sets the mode.
+  careful is marked "set by the upgrade" until its person approves the
+  agent again (or sets its mode with `grants set`).
   `grants set` (`POST /v1/grants/{id}/mode`) lowers only, and the agent's
   next call is judged by the new mode: `--mode careful` from auto, or
   `--drop-auto <entry>` for entries it holds. Asking for more is refused

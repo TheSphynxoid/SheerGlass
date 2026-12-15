@@ -35,6 +35,11 @@ type AgentTokenCreated struct {
 
 var errPastedNeedsPerson = serviceErr(KindForbidden, "forbidden: an agent token is made by a person with their own sign-in")
 
+// errPastedOutlives refuses an agent token that would outlive the token
+// that asks for it.
+var errPastedOutlives = &ServiceError{Kind: KindInvalid,
+	Message: "An agent token cannot outlive the token that makes it: choose a shorter lifetime, or make it from a sign-in."}
+
 // ConsentToken makes an agent access and its one token for an agent that
 // is given a token (Q-A): the same consent and record as every door. The
 // person asks for themselves, and their access still bounds it
@@ -82,6 +87,28 @@ func (s *Service) ConsentToken(ctx context.Context, a Actor, req AgentTokenReque
 		CreatedAt: now.UTC(), ExpiresAt: now.Add(time.Duration(got.lifetimeS) * time.Second).UTC(),
 		Label: got.label, Mode: grantModeOf(got.mode), AutoActions: []string{}}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		// The calling credential bounds the new access, read in this
+		// transaction: its scopes and apps (a personal token's limits; a
+		// session has none), and its expiry. checkConsent bounded it by
+		// the person's bindings alone.
+		p, err := freshAccess(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		for _, sc := range g.Scopes {
+			if !holdsAllOn(ctx, p, a.Org, scopeNeeds(Scope(sc)), g.Apps) {
+				return serviceErr(KindForbidden, "forbidden: scope %q asks for more than your access or this token allows", sc)
+			}
+		}
+		if a.TokenHash != "" {
+			own, err := tx.APIToken(ctx, a.TokenHash)
+			if err != nil {
+				return err
+			}
+			if !own.ExpiresAt.IsZero() && g.ExpiresAt.After(own.ExpiresAt) {
+				return errPastedOutlives
+			}
+		}
 		if err := s.replaceAndPutGrant(ctx, tx, ctx, a.Name, g, now); err != nil {
 			return err
 		}
@@ -95,7 +122,7 @@ func (s *Service) ConsentToken(ctx context.Context, a Actor, req AgentTokenReque
 		if g.Apps != nil {
 			data["apps"], data["app_ids"] = got.appNames, g.Apps
 		}
-		_, err := s.log.In(tx).Append(audit.WithAgent(ctx, pastedTokenClient, "Pasted agent token", g.ID, g.Label, g.Mode),
+		_, err = s.log.In(tx).Append(audit.WithAgent(ctx, pastedTokenClient, "Pasted agent token", g.ID, g.Label, g.Mode),
 			audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "oauth.grant.issue", Target: g.ID, Data: data})
 		return err
 	})

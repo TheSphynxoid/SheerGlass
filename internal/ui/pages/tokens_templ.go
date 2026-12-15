@@ -527,7 +527,7 @@ func Tokens(p TokensProps) templ.Component {
 						}
 					}
 					if g.ByUpgrade {
-						templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 39, "<div class=\"cell-muted\">careful, set by the upgrade: approve again to choose auto</div>")
+						templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 39, "<div class=\"cell-muted\">careful, set by the upgrade: approve the agent again to clear this</div>")
 						if templ_7745c5c3_Err != nil {
 							return templ_7745c5c3_Err
 						}

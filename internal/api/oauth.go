@@ -356,7 +356,9 @@ func (s *Service) RegisterClient(ctx context.Context, addr string, req ClientReg
 
 // oauthClient is a registered client; errUnknownClient if there is none.
 func (s *Service) oauthClient(ctx context.Context, id string) (store.OAuthClient, error) {
-	if id == "" {
+	if id == "" || id == pastedTokenClient {
+		// The pasted-token client is first-party and speaks no OAuth: its
+		// accesses come from ConsentToken alone, with no refresh token.
 		return store.OAuthClient{}, errUnknownClient
 	}
 	c, err := s.st.OAuthClient(ctx, id)

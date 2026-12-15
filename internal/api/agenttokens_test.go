@@ -151,3 +151,58 @@ func TestPastedAgentTokenLifetime(t *testing.T) {
 		t.Errorf("auto: %d %s", code, body)
 	}
 }
+
+// A pasted agent token is bounded by the credential that makes it: its
+// scopes, its apps and its lifetime. A narrow or short-lived personal
+// token never mints a wider or longer-lived agent.
+func TestPastedAgentTokenBoundByCaller(t *testing.T) {
+	f := jobsGalerie(t, hourlyJob)
+	ctx := context.Background()
+	dana := putMember(t, f.st, org, "dana", RoleAdmin, false)
+
+	readOnly := putToken(t, f.st, org, dana.ID, kindPersonal, "ro", []string{"read"}, time.Time{})
+	if code, body := pasteToken(t, f, readOnly, AgentTokenRequest{Label: "wide", Scopes: []Scope{ScopeRead, ScopeDeploy}, Lifetime: "8h"}); code != 403 ||
+		!strings.Contains(body, "asks for more than your access or this token allows") {
+		t.Errorf("a read-only token minting deploy: %d %s", code, body)
+	}
+
+	tok, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	galerie := appIDOf(t, f.st, org, "galerie")
+	if _, err := allApps(f.st, org).PutAPIToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: org, AccountID: dana.ID, Kind: kindPersonal,
+		Name: "galerie only", Scopes: []string{"read", "deploy"}, Apps: []string{galerie}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := pasteToken(t, f, tok, AgentTokenRequest{Label: "every app", Scopes: []Scope{ScopeRead}, Lifetime: "8h"}); code != 403 {
+		t.Errorf("an app-limited token minting every app: %d %s", code, body)
+	}
+	if code, body := pasteToken(t, f, tok, AgentTokenRequest{Label: "galerie", Scopes: []Scope{ScopeRead}, Apps: []string{"galerie"}, Lifetime: "8h"}); code != 200 {
+		t.Errorf("an app-limited token minting its own app: %d %s", code, body)
+	}
+
+	short := putToken(t, f.st, org, dana.ID, kindPersonal, "short", []string{"read", "deploy"}, time.Now().Add(time.Hour))
+	if code, body := pasteToken(t, f, short, AgentTokenRequest{Label: "long", Scopes: []Scope{ScopeRead}, Lifetime: "168h"}); code != 400 ||
+		!strings.Contains(body, "outlive") {
+		t.Errorf("a 1h token minting 7 days: %d %s", code, body)
+	}
+}
+
+// The pasted-token client is no OAuth client: the device, authorize, token
+// and revoke endpoints answer it as an unknown client, so no access of it
+// ever has a refresh token or comes from a browser consent.
+func TestPastedTokenClientNotOAuth(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	if _, err := f.st.OAuthClient(ctx, pastedTokenClient); err != nil {
+		t.Fatalf("the migration's client row: %v", err)
+	}
+	if _, err := svc.oauthClient(ctx, pastedTokenClient); err != errUnknownClient {
+		t.Errorf("oauthClient(%s) = %v, want unknown client", pastedTokenClient, err)
+	}
+	if _, err := svc.StartDevice(ctx, "192.0.2.1", pastedTokenClient, "read", "", "", ""); err != errUnknownClient {
+		t.Errorf("StartDevice(%s) = %v, want unknown client", pastedTokenClient, err)
+	}
+}

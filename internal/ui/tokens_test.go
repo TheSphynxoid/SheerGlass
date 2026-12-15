@@ -227,9 +227,12 @@ func TestTokensPageShowsModeAndLowers(t *testing.T) {
 		ExpiresAt: time.Now().Add(24 * time.Hour).UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	const marker = "careful, set by the upgrade: approve again to choose auto"
+	const marker = "careful, set by the upgrade: approve the agent again to clear this"
 	f.signIn(t)
 	b := f.pageText(t, f.client, "/tokens")
+	if strings.Contains(b, "choose auto") {
+		t.Error("the marker offers auto, which no consent grants in this release")
+	}
 	for _, want := range []string{"laptop", "server", "auto", "restart", marker, "/grants/grant-auto/mode", "Switch to careful"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the tokens page lacks %q", want)

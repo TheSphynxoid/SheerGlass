@@ -204,7 +204,7 @@ templ Tokens(p TokensProps) {
 										@components.Badge(components.BadgeNeutral, g.Mode)
 									}
 									if g.ByUpgrade {
-										<div class="cell-muted">careful, set by the upgrade: approve again to choose auto</div>
+										<div class="cell-muted">careful, set by the upgrade: approve the agent again to clear this</div>
 									}
 									if g.Auto != "" {
 										<div class="cell-muted">{ "auto: " + g.Auto }</div>
