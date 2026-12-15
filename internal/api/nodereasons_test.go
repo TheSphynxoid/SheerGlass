@@ -81,6 +81,8 @@ var reasonSamples = map[string][]string{
 	"login refused": {"pull image registry.example.net/shop:2: Error response from daemon: pull access denied for shop, repository does not exist or may require 'docker login': denied: requested access to the resource is denied",
 		"pull image registry.example.net/shop:2: Error response from daemon: unauthorized: authentication required",
 		"pull image ghcr.io/acme/shop:2: denied",
+		"pull image registry.gitlab.com/acme/shop:2: Error response from daemon: error from registry: access forbidden",
+		`pull image europe-docker.pkg.dev/acme/a/shop:2: Error response from daemon: failed to resolve reference "europe-docker.pkg.dev/acme/a/shop:2": error from registry: Unauthenticated request. Unauthenticated requests do not have permission "artifactregistry.repositories.downloadArtifacts" on resource "projects/acme/locations/europe/repositories/a" (or it may not exist)`,
 		`pull image ghcr.io/acme/shop:2: Error response from daemon: Head "https://ghcr.io/v2/acme/shop/manifests/2": denied: denied`,
 		"pull image ghcr.io/acme/shop:2: Error response from daemon: error from registry: denied\ndenied",
 		"pull image ghcr.io/acme/shop:2: Error response from daemon: denied: permission_denied: The token provided does not match expected scopes.",
@@ -167,6 +169,7 @@ var noReason = []string{
 
 // hostileNames are names that hold the words reasons look for.
 var hostileNames = []string{"ghcr.io/acme/geofence:1", "ghcr.io/acme/tls-proxy:1", "nvcr.io/nvidia/cuda:12", "ghcr.io/acme/timeout:eof",
+	"denied", "unauthorized", "read-only:1", "registry:2", "ghcr.io/running:1", "localhost/manifest:unknown",
 	"timeout.example.net/denied/no-such-host:unauthorized", "unauthorized:denied", "x509/tls@sha256:abcd"}
 
 func TestEveryDockerReason(t *testing.T) {
@@ -227,6 +230,7 @@ func TestNamesAreNoReason(t *testing.T) {
 			{"pull image %s: frobnication", ""},
 			{"pull image %s: Error response from daemon: failed to resolve reference \"%s\": frobnication", ""},
 			{"pull image %s: Error response from daemon: manifest for %s not found: manifest unknown", "image missing"},
+			{"pull image %s: Error response from daemon: pull access denied for %s, repository does not exist or may require 'docker login'", "login refused"},
 			{"inspect image %s: context deadline exceeded", "timed out"},
 			{"create: Error response from daemon: No such image: %s", "image not on the node"},
 			{"untag %s: Error response from daemon: conflict: unable to delete %s (must be forced)", "image removal"},
@@ -236,6 +240,28 @@ func TestNamesAreNoReason(t *testing.T) {
 				if got, ok := findReason(plainText(text, known)); ok != (c.reason != "") || ok && got.name != c.reason {
 					t.Errorf("%q (known %v): reason %q (%v), want %q", text, known != nil, got.name, ok, c.reason)
 				}
+			}
+		}
+	}
+}
+
+// An image called by a word that is also one of the message's changes no
+// reason: the word is taken out only where the message names the image.
+func TestImageCalledByAWord(t *testing.T) {
+	for _, c := range []struct{ image, text, reason string }{
+		{"registry:2", "image registry:2: the registry login gives no access to it", "image not open to the organisation"},
+		{"registry:2", "pull image registry:2: Error response from daemon: error from registry: access forbidden", "login refused"},
+		{"docker:dind", "start: permission denied while trying to connect to the docker API at unix:///var/run/docker.sock", "agent not allowed"},
+		{"docker:dind", "list containers: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", "engine not answering"},
+		{"ghcr.io/running:1", "not healthy after 2m0s (not running)", "stopped by itself"},
+		{"permission", "start: open /srv/x: permission denied", "permission denied"},
+		{"permission", "pull image permission: open /srv/x: permission denied", "permission denied"},
+		{"read-only", "volume sg-v: mkdir /srv/x: read-only file system", "read-only"},
+		{"denied", "pull image denied: Error response from daemon: pull access denied for denied, repository does not exist", "login refused"},
+	} {
+		for _, known := range [][]string{nil, imageForms(c.image)} {
+			if got, ok := findReason(plainText(c.text, known)); !ok || got.name != c.reason {
+				t.Errorf("%s: %q (known %v): reason %q (%v), want %q", c.image, c.text, known != nil, got.name, ok, c.reason)
 			}
 		}
 	}
