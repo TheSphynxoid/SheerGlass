@@ -73,7 +73,11 @@ func (c *CLI) metrics(ctx context.Context, args []string) error {
 		if name == "" {
 			name = s.Resource + " (resource)"
 		}
-		fmt.Fprintf(t, "%s\t%.1f%%\t%s\t%d\n", name, s.CPUPercent, humanBytes(s.MemoryBytes), s.Restarts1h)
+		cpu := "-" // not known yet
+		if s.CPUPercent != nil {
+			cpu = fmt.Sprintf("%.1f%%", *s.CPUPercent)
+		}
+		fmt.Fprintf(t, "%s\t%s\t%s\t%d\n", name, cpu, humanBytes(s.MemoryBytes), s.Restarts1h)
 	}
 	return t.Flush()
 }

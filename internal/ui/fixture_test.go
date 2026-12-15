@@ -333,7 +333,7 @@ type uiNotifyResolver struct{}
 
 func (uiNotifyResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
 	if host == "hooks.example.net" {
-		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+		return []netip.Addr{netip.MustParseAddr("3ffe::10")}, nil
 	}
 	return nil, fmt.Errorf("lookup %s: no such host", host)
 }

@@ -1,0 +1,230 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Every kind, made to happen twice within its window by what raises it in
+// SheerGlass (two deployments, two runs, two checks), gives one message: a
+// key that holds an id of the happening itself would give two. A new kind
+// needs its producer here.
+func TestEveryKindOncePerWindow(t *testing.T) {
+	ctx := context.Background()
+	// A producer sets its world up and returns the database and what makes
+	// the kind happen for the nth time (from 1) at now.
+	type raise func(n int, now time.Time)
+	type world struct {
+		f  *fixture
+		do raise
+	}
+	route := func(t *testing.T) (*routeFixture, *store.Scoped) {
+		r := newRouteFixture(t, nil)
+		return r, allApps(r.st, r.o1)
+	}
+	deploy := func(state string) func(t *testing.T) world {
+		return func(t *testing.T) world {
+			r, sc := route(t)
+			return world{r.fixture, func(n int, _ time.Time) {
+				r.svc.raiseDeploy(ctx, nil, sc, store.Deployment{ID: "dep-" + strconv.Itoa(n), App: "a1", State: state,
+					Error: "try " + strconv.Itoa(n)})
+			}}
+		}
+	}
+	// service reports galerie's api as bad, and passes the recheck.
+	service := func(bad func(c *ContainerState, n int)) func(t *testing.T) world {
+		return func(t *testing.T) world {
+			f := newSvcFixture(t, true)
+			return world{f.fixture, func(n int, now time.Time) {
+				for i := range 3 {
+					rep := f.with(func(c *ContainerState) { bad(c, (n-1)*3+i) })
+					rep.Disks = []DiskUsage{{Name: "docker", UsedBytes: 1, TotalBytes: 100}}
+					at := now.Add(time.Duration(i) * time.Minute)
+					f.report(t, rep, at)
+					watchAt(t, f.svc, at)
+				}
+			}}
+		}
+	}
+	backups := func(first bool, then bool) func(t *testing.T) world {
+		return func(t *testing.T) world {
+			f, _ := backupWatchFixture(t, galerieSpec(t))
+			post := func(ok bool, at time.Time) {
+				if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
+					Kind: backup.KindBackup, OK: ok, Error: "exit 1", At: at}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return world{f, func(n int, now time.Time) {
+				if n == 1 && first != then {
+					post(first, now.Add(-time.Minute))
+					routeAt(t, f.srv.Service(), now.Add(-time.Minute))
+				}
+				post(then, now)
+			}}
+		}
+	}
+	nodes := func(back bool) func(t *testing.T) world {
+		return func(t *testing.T) world {
+			r, _ := route(t)
+			return world{r.fixture, func(n int, now time.Time) {
+				if n == 1 {
+					// Watched while it was up, then silent.
+					if err := r.st.TouchNode(ctx, r.nodeID, now.Add(-time.Hour)); err != nil {
+						t.Fatal(err)
+					}
+					watchAt(t, r.svc, now.Add(-time.Hour))
+				}
+				watchAt(t, r.svc, now)
+				if back {
+					routeAt(t, r.svc, now)
+					if err := r.st.TouchNode(ctx, r.nodeID, now.Add(time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					watchAt(t, r.svc, now.Add(time.Second))
+				}
+			}}
+		}
+	}
+
+	producers := map[notify.Kind]func(t *testing.T) world{
+		notify.DeployFailed:      deploy(DeployFailed),
+		notify.DeploySucceeded:   deploy(DeployDone),
+		notify.ServiceDown:       service(func(c *ContainerState, _ int) { c.State, c.Health = "exited", "" }),
+		notify.ServiceUnhealthy:  service(func(c *ContainerState, _ int) { c.Health = "unhealthy" }),
+		notify.ServiceRestarting: service(func(c *ContainerState, n int) { c.RestartCount = 5 * (n + 1) }),
+		notify.ServiceRecovered: func(t *testing.T) world {
+			f := newSvcFixture(t, true)
+			return world{f.fixture, func(n int, now time.Time) {
+				if n == 1 {
+					f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), now.Add(-3*time.Minute))
+					f.tick(t, now.Add(-3*time.Minute), notify.ServiceDown)
+					if es := f.tick(t, now.Add(-time.Minute), notify.ServiceDown); len(es) != 1 {
+						t.Fatalf("service.down = %+v", es)
+					}
+				}
+				f.report(t, f.healthy(), now)
+				watchAt(t, f.svc, now)
+			}}
+		},
+		notify.BackupFailed:    backups(false, false),
+		notify.BackupRecovered: backups(false, true),
+		notify.BackupMissed: func(t *testing.T) world {
+			f, _ := backupWatchFixture(t, galerieSpec(t))
+			return world{f, func(n int, now time.Time) {
+				if n == 1 {
+					if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
+						Kind: backup.KindBackup, OK: true, At: now.Add(-60 * time.Hour)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				watchAt(t, f.srv.Service(), now)
+			}}
+		},
+		notify.JobFailed: func(t *testing.T) world {
+			r, sc := route(t)
+			return world{r.fixture, func(n int, _ time.Time) {
+				r.svc.raiseJobFailed(ctx, nil, sc, "a1", "nightly", "run-"+strconv.Itoa(n), "exit "+strconv.Itoa(n))
+			}}
+		},
+		notify.NodeDown:      nodes(false),
+		notify.NodeRecovered: nodes(true),
+		notify.DiskLow: func(t *testing.T) world {
+			f := newSvcFixture(t, true)
+			return world{f.fixture, func(n int, now time.Time) {
+				rep := f.healthy()
+				rep.Disks = []DiskUsage{{Name: "docker", UsedBytes: int64(85 + n), TotalBytes: 100}}
+				f.report(t, rep, now)
+				watchAt(t, f.svc, now)
+			}}
+		},
+		notify.CleanupFailed: func(t *testing.T) world {
+			r, _ := route(t)
+			return world{r.fixture, func(n int, _ time.Time) {
+				if err := r.node.ReportCleanup(ctx, r.nodeID, model.CleanupResult{RunID: "run-" + strconv.Itoa(n), Error: "engine unreachable"}); err != nil {
+					t.Fatal(err)
+				}
+			}}
+		},
+		notify.CertExpiring: func(t *testing.T) world {
+			r := directFixture(t)
+			return world{r.fixture, func(n int, now time.Time) {
+				r.svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, now.Add(10*24*time.Hour)))
+				delete(r.svc.watch.last, "cert")
+				watchAt(t, r.svc, now)
+			}}
+		},
+		notify.TokenExpiring: func(t *testing.T) world {
+			r, sc := route(t)
+			return world{r.fixture, func(n int, now time.Time) {
+				if n == 1 {
+					if _, err := sc.PutAPIToken(ctx, store.APIToken{Hash: "h", ID: "tokci", Kind: kindIntegration, Name: "ci",
+						CreatedAt: now.Add(-30 * 24 * time.Hour), ExpiresAt: now.Add(6 * 24 * time.Hour)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				delete(r.svc.watch.last, "tokens")
+				watchAt(t, r.svc, now)
+			}}
+		},
+		notify.ChannelDisabled: func(t *testing.T) world {
+			r, _ := route(t)
+			r.hook(t, r.o1, "bad", false, http.StatusUnauthorized)
+			r.rule(t, r.o1, "jobs", RuleRequest{Kinds: []string{"job.failed"}, Channels: []string{"bad"}})
+			return world{r.fixture, func(n int, now time.Time) {
+				if err := r.svc.UpdateChannel(ctx, adminOf(r.o1), "bad", ChannelUpdate{Enabled: ptr(true)}); err != nil {
+					t.Fatal(err)
+				}
+				r.svc.raise(ctx, nil, r.event(notify.JobFailed, "o1/a1", "job-"+strconv.Itoa(n)))
+				for _, d := range []time.Duration{0, 30 * time.Second, 90 * time.Second} {
+					r.deliver(t, now.Add(d))
+				}
+				if c := r.channelNamed(t, r.o1, "bad", false); c.Enabled {
+					t.Fatalf("round %d: the channel is still on", n)
+				}
+			}}
+		},
+		notify.UpgradeAvailable: func(t *testing.T) world {
+			r, _ := route(t)
+			r.svc.version = "v0.17.3"
+			return world{r.fixture, func(_ int, now time.Time) {
+				r.svc.latestCache.mu.Lock()
+				r.svc.latestCache.versions, r.svc.latestCache.okAt = []string{"v0.18.0"}, time.Now()
+				r.svc.latestCache.mu.Unlock()
+				delete(r.svc.watch.last, "releases")
+				watchAt(t, r.svc, now)
+			}}
+		},
+	}
+	for _, k := range notify.Kinds() {
+		t.Run(string(k), func(t *testing.T) {
+			make := producers[k]
+			if make == nil {
+				t.Fatalf("%s has no producer here: how often is it sent?", k)
+			}
+			w := make(t)
+			t0 := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+			for n := 1; n <= 2; n++ {
+				now := t0.Add(time.Duration(n-1) * 8 * time.Minute)
+				w.do(n, now)
+				routeAt(t, w.f.srv.Service(), now.Add(3*time.Minute))
+			}
+			var sent int
+			if err := store.Unscoped(w.f.st, "test: count a kind's messages").QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM notify_events WHERE kind=? AND state='routed'`, string(k)).Scan(&sent); err != nil {
+				t.Fatal(err)
+			}
+			if sent != 1 {
+				t.Errorf("%s made twice in 8 minutes sent %d messages, want 1", k, sent)
+			}
+		})
+	}
+}

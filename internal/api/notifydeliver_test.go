@@ -211,7 +211,7 @@ func (f *flipResolver) LookupNetIP(ctx context.Context, network, host string) ([
 // at delivery is refused at the dial, as a configuration failure, and the
 // local listener sees no connection.
 func TestDeliveryDialsOnlyCheckedAddress(t *testing.T) {
-	res := &flipResolver{addrs: map[string]string{"flip.example.net": "203.0.113.20"}}
+	res := &flipResolver{addrs: map[string]string{"flip.example.net": "3ffe::20"}}
 	f := notifyFixture(t, func(c *fixtureConf) { c.NotifyResolver = res })
 	ctx := context.Background()
 	svc := f.srv.Service()
@@ -271,7 +271,7 @@ func TestDeliveryNeverLogsSecrets(t *testing.T) {
 	r := newRouteFixture(t, func(c *fixtureConf) {
 		// The mail server resolves to a private address: refused at the
 		// dial.
-		c.NotifyResolver = hostsResolver{"hooks.example.net": "203.0.113.10", "mail.example.net": "127.0.0.1"}
+		c.NotifyResolver = hostsResolver{"hooks.example.net": "3ffe::10", "mail.example.net": "127.0.0.1"}
 		c.Settings["smtp.host"] = "mail.example.net"
 		c.Settings["smtp.from"] = "sheerglass@example.net"
 		c.Settings["smtp.username"] = "mailer-user-xyz"

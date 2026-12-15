@@ -3678,7 +3678,7 @@
         "type": "object"
       },
       "telemetry.ServiceMetrics": {
-        "description": "ServiceMetrics is one container's use: Service is set for a service, Resource for a managed resource (such as PostgreSQL). CPUPercent and MemoryBytes are the latest samples; Restarts1h counts restarts over the last hour.",
+        "description": "ServiceMetrics is one container's use: Service is set for a service, Resource for a managed resource (such as PostgreSQL). CPUPercent is the average over the last 2 minutes, 100 being one CPU; it is left out when it is not known (the container just started, or restarted in that time). MemoryBytes is the latest sample; Restarts1h counts restarts over the last hour.",
         "properties": {
           "cpu_percent": {
             "type": "number"

@@ -116,7 +116,7 @@ func TestWebhookDelivery(t *testing.T) {
 
 func TestWebhookURLRules(t *testing.T) {
 	r := &fakeResolver{answers: map[string][][]netip.Addr{
-		"hooks.example.net": {addrs("203.0.113.10")},
+		"hooks.example.net": {addrs("3ffe::10")},
 		"meta.example.net":  {addrs("169.254.169.254")},
 		"relay.lan":         {addrs("10.0.0.9")},
 	}}

@@ -221,7 +221,7 @@ var dockerReasons = []dockerReason{
 		say: said("There was not enough memory."), whole: said("there was not enough memory.")},
 	{name: "rate limit", strength: isCause, match: re(`\b(toomanyrequests|too many requests|pull rate limit)\b`),
 		say: ofImage("The registry refused to send %s for now: too many pulls.")},
-	{name: "login refused", strength: isCause, match: re(`\bpull access denied\b|\bunauthorized\b|\bauthentication required\b|\bno basic auth\b|incorrect username or password|requested access to the resource is denied|no pull access|\b403 forbidden\b|^pull image \S+: (.*: )?denied\b`),
+	{name: "login refused", strength: isCause, match: re(`\bpull access denied\b|\bunauthorized\b|\bauthentication required\b|\bno basic auth\b|incorrect username or password|requested access to the resource is denied|no pull access|\baccess forbidden\b|\bunauthenticated request|\b403 forbidden\b|^pull image \S+: (.*: )?denied\b`),
 		say: ofImage("The registry refused access to %s: the login is missing or wrong, or the image does not exist.")},
 	{name: "image missing", strength: isCause, match: re(`\bmanifest unknown\b|\bmanifest for \S+ not found\b|\bname unknown\b|^pull image \S+: .*~"?: not found\b`),
 		say: ofImage("%s does not exist in its registry.")},
@@ -305,7 +305,9 @@ var dockerReasons = []dockerReason{
 // ownStep finds, at the start of a message without a container's name, the
 // steps of the apply that are about one container: the agent gives such a
 // message to that container alone. Anything else is about the assignment,
-// and the agent gives it to every container.
+// and the agent gives it to every container. A new step of the whole
+// assignment must therefore not begin its message with words listed here:
+// each container would be told of it as a failure of its own.
 var ownStep = re(`^(mounts volume|joins network|mount at|files? |data root|container name|start:|create:|stop:|remove:|inspect:|leftover |adopt leftover|remove leftover|rename |(alternate )?address |new container|rolled start-first|health check in|not healthy|no health check|dependency \S+( not ready|: )|(inspect|pull) image |image \S+( is on|: )|invalid port binding|port \d+: host|host port|network \S+: address|join network|env )`)
 
 var wholeStep = re(`^dependency cycle: `)
@@ -326,11 +328,17 @@ var (
 
 // plainText is text with every name taken out, so that a reason matches
 // only the message's own words: names, the references of the images the
-// message is about, run ids, URLs, paths and whatever is quoted.
+// message is about, run ids, URLs, paths and whatever is quoted. An image
+// may be called by one plain word ("registry", "running"), which is also a
+// word of the message: that one is taken out only where an image is named.
 func plainText(text string, names []string) string {
 	text = strings.ReplaceAll(text, `\"`, `"`)
 	for _, m := range imageStep.FindAllStringSubmatch(text, -1) {
-		names = append(slices.Clip(names), imageForms(m[1]+m[2])...)
+		ref := m[1] + m[2]
+		names = append(slices.Clip(names), imageForms(ref)...)
+		for _, w := range imageWords(ref) {
+			text = re(`(`+imageSpot+`)`+regexp.QuoteMeta(w)+`([\s:,;)]|$)`).ReplaceAllString(text, "${1}~${2}")
+		}
 	}
 	names = slices.Clone(names)
 	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
@@ -344,9 +352,24 @@ func plainText(text string, names []string) string {
 	return pathText.ReplaceAllString(text, "${1}/~")
 }
 
+// imageSpot is where a message about an image names it.
+const imageSpot = `\b(?:(?:pull|inspect|referenced) image|untag|no such image:|delete|for|reference|repository) `
+
 // imageForms are the forms in which a message may name the image ref: with
-// and without its digest, its tag and its registry, and the registry.
+// and without its digest, its tag and its registry, and the registry; but
+// for those of one plain word (imageWords).
 func imageForms(ref string) []string {
+	return slices.DeleteFunc(allImageForms(ref), isWord)
+}
+
+// imageWords are the forms of ref that are one plain word.
+func imageWords(ref string) []string {
+	return slices.DeleteFunc(allImageForms(ref), func(f string) bool { return f == "" || !isWord(f) })
+}
+
+func isWord(form string) bool { return !strings.ContainsAny(form, ".:/@") }
+
+func allImageForms(ref string) []string {
 	ref = strings.Trim(ref, `"'`)
 	out := []string{ref}
 	name, _, _ := strings.Cut(ref, "@")

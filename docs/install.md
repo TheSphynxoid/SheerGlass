@@ -305,8 +305,9 @@ so the agent trusts exactly that key; `http://` still works and is what an
 agent from before pinning uses (a pinned token joins over https on the same host and port even then); for a token without a pin, list the server's
 pin under `server_pins`, see `sheerglassd tls fingerprint`), `data_root: /srv/sheerglass` (required, an
 absolute path), `location: datacenter`, `availability: always-on`.
-A node that stops polling for 3 minutes raises a critical `node.down` alert;
-a node set to `availability: best-effort` (one that may sleep, such as a
+A node that stops polling for 3 minutes raises a critical `node.down` alert
+(a deploy that takes longer does not, nor does SheerGlass having been
+stopped); a node set to `availability: best-effort` (one that may sleep, such as a
 laptop) raises it as a warning instead.
 
 Leave `import_roots: []` for now. With it empty the agent refuses every
@@ -914,6 +915,14 @@ sheerglass settings set smtp.host=smtp.example.net smtp.port=587 smtp.tls=startt
 sheerglass settings set smtp.password < password.txt
 ```
 
+A stored mail password stays with the server it was given for: changing
+`smtp.host`, `smtp.port`, `smtp.username` or `smtp.tls` later needs the
+password again in the same save, from everyone, in the web UI too:
+
+```sh
+sheerglass settings set smtp.host=smtp2.example.net smtp.password < password.txt
+```
+
 Another organisation may set its own `smtp.*`, which then carries its mail;
 verification mail always goes through the box's. Each person then adds and
 verifies an address (`sheerglass account email set`, or the Account page):
@@ -923,10 +932,11 @@ channels work all the same.
 **Private addresses are refused.** Channels are an organisation's, but their
 connections leave from the box. So a channel or mail server that is, or
 resolves to, a loopback, private, link-local, CGNAT (Tailscale included),
-multicast or cloud metadata address is refused, when it is saved and again at
-every connection, and no redirect is followed. To reach one on purpose, such
-as an ntfy server on your LAN, an operator lists its host on the private
-address:
+multicast, cloud metadata or other special-purpose address, or one of the
+box's own addresses (its public ones too), is refused, when it is saved and
+again at every connection, and no redirect is followed. To reach one on
+purpose, such as an ntfy server on your LAN, an operator lists its host on the
+private address:
 
 ```sh
 sheerglass settings set 'notify.allowed_private_hosts=["ntfy.lan.example.net"]'
@@ -934,6 +944,16 @@ sheerglass settings set 'notify.allowed_private_hosts=["ntfy.lan.example.net"]'
 
 Every organisation may then send to that host, so list one only if that is
 fine. A webhook must be `https://`; `http://` is taken for a listed host only.
+
+An organisation may have 20 channels, and the box 20 of its own. Turning a
+channel off drops the messages waiting to go through it. **Send test** sends at
+most 10 test messages in 10 minutes for an organisation (the box's channels
+count apart); past that it is refused with 429 (`rate_limited`).
+
+SheerGlass reads at most 64 KiB of any provider's or mail server's answer, and
+gives up a send that takes longer than its limit. A message may quote another
+tool's output, so in a chat channel its mentions and links are written so that
+they notify nobody and are not links; the only link is SheerGlass's own.
 
 **The box's channels.** A node down goes to the organisations granted that
 node. A disk filling up, a failed cleanup, a failed control plane backup, the
@@ -955,8 +975,16 @@ SheerGlass runs itself among them), and sends a full report with its disks
 every 10 minutes. That minute's look costs one inspection per container and
 one request per such health check. The server checks every 30 seconds and
 sends within about 5 seconds; a service must be down or unhealthy for 2
-minutes first, and a node silent for 3. A report older than 25 minutes is not
-used.
+minutes first, and a node silent for 3. A report older than 25 minutes, or
+than SheerGlass's last start, is not used.
+
+**During a deploy.** In the first 15 minutes of a deployment, a rename or a
+move, what happens to the app's containers raises nothing. After that it is
+watched as usual, though the work still runs: a bad deploy that never settles
+raises `service.down` or `service.unhealthy` then. A node that pulls a large
+image for longer raises nothing while the old container serves, and is not
+taken for down: its agent says it is alive. One older than v0.18.0 cannot,
+so a node with such an agent gets 30 minutes from when it was given work.
 
 **What cleanup removes, and when.** At `cleanup.time` each node's agent looks
 at its Docker disk. Only if it is fuller than `cleanup.threshold` percent does
@@ -1893,6 +1921,10 @@ In short:
 - **Upgrade every node's agent.** An older one reports no disk use and no
   restarts, and cleans up nothing.
 - **A failed upgrade of an agent that rolls back** starts its 7 days again.
+- **If `sheerglassd` alone was rolled back and upgraded again,** restart each
+  node's agent that stayed on v0.18.0 (`systemctl restart sheerglass-agent`).
+  It left out its disk use and restart counts for the older server, and does
+  so until it restarts.
 - **Errors are in SheerGlass's own words from now on.** What Docker says of a
   failed container, run or cleanup is no longer stored, audited or shown; an
   operator reads it on the node with `journalctl -u sheerglass-agent`. This
@@ -2622,7 +2654,7 @@ Example: `notifications@example.net`
 
 Mail server password. Type: secret. Default: secret, set-only. Scope: org. Applies: live.
 
-The password of smtp.username on the mail server. It is kept in the vault and can be replaced but never shown.
+The password of smtp.username on the mail server. It is kept in the vault and can be replaced but never shown. Changing smtp.host, smtp.port, smtp.username or smtp.tls needs it again in the same save.
 
 System setting in the default organisation: an operator saves it there.
 
@@ -2650,7 +2682,7 @@ Example: `tls`
 
 Private hosts notifications may reach. Type: list. Default: `[]`. Scope: server. Applies: live.
 
-Host names (or addresses) that notifications may reach though they are or resolve to a private address. Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is loopback, private, link-local, CGNAT (Tailscale included), multicast or a cloud metadata address, checked when it is saved and again at each connection. The list is the box's: every organisation's channels and mail servers may then reach a listed host, so list a host here only if any organisation on the box may use it. Only operators see the list; others see whether it is set.
+Host names (or addresses) that notifications may reach though they are or resolve to a private address. Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is loopback, private, link-local, CGNAT (Tailscale included), multicast, a cloud metadata or other special-purpose address, or one of the box's own addresses (its public ones too), checked when it is saved and again at each connection. The list is the box's: every organisation's channels and mail servers may then reach a listed host, so list a host here only if any organisation on the box may use it. Only operators see the list; others see whether it is set.
 
 System setting: an operator saves it.
 

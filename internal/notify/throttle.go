@@ -25,8 +25,8 @@ type State struct {
 //   - An open key that was sent sends nothing more, except the daily repeat
 //     of backup.failed, backup.missed, disk.low and cert.expiring (Window).
 //   - A happening (deploy, job, cleanup and channel kinds) is not an
-//     incident: it is sent unless its key was sent less than 15 minutes ago,
-//     and never opens the key.
+//     incident: it is sent unless its key was sent within its window (15
+//     minutes; a day for cleanup.failed), and never opens the key.
 //   - A recovery is sent only if the key is open (its alert was sent), and
 //     closes it: one recovery per sent incident. The router calls Decide
 //     once per key of e.ClearsKeys() (st being that key's state), sends the
@@ -42,7 +42,7 @@ func Decide(st State, found bool, e Event, now time.Time) (send bool, next State
 		st.Open = false
 		return true, st
 	case !k.Incident():
-		if found && !st.LastSentAt.IsZero() && now.Sub(st.LastSentAt) < window15 {
+		if found && !st.LastSentAt.IsZero() && now.Sub(st.LastSentAt) < k.Window() {
 			return false, st
 		}
 		return true, State{Severity: e.severity(), LastSentAt: now}

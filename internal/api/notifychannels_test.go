@@ -26,8 +26,8 @@ const (
 
 // notifyResolver answers the tests' channel hosts: never real DNS.
 var notifyResolver = hostsResolver{
-	"hooks.example.net": "203.0.113.10",
-	"ntfy.example.net":  "203.0.113.11",
+	"hooks.example.net": "3ffe::10",
+	"ntfy.example.net":  "3ffe::11",
 }
 
 func notifyFixture(t *testing.T, opt func(*fixtureConf)) *fixture {

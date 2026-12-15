@@ -272,7 +272,7 @@ func TestDeployFailedRaised(t *testing.T) {
 		t.Fatalf("deploy.failed events = %+v", es)
 	}
 	e := failed[0]
-	if e.AppID != appID(t, f, "blog") || e.App != "blog" || e.Subject != dep || e.Link != "/apps/blog" ||
+	if e.AppID != appID(t, f, "blog") || e.App != "blog" || e.Subject != "" || !strings.HasSuffix(e.Body, "\n\nDeployment "+dep+".") || e.Link != "/apps/blog" ||
 		e.Severity != "critical" || e.Title != "blog: deploy failed" {
 		t.Errorf("event = %+v", e)
 	}
@@ -311,7 +311,7 @@ func TestSupersededRaisesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := outbox(t, f, org, false)
-	if len(es) != 1 || es[0].Kind != "deploy.succeeded" || es[0].Subject != second {
+	if len(es) != 1 || es[0].Kind != "deploy.succeeded" || es[0].Body != "Deployment "+second+"." {
 		t.Errorf("events after the second ends = %+v", es)
 	}
 }

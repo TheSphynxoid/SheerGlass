@@ -148,8 +148,8 @@ func TestValidateTargetRefusesPrivate(t *testing.T) {
 func TestValidateTargetShoutrrr(t *testing.T) {
 	ctx := context.Background()
 	r := &fakeResolver{answers: map[string][][]netip.Addr{
-		"ntfy.example.net":   {addrs("203.0.113.5")},
-		"matrix.example.net": {addrs("203.0.113.6")},
+		"ntfy.example.net":   {addrs("3ffe::5")},
+		"matrix.example.net": {addrs("3ffe::6")},
 	}}
 	e := Egress{Resolver: r}
 	for _, c := range []struct{ url, service, display string }{
@@ -219,42 +219,45 @@ func (a *anyPrivate) LookupNetIP(_ context.Context, _, host string) ([]netip.Add
 	return addrs("10.0.0.1"), nil
 }
 
+// serviceURLs is a URL of each Shoutrrr service offered: a new one fails
+// the tests over every service until it has one here.
+var serviceURLs = map[string]string{
+	"bark":       "bark://:d3vice-key@bark.example.net/",
+	"discord":    "discord://t0ken@123456789012345678",
+	"generic":    "generic://hooks.example.net/p4th",
+	"googlechat": "googlechat://chat.googleapis.com/v1/spaces/FOO/messages?key=bar&token=baz",
+	"gotify":     "gotify://gotify.example.net/AzyoeNS.D4iJLVa",
+	"ifttt":      "ifttt://k3y/?events=sheerglass",
+	"join":       "join://shoutrrr:api-k3y@join/?devices=d3vice",
+	"lark":       "lark://open.larksuite.com/abc123",
+	"matrix":     "matrix://bot:t0ken@matrix.example.net?rooms=!r00m:matrix.example.net",
+	"mattermost": "mattermost://mm.example.net/bywsw8zt5jgpte3nm65qjiru6h",
+	"notifiarr":  "notifiarr://api-k3y?channel=123456789012345678",
+	"ntfy":       "ntfy://ntfy.example.net/alerts",
+	"opsgenie":   "opsgenie://api.opsgenie.com/eb243592-faa2-4ba2-a551q-1afdf565c889",
+	"pagerduty":  "pagerduty://events.pagerduty.com/eb243592faa24ba2a5511afdf565c889",
+	"pushbullet": "pushbullet://o.abcdefghijklmnopqrstuvwxyz123456",
+	"pushover":   "pushover://shoutrrr:apit0ken@us3rkey/",
+	"rocketchat": "rocketchat://rc.example.net/8eGdRzc9r4YYNyvge/2XYQcX9NBwJBKfQnphpebPcnXZcPEi32Nt4NKJfrnbhsbRfX",
+	"signal":     "signal://signal.example.net:8080/+1234567890/+0987654321",
+	"signalgrid": "signalgrid://CLIENTKEY@CHANNEL",
+	"slack":      "slack://hook:WNA3PBYV6-F20DUQND3RQ-Webc4MAvoacrpPakR8phF0zi@webhook",
+	"teams":      "teams://?host=https%3A%2F%2Fprod-00.westus.logic.azure.com%2Fworkflows%2Fabc123%2Ftriggers%2Fmanual%2Fpaths%2Finvoke%3Fsig%3DXXXX",
+	"telegram":   "telegram://110201543:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw@telegram?chats=@sheerglass",
+	"twilio":     "twilio://ACabcdef:authT0ken@+15550001111/+15550002222",
+	"wecom":      "wecom://k3y-value",
+	"zulip":      "zulip://bot%40example.net:b0tkey@zulip.example.net/?stream=alerts&topic=sg",
+}
+
 // Every service offered sends through the client it is given: with every
 // name resolving private, each delivery is refused at the egress's dial
 // (so the egress's resolver was asked), and is FailConfig.
 func TestEveryServiceDialsThroughEgress(t *testing.T) {
-	urls := map[string]string{
-		"bark":       "bark://:d3vice-key@bark.example.net/",
-		"discord":    "discord://t0ken@123456789012345678",
-		"generic":    "generic://hooks.example.net/p4th",
-		"googlechat": "googlechat://chat.googleapis.com/v1/spaces/FOO/messages?key=bar&token=baz",
-		"gotify":     "gotify://gotify.example.net/AzyoeNS.D4iJLVa",
-		"ifttt":      "ifttt://k3y/?events=sheerglass",
-		"join":       "join://shoutrrr:api-k3y@join/?devices=d3vice",
-		"lark":       "lark://open.larksuite.com/abc123",
-		"matrix":     "matrix://bot:t0ken@matrix.example.net?rooms=!r00m:matrix.example.net",
-		"mattermost": "mattermost://mm.example.net/bywsw8zt5jgpte3nm65qjiru6h",
-		"notifiarr":  "notifiarr://api-k3y?channel=123456789012345678",
-		"ntfy":       "ntfy://ntfy.example.net/alerts",
-		"opsgenie":   "opsgenie://api.opsgenie.com/eb243592-faa2-4ba2-a551q-1afdf565c889",
-		"pagerduty":  "pagerduty://events.pagerduty.com/eb243592faa24ba2a5511afdf565c889",
-		"pushbullet": "pushbullet://o.abcdefghijklmnopqrstuvwxyz123456",
-		"pushover":   "pushover://shoutrrr:apit0ken@us3rkey/",
-		"rocketchat": "rocketchat://rc.example.net/8eGdRzc9r4YYNyvge/2XYQcX9NBwJBKfQnphpebPcnXZcPEi32Nt4NKJfrnbhsbRfX",
-		"signal":     "signal://signal.example.net:8080/+1234567890/+0987654321",
-		"signalgrid": "signalgrid://CLIENTKEY@CHANNEL",
-		"slack":      "slack://hook:WNA3PBYV6-F20DUQND3RQ-Webc4MAvoacrpPakR8phF0zi@webhook",
-		"teams":      "teams://?host=https%3A%2F%2Fprod-00.westus.logic.azure.com%2Fworkflows%2Fabc123%2Ftriggers%2Fmanual%2Fpaths%2Finvoke%3Fsig%3DXXXX",
-		"telegram":   "telegram://110201543:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw@telegram?chats=@sheerglass",
-		"twilio":     "twilio://ACabcdef:authT0ken@+15550001111/+15550002222",
-		"wecom":      "wecom://k3y-value",
-		"zulip":      "zulip://bot%40example.net:b0tkey@zulip.example.net/?stream=alerts&topic=sg",
-	}
 	for _, svc := range ChannelServices {
 		if svc == KindWebhook {
 			continue
 		}
-		u, ok := urls[svc]
+		u, ok := serviceURLs[svc]
 		if !ok {
 			t.Errorf("%s: no URL in this test", svc)
 			continue
@@ -272,11 +275,11 @@ func TestEveryServiceDialsThroughEgress(t *testing.T) {
 }
 
 func TestShoutrrrMessage(t *testing.T) {
-	m := Message{Subject: "[Acme] shop: deploy failed", Text: "shop: deploy failed\n\nexit 1\n\nhttps://sg.example.net/x\n"}
-	if got := shoutrrrMessage(m); got != "[Acme] shop: deploy failed\n\nexit 1\n\nhttps://sg.example.net/x" {
+	m := Render(Event{Kind: DeployFailed, App: "shop", Body: "exit 1", Link: "https://sg.example.net/x"}, "Acme")
+	if got := shoutrrrMessage("ntfy", m); got != "[Acme] shop: deploy failed\n\nexit 1\n\nhttps://sg.example.net/x" {
 		t.Errorf("message = %q", got)
 	}
-	if got := shoutrrrMessage(Message{Subject: "[Acme] t", Text: "t\n"}); got != "[Acme] t" {
+	if got := shoutrrrMessage("ntfy", Message{Subject: "[Acme] t", Text: "t\n"}); got != "[Acme] t" {
 		t.Errorf("message = %q", got)
 	}
 }
@@ -295,7 +298,7 @@ func TestValidateTargetChecksAPIHosts(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range cases {
 		service := c.url[:strings.Index(c.url, ":")]
-		public := Egress{Resolver: &fakeResolver{answers: map[string][][]netip.Addr{c.host: {addrs("203.0.113.9")}}}}
+		public := Egress{Resolver: &fakeResolver{answers: map[string][][]netip.Addr{c.host: {addrs("3ffe::9")}}}}
 		svc, display, err := ValidateTarget(ctx, public, Target{Kind: KindShoutrrr, URL: c.url})
 		if err != nil || svc != service || display != service+" · "+c.host {
 			t.Errorf("%s public: %q, %q, %v", service, svc, display, err)

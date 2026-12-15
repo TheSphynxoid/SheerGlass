@@ -142,6 +142,11 @@ code:
   and operator route. `TestOAuthPathsNeverLogSecrets` keeps tokens, codes,
   refresh tokens, verifiers and secret values (held, piped or typed) out of
   the log and the audit entries.
+  A setting an agent saves is held unless `safeSettings` lists it with its
+  reason (`TestSettingsRisk`), and a hold that masks a destination shows its
+  host (`TestHoldShowsMaskedDestination`). A stored secret does not follow a
+  changed destination: `TestMailPasswordStaysWithItsServer`, and
+  `TestEverySecretSettingHasItsDestinationChecked` for a new secret setting.
 - `internal/api` guards the rings (what only an operator may change).
   `TestSystemSettingsNeedOperator` and `TestSelfTargetEntryNeedsOperator`
   keep the system settings (every server setting, the default
@@ -271,9 +276,21 @@ code:
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses
   (`TestEgressRebindRefusedAtDial`, `TestEgressNoRedirect`,
-  `TestDeliveryDialsOnlyCheckedAddress`); a test with a host name uses a fake
-  resolver. An alert and its recovery reach the same people, and only those
-  who read its subject now: `TestRecoveryReachesWhoGotTheAlert`,
+  `TestDeliveryDialsOnlyCheckedAddress`) and the box's own
+  (`TestEgressRefusesOwnAddresses`; the special ranges are one table,
+  `TestBlockedCoversSpecialRanges`); a test with a host name uses a fake
+  resolver. What is read of any answer is bounded, for every service offered:
+  `TestEveryAnswerIsBounded` and `TestMailAnswerIsBounded` (a new service
+  needs a URL in `serviceURLs`); no send outlives its delivery
+  (`TestNoServiceOutlivesItsDelivery`), and no service acts on a mention or
+  link in a tool's text (`TestNoServiceActsOnToolText`).
+  `TestSendTestIsRateLimited` and `TestChannelsAreCapped` bound what an
+  organisation can send. What a mail or chat server answered is shown by
+  Send test and kept in the delivery's row and the log, nowhere else
+  (`TestOutcomeDetailStaysWhereItIsShown`), and a send's outcome never undoes
+  a change made meanwhile (`TestSendKeepsWhatWasSavedMeanwhile`). An alert
+  and its recovery reach the same people, and only those who read its subject
+  now: `TestRecoveryReachesWhoGotTheAlert`,
   `TestAppScopedMemberGetsOnlyItsAppEvents`, `TestInboxHidesAppsOutOfReach`.
   The box's events and channels are the operators' alone
   (`TestBoxEventsOnlyOperators`, `TestBoxChannelsHiddenFromDefaultOrg`,
@@ -282,7 +299,13 @@ code:
   another log listed with its reason. `TestDeliveryNeverLogsSecrets`,
   `TestChannelSecretNeverShown` and `TestBodyRedactedBeforeCut` keep channel
   URLs, secrets and addresses out of output. `TestOnPurposeRaisesNothing`
-  keeps a deploy, rename or move from alerting.
+  keeps a deploy, rename or move from alerting, and `TestOnPurposeIsBounded`
+  ends that after 15 minutes. `TestEveryKindOncePerWindow` raises each kind
+  twice through its producer and wants one message (a new kind needs a case;
+  key it on its app, job or node, never on one attempt).
+  `TestLongApplyRaisesNoNodeDown`, `TestRestartRaisesNoNodeDown` and, in
+  `internal/agent`, `TestApplyShowsTheNodeAlive` keep a busy node, or a
+  stopped server, from raising `node.down`.
   `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
 - `internal/api` guards text from outside. A message of Docker's is never
   carried: `internal/api/nodetext.go`, the intake, replaces it with one of
@@ -295,13 +318,17 @@ code:
   `TestOutsideTextReadOnlyAtIntake` keeps the intake the only file that
   reads one, or the header a refusal comes in.
   `TestNodeBodiesHoldNoFreeText` follows the node handlers to what they
-  decode and fails on any other text a node sends, or any other read of its
-  request, until it is listed with the reason it is no free text;
+  decode and fails on any other text a node sends until it is listed with
+  the check that keeps free text out (`plainNodeStrings`), on any header or
+  query parameter that is not listed, and wherever the request goes that it
+  cannot follow. `TestPlainNodeStringsAreChecked` sends a hostile value as
+  each listed string and looks for it in the database and the log;
   `TestNodeBodiesMatchTheWire` keeps the decoded types equal to the wire's.
   A wrong reason is worse than the general sentence: `TestEveryDockerReason`
   and `TestEveryRuntimeEvent` need a sample message for each reason and
   event and refuse one that fits two, `TestNamesAreNoReason` keeps an
-  image's name from being read as a reason, and `TestPortsNamed` names a
+  image's name from being read as a reason (`TestImageCalledByAWord`: nor
+  from hiding one), and `TestPortsNamed` names a
   port only from the container's own record. `TestWhoseErrorItIs` and
   `TestSharedNodeAssignmentErrors` word an error of the node's whole
   assignment alike for every organisation on it.

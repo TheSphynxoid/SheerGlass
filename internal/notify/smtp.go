@@ -70,15 +70,18 @@ func (s *Senders) Mail(ctx context.Context, cfg SMTP, to string, m Message) Outc
 
 	ctx, cancel := context.WithTimeout(ctx, s.timeout())
 	defer cancel()
-	conn, err := s.Egress.DialContext(ctx, "tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(port)))
+	dialed, err := s.Egress.DialContext(ctx, "tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(port)))
 	if err != nil {
 		return connFailure(err)
 	}
 	// The connection is closed when the delivery's time is up, which ends
 	// whatever step waits on it.
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	stop := context.AfterFunc(ctx, func() { dialed.Close() })
 	defer stop()
-	defer conn.Close()
+	defer dialed.Close()
+	// Below TLS, so it bounds everything the server says, a reply of one
+	// endless line included.
+	var conn net.Conn = &cappedConn{Conn: dialed, left: answerMax}
 
 	tlsConf := &tls.Config{ServerName: cfg.Host, RootCAs: s.roots, MinVersion: tls.VersionTLS12}
 	if mode == SMTPTLS {
@@ -131,6 +134,24 @@ func (s *Senders) Mail(ctx context.Context, cfg SMTP, to string, m Message) Outc
 	}
 	_ = c.Quit() // the message is accepted; a failed goodbye changes nothing
 	return Outcome{OK: true, Status: 250}
+}
+
+// errMailTooLong ends a conversation whose server has sent answerMax bytes.
+var errMailTooLong = errors.New("notify: the mail server sent too much")
+
+// cappedConn reads at most left bytes in all.
+type cappedConn struct {
+	net.Conn
+	left int
+}
+
+func (c *cappedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errMailTooLong
+	}
+	n, err := c.Conn.Read(p[:min(len(p), c.left)])
+	c.left -= n
+	return n, err
 }
 
 // signIn is how Mail signs in to c: PLAIN, or LOGIN when the server
@@ -192,6 +213,9 @@ func (s *Senders) mailFailure(ctx context.Context, step smtpStep, err error, sec
 	var ce *tls.CertificateVerificationError
 	if errors.As(err, &ce) {
 		return Outcome{Class: FailTransient, Detail: "SMTP " + string(step) + ": the mail server's certificate is not trusted"}
+	}
+	if errors.Is(err, errMailTooLong) {
+		return Outcome{Class: FailTransient, Detail: "SMTP " + string(step) + ": the mail server's answer is too long"}
 	}
 	if o := connFailure(err); o.Detail != "could not connect" {
 		return o

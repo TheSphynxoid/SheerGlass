@@ -189,6 +189,9 @@ func TestSetEmailRefusals(t *testing.T) {
 	w.failAs = &notify.Outcome{Class: notify.FailTransient, Detail: "the mail server is down"}
 	err = w.svc.SetAccountEmail(ctx, w.dana, EmailRequest{Email: "dana.new@example.net", Code: w.code()})
 	wantKind(t, "unsent", err, KindUnavailable)
+	if err != nil && strings.Contains(err.Error(), "is down") {
+		t.Errorf("the answer carries what the mail server said: %v", err)
+	}
 	if v := w.view(t); v != (EmailView{Email: "dana@example.net", Verified: true}) {
 		t.Errorf("after an unsent mail: %+v", v)
 	}

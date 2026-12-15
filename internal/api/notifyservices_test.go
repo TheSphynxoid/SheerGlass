@@ -471,11 +471,111 @@ func TestOnPurposeRaisesNothing(t *testing.T) {
 	}
 }
 
+// Work on purpose holds an app's alerts for onPurposeMax from its start,
+// not for as long as it lasts: a deployment, a rename or a move that never
+// ends, or a prefix rename that waits for days, hides nothing for good.
+func TestOnPurposeIsBounded(t *testing.T) {
+	ctx := context.Background()
+	exec := func(t *testing.T, f *svcFixture, q string, args ...any) {
+		t.Helper()
+		if _, err := store.Unscoped(f.st, "test: work in progress").ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, set := range map[string]func(t *testing.T, f *svcFixture){
+		"deployment": func(t *testing.T, f *svcFixture) {
+			exec(t, f, `UPDATE deployments SET state='running', started_at=? WHERE org_id=? AND app='galerie'`, f.t0.UnixNano(), org)
+		},
+		"renaming": func(t *testing.T, f *svcFixture) {
+			if err := allApps(f.st, org).SetAppState(ctx, "galerie", store.AppRenaming, f.t0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"moving": func(t *testing.T, f *svcFixture) {
+			if err := allApps(f.st, org).SetAppState(ctx, "galerie", store.AppMoving, f.t0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"prefix rename": func(t *testing.T, f *svcFixture) {
+			exec(t, f, `UPDATE objects SET next_name=name||'-next' WHERE org_id=? AND app_id=? AND kind='container'`, org, f.id)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSvcFixture(t, true)
+			set(t, f)
+			f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), f.t0)
+			for _, d := range []time.Duration{0, 5 * time.Minute, onPurposeMax - time.Second, onPurposeMax, onPurposeMax + serviceRecheck - time.Second} {
+				if es := f.tick(t, f.t0.Add(d), notify.ServiceDown); len(es) != 0 {
+					t.Fatalf("service.down at %v: %+v", d, es)
+				}
+			}
+			if es := f.tick(t, f.t0.Add(onPurposeMax+serviceRecheck), notify.ServiceDown); len(es) != 1 {
+				t.Fatalf("service.down after the bound: %+v", es)
+			}
+		})
+	}
+}
+
+// A deployment whose image takes 40 minutes to pull raises nothing while
+// the old container serves: the node polls but reports nothing while it
+// applies, and its last report shows the containers running.
+func TestLongPullRaisesNothing(t *testing.T) {
+	f := newSvcFixture(t, true)
+	ctx := context.Background()
+	f.report(t, f.healthy(), f.t0)
+	watchAt(t, f.svc, f.t0)
+	images := map[string]string{}
+	for k, v := range galerieImages {
+		images[k] = v
+	}
+	images["api"] = "ghcr.io/example/galerie-api:next"
+	if _, err := f.fixture.owner.Deploy(ctx, "galerie", galerieSpec(t), images); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(f.st, "test: when it started").ExecContext(ctx,
+		`UPDATE deployments SET started_at=? WHERE org_id=? AND state='running'`, f.t0.UnixNano(), org); err != nil {
+		t.Fatal(err)
+	}
+	routeAt(t, f.svc, f.t0)
+	for d := time.Duration(0); d <= 40*time.Minute; d += time.Minute {
+		f.seen(t, f.t0.Add(d))
+		watchAt(t, f.svc, f.t0.Add(d))
+		for _, box := range []bool{false, true} {
+			if es := outbox(t, f.fixture, org, box); len(es) != 0 {
+				t.Fatalf("raised %v into a long pull: %+v", d, es)
+			}
+		}
+	}
+}
+
+// After SheerGlass starts, a report from before says nothing: the
+// container it shows down may have been up again while SheerGlass was
+// stopped. The next report, the node's answer to its first poll, does.
+func TestReportFromBeforeTheStartRaisesNothing(t *testing.T) {
+	f := newSvcFixture(t, true)
+	down := f.with(func(c *ContainerState) { c.State = "exited" })
+	down.Disks = []DiskUsage{{Name: "docker", UsedBytes: 90, TotalBytes: 100}}
+	f.report(t, down, f.t0)
+	f.tick(t, f.t0, notify.ServiceDown)
+	restartWatch(f.svc)
+	back := f.t0.Add(5 * time.Minute)
+	for _, d := range []time.Duration{0, 3 * time.Minute, 6 * time.Minute} {
+		if es := f.tick(t, back.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down from a report of before the start: %+v", es)
+		}
+	}
+	f.report(t, down, back.Add(7*time.Minute))
+	if es := f.tick(t, back.Add(7*time.Minute), notify.ServiceDown); len(es) != 1 {
+		t.Fatalf("service.down once reported again: %+v", es)
+	}
+}
+
 // A stored report older than the staleness bound raises nothing, though
 // the node still polls.
 func TestStaleReportRaisesNothing(t *testing.T) {
 	f := newSvcFixture(t, true)
 	t0 := f.t0
+	f.svc.watch.started = t0.Add(-time.Hour) // SheerGlass runs since before the report
 	f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), t0.Add(-reportStaleAfter))
 	for _, d := range []time.Duration{0, 3 * time.Minute, 10 * time.Minute} {
 		if es := f.tick(t, t0.Add(d), notify.ServiceDown); len(es) != 0 {

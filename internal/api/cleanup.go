@@ -252,8 +252,8 @@ func checkCleanupResult(r *model.CleanupResult) error {
 		return errors.New("freed_bytes must not be negative")
 	}
 	for _, ri := range r.Removed {
-		if ri.Ref == "" || len(ri.Ref) > cleanupMaxRefLen || len(ri.ID) > cleanupMaxRefLen || ri.SizeBytes < 0 {
-			return errors.New("each removed image needs a ref and an id of at most 512 bytes and a size not negative")
+		if len(ri.Ref) > cleanupMaxRefLen || !imageRef.MatchString(ri.Ref) || !imageID.MatchString(ri.ID) || ri.SizeBytes < 0 {
+			return errors.New("each removed image needs a ref of at most 512 bytes, its id and a size not negative")
 		}
 	}
 	if len(r.Kept) > cleanupMaxKept {

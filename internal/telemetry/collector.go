@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -35,6 +36,10 @@ const (
 // DockerAPIVersion is the Docker API version docker_stats speaks (Docker
 // Engine 25 and later; Engine 29 refuses older versions).
 const DockerAPIVersion = "1.44"
+
+// collectEvery is how often docker_stats samples the containers. The CPU
+// figures are read over a window of it (cpuWindow).
+const collectEvery = 30 * time.Second
 
 // resourceLabels are the container labels docker_stats copies onto
 // metrics (as resource attributes) and the log driver sends with each
@@ -99,7 +104,7 @@ func CollectorConfig(node string, vmURL, vlURL string, nets []AppNet) ([]byte, e
 			"docker_stats": map[string]any{
 				"endpoint":                          "unix://" + DockerSocket,
 				"api_version":                       DockerAPIVersion,
-				"collection_interval":               "30s",
+				"collection_interval":               collectEvery.String(),
 				"container_labels_to_metric_labels": metricLabels,
 				"metrics": map[string]any{
 					"container.restarts": map[string]any{"enabled": true},
