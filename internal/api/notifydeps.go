@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -31,6 +32,49 @@ func (s *Service) notifyEgress(snap *settings.Snapshot) notify.Egress {
 // notifyEgress(snap).
 func (s *Service) notifySenders(snap *settings.Snapshot) *notify.Senders {
 	return &notify.Senders{Egress: s.notifyEgress(snap), Clock: s.clk}
+}
+
+// mailDestination are the settings that say where the mail server's
+// password goes and how: the password was given for them.
+var mailDestination = []string{"smtp.host", "smtp.port", "smtp.username", "smtp.tls"}
+
+// checkMailPassword refuses a save that changes where a stored
+// smtp.password would be sent (mailDestination) without giving the
+// password again: whoever can change the settings but does not know the
+// password could otherwise have it sent to a server of their own, or in a
+// weaker way. cur is the snapshot the save replaces, proposed the one it
+// makes. A save after which nobody signs in (no host, or no user) passes:
+// setting either later is a change that needs the password.
+func checkMailPassword(values map[string]json.RawMessage, cur, proposed *settings.Snapshot) error {
+	if _, given := values["smtp.password"]; given || !cur.SMTP.PasswordSet {
+		return nil
+	}
+	next := cur.SMTP
+	var changed []string
+	for _, k := range mailDestination {
+		if _, ok := values[k]; !ok {
+			continue
+		}
+		was := next
+		switch k {
+		case "smtp.host":
+			next.Host = proposed.SMTP.Host
+		case "smtp.port":
+			next.Port = proposed.SMTP.Port
+		case "smtp.username":
+			next.Username = proposed.SMTP.Username
+		case "smtp.tls":
+			next.TLS = proposed.SMTP.TLS
+		}
+		if next != was {
+			changed = append(changed, k)
+		}
+	}
+	if len(changed) == 0 || next.Host == "" || next.Username == "" {
+		return nil
+	}
+	return serviceErr(KindInvalid, "%s: changing where the mail password is sent needs the password again: give smtp.password in the same save",
+		strings.Join(changed, ", "))
 }
 
 // checkMailHost refuses a save that changes smtp.host to a host that is or

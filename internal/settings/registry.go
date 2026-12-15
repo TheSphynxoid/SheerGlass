@@ -399,7 +399,8 @@ var registry = []Entry{
 		Key: "smtp.password", Title: "Mail server password", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
 		Type: "secret", Secret: true, Default: "", VaultName: SMTPPasswordVault,
 		Explain: "The password of smtp.username on the mail server. " +
-			"It is kept in the vault and can be replaced but never shown.",
+			"It is kept in the vault and can be replaced but never shown. " +
+			"Changing smtp.host, smtp.port, smtp.username or smtp.tls needs it again in the same save.",
 	}, "", validSecret, func(s *Snapshot, v string) { s.SMTP.PasswordSet = true }),
 	def(Entry{
 		Key: "smtp.from", Title: "Sender address", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,

@@ -127,6 +127,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err := s.checkMailHost(ctx, a.Org, req.Values, cur, proposed); err != nil {
 		return SettingsResult{}, err
 	}
+	if err := checkMailPassword(req.Values, cur, proposed); err != nil {
+		return SettingsResult{}, err
+	}
 	if _, ok := req.Values["ingress.edge_subnet"]; ok && s.publicListen != "" {
 		if err := CheckPublicListen(s.publicListen, proposed.Ingress.EdgeSubnet); err != nil {
 			return SettingsResult{}, serviceErr(KindInvalid,
@@ -177,6 +180,11 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	}
 	check := func(old *settings.Snapshot) error {
 		if err := s.checkSystemSave(ctx, a, req.Values, old); err != nil {
+			return err
+		}
+		// Against the settings as they are now: a password saved since the
+		// check above is not sent elsewhere by this save.
+		if err := checkMailPassword(req.Values, old, proposed); err != nil {
 			return err
 		}
 		if crossesBoundary(req.Values) {

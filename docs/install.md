@@ -910,6 +910,14 @@ sheerglass settings set smtp.host=smtp.example.net smtp.port=587 smtp.tls=startt
 sheerglass settings set smtp.password < password.txt
 ```
 
+A stored mail password stays with the server it was given for: changing
+`smtp.host`, `smtp.port`, `smtp.username` or `smtp.tls` later needs the
+password again in the same save, from everyone, in the web UI too:
+
+```sh
+sheerglass settings set smtp.host=smtp2.example.net smtp.password < password.txt
+```
+
 Another organisation may set its own `smtp.*`, which then carries its mail;
 verification mail always goes through the box's. Each person then adds and
 verifies an address (`sheerglass account email set`, or the Account page):
@@ -2554,7 +2562,7 @@ Example: `notifications@example.net`
 
 Mail server password. Type: secret. Default: secret, set-only. Scope: org. Applies: live.
 
-The password of smtp.username on the mail server. It is kept in the vault and can be replaced but never shown.
+The password of smtp.username on the mail server. It is kept in the vault and can be replaced but never shown. Changing smtp.host, smtp.port, smtp.username or smtp.tls needs it again in the same save.
 
 System setting in the default organisation: an operator saves it there.
 
