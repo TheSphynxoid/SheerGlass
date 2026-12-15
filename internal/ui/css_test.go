@@ -2,9 +2,11 @@ package ui
 
 import (
 	"image/color"
+	"maps"
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -148,10 +150,14 @@ var colourLiteral = regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl)a?\(`)
 
 // TestNoColourOutsideTokens keeps every colour of the UI a token, so that a
 // theme is a set of values: a literal may stand only in @theme or in a rule
-// that sets nothing but custom properties.
+// that sets nothing but custom properties (and the color-scheme that goes
+// with them).
 func TestNoColourOutsideTokens(t *testing.T) {
 	for _, r := range cssRules(t) {
-		if strings.HasPrefix(r.selector, "@theme") || len(customProperties(r)) == len(r.decls) {
+		values := !slices.ContainsFunc(r.decls, func(d [2]string) bool {
+			return !strings.HasPrefix(d[0], "--") && d[0] != "color-scheme"
+		})
+		if strings.HasPrefix(r.selector, "@theme") || values {
 			continue
 		}
 		for _, d := range r.decls {
@@ -183,6 +189,23 @@ func wantContrast(t *testing.T, block map[string]string) {
 	check("on-err", "err", 4.5)
 }
 
+// lightForced and lightSystem are the selectors of the light values: chosen,
+// and taken from a computer set to light.
+const (
+	lightForced = `:root[data-theme="light"]`
+	lightSystem = `:root:not([data-theme="dark"])`
+	lightMedia  = "@media (prefers-color-scheme: light)"
+)
+
+// mixed is a over b at the given strength, as color-mix with transparent
+// paints it.
+func mixed(a, b color.RGBA, strength float64) color.RGBA {
+	ch := func(x, y uint8) uint8 {
+		return uint8(math.Round(float64(x)*strength + float64(y)*(1-strength)))
+	}
+	return color.RGBA{ch(a.R, b.R), ch(a.G, b.G), ch(a.B, b.B), 0xff}
+}
+
 func TestContrastDark(t *testing.T) {
 	wantContrast(t, cssBlock(t, "@theme static"))
 }
@@ -205,4 +228,95 @@ func TestPlaceholderReadable(t *testing.T) {
 		return
 	}
 	t.Error("input.css has no .input::placeholder")
+}
+
+func TestContrastLight(t *testing.T) {
+	block := cssBlock(t, lightForced)
+	wantContrast(t, block)
+	for _, g := range []string{"primary", "primary-hover"} {
+		if got := contrast(hexColour(t, block, "on-accent"), hexColour(t, block, g)); got < 4.5 {
+			t.Errorf("on-accent on %s: contrast %.2f, want at least 4.5", g, got)
+		}
+	}
+	// A badge's word stands on its own colour at 8%.
+	ground := hexColour(t, block, "surface-2")
+	for _, c := range []string{"accent", "ok", "warn"} {
+		fg := hexColour(t, block, c)
+		if got := contrast(fg, mixed(fg, ground, 0.08)); got < 4.5 {
+			t.Errorf("%s on its own tint over surface-2: contrast %.2f, want at least 4.5", c, got)
+		}
+	}
+}
+
+// TestLightThemesAgree keeps the two copies of the light values the same
+// (chosen, and taken from the computer), and complete: a colour left out
+// would stay dark.
+func TestLightThemesAgree(t *testing.T) {
+	forced, system := cssBlock(t, lightForced), cssBlock(t, lightSystem)
+	if !maps.Equal(forced, system) {
+		for k := range forced {
+			if forced[k] != system[k] {
+				t.Errorf("%s is %q when chosen, %q from the computer", k, forced[k], system[k])
+			}
+		}
+		for k := range system {
+			if _, ok := forced[k]; !ok {
+				t.Errorf("%s is set from the computer only", k)
+			}
+		}
+	}
+	for k := range cssBlock(t, "@theme static") {
+		if strings.HasPrefix(k, "--color-") && forced[k] == "" {
+			t.Errorf("%s has no light value", k)
+		}
+	}
+	if in := cssRuleOf(t, lightSystem).within; len(in) == 0 || in[len(in)-1] != lightMedia {
+		t.Errorf("%s sits in %q, want it inside %s", lightSystem, in, lightMedia)
+	}
+	if in := cssRuleOf(t, lightForced).within; strings.Contains(strings.Join(in, " "), "@media") {
+		t.Errorf("%s sits in %q: a chosen theme must not depend on the computer", lightForced, in)
+	}
+}
+
+// TestColorScheme keeps the browser's own parts (scrollbars, date pickers)
+// in the theme of the page.
+func TestColorScheme(t *testing.T) {
+	want := map[string]string{":root": "dark", lightForced: "light", lightSystem: "light"}
+	for _, r := range cssRules(t) {
+		for _, d := range r.decls {
+			if d[0] != "color-scheme" {
+				continue
+			}
+			if want[r.selector] != d[1] {
+				t.Errorf("%s sets color-scheme %s, want %q", r.selector, d[1], want[r.selector])
+			}
+			delete(want, r.selector)
+		}
+	}
+	for sel, v := range want {
+		t.Errorf("%s does not set color-scheme: %s", sel, v)
+	}
+}
+
+// TestWordmarkFollowsTheme keeps the name drawn for the ground it stands on.
+func TestWordmarkFollowsTheme(t *testing.T) {
+	for sel, want := range map[string]string{
+		"@theme static": `url("/assets/brand/wordmark.svg")`,
+		lightForced:     `url("/assets/brand/wordmark-light.svg")`,
+	} {
+		if got := cssBlock(t, sel)["--wordmark"]; got != want {
+			t.Errorf("%s: --wordmark is %q, want %q", sel, got, want)
+		}
+	}
+	for _, r := range cssRules(t) {
+		if r.selector != ".brand-name" {
+			continue
+		}
+		for _, d := range r.decls {
+			if d[0] == "background" && strings.HasPrefix(d[1], "var(--wordmark)") {
+				return
+			}
+		}
+	}
+	t.Error(".brand-name does not draw var(--wordmark)")
 }

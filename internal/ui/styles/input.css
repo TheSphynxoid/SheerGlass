@@ -79,6 +79,9 @@
   --color-shadow: rgba(0, 0, 0, 0.3);
   --color-scrim: rgba(0, 0, 0, 0.65); /* over the page, under a dialog */
 
+  /* The name beside the mark, drawn for the ground it stands on. */
+  --wordmark: url("/assets/brand/wordmark.svg");
+
   --animate-pulse-dot: pulse-dot 1.8s infinite;
   @keyframes pulse-dot {
     0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 60%, transparent); }
@@ -88,8 +91,96 @@
 }
 
 @layer base {
-  html {
+  :root {
     color-scheme: dark;
+  }
+  /* The light theme. data-theme on <html> forces a theme; with no
+     attribute the page follows the computer. The values stand twice, for
+     the two ways in: light-dark() would be compiled into something the
+     charts cannot read from a token. TestLightThemesAgree keeps the two
+     the same. The glows keep dark's brighter oranges, at about half their
+     strength. */
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --color-bg: #fafafa;
+    --color-surface-1: #ffffff;
+    --color-surface-2: #f4f4f5;
+    --color-line: #e4e4e7;
+    --color-line-2: #d4d4d8;
+    --color-field: #8b8b94;
+    --color-fg: #09090b;
+    --color-muted: #52525b;
+    --color-dim: #6b6b74;
+    --color-ok: #166534;
+    --color-warn: #854d0e;
+    --color-err: #be123c;
+    --color-accent: #b93c0a;
+    --color-accent-2: #9a3412;
+    --color-accent-3: #fbe3d6;
+    --color-on-err: #ffffff;
+    --color-on-accent: #ffffff;
+    --color-series-blue: #0369a1;
+    --color-series-violet: #6d28d9;
+    --color-glass: rgba(255, 255, 255, 0.62);
+    --color-glass-2: rgba(255, 255, 255, 0.75);
+    --color-edge: rgba(9, 9, 11, 0.13);
+    --color-highlight: rgba(255, 255, 255, 0.9);
+    --color-shade: rgba(255, 255, 255, 0.62);
+    --color-btn: rgba(255, 255, 255, 0.75);
+    --color-btn-hover: #ececef;
+    --color-primary: #b93c0a;
+    --color-primary-hover: #9a3412;
+    --color-primary-line: #b93c0a;
+    --color-menu: #ffffff;
+    --color-hover: rgba(9, 9, 11, 0.045);
+    --color-grid: rgba(9, 9, 11, 0.035);
+    --color-glow-1: rgba(255, 138, 61, 0.15);
+    --color-glow-2: rgba(194, 87, 27, 0.12);
+    --color-shadow: rgba(9, 9, 11, 0.08);
+    --color-scrim: rgba(9, 9, 11, 0.38);
+    --wordmark: url("/assets/brand/wordmark-light.svg");
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      color-scheme: light;
+      --color-bg: #fafafa;
+      --color-surface-1: #ffffff;
+      --color-surface-2: #f4f4f5;
+      --color-line: #e4e4e7;
+      --color-line-2: #d4d4d8;
+      --color-field: #8b8b94;
+      --color-fg: #09090b;
+      --color-muted: #52525b;
+      --color-dim: #6b6b74;
+      --color-ok: #166534;
+      --color-warn: #854d0e;
+      --color-err: #be123c;
+      --color-accent: #b93c0a;
+      --color-accent-2: #9a3412;
+      --color-accent-3: #fbe3d6;
+      --color-on-err: #ffffff;
+      --color-on-accent: #ffffff;
+      --color-series-blue: #0369a1;
+      --color-series-violet: #6d28d9;
+      --color-glass: rgba(255, 255, 255, 0.62);
+      --color-glass-2: rgba(255, 255, 255, 0.75);
+      --color-edge: rgba(9, 9, 11, 0.13);
+      --color-highlight: rgba(255, 255, 255, 0.9);
+      --color-shade: rgba(255, 255, 255, 0.62);
+      --color-btn: rgba(255, 255, 255, 0.75);
+      --color-btn-hover: #ececef;
+      --color-primary: #b93c0a;
+      --color-primary-hover: #9a3412;
+      --color-primary-line: #b93c0a;
+      --color-menu: #ffffff;
+      --color-hover: rgba(9, 9, 11, 0.045);
+      --color-grid: rgba(9, 9, 11, 0.035);
+      --color-glow-1: rgba(255, 138, 61, 0.15);
+      --color-glow-2: rgba(194, 87, 27, 0.12);
+      --color-shadow: rgba(9, 9, 11, 0.08);
+      --color-scrim: rgba(9, 9, 11, 0.38);
+      --wordmark: url("/assets/brand/wordmark-light.svg");
+    }
   }
   *,
   ::before,
@@ -243,7 +334,7 @@
     overflow: hidden;
     white-space: nowrap;
     text-indent: 100%;
-    background: url("/assets/brand/wordmark.svg") left center / 100% 100% no-repeat;
+    background: var(--wordmark) left center / 100% 100% no-repeat;
     image-rendering: pixelated;
   }
   .brand-lg .brand-mark {
@@ -1680,6 +1771,7 @@
     background: var(--color-accent);
   }
   .switch input[type="checkbox"]:checked::after {
+    background: var(--color-on-accent);
     transform: translateX(16px);
   }
   .switch .switch-on,
@@ -1777,7 +1869,7 @@
     background: var(--color-surface-2);
   }
   .btn-primary {
-    background: var(--color-accent-3);
+    background: linear-gradient(var(--color-primary), var(--color-primary)) var(--color-surface-1);
   }
   .btn-danger {
     background: color-mix(in srgb, var(--color-err) 22%, var(--color-surface-1));

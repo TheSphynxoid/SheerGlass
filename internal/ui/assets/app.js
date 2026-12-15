@@ -359,6 +359,7 @@
       ]
     }, cols, el);
     el._plot = u;
+    el._doc = doc;
     if (typeof ResizeObserver === "function") {
       el._resize = new ResizeObserver(function () { u.setSize({ width: width(), height: 220 }); });
       el._resize.observe(el);
@@ -379,12 +380,24 @@
     });
   }
   document.addEventListener("htmx:load", function (e) { initCharts(e.detail && e.detail.elt); });
+  function dropChart(el) {
+    if (el._resize) { el._resize.disconnect(); el._resize = null; }
+    if (el._plot) { el._plot.destroy(); el._plot = null; }
+  }
   // A chart leaving the page releases its plot and observer.
   document.addEventListener("htmx:beforeCleanupElement", function (e) {
     var el = e.detail && e.detail.elt;
     if (!el || !el.hasAttribute || !el.hasAttribute("data-metrics")) return;
-    if (el._resize) { el._resize.disconnect(); el._resize = null; }
-    if (el._plot) { el._plot.destroy(); el._plot = null; }
+    dropChart(el);
+  });
+  // A page that follows the computer's theme changes with it: the rest by
+  // CSS, the charts (drawn on a canvas) by drawing them again.
+  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", function () {
+    document.querySelectorAll("[data-metrics]").forEach(function (el) {
+      if (!el._plot) return;
+      dropChart(el);
+      drawChart(el, el._doc);
+    });
   });
 
   // Log tail: <div data-log> receives one line per event (htmx-ext-sse

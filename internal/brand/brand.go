@@ -27,6 +27,14 @@ var (
 	Edge   = color.RGBA{0x40, 0x40, 0x40, 0xff}
 )
 
+// onLight is the wordmark's palette on a light ground: the accent, lit
+// corners and shadow of the UI's light theme, by the colour each replaces.
+var onLight = map[color.RGBA]color.RGBA{
+	Accent: {0xb9, 0x3c, 0x0a, 0xff},
+	Light:  {0xe0, 0x64, 0x1f, 0xff},
+	Shadow: {0xf3, 0xcd, 0xb8, 0xff},
+}
+
 // Art is a drawing on a grid: each pixel's colour, by position, over a
 // ground colour (transparent when its alpha is zero).
 type Art struct {
@@ -85,6 +93,15 @@ func Wordmark() Art {
 	}
 	a := Art{W: x + 1, H: 8, Pixels: map[image.Point]color.RGBA{}}
 	shade(a, ink)
+	return a
+}
+
+// WordmarkLight is the same wordmark for a light ground.
+func WordmarkLight() Art {
+	a := Wordmark()
+	for p, c := range a.Pixels {
+		a.Pixels[p] = onLight[c]
+	}
 	return a
 }
 
