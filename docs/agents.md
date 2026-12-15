@@ -69,9 +69,13 @@ These come before everything else in this guide.
 
   It serves the API and the web UI. Its routes have three classes:
   **public** (sign-in, invites, the tenant UI and API, `/llms.txt` and the
-  docs), **private-only** (Platform, operator API routes, settings, upgrades
-  and update requests, join tokens, node registration) and **node** (agent
-  routes). The private listener serves all; the public one (settings
+  docs, and an organisation's own settings), **private-only** (Platform,
+  operator API routes, server settings, upgrades and update requests, join
+  tokens, node registration) and **node** (agent routes). On the public
+  listener `settings` lists, reads and saves the organisation's own
+  settings (scope org) only: a server setting (scope server) answers there
+  as an unknown key, and a system setting of the default organisation is
+  shown but refused, since nothing there acts as an operator. The private listener serves all; the public one (settings
   `public.mode` = `tunnel` or `direct`, `public.hostname`, `public.nodes`; see
   docs/install.md, "Choosing tunnel or direct") serves public routes, node
   routes only while `public.nodes` is on, and answers 404 to the rest. An

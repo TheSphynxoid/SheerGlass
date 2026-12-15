@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -69,6 +70,11 @@ type UI struct {
 	// api.IsUnauthenticated reports ends the session; tests swap actorOf
 	// before serving.
 	actorOf func(context.Context, session.Session) (api.Actor, error)
+	// unserved are the literal paths of the routes this surface does not
+	// register (the private ones, on a public surface). They answer 404
+	// before the mux, so a served route with a wildcard (/settings/{group})
+	// never takes one (/settings/updates).
+	unserved map[string]bool
 }
 
 // Route is one UI route: an HTTP method and a ServeMux pattern.
@@ -327,13 +333,13 @@ var routes = []struct {
 	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needsOrg(authz.DNSWrite, authz.AppRead, authz.OrgRead), (*UI).dnsDelete},
 	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).secretsPage},
 	{Route{http.MethodPost, "/secrets/{app}", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead), (*UI).setSecretPage},
-	{Route{http.MethodGet, "/settings", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsFirst},
+	{Route{http.MethodGet, "/settings", api.ClassPublic}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsFirst},
 	{Route{http.MethodGet, "/settings/updates", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesPage},
 	{Route{http.MethodGet, "/settings/updates/status", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesStatus},
 	{Route{http.MethodPost, "/settings/updates", api.ClassPrivate}, action, needsOperator(authz.OrgRead), (*UI).updatesUpgrade},
-	{Route{http.MethodGet, "/settings/{group}", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsGroup},
-	{Route{http.MethodPost, "/settings/{group}/preview", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsPreview},
-	{Route{http.MethodPost, "/settings/{group}", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsSave},
+	{Route{http.MethodGet, "/settings/{group}", api.ClassPublic}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsGroup},
+	{Route{http.MethodPost, "/settings/{group}/preview", api.ClassPublic}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsPreview},
+	{Route{http.MethodPost, "/settings/{group}", api.ClassPublic}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsSave},
 }
 
 // New builds the UI over o.
@@ -364,6 +370,12 @@ func New(o Options) *UI {
 			panic("ui: route " + rt.Method + " " + rt.Pattern + ": no class")
 		}
 		if !u.serves(rt.Route) {
+			if o.Surface.IsPublic() && !strings.Contains(rt.Pattern, "{") {
+				if u.unserved == nil {
+					u.unserved = map[string]bool{}
+				}
+				u.unserved[rt.Pattern] = true
+			}
 			continue
 		}
 		u.mux.Handle(rt.Method+" "+rt.Pattern, u.wrap(rt.Route, rt.guard, rt.need, rt.h))
@@ -413,6 +425,10 @@ func (u *UI) Handler() http.Handler {
 				http.Error(w, "public listener misassembled: no client address", http.StatusInternalServerError)
 				return
 			}
+		}
+		if u.unserved[r.URL.Path] {
+			http.NotFound(w, r)
+			return
 		}
 		u.mux.ServeHTTP(w, r)
 	})

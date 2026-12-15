@@ -222,14 +222,27 @@ func TestNavForPublicDropsTheBoxScreens(t *testing.T) {
 		t.Errorf("private nav = %s, want all of Nav", got)
 	}
 	got := keys(NavFor(true))
-	for _, k := range []string{"nodes", "dns", "settings"} {
+	for _, k := range []string{"nodes", "dns"} {
 		if strings.Contains(got, k) {
 			t.Errorf("public nav keeps %q: %s", k, got)
 		}
 	}
-	for _, k := range []string{"overview", "apps", "backups", "members"} {
+	for _, k := range []string{"overview", "apps", "backups", "members", "settings"} {
 		if !strings.Contains(got, k) {
 			t.Errorf("public nav lost %q: %s", k, got)
+		}
+	}
+}
+
+// Settings is offered on either listener to a session that reads
+// settings, and to no other.
+func TestSidebarSettingsFollowsSettingsRead(t *testing.T) {
+	for _, public := range []bool{false, true} {
+		if got := renderString(t, SidebarFor("overview", "", false, false, public, false, false, 0)); !strings.Contains(got, `href="/settings"`) {
+			t.Errorf("public=%v, settings.read: no Settings in the sidebar", public)
+		}
+		if got := renderString(t, SidebarFor("overview", "", false, false, public, false, true, 0)); strings.Contains(got, `href="/settings"`) {
+			t.Errorf("public=%v, no settings.read: Settings in the sidebar", public)
 		}
 	}
 }

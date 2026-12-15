@@ -153,11 +153,12 @@ func TestPublicListenerAnswers404ForPrivateRoutes(t *testing.T) {
 	pub := func(path string) int { return f.get(t, f.public, path, auth).StatusCode }
 
 	// Private-only routes: present on the private listener (any answer but
-	// 404), absent on the public one.
+	// 404), absent on the public one. (The settings routes are on both;
+	// internal/api tests what the public one serves of them.)
 	for _, rt := range []struct{ method, path string }{
-		{"GET", "/v1/settings"}, {"GET", "/v1/zones"}, {"GET", "/v1/dns"}, {"GET", "/v1/platform/orgs"},
+		{"GET", "/v1/update"}, {"GET", "/v1/zones"}, {"GET", "/v1/dns"}, {"GET", "/v1/platform/orgs"},
 		{"POST", "/v1/join-tokens"}, {"POST", "/v1/upgrades"}, {"POST", "/v1/nodes/register"},
-		{"GET", "/platform"}, {"GET", "/settings"}, {"GET", "/nodes"}, {"GET", "/dns"},
+		{"GET", "/platform"}, {"GET", "/settings/updates"}, {"GET", "/nodes"}, {"GET", "/dns"},
 		// Node routes: with public.nodes off they are not on the public listener.
 		{"GET", "/v1/nodes/n1/assignment"}, {"POST", "/v1/nodes/n1/report"},
 	} {

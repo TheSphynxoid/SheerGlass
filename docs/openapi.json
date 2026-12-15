@@ -7634,7 +7634,7 @@
           "settings"
         ],
         "x-sheerglass-check": "org",
-        "x-sheerglass-class": "private",
+        "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "settings.read"
         ]
@@ -7688,7 +7688,7 @@
           "settings"
         ],
         "x-sheerglass-check": "org",
-        "x-sheerglass-class": "private",
+        "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "settings.write"
         ]
@@ -7734,7 +7734,7 @@
           "settings"
         ],
         "x-sheerglass-check": "org",
-        "x-sheerglass-class": "private",
+        "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "settings.read"
         ]

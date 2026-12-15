@@ -49,6 +49,9 @@ type LayoutProps struct {
 	// roles are on apps alone): the sidebar has only their screens
 	// (NavOf).
 	AppScoped bool
+	// NoSettings drops Settings from the sidebar: the session holds no
+	// settings.read.
+	NoSettings bool
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form
@@ -97,7 +100,7 @@ templ Layout(p LayoutProps) {
 			if p.Context != nil {
 				@ContextSidebar(*p.Context, p.Version)
 			} else {
-				@SidebarFor(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.Pending)
+				@SidebarFor(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.NoSettings, p.Pending)
 			}
 			<div class="shell-main">
 				@Topbar(p)

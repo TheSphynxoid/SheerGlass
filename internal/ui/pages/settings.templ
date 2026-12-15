@@ -51,6 +51,10 @@ type SettingField struct {
 	// operator's): shown as its value, with a note, never as an input.
 	// Value holds the text (a secret's, only whether it is set).
 	Locked bool
+	// LockedPrivate: the page is on the public listener, where no session
+	// is an operator's; the note says an operator changes it on the
+	// private address.
+	LockedPrivate bool
 	// Err is the refusal that names this key.
 	Err string
 	// Zones are the picker's rows (FieldZones).
@@ -101,7 +105,8 @@ type SettingsProps struct {
 	Layout components.LayoutProps
 	Tabs   []SettingsTab
 	Group  SettingsGroup
-	// UpdatesTab shows the Updates tab (the default org only).
+	// UpdatesTab shows the Updates tab (the default org only, on the
+	// private listener).
 	UpdatesTab bool
 }
 
@@ -293,7 +298,11 @@ templ settingField(f SettingField) {
 						default:
 							<code id={ "f-" + f.Key }>{ f.Value }</code>
 					}
-					<span class="cell-muted">Only an operator can change this.</span>
+					if f.LockedPrivate {
+						<span class="cell-muted">Only an operator can change this, on the private address.</span>
+					} else {
+						<span class="cell-muted">Only an operator can change this.</span>
+					}
 				case f.Kind == FieldBool:
 					<input type="hidden" name={ "v." + f.Key } value="false"/>
 					<label class="switch">

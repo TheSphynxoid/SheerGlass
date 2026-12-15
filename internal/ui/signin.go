@@ -214,6 +214,8 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 	// member, whose sidebar has only their screens.
 	// Creating an organisation asks for org.write here (CreateOrg).
 	l.NewOrg = q.actor.Holds(authz.OrgWrite)
+	// Settings is offered to whoever may read them, on either listener.
+	l.NoSettings = !q.actor.Holds(authz.SettingsRead)
 	if o, ok := u.orgReads(q.actor); ok {
 		l.Node, l.UpdateNotice = o.nodeName(r.Context()), o.updateNotice()
 	} else {

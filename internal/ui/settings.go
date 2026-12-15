@@ -247,6 +247,9 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 		}
 	}
 	locked := u.systemLocked(q)
+	// On the public listener no session is an operator's: a system setting
+	// is shown, and changed by an operator on the private address.
+	public := api.IsPublic(r.Context())
 	// The Cloudflare page picks zones from the registrar's list (unless the
 	// session may not change them: it shows the saved ones).
 	var zones *api.ZonesView
@@ -262,6 +265,7 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 		}
 		if !v.ReadOnly && locked(v.Key) {
 			f.Locked, f.CanReset, f.Err = true, false, ""
+			f.LockedPrivate = public
 			if v.Key == zonesKey {
 				f.Kind, f.Value = pages.FieldZones, zoneNames(v.Value)
 			}
@@ -277,7 +281,7 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 		return
 	}
 	render(w, r, a.code, pages.Settings(pages.SettingsProps{
-		Layout: u.shell(r, q, "Settings", "settings"), Tabs: tabs, Group: g, UpdatesTab: u.svc.UpdatesOrg(q.sess.Org),
+		Layout: u.shell(r, q, "Settings", "settings"), Tabs: tabs, Group: g, UpdatesTab: u.svc.UpdatesOrg(q.sess.Org) && !public,
 	}))
 }
 
