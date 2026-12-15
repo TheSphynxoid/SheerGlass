@@ -48,6 +48,8 @@ type fakeRuntime struct {
 	// disks is what Disks returns.
 	watch func(ctx context.Context, changed func()) error
 	disks []runtime.Disk
+	// wedged makes Running wait for its ctx, as a hung engine does.
+	wedged bool
 }
 
 func (f *fakeRuntime) Watch(ctx context.Context, changed func()) error {
@@ -160,10 +162,17 @@ func (f *fakeRuntime) RemoveRun(context.Context, string) error { return nil }
 
 func (f *fakeRuntime) Runs(context.Context) ([]runtime.RunContainer, error) { return nil, nil }
 
-func (f *fakeRuntime) Running(context.Context) ([]runtime.Observed, error) {
+func (f *fakeRuntime) Running(ctx context.Context) ([]runtime.Observed, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
+	if f.wedged {
+		// A wedged engine: the call returns only when ctx ends.
+		f.mu.Unlock()
+		<-ctx.Done()
+		f.mu.Lock()
+		return nil, ctx.Err()
+	}
 	if f.runningErr != nil {
 		return nil, f.runningErr
 	}

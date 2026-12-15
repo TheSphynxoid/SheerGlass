@@ -293,9 +293,21 @@ func TestOldServerDropsNewFields(t *testing.T) {
 	rt := &fakeRuntime{running: []runtime.Observed{{Name: "sg-a-web", State: "exited", RestartCount: 3, ExitCode: 1,
 		FinishedAt: watchStart}}}
 	a := newTestAgent(t, srv.URL, t.TempDir(), rt)
+	fake := startWatch(t, a)
 	a.disks.Store(&[]api.DiskUsage{{Name: "docker", UsedBytes: 1, TotalBytes: 2}})
-	a.report(context.Background(), nil)
-	a.report(context.Background(), nil)
+	lockedReport(a)
+	lockedReport(a)
+	// The backstop compares with the containers as observed, not as sent
+	// without restart counts: an unchanged runtime sends nothing more.
+	lists := rt.listCount()
+	fake.Advance(backstopEvery)
+	testwait.For(t, "the backstop to compare and re-arm", func() bool {
+		return rt.listCount() == lists+1 && fake.Waiting() == 2
+	})
+	if a.watchSent.Load() != 0 || a.watchSkipped.Load() != 0 {
+		t.Errorf("the backstop asked for a report (%d sent, %d skipped) though nothing changed",
+			a.watchSent.Load(), a.watchSkipped.Load())
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(raw) != 2 || strings.Join(refused, ",") != "disks,restart_count" || !a.disksRefused || !a.exitRefused {
@@ -325,4 +337,68 @@ func TestNewFieldsOmittedWhenZero(t *testing.T) {
 			t.Errorf("%s sent at its zero value: %s", f, b)
 		}
 	}
+}
+
+// A wedged engine never stops Run's loop: the watcher lists the containers
+// without the lock, and the agent still shuts down cleanly.
+func TestWedgedEngineNeverStopsPolling(t *testing.T) {
+	t.Run("the listing waits outside the lock", func(t *testing.T) {
+		fs := newFakeServer(t)
+		rt, changes := watchedRuntime()
+		a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+		a.watchClock = clock.NewFake(watchStart)
+		a.engineTimeout = time.Hour // only ctx ends the wedged call
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- a.Run(ctx) }()
+		changed := takeChanged(t, changes)
+		testwait.For(t, "the first poll", func() bool { return fs.polls() >= 1 })
+		rt.mu.Lock()
+		rt.wedged = true
+		lists := rt.lists
+		rt.mu.Unlock()
+		changed()
+		testwait.For(t, "the watcher to wait on the engine", func() bool { return rt.listCount() > lists })
+		polls := fs.polls()
+		testwait.For(t, "Run's loop to keep polling", func() bool { return fs.polls() >= polls+5 })
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Run = %v, want context.Canceled", err)
+			}
+		case <-time.After(testwait.Ceiling):
+			t.Fatal("Run did not return after its ctx ended")
+		}
+	})
+
+	t.Run("an engine that does not answer in time skips the report", func(t *testing.T) {
+		fs := newFakeServer(t)
+		rt, changes := watchedRuntime()
+		rt.wedged = true
+		var logMu sync.Mutex
+		var logs []string
+		a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+		a.engineTimeout = time.Millisecond
+		a.Logf = func(format string, args ...any) {
+			logMu.Lock()
+			defer logMu.Unlock()
+			logs = append(logs, format)
+		}
+		fake := startWatch(t, a)
+		changed := takeChanged(t, changes)
+		changed()
+		testwait.For(t, "the skipped report", func() bool { return a.watchSkipped.Load() == 1 })
+		fake.Advance(watchDebounce)
+		changed()
+		testwait.For(t, "the second skipped report", func() bool { return a.watchSkipped.Load() == 2 })
+		if n := fs.reportCount(); n != 0 || a.watchSent.Load() != 0 {
+			t.Errorf("%d reports sent with the engine wedged, want 0", n)
+		}
+		logMu.Lock()
+		defer logMu.Unlock()
+		if len(logs) != 1 {
+			t.Errorf("logged %q, want the wedged engine once", logs)
+		}
+	})
 }

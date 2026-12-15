@@ -157,14 +157,17 @@ type Agent struct {
 	// shape (watch.go's backstop compares against it).
 	reportStarts, reportOK atomic.Int64
 	reported               atomic.Pointer[shape]
-	// watchSent and watchSkipped count the watcher's reports sent and
-	// those it left out because a later report carried the change.
+	// watchSent counts the watcher's reports that reached the server, and
+	// watchSkipped those it left out (a later report carried the change, or
+	// the engine did not answer in time).
 	watchSent, watchSkipped atomic.Int64
 	// disks is the last measured disk use, carried by every report.
 	disks atomic.Pointer[[]api.DiskUsage]
 	// watchClock is the watcher's clock (clock.Real when nil); a fake in
-	// tests.
-	watchClock clock.Clock
+	// tests. engineTimeout bounds each engine call of a report and of the
+	// watcher (defaultEngineTimeout when 0).
+	watchClock    clock.Clock
+	engineTimeout time.Duration
 
 	// logReadTimeout bounds a log read's engine calls (defaultLogReadTimeout
 	// when 0).
@@ -531,8 +534,11 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 // report sends states (nil: what the runtime observes now; when it cannot
 // tell, the report says containers_unknown), the pending events and the
 // volume usage, within ReportTimeout. Failure keeps the events for the next
-// report.
-func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
+// report. Each engine call it makes (the listing, sg-edge's gateway) is
+// bounded by engineTimeout: a wedged engine makes a report that says
+// containers_unknown, never one that holds Run's loop. It reports whether
+// the report reached the server.
+func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	seq := a.reportStarts.Add(1)
 	r := api.Report{Generation: a.applied, Seen: a.seen, Containers: states, Events: a.pending,
 		Volumes: a.volumeUsage(ctx)}
@@ -540,7 +546,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 		r.Disks = a.lastDisks()
 	}
 	r.RegistryHosts = a.registryHosts()
-	r.EdgeGateway = a.edgeGateway(ctx)
+	ectx, ecancel := context.WithTimeout(ctx, a.engineWait())
+	defer ecancel()
+	r.EdgeGateway = a.edgeGateway(ectx)
 	r.PublicKey, r.KeyProof = a.reportKey()
 	outcome, outcomeFile := a.upgradeOutcome()
 	if outcome != nil {
@@ -548,13 +556,19 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 		r.Upgrade = &rec
 	}
 	if states == nil {
-		obs, err := a.Runtime.Running(ctx)
+		obs, err := a.Runtime.Running(ectx)
 		if err != nil {
 			a.logf("sheerglass-agent: list running containers: %v", err)
 			r.ContainersUnknown = true
 		} else {
 			r.Containers = toStates(obs)
 		}
+	}
+	// What the backstop compares against: the containers as observed,
+	// before a field an older server refuses is cleared from them.
+	var sent shape
+	if !r.ContainersUnknown {
+		sent = shapeOf(r.Containers)
 	}
 	if a.buildRefused {
 		clearBuild(r.Containers)
@@ -698,7 +712,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 		if ctx.Err() == nil {
 			a.logf("sheerglass-agent: report: %v", err)
 		}
-		return
+		return false
 	}
 	if r.PublicKey != "" {
 		a.keyAcked = true
@@ -712,9 +726,8 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	}
 	a.keyProof = "" // a proof is good for one report
 	a.pending = nil
-	if !r.ContainersUnknown {
-		sh := shapeOf(r.Containers)
-		a.reported.Store(&sh)
+	if sent != nil {
+		a.reported.Store(&sent)
 	}
 	a.reportOK.Store(seq)
 	a.lastReport()
@@ -724,6 +737,18 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 			a.logf("sheerglass-agent: writing %s: %v", outcomeFile, err)
 		}
 	}
+	return true
+}
+
+// defaultEngineTimeout bounds each engine call a report makes.
+const defaultEngineTimeout = 30 * time.Second
+
+// engineWait is engineTimeout, or defaultEngineTimeout when unset.
+func (a *Agent) engineWait() time.Duration {
+	if a.engineTimeout > 0 {
+		return a.engineTimeout
+	}
+	return defaultEngineTimeout
 }
 
 // registryHosts lists the registries the node is logged in to: empty, not

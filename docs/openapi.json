@@ -97,9 +97,11 @@
             "type": "string"
           },
           "exit_code": {
+            "description": "ExitCode is the container's last exit code (the engine's State.ExitCode); zero, and left out, when it never exited non-zero or could not be read.",
             "type": "integer"
           },
           "finished_at": {
+            "description": "FinishedAt is when the container last exited (the engine's State.FinishedAt); zero, and left out, when it never exited or the time could not be read.",
             "format": "date-time",
             "type": "string"
           },
@@ -547,9 +549,11 @@
             "type": "string"
           },
           "exit_code": {
+            "description": "ExitCode is the container's last exit code (the engine's State.ExitCode); zero, and left out, when it never exited non-zero or could not be read.",
             "type": "integer"
           },
           "finished_at": {
+            "description": "FinishedAt is when the container last exited (the engine's State.FinishedAt); zero, and left out, when it never exited or the time could not be read.",
             "format": "date-time",
             "type": "string"
           },

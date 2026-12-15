@@ -503,9 +503,15 @@ type ContainerState struct {
 	// them). An agent older than the fields never sends them. A server
 	// older than them refuses them; the agent then drops all three and
 	// stops sending them (dropUnknownExit).
-	RestartCount int       `json:"restart_count,omitempty"`
-	ExitCode     int       `json:"exit_code,omitempty"`
-	FinishedAt   time.Time `json:"finished_at,omitzero"`
+	RestartCount int `json:"restart_count,omitempty"`
+	// ExitCode is the container's last exit code (the engine's
+	// State.ExitCode); zero, and left out, when it never exited non-zero or
+	// could not be read.
+	ExitCode int `json:"exit_code,omitempty"`
+	// FinishedAt is when the container last exited (the engine's
+	// State.FinishedAt); zero, and left out, when it never exited or the
+	// time could not be read.
+	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
 // Event is something the agent wants the owner to know, e.g. a rejected

@@ -54,8 +54,9 @@ type watcher struct {
 	dirty chan struct{} // a change waits to be reported (never blocks the sender)
 	// mark is a.reportStarts when the latest change was seen: a report
 	// that started after it, and reached the server, carried the change.
-	mark     atomic.Int64
-	disksErr string // the last disk measure error logged
+	mark      atomic.Int64
+	disksErr  string // the last disk measure error logged
+	engineErr string // the last listing error logged
 }
 
 // changed is the runtime's callback: it never blocks.
@@ -133,9 +134,13 @@ func (w *watcher) reports(ctx context.Context) {
 		}
 		return debounce.C()
 	}
+	// last is taken after the report, sent or not: a report that waited
+	// out ReportTimeout (the server down) is followed by the window, not
+	// by the next at once, so a crash loop during an outage does not keep
+	// the lock held back to back.
 	send := func() {
-		last = w.clk.Now()
 		w.report(ctx, false)
+		last = w.clk.Now()
 	}
 	asked := func() {
 		if debounce != nil {
@@ -175,20 +180,50 @@ func (w *watcher) reports(ctx context.Context) {
 
 // report sends a report under a.mu. Unless force, it is skipped when a
 // report that started after the latest change reached the server (an
-// apply's own, or Run's).
+// apply's own, or Run's). The containers are listed before the lock is
+// taken, within engineTimeout: an engine that does not answer in time skips
+// the report (logged once until it answers), so a wedged engine never holds
+// the lock Run's loop needs to poll.
 func (w *watcher) report(ctx context.Context, force bool) {
 	a := w.a
+	carried := func() bool { return !force && a.reportOK.Load() > w.mark.Load() }
+	if carried() {
+		a.watchSkipped.Add(1)
+		return
+	}
+	obs, err := w.running(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		a.watchSkipped.Add(1)
+		if msg := err.Error(); msg != w.engineErr {
+			w.engineErr = msg
+			a.logf("sheerglass-agent: list containers for a report: %v (report skipped; the next change, backstop or heartbeat tries again)", err)
+		}
+		return
+	}
+	w.engineErr = ""
+	states := toStates(obs)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if ctx.Err() != nil {
 		return
 	}
-	if !force && a.reportOK.Load() > w.mark.Load() {
+	if carried() {
 		a.watchSkipped.Add(1)
 		return
 	}
-	a.report(ctx, nil)
-	a.watchSent.Add(1)
+	if a.report(ctx, states) {
+		a.watchSent.Add(1)
+	}
+}
+
+// running lists the containers within engineTimeout.
+func (w *watcher) running(ctx context.Context) ([]runtime.Observed, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.a.engineWait())
+	defer cancel()
+	return w.a.Runtime.Running(ctx)
 }
 
 // differs lists the containers and says whether any differs from the last
@@ -196,7 +231,7 @@ func (w *watcher) report(ctx context.Context, force bool) {
 // When the runtime cannot list them it says no: the report would say only
 // containers_unknown.
 func (w *watcher) differs(ctx context.Context) bool {
-	obs, err := w.a.Runtime.Running(ctx)
+	obs, err := w.running(ctx)
 	if err != nil {
 		return false
 	}
