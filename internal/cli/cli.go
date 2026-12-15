@@ -32,6 +32,9 @@ commands:
                                  (for an agent: prints a code for the person to approve in the browser; the token renews itself; --app limits it to those apps)
   org use <slug>                 (sign in again, for another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
+  account email [--json]         (your email address, where notifications reach you once it is verified)
+  account email set <address>    (asks for a current authenticator code, then mails the address a 6-digit code; "" removes it)
+  account email verify <code>    (verify the address with the mailed code)
   accept-invite <code> [--pin sha256:...]
                                  (create your account from an invite and set up its authenticator; signed in, join the invite's organisation with your account)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
@@ -122,7 +125,7 @@ commands:
   platform hosts assign <host> [--subtree] --to <org>
                                  (let an organisation serve a host, or with --subtree every name under it)
   platform hosts unassign <host> (refused while an app of the organisation serves it)
-  platform accounts [--json]     (operators: every account, its TOTP, lock and organisations)
+  platform accounts [--json]     (operators: every account, its TOTP, email, lock and organisations)
   platform accounts operator <account> on|off --reason "..."
   platform accounts unlock <account> --reason "..."
   platform accounts reset-totp <account> --reason "..."

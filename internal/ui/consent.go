@@ -26,8 +26,9 @@ import (
 var publicOnly = map[string]bool{"/device": true, "/oauth/authorize": true}
 
 // returnAfterSignIn are the paths sign-in may send a browser back to (its
-// next parameter): the consent pages, nothing else.
-var returnAfterSignIn = map[string]bool{"/device": true, "/oauth/authorize": true}
+// next parameter): the consent pages and the page the email verification
+// link opens (which only shows a button), nothing else.
+var returnAfterSignIn = map[string]bool{"/device": true, "/oauth/authorize": true, "/account/email/verify": true}
 
 // maxNext caps a return path's length.
 const maxNext = 4096

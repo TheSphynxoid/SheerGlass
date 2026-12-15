@@ -105,6 +105,13 @@ var methodTable = map[string]methodDecl{
 	// no organisation may use them).
 	"RotateTOTP":        {check: noCheck(), risk: always("replace the account's authenticator"), notForAgents: "replace an authenticator"},
 	"ConfirmRotateTOTP": {check: noCheck(), risk: always("replace the account's authenticator"), notForAgents: "replace an authenticator"},
+	// The account's own email address: read and changed by the account's
+	// own sign-in only (a change proved by an authenticator code), never by
+	// an agent; the prompt to add one is the UI card's own state.
+	"AccountEmail":       {check: noCheck(), risk: notRisky, reads: true},
+	"SetAccountEmail":    {check: noCheck(), risk: always("change an account's email"), notForAgents: "change an account's email"},
+	"VerifyAccountEmail": {check: noCheck(), risk: always("verify an email address"), notForAgents: "verify an email address"},
+	"DismissEmailPrompt": {check: noCheck(), risk: notRisky},
 
 	// What a person does to their own credentials and agents. Consent
 	// (consent.go): a person signed in to the web UI, on the public entry;

@@ -15,6 +15,9 @@ import (
 // so they never do real DNS.
 type notifyDeps struct {
 	resolver notify.Resolver
+	// mail, when set (tests), sends the account email check in place of
+	// the SMTP sender.
+	mail func(ctx context.Context, cfg notify.SMTP, to string, m notify.Message) notify.Outcome
 }
 
 // notifyEgress is the way out of every notification connection, with the

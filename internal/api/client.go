@@ -1194,6 +1194,27 @@ func (c *Client) ConfirmRotateTOTP(ctx context.Context, code string) (ConfirmRot
 	return out, err
 }
 
+// AccountEmail is the signed-in account's own email address and its state.
+func (c *Client) AccountEmail(ctx context.Context) (EmailView, error) {
+	var out EmailView
+	_, err := c.do(ctx, http.MethodGet, "/v1/account/email", c.Token, nil, &out)
+	return out, err
+}
+
+// SetAccountEmail sets the signed-in account's address, unverified, with a
+// current authenticator code; the server mails it a verification code.
+func (c *Client) SetAccountEmail(ctx context.Context, req EmailRequest) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/account/email", c.Token, req, nil)
+	return err
+}
+
+// VerifyAccountEmail verifies the signed-in account's address with the
+// mailed code (or the link's token).
+func (c *Client) VerifyAccountEmail(ctx context.Context, req EmailVerifyRequest) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/email/verify", c.Token, req, nil)
+	return err
+}
+
 // PlatformOrgs lists every organisation's names, members, apps with their
 // state and counts (operators only).
 func (c *Client) PlatformOrgs(ctx context.Context) ([]PlatformOrg, error) {

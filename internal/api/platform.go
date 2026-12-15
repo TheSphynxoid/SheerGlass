@@ -57,6 +57,11 @@ type AccountView struct {
 	TOTP        bool      `json:"totp"`
 	LockedUntil time.Time `json:"locked_until,omitzero"`
 	Orgs        []string  `json:"orgs"`
+	// Email is the account's address for notifications ("" none), and
+	// EmailVerified whether it was verified: shown to operators and to the
+	// account itself, never to other members.
+	Email         string `json:"email,omitempty"`
+	EmailVerified bool   `json:"email_verified"`
 }
 
 // Wire bodies of the platform account routes.
@@ -199,8 +204,9 @@ func (s *Service) PendingInvites(ctx context.Context, a Actor) (int, error) {
 	return n, nil
 }
 
-// Accounts lists every account by name: operator, TOTP confirmed, a lock in
-// force and its organisations. It needs PermOperator. Audited as
+// Accounts lists every account by name: operator, TOTP confirmed, its email
+// address and whether it is verified, a lock in force and its
+// organisations. It needs PermOperator. Audited as
 // platform.accounts in the platform log: it names every organisation's
 // members.
 func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) {
@@ -215,7 +221,8 @@ func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) 
 	now := s.now()
 	out := make([]AccountView, 0, len(as))
 	for _, acc := range as {
-		v := AccountView{Name: acc.Name, Operator: acc.Operator, TOTP: acc.TOTP == totpConfirmed, Orgs: []string{}}
+		v := AccountView{Name: acc.Name, Operator: acc.Operator, TOTP: acc.TOTP == totpConfirmed, Orgs: []string{},
+			Email: acc.Email, EmailVerified: acc.Email != "" && !acc.EmailVerifiedAt.IsZero()}
 		if acc.LockedUntil.After(now) {
 			v.LockedUntil = acc.LockedUntil.UTC()
 		}

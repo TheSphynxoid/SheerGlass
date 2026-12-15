@@ -317,6 +317,9 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"POST /v1/account/totp/rotate":         skipAccount,
 		"POST /v1/account/totp/rotate/confirm": skipAccount,
 		"POST /v1/account/join":                skipAccount,
+		"GET /v1/account/email":                skipAccount,
+		"PUT /v1/account/email":                skipAccount,
+		"POST /v1/account/email/verify":        skipAccount,
 	}
 	for _, rt := range routeTable {
 		if _, ok := cases[rt.pattern]; !ok {

@@ -11,6 +11,10 @@ type PlatformAccountRow struct {
 	Name     string
 	Operator bool
 	TOTP     bool
+	// Email is the account's address ("" none) and EmailVerified whether
+	// it was verified: an operator sees it, no other member does.
+	Email         string
+	EmailVerified bool
 	// Locked is when the sign-in lock ends ("" when none is in force).
 	Locked string
 	Orgs   []string
@@ -83,6 +87,7 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 						<th scope="col">Account</th>
 						<th scope="col">Operator</th>
 						<th scope="col">Authenticator</th>
+						<th scope="col">Email</th>
 						<th scope="col">Locked until</th>
 						<th scope="col">Organisations</th>
 						<th scope="col"><span class="sr-only">Actions</span></th>
@@ -104,6 +109,16 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 									@components.Badge(components.BadgeOK, "On")
 								} else {
 									@components.Badge(components.BadgeWarn, "Not set up")
+								}
+							</td>
+							<td>
+								if a.Email == "" {
+									<span class="cell-muted">none</span>
+								} else {
+									{ a.Email }
+									if !a.EmailVerified {
+										<span class="cell-muted">{ " (unverified)" }</span>
+									}
 								}
 							</td>
 							<td class="cell-muted whitespace-nowrap">{ a.Locked }</td>

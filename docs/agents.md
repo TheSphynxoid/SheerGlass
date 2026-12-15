@@ -912,6 +912,42 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   `account.totp.rotate.start` and `account.totp.rotate.confirm` (names and
   counts, never a secret). A lost authenticator is `platform accounts
   reset-totp` instead.
+- Your email address is where notifications reach you by email (the
+  rules that send email, and the box's events for an operator), once it
+  is verified. It is optional and yours alone: it is shown to you and to
+  operators (`platform accounts`), never to other members, and never
+  written to the audit log.
+
+  ```sh
+  sheerglass account email [--json]              # the address: verified, or waiting for the code
+  sheerglass account email set dana@example.net  # asks for a current authenticator code
+  sheerglass account email verify 123456         # the code from the mail
+  ```
+
+  `account email set` asks (never as an argument) for a code from your
+  authenticator, which counts toward the account's five-failure lock as a
+  sign-in does, then stores the address unverified and mails it a 6-digit
+  code: `Your SheerGlass verification code is <code>. It expires in 24
+  hours.` When the public entry is on (`public.mode` not `off`) the mail
+  also carries a link, `https://<public.hostname>/account/email/verify?token=...`,
+  which opens a page with one "Verify" button (opening the link verifies
+  nothing, so mail scanners cannot). The code and the link are good for
+  24 hours, once; five wrong codes void them (`too many wrong codes; set
+  the email again`), and setting the address again sends new ones. An
+  empty address (`set ""`) removes it. The mail goes through the box's
+  SMTP server (the default organisation's `smtp.*` settings); without one
+  the change is refused (409, `the box has no SMTP server yet; an operator
+  sets smtp.host in the default organisation's settings`) before the code
+  is used. Only your own sign-in can do this (a sign-in token or the web
+  UI), never an agent. API: `GET /v1/account/email` (answers
+  `{"email":"...","verified":false,"pending":true,"prompt_dismissed":false}`),
+  `PUT /v1/account/email` (body `{"email":"...","code":"123456"}`, 204) and
+  `POST /v1/account/email/verify` (body `{"code":"123456"}` or
+  `{"token":"..."}`, 204). Audited in the `_platform` log as
+  `account.email_set` and `account.email_verified`, with no address. In
+  the web UI it is the Account page's "Email" panel; until you verify an
+  address or choose "Not now", the overview shows a card that offers to
+  add one.
 - `login` writes a personal token named `signin <time>` to the configured
   token file (replacing it, mode 0600). It acts in the organisation
   `--org` names (default: your first by name) with every scope your role
@@ -1511,7 +1547,7 @@ sheerglass platform hosts [--json]              # the hosts in the box's zones a
 sheerglass platform hosts assign perline.example.net --to acme             # let acme serve one host
 sheerglass platform hosts assign apps.example.net --subtree --to acme      # the host and every name under it
 sheerglass platform hosts unassign perline.example.net                     # refused while an app of acme serves it
-sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, a lock in force, organisations
+sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, email (verified or not), a lock in force, organisations
 sheerglass platform accounts operator dana on --reason "second operator"   # or off
 sheerglass platform accounts unlock dana --reason "ticket 42"
 sheerglass platform accounts reset-totp dana --reason "lost phone"

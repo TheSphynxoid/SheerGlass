@@ -40,3 +40,57 @@ func TestAccountEmail(t *testing.T) {
 		t.Error("verified an unknown account")
 	}
 }
+
+// A pending check is one per account: a new one replaces the old, wrong
+// codes count atomically, and it can be removed.
+func TestEmailVerification(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	a, err := st.CreateAccount(ctx, "ada", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EmailVerificationOf(ctx, a.ID); err != ErrNotFound {
+		t.Fatalf("no check: %v", err)
+	}
+	if _, err := st.BumpEmailAttempts(ctx, a.ID); err != ErrNotFound {
+		t.Fatalf("bump without a check: %v", err)
+	}
+	exp := time.Unix(1_800_000_000, 0).UTC()
+	v := EmailVerification{AccountID: a.ID, Email: "ada@example.net", TokenHash: "t1", CodeHash: "c1", ExpiresAt: exp}
+	if err := st.PutEmailVerification(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	for want := 1; want <= 2; want++ {
+		if n, err := st.BumpEmailAttempts(ctx, a.ID); err != nil || n != want {
+			t.Fatalf("bump %d = %d, %v", want, n, err)
+		}
+	}
+	v2 := EmailVerification{AccountID: a.ID, Email: "ada2@example.net", TokenHash: "t2", CodeHash: "c2", ExpiresAt: exp.Add(time.Hour)}
+	if err := st.PutEmailVerification(ctx, v2); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.EmailVerificationOf(ctx, a.ID)
+	if err != nil || got != v2 {
+		t.Fatalf("after replacing = %+v, %v; want %+v", got, err, v2)
+	}
+	if err := st.DeleteEmailVerification(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EmailVerificationOf(ctx, a.ID); err != ErrNotFound {
+		t.Errorf("after delete: %v", err)
+	}
+	if err := st.DismissEmailPrompt(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Account(ctx, a.ID); !got.EmailPromptDismissed {
+		t.Error("prompt not dismissed")
+	}
+	if err := st.DismissEmailPrompt(ctx, "nosuch"); err != ErrNotFound {
+		t.Errorf("dismiss of an unknown account: %v", err)
+	}
+}

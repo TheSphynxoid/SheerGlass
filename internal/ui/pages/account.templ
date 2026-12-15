@@ -16,10 +16,19 @@ type AccountProps struct {
 	// and CanDeleteOrg offer its Rename and Delete dialogs.
 	OrgSlug, OrgName           string
 	CanRenameOrg, CanDeleteOrg bool
+	// Email is the account's own address and where it stands.
+	Email EmailPanel
 	// Seed is a new authenticator just made by "Replace authenticator": its
 	// QR code (trusted SVG), setup key and URI, shown in the one response
 	// that creates it and on no other page.
 	Seed *NewSeed
+}
+
+// EmailPanel is the Account page's Email panel: the address ("" none),
+// verified, or waiting for the mailed code.
+type EmailPanel struct {
+	Address           string
+	Verified, Pending bool
 }
 
 // NewSeed is a pending authenticator seed.
@@ -62,6 +71,7 @@ templ Account(p AccountProps) {
 				</dd>
 			</dl>
 		</section>
+		@emailPanel(p)
 		<section class="panel" aria-labelledby="totp-h">
 			<h2 id="totp-h" class="section-title">Replace your authenticator</h2>
 			<p class="panel-note">Lost it? An operator resets it (<code>sheerglass platform accounts reset-totp</code>), then you set a new one up from the sign-in page.</p>
@@ -188,5 +198,54 @@ templ orgPanel(p AccountProps) {
 				</form>
 			}
 		}
+	</section>
+}
+
+// emailPanel is the account's email address: shown, verified or waiting
+// for the code, a form for the code while it waits, and a form to set it
+// (with a current authenticator code).
+templ emailPanel(p AccountProps) {
+	<section class="panel" id="email" aria-labelledby="email-h">
+		<h2 id="email-h" class="section-title">Email</h2>
+		<p class="panel-note">Notifications the rules send by email reach you here once the address is verified. Only you and the box's operators see it.</p>
+		if p.Email.Address != "" {
+			<dl class="kv">
+				<dt>Address</dt>
+				<dd>{ p.Email.Address }</dd>
+				<dt>State</dt>
+				<dd>
+					if p.Email.Verified {
+						@components.Badge(components.BadgeOK, "verified")
+					} else if p.Email.Pending {
+						@components.Badge(components.BadgeWarn, "waiting for the code")
+					} else {
+						@components.Badge(components.BadgeWarn, "not verified: set it again for a new code")
+					}
+				</dd>
+			</dl>
+		}
+		if p.Email.Pending {
+			<form class="action-form" method="post" action="/account/email/verify">
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<label class="field">
+					<span class="label">Code from the mail</span>
+					<input class="input" type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" spellcheck="false"/>
+				</label>
+				<button type="submit" class="btn">Verify</button>
+			</form>
+		}
+		<form class="action-form" method="post" action="/account/email">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<label class="field">
+				<span class="label">Email address</span>
+				<input class="input" type="email" name="email" value={ p.Email.Address } autocomplete="email" spellcheck="false"/>
+			</label>
+			<label class="field">
+				<span class="label">Current authenticator code</span>
+				<input class="input" type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" spellcheck="false"/>
+			</label>
+			<button type="submit" class="btn">Save and send a code</button>
+		</form>
+		<p class="panel-note">A 6-digit code is mailed to the address; it expires in 24 hours. An empty address removes it.</p>
 	</section>
 }

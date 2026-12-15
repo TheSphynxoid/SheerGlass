@@ -337,6 +337,18 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "Join an organisation with an invite code.", In: JoinOrgBody{}, Out: []any{OrgView{}}}},
 	{pattern: "POST /v1/account/totp/rotate/confirm", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleConfirmRotateTOTP,
 		doc: routeDoc{Summary: "Confirm the new authenticator.", In: ConfirmRotateBody{}, Out: []any{ConfirmRotateResponse{}}}},
+	// The account's own email address: notifications reach it once it is
+	// verified. Shown only to the account itself (and to operators, in the
+	// account list).
+	{pattern: "GET /v1/account/email", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleAccountEmail,
+		doc: routeDoc{Summary: "The caller's own email address and whether it is verified.", Out: []any{EmailView{}}}},
+	{pattern: "PUT /v1/account/email", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleSetAccountEmail,
+		doc: routeDoc{Summary: "Set the caller's email address (unverified), proved by an authenticator code, and mail it a verification code.",
+			In: EmailRequest{}, Status: http.StatusNoContent,
+			Note: "The mail carries a 6-digit code, and a link when the public entry is on; both expire in 24 hours. An empty email removes the address. Refused (409) while the box has no SMTP server."}},
+	{pattern: "POST /v1/account/email/verify", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleVerifyAccountEmail,
+		doc: routeDoc{Summary: "Verify the caller's email address with the mailed code or the link's token.", In: EmailVerifyRequest{},
+			Status: http.StatusNoContent, Note: "The fifth wrong code voids the check: set the email again."}},
 }
 
 // Routes lists every API route as "METHOD /pattern".

@@ -1,0 +1,55 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// EmailVerifyProps is the page the verification mail's link opens: the
+// address (masked), whether it waits for a check, and the link's token,
+// which only the button sends. Opening the page verifies nothing.
+type EmailVerifyProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	Notice *Notice
+	// Masked is the address with most of its local part hidden.
+	Masked            string
+	Verified, Pending bool
+	Token             string
+	// AccountPage links back to the Account page (a session of an
+	// organisation has one).
+	AccountPage bool
+}
+
+// EmailVerify shows one "Verify <address>" button that posts the token.
+templ EmailVerify(p EmailVerifyProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Verify your email", "")
+		@SectionNotice(p.Notice, "account")
+		<section class="panel" aria-labelledby="email-verify-h">
+			<h2 id="email-verify-h" class="section-title">Email</h2>
+			if p.Verified {
+				<p class="panel-note" role="status">{ "Your address " + p.Masked + " is verified." }</p>
+			} else if p.Pending && p.Token != "" {
+				<p class="panel-note">Confirm that this address is yours: notifications will reach it.</p>
+				<form class="action-form" method="post" action="/account/email/verify">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<input type="hidden" name="token" value={ p.Token }/>
+					<button type="submit" class="btn btn-primary">{ "Verify " + p.Masked }</button>
+				</form>
+			} else if p.Pending {
+				<p class="panel-note">{ p.Masked + " is waiting for the code from the mail." }</p>
+				<form class="action-form" method="post" action="/account/email/verify">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<label class="field">
+						<span class="label">Code from the mail</span>
+						<input class="input" type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" spellcheck="false"/>
+					</label>
+					<button type="submit" class="btn btn-primary">Verify</button>
+				</form>
+			} else {
+				<p class="panel-note">No address is waiting to be verified. Set one on the Account page (or with <code>sheerglass account email set</code>).</p>
+			}
+			if p.AccountPage {
+				<p class="panel-note"><a href="/account#email">Back to the Account page</a></p>
+			}
+		</section>
+	}
+}

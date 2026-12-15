@@ -229,6 +229,14 @@ var routes = []struct {
 	{Route{http.MethodGet, "/account", api.ClassPublic}, page, needMember, (*UI).accountPage},
 	{Route{http.MethodPost, "/account/totp/rotate", api.ClassPublic}, action, needMember, (*UI).rotateTOTP},
 	{Route{http.MethodPost, "/account/totp/rotate/confirm", api.ClassPublic}, action, needMember, (*UI).confirmRotateTOTP},
+	// The account's own email address (any session, an operator's of no
+	// organisation too): set and verified with the service's own checks;
+	// the link's page only shows a button that posts its token; the
+	// Overview's card is put off for good.
+	{Route{http.MethodPost, "/account/email", api.ClassPublic}, action, needSession, (*UI).setAccountEmail},
+	{Route{http.MethodPost, "/account/email/verify", api.ClassPublic}, action, needSession, (*UI).verifyAccountEmail},
+	{Route{http.MethodGet, "/account/email/verify", api.ClassPublic}, page, needSession, (*UI).emailVerifyPage},
+	{Route{http.MethodPost, "/account/email/prompt/dismiss", api.ClassPublic}, action, needSession, (*UI).dismissEmailPrompt},
 	// Members: an organisation page (an app-scoped member sees only their
 	// own roles, on the Account page). A role is given on the organisation or
 	// on apps; one role, or the whole membership, is removed.

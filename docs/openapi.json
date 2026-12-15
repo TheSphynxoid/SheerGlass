@@ -56,6 +56,13 @@
       "AccountView": {
         "description": "AccountView is an account as the operator sees it. TOTP is whether it is confirmed; LockedUntil is zero unless a lock is in force; Orgs are the organisations it is a member of, by slug.",
         "properties": {
+          "email": {
+            "description": "Email is the account's address for notifications (\"\" none), and EmailVerified whether it was verified: shown to operators and to the account itself, never to other members.",
+            "type": "string"
+          },
+          "email_verified": {
+            "type": "boolean"
+          },
           "locked_until": {
             "format": "date-time",
             "type": "string"
@@ -805,6 +812,48 @@
           },
           "zone_to": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EmailRequest": {
+        "description": "EmailRequest is PUT /v1/account/email's body: the new address (\"\" to remove it) and a current code from the account's authenticator.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EmailVerifyRequest": {
+        "description": "EmailVerifyRequest is POST /v1/account/email/verify's body: the code the mail carried, or its link's token (one of them).",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EmailView": {
+        "description": "EmailView is the caller's own address and where it stands: Verified once a code or link confirmed it; Pending while a check waits for its code; PromptDismissed once the person put off adding one.",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "prompt_dismissed": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -3534,6 +3583,111 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/account/email": {
+      "get": {
+        "operationId": "AccountEmail",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The caller's own email address and whether it is verified.",
+        "tags": [
+          "account"
+        ],
+        "x-sheerglass-check": "account",
+        "x-sheerglass-class": "public"
+      },
+      "put": {
+        "description": "The mail carries a 6-digit code, and a link when the public entry is on; both expire in 24 hours. An empty email removes the address. Refused (409) while the box has no SMTP server.",
+        "operationId": "SetAccountEmail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Set the caller's email address (unverified), proved by an authenticator code, and mail it a verification code.",
+        "tags": [
+          "account"
+        ],
+        "x-sheerglass-check": "account",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/account/email/verify": {
+      "post": {
+        "description": "The fifth wrong code voids the check: set the email again.",
+        "operationId": "VerifyAccountEmail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Verify the caller's email address with the mailed code or the link's token.",
+        "tags": [
+          "account"
+        ],
+        "x-sheerglass-check": "account",
+        "x-sheerglass-class": "public"
+      }
+    },
     "/v1/account/join": {
       "post": {
         "operationId": "JoinOrg",

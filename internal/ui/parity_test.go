@@ -178,6 +178,10 @@ var parity = []parityRow{
 		APIRoute: "PUT /v1/notify/rules/{name}", APIHandler: "handleSaveRule", CLI: "notify rules set"},
 	{UIRoute: "POST /notify/rules/{name}/delete", UIHandler: "deleteRule", ServiceMethod: "DeleteRule",
 		APIRoute: "DELETE /v1/notify/rules/{name}", APIHandler: "handleDeleteRule", CLI: "notify rules remove"},
+	{UIRoute: "POST /account/email", UIHandler: "setAccountEmail", ServiceMethod: "SetAccountEmail",
+		APIRoute: "PUT /v1/account/email", APIHandler: "handleSetAccountEmail", CLI: "account email set"},
+	{UIRoute: "POST /account/email/verify", UIHandler: "verifyAccountEmail", ServiceMethod: "VerifyAccountEmail",
+		APIRoute: "POST /v1/account/email/verify", APIHandler: "handleVerifyAccountEmail", CLI: "account email verify"},
 	{UIRoute: "POST /notifications/read", UIHandler: "markRead", ServiceMethod: "MarkRead",
 		APIRoute: "POST /v1/notifications/read", APIHandler: "handleMarkRead", CLI: "notifications read"},
 	{UIRoute: "POST /notifications/mutes", UIHandler: "setMute", ServiceMethod: "SetMute",
@@ -191,17 +195,18 @@ var parity = []parityRow{
 // parityExempt are the state-changing UI routes that are not service
 // operations, each with the reason: they manage the browser's own session.
 var parityExempt = map[string]string{
-	"POST /sign-in":                "starts a browser session from an account, password and code; the API and CLI sign in to get a token (`sheerglass login`)",
-	"POST /sign-out":               "ends this browser's session; the API and CLI have no session",
-	"POST /sign-out-everywhere":    "ends every browser session of the account; the API and CLI have no session",
-	"POST /enrol":                  "the first sign-in of an account whose authenticator is not confirmed (or was reset); the API and CLI do it with `sheerglass login --confirm` (POST /v1/account/totp)",
-	"POST /org/switch":             "moves this browser's session to another of the account's organisations; the API's and CLI's token is bound to one (`sheerglass org use`)",
-	"POST /device":                 "a person's consent to an agent's device code: given in the browser only, on purpose (a token, an agent's above all, never grants consent); `sheerglass login --agent` sends the person here",
-	"POST /approvals/reauth":       "a person re-proves their authenticator in this browser session (approving needs a code from the last 5 minutes); the API and CLI have no session, and an agent never approves (neverForAgents)",
-	"POST /approvals/{id}/approve": "a person's approval of their agent's held request: given in the browser only, on purpose (a token, an agent's above all, never approves); the CLI waits for it (`sheerglass approvals wait`)",
-	"POST /approvals/{id}/fill":    "a person types the value an agent asked for (a fill-in request): in the browser only, on purpose, so the value never passes through the agent; the agent's own call is POST /v1/apps/{app}/secrets/{name}/fill and the CLI's `sheerglass secret fill`",
-	"POST /approvals/{id}/deny":    "a person's denial of their agent's held request: given in the browser only, like approving",
-	"POST /oauth/authorize":        "a person's consent to a browser or MCP client: the OAuth authorization endpoint, browser only by its nature (a token never grants consent)",
+	"POST /sign-in":                      "starts a browser session from an account, password and code; the API and CLI sign in to get a token (`sheerglass login`)",
+	"POST /sign-out":                     "ends this browser's session; the API and CLI have no session",
+	"POST /sign-out-everywhere":          "ends every browser session of the account; the API and CLI have no session",
+	"POST /enrol":                        "the first sign-in of an account whose authenticator is not confirmed (or was reset); the API and CLI do it with `sheerglass login --confirm` (POST /v1/account/totp)",
+	"POST /org/switch":                   "moves this browser's session to another of the account's organisations; the API's and CLI's token is bound to one (`sheerglass org use`)",
+	"POST /device":                       "a person's consent to an agent's device code: given in the browser only, on purpose (a token, an agent's above all, never grants consent); `sheerglass login --agent` sends the person here",
+	"POST /approvals/reauth":             "a person re-proves their authenticator in this browser session (approving needs a code from the last 5 minutes); the API and CLI have no session, and an agent never approves (neverForAgents)",
+	"POST /approvals/{id}/approve":       "a person's approval of their agent's held request: given in the browser only, on purpose (a token, an agent's above all, never approves); the CLI waits for it (`sheerglass approvals wait`)",
+	"POST /approvals/{id}/fill":          "a person types the value an agent asked for (a fill-in request): in the browser only, on purpose, so the value never passes through the agent; the agent's own call is POST /v1/apps/{app}/secrets/{name}/fill and the CLI's `sheerglass secret fill`",
+	"POST /approvals/{id}/deny":          "a person's denial of their agent's held request: given in the browser only, like approving",
+	"POST /oauth/authorize":              "a person's consent to a browser or MCP client: the OAuth authorization endpoint, browser only by its nature (a token never grants consent)",
+	"POST /account/email/prompt/dismiss": "a UI card's own state",
 }
 
 // parityForm is the valid input of a parity route for the no-secrets
@@ -299,6 +304,8 @@ var parityForm = map[string]url.Values{
 	"POST /notify/rules/{name}":           {"severity": {"critical"}, "role": {"owner"}, "channel": {"ops"}, "email": {"yes"}, "enabled": {"yes"}},
 	"POST /notify/rules/{name}/delete":    {"confirm": {"yes"}},
 	"POST /notifications/read":            {"all": {"yes"}},
+	"POST /account/email":                 {"email": {"ada@example.net"}, "code": {"123456"}},
+	"POST /account/email/verify":          {"code": {"123456"}},
 	"POST /notifications/mutes":           {"kind": {"service.down"}, "for": {"2h"}},
 }
 

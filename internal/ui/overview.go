@@ -52,6 +52,7 @@ func (u *UI) overviewPage(w http.ResponseWriter, r *http.Request, q *request, co
 	}
 	render(w, r, code, pages.Overview(pages.OverviewProps{
 		Layout: u.shell(r, q, "Overview", "overview"), Body: body, Notices: notices,
+		EmailPrompt: u.emailPrompt(r, q), CSRF: q.csrf(),
 	}))
 }
 

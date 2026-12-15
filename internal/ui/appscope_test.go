@@ -68,6 +68,7 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 	cases := map[string]string{
 		"GET /sign-in": public, "GET /invite": public, "GET /invite/{code}": public, "GET /enrol": public,
 		"GET /account": served, "GET /tokens": served, "GET /approvals": served, "GET /notify": served, "GET /notifications": served,
+		"GET /account/email/verify": served,
 		// A hold's page needs a hold; TestApprovalsShowTheHoldsApp.
 		"GET /approvals/{id}": skip,
 		"GET /device":         hidden, "GET /oauth/authorize": hidden,

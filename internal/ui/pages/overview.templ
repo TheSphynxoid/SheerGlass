@@ -85,6 +85,11 @@ type OverviewProps struct {
 	Layout  components.LayoutProps
 	Body    OverviewBody
 	Notices []WarnLine
+	// EmailPrompt shows the card that offers to add an email address
+	// (none verified, and the person has not put it off); CSRF is for its
+	// "Not now".
+	EmailPrompt bool
+	CSRF        string
 }
 
 // Overview is the landing page. Its body is replaced by each event of
@@ -96,6 +101,9 @@ templ Overview(p OverviewProps) {
 		<div id="overview-notice" class="overview-notice" aria-live="polite">
 			@OverviewNotices(p.Notices)
 		</div>
+		if p.EmailPrompt {
+			@components.EmailPrompt(p.CSRF)
+		}
 		<div id="overview" class="overview" hx-ext="sse" sse-connect="/events/overview" sse-swap="overview">
 			@OverviewContent(p.Body)
 		</div>

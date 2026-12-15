@@ -304,7 +304,11 @@ func TestNeverForAgents(t *testing.T) {
 			return err
 		},
 		// A webhook's signing secret: minted only for a person.
-		"RotateWebhookSecret":    func() error { _, err := svc.RotateWebhookSecret(ctx, a, "hook"); return err },
+		"RotateWebhookSecret": func() error { _, err := svc.RotateWebhookSecret(ctx, a, "hook"); return err },
+		"SetAccountEmail": func() error {
+			return svc.SetAccountEmail(ctx, a, EmailRequest{Email: "ada@example.net", Code: "123456"})
+		},
+		"VerifyAccountEmail":     func() error { return svc.VerifyAccountEmail(ctx, a, EmailVerifyRequest{Code: "123456"}) },
 		"RotateBoxWebhookSecret": func() error { _, err := svc.RotateBoxWebhookSecret(ctx, a, "hook"); return err },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},

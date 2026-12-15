@@ -275,7 +275,7 @@ func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request,
 	}
 	l := u.shell(r, q, "Account", "account")
 	p := pages.AccountProps{Layout: l, CSRF: q.csrf(), Account: q.actor.Name, Orgs: l.Orgs, Notice: n, Seed: seed,
-		Operator: q.actor.Operator}
+		Operator: q.actor.Operator, Email: u.emailPanel(r, q)}
 	p.CanRenameOrg, p.CanDeleteOrg = u.orgActions(q)
 	for _, o := range l.Orgs {
 		if o.Current {

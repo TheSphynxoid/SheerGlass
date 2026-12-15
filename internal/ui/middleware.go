@@ -42,6 +42,10 @@ var sessionOnly = map[string]bool{
 	// The inbox: an operator's of no organisation holds the box's
 	// notifications.
 	"GET /notifications": true, "POST /notifications/read": true,
+	// The account's own email address: the account's, whatever the
+	// session's organisation.
+	"POST /account/email": true, "POST /account/email/verify": true, "GET /account/email/verify": true,
+	"POST /account/email/prompt/dismiss": true,
 }
 
 // platformPath is the operator's overview, where an operator of no

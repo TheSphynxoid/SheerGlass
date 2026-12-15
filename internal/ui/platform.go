@@ -217,7 +217,7 @@ func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *req
 		Notice: n, Confirm: c, Invite: inv}
 	for _, a := range as {
 		p.Rows = append(p.Rows, pages.PlatformAccountRow{Name: a.Name, Operator: a.Operator, TOTP: a.TOTP,
-			Locked: lockedUntil(a.LockedUntil), Orgs: a.Orgs})
+			Email: a.Email, EmailVerified: a.EmailVerified, Locked: lockedUntil(a.LockedUntil), Orgs: a.Orgs})
 	}
 	render(w, r, code, pages.PlatformAccounts(p))
 }

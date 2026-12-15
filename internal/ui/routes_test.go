@@ -173,6 +173,11 @@ func TestSignedOutSweep(t *testing.T) {
 			continue
 		}
 		path := samplePath(rt.Pattern)
+		// A page sign-in may return to carries its path as next.
+		want := "/sign-in"
+		if rt.Method == http.MethodGet && returnAfterSignIn[path] {
+			want += "?next=" + url.QueryEscape(path)
+		}
 		for _, cookie := range []string{"", "bogus-session-cookie"} {
 			for _, hx := range []bool{false, true} {
 				c := newClient(t)
@@ -203,9 +208,9 @@ func TestSignedOutSweep(t *testing.T) {
 				case hx && (res.StatusCode != http.StatusUnauthorized || res.Header.Get("HX-Redirect") != "/sign-in"):
 					t.Errorf("%s (htmx, cookie %q): status %d, HX-Redirect %q; want 401 to /sign-in",
 						key, cookie, res.StatusCode, res.Header.Get("HX-Redirect"))
-				case !hx && (res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in"):
-					t.Errorf("%s (cookie %q): status %d, Location %q; want 303 to /sign-in",
-						key, cookie, res.StatusCode, res.Header.Get("Location"))
+				case !hx && (res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != want):
+					t.Errorf("%s (cookie %q): status %d, Location %q; want 303 to %s",
+						key, cookie, res.StatusCode, res.Header.Get("Location"), want)
 				}
 			}
 		}
