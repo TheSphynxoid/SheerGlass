@@ -409,10 +409,10 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 			t.Errorf("logContainers(dee, x) reads %s", c.Name)
 		}
 	}
-	if ids, err := svc.appNodeIDs(ctx, dee, "x"); err != nil || !slices.Equal(ids, []string{node}) {
+	if ids, err := appNodeIDs(ctx, dee, "x"); err != nil || !slices.Equal(ids, []string{node}) {
 		t.Errorf("appNodeIDs(dee, x) = %v, %v; want [%s] (not shop's x too)", ids, err, node)
 	}
-	if ids, err := svc.appNodeIDs(ctx, dee, "y"); err != nil || len(ids) != 0 {
+	if ids, err := appNodeIDs(ctx, dee, "y"); err != nil || len(ids) != 0 {
 		t.Errorf("appNodeIDs(dee, y) = %v, %v; want none", ids, err)
 	}
 

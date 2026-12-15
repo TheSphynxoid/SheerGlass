@@ -342,7 +342,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	// The app stays on the node it runs on now unless its placement no
 	// longer admits it: a node that joins later takes no running app.
-	current, err := s.appNodeIDs(ctx, sc, app)
+	current, err := appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -865,7 +865,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
-	current, err := s.appNodeIDs(ctx, sc, app)
+	current, err := appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}

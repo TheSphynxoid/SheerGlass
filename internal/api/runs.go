@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -204,7 +205,7 @@ func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (
 	if err != nil {
 		return nil, err
 	}
-	current, err := s.appNodeIDs(ctx, sc, app)
+	current, err := appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}
@@ -265,17 +266,25 @@ func (ri *runInputs) serviceSetup(ctx context.Context, service, image string) (r
 }
 
 // appNodeIDs are the nodes holding app's live fragments, read through sc:
-// none for an app outside sc's apps.
-func (s *Service) appNodeIDs(ctx context.Context, sc *store.Scoped, app string) ([]string, error) {
-	frags, err := appFragments(ctx, sc, app)
+// none for an app outside sc's apps. It opens no fragment, so a deploy
+// replaces one that can't be opened.
+func appNodeIDs(ctx context.Context, sc *store.Scoped, app string) ([]string, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT node_id FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
+		ORDER BY node_id`, sql.Named("app", app))
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var out []string
-	for _, f := range frags {
-		out = append(out, f.node)
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // handleStartRun answers POST /v1/apps/{app}/runs (Service.StartRun).
@@ -445,7 +454,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 			return RunInfo{}, err
 		}
 	}
-	held, err := s.appNodeIDs(ctx, sc, app)
+	held, err := appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return RunInfo{}, err
 	}

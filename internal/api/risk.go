@@ -675,7 +675,7 @@ func placementOf(s spec.Service) string {
 // judged as the deploy chooses, from the organisation's nodes as they are
 // now. A deploy no node fits is refused anyway.
 func (s *Service) nodeChange(ctx context.Context, sc *store.Scoped, app string, next *spec.App) ([]string, error) {
-	current, err := s.appNodeIDs(ctx, sc, app)
+	current, err := appNodeIDs(ctx, sc, app)
 	if err != nil || len(current) == 0 {
 		return nil, err
 	}

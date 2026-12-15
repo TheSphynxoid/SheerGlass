@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -108,11 +107,11 @@ func (s *Service) backfillSecretEnv(ctx context.Context, all *store.Scoped) ([]s
 	var stored []legacyRow
 	for rows.Next() {
 		var r legacyRow
-		var sealed atrest.Sealed
-		err := rows.Scan(&r.app, &r.node, &sealed, &r.deployment)
+		var cell []byte
+		err := rows.Scan(&r.app, &r.node, &cell, &r.deployment)
 		if err == nil {
-			r.raw, err = openFragment(ctx, all, r.app, r.node, sealed)
-			if errors.Is(err, atrest.ErrCannotOpen) {
+			var damaged bool
+			if r.raw, damaged, err = openFragmentCell(ctx, all, r.app, r.node, cell); damaged {
 				r.bad, err = err, nil
 			}
 		}
@@ -500,19 +499,19 @@ func (s *Service) uncheckedByAudit(ctx context.Context, sc *store.Scoped, a stor
 	for _, e := range es {
 		dep, _ := e.Data["deployment"].(string)
 		node, _ := e.Data["node"].(string)
-		var sealed atrest.Sealed
+		var cell []byte
 		err := sc.Q().QueryRowContext(ctx, `SELECT fragment_enc FROM app_fragments
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 			AND app=@app AND node_id=@node AND deployment=@deployment`,
-			sql.Named("app", a.Name), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&sealed)
+			sql.Named("app", a.Name), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&cell)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return false, err
 		}
-		raw, err := openFragment(ctx, sc, a.Name, node, sealed)
-		if errors.Is(err, atrest.ErrCannotOpen) {
+		raw, damaged, err := openFragmentCell(ctx, sc, a.Name, node, cell)
+		if damaged {
 			return true, nil
 		}
 		if err != nil {

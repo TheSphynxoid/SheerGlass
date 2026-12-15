@@ -581,3 +581,79 @@ func TestBackfillDoesNotOverwriteAChange(t *testing.T) {
 		t.Errorf("the backfill of an unchanged fragment wrote to %d nodes, %v", len(nodes), err)
 	}
 }
+
+// damageFragment makes app's stored fragment on f's node one that can't be
+// opened: with its last byte changed, or of a later format.
+func damageFragment(t *testing.T, f *fixture, app string, later bool) {
+	t.Helper()
+	q := store.Unscoped(f.st, "damage a fragment")
+	var b []byte
+	if err := q.QueryRowContext(context.Background(), `SELECT fragment_enc FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`, org, app, f.nodeID).Scan(&b); err != nil {
+		t.Fatal(err)
+	}
+	if later {
+		b[2]++
+	} else {
+		b[len(b)-1] ^= 1
+	}
+	if _, err := q.ExecContext(context.Background(), `UPDATE app_fragments SET fragment_enc=? WHERE org_id=? AND app=? AND node_id=?`, b, org, app, f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One fragment that can't be opened doesn't keep the backfill from the
+// others, and its app is recorded as one that could not be checked.
+func TestBackfillGoesOnPastADamagedFragment(t *testing.T) {
+	for name, later := range map[string]bool{"altered": false, "a later format": true} {
+		t.Run(name, func(t *testing.T) {
+			f := sealedGalerie(t)
+			ctx := context.Background()
+			if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := asPre011(t, f)
+			damageFragment(t, f, "blog", later) // before galerie in the list
+			nodes, err := f.srv.service.backfillSecretEnv(ctx, allApps(f.st, org))
+			if err == nil || !strings.Contains(err.Error(), "fragment blog on "+f.nodeID) {
+				t.Errorf("err = %v, want one naming blog's fragment", err)
+			}
+			if !slices.Equal(nodes, []string{f.nodeID}) {
+				t.Errorf("backfilled nodes = %v, want galerie's", nodes)
+			}
+			api := objName(t, f.st, org, "galerie", "api")
+			if !strings.Contains(fragmentOn(t, f, "galerie", f.nodeID), `"secret_env"`) || len(want[api]) == 0 {
+				t.Error("galerie's fragment was not filled in")
+			}
+			blog, err := allApps(f.st, org).AppIDByName(ctx, "blog")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := f.srv.service.uncheckedByAudit(ctx, allApps(f.st, org), store.App{ID: blog, Name: "blog"}); err != nil || !ok {
+				t.Errorf("blog unchecked = %v, %v; want true", ok, err)
+			}
+		})
+	}
+}
+
+// A redeploy of the app replaces its damaged fragment: it needs the old one
+// only for the node it is on.
+func TestRedeployReplacesADamagedFragment(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "blog")
+	was := fragmentOn(t, f, "blog", f.nodeID)
+	damageFragment(t, f, "blog", false)
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatalf("redeploy: %v", err)
+	}
+	var a, b model.Assignment
+	if err := json.Unmarshal([]byte(was), &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(fragmentOn(t, f, "blog", f.nodeID)), &b); err != nil || len(b.Containers) != len(a.Containers) || len(b.Containers) == 0 {
+		t.Errorf("the fragment after it: %d containers, %v; want %d", len(b.Containers), err, len(a.Containers))
+	}
+}

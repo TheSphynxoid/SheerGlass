@@ -385,13 +385,10 @@ func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment strin
 	if err := sc.CheckApp(app); err != nil {
 		return nil, fmt.Errorf("fragments of %s: %w", app, err)
 	}
-	held, err := appFragments(ctx, sc, app)
+	// Only their nodes: a fragment that can't be opened is replaced too.
+	affected, err := appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return nil, err
-	}
-	var affected []string
-	for _, f := range held {
-		affected = append(affected, f.node)
 	}
 	if _, err := sc.Q().ExecContext(ctx, `DELETE FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app`,

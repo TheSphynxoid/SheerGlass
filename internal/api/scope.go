@@ -227,6 +227,17 @@ func openFragment(ctx context.Context, sc *store.Scoped, app, nodeID string, v a
 	return string(b), err
 }
 
+// openFragmentCell is openFragment for a cell as it is stored: damaged says
+// that it can't be opened, as against a database that can't be read now.
+func openFragmentCell(ctx context.Context, sc *store.Scoped, app, nodeID string, cell []byte) (raw string, damaged bool, err error) {
+	var v atrest.Sealed
+	if err := v.Scan(cell); err != nil {
+		return "", true, err
+	}
+	raw, err = openFragment(ctx, sc, app, nodeID, v)
+	return raw, errors.Is(err, atrest.ErrCannotOpen), err
+}
+
 // appFragments lists app's stored fragments through sc, by node: none
 // for an app outside sc's apps.
 func appFragments(ctx context.Context, sc *store.Scoped, app string) ([]fragmentRow, error) {
