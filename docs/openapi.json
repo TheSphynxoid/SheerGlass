@@ -666,6 +666,21 @@
         },
         "type": "object"
       },
+      "DecideRequest": {
+        "description": "DecideRequest is the person's decision on a proposal: the indexes (from 0) of the actions they approve. Empty rejects the whole proposal. Code is an authenticator code, for a caller with no web UI session (a personal or sign-in token); a session uses the code it entered in the last 5 minutes. Rejecting needs no code. The code reaches no log, error or audit entry.",
+        "properties": {
+          "approve": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "DeployRequest": {
         "description": "DeployRequest is the body of POST /v1/apps/{app}/deploy.",
         "properties": {
@@ -1787,6 +1802,10 @@
             "type": "string"
           },
           "diagnosis": {
+            "type": "string"
+          },
+          "diagnosis_omitted": {
+            "description": "DiagnosisOmitted says why Diagnosis is empty: the reader lacks logs.read on the app, and the diagnosis quotes its logs (Call 12).",
             "type": "string"
           },
           "expires_at": {
@@ -7885,6 +7904,200 @@
         ],
         "x-sheerglass-check": "operator",
         "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/proposals": {
+      "get": {
+        "description": "The diagnosis is left out (diagnosis_omitted) on an app where the caller lacks logs.read.",
+        "operationId": "Proposals",
+        "parameters": [
+          {
+            "description": "Only this app's proposals.",
+            "in": "query",
+            "name": "app",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true: only proposals still waiting for a decision.",
+            "in": "query",
+            "name": "open",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ProposalView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Agents' proposals on the apps the caller reads, newest first.",
+        "tags": [
+          "proposals"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "app.read"
+        ]
+      }
+    },
+    "/v1/proposals/{id}": {
+      "get": {
+        "operationId": "ProposalByID",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "One agent proposal.",
+        "tags": [
+          "proposals"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "app.read"
+        ]
+      }
+    },
+    "/v1/proposals/{id}/decide": {
+      "post": {
+        "description": "Approving needs an authenticator code: one entered in the web UI in the last 5 minutes, or code in the request. Never for agents.",
+        "operationId": "DecideProposal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The proposal's person approves all, some or none of its actions.",
+        "tags": [
+          "proposals"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/proposals/{id}/withdraw": {
+      "post": {
+        "operationId": "WithdrawProposal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The agent that made an open proposal takes it back.",
+        "tags": [
+          "proposals"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
       }
     },
     "/v1/ps": {

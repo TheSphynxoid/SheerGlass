@@ -206,6 +206,13 @@ var methodTable = map[string]methodDecl{
 	// An agent's proposal on an app (proposals.go): it changes nothing until
 	// its person decides it. Only an agent proposes.
 	"Propose": {check: appCheck(authz.AppRead), risk: notRisky},
+	// Reading proposals; the diagnosis needs logs.read on the app.
+	"Proposals":    {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
+	"ProposalByID": {check: recordCheck(authz.AppRead), risk: notRisky, reads: true},
+	// The person decides their agent's proposal (Call 3), with their
+	// authenticator; an agent withdraws its own.
+	"DecideProposal":   {check: memberCheck(), risk: always("decide an agent's proposal"), notForAgents: "decide proposals"},
+	"WithdrawProposal": {check: memberCheck(), risk: notRisky},
 
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill

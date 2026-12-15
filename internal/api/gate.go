@@ -132,8 +132,9 @@ func (s *Service) agentGate(ctx context.Context, a Actor, rt route, req HeldRequ
 // decision rather than act: holding one for approval would ask the person
 // to approve the asking. A proposal changes nothing until its person
 // decides it, and each of its actions is judged by this gate on the
-// proposal door.
-var gateDirect = map[string]bool{"Propose": true}
+// proposal door. Withdrawing its own open proposal only takes the asking
+// back.
+var gateDirect = map[string]bool{"Propose": true, "WithdrawProposal": true}
 
 // gateMode is the mode the gate applies to a: careful for anything but
 // auto, and careful for auto too until auto mode lands (Release 3).

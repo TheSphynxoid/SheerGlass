@@ -318,6 +318,11 @@ func TestNeverForAgents(t *testing.T) {
 		"CopyOut": func() error {
 			return svc.CopyOut(ctx, a, "galerie", "data", "/", 1<<20, io.Discard, func(string) {})
 		},
+		// A proposal is decided by its person alone (Call 3).
+		"DecideProposal": func() error {
+			_, err := svc.DecideProposal(ctx, a, "p1", DecideRequest{Approve: []int{0}})
+			return err
+		},
 		// Deletes no person can undo.
 		"DeleteOrg": func() error { return svc.DeleteOrg(ctx, a) },
 		"DeleteDNS": func() error { return svc.DeleteDNS(ctx, a, "zone", "rec") },

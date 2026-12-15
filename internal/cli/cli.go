@@ -40,6 +40,12 @@ commands:
                                  (restart one service through its update mode, with no new deployment)
   propose <app> --file plan.json [--json]
                                  (as an agent: propose a diagnosis and ordered actions for the person to decide)
+  proposals [--app <app>] [--open] [--json]
+  proposals show <id> [--json]
+  proposals approve <id> [--only 1,3] [--code NNNNNN]
+                                 (approve all, or only the numbered, actions of your agent's proposal; the rest are rejected)
+  proposals reject <id>
+  proposals withdraw <id>        (as an agent: take back your own open proposal)
   apps [--json]
   apps rename <app> <new> [--yes]
                                  (rename an app in this organisation; nothing restarts; its data keeps its name)
@@ -266,6 +272,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.restart(ctx, args)
 	case "propose":
 		return c.propose(ctx, args)
+	case "proposals":
+		return c.proposals(ctx, args)
 	case "apps":
 		return c.apps(ctx, args)
 	case "app":

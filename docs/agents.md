@@ -1246,6 +1246,36 @@ the app's secret values in either are stored as `[redacted]`.
   A proposal waits 24 hours, then expires.
 - Reads (logs, `ps`, `app`) are not proposed: make them directly.
 
+Reading and deciding proposals:
+
+```sh
+sheerglass proposals [--app <app>] [--open] [--json]   # GET /v1/proposals
+sheerglass proposals show <id> [--json]                # GET /v1/proposals/{id}
+sheerglass proposals approve <id> [--only 1,3] [--code NNNNNN]
+                                                       # POST /v1/proposals/{id}/decide
+sheerglass proposals reject <id>                       # the same route, approving none
+sheerglass proposals withdraw <id>                     # POST /v1/proposals/{id}/withdraw
+```
+
+- **Only the agent's own person decides.** Anyone else, the
+  organisation's owner included, reads the proposal but cannot decide it
+  (the id answers as unknown). An agent can never decide one, its own or
+  another's.
+- **Approving all or some.** `approve` with no `--only` approves every
+  waiting action; `--only 1,3` approves those (numbered from 1, as
+  `show` prints them) and rejects the rest. The API takes indexes from 0:
+  `{"approve": [0, 2]}`. Approving none (`reject`, or `{"approve": []}`)
+  rejects the whole proposal. Approved actions run in order, stopping at
+  the first failure.
+- **Approving needs an authenticator code**: one you entered in the web UI
+  in the last 5 minutes, or `--code` (`"code"` in the request) from a
+  personal token. Rejecting needs none. Each approved action must still
+  be one your own access allows.
+- **The diagnosis** is left out (`diagnosis_omitted: "needs logs.read"`)
+  for a reader without `logs.read` on the app: it quotes the app's logs.
+- **Withdrawing** is the agent's: the agent that made an open proposal
+  takes it back (it reads `withdrawn`); a person rejects instead.
+
 ### Organisations, members and tokens
 
 ```sh

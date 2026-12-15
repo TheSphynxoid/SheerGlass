@@ -60,6 +60,9 @@ type ProposalView struct {
 	Label      string               `json:"label"`
 	Client     string               `json:"client"`
 	Diagnosis  string               `json:"diagnosis"`
+	// DiagnosisOmitted says why Diagnosis is empty: the reader lacks
+	// logs.read on the app, and the diagnosis quotes its logs (Call 12).
+	DiagnosisOmitted string `json:"diagnosis_omitted,omitempty"`
 	State      string               `json:"state"`
 	CreatedAt  time.Time            `json:"created_at"`
 	ExpiresAt  time.Time            `json:"expires_at"`
@@ -200,7 +203,7 @@ func (s *Service) Propose(ctx context.Context, a Actor, app string, req Proposal
 	if err != nil {
 		return ProposalView{}, err
 	}
-	return proposalView(prop, app), nil
+	return proposalView(prop, app, now), nil
 }
 
 // judgeAction checks the proposal's action i (pa) on app (id appID) as a's
@@ -272,10 +275,13 @@ func (s *Service) judgeAction(ctx context.Context, a Actor, app, appID string, i
 }
 
 // proposalView is p, on the app named app, as its agent and person see it.
-func proposalView(p store.Proposal, app string) ProposalView {
+func proposalView(p store.Proposal, app string, now time.Time) ProposalView {
 	v := ProposalView{ID: p.ID, App: app, AppID: p.AppID, GrantID: p.GrantID, Label: p.Label, Client: p.ClientName,
 		Diagnosis: p.Diagnosis, State: p.State, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, DecidedAt: p.DecidedAt,
 		DecidedBy: p.DecidedBy, FinishedAt: p.FinishedAt, Actions: []ProposalActionView{}}
+	if v.State == store.ProposalOpen && !p.ExpiresAt.After(now) {
+		v.State = store.ProposalExpired // the sweep has not reached it yet
+	}
 	for _, act := range p.Actions {
 		tag := "safe"
 		if act.Risky {

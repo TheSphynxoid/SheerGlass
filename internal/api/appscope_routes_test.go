@@ -278,7 +278,15 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"DELETE /v1/grants/{id}": {kind: scopeMember, vars: map[string]string{"id": olgaAgent.GrantID}},
 		"POST /v1/grants/{id}/mode": {kind: scopeMember, vars: map[string]string{"id": olgaAgent.GrantID},
 			body: appBody(func(string) any { return GrantModeRequest{Mode: "careful"} })},
-		"GET /v1/agent": {kind: scopeMember},
+		"GET /v1/proposals":      {kind: scopeList},
+		"GET /v1/proposals/{id}": {kind: scopeRecord, ids: []string{r.yProposal, "prop-shop-x"}},
+		// Rejecting needs no code: y's proposal (another person's) answers
+		// as an unknown one.
+		"POST /v1/proposals/{id}/decide": {kind: scopeRecord, ids: []string{r.yProposal, "prop-shop-x"},
+			body: func(string) string { return `{"approve":[]}` }},
+		// A person never withdraws: the same refusal for every id.
+		"POST /v1/proposals/{id}/withdraw": {kind: scopeMember, vars: map[string]string{"id": r.yProposal}},
+		"GET /v1/agent":                    {kind: scopeMember},
 		"POST /v1/agent-tokens": {kind: scopeMember,
 			body: appBody(func(string) any { return AgentTokenRequest{Label: "mine", Scopes: []Scope{ScopeRead}, Lifetime: "8h"} })},
 		"POST /v1/signin":                      skipTokenless,
