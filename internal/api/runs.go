@@ -928,6 +928,9 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			why = "could not prepare the run: internal error"
 		}
 		if why != "" {
+			// The server's own words, but for an error of the spec's that
+			// may quote what it read.
+			why = truncateText(s.redactError(ctx, s.eventScope(r.Org, nil), r.App, why), maxRunError)
 			if err := s.endRun(ctx, nc, r.Org, r.ID, store.RunFailed, why); err != nil {
 				log.Printf("sheerglassd: run %s: fail: %v", r.ID, err)
 			} else if r.Trigger == store.TriggerSchedule {
@@ -1148,19 +1151,19 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, 
 	default:
 		return serviceErr(KindInvalid, "state %q must be succeeded, failed, timed_out or stopped", f.State)
 	}
-	why := f.Error // uncut, for job.failed's body: it is redacted before it is cut
-	f.Error = truncateText(f.Error, maxRunError)
 	r, err := s.nodeRun(ctx, nc, id)
 	if err != nil {
 		return err
 	}
 	org := r.Org
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		f.Error = truncateText(s.redactError(ctx, s.eventScope(org, tx), r.App, f.Error), maxRunError)
 		if err := nc.In(tx).FinishRun(ctx, id, f.State, f.ExitCode, f.Error, time.Now()); err != nil {
 			return err
 		}
 		failed := f.State == store.RunFailed || f.State == store.RunTimedOut
 		if r.Trigger == store.TriggerSchedule && failed {
+			why := f.Error
 			if why == "" && f.State == store.RunTimedOut {
 				why = "timed out"
 			}

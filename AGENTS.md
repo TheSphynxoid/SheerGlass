@@ -281,8 +281,14 @@ code:
   (`internal/secrets`) keeps every caller that sends the vault's entries to
   another log listed with its reason. `TestDeliveryNeverLogsSecrets`,
   `TestChannelSecretNeverShown` and `TestBodyRedactedBeforeCut` keep channel
-  URLs, secrets and addresses out of output. `TestOnPurposeRaisesNothing`
-  keeps a deploy, rename or move from alerting.
+  URLs, secrets and addresses out of output. A node's error text is redacted
+  where it arrives, before it is cut, stored, audited or sent
+  (`internal/api/rederror.go`), and withheld when the vault cannot be read:
+  `TestDeployErrorRedactedAtTheSource`, `TestWorkErrorsRedactedAtTheSource`,
+  `TestErrorWithheldWhenTheVaultCannotBeRead` and `TestReportRedactedByOwner`
+  (one organisation's values never tell another's). A new route that stores
+  such a text goes through it. `TestOnPurposeRaisesNothing` keeps a deploy,
+  rename or move from alerting.
   `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
 - `internal/agent` and `internal/runtime/docker` guard image cleanup, which
   deletes images as root: when unsure, it keeps. `TestCleanupRetention` has

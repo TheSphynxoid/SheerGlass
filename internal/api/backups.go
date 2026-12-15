@@ -39,18 +39,20 @@ const auditSelfActor = "sheerglass"
 // names; the control plane's own through an all-apps handle) and audits
 // it: backup.failed for any failed run, else backup.ok for backups and
 // backup.check for checks. It raises the run's event in the same
-// transaction (raiseBackup); self marks the control plane's own run, whose
+// transaction (raiseBackup). The run's error is redacted before any of
+// that (redactError). self marks the control plane's own run, whose
 // event is the box's.
 func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult, self bool,
 	put func(tx *store.Store, run store.BackupRun, requestID string) error) error {
-	why := r.Error // uncut, for the event's body: it is redacted before it is cut
-	if len(r.Error) > maxRunError {
-		r.Error = r.Error[:maxRunError] + "..."
-	}
 	if r.At.IsZero() {
 		r.At = time.Now()
 	}
 	return s.st.Tx(ctx, func(tx *store.Store) error {
+		about := r.App
+		if self {
+			about = "" // the box's own: no app's secrets
+		}
+		r.Error = truncateText(s.redactError(ctx, s.eventScope(org, tx), about, r.Error), maxRunError)
 		run := store.BackupRun{App: r.App, Resource: r.Resource, Target: r.Target, Kind: r.Kind,
 			OK: r.OK, Error: r.Error, SizeBytes: r.SizeBytes, At: r.At}
 		if err := put(tx, run, r.RequestID); err != nil {
@@ -74,7 +76,7 @@ func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResu
 			Target: r.App + "/" + r.Resource, App: r.App, Data: data}); err != nil {
 			return err
 		}
-		s.raiseBackup(ctx, tx, org, r, why, self)
+		s.raiseBackup(ctx, tx, org, r, self)
 		return nil
 	})
 }

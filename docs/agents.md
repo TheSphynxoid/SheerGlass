@@ -1548,8 +1548,10 @@ fault in SheerGlass's sender), with the kind, the channel's name and the
 answer's status, never an address or a text; the box's are
 `platform.notify_sent`, `platform.notify_failed` and `platform.notify_panic`
 in the `_platform` log. Events and inbox rows are kept 90 days, deliveries
-30. An error text in a message has the app's and the organisation's secret
-values removed, and is left out when they cannot be read; a secret that the
+30. A node's error text has the app's and the organisation's secret values
+replaced with `[redacted]` before it is stored, so a deployment, a run, the
+audit log and a message all show it without them. When those secrets cannot be
+read, "the error text was left out" stands in its place. A secret that the
 failing tool printed in another form (base64, URL-encoded) is not recognised.
 
 **Webhooks.** SheerGlass POSTs this JSON, every key always present (`""` when

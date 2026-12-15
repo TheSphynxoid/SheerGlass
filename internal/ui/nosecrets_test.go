@@ -328,6 +328,44 @@ func (f *secretsFixture) leaks(s served) []string {
 	return out
 }
 
+// A node reports a failed deployment whose error, and an event, quote
+// every secret of the app and its organisation: no page shows one, and the
+// deployments page and the audit log show the error without them.
+func TestNodeErrorsNeverShowSecrets(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := "start failed: bad token"
+	for _, k := range []string{"app secret", "database password", "backup password", "cloudflare"} {
+		why += " " + f.secretValues[k]
+	}
+	rep := api.Report{Generation: a.Generation, Events: []api.Event{{At: time.Now(), Kind: "apply.failed", Message: why}}}
+	for _, c := range a.Containers {
+		rep.Containers = append(rep.Containers, api.ContainerState{Name: c.Name, State: "exited", Error: why})
+	}
+	if err := f.node.Report(ctx, f.nodeID, rep); err != nil {
+		t.Fatal(err)
+	}
+	for key, path := range readRoutes {
+		req, err := http.NewRequest(http.MethodGet, f.hs.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := fetch(t, f.client, req)
+		for _, l := range f.leaks(s) {
+			t.Errorf("%s: %s", key, l)
+		}
+		if key == "GET /apps/{app}/deployments" || key == "GET /audit" {
+			if !strings.Contains(s.body, "bad token [redacted]") {
+				t.Errorf("%s does not show the redacted error", key)
+			}
+		}
+	}
+}
+
 // No secret value ever appears in a page, fragment, header or event.
 func TestNoSecretsInPages(t *testing.T) {
 	f := newSecretsFixture(t)

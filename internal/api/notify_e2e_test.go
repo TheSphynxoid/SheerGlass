@@ -113,8 +113,8 @@ func (h *e2eReceiver) bodies() string {
 // through the node's routes. Each organisation hears of its own failure
 // and of the node, and nothing of the other's; the operator hears of the
 // disk alone; no body, answer, log line or audit entry carries a
-// channel's URL or signing secret, and no message the failed app's own
-// secret, which its container's error quotes.
+// channel's URL or signing secret, or the failed app's own secret, which
+// its container's error quotes.
 func TestNotifyEndToEndTwoOrgs(t *testing.T) {
 	const appSecret = "a1-depl0y-s3cret-value"
 	t0 := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
@@ -132,8 +132,8 @@ func TestNotifyEndToEndTwoOrgs(t *testing.T) {
 	if err := r.st.SetAccountTOTP(ctx, op.ID, totpConfirmed); err != nil {
 		t.Fatal(err)
 	}
-	var secrets []string        // the channels' URLs and signing secrets
-	var answers strings.Builder // every API answer, but the one that shows a secret
+	secrets := []string{appSecret} // and the channels' URLs and signing secrets
+	var answers strings.Builder    // every API answer, but the one that shows a secret
 
 	// Each organisation: the node granted, a1 deployed, a channel and a
 	// rule made by its admin over the API.
@@ -321,9 +321,6 @@ func TestNotifyEndToEndTwoOrgs(t *testing.T) {
 	}
 	if sent != 4 {
 		t.Errorf("%d notify.sent entries, want the 4 webhook deliveries", sent)
-	}
-	if strings.Contains(o1.hook.bodies()+answers.String()+logs.String(), appSecret) {
-		t.Error("a webhook body, an inbox or the log carries the app's secret")
 	}
 	for what, text := range map[string]string{"o1's webhook bodies": o1.hook.bodies(), "o2's webhook bodies": o2.hook.bodies(),
 		"an API answer": answers.String(), "the log": logs.String(), "an audit entry": entries.String()} {

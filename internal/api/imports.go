@@ -367,9 +367,6 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 	if !readJSON(w, r, &res) {
 		return
 	}
-	if len(res.Error) > maxRunError {
-		res.Error = res.Error[:maxRunError] + "..."
-	}
 	var refused string
 	node := s.nodeScope(p)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
@@ -403,6 +400,7 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			return nil
 		}
 		res.App = ir.app // stored, and shown, under the app's name
+		res.Error = truncateText(s.redactError(ctx, s.eventScope(ir.org, tx), ir.app, res.Error), maxRunError)
 		raw, err := json.Marshal(res)
 		if err != nil {
 			return err

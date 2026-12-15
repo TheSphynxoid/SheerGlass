@@ -538,7 +538,8 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 const maxGenerationRaise = 1 << 20
 
 // handleReport stores the node's actual state and volume usage, audits its
-// events and advances the deployments it completes or fails.
+// events and advances the deployments it completes or fails. Its error
+// texts are redacted first (redactReport).
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
 	var rep Report
@@ -599,6 +600,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		ceiling := stored + maxGenerationRaise
 		rep.Generation = min(rep.Generation, ceiling)
 		rep.Seen = min(rep.Seen, ceiling)
+		s.redactReport(ctx, tx, s.nodeScope(p), &rep)
 		body, err := json.Marshal(rep)
 		if err != nil {
 			return err

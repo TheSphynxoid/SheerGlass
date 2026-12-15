@@ -389,7 +389,8 @@ func (s *Service) tickJobWrites(ctx context.Context, sc *store.Scoped, app, appI
 	if errors.As(err, &se) {
 		// The run cannot start (no live image, a missing secret, ...): it
 		// is recorded as failed, so Status warns, and not retried.
-		return s.recordJobRun(ctx, sc, app, name, j, store.RunFailed, "could not start: "+se.Message, now, save)
+		why := truncateText(s.redactError(ctx, sc, app, "could not start: "+se.Message), maxRunError)
+		return s.recordJobRun(ctx, sc, app, name, j, store.RunFailed, why, now, save)
 	}
 	return err // another failure saved nothing: retried at the next tick, within the deadline
 }

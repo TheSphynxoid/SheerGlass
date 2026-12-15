@@ -239,8 +239,7 @@ func (s *Service) cleanupHistory(ctx context.Context, nc *store.NodeScoped) (mod
 	return in, nil
 }
 
-// checkCleanupResult refuses a report no cleanup run makes; it trims an
-// overlong error text to its first cleanupMaxErrorLen bytes.
+// checkCleanupResult refuses a report no cleanup run makes.
 func checkCleanupResult(r *model.CleanupResult) error {
 	if !cleanupIDRe.MatchString(r.RunID) {
 		return errors.New("run_id must be 1 to 64 letters, digits, dots, dashes or underscores")
@@ -270,13 +269,6 @@ func checkCleanupResult(r *model.CleanupResult) error {
 	if r.OK {
 		r.Error = ""
 	}
-	if len(r.Error) > cleanupMaxErrorLen {
-		cut := cleanupMaxErrorLen
-		for cut > 0 && !utf8.RuneStart(r.Error[cut]) {
-			cut--
-		}
-		r.Error = r.Error[:cut]
-	}
 	return nil
 }
 
@@ -284,7 +276,8 @@ func checkCleanupResult(r *model.CleanupResult) error {
 // it answers (the node's own only: another node's id is KindNotFound and
 // nothing changes), audits cleanup.run in the platform log, and on a
 // failed run raises cleanup.failed to the operators with the agent's
-// error. A run already recorded (a retried report) changes nothing.
+// error, redacted of the node's secret values and then cut to
+// cleanupMaxErrorLen. A run already recorded (a retried report) changes nothing.
 func (s *Service) recordCleanup(ctx context.Context, nodeID, nodeName, actor string, r model.CleanupResult) error {
 	now := s.now()
 	if r.Finished.IsZero() {
@@ -301,6 +294,13 @@ func (s *Service) recordCleanup(ctx context.Context, nodeID, nodeName, actor str
 			} else if err != nil {
 				return err
 			}
+		}
+		r.Error = s.redactNodeError(ctx, tx, nodeID, r.Error)
+		if cut := cleanupMaxErrorLen; len(r.Error) > cut {
+			for cut > 0 && !utf8.RuneStart(r.Error[cut]) {
+				cut--
+			}
+			r.Error = r.Error[:cut]
 		}
 		switch err := tx.PutCleanupRun(ctx, nodeID, r); {
 		case errors.Is(err, store.ErrExists):

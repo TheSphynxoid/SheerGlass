@@ -1732,15 +1732,27 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   move do, so people with the whole organisation still read them there. A
   rule or a mute limited to the app also stays, and matches nothing. Fix:
   move or delete them in the move's transaction, and name them in its plan.
-- **The error of a failed deployment, backup or run is stored and audited as
-  the node reported it.** A notification removes the app's secret values from
-  it; the audit entry and the stored record do not, so a container's
-  start error that quotes a secret shows it to whoever reads the
-  organisation's audit log. This is older than notifications. Fix: redact
-  with the same code (`redactedBody`) where the report is stored.
-- **A secret in another form is not removed from a message.** Values are
+- **Errors stored before v0.18.0 may still quote a secret.** A node's error is
+  redacted before it is stored since v0.18.0; the audit entries, deployments,
+  runs, backup runs and imports from before keep the text the node sent. The
+  audit log is hash-chained, so its entries are never changed. What an owner
+  can do: look through them, and set a new value for any secret they quote.
+  Fix for the other records: redact them once, at an upgrade.
+- **A secret in another form is not removed from an error.** Values are
   matched as they are, so one printed as base64, URL-encoded or JSON-escaped
-  stays in the text. Fix: also match those forms of each value.
+  stays in the stored text and in the message. Fix: also match those forms of
+  each value.
+- **A secret's old value is not removed from an error.** Only the values in the
+  vault when the report arrives are known, so a container still running with
+  one that was replaced or deleted since can quote it. Fix: keep the replaced
+  value, sealed, until no container runs with it.
+- **A very short secret makes errors hard to read.** A value such as `1` is
+  removed wherever it stands in the text. Fix: refuse, or warn about, very
+  short secret values.
+- **Error texts stored as they came.** An agent's self-upgrade error
+  (`upgrade.*`) comes from downloading, checking and starting the agent, which
+  handles no app's values; the agent removes its release token from it.
+  Fix if that changes: `redactNodeError` in `handleReport`.
 - **`notify_deliveries.last_error` can hold another organisation's view of
   the box's mail server.** An organisation's mail goes through the box's, and
   a refusal's text is stored with the delivery. No route shows it. Fix: make
