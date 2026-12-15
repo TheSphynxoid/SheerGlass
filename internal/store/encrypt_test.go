@@ -581,10 +581,44 @@ func TestMigrationFailsWhole(t *testing.T) {
 		})
 	})
 	t.Run("on a full disk", func(t *testing.T) {
-		// SQLite's own limit gives the error a full disk gives.
-		if err := run(t, quiet, nil, `PRAGMA max_page_count=1`); err == nil || !strings.Contains(err.Error(), "full") {
-			t.Errorf("err = %v, want a full database", err)
+		// SQLite's own limit gives the error a full disk gives. The pages
+		// the migration adds, run out at the first one, part of the way and
+		// at the last.
+		p := fixtureCopy(t, "v0_18_0")
+		pages := func() (n int) {
+			onFile(t, p, func(db *sql.DB) {
+				if err := db.QueryRow(`PRAGMA page_count`).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+			})
+			return n
 		}
+		least := pages()
+		s, err := Open(p, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		most := pages()
+		if most-least < 8 {
+			t.Fatalf("the migration adds %d pages: too few for this test", most-least)
+		}
+		during := 0
+		for k := 0; k < 8; k++ {
+			limit := least + k*(most-1-least)/7
+			encrypted := int64(0)
+			o := fixtureOptions.withProgress(func(_ string, done, _ int64) { encrypted = max(encrypted, done) })
+			if err := run(t, o, nil, fmt.Sprintf(`PRAGMA max_page_count=%d`, limit)); err == nil || !strings.Contains(err.Error(), "full") {
+				t.Errorf("at %d of %d pages: err = %v, want a full database", limit, most, err)
+			}
+			if encrypted > 0 {
+				during++
+			}
+		}
+		if during == 0 {
+			t.Error("no limit stopped the migration after it had encrypted a value")
+		}
+		t.Logf("%d to %d pages; %d of 8 limits stopped it after it had encrypted a value", least, most, during)
 	})
 }
 
