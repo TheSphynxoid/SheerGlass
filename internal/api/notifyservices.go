@@ -34,12 +34,15 @@ import (
 //
 // A report that could not list the containers (containers_unknown) says
 // nothing about them: no condition is raised, closed or timed from it. A
-// report older than reportStaleAfter says nothing either, and one of a
+// report older than reportStaleAfter says nothing either, nor one made
+// before SheerGlass started (what changed while it was stopped is in the
+// next, which the node is asked for at its first poll), and one of a
 // generation older than the node's assignment says nothing about the
 // containers it does not list (the agent has not applied the assignment
 // that names them yet). An app on whose containers work is being done on
 // purpose (a deployment running, a rename, a move or the live prefix
-// rename) raises nothing, and its timers restart. After a failed
+// rename) raises nothing, and its timers restart, for onPurposeMax from the
+// work's start: work that never ends hides nothing for good. After a failed
 // deployment, a container that is not running raises no service.down
 // (deploy.failed alerted already) until a report shows it running or a
 // newer deployment is made. The box's own (_platform) containers are not
@@ -76,6 +79,12 @@ const (
 	// minutes (its heartbeat), so two heartbeats and a margin; a node that
 	// stopped polling is node.down's.
 	reportStaleAfter = 25 * time.Minute
+	// onPurposeMax is how long after it started a deployment, a rename or
+	// a move keeps its app's containers from alerting. Longer work is
+	// watched as usual. An image pull that takes longer raises nothing by
+	// that: the node reports nothing while it applies, and its last report
+	// shows the old containers running.
+	onPurposeMax = 15 * time.Minute
 )
 
 // svcData is a container's watch state beside its down timer (the state's
@@ -118,7 +127,7 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
-		if now.Sub(at) >= reportStaleAfter {
+		if now.Sub(at) >= reportStaleAfter || at.Before(s.watch.started) {
 			continue // too old to say how the node is now
 		}
 		var rep Report
@@ -331,7 +340,7 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			errs = append(errs, err)
 			continue
 		}
-		onPurpose, failed, err := appWatchInfo(ctx, sc, fr.app)
+		onPurpose, failed, err := s.appWatchInfo(ctx, sc, id, fr.app, now)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -356,31 +365,44 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 	return errors.Join(errs...)
 }
 
-// appWatchInfo reports whether work is being done on app's containers on
-// purpose (onPurpose): a deployment running, a rename or a move, or the
-// live prefix rename. Its containers going away or restarting then is no
-// incident. failed is the id of app's latest deployment when it failed
+// appWatchInfo reports whether work is being done on the containers of app
+// (with id) on purpose (onPurpose): a deployment running, a rename or a
+// move, or the live prefix rename, begun less than onPurposeMax before now.
+// Its containers going away or restarting then is no incident. failed is the id of app's latest deployment when it failed
 // ("" otherwise).
-func appWatchInfo(ctx context.Context, sc *store.Scoped, app string) (onPurpose bool, failed string, err error) {
-	state, _, err := sc.AppState(ctx, app)
+func (s *Service) appWatchInfo(ctx context.Context, sc *store.Scoped, id, app string, now time.Time) (onPurpose bool, failed string, err error) {
+	fresh := func(since time.Time) bool { return now.Sub(since) < onPurposeMax }
+	state, since, err := sc.AppState(ctx, app)
 	if err != nil {
 		return false, "", err
-	}
-	if state != "" {
-		return true, "", nil
 	}
 	b, err := sc.AppBusy(ctx, app, time.Time{})
 	if err != nil {
 		return false, "", err
 	}
-	if b.Deployments > 0 || b.PrefixRename {
+	// When a prefix rename was asked for is not kept: it counts from when
+	// it was first seen pending, and one may wait for days.
+	if !b.PrefixRename {
+		delete(s.watch.renaming, id)
+	} else if _, ok := s.watch.renaming[id]; !ok {
+		if s.watch.renaming == nil {
+			s.watch.renaming = map[string]time.Time{}
+		}
+		s.watch.renaming[id] = now
+	}
+	if (state != "" && fresh(since)) || (b.PrefixRename && fresh(s.watch.renaming[id])) {
 		return true, "", nil
 	}
-	ds, err := sc.DeploymentsLimit(ctx, app, 1)
+	ds, err := sc.DeploymentsLimit(ctx, app, 5) // newest first; a newer one ends a running one
 	if err != nil {
 		return false, "", err
 	}
-	if len(ds) == 1 && ds[0].State == DeployFailed {
+	for _, d := range ds {
+		if d.State == DeployRunning {
+			return fresh(d.StartedAt), "", nil
+		}
+	}
+	if len(ds) > 0 && ds[0].State == DeployFailed {
 		failed = ds[0].ID
 	}
 	return false, failed, nil

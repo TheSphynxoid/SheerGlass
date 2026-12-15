@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -64,6 +65,7 @@ func TestNodeDownAfterThreeMinutes(t *testing.T) {
 	if err := r.st.TouchNode(ctx, r.nodeID, r.t0); err != nil {
 		t.Fatal(err)
 	}
+	watchAt(t, r.svc, r.t0)
 	watchAt(t, r.svc, r.t0.Add(3*time.Minute-time.Second))
 	for _, o := range []string{r.o1, r.o2, org} {
 		if es := pendingOf(t, r.fixture, o, false, notify.NodeDown); len(es) != 0 {
@@ -115,6 +117,160 @@ func TestNodeDownAfterThreeMinutes(t *testing.T) {
 			t.Fatalf("raised again once back in %s: %+v", o, es)
 		}
 	}
+}
+
+// restartWatch makes svc's watcher forget what it keeps in memory, as a
+// restart does.
+func restartWatch(svc *Service) {
+	svc.watch.started, svc.watch.last, svc.watch.working, svc.watch.renaming = time.Time{}, nil, nil, nil
+}
+
+// nodeEvents is every node event raised at now and routed, of org.
+func (r *routeFixture) nodeEvents(t *testing.T, now time.Time) []string {
+	t.Helper()
+	watchAt(t, r.svc, now)
+	var out []string
+	for _, k := range []notify.Kind{notify.NodeDown, notify.NodeRecovered} {
+		for range pendingOf(t, r.fixture, org, false, k) {
+			out = append(out, string(k))
+		}
+	}
+	routeAt(t, r.svc, now)
+	return out
+}
+
+// After SheerGlass was stopped, for an update or longer, a node has 3
+// minutes from the start to poll again: no node.down for the time nobody
+// could be polled, and no node.recovered from a silent node either.
+func TestRestartRaisesNoNodeDown(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	seen := func(at time.Time) {
+		t.Helper()
+		if err := r.st.TouchNode(context.Background(), r.nodeID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(at time.Time, kinds ...string) {
+		t.Helper()
+		if got := r.nodeEvents(t, at); !eq(got, kinds) {
+			t.Fatalf("at %v: %v, want %v", at.Sub(r.t0), got, kinds)
+		}
+	}
+	seen(r.t0)
+	want(r.t0)
+	// Stopped for 10 minutes; the node polls 20 seconds after the start.
+	restartWatch(r.svc)
+	up := r.t0.Add(10 * time.Minute)
+	want(up)
+	want(up.Add(19 * time.Second))
+	seen(up.Add(20 * time.Second))
+	want(up.Add(30 * time.Second))
+	// Stopped again, and the node does not come back: down 3 minutes after
+	// the start.
+	restartWatch(r.svc)
+	up = up.Add(20 * time.Minute)
+	want(up)
+	want(up.Add(nodeDownAfter - time.Second))
+	want(up.Add(nodeDownAfter), "node.down")
+	// Stopped while it is down: nothing new is said until it polls.
+	restartWatch(r.svc)
+	up = up.Add(20 * time.Minute)
+	want(up)
+	want(up.Add(nodeDownAfter))
+	seen(up.Add(nodeDownAfter + time.Minute))
+	want(up.Add(nodeDownAfter+time.Minute), "node.recovered")
+}
+
+// An agent older than v0.18.0 is silent while it applies. A node that was
+// given an assignment while it polled may be silent for nodeWorkMax; one
+// that was silent already, or that reported the assignment applied or
+// refused, is down after 3 minutes.
+func TestLongApplyRaisesNoNodeDown(t *testing.T) {
+	type world struct {
+		r   *routeFixture
+		gen int64
+	}
+	ctx := context.Background()
+	setup := func(t *testing.T) *world {
+		w := &world{r: newRouteFixture(t, nil)}
+		w.r.st.TouchNode(ctx, w.r.nodeID, w.r.t0)
+		return w
+	}
+	seen := func(t *testing.T, w *world, at time.Time) {
+		t.Helper()
+		if err := w.r.st.TouchNode(ctx, w.r.nodeID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assign := func(t *testing.T, w *world) {
+		t.Helper()
+		g, err := w.r.st.PutAssignment(ctx, w.r.nodeID, []byte(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.gen = g
+	}
+	report := func(t *testing.T, w *world, body string, at time.Time) {
+		t.Helper()
+		if err := w.r.st.PutNodeReport(ctx, w.r.nodeID, body, at); err != nil {
+			t.Fatal(err)
+		}
+		seen(t, w, at)
+	}
+	want := func(t *testing.T, w *world, d time.Duration, kinds ...string) {
+		t.Helper()
+		if got := w.r.nodeEvents(t, w.r.t0.Add(d)); !eq(got, kinds) {
+			t.Fatalf("at %v: %v, want %v", d, got, kinds)
+		}
+	}
+	t.Run("finished in 20 minutes", func(t *testing.T) {
+		w := setup(t)
+		want(t, w, 0)
+		assign(t, w)
+		for _, d := range []time.Duration{30 * time.Second, 3 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
+			want(t, w, d)
+		}
+		report(t, w, fmt.Sprintf(`{"generation":%d}`, w.gen), w.r.t0.Add(20*time.Minute))
+		want(t, w, 20*time.Minute+time.Second)
+		// Done: the next silence is no work.
+		want(t, w, 23*time.Minute-time.Second)
+		want(t, w, 23*time.Minute, "node.down")
+	})
+	t.Run("never finished", func(t *testing.T) {
+		w := setup(t)
+		assign(t, w)
+		want(t, w, 30*time.Second)
+		want(t, w, 15*time.Minute)
+		assign(t, w) // more work does not start the time again
+		want(t, w, 30*time.Second+nodeWorkMax-time.Second)
+		want(t, w, 30*time.Second+nodeWorkMax, "node.down")
+	})
+	t.Run("refused", func(t *testing.T) {
+		w := setup(t)
+		assign(t, w)
+		want(t, w, 30*time.Second)
+		report(t, w, fmt.Sprintf(`{"generation":0,"seen":%d}`, w.gen), w.r.t0.Add(time.Minute))
+		want(t, w, 2*time.Minute)
+		want(t, w, 4*time.Minute, "node.down")
+	})
+	t.Run("silent before it was given any", func(t *testing.T) {
+		w := setup(t)
+		want(t, w, 0)
+		want(t, w, 2*time.Minute)
+		assign(t, w)
+		want(t, w, 2*time.Minute+30*time.Second)
+		want(t, w, 3*time.Minute, "node.down")
+	})
+	t.Run("SheerGlass restarts meanwhile", func(t *testing.T) {
+		w := setup(t)
+		assign(t, w)
+		want(t, w, 30*time.Second)
+		restartWatch(w.r.svc)
+		want(t, w, 10*time.Minute)
+		want(t, w, 15*time.Minute)
+		want(t, w, nodeWorkMax-time.Second)
+		want(t, w, nodeWorkMax, "node.down")
+	})
 }
 
 // A node that never polled is not watched.
@@ -440,6 +596,7 @@ func TestNotifyWatchRecoversPanics(t *testing.T) {
 	if err := r.st.TouchNode(context.Background(), r.nodeID, r.t0); err != nil {
 		t.Fatal(err)
 	}
+	watchAt(t, r.svc, r.t0)
 	watchAt(t, r.svc, r.t0.Add(time.Hour))
 	if es := pendingOf(t, r.fixture, org, false, notify.NodeDown); len(es) != 1 {
 		t.Fatalf("node.down after a panic: %+v", es)
@@ -458,6 +615,7 @@ func TestNodeDownBestEffortIsWarning(t *testing.T) {
 	if err := r.st.TouchNode(ctx, r.nodeID, r.t0); err != nil {
 		t.Fatal(err)
 	}
+	watchAt(t, r.svc, r.t0)
 	down := r.t0.Add(3 * time.Minute)
 	watchAt(t, r.svc, down)
 	es := pendingOf(t, r.fixture, org, false, notify.NodeDown)
@@ -496,6 +654,7 @@ func TestNodeFlapHeldThroughWatcher(t *testing.T) {
 	if err := r.st.TouchNode(ctx, r.nodeID, r.t0); err != nil {
 		t.Fatal(err)
 	}
+	watchAt(t, r.svc, r.t0)
 	first := r.t0.Add(3 * time.Minute)
 	if n := count(first); n != 1 {
 		t.Fatalf("first node.down raised %d times", n)

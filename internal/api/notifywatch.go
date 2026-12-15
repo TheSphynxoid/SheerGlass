@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -39,6 +40,14 @@ const (
 	// nodeDownAfter is how long a node may go without polling before it is
 	// down (plan ruling 11: the 3 minutes are the recheck).
 	nodeDownAfter = 3 * time.Minute
+	// nodeWorkMax is how long a node that was given work (an assignment
+	// newer than the one it last reported) may be silent before it is down.
+	// An agent older than v0.18.0 does not poll while it applies, and
+	// pulling a large image takes it longer than nodeDownAfter.
+	nodeWorkMax = 30 * time.Minute
+	// nodeAliveWithin is how lately a node that waits for work polled: a
+	// poll lasts 30 seconds.
+	nodeAliveWithin = 90 * time.Second
 	// backupGrace is how long past its schedule's period a backup may go
 	// without a run before it is missed (plan ruling 12: the node's time
 	// zone is not known, so a day and two hours).
@@ -66,11 +75,17 @@ const (
 
 // watchState is the watcher's memory: when each periodic watch last ran
 // (on the times NotifyWatch was given), kept in memory only, so a restart
-// runs them all once. mu keeps two calls from running at once; a call
+// runs them all once. started is its first pass: what was silent while
+// SheerGlass itself was not running is not held against a node. mu keeps two calls from running at once; a call
 // that finds one running returns at once.
 type watchState struct {
-	mu   sync.Mutex
-	last map[string]time.Time
+	mu      sync.Mutex
+	started time.Time
+	last    map[string]time.Time
+	// working is, per node, since when it has work it has not reported
+	// done; renaming, per app id, since when a prefix rename of the app's
+	// containers is pending.
+	working, renaming map[string]time.Time
 	// certFailing is set after a failed certificate check was logged, so a
 	// box whose entry is down logs it once, until a check succeeds.
 	certFailing bool
@@ -106,6 +121,9 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 		return nil
 	}
 	defer s.watch.mu.Unlock()
+	if s.watch.started.IsZero() || now.Before(s.watch.started) {
+		s.watch.started = now
+	}
 	var errs []error
 	run := func(name string, every time.Duration, f func(context.Context, time.Time) error) {
 		if every > 0 && !s.watch.due(name, every, now) {
@@ -198,10 +216,57 @@ func (s *Service) raiseIfDue(ctx context.Context, sc *store.Scoped, e notify.Eve
 	return nil
 }
 
+// nodeWorks reports whether n, silent now, may be silent because it is
+// applying what it was given: its assignment is newer than the one it last
+// reported (applied or refused), and it was given it, alive, less than
+// nodeWorkMax ago. However many assignments follow, the time runs from the
+// first. The first pass after a restart cannot tell when that was: the
+// node's last poll stands in for it.
+func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (bool, error) {
+	gen, err := s.st.AssignmentGeneration(ctx, n.ID)
+	if err != nil {
+		return false, err
+	}
+	var rep struct {
+		Generation int64 `json:"generation"`
+		Seen       int64 `json:"seen"`
+	}
+	body, _, err := s.st.NodeReportOf(ctx, n.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+	if err == nil && json.Unmarshal([]byte(body), &rep) != nil {
+		rep.Generation = gen // it says nothing: no reason to wait
+	}
+	if max(rep.Generation, rep.Seen) >= gen {
+		delete(s.watch.working, n.ID)
+		return false, nil
+	}
+	since, ok := s.watch.working[n.ID]
+	if !ok {
+		switch {
+		case now.Sub(n.LastSeen) < nodeAliveWithin:
+			since = now
+		case now.Equal(s.watch.started):
+			since = n.LastSeen
+		default:
+			return false, nil // it was silent before it was given any
+		}
+		if s.watch.working == nil {
+			s.watch.working = map[string]time.Time{}
+		}
+		s.watch.working[n.ID] = since
+	}
+	return now.Sub(since) < nodeWorkMax, nil
+}
+
 // watchNodes raises node.down to every organisation granted a node that
 // has not polled for nodeDownAfter (critical; a warning for a best-effort
 // node), and node.recovered once it polls again. A node that never polled
-// is not watched.
+// is not watched. The time SheerGlass was not running counts for nothing:
+// after a start, a node has nodeDownAfter to poll again. Nor does that of
+// a node at work (nodeWorks). Until either is over nothing is said of a
+// silent node, not that it is back either.
 func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 	nodes, err := s.st.AllNodes(ctx)
 	if err != nil {
@@ -217,8 +282,16 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
+		works, err := s.nodeWorks(ctx, n, now)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		kind := notify.NodeRecovered
 		if now.Sub(n.LastSeen) >= nodeDownAfter {
+			if works || now.Sub(s.watch.started) < nodeDownAfter {
+				continue
+			}
 			kind = notify.NodeDown
 		}
 		// A best-effort node (one that may sleep) is down as a warning.
