@@ -230,6 +230,42 @@ func TestSettingsSaveInvalidShowsError(t *testing.T) {
 	}
 }
 
+// Changing the registry's host or user in the form needs the pull token
+// again: a refusal names it and saves nothing, the preview says it too, and
+// with the token both are saved.
+func TestSettingsRegistryNeedsThePullTokenAgain(t *testing.T) {
+	f := newSecretsFixture(t)
+	const path, old, fresh = "/settings/general", "pull-t0ken-old-0001", "pull-t0ken-new-0002"
+	if res := f.post(t, path, url.Values{"v.registry.pull_token": {old}}); res.StatusCode >= 400 {
+		t.Fatalf("saving a pull token: %d", res.StatusCode)
+	}
+	registry := settingValue(t, f, "registry").Value
+	move := url.Values{"v.registry": {"registry.example/team"}, "v.registry.username": {"eve"}, "v.registry.pull_token": {""}}
+	for _, p := range []string{path, path + "/preview"} {
+		for name, form := range map[string]url.Values{"both": move, "the user": {"v.registry.username": {"eve"}}} {
+			res := postHTMX(t, f, p, withCSRF(f, form))
+			b := body(t, res)
+			if res.StatusCode != http.StatusBadRequest || !strings.Contains(b, "give registry.pull_token in the same save") {
+				t.Errorf("%s, %s without the token: %d %.300s", p, name, res.StatusCode, b)
+			}
+			if strings.Contains(b, old) {
+				t.Errorf("%s, %s: the answer carries the token", p, name)
+			}
+		}
+	}
+	if v := settingValue(t, f, "registry").Value; string(v) != string(registry) {
+		t.Errorf("a refused save left registry = %s", v)
+	}
+	move.Set("v.registry.pull_token", fresh)
+	res := postHTMX(t, f, path, withCSRF(f, move))
+	if b := body(t, res); res.StatusCode != http.StatusOK || strings.Contains(b, fresh) {
+		t.Errorf("with the token: %d, token shown %v", res.StatusCode, strings.Contains(b, fresh))
+	}
+	if v := settingValue(t, f, "registry").Value; string(v) != `"registry.example/team"` {
+		t.Errorf("registry = %s", v)
+	}
+}
+
 func withCSRF(f *secretsFixture, v url.Values) url.Values {
 	out := url.Values{"csrf": {f.csrf()}}
 	for k, vs := range v {

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"math"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
@@ -27,7 +26,8 @@ const (
 // returned stop is called; stop returns once nothing of it runs.
 //
 // It long-polls for an assignment newer than any there can be, so none is
-// ever answered, which every server takes and notes as a poll of the node.
+// ever answered, which every server takes and notes as a poll of the node;
+// the poll says that the node is applying, so it is asked for no upgrade.
 // It reads nothing from the answer: what else the server asks for, the
 // loop's next poll is told again, and a report follows every apply. It
 // touches no state of the agent and does not take a.mu.
@@ -48,7 +48,7 @@ func (a *Agent) keepAlive(ctx context.Context) {
 	end := clk.Now().Add(aliveFor)
 	for clk.Sleep(ctx, aliveEvery) == nil && clk.Now().Before(end) {
 		pctx, cancel := context.WithTimeout(ctx, aliveCall)
-		_, _ = a.Client.PollKey(pctx, a.NodeID, math.MaxInt64, a.Version, false)
+		_ = a.Client.PollApplying(pctx, a.NodeID, a.Version)
 		cancel()
 	}
 }

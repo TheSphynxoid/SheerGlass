@@ -941,7 +941,7 @@ func TestFollowOlderAgentNotReasked(t *testing.T) {
 	tick := followTicker(t, f, fk, time.Second)
 	svc.followBase = time.Second
 	key := nodeKey(f.nodeID)
-	svc.follow.seen(key, "v0.10.0", time.Now())
+	svc.follow.seen(key, "v0.10.0", "", time.Now())
 	l, ch, live := startFollowLive(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
 	// A released agent answers the follow as a past read.
 	answerAsync(f.node, f.nodeID, live.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))
@@ -951,7 +951,7 @@ func TestFollowOlderAgentNotReasked(t *testing.T) {
 	noReask := func(version string) {
 		t.Helper()
 		for range 5 {
-			svc.follow.seen(key, version, time.Now()) // its polls go on
+			svc.follow.seen(key, version, "", time.Now()) // its polls go on
 			tick()
 			nr, err := f.node.NodeRuns(context.Background(), f.nodeID, 0)
 			if err != nil {
@@ -967,7 +967,7 @@ func TestFollowOlderAgentNotReasked(t *testing.T) {
 
 	// Still old after a version change (a downgrade, say): asked again, no
 	// second notice, and not asked again while that version stays.
-	svc.follow.seen(key, "v0.10.1", time.Now())
+	svc.follow.seen(key, "v0.10.1", "", time.Now())
 	tick()
 	r := nextLogs(t, f.node, f.nodeID)
 	if !r.Follow {
@@ -979,7 +979,7 @@ func TestFollowOlderAgentNotReasked(t *testing.T) {
 	noLineYet(t, ch)
 
 	// Upgraded: asked again, and its lines are shown.
-	svc.follow.seen(key, "v0.12.0", time.Now())
+	svc.follow.seen(key, "v0.12.0", "", time.Now())
 	tick()
 	r = nextLogs(t, f.node, f.nodeID)
 	if !r.Follow {
@@ -1018,12 +1018,12 @@ func TestFollowUpgradedNodeRefusedIsAskedAgain(t *testing.T) {
 	svc := f.srv.Service()
 	svc.followEvery, svc.followBase = 5*time.Millisecond, 5*time.Millisecond
 	key := nodeKey(f.nodeID)
-	svc.follow.seen(key, "v0.10.0", time.Now())
+	svc.follow.seen(key, "v0.10.0", "", time.Now())
 	ch, live := startFollowOf(t, f, fakeFollower{f.node, f.nodeID, "box"}, "")
 	answerAsync(f.node, f.nodeID, live.ID, strings.NewReader(lineAt(live.Since, "old")+"\n"))
 	wantLines(t, ch, "# node box: its agent cannot follow logs; upgrade it")
 
-	svc.follow.seen(key, "v0.12.0", time.Now())
+	svc.follow.seen(key, "v0.12.0", "", time.Now())
 	r := nextLogs(t, f.node, f.nodeID)
 	if err := f.node.RefuseLogs(context.Background(), f.nodeID, r.ID, "the node is already following 8 log streams"); err != nil {
 		t.Fatal(err)

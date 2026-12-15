@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,7 +9,53 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 )
+
+// Against a real server: changing the registry's host or user needs the pull
+// token again, which the CLI takes from stdin in the same save.
+func TestSettingsSetRegistryNeedsThePullTokenAgain(t *testing.T) {
+	s := newSignInServer(t, func(o *api.Options) {
+		ss := settings.NewStore(o.Vault, o.Audit)
+		o.SettingsStore = ss
+		o.Settings = settings.NewHolder(api.DefaultOrg, func(ctx context.Context, org string) (*settings.Snapshot, error) {
+			return ss.Snapshot(ctx, allApps(o.Store, org))
+		})
+	})
+	secret := s.account(t, "dana", api.RoleAdmin)
+	s.loginInput(t, secret)
+	if code := s.h.run("login"); code != 0 {
+		t.Fatalf("login: %s", s.h.stderr)
+	}
+	const old, fresh = "pull-t0ken-old-0001", "pull-t0ken-new-0002"
+	set := func(stdin string, args ...string) (int, string) {
+		s.h.stdout.Reset()
+		s.h.stderr.Reset()
+		s.h.cli.Stdin = strings.NewReader(stdin)
+		code := s.h.run(append([]string{"settings", "set"}, args...)...)
+		return code, s.h.stdout.String() + s.h.stderr.String()
+	}
+	if code, out := set(old+"\n", "registry=ghcr.io/example", "registry.pull_token"); code != 0 {
+		t.Fatalf("the first save: %s", out)
+	}
+	for _, args := range [][]string{
+		{"registry=registry.example/team", "registry.username=eve"},
+		{"registry.username=eve"},
+		{"--dry-run", "registry.username=eve"},
+	} {
+		if code, out := set("", args...); code == 0 || !strings.Contains(out, "give registry.pull_token in the same save") || strings.Contains(out, old) {
+			t.Errorf("%v: exit %d: %s", args, code, out)
+		}
+	}
+	code, out := set(fresh+"\n", "registry=registry.example/team", "registry.username=eve", "registry.pull_token")
+	if code != 0 || strings.Contains(out, fresh) {
+		t.Errorf("with the token: exit %d: %s", code, out)
+	}
+	if v, err := s.svc.Setting(context.Background(), api.OwnerActor(api.DefaultOrg, audit.SourceCLI), "registry"); err != nil || string(v.Value) != `"registry.example/team"` {
+		t.Errorf("registry = %s, %v", v.Value, err)
+	}
+}
 
 func testViews() []api.SettingView {
 	return []api.SettingView{

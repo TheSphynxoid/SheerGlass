@@ -22,6 +22,7 @@ func TestApplyShowsTheNodeAlive(t *testing.T) {
 	release, applying := make(chan struct{}), make(chan struct{})
 	rt := &fakeRuntime{onApply: func(*model.Assignment) { close(applying); <-release }}
 	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	a.Version = "v0.18.0"
 	fake := clock.NewFake(watchStart)
 	a.aliveClock = fake
 	ended := make(chan struct{})
@@ -43,7 +44,7 @@ func TestApplyShowsTheNodeAlive(t *testing.T) {
 			t.Errorf("poll %d asked for what is after %d: an assignment it would lose", i, after)
 		}
 	}
-	for _, want := range []string{"seal=1", "rolling=1", "rename=1"} {
+	for _, want := range []string{"seal=1", "rolling=1", "rename=1", "alive=applying", "version=v0.18.0"} {
 		if !strings.Contains(fs.queries[0], want) {
 			t.Errorf("the poll %q lacks %s: the server would take the node for an older agent", fs.queries[0], want)
 		}

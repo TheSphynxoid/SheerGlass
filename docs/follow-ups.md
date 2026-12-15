@@ -1185,9 +1185,6 @@ listed.
 
 ## Registry pull login (registry.pull_token)
 
-- The token is not bound to the registry host it was set for: an owner who
-  points `registry` at another host gets it sent there at the next pull.
-  Store the host with the token and stop serving it when `registry` changes.
 - Superseded by the image repository on the box (to be designed).
 - The "registry login" checklist item counts a set pull token as every node
   logged in, even for a node on an agent older than v0.3.1 (which never
@@ -1399,8 +1396,8 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   `agents.extra_risky: ["SetEnv", "ResetEnv"]`. Fix if it bites: hold a
   host-like value in any app.
 - **The risk table's remaining gaps.** `Logs` is not held (an app that logs its secrets leaks them; accepted as
-  day-to-day work). A job's schedule alone changing is not a change that
-  holds a deploy.
+  day-to-day work). A job removed, or its schedule alone changed, does not
+  hold a deploy, nor do a service's `size` and `limits` or a volume's size.
 - **Clocks.** `DecideHold`, `FinishHold`, `FillSecret` and `holdGate` use
   `time.Now` where the rest of the service uses `s.now`. Fix: one clock.
 - **Agent audit and principal details.** `refuseAgent` has an empty
@@ -1796,7 +1793,18 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   address in it into a link. In chat channels it does not. Fix: the same for
   mail.
 - **An apply of more than 2 hours looks like a stuck agent,** and the node
-  raises `node.down`. Fix: report the progress of a pull instead.
+  raises `node.down`. Until then nothing is told of the node's other apps,
+  since it reports nothing while it applies: a service of another app that
+  goes down is told of later, and where applies follow each other without a
+  break, only after 2 hours. Fix: report the progress of a pull and the
+  containers' state meanwhile.
+- **An agent that says for ever that it applies, and reports nothing, is told
+  of by nobody.** It polls, so it is not down, and after 25 minutes its last
+  report is too old to use. SheerGlass's own agent stops saying so after 2
+  hours. Fix: an operator's alert for a node that has not reported for hours.
+- **Restarts are not counted while a node applies,** so on a node that is
+  nearly always at work a crash loop can go without `service.restarting`.
+  Fix: count the rise between two reports, whenever they come.
 - **A deployment that never settles stays `running`.** Its app is watched as
   usual after 15 minutes, but nothing ends the deployment until the next one.
   Fix: end it as failed after a time, with what is missing.
@@ -1824,6 +1832,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   code. Nothing wrong is verified, and setting the address again recovers.
   Fix: keep a check whose address is not the account's, and store it only
   once the mail is sent.
+- **The hash of an emailed code is made without a key.** A code has six
+  digits, so whoever can read the database, or a backup of it, could work out
+  one that is still valid (24 hours). It verifies an email address and nothing
+  else. Fix: hash it with a key the database does not hold.
+- **The app list can show an old CPU figure as the current one.** It shows
+  the last point that has a figure, and a container has none for 2 minutes
+  after a restart: one that restarts over and over keeps an old figure for up
+  to an hour, and of several services one without a figure is left out of the
+  sum. Fix: a dash when the latest points have none.
 - **An app renamed in the middle of a service check can alert twice.** The
   watcher reads an app's containers and then its id; a rename between the two
   closes an open `service.down`, which is raised again about 2 minutes later.

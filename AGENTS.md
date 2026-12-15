@@ -145,8 +145,13 @@ code:
   A setting an agent saves is held unless `safeSettings` lists it with its
   reason (`TestSettingsRisk`), and a hold that masks a destination shows its
   host (`TestHoldShowsMaskedDestination`). A stored secret does not follow a
-  changed destination: `TestMailPasswordStaysWithItsServer`, and
+  changed destination: `TestMailPasswordStaysWithItsServer`,
+  `TestPullTokenStaysWithItsRegistry`, and
   `TestEverySecretSettingHasItsDestinationChecked` for a new secret setting.
+  An agent's deploy is held when it would land on another node
+  (`TestDeployToAnotherNodeIsHeld`) or takes something away or changes what
+  keeps the data (`TestDeployThatTakesAwayIsHeld`), and for any mount of a
+  new service (`TestRemovedVolumeMountedAgainIsHeld`).
 - `internal/api` guards the rings (what only an operator may change).
   `TestSystemSettingsNeedOperator` and `TestSelfTargetEntryNeedsOperator`
   keep the system settings (every server setting, the default
@@ -321,6 +326,15 @@ code:
   `TestLongApplyRaisesNoNodeDown`, `TestRestartRaisesNoNodeDown` and, in
   `internal/agent`, `TestApplyShowsTheNodeAlive` keep a busy node, or a
   stopped server, from raising `node.down`.
+  `TestSecondFailedDeployTellsTheAppIsDown` keeps an app that a failed
+  deploy took down from going unreported, and
+  `TestServiceDownNamesTheFailedDeployOnlyWhenKnown` its message true.
+  `TestReportFrozenByAnApplyRaisesNothing` keeps a report from before an
+  apply from alerting; `TestFrequentAppliesDelayNoAlertForGood`,
+  `TestNodeThatAppliesForEverHidesNothing` and
+  `TestAnotherOrgsDeploysHideNoOutage` keep a busy node from hiding an
+  outage. `TestApplyingNodeKeepsItsTurnToUpgrade` keeps the
+  polls of a busy node from using up its offer to upgrade.
   `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
 - `internal/api` guards text from outside. A message of Docker's is never
   carried: `internal/api/nodetext.go`, the intake, replaces it with one of

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -549,6 +550,376 @@ func TestLongPullRaisesNothing(t *testing.T) {
 	}
 }
 
+// A second failed deployment within deploy.failed's 15 minutes is not sent,
+// so the app it takes down must be: service.down follows once the hold of
+// its failure is over.
+func TestSecondFailedDeployTellsTheAppIsDown(t *testing.T) {
+	f := newSvcFixture(t, true)
+	ctx := context.Background()
+	sc := allApps(f.st, org)
+	if _, err := store.Unscoped(f.st, "test: an earlier deployment").ExecContext(ctx,
+		`UPDATE deployments SET started_at=? WHERE org_id=?`, f.t0.Add(-time.Hour).UnixNano(), org); err != nil {
+		t.Fatal(err)
+	}
+	fail := func(id string, at time.Time) {
+		t.Helper()
+		d := store.Deployment{ID: id, OrgID: org, App: "galerie", SpecVersion: 1, State: DeployFailed, StartedAt: at.Add(-time.Minute), FinishedAt: at}
+		if err := sc.PutDeployment(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		f.svc.raiseDeploy(ctx, nil, sc, d)
+	}
+	// The first try fails with the old container serving: one alert.
+	fail("d-try1", f.t0)
+	f.report(t, f.healthy(), f.t0)
+	if es := f.tick(t, f.t0, notify.DeployFailed); len(es) != 1 {
+		t.Fatalf("deploy.failed = %+v", es)
+	}
+	// The second takes the app down.
+	second := f.t0.Add(8 * time.Minute)
+	fail("d-try2", second)
+	f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), second)
+	for _, d := range []time.Duration{0, 5 * time.Minute, failedHoldMax - time.Second, failedHoldMax, failedHoldMax + serviceRecheck - time.Second} {
+		if es := f.tick(t, second.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down %v after the failure: %+v", d, es)
+		}
+	}
+	es := f.tick(t, second.Add(failedHoldMax+serviceRecheck), notify.ServiceDown)
+	if len(es) != 1 {
+		t.Fatalf("service.down once the hold is over: %+v", es)
+	}
+	if es[0].Body != "Down since deployment d-try2 failed." {
+		t.Errorf("service.down says %q", es[0].Body)
+	}
+}
+
+// service.down names the failed deployment its service has been down since
+// only when that is known: the service ran until the deployment, has not
+// been seen running since it failed, and no deployment followed.
+func TestServiceDownNamesTheFailedDeployOnlyWhenKnown(t *testing.T) {
+	const named = "Down since deployment d-bad failed."
+	// The deployment begins at 10 minutes and fails at 11; api is down at
+	// the checks from down on, with exited as its exit time.
+	const began, failed = 10 * time.Minute, 11 * time.Minute
+	for _, c := range []struct {
+		name         string
+		down, exited time.Duration
+		// back is when a check after the failure finds api running (0:
+		// none), before it is down again a minute later.
+		back time.Duration
+		// next is when another deployment fails (0: none).
+		next time.Duration
+		// unseen leaves out the checks before the deployment.
+		unseen bool
+		want   bool
+	}{
+		{name: "it exits in the deployment", down: failed, exited: began + 30*time.Second, want: true},
+		{name: "its container is gone with the deployment", down: failed, want: true},
+		{name: "it exits in the deployment, not seen before", down: failed, exited: began + 30*time.Second, unseen: true, want: true},
+		{name: "gone, not seen before", down: failed, unseen: true},
+		{name: "it was down before", down: 5 * time.Minute, exited: 5 * time.Minute},
+		{name: "it exited just before", down: failed, exited: began - 10*time.Second},
+		{name: "its container was gone before", down: 5 * time.Minute},
+		{name: "its container was gone just before", down: began - 30*time.Second},
+		{name: "it exits after the failure", down: failed + 30*time.Second, exited: failed + 20*time.Second},
+		{name: "it exits after the failure, before any check", down: failed, exited: failed + 10*time.Second},
+		{name: "it ran again since", down: failed, exited: began + 30*time.Second, back: 20 * time.Minute},
+		{name: "another deployment failed since", down: failed, exited: began + 30*time.Second, next: 14 * time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSvcFixture(t, true)
+			sc, ctx := allApps(f.st, org), context.Background()
+			if _, err := store.Unscoped(f.st, "test: galerie's first deployment, long done").ExecContext(ctx,
+				`UPDATE deployments SET started_at=? WHERE org_id=?`, f.t0.Add(-time.Hour).UnixNano(), org); err != nil {
+				t.Fatal(err)
+			}
+			put := func(id, state string, started, finished time.Duration) {
+				t.Helper()
+				d := store.Deployment{ID: id, OrgID: org, App: "galerie", SpecVersion: 1, State: state, StartedAt: f.t0.Add(started)}
+				if finished != 0 {
+					d.FinishedAt = f.t0.Add(finished)
+				}
+				if err := sc.PutDeployment(ctx, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			down := f.healthy()
+			if c.exited == 0 {
+				down.Containers = down.Containers[1:]
+			} else {
+				down = f.with(func(s *ContainerState) { s.State, s.ExitCode, s.FinishedAt = "exited", 1, f.t0.Add(c.exited) })
+			}
+			var got []store.NotifyEvent
+			for d := time.Duration(0); d <= 45*time.Minute; d += 30 * time.Second {
+				switch d {
+				case began:
+					put("d-bad", DeployRunning, began, 0)
+				case failed:
+					put("d-bad", DeployFailed, began, failed)
+				case c.next:
+					if d != 0 {
+						put("d-worse", DeployFailed, c.next-30*time.Second, c.next)
+					}
+				}
+				if c.unseen && d < failed {
+					continue
+				}
+				rep := f.healthy()
+				if d >= c.down && (c.back == 0 || d < c.back || d >= c.back+time.Minute) {
+					rep = down
+				}
+				f.report(t, rep, f.t0.Add(d))
+				got = append(got, f.tick(t, f.t0.Add(d), notify.ServiceDown)...)
+			}
+			if len(got) == 0 {
+				t.Fatal("no service.down")
+			}
+			for _, e := range got {
+				if strings.Contains(e.Body, "Down since") != c.want || (c.want && !strings.HasPrefix(e.Body, named)) {
+					t.Errorf("service.down says %q, named %v wanted", e.Body, c.want)
+				}
+				if c.exited != 0 && !strings.Contains(e.Body, "Last exit: code 1 at ") {
+					t.Errorf("service.down lost the exit: %q", e.Body)
+				}
+			}
+		})
+	}
+}
+
+// While a node applies, its last report stays as it was: one that caught a
+// container between its exit and its restart raises nothing, for as long as
+// the agent says that it applies, and the report after the apply counts
+// afresh. With nothing said (the apply just began, or never does), that
+// lasts nodeWorkMax.
+func TestReportFrozenByAnApplyRaisesNothing(t *testing.T) {
+	ctx := context.Background()
+	for name, alive := range map[string]string{"the agent says it applies": aliveApplying, "a node polls and never takes its work": ""} {
+		t.Run(name, func(t *testing.T) {
+			f := newSvcFixture(t, true)
+			exited := f.with(func(c *ContainerState) { c.State = "exited" })
+			f.report(t, exited, f.t0)
+			f.tick(t, f.t0, notify.ServiceDown)
+			g, err := f.st.PutAssignment(ctx, f.nodeID, []byte(`{}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := 29 * time.Minute
+			if alive != "" {
+				f.svc.follow.seen(nodeKey(f.nodeID), "v0.18.0", alive, time.Now())
+				last = 110 * time.Minute // of the 2 hours the agent says so
+			}
+			for d := 30 * time.Second; d <= last; d += 30 * time.Second {
+				if d%(5*time.Minute) == 0 { // the stale bound is not what is tested
+					if err := f.st.PutNodeReport(ctx, f.nodeID, reportBody(t, f.st, f.nodeID), f.t0.Add(d)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if es := f.tick(t, f.t0.Add(d), notify.ServiceDown); len(es) != 0 {
+					t.Fatalf("service.down %v into the apply: %+v", d, es)
+				}
+			}
+			if alive == "" {
+				if es := f.tick(t, f.t0.Add(30*time.Second+nodeWorkMax), notify.ServiceDown); len(es) != 0 {
+					t.Fatalf("service.down with no recheck: %+v", es)
+				}
+				if es := f.tick(t, f.t0.Add(nodeWorkMax+serviceRecheck), notify.ServiceDown); len(es) != 1 {
+					t.Fatalf("service.down of a node that never takes its work: %+v", es)
+				}
+				return
+			}
+			// Applied, and still down: the 30 seconds before the apply
+			// count, the apply itself does not.
+			f.svc.follow.seen(nodeKey(f.nodeID), "v0.18.0", aliveYes, time.Now())
+			exited.Generation = g
+			end, rest := f.t0.Add(last+time.Minute), serviceRecheck-30*time.Second
+			f.report(t, exited, end)
+			for _, d := range []time.Duration{0, rest - time.Second} {
+				if es := f.tick(t, end.Add(d), notify.ServiceDown); len(es) != 0 {
+					t.Fatalf("service.down %v after the apply: %+v", d, es)
+				}
+			}
+			if es := f.tick(t, end.Add(rest), notify.ServiceDown); len(es) != 1 {
+				t.Fatalf("service.down after the apply: %+v", es)
+			}
+		})
+	}
+}
+
+// applying says what the node's agent last said: that it applies an
+// assignment, or that it is done.
+func (f *svcFixture) applying(on bool) {
+	alive := aliveYes
+	if on {
+		alive = aliveApplying
+	}
+	f.svc.follow.seen(nodeKey(f.nodeID), "v0.18.0", alive, time.Now())
+}
+
+// A node at work every few minutes hides no outage: the time a service was
+// down between the applies adds up. One that the report after an apply
+// shows up again starts afresh.
+func TestFrequentAppliesDelayNoAlertForGood(t *testing.T) {
+	down := map[string]struct {
+		change func(c *ContainerState)
+		kind   notify.Kind
+	}{
+		"down":      {func(c *ContainerState) { c.State = "exited" }, notify.ServiceDown},
+		"unhealthy": {func(c *ContainerState) { c.Health = "unhealthy" }, notify.ServiceUnhealthy},
+	}
+	for _, p := range []struct{ every, taking, within time.Duration }{
+		{5 * time.Minute, 3 * time.Minute, 10 * time.Minute},
+		{3 * time.Minute, time.Minute, 6 * time.Minute},
+		{2 * time.Minute, 30 * time.Second, 4 * time.Minute},
+		{10 * time.Minute, 9*time.Minute + 30*time.Second, 50 * time.Minute},
+	} {
+		for name, c := range down {
+			t.Run(name+" every "+p.every.String()+" taking "+p.taking.String(), func(t *testing.T) {
+				f := newSvcFixture(t, true)
+				broken := f.with(c.change)
+				f.report(t, broken, f.t0)
+				for d := time.Duration(0); d <= p.within; d += 30 * time.Second {
+					at := f.t0.Add(d)
+					f.applying(d%p.every < p.taking)
+					if d%p.every == p.taking {
+						f.report(t, broken, at)
+					}
+					if len(f.tick(t, at, c.kind)) != 0 {
+						if d < serviceRecheck {
+							t.Fatalf("%s already %v after the report", c.kind, d)
+						}
+						return
+					}
+				}
+				t.Fatalf("no %s within %v", c.kind, p.within)
+			})
+			if p.every-p.taking < time.Minute {
+				continue // no time for a report of each
+			}
+			t.Run(name+", up in between, every "+p.every.String()+" taking "+p.taking.String(), func(t *testing.T) {
+				// Each apply begins with the service shown broken, and the
+				// report after it shows it up again.
+				f := newSvcFixture(t, true)
+				broken := f.with(c.change)
+				for d := time.Duration(0); d <= time.Hour; d += 30 * time.Second {
+					at := f.t0.Add(d)
+					f.applying(d%p.every < p.taking)
+					switch d % p.every {
+					case p.every - 30*time.Second:
+						f.report(t, broken, at)
+					case p.taking:
+						f.report(t, f.healthy(), at)
+					}
+					if es := f.tick(t, at, c.kind); len(es) != 0 {
+						t.Fatalf("%s %v in, of a service that comes back each time: %+v", c.kind, d, es)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A report that shows the service up again clears what its paused timer had
+// counted, also when the next apply runs by then: down again after it, the
+// service has its 2 minutes.
+func TestUpBetweenTwoAppliesStartsAfresh(t *testing.T) {
+	f := newSvcFixture(t, true)
+	exited := f.with(func(c *ContainerState) { c.State = "exited" })
+	f.report(t, exited, f.t0)
+	f.tick(t, f.t0, notify.ServiceDown)
+	f.applying(true)
+	f.tick(t, f.t0.Add(90*time.Second), notify.ServiceDown)
+	// The first apply is done with the service up, and the next began.
+	f.report(t, f.healthy(), f.t0.Add(2*time.Minute))
+	f.tick(t, f.t0.Add(2*time.Minute), notify.ServiceDown)
+	again := f.t0.Add(3 * time.Minute)
+	f.applying(false)
+	f.report(t, exited, again)
+	for _, d := range []time.Duration{0, serviceRecheck - time.Second} {
+		if es := f.tick(t, again.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down %v after it stopped again: %+v", d, es)
+		}
+	}
+	if es := f.tick(t, again.Add(serviceRecheck), notify.ServiceDown); len(es) != 1 {
+		t.Fatalf("service.down after 2 minutes: %+v", es)
+	}
+}
+
+// The server ends the hold of a node at work after applyHoldMax, whatever
+// the node says, when its reports show a service down.
+func TestNodeThatAppliesForEverHidesNothing(t *testing.T) {
+	f := newSvcFixture(t, true)
+	exited := f.with(func(c *ContainerState) { c.State = "exited" })
+	f.applying(true)
+	for d := time.Duration(0); d < applyHoldMax+serviceRecheck; d += 30 * time.Second {
+		if d%(10*time.Minute) == 0 {
+			f.report(t, exited, f.t0.Add(d))
+		}
+		f.applying(true)
+		if es := f.tick(t, f.t0.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down %v into the apply: %+v", d, es)
+		}
+	}
+	if es := f.tick(t, f.t0.Add(applyHoldMax+serviceRecheck), notify.ServiceDown); len(es) != 1 {
+		t.Fatalf("service.down once the hold is over: %+v", es)
+	}
+	// Done, and at work again: a hold of its own.
+	f.applying(false)
+	later := f.t0.Add(applyHoldMax + time.Hour)
+	f.report(t, f.healthy(), later)
+	f.tick(t, later, notify.ServiceDown)
+	f.applying(true)
+	f.report(t, exited, later.Add(time.Minute))
+	for _, d := range []time.Duration{time.Minute, 5 * time.Minute, 20 * time.Minute} {
+		if es := f.tick(t, later.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down %v into the next apply: %+v", d, es)
+		}
+	}
+}
+
+// Two organisations on one node: one deploys without a break, and the
+// other is still told of its stopped container.
+func TestAnotherOrgsDeploysHideNoOutage(t *testing.T) {
+	f := newSvcFixture(t, true)
+	ctx := context.Background()
+	other := f.orgID("o1")
+	if err := f.st.GrantNode(ctx, f.nodeID, other, "test", f.t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.SaveSettings(ctx, OwnerActor(other, SourceCLI), settingsRequest(t, map[string]any{"domain": "o1.test", "registry": "ghcr.io/o1"}), false); err != nil {
+		t.Fatal(err)
+	}
+	const every = 20 * time.Minute
+	exited := f.with(func(c *ContainerState) { c.State = "exited" })
+	for d := time.Duration(0); d <= applyHoldMax+serviceRecheck+30*time.Second; d += 30 * time.Second {
+		at := f.t0.Add(d)
+		if d%every == 0 {
+			// The last apply is done, and the next deploy is there already.
+			_, gen := nodeAssignment(t, f.fixture, f.nodeID)
+			exited.Generation = gen
+			f.report(t, exited, at)
+			deployAs(t, f.fixture, other, "busy", fmt.Sprintf("name: busy\nservices:\n  web:\n    image: nginx:1.%d\n", d/every), nil)
+			if _, now := nodeAssignment(t, f.fixture, f.nodeID); now <= gen {
+				t.Fatal("the deploy gave the node nothing to do")
+			}
+		}
+		f.applying(true)
+		if es := f.tick(t, at, notify.ServiceDown); len(es) != 0 {
+			return
+		}
+	}
+	t.Fatal("no service.down: another organisation's deploys held it back")
+}
+
+// reportBody is the node's stored report.
+func reportBody(t *testing.T, st *store.Store, node string) string {
+	t.Helper()
+	body, _, err := st.NodeReportOf(context.Background(), node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
 // After SheerGlass starts, a report from before says nothing: the
 // container it shows down may have been up again while SheerGlass was
 // stopped. The next report, the node's answer to its first poll, does.
@@ -695,8 +1066,8 @@ func TestBadFragmentLoggedOnce(t *testing.T) {
 }
 
 // After deploy.failed, the deployment's down container raises no
-// service.down until a report shows it running; down again after that,
-// it does.
+// service.down for failedHoldMax, or until a report shows it running; down
+// after either, it does.
 func TestFailedDeployHoldsServiceDown(t *testing.T) {
 	f := newSvcFixture(t, false)
 	t0 := f.t0
@@ -705,12 +1076,12 @@ func TestFailedDeployHoldsServiceDown(t *testing.T) {
 	if es := pendingOf(t, f.fixture, org, false, notify.DeployFailed); len(es) != 1 {
 		t.Fatalf("deploy.failed = %+v", es)
 	}
-	for _, d := range []time.Duration{0, 2 * time.Minute, 10 * time.Minute, time.Hour} {
+	for _, d := range []time.Duration{0, 2 * time.Minute, 10 * time.Minute} {
 		if es := f.tick(t, t0.Add(d), notify.ServiceDown); len(es) != 0 {
 			t.Fatalf("service.down after deploy.failed at %v: %+v", d, es)
 		}
 	}
-	up := t0.Add(2 * time.Hour)
+	up := t0.Add(11 * time.Minute)
 	f.report(t, f.healthy(), up)
 	f.tick(t, up, notify.ServiceDown)
 	f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), up.Add(time.Minute))
