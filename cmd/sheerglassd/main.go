@@ -321,7 +321,7 @@ func runServe(args []string) error {
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
 	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
 	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
-	go runNotify(ctx, srv.Service(), notifyEvery, clock.Real)
+	go runNotify(ctx, srv.Service(), notifyEvery, watchEvery, clock.Real)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
 	if ph != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)

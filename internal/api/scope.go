@@ -159,6 +159,7 @@ var systemScopeCallers = map[string]string{
 	"Service.pruneRetries": "notifications are routed across the organisation's apps by the box itself: the worker reads whether an event it waits to route again is still pending, whichever app it is about",
 	"Service.routeSafely":  "notifications are routed across the organisation's apps by the box itself",
 	"Service.deliverAll":   "notifications are routed across the organisation's apps by the box itself: a delivery is sent whichever app its event is about",
+	"Service.watchScope":   "the notification watcher raises what no job raises, as the box itself: a node's silence to every organisation granted it, a missed backup of any app on a node (its runs, its first-seen state), any token of the organisation about to expire, and the box's own certificate and releases; it reads the throttle's states of those events",
 	"Service.sweepNotify":  "notifications are routed across the organisation's apps by the box itself: old events, inbox rows and deliveries go, of every app",
 	"Service.mailServer":   "the mail server's password is the organisation's _platform secret (SMTP_PASSWORD), read for the box's own notification mail",
 

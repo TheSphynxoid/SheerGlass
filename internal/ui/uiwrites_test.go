@@ -31,6 +31,7 @@ var uiExempt = map[string]string{
 	"ExchangeCode":      exemptMachinery, // the OAuth token endpoint: a client trades its code
 	"JobTick":           exemptMachinery, // the server's job scheduler
 	"NotifyDeliver":     exemptMachinery, // the server's notification worker
+	"NotifyWatch":       exemptMachinery, // the server's notification watcher
 	"PollDevice":        exemptMachinery, // the OAuth device flow: the client polls (the person consents at /device)
 	"RecomposeStale":    exemptMachinery, // the server recomposes nodes whose assignment went stale
 	"RecordSelfBackup":  exemptMachinery, // the server records its own database backup

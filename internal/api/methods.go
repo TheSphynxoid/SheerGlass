@@ -306,6 +306,9 @@ var methodTable = map[string]methodDecl{
 	// The notification worker (sheerglassd's loop): routes the outbox and
 	// delivers, as the box itself.
 	"NotifyDeliver": {check: operatorCheck(), risk: notRisky},
+	// The notification watcher (sheerglassd's loop): raises what no job
+	// raises (nodes, missed backups, tokens, the certificate, releases).
+	"NotifyWatch": {check: operatorCheck(), risk: notRisky},
 	// The hourly clean-up of agent access (the scheduler's).
 	"SweepOAuth": {check: operatorCheck(), risk: notRisky},
 	// A join token (with replace, for a registered name) can take over a

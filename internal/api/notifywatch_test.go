@@ -1,0 +1,440 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// watchAt runs the watcher at now, failing the test on an error.
+func watchAt(t *testing.T, svc *Service, now time.Time) {
+	t.Helper()
+	if err := svc.NotifyWatch(context.Background(), now); err != nil {
+		t.Fatalf("NotifyWatch at %v: %v", now, err)
+	}
+}
+
+// routeAt routes every organisation's pending events at now.
+func routeAt(t *testing.T, svc *Service, now time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	lanes, err := svc.lanes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.routeAll(ctx, lanes, now, svc.waitClock().Now().Add(passMax)); err != nil {
+		t.Fatalf("route: %v", err)
+	}
+}
+
+// pendingOf is o's pending events (box: the box's) of kind k.
+func pendingOf(t *testing.T, f *fixture, o string, box bool, k notify.Kind) []store.NotifyEvent {
+	t.Helper()
+	return ofKind(outbox(t, f, o, box), string(k))
+}
+
+// A node is down once it has not polled for 3 minutes, not before:
+// node.down reaches every organisation granted the node, once while it
+// stays down, and its next poll raises node.recovered, clearing the
+// critical alert, once.
+func TestNodeDownAfterThreeMinutes(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	for _, o := range []string{r.o1, r.o2} {
+		if err := r.st.GrantNode(ctx, r.nodeID, o, "test", r.t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.st.TouchNode(ctx, r.nodeID, r.t0); err != nil {
+		t.Fatal(err)
+	}
+	watchAt(t, r.svc, r.t0.Add(3*time.Minute-time.Second))
+	for _, o := range []string{r.o1, r.o2, org} {
+		if es := pendingOf(t, r.fixture, o, false, notify.NodeDown); len(es) != 0 {
+			t.Fatalf("node.down at 2m59s in %s: %+v", o, es)
+		}
+	}
+	down := r.t0.Add(3 * time.Minute)
+	watchAt(t, r.svc, down)
+	for _, o := range []string{r.o1, r.o2, org} {
+		es := pendingOf(t, r.fixture, o, false, notify.NodeDown)
+		if len(es) != 1 {
+			t.Fatalf("node.down at 3m in %s: %+v", o, es)
+		}
+		if e := es[0]; e.NodeID != r.nodeID || e.AppID != "" || e.Box || e.Title != "node box is not responding" || !e.At.Equal(down) {
+			t.Errorf("node.down in %s = %+v", o, e)
+		}
+	}
+	routeAt(t, r.svc, down)
+	if got := r.inbox(t, r.o1, r.people["o1-owner"].ID, false); len(got) != 1 || got[0] != "node.down:" {
+		t.Errorf("o1 owner's inbox = %v", got)
+	}
+	// Still down: nothing more is raised.
+	watchAt(t, r.svc, down.Add(30*time.Second))
+	watchAt(t, r.svc, down.Add(time.Hour))
+	for _, o := range []string{r.o1, r.o2} {
+		if es := outbox(t, r.fixture, o, false); len(es) != 0 {
+			t.Fatalf("raised again while down in %s: %+v", o, es)
+		}
+	}
+	// A poll: the node is back.
+	back := down.Add(time.Hour + time.Minute)
+	if err := r.st.TouchNode(ctx, r.nodeID, back); err != nil {
+		t.Fatal(err)
+	}
+	watchAt(t, r.svc, back)
+	for _, o := range []string{r.o1, r.o2} {
+		es := pendingOf(t, r.fixture, o, false, notify.NodeRecovered)
+		if len(es) != 1 || es[0].Clears != string(notify.Critical) || es[0].Title != "node box is back" {
+			t.Fatalf("node.recovered in %s: %+v", o, es)
+		}
+	}
+	routeAt(t, r.svc, back)
+	if got := r.inbox(t, r.o1, r.people["o1-owner"].ID, false); len(got) != 2 || got[1] != "node.recovered:" {
+		t.Errorf("o1 owner's inbox = %v", got)
+	}
+	watchAt(t, r.svc, back.Add(30*time.Second))
+	for _, o := range []string{r.o1, r.o2} {
+		if es := outbox(t, r.fixture, o, false); len(es) != 0 {
+			t.Fatalf("raised again once back in %s: %+v", o, es)
+		}
+	}
+}
+
+// A node that never polled is not watched.
+func TestNodeNeverSeenNotDown(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	if err := r.st.TouchNode(context.Background(), r.nodeID, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	watchAt(t, r.svc, r.t0)
+	if es := pendingOf(t, r.fixture, org, false, notify.NodeDown); len(es) != 0 {
+		t.Fatalf("node.down for a node never seen: %+v", es)
+	}
+}
+
+// backupWatchFixture deploys galerie with spec (daily backups at 03:00: db
+// and media to local); it returns the fixture and galerie's id.
+func backupWatchFixture(t *testing.T, spec string) (*fixture, string) {
+	t.Helper()
+	f := newBackupFixture(t, b2Conf)
+	if _, err := f.owner.Deploy(context.Background(), "galerie", spec, galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	return f, appID(t, f, "galerie")
+}
+
+// missed is org's pending backup.missed events of subject.
+func missed(t *testing.T, f *fixture, subject string) []store.NotifyEvent {
+	t.Helper()
+	var out []store.NotifyEvent
+	for _, e := range pendingOf(t, f, org, false, notify.BackupMissed) {
+		if e.Subject == subject {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// A daily backup whose last run was 49 hours ago is not missed; at 50h01m
+// (its day and 26 hours) it is, raised once, and again only a day after it
+// was sent. Its subject is <resource>@<target>, as backup.failed's.
+func TestBackupMissed(t *testing.T) {
+	f, id := backupWatchFixture(t, galerieSpec(t))
+	svc := f.srv.Service()
+	ctx := context.Background()
+	last := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
+		Kind: backup.KindBackup, OK: true, At: last}); err != nil {
+		t.Fatal(err)
+	}
+	// The run's backup.recovered is routed when it is raised (it closes
+	// nothing).
+	routeAt(t, svc, last)
+	watchAt(t, svc, last.Add(49*time.Hour))
+	if es := missed(t, f, "db@local"); len(es) != 0 {
+		t.Fatalf("missed at 49h: %+v", es)
+	}
+	at := last.Add(50*time.Hour + time.Minute)
+	watchAt(t, svc, at)
+	es := missed(t, f, "db@local")
+	if len(es) != 1 {
+		t.Fatalf("missed at 50h01m: %+v", es)
+	}
+	if e := es[0]; e.AppID != id || e.App != "galerie" || e.Title != "galerie: no backup of db@local for over a day" {
+		t.Errorf("backup.missed = %+v", e)
+	}
+	routeAt(t, svc, at)
+	for _, d := range []time.Duration{10 * time.Minute, 12 * time.Hour, 24*time.Hour - backupsEvery} {
+		watchAt(t, svc, at.Add(d))
+		if es := missed(t, f, "db@local"); len(es) != 0 {
+			t.Fatalf("missed again %v after it was sent: %+v", d, es)
+		}
+	}
+	watchAt(t, svc, at.Add(24*time.Hour))
+	if es := missed(t, f, "db@local"); len(es) != 1 {
+		t.Fatalf("not sent again a day later: %+v", es)
+	}
+}
+
+// A job with no run yet is missed once the watcher first saw it its period
+// and 26 hours ago; the first-seen time is kept by the app's id.
+func TestBackupMissedNeverRun(t *testing.T) {
+	f, id := backupWatchFixture(t, galerieSpec(t))
+	svc := f.srv.Service()
+	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	watchAt(t, svc, t0)
+	if es := missed(t, f, "db@local"); len(es) != 0 {
+		t.Fatalf("missed when first seen: %+v", es)
+	}
+	st, found, err := allApps(f.st, org).NotifyStateOf(context.Background(), "seen/"+id+"/db@local")
+	if err != nil || !found || !st.PendingSince.Equal(t0) {
+		t.Fatalf("first-seen state = %+v found %v err %v", st, found, err)
+	}
+	watchAt(t, svc, t0.Add(50*time.Hour))
+	if es := missed(t, f, "db@local"); len(es) != 0 {
+		t.Fatalf("missed at exactly 50h: %+v", es)
+	}
+	watchAt(t, svc, t0.Add(50*time.Hour+10*time.Minute))
+	if es := missed(t, f, "db@local"); len(es) != 1 {
+		t.Fatalf("not missed 50h10m after first seen: %+v", es)
+	}
+}
+
+// A backup turned off is never missed, even with targets.
+func TestBackupMissedSkipsOffJobs(t *testing.T) {
+	f, _ := backupWatchFixture(t, galerieSpec(t))
+	svc := f.srv.Service()
+	ctx := context.Background()
+	a, err := svc.assignment(ctx, f.nodeID)
+	if err != nil || a == nil {
+		t.Fatalf("assignment %v: %v", a, err)
+	}
+	for i := range a.Backups {
+		if a.Backups[i].Resource == "db" {
+			a.Backups[i].Off = true
+		}
+	}
+	b, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.PutAssignment(ctx, f.nodeID, b); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	watchAt(t, svc, t0)
+	watchAt(t, svc, t0.Add(10*24*time.Hour))
+	if es := missed(t, f, "db@local"); len(es) != 0 {
+		t.Fatalf("a turned-off backup was missed: %+v", es)
+	}
+	if es := missed(t, f, "media@local"); len(es) != 1 {
+		t.Fatalf("media (still on) not missed: %+v", es)
+	}
+}
+
+// schedulePeriod is the gap between two fires, in UTC.
+func TestSchedulePeriod(t *testing.T) {
+	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	for spec, want := range map[string]time.Duration{
+		"0 3 * * *": 24 * time.Hour, "*/15 * * * *": 15 * time.Minute, "0 4 * * 0": 7 * 24 * time.Hour,
+		"@every 6h": 6 * time.Hour, "@daily": 24 * time.Hour,
+	} {
+		if got, ok := schedulePeriod(spec, at); !ok || got != want {
+			t.Errorf("schedulePeriod(%q) = %v %v, want %v", spec, got, ok, want)
+		}
+	}
+	if _, ok := schedulePeriod("not a schedule", at); ok {
+		t.Error("a bad schedule has a period")
+	}
+}
+
+// A token expiring in 6 days raises token.expiring once over three hourly
+// checks; an agent's token (of a grant) never does, nor one expiring in
+// 8 days or one already expired.
+func TestTokenExpiringOnce(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	sc := allApps(r.st, r.o1)
+	for _, tok := range []store.APIToken{
+		{Hash: "h-ci", ID: "tokci", Kind: kindIntegration, Name: "ci", ExpiresAt: r.t0.Add(6 * 24 * time.Hour)},
+		{Hash: "h-agent", ID: "tokagent", Kind: kindAgent, Name: "helper", GrantID: "grant-1", AccountID: r.people["o1-owner"].ID,
+			ExpiresAt: r.t0.Add(time.Hour)},
+		{Hash: "h-later", ID: "toklater", Kind: kindIntegration, Name: "later", ExpiresAt: r.t0.Add(8 * 24 * time.Hour)},
+		{Hash: "h-gone", ID: "tokgone", Kind: kindIntegration, Name: "gone", ExpiresAt: r.t0.Add(-time.Hour)},
+	} {
+		if _, err := sc.PutAPIToken(ctx, tok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var raised []store.NotifyEvent
+	for i := range 3 {
+		now := r.t0.Add(time.Duration(i) * time.Hour)
+		watchAt(t, r.svc, now)
+		raised = append(raised, pendingOf(t, r.fixture, r.o1, false, notify.TokenExpiring)...)
+		routeAt(t, r.svc, now)
+	}
+	if len(raised) != 1 {
+		t.Fatalf("token.expiring raised %d times: %+v", len(raised), raised)
+	}
+	if e := raised[0]; e.Subject != "ci (tokci)" || e.AppID != "" || !strings.HasPrefix(e.Title, "token ci (tokci) expires 2026-12-21") {
+		t.Errorf("token.expiring = %+v", e)
+	}
+}
+
+// selfSigned is a certificate for host that expires at notAfter.
+func selfSigned(t *testing.T, host string, notAfter time.Time) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
+		NotBefore: notAfter.Add(-90 * 24 * time.Hour), NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// entryServer is a local TLS listener serving cert, standing in for the
+// public entry's Caddy; it returns its address.
+func entryServer(t *testing.T, cert tls.Certificate) string {
+	t.Helper()
+	s := httptest.NewUnstartedServer(http.NotFoundHandler())
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	return s.Listener.Addr().String()
+}
+
+const entryHost = "entry.example.net"
+
+// directFixture is a route fixture whose public entry is in direct mode on
+// entryHost.
+func directFixture(t *testing.T) *routeFixture {
+	t.Helper()
+	return newRouteFixture(t, func(c *fixtureConf) {
+		c.Settings["public.mode"] = "direct"
+		c.Settings["public.hostname"] = entryHost
+	})
+}
+
+// In direct mode, a certificate that expires in 10 days raises
+// cert.expiring, a box event; one that expires in 30 days does not.
+func TestCertExpiring(t *testing.T) {
+	t.Run("10 days", func(t *testing.T) {
+		r := directFixture(t)
+		r.svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, r.t0.Add(10*24*time.Hour)))
+		watchAt(t, r.svc, r.t0)
+		es := pendingOf(t, r.fixture, org, true, notify.CertExpiring)
+		if len(es) != 1 {
+			t.Fatalf("cert.expiring = %+v", es)
+		}
+		if e := es[0]; !e.Box || e.Subject != entryHost || e.Title != "certificate for "+entryHost+" expires 2026-12-25" {
+			t.Errorf("cert.expiring = %+v", e)
+		}
+		if es := pendingOf(t, r.fixture, org, false, notify.CertExpiring); len(es) != 0 {
+			t.Errorf("cert.expiring in the organisation's own outbox: %+v", es)
+		}
+	})
+	t.Run("30 days", func(t *testing.T) {
+		r := directFixture(t)
+		r.svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, r.t0.Add(30*24*time.Hour)))
+		watchAt(t, r.svc, r.t0)
+		if es := pendingOf(t, r.fixture, org, true, notify.CertExpiring); len(es) != 0 {
+			t.Fatalf("cert.expiring for a 30-day certificate: %+v", es)
+		}
+	})
+	t.Run("not direct", func(t *testing.T) {
+		r := newRouteFixture(t, nil)
+		r.svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, r.t0.Add(24*time.Hour)))
+		watchAt(t, r.svc, r.t0)
+		if es := pendingOf(t, r.fixture, org, true, notify.CertExpiring); len(es) != 0 {
+			t.Fatalf("cert.expiring with the public entry off: %+v", es)
+		}
+	})
+	t.Run("no entry", func(t *testing.T) {
+		r := directFixture(t)
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.svc.watch.certAddr = l.Addr().String()
+		l.Close()
+		buf := captureLog(t)
+		watchAt(t, r.svc, r.t0)
+		watchAt(t, r.svc, r.t0.Add(certEvery))
+		if es := pendingOf(t, r.fixture, org, true, notify.CertExpiring); len(es) != 0 {
+			t.Fatalf("cert.expiring on a failed read: %+v", es)
+		}
+		if n := strings.Count(buf.String(), "could not read the certificate of "+entryHost); n != 1 {
+			t.Errorf("logged %d times: %q", n, buf.String())
+		}
+	})
+}
+
+// upgrade.available, a box event, is raised once per version.
+func TestUpgradeAvailableOncePerVersion(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	svc := r.svc
+	svc.version = "v0.17.3"
+	seen := func(v string) {
+		svc.latestCache.mu.Lock()
+		svc.latestCache.version, svc.latestCache.okAt = v, time.Now()
+		svc.latestCache.mu.Unlock()
+	}
+	seen("v0.18.0")
+	var raised []string
+	for i := range 3 {
+		now := r.t0.Add(time.Duration(i) * time.Hour)
+		if i == 2 {
+			seen("v0.18.1")
+		}
+		watchAt(t, svc, now)
+		for _, e := range pendingOf(t, r.fixture, org, true, notify.UpgradeAvailable) {
+			if !e.Box || e.Title != "SheerGlass "+e.Subject+" is available" {
+				t.Errorf("upgrade.available = %+v", e)
+			}
+			raised = append(raised, e.Subject)
+		}
+		routeAt(t, svc, now)
+	}
+	if strings.Join(raised, ",") != "v0.18.0,v0.18.1" {
+		t.Fatalf("upgrade.available raised for %v", raised)
+	}
+}
+
+// A watch that panics is reported as an error; the others still run, and
+// the watcher runs again.
+func TestNotifyWatchRecoversPanics(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	err := r.svc.watchSafely(context.Background(), "boom", r.t0, func(context.Context, time.Time) error { panic("boom secret") })
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("watchSafely = %v", err)
+	}
+	if err := r.st.TouchNode(context.Background(), r.nodeID, r.t0); err != nil {
+		t.Fatal(err)
+	}
+	watchAt(t, r.svc, r.t0.Add(time.Hour))
+	if es := pendingOf(t, r.fixture, org, false, notify.NodeDown); len(es) != 1 {
+		t.Fatalf("node.down after a panic: %+v", es)
+	}
+}

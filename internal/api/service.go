@@ -166,6 +166,8 @@ type Service struct {
 	notify notifyDeps
 	// deliver is the notification worker's state (notifydeliver.go).
 	deliver deliverState
+	// watch is the notification watcher's state (notifywatch.go).
+	watch watchState
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
