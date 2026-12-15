@@ -172,7 +172,9 @@ func TestCheckPartlyFailed(t *testing.T) {
 		{"newer list elsewhere", errors.New("timeout"), noticeJSON(4, "v0.4.1"), upgrade.SecurityUnreachable, 4},
 		{"newer list elsewhere, broken chain", notVerified, noticeJSON(4, "v0.4.1"), upgrade.SecuritySignature, 4},
 		{"same list elsewhere", errors.New("timeout"), noticeJSON(3, "v0.4.1"), upgrade.SecurityUnreachable, 3},
-		{"older list elsewhere", errors.New("timeout"), noticeJSON(2, "v0.4.1"), upgrade.SecurityOlder, 3},
+		// The usual state of an older minor, so one timeout must not look like
+		// hidden releases.
+		{"older list elsewhere", errors.New("timeout"), noticeJSON(2, "v0.4.1"), upgrade.SecurityUnreachable, 3},
 		{"older list elsewhere, broken chain", notVerified, noticeJSON(2, "v0.4.1"), upgrade.SecuritySignature, 3},
 		{"two problems", errors.New("timeout"), "{}", upgrade.SecurityMalformed, 3},
 	} {
@@ -247,17 +249,23 @@ func TestCheckMissesTheRunningRelease(t *testing.T) {
 	for _, c := range []struct {
 		name, running string
 		versions      []string
+		page          bool  // the page was full
+		err           error // for every notice
 		problem       string
 	}{
-		{"the list ends below it", "v0.5.2", []string{"v0.5.1", "v0.5.0"}, upgrade.SecurityOlder},
-		{"it is missing in the middle", "v0.5.0", []string{"v0.5.1", "v0.4.0"}, upgrade.SecurityOlder},
-		{"it is there", "v0.5.0", []string{"v0.5.1", "v0.5.0"}, ""},
-		{"a development build", "v0.5.2+3.gabc1234", []string{"v0.5.1"}, ""},
+		{"the list ends below it", "v0.5.2", []string{"v0.5.1", "v0.5.0"}, false, nil, upgrade.SecurityOlder},
+		{"it is missing in the middle", "v0.5.0", []string{"v0.5.1", "v0.4.0"}, false, nil, upgrade.SecurityOlder},
+		{"it is missing, and nothing answers", "v0.5.2", []string{"v0.5.1", "v0.5.0"}, false, errors.New("timeout"), upgrade.SecurityOlder},
+		{"it is there", "v0.5.0", []string{"v0.5.1", "v0.5.0"}, false, nil, ""},
+		{"a development build", "v0.5.2+3.gabc1234", []string{"v0.5.1"}, false, nil, ""},
 		// One page holds no more: it may be too old to be on it.
-		{"a full page", "v0.5.0", full, ""},
+		{"a full page", "v0.5.0", full, true, nil, ""},
+		{"a full page with a pre-release", "v0.5.0", full[:len(full)-1], true, nil, ""},
+		{"a full page that ends below it", "v0.7.0", full, true, nil, upgrade.SecurityOlder},
 	} {
 		h := newHarness(t)
-		h.u.running, h.src.versions = c.running, c.versions
+		h.u.running, h.src.versions, h.src.page = c.running, c.versions, c.page
+		h.src.noticeErr = map[string]error{c.versions[0]: c.err, c.versions[1%len(c.versions)]: c.err}
 		h.src.notices = map[string]string{"v0.5.1": noticeJSON(4, "v0.4.1"), full[0]: noticeJSON(4, "v0.4.1")}
 		h.checkAt(t, 1, c.problem)
 		ok := 1
@@ -265,7 +273,11 @@ func TestCheckMissesTheRunningRelease(t *testing.T) {
 			ok = -1
 		}
 		// The list found is newer than the one built in, so it is kept.
-		if h.okHour(t) != ok || h.serial(t) != 4 {
+		serial := int64(4)
+		if c.err != nil {
+			serial = 0
+		}
+		if h.okHour(t) != ok || h.serial(t) != serial {
 			t.Errorf("%s: got %+v", c.name, h.security(t))
 		}
 	}

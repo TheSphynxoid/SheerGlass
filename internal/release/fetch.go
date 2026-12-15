@@ -148,7 +148,7 @@ const maxVersionLen = 64
 
 // Latest returns the highest valid, published, non-prerelease version.
 func (s Source) Latest(ctx context.Context) (string, error) {
-	vs, err := s.Versions(ctx)
+	vs, _, err := s.Versions(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -157,20 +157,21 @@ func (s Source) Latest(ctx context.Context) (string, error) {
 
 // Versions returns the published releases, the highest version first: of the
 // 100 published last, those that are no draft or pre-release and whose tag is
-// a version. There is at least one, or an error. The list is not signed.
-func (s Source) Versions(ctx context.Context) ([]string, error) {
+// a version. There is at least one, or an error. The list is not signed. full
+// says that there may be more: 100 were returned, counting those left out.
+func (s Source) Versions(ctx context.Context) (versions []string, full bool, err error) {
 	if err := s.check(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
 	b, err := s.get(ctx, fmt.Sprintf("/repos/%s/releases?per_page=%d", s.Repo, MaxVersions), "application/vnd.github+json", maxAPI)
 	if err != nil {
-		return nil, s.scrub(err)
+		return nil, false, s.scrub(err)
 	}
 	rels, err := parseReleases(b)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var vs []string
 	for _, r := range rels {
@@ -179,11 +180,11 @@ func (s Source) Versions(ctx context.Context) ([]string, error) {
 		}
 	}
 	if len(vs) == 0 {
-		return nil, errors.New("no published release found")
+		return nil, false, errors.New("no published release found")
 	}
 	slices.SortFunc(vs, func(a, b string) int { return semver.Compare(b, a) })
 	vs = slices.Compact(vs)
-	return vs[:min(len(vs), MaxVersions)], nil
+	return vs, len(rels) == MaxVersions, nil
 }
 
 // noticeAsset is the security notice in a release.
@@ -334,7 +335,10 @@ func (s Source) downloadURL(a ghAsset) string {
 	if s.Token != "" || (Source{APIURL: a.Address}).check() != nil {
 		return s.assetURL(a.ID)
 	}
-	if strings.HasPrefix(a.Address, "http:") && !strings.HasPrefix(s.APIURL, "http:") {
+	// Both parse: check has seen them. Parsing puts a scheme in lower case.
+	addr, err := url.Parse(a.Address)
+	api, apiErr := url.Parse(s.APIURL)
+	if err != nil || apiErr != nil || addr.Scheme == "http" && api.Scheme != "http" {
 		return s.assetURL(a.ID)
 	}
 	return a.Address

@@ -594,13 +594,13 @@ func TestVersionsNewestFirst(t *testing.T) {
 	 {"tag_name":"v1.0.0-rc1"},
 	 {"tag_name":"v1.0.` + strings.Repeat("1", 5000) + `"},
 	 {"tag_name":"nightly"}]`
-	got, err := f.source().Versions(context.Background())
-	if err != nil || strings.Join(got, " ") != "v0.19.1 v0.18.10 v0.18.5 v0.9.0" {
+	got, full, err := f.source().Versions(context.Background())
+	if err != nil || full || strings.Join(got, " ") != "v0.19.1 v0.18.10 v0.18.5 v0.9.0" {
 		t.Fatalf("got %v %v", got, err)
 	}
 	for _, list := range []string{`[]`, `{}`, `[{"tag_name":"nightly"}]`, `nonsense`} {
 		f.listJSON = list
-		if got, err := f.source().Versions(context.Background()); err == nil {
+		if got, _, err := f.source().Versions(context.Background()); err == nil {
 			t.Errorf("%s: no error, got %v", list, got)
 		}
 	}
@@ -609,13 +609,20 @@ func TestVersionsNewestFirst(t *testing.T) {
 		many = append(many, fmt.Sprintf(`{"tag_name":"v0.%d.0"}`, i))
 	}
 	f.listJSON = "[" + strings.Join(many, ",") + "]"
-	got, err = f.source().Versions(context.Background())
-	if err != nil || len(got) != MaxVersions || got[0] != fmt.Sprintf("v0.%d.0", MaxVersions-1) {
+	got, full, err = f.source().Versions(context.Background())
+	if err != nil || !full || len(got) != MaxVersions || got[0] != fmt.Sprintf("v0.%d.0", MaxVersions-1) {
 		t.Fatalf("got %v, %v", got, err)
+	}
+	// The page is full also where some of it is left out.
+	many[0] = `{"tag_name":"v0.0.0","prerelease":true}`
+	f.listJSON = "[" + strings.Join(many, ",") + "]"
+	got, full, err = f.source().Versions(context.Background())
+	if err != nil || !full || len(got) != MaxVersions-1 {
+		t.Fatalf("%d versions, full %v, %v", len(got), full, err)
 	}
 	// More than was asked for.
 	f.listJSON = "[" + strings.Join(append(many, `{"tag_name":"v9.0.0"}`), ",") + "]"
-	if got, err := f.source().Versions(context.Background()); err == nil {
+	if got, _, err := f.source().Versions(context.Background()); err == nil {
 		t.Fatalf("%d versions", len(got))
 	}
 }
@@ -806,7 +813,7 @@ func TestErrorsAreOneLine(t *testing.T) {
 		for _, token := range []string{testToken, ""} {
 			answer = f
 			s := Source{APIURL: srv.URL, Repo: "o/r", Token: token}
-			_, verr := s.Versions(context.Background())
+			_, _, verr := s.Versions(context.Background())
 			_, nerr := s.FetchNotice(context.Background(), "v1.2.3")
 			_, ferr := s.Fetch(context.Background(), "v1.2.3", nil, t.TempDir())
 			for _, err := range []error{verr, nerr, ferr} {
@@ -896,6 +903,9 @@ func TestDownloadAddress(t *testing.T) {
 		{"https://api.example.com", "t", "https://example.com/a", "https://api.example.com/repos/o/r/releases/assets/7"},
 		{"https://api.example.com/", "", "", "https://api.example.com/repos/o/r/releases/assets/7"},
 		{"https://api.example.com", "", "http://example.com/a", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"https://api.example.com", "", "HTTP://127.0.0.1:9/a", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"HTTPS://api.example.com", "", "HTTP://127.0.0.1:9/a", "HTTPS://api.example.com/repos/o/r/releases/assets/7"},
+		{"HTTP://127.0.0.1:1", "", "http://127.0.0.1:2/a", "http://127.0.0.1:2/a"},
 		{"https://api.example.com", "", "file:///etc/passwd", "https://api.example.com/repos/o/r/releases/assets/7"},
 		{"http://127.0.0.1:1", "", "http://127.0.0.1:2/a", "http://127.0.0.1:2/a"},
 		{"http://127.0.0.1:1", "", "http://example.com/a", "http://127.0.0.1:1/repos/o/r/releases/assets/7"},

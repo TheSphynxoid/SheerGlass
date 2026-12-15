@@ -25,20 +25,21 @@ type fakeSource struct {
 	notices   map[string]string // by version; one not here was published without a list
 	noticeErr map[string]error
 	read      []string // the versions whose notice was asked for
+	page      bool     // the page of releases was full
 	err       error
 	schema    int
 	fetched   []string
 	gotNames  []string
 }
 
-func (f *fakeSource) Versions(ctx context.Context) ([]string, error) {
+func (f *fakeSource) Versions(ctx context.Context) ([]string, bool, error) {
 	if f.err != nil {
-		return nil, f.err
+		return nil, false, f.err
 	}
 	if f.versions == nil {
-		return []string{f.latest, "v0.5.0"}, nil
+		return []string{f.latest, "v0.5.0"}, f.page, nil
 	}
-	return f.versions, nil
+	return f.versions, f.page, nil
 }
 
 func (f *fakeSource) FetchNotice(ctx context.Context, version string) ([]byte, error) {

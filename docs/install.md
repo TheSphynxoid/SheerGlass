@@ -1361,7 +1361,9 @@ fails, and `problem` says why:
 | `older` | What GitHub offers is older than what this server has: every list found is older than the one kept or built in, no release has a list, or the running release is missing. Somebody may be hiding newer releases |
 
 With several problems, the first of `signature`, `malformed`, `format`,
-`older`, `unreachable` is recorded. Only a development build can find no list
+`older`, `unreachable` is recorded. That every list found is older counts only
+if every release could be checked; otherwise it is `unreachable`, or what else
+went wrong. A missing running release always counts. Only a development build can find no list
 at all without a problem; `problem` is then empty and `ok_at` is not set. Two
 checks never run at once: the second ends without doing anything.
 

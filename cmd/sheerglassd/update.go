@@ -54,7 +54,7 @@ func isStageDir(p string) bool {
 
 // releaseClient is the release source (release.Source on a box).
 type releaseClient interface {
-	Versions(ctx context.Context) ([]string, error)
+	Versions(ctx context.Context) (versions []string, full bool, err error)
 	FetchNotice(ctx context.Context, version string) ([]byte, error)
 	Fetch(ctx context.Context, version string, names []string, dir string) (*release.Manifest, error)
 }
@@ -470,8 +470,9 @@ func (u *updater) check(ctx context.Context) error {
 	src, token, err := load()
 	u.token = token
 	var versions []string
+	var full bool
 	if err == nil {
-		versions, err = src.Versions(ctx)
+		versions, full, err = src.Versions(ctx)
 	}
 	if err == nil && len(versions) == 0 {
 		err = errors.New("no published release found")
@@ -484,7 +485,7 @@ func (u *updater) check(ctx context.Context) error {
 	if latestErr == nil {
 		u.logf("release check: the latest release is %s (running %s)", versions[0], u.running)
 	}
-	found, problem := u.readNotices(ctx, src, versions)
+	found, problem := u.readNotices(ctx, src, versions, full)
 	problem, securityErr := u.recordSecurity(versions, found, problem)
 	switch {
 	case latestErr != nil:

@@ -39,7 +39,9 @@ type foundNotice struct {
 }
 
 // securityProblems orders the problems of one check, the one to report
-// first. Only a failure to get an answer can pass by itself.
+// first. Only a failure to get an answer can pass by itself. "older" comes
+// before it only for a missing running release: that every list is older
+// can't be said while one could not be read (recordSecurity).
 var securityProblems = []string{upgrade.SecuritySignature, upgrade.SecurityMalformed, upgrade.SecurityFormat,
 	upgrade.SecurityOlder, upgrade.SecurityUnreachable}
 
@@ -57,20 +59,21 @@ func (u *updater) runsRelease() bool { return release.ValidVersion(u.running) }
 
 // lacksRunning reports whether versions, the releases offered, should name
 // the running one and don't. Newer ones may then be hidden too. A full page
-// can be without it because it is too old.
-func (u *updater) lacksRunning(versions []string) bool {
-	return u.runsRelease() && len(versions) < release.MaxVersions && !slices.Contains(versions, u.running)
+// can be without it because it is too old, but not if it is the newest.
+func (u *updater) lacksRunning(versions []string, full bool) bool {
+	return u.runsRelease() && !slices.Contains(versions, u.running) &&
+		(!full || semver.Compare(u.running, versions[0]) > 0)
 }
 
 // readNotices reads the notices of the releases noticeReleases picks.
 // problem is the worst of what went wrong. One release that was published
 // without a list is no problem.
-func (u *updater) readNotices(ctx context.Context, src releaseClient, versions []string) (found []foundNotice, problem string) {
+func (u *updater) readNotices(ctx context.Context, src releaseClient, versions []string, full bool) (found []foundNotice, problem string) {
 	failed := func(v, word string, err error) {
 		u.logf("release check: the security notice of %s: %s: %v", v, word, err)
 		problem = worse(problem, word)
 	}
-	if u.lacksRunning(versions) {
+	if u.lacksRunning(versions, full) {
 		u.logf("release check: the releases offered (newest %s) don't include the running %s; newer ones may be missing too", versions[0], u.running)
 		problem = upgrade.SecurityOlder
 	}
@@ -146,7 +149,11 @@ func (u *updater) recordSecurity(versions []string, found []foundNotice, problem
 		}
 	case slices.ContainsFunc(known, func(n *release.Notice) bool { return n.Serial > best.notice.Serial }):
 		u.logf("release check: the newest security notice found is serial %d, with %s; a newer one is known and stays", best.notice.Serial, best.version)
-		problem = worse(problem, upgrade.SecurityOlder)
+		// With a release that could not be checked this is the usual state:
+		// the list of an older minor's newest release is often older.
+		if problem == "" {
+			problem = upgrade.SecurityOlder
+		}
 	case slices.ContainsFunc(known, func(n *release.Notice) bool {
 		return n.Serial == best.notice.Serial && !reflect.DeepEqual(n, best.notice)
 	}):
