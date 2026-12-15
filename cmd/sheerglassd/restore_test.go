@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base32"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -236,5 +237,92 @@ func TestRestoreWithTheRepositoryPassword(t *testing.T) {
 	out, err := b.restore(t, recovery, "-repo", repo, "-repo-password-file", pwFile)
 	if err != nil || strings.Contains(out, ownerPassword) {
 		t.Fatalf("restore with the repository password: %v\n%s", err, out)
+	}
+}
+
+// With the repository's own password, nothing but the check of the database
+// tells a wrong recovery key: it must, whichever release the database is of,
+// and leave nothing.
+func TestRestoreChecksTheKeyWithTheRepositoryPassword(t *testing.T) {
+	master := make([]byte, 32) // the fixtures': bytes 1 to 32
+	for i := range master {
+		master[i] = byte(i + 1)
+	}
+	encode := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString
+	const refusal = "the recovery key does not decrypt the restored database"
+	const password = "0wner-p4ss"
+	prev := restoreSelf
+	t.Cleanup(func() { restoreSelf = prev })
+	for name, upgraded := range map[string]bool{"v0_15_3": false, "v0_18_0": false, "v0_18_0 upgraded": true} {
+		t.Run(name, func(t *testing.T) {
+			version, _, _ := strings.Cut(name, " ")
+			db, err := os.ReadFile(filepath.Join("..", "..", "internal", "api", "testdata", version, "sheerglass.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if upgraded {
+				p := filepath.Join(t.TempDir(), "state.db")
+				if err := os.WriteFile(p, db, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				st, err := store.Open(p, store.Options{Master: master})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out := filepath.Join(t.TempDir(), "backup.db")
+				err = st.Backup(context.Background(), out)
+				st.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if db, err = os.ReadFile(out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restoreSelf = func(_ context.Context, _ *backup.Restic, _ string, _ []byte, pw, _, _, dst string) (backup.Snapshot, error) {
+				if pw != password {
+					t.Error("the repository was not opened with its own password")
+				}
+				return backup.Snapshot{Short: "aaaa1111"}, os.WriteFile(dst, db, 0o600)
+			}
+			b := newRestoreBox(t, "restic")
+			pwFile := filepath.Join(t.TempDir(), "pw")
+			if err := os.WriteFile(pwFile, []byte(password+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wrong := encode(bytes.Repeat([]byte{9}, 32))
+			_, err = b.restore(t, wrong, "-repo", "r", "-repo-password-file", pwFile)
+			if err == nil || !strings.Contains(err.Error(), refusal) || strings.Contains(err.Error(), wrong) {
+				t.Errorf("a wrong recovery key: %v", err)
+			}
+			if es, _ := os.ReadDir(b.state); len(es) != 0 {
+				t.Errorf("files left: %v", es)
+			}
+			if _, err := b.restore(t, encode(master), "-repo", "r", "-repo-password-file", pwFile); err != nil {
+				t.Errorf("the right recovery key: %v", err)
+			}
+		})
+	}
+}
+
+// A restore that was stopped leaves an empty database and its temporary
+// file: the next one refuses, and names both.
+func TestRestoreNamesWhatAStoppedOneLeft(t *testing.T) {
+	b := newRestoreBox(t, "restic")
+	if err := os.MkdirAll(b.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(b.state, stateDB)
+	for _, p := range []string{db, db + ".restore"} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := b.restore(t, "x", "-repo", "r")
+	if err == nil || !strings.Contains(err.Error(), db+" already exists") || !strings.Contains(err.Error(), db+".restore") {
+		t.Errorf("err = %v", err)
+	}
+	if es, _ := os.ReadDir(b.state); len(es) != 2 {
+		t.Errorf("files after the refusal: %v", es)
 	}
 }

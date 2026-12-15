@@ -171,11 +171,14 @@ func TestRestoreSelfWritesBesideAndRenames(t *testing.T) {
 			if fi, err := os.Stat(dst); err != nil || fi.Size() != 0 {
 				t.Errorf("during the dump, state.db: %v", err)
 			}
-			if es, _ := os.ReadDir(dir); len(es) != 2 {
+			if es, _ := os.ReadDir(dir); len(es) != 2 || es[1].Name() != "state.db.restore" {
 				t.Errorf("files during the dump: %v", es)
 			}
 			if _, err := RestoreSelf(ctx, &Restic{Runner: r}, offboxTarget.Repo, testMaster, "", "default", "", dst); err == nil {
 				t.Error("a second restore ran over the first")
+			}
+			if _, err := os.Stat(RestoreTemp(dst)); err != nil {
+				t.Errorf("the second restore took the first's file: %v", err)
 			}
 		}
 		return r.Run(ctx, c)
@@ -184,6 +187,26 @@ func TestRestoreSelfWritesBesideAndRenames(t *testing.T) {
 		t.Fatalf("dumped %v, %v", dumped, err)
 	}
 	if es, _ := os.ReadDir(dir); len(es) != 1 {
+		t.Errorf("files after the restore: %v", es)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != sqliteHeader+"restored state" {
+		t.Error("state.db is not the snapshot's")
+	}
+}
+
+// A restore that was stopped leaves its file, which holds the state: the
+// next one doesn't leave it there.
+func TestRestoreSelfReplacesAStoppedRestoresFile(t *testing.T) {
+	r := restoreRunner(t)
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "state.db")
+	if err := os.WriteFile(filepath.Join(dir, "state.db.restore"), []byte("a longer text than the database that is restored, from another run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreSelf(context.Background(), &Restic{Runner: r}, offboxTarget.Repo, testMaster, "", "default", "", dst); err != nil {
+		t.Fatal(err)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 1 || es[0].Name() != "state.db" {
 		t.Errorf("files after the restore: %v", es)
 	}
 	if b, _ := os.ReadFile(dst); string(b) != sqliteHeader+"restored state" {

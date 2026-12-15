@@ -69,6 +69,10 @@ func runRestore(args []string, out io.Writer) error {
 		if err == nil && len(found) > 0 {
 			err = fmt.Errorf("%s already exists: restore runs only on a box with no state (where init never ran); "+
 				"move the state directory aside first if you mean to replace it", found[0])
+			// A restore that was stopped leaves both.
+			if tmp, terr := existing(backup.RestoreTemp(dbPath)); terr == nil && len(tmp) > 0 {
+				err = fmt.Errorf("%w (%s is there too: a restore is running, or was stopped and left both)", err, tmp[0])
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("restore: %w", err)

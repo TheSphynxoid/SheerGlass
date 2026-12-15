@@ -198,10 +198,18 @@ func RestoreSelf(ctx context.Context, r *Restic, repo string, master []byte, pas
 	return snap, nil
 }
 
+// RestoreTemp is the temporary file RestoreSelf writes beside dst.
+func RestoreTemp(dst string) string { return dst + ".restore" }
+
 // dumpTo writes the state database in snap over dst, through a temporary
-// file (mode 0600) beside it.
+// file (mode 0600) beside it. The caller made dst, so no other restore is
+// writing here: a temporary file that is there is of one that was stopped.
 func (r *Restic) dumpTo(ctx context.Context, t model.BackupTarget, snap Snapshot, dst string) (err error) {
-	f, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".restore-*")
+	tmp := RestoreTemp(dst)
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
