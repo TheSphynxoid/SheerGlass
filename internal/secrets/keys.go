@@ -9,11 +9,30 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 )
 
 // KeySize is the length in bytes of the master key and of data keys.
 const KeySize = 32
+
+// syncDir flushes a folder's entries, so that a new file's name survives a
+// power loss. Windows can't do it. Tests replace it.
+var syncDir = func(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
 
 var recoveryEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
@@ -44,8 +63,8 @@ func recoveryString(key []byte) string {
 	return strings.Join(groups, "-")
 }
 
-// WriteMasterKey writes key to path, mode 0600, and waits until it is on
-// disk: a new box's key (InitMasterKey), or a restored box's, from
+// WriteMasterKey writes key to path, mode 0600, and waits until it and its
+// name in the folder are on disk: a new box's key (InitMasterKey), or a restored box's, from
 // MasterKeyFromRecovery. It refuses to overwrite an existing file.
 func WriteMasterKey(path string, key []byte) error {
 	if len(key) != KeySize {
@@ -66,6 +85,10 @@ func WriteMasterKey(path string, key []byte) error {
 		return fmt.Errorf("secrets: write master key file: %w", err)
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return fmt.Errorf("secrets: write master key file: %w", err)
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
 		os.Remove(path)
 		return fmt.Errorf("secrets: write master key file: %w", err)
 	}

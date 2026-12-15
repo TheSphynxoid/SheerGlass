@@ -538,3 +538,34 @@ func TestVaultReadsOldCiphertext(t *testing.T) {
 		t.Fatalf("new ciphertext under the old key and AAD: %v", err)
 	}
 }
+
+// A new master key's folder is flushed too, so that its name is on disk when
+// it says so. A key that can't be is taken back.
+func TestWriteMasterKeyFlushesTheFolder(t *testing.T) {
+	old := syncDir
+	t.Cleanup(func() { syncDir = old })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "master.key")
+	fail := errors.New("no flush")
+	calls := 0
+	syncDir = func(d string) error {
+		calls++
+		if b, err := os.ReadFile(path); d != dir || err != nil || len(b) != KeySize {
+			t.Errorf("flushed %q with the key there: %v, %d bytes", d, err, len(b))
+		}
+		return fail
+	}
+	if err := WriteMasterKey(path, make([]byte, KeySize)); !errors.Is(err, fail) {
+		t.Errorf("WriteMasterKey = %v", err)
+	}
+	if _, err := InitMasterKey(path); !errors.Is(err, fail) {
+		t.Errorf("InitMasterKey = %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || calls != 2 {
+		t.Errorf("after the failures: %v, %d flushes", err, calls)
+	}
+	syncDir = old
+	if err := WriteMasterKey(path, make([]byte, KeySize)); err != nil {
+		t.Fatal(err)
+	}
+}
