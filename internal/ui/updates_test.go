@@ -149,9 +149,15 @@ func TestUpdatesPageStates(t *testing.T) {
 	}
 }
 
-// behindMinor serves a release list with a newer minor and a patch of the
-// running one, as the server's own check reads it.
+// behindMinor is a server whose own check reads a release list with a newer
+// minor and a patch of the running one.
 func behindMinor(t *testing.T) *updatesFixture {
+	t.Helper()
+	return newUpdatesFixtureWith(t, behindMinorConfig(t))
+}
+
+// behindMinorConfig is the release.yaml of a server serving that list.
+func behindMinorConfig(t *testing.T) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`[{"tag_name":"v0.5.1"},{"tag_name":"v0.4.5"}]`))
@@ -162,7 +168,7 @@ func behindMinor(t *testing.T) *updatesFixture {
 	if err := os.WriteFile(cfg, []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return newUpdatesFixtureWith(t, cfg)
+	return cfg
 }
 
 // With both out, the page offers each by name and the notice names both.

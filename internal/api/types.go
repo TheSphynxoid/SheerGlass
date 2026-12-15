@@ -379,7 +379,7 @@ type Status struct {
 	Backups          []BackupStatus `json:"backups"`
 	// Warnings are what needs the owner's attention (WarnSelfBackup,
 	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable,
-	// WarnJobFailed).
+	// WarnSecurityProblem, WarnSecurityCheck, WarnJobFailed).
 	Warnings []Warning `json:"warnings"`
 }
 
@@ -401,6 +401,14 @@ const (
 	// running one. A second one names the newest patch of the running minor
 	// when the newest release is of a newer minor.
 	WarnUpdateAvailable = "update-available"
+	// WarnSecurityProblem: the running version has a known security problem.
+	// Key is the problem's id. Message names it and the release that fixes
+	// it.
+	WarnSecurityProblem = "security-problem"
+	// WarnSecurityCheck: the check for security problems can't be relied on,
+	// so it is not known whether the running version has one (or has more).
+	// Message says why, and what to run on the box.
+	WarnSecurityCheck = "security-check"
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.
 	WarnJobFailed = "job-failed"

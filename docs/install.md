@@ -1422,6 +1422,24 @@ runs.
   the running release stays in force, so if that one is wrong, install a
   corrected release first.
 
+**What the server says.** `sheerglassd` compares the version it runs with the
+newest list it has: the one in `security.json` or the one built in. While that
+version has a known problem, every page of the private UI shows a red banner
+that can't be closed, the Updates page says what the problem allows and what to
+do, `sheerglass status` and `sheerglass upgrade` say it too, and
+`security.affected` goes to every operator and box channel, again every 7 days.
+It ends with an update. Only operators and those who read the whole default
+organisation are told, and the public entry says nothing. "No known problem"
+needs a check that was in order in the last 3 days. Otherwise the answer is
+"not known", with the reason on the Updates page and a warning in `sheerglass
+status`; a first check that is missing for a day after an install or an
+upgrade is one too. To check again:
+
+```sh
+sudo systemctl start sheerglass-update-check.service
+journalctl -u sheerglass-update-check       # what went wrong
+```
+
 The server takes the published releases from `security.json` (`versions`). It
 offers the newest, and the newest patch of the running minor when the newest
 is of another. It also checks on demand: when that file is older than 10

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	sheerglass "github.com/TheSphynxoid/sheerglass"
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
@@ -198,6 +199,10 @@ type Service struct {
 	// moveFault is Options.MoveFault (tests): MoveApp calls it after each
 	// step.
 	moveFault func(step string) error
+
+	// builtinNotice is the list of security problems this build was made
+	// with (security.go); a test sets another.
+	builtinNotice []byte
 }
 
 // NewService returns a Service over opts.
@@ -205,7 +210,7 @@ func NewService(opts Options) *Service {
 	s := &Service{
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
-		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
+		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
 		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {

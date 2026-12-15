@@ -168,6 +168,18 @@ func (f Fix) clone() Fix {
 	return f
 }
 
+// Check is Notice.Check for this one flaw.
+func (f Fix) Check(version string) State {
+	base, _, build := strings.Cut(version, "+")
+	if !ValidVersion(base) || !semver.IsValid(version) {
+		return Unknown
+	}
+	if st := f.state(base); st == Affected || !build {
+		return st
+	}
+	return Unknown
+}
+
 // state compares a release with one flaw. That no range covers it is not
 // enough to call it safe: it must come before the flaw, at or after
 // FixedFrom, or at or after a fix in its own minor that came after the last

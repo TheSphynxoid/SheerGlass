@@ -23,6 +23,8 @@ type PlatformProps struct {
 	// seen; UpdateHref links to the Updates page (empty for an operator of
 	// no organisation, which has no such page).
 	Update, UpdateHref string
+	// Security is whether the running version has a known security problem.
+	Security *SecurityView
 	CSRF               string
 	// Notice is the answer to setting a box secret.
 	Notice *Notice
@@ -73,6 +75,9 @@ templ PlatformOverview(p PlatformProps) {
 				</p>
 			} else {
 				<p class="panel-note">No newer release has been seen.</p>
+			}
+			if p.Security != nil {
+				@SecurityStatus(*p.Security)
 			}
 		</section>
 		@boxSecretsPanel(p.CSRF, p.BoxSecretNames)

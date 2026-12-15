@@ -67,6 +67,10 @@ func wantAnswers(t *testing.T, name string, n *Notice, lines ...string) {
 		if got != want {
 			t.Errorf("%s: Check(%q) = %s; want %s", name, version, got, want)
 		}
+		// Of a list with one flaw, the flaw alone says the same.
+		if len(n.Fixes) == 1 && n.Fixes[0].Check(version) != a.State {
+			t.Errorf("%s: the flaw alone: Check(%q) = %s; want %s", name, version, n.Fixes[0].Check(version), a.State)
+		}
 	}
 }
 
@@ -91,6 +95,7 @@ func TestCheck(t *testing.T) {
 		"v0.0.0+gabc1234 unknown development_build",
 	)
 	n := mustParse(t, noticeOf(goodFix))
+	wantAnswers(t, "one fix", n, "v0.17.3+3.gabc1234 affected SG-2026-001", "v0.17.4 not_affected", "v0.17.4+1.gabc1234 unknown development_build")
 	for _, v := range []string{"", "dev", "0.17.3", "V0.17.3", "v0.17", "v0.17.03", "v0.17.3-rc1", "v0.17.3-rc1+1.gabc", "v0.17.3+", "v0.17.3+a b", "v0.17.3\n"} {
 		if a := n.Check(v); !reflect.DeepEqual(a, Answer{Reason: ReasonNoVersion}) {
 			t.Errorf("Check(%q) = %+v", v, a)

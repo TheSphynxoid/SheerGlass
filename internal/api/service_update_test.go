@@ -323,7 +323,7 @@ func TestUpdatesBelongToTheDefaultOrg(t *testing.T) {
 	if _, err := os.Stat(u.paths.Request); err == nil {
 		t.Fatal("request written for another org")
 	}
-	info, err := svc.UpdateInfo(ctx, "other")
+	info, err := svc.UpdateInfo(ctx, other)
 	if err != nil || info.Running != "v0.4.0" || info.Latest != "" || info.Pending != nil || info.Last != nil {
 		t.Fatalf("other org info = %+v, %v", info, err)
 	}

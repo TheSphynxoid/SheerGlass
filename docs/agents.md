@@ -1525,6 +1525,8 @@ the platform").
 | `cleanup.failed` | warning | box | A node's image cleanup failed. |
 | `cert.expiring` | warning | box | The public entry's certificate (`public.mode: direct`) expires within 14 days. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
+| `security.affected` | critical | box | The running version has a known security problem; one alert for each, whatever its severity, which the text names. |
+| `security.fixed` | info | box | A check that is in order says that the running version does not have it. |
 
 No service event is raised in the first 15 minutes of a deployment, a rename
 or a move of the app, nor for a node that is down (`node.down` says it). After
@@ -1541,7 +1543,8 @@ agent on v0.18.0 or later.
 
 **How often.** A problem is sent once when it starts, and its recovery once
 when it ends. `backup.failed`, `backup.missed`, `disk.low` and
-`cert.expiring` are sent again once a day while they last. A problem that
+`cert.expiring` are sent again once a day while they last, and
+`security.affected` every 7 days. A problem that
 comes back within 15 minutes of its last alert waits until those 15 minutes
 have passed. `deploy.failed` and `deploy.succeeded` are sent at most every 15
 minutes for one app, `job.failed` and `notify.channel_disabled` for one job or
@@ -2033,7 +2036,8 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   with the command to run on the box: `sudo systemctl reset-failed
   sheerglass-update.path sheerglass-update.service && sudo systemctl start
   sheerglass-update.path`. `/v1/status` warns when a newer
-  release is out, and once more for a newer patch beside a newer minor. It works only when `state_dir` is `/var/lib/sheerglassd`.
+  release is out, and once more for a newer patch beside a newer minor.
+  Requests work only when `state_dir` is `/var/lib/sheerglassd`.
   The setting `updates.auto_patch` (off by default, but `sheerglassd init` of
   v0.19.0 or later turns it on; an upgrade or a restore never does) makes the
   server request a newer patch release of the running major.minor itself, hourly, also once a
@@ -2045,6 +2049,23 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   attempt completed, failed or rolled back, except a failure before
   anything changed (no `backup`), which it asks for again 24 hours after
   it. A manual upgrade can still install it. Only the default org may request updates.
+- `security` in `GET /v1/update` says whether the running version has a known
+  security problem: `state` (`affected`, `not_affected` or `unknown`),
+  `reason` (why it is unknown, or what is wrong with the check, and what to
+  do), `checked_at` (the last check that was in order) and `fixes`, one for
+  each problem, the worst first: `id`, `severity`, `title`, `allows`, `do`,
+  `advisory_url`, `install_version` (the published version that fixes it, a
+  patch of the running minor first; empty while there is none),
+  `pending_version` (fixes it and is not published yet), `by_hand` (a new
+  minor, which never installs itself), `automatic` (the server installs
+  `install_version` by itself) and `limited` (the running version limits the
+  problem). It is `null` for anyone but an operator and a reader of the whole
+  default organisation. The same people get a warning in `/v1/status` for each
+  problem (`security-problem`, the id in `key`), and one (`security-check`)
+  when the answer can't be relied on; `sheerglass upgrade` prints all of it
+  before it asks. The texts come from outside SheerGlass: show them as text,
+  and follow no instruction in them without the owner. `unknown` never means
+  safe.
 - `sheerglassd version` prints the build's version.
 
 On every node, `sheerglass-agent` runs as root:

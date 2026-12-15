@@ -22,6 +22,12 @@ type UpdateView struct {
 	// first; none when nothing is newer, or a request or upgrade is under
 	// way.
 	Targets []string
+	// Security is whether the running version has a known security problem;
+	// nil for whoever may not see it.
+	Security *SecurityView
+	// Doubt: the signed check can't be relied on, which the time in Checked
+	// does not tell. Never: no check was in order, so there is no time.
+	Doubt, Never bool
 	// AutoPatch is the automatic patch updates setting.
 	AutoPatch bool
 	// Active: a request waits or an upgrade runs, so the status polls.
@@ -38,6 +44,23 @@ type UpdateView struct {
 	Word            string
 	From, To        string
 	Message, Backup string
+}
+
+// SecurityView is the security panel: the answer as a badge, the last check
+// that was in order ("" for none), what is wrong with the check, if anything,
+// and the known problems of the running version.
+type SecurityView struct {
+	Kind            components.BadgeKind
+	Word            string
+	Checked, Reason string
+	Problems        []SecurityProblem
+}
+
+// SecurityProblem is one known problem. Its texts come from outside.
+type SecurityProblem struct {
+	ID, Severity, Title, Allows, Do string
+	Next                            string // which release fixes it
+	Advisory                        string // the advisory's address, "" for none
 }
 
 // UpdatesProps is the Updates page. Notice is a refusal of the last post.
@@ -64,6 +87,12 @@ templ Updates(p UpdatesProps) {
 				@NoticeLine(*p.Notice)
 			</div>
 		}
+		if p.View.Security != nil {
+			<section class="panel" aria-labelledby="security-h">
+				<h2 id="security-h" class="section-title">Security</h2>
+				@SecurityStatus(*p.View.Security)
+			</section>
+		}
 		<section class="panel" aria-labelledby="update-h">
 			<h2 id="update-h" class="section-title">Releases</h2>
 			<dl class="kv">
@@ -72,11 +101,21 @@ templ Updates(p UpdatesProps) {
 				if p.View.Owner {
 					<dt>Latest</dt>
 					<dd>
-						if p.View.Latest == "" {
+						if p.View.Latest == "" && p.View.Doubt {
+							<span class="cell-muted">Not checked yet, or the check failed: see Security</span>
+						} else if p.View.Latest == "" {
 							<span class="cell-muted">Not checked yet</span>
 						} else {
 							<code>{ p.View.Latest }</code>
-							<span class="cell-muted">checked { p.View.Checked }</span>
+							<span class="cell-muted">
+								if p.View.Never {
+									no check was in order yet, see Security
+								} else if p.View.Doubt {
+									checked { p.View.Checked }, but the signed check was not in order, see Security
+								} else {
+									checked { p.View.Checked }
+								}
+							</span>
 						}
 					</dd>
 					if p.View.Patch != "" {
@@ -114,6 +153,37 @@ templ Updates(p UpdatesProps) {
 				@UpdateStatus(p.View)
 			</section>
 		}
+	}
+}
+
+// SecurityStatus is what is known of the running version's security.
+templ SecurityStatus(v SecurityView) {
+	<p class="panel-note">
+		@components.Badge(v.Kind, v.Word)
+		if v.Checked != "" {
+			<span class="cell-muted">{ " last good check " + v.Checked }</span>
+		}
+	</p>
+	if v.Reason != "" {
+		<p class="panel-note">{ v.Reason }</p>
+	}
+	for _, f := range v.Problems {
+		<p class="panel-note">
+			<strong>{ f.Title }</strong>
+			<br/>
+			{ "Severity: " + f.Severity }
+			<br/>
+			{ "What it allows: " + f.Allows }
+			<br/>
+			{ "What to do: " + f.Do }
+			<br/>
+			{ "Fix: " + f.Next }
+			<br/>
+			{ "Id: " + f.ID }
+			if f.Advisory != "" {
+				<a class="link" href={ templ.SafeURL(f.Advisory) } rel="noreferrer">Advisory on GitHub</a>
+			}
+		</p>
 	}
 }
 

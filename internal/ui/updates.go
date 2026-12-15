@@ -2,6 +2,7 @@ package ui
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,14 @@ func updateView(info *api.UpdateInfo, owner bool, now time.Time) pages.UpdateVie
 		v.Latest = info.Latest
 		v.Checked = when(info.CheckedAt)
 	}
+	if info.Security != nil {
+		s := securityView(info.Security, info.Running)
+		v.Security = &s
+		// Doubt must stand beside the time, also when the server's own
+		// check is current: that one is not signed.
+		v.Doubt = info.Security.Reason != "" && release.ValidVersion(info.Running)
+		v.Never = info.CheckedAt.IsZero()
+	}
 	if info.LatestPatch != "" && info.LatestPatch != info.Latest {
 		v.Patch, v.Minor = info.LatestPatch, semver.MajorMinor(info.LatestPatch)
 	}
@@ -77,13 +86,33 @@ func updateView(info *api.UpdateInfo, owner bool, now time.Time) pages.UpdateVie
 		if v.Patch != "" {
 			v.Targets = append(v.Targets, v.Patch)
 		}
+		if info.Security != nil {
+			v.Targets = fixesFirst(info.Security.Fixes, v.Targets)
+		}
 	}
 	return v
 }
 
+// fixesFirst is targets with the versions that fix a known security problem
+// before the others.
+func fixesFirst(fixes []api.SecurityFix, targets []string) []string {
+	var out []string
+	for _, f := range fixes {
+		if f.InstallVersion != "" && !slices.Contains(out, f.InstallVersion) {
+			out = append(out, f.InstallVersion)
+		}
+	}
+	for _, t := range targets {
+		if !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // updatesProps reads the page.
 func (u *UI) updatesProps(r *http.Request, q *request) (pages.UpdatesProps, error) {
-	info, err := u.svc.UpdateInfo(r.Context(), q.sess.Org)
+	info, err := u.svc.UpdateInfo(r.Context(), u.actor(q))
 	if err != nil {
 		return pages.UpdatesProps{}, err
 	}
@@ -102,7 +131,7 @@ func (u *UI) updatesPage(w http.ResponseWriter, r *http.Request, q *request) {
 
 // updatesStatus is the last attempt's fragment, polled while it runs.
 func (u *UI) updatesStatus(w http.ResponseWriter, r *http.Request, q *request) {
-	info, err := u.svc.UpdateInfo(r.Context(), q.sess.Org)
+	info, err := u.svc.UpdateInfo(r.Context(), u.actor(q))
 	if err != nil {
 		internalError(w, err)
 		return

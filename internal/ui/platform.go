@@ -35,7 +35,7 @@ func (u *UI) platformShell(r *http.Request, q *request, title, active string) co
 		l := components.LayoutProps{
 			Title: title, Active: active, Org: "Platform", Account: q.actor.Name,
 			CSRF: q.csrf(), Assets: u.assets, Version: u.version, Operator: true, PlatformOnly: true,
-			Unread: u.unread(r.Context(), q.actor),
+			Unread: u.unread(r.Context(), q.actor), Security: u.securityBanner(r.Context(), q.actor),
 		}
 		// An account that has since become a member of an organisation can
 		// switch into it without signing in again.
@@ -97,6 +97,10 @@ func (u *UI) platformOverviewWith(w http.ResponseWriter, r *http.Request, q *req
 				p.BoxSecretNames = append(p.BoxSecretNames, name)
 			}
 		}
+	}
+	if st := u.security(ctx, q.actor); st != nil {
+		v := securityView(st, u.version)
+		p.Security = &v
 	}
 	if !p.Layout.PlatformOnly {
 		p.UpdateHref = "/settings/updates"

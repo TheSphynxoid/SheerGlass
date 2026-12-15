@@ -53,6 +53,8 @@ const (
 	TokenExpiring     Kind = "token.expiring"
 	ChannelDisabled   Kind = "notify.channel_disabled"
 	UpgradeAvailable  Kind = "upgrade.available"
+	SecurityAffected  Kind = "security.affected"
+	SecurityFixed     Kind = "security.fixed"
 )
 
 type kindInfo struct {
@@ -81,6 +83,9 @@ const window15 = 15 * time.Minute
 // early for it, and so sent every other day.
 const daily = 23 * time.Hour
 
+// weekly is the repeat of security.affected while it holds.
+const weekly = 7 * 24 * time.Hour
+
 var kinds = []Kind{
 	DeployFailed, DeploySucceeded,
 	ServiceDown, ServiceRestarting, ServiceUnhealthy, ServiceRecovered,
@@ -89,6 +94,7 @@ var kinds = []Kind{
 	NodeDown, NodeRecovered,
 	DiskLow, CleanupFailed, CertExpiring,
 	TokenExpiring, ChannelDisabled, UpgradeAvailable,
+	SecurityAffected, SecurityFixed,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -110,6 +116,8 @@ var kindTable = map[Kind]kindInfo{
 	TokenExpiring:     {severity: Info, scope: ScopeOrg, incident: true},
 	ChannelDisabled:   {severity: Warning, scope: ScopeOrg, window: window15},
 	UpgradeAvailable:  {severity: Info, scope: ScopeBox, incident: true},
+	SecurityAffected:  {severity: Critical, scope: ScopeBox, incident: true, window: weekly},
+	SecurityFixed:     {severity: Info, scope: ScopeBox, recovers: []Kind{SecurityAffected}},
 }
 
 // Kinds lists every kind, in the spec's order.
@@ -144,7 +152,7 @@ func (k Kind) Incident() bool { return kindTable[k].incident }
 // two messages of one key (15 minutes; a day for cleanup.failed). For an
 // incident it is how often an
 // open key is sent again: a day for backup.failed, backup.missed,
-// disk.low and cert.expiring, 0 (never,
+// disk.low and cert.expiring, 7 days for security.affected, 0 (never,
 // until it closes and re-opens) for the others. A recovery has none.
 func (k Kind) Window() time.Duration { return kindTable[k].window }
 

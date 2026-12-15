@@ -53,15 +53,21 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 	}
 	c.printLastUpgrade(info.Last)
 	target := to
+	named := ""
 	if target == "" {
+		named = c.printSecurity(info)
 		if info.Latest == "" || semver.Compare(info.Latest, info.Running) <= 0 {
+			if info.Security != nil && info.Security.Reason != "" {
+				fmt.Fprintln(c.Stdout, "no newer release is known, but there may be one: see above")
+				return nil
+			}
 			fmt.Fprintln(c.Stdout, "no newer release is known; the box checks every 6 hours")
 			return nil
 		}
 		target = info.Latest
 	}
 	fmt.Fprintf(c.Stdout, "%s -> %s\n", orDash(info.Running), target)
-	if to == "" && info.LatestPatch != "" && info.LatestPatch != target {
+	if to == "" && info.LatestPatch != "" && info.LatestPatch != target && info.LatestPatch != named {
 		fmt.Fprintf(c.Stdout, "%s is the newest patch of the running %s; to install that instead: sheerglass upgrade --to %s\n",
 			info.LatestPatch, semver.MajorMinor(info.Running), info.LatestPatch)
 	}
@@ -87,6 +93,46 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 		return nil
 	}
 	return c.followUpgrade(ctx, cl, target, prevAt)
+}
+
+// printSecurity says whether the running version has a known security
+// problem, what fixes it, and why the answer can't be relied on, if so. It
+// returns the patch it named with its command, "" for none. An older server
+// sends nothing of it.
+func (c *CLI) printSecurity(info *api.UpdateInfo) (named string) {
+	s := info.Security
+	if s == nil {
+		return ""
+	}
+	say := func(indent, text string) { fmt.Fprintln(c.Stdout, indent+oneLineCell(text)) }
+	for _, f := range s.Fixes {
+		say("", "This server has a known security problem ("+f.Severity+"): "+f.Title)
+		next := f.Next(info.Running)
+		if f.InstallVersion != "" && !f.ByHand {
+			named = f.InstallVersion
+			if info.Latest != f.InstallVersion && !f.Automatic {
+				next = f.InstallVersion + " fixes it without a new minor version: sheerglass upgrade --to " + f.InstallVersion
+				if f.Limited {
+					next = "This version limits the problem, but does not fix it. " + next
+				}
+			}
+		}
+		say("  ", "It allows: "+f.Allows)
+		say("  ", "What to do: "+f.Do)
+		say("  ", next)
+		if f.AdvisoryURL != "" {
+			say("  ", "Advisory: "+f.AdvisoryURL)
+		}
+		say("  ", "Id: "+f.ID)
+	}
+	if s.Reason != "" {
+		if s.State == "affected" {
+			say("", "The check for security problems does not work. "+s.Reason)
+		} else {
+			say("", "It is not known whether this version has a security problem. "+s.Reason)
+		}
+	}
+	return named
 }
 
 // printLastUpgrade shows the last upgrade request's status, if there is one.

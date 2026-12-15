@@ -2377,6 +2377,80 @@
         },
         "type": "object"
       },
+      "SecurityFix": {
+        "description": "SecurityFix is a problem the running version has, and what fixes it.",
+        "properties": {
+          "advisory_url": {
+            "description": "\"\" when there is no advisory",
+            "type": "string"
+          },
+          "allows": {
+            "description": "what an attacker could do",
+            "type": "string"
+          },
+          "automatic": {
+            "description": "the server installs InstallVersion by itself",
+            "type": "boolean"
+          },
+          "by_hand": {
+            "description": "InstallVersion is not a patch of the running minor, so it never installs itself",
+            "type": "boolean"
+          },
+          "do": {
+            "description": "what to do about it",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "install_version": {
+            "description": "the published version that fixes it, of the running minor first; \"\" if none yet",
+            "type": "string"
+          },
+          "limited": {
+            "description": "the running version limits the problem",
+            "type": "boolean"
+          },
+          "pending_version": {
+            "description": "has the fix, and is not published yet",
+            "type": "string"
+          },
+          "severity": {
+            "description": "low, medium, high, critical",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SecurityState": {
+        "description": "SecurityState says whether the running version has a known security problem.",
+        "properties": {
+          "checked_at": {
+            "description": "CheckedAt is the last check that was in order.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "fixes": {
+            "description": "the problems this version has, the worst first",
+            "items": {
+              "$ref": "#/components/schemas/SecurityFix"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "Reason says why the answer is unknown and what to do, or, beside \"affected\", what is wrong with the check.",
+            "type": "string"
+          },
+          "state": {
+            "description": "affected, not_affected, unknown",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SettingView": {
         "description": "SettingView is one platform setting as the CLI and the UI show it: what it is, its default, its value and who set it. Value is null for a secret (Set tells whether one is stored). An unset key, including a Required one, reports source \"default\" with Value equal to Default; clients flag unset required keys with Required && Source == \"default\".",
         "properties": {
@@ -2584,7 +2658,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnJobFailed).",
+            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnSecurityProblem, WarnSecurityCheck, WarnJobFailed).",
             "items": {
               "$ref": "#/components/schemas/Warning"
             },
@@ -2697,6 +2771,10 @@
           },
           "running": {
             "type": "string"
+          },
+          "security": {
+            "$ref": "#/components/schemas/SecurityState",
+            "description": "Security is whether the running version has a known security problem; null for whoever may not see it."
           },
           "stuck": {
             "description": "Stuck: a request file has waited longer than UpdateStuckAfter, so the box's update units no longer pick requests up (most likely systemd's start limit); UpdateStuckHint says how to revive them.",

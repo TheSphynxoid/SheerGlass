@@ -38,7 +38,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, p principa
 
 // Status lists apps with their latest deployment and volume use, nodes
 // with last seen, every resource's backup state and, first, the state of
-// the control plane's own off-box backup; then the warnings: the state not
+// the control plane's own off-box backup; then the warnings: the running
+// version's known security problems (to an operator and the default
+// organisation's readers, never on the public listener), the state not
 // backed up off-box, each failed backup job, each settings group whose
 // latest apply failed, an update available, each job whose latest finished
 // run failed or timed out, each app with a container built by an older
@@ -56,10 +58,21 @@ func (s *Service) Status(ctx context.Context, a Actor) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	if sc.AppSet().All {
-		return s.orgStatus(ctx, sc)
+	all := sc.AppSet().All
+	read := s.appsStatus
+	if all {
+		read = s.orgStatus
 	}
-	return s.appsStatus(ctx, sc)
+	out, err := read(ctx, sc)
+	if err != nil {
+		return Status{}, err
+	}
+	sec, err := s.securityWarnings(ctx, a, all)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(sec, out.Warnings...)
+	return out, nil
 }
 
 // statusApps is Status's apps: sc's, with their latest deployment and

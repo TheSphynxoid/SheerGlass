@@ -52,7 +52,8 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 		if w.Key != "" {
 			msg = w.Key + ": " + msg
 		}
-		fmt.Fprintln(c.Stdout, marked(msg, true))
+		// A security problem's text comes from outside.
+		fmt.Fprintln(c.Stdout, marked(oneLineCell(msg), true))
 	}
 
 	fmt.Fprintln(c.Stdout)

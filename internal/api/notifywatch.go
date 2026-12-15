@@ -23,8 +23,9 @@ import (
 // polling and its return, a service down, restarting or unhealthy and
 // its recovery, a disk filling up (notifyservices.go, from the nodes'
 // reports), a backup that did not run, a token about to
-// expire, the public entry's certificate about to expire, and a newer
-// release. sheerglassd's notification loop calls NotifyWatch every 30
+// expire, the public entry's certificate about to expire, a newer
+// release, and a known security problem of the running version
+// (security.go). sheerglassd's notification loop calls NotifyWatch every 30
 // seconds, before it routes, so what the watcher raises is routed in the
 // same pass.
 //
@@ -141,6 +142,7 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 	run("tokens", tokensEvery, s.watchTokens)
 	run("cert", certEvery, s.watchCert)
 	run("releases", releasesEvery, s.watchReleases)
+	run("security", securityEvery, s.watchSecurity)
 	return errors.Join(errs...)
 }
 

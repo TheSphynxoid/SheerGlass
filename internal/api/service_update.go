@@ -49,6 +49,9 @@ type UpdateInfo struct {
 	Stuck     bool            `json:"stuck"`
 	Last      *upgrade.Status `json:"last"`
 	AutoPatch bool            `json:"auto_patch"`
+	// Security is whether the running version has a known security problem;
+	// null for whoever may not see it.
+	Security *SecurityState `json:"security"`
 }
 
 // UpdateStuckAfter is how long a request file may wait before it counts as
@@ -108,18 +111,26 @@ func readOptional[T any](path string, read func(string) (*T, error)) *T {
 }
 
 // UpdateInfo reports the running version, the releases to offer, a pending
-// request, the last request's status and the automatic patch setting of org.
+// request, the last request's status and the automatic patch setting of a's
+// organisation, and what a may see of the running version's security.
 // Unreadable files are logged and left out; they never fail it.
-func (s *Service) UpdateInfo(ctx context.Context, org string) (*UpdateInfo, error) {
+func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) {
+	org := a.Org
 	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return nil, err
 	}
 	out := &UpdateInfo{Running: s.version, AutoPatch: snap.AutoPatchUpdates}
 	if org != s.settings.DefaultOrg() {
-		return &UpdateInfo{Running: s.version}, nil // updates belong to the default org
+		out = &UpdateInfo{Running: s.version} // updates belong to the default org
+		out.Security, _, err = s.securityFor(ctx, a, true)
+		return out, err
 	}
 	versions, at := s.published(ctx, true)
+	// After the list was read again, so that it names what is out now.
+	if out.Security, _, err = s.securityFor(ctx, a, true); err != nil {
+		return nil, err
+	}
 	out.Latest, out.LatestPatch, out.CheckedAt = newestRelease(versions), newestPatch(s.version, versions), at
 	out.Last = readOptional(s.updatePaths.Status, upgrade.ReadStatus)
 	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
@@ -342,7 +353,7 @@ func (s *Service) updateWarning(org string) []Warning {
 }
 
 func (s *Server) handleUpdateInfo(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.UpdateInfo(r.Context(), p.org)
+	out, err := s.UpdateInfo(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
