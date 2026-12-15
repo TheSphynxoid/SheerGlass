@@ -41,6 +41,10 @@ type ScopeChoice struct {
 	Name, Hint string
 }
 
+// PersonalTokenLine says, in plain words, what an agent holding a
+// person's own token is (Q-B): the Tokens page and the consent page show it.
+const PersonalTokenLine = "An agent holding this token is you: no modes, no approvals. Give an agent its own access instead."
+
 // ExpiryChoice is how long a new token may live.
 type ExpiryChoice struct {
 	Seconds, Label string
@@ -97,6 +101,7 @@ templ Tokens(p TokensProps) {
 					@components.CopyBox(p.New.Token)
 				</div>
 			}
+			<p class="panel-note">{ PersonalTokenLine }</p>
 			if len(p.Rows) == 0 {
 				<p class="panel-note">No token yet.</p>
 			} else {
@@ -257,6 +262,7 @@ templ newTokenDialog(p TokensProps) {
 		<form class="dialog-form" method="post" action="/tokens">
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
 			<p class="modal-note">A token acts with your role in this organisation, limited to the scopes and apps you tick. It is shown once, on this page.</p>
+			<p class="modal-note"><b>{ PersonalTokenLine }</b></p>
 			<label class="field">
 				<span class="label">Name</span>
 				<input class="input" type="text" name="name" required maxlength="64" autocomplete="off"/>

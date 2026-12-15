@@ -170,6 +170,12 @@ type CLI struct {
 	Version string
 	// Sleep waits between agent sign-in polls (nil: a timer).
 	Sleep func(context.Context, time.Duration) error
+	// Getenv reads the environment (nil: os.Getenv), to tell an agent's.
+	Getenv func(string) string
+
+	// agentEnvWarned: the agent environment warning was printed for this
+	// command.
+	agentEnvWarned bool
 
 	// jsonErrors prints a failure as JSON (the command line has --json).
 	jsonErrors bool
@@ -203,6 +209,7 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	c.jsonErrors = wantsJSON(args[1:])
+	c.agentEnvWarned = false
 	return c.exitCode(c.dispatch(ctx, args[0], args[1:]))
 }
 
@@ -437,6 +444,7 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.hintAgentEnv(cl, tf)
 	if tf.agent() {
 		// An agent's request may be held for a person's approval: say where
 		// to approve it (on stderr, never stdout) and wait for the answer.

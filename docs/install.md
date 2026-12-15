@@ -1692,6 +1692,31 @@ changing records only: see "Rename or move an app" in
     moved app still runs on (a second postgres on the same data
     directory), and its backups and restores at that app's snapshots.
 
+**Upgrading to v0.21.0 (one agent identity, careful mode).** v0.21.0 is a
+minor release with a migration (0023). It changes what existing agents
+may do; people and integration tokens are unchanged:
+
+- **Every existing agent access is now careful.** Each one becomes an
+  agent access in careful mode, labelled with its client's name and
+  marked "set by the upgrade" on the Tokens page. Every write an agent
+  makes waits for the person's approval, including writes no rule held
+  before. Plans and dry runs still run at once. Approving the agent again
+  replaces the row.
+- **Some calls are never an agent's**, whatever is approved: revealing a
+  secret's value, copying files out, deleting an organisation or a DNS
+  record, changing an agent's mode, making an agent token. Pipe a secret
+  instead of revealing it.
+- **Rolling back ends every agent's access.** The migration moves agent
+  grants to a new table and empties the old one, and `sheerglass rollback`
+  from v0.21.0 to an earlier release empties them in the restored
+  snapshot too, with the agents' tokens. The earlier release then refuses
+  every agent token; each person approves their agent again after
+  re-upgrading. An agent approved on the earlier release after a rollback
+  is refused once v0.21.0 is back.
+- **Two CLI agents of one person no longer replace each other** when they
+  have different labels (`login --agent --name`). A new approval replaces
+  only the access of the same person, organisation, client and label.
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.

@@ -946,6 +946,22 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
 
 ### Agent access
 
+**Agent access: one identity for every door.** However an agent gets in
+(`login --agent`, any OAuth client, or a pasted agent token from
+`tokens create --agent` or the Tokens page), it holds one *agent access*:
+a row the person approved, with a label, the scopes and apps they ticked,
+and a mode (careful in this release: every write waits for the person).
+Every agent request passes the same gate, and revoking the row ends every
+token it issued. A person's own token is not an agent access. An agent
+holding this token is you: no modes, no approvals. Give an agent its own
+access instead. When the CLI runs inside an agent's environment
+(`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `GEMINI_CLI` or
+`CURSOR_AGENT` set) with a person's token, it warns once per command on
+stderr (`warning: an agent environment is using your own token: ...`) and
+sends `Sheerglass-Agent-Env: suspected`; the server then adds
+`"agent_env": "suspected"` to every audit entry that request writes. An
+agent's or an integration's request never gets the mark.
+
 An agent gets access without a person's password: the agent runs
 `login --agent`, the person approves a code in a browser, and the agent
 holds a token that acts as that person, limited to what they approved.

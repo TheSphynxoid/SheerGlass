@@ -65,6 +65,16 @@ func WithAgent(ctx context.Context, clientID, clientName, grantID, label, mode s
 	return context.WithValue(ctx, agentKey{}, agentInfo{clientID, clientName, grantID, label, mode})
 }
 
+type agentEnvKey struct{}
+
+// WithAgentEnvHint returns ctx marking a person's request as sent from what
+// looks like an agent's environment (the CLI found one and said so): Append
+// adds "agent_env": "suspected" to the entry's Data. The caller sets it for
+// a person's request only, never an agent's or an integration's.
+func WithAgentEnvHint(ctx context.Context) context.Context {
+	return context.WithValue(ctx, agentEnvKey{}, true)
+}
+
 // DerivedSource derives the source of an entry from its actor: owner is the
 // CLI, node:<name> an agent, anything else the system.
 func DerivedSource(actor string) string {
@@ -186,6 +196,14 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 		}
 		data["client_id"], data["client_name"], data["grant"] = ag.clientID, ag.clientName, ag.grant
 		data["agent_label"], data["mode"] = ag.label, ag.mode
+		e.Data = data
+	}
+	if hint, _ := ctx.Value(agentEnvKey{}).(bool); hint {
+		data := make(map[string]any, len(e.Data)+1)
+		for k, v := range e.Data {
+			data[k] = v
+		}
+		data["agent_env"] = "suspected"
 		e.Data = data
 	}
 	if e.Data == nil {

@@ -54,7 +54,26 @@ type Client struct {
 	ApprovalWait io.Writer
 	// ApprovalPoll is how often the wait asks; 3 seconds when zero.
 	ApprovalPoll time.Duration
+	// Header, if set, is sent on every request (the CLI's agent
+	// environment hint).
+	Header http.Header
 }
+
+// setHeaders copies c.Header onto req.
+func (c *Client) setHeaders(req *http.Request) {
+	for k, vs := range c.Header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+}
+
+// AgentEnvHeader is the header the CLI sends, with AgentEnvSuspected, when
+// an agent's environment uses a person's token.
+const (
+	AgentEnvHeader    = "Sheerglass-Agent-Env"
+	AgentEnvSuspected = "suspected"
+)
 
 // NewClient returns a Client for baseURL (e.g. "http://100.64.0.1:7700").
 func NewClient(baseURL, token string) *Client {
@@ -154,6 +173,7 @@ func (c *Client) send(ctx context.Context, method, path, token string, payload [
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {
+		c.setHeaders(req)
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if approval != "" {
@@ -409,6 +429,7 @@ func (c *Client) Logs(ctx context.Context, app, service string, since time.Durat
 	if err != nil {
 		return nil, err
 	}
+	c.setHeaders(req)
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -859,6 +880,7 @@ func (c *Client) AppendRunOutput(ctx context.Context, nodeID, id string, offset 
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	c.setHeaders(req)
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -900,6 +922,7 @@ func (c *Client) CopyOut(ctx context.Context, app, volume, path string, max int6
 		if err != nil {
 			return nil, "", err
 		}
+		c.setHeaders(req)
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 		if approval != "" {
 			req.Header.Set("Approval", approval)
@@ -970,6 +993,7 @@ func (c *Client) postNodeAnswer(ctx context.Context, path string, headers map[st
 		return err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	c.setHeaders(req)
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	for k, v := range headers {
 		req.Header.Set(k, v)

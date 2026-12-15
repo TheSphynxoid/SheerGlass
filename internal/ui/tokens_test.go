@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
 // putUIGrant gives account a grant in the fixture's organisation, with an
@@ -270,7 +271,7 @@ func TestAgentTokenFormShowsTokenOnce(t *testing.T) {
 	f := newUIFixture(t)
 	f.signIn(t)
 	page := f.pageText(t, f.client, "/tokens")
-	for _, want := range []string{`action="/tokens/agent"`, "Agent token", "8 hours"} {
+	for _, want := range []string{`action="/tokens/agent"`, "Agent token", "8 hours", pages.PersonalTokenLine} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the tokens page lacks %q", want)
 		}

@@ -56,7 +56,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.url, h.tokenFile = hs.URL, tokenFile
 	h.cli = &CLI{Stdin: strings.NewReader(""), Stdout: h.stdout, Stderr: h.stderr, Runner: h.runner,
-		ConfigPath: cfg, PollInterval: time.Millisecond}
+		ConfigPath: cfg, PollInterval: time.Millisecond, Getenv: func(string) string { return "" }}
 	return h
 }
 
