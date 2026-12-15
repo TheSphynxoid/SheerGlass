@@ -93,9 +93,11 @@ A second job, the only one that sees the signing key, starts once the owner
 approves. It runs nothing that the build made, because a bad test or dependency
 there could otherwise take the key: it builds the release tool from the tag
 before it fetches the build, unpacks that outside the checkout and takes the
-release's files by name (`TestSigningJobRunsNothingFromTheBuild`). It compares
-the notice with the commit's and checks the rules again, with the tags of that
-moment. Then it signs `SHA256SUMS`, checks the whole signature chain against the
+release's files by name (`TestSigningJobRunsNothingFromTheBuild`). It keeps the
+tool's hash from before the fetch and checks it before the tool first runs and
+again before it gets the key. It compares the notice with the commit's, checks
+that the tag still points to the commit it signs, and checks the rules again,
+with the tags of that moment. Then it signs `SHA256SUMS`, checks the whole signature chain against the
 built-in root keys (`releasesign verify`), and publishes the GitHub Release (`gh
 release create`; notes from the tag's row in the table above, or "Release
 <tag>" if there is none).

@@ -57,9 +57,14 @@ jobs:
           cache: false
       # The build job ran every test and dependency, so nothing it made is
       # run in this job, which holds the key. The tool is built before the
-      # artifact is there, and the artifact stays out of the checkout.
+      # artifact is there, and the artifact stays out of the checkout and of
+      # the tool's folder. The tool's hash is checked again before it runs.
       - name: Build the release tool
-        run: go build -o "$RUNNER_TEMP/releasesign" ./tools/releasesign
+        id: tool
+        run: |
+          mkdir "$RUNNER_TEMP/tool"
+          go build -o "$RUNNER_TEMP/tool/releasesign" ./tools/releasesign
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/tool/releasesign" | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -84,22 +89,32 @@ jobs:
       - name: The notice is the tag's own
         run: git show "$GITHUB_SHA:release/security.json" | cmp - dist/security-notice.json
       # The approval can come days after the build, and a newer release or
-      # list in between. This job starts after it and has fetched the tags.
+      # list in between, and the tag can have moved. This job starts after it
+      # and has fetched the tags. Of an annotated tag, the last line that
+      # ls-remote prints is the commit.
       - name: Check the rules again
+        env:
+          TOOL_SHA256: ${{ steps.tool.outputs.sha256 }}
         run: |
-          "$RUNNER_TEMP/releasesign" patch-rule --tag "$GITHUB_REF_NAME"
-          "$RUNNER_TEMP/releasesign" branch-rule --tag "$GITHUB_REF_NAME"
-          "$RUNNER_TEMP/releasesign" notice-rule --tag "$GITHUB_REF_NAME"
+          echo "$TOOL_SHA256  $RUNNER_TEMP/tool/releasesign" | sha256sum -c -
+          at=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | tail -n 1 | cut -f 1)
+          test "$at" = "$GITHUB_SHA"
+          "$RUNNER_TEMP/tool/releasesign" patch-rule --tag "$GITHUB_REF_NAME"
+          "$RUNNER_TEMP/tool/releasesign" branch-rule --tag "$GITHUB_REF_NAME"
+          "$RUNNER_TEMP/tool/releasesign" notice-rule --tag "$GITHUB_REF_NAME"
       - name: Sign
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: '"$RUNNER_TEMP/releasesign" sign --key-env RELEASE_SIGNING_KEY dist/SHA256SUMS'
+          TOOL_SHA256: ${{ steps.tool.outputs.sha256 }}
+        run: |
+          echo "$TOOL_SHA256  $RUNNER_TEMP/tool/releasesign" | sha256sum -c -
+          "$RUNNER_TEMP/tool/releasesign" sign --key-env RELEASE_SIGNING_KEY dist/SHA256SUMS
       - name: Verify the signature chain
-        run: '"$RUNNER_TEMP/releasesign" verify --dir dist --version "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"'
+        run: '"$RUNNER_TEMP/tool/releasesign" verify --dir dist --version "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"'
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         # A patch of an older minor must not become GitHub's "Latest".
         run: |
-          latest=$("$RUNNER_TEMP/releasesign" is-latest --tag "$GITHUB_REF_NAME")
+          latest=$("$RUNNER_TEMP/tool/releasesign" is-latest --tag "$GITHUB_REF_NAME")
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest="$latest" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
