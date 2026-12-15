@@ -406,3 +406,184 @@ func TestDeleteOrgTakesCIRows(t *testing.T) {
 		}
 	}
 }
+
+// TestRenameOnlyPinned: RenameCIRuleRepo changes nothing on an unpinned
+// rule (it matches by that name) and returns nil; on a pinned one it sets
+// the shown name.
+func TestRenameOnlyPinned(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	before, err := sc.PutCIRule(ctx, ciRule("r1", "deploy-shop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.RenameCIRuleRepo(ctx, "r1", "evil/shop"); err != nil {
+		t.Fatalf("rename of an unpinned rule: %v, want nil", err)
+	}
+	if got, _ := sc.CIRule(ctx, "r1"); !reflect.DeepEqual(got, before) {
+		t.Errorf("rename changed an unpinned rule: %+v, was %+v", got, before)
+	}
+	if err := sc.PinCIRule(ctx, "r1", "acme/shop", "111", "222"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.RenameCIRuleRepo(ctx, "r1", "acme/store"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := sc.CIRule(ctx, "r1"); got.Repository != "acme/store" {
+		t.Errorf("pinned rule after the rename: %q, want acme/store", got.Repository)
+	}
+}
+
+// TestPutCIRuleKeepsPin: a rule with one of its IDs is refused; a put
+// with no IDs keeps the stored pin; a put with both replaces it.
+func TestPutCIRuleKeepsPin(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	for _, half := range []CIRule{ciRule("h1", "half-1"), ciRule("h2", "half-2")} {
+		if half.ID == "h1" {
+			half.RepositoryID = "111"
+		} else {
+			half.OwnerID = "222"
+		}
+		if _, err := sc.PutCIRule(ctx, half); err == nil {
+			t.Errorf("rule %s with one ID: accepted", half.ID)
+		}
+		if _, err := sc.CIRule(ctx, half.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("rule %s with one ID stored: %v", half.ID, err)
+		}
+	}
+	r := ciRule("r1", "deploy-shop")
+	if _, err := sc.PutCIRule(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.PinCIRule(ctx, "r1", "acme/shop", "111", "222"); err != nil {
+		t.Fatal(err)
+	}
+	r.Refs = []string{"refs/heads/release"}
+	got, err := sc.PutCIRule(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RepositoryID != "111" || got.OwnerID != "222" || !slices.Equal(got.Refs, r.Refs) {
+		t.Errorf("put with no IDs over a pinned rule = %+v; want IDs 111/222 kept, new refs", got)
+	}
+	r.RepositoryID, r.OwnerID = "333", "444"
+	if got, err = sc.PutCIRule(ctx, r); err != nil || got.RepositoryID != "333" || got.OwnerID != "444" {
+		t.Errorf("put with both IDs = %+v, %v; want 333/444", got, err)
+	}
+	half := r
+	half.RepositoryID, half.OwnerID = "", "555"
+	if _, err := sc.PutCIRule(ctx, half); err == nil {
+		t.Errorf("update with one ID: accepted")
+	}
+	if got, _ := sc.CIRule(ctx, "r1"); got.RepositoryID != "333" || got.OwnerID != "444" {
+		t.Errorf("after the refused update: %+v; want 333/444", got)
+	}
+}
+
+// TestPutCIRuleDefaults: zero fields take Ruling 19's defaults; given
+// ones are kept, and Enabled is as given.
+func TestPutCIRuleDefaults(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	r := ciRule("r1", "deploy-shop")
+	r.Events, r.MaxPerHour, r.Mode, r.Issuer, r.Enabled = nil, 0, "", "", false
+	got, err := sc.PutCIRule(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Events, []string{"push", "workflow_dispatch", "release"}) || got.MaxPerHour != 30 ||
+		got.Mode != CIModeImages || got.Issuer != "https://token.actions.githubusercontent.com" || got.Enabled {
+		t.Errorf("defaults = events %v, max %d, mode %q, issuer %q, enabled %v", got.Events, got.MaxPerHour, got.Mode, got.Issuer, got.Enabled)
+	}
+	r.Events, r.MaxPerHour, r.Mode, r.Issuer = []string{}, 5, CIModeSpec, "https://example.test"
+	got, err = sc.PutCIRule(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Events, []string{"push", "workflow_dispatch", "release"}) || got.MaxPerHour != 5 ||
+		got.Mode != CIModeSpec || got.Issuer != "https://example.test" {
+		t.Errorf("given fields = events %v, max %d, mode %q, issuer %q", got.Events, got.MaxPerHour, got.Mode, got.Issuer)
+	}
+}
+
+// TestPinSetsUpdatedAt: a pin records when the rule changed.
+func TestPinSetsUpdatedAt(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	r, err := sc.PutCIRule(ctx, ciRule("r1", "deploy-shop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.PinCIRule(ctx, "r1", "acme/shop", "111", "222"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := sc.CIRule(ctx, "r1"); !got.UpdatedAt.After(r.UpdatedAt) {
+		t.Errorf("updated at %v after the pin, want after %v", got.UpdatedAt, r.UpdatedAt)
+	}
+}
+
+// TestPutCIDeployTakenIDOutOfScope: an id another app's deploy holds,
+// whether inside the handle or not, is ErrOutOfScope, never a store error.
+func TestPutCIDeployTakenIDOutOfScope(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	shop, err := sc.EnsureApp(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blog, err := sc.EnsureApp(ctx, "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.PutCIDeploy(ctx, ciDeploy("c1", shop.ID, CIQueued, 10)); err != nil {
+		t.Fatal(err)
+	}
+	moved := ciDeploy("c1", blog.ID, CIQueued, 10)
+	moved.FollowHash = "fh-moved"
+	if err := sc.PutCIDeploy(ctx, moved); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("c1 written as blog's: %v, want ErrOutOfScope", err)
+	}
+	onBlog := s.For(NewScope("o1", AppSet{IDs: []string{blog.ID}}))
+	if err := onBlog.PutCIDeploy(ctx, moved); !errors.Is(err, ErrOutOfScope) {
+		t.Errorf("a handle on blog writing shop's c1 id: %v, want ErrOutOfScope", err)
+	}
+	if got, _ := sc.CIDeploy(ctx, "c1"); got.AppID != shop.ID || got.FollowHash != "fh-c1" {
+		t.Errorf("c1 = %+v; want shop's, unchanged", got)
+	}
+}
+
+// TestCIZeroTimes: a zero time reads as the store's zero (0), as every
+// other stored time: a deploy with no follow handle expiry is never
+// followed, and a zero since counts every deploy.
+func TestCIZeroTimes(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	shop, err := sc.EnsureApp(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := ciDeploy("c1", shop.ID, CIQueued, 10)
+	d.FollowUntil = time.Time{}
+	if err := sc.PutCIDeploy(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CIDeployByFollow(ctx, "fh-c1", time.Time{}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("CIDeployByFollow of a handle with no expiry at the zero time: %v, want ErrNotFound", err)
+	}
+	if n, err := sc.CountCIDeploys(ctx, "r1", time.Time{}); err != nil || n != 1 {
+		t.Errorf("CountCIDeploys(r1, zero) = %d, %v; want 1", n, err)
+	}
+	if err := s.SpendJTI(ctx, "h0", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.SweepJTI(ctx, time.Time{}); err != nil || n != 0 {
+		t.Errorf("SweepJTI(zero) = %d, %v; want 0", n, err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -41,6 +42,15 @@ const (
 	CIModeImages = "images"
 	CIModeSpec   = "spec"
 )
+
+// A rule's defaults (Ruling 19), taken by PutCIRule where a field is zero.
+const (
+	CIDefaultIssuer     = "https://token.actions.githubusercontent.com"
+	CIDefaultMaxPerHour = 30
+)
+
+// CIDefaultEvents returns the events a rule allows when it names none.
+func CIDefaultEvents() []string { return []string{"push", "workflow_dispatch", "release"} }
 
 // CIDeploy is one accepted (or held) CI deploy of an app: its place in the
 // app's queue, and what its follow handle reads.
@@ -158,9 +168,30 @@ func (sc *Scoped) CIRule(ctx context.Context, id string) (CIRule, error) {
 // LastUsedAt (TouchCIRule's), and its version rises by one. r.Version is
 // ignored. A name another rule of the organisation holds is ErrExists, and
 // nothing changes.
+//
+// RepositoryID and OwnerID are given together or not at all (one alone is
+// refused). An update that gives none keeps the stored pin; one that gives
+// both replaces it. Zero Events, MaxPerHour, Mode and Issuer take the
+// defaults (CIDefaultEvents, CIDefaultMaxPerHour, CIModeImages,
+// CIDefaultIssuer); Enabled is stored as given.
 func (sc *Scoped) PutCIRule(ctx context.Context, r CIRule) (CIRule, error) {
 	if r.ID == "" || r.Name == "" {
 		return CIRule{}, errors.New("store: a CI rule needs an id and a name")
+	}
+	if (r.RepositoryID == "") != (r.OwnerID == "") {
+		return CIRule{}, errors.New("store: a CI rule's RepositoryID and OwnerID are set together or not at all")
+	}
+	if len(r.Events) == 0 {
+		r.Events = CIDefaultEvents()
+	}
+	if r.MaxPerHour == 0 {
+		r.MaxPerHour = CIDefaultMaxPerHour
+	}
+	if r.Mode == "" {
+		r.Mode = CIModeImages
+	}
+	if r.Issuer == "" {
+		r.Issuer = CIDefaultIssuer
 	}
 	refs, err := jsonList(r.Refs)
 	if err != nil {
@@ -198,7 +229,9 @@ func (sc *Scoped) PutCIRule(ctx context.Context, r CIRule) (CIRule, error) {
 			return fmt.Errorf("%w: CI rule name %q", ErrExists, r.Name)
 		}
 		res, err := tx.Q().ExecContext(ctx, `UPDATE ci_rules SET name=@name, version=version+1, issuer=@issuer,
-			repository=@repository, repository_id=@repository_id, owner_id=@owner_id, refs=@refs, workflow=@workflow,
+			repository=@repository,
+			repository_id=CASE WHEN @repository_id='' THEN repository_id ELSE @repository_id END,
+			owner_id=CASE WHEN @owner_id='' THEN owner_id ELSE @owner_id END, refs=@refs, workflow=@workflow,
 			environment=@environment, job_workflow_ref=@job_workflow_ref, job_workflow_sha=@job_workflow_sha, events=@events,
 			self_hosted=@self_hosted, all_apps=@all_apps, app_ids=@app_ids, mode=@mode, image_sources=@image_sources,
 			max_per_hour=@max_per_hour, expires_at=@expires_at, enabled=@enabled, disabled_reason=@disabled_reason,
@@ -252,15 +285,15 @@ func oneRow(res sql.Result) error {
 // PinCIRule pins an unpinned rule to a repository's IDs (and sets its
 // shown name), raising its version. A rule already pinned is left as it
 // is, whatever the IDs: nil, and nothing changes. An unknown rule is
-// ErrNotFound.
+// ErrNotFound. A pin sets the rule's updated_at to the store's clock.
 func (sc *Scoped) PinCIRule(ctx context.Context, id, repository, repoID, ownerID string) error {
 	if repoID == "" || ownerID == "" {
 		return errors.New("store: a pin needs a repository id and an owner id")
 	}
 	return sc.Tx(ctx, func(tx *Scoped) error {
 		res, err := tx.Q().ExecContext(ctx, `UPDATE ci_rules SET repository=@repository, repository_id=@repository_id,
-			owner_id=@owner_id, version=version+1 WHERE org_id=@sg_org AND id=@id AND repository_id='' AND owner_id=''`,
-			sql.Named("repository", repository), sql.Named("repository_id", repoID), sql.Named("owner_id", ownerID), sql.Named("id", id))
+			owner_id=@owner_id, version=version+1, updated_at=@at WHERE org_id=@sg_org AND id=@id AND repository_id='' AND owner_id=''`,
+			sql.Named("at", time.Now().UnixNano()), sql.Named("repository", repository), sql.Named("repository_id", repoID), sql.Named("owner_id", ownerID), sql.Named("id", id))
 		if err != nil {
 			return err
 		}
@@ -272,16 +305,23 @@ func (sc *Scoped) PinCIRule(ctx context.Context, id, repository, repoID, ownerID
 	})
 }
 
-// RenameCIRuleRepo sets a rule's shown repository name, and nothing else:
-// a pinned rule matches by its IDs, so its version stays. An unknown rule
-// is ErrNotFound.
+// RenameCIRuleRepo sets a pinned rule's shown repository name, and nothing
+// else: a pinned rule matches by its IDs, so its version stays. An
+// unpinned rule matches by that name, so it is left as it is: nil, and
+// nothing changes. An unknown rule is ErrNotFound.
 func (sc *Scoped) RenameCIRuleRepo(ctx context.Context, id, repository string) error {
-	res, err := sc.Q().ExecContext(ctx, `UPDATE ci_rules SET repository=@repository WHERE org_id=@sg_org AND id=@id`,
-		sql.Named("repository", repository), sql.Named("id", id))
-	if err != nil {
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		res, err := tx.Q().ExecContext(ctx, `UPDATE ci_rules SET repository=@repository
+			WHERE org_id=@sg_org AND id=@id AND repository_id<>''`, sql.Named("repository", repository), sql.Named("id", id))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		_, err = tx.CIRule(ctx, id)
 		return err
-	}
-	return oneRow(res)
+	})
 }
 
 // TouchCIRule records that a rule matched at at. An unknown rule is
@@ -341,7 +381,8 @@ func jsonDoc(b []byte) string {
 // takes every field of d but its organisation, app and CreatedAt; a new
 // one must name an app of the handle's (ErrOutOfScope otherwise). d.OrgID
 // is the handle's, or "" for it. An existing deploy keeps its app: d
-// written under another app is refused.
+// written under another app, or over an id the handle does not reach, is
+// ErrOutOfScope.
 func (sc *Scoped) PutCIDeploy(ctx context.Context, d CIDeploy) error {
 	if d.OrgID != "" && d.OrgID != sc.Org() {
 		return fmt.Errorf("%w: a CI deploy of another organisation", ErrOutOfScope)
@@ -378,6 +419,10 @@ func (sc *Scoped) PutCIDeploy(ctx context.Context, d CIDeploy) error {
 			request,provenance,error,follow_hash,follow_until,created_at,updated_at)
 			VALUES(@sg_org,@id,@app_id,@app,@rule_id,@rule_name,@state,@hold_id,@deployment_id,@request,@provenance,@error,
 			@follow_hash,@follow_until,@created_at,@updated_at)`, args...)
+		if isUnique(err) && strings.Contains(err.Error(), "ci_deploys.org_id, ci_deploys.id") {
+			// The id is another app's deploy (one the UPDATE did not reach).
+			return fmt.Errorf("%w: a CI deploy id another app holds", ErrOutOfScope)
+		}
 		return err
 	})
 }
@@ -444,7 +489,7 @@ func (sc *Scoped) CountCIDeploys(ctx context.Context, ruleID string, since time.
 	var n int
 	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM ci_deploys WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
 		AND rule_id=@rule AND created_at>=@since AND NOT (state='failed' AND deployment_id='')`,
-		sql.Named("rule", ruleID), sql.Named("since", since.UnixNano())).Scan(&n)
+		sql.Named("rule", ruleID), sql.Named("since", ts(since))).Scan(&n)
 	return n, err
 }
 
@@ -492,7 +537,7 @@ func (s *Store) SpendJTI(ctx context.Context, hash string, expires time.Time) er
 // SweepJTI forgets the spent token ids that expired before now (their
 // tokens are refused by their expiry) and returns how many.
 func (s *Store) SweepJTI(ctx context.Context, now time.Time) (int, error) {
-	return s.execCount(ctx, `DELETE FROM ci_jti WHERE expires_at<?`, now.UnixNano())
+	return s.execCount(ctx, `DELETE FROM ci_jti WHERE expires_at<?`, ts(now))
 }
 
 // CIDeployByFollow returns the CI deploy whose follow handle hashes to
@@ -503,7 +548,7 @@ func (s *Store) CIDeployByFollow(ctx context.Context, hash string, now time.Time
 		return CIDeploy{}, ErrNotFound
 	}
 	d, err := scanCIDeploy(s.q.QueryRowContext(ctx, `SELECT `+ciDeployCols+` FROM ci_deploys WHERE follow_hash=? AND follow_until>?`,
-		hash, now.UnixNano()))
+		hash, ts(now)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return CIDeploy{}, ErrNotFound
 	}

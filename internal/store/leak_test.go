@@ -549,8 +549,9 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(err2, o2), res(errx, x)}
 		},
 		"PutCIRule": func(sc *Scoped) []result {
-			// o2's rule's id, and rule-x: o1's rows only.
-			n, errn := sc.PutCIRule(ctx, CIRule{ID: "rule-o2", Name: "new-ci-rule", Issuer: "i", Repository: "acme/new", Workflow: "w", CreatedBy: "x"})
+			// A new rule (an id no later fixture names, so theirs on
+			// rule-o2 still aim at o2's row), and rule-x: o1's rows only.
+			n, errn := sc.PutCIRule(ctx, CIRule{ID: "new-ci-rule-id", Name: "new-ci-rule", Issuer: "i", Repository: "acme/new", Workflow: "w", CreatedBy: "x"})
 			x, errx := sc.PutCIRule(ctx, CIRule{ID: "rule-x", Name: "new-ci-rule-x", Issuer: "i", Repository: "acme/new", Workflow: "w", CreatedBy: "x"})
 			return []result{res(errn, n), res(errx, x)}
 		},
