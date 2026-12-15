@@ -95,7 +95,7 @@ func TestAllUnits(t *testing.T) {
 	has(UpdateService, "Type=oneshot", "User=root", "ExecStart=/usr/local/bin/sheerglassd upgrade --request",
 		"StateDirectory=sheerglass-update", "StateDirectoryMode=0755", "TimeoutStartSec=60min",
 		"StartLimitIntervalSec=10min", "StartLimitBurst=10")
-	has(CheckTimer, "OnBootSec=10min", "OnUnitActiveSec=1d", "RandomizedDelaySec=1h",
+	has(CheckTimer, "OnBootSec=10min", "OnUnitActiveSec=6h", "RandomizedDelaySec=1h",
 		"Unit=sheerglass-update-check.service", "WantedBy=timers.target")
 	// PathChanged would miss a request written while the path unit was down.
 	if strings.Contains(byName[UpdatePath], "PathChanged=") {

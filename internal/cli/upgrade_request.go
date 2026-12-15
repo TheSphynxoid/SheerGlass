@@ -55,7 +55,7 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 	target := to
 	if target == "" {
 		if info.Latest == "" || semver.Compare(info.Latest, info.Running) <= 0 {
-			fmt.Fprintln(c.Stdout, "no newer release is known; the box checks daily")
+			fmt.Fprintln(c.Stdout, "no newer release is known; the box checks every 6 hours")
 			return nil
 		}
 		target = info.Latest

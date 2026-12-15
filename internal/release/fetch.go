@@ -14,8 +14,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/mod/semver"
 )
@@ -27,9 +29,15 @@ var (
 	maxAPI       int64 = 16 << 20 // JSON documents from the GitHub API
 	fetchTimeout       = 15 * time.Minute
 	idleTimeout        = 60 * time.Second
+	// The regular check reads the list of releases and then up to three
+	// notices, and its unit is stopped after 15 minutes.
+	listTimeout   = 5 * time.Minute
+	noticeTimeout = 2 * time.Minute
 )
 
 const maxErrBody = 200
+
+var errTooLarge = errors.New("response is larger than the limit")
 
 // Source is a GitHub repository that publishes signed releases.
 type Source struct {
@@ -55,34 +63,187 @@ type ghRelease struct {
 
 var metaNames = []string{"signing-keys.pub", "signing-keys.pub.sig", "SHA256SUMS", "SHA256SUMS.sig", "release.json"}
 
+// MaxVersions is the most releases Versions returns: one page of the API.
+const MaxVersions = 100
+
+// maxVersionLen is far above a real version; ValidVersion has no limit.
+const maxVersionLen = 64
+
 // Latest returns the highest valid, published, non-prerelease version.
 func (s Source) Latest(ctx context.Context) (string, error) {
-	if err := s.check(); err != nil {
+	vs, err := s.Versions(ctx)
+	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	return vs[0], nil
+}
+
+// Versions returns the published releases, the highest version first: of the
+// 100 published last, those that are no draft or pre-release and whose tag is
+// a version. There is at least one, or an error. The list is not signed.
+func (s Source) Versions(ctx context.Context) ([]string, error) {
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
-	b, err := s.get(ctx, "/repos/"+s.Repo+"/releases?per_page=100", "application/vnd.github+json", maxAPI)
+	b, err := s.get(ctx, fmt.Sprintf("/repos/%s/releases?per_page=%d", s.Repo, MaxVersions), "application/vnd.github+json", maxAPI)
 	if err != nil {
-		return "", s.scrub(err)
+		return nil, s.scrub(err)
 	}
 	var rels []ghRelease
 	if err := json.Unmarshal(b, &rels); err != nil {
-		return "", errors.New("release list is not valid JSON")
+		return nil, errors.New("release list is not valid JSON")
 	}
-	best := ""
+	var vs []string
 	for _, r := range rels {
-		if r.Draft || r.Prerelease || !ValidVersion(r.Tag) {
-			continue
-		}
-		if best == "" || semver.Compare(r.Tag, best) > 0 {
-			best = r.Tag
+		if !r.Draft && !r.Prerelease && len(r.Tag) <= maxVersionLen && ValidVersion(r.Tag) {
+			vs = append(vs, r.Tag)
 		}
 	}
-	if best == "" {
-		return "", errors.New("no published release found")
+	if len(vs) == 0 {
+		return nil, errors.New("no published release found")
 	}
-	return best, nil
+	slices.SortFunc(vs, func(a, b string) int { return semver.Compare(b, a) })
+	vs = slices.Compact(vs)
+	return vs[:min(len(vs), MaxVersions)], nil
+}
+
+// noticeAsset is the security notice in a release.
+const noticeAsset = "security-notice.json"
+
+// Why FetchNotice returned no list. With any other error it could not find
+// out (no connection, an error answer, a timeout).
+var (
+	// ErrNoNotice: the release's own signed files say that it was published
+	// without a list.
+	ErrNoNotice = errors.New("the release was published without a security notice")
+	// ErrNotVerified: the release is not what its keys signed. A file is
+	// changed, missing, too large, or from another release.
+	ErrNotVerified = errors.New("the release does not match its signatures")
+)
+
+// FetchNotice returns the security notice of a release: the exact bytes that
+// were checked against the whole signature chain, not parsed. It writes no
+// file.
+//
+// Only the signed SHA256SUMS, tied to this version by the signed
+// release.json, can say that there is no list (ErrNoNotice). A list that was
+// taken out of the release is still named there, and the files of an older
+// release, from before there were lists, name another version: both are
+// ErrNotVerified.
+func (s Source) FetchNotice(ctx context.Context, version string) ([]byte, error) {
+	if !ValidVersion(version) {
+		return nil, errors.New("invalid release version")
+	}
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, noticeTimeout)
+	defer cancel()
+	b, err := s.fetchNotice(ctx, version)
+	if err != nil {
+		return nil, s.scrub(err)
+	}
+	return b, nil
+}
+
+func (s Source) fetchNotice(ctx context.Context, version string) ([]byte, error) {
+	assets, err := s.assets(ctx, version)
+	if err != nil {
+		return nil, err
+	}
+	fetch := func(name string, limit int64) ([]byte, error) {
+		a, ok := assets[name]
+		if !ok {
+			return nil, fmt.Errorf("%w: it has no asset %s", ErrNotVerified, name)
+		}
+		b, err := s.get(ctx, s.assetPath(a.ID), "application/octet-stream", limit)
+		if errors.Is(err, errTooLarge) {
+			return nil, fmt.Errorf("%w: %s: %w", ErrNotVerified, name, err)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		return b, nil
+	}
+	var in [4][]byte
+	for i, n := range metaNames[:4] {
+		if in[i], err = fetch(n, maxMeta); err != nil {
+			return nil, err
+		}
+	}
+	sums, err := VerifyRelease(s.Roots, in[0], in[1], in[2], in[3])
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotVerified, err)
+	}
+	listed := func(name string, b []byte) error {
+		h := sha256.Sum256(b)
+		if err := sums.check(name, hex.EncodeToString(h[:])); err != nil {
+			return fmt.Errorf("%w: %w", ErrNotVerified, err)
+		}
+		return nil
+	}
+	for i, n := range metaNames[:2] {
+		if err := listed(n, in[i]); err != nil {
+			return nil, err
+		}
+	}
+	mb, err := fetch("release.json", maxMeta)
+	if err != nil {
+		return nil, err
+	}
+	if err := listed("release.json", mb); err != nil {
+		return nil, err
+	}
+	man, err := ParseManifest(mb)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotVerified, err)
+	}
+	if man.Version != version {
+		return nil, fmt.Errorf("%w: release.json version is %s, expected %s", ErrNotVerified, man.Version, version)
+	}
+	if _, ok := sums[noticeAsset]; !ok {
+		if _, there := assets[noticeAsset]; there {
+			return nil, fmt.Errorf("%w: %s is not listed in SHA256SUMS", ErrNotVerified, noticeAsset)
+		}
+		return nil, ErrNoNotice
+	}
+	b, err := fetch(noticeAsset, maxNotice)
+	if err != nil {
+		return nil, err
+	}
+	if err := listed(noticeAsset, b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// assets asks the API for the assets of a published release, by name.
+func (s Source) assets(ctx context.Context, version string) (map[string]ghAsset, error) {
+	b, err := s.get(ctx, "/repos/"+s.Repo+"/releases/tags/"+version, "application/vnd.github+json", maxAPI)
+	if err != nil {
+		return nil, err
+	}
+	var rel ghRelease
+	if err := json.Unmarshal(b, &rel); err != nil {
+		return nil, errors.New("release is not valid JSON")
+	}
+	if rel.Draft || rel.Prerelease {
+		return nil, errors.New("release is a draft or pre-release")
+	}
+	if rel.Tag != version {
+		return nil, errors.New("release tag does not match the requested version")
+	}
+	assets := map[string]ghAsset{}
+	for _, a := range rel.Assets {
+		assets[a.Name] = a
+	}
+	return assets, nil
+}
+
+func (s Source) assetPath(id int64) string {
+	return fmt.Sprintf("/repos/%s/releases/assets/%d", s.Repo, id)
 }
 
 // Fetch downloads the release metadata and the named assets into dir and
@@ -130,23 +291,9 @@ func (s Source) Fetch(ctx context.Context, version string, names []string, dir s
 		}
 	}()
 
-	b, err := s.get(ctx, "/repos/"+s.Repo+"/releases/tags/"+version, "application/vnd.github+json", maxAPI)
+	assets, err := s.assets(ctx, version)
 	if err != nil {
 		return nil, err
-	}
-	var rel ghRelease
-	if err := json.Unmarshal(b, &rel); err != nil {
-		return nil, errors.New("release is not valid JSON")
-	}
-	if rel.Draft || rel.Prerelease {
-		return nil, errors.New("release is a draft or pre-release")
-	}
-	if rel.Tag != version {
-		return nil, errors.New("release tag does not match the requested version")
-	}
-	assets := map[string]ghAsset{}
-	for _, a := range rel.Assets {
-		assets[a.Name] = a
 	}
 
 	type got struct {
@@ -190,12 +337,8 @@ func (s Source) Fetch(ctx context.Context, version string, names []string, dir s
 		return nil, err
 	}
 	for _, n := range []string{"signing-keys.pub", "signing-keys.pub.sig", "release.json"} {
-		w, ok := sums[n]
-		if !ok {
-			return nil, fmt.Errorf("%s is not listed in SHA256SUMS", n)
-		}
-		if files[n].sum != w {
-			return nil, fmt.Errorf("%s does not match SHA256SUMS", n)
+		if err := sums.check(n, files[n].sum); err != nil {
+			return nil, err
 		}
 	}
 	mb, err := readMeta("release.json")
@@ -238,7 +381,7 @@ func (s Source) Fetch(ctx context.Context, version string, names []string, dir s
 
 // download streams asset id to a temp file in dir, bounded by limit.
 func (s Source) download(ctx context.Context, id, limit int64, dir string) (tmp, sum string, err error) {
-	resp, cancel, err := s.do(ctx, fmt.Sprintf("/repos/%s/releases/assets/%d", s.Repo, id), "application/octet-stream")
+	resp, cancel, err := s.do(ctx, s.assetPath(id), "application/octet-stream")
 	if err != nil {
 		return "", "", err
 	}
@@ -285,7 +428,7 @@ func (s Source) get(ctx context.Context, path, accept string, limit int64) ([]by
 		return nil, err
 	}
 	if int64(len(b)) > limit {
-		return nil, errors.New("response is larger than the limit")
+		return nil, errTooLarge
 	}
 	return b, nil
 }
@@ -394,7 +537,13 @@ func statusErr(resp *http.Response, token string) error {
 	if len(msg) > maxErrBody {
 		msg = msg[:maxErrBody]
 	}
-	msg = strings.TrimSpace(msg)
+	// It goes to the journal: one line, nothing that a terminal acts on.
+	msg = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, msg))
 	where := ""
 	if resp.Request != nil {
 		where = " for " + resp.Request.Method + " " + redact(resp.Request.URL.String())
@@ -406,9 +555,24 @@ func statusErr(resp *http.Response, token string) error {
 }
 
 // scrub removes the token from an error and drops the URL wrapping detail.
+// Of what err wraps, only ErrNoNotice and ErrNotVerified can still be told.
 func (s Source) scrub(err error) error {
 	if err == nil || s.Token == "" {
 		return err
 	}
-	return errors.New(strings.ReplaceAll(err.Error(), s.Token, "***"))
+	e := scrubbed{text: strings.ReplaceAll(err.Error(), s.Token, "***")}
+	for _, kind := range []error{ErrNoNotice, ErrNotVerified} {
+		if errors.Is(err, kind) {
+			e.kind = kind
+		}
+	}
+	return e
 }
+
+type scrubbed struct {
+	text string
+	kind error // ErrNoNotice, ErrNotVerified or nil: never the error scrubbed
+}
+
+func (e scrubbed) Error() string { return e.text }
+func (e scrubbed) Unwrap() error { return e.kind }

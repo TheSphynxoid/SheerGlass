@@ -63,8 +63,8 @@ subcommands:
   upgrade --request            fetch, verify and install the release asked for in
                                /var/lib/sheerglassd/upgrade-request.json, as root; run by
                                sheerglass-update.service
-  upgrade --check              record the latest published release in
-                               /var/lib/sheerglass-update/latest.json; run by
+  upgrade --check              record the latest published release and the signed list of
+                               security fixes in /var/lib/sheerglass-update; run by
                                sheerglass-update-check.service
   rollback [--backup DIR] [--yes]
                                put back the release an upgrade replaced, database included, as root

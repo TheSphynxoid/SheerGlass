@@ -47,7 +47,7 @@ func runUpgrade(args []string, out io.Writer) error {
 	}
 	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
 	fs.Bool("request", false, "(sheerglass-update.service) fetch, verify and install the release asked for in "+defaultRequestFile)
-	fs.Bool("check", false, "(sheerglass-update-check.service) record the latest published release in "+updateStateDir+"/"+latestName)
+	fs.Bool("check", false, "(sheerglass-update-check.service) record the latest published release and the signed list of security fixes in "+updateStateDir+" ("+latestName+", "+securityName+")")
 	statusFile := fs.String("status-file", "", "write the upgrade's progress and outcome to this file (set by --request)")
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	agentCfg := fs.String("agent-config", defaultAgentConfig, "agent config file (its node name is checked after the agent restarts)")

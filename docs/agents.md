@@ -1995,9 +1995,10 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   in `/var/lib/sheerglass-update/status.json`; the log in
   `journalctl -u sheerglass-update`.
 - `sheerglassd upgrade --check` is what `sheerglass-update-check.service`
-  runs daily: it records the latest published release in
-  `/var/lib/sheerglass-update/latest.json`. When that file is missing,
-  older than 10 minutes or names a newer minor than the running one,
+  runs every 6 hours: it records the latest published release in
+  `/var/lib/sheerglass-update/latest.json`, and the signed list of security
+  fixes in `security.json` beside it (`problem` there says why the last check
+  could not bring it up to date). When `latest.json` is missing, older than 10 minutes or names a newer minor than the running one,
   `sheerglassd` (unprivileged) reads the list of published releases itself
   and caches the answer 10 minutes. It offers the newest release and, when
   that is of a newer minor, also the newest patch of the running minor; which
@@ -2137,7 +2138,7 @@ laptop sends no binaries. It first prints the box's last upgrade status
 (state, from -> to, when, message, backup), then reads what the box runs and
 the newest release it knows (`sheerglass status` says `update available: vX
 (running vY)`). With nothing newer it says so and exits 0 (the box checks
-the release API on demand and daily). When that release is of a newer minor
+the release API on demand and every 6 hours). When that release is of a newer minor
 and the running one has a newer patch too, it names the patch and the
 command that installs it instead (`--to vX.Y.Z`). It shows `running -> target`, asks for `y` (`--yes` skips the question; without
 a terminal `--yes` is required), requests the update and follows it:

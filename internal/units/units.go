@@ -2,8 +2,8 @@
 // sheerglassd.service and sheerglass-agent.service, plus sheerglassd.socket,
 // which holds the control plane's listen address so a restart makes
 // requests wait instead of refusing them, and the update units: a path unit
-// that runs a requested upgrade as root, and a daily timer that checks for
-// the latest release.
+// that runs a requested upgrade as root, and a timer that checks for
+// the latest release and the security notice every 6 hours.
 package units
 
 import (

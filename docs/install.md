@@ -139,8 +139,8 @@ systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/sys
   && sudo systemctl start sheerglass-update.path` (the waiting request then
   runs); an upgrade does not revive a failed path unit. `sheerglass-update-check.timer` starts
   `sheerglass-update-check.service` (`sheerglassd upgrade --check`, as root)
-  10 minutes after boot and then daily, at a random time within the hour,
-  to record the latest release. Both services keep their state in
+  10 minutes after boot and then every 6 hours, with a random delay of up to
+  an hour, to record the latest release and the list of security fixes. Both services keep their state in
   `/var/lib/sheerglass-update/`. Only the path unit and the timer are
   enabled; the services are started by them.
 
@@ -154,7 +154,7 @@ needs a fine-grained GitHub token with read access to the repository's
 contents: put it in `/etc/sheerglass/release.token` (root, 0600) and
 uncomment `token_file: /etc/sheerglass/release.token` in `release.yaml`.
 The token is sent only to the API host and never logged. Keep the file
-under `/etc/sheerglass`: the daily check runs with `ProtectHome=yes` and
+under `/etc/sheerglass`: the release check runs with `ProtectHome=yes` and
 cannot read one under `/home` or `/root`. A token file not owned by root, or
 readable by anyone but its owner, is still used, with a warning in the
 journal.
@@ -353,7 +353,7 @@ journalctl -u sheerglass-agent -n 20
 systemctl enable --now sheerglass-update.path sheerglass-update-check.timer
 ```
 
-The last line turns on upgrades on request and the daily release check;
+The last line turns on upgrades on request and the regular release check;
 leave it out (or `systemctl disable --now` them later) to upgrade only from
 the laptop.
 
@@ -1330,7 +1330,7 @@ far it got. The full log is in the journal:
 
 ```sh
 journalctl -u sheerglass-update             # requests and upgrades
-journalctl -u sheerglass-update-check       # the daily release check
+journalctl -u sheerglass-update-check       # the regular release check
 cat /var/lib/sheerglass-update/status.json
 ```
 
@@ -1338,7 +1338,29 @@ cat /var/lib/sheerglass-update/status.json
 asks the API for the newest published release (drafts and pre-releases are
 ignored) and writes it, with the time, to
 `/var/lib/sheerglass-update/latest.json`. A failed check is logged in the
-journal and leaves `latest.json` as it was. The server also checks on
+journal and leaves `latest.json` as it was.
+
+The same check reads the list of security fixes that comes with each release
+(`security-notice.json`), from at most three releases: the newest, the newest
+of the minor before it, and the newest of the running minor. It verifies the
+signatures as an upgrade does, down to the root keys in `release.yaml`, and
+keeps the newest list in `/var/lib/sheerglass-update/security.json`.
+`checked_at` is the last check and `ok_at` the last one that found everything
+in order. When one doesn't, the last good list stays, `ok_at` stays, the unit
+fails, and `problem` says why:
+
+| `problem` | Meaning |
+|---|---|
+| `unreachable` | GitHub gave no usable answer, or `release.yaml` or the token could not be read |
+| `signature` | A release is not what its keys signed, or its list was taken out |
+| `malformed` | A signed list breaks the list's own rules |
+| `format` | A signed list is of a newer format than this version reads: upgrade |
+| `older` | Every list found is older than the one kept or built in |
+
+Releases from before the first list have none. That is not a problem: as long
+as no release has one, `problem` is empty and `ok_at` is not set.
+
+The server also checks on
 demand: when `latest.json` is missing, older than 10 minutes or names a newer
 minor than the running one, `sheerglass upgrade` and the Updates page make
 `sheerglassd` read the published releases from the API (repository and URL
@@ -1348,7 +1370,7 @@ running minor when the newest is of another. `updates.auto_patch` reads the
 list hourly; without it, the server reads it once a day while a newer minor
 is out, so that a patch raises `upgrade.available` even when nobody looks.
 With `token_file` set (a private repository) the server cannot read the token
-and relies on the daily check, which names only the newest release. Only the
+and relies on the regular check, which names only the newest release. Only the
 versions are taken this way; the root side still verifies the release before
 installing it.
 
