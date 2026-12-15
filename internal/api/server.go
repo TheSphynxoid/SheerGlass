@@ -151,6 +151,13 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 		m.HandleFunc(rt.pattern, h)
 		s.served = append(s.served, servedRoute{rt.pattern, rt.class == ClassNode})
 	}
+	// The MCP endpoint is the public entry's alone; the private listener
+	// answers it with a 404 that says so.
+	if surface.IsPublic() {
+		m.Handle(mcpPath, newMCPServer(s))
+	} else {
+		m.HandleFunc(mcpPath, func(w http.ResponseWriter, r *http.Request) { mcpPrivate(w) })
+	}
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { unknownRoute(w) })
 	s.mux = m
 	// The proposal worker dispatches through the private surface's
