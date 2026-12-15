@@ -274,7 +274,7 @@ func TestCleanupFailedRaised(t *testing.T) {
 	}
 	es := ofKind(outbox(t, f, org, true), "cleanup.failed")
 	if len(es) != 1 || !es[0].Box || es[0].AppID != "" || es[0].NodeID != f.nodeID ||
-		es[0].Body != "untag nginx:1.26: conflict: image is in use" || es[0].Title != "node box: image cleanup failed" {
+		!strings.HasPrefix(es[0].Body, "Docker did not remove an image.") || es[0].Title != "node box: image cleanup failed" {
 		t.Fatalf("cleanup.failed = %+v", es)
 	}
 	if app := ofKind(outbox(t, f, org, false), "cleanup.failed"); len(app) != 0 {
@@ -320,7 +320,7 @@ func TestCleanupAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	es = platformAudit(t, f, "cleanup.run")
-	if len(es) != 2 || !strings.Contains(toJSON(t, es[1].Data), `"error":"engine unreachable"`) {
+	if len(es) != 2 || !strings.Contains(toJSON(t, es[1].Data), `"error":"`+reasonUnknown+`"`) {
 		t.Errorf("the failed run's entry = %+v", es)
 	}
 }
@@ -345,13 +345,13 @@ func TestCleanupResultChecked(t *testing.T) {
 	if _, runs := cleanupState(t, f, f.nodeID); runs != 0 {
 		t.Errorf("%d runs stored", runs)
 	}
-	long := model.CleanupResult{RunID: "r-long", Error: strings.Repeat("é", cleanupMaxErrorLen)}
+	long := model.CleanupResult{RunID: "r-long", Error: strings.Repeat("é", 5000)}
 	if err := f.node.ReportCleanup(ctx, f.nodeID, long); err != nil {
 		t.Fatal(err)
 	}
 	runs, err := f.st.CleanupRuns(ctx, f.nodeID, 1)
-	if err != nil || len(runs) != 1 || len(runs[0].Error) > cleanupMaxErrorLen || !strings.HasPrefix(long.Error, runs[0].Error) {
-		t.Errorf("a long error was kept as %d bytes: %v", len(runs[0].Error), err)
+	if err != nil || len(runs) != 1 || runs[0].Error != reasonUnknown {
+		t.Errorf("a long error was kept as %+v: %v", runs, err)
 	}
 }
 

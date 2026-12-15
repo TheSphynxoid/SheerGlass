@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
-	"github.com/TheSphynxoid/sheerglass/internal/ingress"
-	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -102,54 +100,24 @@ func deployBlog(t *testing.T, f *fixture) string {
 	return dep
 }
 
-// A deployment that fails with an error quoting a secret leaves the value
-// nowhere: not in the audit log, the stored deployment, the node's report
+// A deployment that fails with a message SheerGlass does not recognise, and
+// that quotes a secret, leaves neither anywhere: not in the audit log, the stored deployment, the node's report
 // and events, the API's answers or the server's log.
-func TestDeployErrorRedactedAtTheSource(t *testing.T) {
+func TestUnrecognisedMessageAppearsNowhere(t *testing.T) {
 	f := newFixture(t, time.Second)
 	logs := captureLog(t)
 	dep := deployBlog(t, f)
 	reportBlogFailed(t, f)
 
-	const want = "start failed: bad token [redacted]"
+	const want = reasonUnknown
 	if d := latest(t, f, "blog"); d.State != DeployFailed || !strings.HasSuffix(d.Error, want) {
 		t.Errorf("deployment = %+v", d)
 	}
 	if e, ok := findEntry(f.auditActions(t), "deploy.failed"); !ok || !strings.HasSuffix(e.Data["error"].(string), want) {
 		t.Errorf("deploy.failed = %+v (found %v)", e, ok)
 	}
-	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Data["message"] != "generation 1: "+want {
+	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Data["message"] != want {
 		t.Errorf("node.event = %+v (found %v)", e, ok)
-	}
-	for what, text := range map[string]string{"the database": wholeDB(t, f), "an API answer": blogAnswers(t, f, dep),
-		"the log": logs.String()} {
-		if strings.Contains(text, deploySecret) {
-			t.Errorf("%s carries the secret", what)
-		}
-	}
-}
-
-// When the app's secrets cannot be read, nobody can tell whether an error
-// quotes one: what is stored, audited, shown and sent says so, and none of
-// the error.
-func TestErrorWithheldWhenTheVaultCannotBeRead(t *testing.T) {
-	f := newFixture(t, time.Second)
-	logs := captureLog(t)
-	dep := deployBlog(t, f)
-	spoilSecret(t, f, org, "blog", "TOKEN")
-	reportBlogFailed(t, f)
-
-	if d := latest(t, f, "blog"); d.State != DeployFailed || !strings.HasSuffix(d.Error, errTextWithheld) {
-		t.Errorf("deployment = %+v", d)
-	}
-	if e, ok := findEntry(f.auditActions(t), "deploy.failed"); !ok || !strings.HasSuffix(e.Data["error"].(string), errTextWithheld) {
-		t.Errorf("deploy.failed = %+v (found %v)", e, ok)
-	}
-	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Data["message"] != errTextWithheld || e.Data["kind"] != "apply.failed" {
-		t.Errorf("node.event = %+v (found %v)", e, ok)
-	}
-	if es := ofKind(outbox(t, f, org, false), "deploy.failed"); len(es) != 1 || !strings.HasSuffix(es[0].Body, errTextWithheld) {
-		t.Errorf("deploy.failed events = %+v", es)
 	}
 	for what, text := range map[string]string{"the database": wholeDB(t, f), "an API answer": blogAnswers(t, f, dep),
 		"the log": logs.String()} {
@@ -161,12 +129,11 @@ func TestErrorWithheldWhenTheVaultCannotBeRead(t *testing.T) {
 	}
 }
 
-// The errors of a backup, a run, an import and a cleanup are redacted
+// The errors of a backup and an import are redacted
 // before they are cut and stored: a secret across the cut leaves no prefix
 // of itself. With the secret unreadable, none of the error is kept.
 func TestWorkErrorsRedactedAtTheSource(t *testing.T) {
 	ctx := context.Background()
-	const runID = "rn-00000000000000f1"
 	for _, c := range []struct {
 		name   string
 		report func(t *testing.T, f *fixture) error
@@ -175,10 +142,6 @@ func TestWorkErrorsRedactedAtTheSource(t *testing.T) {
 			return f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
 				Kind: backup.KindBackup, Error: straddling(), At: time.Now()})
 		}},
-		{"run", func(t *testing.T, f *fixture) error {
-			scheduledRun(t, f, runID)
-			return f.node.FinishRun(ctx, f.nodeID, runID, RunFinish{State: store.RunFailed, Error: straddling()})
-		}},
 		{"import", func(t *testing.T, f *fixture) error {
 			id, err := f.owner.Import(ctx, "galerie", "media", ImportRequest{Kind: backup.ImportVolume, FromPath: "/data/galerie"})
 			if err != nil {
@@ -186,9 +149,6 @@ func TestWorkErrorsRedactedAtTheSource(t *testing.T) {
 			}
 			return f.node.ReportImport(ctx, f.nodeID, ImportResult{RequestID: id, App: "galerie", Resource: "media",
 				Kind: backup.ImportVolume, Error: straddling(), At: time.Now()})
-		}},
-		{"cleanup", func(t *testing.T, f *fixture) error {
-			return f.node.ReportCleanup(ctx, f.nodeID, model.CleanupResult{RunID: "run-1", Error: straddling()})
 		}},
 	} {
 		for _, readable := range []bool{true, false} {
@@ -221,45 +181,5 @@ func TestWorkErrorsRedactedAtTheSource(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// On a node two organisations share, a container's error is redacted of
-// its own app's values alone, so it tells neither organisation what the
-// other's secrets are; an event, and the error of a container of no app,
-// may quote anyone's and lose every value.
-func TestReportRedactedByOwner(t *testing.T) {
-	f, acme := twoOrgsDeployed(t)
-	ctx := context.Background()
-	const mine, theirs = "d3fault-shop-s3cret", "acm3-shop-s3cret"
-	for o, v := range map[string]string{org: mine, acme.ID: theirs} {
-		if err := f.vault.Set(ctx, allApps(f.st, o), "shop", "TOKEN", v, "owner"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	text := "failed: " + mine + " " + theirs + " " + defaultNASPassword
-	ours, acmes := objName(t, f.st, org, "shop", "web"), objName(t, f.st, acme.ID, "shop", "web")
-	if err := f.node.Report(ctx, f.nodeID, Report{
-		Containers: []ContainerState{{Name: ours, State: "exited", Error: text}, {Name: acmes, State: "exited", Error: text},
-			{Name: ingress.CaddyName, State: "exited", Error: text}},
-		Events: []Event{{At: time.Now(), Kind: "runtime.error", Message: text}}}); err != nil {
-		t.Fatal(err)
-	}
-	reps, err := f.st.NodeReports(ctx, org)
-	if err != nil || len(reps) != 1 {
-		t.Fatalf("reports = %+v, %v", reps, err)
-	}
-	for _, want := range []string{
-		"failed: [redacted] " + theirs + " [redacted]",                                                    // the default organisation's shop
-		"failed: " + mine + " [redacted] " + defaultNASPassword,                                           // acme's shop
-		`"` + ingress.CaddyName + `","state":"exited","error":"failed: [redacted] [redacted] [redacted]"`, // the ingress
-		`"message":"failed: [redacted] [redacted] [redacted]"`,
-	} {
-		if !strings.Contains(reps[0].Body, want) {
-			t.Errorf("the report does not hold %q:\n%s", want, reps[0].Body)
-		}
-	}
-	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Data["message"] != "failed: [redacted] [redacted] [redacted]" {
-		t.Errorf("node.event = %+v (found %v)", e, ok)
 	}
 }

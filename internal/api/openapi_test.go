@@ -113,7 +113,7 @@ func TestRouteDocsMatchHandlers(t *testing.T) {
 			}
 		}
 		if a, ok := aliases[s]; ok {
-			return a
+			return norm(a)
 		}
 		return s
 	}
@@ -276,6 +276,12 @@ func typeAliases(files []*ast.File) map[string]string {
 				ts := s.(*ast.TypeSpec)
 				if ts.Assign.IsValid() {
 					out[ts.Name.Name] = types.ExprString(ts.Type)
+				}
+				// A node's body as its handler decodes it (nodetext.go) is
+				// the wire type it embeds.
+				if st, ok := ts.Type.(*ast.StructType); ok && strings.HasSuffix(ts.Name.Name, "In") &&
+					len(st.Fields.List) > 0 && len(st.Fields.List[0].Names) == 0 {
+					out[ts.Name.Name] = types.ExprString(st.Fields.List[0].Type)
 				}
 			}
 		}

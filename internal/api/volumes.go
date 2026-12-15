@@ -56,13 +56,13 @@ func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, vols []VolumeUsag
 				held = append(held, v.Name)
 			}
 		}
-		owners, err := nc.ObjectOwners(ctx, held)
+		owners, err := nc.ObjectOwners(ctx, string(names.Volume), held)
 		if err != nil {
 			return err
 		}
 		for _, v := range vols {
 			o, ok := owners[v.Name]
-			if !assigned[v.Name] || !ok || o.Kind != string(names.Volume) {
+			if !assigned[v.Name] || !ok {
 				continue
 			}
 			byOrg[o.Org] = append(byOrg[o.Org], store.VolumeUsage{Name: v.Name, UsedBytes: v.UsedBytes, CapBytes: v.CapBytes})

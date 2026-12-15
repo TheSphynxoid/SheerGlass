@@ -1795,12 +1795,15 @@ In short:
 - **Upgrade every node's agent.** An older one reports no disk use and no
   restarts, and cleans up nothing.
 - **A failed upgrade of an agent that rolls back** starts its 7 days again.
-- **Errors are stored without secret values from now on.** A node's error (a
-  failed container, backup, run, import or cleanup) has them removed before it
-  is stored or audited. Entries and deployments from before may still quote one
-  that a failing container printed; audit entries cannot be changed. If one
-  does (look at `deploy.failed`, `run.finished`, `backup.failed` and
-  `import.*`), set a new value for the secret.
+- **Errors are in SheerGlass's own words from now on.** What Docker says of a
+  failed container, run or cleanup is no longer stored, audited or shown; an
+  operator reads it on the node with `journalctl -u sheerglass-agent`. This
+  holds for nodes whose agent is older too. The errors of backups and imports
+  are kept without secret values. Entries and deployments from before keep
+  their text and may still quote a secret that a failing container printed;
+  audit entries cannot be changed. If one does (look at `deploy.failed`,
+  `run.finished`, `backup.failed` and `import.*`), set a new value for the
+  secret.
 - **Going back to v0.17.x** restores the pre-upgrade database snapshot, as
   `sheerglass rollback` does: channels, rules, inboxes, mutes and email
   addresses are lost, with anything else done since. An older agent removes

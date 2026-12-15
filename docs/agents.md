@@ -1533,7 +1533,8 @@ comes back within 15 minutes of its last alert waits until those 15 minutes
 have passed, and `job.failed`, `cleanup.failed` and
 `notify.channel_disabled` are sent at most every 15 minutes for one job,
 node or channel. `token.expiring` is sent once per token and
-`upgrade.available` once per version.
+`upgrade.available` once per version. A `disk.low` that turns critical (from
+85% to 95% full) is sent again at once, without waiting for the day.
 
 **Delivery.** Sending never holds up or fails the deploy, backup or run it
 reports on. A delivery that fails is tried again after 30 seconds, then 1,
@@ -1548,11 +1549,21 @@ fault in SheerGlass's sender), with the kind, the channel's name and the
 answer's status, never an address or a text; the box's are
 `platform.notify_sent`, `platform.notify_failed` and `platform.notify_panic`
 in the `_platform` log. Events and inbox rows are kept 90 days, deliveries
-30. A node's error text has the app's and the organisation's secret values
-replaced with `[redacted]` before it is stored, so a deployment, a run, the
-audit log and a message all show it without them. When those secrets cannot be
-read, "the error text was left out" stands in its place. A secret that the
-failing tool printed in another form (base64, URL-encoded) is not recognised.
+30.
+
+**Errors are SheerGlass's own words.** What Docker says on a node is never
+stored, audited, shown or sent. A failed container, deployment, run or image
+cleanup, and a node's events, carry a sentence of SheerGlass's instead ("The
+node's disk is full.", "A host port it needs is already in use on the node
+(8080)."), which names only what SheerGlass knows itself. When it does not
+recognise Docker's reason it says so. An operator reads the original on that
+node with `journalctl -u sheerglass-agent`, except for what the agent does not
+log: an old network, files directory or container name it could not remove or
+change. The errors of other tools (restic, the Postgres tools, rsync) are kept,
+with the app's and the organisation's secret values replaced by `[redacted]`;
+when those secrets cannot be read, "the error text was left out" stands in
+their place. A secret that such a tool printed in another form (base64,
+URL-encoded) is not recognised.
 
 **Webhooks.** SheerGlass POSTs this JSON, every key always present (`""` when
 it does not apply), and follows no redirect; any 2xx answer counts as

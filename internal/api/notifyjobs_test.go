@@ -276,7 +276,7 @@ func TestDeployFailedRaised(t *testing.T) {
 		e.Severity != "critical" || e.Title != "blog: deploy failed" {
 		t.Errorf("event = %+v", e)
 	}
-	if strings.Contains(e.Body, deploySecret) || !strings.Contains(e.Body, "bad token [redacted]") {
+	if strings.Contains(e.Body, deploySecret) || strings.Contains(e.Body, "bad token") || !strings.Contains(e.Body, reasonUnknown) {
 		t.Errorf("body = %q", e.Body)
 	}
 	if n := len(ofKind(es, "deploy.succeeded")); n != 0 {

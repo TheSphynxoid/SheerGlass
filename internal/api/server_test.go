@@ -487,7 +487,7 @@ func TestReportCompletesDeployment(t *testing.T) {
 		Events:     []Event{{Kind: "apply.error", Message: "pull failed"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if d := latest(t, f, "blog"); d.ID != dep2 || d.State != "failed" || !strings.Contains(d.Error, "pull failed") {
+	if d := latest(t, f, "blog"); d.ID != dep2 || d.State != "failed" || !strings.Contains(d.Error, reasonUnknown) {
 		t.Fatalf("deployment = %+v", d)
 	}
 	e, ok := findEntry(f.auditActions(t), "deploy.failed")

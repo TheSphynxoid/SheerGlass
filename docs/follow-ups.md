@@ -1732,8 +1732,8 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   move do, so people with the whole organisation still read them there. A
   rule or a mute limited to the app also stays, and matches nothing. Fix:
   move or delete them in the move's transaction, and name them in its plan.
-- **Errors stored before v0.18.0 may still quote a secret.** A node's error is
-  redacted before it is stored since v0.18.0; the audit entries, deployments,
+- **Errors stored before v0.18.0 may still quote a secret.** Docker's
+  messages are replaced, and other tools' redacted, since v0.18.0; the audit entries, deployments,
   runs, backup runs and imports from before keep the text the node sent. The
   audit log is hash-chained, so its entries are never changed. What an owner
   can do: look through them, and set a new value for any secret they quote.
@@ -1749,10 +1749,45 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **A very short secret makes errors hard to read.** A value such as `1` is
   removed wherever it stands in the text. Fix: refuse, or warn about, very
   short secret values.
-- **Error texts stored as they came.** An agent's self-upgrade error
-  (`upgrade.*`) comes from downloading, checking and starting the agent, which
-  handles no app's values; the agent removes its release token from it.
-  Fix if that changes: `redactNodeError` in `handleReport`.
+- **Text of other tools is redacted, not replaced.** Docker's messages never
+  leave the intake (`internal/api/nodetext.go`); these still carry a tool's
+  own text, without the secret values the vault holds. A full redaction layer
+  must cover each:
+  - restic: backups, checks and prunes of a node, and the box's own backup
+    (`backup_runs`, `backup.*`, the notification);
+  - the Postgres tools (`pg_dump`, `pg_restore`, `psql`, `createdb`) in
+    backups, full checks, imports and restores. Docker's error for a tool
+    that could not run is replaced;
+  - rsync and the file system in volume imports and restores (`imports`,
+    `import.*`), and the names of the tables that differ (`mismatched`);
+  - a node's refusal of a volume copy or a log read: the agent's words with
+    the system's error, shown to who asked and not stored;
+  - an agent's self-upgrade error (`upgrade.*`), and the box's own, which
+    `sheerglassd` records as its updater wrote it;
+  - the server's own error for a run it could not prepare or start;
+  - what Cloudflare and the notification services answer the server: their
+    tokens and URLs are removed, nothing else is.
+- **restic's error is cut on the agent before the server redacts it.** The
+  agent keeps the last 2048 bytes (`internal/backup/restic.go`), so a secret
+  across that cut keeps its end, which no longer matches a value. Fix, in
+  root-run code: remove the job's own values (the repository password, the
+  target's keys) before the cut, and cut at a line's start.
+- **A refusal is cut on the agent too,** at 300 bytes, with the same effect on
+  a secret across the cut. Fix: the same.
+- **Only long lines of a multi-line secret are matched on their own.** A line
+  of 16 bytes or more is removed from a tool's error; a shorter one stays,
+  since it is too often ordinary text.
+- **The agent's journal lacks some of Docker's messages.** SheerGlass drops
+  the text, and the agent does not log its account of an apply (the
+  `runtime` events): why a network no longer needed, an old files directory
+  or a container's old name could not be removed or changed, and why a
+  container could not leave a network. Nor does it log which sealed value of
+  a run it could not open. Fix, in root-run code: log each event, and the
+  error of a run that ends before it starts.
+- **An unusual message of Docker's is not explained.** The reasons are
+  matched by the words Docker and the agent use today; a new wording gets the
+  general sentence. Fix: add it to `dockerReasons`, with a sample in its
+  test. A later agent could send a reason's code instead of text.
 - **`notify_deliveries.last_error` can hold another organisation's view of
   the box's mail server.** An organisation's mail goes through the box's, and
   a refusal's text is stored with the delivery. No route shows it. Fix: make

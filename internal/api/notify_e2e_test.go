@@ -255,8 +255,8 @@ func TestNotifyEndToEndTwoOrgs(t *testing.T) {
 			}
 			switch e.Kind {
 			case "deploy.failed":
-				if e.App != "a1" || !strings.Contains(e.Body, "start failed: bad token") {
-					t.Errorf("deploy.failed = %+v, want the container's error, redacted", e)
+				if e.App != "a1" || !strings.Contains(e.Body, reasonUnknown) || strings.Contains(e.Body, "bad token") {
+					t.Errorf("deploy.failed = %+v, want SheerGlass's words, not the container's", e)
 				}
 			case "node.down":
 				if e.App != "" || e.Node != "box" {

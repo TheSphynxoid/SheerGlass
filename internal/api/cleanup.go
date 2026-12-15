@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
@@ -41,10 +40,9 @@ const cleanupStatusRuns = 10
 
 // Bounds on a node's report: what one cleanup run may claim.
 const (
-	cleanupMaxRemoved  = 10000
-	cleanupMaxErrorLen = 2000
-	cleanupMaxRefLen   = 512
-	cleanupMaxKept     = 32 // reasons an image was kept
+	cleanupMaxRemoved = 10000
+	cleanupMaxRefLen  = 512
+	cleanupMaxKept    = 32 // reasons an image was kept
 	// cleanupRunsKept is how many of a node's latest runs are kept, none
 	// older than cleanupKept; its finished requests are kept as long.
 	cleanupRunsKept = 100
@@ -275,9 +273,8 @@ func checkCleanupResult(r *model.CleanupResult) error {
 // recordCleanup stores node nodeID's cleanup run r, finishes the request
 // it answers (the node's own only: another node's id is KindNotFound and
 // nothing changes), audits cleanup.run in the platform log, and on a
-// failed run raises cleanup.failed to the operators with the agent's
-// error, redacted of the node's secret values and then cut to
-// cleanupMaxErrorLen. A run already recorded (a retried report) changes nothing.
+// failed run raises cleanup.failed to the operators with its reason
+// (takeCleanupError). A run already recorded (a retried report) changes nothing.
 func (s *Service) recordCleanup(ctx context.Context, nodeID, nodeName, actor string, r model.CleanupResult) error {
 	now := s.now()
 	if r.Finished.IsZero() {
@@ -294,13 +291,6 @@ func (s *Service) recordCleanup(ctx context.Context, nodeID, nodeName, actor str
 			} else if err != nil {
 				return err
 			}
-		}
-		r.Error = s.redactNodeError(ctx, tx, nodeID, r.Error)
-		if cut := cleanupMaxErrorLen; len(r.Error) > cut {
-			for cut > 0 && !utf8.RuneStart(r.Error[cut]) {
-				cut--
-			}
-			r.Error = r.Error[:cut]
 		}
 		switch err := tx.PutCleanupRun(ctx, nodeID, r); {
 		case errors.Is(err, store.ErrExists):
@@ -371,15 +361,18 @@ func (s *Server) handleCleanupImages(w http.ResponseWriter, r *http.Request, p p
 
 // handleCleanupResult answers POST /v1/nodes/{id}/cleanup.
 func (s *Server) handleCleanupResult(w http.ResponseWriter, r *http.Request, p principal) {
-	var res model.CleanupResult
+	var res cleanupResultIn
 	if !readJSON(w, r, &res) {
 		return
 	}
-	if err := checkCleanupResult(&res); err != nil {
+	if err := checkCleanupResult(&res.CleanupResult); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.recordCleanup(r.Context(), p.nodeID, p.nodeName, p.actor(), res); err != nil {
+	if !res.OK {
+		res.CleanupResult.Error = takeCleanupError(res.Error)
+	}
+	if err := s.recordCleanup(r.Context(), p.nodeID, p.nodeName, p.actor(), res.CleanupResult); err != nil {
 		serviceError(w, err)
 		return
 	}

@@ -462,7 +462,7 @@ func TestFinishRunAuditsAndOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.State != store.RunFailed || info.ExitCode == nil || *info.ExitCode != 3 || info.Error != "exit status 3" ||
+	if info.State != store.RunFailed || info.ExitCode == nil || *info.ExitCode != 3 || info.Error != reasonUnknown ||
 		info.FinishedAt == nil || info.StartedAt == nil {
 		t.Errorf("info %+v", info)
 	}
@@ -954,17 +954,10 @@ func TestFetchFailsWhenAnEnvNameBecameASecret(t *testing.T) {
 	}, "FOO")
 }
 
-func TestFinishErrorTruncatedOnARune(t *testing.T) {
-	f := runnableGalerie(t)
-	ctx := context.Background()
-	id := fetchAndStart(t, f)
-	msg := strings.Repeat("a", maxRunError-1) + "ééé"
-	if err := f.node.FinishRun(ctx, f.nodeID, id, RunFinish{State: store.RunFailed, Error: msg}); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := f.owner.Run(ctx, id)
-	if !utf8.ValidString(got.Error) || !strings.HasSuffix(got.Error, "...") || len(got.Error) > maxRunError+3 {
-		t.Errorf("error %q", got.Error[len(got.Error)-10:])
+func TestErrorTruncatedOnARune(t *testing.T) {
+	got := truncateText(strings.Repeat("a", maxRunError-1)+"ééé", maxRunError)
+	if !utf8.ValidString(got) || !strings.HasSuffix(got, "...") || len(got) > maxRunError+3 {
+		t.Errorf("error %q", got[len(got)-10:])
 	}
 }
 

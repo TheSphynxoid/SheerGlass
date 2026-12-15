@@ -83,14 +83,14 @@ func checkLogsSince(since time.Duration) error {
 
 // logsTable holds the pending node log reads. Only readNodeLogs adds
 // and removes them.
-type logsTable = pendingTable[NodeLogs, string]
+type logsTable = pendingTable[NodeLogs, outsideText]
 
-func newLogsTable() *logsTable { return newPendingTable[NodeLogs, string]() }
+func newLogsTable() *logsTable { return newPendingTable[NodeLogs, outsideText]() }
 
 // pendingLogs is one node's part of a log read between the request and
 // the node's answer (its refusal, "" for lines). The node's handler
 // writes the lines into pw; the merge reads pr.
-type pendingLogs = pending[NodeLogs, string]
+type pendingLogs = pending[NodeLogs, outsideText]
 
 // AppLogContainers is the containers of a node's assignment a read of
 // org's app's logs names: its own (managed, labelled with org and app,
@@ -251,7 +251,7 @@ func (s *Service) readNodeLogs(ctx context.Context, sc *store.Scoped, app, servi
 		if err != nil {
 			return nil, err
 		}
-		pls = append(pls, newPending[NodeLogs, string](org, node, id,
+		pls = append(pls, newPending[NodeLogs, outsideText](org, node, id,
 			NodeLogs{ID: id, App: app, Containers: cs[node], Since: from, Max: share, Org: org, Until: until}))
 	}
 
@@ -264,7 +264,8 @@ func (s *Service) readNodeLogs(ctx context.Context, sc *store.Scoped, app, servi
 	s.logReads.add(pls...)
 	srcs := make([]io.Reader, len(pls))
 	for i, pl := range pls {
-		srcs[i] = &nodeLogSource{ctx: rctx, t: s.logReads, pl: pl, name: names.of(pl.node), wait: wait, deadline: deadline, clk: clk}
+		srcs[i] = &nodeLogSource{ctx: rctx, t: s.logReads, pl: pl, name: names.of(pl.node), wait: wait, deadline: deadline, clk: clk,
+			says: func(refusal outsideText) string { return s.takeRefusal(ctx, org, app, refusal) }}
 		s.wake.notify(nodeKey(pl.node))
 	}
 
@@ -463,7 +464,8 @@ type nodeLogSource struct {
 	name     string
 	wait     time.Duration
 	deadline time.Time
-	clk      clock.Clock // the deadline's clock
+	clk      clock.Clock                      // the deadline's clock
+	says     func(refusal outsideText) string // what the reader is told
 	started  bool
 	next     []byte // a marker line still to give
 	ended    bool   // nothing after next
@@ -508,7 +510,7 @@ func (n *nodeLogSource) Read(p []byte) (int, error) {
 func (n *nodeLogSource) await() error {
 	timer := n.clk.NewTimer(n.deadline.Sub(n.clk.Now()))
 	defer timer.Stop()
-	var refusal string
+	var refusal outsideText
 	select {
 	case refusal = <-n.pl.answer:
 	case <-n.ctx.Done():
@@ -522,7 +524,7 @@ func (n *nodeLogSource) await() error {
 		refusal = <-n.pl.answer
 	}
 	if refusal != "" {
-		n.marker(refusal)
+		n.marker(n.says(refusal))
 	}
 	return nil
 }
@@ -658,7 +660,7 @@ func LogLineTime(line []byte) (time.Time, bool) {
 // (even while the node sends nothing, as a quiet follow does) and without
 // reading the rest of the upload; 413 past the limit.
 func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p principal) {
-	refusal := copyRefusal(r.Header.Get(HeaderCopyError))
+	refusal := refusalHeader(r)
 	orgs, err := s.nodeScope(p).Orgs(r.Context())
 	if err != nil {
 		internalError(w, err)

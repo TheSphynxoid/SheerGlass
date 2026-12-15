@@ -39,10 +39,10 @@ const auditSelfActor = "sheerglass"
 // names; the control plane's own through an all-apps handle) and audits
 // it: backup.failed for any failed run, else backup.ok for backups and
 // backup.check for checks. It raises the run's event in the same
-// transaction (raiseBackup). The run's error is redacted before any of
-// that (redactError). self marks the control plane's own run, whose
+// transaction (raiseBackup). The run's error, why, goes through
+// takeToolText before any of that. self marks the control plane's own run, whose
 // event is the box's.
-func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult, self bool,
+func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult, why outsideText, self bool,
 	put func(tx *store.Store, run store.BackupRun, requestID string) error) error {
 	if r.At.IsZero() {
 		r.At = time.Now()
@@ -52,7 +52,7 @@ func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResu
 		if self {
 			about = "" // the box's own: no app's secrets
 		}
-		r.Error = truncateText(s.redactError(ctx, s.eventScope(org, tx), about, r.Error), maxRunError)
+		r.Error = s.takeToolText(ctx, s.eventScope(org, tx), about, why)
 		run := store.BackupRun{App: r.App, Resource: r.Resource, Target: r.Target, Kind: r.Kind,
 			OK: r.OK, Error: r.Error, SizeBytes: r.SizeBytes, At: r.At}
 		if err := put(tx, run, r.RequestID); err != nil {
@@ -85,10 +85,11 @@ func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResu
 // only jobs and targets of its current assignment.
 func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
-	var res BackupResult
-	if !readJSON(w, r, &res) {
+	var in backupResultIn
+	if !readJSON(w, r, &in) {
 		return
 	}
+	res := in.BackupResult
 	switch res.Kind {
 	case backup.KindBackup, backup.KindCheck, backup.KindCheckFull:
 	default:
@@ -143,7 +144,7 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	res.App = app
-	err = s.recordRun(ctx, org, p.actor(), res, false, func(tx *store.Store, run store.BackupRun, requestID string) error {
+	err = s.recordRun(ctx, org, p.actor(), res, in.Error, false, func(tx *store.Store, run store.BackupRun, requestID string) error {
 		n := nc.In(tx)
 		if err := n.PutBackupRun(ctx, org, run); err != nil {
 			return err
@@ -196,7 +197,7 @@ func resultJob(a *model.Assignment, orgs []string, res BackupResult) (job *model
 // and a backup that succeeds again its recovery; no app's event.
 func (s *Service) RecordSelfBackup(ctx context.Context, org string, r backup.Result) error {
 	all := s.systemScope(org)
-	return s.recordRun(ctx, org, auditSelfActor, r, true, func(tx *store.Store, run store.BackupRun, _ string) error {
+	return s.recordRun(ctx, org, auditSelfActor, r, outsideText(r.Error), true, func(tx *store.Store, run store.BackupRun, _ string) error {
 		return all.In(tx).PutBackupRun(ctx, run)
 	})
 }

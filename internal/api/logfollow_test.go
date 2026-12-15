@@ -462,7 +462,7 @@ func TestPendingCountsFollowsPerNode(t *testing.T) {
 	tb := newLogsTable()
 	add := func(o, node string, follow bool) {
 		id, _ := newPendingID("lg-")
-		tb.add(newPending[NodeLogs, string](o, node, id, NodeLogs{ID: id, Follow: follow}))
+		tb.add(newPending[NodeLogs, outsideText](o, node, id, NodeLogs{ID: id, Follow: follow}))
 	}
 	add(org, "n1", true)
 	add(org, "n1", true)

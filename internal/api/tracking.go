@@ -31,9 +31,9 @@ type pendingFragment struct {
 
 // track advances the deployments rep, node nodeID's report, completes or
 // fails, in every organisation the node is granted to; actor is the node's
-// audit name. It runs inside the report's transaction, on a report
-// redactReport went through: a container's error is stored and audited as
-// it is here.
+// audit name. It runs inside the report's transaction, on a report in
+// SheerGlass's own words (takeReport): a container's error is stored and
+// audited as it is here.
 func (s *Server) track(ctx context.Context, tx *store.Store, nodeID, actor string, rep Report) error {
 	if rep.ContainersUnknown {
 		return nil // no information: neither fails nor completes anything

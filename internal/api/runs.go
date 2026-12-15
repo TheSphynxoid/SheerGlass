@@ -1128,7 +1128,7 @@ func (s *Service) appendRunOutput(ctx context.Context, nc *store.NodeScoped, id 
 // handleRunFinish answers POST /v1/nodes/{id}/runs/{run}/finish
 // (Service.finishRun).
 func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p principal) {
-	var f RunFinish
+	var f runFinishIn
 	if !readJSON(w, r, &f) {
 		return
 	}
@@ -1144,7 +1144,7 @@ func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p princ
 // owner started (one-off or a job run now) and for scheduled runs that
 // failed or timed out, and raises job.failed for the latter in the same
 // transaction.
-func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, id string, f RunFinish) error {
+func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, id string, f runFinishIn) error {
 	ctx = a.with(ctx)
 	switch f.State {
 	case store.RunSucceeded, store.RunFailed, store.RunTimedOut, store.RunStopped:
@@ -1156,14 +1156,14 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, 
 		return err
 	}
 	org := r.Org
+	whyEnded := takeRunError(f.Error, r.Image)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		f.Error = truncateText(s.redactError(ctx, s.eventScope(org, tx), r.App, f.Error), maxRunError)
-		if err := nc.In(tx).FinishRun(ctx, id, f.State, f.ExitCode, f.Error, time.Now()); err != nil {
+		if err := nc.In(tx).FinishRun(ctx, id, f.State, f.ExitCode, whyEnded, time.Now()); err != nil {
 			return err
 		}
 		failed := f.State == store.RunFailed || f.State == store.RunTimedOut
 		if r.Trigger == store.TriggerSchedule && failed {
-			why := f.Error
+			why := whyEnded
 			if why == "" && f.State == store.RunTimedOut {
 				why = "timed out"
 			}
@@ -1179,8 +1179,8 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, 
 		if r.Job != "" {
 			data["job"] = r.Job
 		}
-		if f.Error != "" {
-			data["error"] = f.Error
+		if whyEnded != "" {
+			data["error"] = whyEnded
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "run.finished",
 			Target: r.App + "/" + r.Service, App: r.App, Data: data})

@@ -28,7 +28,7 @@ func TestPlatformCleanupPage(t *testing.T) {
 	}
 	page := body(t, f.get(t, f.client, "/platform/cleanup", nil))
 	for _, want := range []string{`action="/platform/cleanup/box"`, "Clean up now", "registry.example.net/shop/web:v1",
-		"failed: engine unreachable"} {
+		"failed: Docker gave a reason that SheerGlass does not recognise."} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q: %.4000s", want, page)
 		}

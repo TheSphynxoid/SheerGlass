@@ -330,7 +330,7 @@ func (f *secretsFixture) leaks(s served) []string {
 
 // A node reports a failed deployment whose error, and an event, quote
 // every secret of the app and its organisation: no page shows one, and the
-// deployments page and the audit log show the error without them.
+// deployments page and the audit log say it in SheerGlass's words.
 func TestNodeErrorsNeverShowSecrets(t *testing.T) {
 	f := newSecretsFixture(t)
 	ctx := context.Background()
@@ -359,8 +359,8 @@ func TestNodeErrorsNeverShowSecrets(t *testing.T) {
 			t.Errorf("%s: %s", key, l)
 		}
 		if key == "GET /apps/{app}/deployments" || key == "GET /audit" {
-			if !strings.Contains(s.body, "bad token [redacted]") {
-				t.Errorf("%s does not show the redacted error", key)
+			if !strings.Contains(s.body, "SheerGlass does not recognise") {
+				t.Errorf("%s does not show the error in SheerGlass's words", key)
 			}
 		}
 	}

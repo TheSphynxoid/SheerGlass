@@ -281,15 +281,24 @@ code:
   (`internal/secrets`) keeps every caller that sends the vault's entries to
   another log listed with its reason. `TestDeliveryNeverLogsSecrets`,
   `TestChannelSecretNeverShown` and `TestBodyRedactedBeforeCut` keep channel
-  URLs, secrets and addresses out of output. A node's error text is redacted
-  where it arrives, before it is cut, stored, audited or sent
-  (`internal/api/rederror.go`), and withheld when the vault cannot be read:
-  `TestDeployErrorRedactedAtTheSource`, `TestWorkErrorsRedactedAtTheSource`,
-  `TestErrorWithheldWhenTheVaultCannotBeRead` and `TestReportRedactedByOwner`
-  (one organisation's values never tell another's). A new route that stores
-  such a text goes through it. `TestOnPurposeRaisesNothing` keeps a deploy,
-  rename or move from alerting.
+  URLs, secrets and addresses out of output. `TestOnPurposeRaisesNothing`
+  keeps a deploy, rename or move from alerting.
   `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
+- `internal/api` guards text from outside. A message of Docker's is never
+  carried: `internal/api/nodetext.go`, the intake, replaces it with one of
+  SheerGlass's own sentences (`dockerReasons`, `eventForms`), and redacts the
+  text of other tools before it is cut. A field a node sends that may hold
+  such text is an `outsideText`, in the body type its handler decodes.
+  `TestOutsideTextReadOnlyAtIntake` keeps the intake the only file that turns
+  one into a string; `TestNodeBodiesHoldNoFreeText` fails on any other string
+  a node sends until it is listed with the reason it is no free text.
+  `TestEveryDockerReason` and `TestEveryRuntimeEvent` need a sample message
+  for each reason and event. `TestUnrecognisedMessageAppearsNowhere`,
+  `TestOldAgentReportClassified`, `TestRunAndCleanupErrorsClassified` and
+  `TestSharedNodeGuessTellsNothing` keep the message out of the database,
+  the log, the answers and the notifications;
+  `TestWorkErrorsRedactedAtTheSource`, `TestToolTextQuotingDocker` and
+  `TestRefusalRedacted` cover the other tools.
 - `internal/agent` and `internal/runtime/docker` guard image cleanup, which
   deletes images as root: when unsure, it keeps. `TestCleanupRetention` has
   a case for each rule of what is kept and removed;
@@ -309,6 +318,8 @@ code:
 - **Secrets never reach output.** Errors, logs, audit entries and reports
   must not carry secret values or the contents of credential files. Tests
   assert this; keep them.
+- **A Docker message is never carried.** The server stores, audits, sends and
+  shows its own wording, never the engine's text, redacted or not.
 - **SheerGlass touches only its own Docker objects**, the ones labelled
   `sheerglass.managed=true`. A Docker object's name is read from
   `objects`, built only by `internal/names`; a service is reached by its

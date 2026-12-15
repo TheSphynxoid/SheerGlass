@@ -153,7 +153,7 @@ var systemScopeCallers = map[string]string{
 	"Service.inboxSources":        "an operator's box notifications, kept in the default organisation: read only for an actor with the operator flag, and only the box's rows (BoxOnly)",
 
 	// The notification worker: the box itself raises, routes and delivers.
-	"Service.eventScope":   "a job's event names its app by id, and a node's error text is redacted of the secret values of the app it is about and of _platform (of every app on the node, for one about no app), read by the box itself",
+	"Service.eventScope":   "a job's event names its app by id, and the error text of a tool on a node is redacted of the secret values of the app it is about and of _platform, read by the box itself",
 	"Service.raise":        "notifications are routed across the organisation's apps by the box itself: an event is written to its organisation's outbox, whichever app it is about",
 	"Service.routeAll":     "notifications are routed across the organisation's apps by the box itself",
 	"Service.pruneRetries": "notifications are routed across the organisation's apps by the box itself: the worker reads whether an event it waits to route again is still pending, whichever app it is about",

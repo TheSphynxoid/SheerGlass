@@ -835,7 +835,7 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 					all = append(all, "canary-"+o+"-"+a+"-object", "canary-"+o+"-"+a+"-object-next")
 				}
 			}
-			v, err := nc.ObjectOwners(ctx, all)
+			v, err := nc.ObjectOwners(ctx, "container", all)
 			return []result{res(err, v)}
 		},
 		"PutVolumeUsage": func(nc *NodeScoped) []result {

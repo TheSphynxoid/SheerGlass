@@ -144,7 +144,7 @@ func (l *liveLogs) ask(node, name string, sel NodeLogs, cs []NodeLogsContainer, 
 	// past read, told apart by its first line. A follow ignores Max, and
 	// the server caps no follow's upload.
 	req.Max = logsSlack
-	pl := newPending[NodeLogs, string](l.org, node, id, req)
+	pl := newPending[NodeLogs, outsideText](l.org, node, id, req)
 	n.pl, n.active, n.left, n.endedAt = pl, true, false, time.Time{}
 	n.version = l.s.follow.version(nodeKey(node))
 	n.old = false // read sets it again only when this ask is answered as a past read
@@ -205,7 +205,7 @@ func (l *liveLogs) source(n *liveNode, pl *pendingLogs, name string, joined bool
 func (l *liveLogs) read(n *liveNode, pl *pendingLogs, name string) string {
 	timer := time.NewTimer(l.wait)
 	defer timer.Stop()
-	var refusal string
+	var refusal outsideText
 	select {
 	case refusal = <-pl.answer:
 	case <-l.ctx.Done():
@@ -219,7 +219,7 @@ func (l *liveLogs) read(n *liveNode, pl *pendingLogs, name string) string {
 		refusal = <-pl.answer
 	}
 	if refusal != "" {
-		return ": " + refusal
+		return ": " + l.s.takeRefusal(l.ctx, l.org, l.app, refusal)
 	}
 	br := bufio.NewReaderSize(pl.pr, logsLineBuf)
 	line, err := br.ReadSlice('\n')

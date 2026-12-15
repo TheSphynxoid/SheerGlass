@@ -538,11 +538,11 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 const maxGenerationRaise = 1 << 20
 
 // handleReport stores the node's actual state and volume usage, audits its
-// events and advances the deployments it completes or fails. Its error
-// texts are redacted first (redactReport).
+// events and advances the deployments it completes or fails. What its
+// engine says is replaced first (takeReport).
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
-	var rep Report
+	var rep reportIn
 	if !readJSON(w, r, &rep) {
 		return
 	}
@@ -550,8 +550,10 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	// that does not check out is dropped: refusing the report for it would
 	// hold back the node's state.
 	var upgradeAudit map[string]any
-	up := rep.Upgrade
-	rep.Upgrade = nil
+	var up *UpgradeRecord
+	if rep.Upgrade != nil {
+		up = s.takeUpgrade(ctx, *rep.Upgrade)
+	}
 	// The key is taken from the report and not stored with it. One that does
 	// not check out is dropped, as an upgrade outcome is: refusing the
 	// report would hold back the node's state.
@@ -587,6 +589,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		}
 	}
 	keyChanged := false
+	var told Report // the report in SheerGlass's words: all that is kept of it
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		// A node may raise its counter (a control plane restored from an
 		// old backup meets an agent that is ahead), but only by a bounded
@@ -600,8 +603,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		ceiling := stored + maxGenerationRaise
 		rep.Generation = min(rep.Generation, ceiling)
 		rep.Seen = min(rep.Seen, ceiling)
-		s.redactReport(ctx, tx, s.nodeScope(p), &rep)
-		body, err := json.Marshal(rep)
+		told = s.takeReport(ctx, tx, p.nodeID, rep)
+		body, err := json.Marshal(told)
 		if err != nil {
 			return err
 		}
@@ -659,13 +662,13 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 				return err
 			}
 		}
-		for _, ev := range rep.Events {
+		for _, ev := range told.Events {
 			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.event",
 				Target: p.nodeID, Data: map[string]any{"kind": ev.Kind, "message": ev.Message, "generation": rep.Generation}}); err != nil {
 				return err
 			}
 		}
-		return s.track(ctx, tx, p.nodeID, p.actor(), rep)
+		return s.track(ctx, tx, p.nodeID, p.actor(), told)
 	})
 	if errors.Is(err, errKeyMoved) {
 		writeErrorCode(w, http.StatusConflict, CodeRetry, "the node's key changed while this report was handled; send it again")
@@ -677,7 +680,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	}
 	// The renames it shows made are recorded; a failure is logged, and the
 	// next report, or the pass's retry, records them.
-	if err := s.noteRenameReport(ctx, p.nodeID, rep); err != nil {
+	if err := s.noteRenameReport(ctx, p.nodeID, told); err != nil {
 		log.Printf("sheerglassd: node %s: recording its renames: %v", p.nodeID, err)
 	}
 	if keyChanged {

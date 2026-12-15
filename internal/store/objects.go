@@ -18,9 +18,9 @@ type Object struct {
 	App, Kind, Ref, Name, NextName string
 }
 
-// ObjectOwner is the organisation, app and kind a recorded name belongs to.
+// ObjectOwner is the organisation and app a recorded name belongs to.
 type ObjectOwner struct {
-	Org, App, Kind string
+	Org, App string
 }
 
 // ErrNameTaken is a name RecordObjects was asked to record that another
@@ -150,11 +150,12 @@ func (sc *Scoped) RecordObjects(ctx context.Context, app string, objs []Object) 
 	})
 }
 
-// ObjectOwners returns, for each of names that an object of one of the
-// handle's node's organisations holds (as its name or as a pending
-// rename's target), who holds it. A name held in an organisation the node
+// ObjectOwners returns, for each of names that an object of kind, of one
+// of the handle's node's organisations, holds (as its name or as a pending
+// rename's target), who holds it. A name is one object's per kind only: a
+// container and a network may share one, and may even be two apps'. A name held in an organisation the node
 // is not granted to is absent, as an unrecorded name is.
-func (nc *NodeScoped) ObjectOwners(ctx context.Context, names []string) (map[string]ObjectOwner, error) {
+func (nc *NodeScoped) ObjectOwners(ctx context.Context, kind string, names []string) (map[string]ObjectOwner, error) {
 	out := map[string]ObjectOwner{}
 	if len(names) == 0 {
 		return out, nil
@@ -165,23 +166,23 @@ func (nc *NodeScoped) ObjectOwners(ctx context.Context, names []string) (map[str
 	}
 	// Objects are no node's: the statement names its node only as the
 	// node handle's statements must.
-	rows, err := nc.Q().QueryContext(ctx, `SELECT o.org_id, a.name, o.kind, o.name, o.next_name
+	rows, err := nc.Q().QueryContext(ctx, `SELECT o.org_id, a.name, o.name, o.next_name
 		FROM objects o JOIN apps a ON a.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND a.id=o.app_id AND a.org_id=o.org_id
-		WHERE o.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND @sg_node<>''
+		WHERE o.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND @sg_node<>'' AND o.kind=@kind
 			AND (o.name IN (SELECT value FROM json_each(@names)) OR o.next_name IN (SELECT value FROM json_each(@names)))
-		ORDER BY o.org_id, a.name, o.kind, o.ref`, sql.Named("names", string(b)))
+		ORDER BY o.org_id, a.name, o.ref`, sql.Named("kind", kind), sql.Named("names", string(b)))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var org, app, kind, name, next string
-		if err := rows.Scan(&org, &app, &kind, &name, &next); err != nil {
+		var org, app, name, next string
+		if err := rows.Scan(&org, &app, &name, &next); err != nil {
 			return nil, err
 		}
 		for _, n := range []string{name, next} {
 			if n != "" && slices.Contains(names, n) {
-				out[n] = ObjectOwner{Org: org, App: app, Kind: kind}
+				out[n] = ObjectOwner{Org: org, App: app}
 			}
 		}
 	}

@@ -8,10 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -70,7 +68,10 @@ func newCopyTable() *copyTable { return newPendingTable[NodeCopy, copyAnswer]() 
 type pendingCopy = pending[NodeCopy, copyAnswer]
 
 // copyAnswer is the head of the node's answer: its kind, or its refusal.
-type copyAnswer struct{ kind, refusal string }
+type copyAnswer struct {
+	kind    string
+	refusal outsideText
+}
 
 // canReadVolume admits who may copy files out of app's volume: secrets.read
 // on it, since a volume may hold keys and credentials.
@@ -242,7 +243,8 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 		ans = <-pc.answer
 	}
 	if ans.refusal != "" {
-		return serviceErr(KindConflict, "the node could not read %s:%s/%s: %s", app, volume, clean, ans.refusal)
+		return serviceErr(KindConflict, "the node could not read %s:%s/%s: %s", app, volume, clean,
+			s.takeRefusal(ctx, a.Org, app, ans.refusal))
 	}
 	setKind(ans.kind)
 	buf := make([]byte, 32<<10)
@@ -315,7 +317,7 @@ func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume 
 // copy that is not this node's, not handed out or already answered; 410
 // when the owner stopped reading; 413 past the limit.
 func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p principal) {
-	ans := copyAnswer{kind: r.Header.Get(HeaderCopyKind), refusal: copyRefusal(r.Header.Get(HeaderCopyError))}
+	ans := copyAnswer{kind: r.Header.Get(HeaderCopyKind), refusal: refusalHeader(r)}
 	if ans.refusal == "" && ans.kind != CopyFile && ans.kind != CopyTar {
 		writeError(w, http.StatusBadRequest, "X-SheerGlass-Kind must be file or tar, or X-SheerGlass-Error set")
 		return
@@ -352,18 +354,6 @@ func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p prin
 		pc.pw.CloseWithError(err)
 		writeError(w, http.StatusBadRequest, "could not read the copy (stalled, or cut short)")
 	}
-}
-
-// copyRefusal is a node's refusal message made safe for a header and an
-// error: printable characters only, at most maxCopyError bytes.
-func copyRefusal(msg string) string {
-	msg = strings.Map(func(r rune) rune {
-		if !unicode.IsPrint(r) {
-			return ' '
-		}
-		return r
-	}, msg)
-	return truncateText(strings.TrimSpace(msg), maxCopyError)
 }
 
 // idle is how long a copy's peer may stall (defaultCopyIdle unless a test
