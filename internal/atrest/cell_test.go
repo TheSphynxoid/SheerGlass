@@ -11,9 +11,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	_ "modernc.org/sqlite"
 )
 
 var (
@@ -285,6 +290,87 @@ func TestSealedRefusesPlain(t *testing.T) {
 	}
 }
 
+// A value of a later format version is told apart from damage, so that the
+// message can say what to do. Nothing of it is repeated.
+func TestNewerVersionIsItsOwnError(t *testing.T) {
+	k := testKey(t)
+	good := stored(t, seal(t, k, testPlace(), "v"))
+	for _, c := range []struct {
+		version byte
+		newer   bool
+	}{{0, false}, {2, true}, {0x1f, true}, {' ', false}, {'x', false}} {
+		b := bytes.Clone(good)
+		b[2] = c.version
+		var s Sealed
+		err := s.Scan(b)
+		if err == nil || !s.IsZero() {
+			t.Errorf("version %d: error %v, zero %v", c.version, err, s.IsZero())
+		}
+		if errors.Is(err, ErrNewerVersion) != c.newer {
+			t.Errorf("version %d: %v", c.version, err)
+		}
+		if c.newer && err.Error() != ErrNewerVersion.Error() {
+			t.Errorf("version %d: the error says more than it should: %v", c.version, err)
+		}
+		enc := encryptFile(t, []byte("text"), testSecret(), testLabel)
+		for _, at := range []int{3, 4 + 2} { // the file's version, its wrapped key's
+			b := bytes.Clone(enc)
+			b[at] = c.version
+			err := DecryptFile(io.Discard, bytes.NewReader(b), testSecret(), testLabel)
+			if errors.Is(err, ErrNewerVersion) != c.newer || errors.Is(err, ErrCannotOpen) == c.newer {
+				t.Errorf("a file with version %d in byte %d: %v", c.version, at, err)
+			}
+		}
+	}
+	var s Sealed
+	if err := s.Scan([]byte("SG\x02")); errors.Is(err, ErrNewerVersion) || err == nil {
+		t.Errorf("three bytes: %v", err)
+	}
+}
+
+// TestSchemaCheck runs the CHECK that cell.go gives for encrypted columns.
+func TestSchemaCheck(t *testing.T) {
+	src, err := os.ReadFile("cell.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := regexp.MustCompile(`(?m)^//\s+(CHECK \(.*\))$`).FindSubmatch(src)
+	if check == nil {
+		t.Fatal("cell.go gives no CHECK")
+	}
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("CREATE TABLE t (x BLOB " + string(check[1]) + ")"); err != nil {
+		t.Fatal(err)
+	}
+	k := testKey(t)
+	version := func(v byte) []byte {
+		b := stored(t, seal(t, k, testPlace(), ""))
+		b[2] = v
+		return b
+	}
+	for _, c := range []struct {
+		what string
+		v    any
+		ok   bool
+	}{
+		{"NULL", nil, true}, {"a value", seal(t, k, testPlace(), "v"), true}, {"an empty value", version(1), true},
+		{"version 2", version(2), true}, {"version 31", version(0x1f), true},
+		{"version 0", version(0), false}, {"version 32", version(0x20), false},
+		{"a short blob", version(1)[:38], false}, {"an empty blob", []byte{}, false},
+		{"text", "made-up text", false}, {"a value as text", string(version(1)), false}, {"a number", 7, false},
+		{"a plain blob that starts with SG", []byte("SG made-up text, longer than the shortest value"), false},
+	} {
+		if _, err := db.Exec("INSERT INTO t VALUES (?)", c.v); (err == nil) != c.ok {
+			t.Errorf("%s: %v, want accepted %v", c.what, err, c.ok)
+		}
+	}
+}
+
 func TestZeroSealedIsNull(t *testing.T) {
 	var s Sealed
 	if v, err := s.Value(); v != nil || err != nil {
@@ -428,8 +514,9 @@ func TestZeroKeyIsRefused(t *testing.T) {
 		t.Error("the zero key opened a value")
 	}
 	for what, f := range map[string]func(){
-		"Hash":        func() { k.Hash("request", "text") },
-		"HashMatches": func() { k.HashMatches("request", "text", "text") },
+		"Hash":              func() { k.Hash("request", "text") },
+		"HashMatches":       func() { k.HashMatches("request", "text", "text") },
+		"MatchesOldOrKeyed": func() { k.MatchesOldOrKeyed("request", "text", "text") },
 	} {
 		func() {
 			defer func() {

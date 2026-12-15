@@ -17,7 +17,19 @@
 //
 // where 53 47 is "SG" and 01 the version. The bound data is the version
 // byte, then the table, the column, the organisation and each row key,
-// each preceded by its length (8 bytes, big endian).
+// each preceded by its length (8 bytes, big endian). Every version starts
+// with "SG" and its number, 1 to 31, and takes at least 39 bytes.
+//
+// Every encrypted column x of the schema has this CHECK. It refuses plain
+// text but takes later versions, because SQLite can't change a CHECK:
+//
+//	CHECK (x IS NULL OR (typeof(x)='blob' AND length(x)>=39 AND substr(x,1,2)=x'5347' AND substr(x,3,1) BETWEEN x'01' AND x'1f'))
+//
+// One key may seal at most 2^32 values, the limit for random nonces: at one
+// a second, 136 years. Rotating the key (rotate-keys) starts the count
+// again. A vault key kept from before this format counts its old values
+// too. A file has its own key and counts its chunks, so it has no such
+// limit; a master key counts the keys and files it wraps.
 //
 // Errors name the place and key ids, never a value or a key.
 package atrest
@@ -43,27 +55,37 @@ const (
 	cellVersion = 1
 	nonceSize   = 12
 	tagSize     = 16
-	keyIDEnd    = 3 + len(KeyID{})
-	// minCell is the length of a sealed empty value. The schema's CHECK
-	// on every encrypted column says the same number, 39.
+	// maxVersion is the last number a later version may have. It ends
+	// below the space, so that text starting with "SG" is no version.
+	maxVersion = 0x1f
+	keyIDEnd   = 3 + len(KeyID{})
+	// minCell is the length of a sealed empty value, 39. The schema's
+	// CHECK (above) has the same number, so no version may be shorter.
 	minCell = keyIDEnd + nonceSize + tagSize
 )
 
-// cellHeader starts every stored value. The schema's CHECK says the same
-// bytes.
+// cellHeader starts every value this version stores. The schema's CHECK
+// fixes only its first two bytes and takes later versions.
 var cellHeader = []byte{0x53, 0x47, cellVersion}
 
-// What is derived from a master key, each with its own HKDF info.
+// The HKDF info of everything derived: the first three from a master key,
+// the last from a Key's own secret.
 const (
 	infoMasterKey   = "sheerglass/at-rest/master-wrapping-key/v1"
 	infoMasterKeyID = "sheerglass/at-rest/master-key-id/v1"
 	infoDerived     = "sheerglass/at-rest/derived/v1/"
+	infoHashKey     = "sheerglass/at-rest/hash-key/v1"
 )
 
 // ErrCannotOpen is returned for everything that doesn't open: a value or a
 // file that was altered, cut, moved from another place, or encrypted with
 // another key, and a value that is NULL.
 var ErrCannotOpen = errors.New("atrest: cannot be opened: altered, moved, or encrypted with another key")
+
+// ErrNewerVersion is returned for a value or a file in a later version of
+// the format, which this build can't read. It isn't an ErrCannotOpen: the
+// answer is to upgrade, not to look for damage.
+var ErrNewerVersion = errors.New("atrest: written by a newer version of SheerGlass")
 
 // KeyID names a key. It isn't secret.
 type KeyID [8]byte
@@ -83,7 +105,7 @@ func ParseKeyID(s string) (KeyID, error) {
 }
 
 // Key is a key and its id. It prints as "[key]", also as JSON. The zero
-// Key is no key: Seal and Open return an error, Hash and HashMatches panic.
+// Key is no key: Seal and Open return an error, the hash methods panic.
 type Key struct {
 	// A func, not the data or a pointer to it: fmt can't call the methods
 	// of a Key in another type's unexported field, and prints a func there
@@ -92,25 +114,29 @@ type Key struct {
 }
 
 type keyData struct {
-	id     KeyID
-	secret [KeySize]byte
-	aead   cipher.AEAD
+	id   KeyID
+	aead cipher.AEAD // keyed with the secret itself
+	// hashKey is derived from the secret, so that the AES key is never the
+	// HMAC key as well.
+	hashKey []byte
 }
 
 // NewKey returns the key with the given id and secret bytes, KeySize of
-// them. It keeps a copy of secret.
+// them. It doesn't keep secret.
 func NewKey(id KeyID, secret []byte) (Key, error) {
 	if len(secret) != KeySize {
 		return Key{}, fmt.Errorf("atrest: a key has %d bytes, want %d", len(secret), KeySize)
 	}
 	d := &keyData{id: id}
-	copy(d.secret[:], secret)
-	block, err := aes.NewCipher(d.secret[:])
+	block, err := aes.NewCipher(secret)
 	if err != nil {
 		return Key{}, fmt.Errorf("atrest: %w", err)
 	}
 	if d.aead, err = cipher.NewGCMWithRandomNonce(block); err != nil {
 		return Key{}, fmt.Errorf("atrest: %w", err)
+	}
+	if d.hashKey, err = derive(secret, infoHashKey, KeySize); err != nil {
+		return Key{}, err
 	}
 	return Key{func() *keyData { return d }}, nil
 }
@@ -157,11 +183,11 @@ func Derive(master []byte, purpose string) ([]byte, error) {
 	return derive(master, infoDerived+purpose, KeySize)
 }
 
-func derive(master []byte, info string, n int) ([]byte, error) {
-	if len(master) != KeySize {
-		return nil, fmt.Errorf("atrest: the master key has %d bytes, want %d", len(master), KeySize)
+func derive(secret []byte, info string, n int) ([]byte, error) {
+	if len(secret) != KeySize {
+		return nil, fmt.Errorf("atrest: the key to derive from has %d bytes, want %d", len(secret), KeySize)
 	}
-	b, err := hkdf.Key(sha256.New, master, nil, info, n)
+	b, err := hkdf.Key(sha256.New, secret, nil, info, n)
 	if err != nil {
 		return nil, fmt.Errorf("atrest: derive a key: %w", err)
 	}
@@ -270,13 +296,17 @@ func (s Sealed) Value() (driver.Value, error) {
 }
 
 // Scan implements sql.Scanner. It takes NULL and a blob in the format, and
-// refuses everything else, a plain value above all.
+// refuses everything else, a plain value above all. A later version of the
+// format is ErrNewerVersion.
 func (s *Sealed) Scan(src any) error {
 	*s = Sealed{}
 	switch v := src.(type) {
 	case nil:
 		return nil
 	case []byte:
+		if len(v) >= minCell && isNewer(v, cellHeader) {
+			return ErrNewerVersion
+		}
 		if len(v) < minCell || !bytes.HasPrefix(v, cellHeader) {
 			return errors.New("atrest: the column holds a blob that is not an encrypted value")
 		}
@@ -284,6 +314,13 @@ func (s *Sealed) Scan(src any) error {
 		return nil
 	}
 	return fmt.Errorf("atrest: the column holds a %T, not an encrypted value", src)
+}
+
+// isNewer reports whether b starts as header does but for its last byte,
+// the version, which is a later one.
+func isNewer(b, header []byte) bool {
+	n := len(header) - 1
+	return len(b) > n && bytes.Equal(b[:n], header[:n]) && b[n] > header[n] && b[n] <= maxVersion
 }
 
 func (Sealed) String() string               { return "[sealed]" }

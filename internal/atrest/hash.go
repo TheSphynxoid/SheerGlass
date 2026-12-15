@@ -5,33 +5,53 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"strings"
 )
 
 // hashPrefix starts every keyed hash; the number is its version.
 const hashPrefix = "h1."
 
 // Hash is the keyed hash of text for one purpose, "h1.<key id>.<hex>": an
-// HMAC-SHA256 over the purpose, preceded by its length, and the text.
-// Without the key nobody can tell which text it is of, or try guesses. It
-// panics on the zero Key, whose hashes anyone could compute.
+// HMAC-SHA256 over the purpose, preceded by its length, and the text, with
+// a key derived from k's secret. Without the key nobody can tell which text
+// it is of, or try guesses. It panics on the zero Key, whose hashes anyone
+// could compute.
 func (k Key) Hash(purpose, text string) string {
 	if k.data == nil {
 		panic("atrest: Hash with no key")
 	}
 	d := k.data()
-	m := hmac.New(sha256.New, d.secret[:])
+	m := hmac.New(sha256.New, d.hashKey)
 	m.Write(appendSized(nil, purpose))
 	m.Write([]byte(text))
 	return hashPrefix + d.id.String() + "." + hex.EncodeToString(m.Sum(nil))
 }
 
-// HashMatches reports whether stored is text itself or its Hash. The plain
-// form is for hashes stored before they were keyed, so text must be a hash
-// the server computed, never a string taken from a request: whoever knows
-// stored could otherwise send it back and match. The comparison takes the
+// HashMatches reports whether stored is the Hash of text, and nothing else:
+// a stored hash sent back as text doesn't match. The comparison takes the
 // same time wherever the two differ.
 func (k Key) HashMatches(purpose, stored, text string) bool {
-	plain := subtle.ConstantTimeCompare([]byte(stored), []byte(text))
-	keyed := subtle.ConstantTimeCompare([]byte(stored), []byte(k.Hash(purpose, text)))
-	return plain|keyed == 1
+	return subtle.ConstantTimeCompare([]byte(stored), []byte(k.Hash(purpose, text))) == 1
+}
+
+// OldHash is an unkeyed hash, as SheerGlass stored them before v0.19.0,
+// that the server has just computed itself from the full content. Never
+// convert a string that came from a request, a node or a database to one.
+type OldHash string
+
+// MatchesOldOrKeyed reports whether stored is computed itself, or its Hash.
+// It is only for a stored hash that can't be converted to the keyed form
+// in place, because something outside the database still holds the old one:
+// a container's config hash, which is also its label. Everything else is
+// converted by the migration and uses HashMatches.
+//
+// Whoever knows an old stored hash could send it back and match, so no
+// request may choose computed. TestOldHashCallersListed lists the callers,
+// each with its reason. An empty or a keyed computed never matches.
+func (k Key) MatchesOldOrKeyed(purpose, stored string, computed OldHash) bool {
+	keyed := k.HashMatches(purpose, stored, string(computed))
+	if computed == "" || strings.HasPrefix(string(computed), hashPrefix) {
+		return false
+	}
+	return keyed || subtle.ConstantTimeCompare([]byte(stored), []byte(computed)) == 1
 }

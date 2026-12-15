@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 )
@@ -277,7 +278,7 @@ func TestRewrapLeavesTheBody(t *testing.T) {
 	onlyFile(t, path)
 
 	// Stopped just before the rename: the old file is untouched, and the
-	// new one beside it is already whole and on its way to the disk.
+	// new one beside it is already whole.
 	defer func() { rename = os.Rename }()
 	rename = func(from, to string) error {
 		if to != path || !bytes.Equal(read(t, path), enc) {
@@ -297,10 +298,6 @@ func TestRewrapLeavesTheBody(t *testing.T) {
 	onlyFile(t, path)
 	rename = os.Rename
 
-	// A crash leaves a partial new file; the next run replaces it.
-	if err := os.WriteFile(path+".rewrap", []byte("partial"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := RewrapFile(path, old, next, testLabel); err != nil {
 		t.Fatal(err)
 	}
@@ -326,6 +323,153 @@ func TestRewrapLeavesTheBody(t *testing.T) {
 	if !bytes.Equal(read(t, path), got) {
 		t.Error("the second run changed the file")
 	}
+}
+
+// TestRewrapFlushes checks the order new file, rename, folder, and that a
+// failure of either flush is returned: nil tells the caller that the file no
+// longer needs the old key, also after a power loss.
+func TestRewrapFlushes(t *testing.T) {
+	old, next := testSecret(), otherMaster()
+	path := filepath.Join(t.TempDir(), "state.db.enc")
+	enc := encryptFile(t, []byte("text"), old, testLabel)
+	reset := func() {
+		t.Helper()
+		if err := os.WriteFile(path, enc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realFile, realDir := syncFile, syncDir
+	defer func() { rename, syncFile, syncDir = os.Rename, realFile, realDir }()
+	var steps []string
+	var fileErr, dirErr error
+	syncFile = func(f *os.File) error {
+		if b := read(t, f.Name()); len(b) != len(enc) {
+			t.Error("the new file is flushed before it is whole")
+		}
+		steps = append(steps, "file")
+		return fileErr
+	}
+	rename = func(from, to string) error {
+		steps = append(steps, "rename")
+		return os.Rename(from, to)
+	}
+	syncDir = func(dir string) error {
+		if dir != filepath.Dir(path) {
+			t.Errorf("flushed the folder %s", dir)
+		}
+		steps = append(steps, "folder")
+		return dirErr
+	}
+	run := func(what string, want error, wantSteps ...string) {
+		t.Helper()
+		steps = nil
+		if err := RewrapFile(path, old, next, testLabel); !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", what, err, want)
+		}
+		if !slices.Equal(steps, wantSteps) {
+			t.Errorf("%s: steps %v, want %v", what, steps, wantSteps)
+		}
+		onlyFile(t, path)
+	}
+
+	reset()
+	run("a rewrap", nil, "file", "rename", "folder")
+	run("a second run", nil, "folder")
+	dirErr = errDisk
+	run("a second run, the folder's flush fails", errDisk, "folder")
+	reset()
+	run("the folder's flush fails", errDisk, "file", "rename", "folder")
+	dirErr = nil
+	run("the run after it", nil, "folder")
+	reset()
+	fileErr = errDisk
+	run("the file's flush fails", errDisk, "file")
+	if !bytes.Equal(read(t, path), enc) {
+		t.Error("the file changed though the new one could not be flushed")
+	}
+
+	syncFile, syncDir = realFile, realDir
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		t.Errorf("flushing a real folder: %v", err)
+	}
+	if err := syncDir(path + ".none"); err == nil && runtime.GOOS != "windows" {
+		t.Error("flushing a folder that isn't there: no error")
+	}
+}
+
+// Without any lock, a second rewrap that runs just before the first one's
+// rename damages nothing: each has its own temporary file.
+func TestRewrapTwiceAtOnceWithoutLock(t *testing.T) {
+	old, next := testSecret(), otherMaster()
+	plain := testText(plainChunk + 7)
+	path := filepath.Join(t.TempDir(), "state.db.enc")
+	if err := os.WriteFile(path, encryptFile(t, plain, old, testLabel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	realLock := lockDir
+	defer func() { rename, lockDir = os.Rename, realLock }()
+	lockDir = func(string) (func(), error) { return nil, nil }
+	rename = func(from, to string) error {
+		rename = os.Rename
+		if err := RewrapFile(path, old, next, testLabel); err != nil {
+			t.Errorf("the second rewrap: %v", err)
+		}
+		return os.Rename(from, to)
+	}
+	if err := RewrapFile(path, old, next, testLabel); err != nil {
+		t.Errorf("the first rewrap: %v", err)
+	}
+	var out bytes.Buffer
+	if err := DecryptFile(&out, bytes.NewReader(read(t, path)), next, testLabel); err != nil || !bytes.Equal(out.Bytes(), plain) {
+		t.Errorf("the file is damaged: %v", err)
+	}
+	onlyFile(t, path)
+}
+
+// With the folder's lock, rewraps run one after the other, and what a
+// killed one left is removed.
+func TestRewrapLocksTheFolder(t *testing.T) {
+	old, next := testSecret(), otherMaster()
+	plain := testText(plainChunk + 7)
+	path := filepath.Join(t.TempDir(), "state.db.enc")
+	if err := os.WriteFile(path, encryptFile(t, plain, old, testLabel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unlock == nil {
+		t.Skip("no folder locks on ", runtime.GOOS)
+	}
+	unlock()
+	if err := os.WriteFile(path+".rewrap-123", []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var renames atomic.Int32
+	defer func() { rename = os.Rename }()
+	rename = func(from, to string) error {
+		renames.Add(1)
+		return os.Rename(from, to)
+	}
+	errs := make(chan error)
+	for range 8 {
+		go func() { errs <- RewrapFile(path, old, next, testLabel) }()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if n := renames.Load(); n != 1 {
+		t.Errorf("%d rewraps changed the file, want 1", n)
+	}
+	var out bytes.Buffer
+	if err := DecryptFile(&out, bytes.NewReader(read(t, path)), next, testLabel); err != nil || !bytes.Equal(out.Bytes(), plain) {
+		t.Errorf("the file is damaged: %v", err)
+	}
+	onlyFile(t, path)
 }
 
 func TestRewrapRefusesALink(t *testing.T) {

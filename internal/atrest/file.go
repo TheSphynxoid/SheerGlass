@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 // An encrypted file is
@@ -103,16 +105,46 @@ func DecryptFile(dst io.Writer, src io.Reader, master []byte, label string) erro
 	})
 }
 
-// rename is os.Rename, but for the test that stops just before it.
-var rename = os.Rename
+// What RewrapFile does to the disk, as variables so that tests can watch
+// the order and make each step fail.
+var (
+	rename   = os.Rename
+	syncFile = (*os.File).Sync
+	// syncDir flushes a folder's entries, so that a rename in it survives a
+	// power loss. Windows can't do it.
+	syncDir = func(dir string) error {
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		d, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		err = d.Sync()
+		if cerr := d.Close(); err == nil {
+			err = cerr
+		}
+		return err
+	}
+	// lockDir waits for the folder's lock and returns the func that
+	// releases it, or nil where there are no such locks.
+	lockDir = lockFolder
+)
 
 // RewrapFile makes the encrypted file at path open with the master key
 // next instead of old. Only the header changes, so nothing is decrypted.
-// The new file is written beside the old one (path + ".rewrap"), flushed,
-// and renamed over it: whatever stops it, path is the old file or the new
-// one, whole. A file already under next is left as it is, so an
-// interrupted rotation can be run again. The file keeps its permission
-// bits; its owner becomes the caller.
+// The new file is written beside the old one (path + ".rewrap-" and a
+// random number), flushed, and renamed over it, and then the folder is
+// flushed: whatever stops it, path is the old file or the new one, whole.
+//
+// Nil means that the file no longer needs old, also after a power loss
+// (Windows can't promise that). After an error it may be under either key:
+// run it again. A file already under next is left as it is, and only the
+// folder is flushed, so an interrupted rotation can be run again.
+//
+// On Linux it holds the folder's lock (flock), so two at once run one after
+// the other, and removes what a killed one left. The file keeps its
+// permission bits; its owner becomes the caller.
 func RewrapFile(path string, old, next []byte, label string) error {
 	oldKey, err := MasterKey(old)
 	if err != nil {
@@ -121,6 +153,18 @@ func RewrapFile(path string, old, next []byte, label string) error {
 	nextKey, err := MasterKey(next)
 	if err != nil {
 		return err
+	}
+	dir := filepath.Dir(path)
+	tmpPrefix := filepath.Base(path) + ".rewrap-"
+	unlock, err := lockDir(dir)
+	if err != nil {
+		return fmt.Errorf("atrest: rewrap: lock the folder: %w", err)
+	}
+	if unlock != nil {
+		defer unlock()
+		if err := removeLeftovers(dir, tmpPrefix); err != nil {
+			return fmt.Errorf("atrest: rewrap: %w", err)
+		}
 	}
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -141,7 +185,8 @@ func RewrapFile(path string, old, next []byte, label string) error {
 		header = header[:n]
 	}
 	if _, err := readFileKey(bytes.NewReader(header), nextKey, label); err == nil {
-		return nil
+		// The run that did it may have stopped before its folder flush.
+		return flushFolder(dir)
 	}
 	secret, err := readFileKey(bytes.NewReader(header), oldKey, label)
 	if err != nil {
@@ -151,12 +196,8 @@ func RewrapFile(path string, old, next []byte, label string) error {
 		return err
 	}
 
-	tmp := path + ".rewrap"
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("atrest: rewrap: %w", err)
-	}
-	if err := writeSynced(tmp, fi.Mode().Perm(), io.MultiReader(bytes.NewReader(header), src)); err != nil {
-		os.Remove(tmp)
+	tmp, err := writeSynced(dir, tmpPrefix, fi.Mode().Perm(), io.MultiReader(bytes.NewReader(header), src))
+	if err != nil {
 		return fmt.Errorf("atrest: rewrap %s: %w", path, err)
 	}
 	src.Close() // Windows renames over no open file
@@ -164,32 +205,58 @@ func RewrapFile(path string, old, next []byte, label string) error {
 		os.Remove(tmp)
 		return fmt.Errorf("atrest: rewrap: %w", err)
 	}
-	// Best effort: the rename is done, and either file is whole. Windows
-	// can't flush a folder.
-	if d, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = d.Sync()
-		d.Close()
+	return flushFolder(dir)
+}
+
+func flushFolder(dir string) error {
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("atrest: rewrap: flush the folder: %w", err)
 	}
 	return nil
 }
 
-// writeSynced writes src to a new file at path and flushes it to disk.
-func writeSynced(path string, mode os.FileMode, src io.Reader) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+// removeLeftovers removes the temporary files of rewraps that were killed.
+// Only the holder of the folder's lock may call it.
+func removeLeftovers(dir, prefix string) error {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeSynced writes src to a new file in dir, named prefix and a random
+// number, flushes it to disk and returns its path. It leaves no file after
+// an error.
+func writeSynced(dir, prefix string, mode os.FileMode, src io.Reader) (path string, err error) {
+	f, err := os.CreateTemp(dir, prefix+"*") // mode 0600, never an existing file
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(f.Name())
+		}
+	}()
 	_, err = io.Copy(f, src)
 	if err == nil {
 		err = f.Chmod(mode)
 	}
 	if err == nil {
-		err = f.Sync()
+		err = syncFile(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	return f.Name(), err
 }
 
 // fileHeader is an encrypted file's header: the magic bytes, then the
@@ -209,11 +276,16 @@ func readFileKey(src io.Reader, wrapping Key, label string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("atrest: read the encrypted file: %w", err)
 	}
+	if isNewer(header[:n], fileMagic) {
+		return nil, ErrNewerVersion
+	}
 	if n < fileHeaderSize || !bytes.HasPrefix(header, fileMagic) {
 		return nil, fmt.Errorf("%w: it does not start as an encrypted file", ErrCannotOpen)
 	}
 	var s Sealed
-	if err := s.Scan(header[fileMagicSize:]); err != nil {
+	if err := s.Scan(header[fileMagicSize:]); errors.Is(err, ErrNewerVersion) {
+		return nil, err
+	} else if err != nil {
 		return nil, fmt.Errorf("%w: its header is damaged", ErrCannotOpen)
 	}
 	return wrapping.Open(fileKeyPlace(label), s)
