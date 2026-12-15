@@ -587,6 +587,74 @@ func TestSecondFailedDeployTellsTheAppIsDown(t *testing.T) {
 	}
 }
 
+// While a node applies, its last report stays as it was: one that caught a
+// container between its exit and its restart raises nothing, for as long as
+// the agent says that it applies, and the report after the apply counts
+// afresh. With nothing said (the apply just began, or never does), that
+// lasts nodeWorkMax.
+func TestReportFrozenByAnApplyRaisesNothing(t *testing.T) {
+	ctx := context.Background()
+	for name, alive := range map[string]string{"the agent says it applies": aliveApplying, "a node polls and never takes its work": ""} {
+		t.Run(name, func(t *testing.T) {
+			f := newSvcFixture(t, true)
+			exited := f.with(func(c *ContainerState) { c.State = "exited" })
+			f.report(t, exited, f.t0)
+			f.tick(t, f.t0, notify.ServiceDown)
+			g, err := f.st.PutAssignment(ctx, f.nodeID, []byte(`{}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := 29 * time.Minute
+			if alive != "" {
+				f.svc.follow.seen(nodeKey(f.nodeID), "v0.18.0", alive, time.Now())
+				last = 110 * time.Minute // of the 2 hours the agent says so
+			}
+			for d := 30 * time.Second; d <= last; d += 30 * time.Second {
+				if d%(5*time.Minute) == 0 { // the stale bound is not what is tested
+					if err := f.st.PutNodeReport(ctx, f.nodeID, reportBody(t, f.st, f.nodeID), f.t0.Add(d)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if es := f.tick(t, f.t0.Add(d), notify.ServiceDown); len(es) != 0 {
+					t.Fatalf("service.down %v into the apply: %+v", d, es)
+				}
+			}
+			if alive == "" {
+				if es := f.tick(t, f.t0.Add(30*time.Second+nodeWorkMax), notify.ServiceDown); len(es) != 0 {
+					t.Fatalf("service.down with no recheck: %+v", es)
+				}
+				if es := f.tick(t, f.t0.Add(30*time.Second+nodeWorkMax+serviceRecheck), notify.ServiceDown); len(es) != 1 {
+					t.Fatalf("service.down of a node that never takes its work: %+v", es)
+				}
+				return
+			}
+			// Applied, and still down: 2 minutes from this report.
+			f.svc.follow.seen(nodeKey(f.nodeID), "v0.18.0", aliveYes, time.Now())
+			exited.Generation = g
+			end := f.t0.Add(last + time.Minute)
+			f.report(t, exited, end)
+			for _, d := range []time.Duration{0, serviceRecheck - time.Second} {
+				if es := f.tick(t, end.Add(d), notify.ServiceDown); len(es) != 0 {
+					t.Fatalf("service.down %v after the apply: %+v", d, es)
+				}
+			}
+			if es := f.tick(t, end.Add(serviceRecheck), notify.ServiceDown); len(es) != 1 {
+				t.Fatalf("service.down after the apply: %+v", es)
+			}
+		})
+	}
+}
+
+// reportBody is the node's stored report.
+func reportBody(t *testing.T, st *store.Store, node string) string {
+	t.Helper()
+	body, _, err := st.NodeReportOf(context.Background(), node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
 // After SheerGlass starts, a report from before says nothing: the
 // container it shows down may have been up again while SheerGlass was
 // stopped. The next report, the node's answer to its first poll, does.

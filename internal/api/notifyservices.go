@@ -38,7 +38,11 @@ import (
 // SheerGlass started (what changed while it was stopped is in the next, which
 // the node is asked for at its first poll), and one of a generation older
 // than the node's assignment says nothing about the containers it does not
-// list (the agent has not applied the assignment that names them yet). An app on whose containers work is being
+// list (the agent has not applied the assignment that names them yet). A node
+// that is applying an assignment sends no report until it is done, so its
+// last one is taken as work on purpose on all its containers (below): for
+// nodeWorkMax from when it was given the assignment, or for as long as its
+// agent says that it applies it. An app on whose containers work is being
 // done on purpose (a deployment running, a rename, a move or the live prefix
 // rename) raises nothing, and its timers restart, for onPurposeMax from the
 // work's start: work that never ends hides nothing for good. After a failed
@@ -153,8 +157,14 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
+		works, err := s.nodeWorks(ctx, n, now)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		_, applying := s.follow.alive(nodeKey(n.ID))
 		for _, org := range orgs {
-			if err := s.watchNodeServices(ctx, org, n, rep, rep.Generation >= gen, now); err != nil {
+			if err := s.watchNodeServices(ctx, org, n, rep, rep.Generation >= gen, works || applying, now); err != nil {
 				errs = append(errs, fmt.Errorf("node %s: services: %w", n.ID, err))
 			}
 		}
@@ -313,8 +323,9 @@ type fragmentContainers struct {
 
 // watchNodeServices watches org's containers on node n, as rep lists
 // them. current says rep is of the node's assignment's generation or a
-// later one: a container it does not list is absent only then.
-func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, current bool, now time.Time) error {
+// later one: a container it does not list is absent only then. frozen says
+// the node is applying, so rep is how it was before.
+func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, current, frozen bool, now time.Time) error {
 	sc := s.watchScope(org)
 	frags, err := nodeFragments(ctx, sc, n.ID)
 	if err != nil {
@@ -359,7 +370,7 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			}
 			w := containerWatch{org: org, appID: id, app: fr.app, node: n, name: c.Name, service: svc,
 				state: cs, present: present, current: current, countsKnown: len(rep.Disks) > 0,
-				onPurpose: onPurpose, failedDeploy: failed}
+				onPurpose: onPurpose || frozen, failedDeploy: failed}
 			if err := s.watchContainer(ctx, sc, w, now); err != nil {
 				errs = append(errs, fmt.Errorf("%s/%s: %w", fr.app, svc, err))
 			}
