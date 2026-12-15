@@ -251,6 +251,48 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 	}
 }
 
+// TestPlacementIsHeld: where a service runs decides which host gets the
+// app's networks, its mounts and its secrets, so an agent's deploy that
+// changes any part of it waits for the person, in any app, and also for a
+// service the stored spec does not name.
+func TestPlacementIsHeld(t *testing.T) {
+	f := deployedGalerie(t)
+	markDone(t, f, "galerie")
+	store := func(spec string) {
+		t.Helper()
+		if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(spec), "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy := func(spec string) Risk {
+		return assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "galerie"}, nil,
+			DeployRequest{Spec: spec, Images: galerieImages}))
+	}
+	web := func(placement string) string {
+		return "name: galerie\nservices:\n  web:\n    image: " + galerieImages["web"] + "\n" + placement
+	}
+	on := func(p string) string { return web("    placement: {" + p + "}\n") }
+	const changes = "the placement of web changes"
+	for _, c := range []struct{ name, stored, sent string }{
+		{"a node", web(""), on("node: box2")},
+		{"another node", on("node: box"), on("node: box2")},
+		{"no node any more", on("node: box"), web("")},
+		{"arch", web(""), on("arch: arm64")},
+		{"location", web(""), on("location: home")},
+		{"needs", web(""), on("needs: [gpu]")},
+		{"a service the stored spec does not name", "name: galerie\nservices:\n  caddy:\n    image: " + galerieImages["caddy"] + "\n", on("node: box2")},
+	} {
+		store(c.stored)
+		if r := deploy(c.sent); !r.Risky || !strings.Contains(r.Summary, changes) {
+			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, changes)
+		}
+	}
+	store(on("node: box, needs: []"))
+	if r := deploy(on("node: box")); r.Risky {
+		t.Errorf("the placement it has: risky (%s)", r.Summary)
+	}
+}
+
 // TestServiceBackOnAnotherNetwork: a service the stored spec does not name,
 // whose image still runs (the deploy that dropped it failed), is judged
 // against an empty one: its network counts, as its domain does.

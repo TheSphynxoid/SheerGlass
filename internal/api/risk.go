@@ -304,7 +304,8 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 // deployRisk judges putting sp (the spec as sent, before the domain
 // overrides) with images live in app: risky when a service's image is not
 // one running now, a service's domain changes, the set of secret names of a
-// service changes, a network's pinned address range does (subnetChanges),
+// service changes, where one runs does (placementOf), a network's pinned
+// address range does (subnetChanges),
 // or one of the changes below. TargetGen is the app's current deployment.
 func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
 	if checkApp(app) != nil {
@@ -369,6 +370,11 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		if netOf(svc) != netOf(old) {
 			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", sn, netOf(svc)))
 		}
+		// In any app, and for a service the stored spec does not name too:
+		// it decides which host gets the app's networks, data and secrets.
+		if placementOf(svc) != placementOf(old) {
+			changes = append(changes, fmt.Sprintf("the placement of %s changes to %s", sn, placementOf(svc)))
+		}
 		// A service that existed is compared by the mode its spec gives
 		// (updateMode), so a change from no update to the mode it already
 		// had is no change; a new one, by what it sets.
@@ -390,7 +396,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network, address range or (with secrets) env", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network, placement, address range or (with secrets) env", verb, app)
 	}
 	return r, nil
 }
@@ -591,7 +597,25 @@ func orNone(s string) string {
 	return s
 }
 
-// specSecretNames are a service's secret names, sorted and without repeats.
+// placementOf is where the spec has s run, "any node" when it does not say.
+// Its values are quoted: nothing has checked them yet, so they may be any
+// text.
+func placementOf(s spec.Service) string {
+	var out []string
+	for _, v := range [][2]string{{"node", s.Placement.Node}, {"arch", s.Placement.Arch}, {"location", s.Placement.Location}} {
+		if v[1] != "" {
+			out = append(out, fmt.Sprintf("%s %q", v[0], v[1]))
+		}
+	}
+	if len(s.Placement.Needs) > 0 {
+		out = append(out, fmt.Sprintf("needs %q", s.Placement.Needs))
+	}
+	if out == nil {
+		return "any node"
+	}
+	return strings.Join(out, ", ")
+}
+
 // netOf is the network a service is on, "default" when the spec names none.
 func netOf(s spec.Service) string {
 	if s.Network == "" {
@@ -662,6 +686,7 @@ func envRule(verb string) RiskRule {
 	}
 }
 
+// specSecretNames are a service's secret names, sorted and without repeats.
 func specSecretNames(s spec.Service) []string {
 	return slices.Compact(slices.Sorted(slices.Values(s.Secrets)))
 }
