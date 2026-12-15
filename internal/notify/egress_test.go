@@ -129,13 +129,17 @@ func TestEgressRefusesOwnAddresses(t *testing.T) {
 	}}
 	e := Egress{Resolver: r, Own: func() ([]netip.Addr, error) { return addrs("93.184.216.34", "2606:4700::7"), nil }}
 	ctx := context.Background()
+	// The addresses are someone's: were one not refused, the dial would
+	// still reach nobody.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
 	for _, h := range []string{"self.example.net", "self6.example.net", "nat64.example.net", "93.184.216.34"} {
 		err := e.CheckHost(ctx, h)
 		var b *BlockedError
 		if !errors.As(err, &b) || !b.Own || !strings.Contains(err.Error(), "an address of the SheerGlass box itself; an operator may allow it") {
 			t.Errorf("%s: err = %v", h, err)
 		}
-		if _, err := e.DialContext(ctx, "tcp", net.JoinHostPort(h, "9")); !errors.Is(err, ErrBlocked) {
+		if _, err := e.DialContext(gone, "tcp", net.JoinHostPort(h, "9")); !errors.Is(err, ErrBlocked) {
 			t.Errorf("dial %s: err = %v", h, err)
 		}
 	}
