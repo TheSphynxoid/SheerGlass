@@ -815,6 +815,32 @@ func TestFrequentAppliesDelayNoAlertForGood(t *testing.T) {
 	}
 }
 
+// A report that shows the service up again clears what its paused timer had
+// counted, also when the next apply runs by then: down again after it, the
+// service has its 2 minutes.
+func TestUpBetweenTwoAppliesStartsAfresh(t *testing.T) {
+	f := newSvcFixture(t, true)
+	exited := f.with(func(c *ContainerState) { c.State = "exited" })
+	f.report(t, exited, f.t0)
+	f.tick(t, f.t0, notify.ServiceDown)
+	f.applying(true)
+	f.tick(t, f.t0.Add(90*time.Second), notify.ServiceDown)
+	// The first apply is done with the service up, and the next began.
+	f.report(t, f.healthy(), f.t0.Add(2*time.Minute))
+	f.tick(t, f.t0.Add(2*time.Minute), notify.ServiceDown)
+	again := f.t0.Add(3 * time.Minute)
+	f.applying(false)
+	f.report(t, exited, again)
+	for _, d := range []time.Duration{0, serviceRecheck - time.Second} {
+		if es := f.tick(t, again.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down %v after it stopped again: %+v", d, es)
+		}
+	}
+	if es := f.tick(t, again.Add(serviceRecheck), notify.ServiceDown); len(es) != 1 {
+		t.Fatalf("service.down after 2 minutes: %+v", es)
+	}
+}
+
 // The server ends the hold of a node at work after applyHoldMax, whatever
 // the node says, when its reports show a service down.
 func TestNodeThatAppliesForEverHidesNothing(t *testing.T) {
