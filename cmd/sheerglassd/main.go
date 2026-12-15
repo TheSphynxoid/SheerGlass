@@ -139,6 +139,9 @@ func runCommand(args []string, out io.Writer) error {
 	}
 }
 
+// initMasterKey is secrets.InitMasterKey; tests replace it.
+var initMasterKey = secrets.InitMasterKey
+
 func runInit(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
@@ -160,14 +163,9 @@ func runInit(args []string, out io.Writer) error {
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	keyPath := filepath.Join(cfg.StateDir, masterKeyFile)
 	dbFiles := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
-	var found []string
-	for _, p := range append(slices.Clone(dbFiles), keyPath, *invitePath, *boxPath) {
-		// Lstat: a link to nothing is something too.
-		if _, err := os.Lstat(p); err == nil {
-			found = append(found, p)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	found, err := existing(append(slices.Clone(dbFiles), keyPath, *invitePath, *boxPath)...)
+	if err != nil {
+		return err
 	}
 	if len(found) > 0 {
 		return fmt.Errorf("%s already exists, so this box is initialised; nothing was changed. If SheerGlass ever ran here, keep every file: "+
@@ -178,19 +176,19 @@ func runInit(args []string, out io.Writer) error {
 		return err
 	}
 	// The key first: there is never a database whose key isn't on disk.
-	recovery, err := secrets.InitMasterKey(keyPath)
+	recovery, err := initMasterKey(keyPath)
 	if err != nil {
 		return err
 	}
-	// A failed init takes back what it made, which holds nothing yet. The
-	// key goes last, and only once the database is gone.
-	var tokens []string
+	// A failed init takes back what it made, which holds nothing yet, and
+	// nothing else. The key goes last, and only once the database is gone.
+	var made []string
 	done := false
 	defer func() {
 		if done {
 			return
 		}
-		for _, p := range append(tokens, dbFiles...) {
+		for _, p := range made {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return
 			}
@@ -198,6 +196,12 @@ func runInit(args []string, out io.Writer) error {
 		os.Remove(keyPath)
 	}()
 	master, err := loadMaster(cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	// The database is this init's from here on: a restore that made one since
+	// the check above keeps it.
+	made, err = claimDatabase(dbFiles)
 	if err != nil {
 		return err
 	}
@@ -215,12 +219,12 @@ func runInit(args []string, out io.Writer) error {
 	if err := writeSecretFile(*invitePath, invite+"\n"); err != nil {
 		return err
 	}
-	tokens = append(tokens, *invitePath)
+	made = append(made, *invitePath)
 	if err := api.CreateBoxToken(ctx, st, log, cfg.OrgDefault, func(tok string) error {
 		if err := writeSecretFile(*boxPath, tok+"\n"); err != nil {
 			return err
 		}
-		tokens = append(tokens, *boxPath)
+		made = append(made, *boxPath)
 		return nil
 	}); err != nil {
 		return err
@@ -261,6 +265,47 @@ Join token (%s; give it to the agent with `+"`sheerglass-agent join`"+`):
 		api.JoinTokenValidity, join)
 	done = err == nil
 	return err
+}
+
+// existing is those of paths where something is. A link to nothing is
+// something too.
+func existing(paths ...string) ([]string, error) {
+	var found []string
+	for _, p := range paths {
+		if _, err := os.Lstat(p); err == nil {
+			found = append(found, p)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return found, nil
+}
+
+// claimDatabase makes the first of files, the database, which must not exist,
+// and returns the files that are now the caller's to remove, also with an
+// error. The rest, its WAL files, belong to whoever made the database, unless
+// they were there before it.
+func claimDatabase(files []string) ([]string, error) {
+	f, err := os.OpenFile(files[0], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return files[:1], err
+	}
+	return ownedFiles(files)
+}
+
+// ownedFiles is claimDatabase for a database the caller has just made.
+func ownedFiles(files []string) ([]string, error) {
+	found, err := existing(files[1:]...)
+	if err == nil && len(found) > 0 {
+		err = fmt.Errorf("%s already exists, left by another database", found[0])
+	}
+	if err != nil {
+		return files[:1:1], err
+	}
+	return slices.Clone(files), nil
 }
 
 // runJoinToken mints a join token over the state in the config's state_dir
@@ -656,7 +701,16 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	if err != nil {
 		return nil, err
 	}
-	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB), store.Options{Master: master})
+	dbPath := filepath.Join(cfg.StateDir, stateDB)
+	if fi, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) || err == nil && fi.Size() == 0 {
+		return nil, fmt.Errorf("the master key is there, but the state database %s is missing or empty; nothing was started or changed. "+
+			"If SheerGlass ran here, put the database back: from the newest upgrade backup that has a state.db, or from the off-box backup with "+
+			"`sheerglassd restore`, once you moved this folder's files aside. On a new box, run `sheerglassd init` in an empty folder: "+
+			"see \"The state database is missing\" in docs/install.md", dbPath)
+	} else if err != nil {
+		return nil, err
+	}
+	st, err := store.Open(dbPath, store.Options{Master: master})
 	if err != nil {
 		return nil, err
 	}

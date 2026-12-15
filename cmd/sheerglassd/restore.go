@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/term"
@@ -24,6 +25,9 @@ import (
 // maxSecretLine bounds what restore reads for the recovery key or a
 // repository password.
 const maxSecretLine = 4096
+
+// restoreSelf is backup.RestoreSelf; tests replace it.
+var restoreSelf = backup.RestoreSelf
 
 // runRestore rebuilds a lost box's control plane state from its off-box
 // backup: on a box where init never ran, it reads the recovery key on
@@ -58,12 +62,20 @@ func runRestore(args []string, out io.Writer) error {
 	}
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	keyPath := filepath.Join(cfg.StateDir, masterKeyFile)
-	written := []string{dbPath, dbPath + "-wal", dbPath + "-shm", keyPath}
-	for _, p := range written {
-		if _, err := os.Stat(p); err == nil {
-			return fmt.Errorf("restore: %s already exists: restore runs only on a box with no state (where init never ran); "+
-				"move the state directory aside first if you mean to replace it", p)
+	dbFiles := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
+	noState := func() error {
+		found, err := existing(append(slices.Clone(dbFiles), keyPath)...)
+		if err == nil && len(found) > 0 {
+			err = fmt.Errorf("%s already exists: restore runs only on a box with no state (where init never ran); "+
+				"move the state directory aside first if you mean to replace it", found[0])
 		}
+		if err != nil {
+			return fmt.Errorf("restore: %w", err)
+		}
+		return nil
+	}
+	if err := noState(); err != nil {
+		return err
 	}
 	var password string
 	if *pwFile != "" {
@@ -83,26 +95,39 @@ func runRestore(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}
+	// Again: the key may have taken a while to type, and another init or
+	// restore may be done by now.
+	if err := noState(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return err
 	}
 	ctx := context.Background()
+	// What this run made, and so may remove when it fails. RestoreSelf and
+	// WriteMasterKey refuse a file that is there, and remove their own when
+	// they fail.
+	var made []string
 	done := false
 	defer func() {
 		if !done {
-			for _, p := range written {
+			for _, p := range made {
 				os.Remove(p)
 			}
 		}
 	}()
 	r := &backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.StateDir}
-	snap, err := backup.RestoreSelf(ctx, r, *repo, master, password, cfg.OrgDefault, *snapshot, dbPath)
+	snap, err := restoreSelf(ctx, r, *repo, master, password, cfg.OrgDefault, *snapshot, dbPath)
 	if err != nil {
+		return fmt.Errorf("restore: %w", err)
+	}
+	if made, err = ownedFiles(dbFiles); err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}
 	if err := secrets.WriteMasterKey(keyPath, master); err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}
+	made = append(made, keyPath)
 	checked, err := checkRestoredVault(ctx, dbPath, master, cfg.OrgDefault)
 	if err != nil {
 		return fmt.Errorf("restore: %w", err)

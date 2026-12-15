@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -115,10 +116,18 @@ func TestOnlyServerCommandsMigrate(t *testing.T) {
 	db.Close()
 	refuse(t)
 
-	// An empty file is schema 0: refused too, and serve migrates it.
-	if err := os.WriteFile(dbPath, nil, 0o600); err != nil {
+	// A database no release has opened is schema 0: refused too, and serve
+	// migrates it.
+	if err := os.Remove(dbPath); err != nil {
 		t.Fatal(err)
 	}
+	if db, err = sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE unrelated (v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
 	refuse(t)
 	s, err := openServer(context.Background(), b.cfg, &bytes.Buffer{})
 	if err != nil {
@@ -250,6 +259,172 @@ func TestInitRefusesWhatIsThere(t *testing.T) {
 				t.Errorf("init = %v", err)
 			}
 			sameDir(t, "init", before, dirFiles(t, dir))
+		})
+	}
+}
+
+// serve makes no database: an empty control plane beside a key would look
+// healthy with every organisation gone.
+func TestServeNeedsItsDatabase(t *testing.T) {
+	b := newBox(t)
+	b.st.Close()
+	state := stateDirOf(t, b.cfg)
+	db := filepath.Join(state, stateDB)
+	for name, spoil := range map[string]func() error{
+		"missing":      func() error { return os.RemoveAll(db) },
+		"empty":        func() error { return os.WriteFile(db, nil, 0o600) },
+		"only its WAL": func() error { return errors.Join(os.RemoveAll(db), os.WriteFile(db+"-wal", []byte("was here"), 0o600)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := spoil(); err != nil {
+				t.Fatal(err)
+			}
+			before := dirFiles(t, b.dir)
+			s, err := openServer(context.Background(), b.cfg, &bytes.Buffer{})
+			if err == nil {
+				s.st.Close()
+				t.Fatal("serve started")
+			}
+			for _, w := range []string{db, "sheerglassd restore", "sheerglassd init", "empty folder"} {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("the error lacks %q: %v", w, err)
+				}
+			}
+			sameDir(t, "serve", before, dirFiles(t, b.dir))
+		})
+	}
+}
+
+// funcReader runs f once, at the first read.
+type funcReader struct {
+	f func()
+	r *strings.Reader
+}
+
+func (r *funcReader) Read(p []byte) (int, error) {
+	if r.f != nil {
+		r.f()
+		r.f = nil
+	}
+	return r.r.Read(p)
+}
+
+const madeUpRecovery = "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA"
+
+// A restore that fails removes only what it made, whatever another command
+// put there while it waited or worked.
+func TestFailedRestoreRemovesOnlyItsOwn(t *testing.T) {
+	setup := func(t *testing.T) (b *box, restore func(whileAsking func()) error) {
+		dir := t.TempDir()
+		b = &box{dir: dir, cfg: writeConfig(t, dir)}
+		return b, func(whileAsking func()) error {
+			withStdin(t, "")
+			stdin = &funcReader{whileAsking, strings.NewReader(madeUpRecovery + "\n")}
+			return run([]string{"restore", "-config", b.cfg, "-repo", "nowhere"}, &bytes.Buffer{})
+		}
+	}
+	useRestoreSelf := func(t *testing.T, f func(dst string) error) {
+		old := restoreSelf
+		t.Cleanup(func() { restoreSelf = old })
+		restoreSelf = func(_ context.Context, _ *backup.Restic, _ string, _ []byte, _, _, _, dst string) (backup.Snapshot, error) {
+			return backup.Snapshot{}, f(dst)
+		}
+	}
+	write := func(t *testing.T, path string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("another command's"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("init ran while it asked", func(t *testing.T) {
+		b, restore := setup(t)
+		called := false
+		useRestoreSelf(t, func(string) error { called = true; return errors.New("no repository") })
+		var before map[string]string
+		err := restore(func() {
+			if err := run([]string{"init", "-config", b.cfg, "-invite-file", filepath.Join(b.dir, "invite"), "-box-token-file", filepath.Join(b.dir, "box")}, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			before = dirFiles(t, b.dir)
+		})
+		if err == nil || !strings.Contains(err.Error(), "already exists") || called {
+			t.Errorf("restore = %v (reached the repository: %v)", err, called)
+		}
+		sameDir(t, "restore", before, dirFiles(t, b.dir))
+	})
+
+	for _, name := range []string{stateDB, stateDB + "-wal", masterKeyFile} {
+		t.Run(name+" made before its own database", func(t *testing.T) {
+			b, restore := setup(t)
+			theirs := filepath.Join(b.dir, "state", name)
+			useRestoreSelf(t, func(string) error { write(t, theirs); return errors.New("it already exists") })
+			if err := restore(nil); err == nil {
+				t.Fatal("restore succeeded")
+			}
+			if got := dirFiles(t, b.dir)[theirs]; got != "another command's" {
+				t.Errorf("%s was changed or removed", name)
+			}
+		})
+	}
+
+	t.Run("a key made after its own database", func(t *testing.T) {
+		b, restore := setup(t)
+		key := filepath.Join(b.dir, "state", masterKeyFile)
+		useRestoreSelf(t, func(dst string) error {
+			write(t, key)
+			return os.WriteFile(dst, []byte("restored"), 0o600)
+		})
+		if err := restore(nil); err == nil {
+			t.Fatal("restore succeeded")
+		}
+		files := dirFiles(t, b.dir)
+		if files[key] != "another command's" {
+			t.Error("the other command's key was changed or removed")
+		}
+		if _, ok := files[filepath.Join(b.dir, "state", stateDB)]; ok {
+			t.Error("its own database was left behind")
+		}
+	})
+
+	t.Run("its own files", func(t *testing.T) {
+		b, restore := setup(t)
+		useRestoreSelf(t, func(dst string) error { return os.WriteFile(dst, []byte("not a database"), 0o600) })
+		if err := restore(nil); err == nil {
+			t.Fatal("restore succeeded")
+		}
+		for p, v := range dirFiles(t, filepath.Join(b.dir, "state")) {
+			if v != "dir" {
+				t.Errorf("%s was left behind", filepath.Base(p))
+			}
+		}
+	})
+}
+
+// A restore's database that lands between init's check and its own is the
+// restore's: init refuses and leaves it.
+func TestInitLeavesADatabaseMadeMeanwhile(t *testing.T) {
+	for _, name := range []string{stateDB, stateDB + "-wal"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			theirs := filepath.Join(dir, "state", name)
+			old := initMasterKey
+			t.Cleanup(func() { initMasterKey = old })
+			initMasterKey = func(path string) (string, error) {
+				rec, err := old(path)
+				return rec, errors.Join(err, os.WriteFile(theirs, []byte("another command's"), 0o600))
+			}
+			err := run([]string{"init", "-config", writeConfig(t, dir), "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box")}, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), "exists") {
+				t.Errorf("init = %v", err)
+			}
+			files := dirFiles(t, filepath.Join(dir, "state"))
+			if files[theirs] != "another command's" {
+				t.Errorf("%s was changed or removed", name)
+			}
+			if len(files) != 2 { // the folder and their file
+				t.Errorf("init left files of its own: %d", len(files)-2)
+			}
 		})
 	}
 }

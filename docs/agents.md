@@ -1944,6 +1944,9 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
 - Every command that opens the state database needs `master.key` in the
   state directory, and stops when it is missing or damaged. None makes a
   new one ("The master key is missing" in install.md).
+- `serve` doesn't start without its `state.db`, and makes none ("The state
+  database is missing" in install.md). A failed `init` or `restore` removes
+  only the files it made.
 - `sheerglassd serve` is what the systemd unit runs.
 - `sheerglassd tls fingerprint` prints the private listener's server key pin
   (`sha256:` and the hex SHA-256 of the certificate's public key). The listener

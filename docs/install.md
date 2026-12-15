@@ -1523,20 +1523,68 @@ state database needs `/var/lib/sheerglassd/master.key`. If the file is
 missing, can't be read or isn't 32 bytes long, the command stops, names the
 file and changes nothing. It never makes a new key, because a new key opens
 nothing in the database you have. If the file is there, check its owner
-(`sheerglass`) and its mode (0600). Otherwise put back this box's own key,
-as root: from the newest upgrade backup
-(`/root/sheerglass-backups/<UTC time>/master.key`), or from the recovery
-key, which is the same key written as text:
+(`sheerglass`) and its mode (0600). Otherwise put back this box's own key, as
+root. Write it to a new file first: a bad copy must not replace a key that
+may still be good.
 
-```sh
-read -rs recovery     # type or paste the recovery key; it isn't shown
-(umask 077; printf '%s====' "$(printf %s "$recovery" | tr -d '-' | tr a-z A-Z)" |
-  base32 -d > /var/lib/sheerglassd/master.key)
-unset recovery
-chown sheerglass:sheerglass /var/lib/sheerglassd/master.key
-chmod 0600 /var/lib/sheerglassd/master.key
-stat -c %s /var/lib/sheerglassd/master.key     # 32
-```
+1. Get the key, in one of two ways:
+
+   - **From the newest upgrade backup that has one.** A backup of an upgrade
+     of only the agent has no key, so look for the file itself:
+
+     ```sh
+     ls -d /root/sheerglass-backups/*/master.key | tail -n 1     # the newest
+     install -m 0600 -o sheerglass -g sheerglass <that file> /var/lib/sheerglassd/master.key.new
+     ```
+
+   - **From the recovery key,** which is the same key written as text. Type or
+     paste it twice (it isn't shown). A wrong letter nearly always still gives
+     32 bytes, so the length doesn't prove that the key is right; `different`
+     means that you made a mistake in one of the two:
+
+     ```sh
+     cd /var/lib/sheerglassd
+     for f in master.key.new master.key.again; do
+       read -rs recovery
+       (umask 077; printf '%s====' "$(printf %s "$recovery" | tr -d ' -' | tr a-z A-Z)" | base32 -d > $f)
+       unset recovery
+     done
+     cmp master.key.new master.key.again && stat -c %s master.key.new || echo different     # want: 32
+     rm master.key.again
+     chown sheerglass:sheerglass master.key.new
+     ```
+
+2. If an upgrade backup has a key, compare: `cmp <that file>
+   /var/lib/sheerglassd/master.key.new` prints nothing when they are the same.
+3. Put it in place, and keep the old file, if there is one:
+
+   ```sh
+   cd /var/lib/sheerglassd
+   [ ! -e master.key ] || mv master.key master.key.old
+   mv master.key.new master.key
+   systemctl restart sheerglassd
+   ```
+
+4. Check that it is the right key: sign out of the web UI and sign in again.
+   The server can start with another key, but it can't check an authenticator
+   code with it, so nobody can sign in. If that happens, stop `sheerglassd`
+   and its socket, and begin again at step 1.
+5. Once you are signed in, remove the old file: `rm
+   /var/lib/sheerglassd/master.key.old`.
+
+**The state database is missing.** `serve` doesn't start when
+`/var/lib/sheerglassd/state.db` is missing or empty while the master key is
+there. An empty control plane would look healthy with every organisation
+gone. If `state.db` is a link to another disk, check that the disk is mounted.
+Otherwise:
+
+- **If SheerGlass ran on this box,** put the database back, with its own key.
+  Either take both from the newest upgrade backup that has a `state.db`
+  ("Rolling back by hand"), or move every file of the state directory aside
+  and restore the off-box backup ("Recovering a lost box"). Keep the files you
+  moved until the box works again.
+- **On a new box,** where nothing has run yet, run `sheerglassd init` in an
+  empty state directory.
 
 **A database from a newer release.** A migration only goes forward, so from
 v0.18.0 on `sheerglassd` refuses a state database that holds a migration it
