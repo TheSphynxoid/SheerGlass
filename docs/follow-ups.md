@@ -1082,6 +1082,11 @@ listed.
     `any` and stores it globally: a gate passed to such a helper escapes
     the check, the same class as the function-value gap above. Fix, if a
     helper like that appears: follow `any` arguments into the callee.
+- **Themes.** The brand (`internal/brand`: the pixel SG icon and the
+  SheerGlass wordmark) borrows from a control-room look: labelled plates,
+  annunciator tiles, uppercase monospaced labels, a hazard stripe. The UI
+  itself does not. A theme setting could offer that look for the whole UI
+  (the status tiles fit the Overview), next to today's.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 

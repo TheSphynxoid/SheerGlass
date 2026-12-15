@@ -73,6 +73,9 @@ templ Document(title string, assets AssetPaths, csrf string) {
 				<meta name="csrf-token" content={ csrf }/>
 			}
 			<title>{ title } · SheerGlass</title>
+			<link rel="icon" href={ assets.Path("brand/icon.svg") } type="image/svg+xml"/>
+			<link rel="icon" href={ assets.Path("brand/icon-32.png") } type="image/png" sizes="32x32"/>
+			<link rel="apple-touch-icon" href={ assets.Path("brand/icon-180.png") }/>
 			<link rel="preload" href={ assets.Path("fonts/InterVariable.woff2") } as="font" type="font/woff2" crossorigin/>
 			<link rel="preload" href={ assets.Path("fonts/GeistMono-Variable.woff2") } as="font" type="font/woff2" crossorigin/>
 			<link rel="stylesheet" href={ assets.Path("vendor/uPlot.min.css") }/>
