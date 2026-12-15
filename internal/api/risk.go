@@ -307,7 +307,8 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 // image is not one running now, a volume or database is removed or changed
 // (resourceChanges), a service's domain changes, the set of secret names of a
 // service changes, where one runs does (placementOf, nodeChange), a network's
-// pinned address range does (subnetChanges), or one of the changes below. TargetGen is the app's current deployment.
+// pinned address range does (subnetChanges), or one of the changes below.
+// TargetGen is the app's current deployment.
 func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
 	if checkApp(app) != nil {
 		return Risk{}, nil
