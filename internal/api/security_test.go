@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -409,6 +412,25 @@ func TestAutomaticPatchAndAlert(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true},
+		{"on, the request is stuck", true, []string{"v0.4.5"}, func(t *testing.T, s *secFixture) {
+			if err := upgrade.WriteRequest(s.paths.Request, upgrade.Request{Version: "v0.4.5", Auto: true, By: "auto"}); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-UpdateStuckAfter - time.Minute)
+			if err := os.Chtimes(s.paths.Request, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"on, another version is requested", true, []string{"v0.5.1", "v0.4.5"}, func(t *testing.T, s *secFixture) {
+			if err := upgrade.WriteRequest(s.paths.Request, upgrade.Request{Version: "v0.5.1", By: "olga"}); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"on, another version is being installed", true, []string{"v0.5.1", "v0.4.5"}, func(t *testing.T, s *secFixture) {
+			if err := upgrade.WriteStatus(s.paths.Status, upgrade.Status{State: upgrade.StateUpgrading, From: "v0.4.0", To: "v0.5.1", At: s.now}); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
 		{"off", false, []string{"v0.5.1", "v0.4.5"}, nil, false},
 		{"on, tried and rolled back", true, []string{"v0.4.5"}, func(t *testing.T, s *secFixture) {
 			if err := upgrade.WriteStatus(s.paths.Status, upgrade.Status{State: upgrade.StateRolledBack, From: "v0.4.0", To: "v0.4.5", At: s.now, Backup: "/b"}); err != nil {
@@ -459,11 +481,18 @@ func TestInstallVersion(t *testing.T) {
 		byHand        bool
 		pending, next string
 	}{
+		// A new minor's fix does not stand in for the own one to come.
+		{"the own fix comes first", "v0.4.0", []string{"v0.4.4"}, func(m map[string]any) {
+			m["fixed"] = []string{"v0.5.1", "v0.4.5"}
+		}, "", false, "v0.4.5", "v0.4.5 fixes this and is being published."},
+		{"no own fix: the first of a new minor", "v0.4.0", []string{"v0.4.4"}, func(m map[string]any) {
+			m["fixed"] = []string{"v0.6.0", "v0.5.1"}
+		}, "", false, "v0.5.1", "v0.5.1 fixes this and is being published."},
 		{"own minor first", "v0.4.0", []string{"v0.5.1", "v0.4.5", "v0.4.4"}, nil, "v0.4.5", false, "", "Install v0.4.5. Run `sheerglass upgrade --to v0.4.5`."},
 		{"a later patch has it too", "v0.4.0", []string{"v0.4.6", "v0.4.5"}, nil, "v0.4.6", false, "", "Install v0.4.6"},
 		{"only a new minor", "v0.4.0", []string{"v0.5.1", "v0.5.0", "v0.4.4"}, nil, "v0.5.1", true, "v0.4.5", "needs a person"},
 		{"the new minor is affected too", "v0.4.0", []string{"v0.5.0", "v0.4.4"}, nil, "", false, "v0.4.5", "v0.4.5 fixes this and is being published."},
-		{"no fix yet", "v0.4.0", []string{"v0.4.4"}, func(m map[string]any) { m["fixed"], m["fixed_from"] = []string{}, "" }, "", false, "", "No release fixes this yet."},
+		{"no fix yet", "v0.4.0", []string{"v0.4.4"}, func(m map[string]any) { m["fixed"], m["fixed_from"] = []string{}, "" }, "", false, "", "There is no release to install for this yet."},
 		{"limited", "v0.4.4", []string{"v0.4.4"}, func(m map[string]any) {
 			m["fixed"], m["fixed_from"], m["limited"] = []string{}, "", []string{"v0.4.4"}
 		}, "", false, "", "limits the problem"},
@@ -602,5 +631,306 @@ func TestNoticeTextIsText(t *testing.T) {
 		if strings.Contains(logs.String(), text) {
 			t.Errorf("a log holds %q", text)
 		}
+	}
+}
+
+// entry is a flaw with its own id, severity and ranges.
+func entry(id, severity, from, to string, fixed ...string) map[string]any {
+	return flaw(func(m map[string]any) {
+		m["id"], m["severity"] = id, severity
+		m["affected"] = []map[string]string{{"from": from, "to": to}}
+		m["fixed"], m["fixed_from"] = fixed, fixed[len(fixed)-1]
+	})
+}
+
+// The version named is free of every known problem, if one is.
+func TestInstallVersionIsFreeOfTheOthers(t *testing.T) {
+	a := entry("SG-2026-001", "high", "v0.4.0", "v0.4.4", "v0.4.5")
+	// Only v0.4.5 has b, so this server does not show it.
+	b := entry("SG-2026-002", "critical", "v0.4.5", "v0.4.5", "v0.5.0")
+	low := entry("SG-2026-003", "low", "v0.4.0", "v0.5.9", "v0.6.0")
+	newLow := entry("SG-2026-004", "low", "v0.4.5", "v0.5.9", "v0.6.0")
+	onlyLow := entry("SG-2026-005", "low", "v0.4.0", "v0.4.4", "v0.4.5")
+	for _, tc := range []struct {
+		name     string
+		fixes    []map[string]any
+		versions []string
+		install  []string // of each problem, the worst first
+		remain   bool
+	}{
+		{"a new minor without any", []map[string]any{a, b}, []string{"v0.5.1", "v0.4.5"}, []string{"v0.5.1"}, false},
+		{"none is free: the one that fixes the worst", []map[string]any{low, a}, []string{"v0.4.5", "v0.4.4"}, []string{"v0.4.5", ""}, true},
+		{"none is free, and the own minor is as good", []map[string]any{a, newLow}, []string{"v0.5.1", "v0.4.5"}, []string{"v0.4.5"}, true},
+		{"never to a worse one", []map[string]any{onlyLow, b}, []string{"v0.4.5"}, []string{""}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSecFixture(t, "v0.4.0", nil)
+			s.write(t, noticeJSON(t, 2, tc.fixes...), nil, tc.versions...)
+			st := s.state(t)
+			var got []string
+			for _, f := range st.Fixes {
+				got = append(got, f.InstallVersion)
+			}
+			if !slices.Equal(got, tc.install) {
+				t.Fatalf("install %q, want %q", got, tc.install)
+			}
+			if f := st.Fixes[0]; f.OthersRemain != tc.remain || strings.Contains(f.Short(), "still has other known problems") != tc.remain ||
+				strings.Contains(f.Next("v0.4.0"), "still has other known problems") != tc.remain {
+				t.Errorf("others remain = %v: %q, %q", f.OthersRemain, f.Short(), f.Next("v0.4.0"))
+			}
+		})
+	}
+}
+
+// The problems come worst first, whatever their order in the list.
+func TestWorstFirst(t *testing.T) {
+	s := newSecFixture(t, "v0.4.0", nil)
+	var es []map[string]any
+	for i, sev := range []string{"medium", "critical", "low", "high"} {
+		es = append(es, entry(fmt.Sprintf("SG-2026-%03d", i+1), sev, "v0.4.0", "v0.4.4", "v0.4.5"))
+	}
+	s.write(t, noticeJSON(t, 2, es...), nil, "v0.4.5")
+	var got []string
+	for _, f := range s.state(t).Fixes {
+		got = append(got, f.Severity)
+	}
+	if !slices.Equal(got, []string{"critical", "high", "medium", "low"}) {
+		t.Errorf("order: %v", got)
+	}
+}
+
+// checkedLater leaves notice as a good check at the fixture's time would.
+func (s *secFixture) checkedLater(t *testing.T, d time.Duration) {
+	t.Helper()
+	s.now = s.now.Add(d)
+	restartWatch(s.svc)
+}
+
+// A list older than one this server has seen says nothing: the answer is
+// unknown, and the alert stays and comes again, also after a restart.
+func TestAnOlderListClosesNothing(t *testing.T) {
+	s := newSecFixture(t, "v0.4.0", nil)
+	other := entry("SG-2026-001", "low", "v0.3.0", "v0.3.1", "v0.3.2")
+	s.write(t, noticeJSON(t, 5, other, flaw(nil)), nil, "v0.4.5")
+	if got := s.pass(t); len(got) != 1 {
+		t.Fatalf("raised %v", got)
+	}
+	unknown := func(step string) {
+		t.Helper()
+		st := s.state(t)
+		if st.State != "unknown" || !strings.Contains(st.Reason, flawID) {
+			t.Errorf("%s: state %+v", step, st)
+		}
+		if _, check := s.warnings(t); len(check) != 1 {
+			t.Errorf("%s: warnings %+v", step, check)
+		}
+	}
+	// Lower, though it names the flaw as fixed by then.
+	s.checkedLater(t, time.Hour)
+	s.write(t, noticeJSON(t, 4, other), nil, "v0.4.5")
+	if got := s.pass(t); len(got) != 0 {
+		t.Errorf("an older list: raised %v", got)
+	}
+	unknown("an older list")
+	if st := s.state(t); !strings.Contains(st.Reason, "older") || st.CheckedAt != nil {
+		t.Errorf("an older list: %+v", st)
+	}
+	// After the update it still can't say so.
+	s.svc.version = "v0.4.5"
+	s.write(t, noticeJSON(t, 4, flaw(nil)), nil, "v0.4.5")
+	restartWatch(s.svc)
+	if got := s.pass(t); len(got) != 0 {
+		t.Errorf("an older list after the update: raised %v", got)
+	}
+	unknown("after the update")
+
+	s.svc.version = "v0.4.0"
+	s.checkedLater(t, 7*24*time.Hour)
+	s.write(t, noticeJSON(t, 4, other), nil, "v0.4.5")
+	watchAt(t, s.svc, s.now)
+	es := pendingOf(t, s.fixture, org, true, notify.SecurityAffected)
+	if len(es) != 1 || es[0].Subject != flawID || !strings.Contains(es[0].Body, "not known") || !strings.Contains(es[0].Body, "older") {
+		t.Errorf("after 7 days: %+v", es)
+	}
+	routeAt(t, s.svc, s.now)
+
+	// The newest list again, and the update: closed.
+	s.svc.version = "v0.4.5"
+	s.checkedLater(t, time.Hour)
+	s.write(t, noticeJSON(t, 5, other, flaw(nil)), nil, "v0.4.5")
+	if got := s.pass(t); !slices.Equal(got, []string{"security.fixed:" + flawID}) {
+		t.Errorf("the newest list: raised %v", got)
+	}
+	if st := s.state(t); st.State != "not_affected" || st.Reason != "" {
+		t.Errorf("the newest list: %+v", st)
+	}
+}
+
+// No alert is needed: a server that was never affected remembers too.
+func TestAnOlderListIsUnknownWithoutAnAlert(t *testing.T) {
+	s := newSecFixture(t, "v0.4.5", nil)
+	s.write(t, noticeJSON(t, 5, flaw(nil)), nil, "v0.4.5")
+	s.pass(t)
+	s.write(t, noticeJSON(t, 4, flaw(nil)), nil, "v0.4.5")
+	if st := s.state(t); st.State != "unknown" || !strings.Contains(st.Reason, "older") {
+		t.Errorf("state %+v", st)
+	}
+	// A later pass does not lower what is remembered.
+	s.checkedLater(t, time.Hour)
+	s.pass(t)
+	if st := s.state(t); st.State != "unknown" {
+		t.Errorf("state %+v", st)
+	}
+}
+
+// Only a list from the checked file is remembered: neither the built-in one,
+// whose build may be nobody's release, nor one that can't be read.
+func TestOnlyACheckedListIsRemembered(t *testing.T) {
+	s := newSecFixture(t, "v0.4.5", nil)
+	good := s.svc.builtinNotice
+	s.svc.builtinNotice = noticeJSON(t, 900, flaw(nil))
+	s.write(t, noticeJSON(t, 2, flaw(nil)), nil, "v0.4.5")
+	s.pass(t)
+	s.raw(t, `{"checked_at":"2026-12-15T12:00:00Z","ok_at":"2026-12-15T12:00:00Z","versions":["v0.4.5"],"notice":{"format":1,"serial":901}}`)
+	s.checkedLater(t, time.Hour)
+	s.pass(t)
+	s.svc.builtinNotice = good
+	s.write(t, noticeJSON(t, 2, flaw(nil)), nil, "v0.4.5")
+	if st := s.state(t); st.State != "not_affected" {
+		t.Errorf("state %+v", st)
+	}
+}
+
+// A database restored from before the newest list knows no higher serial.
+// The file does, and an open alert that the list does not name counts too:
+// no entry is ever taken out of the list.
+func TestRestoredDatabaseIsNoAllClear(t *testing.T) {
+	ctx := context.Background()
+	s := newSecFixture(t, "v0.4.0", nil)
+	other := entry("SG-2026-001", "low", "v0.3.0", "v0.3.1", "v0.3.2")
+	s.write(t, noticeJSON(t, 5, other, flaw(nil)), nil, "v0.4.5")
+	s.pass(t)
+	if err := s.svc.watchScope(org).DeleteNotifyState(ctx, seenSerialKey); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.state(t); st.State != "affected" {
+		t.Errorf("with the file: %+v", st)
+	}
+	s.write(t, noticeJSON(t, 4, other), nil, "v0.4.5")
+	s.checkedLater(t, time.Hour)
+	if got := s.pass(t); len(got) != 0 {
+		t.Errorf("raised %v", got)
+	}
+	if st := s.state(t); st.State != "unknown" || !strings.Contains(st.Reason, flawID) {
+		t.Errorf("without the serial: %+v", st)
+	}
+	// The other way round, the database is ahead of a new box's file.
+	if err := s.svc.watchScope(org).PutNotifyState(ctx, store.NotifyState{Key: seenSerialKey, Data: []byte("not a number")}); err != nil {
+		t.Fatal(err)
+	}
+	s.svc.version = "v0.3.2"
+	if st := s.state(t); st.State != "unknown" || !strings.Contains(st.Reason, "remembers") {
+		t.Errorf("a serial that can't be read: %+v", st)
+	}
+}
+
+// The file goes while an alert is open: a warning at once, not after a day.
+func TestALostFileWarnsAtOnce(t *testing.T) {
+	for _, builtin := range []bool{false, true} {
+		s := newSecFixture(t, "v0.4.0", nil)
+		if builtin { // raised by the built-in list: no file was ever there
+			s.svc.builtinNotice = noticeJSON(t, 900, flaw(nil))
+		} else {
+			s.write(t, noticeJSON(t, 900, flaw(nil)), nil, "v0.4.5")
+		}
+		if got := s.pass(t); len(got) != 1 {
+			t.Fatalf("raised %v", got)
+		}
+		if builtin {
+			s.svc.version = "v0.4.5"
+		} else if err := os.Remove(s.paths.Security); err != nil {
+			t.Fatal(err)
+		}
+		st := s.state(t)
+		if _, check := s.warnings(t); st.State != "unknown" || len(check) != 1 || !strings.Contains(check[0].Message, flawID) ||
+			!strings.Contains(check[0].Message, "systemctl start sheerglass-update-check.service") {
+			t.Errorf("builtin %v: %+v, %+v", builtin, st, check)
+		}
+		s.checkedLater(t, 7*24*time.Hour)
+		if got := s.pass(t); !slices.Equal(got, []string{"security.affected:" + flawID}) {
+			t.Errorf("builtin %v: after 7 days: %v", builtin, got)
+		}
+	}
+}
+
+// The clock was ahead when the missing check was first noted.
+func TestMissingCheckNotedInTheFuture(t *testing.T) {
+	s := newSecFixture(t, "v0.4.5", nil)
+	right := s.now
+	s.now = right.Add(365 * 24 * time.Hour)
+	s.pass(t)
+	s.now = right
+	restartWatch(s.svc)
+	s.pass(t)
+	s.checkedLater(t, 25*time.Hour)
+	s.pass(t)
+	if _, check := s.warnings(t); len(check) != 1 {
+		t.Errorf("a day after the clock was set right: %+v", check)
+	}
+}
+
+// What only adds to the answer does not take it away.
+func TestAnswerWithoutSettings(t *testing.T) {
+	s := newSecFixture(t, "v0.4.0", map[string]any{"updates.auto_patch": true})
+	s.write(t, noticeJSON(t, 2, flaw(nil)), nil, "v0.4.5")
+	s.svc.settings = settings.NewHolder(org, func(context.Context, string) (*settings.Snapshot, error) { return nil, errors.New("no settings") })
+	if st := s.state(t); st.State != "affected" || st.Fixes[0].Automatic || st.Fixes[0].InstallVersion != "v0.4.5" {
+		t.Errorf("state %+v", st)
+	}
+	if err := s.svc.watchSecurity(context.Background(), s.now); err != nil {
+		t.Error(err)
+	}
+	if es := pendingOf(t, s.fixture, org, true, notify.SecurityAffected); len(es) != 1 {
+		t.Errorf("raised %+v", es)
+	}
+}
+
+// An operator elsewhere is told who can run the command, which is refused
+// to them.
+func TestAdviceForAnotherOrganisation(t *testing.T) {
+	ctx := context.Background()
+	s := newSecFixture(t, "v0.4.0", nil)
+	s.write(t, noticeJSON(t, 2, flaw(nil)), nil, "v0.4.5")
+	op := func(o string) Actor { a := adminOf(o); a.Operator = true; return a }
+	const who = "member of the default organisation"
+	for o, want := range map[string]bool{org: false, s.o1: true} {
+		info, err := s.svc.UpdateInfo(ctx, op(o))
+		if err != nil {
+			t.Fatal(err)
+		}
+		box, err := s.svc.BoxSecurity(ctx, op(o))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.svc.Status(ctx, op(o))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range map[string]string{
+			"update info": info.Security.Fixes[0].Next("v0.4.0"), "page": box.Fixes[0].Says("v0.4.0"),
+			"status": warningsOf(st.Warnings, WarnSecurityProblem)[0].Message} {
+			if strings.Contains(text, who) != want {
+				t.Errorf("%s in %s: %q", name, o, text)
+			}
+		}
+	}
+}
+
+// A channel that cuts a long text off still says what to install.
+func TestAlertSaysWhatToInstallFirst(t *testing.T) {
+	f := SecurityFix{ID: flawID, Severity: "high", Title: "T", Allows: strings.Repeat("a", 500), Do: strings.Repeat("d", 500), InstallVersion: "v0.4.5"}
+	text := securityText("v0.4.0", f)
+	if i := strings.Index(text, "Install v0.4.5"); i < 0 || i > strings.Index(text, "What it allows") {
+		t.Errorf("at %d:\n%s", i, text)
 	}
 }

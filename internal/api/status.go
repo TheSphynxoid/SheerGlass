@@ -67,11 +67,7 @@ func (s *Service) Status(ctx context.Context, a Actor) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	sec, err := s.securityWarnings(ctx, a, all)
-	if err != nil {
-		return Status{}, err
-	}
-	out.Warnings = append(sec, out.Warnings...)
+	out.Warnings = append(s.securityWarnings(ctx, a, all), out.Warnings...)
 	return out, nil
 }
 

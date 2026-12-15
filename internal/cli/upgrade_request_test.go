@@ -425,7 +425,7 @@ func TestUpgradeNamesBoth(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
 	out := h.stdout.String()
-	fix := strings.Index(out, "v0.18.5 fixes it without a new minor version: sheerglass upgrade --to v0.18.5")
+	fix := strings.Index(out, "v0.18.5 fixes it without a new minor version. Run `sheerglass upgrade --to v0.18.5`.")
 	if fix < 0 || fix > strings.Index(out, "v0.18.0 -> v0.19.1") {
 		t.Errorf("the patch is not named first:\n%s", out)
 	}
@@ -503,5 +503,35 @@ func TestNoticeTextIsText(t *testing.T) {
 	}
 	if out := h.stdout.String(); !strings.Contains(out, "SG-2026-002: x[2J <b>y</b>") {
 		t.Errorf("status: %q", out)
+	}
+}
+
+// Nothing is offered to somebody whose organisation can't request it, and
+// "no newer release is known" would be wrong.
+func TestUpgradeInAnotherOrganisation(t *testing.T) {
+	h := newHarness(t)
+	i := affected("", "", api.SecurityFix{InstallVersion: "v0.18.5", NotYours: true})
+	box := &fakeBox{infos: []api.UpdateInfo{i}}
+	box.install(h)
+	if code := h.run("upgrade", "--yes"); code != 0 || len(box.posted) != 0 {
+		t.Fatalf("exit %d, posted %v: %s", code, box.posted, h.stderr)
+	}
+	out := h.stdout.String()
+	if !strings.Contains(out, "as a member of the default organisation") || strings.Contains(out, "no newer release is known") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// The patch named first may have other known problems.
+func TestUpgradeSaysThatOthersRemain(t *testing.T) {
+	h := newHarness(t)
+	(&fakeBox{infos: []api.UpdateInfo{affected("v0.19.1", "v0.18.5", api.SecurityFix{InstallVersion: "v0.18.5", OthersRemain: true, Limited: true})}}).install(h)
+	if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	for _, want := range []string{"still has other known problems", "limits the problem"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, h.stdout)
+		}
 	}
 }

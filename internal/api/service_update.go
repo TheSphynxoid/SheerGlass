@@ -125,14 +125,12 @@ func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) 
 	out := &UpdateInfo{Running: s.version, AutoPatch: snap.AutoPatchUpdates}
 	if org != s.settings.DefaultOrg() {
 		out = &UpdateInfo{Running: s.version} // updates belong to the default org
-		out.Security, _, err = s.securityFor(ctx, a, true)
-		return out, err
+		out.Security, _ = s.securityFor(ctx, a, true)
+		return out, nil
 	}
 	versions, at := s.published(ctx, true)
 	// After the list was read again, so that it names what is out now.
-	if out.Security, _, err = s.securityFor(ctx, a, true); err != nil {
-		return nil, err
-	}
+	out.Security, _ = s.securityFor(ctx, a, true)
 	out.Latest, out.LatestPatch, out.CheckedAt = newestRelease(versions), newestPatch(s.version, versions), at
 	out.Last = readOptional(s.updatePaths.Status, upgrade.ReadStatus)
 	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
