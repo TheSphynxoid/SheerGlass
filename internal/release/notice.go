@@ -68,8 +68,11 @@ type Fix struct {
 	Allows   string   `json:"allows"`             // what an attacker could do; at most 500
 	Do       string   `json:"do"`                 // what to do about it; at most 500
 	Affected []Range  `json:"affected"`
-	Fixed    []string `json:"fixed"`             // may be empty: no fix yet
-	Limited  []string `json:"limited,omitempty"` // limit the problem, and are still affected
+	Fixed    []string `json:"fixed"` // may be empty: no fix yet
+	// FixedFrom is the fixed version from which on every version, of every
+	// minor, has the fix. It is empty while that can't be said.
+	FixedFrom string   `json:"fixed_from"`
+	Limited   []string `json:"limited,omitempty"` // limit the problem, and are still affected
 }
 
 // Range is a range of releases, both ends included.
@@ -144,7 +147,7 @@ func (n *Notice) Check(version string) Answer {
 	for _, f := range n.Fixes {
 		switch f.state(base) {
 		case Affected:
-			in = append(in, f)
+			in = append(in, f.clone())
 		case Unknown:
 			unclear = true
 		}
@@ -160,10 +163,20 @@ func (n *Notice) Check(version string) Answer {
 	return Answer{State: NotAffected}
 }
 
+func (f Fix) clone() Fix {
+	f.Affected, f.Fixed, f.Limited = slices.Clone(f.Affected), slices.Clone(f.Fixed), slices.Clone(f.Limited)
+	return f
+}
+
 // state compares a release with one flaw. That no range covers it is not
-// enough to call it safe: it must come before the flaw, or at or after a fix
-// that came after the last affected release before it.
+// enough to call it safe: it must come before the flaw, at or after
+// FixedFrom, or at or after a fix in its own minor that came after the last
+// affected release before it. A fix in another minor says nothing about it:
+// v0.19.0 can be older than v0.18.5, and lack its fix.
 func (f Fix) state(version string) State {
+	if len(f.Affected) == 0 {
+		return Unknown // not a fix ParseNotice made
+	}
 	if f.covers(version) {
 		return Affected
 	}
@@ -179,8 +192,11 @@ func (f Fix) state(version string) State {
 	if len(f.Fixed) == 0 {
 		return Affected // no release has a fix yet, so this one has none
 	}
+	if f.FixedFrom != "" && semver.Compare(f.FixedFrom, version) <= 0 {
+		return NotAffected
+	}
 	for _, v := range f.Fixed {
-		if semver.Compare(end, v) < 0 && semver.Compare(v, version) <= 0 {
+		if semver.MajorMinor(v) == semver.MajorMinor(version) && semver.Compare(end, v) < 0 && semver.Compare(v, version) <= 0 {
 			return NotAffected
 		}
 	}
@@ -213,6 +229,22 @@ func (f Fix) checkFixed(version string) error {
 		}
 	}
 	return fmt.Errorf("%s is fixed, but no affected version comes before it", version)
+}
+
+// checkFixedFrom refuses a FixedFrom that the rest of the fix contradicts.
+func (f Fix) checkFixedFrom() error {
+	if f.FixedFrom == "" {
+		return nil
+	}
+	if !slices.Contains(f.Fixed, f.FixedFrom) {
+		return errors.New(`"fixed_from" is not one of the fixed versions`)
+	}
+	for _, r := range f.Affected {
+		if semver.Compare(r.To, f.FixedFrom) >= 0 {
+			return fmt.Errorf("%s and all later versions are said to be fixed, but %s is affected", f.FixedFrom, r.To)
+		}
+	}
+	return nil
 }
 
 // ParseNotice parses a security notice. Anything wrong in it refuses the
@@ -281,7 +313,7 @@ func noticeFrom(top object) (*Notice, error) {
 }
 
 func fixFrom(o object) (f Fix, err error) {
-	if err = o.spelled("id", "advisory", "severity", "title", "allows", "do", "affected", "fixed", "limited"); err != nil {
+	if err = o.spelled("id", "advisory", "severity", "title", "allows", "do", "affected", "fixed", "fixed_from", "limited"); err != nil {
 		return f, err
 	}
 	if f.ID, err = o.text("id"); err != nil {
@@ -336,6 +368,12 @@ func fixFrom(o object) (f Fix, err error) {
 		if err := f.checkFixed(v); err != nil {
 			return f, err
 		}
+	}
+	if f.FixedFrom, err = o.text("fixed_from"); err != nil {
+		return f, err
+	}
+	if err = f.checkFixedFrom(); err != nil {
+		return f, err
 	}
 	if o.has("limited") {
 		if f.Limited, err = o.versions("limited"); err != nil {
@@ -407,9 +445,10 @@ func (o object) text(key string) (string, error) {
 }
 
 // prose returns a text people are shown. It is signed, yet treated as text
-// from outside: one line of plain characters, with nothing a browser, mail
-// reader or chat service turns into a link or a mention. Whoever shows it
-// still escapes it: "<b>" is allowed.
+// from outside: one line of plain characters, without the common forms of a
+// link or a mention. That does not make it safe to show as it is: markup
+// ("<b>"), a bare domain and "javascript:" pass, so whoever shows it escapes
+// it for the place it is shown in.
 func (o object) prose(key string, limit int) (string, error) {
 	s, err := o.text(key)
 	if err != nil {

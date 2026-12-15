@@ -15,7 +15,7 @@ import (
 	sheerglass "github.com/TheSphynxoid/sheerglass"
 )
 
-const goodFix = `{"id":"SG-2026-001","severity":"high","title":"T","allows":"A","do":"D","affected":[{"from":"v0.13.1","to":"v0.17.3"}],"fixed":["v0.17.4"]}`
+const goodFix = `{"id":"SG-2026-001","severity":"high","title":"T","allows":"A","do":"D","affected":[{"from":"v0.13.1","to":"v0.17.3"}],"fixed":["v0.17.4"],"fixed_from":"v0.17.4"}`
 
 func noticeOf(fixes ...string) string {
 	return `{"format":1,"serial":1,"issued":"2026-12-15","fixes":[` + strings.Join(fixes, ",") + `]}`
@@ -40,10 +40,15 @@ func mustParse(t *testing.T, s string) *Notice {
 	return n
 }
 
-func parseFix(t *testing.T, affected, fixed string) *Notice {
+func fixWith(t *testing.T, affected, fixed, from string) string {
 	t.Helper()
 	f := swap(t, goodFix, `[{"from":"v0.13.1","to":"v0.17.3"}]`, affected)
-	return mustParse(t, noticeOf(swap(t, f, `["v0.17.4"]`, fixed)))
+	return swap(t, f, `["v0.17.4"],"fixed_from":"v0.17.4"`, fixed+`,"fixed_from":"`+from+`"`)
+}
+
+func parseFix(t *testing.T, affected, fixed, from string) *Notice {
+	t.Helper()
+	return mustParse(t, noticeOf(fixWith(t, affected, fixed, from)))
 }
 
 // wantAnswers takes lines of "version state, the ids or the reason".
@@ -66,8 +71,7 @@ func wantAnswers(t *testing.T, name string, n *Notice, lines ...string) {
 }
 
 func TestCheck(t *testing.T) {
-	twoMinors := swap(t, goodFix, `[{"from":"v0.13.1","to":"v0.17.3"}],"fixed":["v0.17.4"]`,
-		`[{"from":"v0.13.1","to":"v0.18.9"},{"from":"v0.19.0","to":"v0.19.0"}],"fixed":["v0.18.10","v0.19.1"]`)
+	twoMinors := fixWith(t, `[{"from":"v0.13.1","to":"v0.18.9"},{"from":"v0.19.0","to":"v0.19.0"}]`, `["v0.18.10","v0.19.1"]`, "v0.19.1")
 	twoMinors = swap(t, twoMinors, "SG-2026-001", "SG-2026-002")
 	wantAnswers(t, "two fixes", mustParse(t, noticeOf(goodFix, twoMinors)),
 		"v0.12.0 not_affected",
@@ -97,33 +101,48 @@ func TestCheck(t *testing.T) {
 // What no range covers is safe only for a reason the list gives.
 func TestUncoveredIsNotSafe(t *testing.T) {
 	// The next release of any kind must not end the alert.
-	wantAnswers(t, "no fix yet", parseFix(t, `[{"from":"v0.19.0","to":"v0.19.2"}]`, `[],"limited":["v0.19.2"]`),
+	wantAnswers(t, "no fix yet", parseFix(t, `[{"from":"v0.19.0","to":"v0.19.2"}]`, `[],"limited":["v0.19.2"]`, ""),
 		"v0.18.9 not_affected", "v0.19.2 affected SG-2026-001", "v0.19.3 affected SG-2026-001", "v0.20.0 affected SG-2026-001",
 		"v0.20.0+1.gabc affected SG-2026-001")
-	wantAnswers(t, "one minor without a fix", parseFix(t, `[{"from":"v0.13.1","to":"v0.18.4"},{"from":"v0.19.0","to":"v0.19.0"}]`, `["v0.19.1"]`),
+	wantAnswers(t, "one minor without a fix", parseFix(t, `[{"from":"v0.13.1","to":"v0.18.4"},{"from":"v0.19.0","to":"v0.19.0"}]`, `["v0.19.1"]`, "v0.19.1"),
 		"v0.18.4 affected SG-2026-001", "v0.18.5 unknown not_covered", "v0.19.0 affected SG-2026-001", "v0.19.1 not_affected")
-	wantAnswers(t, "a gap before a new minor", parseFix(t, `[{"from":"v0.13.1","to":"v0.17.2"}]`, `["v0.18.0"]`),
+	wantAnswers(t, "a gap before a new minor", parseFix(t, `[{"from":"v0.13.1","to":"v0.17.2"}]`, `["v0.18.0"]`, "v0.18.0"),
 		"v0.17.2 affected SG-2026-001", "v0.17.3 unknown not_covered", "v0.18.0 not_affected")
-	wantAnswers(t, "the flaw came back", parseFix(t, `[{"from":"v0.18.4","to":"v0.18.4"},{"from":"v0.13.1","to":"v0.17.3"}]`, `["v0.17.4"]`),
-		"v0.18.0 not_affected", "v0.18.4 affected SG-2026-001", "v0.18.5 unknown not_covered")
+	cameBack := `[{"from":"v0.18.4","to":"v0.18.4"},{"from":"v0.13.1","to":"v0.17.3"}]`
+	wantAnswers(t, "the flaw came back", parseFix(t, cameBack, `["v0.17.4","v0.18.0"]`, ""),
+		"v0.17.4 not_affected", "v0.17.9 not_affected", "v0.18.0 not_affected", "v0.18.3 not_affected",
+		"v0.18.4 affected SG-2026-001", "v0.18.5 unknown not_covered", "v0.19.0 unknown not_covered")
+	wantAnswers(t, "the flaw came back, in part", parseFix(t, cameBack, `["v0.17.4"]`, ""),
+		"v0.17.4 not_affected", "v0.18.0 unknown not_covered", "v0.18.4 affected SG-2026-001", "v0.18.5 unknown not_covered")
+
+	// A fix vouches for its own minor alone: a newer minor can be older than
+	// it. Only fixed_from vouches for them all.
+	wantAnswers(t, "the newer minor is forgotten", parseFix(t, `[{"from":"v0.13.1","to":"v0.18.4"}]`, `["v0.18.5"]`, ""),
+		"v0.18.4 affected SG-2026-001", "v0.18.5 not_affected", "v0.18.6 not_affected",
+		"v0.19.0 unknown not_covered", "v0.19.1 unknown not_covered", "v0.20.0 unknown not_covered")
+	wantAnswers(t, "its range starts late", parseFix(t, `[{"from":"v0.13.1","to":"v0.18.4"},{"from":"v0.19.1","to":"v0.19.1"}]`, `["v0.18.5","v0.19.2"]`, "v0.19.2"),
+		"v0.18.5 not_affected", "v0.19.0 unknown not_covered", "v0.19.1 affected SG-2026-001", "v0.19.2 not_affected", "v0.20.0 not_affected")
+	wantAnswers(t, "a minor between is forgotten", parseFix(t, `[{"from":"v0.13.1","to":"v0.17.3"},{"from":"v0.19.0","to":"v0.19.0"}]`, `["v0.17.4","v0.19.1"]`, "v0.19.1"),
+		"v0.17.4 not_affected", "v0.18.4 unknown not_covered", "v0.19.0 affected SG-2026-001", "v0.19.1 not_affected")
 
 	// A flaw that is certain outweighs one that is not.
-	unclear := swap(t, swap(t, goodFix, "SG-2026-001", "SG-2026-002"), `"to":"v0.17.3"}],"fixed":["v0.17.4"]`, `"to":"v0.15.0"}],"fixed":["v0.18.0"]`)
+	unclear := swap(t, fixWith(t, `[{"from":"v0.13.1","to":"v0.15.0"}]`, `["v0.18.0"]`, "v0.18.0"), "SG-2026-001", "SG-2026-002")
 	wantAnswers(t, "both", mustParse(t, noticeOf(unclear, goodFix)),
 		"v0.17.3 affected SG-2026-001", "v0.17.4 unknown not_covered", "v0.18.0 not_affected")
 }
 
 // For lists made at random: a version at or after the start of a range is
-// safe exactly when a fix lies after that range and at or before it.
+// safe exactly when fixed_from is at or before it, or a fix of its own minor
+// lies after that range and at or before it.
 func TestSafeNeedsAFix(t *testing.T) {
 	rnd := rand.New(rand.NewPCG(1, 2))
 	version := func(i int) string { return fmt.Sprintf("v0.%d.%d", 8+i/4, 8+i%4) } // v0.8.8 to v0.11.11
 	zero := func(i int) string { return fmt.Sprintf("v0.%d.%d", 9+i/3, i%3) }
 	parsed, safe, unknown := 0, 0, 0
 	for range 15000 {
-		name := version
+		name, perMinor := version, 4
 		if rnd.IntN(2) == 0 {
-			name = zero
+			name, perMinor = zero, 3
 		}
 		type span struct{ from, to int }
 		var spans []span
@@ -140,7 +159,12 @@ func TestSafeNeedsAFix(t *testing.T) {
 			fixes = append(fixes, i)
 			fixed = append(fixed, fmt.Sprintf("%q", name(i)))
 		}
-		f := strings.NewReplacer(`{"from":"v0.13.1","to":"v0.17.3"}`, strings.Join(ranges, ","), `"v0.17.4"`, strings.Join(fixed, ",")).Replace(goodFix)
+		all, from := 12, "" // all: fixed_from, as a number
+		if len(fixes) > 0 && rnd.IntN(2) == 0 {
+			all = slices.Max(fixes)
+			from = name(all)
+		}
+		f := fixWith(t, "["+strings.Join(ranges, ",")+"]", "["+strings.Join(fixed, ",")+"]", from)
 		n, err := ParseNotice([]byte(noticeOf(f)))
 		if err != nil {
 			continue
@@ -154,7 +178,8 @@ func TestSafeNeedsAFix(t *testing.T) {
 				}
 				started = true
 				covered = covered || v <= s.to
-				want = want && slices.ContainsFunc(fixes, func(i int) bool { return s.to < i && i <= v })
+				want = want && (s.to < all && all <= v ||
+					slices.ContainsFunc(fixes, func(i int) bool { return s.to < i && i <= v && i/perMinor == v/perMinor }))
 			}
 			a := n.Check(name(v))
 			if (a.State == NotAffected) != want || (covered || started && len(fixes) == 0) != (a.State == Affected) {
@@ -171,6 +196,184 @@ func TestSafeNeedsAFix(t *testing.T) {
 	if parsed < 1000 || safe < 300 || unknown < 300 {
 		t.Errorf("too few cases tell anything: %d lists, %d safe, %d unknown", parsed, safe, unknown)
 	}
+}
+
+// tag is a release in a made-up history; num orders tags as their versions.
+type tag struct {
+	minor, patch int
+	has          bool // the flaw
+}
+
+func (g tag) String() string { return fmt.Sprintf("v0.%d.%d", g.minor, g.patch) }
+func (g tag) num() int       { return g.minor*100 + g.patch }
+
+// history makes releases, in order of time, of which the two newest minors
+// get patches. A new minor starts from the newest one. The flaw comes into
+// the newest minor at some point, and each supported minor is fixed at some
+// point or never; main, the newest, is not always the first.
+func history(rnd *rand.Rand) (tags []tag, fixedFrom func(upTo int) string) {
+	newest, older := tag{minor: 9}, tag{minor: -1}
+	tags = append(tags, newest)
+	come, mainFix, olderFix := 1+rnd.IntN(5), 5+rnd.IntN(12), 5+rnd.IntN(12)
+	fixedAt, from := -1, ""
+	for i := 1; i < 18; i++ {
+		switch k := rnd.IntN(5); {
+		case k == 0:
+			older = newest
+			newest = tag{newest.minor + 1, 0, newest.has}
+		case k < 3 && older.minor >= 0:
+			older.patch++
+			if i >= olderFix {
+				older.has = false
+			}
+			tags = append(tags, older)
+			continue
+		default:
+			newest.patch++
+		}
+		if i >= mainFix {
+			if newest.has {
+				fixedAt, from = i, newest.String()
+			}
+			newest.has = false
+		} else if i >= come {
+			newest.has = true
+		}
+		tags = append(tags, newest)
+	}
+	return tags, func(upTo int) string {
+		if fixedAt >= 0 && fixedAt < upTo {
+			return from
+		}
+		return ""
+	}
+}
+
+// truth writes what an author who knows every tag would: the affected tags
+// as ranges, the first fixed one after them in each minor, and fixed_from
+// (a new minor can be fixed from its first tag, after one that is fixed too).
+func truth(tags []tag, from string) (ranges [][2]tag, fixed []tag) {
+	tags = slices.SortedFunc(slices.Values(tags), func(a, b tag) int { return a.num() - b.num() })
+	for i, g := range tags {
+		before := i > 0 && tags[i-1].has
+		switch {
+		case g.has && before:
+			ranges[len(ranges)-1][1] = g
+		case g.has:
+			ranges = append(ranges, [2]tag{g, g})
+		case before || g.String() == from:
+			fixed = append(fixed, g)
+		}
+	}
+	return ranges, fixed
+}
+
+// For histories made at random: a truthful list is right about every release
+// there is, and no list calls a release safe that has the flaw, also one
+// made after it, and also when the author forgot a part. Only a first range
+// that starts too late is left out: to the list, what comes before it is
+// older than the flaw.
+func TestForgettingIsNeverSafe(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(3, 4))
+	truthful, forgot, unknown, refused := 0, 0, 0, 0
+	for range 4000 {
+		tags, fixedFrom := history(rnd)
+		upTo := 6 + rnd.IntN(len(tags)-5) // the list is written then
+		from := fixedFrom(upTo)
+		ranges, fixed := truth(tags[:upTo], from)
+		if len(ranges) == 0 {
+			continue
+		}
+		parse := func() (*Notice, string, error) {
+			var rs, fs []string
+			for _, r := range ranges {
+				rs = append(rs, fmt.Sprintf(`{"from":"%s","to":"%s"}`, r[0], r[1]))
+			}
+			for _, g := range fixed {
+				fs = append(fs, fmt.Sprintf("%q", g))
+			}
+			f := fixWith(t, "["+strings.Join(rs, ",")+"]", "["+strings.Join(fs, ",")+"]", from)
+			n, err := ParseNotice([]byte(noticeOf(f)))
+			return n, f, err
+		}
+		neverSafe := func(n *Notice, f string) {
+			for _, g := range tags {
+				a := n.Check(g.String())
+				if g.has && a.State == NotAffected {
+					t.Fatalf("%s has the flaw and is called safe\nhistory %v\nlist %s", g, tags, f)
+				}
+				if a.State == Unknown {
+					unknown++
+				}
+			}
+		}
+
+		n, f, err := parse()
+		if err != nil {
+			t.Fatalf("a truthful list is refused: %v\nhistory %v\nlist %s", err, tags[:upTo], f)
+		}
+		truthful++
+		for _, g := range tags[:upTo] {
+			if a := n.Check(g.String()); a.State == Unknown || (a.State == Affected) != g.has {
+				t.Fatalf("%s is called %v\nhistory %v\nlist %s", g, a.State, tags[:upTo], f)
+			}
+		}
+		neverSafe(n, f)
+
+		// Forget one thing or more.
+		for changed := false; !changed; {
+			if i := rnd.IntN(len(ranges)); i > 0 && rnd.IntN(2) == 0 {
+				changed = true
+				if rnd.IntN(2) == 0 {
+					ranges = slices.Delete(ranges, i, i+1)
+				} else {
+					ranges[i][0] = ranges[i][1] // starts late
+				}
+			}
+			if i := rnd.IntN(len(ranges)); rnd.IntN(3) == 0 {
+				changed = true
+				ranges[i][1] = ranges[i][0] // ends early
+			}
+			if len(fixed) > 0 && rnd.IntN(2) == 0 {
+				changed = true
+				i := rnd.IntN(len(fixed))
+				if fixed[i].String() == from && rnd.IntN(2) == 0 {
+					from = ""
+				}
+				fixed = slices.Delete(fixed, i, i+1)
+			}
+			if rnd.IntN(3) == 0 {
+				changed = true
+				from = ""
+			}
+		}
+		if n, f, err := parse(); err != nil {
+			refused++
+		} else {
+			forgot++
+			neverSafe(n, f)
+		}
+	}
+	if truthful < 2000 || forgot < 500 || refused < 200 || unknown < 500 {
+		t.Errorf("too few cases tell anything: %d truthful lists, %d with a part forgotten, %d refused, %d unknown", truthful, forgot, refused, unknown)
+	}
+}
+
+// What a caller does to an answer does not reach the list, and a flaw
+// without ranges says nothing.
+func TestAnswerIsACopy(t *testing.T) {
+	n := parseFix(t, `[{"from":"v0.19.0","to":"v0.19.2"}]`, `["v0.19.3"],"limited":["v0.19.2"]`, "v0.19.3")
+	f := n.Check("v0.19.1").Fixes[0]
+	if !reflect.DeepEqual(f, n.Fixes[0]) {
+		t.Fatalf("the answer has %+v", f)
+	}
+	f.Affected[0] = Range{"v0.1.0", "v0.1.0"}
+	f.Fixed[0], f.Limited[0] = "v0.1.1", "v0.1.0"
+	if want := (Range{"v0.19.0", "v0.19.2"}); n.Fixes[0].Affected[0] != want || n.Fixes[0].Fixed[0] != "v0.19.3" || n.Fixes[0].Limited[0] != "v0.19.2" {
+		t.Errorf("the list was changed: %+v", n.Fixes[0])
+	}
+	n.Fixes[0].Affected = nil
+	wantAnswers(t, "no ranges", n, "v0.18.0 unknown not_covered", "v0.19.1 unknown not_covered", "v0.19.3 unknown not_covered")
 }
 
 // No list is no answer, and nor is one that another parser read.
@@ -222,7 +425,10 @@ func TestNoticeRefuses(t *testing.T) {
 	mustParse(t, good)
 	title := func(s string) string { return swap(t, good, `"title":"T"`, `"title":"`+s+`"`) }
 	affected := func(s string) string { return swap(t, good, `[{"from":"v0.13.1","to":"v0.17.3"}]`, s) }
-	fixed := func(s string) string { return swap(t, good, `["v0.17.4"]`, s) }
+	fixed := func(s string) string {
+		return swap(t, good, `["v0.17.4"],"fixed_from":"v0.17.4"`, s+`,"fixed_from":""`)
+	}
+	from := func(s string) string { return swap(t, good, `"fixed_from":"v0.17.4"`, s) }
 	many := make([]string, 501)
 	for i := range many {
 		many[i] = swap(t, goodFix, "SG-2026-001", fmt.Sprintf("SG-2026-%03d", i+1))
@@ -302,6 +508,18 @@ func TestNoticeRefuses(t *testing.T) {
 		"fixed before, and after": fixed(`["v0.17.4","v0.1.0"]`),
 		"a fixed number too long": fixed(`["v0.17.99999999999999999999999"]`),
 
+		// Forgotten, it would have to mean something.
+		"no fixed_from":                 swap(t, good, `,"fixed_from":"v0.17.4"`, ``),
+		"fixed_from null":               from(`"fixed_from":null`),
+		"fixed_from a list":             from(`"fixed_from":["v0.17.4"]`),
+		"fixed_from not a version":      from(`"fixed_from":"0.17.4"`),
+		"fixed_from blank":              from(`"fixed_from":" "`),
+		"fixed_from, other case":        from(`"Fixed_From":"v0.17.4"`),
+		"fixed_from repeated":           from(`"fixed_from":"v0.17.4","fixed_from":""`),
+		"fixed_from not a fixed one":    from(`"fixed_from":"v0.17.5"`),
+		"fixed_from with no fix":        swap(t, good, `["v0.17.4"]`, `[]`),
+		"fixed_from with a range above": noticeOf(fixWith(t, `[{"from":"v0.13.1","to":"v0.18.4"},{"from":"v0.19.0","to":"v0.19.0"}]`, `["v0.18.5","v0.19.1"]`, "v0.18.5")),
+
 		"no title":             swap(t, good, `"title":"T",`, ``),
 		"an empty title":       title(""),
 		"a blank title":        title("  "),
@@ -359,7 +577,8 @@ func TestNoticeErrorsCarryNoText(t *testing.T) {
 		swap(t, noticeOf(goodFix), `"title":"T"`, `"title":"MARKER http"`),
 		swap(t, noticeOf(goodFix), `"title":"T"`, `"title":"T","MARKER":1,"marker":2`),
 		swap(t, noticeOf(goodFix), `"id":"SG-2026-001"`, `"id":"MARKER"`),
-		swap(t, noticeOf(goodFix), `"v0.17.4"`, `"MARKER"`),
+		swap(t, noticeOf(goodFix), `["v0.17.4"]`, `["MARKER"]`),
+		swap(t, noticeOf(goodFix), `"fixed_from":"v0.17.4"`, `"fixed_from":"MARKER"`),
 	} {
 		if _, err := ParseNotice([]byte(s)); err == nil || strings.Contains(strings.ToUpper(err.Error()), "MARKER") {
 			t.Errorf("error: %v", err)
@@ -402,16 +621,16 @@ func TestFormat1StillReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum := fmt.Sprintf("%x", sha256.Sum256(b)); sum != "a21233461f14546f96d4426c39db364c537f6f9fa05f6334000aa497fb7e37c5" {
+	if sum := fmt.Sprintf("%x", sha256.Sum256(b)); sum != "44241beea1a9eb093bcdd04268a474fd1231d976a369a1e911aadb0f92d8379f" {
 		t.Fatalf("testdata/notice_format1.json was changed (%s): put it back", sum)
 	}
 	want := &Notice{parsed: true, Format: 1, Serial: 7, Issued: "2027-02-28", Fixes: []Fix{
 		{ID: "SG-2026-001", Severity: "high", Title: "A fix without an advisory",
 			Allows: `An agent could do one thing & show another: "a" <b>.`, Do: "Upgrade – at once.",
-			Affected: []Range{{"v0.13.1", "v0.17.3"}}, Fixed: []string{"v0.17.4"}},
+			Affected: []Range{{"v0.13.1", "v0.17.3"}}, Fixed: []string{"v0.17.4"}, FixedFrom: "v0.17.4"},
 		{ID: "SG-2027-001", Advisory: "GHSA-2c4f-9xvw-h7qm", Severity: "critical", Title: "A fix in two minors",
 			Allows: "Someone could read a file.", Do: "Upgrade.",
-			Affected: []Range{{"v0.13.1", "v0.18.4"}, {"v0.19.0", "v0.19.0"}}, Fixed: []string{"v0.18.5", "v0.19.1"}},
+			Affected: []Range{{"v0.13.1", "v0.18.4"}, {"v0.19.0", "v0.19.0"}}, Fixed: []string{"v0.18.5", "v0.19.1"}, FixedFrom: "v0.19.1"},
 		{ID: "SG-2027-002", Advisory: "GHSA-3333-4444-5555", Severity: "low", Title: "Limited, not fixed yet",
 			Allows: "Someone could slow a page down.", Do: "Turn the page off.",
 			Affected: []Range{{"v0.19.0", "v0.19.2"}}, Fixed: []string{}, Limited: []string{"v0.19.2"}},
@@ -438,7 +657,7 @@ func TestFirstEntryWording(t *testing.T) {
 		Title:    "Agent approvals could show a different value from the one that ran",
 		Allows:   "An agent could word a request so that the approved action ran with a different value from the one shown.",
 		Do:       "Upgrade if agents use your organisation.",
-		Affected: []Range{{"v0.13.0", "v0.17.3"}}, Fixed: []string{"v0.17.4"}}
+		Affected: []Range{{"v0.13.0", "v0.17.3"}}, Fixed: []string{"v0.17.4"}, FixedFrom: "v0.17.4"}
 	var first *Fix
 	for i := range n.Fixes {
 		if n.Fixes[i].ID == want.ID {

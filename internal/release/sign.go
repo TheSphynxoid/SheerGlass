@@ -24,9 +24,21 @@
 //     as whole numbers without an exponent, and the characters that texts may
 //     hold (accented letters as one character, no links, no "@").
 //   - Ranges follow the tags, also one that was never released: someone may
-//     have built it. Where no range covers a version, it counts as safe only
-//     before the first range, or from a listed fix on. So each minor that got
-//     the fix names its own fixed version.
+//     have built it.
+//   - "fixed" names the first version with the fix in each minor that got it.
+//     Such a version vouches for the later ones of its own minor only.
+//   - "fixed_from" is required. It names the version in which the newest minor
+//     got the fix, and claims that every higher version, in any minor, has it.
+//     Fixes go to main first, so it is normally the highest one in "fixed". It
+//     is "" only while the newest minor has no fix, or the flaw came back
+//     there. Where it is "" without need, later minors are "unknown".
+//
+// A version that no range covers is safe only before the first range, from
+// "fixed_from" on, or from a fix in its own minor on. So a range, a fix or a
+// "fixed_from" that was forgotten gives "unknown" or "affected", or the list
+// is refused. Two mistakes no server can see: a first range that starts too
+// late, as what comes before it counts as older than the flaw, and a
+// "fixed_from" that isn't true. Check both against the tags.
 package release
 
 import (
