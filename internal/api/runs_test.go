@@ -936,7 +936,7 @@ func TestFetchFailsWhenTheServiceNoLongerResolves(t *testing.T) {
 
 func TestFetchFailsWhenTheSpecCannotBeRead(t *testing.T) {
 	failAtFetch(t, func(f *fixture) {
-		if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte("name: galerie\nservices: [\n"), "broken"); err != nil {
+		if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte("name: galerie\nservices: [\n")); err != nil {
 			t.Fatal(err)
 		}
 	}, "could not prepare the run")
@@ -949,7 +949,7 @@ func TestFetchFailsWhenAnEnvNameBecameASecret(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw := strings.Replace(galerieSpec(t), "secrets: [SESSION_SECRET]", "secrets: [SESSION_SECRET, FOO]", 1)
-		if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(raw), "foo"); err != nil {
+		if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(raw)); err != nil {
 			t.Fatal(err)
 		}
 	}, "FOO")

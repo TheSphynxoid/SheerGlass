@@ -683,7 +683,7 @@ func TestJobTickSkipsABrokenApp(t *testing.T) {
 	ctx := context.Background()
 	f := jobsGalerie(t, hourlyJob)
 	// Another app whose stored spec no longer parses.
-	if _, err := allApps(f.st, org).PutSpec(ctx, "broken", []byte("name: broken\nnot-a-field: 1\n"), "sha256:x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "broken", []byte("name: broken\nnot-a-field: 1\n")); err != nil {
 		t.Fatal(err)
 	}
 	b := baseTime()

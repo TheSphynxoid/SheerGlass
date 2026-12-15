@@ -53,11 +53,11 @@ func openTest(t *testing.T) *Store {
 func TestSpecVersionsIncrease(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	v1, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("a"), "d1")
+	v1, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("b"), "d2")
+	v2, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("b"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestSpecVersionsIncrease(t *testing.T) {
 func TestOrgIsolation(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("a"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(ctx, "galerie", []byte("a")); err != nil {
 		t.Fatal(err)
 	}
 	if err := scopeAll(s, "default").PutOverride(ctx, "galerie", "env.X", "1", "me"); err != nil {
@@ -143,7 +143,7 @@ func TestMigrationsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := scopeAll(s, "default").PutSpec(context.Background(), "a", []byte("x"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(context.Background(), "a", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -232,7 +232,7 @@ func TestTxRollbackAndBackup(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("boom")
 	err := s.Tx(ctx, func(tx *Store) error {
-		if _, err := scopeAll(tx, "default").PutSpec(ctx, "a", []byte("x"), "d"); err != nil {
+		if _, err := scopeAll(tx, "default").PutSpec(ctx, "a", []byte("x")); err != nil {
 			return err
 		}
 		return boom
@@ -244,7 +244,7 @@ func TestTxRollbackAndBackup(t *testing.T) {
 		t.Fatalf("rollback failed: %v", err)
 	}
 	if err := s.Tx(ctx, func(tx *Store) error {
-		_, err := scopeAll(tx, "default").PutSpec(ctx, "a", []byte("x"), "d")
+		_, err := scopeAll(tx, "default").PutSpec(ctx, "a", []byte("x"))
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -529,7 +529,7 @@ func TestSpecsOverridesDeploymentsStayInScope(t *testing.T) {
 	if _, err := every.EnsureApp(ctx, "_platform"); !errors.Is(err, ErrOutOfScope) {
 		t.Errorf("every EnsureApp(_platform): err = %v", err)
 	}
-	if _, err := one.PutSpec(ctx, "b", []byte("x"), "x"); !errors.Is(err, ErrOutOfScope) {
+	if _, err := one.PutSpec(ctx, "b", []byte("x")); !errors.Is(err, ErrOutOfScope) {
 		t.Errorf("one PutSpec(b): err = %v", err)
 	}
 	if err := one.PutOverride(ctx, "b", "web.env.X", "x", "t"); !errors.Is(err, ErrOutOfScope) {
@@ -548,7 +548,7 @@ func TestSpecsOverridesDeploymentsStayInScope(t *testing.T) {
 		t.Errorf("every PutDeployment(of o2): err = %v", err)
 	}
 	// o1's all-apps writes change o1 alone.
-	if _, err := every.PutSpec(ctx, "b", []byte("o1/b2"), "d"); err != nil {
+	if _, err := every.PutSpec(ctx, "b", []byte("o1/b2")); err != nil {
 		t.Fatal(err)
 	}
 	if err := every.PutOverride(ctx, "b", "web.env.X", "changed", "t"); err != nil {

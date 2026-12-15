@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -49,7 +47,7 @@ func seedRehome(t *testing.T) *Store {
 		exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,created_at) VALUES(?,?,'container','web',?,1)`, o, id, "sg-"+o+"-"+app+"-web")
 		exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,created_at) VALUES(?,?,'volume','data',?,1)`, o, id, "sg-"+o+"-"+app+"-data")
 		for v := 1; v <= 2; v++ {
-			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,?,?,?,1)`, o, app, v, []byte(mk(fmt.Sprint("spec", v))), mk("digest"))
+			exec(`INSERT INTO specs(org_id,app,version,raw,created_at) VALUES(?,?,?,?,1)`, o, app, v, []byte(mk(fmt.Sprint("spec", v))))
 		}
 		exec(`INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,'p',?,'x',1)`, o, app, mk("override"))
 		exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)
@@ -484,7 +482,7 @@ func TestRehomeNeedsOneTransaction(t *testing.T) {
 }
 
 // TestRewriteSpecsKeepsVersions: every version of the app is rewritten in
-// place: its number kept, its raw the rewrite, its digest the rewrite's;
+// place: its number kept, its raw the rewrite;
 // the deployments' spec versions and the other apps' specs are unchanged.
 // An error from fn changes no version.
 func TestRewriteSpecsKeepsVersions(t *testing.T) {
@@ -501,7 +499,7 @@ func TestRewriteSpecsKeepsVersions(t *testing.T) {
 	}
 	for v := 1; v <= 3; v++ {
 		for _, sc := range []*Scoped{o1, o2} {
-			if _, err := sc.PutSpec(ctx, "galerie", []byte(spec(v)), "old"); err != nil {
+			if _, err := sc.PutSpec(ctx, "galerie", []byte(spec(v))); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -547,9 +545,8 @@ func TestRewriteSpecsKeepsVersions(t *testing.T) {
 	for i, r := range got {
 		v := i + 1
 		want := fmt.Sprintf("# v%d\nname: perline # codename\nservices:\n  web:\n    image: example.net/web:%d\n", v, v)
-		sum := sha256.Sum256([]byte(want))
-		if r["version"] != int64(v) || r["raw"] != want || r["digest"] != "sha256:"+hex.EncodeToString(sum[:]) {
-			t.Errorf("version %d = %v; want raw %q and its digest", v, r, want)
+		if r["version"] != int64(v) || r["raw"] != want {
+			t.Errorf("version %d = %v; want raw %q", v, r, want)
 		}
 	}
 	if d, err := o1.Deployment(ctx, "dep-1"); err != nil || d.SpecVersion != 2 {

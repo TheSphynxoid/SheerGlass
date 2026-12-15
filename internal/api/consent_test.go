@@ -122,7 +122,7 @@ func TestConsentAppOutsideScopeSameAsUnknown(t *testing.T) {
 	} else {
 		shopID = o.ID
 	}
-	if _, err := allApps(f.st, shopID).PutSpec(ctx, "z", []byte(scopedSpec("z", "z.example.net")), "d"); err != nil {
+	if _, err := allApps(f.st, shopID).PutSpec(ctx, "z", []byte(scopedSpec("z", "z.example.net"))); err != nil {
 		t.Fatal(err)
 	}
 	dee := consentActor(t, r, "dee", r.dee.Account)

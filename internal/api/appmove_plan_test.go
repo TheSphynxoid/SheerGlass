@@ -752,7 +752,7 @@ func TestMoveHostChanges(t *testing.T) {
 		}},
 		"served by another app of the source": {setup: func(t *testing.T, r *moveRig) (Actor, string, string) {
 			raw := []byte(exposedSpec("other", "galerie.example.net"))
-			if _, err := allApps(r.st, org).PutSpec(ctx, "other", raw, "sha256:other"); err != nil {
+			if _, err := allApps(r.st, org).PutSpec(ctx, "other", raw); err != nil {
 				t.Fatal(err)
 			}
 			return r.op, "galerie", "domain galerie.example.net is also served by app other of this organisation; change its domain first"

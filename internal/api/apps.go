@@ -637,7 +637,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if !sameRecorded(namesRead, namesNow) {
 			return errDeployRetry{msg: fmt.Sprintf("the names of app %s changed while it was deploying (its containers are being renamed); deploy again", app)}
 		}
-		version, err := txs.PutSpec(ctx, app, []byte(req.Spec), digest)
+		version, err := txs.PutSpec(ctx, app, []byte(req.Spec))
 		if err != nil {
 			return err
 		}

@@ -487,7 +487,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 		t.Errorf("message %q does not say why", err)
 	}
 	// Delete is refused while apps exist.
-	if _, err := allApps(f.st, o.ID).PutSpec(ctx, "web", []byte("x"), "d"); err != nil {
+	if _, err := allApps(f.st, o.ID).PutSpec(ctx, "web", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 	err = svc.DeleteOrg(ctx, acme)

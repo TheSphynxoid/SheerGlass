@@ -125,6 +125,9 @@ ALTER TABLE cleanup_runs ADD COLUMN error_enc BLOB
 ALTER TABLE secrets DROP COLUMN ciphertext;
 ALTER TABLE app_fragments DROP COLUMN fragment;
 ALTER TABLE specs DROP COLUMN raw;
+-- A hash of the spec with no key, which nothing reads: it would let anyone with
+-- the file test a guess of a value in it.
+ALTER TABLE specs DROP COLUMN digest;
 ALTER TABLE overrides DROP COLUMN value;
 ALTER TABLE settings DROP COLUMN value;
 ALTER TABLE runs DROP COLUMN pending_env;

@@ -112,7 +112,7 @@ func TestNodeDeploymentsOnlyGrantedOrgs(t *testing.T) {
 	for _, org := range []string{"o1", "o2"} {
 		for _, app := range []string{"a", "b"} {
 			sc := scopeAll(s, org)
-			if _, err := sc.PutSpec(ctx, app, []byte("spec-"+org+"-"+app), "d"); err != nil {
+			if _, err := sc.PutSpec(ctx, app, []byte("spec-"+org+"-"+app)); err != nil {
 				t.Fatal(err)
 			}
 			for i, state := range []string{"done", "done", "failed", "done", "running"} {

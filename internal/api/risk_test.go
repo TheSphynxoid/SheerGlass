@@ -206,7 +206,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 		t.Fatal("galerie's spec has no networks")
 	}
 	plain += "\n"
-	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(plain), "x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(plain)); err != nil {
 		t.Fatal(err)
 	}
 	nets := func(body string) string { return plain + "networks:\n" + body }
@@ -233,7 +233,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 	// Stored with a range: the same is free; another, a second one or none
 	// is a change.
 	pinned := nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n")
-	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(pinned), "x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(pinned)); err != nil {
 		t.Fatal(err)
 	}
 	if r := deploy("galerie", pinned, galerieImages); r.Risky {
@@ -259,7 +259,7 @@ func TestPlacementIsHeld(t *testing.T) {
 	markDone(t, f, "galerie")
 	store := func(spec string) {
 		t.Helper()
-		if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(spec), "x"); err != nil {
+		if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(spec)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -299,7 +299,7 @@ func TestServiceBackOnAnotherNetwork(t *testing.T) {
 	f := deployedGalerie(t)
 	markDone(t, f, "galerie")
 	without := "name: galerie\nservices:\n  caddy:\n    image: x\n"
-	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(without), "x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(without)); err != nil {
 		t.Fatal(err)
 	}
 	back := "name: galerie\nservices:\n  caddy:\n    image: " + galerieImages["caddy"] + "\n  web:\n    image: " + galerieImages["web"] +

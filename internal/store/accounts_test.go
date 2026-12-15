@@ -232,10 +232,10 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	if n, err := scopeAll(s, o.ID).AppCount(ctx); err != nil || n != 0 {
 		t.Errorf("apps = %d, %v", n, err)
 	}
-	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("x"), "d"); err != nil {
+	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("y"), "e"); err != nil {
+	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("y")); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := scopeAll(s, o.ID).AppCount(ctx); err != nil || n != 1 {
@@ -565,7 +565,7 @@ func TestInviteAppsNeverLoadAsEveryApp(t *testing.T) {
 func TestPrefixNeverMatchesALegacyName(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := scopeAll(s, "default").PutSpec(ctx, "abc123-x", []byte("a"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(ctx, "abc123-x", []byte("a")); err != nil {
 		t.Fatal(err)
 	}
 	old := newPrefix

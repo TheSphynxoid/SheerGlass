@@ -68,7 +68,7 @@ func seedScoped(t *testing.T, s *Store) map[string]string {
 			if org == "o1" {
 				ids[app] = a.ID
 			}
-			if _, err := scopeAll(s, org).PutSpec(ctx, app, []byte(org+"/"+app), "d"); err != nil {
+			if _, err := scopeAll(s, org).PutSpec(ctx, app, []byte(org+"/"+app)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -117,22 +117,22 @@ func TestScopedQRefuses(t *testing.T) {
 		{"join of a parenthesised table", `SELECT raw_enc FROM orgs JOIN (specs) ON 1`, nil, ErrUnscopedSQL, false},
 		{"after INDEXED BY", `SELECT raw_enc FROM orgs INDEXED BY i, specs WHERE orgs.id=@sg_org`, nil, ErrUnscopedSQL, false},
 		{"schema-qualified table", `SELECT raw_enc FROM main.specs`, nil, ErrUnscopedSQL, false},
-		{"literal app in an INSERT", `INSERT INTO specs(org_id,app,version,raw_enc,digest,created_at) VALUES(@sg_org,'b',9,'evil','d',0)`,
+		{"literal app in an INSERT", `INSERT INTO specs(org_id,app,version,raw_enc,created_at) VALUES(@sg_org,'b',9,'evil',0)`,
 			[]any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
-		{"other argument as the app", `INSERT INTO specs(org_id,app,version,raw_enc,digest,created_at) VALUES(@sg_org,@other,9,'evil','d',0)`,
+		{"other argument as the app", `INSERT INTO specs(org_id,app,version,raw_enc,created_at) VALUES(@sg_org,@other,9,'evil',0)`,
 			[]any{sql.Named("app", "a"), sql.Named("other", "b")}, ErrUnscopedSQL, false},
-		{"org slot not the marker", `INSERT INTO specs(org_id,app,version,raw_enc,digest,created_at) VALUES(@o,@app,9,@sg_org,'d',0)`,
+		{"org slot not the marker", `INSERT INTO specs(org_id,app,version,raw_enc,created_at) VALUES(@o,@app,9,@sg_org,0)`,
 			[]any{sql.Named("app", "a"), sql.Named("o", "o2")}, ErrUnscopedSQL, false},
-		{"multi-row VALUES with a literal app", `INSERT INTO specs(org_id,app,version,raw_enc,digest,created_at)
-			VALUES(@sg_org,@app,9,NULL,'d',0),(@sg_org,'b',9,'evil','d',0)`, []any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
-		{"INSERT … SELECT", `INSERT INTO specs(org_id,app,version,raw_enc,digest,created_at) SELECT @sg_org,@app,9,'evil','d',0`,
+		{"multi-row VALUES with a literal app", `INSERT INTO specs(org_id,app,version,raw_enc,created_at)
+			VALUES(@sg_org,@app,9,NULL,0),(@sg_org,'b',9,'evil',0)`, []any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"INSERT … SELECT", `INSERT INTO specs(org_id,app,version,raw_enc,created_at) SELECT @sg_org,@app,9,'evil',0`,
 			[]any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
-		{"INSERT without a column list", `INSERT INTO specs VALUES(@sg_org,@app,9,'evil','d',0)`, []any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
+		{"INSERT without a column list", `INSERT INTO specs VALUES(@sg_org,@app,9,'evil',0)`, []any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
 		{"upsert on apps", `INSERT INTO apps(id,org_id,name,created_at) VALUES(@id,@sg_org,'b',0)
 			ON CONFLICT(org_id,name) DO UPDATE SET created_at=42`, []any{sql.Named("id", ids["a"])}, ErrUnscopedSQL, false},
 		{"OR REPLACE", strings.Replace(insertSecret, "OR IGNORE", "OR REPLACE", 1), []any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
 		{"UPDATE OR REPLACE", `UPDATE OR REPLACE specs SET version=1 WHERE org_id=@sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
-		{"REPLACE", `REPLACE INTO specs(org_id,app,version,raw_enc,digest,created_at) VALUES(@sg_org,@app,9,NULL,'d',0)`,
+		{"REPLACE", `REPLACE INTO specs(org_id,app,version,raw_enc,created_at) VALUES(@sg_org,@app,9,NULL,0)`,
 			[]any{sql.Named("app", "a")}, ErrUnscopedSQL, false},
 		{"org_id<>@sg_org", `SELECT raw_enc FROM specs WHERE org_id<>@sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
 		{"OR 1", `SELECT raw_enc FROM specs WHERE org_id=@sg_org AND ` + AppPredicate("app") + ` OR 1`, nil, ErrUnscopedSQL, false},
@@ -141,8 +141,8 @@ func TestScopedQRefuses(t *testing.T) {
 		{"predicate on the wrong alias", `SELECT 1 FROM specs s JOIN deployments d ON d.org_id=@sg_org AND ` + AppPredicate("s.app") +
 			` WHERE s.org_id=@sg_org AND ` + AppPredicate("s.app"), nil, ErrUnscopedSQL, false},
 		{"SET app=", `UPDATE specs SET app=@x WHERE org_id=@sg_org AND ` + AppPredicate("app"), []any{sql.Named("x", "b")}, ErrUnscopedSQL, false},
-		{"SET org_id=", `UPDATE specs SET digest='e', org_id=@x WHERE org_id=@sg_org AND ` + AppPredicate("app"), []any{sql.Named("x", "o2")}, ErrUnscopedSQL, false},
-		{"SET a row value", `UPDATE specs SET (digest,app)=('e','b') WHERE org_id=@sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"SET org_id=", `UPDATE specs SET created_at=7, org_id=@x WHERE org_id=@sg_org AND ` + AppPredicate("app"), []any{sql.Named("x", "o2")}, ErrUnscopedSQL, false},
+		{"SET a row value", `UPDATE specs SET (created_at,app)=(7,'b') WHERE org_id=@sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
 		{"upper-case org marker", `SELECT raw_enc FROM specs WHERE org_id=@SG_ORG AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
 		{"upper-case app marker", `SELECT raw_enc FROM specs WHERE org_id=@sg_org AND ` + strings.Replace(AppPredicate("app"), "@sg_apps", "@SG_APPS", 1), nil, ErrUnscopedSQL, false},
 		{"another sigil on a marker", `SELECT raw_enc FROM specs WHERE org_id=:sg_org AND ` + AppPredicate("app"), nil, ErrUnscopedSQL, false},
@@ -161,7 +161,7 @@ func TestScopedQRefuses(t *testing.T) {
 		{"dbstat", `SELECT * FROM dbstat`, nil, ErrUnscopedSQL, false},
 		{"pragma function", `SELECT name FROM pragma_table_info('specs')`, nil, ErrUnscopedSQL, false},
 		{"NUL hides the WHERE", "SELECT raw_enc FROM specs\x00 WHERE org_id=@sg_org AND " + AppPredicate("app"), nil, ErrUnscopedSQL, false},
-		{"NUL hides an UPDATE's WHERE", "UPDATE specs SET digest='pwn'\x00 WHERE org_id=@sg_org AND " + AppPredicate("app"), nil, ErrUnscopedSQL, false},
+		{"NUL hides an UPDATE's WHERE", "UPDATE specs SET created_at=7\x00 WHERE org_id=@sg_org AND " + AppPredicate("app"), nil, ErrUnscopedSQL, false},
 
 		// Round 4: a Tcl-style parameter that SQLite and the check read apart.
 		{"Tcl-style parameter hides OR 1", `SELECT raw_enc FROM specs WHERE org_id=@sg_org AND ` + AppPredicate("app") + ` AND @x([) OR 1 --])`,
@@ -188,9 +188,9 @@ func TestScopedQRefuses(t *testing.T) {
 		// Statements in the narrow forms run.
 		{"scoped join", `SELECT d.id FROM specs s JOIN deployments d ON d.org_id=@sg_org AND ` + AppPredicate("d.app") +
 			` WHERE s.org_id=@sg_org AND ` + AppPredicate("s.app"), nil, nil, true},
-		{"scoped update", `UPDATE specs SET digest='e' WHERE org_id=@sg_org AND ` + AppPredicate("app"), nil, nil, true},
-		{"multi-row VALUES", `INSERT OR IGNORE INTO specs(org_id,app,version,raw_enc,digest,created_at)
-			VALUES(@sg_org,@app,9,NULL,'d',0),(@sg_org,@app,10,NULL,'d',0)`, []any{sql.Named("app", "a")}, nil, true},
+		{"scoped update", `UPDATE specs SET created_at=7 WHERE org_id=@sg_org AND ` + AppPredicate("app"), nil, nil, true},
+		{"multi-row VALUES", `INSERT OR IGNORE INTO specs(org_id,app,version,raw_enc,created_at)
+			VALUES(@sg_org,@app,9,NULL,0),(@sg_org,@app,10,NULL,0)`, []any{sql.Named("app", "a")}, nil, true},
 		{"insert into the handle's app", insertSecret, []any{sql.Named("app", "a")}, nil, true},
 		{"scoped read", specsQ, nil, nil, true},
 	} {
@@ -218,7 +218,7 @@ func TestScopedQRefuses(t *testing.T) {
 	// No attempt, on either handle of o1, changed anything in o2.
 	var n int
 	if err := s.q.QueryRowContext(ctx, `SELECT
-		(SELECT COUNT(*) FROM specs WHERE org_id='o2' AND (digest<>'d' OR version<>1))
+		(SELECT COUNT(*) FROM specs WHERE org_id='o2' AND (created_at=7 OR version<>1))
 		+ (SELECT COUNT(*) FROM secrets WHERE org_id='o2')`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
@@ -294,8 +294,8 @@ func TestScopedQBindsScope(t *testing.T) {
 		if got := read(tx); !slices.Equal(got, []string{"o1/a"}) {
 			t.Errorf("in Tx: rows = %v", got)
 		}
-		_, err := tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw_enc,digest,created_at)
-			VALUES(@sg_org,@app,2,NULL,'d',0)`, sql.Named("app", "a"))
+		_, err := tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw_enc,created_at)
+			VALUES(@sg_org,@app,2,NULL,0)`, sql.Named("app", "a"))
 		return err
 	})
 	if err != nil {

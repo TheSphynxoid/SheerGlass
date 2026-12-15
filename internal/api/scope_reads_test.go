@@ -155,7 +155,7 @@ func newScopedReads(t *testing.T) *scopedReads {
 	}
 	shop := allApps(f.st, o.ID)
 	for _, app := range []string{"x", "y"} {
-		if _, err := shop.PutSpec(ctx, app, []byte(scopedSpec(app, "shop-"+app+".example.net")), "d"); err != nil {
+		if _, err := shop.PutSpec(ctx, app, []byte(scopedSpec(app, "shop-"+app+".example.net"))); err != nil {
 			t.Fatal(err)
 		}
 		dep := "dep-shop-" + app

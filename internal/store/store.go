@@ -5,10 +5,8 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -322,7 +320,7 @@ func fromTS(n int64) time.Time {
 // PutSpec stores a new version of an app's spec and returns its version.
 // It makes the app's apps row first, in the same transaction, so a new
 // app is in every scoped list from its first spec.
-func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte, digest string) (int, error) {
+func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte) (int, error) {
 	var v int
 	err := sc.Tx(ctx, func(tx *Scoped) error {
 		if _, err := tx.EnsureApp(ctx, app); err != nil {
@@ -337,9 +335,9 @@ func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte, digest st
 		if err != nil {
 			return err
 		}
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw_enc,digest,created_at)
-			VALUES(@sg_org,@app,@version,@raw,@digest,@at)`,
-			sql.Named("app", app), sql.Named("version", v), sql.Named("raw", sealed), sql.Named("digest", digest),
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw_enc,created_at)
+			VALUES(@sg_org,@app,@version,@raw,@at)`,
+			sql.Named("app", app), sql.Named("version", v), sql.Named("raw", sealed),
 			sql.Named("at", time.Now().UnixNano()))
 		return err
 	})
@@ -392,9 +390,7 @@ func (sc *Scoped) Spec(ctx context.Context, app string, version int) ([]byte, er
 
 // RewriteSpecs replaces every stored version of the handle's app app with
 // fn's rewrite of it, in one transaction (the caller's, inside Tx). Each
-// version keeps its number; its digest becomes "sha256:" and the hex of
-// the new raw's SHA-256, as a deploy computes it. An error from fn is
-// returned and rolls the transaction back: on its own, no version changes;
+// version keeps its number. An error from fn is returned and rolls the transaction back: on its own, no version changes;
 // inside a caller's transaction, the caller must return the error (the
 // versions rewritten before it stay written until then). An app with no
 // stored version is left as it is; an app
@@ -442,11 +438,9 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 			if err != nil {
 				return err
 			}
-			sum := sha256.Sum256(raw)
-			if _, err := tx.Q().ExecContext(ctx, `UPDATE specs SET raw_enc=@raw, digest=@digest
+			if _, err := tx.Q().ExecContext(ctx, `UPDATE specs SET raw_enc=@raw
 				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND version=@version`,
-				sql.Named("raw", sealed), sql.Named("digest", "sha256:"+hex.EncodeToString(sum[:])),
-				sql.Named("app", app), sql.Named("version", v.n)); err != nil {
+				sql.Named("raw", sealed), sql.Named("app", app), sql.Named("version", v.n)); err != nil {
 				return err
 			}
 		}

@@ -528,7 +528,7 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 		},
 		"DeleteJobStates": func(sc *Scoped) []result { return []result{res(sc.DeleteJobStates(ctx, "a2", nil))} },
 		"PutSpec": func(sc *Scoped) []result {
-			v, err := sc.PutSpec(ctx, "a2", []byte("new"), "new")
+			v, err := sc.PutSpec(ctx, "a2", []byte("new"))
 			return []result{res(err, v)}
 		},
 		"LatestSpec": func(sc *Scoped) []result {
@@ -970,7 +970,7 @@ func seedLeakWorld(t *testing.T) *Store {
 				id, o, a, mk(a+"-names"), mk(a+"-state"), o, mk(a+"-data"))
 			exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,next_name,created_at) VALUES(?,?,'container','web',?,?,1)`,
 				o, id, mk(a+"-object"), mk(a+"-object-next"))
-			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,1,?,?,1)`, o, a, []byte(mk(a+"-spec")), mk(a))
+			exec(`INSERT INTO specs(org_id,app,version,raw,created_at) VALUES(?,?,1,?,1)`, o, a, []byte(mk(a+"-spec")))
 			exec(`INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,'p',?,'x',1)`, o, a, mk(a+"-override"))
 			exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)
 				VALUES(?,?,?,1,'{}','done',?,'x',1,1)`, o, "dep-"+a, a, mk(a+"-deployment"))
