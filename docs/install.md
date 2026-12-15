@@ -983,10 +983,15 @@ taken for down: its agent says it is alive. One older than v0.18.0 cannot,
 so a node with such an agent gets 30 minutes from when it was given work (as
 does any node after SheerGlass starts, until its agent has polled). While a
 node applies, it reports nothing: a container of another app on it that goes
-down is told of once the apply is done.
+down is told of once the apply is done. The 2 minutes of a container that was
+down before pause meanwhile and then go on, so frequent deploys delay its
+alert but do not prevent it. SheerGlass counts a node as applying for 2 hours
+at most without a break, whatever its agent says.
 
 After a failed deployment, `service.down` waits 15 minutes for the containers
 it left down, since `deploy.failed` said it, and follows if they still are.
+It then says `Down since deployment <id> failed.`, when SheerGlass knows that
+the container stopped during that deployment and has not run since.
 
 **What cleanup removes, and when.** At `cleanup.time` each node's agent looks
 at its Docker disk. Only if it is fuller than `cleanup.threshold` percent does
@@ -1850,9 +1855,18 @@ In short:
 - **More of what agents do waits for approval.** If an agent works in your
   organisation, its save of any setting but `ui.checklist.dismissed` and
   `cleanup.time` now waits for a person, and so does a deploy of its that
-  changes where a service runs (`placement`) or a network's pinned address
-  range (`ipv4_subnet`, `ipv6_subnet`). People's own saves and deploys are as
-  before. See "What is held" in [docs/agents.md](agents.md).
+  changes where a service runs (`placement`, or a node that no longer fits
+  it), changes a network's pinned address range (`ipv4_subnet`,
+  `ipv6_subnet`), removes a service, a volume or a database, turns backups off
+  or changes their schedule or off-box target, or changes a database's
+  version or a volume's `owner`.
+  People's own saves and deploys are as before. See "What is held" in
+  [docs/agents.md](agents.md).
+- **Changing `registry` to another host, or `registry.username`, needs the
+  pull token again** in the same save, from everyone, if one is stored:
+  `sheerglass settings set registry=<host>/<namespace> registry.username=<user>
+  registry.pull_token < token.txt`, or all three on the General settings page.
+  Another namespace on the same host does not.
 - **CPU figures may jump.** With a metrics collector of v0.150.0 or later they
   were far too low; they are right now, in the graphs of the past too. For
   about 2 minutes after a container restarts there is no figure: `-` in
