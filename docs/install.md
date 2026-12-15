@@ -2371,6 +2371,76 @@ Recovery key stored. Type: bool. Default: `false`. Scope: org. Applies: live.
 
 Whether you confirmed that the recovery key is stored somewhere off the box. Set it with `sheerglass recovery-key confirm` or the confirm button on the Overview checklist.
 
+### Notifications
+
+#### `smtp.host`
+
+Mail server. Type: string. Default: `""`. Scope: org. Applies: live.
+
+The SMTP server notification mail is sent through, as a host name or address (no scheme or port). The default organisation's mail server is the box's: every organisation's mail goes through it, unless an organisation sets a mail server of its own, which then carries that organisation's mail. A server that is or resolves to a private address is refused, at save and at each connection, unless an operator lists it in notify.allowed_private_hosts. Empty, the organisation uses the box's.
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `smtp.example.net`
+
+#### `smtp.port`
+
+Mail server port. Type: int. Default: `587`. Scope: org. Applies: live.
+
+The mail server's port: usually 587 with starttls, 465 with tls.
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `465`
+
+#### `smtp.username`
+
+Mail server user. Type: string. Default: `""`. Scope: org. Applies: live.
+
+The user SheerGlass signs in to the mail server as, with smtp.password. Empty sends without signing in. It never signs in over a connection without TLS (smtp.tls none).
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `notifications@example.net`
+
+#### `smtp.password`
+
+Mail server password. Type: secret. Default: secret, set-only. Scope: org. Applies: live.
+
+The password of smtp.username on the mail server. It is kept in the vault and can be replaced but never shown.
+
+System setting in the default organisation: an operator saves it there.
+
+#### `smtp.from`
+
+Sender address. Type: string. Default: `""`. Scope: org. Applies: live.
+
+The address notification mail comes from, alone or with a name. It is needed with a mail server.
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `SheerGlass <notifications@example.net>`
+
+#### `smtp.tls`
+
+Mail server TLS. Type: string. Default: `"starttls"`. Scope: org. Applies: live.
+
+How the connection to the mail server is encrypted: starttls (the server upgrades a plain connection, usually on port 587; a server that does not offer it is refused), tls (TLS from the start, usually on port 465) or none (no encryption, and no sign-in: only for a relay on a trusted network, which must also be allowed in notify.allowed_private_hosts if it is private).
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `tls`
+
+#### `notify.allowed_private_hosts`
+
+Private hosts notifications may reach. Type: list. Default: `[]`. Scope: server. Applies: live.
+
+Host names (or addresses) that notifications may reach though they are or resolve to a private address. Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is loopback, private, link-local, CGNAT (Tailscale included), multicast or a cloud metadata address, checked when it is saved and again at each connection. List a host here only if it is yours.
+
+System setting: an operator saves it.
+
+Example: `["ntfy.lan.example.net", "10.0.0.25"]`
+
 ### Telemetry
 
 #### `telemetry.enabled`

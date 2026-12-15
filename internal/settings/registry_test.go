@@ -116,7 +116,7 @@ func TestRegistryComplete(t *testing.T) {
 	if len(inGroups) != len(seen) {
 		t.Errorf("GroupKeys lists %d keys, All has %d", len(inGroups), len(seen))
 	}
-	want := []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupTelemetry, GroupSizes}
+	want := []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupTelemetry, GroupSizes}
 	if !reflect.DeepEqual(groups, want) {
 		t.Errorf("Groups() = %v, want %v", groups, want)
 	}
@@ -149,7 +149,7 @@ func TestSystemMarks(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{"backup.schedule", "backup.self_target", "cloudflare.account_id", "cloudflare.api_token",
-		"cloudflare.enabled", "cloudflare.zones"}
+		"cloudflare.enabled", "cloudflare.zones", "smtp.from", "smtp.host", "smtp.password", "smtp.port", "smtp.tls", "smtp.username"}
 	if !slices.Equal(got, want) {
 		t.Errorf("System entries = %v, want %v", got, want)
 	}
@@ -212,6 +212,13 @@ func TestRegistryShape(t *testing.T) {
 		"updates.auto_patch":            {"bool", GroupGeneral, ScopeServer, ApplyLive},
 		"listen.plain_http":             {"bool", GroupGeneral, ScopeServer, ApplyLive},
 		"sizes":                         {"map", GroupSizes, ScopeOrg, ApplyNextDeploy},
+		"smtp.host":                     {"string", GroupNotify, ScopeOrg, ApplyLive},
+		"smtp.port":                     {"int", GroupNotify, ScopeOrg, ApplyLive},
+		"smtp.username":                 {"string", GroupNotify, ScopeOrg, ApplyLive},
+		"smtp.password":                 {"secret", GroupNotify, ScopeOrg, ApplyLive},
+		"smtp.from":                     {"string", GroupNotify, ScopeOrg, ApplyLive},
+		"smtp.tls":                      {"string", GroupNotify, ScopeOrg, ApplyLive},
+		"notify.allowed_private_hosts":  {"list", GroupNotify, ScopeServer, ApplyLive},
 	}
 	all := All()
 	if len(all) != len(want) {

@@ -158,6 +158,8 @@ type Service struct {
 	// followChecked, when set (tests), is called after each check of a
 	// follow's nodes (followTracker.run).
 	followChecked func()
+	// notify is what notifications reach the network with (notifydeps.go).
+	notify notifyDeps
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex

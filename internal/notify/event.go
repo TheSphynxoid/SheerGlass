@@ -178,10 +178,14 @@ func Max(a, b Severity) Severity {
 // a version). Clears is, on a recovery, the severity of the incident it
 // closes, which the router fills in.
 //
+// ID is the stored event's id ("" before it is stored): a webhook's
+// receiver deduplicates retries by it.
+//
 // Percent (DiskLow) and Expires (CertExpiring, TokenExpiring) feed the
 // title only; the raiser sets Title from Title(e), so a stored event keeps
 // its text without them.
 type Event struct {
+	ID               string
 	Kind             Kind
 	Severity, Clears Severity
 	Org              string

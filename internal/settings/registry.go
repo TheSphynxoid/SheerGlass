@@ -24,6 +24,7 @@ const (
 	GroupIngress    Group = "ingress"
 	GroupPublic     Group = "public"
 	GroupBackups    Group = "backups"
+	GroupNotify     Group = "notifications"
 	GroupTelemetry  Group = "telemetry"
 	GroupSizes      Group = "sizes"
 )
@@ -34,6 +35,7 @@ var groupTitles = map[Group]string{
 	GroupIngress:    "Ingress",
 	GroupPublic:     "Public entry",
 	GroupBackups:    "Backups",
+	GroupNotify:     "Notifications",
 	GroupTelemetry:  "Telemetry",
 	GroupSizes:      "Sizes",
 }
@@ -367,6 +369,55 @@ var registry = []Entry{
 			"Set it with `" + recoveryKeyCommand + "` or the confirm button on the Overview checklist.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.RecoveryKeyConfirmed = v }),
 
+	// Notifications.
+	def(Entry{
+		Key: "smtp.host", Title: "Mail server", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "string", Default: "", Example: "smtp.example.net",
+		Explain: "The SMTP server notification mail is sent through, as a host name or address (no scheme or port). " +
+			"The default organisation's mail server is the box's: every organisation's mail goes through it, unless " +
+			"an organisation sets a mail server of its own, which then carries that organisation's mail. " +
+			"A server that is or resolves to a private address is refused, at save and at each connection, " +
+			"unless an operator lists it in notify.allowed_private_hosts. Empty, the organisation uses the box's.",
+	}, "", validMailHost, func(s *Snapshot, v string) { s.SMTP.Host = v }),
+	def(Entry{
+		Key: "smtp.port", Title: "Mail server port", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "int", Default: DefaultSMTPPort, Example: "465",
+		Explain: "The mail server's port: usually 587 with starttls, 465 with tls.",
+	}, "", validPort, func(s *Snapshot, v int) { s.SMTP.Port = v }),
+	def(Entry{
+		Key: "smtp.username", Title: "Mail server user", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "string", Default: "", Example: "notifications@example.net",
+		Explain: "The user SheerGlass signs in to the mail server as, with smtp.password. " +
+			"Empty sends without signing in. It never signs in over a connection without TLS (smtp.tls none).",
+	}, "", validMailUser, func(s *Snapshot, v string) { s.SMTP.Username = v }),
+	def(Entry{
+		Key: "smtp.password", Title: "Mail server password", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "secret", Secret: true, Default: "", VaultName: SMTPPasswordVault,
+		Explain: "The password of smtp.username on the mail server. " +
+			"It is kept in the vault and can be replaced but never shown.",
+	}, "", validSecret, func(s *Snapshot, v string) { s.SMTP.PasswordSet = true }),
+	def(Entry{
+		Key: "smtp.from", Title: "Sender address", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "string", Default: "", Example: "SheerGlass <notifications@example.net>",
+		Explain: "The address notification mail comes from, alone or with a name. It is needed with a mail server.",
+	}, "", validMailFrom, func(s *Snapshot, v string) { s.SMTP.From = v }),
+	def(Entry{
+		Key: "smtp.tls", Title: "Mail server TLS", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "string", Default: SMTPStartTLS, Example: SMTPTLS,
+		Explain: "How the connection to the mail server is encrypted: starttls (the server upgrades a plain connection, " +
+			"usually on port 587; a server that does not offer it is refused), tls (TLS from the start, usually on port 465) " +
+			"or none (no encryption, and no sign-in: only for a relay on a trusted network, which must also be allowed " +
+			"in notify.allowed_private_hosts if it is private).",
+	}, "", validMailTLS, func(s *Snapshot, v string) { s.SMTP.TLS = v }),
+	def(Entry{
+		Key: "notify.allowed_private_hosts", Title: "Private hosts notifications may reach", Group: GroupNotify, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "list", Default: []string{}, Example: `["ntfy.lan.example.net", "10.0.0.25"]`,
+		Explain: "Host names (or addresses) that notifications may reach though they are or resolve to a private address. " +
+			"Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is " +
+			"loopback, private, link-local, CGNAT (Tailscale included), multicast or a cloud metadata address, " +
+			"checked when it is saved and again at each connection. List a host here only if it is yours.",
+	}, "a list of host names", validAllowedHosts, func(s *Snapshot, v []string) { s.NotifyAllowedPrivateHosts = v }),
+
 	// Telemetry.
 	def(Entry{
 		Key: "telemetry.enabled", Title: "Collect telemetry", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
@@ -461,7 +512,7 @@ func GroupKeys(g Group) []string {
 
 // Groups returns every group in display order.
 func Groups() []Group {
-	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupTelemetry, GroupSizes}
+	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupTelemetry, GroupSizes}
 }
 
 // defaultJSON is e's default as JSON, decoded afresh for each snapshot so

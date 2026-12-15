@@ -124,6 +124,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
 	}
+	if err := s.checkMailHost(ctx, a.Org, req.Values, cur, proposed); err != nil {
+		return SettingsResult{}, err
+	}
 	if _, ok := req.Values["ingress.edge_subnet"]; ok && s.publicListen != "" {
 		if err := CheckPublicListen(s.publicListen, proposed.Ingress.EdgeSubnet); err != nil {
 			return SettingsResult{}, serviceErr(KindInvalid,
@@ -578,6 +581,9 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 		return applied{effects: []string{effectLive}}, nil
 	case settings.GroupSizes:
 		return applied{effects: []string{effectNextDeploy}}, nil
+	case settings.GroupNotify:
+		// Read at each delivery.
+		return applied{effects: []string{effectLive}}, nil
 	case settings.GroupCloudflare:
 		// The client is built from the snapshot at its next use
 		// (clientsFor), so the swap is the whole apply.

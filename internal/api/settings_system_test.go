@@ -67,6 +67,12 @@ var systemValues = map[string]any{
 	"telemetry.vm_port":     18429,
 	"updates.auto_patch":    false,
 	"listen.plain_http":     false,
+	"smtp.host":             "",
+	"smtp.port":             587,
+	"smtp.username":         "mailer",
+	"smtp.password":         "cf-t0ken",
+	"smtp.from":             "notify@example.net",
+	"smtp.tls":              "starttls",
 }
 
 func TestSystemSettingsNeedOperator(t *testing.T) {
