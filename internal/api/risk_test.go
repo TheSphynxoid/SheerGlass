@@ -391,7 +391,7 @@ func TestSettingsRisk(t *testing.T) {
 		}
 	}
 	for _, k := range []string{"smtp.host", "smtp.port", "smtp.username", "smtp.password", "smtp.from", "smtp.tls", "backup.schedule",
-		"updates.auto_patch", "telemetry.enabled", "telemetry.node", "notify.allowed_private_hosts", "domain", "registry"} {
+		"updates.auto_patch", "telemetry.enabled", "telemetry.node", "notify.allowed_private_hosts", "domain", "registry", "sizes"} {
 		if r := save(nil, map[string]any{k: "x"}); !r.Risky {
 			t.Errorf("saving %s: not risky", k)
 		}

@@ -821,7 +821,6 @@ func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) 
 var safeSettings = map[string]string{
 	"ui.checklist.dismissed": "hides the setup checklist on a page; it changes nothing else, and is undone the same way",
 	"cleanup.time":           "when in the day the nodes look for images to remove, not which or how many",
-	"sizes":                  "the limits of a size take effect at an app's next deploy only, and are undone the same way",
 }
 
 // riskySetting reports whether an agent's save of key waits for approval:
