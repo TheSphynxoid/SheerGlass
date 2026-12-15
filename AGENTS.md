@@ -271,8 +271,14 @@ code:
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses
   (`TestEgressRebindRefusedAtDial`, `TestEgressNoRedirect`,
-  `TestDeliveryDialsOnlyCheckedAddress`); a test with a host name uses a fake
-  resolver. An alert and its recovery reach the same people, and only those
+  `TestDeliveryDialsOnlyCheckedAddress`) and the box's own
+  (`TestEgressRefusesOwnAddresses`; the special ranges are one table,
+  `TestBlockedCoversSpecialRanges`); a test with a host name uses a fake
+  resolver. What is read of any answer is bounded, for every service offered:
+  `TestEveryAnswerIsBounded` and `TestMailAnswerIsBounded` (a new service
+  needs a URL in `serviceURLs`); no send outlives its delivery
+  (`TestNoServiceOutlivesItsDelivery`), and no service acts on a mention or
+  link in a tool's text (`TestNoServiceActsOnToolText`). An alert and its recovery reach the same people, and only those
   who read its subject now: `TestRecoveryReachesWhoGotTheAlert`,
   `TestAppScopedMemberGetsOnlyItsAppEvents`, `TestInboxHidesAppsOutOfReach`.
   The box's events and channels are the operators' alone

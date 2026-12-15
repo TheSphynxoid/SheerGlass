@@ -41,7 +41,7 @@ func TestSaveSettingsRefusesPrivateSMTP(t *testing.T) {
 	f := newFixture(t, time.Second)
 	f.srv.Service().notify.resolver = hostsResolver{
 		"relay.example.net": "10.0.0.7",
-		"smtp.example.net":  "203.0.113.25",
+		"smtp.example.net":  "3ffe::25",
 	}
 	mail := func(host string) map[string]any {
 		return map[string]any{"smtp.host": host, "smtp.from": "notify@example.net"}

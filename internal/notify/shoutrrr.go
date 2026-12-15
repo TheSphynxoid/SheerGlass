@@ -9,9 +9,11 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nicholas-fedor/shoutrrr/pkg/services/chat/discord"
 	"github.com/nicholas-fedor/shoutrrr/pkg/services/chat/googlechat"
@@ -256,6 +258,16 @@ type recorder struct {
 func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	done := func() {}
 	if r.ctx != nil {
+		if err := r.ctx.Err(); err != nil {
+			// The delivery's time is up: a service that tries again gets no
+			// further, and what was answered before stands.
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.status == 0 && r.err == nil {
+				r.err = err
+			}
+			return nil, err
+		}
 		// The request ends with the delivery's context too.
 		ctx, cancel := context.WithCancel(req.Context())
 		stop := context.AfterFunc(r.ctx, cancel)
@@ -271,11 +283,13 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	r.err, r.status, r.line, r.head = nil, resp.StatusCode, resp.Status, nil
-	var body io.Reader = resp.Body
+	// Whatever the service reads of an answer ends at answerMax: most read
+	// it whole, into memory.
+	var body io.Reader = io.LimitReader(resp.Body, answerMax)
 	if resp.StatusCode >= 300 {
-		head, _ := io.ReadAll(io.LimitReader(resp.Body, readMax))
+		head, _ := io.ReadAll(io.LimitReader(body, readMax))
 		r.head = head
-		body = io.MultiReader(bytes.NewReader(head), resp.Body)
+		body = io.MultiReader(bytes.NewReader(head), body)
 	}
 	resp.Body = &endBody{Reader: body, c: resp.Body, done: done}
 	return resp, nil
@@ -296,14 +310,62 @@ func (b *endBody) Close() error {
 	return err
 }
 
-// shoutrrrMessage is m as one chat message: the subject (the title after
-// the organisation), then the rest of the text.
-func shoutrrrMessage(m Message) string {
-	_, rest, _ := strings.Cut(m.Text, "\n\n")
-	if rest = strings.TrimSpace(rest); rest == "" {
-		return m.Subject
+// shoutrrrMessage is m as one message of service: the subject (the title
+// after the organisation), the body, and the link. The subject and the body
+// may quote what a tool or a person wrote, so neither can mention anyone or
+// hold a link that works (inert); the link is SheerGlass's own.
+func shoutrrrMessage(service string, m Message) string {
+	gap := zeroWidth
+	if service == "twilio" {
+		// In an SMS one character outside the plain set more than halves
+		// what a message holds.
+		gap = " "
 	}
-	return m.Subject + "\n\n" + rest
+	out := []string{inert(m.Subject, gap)}
+	if m.Body != "" {
+		out = append(out, inert(m.Body, gap))
+	}
+	if m.Link != "" {
+		out = append(out, m.Link)
+	}
+	return strings.Join(out, "\n\n")
+}
+
+// zeroWidth is a space no reader sees, and no chat service reads past.
+const zeroWidth = "\u200b"
+
+var (
+	mentionSign = regexp.MustCompile(`@(\S)`)
+	linkScheme  = regexp.MustCompile(`:(//)`)
+	hostDot     = regexp.MustCompile(`\.(\pL)`)
+	markdownEnd = regexp.MustCompile(`\]([(\[])`)
+	angleOpen   = regexp.MustCompile(`<([\pL!@#/?])`)
+)
+
+// inert is s with nothing in it that a chat service acts on: gap splits a
+// mention (@everyone), a link's scheme, the dots of a bare host name and a
+// Markdown link, and the angle bracket that opens a tag, a mention or a link
+// (<!channel>, <users/all>, <at ...>, <https://...|text>) is another
+// character. The text reads the same.
+func inert(s, gap string) string {
+	s = angleOpen.ReplaceAllString(s, "\u2039$1")
+	s = mentionSign.ReplaceAllString(s, "@"+gap+"$1")
+	s = linkScheme.ReplaceAllString(s, ":"+gap+"$1")
+	s = hostDot.ReplaceAllString(s, "."+gap+"$1")
+	return markdownEnd.ReplaceAllString(s, "]"+gap+"$1")
+}
+
+// ctxSleeper waits as Discord's sender asks (a 429's Retry-After), but never
+// past the delivery's time.
+type ctxSleeper struct{ ctx context.Context }
+
+func (s ctxSleeper) Sleep(d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-s.ctx.Done():
+	case <-t.C:
+	}
 }
 
 // sendShoutrrr sends m through the Shoutrrr service t.URL names, with an
@@ -320,7 +382,8 @@ func (s *Senders) sendShoutrrr(ctx context.Context, t Target, m Message) Outcome
 	secrets := append(urlSecrets(t.URL, !hostServices[service]), t.Secret)
 	ctx, cancel := context.WithTimeout(ctx, s.timeout())
 	defer cancel()
-	client := s.Egress.HTTPClient(s.timeout())
+	client := s.httpClient()
+	defer client.CloseIdleConnections()
 	rec := &recorder{rt: client.Transport, ctx: ctx}
 	client.Transport = rec
 	svc.SetHTTPClient(client)
@@ -331,7 +394,10 @@ func (s *Senders) sendShoutrrr(ctx context.Context, t Target, m Message) Outcome
 		return Outcome{Class: FailConfig, Detail: errShoutrrrInvalid(service).Error()}
 	}
 	svc.SetHTTPClient(client)
-	if err := svc.Send(shoutrrrMessage(m), &types.Params{}); err != nil {
+	if d, ok := svc.(*discord.Service); ok {
+		d.Sleeper = ctxSleeper{ctx} // set by Initialize: the only service that waits
+	}
+	if err := svc.Send(shoutrrrMessage(service, m), &types.Params{}); err != nil {
 		if o, ok := rec.outcome(secrets); ok {
 			return o
 		}

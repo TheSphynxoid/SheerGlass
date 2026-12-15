@@ -1483,7 +1483,9 @@ and email: a Shoutrrr service URL (`slack`, `discord`, `ntfy`,
 kept in the vault: no answer, listing, log or audit entry shows them, only
 the service and its host. A host that is or resolves to a private address
 is refused with `host <host> resolves to a private address; an operator may
-allow it with the server setting notify.allowed_private_hosts`.
+allow it with the server setting notify.allowed_private_hosts`; so is one of
+the box's own addresses (`resolves to an address of the SheerGlass box
+itself`).
 
 A rule says which events (kinds, severities, apps; none of a list is every
 one) go to which roles' inboxes, by email to them, and to which channels.

@@ -7,9 +7,11 @@ import (
 )
 
 // Message is an event's text for a sender: a one-line subject, a plain
-// text body and the same body as HTML.
+// text body and the same body as HTML (mail), and the two parts below the
+// title for a service that takes one text: the event's body, and its link.
 type Message struct {
 	Subject, Text, HTML string
+	Body, Link          string
 }
 
 // Title is the fixed copy of an event's title, one per kind. Its raiser
@@ -85,7 +87,7 @@ func date(e Event) string {
 // a name cannot add a header line to a mail subject.
 func oneLine(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' || r == '\u0085' {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029' {
 			return ' '
 		}
 		return r
@@ -117,6 +119,7 @@ func Render(e Event, orgName string) Message {
 	if link != "" {
 		text = append(text, link)
 	}
+	m.Body, m.Link = strings.TrimSpace(e.Body), link
 	m.Text = strings.Join(text, "\n\n") + "\n"
 
 	var h strings.Builder

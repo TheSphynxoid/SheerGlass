@@ -28,7 +28,7 @@ func (r fakeResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Ad
 // shown nowhere; a rule sending to it is listed.
 func TestNotifyCLI(t *testing.T) {
 	h, st := realServerWith(t, func(o *api.Options) {
-		o.NotifyResolver = fakeResolver{"hooks.example.net": "203.0.113.10"}
+		o.NotifyResolver = fakeResolver{"hooks.example.net": "3ffe::10"}
 	})
 	const url = "generic://hooks.example.net/p4th-s3cret-t0ken"
 	h.cli.Stdin = strings.NewReader(url + "\n")
@@ -105,7 +105,7 @@ func TestNotifyCLI(t *testing.T) {
 // webhook's secret is printed once.
 func TestPlatformNotifyCLI(t *testing.T) {
 	h, st := realServerWith(t, func(o *api.Options) {
-		o.NotifyResolver = fakeResolver{"hooks.example.net": "203.0.113.10"}
+		o.NotifyResolver = fakeResolver{"hooks.example.net": "3ffe::10"}
 	})
 	// olive is a default-organisation owner: refused until an operator.
 	h.cli.Stdin = strings.NewReader("generic://hooks.example.net/x\n")

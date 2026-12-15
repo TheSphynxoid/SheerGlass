@@ -919,10 +919,11 @@ channels work all the same.
 **Private addresses are refused.** Channels are an organisation's, but their
 connections leave from the box. So a channel or mail server that is, or
 resolves to, a loopback, private, link-local, CGNAT (Tailscale included),
-multicast or cloud metadata address is refused, when it is saved and again at
-every connection, and no redirect is followed. To reach one on purpose, such
-as an ntfy server on your LAN, an operator lists its host on the private
-address:
+multicast, cloud metadata or other special-purpose address, or one of the
+box's own addresses (its public ones too), is refused, when it is saved and
+again at every connection, and no redirect is followed. To reach one on
+purpose, such as an ntfy server on your LAN, an operator lists its host on the
+private address:
 
 ```sh
 sheerglass settings set 'notify.allowed_private_hosts=["ntfy.lan.example.net"]'
@@ -930,6 +931,11 @@ sheerglass settings set 'notify.allowed_private_hosts=["ntfy.lan.example.net"]'
 
 Every organisation may then send to that host, so list one only if that is
 fine. A webhook must be `https://`; `http://` is taken for a listed host only.
+
+SheerGlass reads at most 64 KiB of any provider's or mail server's answer, and
+gives up a send that takes longer than its limit. A message may quote another
+tool's output, so in a chat channel its mentions and links are written so that
+they notify nobody and are not links; the only link is SheerGlass's own.
 
 **The box's channels.** A node down goes to the organisations granted that
 node. A disk filling up, a failed cleanup, a failed control plane backup, the
@@ -2571,7 +2577,7 @@ Example: `tls`
 
 Private hosts notifications may reach. Type: list. Default: `[]`. Scope: server. Applies: live.
 
-Host names (or addresses) that notifications may reach though they are or resolve to a private address. Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is loopback, private, link-local, CGNAT (Tailscale included), multicast or a cloud metadata address, checked when it is saved and again at each connection. The list is the box's: every organisation's channels and mail servers may then reach a listed host, so list a host here only if any organisation on the box may use it. Only operators see the list; others see whether it is set.
+Host names (or addresses) that notifications may reach though they are or resolve to a private address. Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is loopback, private, link-local, CGNAT (Tailscale included), multicast, a cloud metadata or other special-purpose address, or one of the box's own addresses (its public ones too), checked when it is saved and again at each connection. The list is the box's: every organisation's channels and mail servers may then reach a listed host, so list a host here only if any organisation on the box may use it. Only operators see the list; others see whether it is set.
 
 System setting: an operator saves it.
 

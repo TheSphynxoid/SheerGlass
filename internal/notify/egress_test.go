@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -62,19 +64,96 @@ func TestBlocked(t *testing.T) {
 		"::ffff:0:5db8:d822", "::ffff:0:a00:1", // IPv4-translated
 		"::5db8:d822", "::a00:1", "::2", // IPv4-compatible
 		"192.0.0.1", "192.0.0.170", "192.0.0.255",
+		// 6to4 and Teredo forms of 127.0.0.1 and 169.254.169.254.
+		"2002:7f00:1::1", "2002:a9fe:a9fe::1", "2001:0:a9fe:a9fe::1", "64:ff9b:2::1", "4000::1", "1::1",
 	} {
 		if !Blocked(netip.MustParseAddr(s)) {
 			t.Errorf("%s is not blocked", s)
 		}
 	}
 	for _, s := range []string{"93.184.216.34", "2606:4700::1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "64:ff9b::5db8:d822",
-		"::ffff:93.184.216.34", "192.0.1.1", "64:ff9b:2::1"} {
+		"::ffff:93.184.216.34", "192.0.1.1", "223.255.255.255", "2001:200::1", "2a00:1450::1"} {
 		if Blocked(netip.MustParseAddr(s)) {
 			t.Errorf("%s is blocked", s)
 		}
 	}
 	if !Blocked(netip.Addr{}) {
 		t.Error("the zero address is not blocked")
+	}
+}
+
+// ianaSpecial are the blocks of IANA's IPv4 and IPv6 special-purpose address
+// registries (2026-12), with multicast and the reserved space beside them.
+var ianaSpecial = []string{
+	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+	"192.0.0.0/29", "192.0.0.8/32", "192.0.0.9/32", "192.0.0.10/32", "192.0.0.170/31", "192.0.2.0/24", "192.31.196.0/24",
+	"192.52.193.0/24", "192.88.99.0/24", "192.168.0.0/16", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24",
+	"203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
+	"::1/128", "::/128", "::ffff:0:0:0/96", "64:ff9b:1::/48", "100::/64", "100:0:0:1::/64", "2001::/23", "2001::/32",
+	"2001:1::1/128", "2001:1::2/128", "2001:2::/48", "2001:3::/32", "2001:4:112::/48", "2001:10::/28", "2001:20::/28",
+	"2001:30::/28", "2001:db8::/32", "2002::/16", "2620:4f:8000::/48", "3fff::/20", "5f00::/16", "fc00::/7", "fe80::/10",
+	"fec0::/10", "ff00::/8",
+}
+
+// The first and the last address of every special-purpose block is blocked,
+// an IPv4 one in its IPv6 forms too.
+func TestBlockedCoversSpecialRanges(t *testing.T) {
+	for _, s := range ianaSpecial {
+		p := netip.MustParsePrefix(s)
+		last := p.Addr().AsSlice()
+		for i := p.Bits(); i < len(last)*8; i++ {
+			last[i/8] |= 0x80 >> (i % 8)
+		}
+		end, _ := netip.AddrFromSlice(last)
+		for _, a := range []netip.Addr{p.Addr(), end} {
+			forms := []netip.Addr{a}
+			if a.Is4() {
+				b := a.As4()
+				forms = append(forms, netip.AddrFrom16(a.As16()), netip.AddrFrom16([16]byte{0, 0x64, 0xff, 0x9b, 12: b[0], 13: b[1], 14: b[2], 15: b[3]}))
+			}
+			for _, f := range forms {
+				if !Blocked(f) {
+					t.Errorf("%s (of %s) is not blocked", f, s)
+				}
+			}
+		}
+	}
+}
+
+// The box's own addresses are refused, at save and at the dial, its public
+// ones included, unless the host is allowed.
+func TestEgressRefusesOwnAddresses(t *testing.T) {
+	r := &fakeResolver{answers: map[string][][]netip.Addr{
+		"self.example.net": {addrs("93.184.216.34")}, "self6.example.net": {addrs("2606:4700::7")},
+		"nat64.example.net": {addrs("64:ff9b::5db8:d822")}, "other.example.net": {addrs("93.184.216.35")},
+	}}
+	e := Egress{Resolver: r, Own: func() ([]netip.Addr, error) { return addrs("93.184.216.34", "2606:4700::7"), nil }}
+	ctx := context.Background()
+	for _, h := range []string{"self.example.net", "self6.example.net", "nat64.example.net", "93.184.216.34"} {
+		err := e.CheckHost(ctx, h)
+		var b *BlockedError
+		if !errors.As(err, &b) || !b.Own || !strings.Contains(err.Error(), "an address of the SheerGlass box itself; an operator may allow it") {
+			t.Errorf("%s: err = %v", h, err)
+		}
+		if _, err := e.DialContext(ctx, "tcp", net.JoinHostPort(h, "9")); !errors.Is(err, ErrBlocked) {
+			t.Errorf("dial %s: err = %v", h, err)
+		}
+	}
+	if err := e.CheckHost(ctx, "other.example.net"); err != nil {
+		t.Errorf("another host: %v", err)
+	}
+	e.Allowed = []string{"self.example.net"}
+	if err := e.CheckHost(ctx, "self.example.net"); err != nil {
+		t.Errorf("allowed: %v", err)
+	}
+	e.Own = func() ([]netip.Addr, error) { return nil, errors.New("no interfaces") }
+	if err := e.CheckHost(ctx, "other.example.net"); err == nil {
+		t.Error("accepted though the box's addresses could not be read")
+	}
+	// The real list holds the loopback address at least.
+	own, err := ownAddrs()
+	if err != nil || !slices.Contains(own, netip.MustParseAddr("127.0.0.1")) {
+		t.Errorf("ownAddrs = %v, %v", own, err)
 	}
 }
 
