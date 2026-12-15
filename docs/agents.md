@@ -1418,6 +1418,49 @@ digest; when the plan warns, the "I understand" box must be ticked. After a
 move the dialog offers to switch to the target organisation, where the app
 now is.
 
+### Notifications
+
+```sh
+sheerglass notify channels [--json]                     # NAME SERVICE SENDS TO STATE: never a URL
+sheerglass notify channels add ops --service slack < url.txt     # the URL is read from stdin
+sheerglass notify channels add hook --service webhook < url.txt  # prints the signing secret once
+sheerglass notify channels set ops [--rename pager] [--enable|--disable] [--url < url.txt]
+sheerglass notify channels remove ops [--yes]           # refused while a rule sends to it
+sheerglass notify channels test ops                     # sends a test message, prints the provider's answer
+sheerglass notify channels rotate-secret hook           # a webhook's new signing secret, shown once
+sheerglass notify rules [--json]
+sheerglass notify rules set crit --severity critical --role owner --role admin --email --channel ops
+sheerglass notify rules remove crit [--yes]
+```
+
+A channel is where an organisation's notifications go besides the inbox
+and email: a Shoutrrr service URL (`slack`, `discord`, `ntfy`,
+`generic`...) or a `webhook`, which SheerGlass POSTs signed JSON to (the
+`SheerGlass-Signature: t=<unix>,v1=<hex>` header, HMAC-SHA256 over
+`<unix>.<body>` with the channel's secret). A channel's URL and secret are
+kept in the vault: no answer, listing, log or audit entry shows them, only
+the service and its host. A host that is or resolves to a private address
+is refused with `host <host> resolves to a private address; an operator may
+allow it with the server setting notify.allowed_private_hosts`.
+
+A rule says which events (kinds, severities, apps; none of a list is every
+one) go to which roles' inboxes, by email to them, and to which channels.
+Every organisation starts with two: `Critical alerts` (owners and admins,
+inbox and email) and `Warnings` (their inbox). `notify rules set` replaces
+the rule whole.
+
+Who may: `notify.read` (every role) lists channels and rules;
+`notify.manage` (admins and owners) changes them. Channels are the
+organisation's: adding or changing one needs `notify.manage` on the
+organisation. An admin on some apps may set rules limited to those apps
+(`--app`); a rule on every app needs the organisation. A rule naming an app
+outside your access is not listed. An agent's channel and rule changes wait
+for the person's approval, and an agent never adds a webhook or rotates its
+secret: the person does.
+
+In the web UI they are on the Notifications page, under Settings. A
+webhook's secret is shown once after it is added, with a copy button.
+
 ### Operators: the platform
 
 ```sh

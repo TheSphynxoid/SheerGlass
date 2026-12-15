@@ -1,0 +1,442 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"log"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// An organisation's notification channels. A channel's URL, and a
+// webhook's signing secret, are in the vault under the pseudo-app _notify
+// (which checkApp refuses, so no secrets route reaches it), never in its
+// row: every answer, error, log line and audit entry shows only its name,
+// service and redacted host (Display). The webhook secret is shown once,
+// when it is made.
+
+// notifyVaultApp is the vault's pseudo-app of channel secrets.
+const notifyVaultApp = "_notify"
+
+// channelURLName is the vault name of channel id's URL; channelSigningName
+// its webhook secret's. Ids are hex, so the names are the vault's form.
+func channelURLName(id string) string     { return "CHANNEL_" + strings.ToUpper(id) }
+func channelSigningName(id string) string { return channelURLName(id) + "_SECRET" }
+
+// notifyNameRe is a channel's or a rule's name: letters, digits, spaces,
+// dots, dashes and underscores, starting and ending with no space.
+var notifyNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9._-])?$`)
+
+func checkNotifyName(what, name string) error {
+	if !notifyNameRe.MatchString(name) {
+		return serviceErr(KindInvalid, "a %s's name is 1 to 64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit", what)
+	}
+	return nil
+}
+
+// newNotifyID is a new channel's or rule's id.
+func newNotifyID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// newWebhookSecret is a webhook's signing secret: 32 random bytes,
+// base64url without padding (43 characters).
+func newWebhookSecret() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// errWebhookByAgent refuses an agent the one channel write that mints a
+// credential: a webhook's secret.
+var errWebhookByAgent = serviceErr(KindForbidden, "forbidden: agents cannot mint a webhook secret; ask the person to do it")
+
+func channelView(c store.NotifyChannel) ChannelView {
+	return ChannelView{Name: c.Name, Service: c.Service, Display: c.Display, Enabled: c.Enabled,
+		DisabledReason: c.DisabledReason, CreatedBy: c.CreatedBy, CreatedAt: c.CreatedAt}
+}
+
+// channelKind is the Target kind of a channel of service.
+func channelKind(service string) string {
+	if service == notify.KindWebhook {
+		return notify.KindWebhook
+	}
+	return notify.KindShoutrrr
+}
+
+// channelByName is the organisation's channel called name (not a box
+// channel); KindNotFound when there is none.
+func channelByName(ctx context.Context, sc *store.Scoped, name string) (store.NotifyChannel, error) {
+	c, err := sc.NotifyChannelByName(ctx, false, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return c, serviceErr(KindNotFound, "no channel named %q", name)
+	}
+	return c, err
+}
+
+// validateChannelURL checks a channel's URL for service, as it is saved,
+// and returns its display. A Shoutrrr URL must be one of service's. The
+// refusal is the egress's (naming the host only) or fixed text.
+func (s *Service) validateChannelURL(ctx context.Context, org, service, rawURL string) (string, error) {
+	if strings.TrimSpace(rawURL) == "" {
+		return "", serviceErr(KindInvalid, "the channel's URL is empty")
+	}
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return "", err
+	}
+	got, display, err := notify.ValidateTarget(ctx, s.notifyEgress(snap), notify.Target{Kind: channelKind(service), URL: rawURL})
+	if err != nil {
+		return "", serviceErr(KindInvalid, "%v", err)
+	}
+	if got != service {
+		return "", serviceErr(KindInvalid, "the URL is a %s URL, not a %s one", got, service)
+	}
+	return display, nil
+}
+
+// auditNotify appends a notification entry through tx: about app (a
+// rule limited to apps, written through an app-scoped handle, names its
+// first), or the organisation's ("").
+func (s *Service) auditNotify(ctx context.Context, tx *store.Scoped, a Actor, app, action, target string, data map[string]any) error {
+	_, err := s.log.With(tx).Append(ctx, audit.Entry{OrgID: tx.Org(), Actor: a.Name, App: app, Action: action, Target: target, Data: data})
+	return err
+}
+
+// NotifyChannels lists the organisation's channels, by name: their
+// service and redacted host, never a URL or secret.
+func (s *Service) NotifyChannels(ctx context.Context, a Actor) ([]ChannelView, error) {
+	sc, err := s.scope(ctx, a, authz.NotifyRead)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := sc.NotifyChannels(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChannelView, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, channelView(c))
+	}
+	return out, nil
+}
+
+// CreateChannel adds a channel. Its URL is checked (a private host is
+// refused unless an operator allowed it) and kept in the vault. A
+// webhook gets a new signing secret, returned here once; an agent may
+// not make one.
+func (s *Service) CreateChannel(ctx context.Context, a Actor, req ChannelRequest) (ChannelCreated, error) {
+	ctx = a.with(ctx)
+	if err := needPerm(a, authz.NotifyManage); err != nil {
+		return ChannelCreated{}, err
+	}
+	if err := checkNotifyName("channel", req.Name); err != nil {
+		return ChannelCreated{}, err
+	}
+	if req.Service == "" || !slices.Contains(notify.ChannelServices, req.Service) {
+		return ChannelCreated{}, serviceErr(KindInvalid, "a channel's service is one of %s", strings.Join(notify.ChannelServices, ", "))
+	}
+	webhook := req.Service == notify.KindWebhook
+	if webhook && a.IsAgent() {
+		return ChannelCreated{}, errWebhookByAgent
+	}
+	display, err := s.validateChannelURL(ctx, a.Org, req.Service, req.URL)
+	if err != nil {
+		return ChannelCreated{}, err
+	}
+	id, err := newNotifyID()
+	if err != nil {
+		return ChannelCreated{}, err
+	}
+	var secret string
+	if webhook {
+		if secret, err = newWebhookSecret(); err != nil {
+			return ChannelCreated{}, err
+		}
+	}
+	c := store.NotifyChannel{ID: id, Name: req.Name, Kind: channelKind(req.Service), Service: req.Service, Display: display,
+		Enabled: true, CreatedBy: a.Name, CreatedAt: s.now()}
+	err = s.systemScope(a.Org).Tx(ctx, func(tx *store.Scoped) error {
+		if err := tx.PutNotifyChannel(ctx, c); err != nil {
+			return err
+		}
+		if err := s.vault.Set(ctx, tx, notifyVaultApp, channelURLName(id), req.URL, a.Name); err != nil {
+			return err
+		}
+		if webhook {
+			if err := s.vault.Set(ctx, tx, notifyVaultApp, channelSigningName(id), secret, a.Name); err != nil {
+				return err
+			}
+		}
+		return s.auditNotify(ctx, tx, a, "", "notify.channel_add", c.Name, map[string]any{"name": c.Name, "service": c.Service})
+	})
+	if errors.Is(err, store.ErrExists) {
+		return ChannelCreated{}, serviceErr(KindConflict, "a channel named %q exists", req.Name)
+	}
+	if err != nil {
+		return ChannelCreated{}, err
+	}
+	return ChannelCreated{Channel: channelView(c), WebhookSecret: secret}, nil
+}
+
+// UpdateChannel renames a channel, replaces its URL (of the same
+// service), or turns it on or off. Turning it on clears its failures and
+// the reason SheerGlass turned it off.
+func (s *Service) UpdateChannel(ctx context.Context, a Actor, name string, req ChannelUpdate) error {
+	ctx = a.with(ctx)
+	if err := needPerm(a, authz.NotifyManage); err != nil {
+		return err
+	}
+	if req.Name == nil && req.URL == nil && req.Enabled == nil {
+		return serviceErr(KindInvalid, "nothing to change: give a new name, a URL, or enabled")
+	}
+	if req.Name != nil {
+		if err := checkNotifyName("channel", *req.Name); err != nil {
+			return err
+		}
+	}
+	sys := s.systemScope(a.Org)
+	cur, err := channelByName(ctx, sys, name)
+	if err != nil {
+		return err
+	}
+	display := ""
+	if req.URL != nil {
+		if display, err = s.validateChannelURL(ctx, a.Org, cur.Service, *req.URL); err != nil {
+			return err
+		}
+	}
+	data := map[string]any{"name": cur.Name, "service": cur.Service}
+	err = sys.Tx(ctx, func(tx *store.Scoped) error {
+		c, err := channelByName(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if req.Name != nil && *req.Name != c.Name {
+			data["renamed_to"] = *req.Name
+			c.Name = *req.Name
+		}
+		if req.URL != nil {
+			c.Display = display
+			data["url_changed"] = true
+			if err := s.vault.Set(ctx, tx, notifyVaultApp, channelURLName(c.ID), *req.URL, a.Name); err != nil {
+				return err
+			}
+		}
+		if req.Enabled != nil {
+			c.Enabled = *req.Enabled
+			if c.Enabled {
+				c.ConfigFailures, c.DisabledReason = 0, ""
+			}
+			data["enabled"] = c.Enabled
+		}
+		if err := tx.PutNotifyChannel(ctx, c); err != nil {
+			return err
+		}
+		return s.auditNotify(ctx, tx, a, "", "notify.channel_change", cur.Name, data)
+	})
+	if errors.Is(err, store.ErrExists) {
+		return serviceErr(KindConflict, "a channel named %q exists", *req.Name)
+	}
+	return err
+}
+
+// DeleteChannel removes a channel and its secrets. A channel a rule sends
+// to is refused: take it out of the rules first.
+func (s *Service) DeleteChannel(ctx context.Context, a Actor, name string) error {
+	ctx = a.with(ctx)
+	if err := needPerm(a, authz.NotifyManage); err != nil {
+		return err
+	}
+	sc, err := s.scope(ctx, a, authz.NotifyManage)
+	if err != nil {
+		return err
+	}
+	return sc.Tx(ctx, func(tx *store.Scoped) error {
+		c, err := channelByName(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		rules, err := tx.NotifyRules(ctx)
+		if err != nil {
+			return err
+		}
+		var users []string
+		for _, r := range rules {
+			if slices.Contains(r.Channels, c.ID) {
+				users = append(users, r.Name)
+			}
+		}
+		if len(users) > 0 {
+			return serviceErr(KindConflict, "channel %q is used by the rules %s: take it out of them first", c.Name, strings.Join(users, ", "))
+		}
+		if err := tx.DeleteNotifyChannel(ctx, c.ID); err != nil {
+			return err
+		}
+		for _, n := range []string{channelURLName(c.ID), channelSigningName(c.ID)} {
+			if _, err := s.vault.Delete(ctx, tx, notifyVaultApp, n, a.Name); err != nil {
+				return err
+			}
+		}
+		return s.auditNotify(ctx, tx, a, "", "notify.channel_remove", c.Name, map[string]any{"name": c.Name, "service": c.Service})
+	})
+}
+
+// RotateWebhookSecret replaces a webhook channel's signing secret and
+// returns the new one, once. Never an agent's: it mints a credential.
+func (s *Service) RotateWebhookSecret(ctx context.Context, a Actor, name string) (string, error) {
+	if err := refuseAgent(a, "RotateWebhookSecret"); err != nil {
+		return "", err
+	}
+	ctx = a.with(ctx)
+	if err := needPerm(a, authz.NotifyManage); err != nil {
+		return "", err
+	}
+	secret, err := newWebhookSecret()
+	if err != nil {
+		return "", err
+	}
+	err = s.systemScope(a.Org).Tx(ctx, func(tx *store.Scoped) error {
+		c, err := channelByName(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if c.Kind != notify.KindWebhook {
+			return serviceErr(KindInvalid, "channel %q is a %s channel, not a webhook: it has no secret", c.Name, c.Service)
+		}
+		if err := s.vault.Set(ctx, tx, notifyVaultApp, channelSigningName(c.ID), secret, a.Name); err != nil {
+			return err
+		}
+		return s.auditNotify(ctx, tx, a, "", "notify.channel_secret", c.Name, map[string]any{"name": c.Name, "service": c.Service})
+	})
+	if err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+// testChannelTitle is a test message's title.
+const testChannelTitle = "Test notification from SheerGlass"
+
+// TestChannel sends a test message through a channel, on or off, and
+// answers the provider's answer, redacted of the channel's URL and secret.
+func (s *Service) TestChannel(ctx context.Context, a Actor, name string) (ChannelTestResult, error) {
+	ctx = a.with(ctx)
+	if err := needPerm(a, authz.NotifyManage); err != nil {
+		return ChannelTestResult{}, err
+	}
+	sys := s.systemScope(a.Org)
+	c, err := channelByName(ctx, sys, name)
+	if err != nil {
+		return ChannelTestResult{}, err
+	}
+	t := notify.Target{Kind: c.Kind, Service: c.Service, Org: a.Org}
+	if t.URL, err = s.vault.Resolve(ctx, sys, notifyVaultApp, channelURLName(c.ID)); err != nil {
+		return ChannelTestResult{}, err
+	}
+	if c.Kind == notify.KindWebhook {
+		if t.Secret, err = s.vault.Resolve(ctx, sys, notifyVaultApp, channelSigningName(c.ID)); err != nil {
+			return ChannelTestResult{}, err
+		}
+	}
+	snap, err := s.snapshot(ctx, a.Org)
+	if err != nil {
+		return ChannelTestResult{}, err
+	}
+	orgName := a.Org
+	if o, err := s.st.Org(ctx, a.Org); err == nil && o.Name != "" {
+		orgName = o.Name
+	}
+	e := notify.Event{Kind: "notify.test", Severity: notify.Info, Org: a.Org, Subject: c.Name, Title: testChannelTitle,
+		Body: "The channel " + c.Name + " works: SheerGlass sends this organisation's notifications through it.", At: s.now()}
+	o := s.notifySenders(snap).Send(ctx, t, e, notify.Render(e, orgName))
+	res := ChannelTestResult{OK: o.OK, Status: o.Status, Answer: o.Detail}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "notify.channel_test", Target: c.Name,
+		Data: map[string]any{"name": c.Name, "service": c.Service, "ok": o.OK, "status": o.Status}}); err != nil {
+		log.Printf("sheerglassd: api: audit notify.channel_test %s: %v", c.Name, err)
+	}
+	return res, nil
+}
+
+// The HTTP handlers of the channel routes.
+
+func (s *Server) handleNotifyChannels(w http.ResponseWriter, r *http.Request, p principal) {
+	cs, err := s.NotifyChannels(r.Context(), p.as(r.Context()))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cs)
+}
+
+// handleCreateChannel answers POST /v1/notify/channels, uncached: a
+// webhook's answer carries its secret.
+func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request, p principal) {
+	var req ChannelRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	out, err := s.CreateChannel(r.Context(), p.as(r.Context()), req)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request, p principal) {
+	var req ChannelUpdate
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := s.UpdateChannel(r.Context(), p.as(r.Context()), r.PathValue("name"), req); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request, p principal) {
+	if err := s.DeleteChannel(r.Context(), p.as(r.Context()), r.PathValue("name")); err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request, p principal) {
+	res, err := s.TestChannel(r.Context(), p.as(r.Context()), r.PathValue("name"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// handleRotateWebhookSecret answers POST /v1/notify/channels/{name}/secret,
+// uncached.
+func (s *Server) handleRotateWebhookSecret(w http.ResponseWriter, r *http.Request, p principal) {
+	secret, err := s.RotateWebhookSecret(r.Context(), p.as(r.Context()), r.PathValue("name"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeOnce(w, WebhookSecretResponse{WebhookSecret: secret})
+}

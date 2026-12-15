@@ -862,3 +862,82 @@ type RunFinish struct {
 	ExitCode *int   `json:"exit_code,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
+
+// ChannelView is a notification channel as every answer shows it: its
+// service and redacted host (Display), never its URL or webhook secret.
+// DisabledReason says why SheerGlass turned it off ("" when a person did,
+// or it is on).
+type ChannelView struct {
+	Name           string    `json:"name"`
+	Service        string    `json:"service"`
+	Display        string    `json:"display"`
+	Enabled        bool      `json:"enabled"`
+	DisabledReason string    `json:"disabled_reason,omitempty"`
+	CreatedBy      string    `json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// ChannelRequest adds a channel: Service is "webhook" or one of the
+// Shoutrrr services offered, URL its address (a secret: kept in the vault,
+// never shown again).
+type ChannelRequest struct {
+	Name    string `json:"name"`
+	Service string `json:"service"`
+	URL     string `json:"url"`
+}
+
+// ChannelCreated answers a new channel. WebhookSecret, for a webhook, is
+// the secret its body is signed with: shown here once, never again.
+type ChannelCreated struct {
+	Channel       ChannelView `json:"channel"`
+	WebhookSecret string      `json:"webhook_secret,omitempty"`
+}
+
+// ChannelUpdate changes a channel: each field set is changed. URL keeps
+// the channel's service; Enabled true also clears its failures.
+type ChannelUpdate struct {
+	Name    *string `json:"name,omitempty"`
+	URL     *string `json:"url,omitempty"`
+	Enabled *bool   `json:"enabled,omitempty"`
+}
+
+// ChannelTestResult is a test message's outcome: Status is the HTTP
+// status (or SMTP code) when there was one, Answer the provider's answer,
+// redacted of the channel's URL and secret.
+type ChannelTestResult struct {
+	OK     bool   `json:"ok"`
+	Status int    `json:"status,omitempty"`
+	Answer string `json:"answer,omitempty"`
+}
+
+// WebhookSecretResponse answers a webhook secret's rotation: the new
+// secret, shown once.
+type WebhookSecretResponse struct {
+	WebhookSecret string `json:"webhook_secret"`
+}
+
+// RuleView is a notification rule. Apps are app names and Channels channel
+// names; an empty list matches every value (Apps: every app).
+type RuleView struct {
+	Name       string    `json:"name"`
+	Kinds      []string  `json:"kinds"`
+	Severities []string  `json:"severities"`
+	Apps       []string  `json:"apps"`
+	Roles      []string  `json:"roles"`
+	Channels   []string  `json:"channels"`
+	Email      bool      `json:"email"`
+	Enabled    bool      `json:"enabled"`
+	UpdatedAt  time.Time `json:"updated_at,omitzero"`
+}
+
+// RuleRequest sets a rule whole. Enabled nil keeps a rule's state (a new
+// rule is on).
+type RuleRequest struct {
+	Kinds      []string `json:"kinds,omitempty"`
+	Severities []string `json:"severities,omitempty"`
+	Apps       []string `json:"apps,omitempty"`
+	Roles      []string `json:"roles,omitempty"`
+	Channels   []string `json:"channels,omitempty"`
+	Email      bool     `json:"email,omitempty"`
+	Enabled    *bool    `json:"enabled,omitempty"`
+}

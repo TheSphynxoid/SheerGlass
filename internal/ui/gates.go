@@ -117,7 +117,7 @@ func (o orgReader) verifyAudit(ctx context.Context) (int64, error) {
 
 // appReadNeeds are what an appReader needs on its app: the viewer's
 // permissions that apply to an app, which every role on an app holds.
-var appReadNeeds = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead)
+var appReadNeeds = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead, authz.NotifyRead)
 
 // appReader reads one app for a page whose route names no app in its path
 // (the logs page's ?app=, the lists' per-app reads).

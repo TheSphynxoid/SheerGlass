@@ -1324,3 +1324,68 @@ func (c *Client) ps(ctx context.Context, path string, f PSFilter) ([]PSRow, erro
 	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
 	return out, err
 }
+
+// NotifyChannels lists the organisation's notification channels (never a
+// URL or secret).
+func (c *Client) NotifyChannels(ctx context.Context) ([]ChannelView, error) {
+	var out []ChannelView
+	_, err := c.do(ctx, http.MethodGet, "/v1/notify/channels", c.Token, nil, &out)
+	return out, err
+}
+
+// CreateChannel adds a channel; a webhook's answer carries its signing
+// secret, shown only here.
+func (c *Client) CreateChannel(ctx context.Context, req ChannelRequest) (ChannelCreated, error) {
+	var out ChannelCreated
+	_, err := c.do(ctx, http.MethodPost, "/v1/notify/channels", c.Token, req, &out)
+	return out, err
+}
+
+// UpdateChannel renames a channel, replaces its URL, or turns it on or off.
+func (c *Client) UpdateChannel(ctx context.Context, name string, req ChannelUpdate) error {
+	_, err := c.do(ctx, http.MethodPatch, "/v1/notify/channels/"+seg(name), c.Token, req, nil)
+	return err
+}
+
+// DeleteChannel removes a channel no rule sends to.
+func (c *Client) DeleteChannel(ctx context.Context, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/notify/channels/"+seg(name), c.Token, nil, nil)
+	return err
+}
+
+// TestChannel sends a test message through a channel.
+func (c *Client) TestChannel(ctx context.Context, name string) (ChannelTestResult, error) {
+	var out ChannelTestResult
+	_, err := c.do(ctx, http.MethodPost, "/v1/notify/channels/"+seg(name)+"/test", c.Token, nil, &out)
+	return out, err
+}
+
+// RotateWebhookSecret replaces a webhook channel's signing secret and
+// returns the new one, shown only here.
+func (c *Client) RotateWebhookSecret(ctx context.Context, name string) (string, error) {
+	var out WebhookSecretResponse
+	if _, err := c.do(ctx, http.MethodPost, "/v1/notify/channels/"+seg(name)+"/secret", c.Token, nil, &out); err != nil {
+		return "", err
+	}
+	return out.WebhookSecret, nil
+}
+
+// NotifyRules lists the organisation's notification rules the caller sees.
+func (c *Client) NotifyRules(ctx context.Context) ([]RuleView, error) {
+	var out []RuleView
+	_, err := c.do(ctx, http.MethodGet, "/v1/notify/rules", c.Token, nil, &out)
+	return out, err
+}
+
+// SaveRule sets the rule called name, whole.
+func (c *Client) SaveRule(ctx context.Context, name string, req RuleRequest) (RuleView, error) {
+	var out RuleView
+	_, err := c.do(ctx, http.MethodPut, "/v1/notify/rules/"+seg(name), c.Token, req, &out)
+	return out, err
+}
+
+// DeleteRule removes the rule called name.
+func (c *Client) DeleteRule(ctx context.Context, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/notify/rules/"+seg(name), c.Token, nil, nil)
+	return err
+}

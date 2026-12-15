@@ -1,0 +1,416 @@
+package pages
+
+import (
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// ChannelRow is one notification channel: its service and redacted host,
+// never its URL or secret.
+type ChannelRow struct {
+	Name, Service, Display, State string
+	Enabled, Webhook              bool
+	CreatedBy, Created            string
+}
+
+// RuleRow is one notification rule; an empty list is every value.
+type RuleRow struct {
+	Name                                     string
+	Kinds, Severities, Apps, Roles, Channels []string
+	Email, Enabled                           bool
+}
+
+// NewWebhookSecret is a webhook's signing secret just made: shown once, in
+// the answer to the post that made it, and on no other page.
+type NewWebhookSecret struct {
+	Name, Secret string
+}
+
+// ChannelTestRow is a test message's outcome; Answer is the provider's,
+// shown as it came (redacted of the channel's URL and secret).
+type ChannelTestRow struct {
+	Name   string
+	OK     bool
+	Status int
+	Answer string
+}
+
+// NotifyProps is the Notifications page. CanChannels: the session holds
+// notify.manage on the organisation; CanRules: anywhere (an admin on some
+// apps sets rules limited to them). Kinds, Severities, Roles, Apps and
+// ChannelNames are the rule form's choices; Services the channel form's.
+type NotifyProps struct {
+	Layout                                         components.LayoutProps
+	CSRF                                           string
+	Channels                                       []ChannelRow
+	Rules                                          []RuleRow
+	CanChannels, CanRules                          bool
+	Services, Kinds, Severities, Roles, Apps       []string
+	ChannelNames                                   []string
+	NewSecret                                      *NewWebhookSecret
+	Test                                           *ChannelTestRow
+	Notice                                         *Notice
+}
+
+// anyOf is a rule's list as the table shows it: "any" when empty.
+func anyOf(v []string) string {
+	if len(v) == 0 {
+		return "any"
+	}
+	return strings.Join(v, ", ")
+}
+
+// sendsTo is where a rule sends: its roles' inboxes (and email), and its
+// channels.
+func sendsTo(r RuleRow) string {
+	var parts []string
+	if len(r.Roles) > 0 {
+		s := strings.Join(r.Roles, ", ")
+		if r.Email {
+			s += " (inbox and email)"
+		} else {
+			s += " (inbox)"
+		}
+		parts = append(parts, s)
+	}
+	if len(r.Channels) > 0 {
+		parts = append(parts, "channels "+strings.Join(r.Channels, ", "))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// notifyPath is a channel's or rule's path under base, its name escaped.
+func notifyPath(base, name, rest string) templ.SafeURL {
+	return templ.SafeURL(base + url.PathEscape(name) + rest)
+}
+
+func onOff(on bool) string {
+	if on {
+		return "On"
+	}
+	return "Off"
+}
+
+// Notify is the Notifications page: channels, then rules.
+templ Notify(p NotifyProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Notifications", p.Layout.Org)
+		@SectionNotice(p.Notice, "notify")
+		if p.NewSecret != nil {
+			<div class="token-result" aria-live="polite">
+				<p class="panel-note" role="status">{ "The signing secret of " + p.NewSecret.Name + ". Copy it now: it is not shown again. SheerGlass signs each request with it in the SheerGlass-Signature header." }</p>
+				@components.CopyBox(p.NewSecret.Secret)
+			</div>
+		}
+		if p.Test != nil {
+			<section class="panel" aria-labelledby="test-h">
+				<h2 id="test-h" class="section-title">{ "Test of " + p.Test.Name }</h2>
+				if p.Test.OK {
+					<p class="panel-note" role="status">The test message was sent.</p>
+				} else {
+					<p class="panel-note" role="status">
+						{ "The test message failed" }
+						if p.Test.Status != 0 {
+							{ " (status " + strconv.Itoa(p.Test.Status) + ")" }
+						}
+						{ ". The provider answered:" }
+					</p>
+					<pre class="input json" tabindex="0">{ p.Test.Answer }</pre>
+				}
+			</section>
+		}
+		@notifyChannels(p)
+		@notifyRules(p)
+	}
+}
+
+templ notifyChannels(p NotifyProps) {
+	<section class="panel" aria-labelledby="channels-h">
+		<div class="panel-head">
+			<h2 id="channels-h" class="section-title">Channels</h2>
+			if p.CanChannels {
+				<div class="panel-head-actions">
+					<button type="button" id="new-channel-open" class="btn btn-primary" data-open-dialog="new-channel">
+						@components.Icon("plus")
+						<span>New channel</span>
+					</button>
+				</div>
+			}
+		</div>
+		<p class="panel-note">Where notifications go besides the inbox and email: a Shoutrrr service (Slack, Discord, ntfy...) or a signed webhook. A channel's URL is kept secret: it is never shown again.</p>
+		if len(p.Channels) == 0 {
+			<p class="panel-note">No channel yet.</p>
+		} else {
+			<div class="table-wrap">
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Name</th>
+							<th scope="col">Sends to</th>
+							<th scope="col">State</th>
+							<th scope="col">Created</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						for i, c := range p.Channels {
+							<tr>
+								<td><b>{ c.Name }</b></td>
+								<td class="cell-muted">{ c.Display }</td>
+								<td class="cell-muted">{ c.State }</td>
+								<td class="cell-muted">
+									{ c.Created }
+									if c.CreatedBy != "" {
+										<div class="cell-sub">{ "by " + c.CreatedBy }</div>
+									}
+								</td>
+								<td class="cell-end">
+									if p.CanChannels {
+										@channelActions(p, i, c)
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	</section>
+	if p.CanChannels {
+		@newChannelDialog(p)
+	}
+}
+
+templ channelActions(p NotifyProps, i int, c ChannelRow) {
+	@components.RowActions(rowDialog("channel", i, "menu"), "Actions for "+c.Name) {
+		@components.ActionItem(rowDialog("channel", i, "test"), "Send a test…")
+		@components.ActionItem(rowDialog("channel", i, "edit"), "Change…")
+		if c.Webhook {
+			@components.ActionItem(rowDialog("channel", i, "secret"), "Replace the secret…")
+		}
+		@components.ActionItem(rowDialog("channel", i, "delete"), "Remove…")
+	}
+	@components.Dialog(rowDialog("channel", i, "test"), "Send a test through "+c.Name) {
+		<form class="dialog-form" method="post" action={ notifyPath("/notify/channels/", c.Name, "/test") }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">SheerGlass sends a test message now, even while the channel is off, and shows the answer.</p>
+			@components.DialogButtons(rowDialog("channel", i, "test")) {
+				<button type="submit" class="btn btn-primary">Send</button>
+			}
+		</form>
+	}
+	@components.Dialog(rowDialog("channel", i, "edit"), "Change "+c.Name) {
+		<form class="dialog-form" method="post" action={ notifyPath("/notify/channels/", c.Name, "") }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<label class="field">
+				<span class="label">Name</span>
+				<input class="input" type="text" name="rename" value={ c.Name } maxlength="64" autocomplete="off"/>
+			</label>
+			<label class="field">
+				<span class="label">{ "New " + c.Service + " URL (optional)" }</span>
+				<input class="input" type="password" name="url" autocomplete="off" placeholder="leave empty to keep the URL"/>
+			</label>
+			<label class="field">
+				<span class="label">State</span>
+				<select class="input" name="enabled">
+					if c.Enabled {
+						<option value="on" selected>On</option>
+						<option value="off">Off</option>
+					} else {
+						<option value="on">On (clears its failures)</option>
+						<option value="off" selected>Off</option>
+					}
+				</select>
+			</label>
+			@components.DialogButtons(rowDialog("channel", i, "edit")) {
+				<button type="submit" class="btn btn-primary">Save</button>
+			}
+		</form>
+	}
+	if c.Webhook {
+		@components.Dialog(rowDialog("channel", i, "secret"), "Replace the secret of "+c.Name) {
+			<form class="dialog-form" method="post" action={ notifyPath("/notify/channels/", c.Name, "/secret") }>
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<p class="modal-note">The old secret stops signing at once: the receiver must check the new one, shown once on the next page.</p>
+				<label class="check">
+					<input type="checkbox" name="confirm" value="yes" required/>
+					<span>{ "Replace the secret of " + c.Name }</span>
+				</label>
+				@components.DialogButtons(rowDialog("channel", i, "secret")) {
+					<button type="submit" class="btn btn-danger">Replace</button>
+				}
+			</form>
+		}
+	}
+	@components.Dialog(rowDialog("channel", i, "delete"), "Remove "+c.Name) {
+		<form class="dialog-form" method="post" action={ notifyPath("/notify/channels/", c.Name, "/delete") }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">A channel a rule sends to is not removed: take it out of the rules first.</p>
+			<label class="check">
+				<input type="checkbox" name="confirm" value="yes" required/>
+				<span>{ "Remove " + c.Name }</span>
+			</label>
+			@components.DialogButtons(rowDialog("channel", i, "delete")) {
+				<button type="submit" class="btn btn-danger">Remove</button>
+			}
+		</form>
+	}
+}
+
+templ newChannelDialog(p NotifyProps) {
+	@components.Dialog("new-channel", "New channel") {
+		<form class="dialog-form" method="post" action="/notify/channels">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<label class="field">
+				<span class="label">Service</span>
+				<select class="input" name="service" required>
+					for _, s := range p.Services {
+						<option value={ s }>{ s }</option>
+					}
+				</select>
+			</label>
+			<label class="field">
+				<span class="label">Name</span>
+				<input class="input" type="text" name="name" required maxlength="64" autocomplete="off"/>
+			</label>
+			<label class="field">
+				<span class="label">URL</span>
+				<input class="input" type="password" name="url" required autocomplete="off"/>
+			</label>
+			<p class="modal-note">A Shoutrrr service URL (slack://..., ntfy://...), or for a webhook the https:// address SheerGlass POSTs to. A webhook's signing secret is shown once, on the next page.</p>
+			@components.DialogButtons("new-channel") {
+				<button type="submit" class="btn btn-primary">Add</button>
+			}
+		</form>
+	}
+}
+
+templ notifyRules(p NotifyProps) {
+	<section class="panel" aria-labelledby="rules-h">
+		<div class="panel-head">
+			<h2 id="rules-h" class="section-title">Rules</h2>
+			if p.CanRules {
+				<div class="panel-head-actions">
+					<button type="button" id="new-rule-open" class="btn btn-primary" data-open-dialog="new-rule">
+						@components.Icon("plus")
+						<span>New rule</span>
+					</button>
+				</div>
+			}
+		</div>
+		<p class="panel-note">Which events go to whom. An empty list is every value: a rule on every app needs notify.manage on the organisation.</p>
+		if len(p.Rules) == 0 {
+			<p class="panel-note">No rule.</p>
+		} else {
+			<div class="table-wrap">
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Name</th>
+							<th scope="col">Events</th>
+							<th scope="col">Apps</th>
+							<th scope="col">Sends to</th>
+							<th scope="col">State</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						for i, r := range p.Rules {
+							<tr>
+								<td><b>{ r.Name }</b></td>
+								<td class="cell-muted">
+									{ anyOf(r.Kinds) }
+									<div class="cell-sub">{ "severity " + anyOf(r.Severities) }</div>
+								</td>
+								<td class="cell-muted">{ anyOf(r.Apps) }</td>
+								<td class="cell-muted">{ sendsTo(r) }</td>
+								<td class="cell-muted">{ onOff(r.Enabled) }</td>
+								<td class="cell-end">
+									if p.CanRules {
+										@components.RowActions(rowDialog("rule", i, "menu"), "Actions for "+r.Name) {
+											@components.ActionItem(rowDialog("rule", i, "edit"), "Change…")
+											@components.ActionItem(rowDialog("rule", i, "delete"), "Remove…")
+										}
+										@components.Dialog(rowDialog("rule", i, "edit"), "Change "+r.Name) {
+											<form class="dialog-form" method="post" action={ notifyPath("/notify/rules/", r.Name, "") }>
+												@ruleFields(p, r, false)
+												@components.DialogButtons(rowDialog("rule", i, "edit")) {
+													<button type="submit" class="btn btn-primary">Save</button>
+												}
+											</form>
+										}
+										@components.Dialog(rowDialog("rule", i, "delete"), "Remove "+r.Name) {
+											<form class="dialog-form" method="post" action={ notifyPath("/notify/rules/", r.Name, "/delete") }>
+												<input type="hidden" name="csrf" value={ p.CSRF }/>
+												<label class="check">
+													<input type="checkbox" name="confirm" value="yes" required/>
+													<span>{ "Remove " + r.Name }</span>
+												</label>
+												@components.DialogButtons(rowDialog("rule", i, "delete")) {
+													<button type="submit" class="btn btn-danger">Remove</button>
+												}
+											</form>
+										}
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	</section>
+	if p.CanRules {
+		@components.Dialog("new-rule", "New rule") {
+			<form class="dialog-form" method="post" action="/notify/rules">
+				@ruleFields(p, RuleRow{Enabled: true}, true)
+				@components.DialogButtons("new-rule") {
+					<button type="submit" class="btn btn-primary">Add</button>
+				}
+			</form>
+		}
+	}
+}
+
+// ruleFields are a rule form's fields, ticked as r is; withName asks for
+// the name (a new rule).
+templ ruleFields(p NotifyProps, r RuleRow, withName bool) {
+	<input type="hidden" name="csrf" value={ p.CSRF }/>
+	if withName {
+		<label class="field">
+			<span class="label">Name</span>
+			<input class="input" type="text" name="name" required maxlength="64" autocomplete="off"/>
+		</label>
+	}
+	@ruleChoices("Severities (none: every one)", "severity", p.Severities, r.Severities)
+	@ruleChoices("Kinds (none: every one)", "kind", p.Kinds, r.Kinds)
+	@ruleChoices("Apps (none: every app)", "app", p.Apps, r.Apps)
+	@ruleChoices("Roles: their inbox", "role", p.Roles, r.Roles)
+	<label class="check">
+		<input type="checkbox" name="email" value="yes" checked?={ r.Email }/>
+		<span>Also email the roles' people (verified addresses)</span>
+	</label>
+	@ruleChoices("Channels", "channel", p.ChannelNames, r.Channels)
+	<label class="check">
+		<input type="checkbox" name="enabled" value="yes" checked?={ r.Enabled }/>
+		<span>On</span>
+	</label>
+}
+
+templ ruleChoices(legend, name string, choices, ticked []string) {
+	if len(choices) > 0 {
+		<fieldset class="field">
+			<legend class="label">{ legend }</legend>
+			for _, c := range choices {
+				<label class="check">
+					<input type="checkbox" name={ name } value={ c } checked?={ slices.Contains(ticked, c) }/>
+					<span>{ c }</span>
+				</label>
+			}
+		</fieldset>
+	}
+}

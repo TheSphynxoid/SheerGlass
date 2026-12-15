@@ -74,6 +74,10 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 	org := uiAppCase{noApp: "an organisation page or action: no app in the request"}
 	list := uiAppCase{noApp: "a list, filtered to the member's apps"}
 	platform := uiAppCase{noApp: "an operator's platform page"}
+	// A rule's form names its apps, but a deployer holds no notify.manage
+	// anywhere: refused before an app is read. The API's
+	// TestAppScopedAdminRules has an admin on one app name the other.
+	rules := uiAppCase{noApp: "a rule's change needs notify.manage, which no deployer holds"}
 	cases := map[string]uiAppCase{
 		"GET /sign-in": public, "POST /sign-in": public, "GET /invite": public, "GET /invite/{code}": public,
 		"POST /invite": public, "GET /enrol": public, "POST /enrol": public,
@@ -119,6 +123,10 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /settings":       org, "GET /settings/updates": org, "GET /settings/updates/status": org,
 		"POST /settings/updates": org, "GET /settings/{group}": org, "POST /settings/{group}/preview": org,
 		"POST /settings/{group}": org,
+		"GET /notify":            list, "POST /notify/channels": org, "POST /notify/channels/{name}": org,
+		"POST /notify/channels/{name}/delete": org, "POST /notify/channels/{name}/test": org,
+		"POST /notify/channels/{name}/secret": org,
+		"POST /notify/rules":                  rules, "POST /notify/rules/{name}": rules, "POST /notify/rules/{name}/delete": rules,
 	}
 	var patterns []string
 	for _, rt := range routes {

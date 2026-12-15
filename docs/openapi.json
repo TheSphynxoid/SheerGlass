@@ -414,6 +414,91 @@
         },
         "type": "object"
       },
+      "ChannelCreated": {
+        "description": "ChannelCreated answers a new channel. WebhookSecret, for a webhook, is the secret its body is signed with: shown here once, never again.",
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/ChannelView"
+          },
+          "webhook_secret": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelRequest": {
+        "description": "ChannelRequest adds a channel: Service is \"webhook\" or one of the Shoutrrr services offered, URL its address (a secret: kept in the vault, never shown again).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelTestResult": {
+        "description": "ChannelTestResult is a test message's outcome: Status is the HTTP status (or SMTP code) when there was one, Answer the provider's answer, redacted of the channel's URL and secret.",
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelUpdate": {
+        "description": "ChannelUpdate changes a channel: each field set is changed. URL keeps the channel's service; Enabled true also clears its failures.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelView": {
+        "description": "ChannelView is a notification channel as every answer shows it: its service and redacted host (Display), never its URL or webhook secret. DisabledReason says why SheerGlass turned it off (\"\" when a person did, or it is on).",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "disabled_reason": {
+            "type": "string"
+          },
+          "display": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ConfirmRotateBody": {
         "description": "ConfirmRotateBody is the body of POST /v1/account/totp/rotate/confirm.",
         "properties": {
@@ -1788,6 +1873,97 @@
         },
         "type": "object"
       },
+      "RuleRequest": {
+        "description": "RuleRequest sets a rule whole. Enabled nil keeps a rule's state (a new rule is on).",
+        "properties": {
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "email": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "severities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "RuleView": {
+        "description": "RuleView is a notification rule. Apps are app names and Channels channel names; an empty list matches every value (Apps: every app).",
+        "properties": {
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "email": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "severities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RunChunkResult": {
         "description": "RunChunkResult answers POST /v1/nodes/{id}/runs/{run}/output: every byte of the run's output accepted so far. A chunk is accepted only at that offset; the node sends from Total again after a mismatch.",
         "properties": {
@@ -2405,6 +2581,15 @@
             "type": "string"
           },
           "message": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WebhookSecretResponse": {
+        "description": "WebhookSecretResponse answers a webhook secret's rotation: the new secret, shown once.",
+        "properties": {
+          "webhook_secret": {
             "type": "string"
           }
         },
@@ -6275,6 +6460,402 @@
         ],
         "x-sheerglass-check": "node",
         "x-sheerglass-class": "node"
+      }
+    },
+    "/v1/notify/channels": {
+      "get": {
+        "operationId": "NotifyChannels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChannelView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The organisation's notification channels: service and host, never a URL or secret.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.read"
+        ]
+      },
+      "post": {
+        "description": "A webhook's answer carries its signing secret, shown once. An agent may not add a webhook.",
+        "operationId": "CreateChannel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelCreated"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Add a notification channel: a Shoutrrr service URL or a signed webhook.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      }
+    },
+    "/v1/notify/channels/{name}": {
+      "delete": {
+        "operationId": "DeleteChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove a channel no rule sends to.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      },
+      "patch": {
+        "operationId": "UpdateChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Rename a channel, replace its URL, or turn it on or off.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      }
+    },
+    "/v1/notify/channels/{name}/secret": {
+      "post": {
+        "description": "Never an agent's.",
+        "operationId": "RotateWebhookSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSecretResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Replace a webhook channel's signing secret; the new one is shown once.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      }
+    },
+    "/v1/notify/channels/{name}/test": {
+      "post": {
+        "operationId": "TestChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelTestResult"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Send a test message through a channel; the answer is the provider's, redacted.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      }
+    },
+    "/v1/notify/rules": {
+      "get": {
+        "operationId": "NotifyRules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RuleView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The organisation's notification rules the caller sees.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.read"
+        ]
+      }
+    },
+    "/v1/notify/rules/{name}": {
+      "delete": {
+        "operationId": "DeleteRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove a notification rule.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      },
+      "put": {
+        "description": "A rule on every app (no apps) needs notify.manage on the organisation; one limited to apps, notify.manage on each.",
+        "operationId": "SaveRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Set a notification rule, whole.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
       }
     },
     "/v1/org": {

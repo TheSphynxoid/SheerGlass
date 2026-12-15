@@ -9,12 +9,12 @@ import (
 )
 
 func TestBuiltinRoles(t *testing.T) {
-	viewer := "app.read env.read logs.read audit.read org.read settings.read"
-	deployer := "app.read env.read logs.read audit.read deploy env.write domain.write org.read settings.read"
+	viewer := "app.read env.read logs.read audit.read notify.read org.read settings.read"
+	deployer := "app.read env.read logs.read audit.read deploy env.write domain.write notify.read org.read settings.read"
 	admin := "app.read env.read logs.read audit.read deploy env.write domain.write secrets.read secrets.write data.import app.manage " +
-		"org.read settings.read settings.write dns.write org.write members.invite tokens.manage"
+		"notify.read notify.manage org.read settings.read settings.write dns.write org.write members.invite tokens.manage"
 	owner := "app.read env.read logs.read audit.read deploy env.write domain.write secrets.read secrets.write data.import app.manage app.move " +
-		"org.read settings.read settings.write dns.write org.write members.invite members.manage tokens.manage org.delete"
+		"notify.read notify.manage org.read settings.read settings.write dns.write org.write members.invite members.manage tokens.manage org.delete"
 	for _, c := range []struct {
 		id   RoleID
 		want string
@@ -30,11 +30,11 @@ func TestBuiltinRoles(t *testing.T) {
 	if s, ok := BuiltinRole("root"); ok || s != 0 {
 		t.Errorf("BuiltinRole(root) = %v, %v; want 0, false", s, ok)
 	}
-	if n := len(All()); n != 21 {
-		t.Errorf("len(All()) = %d, want 21", n)
+	if n := len(All()); n != 23 {
+		t.Errorf("len(All()) = %d, want 23", n)
 	}
 	for i, p := range All() {
-		if p.OrgOnly() != (i >= 12) {
+		if p.OrgOnly() != (i >= 14) {
 			t.Errorf("%s.OrgOnly() = %v", p, p.OrgOnly())
 		}
 	}

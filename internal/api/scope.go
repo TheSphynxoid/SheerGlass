@@ -143,6 +143,13 @@ var systemScopeCallers = map[string]string{
 	"Service.SetPlatformSecret": "the box's own secret, in the default organisation's _platform; the method checks the operator itself (TestBoxSecretNeedsOperator)",
 	"Service.seeds":             "accounts' TOTP seeds live in the platform organisation's _accounts, read and written for the account itself, outside any organisation's access",
 
+	// Notification channels: their URLs and webhook secrets are in the
+	// vault's _notify pseudo-app, which only an all-apps handle reaches.
+	"Service.CreateChannel":       "channel secrets are the organisation's, not an app's",
+	"Service.UpdateChannel":       "channel secrets are the organisation's, not an app's",
+	"Service.RotateWebhookSecret": "channel secrets are the organisation's, not an app's",
+	"Service.TestChannel":         "channel secrets are the organisation's, not an app's",
+
 	// The organisation's own audit entries, which carry no app id.
 	"Service.lastWriter":      "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",
 	"Service.recordUnchecked": "the legacy backfill's own marker entries, read so each is written once",

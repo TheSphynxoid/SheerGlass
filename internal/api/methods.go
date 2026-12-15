@@ -224,6 +224,21 @@ var methodTable = map[string]methodDecl{
 	// Settings can repoint backup targets, which would send the org's data
 	// elsewhere: settings.write comes only with write and secrets together.
 	"SaveSettings": {check: orgCheck(authz.SettingsWrite), risk: saveSettingsRule},
+	// Notifications: the organisation's channels and rules. Channels are
+	// the organisation's (a channel's URL is a secret, masked in a held
+	// request); a rule limited to apps needs notify.manage on each of them
+	// (SaveRule and DeleteRule check it on the rule's apps). A webhook's
+	// secret is never minted for an agent: CreateChannel refuses an
+	// agent's webhook itself.
+	"NotifyChannels":      {check: filterCheck(authz.NotifyRead), risk: notRisky, reads: true},
+	"NotifyRules":         {check: filterCheck(authz.NotifyRead), risk: notRisky, reads: true}, // a rule naming an app outside reach is left out
+	"CreateChannel":       {check: orgCheck(authz.NotifyManage), risk: channelRule("add a notification channel")},
+	"UpdateChannel":       {check: orgCheck(authz.NotifyManage), risk: channelRule("change a notification channel")},
+	"DeleteChannel":       {check: orgCheck(authz.NotifyManage), risk: always("remove a notification channel")},
+	"RotateWebhookSecret": {check: orgCheck(authz.NotifyManage), risk: always("replace a webhook secret"), notForAgents: "mint a webhook secret"},
+	"TestChannel":         {check: orgCheck(authz.NotifyManage), risk: notRisky},
+	"SaveRule":            {check: filterCheck(authz.NotifyManage), risk: always("change a notification rule")},
+	"DeleteRule":          {check: filterCheck(authz.NotifyManage), risk: always("remove a notification rule")},
 	// Membership and the organisation itself: owners only.
 	"SetMemberAccess":    {check: orgCheck(authz.MembersManage), risk: always("change a member's access")},
 	"RemoveMemberAccess": {check: orgCheck(authz.MembersManage), risk: always("remove a member's access to an app")},

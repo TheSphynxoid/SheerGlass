@@ -407,7 +407,7 @@ func (s *Service) Admit(ctx context.Context, a Actor, c Check, app string) error
 
 // readPerms are the permissions today's read gave: a refusal of a route
 // needing only these is a refused read, not audited.
-var readPerms = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead, authz.OrgRead, authz.SettingsRead)
+var readPerms = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead, authz.NotifyRead, authz.OrgRead, authz.SettingsRead)
 
 // IsWrite reports whether c asks for more than reading: a refused write is
 // audited as auth.refuse, a refused read is not.

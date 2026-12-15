@@ -148,6 +148,25 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/apps/{app}/rename", APIHandler: "handleRenameApp", CLI: "apps rename"},
 	{UIRoute: "POST /apps/{app}/move", UIHandler: "moveApp", ServiceMethod: "MoveApp",
 		APIRoute: "POST /v1/apps/{app}/move", APIHandler: "handleMoveApp", CLI: "apps move"},
+	// Notifications. In this order for the no-secrets sweep, whose sample
+	// path names the seeded webhook channel ops: it is changed,
+	// tested and given a new secret before it is removed.
+	{UIRoute: "POST /notify/channels", UIHandler: "createChannel", ServiceMethod: "CreateChannel",
+		APIRoute: "POST /v1/notify/channels", APIHandler: "handleCreateChannel", CLI: "notify channels add"},
+	{UIRoute: "POST /notify/channels/{name}", UIHandler: "updateChannel", ServiceMethod: "UpdateChannel",
+		APIRoute: "PATCH /v1/notify/channels/{name}", APIHandler: "handleUpdateChannel", CLI: "notify channels set"},
+	{UIRoute: "POST /notify/channels/{name}/test", UIHandler: "testChannel", ServiceMethod: "TestChannel",
+		APIRoute: "POST /v1/notify/channels/{name}/test", APIHandler: "handleTestChannel", CLI: "notify channels test"},
+	{UIRoute: "POST /notify/channels/{name}/secret", UIHandler: "rotateWebhookSecret", ServiceMethod: "RotateWebhookSecret",
+		APIRoute: "POST /v1/notify/channels/{name}/secret", APIHandler: "handleRotateWebhookSecret", CLI: "notify channels rotate-secret"},
+	{UIRoute: "POST /notify/rules", UIHandler: "createRule", ServiceMethod: "SaveRule",
+		APIRoute: "PUT /v1/notify/rules/{name}", APIHandler: "handleSaveRule", CLI: "notify rules set"},
+	{UIRoute: "POST /notify/rules/{name}", UIHandler: "saveRule", ServiceMethod: "SaveRule",
+		APIRoute: "PUT /v1/notify/rules/{name}", APIHandler: "handleSaveRule", CLI: "notify rules set"},
+	{UIRoute: "POST /notify/rules/{name}/delete", UIHandler: "deleteRule", ServiceMethod: "DeleteRule",
+		APIRoute: "DELETE /v1/notify/rules/{name}", APIHandler: "handleDeleteRule", CLI: "notify rules remove"},
+	{UIRoute: "POST /notify/channels/{name}/delete", UIHandler: "deleteChannel", ServiceMethod: "DeleteChannel",
+		APIRoute: "DELETE /v1/notify/channels/{name}", APIHandler: "handleDeleteChannel", CLI: "notify channels remove"},
 }
 
 // parityExempt are the state-changing UI routes that are not service
@@ -242,6 +261,17 @@ var parityForm = map[string]url.Values{
 	"POST /platform/hosts/{host}/unassign": {"confirm": {"yes"}},
 	// Not a box secret: refused, and the value is not echoed.
 	"POST /platform/secrets": {"name": {"NOT_A_BOX_SECRET"}, "value": {"platform-v4lue-0001"}},
+	// A new channel whose URL carries a token the sweep knows (the htmx
+	// post is refused: the name is taken); the seeded webhook ops
+	// turned on, tested, given a new secret (shown once), then removed
+	// once the rule that sends to it is.
+	"POST /notify/channels":               {"service": {"generic"}, "name": {"pager"}, "url": {"generic://hooks.example.net/typed-ch4nnel-t0ken-0006"}},
+	"POST /notify/channels/{name}":        {"enabled": {"on"}},
+	"POST /notify/channels/{name}/secret": {"confirm": {"yes"}},
+	"POST /notify/channels/{name}/delete": {"confirm": {"yes"}},
+	"POST /notify/rules":                  {"name": {"crit"}, "severity": {"critical"}, "role": {"owner"}, "channel": {"pager"}, "enabled": {"yes"}},
+	"POST /notify/rules/{name}":           {"severity": {"critical"}, "role": {"owner"}, "channel": {"ops"}, "email": {"yes"}, "enabled": {"yes"}},
+	"POST /notify/rules/{name}/delete":    {"confirm": {"yes"}},
 }
 
 // samplePath fills a route pattern's wildcards with sample values.
@@ -253,6 +283,8 @@ func samplePath(pattern string) string {
 			return "telemetry"
 		case "{group}": // a settings group
 			return "general"
+		case "{name}": // a notification channel or rule
+			return "ops"
 		}
 		return "galerie"
 	})

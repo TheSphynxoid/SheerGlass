@@ -92,6 +92,19 @@ commands:
   tokens revoke <id>
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
   grants revoke <id>             (end an agent's access at once)
+  notify channels [--json]       (the organisation's notification channels: service and host, never a URL)
+  notify channels add <name> --service S
+                                 (webhook or a Shoutrrr service; the URL is read from stdin; a webhook's secret is shown once)
+  notify channels set <name> [--rename N] [--enable|--disable] [--url]
+                                 (--url reads the new URL from stdin)
+  notify channels remove <name> [--yes]
+  notify channels test <name>    (send a test message; prints the provider's answer)
+  notify channels rotate-secret <name>
+                                 (a webhook's new signing secret, shown once)
+  notify rules [--json]
+  notify rules set <name> [--kind K]... [--severity S]... [--app A]... [--role R]... [--channel C]... [--email] [--disable]
+                                 (set a rule whole: who hears of which events; no --app is every app)
+  notify rules remove <name> [--yes]
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
   platform nodes [--json]        (operators: every node, the organisations it is granted to, its apps)
   platform nodes grant <node> <org>
@@ -288,6 +301,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.roles(ctx, args)
 	case "tokens":
 		return c.tokens(ctx, args)
+	case "notify":
+		return c.notify(ctx, args)
 	case "grants":
 		return c.grants(ctx, args)
 	case "platform":

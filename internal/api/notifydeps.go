@@ -24,6 +24,12 @@ func (s *Service) notifyEgress(snap *settings.Snapshot) notify.Egress {
 	return notify.Egress{Allowed: slices.Clone(snap.NotifyAllowedPrivateHosts), Resolver: s.notify.resolver}
 }
 
+// notifySenders are the senders of a delivery or a test, through
+// notifyEgress(snap).
+func (s *Service) notifySenders(snap *settings.Snapshot) *notify.Senders {
+	return &notify.Senders{Egress: s.notifyEgress(snap), Clock: s.clk}
+}
+
 // checkMailHost refuses a save that changes smtp.host to a host that is or
 // resolves to a private address, unless it is an allowed private host
 // (KindInvalid, with the egress's text, which names the host and the

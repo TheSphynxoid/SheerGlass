@@ -36,6 +36,10 @@ const (
 	scopeMember
 	// scopeSkip: a route no member's token reaches (why says which).
 	scopeSkip
+	// scopeNowhere: a route admitting its permission at any scope, which
+	// the member holds nowhere: 403 naming the permission alone, and
+	// nothing of y's.
+	scopeNowhere
 )
 
 // routeScopeCase is one route's case: kind, and what the request carries.
@@ -269,16 +273,29 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/tokens":                                  {kind: scopeList},
 		"POST /v1/tokens": {kind: scopeMember,
 			body: appBody(func(string) any { return TokenRequest{Name: "mine", Scopes: []Scope{ScopeRead}} })},
-		"DELETE /v1/tokens/{id}":               {kind: scopeMember, vars: map[string]string{"id": olgaTok.ID}},
-		"GET /v1/approvals/{id}":               {kind: scopeRecord, ids: []string{olgaHold}},
-		"GET /v1/grants":                       {kind: scopeList},
-		"DELETE /v1/grants/{id}":               {kind: scopeMember, vars: map[string]string{"id": olgaAgent.GrantID}},
-		"POST /v1/signin":                      skipTokenless,
-		"POST /v1/invites/accept":              skipTokenless,
-		"POST /v1/account/totp":                skipTokenless,
-		"POST /v1/account/totp/rotate":         skipAccount,
-		"POST /v1/account/totp/rotate/confirm": skipAccount,
-		"POST /v1/account/join":                skipAccount,
+		"DELETE /v1/tokens/{id}": {kind: scopeMember, vars: map[string]string{"id": olgaTok.ID}},
+		"GET /v1/approvals/{id}": {kind: scopeRecord, ids: []string{olgaHold}},
+		"GET /v1/grants":         {kind: scopeList},
+		"DELETE /v1/grants/{id}": {kind: scopeMember, vars: map[string]string{"id": olgaAgent.GrantID}},
+		// Notifications: channels are the organisation's; dee (a deployer)
+		// reads the lists, and holds notify.manage nowhere.
+		"GET /v1/notify/channels": {kind: scopeList},
+		"POST /v1/notify/channels": {kind: scopeOrg, body: func(string) string {
+			return `{"name":"ops","service":"slack","url":"slack://T00000000/B00000000/xyzSECRETxyzSECRETxyzSECR"}`
+		}},
+		"PATCH /v1/notify/channels/{name}":       {kind: scopeOrg, body: func(string) string { return `{"enabled":false}` }},
+		"DELETE /v1/notify/channels/{name}":      org403,
+		"POST /v1/notify/channels/{name}/test":   org403,
+		"POST /v1/notify/channels/{name}/secret": org403,
+		"GET /v1/notify/rules":                   {kind: scopeList},
+		"PUT /v1/notify/rules/{name}":            {kind: scopeNowhere, body: func(string) string { return `{"apps":["y"],"roles":["owner"]}` }},
+		"DELETE /v1/notify/rules/{name}":         {kind: scopeNowhere},
+		"POST /v1/signin":                        skipTokenless,
+		"POST /v1/invites/accept":                skipTokenless,
+		"POST /v1/account/totp":                  skipTokenless,
+		"POST /v1/account/totp/rotate":           skipAccount,
+		"POST /v1/account/totp/rotate/confirm":   skipAccount,
+		"POST /v1/account/join":                  skipAccount,
 	}
 	for _, rt := range routeTable {
 		if _, ok := cases[rt.pattern]; !ok {
@@ -413,6 +430,12 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 			if _, err := f.st.Grant(ctx, olgaAgent.GrantID); err != nil {
 				t.Errorf("after %s, olga's grant: %v", pattern, err)
 			}
+		case scopeNowhere:
+			code, b := call(pattern, c, "")
+			if code != http.StatusForbidden || strings.Contains(b, "organisation scope") || !strings.Contains(b, "permission") {
+				t.Errorf("%s = %d %s, want 403 naming the permission alone", pattern, code, b)
+			}
+			noLeak(pattern, b)
 		case scopeSkip:
 			if c.why == "" {
 				t.Errorf("%s: skipped with no reason", pattern)

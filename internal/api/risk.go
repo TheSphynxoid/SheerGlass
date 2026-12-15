@@ -70,6 +70,14 @@ func always(summary string) RiskRule {
 	}
 }
 
+// channelRule holds every request of a channel write whose body may carry
+// the channel's URL, a secret: the "url" field is masked and hashed.
+func channelRule(summary string) RiskRule {
+	return func(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+		return Risk{Risky: true, Summary: summary + " " + req.Path["name"], SecretFields: []string{"url"}}, nil
+	}
+}
+
 // notRisky is the rule of reads and of writes an agent may do on its own.
 func notRisky(context.Context, *Service, Actor, HeldRequest) (Risk, error) { return Risk{}, nil }
 
