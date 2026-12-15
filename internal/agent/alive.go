@@ -32,20 +32,23 @@ const (
 // loop's next poll is told again, and a report follows every apply. It
 // touches no state of the agent and does not take a.mu.
 func (a *Agent) showAlive(ctx context.Context) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); a.keepAlive(ctx) }()
+	return func() { cancel(); <-done }
+}
+
+// keepAlive is showAlive's loop: it returns once ctx ends, or after
+// aliveFor.
+func (a *Agent) keepAlive(ctx context.Context) {
 	clk := a.aliveClock
 	if clk == nil {
 		clk = clock.Real
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
 	end := clk.Now().Add(aliveFor)
-	go func() {
-		defer close(done)
-		for clk.Sleep(ctx, aliveEvery) == nil && clk.Now().Before(end) {
-			pctx, pcancel := context.WithTimeout(ctx, aliveCall)
-			_, _ = a.Client.PollKey(pctx, a.NodeID, math.MaxInt64, a.Version, false)
-			pcancel()
-		}
-	}()
-	return func() { cancel(); <-done }
+	for clk.Sleep(ctx, aliveEvery) == nil && clk.Now().Before(end) {
+		pctx, cancel := context.WithTimeout(ctx, aliveCall)
+		_, _ = a.Client.PollKey(pctx, a.NodeID, math.MaxInt64, a.Version, false)
+		cancel()
+	}
 }

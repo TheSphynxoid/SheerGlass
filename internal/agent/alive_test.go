@@ -15,7 +15,7 @@ import (
 // While an apply runs, however long its pulls take, the node goes on
 // polling, once a minute, for nothing: a server of any version notes it as
 // alive and answers no assignment. It stops when the apply ends, before
-// its report, and after aliveFor, so a wedged engine is still told of.
+// its report.
 func TestApplyShowsTheNodeAlive(t *testing.T) {
 	fs := newFakeServer(t)
 	fs.always, fs.respectAfter = asg(7, "web"), true // a real server's answer to a lower after
@@ -31,7 +31,7 @@ func TestApplyShowsTheNodeAlive(t *testing.T) {
 	if n := fs.polls(); n != 0 {
 		t.Fatalf("%d polls as the apply began, want none: a short apply needs none", n)
 	}
-	beats := int(aliveFor/aliveEvery) - 1
+	const beats = 20
 	for i := range beats {
 		fake.BlockUntil(1)
 		fake.Advance(aliveEvery)
@@ -55,17 +55,34 @@ func TestApplyShowsTheNodeAlive(t *testing.T) {
 	if n := fs.reportCount(); n != 0 {
 		t.Errorf("%d reports during the apply", n)
 	}
-	// The bound: no sign of life any more, and no timer left.
-	fake.BlockUntil(1)
-	fake.Advance(aliveEvery)
-	testwait.For(t, "the end of the signs of life", func() bool { return fake.Waiting() == 0 })
-	if n := fs.polls(); n != beats {
-		t.Errorf("%d polls after %v, want %d", n, aliveFor, beats)
-	}
 	close(release)
 	<-ended
-	if fs.reportCount() != 1 {
-		t.Errorf("%d reports after the apply, want 1", fs.reportCount())
+	if fs.reportCount() != 1 || fs.polls() != beats || fake.Waiting() != 0 {
+		t.Errorf("%d reports, %d polls and %d timers after the apply, want 1, %d and none", fs.reportCount(), fs.polls(), fake.Waiting(), beats)
+	}
+}
+
+// After aliveFor the signs of life end though the apply has not: a wedged
+// engine is still told of.
+func TestSignsOfLifeAreBounded(t *testing.T) {
+	fs := newFakeServer(t)
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), &fakeRuntime{})
+	fake := clock.NewFake(watchStart)
+	a.aliveClock = fake
+	ended := make(chan struct{})
+	go func() { a.keepAlive(context.Background()); close(ended) }()
+	fake.BlockUntil(1)
+	fake.Advance(aliveFor - time.Second)
+	testwait.For(t, "the last poll", func() bool { return fs.polls() == 1 })
+	fake.BlockUntil(1)
+	fake.Advance(aliveEvery)
+	select {
+	case <-ended:
+	case <-time.After(testwait.Ceiling):
+		t.Fatal("the node is shown alive without end")
+	}
+	if n := fs.polls(); n != 1 {
+		t.Errorf("%d polls, want none after %v", n, aliveFor)
 	}
 }
 
