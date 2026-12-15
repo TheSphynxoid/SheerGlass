@@ -613,7 +613,8 @@ func TestRenameNeverLogsSecrets(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prev) })
 	f := galerieToRename(t, false, nil)
 	ctx := context.Background()
-	var ciphers []string
+	ciphers := storedCiphertexts(t, f.st)
+	var opened []string
 	rows, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
 	if err != nil {
 		t.Fatal(err)
@@ -623,10 +624,10 @@ func TestRenameNeverLogsSecrets(t *testing.T) {
 		if err := rows.Scan(&c); err != nil {
 			t.Fatal(err)
 		}
-		ciphers = append(ciphers, string(c))
+		opened = append(opened, string(c))
 	}
 	rows.Close()
-	if len(ciphers) == 0 {
+	if len(opened) == 0 {
 		t.Fatal("fixture: galerie has no secret")
 	}
 	var answers []string
@@ -638,7 +639,8 @@ func TestRenameNeverLogsSecrets(t *testing.T) {
 		}
 	}
 	entries := toJSON(t, f.auditActions(t))
-	secrets := append([]string{sessionSecret, dbPassword}, ciphers...)
+	secrets := append([]string{sessionSecret, dbPassword}, opened...)
+	secrets = append(append(secrets, ciphers...), storedCiphertexts(t, f.st)...)
 	for what, text := range map[string]string{"the answers": strings.Join(answers, "\n"), "the log": buf.String(), "the audit log": entries} {
 		for _, s := range secrets {
 			if strings.Contains(text, s) {

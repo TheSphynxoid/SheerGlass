@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"log"
 	"maps"
@@ -525,7 +527,8 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prev) })
 	r := newMoveRig(t, nil)
 	ctx := context.Background()
-	var ciphers []string
+	ciphers := storedCiphertexts(t, r.st)
+	var opened []string
 	rows, err := storetest.Read(t, r.st).QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
 	if err != nil {
 		t.Fatal(err)
@@ -535,10 +538,10 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 		if err := rows.Scan(&c); err != nil {
 			t.Fatal(err)
 		}
-		ciphers = append(ciphers, string(c))
+		opened = append(opened, string(c))
 	}
 	rows.Close()
-	if len(ciphers) == 0 {
+	if len(opened) == 0 {
 		t.Fatal("fixture: galerie has no secret")
 	}
 	c := testClient(t, r.http.URL, putToken(t, r.st, org, r.olga.ID, kindPersonal, "laptop", []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{}))
@@ -560,7 +563,8 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acme's local backup password after the move: %v", err)
 	}
-	canaries := append([]string{sessionSecret, dbPassword, b2Password, acmeB2Password, dPullToken, acmePullToken, tunnelToken, localPW}, ciphers...)
+	canaries := append([]string{sessionSecret, dbPassword, b2Password, acmeB2Password, dPullToken, acmePullToken, tunnelToken, localPW}, opened...)
+	canaries = append(append(canaries, ciphers...), storedCiphertexts(t, r.st)...)
 	texts := map[string]string{
 		"the answers":                          strings.Join(answers, "\n"),
 		"the plan":                             toJSON(t, p),
@@ -576,6 +580,34 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 			}
 		}
 	}
+}
+
+// storedCiphertexts is every encrypted value in the vault as it is stored
+// now, in each form a message could carry it: raw, hex and base64. A move or
+// a rename encrypts an app's values again, so ask before and after.
+func storedCiphertexts(t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := store.Unscoped(st, "look for ciphertexts in output").QueryContext(context.Background(), `SELECT value_enc FROM secrets`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, string(b), hex.EncodeToString(b), strings.ToUpper(hex.EncodeToString(b)),
+			base64.RawStdEncoding.EncodeToString(b), base64.RawURLEncoding.EncodeToString(b))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 {
+		t.Fatal("fixture: the vault is empty")
+	}
+	return out
 }
 
 // TestMoveRefusesChangedPlan: a move whose plan changed since it was made
