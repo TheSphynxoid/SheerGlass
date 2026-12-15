@@ -82,6 +82,7 @@ var storeExceptions = []allowed{
 	{"internal/store/access.go", "Store.AppIDByName", "the check itself resolves an app name before a principal has a handle; it returns only an id"},
 	{"internal/store/accounts.go", "Store.APIToken", "authentication: finds a token by its hash, before a principal exists"},
 	{"internal/store/accounts.go", "Store.DeleteOrg", "deletes a whole organisation's rows, operator only"},
+	{"internal/store/notify.go", "Store.seedNotifyRules", "a new organisation's default notification rules, written in the transaction that makes it (CreateOrg, EnsureOrg), before any handle on it exists"},
 	{"internal/store/accounts.go", "Store.Memberships", "account-wide: the organisations an account belongs to, across organisations"},
 	{"internal/store/accounts.go", "Store.PeekInvite", "authentication: an invite by its hash, before its account is a member"},
 	{"internal/store/accounts.go", "Store.RevokeAccountTokens", "account-wide: an account's tokens in every organisation"},
