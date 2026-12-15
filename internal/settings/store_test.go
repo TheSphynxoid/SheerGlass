@@ -426,6 +426,15 @@ func TestImported(t *testing.T) {
 	if ok, err := f.s.Imported(ctx, allApps(f.st, "other")); err != nil || ok {
 		t.Fatalf("other org = %v, %v", ok, err)
 	}
+	// A damaged marker is a marker still: the server starts, and imports
+	// nothing again.
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE audit SET data_enc=(SELECT old_hashes_enc FROM audit WHERE org_id='default')
+		WHERE org_id='default' AND action='settings.imported'`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.s.Imported(ctx, allApps(f.st, "default")); err != nil || !ok {
+		t.Fatalf("damaged = %v, %v", ok, err)
+	}
 }
 
 func TestServerScopeIsIngressPublicTelemetryAndAutoPatch(t *testing.T) {

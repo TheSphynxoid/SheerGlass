@@ -79,6 +79,10 @@ func (o orgReader) chainState(r *http.Request) (int64, error) {
 	var seq int64
 	var hash string
 	if len(head) > 0 {
+		if head[0].Unreadable {
+			// No hash to keep a result under.
+			return o.verifyAudit(ctx)
+		}
 		seq, hash = head[0].Seq, head[0].Hash
 	}
 	if bad, ok := o.u.verify.get(org, seq, hash, time.Now()); ok {
@@ -167,7 +171,7 @@ func auditRows(es []api.AuditEntry) []pages.AuditRow {
 	var rows []pages.AuditRow
 	for _, e := range es {
 		row := pages.AuditRow{Seq: e.Seq, At: e.At.UTC().Format("2006-01-02 15:04:05"), Actor: e.Actor, Source: e.Source,
-			Action: e.Action, Target: e.Target}
+			Action: e.Action, Target: e.Target, Unreadable: e.Unreadable}
 		if len(e.Data) > 0 {
 			// Readable JSON; templ escapes it for the page.
 			var sb strings.Builder

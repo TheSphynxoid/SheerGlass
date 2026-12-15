@@ -201,7 +201,7 @@ func (c *CLI) platformAudit(ctx context.Context, args []string) error {
 	t := newTable(c.Stdout)
 	fmt.Fprintln(t, "SEQ\tAT\tSOURCE\tACTOR\tACTION\tTARGET")
 	for _, e := range es {
-		fmt.Fprintf(t, "%d\t%s\t%s\t%s\t%s\t%s\n", e.Seq, when(e.At), e.Source, e.Actor, e.Action, e.Target)
+		fmt.Fprintf(t, "%d\t%s\t%s\t%s\t%s\t%s\n", e.Seq, when(e.At), e.Source, e.Actor, e.Action, auditTarget(e))
 	}
 	return t.Flush()
 }

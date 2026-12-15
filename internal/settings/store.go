@@ -399,13 +399,13 @@ func (s *Store) Empty(ctx context.Context, sc *store.Scoped) (bool, error) {
 
 // Imported reports whether the handle's organisation's audit log holds a
 // settings.imported entry: the durable marker that the YAML import has run
-// for it.
+// for it. A damaged entry counts.
 func (s *Store) Imported(ctx context.Context, sc *store.Scoped) (bool, error) {
-	es, err := s.log.List(ctx, sc, audit.Filter{Action: ActionImported, Limit: 1})
+	done, err := s.log.Has(ctx, sc, ActionImported)
 	if err != nil {
 		return false, fmt.Errorf("settings: read the import marker of org %q: %w", sc.Org(), err)
 	}
-	return len(es) > 0, nil
+	return done, nil
 }
 
 // saveplan is a validated save.

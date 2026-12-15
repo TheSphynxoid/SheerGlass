@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -88,6 +89,30 @@ func TestAuditBrokenBadge(t *testing.T) {
 	b := getPage(t, f, "/audit")
 	if !strings.Contains(b, "Chain broken at #1") || strings.Contains(b, "Chain verified") {
 		t.Errorf("no broken badge")
+	}
+}
+
+// A damaged entry is listed as far as it can be read, and the page still
+// says that the chain is broken there.
+func TestAuditListsADamagedEntry(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", map[string]any{"k": "kept-data"})
+	addAudit(t, f, "ui", "owner", "zz.two", "galerie", nil)
+	var seq int64
+	q := store.Unscoped(f.st, "test")
+	if err := q.QueryRowContext(context.Background(), `SELECT seq FROM audit WHERE action='zz.one'`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []int64{seq, seq + 1} { // an older entry, then the newest too
+		if _, err := q.ExecContext(context.Background(), `UPDATE audit SET old_hashes_enc=data_enc WHERE seq=?`, at); err != nil {
+			t.Fatal(err)
+		}
+		b := getPage(t, f, "/audit")
+		for _, want := range []string{"Chain broken at #" + strconv.FormatInt(seq, 10), "zz.one", "zz.two", "Can\u2019t be opened"} {
+			if !strings.Contains(b, want) {
+				t.Errorf("entry %d damaged: the page has no %q", at, want)
+			}
+		}
 	}
 }
 

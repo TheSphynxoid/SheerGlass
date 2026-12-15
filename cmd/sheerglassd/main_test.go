@@ -528,6 +528,34 @@ func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 	}
 }
 
+// A damaged audit entry is reported by audit --verify; it doesn't stop the
+// server from starting.
+func TestServeStartsWithADamagedAuditLog(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := legacyConfig(t, dir, "") // its import looks for its marker in the log
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	start := func() error {
+		s, err := openServer(ctx, cfgPath, &bytes.Buffer{})
+		if err != nil {
+			return err
+		}
+		defer s.st.Close()
+		if _, _, err = s.start(ctx, &bytes.Buffer{}); err != nil {
+			return err
+		}
+		_, err = store.Unscoped(s.st, "damage the log").ExecContext(ctx, `UPDATE audit SET data_enc=old_hashes_enc`)
+		return err
+	}
+	for i := range 2 {
+		if err := start(); err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
+	}
+}
+
 // The API, the assets and the UI answer on one handler, the one serve
 // listens with.
 func TestAPIUnderSameListener(t *testing.T) {

@@ -19,6 +19,8 @@ type AuditRow struct {
 	Seq                               int64
 	At, Actor, Source, Action, Target string
 	Data                              string
+	// Unreadable: the entry's data is damaged (api.AuditEntry).
+	Unreadable bool
 }
 
 // AuditProps is the Audit page. OlderHref is "" on the last page and
@@ -130,7 +132,9 @@ templ AuditEntries(rows []AuditRow) {
 						<td><code>{ e.Action }</code></td>
 						<td>{ e.Target }</td>
 						<td>
-							if e.Data != "" {
+							if e.Unreadable {
+								@components.Badge(components.BadgeErr, "Can’t be opened")
+							} else if e.Data != "" {
 								<details class="audit-fold">
 									<summary id={ "audit-data-" + i64(e.Seq) } class="audit-line">{ e.Data }</summary>
 									<pre class="audit-data">{ e.Data }</pre>

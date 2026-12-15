@@ -659,6 +659,37 @@ func TestAuditVerifyBrokenChainFails(t *testing.T) {
 	}
 }
 
+// The chain is checked whatever the list does, and a damaged entry is
+// marked in the table.
+func TestAuditVerifiesWhenTheListFails(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		writeJSON(w, api.ErrorBody{Error: "list-failed"})
+	})
+	h.mux.HandleFunc("GET /v1/audit/verify", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.AuditVerifyResponse{Verified: false, FirstBad: 4})
+	})
+	if code := h.run("audit", "--verify"); code == 0 || !strings.Contains(h.stderr.String(), "seq 4") || !strings.Contains(h.stderr.String(), "list-failed") {
+		t.Errorf("exit %d, stderr = %q", code, h.stderr)
+	}
+}
+
+func TestAuditMarksADamagedEntry(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.AuditResponse{Entries: []api.AuditEntry{{Seq: 1, Actor: "owner", Action: "deploy.start", Target: "shop", Unreadable: true},
+			{Seq: 2, Actor: "owner", Action: "deploy.done", Target: "shop"}}})
+	})
+	if code := h.run("audit"); code != 0 {
+		t.Fatalf("exit %d, stderr = %q", code, h.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(h.stdout.String()), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[1], "can't be opened") || strings.Contains(lines[2], "can't be opened") {
+		t.Errorf("stdout = %q", h.stdout)
+	}
+}
+
 func TestAuditVerifyCLIUsesEndpoint(t *testing.T) {
 	h := newHarness(t)
 	h.mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {

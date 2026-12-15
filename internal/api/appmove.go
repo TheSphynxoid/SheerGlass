@@ -107,7 +107,8 @@ func (s *Service) legacySealEntries(ctx context.Context, sc *store.Scoped, id st
 			return nil, err
 		}
 		for _, e := range es {
-			if e.AppID == "" {
+			// A damaged entry has nothing to carry.
+			if e.AppID == "" && !e.Unreadable {
 				out = append(out, e)
 			}
 		}

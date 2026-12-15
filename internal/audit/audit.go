@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -94,6 +95,9 @@ type Entry struct {
 	Data                         map[string]any
 	At                           time.Time
 	PrevHash, Hash               string
+	// Unreadable says that the entry's encrypted part does not open (List):
+	// Data, PrevHash and Hash are then empty, and Verify reports the entry.
+	Unreadable bool
 }
 
 // Filter narrows List. Zero fields match everything. Newest orders by seq
@@ -245,11 +249,15 @@ func appendIn(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string)
 		switch _, hash, err := head.open(ctx, chain, seq); {
 		case err == nil:
 			e.PrevHash = hash
-		case !unreadable(err):
+		case unreadable(err):
+			// It stops no work: the entry starts from GenesisHash again, and
+			// Verify reports the head. Logged here, for a server's owner who
+			// never runs it; a retried transaction can log it twice.
+			log.Printf("audit: organisation %s: entry %d can't be opened, so the hash chain starts again at entry %d; sheerglass audit --verify reports it",
+				e.OrgID, seq, e.Seq)
+		default:
 			return err
 		}
-		// A head that can't be opened stops no work: the entry starts from
-		// GenesisHash again, and Verify reports the head.
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
@@ -405,7 +413,8 @@ const RenameAction = "app.rename"
 // legacyMatch attributes to one of them (by the name it holds now, never
 // a former one). Entries about the organisation never show on it: after
 // the upgrade they carry no app id, and before it they are told apart by
-// their action's family.
+// their action's family. An entry whose encrypted part doesn't open is
+// listed too, with Unreadable set.
 func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
 	q, args := f.where()
 	out, err := listRows(ctx, sc, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
@@ -428,6 +437,15 @@ func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, er
 		out = out[:f.Limit]
 	}
 	return out, nil
+}
+
+// Has reports whether the log of the handle's organisation has an entry with
+// action that the handle reaches. It opens none.
+func (l *Log) Has(ctx context.Context, sc *store.Scoped, action string) (bool, error) {
+	var ok bool
+	err := sc.Q().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM audit WHERE org_id=@sg_org
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND action=@action)`, sql.Named("action", action)).Scan(&ok)
+	return ok, err
 }
 
 // OrgActionFamilies are the families of the organisation's own actions
@@ -586,19 +604,25 @@ func listRows(ctx context.Context, sc *store.Scoped, q string, args []any, f Fil
 			&sealed, &at, &hashes.prev, &hashes.hash, &hashes.sealed); err != nil {
 			return nil, err
 		}
-		if e.PrevHash, e.Hash, err = hashes.open(ctx, sc, e.Seq); err != nil {
-			return nil, err
+		prev, hash, err := hashes.open(ctx, sc, e.Seq)
+		var data []byte
+		if err == nil {
+			data, err = openCell(ctx, sc, "data_enc", e.Seq, sealed)
 		}
-		data, err := openCell(ctx, sc, "data_enc", e.Seq, sealed)
-		if err != nil {
+		switch {
+		case err == nil:
+			e.PrevHash, e.Hash = prev, hash
+			if err := json.Unmarshal(data, &e.Data); err != nil {
+				return nil, err
+			}
+		case unreadable(err):
+			e.Unreadable = true
+		default:
 			return nil, err
 		}
 		e.At = time.Unix(0, at).UTC()
 		if e.Source == "" {
 			e.Source = DerivedSource(e.Actor)
-		}
-		if err := json.Unmarshal(data, &e.Data); err != nil {
-			return nil, err
 		}
 		out = append(out, e)
 	}

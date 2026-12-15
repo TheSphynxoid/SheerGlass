@@ -466,3 +466,47 @@ func TestLegacyStateByAppID(t *testing.T) {
 		t.Errorf("%s entries carry %v, want [%s %s]", legacyUncheckedAction, ids, id, g.ID)
 	}
 }
+
+// A damaged entry stops none of the reads that look in the log for
+// themselves.
+func TestDamagedAuditEntryStopsNothing(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(c *fixtureConf) { c.Version = "v9.9.9" })
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "blog")
+	svc := f.srv.Service()
+	for _, e := range []audit.Entry{
+		{OrgID: org, Action: "upgrade.completed"}, {OrgID: platformOrg, Action: "node.key_rotate", Target: f.nodeID},
+		{OrgID: org, Action: legacySealedAction, Target: "blog", App: "blog"}, {OrgID: org, Action: legacyUncheckedAction, Target: "blog", App: "blog"},
+		{OrgID: org, Action: "app.names", Target: "blog", App: "blog"},
+	} {
+		e.Actor = ActorSystem
+		if _, err := f.log.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE audit SET data_enc=old_hashes_enc`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Status(ctx); err != nil {
+		t.Errorf("status: %v", err)
+	}
+	if ok, err := svc.renameGate(ctx); err != nil || ok {
+		t.Errorf("the rename gate = %v, %v; want closed", ok, err)
+	}
+	if err := svc.auditNamesState(ctx, allApps(f.st, org), "blog", "waiting", []string{"a"}); err != nil {
+		t.Errorf("app.names: %v", err)
+	}
+	if err := svc.recordUnchecked(ctx, org, legacyRow{app: "blog", node: f.nodeID, deployment: "d"}); err != nil {
+		t.Errorf("record an unchecked fragment: %v", err)
+	}
+	n := countAction(f.auditActions(t), legacySealedAction)
+	if _, err := svc.RenameApp(ctx, adminOf(org), "blog", RenameRequest{Name: "journal"}); err != nil {
+		t.Errorf("rename: %v", err)
+	}
+	if got := countAction(f.auditActions(t), legacySealedAction); got != n {
+		t.Errorf("the rename wrote a damaged entry again, with no data (%d, then %d)", n, got)
+	}
+}

@@ -592,6 +592,8 @@ type AuditEntry struct {
 	At       time.Time      `json:"at"`
 	PrevHash string         `json:"prev_hash"`
 	Hash     string         `json:"hash"`
+	// Unreadable: the entry's data and hashes are damaged, and are left out.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // AuditResponse answers GET /v1/audit. Verified is set only with ?verify=1;

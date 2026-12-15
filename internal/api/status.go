@@ -401,8 +401,10 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 		return nil, err
 	}
 	for _, e := range es {
-		out = append(out, AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
-			Data: e.Data, At: e.At, PrevHash: e.PrevHash, Hash: e.Hash})
+		ae := AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
+			Data: e.Data, At: e.At, Unreadable: e.Unreadable}
+		ae.PrevHash, ae.Hash = e.PrevHash, e.Hash
+		out = append(out, ae)
 	}
 	return out, nil
 }

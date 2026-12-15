@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
@@ -28,15 +29,18 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := cl.AuditList(ctx, api.AuditQuery{Source: *source, App: *app})
-	if err != nil {
-		return err
+	res, listErr := cl.AuditList(ctx, api.AuditQuery{Source: *source, App: *app})
+	if listErr != nil && !*verify {
+		return listErr
 	}
-	if !*jsonOut {
+	if listErr != nil {
+		res = &api.AuditResponse{} // the chain is checked all the same
+	}
+	if !*jsonOut && listErr == nil {
 		t := newTable(c.Stdout)
 		fmt.Fprintln(t, "SEQ\tAT\tSOURCE\tACTOR\tACTION\tTARGET")
 		for _, e := range res.Entries {
-			fmt.Fprintf(t, "%d\t%s\t%s\t%s\t%s\t%s\n", e.Seq, when(e.At), e.Source, e.Actor, e.Action, e.Target)
+			fmt.Fprintf(t, "%d\t%s\t%s\t%s\t%s\t%s\n", e.Seq, when(e.At), e.Source, e.Actor, e.Action, auditTarget(e))
 		}
 		if err := t.Flush(); err != nil {
 			return err
@@ -54,25 +58,34 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 		// An older server without /v1/audit/verify: ask the list instead.
 		old, lerr := cl.AuditList(ctx, api.AuditQuery{Limit: 1, Verify: true})
 		if lerr != nil {
-			return lerr
+			return errors.Join(listErr, lerr)
 		}
 		v, err = &api.AuditVerifyResponse{Verified: old.Verified != nil && *old.Verified, FirstBad: old.FirstBad}, nil
 	}
 	if err != nil {
-		return err
+		return errors.Join(listErr, err)
 	}
-	if *jsonOut {
+	if *jsonOut && listErr == nil {
 		if err := printJSON(c.Stdout, auditJSON(res, v)); err != nil {
 			return err
 		}
 	}
 	if !v.Verified {
-		return fmt.Errorf("audit chain broken at seq %d", v.FirstBad)
+		return errors.Join(fmt.Errorf("audit chain broken at seq %d", v.FirstBad), listErr)
 	}
 	if !*jsonOut {
 		fmt.Fprintln(c.Stdout, "audit chain intact")
 	}
-	return nil
+	return listErr
+}
+
+// auditTarget is e's target as the tables print it, with a mark when the
+// rest of the entry can't be read.
+func auditTarget(e api.AuditEntry) string {
+	if e.Unreadable {
+		return strings.TrimSpace(e.Target + " (can't be opened)")
+	}
+	return e.Target
 }
 
 // auditJSON is what audit --json prints: the entries, and when the chain was

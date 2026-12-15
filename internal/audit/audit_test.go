@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -942,8 +944,19 @@ func TestAuditChainOverEncryptedData(t *testing.T) {
 					if bad, err := l.With(sc).Verify(ctx, sc); err != nil || bad != at {
 						t.Errorf("%s %s of entry %d: Verify = %d, %v", what, col, at, bad, err)
 					}
-					if _, err := l.With(sc).List(ctx, sc, Filter{}); err == nil {
-						t.Errorf("%s %s of entry %d is listed", what, col, at)
+					// The list still holds every entry, the damaged one marked.
+					es, err := l.With(sc).List(ctx, sc, Filter{})
+					if err != nil || len(es) != len(old)+3 {
+						t.Errorf("%s %s of entry %d: %d entries listed, %v", what, col, at, len(es), err)
+						return boom
+					}
+					for _, e := range es {
+						if e.Unreadable != (e.Seq == at) {
+							t.Errorf("%s %s of entry %d: entry %d unreadable = %v", what, col, at, e.Seq, e.Unreadable)
+						}
+						if e.Seq == at && (e.Actor == "" || e.Action == "" || e.At.IsZero() || e.Data != nil || e.Hash != "" || e.PrevHash != "") {
+							t.Errorf("%s %s: entry %d listed as %+v", what, col, at, e)
+						}
 					}
 					return boom
 				})
@@ -959,8 +972,20 @@ func TestAuditChainOverEncryptedData(t *testing.T) {
 	if _, err := q.ExecContext(ctx, `UPDATE audit SET old_hashes_enc=`+fmt.Sprintf(flip, "old_hashes_enc")+` WHERE org_id='default' AND seq=?`, first.Seq+2); err != nil {
 		t.Fatal(err)
 	}
-	if e := add(t, l, "default", "spec.put"); e.Seq != first.Seq+3 {
-		t.Errorf("the entry after a damaged one is %d", e.Seq)
+	var logged bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(prev)
+	if e := add(t, l, "default", "spec.put"); e.Seq != first.Seq+3 || e.PrevHash != GenesisHash {
+		t.Errorf("the entry after a damaged one is %d, after %q", e.Seq, e.PrevHash)
+	}
+	want := fmt.Sprintf("audit: organisation default: entry %d can't be opened, so the hash chain starts again at entry %d", first.Seq+2, first.Seq+3)
+	if n := strings.Count(logged.String(), "\n"); n != 1 || !strings.Contains(logged.String(), want) {
+		t.Errorf("logged %q, want one line with %q", logged.String(), want)
+	}
+	add(t, l, "default", "spec.put")
+	if n := strings.Count(logged.String(), "\n"); n != 1 {
+		t.Errorf("%d lines logged after the next entry, want 1", n)
 	}
 	check("a damaged last entry", first.Seq+2)
 }

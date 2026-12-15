@@ -318,7 +318,7 @@
         "type": "object"
       },
       "AuditEntry": {
-        "description": "AuditEntry is one audit record.",
+        "description": "AuditEntry is one audit record. PrevHash and Hash are empty for a reader limited to some apps: the chain is the whole organisation's.",
         "properties": {
           "action": {
             "type": "string"
@@ -348,6 +348,10 @@
           },
           "target": {
             "type": "string"
+          },
+          "unreadable": {
+            "description": "Unreadable: the entry's data and hashes are damaged, and are left out.",
+            "type": "boolean"
           }
         },
         "type": "object"
