@@ -284,7 +284,7 @@ sheerglass app galerie            # one app: state, domains, resources, spec exp
 sheerglass env galerie            # every env value with its source; secrets masked
 sheerglass secret list galerie
 sheerglass logs galerie api --since 1h     # add -f to follow
-sheerglass metrics galerie
+sheerglass metrics galerie        # CPU (100% is one CPU, over 2 minutes; "-" just after a start), memory, restarts
 sheerglass audit                  # the audit log
 sheerglass audit --app galerie    # the entries about one app
 sheerglass audit --verify         # also checks the hash chain

@@ -46,15 +46,17 @@ type Summary struct {
 }
 
 // ServiceMetrics is one container's use: Service is set for a service,
-// Resource for a managed resource (such as PostgreSQL). CPUPercent and
-// MemoryBytes are the latest samples; Restarts1h counts restarts over the
-// last hour.
+// Resource for a managed resource (such as PostgreSQL). CPUPercent is the
+// average over the last 2 minutes, 100 being one CPU; it is left out when
+// it is not known (the container just started, or restarted in that time).
+// MemoryBytes is the latest sample; Restarts1h counts restarts over the last
+// hour.
 type ServiceMetrics struct {
-	Service     string  `json:"service,omitempty"`
-	Resource    string  `json:"resource,omitempty"`
-	CPUPercent  float64 `json:"cpu_percent"`
-	MemoryBytes int64   `json:"memory_bytes"`
-	Restarts1h  int     `json:"restarts_1h"`
+	Service     string   `json:"service,omitempty"`
+	Resource    string   `json:"resource,omitempty"`
+	CPUPercent  *float64 `json:"cpu_percent,omitempty"`
+	MemoryBytes int64    `json:"memory_bytes"`
+	Restarts1h  int      `json:"restarts_1h"`
 }
 
 // Prometheus label names of the resource attributes (remote write turns
@@ -129,6 +131,27 @@ func MetricsSelector(ref AppRef) string {
 	return "{" + containerNameAttr + "=~" + strconv.Quote("^/?(?:"+strings.Join(alts, "|")+")$") + "}"
 }
 
+// cpuWindow is what a CPU figure, the summary's and each of a graph's, is
+// the average of: four of the collector's samples, so one that is late or
+// missing leaves a figure.
+const cpuWindow = 4 * collectEvery
+
+// cpuExpr is the CPU use of sel's containers in percent of one CPU, summed
+// by the labels by, from the counter of nanoseconds used: 1e9 a second is
+// 100. It is not container_cpu_utilization, which is an average since the
+// container started from v0.150.0 of the collector on.
+//
+// No figure is told where it would be wrong: of a container seen once in
+// the window (VictoriaMetrics then says 0 in a graph), and of one that
+// restarted in it (what it used between its last sample and the restart is
+// lost). A container made again under its name is another series until the
+// old one leaves the window: the higher of the two counts, not their sum.
+func cpuExpr(by, sel string) string {
+	c := fmt.Sprintf("container_cpu_usage_total%s[%ds]", sel, int(cpuWindow.Seconds()))
+	return fmt.Sprintf("sum by (%s) (max by (%s, %s) (rate(%s) and (count_over_time(%s) > 1) and (resets(%s) == 0))) / 1e7",
+		by, by, containerNameAttr, c, c, c)
+}
+
 // Metrics returns app's summary (the containers of ref) from
 // VictoriaMetrics' query API.
 func (q *Query) Metrics(ctx context.Context, app string, ref AppRef) (Summary, error) {
@@ -136,12 +159,13 @@ func (q *Query) Metrics(ctx context.Context, app string, ref AppRef) (Summary, e
 		return Summary{App: app, Services: []ServiceMetrics{}}, nil
 	}
 	sel := MetricsSelector(ref)
-	by := fmt.Sprintf("sum by (%s, %s) ", promLabel(resolve.LabelService), promLabel(resolve.LabelResource))
+	by := promLabel(resolve.LabelService) + ", " + promLabel(resolve.LabelResource)
+	sum := "sum by (" + by + ") "
 	byKey := map[[2]string]*ServiceMetrics{}
 	for i, expr := range []string{
-		by + "(container_cpu_utilization" + sel + ")",
-		by + "(container_memory_usage_total" + sel + ")",
-		by + "(increase(container_restarts" + sel + "[1h]))",
+		cpuExpr(by, sel),
+		sum + "(container_memory_usage_total" + sel + ")",
+		sum + "(increase(container_restarts" + sel + "[1h]))",
 	} {
 		samples, err := q.instant(ctx, expr)
 		if err != nil {
@@ -156,7 +180,7 @@ func (q *Query) Metrics(ctx context.Context, app string, ref AppRef) (Summary, e
 			}
 			switch i {
 			case 0:
-				m.CPUPercent = s.Value
+				m.CPUPercent = &s.Value
 			case 1:
 				m.MemoryBytes = int64(s.Value)
 			case 2:
@@ -241,8 +265,9 @@ func (q *Query) Series(ctx context.Context, app string, ref AppRef, rng, step ti
 		return out, nil
 	}
 	sel := MetricsSelector(ref)
-	by := fmt.Sprintf("sum by (%s, %s) ", promLabel(resolve.LabelService), promLabel(resolve.LabelResource))
-	for i, expr := range []string{by + "(container_cpu_utilization" + sel + ")", by + "(container_memory_usage_total" + sel + ")"} {
+	by := promLabel(resolve.LabelService) + ", " + promLabel(resolve.LabelResource)
+	sum := "sum by (" + by + ") "
+	for i, expr := range []string{cpuExpr(by, sel), sum + "(container_memory_usage_total" + sel + ")"} {
 		res, err := q.rangeQuery(ctx, expr, start, end, stepS)
 		if err != nil {
 			return Series{}, err

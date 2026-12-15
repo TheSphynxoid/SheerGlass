@@ -236,7 +236,7 @@ func TestLogsAndMetricsEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.App != "galerie" || len(m.Services) != 1 || m.Services[0].Service != "api" || m.Services[0].CPUPercent != 7 {
+	if m.App != "galerie" || len(m.Services) != 1 || m.Services[0].Service != "api" || m.Services[0].CPUPercent == nil || *m.Services[0].CPUPercent != 7 {
 		t.Errorf("metrics = %+v", m)
 	}
 
